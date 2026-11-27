@@ -312,10 +312,12 @@ mask sfx_start  = w & (alpha | high) & prev(int_last)
 escape "a digit after a binary number" when w & digit & prev(int_last)
 escape "a word touching a real number" when n_last & ~di & next(w)
 escape "a number that ends in `_`" when (n_last | h_last | b_last) & underscore
-# A number's bytes, and a name's touching it: from its first digit over word bytes and its own
-# fraction's `.` and exponent's sign. So a decimal number's bytes are all of it, and the token loop
-# keeps no note of where it stopped.
-mask number     = fill(num_start, ~(w | e_sign | frac_dot)) | nb
+# A number's bytes, and a name's touching it: from its first digit (`num_from`) over word bytes and
+# its own fraction's `.` and exponent's sign (`num_byte`). So a decimal number's bytes are all of it,
+# and the token loop keeps no note of where it stopped.
+mask num_from   = num_start
+mask num_byte   = w | e_sign | frac_dot
+mask number     = fill(num_from, ~num_byte) | nb
 # A name's letter past ASCII touching a number, or a name with one before an `@` (the lean
 # parser's name of such letters is never a label): the lean parser refuses them.
 escape "a name's letter past ASCII touching a number" when code & high & prev(number)
@@ -425,6 +427,11 @@ assume "a binary number is no hex number" in bin_literal hx = empty
 assume "a name holds no number's bytes" in simple_identifier nb = empty
 assume "a name holds no number's start: its first byte is a letter, the rest after a word's" in simple_identifier num_start = empty
 # A hex or a binary number is a number at its bytes; an operator holds none.
+assume "a decimal number's bytes are a number's" in integer_literal num_byte = ~empty
+assume "a decimal number's bytes are a number's" in real_literal num_byte = ~empty
+# A number from its `.` (`.5`) starts no number's fill: its digits follow a `.`, a word byte or its
+# exponent's sign.
+assume "a number from its `.` starts no number's fill" in real_literal num_from = empty
 assume "a hex number is a number" in hex_literal number = ~empty
 assume "a binary number is a number" in bin_literal number = ~empty
 assume "an operator holds no number's bytes" in punct nb = empty

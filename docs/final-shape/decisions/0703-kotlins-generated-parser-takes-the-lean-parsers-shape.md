@@ -552,6 +552,21 @@ them.
    The generated tier 1 has 8 KB more product code than at step 50 (434 KB against 426 KB), mostly windows and
    their functions for the new stop over a token's bytes after its first, and 2 KB more checks.
 
+52. **What a number's fill is over a decimal number is assumed, as at a hex number, so the stop costs no code**: step
+   51's stop was read over each decimal number's bytes after its first by windows and their functions, 8 KB. The fill
+   is now `fill(num_from, ~num_byte)`, with `num_byte = w | e_sign | frac_dot` and `num_from` the number's first
+   digit (`num_start`), each read only by the fill.
+   - A decimal number's bytes are all `num_byte` (`in integer_literal num_byte = ~empty`, and in `real_literal`),
+     so the fill holds over an integer to its end (`fill_7 = true`, as at a hex number).
+   - A real number from its `.` (`.5`) holds no `num_from` (`in real_literal num_from = empty`): its digits follow a
+     `.`, a word byte or its exponent's sign. So the fill holds nowhere in one. Stated of `num_start`, which most of a
+     number's masks read, it was taken into each of them and cost 14 KB.
+   - A stop `~X` is known at a token's bytes where no way `X` may hold meets them (`known_over`), as `stops` reads it
+     (step 51): a string prefix's `$` stops the fill, and its read is none, not a window over the token.
+   - A test build checks each assumption.
+
+   The generated tier 1's product code is as at step 50 (426.5 KB against 426.4 KB), with 1 KB more checks.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

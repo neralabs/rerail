@@ -4374,8 +4374,11 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
             m_int_last[i] = w_m_int_last;
             // mask sfx_start = (w & (alpha | high)) & prev(int_last)
             let w_m_sfx_start = m_w[i] & (s1w.m_alpha[i] | s1w.m_high[i]) & (w_m_int_last << 1 | p_m_int_last >> 63);
-            // mask number = fill(num_start, ~((w | e_sign) | frac_dot)) | nb
-            let w_t36 = !((m_w[i] | m_e_sign[i]) | m_frac_dot[i]) & lv[i];
+            // mask num_byte = (w | e_sign) | frac_dot
+            let w_m_num_byte = ((m_w[i] | m_e_sign[i]) | m_frac_dot[i]);
+            // mask number = fill(num_from, ~num_byte) | nb
+            let w_t36 = !w_m_num_byte & lv[i];
+            // mask num_from = num_start
             let w_t35 = {
                 let (s, e) = (m_num_start[i], w_t36);
                 let b = !e | s;
@@ -4482,7 +4485,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
     let mut xl_3 = false;
     // `number` at the last byte of the token before.
     let mut xl_5 = false;
-    // `fill(num_start, ~((w | e_sign) | frac_dot))` at the last byte of the token before.
+    // `fill(num_from, ~num_byte)` at the last byte of the token before.
     let mut fill_7 = false;
     // `fill(lf & code, (code & ~ws) | r_first)` at the last byte of the token before.
     let mut fill_10 = false;
@@ -4868,7 +4871,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     // `simple_identifier`: run name_more, read as word | high (assumed)
                     // `number` at the byte before the token.
                     let xs_5 = s == at && xl_5;
-                    // `fill(num_start, ~((w | e_sign) | frac_dot))`: at the byte before the token.
+                    // `fill(num_from, ~num_byte)`: at the byte before the token.
                     let fs_7 = fill_7 && s == at;
                     // `fill(prev(as_kw, 2), ~(code & ((((((word | high) | dot) | text(" ")) | text("?")) | text("<")) | text(">"))) | ((digit | (dot & next(digit))) & ~prev(word | high)))`: at the byte before the token.
                     let fs_11 = if s > at { match gap_last_t97 { None => xl_11 || fill_11, Some(q) => q == at && xl_11 } } else { fill_11 };
@@ -4892,7 +4895,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in simple_identifier: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = fs_7; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in simple_identifier: `number` at the token's last byte {l}"); x };
-                    fill_7 = { let f = fs_7; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in simple_identifier: `fill(num_start, ~((w | e_sign) | frac_dot))` at the token's last byte {l}"); f };
+                    fill_7 = { let f = fs_7; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in simple_identifier: `fill(num_from, ~num_byte)` at the token's last byte {l}"); f };
                     fill_10 = false;
                     fill_11 = if l > s { (!s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, l, |p: isize, esc: &mut u64| unsafe { l_t100(src, n, p, esc, upto(p, l)) })).is_some() && (xs_11 || fs_11)) } else { (xs_11 || fs_11) };
                     xl_11 = if l > s { ((l >= 1 && ((((l - 1 < n && matches!(src[l - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && ((l - 1) < n && !((l - 1) >= 1 && ((((l - 1) - 1) < n && matches!(src[((l - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((l - 1) - 1) < n && matches!(src[((l - 1) - 1)], 0x80..=0xff)))))) && (((l - 1) + 2 <= n && src[(l - 1)] == 0x61 && src[(l - 1) + 1] == 0x73) || ((l - 1) + 2 <= n && src[(l - 1)] == 0x69 && src[(l - 1) + 1] == 0x73))) && ((l - 1) < n && !((((l - 1) + 2) < n && matches!(src[((l - 1) + 2)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((l - 1) + 2) < n && matches!(src[((l - 1) + 2)], 0x80..=0xff))))))) } else { ((s >= 1 && ((((s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && ((s - 1) < n && !((s - 1) >= 1 && ((((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], 0x80..=0xff)))))) && (((s - 1) + 2 <= n && src[(s - 1)] == 0x61 && src[(s - 1) + 1] == 0x73) || ((s - 1) + 2 <= n && src[(s - 1)] == 0x69 && src[(s - 1) + 1] == 0x73))) && ((s - 1) < n && !((((s - 1) + 2) < n && matches!(src[((s - 1) + 2)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((s - 1) + 2) < n && matches!(src[((s - 1) + 2)], 0x80..=0xff))))))) };
@@ -4983,7 +4986,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in integer_literal: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in integer_literal: `number` at the token's last byte {l}"); x };
-                    fill_7 = if l > s { match wlast_in(s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t92(src, n, p, esc) }) { Some(q) => s1_past(src, &mut st1, &mut s1, wfirst_in(n, q, l, |p: isize, esc: &mut u64| unsafe { l_t91(src, n, p, esc, upto(p, l)) })).is_some(), None => true } } else { true };
+                    fill_7 = { let f = true; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in integer_literal: `fill(num_from, ~num_byte)` at the token's last byte {l}"); f };
                     fill_10 = false;
                     fill_11 = { let f = false; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t101, l), "assume in integer_literal: `fill(prev(as_kw, 2), ~(code & (((((t19 | dot) | t47) | t48) | t49) | t50)) | ((digit | (dot & next(digit))) & ~prev(t19)))` at the token's last byte {l}"); f };
                     xl_11 = false;
@@ -5014,7 +5017,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
 ,
                 4 => {
                     // `real_literal`: run nb, read as ((((((t191 | ((dot & prev(t191)) & next(digit))) | s1.t208) | t195) | t199) | t202) | t200) | (f_letter & prev(t203)) (assumed)
-                    // `fill(num_start, ~((w | e_sign) | frac_dot))`: at the byte before the token.
+                    // `fill(num_from, ~num_byte)`: at the byte before the token.
                     let fs_7 = fill_7 && s == at;
                     let l = {
         // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
@@ -5065,7 +5068,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in real_literal: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in real_literal: `number` at the token's last byte {l}"); x };
-                    fill_7 = if l > s { match wlast_in(s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t92(src, n, p, esc) }) { Some(q) => s1_past(src, &mut st1, &mut s1, wfirst_in(n, q, l, |p: isize, esc: &mut u64| unsafe { l_t91(src, n, p, esc, upto(p, l)) })).is_some(), None => ((!(!(s >= 1 && af_8(src, n, (s - 1)))) && fs_7) || s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, l, |p: isize, esc: &mut u64| unsafe { l_t91(src, n, p, esc, upto(p, l)) })).is_some()) } } else { (!(!(s >= 1 && af_8(src, n, (s - 1)))) && fs_7) };
+                    fill_7 = { let f = fs_7; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in real_literal: `fill(num_from, ~num_byte)` at the token's last byte {l}"); f };
                     fill_10 = false;
                     fill_11 = { let f = false; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t101, l), "assume in real_literal: `fill(prev(as_kw, 2), ~(code & (((((t19 | dot) | t47) | t48) | t49) | t50)) | ((digit | (dot & next(digit))) & ~prev(t19)))` at the token's last byte {l}"); f };
                     xl_11 = false;
@@ -5125,7 +5128,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in hex_literal: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in hex_literal: `number` at the token's last byte {l}"); x };
-                    fill_7 = { let f = true; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in hex_literal: `fill(num_start, ~((w | e_sign) | frac_dot))` at the token's last byte {l}"); f };
+                    fill_7 = { let f = true; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in hex_literal: `fill(num_from, ~num_byte)` at the token's last byte {l}"); f };
                     fill_10 = false;
                     fill_11 = { let f = false; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t101, l), "assume in hex_literal: `fill(prev(as_kw, 2), ~(code & (((((t19 | dot) | t47) | t48) | t49) | t50)) | ((digit | (dot & next(digit))) & ~prev(t19)))` at the token's last byte {l}"); f };
                     xl_11 = false;
@@ -5180,7 +5183,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in bin_literal: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in bin_literal: `number` at the token's last byte {l}"); x };
-                    fill_7 = { let f = true; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in bin_literal: `fill(num_start, ~((w | e_sign) | frac_dot))` at the token's last byte {l}"); f };
+                    fill_7 = { let f = true; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in bin_literal: `fill(num_from, ~num_byte)` at the token's last byte {l}"); f };
                     fill_10 = false;
                     fill_11 = { let f = false; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t101, l), "assume in bin_literal: `fill(prev(as_kw, 2), ~(code & (((((t19 | dot) | t47) | t48) | t49) | t50)) | ((digit | (dot & next(digit))) & ~prev(t19)))` at the token's last byte {l}"); f };
                     xl_11 = false;
@@ -5839,8 +5842,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
 ,
                 15 => {
                     // `string_prefix`: run dollar & next(dq)
-                    // `fill(num_start, ~((w | e_sign) | frac_dot))`: at the byte before the token.
-                    let fs_7 = fill_7 && s == at;
                     // `fill(prev(as_kw, 2), ~(code & ((((((word | high) | dot) | text(" ")) | text("?")) | text("<")) | text(">"))) | ((digit | (dot & next(digit))) & ~prev(word | high)))`: at the byte before the token.
                     let fs_11 = if s > at { match gap_last_t97 { None => xl_11 || fill_11, Some(q) => q == at && xl_11 } } else { fill_11 };
                     let xs_11 = s == at && xl_11;
@@ -5855,7 +5856,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = true;
                     xl_5 = false;
-                    fill_7 = if l > s { (!s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, l, |p: isize, esc: &mut u64| unsafe { l_t92(src, n, p, esc, upto(p, l)) })).is_some() && !(true) && fs_7) } else { (!(true) && fs_7) };
+                    fill_7 = false;
                     fill_10 = false;
                     fill_11 = if l > s { (!s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, l, |p: isize, esc: &mut u64| unsafe { l_t100(src, n, p, esc, upto(p, l)) })).is_some() && (xs_11 || (!(true) && fs_11))) } else { (xs_11 || (!(true) && fs_11)) };
                     xl_11 = false;
@@ -5999,7 +6000,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in punct: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = false; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in punct: `number` at the token's last byte {l}"); x };
-                    fill_7 = { let f = false; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in punct: `fill(num_start, ~((w | e_sign) | frac_dot))` at the token's last byte {l}"); f };
+                    fill_7 = { let f = false; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in punct: `fill(num_from, ~num_byte)` at the token's last byte {l}"); f };
                     fill_10 = false;
                     fill_11 = if l > s { (!((l > s && (((s + 1 < n && !(((((((s + 1 < n && matches!(src[s + 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (s + 1 < n && matches!(src[s + 1], 0x80..=0xff))) || (s + 1 < n && (src[s + 1] == b'.'))) || (s + 1 + 1 <= n && src[s + 1] == 0x20)) || (s + 1 + 1 <= n && src[s + 1] == 0x3f)) || (s + 1 + 1 <= n && src[s + 1] == 0x3c)) || (s + 1 + 1 <= n && src[s + 1] == 0x3e))) || (((s + 1 < n && matches!(src[s + 1], b'0'..=b'9')) || ((s + 1 < n && (src[s + 1] == b'.')) && (s + 1 + 1 < n && matches!(src[s + 1 + 1], b'0'..=b'9')))) && (s + 1 < n && !(s + 1 >= 1 && ((s + 1 - 1 < n && matches!(src[s + 1 - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (s + 1 - 1 < n && matches!(src[s + 1 - 1], 0x80..=0xff))))))))) || (l >= s + 2 && (((s + 2 < n && !(((((((s + 2 < n && matches!(src[s + 2], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (s + 2 < n && matches!(src[s + 2], 0x80..=0xff))) || (s + 2 < n && (src[s + 2] == b'.'))) || (s + 2 + 1 <= n && src[s + 2] == 0x20)) || (s + 2 + 1 <= n && src[s + 2] == 0x3f)) || (s + 2 + 1 <= n && src[s + 2] == 0x3c)) || (s + 2 + 1 <= n && src[s + 2] == 0x3e))) || (((s + 2 < n && matches!(src[s + 2], b'0'..=b'9')) || ((s + 2 < n && (src[s + 2] == b'.')) && (s + 2 + 1 < n && matches!(src[s + 2 + 1], b'0'..=b'9')))) && (s + 2 < n && !(s + 2 >= 1 && ((s + 2 - 1 < n && matches!(src[s + 2 - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (s + 2 - 1 < n && matches!(src[s + 2 - 1], 0x80..=0xff)))))))))) && (xs_11 || (!((!((((src[s] == b'.') || src[s] == 0x3f) || src[s] == 0x3c) || src[s] == 0x3e) || (((src[s] == b'.') && (s + 1 < n && matches!(src[s + 1], b'0'..=b'9'))) && !(s >= 1 && ((s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (s - 1 < n && matches!(src[s - 1], 0x80..=0xff))))))) && fs_11))) } else { (xs_11 || (!((!((((src[s] == b'.') || src[s] == 0x3f) || src[s] == 0x3c) || src[s] == 0x3e) || (((src[s] == b'.') && (s + 1 < n && matches!(src[s + 1], b'0'..=b'9'))) && !(s >= 1 && ((s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (s - 1 < n && matches!(src[s - 1], 0x80..=0xff))))))) && fs_11)) };
                     xl_11 = false;
@@ -7167,14 +7168,6 @@ fn af_5(src: &[u8], n: usize, q: usize) -> bool {
 
 
 
-/// Whether a fill or an escape holds at byte `q`, from the bytes.
-#[inline]
-#[allow(unused_variables, dead_code)]
-fn af_8(src: &[u8], n: usize, q: usize) -> bool {
-    (fill_back((q) as isize + 1, |q: usize| (((((((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (q < n && matches!(src[q], b'0'..=b'9'))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q - 1 < n && matches!(src[q - 1], 0x80..=0xff)))))) && (q < n && !(q >= 1 && ((q - 1 < n && (src[q - 1] == b'.')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && (src[((q - 1) - 1)] == b'.')))))))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'+' | b'-')) && ((q - 1) >= 1 && (((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'e' | b'E'))) && (((q - 1) - 1) < n && !af_3(src, n, ((q - 1) - 1))))))))) && (q < n && !((((((((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (q < n && matches!(src[q], b'0'..=b'9'))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q - 1 < n && matches!(src[q - 1], 0x80..=0xff)))))) && (q < n && !(q >= 1 && ((q - 1 < n && (src[q - 1] == b'.')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && (src[((q - 1) - 1)] == b'.')))))))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'+' | b'-')) && ((q - 1) >= 1 && (((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'e' | b'E'))) && (((q - 1) - 1) < n && !af_3(src, n, ((q - 1) - 1))))))))) && (q < n && (src[q] == b'0'))) && (q + 1 < n && matches!(src[q + 1], b'x' | b'X'))) && (q + 2 < n && matches!(src[q + 2], b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'))))) && (q < n && !((((((((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (q < n && matches!(src[q], b'0'..=b'9'))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q - 1 < n && matches!(src[q - 1], 0x80..=0xff)))))) && (q < n && !(q >= 1 && ((q - 1 < n && (src[q - 1] == b'.')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && (src[((q - 1) - 1)] == b'.')))))))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'+' | b'-')) && ((q - 1) >= 1 && (((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'e' | b'E'))) && (((q - 1) - 1) < n && !af_3(src, n, ((q - 1) - 1))))))))) && (q < n && (src[q] == b'0'))) && (q + 1 < n && matches!(src[q + 1], b'b' | b'B'))) && (q + 2 < n && matches!(src[q + 2], b'0' | b'1'))))), |q: usize| (q < n && !(q < n && matches!(src[q], b'0'..=b'9' | b'_')))) == 1)
-}
-
-
 /// Whether mask `pre_at` holds at byte `q`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
@@ -8186,21 +8179,6 @@ unsafe fn l_t120(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u6
 
 
 
-/// `t92`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn w_t92(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
-    (!(((unsafe { cls_word(src, n, p) } | unsafe { cls_high(src, n, p) }) | { let a = unsafe { cls_sign(src, n, p) }; if a == 0 { 0 } else { a & { let a = { let a = (unsafe { cls_e_letter(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x65 | 0x45))); if a == 0 { 0 } else { a & (unsafe { wf_5(src, n, (p - 2)) } | unsafe { wf_6(src, n, (p - 2)) }) } }; if a == 0 { 0 } else { a & (unsafe { cls_digit(src, n, p) } | (unsafe { cls_sign(src, n, p) } & (unsafe { cls_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 63))) } } } }) | ({ let a = unsafe { cls_dot(src, n, p) }; if a == 0 { 0 } else { a & unsafe { wf_5(src, n, (p - 1)) } } } & (unsafe { cls_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 63))) & valid(n, p))
-}
-
-
-/// `t91`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn l_t91(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
-    { let a = ((((live & unsafe { cls_word(src, n, p) }) & unsafe { cls_digit(src, n, p) }) & (!((unsafe { cls_word(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f))) | (unsafe { cls_high(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x80..=0xff)))) & valid(n, p))) & (!((unsafe { cls_dot(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2e))) & (!(unsafe { cls_dot(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x2e)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2e)) << 1) & valid(n, (p - 1)))) & valid(n, p))); if a == 0 { 0 } else { a & (!{ let a = (unsafe { cls_sign(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2b | 0x2d))); if a == 0 { 0 } else { a & { let a = ((unsafe { cls_word(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f)) << 1) & (unsafe { cls_e_letter(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x65 | 0x45)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x65 | 0x45)) << 1)); if a == 0 { 0 } else { a & (!unsafe { d_word_span(src, n, (p - 2)) } & valid(n, (p - 2))) } } } } & valid(n, p)) } }
-}
-
 /// Class `punct`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
 unsafe fn cls_punct(src: &[u8], n: usize, p: isize) -> u64 {
@@ -8421,13 +8399,6 @@ unsafe fn l_t107(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u6
 #[allow(unused_variables)]
 unsafe fn w_t230(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     (unsafe { cls_dollar(src, n, p) } & (unsafe { cls_dq(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x22)) << 63))
-}
-
-/// `t92`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn l_t92(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
-    { let a = live; if a == 0 { 0 } else { a & (!(((unsafe { cls_word(src, n, p) } | unsafe { cls_high(src, n, p) }) | { let a = unsafe { cls_sign(src, n, p) }; if a == 0 { 0 } else { a & { let a = { let a = (unsafe { cls_e_letter(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x65 | 0x45))); if a == 0 { 0 } else { a & (unsafe { wf_5(src, n, (p - 2)) } | unsafe { wf_6(src, n, (p - 2)) }) } }; if a == 0 { 0 } else { a & (unsafe { cls_digit(src, n, p) } | (unsafe { cls_sign(src, n, p) } & (unsafe { cls_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 63))) } } } }) | ({ let a = unsafe { cls_dot(src, n, p) }; if a == 0 { 0 } else { a & unsafe { wf_5(src, n, (p - 1)) } } } & (unsafe { cls_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 63))) & valid(n, p)) } }
 }
 
 /// Mask `pre_at`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
@@ -8914,7 +8885,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     // `simple_identifier`: run name_more, read as word | high (assumed)
                     // `number` at the byte before the token.
                     let xs_5 = s == at && xl_5;
-                    // `fill(num_start, ~((w | e_sign) | frac_dot))`: at the byte before the token.
+                    // `fill(num_from, ~num_byte)`: at the byte before the token.
                     let fs_7 = fill_7 && s == at;
                     // `fill(prev(as_kw, 2), ~(code & ((((((word | high) | dot) | text(" ")) | text("?")) | text("<")) | text(">"))) | ((digit | (dot & next(digit))) & ~prev(word | high)))`: at the byte before the token.
                     let fs_11 = if s > at { match gap_last_t97 { None => xl_11 || fill_11, Some(q) => q == at && xl_11 } } else { fill_11 };
@@ -9021,7 +8992,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     
                     xl_3 = { let x = true;  x };
                     xl_5 = { let x = true;  x };
-                    fill_7 = if l > s { match wlast_in(s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t92(src, n, p, esc) }) { Some(q) => s1_past(src, &mut st1, &mut s1, wfirst_in(n, q, l, |p: isize, esc: &mut u64| unsafe { l_t91(src, n, p, esc, upto(p, l)) })).is_some(), None => true } } else { true };
+                    fill_7 = { let f = true;  f };
                     fill_10 = false;
                     fill_11 = { let f = false;  f };
                     xl_11 = false;
@@ -9049,7 +9020,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
 ,
                 4 => {
                     // `real_literal`: run nb, read as ((((((t191 | ((dot & prev(t191)) & next(digit))) | s1.t208) | t195) | t199) | t202) | t200) | (f_letter & prev(t203)) (assumed)
-                    // `fill(num_start, ~((w | e_sign) | frac_dot))`: at the byte before the token.
+                    // `fill(num_from, ~num_byte)`: at the byte before the token.
                     let fs_7 = fill_7 && s == at;
                     let l = {
         // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
@@ -9098,7 +9069,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     
                     xl_3 = { let x = true;  x };
                     xl_5 = { let x = true;  x };
-                    fill_7 = if l > s { match wlast_in(s + 1, l, |p: isize, esc: &mut u64| unsafe { w_t92(src, n, p, esc) }) { Some(q) => s1_past(src, &mut st1, &mut s1, wfirst_in(n, q, l, |p: isize, esc: &mut u64| unsafe { l_t91(src, n, p, esc, upto(p, l)) })).is_some(), None => ((!(!(s >= 1 && af_8(src, n, (s - 1)))) && fs_7) || s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, l, |p: isize, esc: &mut u64| unsafe { l_t91(src, n, p, esc, upto(p, l)) })).is_some()) } } else { (!(!(s >= 1 && af_8(src, n, (s - 1)))) && fs_7) };
+                    fill_7 = { let f = fs_7;  f };
                     fill_10 = false;
                     fill_11 = { let f = false;  f };
                     xl_11 = false;
@@ -9841,8 +9812,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
 ,
                 15 => {
                     // `string_prefix`: run dollar & next(dq)
-                    // `fill(num_start, ~((w | e_sign) | frac_dot))`: at the byte before the token.
-                    let fs_7 = fill_7 && s == at;
                     // `fill(prev(as_kw, 2), ~(code & ((((((word | high) | dot) | text(" ")) | text("?")) | text("<")) | text(">"))) | ((digit | (dot & next(digit))) & ~prev(word | high)))`: at the byte before the token.
                     let fs_11 = if s > at { match gap_last_t97 { None => xl_11 || fill_11, Some(q) => q == at && xl_11 } } else { fill_11 };
                     let xs_11 = s == at && xl_11;
@@ -9856,7 +9825,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     
                     xl_3 = true;
                     xl_5 = false;
-                    fill_7 = if l > s { (!s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, l, |p: isize, esc: &mut u64| unsafe { l_t92(src, n, p, esc, upto(p, l)) })).is_some() && !(true) && fs_7) } else { (!(true) && fs_7) };
+                    fill_7 = false;
                     fill_10 = false;
                     fill_11 = if l > s { (!s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, l, |p: isize, esc: &mut u64| unsafe { l_t100(src, n, p, esc, upto(p, l)) })).is_some() && (xs_11 || (!(true) && fs_11))) } else { (xs_11 || (!(true) && fs_11)) };
                     xl_11 = false;

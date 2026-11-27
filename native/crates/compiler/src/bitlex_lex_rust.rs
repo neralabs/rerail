@@ -3536,6 +3536,12 @@ impl Gen<'_> {
         {
             return Some(Known::Yes);
         }
+        // `~X` where no way `X` may hold meets them.
+        if let Expr::Not(x) = e
+            && !at.meets(&self.bytes_at(x, 0, &mut HashMap::new()))
+        {
+            return Some(Known::Yes);
+        }
         test().map(Known::Test)
     }
 
