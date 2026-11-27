@@ -534,6 +534,24 @@ them.
    to a test over the file (`code_escape`), and the token loop then loses its form from the middle (0715). The
    generated tier 1 has 4 KB more product code than at step 49 (426 KB against 422 KB) and 1 KB fewer checks.
 
+51. **A number's fill runs over its own `.` and sign, so the number run keeps no note**: `number`'s fill
+   (`fill(num_start, ~w)`) stopped at a number's fraction `.` and exponent sign, so the number run noted where (step
+   50's one note). It now runs over them: `fill(num_start, ~(w | e_sign | frac_dot))`, the number's own terms. Over a
+   decimal number's bytes the fill then holds throughout, which each term's facts decide, and the run keeps no note
+   (`seen` and `fills` are never set). The lexer from the middle (0715) is kept.
+   - A fill the loop does not keep is read outside the regions where, at each region token's end, its stop holds
+     (`shift_before`'s `stops`): of the stop's exact bytes, as before, or for a `~X`, where no way `X` may hold meets
+     the bytes there. The new stop has no exact bytes, and without this the escape of a letter past ASCII touching a
+     number went to a test over the file (`code_escape`), which the token loop from the middle has no form of.
+   - An operator holds no number's bytes (`in punct number = empty`), as it holds none of `nb`: the new stop holds at
+     an operator's byte, but the generator could not tell it at an operator pair's last byte. A test build checks it.
+   - Tried and not kept: a stop of the bytes around a `.` and a sign (`prev`, `next`) is refused in the regions where
+     not gated by `code`, and costs 14 KB; a stop of `nb`, of fills the loop does not keep, sends the escape over the
+     file; a fill named apart from `number`, or one starting at `dot_at`, likewise.
+
+   The generated tier 1 has 8 KB more product code than at step 50 (434 KB against 426 KB), mostly windows and
+   their functions for the new stop over a token's bytes after its first, and 2 KB more checks.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

@@ -312,7 +312,10 @@ mask sfx_start  = w & (alpha | high) & prev(int_last)
 escape "a digit after a binary number" when w & digit & prev(int_last)
 escape "a word touching a real number" when n_last & ~di & next(w)
 escape "a number that ends in `_`" when (n_last | h_last | b_last) & underscore
-mask number     = fill(num_start, ~w) | nb
+# A number's bytes, and a name's touching it: from its first digit over word bytes and its own
+# fraction's `.` and exponent's sign. So a decimal number's bytes are all of it, and the token loop
+# keeps no note of where it stopped.
+mask number     = fill(num_start, ~(w | e_sign | frac_dot)) | nb
 # A name's letter past ASCII touching a number, or a name with one before an `@` (the lean
 # parser's name of such letters is never a label): the lean parser refuses them.
 escape "a name's letter past ASCII touching a number" when code & high & prev(number)
@@ -425,6 +428,7 @@ assume "a name holds no number's start: its first byte is a letter, the rest aft
 assume "a hex number is a number" in hex_literal number = ~empty
 assume "a binary number is a number" in bin_literal number = ~empty
 assume "an operator holds no number's bytes" in punct nb = empty
+assume "an operator holds no number's bytes" in punct number = empty
 assume "an operator's bytes are code" in punct code = ~empty
 token simple_identifier = start word_start run name_more
 token integer_literal = start int_at run nb

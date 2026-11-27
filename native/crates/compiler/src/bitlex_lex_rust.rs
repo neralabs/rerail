@@ -4726,8 +4726,10 @@ impl Gen<'_> {
                 if self.regional(&s0) || self.regional(&e0) {
                     return None;
                 }
+                // `e` holds at each of the bytes `yb`: of its exact bytes, or a `~X` where no way `X` may hold meets them.
                 let stops = |s: &Expr, e: &Expr, yb: &Bytes, memo: &mut ByteMemo| {
-                    !meets(&self.bytes_at(s, 0, memo), yb) && self.exact_bytes(e).is_some_and(|x| yb.within(&x))
+                    !meets(&self.bytes_at(s, 0, memo), yb)
+                        && (self.exact_bytes(e).is_some_and(|x| yb.within(&x)) || matches!(e, Expr::Not(x) if !meets(&self.bytes_at(x, 0, memo), yb)))
                 };
                 for end in ends {
                     // `s` (anywhere) does not start it there.
