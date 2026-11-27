@@ -4,16 +4,16 @@
 //!
 //! The machine's state (`stream::run`, the reference) is in SSA variables where every token
 //! uses it: the stream's cursors, the token's start, end and limit, the end of the token
-//! before, the node count, and the open and return stacks' depths. What few words touch (the
-//! supertype count, pending extras, wraps, dropped records, a shared arm's target) is in a
-//! stack slot (`Mem`): an SSA variable is carried through every block where paths meet. Its output is the node table, one row per node
-//! in preorder (kind, field, start, end, size), and the supertypes, one row each (node, kind).
+//! before, the node count, and the open and return stacks' depths. What few words touch (pending
+//! extras, wraps, dropped records, a shared arm's target) is in a stack slot (`Mem`): an SSA
+//! variable is carried through every block where paths meet. Its output is the node table, one row
+//! per node in preorder (kind, field and slot, start, end, size; decision 0698).
 //!
 //! The loops are the stream's, as the verifier requires: every cycle passes a `TOKEN`.
 //! `native_cpu_shape` refuses any other loop, and any call.
 //!
 //! Room is sized from the program, not checked per node: between two `TOKEN`s the words write at
-//! most `per_token` nodes, supertypes and returns (the longest path, `Bounds`), so a stream of
+//! most `per_token` nodes and returns (the longest path, `Bounds`), so a stream of
 //! `n` starts needs `per_token * (n + 2)`.
 
 use crate::Error;
@@ -53,11 +53,9 @@ pub struct Ctx {
     totals: *const u64,
     /// The working rows, 12 bytes a node (`native_cpu_tape`): key, start, end.
     rows: *mut u8,
-    super_node: *mut u32,
-    super_kind: *mut u32,
     open: *mut u32,
     returns: *mut u32,
-    /// Written at `ACCEPT`: the node count, the supertype count.
+    /// Written at `ACCEPT`: the node count, the image's length.
     counts: *mut u64,
     /// The bytes from one of a mask's words to the next.
     lasts_stride: u64,
@@ -84,10 +82,9 @@ pub struct Ctx {
     output_stride: u64,
     totals_stride: u64,
     totals_mask: u64,
-    /// The tape's room: its node, supertype and return slots (`Tape`'s lengths). A token word
-    /// stops the run (`OVERFLOW`) when the path it starts could pass them.
+    /// The tape's room: its node and return slots (`Tape`'s lengths). A token word stops the run
+    /// (`OVERFLOW`) when the path it starts could pass them.
     room_nodes: u64,
-    room_supers: u64,
     room_pushes: u64,
     /// With the calls open counted by the machine's stack (`calls_on_stack`): the stack
     /// pointer where the run's first rule is called, the lowest it may go (`STACK_BYTES` below
@@ -144,33 +141,38 @@ const LASTS: i32 = 32;
 const CODES: i32 = 40;
 const TOTALS: i32 = 48;
 const ROWS: i32 = 56;
-const SUPER_NODE: i32 = 64;
-const SUPER_KIND: i32 = 72;
-const OPEN: i32 = 80;
-const RETURNS: i32 = 88;
-const COUNTS: i32 = 96;
-const LASTS_STRIDE: i32 = 104;
-const OUTPUTS: i32 = 112;
-const FRAME_BASE: i32 = 120;
-const FRAME_LAST: i32 = 128;
-const FRAME_LAST_BASE: i32 = 136;
-const HEAD: i32 = 144;
-const LINK: i32 = 152;
-const PLACE: i32 = 160;
-const OUT_ROWS: i32 = 168;
-const OUTPUT_STRIDE: i32 = 176;
-const TOTALS_STRIDE: i32 = 184;
-const TOTALS_MASK: i32 = 192;
-const ROOM_NODES: i32 = 200;
-const ROOM_SUPERS: i32 = 208;
-const ROOM_PUSHES: i32 = 216;
-const STACK_BASE: i32 = 224;
-const STACK_LIMIT: i32 = 232;
-const FRAME_SHIFT: i32 = 240;
-const STATE: i32 = 248;
+const OPEN: i32 = 64;
+const RETURNS: i32 = 72;
+const COUNTS: i32 = 80;
+const LASTS_STRIDE: i32 = 88;
+const OUTPUTS: i32 = 96;
+const FRAME_BASE: i32 = 104;
+const FRAME_LAST: i32 = 112;
+const FRAME_LAST_BASE: i32 = 120;
+const HEAD: i32 = 128;
+const LINK: i32 = 136;
+const PLACE: i32 = 144;
+const OUT_ROWS: i32 = 152;
+const OUTPUT_STRIDE: i32 = 160;
+const TOTALS_STRIDE: i32 = 168;
+const TOTALS_MASK: i32 = 176;
+const ROOM_NODES: i32 = 184;
+const ROOM_PUSHES: i32 = 192;
+const STACK_BASE: i32 = 200;
+const STACK_LIMIT: i32 = 208;
+const FRAME_SHIFT: i32 = 216;
+const STATE: i32 = 224;
 // The offsets are a 64-bit target's: the JIT that reads them runs on none other (wasm32 has none).
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::offset_of!(Ctx, out_rows) == OUT_ROWS as usize && std::mem::offset_of!(Ctx, stack_base) == STACK_BASE as usize && std::mem::offset_of!(Ctx, state) == STATE as usize);
+const _: () = assert!(
+    std::mem::offset_of!(Ctx, rows) == ROWS as usize
+        && std::mem::offset_of!(Ctx, counts) == COUNTS as usize
+        && std::mem::offset_of!(Ctx, out_rows) == OUT_ROWS as usize
+        && std::mem::offset_of!(Ctx, room_pushes) == ROOM_PUSHES as usize
+        && std::mem::offset_of!(Ctx, stack_base) == STACK_BASE as usize
+        && std::mem::offset_of!(Ctx, frame_shift) == FRAME_SHIFT as usize
+        && std::mem::offset_of!(Ctx, state) == STATE as usize
+);
 
 // The working rows (`native_cpu_tape`): a node's key, start and end, 12 bytes. The tape's columns
 // are apart, at the compiled widths.
@@ -296,8 +298,10 @@ pub struct CompiledStream {
     /// Tier 2's working widths (`WIDTHS`: its sizes'), and the language's tag.
     pub widths: rerail_tape_format::Widths,
     tag: u8,
-    /// The supertype classes the codes carry (`supertype_classes`).
+    /// The supertype classes the codes carry (`supertype_classes`), and a node's by its slot and kind
+    /// (`Structure::super_classes`).
     classes: Vec<u16>,
+    super_classes: Vec<(u16, u16, Vec<u16>)>,
     /// The kinds that are extras (a code's flag).
     extras: Vec<u16>,
     /// The program has context beside each return (`has_context`): two return slots a call.
@@ -517,8 +521,9 @@ enum EndAt {
 enum WordFn {
     /// `by_word`: a keyword's leaf, its kind its token's word's (`WORD_KIND`).
     Leaf { deferred: bool, extra: bool, end: EndAt, by_word: bool },
-    Open,
-    Close { this: bool, end: EndAt },
+    /// `attached`: at the end of the record before the token (`OPEN m=1`).
+    Open { attached: bool },
+    Close { this: bool, end: EndAt, deep: bool },
     Wrap,
     /// `RETAG m=1`: the node the last wrap moved.
     RetagMoved { remembered: bool },
@@ -527,7 +532,7 @@ enum WordFn {
     /// `RETAG`: the innermost open node.
     Here,
     /// A direct format 16 run's (`Table::direct`): a node's word, its supertypes' key bits; a leaf's, its end.
-    Open16 { classes: u32 },
+    Open16 { classes: u32, attached: bool },
     Leaf16 { end: EndAt, by_word: bool, classes: u32 },
     Close16 { this: bool, end: EndAt },
     /// `MERGE m=1`.
@@ -1728,13 +1733,13 @@ fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::progra
     f.block_params(done)[0]
 }
 
-/// Whether the token marks of one order hold (`program::patterns_hold`), from entry `first` of
-/// `marks`: each entry's `token_pattern`, none of the `unless` ones and, where there are others,
-/// one of them. 1 or 0.
-fn token_patterns(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, marks: &[crate::program::TokenMark], first: usize, extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, heads: &mut Vec<(Block, Step)>) -> Value {
-    let order = marks[first].order;
+/// Whether the token marks of one order hold (`program::patterns_hold`), from the first of
+/// `marks` (the program's from that order's first entry): each entry's `token_pattern`, none of
+/// the `unless` ones and, where there are others, one of them. 1 or 0.
+fn token_patterns(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, marks: &[crate::program::TokenMark], extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, heads: &mut Vec<(Block, Step)>) -> Value {
+    let order = marks[0].order;
     let (mut none_of, mut one_of): (Option<Value>, Option<Value>) = (None, None);
-    for m in marks[first..].iter().take_while(|m| m.order == order) {
+    for m in marks.iter().take_while(|m| m.order == order) {
         let v = token_pattern(f, e, m, extra_bit, lazy, code, heads);
         if m.unless {
             none_of = Some(none_of.map_or(v, |a| f.ins().bor(a, v)));
@@ -2245,8 +2250,7 @@ impl Table<'_> {
         f.switch_to_block(again);
         f.set_cold_block(again);
         let (desc, numbers) = ((e.ctx)(f, WRITER), (e.ctx)(f, NUMBERS));
-        let (snode, skind, supers) = ((e.ctx)(f, SUPER_NODE), (e.ctx)(f, SUPER_KIND), (e.get)(f, Mem::Supers));
-        call_own(f, s.retag.0, &s.retag.1, &[desc, numbers, rows, snode, skind, supers, at]);
+        call_own(f, s.retag.0, &s.retag.1, &[desc, numbers, rows, at]);
         f.ins().jump(done, &[]);
         f.switch_to_block(after);
         self.uncode(f, e, at);
@@ -2307,9 +2311,8 @@ impl Table<'_> {
         NodeCol::of(rows, AT_START).put_row(f, root_row, first);
         f.ins().jump(on, &[]);
         f.switch_to_block(on);
-        let (snode, skind, supers) = ((e.ctx)(f, SUPER_NODE), (e.ctx)(f, SUPER_KIND), (e.get)(f, Mem::Supers));
         let keep = f.ins().iconst(types::I64, i64::from(keep));
-        call_own(f, s.pass.0, &s.pass.1, &[desc, rows, size_c, numbers, snode, skind, supers, from, to, keep]);
+        call_own(f, s.pass.0, &s.pass.1, &[desc, rows, size_c, numbers, from, to, keep]);
     }
 
     /// An edit of node `node`: where it is before the commit point, the commit point moved back to it; an edit of a
@@ -2378,11 +2381,12 @@ fn leaf_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: V
 /// its key `kf` (its kind, its field above it) and its supertypes' bits, then `w_open` at the token's start (and open
 /// on the stack of open nodes) or, a leaf's (`end`), `w_leaf` with the token's bytes; then `w_commit`. No row. A key
 /// with no number is the ops' failure (`fail::NUMBER`); an op's failure is the writer's, which the host reads.
-fn node16_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kf: Value, classes: u32, end: Option<EndAt>) {
+/// `attached`: a node's start at the end of the record before the token (`OPEN m=1`).
+fn node16_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kf: Value, classes: u32, end: Option<EndAt>, attached: bool) {
     let s = &t.fns.sixteen;
     let zero = f.ins().iconst(types::I64, 0);
     (e.set)(f, Mem::Pending, zero);
-    let (nodes, start) = ((e.get)(f, Mem::Nodes), (e.get)(f, Mem::Start));
+    let (nodes, start) = ((e.get)(f, Mem::Nodes), (e.get)(f, if attached { Mem::LastEnd } else { Mem::Start }));
     let kind = f.ins().band_imm(kf, 0x3ff);
     let field = f.ins().ushr_imm(kf, 16);
     let field = f.ins().band_imm(field, 0x3f);
@@ -2435,10 +2439,11 @@ fn close16_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, this
 }
 
 /// `OPEN`: its row (its key, its field above its kind or none; its start), its offset; open.
-fn open_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: Value, wrapping: bool) {
+/// `attached` (`OPEN m=1`): its start the end of the record before the token.
+fn open_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: Value, wrapping: bool, attached: bool) {
     let zero = f.ins().iconst(types::I64, 0);
     (e.set)(f, Mem::Pending, zero);
-    let (nodes, start, open) = ((e.get)(f, Mem::Nodes), (e.get)(f, Mem::Start), (e.get)(f, Mem::Open));
+    let (nodes, start, open) = ((e.get)(f, Mem::Nodes), (e.get)(f, if attached { Mem::LastEnd } else { Mem::Start }), (e.get)(f, Mem::Open));
     let rows = (e.ctx)(f, ROWS);
     let row = NodeCol::row(f, rows, nodes);
     f.ins().istore32(MemFlags::trusted(), kind, row, AT_KIND);
@@ -2463,7 +2468,7 @@ fn open_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: V
 /// the one before the pending extras), size and tail; the pending extras its parent's (they
 /// follow its subtree); with wraps, it is the last node made at its parent's level. A node
 /// closed at the top level: the nodes before it are final, their codes committed.
-fn close_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, this: bool, end_at: EndAt, wrapping: bool) {
+fn close_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, this: bool, deep: bool, end_at: EndAt, wrapping: bool) {
     let open = (e.get)(f, Mem::Open);
     let none = f.ins().icmp_imm(IntCC::Equal, open, 0);
     (e.guard)(f, none);
@@ -2471,6 +2476,9 @@ fn close_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, this: 
     (e.set)(f, Mem::Open, open);
     let open_c = (e.ctx)(f, OPEN);
     let at = slot_get(f, open_c, open);
+    if deep {
+        settle_deep(f, e, t);
+    }
     let (nodes, pending) = ((e.get)(f, Mem::Nodes), (e.get)(f, Mem::Pending));
     let end = if this {
         token_end_at(f, e, end_at)
@@ -2497,6 +2505,57 @@ fn close_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, this: 
     f.switch_to_block(done);
 }
 
+/// `CLOSE m=2` (decision 0698): the leading extras pending, each at least as deep as the level's
+/// indent, settled: the node closing keeps them (`Mem::Keep` the last one's end), as the
+/// interpreter's. The count is `settle_rows`'s.
+fn settle_deep(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>) {
+    let (nodes, pending, indent, keep) = ((e.get)(f, Mem::Nodes), (e.get)(f, Mem::Pending), (e.get)(f, Mem::Indent), (e.get)(f, Mem::Keep));
+    let first = f.ins().isub(nodes, pending);
+    let (rows, bytes) = ((e.ctx)(f, ROWS), (e.ctx)(f, BYTES));
+    let (id, sig, _) = t.fns.settle.as_ref().expect("a program with an indented level has its settle");
+    let k = call_own(f, *id, sig, &[rows, bytes, first, pending, indent])[0];
+    // The last settled one's end; with none, the row before the pending ones (the open node's
+    // at least), read and not taken.
+    let any = f.ins().icmp_imm(IntCC::NotEqual, k, 0);
+    let r = f.ins().iadd(first, k);
+    let r = f.ins().iadd_imm(r, -1);
+    let row = NodeCol::row(f, rows, r);
+    let end = f.ins().uload32(MemFlags::trusted(), row, AT_END);
+    let keep = f.ins().select(any, end, keep);
+    (e.set)(f, Mem::Keep, keep);
+    let left = f.ins().isub(pending, k);
+    (e.set)(f, Mem::Pending, left);
+}
+
+/// `settle_deep`'s count, a function of its own (a loop has a head, which a word's body has
+/// not): of the `pending` rows from `first`, how many lead with a column at least `indent`.
+fn settle_rows(f: &mut FunctionBuilder<'_>, p: &[Value], heads: &mut Vec<(Block, Step)>) {
+    let (rows, bytes, first, pending, indent) = (p[0], p[1], p[2], p[3], p[4]);
+    let (head, test, next, out) = (f.create_block(), f.create_block(), f.create_block(), f.create_block());
+    f.append_block_param(head, types::I64);
+    f.append_block_param(out, types::I64);
+    let zero = f.ins().iconst(types::I64, 0);
+    f.ins().jump(head, &[BlockArg::from(zero)]);
+    f.switch_to_block(head);
+    heads.push((head, Step::Node));
+    let k = f.block_params(head)[0];
+    let all = f.ins().icmp(IntCC::Equal, k, pending);
+    f.ins().brif(all, out, &[BlockArg::from(k)], test, &[]);
+    f.switch_to_block(test);
+    let r = f.ins().iadd(first, k);
+    let row = NodeCol::row(f, rows, r);
+    let s = f.ins().uload32(MemFlags::trusted(), row, AT_START);
+    let col = column_of(f, bytes, s, heads);
+    let deep = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, col, indent);
+    f.ins().brif(deep, next, &[], out, &[BlockArg::from(k)]);
+    f.switch_to_block(next);
+    let k1 = f.ins().iadd_imm(k, 1);
+    f.ins().jump(head, &[BlockArg::from(k1)]);
+    f.switch_to_block(out);
+    let k = f.block_params(out)[0];
+    f.ins().return_(&[k]);
+}
+
 /// `WRAP`: a node before the last node made at the innermost open node's level, its field that
 /// one's; open around it. That node and the rest of the table (the pending extras) move up a
 /// cell: one row and nothing else where it is a leaf no supertype names, else `shift`, then
@@ -2513,24 +2572,16 @@ fn wrap_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: V
     (e.guard)(f, no_last);
     let r = f.ins().iadd_imm(last, -1);
     t.uncode(f, e, r);
-    let (nodes, supers) = ((e.get)(f, Mem::Nodes), (e.get)(f, Mem::Supers));
+    let nodes = (e.get)(f, Mem::Nodes);
     let n1 = f.ins().iadd_imm(nodes, 1);
     let rows = (e.ctx)(f, ROWS);
     let head = if t.inner { (e.ctx)(f, HEAD) } else { zero };
-    let snode = (e.ctx)(f, SUPER_NODE);
     let size_c = (e.ctx)(f, SIZE_C);
-    // One row: the leaf at the end, no supertype on it.
+    // One row: the leaf at the end.
     let tail = f.ins().isub(nodes, r);
     let one = f.ins().icmp_imm(IntCC::Equal, tail, 1);
-    let any = f.ins().icmp_imm(IntCC::NotEqual, supers, 0);
-    let s1 = f.ins().iadd_imm(supers, -1);
-    let s1 = f.ins().select(any, s1, zero);
-    let ls = slot_get(f, snode, s1);
-    let named = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, ls, r);
-    let named = f.ins().band(any, named);
     let (swap, long, placed) = (f.create_block(), f.create_block(), f.create_block());
-    let plain = f.ins().band_not(one, named);
-    f.ins().brif(plain, swap, &[], long, &[]);
+    f.ins().brif(one, swap, &[], long, &[]);
     f.switch_to_block(swap);
     let (src, dst) = (NodeCol::row(f, rows, r), NodeCol::row(f, rows, nodes));
     let w = row_words(f, src);
@@ -2545,7 +2596,7 @@ fn wrap_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, kind: V
     f.switch_to_block(long);
     f.set_cold_block(long);
     let (id, sig, _) = t.fns.shift.as_ref().expect("a program that wraps has its shift");
-    call_own(f, *id, sig, &[rows, head, snode, r, nodes, supers, size_c]);
+    call_own(f, *id, sig, &[rows, head, r, nodes, size_c]);
     f.ins().jump(placed, &[]);
     f.switch_to_block(placed);
     // The wrap at r (its start the wrapped node's: r's offset holds), the wrapped node after it.
@@ -2578,19 +2629,17 @@ fn drop_from(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, from: V
     let rows = (e.ctx)(f, ROWS);
     let (before, to, stack) = ((e.ctx)(f, FRAME_BASE), (e.ctx)(f, LINK), (e.ctx)(f, PLACE));
     let head = if t.inner { (e.ctx)(f, HEAD) } else { zero };
-    let (snode, skind) = ((e.ctx)(f, SUPER_NODE), (e.ctx)(f, SUPER_KIND));
     let size_c = (e.ctx)(f, SIZE_C);
-    let (nodes, supers, moved) = ((e.get)(f, Mem::Nodes), (e.get)(f, Mem::Supers), (e.get)(f, Mem::Moved));
+    let (nodes, moved) = ((e.get)(f, Mem::Nodes), (e.get)(f, Mem::Moved));
     // The innermost open node: a dropped row's parent where no row of the range holds it.
     let open = (e.get)(f, Mem::Open);
     let o1 = f.ins().iadd_imm(open, -1);
     let open_c = (e.ctx)(f, OPEN);
     let outer = slot_get(f, open_c, o1);
     let (id, sig, _) = t.fns.drop.as_ref().expect("a program that drops has its drop");
-    let r = call_own(f, *id, sig, &[rows, before, to, head, snode, skind, from, nodes, supers, moved, size_c, stack, outer]);
+    let r = call_own(f, *id, sig, &[rows, before, to, head, from, nodes, moved, size_c, stack, outer]);
     (e.set)(f, Mem::Nodes, r[0]);
-    (e.set)(f, Mem::Supers, r[1]);
-    (e.set)(f, Mem::Moved, r[2]);
+    (e.set)(f, Mem::Moved, r[1]);
 }
 
 /// `RETAG m=2`, `NODE_FIELD m=2`: the node made last at the innermost open node's level
@@ -2609,13 +2658,12 @@ fn made_word(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, t: Table<'_>, x: Valu
         t.retag(f, e, rows, r, x);
     } else {
         let col = NodeCol::of(rows, AT_FIELD);
-        // A call's field (`On::MadeUnset`): the node's own, where it has one.
-        let x = if unset {
-            let had = col.get(f, r);
-            f.ins().select(had, had, x)
-        } else {
-            x
-        };
+        // Its slot kept (`SLOT_SHIFT`). A call's field (`On::MadeUnset`): the node's own, where it has one.
+        let had = col.get(f, r);
+        let own = f.ins().band_imm(had, crate::stream_analysis::FIELD_BITS);
+        let slot = f.ins().band_imm(had, !crate::stream_analysis::FIELD_BITS);
+        let x = if unset { f.ins().select(own, own, x) } else { x };
+        let x = f.ins().bor(x, slot);
         col.put(f, r, x);
     }
     if dead {
@@ -3252,7 +3300,12 @@ fn split_enter(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, sp: &SplitParts, bw
         let (enter, next) = (f.create_block(), f.create_block());
         f.ins().brif(opens, enter, &[], next, &[]);
         f.switch_to_block(enter);
-        let s1 = f.ins().iadd_imm(s, 1);
+        // Past a prefix (`open_last`): the first piece runs through the opener, the parts after it.
+        let o = match rd.open_last {
+            Some(ol) => first_bit_from(f, e, bw, ol, s, heads).0,
+            None => s,
+        };
+        let s1 = f.ins().iadd_imm(o, 1);
         (e.set)(f, Mem::PartAt, s1);
         let kv = f.ins().iconst(types::I64, k as i64);
         (e.set)(f, Mem::PartRd, kv);
@@ -3412,7 +3465,7 @@ fn recover_statement(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, ctx: Value, t
     let above = f.ins().icmp_imm(IntCC::UnsignedGreaterThan, open, 1);
     f.ins().brif(above, close, &[], closed, &[]);
     f.switch_to_block(close);
-    close_word(f, e, t, false, EndAt::Field, r.wrapping);
+    close_word(f, e, t, false, false, EndAt::Field, r.wrapping);
     f.ins().jump(head, &[]);
     f.switch_to_block(closed);
     // The resume point.
@@ -3532,7 +3585,7 @@ fn take_token(f: &mut FunctionBuilder<'_>, p: &[Value], any_mark: Option<usize>,
     let ctx = p[0];
     let flags = MemFlags::trusted();
     let load = |f: &mut FunctionBuilder<'_>, at: i32| f.ins().load(types::I64, flags, ctx, at);
-    let pops = t.bound.pop_nodes > 0 || t.bound.pop_supers > 0;
+    let pops = t.bound.pop_nodes > 0;
     let open_calls = if !t.on_stack { p[1] } else if pops { calls_open_by_stack(f, ctx) } else { f.ins().iconst(types::I64, 0) };
     // Each token from here: an extra taken (`TOKEN_EXTRAS`) comes back for the next.
     let top = f.create_block();
@@ -3543,9 +3596,9 @@ fn take_token(f: &mut FunctionBuilder<'_>, p: &[Value], any_mark: Option<usize>,
     // None where the tape is the bound's from the start (`Bounds::unchecked`).
     let (mut counts, mut rooms, mut most) = (vec![], vec![], vec![]);
     if !t.unchecked {
-        counts = vec![field_get(f, ctx, Mem::Nodes), field_get(f, ctx, Mem::Supers)];
-        rooms = vec![load(f, ROOM_NODES), load(f, ROOM_SUPERS)];
-        most = vec![(t.bound.nodes, t.bound.pop_nodes), (t.bound.supers, t.bound.pop_supers)];
+        counts = vec![field_get(f, ctx, Mem::Nodes)];
+        rooms = vec![load(f, ROOM_NODES)];
+        most = vec![(t.bound.nodes, t.bound.pop_nodes)];
     }
     if t.unchecked {
         // The block before is filled before the cold one is entered.
@@ -3766,6 +3819,8 @@ type OwnFn = (cranelift_module::FuncId, cranelift_codegen::ir::Signature, cranel
 struct TableFns {
     shift: Option<OwnFn>,
     drop: Option<OwnFn>,
+    /// `CLOSE m=2`'s count (`settle_rows`), where an indented level closes.
+    settle: Option<OwnFn>,
     /// The format 16 writer's ops, defined in the module, and the passes that call them (decision 0434 §6, R17).
     sixteen: Sixteen,
 }
@@ -3782,11 +3837,12 @@ impl TableFns {
     /// `near`: the module's code in one arena (`Cut::near`), so the writer's ops call each other directly.
     fn make(module: &mut JITModule, words: &[crate::native_ir::StructuralBlock], x: crate::native_cpu_tape::Image<'_>, near: bool) -> Result<Self, Error> {
         let w = x.widths;
-        let inner = words.iter().any(|b| matches!(b.operation, Op::NodeField { on: On::Inner, .. } | Op::Reread { .. }));
+        let inner = words.iter().any(|b| matches!(b.operation, Op::NodeField { on: On::Inner | On::OpenFirst, .. } | Op::Reread { .. }));
         let wraps = words.iter().any(|b| matches!(b.operation, Op::Wrap { .. }));
         let drops = words.iter().any(|b| matches!(b.operation, Op::Reread { .. } | Op::Retag { kind: DEAD, on: On::Made }));
-        let shift = if wraps { Some(outline(module, "tempo_stream_shift", 7, 0, false, &[], |f, p, heads| shift_rows(f, p, inner, w, heads))?) } else { None };
-        let drop = if drops { Some(outline(module, "tempo_stream_drop", 13, 3, false, &[], |f, p, heads| drop_rows(f, p, inner, w, heads))?) } else { None };
+        let shift = if wraps { Some(outline(module, "tempo_stream_shift", 5, 0, false, &[], |f, p, heads| shift_rows(f, p, inner, w, heads))?) } else { None };
+        let drop = if drops { Some(outline(module, "tempo_stream_drop", 10, 2, false, &[], |f, p, heads| drop_rows(f, p, inner, w, heads))?) } else { None };
+        let settle = if words.iter().any(|b| matches!(b.operation, Op::Close { deep: true, .. })) { Some(outline(module, "tempo_stream_settle", 5, 1, false, &[], settle_rows)?) } else { None };
         let ids = rerail_clif::writer::define_ops(module, cranelift_module::Linkage::Local, near).map_err(|e| {
             if std::env::var_os("RERAIL_DEBUG_STREAM").is_some() {
                 eprintln!("the writer's ops: {e}");
@@ -3795,20 +3851,21 @@ impl TableFns {
         })?;
         let ops = crate::native_cpu_tape::Ops::of(&ids);
         let names = ops.names();
-        let pass = outline(module, "tempo_tape_pass", 10, 0, false, &names, |f, p, heads| crate::native_cpu_tape::pass(f, p, x.classes, w.size, &ops, heads))?;
-        let retag = outline(module, "tempo_tape_retag", 7, 0, false, &names, |f, p, heads| crate::native_cpu_tape::retag(f, p, x.classes, &ops, heads))?;
-        Ok(TableFns { shift, drop, sixteen: Sixteen { ops, pass, retag } })
+        let pass = outline(module, "tempo_tape_pass", 7, 0, false, &names, |f, p, heads| crate::native_cpu_tape::pass(f, p, w.size, &ops, heads))?;
+        let retag = outline(module, "tempo_tape_retag", 4, 0, false, &names, |f, p, heads| crate::native_cpu_tape::retag(f, p, &ops, heads))?;
+        let _ = x;
+        Ok(TableFns { shift, drop, settle, sixteen: Sixteen { ops, pass, retag } })
     }
 
     /// The functions' names: the node words' functions call them.
     fn names(&self) -> Vec<cranelift_codegen::ir::UserExternalName> {
-        let mut names: Vec<_> = self.shift.iter().chain(&self.drop).chain([&self.sixteen.pass, &self.sixteen.retag]).map(|f| cranelift_codegen::ir::UserExternalName::new(0, f.0.as_u32())).collect();
+        let mut names: Vec<_> = self.shift.iter().chain(&self.drop).chain(&self.settle).chain([&self.sixteen.pass, &self.sixteen.retag]).map(|f| cranelift_codegen::ir::UserExternalName::new(0, f.0.as_u32())).collect();
         names.extend(self.sixteen.ops.names());
         names
     }
 
     fn all(self) -> impl Iterator<Item = OwnFn> {
-        self.shift.into_iter().chain(self.drop).chain([self.sixteen.pass, self.sixteen.retag])
+        self.shift.into_iter().chain(self.drop).chain(self.settle).chain([self.sixteen.pass, self.sixteen.retag])
     }
 }
 
@@ -3822,22 +3879,20 @@ fn put_row_words(f: &mut FunctionBuilder<'_>, row: Value, w: [Value; 2]) {
     f.ins().istore32(MemFlags::trusted(), w[1], row, 8);
 }
 
-/// `(rows, head, snode, r, n, supers, size)`: a wrap at row `r` of a table of `n`: rows
-/// `r..n` up a row, latest first, with their size cells; `head` (which rows are wraps)
-/// moves with them. The supertypes' nodes from `r` on, the last ones, one more. A step a row
-/// (`Step::Node`). The caller sets the blocks from `r` again.
+/// `(rows, head, r, n, size)`: a wrap at row `r` of a table of `n`: rows `r..n` up a row,
+/// latest first, with their size cells; `head` (which rows are wraps) moves with them.
+/// A step a row (`Step::Node`).
 fn shift_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_tape_format::Widths, heads: &mut Vec<(Block, Step)>) {
-    let (rows, head, snode, r, n, supers, size_c) = (p[0], p[1], p[2], p[3], p[4], p[5], p[6]);
-    let (step, body, sups, done) = (f.create_block(), f.create_block(), f.create_block(), f.create_block());
+    let (rows, head, r, n, size_c) = (p[0], p[1], p[2], p[3], p[4]);
+    let (step, body, done) = (f.create_block(), f.create_block(), f.create_block());
     f.append_block_param(step, types::I64);
-    f.append_block_param(sups, types::I64);
-    heads.extend([(step, Step::Node), (sups, Step::Node)]);
+    heads.push((step, Step::Node));
     f.ins().jump(step, &[BlockArg::from(n)]);
     // step(i): row i - 1 to row i.
     f.switch_to_block(step);
     let i = f.block_params(step)[0];
     let at_r = f.ins().icmp(IntCC::Equal, i, r);
-    f.ins().brif(at_r, sups, &[BlockArg::from(supers)], body, &[]);
+    f.ins().brif(at_r, done, &[], body, &[]);
     f.switch_to_block(body);
     let from = f.ins().iadd_imm(i, -1);
     let (src, dst) = (NodeCol::row(f, rows, from), NodeCol::row(f, rows, i));
@@ -3850,47 +3905,30 @@ fn shift_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_t
         slot_put(f, head, i, h);
     }
     f.ins().jump(step, &[BlockArg::from(from)]);
-    // sups(k): the supertype k - 1, while its node is from r on.
-    f.switch_to_block(sups);
-    let k = f.block_params(sups)[0];
-    let (look, bump) = (f.create_block(), f.create_block());
-    f.ins().brif(k, look, &[], done, &[]);
-    f.switch_to_block(look);
-    let k1 = f.ins().iadd_imm(k, -1);
-    let s = slot_get(f, snode, k1);
-    let moved = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, s, r);
-    f.ins().brif(moved, bump, &[], done, &[]);
-    f.switch_to_block(bump);
-    let s1 = f.ins().iadd_imm(s, 1);
-    slot_put(f, snode, k1, s1);
-    f.ins().jump(sups, &[BlockArg::from(k1)]);
     f.switch_to_block(done);
     f.ins().return_(&[]);
 }
 
-/// `(rows, before, to, head, snode, skind, from, n, supers, moved, size, stack, outer)`: the
+/// `(rows, before, to, head, from, n, moved, size, stack, outer)`: the
 /// dropped rows (`DEAD`) of rows `from..n` taken out, the rest moved down. First each row's
 /// count of dropped before it (`before`); then each kept row to its place, its size less the
 /// dropped in its range (`to`: a kept row's place, a dropped one's parent's). A dropped row's
 /// parent is the innermost of the rows before it whose range holds it: a stack of them
 /// (`stack`, each its row and its range's end), or else `outer`, the innermost open node; it is
-/// marked (`DROPPED_IN`). Then the
-/// supertypes of the tail's nodes on to their rows, a dropped node's gone. Gives back the rows, the supertypes and
-/// the node the last wrap moved at its place. A step a row. The format 16 writer's pass reads only the sizes.
+/// marked (`DROPPED_IN`). Gives back the rows and the node the last wrap moved at its place. A step a row. The
+/// format 16 writer's pass reads only the sizes.
 fn drop_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_tape_format::Widths, heads: &mut Vec<(Block, Step)>) {
-    let (rows, before, to, head, snode, skind, from, n, supers, moved, size_c, stack, outer) = (p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12]);
+    let (rows, before, to, head, from, n, moved, size_c, stack, outer) = (p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9]);
     let zero = f.ins().iconst(types::I64, 0);
-    let (count, cbody, place, pbody, pop, popped, kept_row, back, sback, sstep, sbody, sput, done) = (
-        f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(),
-        f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(),
-    );
-    // count(i, d); place(i, depth); pop(depth); back(k); sstep(s, kept); done(kept).
-    for (x, k) in [(count, 2), (place, 2), (pop, 1), (popped, 1), (back, 1), (sback, 1), (sstep, 2), (done, 1)] {
+    let (count, cbody, place, pbody, pop, popped, kept_row, done) =
+        (f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block());
+    // count(i, d); place(i, depth); pop(depth).
+    for (x, k) in [(count, 2), (place, 2), (pop, 1), (popped, 1)] {
         for _ in 0..k {
             f.append_block_param(x, types::I64);
         }
     }
-    heads.extend([(count, Step::Node), (place, Step::Node), (pop, Step::Node), (back, Step::Node), (sstep, Step::Node)]);
+    heads.extend([(count, Step::Node), (place, Step::Node), (pop, Step::Node)]);
     f.ins().jump(count, &[BlockArg::from(from), BlockArg::from(zero)]);
     f.switch_to_block(count);
     let (i, d) = (f.block_params(count)[0], f.block_params(count)[1]);
@@ -3908,7 +3946,7 @@ fn drop_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_ta
     f.switch_to_block(place);
     let (i, depth) = (f.block_params(place)[0], f.block_params(place)[1]);
     let end = f.ins().icmp(IntCC::Equal, i, n);
-    f.ins().brif(end, back, &[BlockArg::from(supers)], pbody, &[]);
+    f.ins().brif(end, done, &[], pbody, &[]);
     f.switch_to_block(pbody);
     f.ins().jump(pop, &[BlockArg::from(depth)]);
     // pop(depth): the rows whose ranges end at or before i, off the stack.
@@ -3974,40 +4012,7 @@ fn drop_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_ta
         slot_put(f, head, j, h);
     }
     f.ins().jump(place, &[BlockArg::from(i1), BlockArg::from(depth1)]);
-    // back(k): the first supertype of a node from `from` on.
-    f.switch_to_block(back);
-    let k = f.block_params(back)[0];
-    let look = f.create_block();
-    f.ins().brif(k, look, &[], sback, &[BlockArg::from(k)]);
-    f.switch_to_block(look);
-    let k1 = f.ins().iadd_imm(k, -1);
-    let s = slot_get(f, snode, k1);
-    let tail = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, s, from);
-    f.ins().brif(tail, back, &[BlockArg::from(k1)], sback, &[BlockArg::from(k)]);
-    f.switch_to_block(sback);
-    let k = f.block_params(sback)[0];
-    f.ins().jump(sstep, &[BlockArg::from(k), BlockArg::from(k)]);
-    // sstep(s, kept).
-    f.switch_to_block(sstep);
-    let (s, kept) = (f.block_params(sstep)[0], f.block_params(sstep)[1]);
-    let end = f.ins().icmp(IntCC::Equal, s, supers);
-    f.ins().brif(end, done, &[BlockArg::from(kept)], sbody, &[]);
-    f.switch_to_block(sbody);
-    let at = slot_get(f, snode, s);
-    let a1 = f.ins().iadd_imm(at, 1);
-    let (b0, b1) = (slot_get(f, before, at), slot_get(f, before, a1));
-    let s1 = f.ins().iadd_imm(s, 1);
-    let lost = f.ins().icmp(IntCC::NotEqual, b0, b1);
-    f.ins().brif(lost, sstep, &[BlockArg::from(s1), BlockArg::from(kept)], sput, &[]);
-    f.switch_to_block(sput);
-    let place_at = slot_get(f, to, at);
-    slot_put(f, snode, kept, place_at);
-    let sk = slot_get(f, skind, s);
-    slot_put(f, skind, kept, sk);
-    let kept1 = f.ins().iadd_imm(kept, 1);
-    f.ins().jump(sstep, &[BlockArg::from(s1), BlockArg::from(kept1)]);
     f.switch_to_block(done);
-    let kept = f.block_params(done)[0];
     let dn = slot_get(f, before, n);
     let nodes = f.ins().isub(n, dn);
     let lo = f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, moved, from);
@@ -4016,7 +4021,7 @@ fn drop_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_ta
     let safe = f.ins().select(inside, moved, from);
     let m = slot_get(f, to, safe);
     let moved = f.ins().select(inside, m, moved);
-    f.ins().return_(&[nodes, kept, moved]);
+    f.ins().return_(&[nodes, moved]);
 }
 
 
@@ -4196,7 +4201,7 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
     let mut fctx = FunctionBuilderContext::new();
     // The node words' rare loops, outlined (`TableFns`).
     let classes = supertype_classes(native)?;
-    let image = crate::native_cpu_tape::Image { widths: widths_tag.0, classes: &classes };
+    let image = crate::native_cpu_tape::Image { widths: widths_tag.0, classes: &classes, table: &native.super_classes };
     // The module is one arena (above), so the writer's ops call each other directly.
     let table_fns = TableFns::make(&mut module, &native.structural, image, true)?;
     // A region `TOKEN` splits (decision 0323, lowering B).
@@ -4225,7 +4230,7 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
         if !matches!(words.get(restart).map(|w| w.operation), Some(Op::Token { .. })) || !flagged && phase_of[restart] != crate::stream::TAKEN {
             return Err(Error::UnsupportedFeature("statements that recover, with no root head that takes a token"));
         }
-        if words.iter().any(|w| matches!(w.operation, Op::Leaf { kind, .. } | Op::Open { kind } | Op::Wrap { kind } if kind == crate::native_cpu_tape::ERROR_ROW)) {
+        if words.iter().any(|w| matches!(w.operation, Op::Leaf { kind, .. } | Op::Open { kind, .. } | Op::Wrap { kind } if kind == crate::native_cpu_tape::ERROR_ROW)) {
             return Err(Error::UnsupportedFeature("a kind that is the ERROR row's"));
         }
         let mut limit = |v: usize| limits[v / 64] |= 1 << (v % 64);
@@ -4518,10 +4523,10 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
         let lasts_stride = load(&mut f, LASTS_STRIDE);
         let totals_p = load(&mut f, TOTALS);
         let (output_stride, totals_stride, totals_mask) = (load(&mut f, OUTPUT_STRIDE), load(&mut f, TOTALS_STRIDE), load(&mut f, TOTALS_MASK));
-        let rooms = [load(&mut f, ROOM_NODES), load(&mut f, ROOM_SUPERS), load(&mut f, ROOM_PUSHES)];
+        let rooms = [load(&mut f, ROOM_NODES), load(&mut f, ROOM_PUSHES)];
         let outputs_p = load(&mut f, OUTPUTS);
-        let cols: Vec<Value> = [ROWS, SUPER_NODE, SUPER_KIND, OPEN, RETURNS, COUNTS].iter().map(|&at| load(&mut f, at)).collect();
-        let (rows_v, snode_c, skind_c, open_c, ret_c, counts_c) = (cols[0], cols[1], cols[2], cols[3], cols[4], cols[5]);
+        let cols: Vec<Value> = [ROWS, OPEN, RETURNS, COUNTS].iter().map(|&at| load(&mut f, at)).collect();
+        let (rows_v, open_c, ret_c, counts_c) = (cols[0], cols[1], cols[2], cols[3]);
         // The table's final pass, shared by every `ACCEPT`: (its rows, records).
         let fin = f.create_block();
         for _ in 0..2 {
@@ -4872,13 +4877,13 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
             // its word (its registers are the word's and the state's).
             let (bytes, len, starts_p, nstarts, lasts_p, codes_p, lasts_stride, totals_p, output_stride, totals_stride, totals_mask, rooms, outputs_p) =
                 (bytes, len, starts_p, nstarts, lasts_p, codes_p, lasts_stride, totals_p, output_stride, totals_stride, totals_mask, rooms, outputs_p);
-            let (rows_v, snode_c, skind_c, open_c, ret_c, counts_c) = (rows_v, snode_c, skind_c, open_c, ret_c, counts_c);
+            let (rows_v, open_c, ret_c, counts_c) = (rows_v, open_c, ret_c, counts_c);
             let wcols_here: Vec<Value>;
-            let (bytes, len, starts_p, nstarts, lasts_p, codes_p, lasts_stride, totals_p, output_stride, totals_stride, totals_mask, rooms, outputs_p, rows_here, snode_c, skind_c, open_c, ret_c, counts_c, wc) = {
+            let (bytes, len, starts_p, nstarts, lasts_p, codes_p, lasts_stride, totals_p, output_stride, totals_stride, totals_mask, rooms, outputs_p, rows_here, open_c, ret_c, counts_c, wc) = {
                 let mut reads = ctx_reads(&w.operation, wrapping);
                 // No room read where none is checked (`Bounds::unchecked`).
                 if unchecked {
-                    reads.retain(|&at| ![ROOM_NODES, ROOM_SUPERS, ROOM_PUSHES].contains(&at));
+                    reads.retain(|&at| ![ROOM_NODES, ROOM_PUSHES].contains(&at));
                 }
                 let all = reads.is_empty() && cut.reload && cold_op(&w.operation);
                 let get = |f: &mut FunctionBuilder<'_>, at: i32, old: Value| -> Value {
@@ -4894,8 +4899,8 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                 let v = (
                     get(&mut f, BYTES, bytes), get(&mut f, LEN, len), get(&mut f, STARTS, starts_p), get(&mut f, NSTARTS, nstarts), get(&mut f, LASTS, lasts_p), get(&mut f, CODES, codes_p),
                     get(&mut f, LASTS_STRIDE, lasts_stride), get(&mut f, TOTALS, totals_p), get(&mut f, OUTPUT_STRIDE, output_stride), get(&mut f, TOTALS_STRIDE, totals_stride), get(&mut f, TOTALS_MASK, totals_mask),
-                    [get(&mut f, ROOM_NODES, rooms[0]), get(&mut f, ROOM_SUPERS, rooms[1]), get(&mut f, ROOM_PUSHES, rooms[2])], get(&mut f, OUTPUTS, outputs_p),
-                    get(&mut f, ROWS, rows_v), get(&mut f, SUPER_NODE, snode_c), get(&mut f, SUPER_KIND, skind_c),
+                    [get(&mut f, ROOM_NODES, rooms[0]), get(&mut f, ROOM_PUSHES, rooms[1])], get(&mut f, OUTPUTS, outputs_p),
+                    get(&mut f, ROWS, rows_v),
                     get(&mut f, OPEN, open_c), get(&mut f, RETURNS, ret_c), get(&mut f, COUNTS, counts_c),
                 );
                 wcols_here = if wrapping {
@@ -4904,7 +4909,7 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                     Vec::new()
                 };
                 let wc = |i: usize| wcols_here[i];
-                (v.0, v.1, v.2, v.3, v.4, v.5, v.6, v.7, v.8, v.9, v.10, v.11, v.12, v.13, v.14, v.15, v.16, v.17, v.18, wc)
+                (v.0, v.1, v.2, v.3, v.4, v.5, v.6, v.7, v.8, v.9, v.10, v.11, v.12, v.13, v.14, v.15, v.16, wc)
             };
             // The node rows' fields.
             let (kind_c, field_c, end_c) = (NodeCol::of(rows_here, AT_KIND), NodeCol::of(rows_here, AT_FIELD), NodeCol::of(rows_here, AT_END));
@@ -4997,21 +5002,21 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                         f.ins().jump(refuse, &[BlockArg::from(at)]);
                         continue;
                     }
-                    // The path from here to the next token word writes at most `bound`'s nodes,
-                    // supertypes and returns: past the tape's room, the run stops for a bigger
-                    // tape. Three compares a token, not one a write.
+                    // The path from here to the next token word writes at most `bound`'s nodes and
+                    // returns: past the tape's room, the run stops for a bigger tape. Two compares
+                    // a token, not one a write.
                     // None where the tape is the bound's from the start (`Bounds::unchecked`).
                     let open_calls = if unchecked { zero } else { mget(&mut f, Mem::Ret) };
                     // Out of room: one cold block, which sets the run's end.
                     let over = f.create_block();
-                    let counts = if unchecked { vec![] } else { vec![mget(&mut f, Mem::Nodes), mget(&mut f, Mem::Supers), mget(&mut f, Mem::Ret)] };
+                    let counts = if unchecked { vec![] } else { vec![mget(&mut f, Mem::Nodes), mget(&mut f, Mem::Ret)] };
                     if unchecked {
                         // The block before is filled before the cold one is entered.
                         let fits = f.create_block();
                         f.ins().jump(fits, &[]);
                         f.switch_to_block(fits);
                     }
-                    for (at, (room, (most, per_call))) in counts.into_iter().zip(rooms.into_iter().zip([(bound.nodes, bound.pop_nodes), (bound.supers, bound.pop_supers), (bound.pushes, 0)])) {
+                    for (at, (room, (most, per_call))) in counts.into_iter().zip(rooms.into_iter().zip([(bound.nodes, bound.pop_nodes), (bound.pushes, 0)])) {
                         let at = if per_call > 0 {
                             let popped = f.ins().imul_imm(open_calls, per_call as i64);
                             f.ins().iadd(at, popped)
@@ -5815,7 +5820,7 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                                         let env = WordEnv { get: &get, set: &set, ctx: &at, guard: &guard };
                                         let lazy = native.block_programs.first().and_then(Lazy::of);
                                         let code = taken_code.then(|| (env.get)(g, Mem::Taken));
-                                        let v = token_patterns(g, &env, &marks, first, bit, lazy.as_ref(), code, hs);
+                                        let v = token_patterns(g, &env, &marks[first..], bit, lazy.as_ref(), code, hs);
                                         g.ins().return_(&[v]);
                                     })?;
                                     word_fns.insert(key, made);
@@ -5826,7 +5831,7 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                             } else {
                                 let lazy = native.block_programs.first().and_then(Lazy::of);
                                 let code = taken_code.then(|| mget(&mut f, Mem::Taken));
-                                token_patterns(&mut f, &env, &marks, first, bit, lazy.as_ref(), code, &mut heads)
+                                token_patterns(&mut f, &env, &marks[first..], bit, lazy.as_ref(), code, &mut heads)
                             };
                             f.ins().brif(r, follows, &[], skip, &[]);
                             f.switch_to_block(follows);
@@ -5909,25 +5914,26 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                     let bit = f.ins().band_imm(bit, 1);
                     f.ins().brif(bit, fall, &[], skip, &[]);
                 }
-                Op::Open { kind } if table.direct.is_some() => {
+                Op::Open { kind, attached } if table.direct.is_some() => {
                     let (code, next) = with_field(kind);
                     let (field, classes) = table.direct.expect("direct")[pc];
                     let kf = if field != 0 { code & 0xffff | i64::from(field) } else { code };
                     let k = f.ins().iconst(types::I64, kf);
-                    word!(WordFn::Open16 { classes }, &[k], false, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, q: &[Value]| node16_word(g, e, table, q[0], classes, None), next);
+                    word!(WordFn::Open16 { classes, attached }, &[k], false, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, q: &[Value]| node16_word(g, e, table, q[0], classes, None, attached), next);
                 }
-                Op::Open { kind } => {
+                Op::Open { kind, attached } => {
                     let (code, next) = with_field(kind);
                     let k = f.ins().iconst(types::I64, code);
-                    word!(WordFn::Open, &[k], false, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, q: &[Value]| open_word(g, e, table, q[0], wrapping), next);
+                    word!(WordFn::Open { attached }, &[k], false, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, q: &[Value]| open_word(g, e, table, q[0], wrapping, attached), next);
                 }
-                Op::Close { this } if table.direct.is_some() => {
+                Op::Close { deep: true, .. } if table.direct.is_some() => return Err(Error::UnsupportedBackend),
+                Op::Close { this, .. } if table.direct.is_some() => {
                     let end = end_at(pc);
                     word!(WordFn::Close16 { this, end }, &[], true, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, _: &[Value]| close16_word(g, e, table, this, end));
                 }
-                Op::Close { this } => {
+                Op::Close { this, deep } => {
                     let end = end_at(pc);
-                    word!(WordFn::Close { this, end }, &[], true, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, _: &[Value]| close_word(g, e, table, this, end, wrapping));
+                    word!(WordFn::Close { this, end, deep }, &[], true, |g: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, _: &[Value]| close_word(g, e, table, this, deep, end, wrapping));
                 }
                 Op::Leaf { kind, .. } if table.direct.is_some() => {
                     let end = end_at(pc);
@@ -5946,7 +5952,7 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                         } else {
                             q[0]
                         };
-                        node16_word(g, e, table, k, classes, Some(end))
+                        node16_word(g, e, table, k, classes, Some(end), false)
                     }, next);
                 }
                 Op::Leaf { kind, deferred, extra } => {
@@ -6391,8 +6397,37 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                     let inner_mark = f.ins().band_imm(inner_mark, WRAPPED);
                     let nested = f.ins().icmp_imm(IntCC::NotEqual, inner_mark, 0);
                     guard(&mut f, nested, pc);
-                    let x = f.ins().iconst(types::I64, i64::from(field));
+                    // The node's slot kept (`SLOT_SHIFT`).
+                    let had = field_c.get(&mut f, last);
+                    let in_slot = f.ins().band_imm(had, !crate::stream_analysis::FIELD_BITS);
+                    let x = f.ins().bor_imm(in_slot, i64::from(field));
                     field_c.put(&mut f, last, x);
+                    f.ins().jump(fall, &[]);
+                }
+                Op::NodeField { field, on: On::OpenFirst } => {
+                    // The node the innermost open node, a wrap, holds first: the row after it,
+                    // unless that is a wrap too (`head`).
+                    let open = mget(&mut f, Mem::Open);
+                    let none = f.ins().icmp_imm(IntCC::Equal, open, 0);
+                    guard(&mut f, none, pc);
+                    let top = f.ins().iadd_imm(open, -1);
+                    let at = slot_get(&mut f, open_c, top);
+                    let (mark, inner_mark) = {
+                        let a = slot(&mut f, wc(head_c), at);
+                        (f.ins().uload32(flags, a, 0), f.ins().uload32(flags, a, 4))
+                    };
+                    let mark = f.ins().band_imm(mark, WRAPPED);
+                    let not_wrap = f.ins().icmp_imm(IntCC::Equal, mark, 0);
+                    guard(&mut f, not_wrap, pc);
+                    let inner_mark = f.ins().band_imm(inner_mark, WRAPPED);
+                    let nested = f.ins().icmp_imm(IntCC::NotEqual, inner_mark, 0);
+                    guard(&mut f, nested, pc);
+                    // The node's slot kept (`SLOT_SHIFT`).
+                    let first = f.ins().iadd_imm(at, 1);
+                    let had = field_c.get(&mut f, first);
+                    let in_slot = f.ins().band_imm(had, !crate::stream_analysis::FIELD_BITS);
+                    let x = f.ins().bor_imm(in_slot, i64::from(field));
+                    field_c.put(&mut f, first, x);
                     f.ins().jump(fall, &[]);
                 }
                 Op::Retag { kind, on: On::Made } | Op::NodeField { field: kind, on: On::Made | On::MadeUnset } => {
@@ -6437,7 +6472,10 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                     let nrow = NodeCol::row(&mut f, rows_here, i);
                     let k = kind_c.get_row(&mut f, nrow);
                     // Its field, unless it is the node read: the reading's, by a run of selects.
-                    let fld = field_c.get_row(&mut f, nrow);
+                    // The field's own bits; its slot (`SLOT_SHIFT`) kept.
+                    let had = field_c.get_row(&mut f, nrow);
+                    let fld = f.ins().band_imm(had, crate::stream_analysis::FIELD_BITS);
+                    let in_slot = f.ins().band_imm(had, !crate::stream_analysis::FIELD_BITS);
                     let mut to = fld;
                     for &(a, b) in &r.fields {
                         let is = f.ins().icmp_imm(IntCC::Equal, fld, i64::from(a));
@@ -6446,6 +6484,7 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                     }
                     let is_root = f.ins().icmp(IntCC::Equal, i, root);
                     let to = f.ins().select(is_root, fld, to);
+                    let to = f.ins().bor(to, in_slot);
                     field_c.put_row(&mut f, nrow, to);
                     let i1 = f.ins().iadd_imm(i, 1);
                     // Its way: the root's, for the node read, when the reading gives one; else
@@ -6530,18 +6569,34 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                         let nodes = mget(&mut f, Mem::Nodes);
                         f.ins().iadd_imm(nodes, -1)
                     };
+                    // Before the node's slot (`NodeSuper`): a node made, or moved by a wrap, has none yet.
                     let x = f.ins().iconst(types::I64, i64::from(field));
                     field_c.put(&mut f, last, x);
                     f.ins().jump(fall, &[]);
                 }
-                Op::NodeSuper { kind } => {
-                    let (nodes, supers) = (mget(&mut f, Mem::Nodes), mget(&mut f, Mem::Supers));
-                    let last = f.ins().iadd_imm(nodes, -1);
-                    let k = f.ins().iconst(types::I64, i64::from(kind));
-                    put(&mut f, snode_c, supers, last);
-                    put(&mut f, skind_c, supers, k);
-                    let supers = f.ins().iadd_imm(supers, 1);
-                    mset(&mut f, Mem::Supers, supers);
+                Op::NodeSuper { kind, on } => {
+                    // The node's slot, in its field's top bits (decision 0698): the last node's, or the
+                    // node a wrap moved, whose field the wrap cleared.
+                    let last = if on == On::Moved {
+                        mget(&mut f, Mem::Moved)
+                    } else {
+                        let nodes = mget(&mut f, Mem::Nodes);
+                        f.ins().iadd_imm(nodes, -1)
+                    };
+                    // A node a wrap moved: one of the slot's kinds (a row of its table), else the
+                    // file is refused, as by the interpreter.
+                    if on == On::Moved {
+                        let k = kind_c.get(&mut f, last);
+                        let mut not_of = f.ins().iconst(types::I8, 1);
+                        for r in native.super_classes.iter().filter(|r| r.0 == kind) {
+                            let other = f.ins().icmp_imm(IntCC::NotEqual, k, i64::from(r.1));
+                            not_of = f.ins().band(not_of, other);
+                        }
+                        guard(&mut f, not_of, pc);
+                    }
+                    let had = field_c.get(&mut f, last);
+                    let x = f.ins().bor_imm(had, i64::from(crate::stream_analysis::slot_of(&classes, kind)) << crate::stream_analysis::SLOT_SHIFT);
+                    field_c.put(&mut f, last, x);
                     f.ins().jump(fall, &[]);
                 }
                 Op::Push { target, flag } if cut.calls => {
@@ -6794,8 +6849,6 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                         table.pass(&mut f, &env, passed, nodes, false);
                     }
                     f.ins().store(flags, nodes, counts_c, 0);
-                    let supers = mget(&mut f, Mem::Supers);
-                    f.ins().store(flags, supers, counts_c, 8);
                     f.ins().jump(fin, &[BlockArg::from(rows_here), BlockArg::from(nodes)]);
                     fin_used = true;
                 }
@@ -7280,7 +7333,7 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
     let marks = marks_of(words);
     let wraps = framed(words);
     let two_slots = has_context(words);
-    Ok(CompiledStream { _module: module, _split: split, _fetch: fetch, _limits: limits, entry, frame_shift, bounds: bounds(native), starts, lasts, marks, part_scans: { all_scans.sort_unstable(); all_scans }, part_onward: { all_onward.sort_unstable(); all_onward }, fused_checks: { all_fused.sort_unstable(); all_fused }, static_checks: { all_static.sort_unstable(); all_static }, wraps, widths, tag, classes: supertype_classes(native)?, extras: native.readings.extras.clone(), context: two_slots, clif, disassembly, code_bytes, heads, own_calls, stride: known_stride.map(u64::from), table_passes, row_calls, direct, open_bound: if direct { crate::stream_facts::open_bound(native, widths, tag) } else { None }, clusters: cut.count as usize, crossings, word_insts, word_bytes, word_ranges })
+    Ok(CompiledStream { _module: module, _split: split, _fetch: fetch, _limits: limits, entry, frame_shift, bounds: bounds(native), starts, lasts, marks, part_scans: { all_scans.sort_unstable(); all_scans }, part_onward: { all_onward.sort_unstable(); all_onward }, fused_checks: { all_fused.sort_unstable(); all_fused }, static_checks: { all_static.sort_unstable(); all_static }, wraps, widths, tag, classes: supertype_classes(native)?, super_classes: native.super_classes.clone(), extras: native.readings.extras.clone(), context: two_slots, clif, disassembly, code_bytes, heads, own_calls, stride: known_stride.map(u64::from), table_passes, row_calls, direct, open_bound: if direct { crate::stream_facts::open_bound(native, widths, tag) } else { None }, clusters: cut.count as usize, crossings, word_insts, word_bytes, word_ranges })
 }
 
 /// What an instruction does to `ctx`'s fields (`state_in_registers`).
@@ -7874,7 +7927,7 @@ fn check_across(lowered: &[Lowered]) -> Result<(), Error> {
 fn ctx_reads(op: &Op, wrapping: bool) -> Vec<i32> {
     let mut r: Vec<i32> = match op {
         // With any mark's mask, `TOKEN` reads it (an output).
-        Op::Token { .. } => vec![STARTS, NSTARTS, LASTS, CODES, ROOM_NODES, ROOM_SUPERS, ROOM_PUSHES, OUTPUTS, OUTPUT_STRIDE, LASTS_STRIDE],
+        Op::Token { .. } => vec![STARTS, NSTARTS, LASTS, CODES, ROOM_NODES, ROOM_PUSHES, OUTPUTS, OUTPUT_STRIDE, LASTS_STRIDE],
         Op::Switch { .. } => vec![BYTES],
         Op::Mark { .. } | Op::Row { .. } => vec![OUTPUTS, OUTPUT_STRIDE, LASTS_STRIDE],
         Op::SettleBefore { .. } => vec![CODES, RECORD_STRIDE, ROWS],
@@ -7889,7 +7942,7 @@ fn ctx_reads(op: &Op, wrapping: bool) -> Vec<i32> {
         Op::Retag { on: On::Here, .. } => vec![OPEN, ROWS],
         Op::Merge { .. } => vec![OPEN, ROWS],
         Op::NodeField { on: On::Moved | On::Here, .. } => vec![ROWS],
-        Op::NodeSuper { .. } => vec![SUPER_NODE, SUPER_KIND],
+        Op::NodeSuper { .. } => vec![ROWS],
         Op::Push { .. } | Op::Return { .. } => vec![RETURNS],
         Op::Empty { .. } => vec![TOTALS, TOTALS_STRIDE, TOTALS_MASK],
         _ => vec![],
@@ -7902,7 +7955,7 @@ fn ctx_reads(op: &Op, wrapping: bool) -> Vec<i32> {
 
 /// The words that read many `ctx` fields and run rarely: each loads them all (`Cut::reload`).
 fn cold_op(op: &Op) -> bool {
-    matches!(op, Op::Accept | Op::Wrap { .. } | Op::Reread { .. } | Op::Retag { on: On::Made | On::Inner, .. } | Op::NodeField { on: On::Made | On::MadeUnset | On::Inner, .. })
+    matches!(op, Op::Accept | Op::Wrap { .. } | Op::Reread { .. } | Op::Retag { on: On::Made | On::Inner, .. } | Op::NodeField { on: On::Made | On::MadeUnset | On::Inner | On::OpenFirst, .. })
 }
 
 /// Whether the program has context beside each call's return (a level's word, its flags): two
@@ -7934,7 +7987,17 @@ fn line_breaks(f: &mut FunctionBuilder<'_>, w: Value) -> Value {
 /// readable 64 bytes past its end).
 fn token_column(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, heads: &mut Vec<(Block, Step)>) -> Value {
     let s = (e.get)(f, Mem::Start);
+    column_at(f, e, s, heads)
+}
+
+/// The column of the byte at `s`: `token_column`'s, of any start.
+fn column_at(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, s: Value, heads: &mut Vec<(Block, Step)>) -> Value {
     let bytes = (e.ctx)(f, BYTES);
+    column_of(f, bytes, s, heads)
+}
+
+/// `column_at`'s, the file's bytes at `bytes`.
+fn column_of(f: &mut FunctionBuilder<'_>, bytes: Value, s: Value, heads: &mut Vec<(Block, Step)>) -> Value {
     let (back, full, short, step, found, done) = (f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block());
     f.append_block_param(back, types::I64);
     f.append_block_param(found, types::I64);
@@ -8052,77 +8115,19 @@ pub struct Tape {
     /// writer's pass reads.
     rows: Vector<u8>,
     size: Vector<u8>,
-    pub super_node: Vector<u32>,
-    pub super_kind: Vector<u32>,
     open: Vector<u32>,
     returns: Vector<u32>,
-    /// The node count and the supertype count.
+    /// The node count (the second word: none the code writes now, 0698).
     pub counts: [u64; 2],
     /// A program with `WRAP`'s: frames, chains, places (a drop's stack: two slots a node).
     frames: [Vector<u32>; 3],
     chains: [Vector<u32>; 3],
-    /// The nodes, supertypes and calls it has room for: the code's room checks (`Ctx::room_nodes`). A direct run
+    /// The nodes and calls it has room for: the code's room checks (`Ctx::room_nodes`). A direct run
     /// (`CompiledStream::direct`) holds no working row, so the room is not a buffer's.
-    room: [usize; 3],
+    room: [usize; 2],
     /// The writer's state and the numbers (`Ctx::writer`, `Ctx::numbers`), set by `write16` before each call.
     writer: *mut u8,
     numbers: *const u32,
-}
-
-thread_local! {
-    /// The buffers of the thread's last tape, each kept for the same use in the next (`CompiledStream::sized`).
-    static SPARE: std::cell::RefCell<Spare> = std::cell::RefCell::new(Spare::default());
-}
-
-/// A tape's buffers given back (`Tape`'s drop), each in its slot: the rows and sizes; the supertypes' nodes and
-/// kinds, open nodes, returns, frames and chains.
-#[derive(Default)]
-struct Spare {
-    bytes: [Vector<u8>; 2],
-    words: [Vector<u32>; 10],
-}
-
-/// The slot's buffer, empty, where it holds `n`; else a new one.
-fn spare_or_new<T: rerail_tape_format::Pod>(slot: &mut Vector<T>, n: usize) -> Vector<T> {
-    let mut v = std::mem::take(slot);
-    if v.capacity() < n {
-        return Vector::with_capacity(n);
-    }
-    v.clear();
-    v
-}
-
-/// A tape's buffer kept in its slot, where it is the larger.
-fn give_back<T: rerail_tape_format::Pod>(slot: &mut Vector<T>, v: &mut Vector<T>) {
-    if v.capacity() > slot.capacity() {
-        *slot = std::mem::take(v);
-    }
-}
-
-impl Drop for Tape {
-    /// Its buffers back to the thread, for its next tape (decision 0696), as simdjson's parser keeps its room from one
-    /// document to the next.
-    fn drop(&mut self) {
-        SPARE.with(|s| {
-            let s = &mut *s.borrow_mut();
-            let [b0, b1] = &mut s.bytes;
-            give_back(b0, &mut self.rows);
-            give_back(b1, &mut self.size);
-            let [w0, w1, w2, w3, w4, w5, w6, w7, w8, w9] = &mut s.words;
-            give_back(w0, &mut self.super_node);
-            give_back(w1, &mut self.super_kind);
-            give_back(w2, &mut self.open);
-            give_back(w3, &mut self.returns);
-            let [f0, f1, f2] = &mut self.frames;
-            give_back(w4, f0);
-            give_back(w5, f1);
-            give_back(w6, f2);
-            let [c0, c1, c2] = &mut self.chains;
-            give_back(w7, c0);
-            give_back(w8, c1);
-            give_back(w9, c2);
-        });
-    }
 }
 
 impl CompiledStream {
@@ -8130,7 +8135,7 @@ impl CompiledStream {
     /// kind and field within a key's bits, its flags the extra's where its kind is one, its classes among the
     /// program's), at the key.
     pub fn numbers(&self, lang: &rerail_tape_format::f16::Lang) -> Numbers {
-        Numbers(numbers_by_key(lang, &self.classes, &self.extras))
+        Numbers(numbers_by_key(lang, &self.classes, &self.super_classes, &self.extras))
     }
 
     /// The numbers by this program's keys as `number` numbers each (`Numbers`): a key's kind, field, classes (the
@@ -8141,7 +8146,9 @@ impl CompiledStream {
         use rerail_tape_format::KIND_BITS;
         let mut by = filled(crate::stream_analysis::id_slots(self.classes.len()), u32::MAX);
         for (slot, n) in by.iter_mut().enumerate() {
-            let (kind, field, bits) = ((slot & ((1 << KIND_BITS) - 1)) as u16, (slot >> KIND_BITS & 0x3f) as u16, slot >> 16);
+            let (kind, field, at) = ((slot & ((1 << KIND_BITS) - 1)) as u16, (slot >> KIND_BITS & 0x3f) as u16, (slot >> 16) as u32);
+            // The key's slot (0698): its classes are the slot's for its kind.
+            let bits = crate::stream_analysis::class_bits(&self.super_classes, &self.classes, at, kind);
             let classes: Vec<u16> = self.classes.iter().enumerate().filter(|&(j, _)| bits >> j & 1 == 1).map(|(_, &c)| c).collect();
             // A recovered statement's row (`native_cpu_tape::ERROR_ROW`, decision 0650): the ERROR code (`stream::entry_of`).
             let kind = if kind == crate::native_cpu_tape::ERROR_ROW && field == 0 && bits == 0 { crate::stream_ir::ERROR_LEAF } else { kind };
@@ -8167,7 +8174,7 @@ impl CompiledStream {
         }
         let b = &self.bounds;
         let tokens = n as u64 + 2;
-        self.sized((tokens + tokens / 2 + b.nodes + 1) as usize, (tokens / 2 + b.supers + 1) as usize, (tokens / 4 + b.pushes + 64) as usize)
+        self.sized((tokens + tokens / 2 + b.nodes + 1) as usize, (tokens / 4 + b.pushes + 64) as usize)
     }
 
     /// `TOKEN` checks the tape's room (`Bounds::unchecked`: not where the run's tape is the
@@ -8186,7 +8193,7 @@ impl CompiledStream {
     fn full_tape(&self, n: usize) -> Tape {
         // A token is switched on once, and once more after each mark's arm.
         let paths = (n as u64 + 2) * (1 + self.marks);
-        self.sized((self.bounds.nodes * paths + 1) as usize, (self.bounds.supers * paths + 1) as usize, (self.bounds.pushes * paths + 1) as usize)
+        self.sized((self.bounds.nodes * paths + 1) as usize, (self.bounds.pushes * paths + 1) as usize)
     }
 
     /// The buffers, room only: not zeroed. The code writes every slot before it reads it (a
@@ -8194,42 +8201,40 @@ impl CompiledStream {
     /// table's passes over the records made); the columns' lengths are set to what it wrote
     /// (`Tape::written`). `RERAIL_TAPE_POISON=1` fills them with ones instead, to show a slot
     /// read before it is written.
-    fn sized(&self, nodes: usize, supers: usize, pushes: usize) -> Tape {
+    fn sized(&self, nodes: usize, pushes: usize) -> Tape {
         use crate::native_cpu_tape::SLACK;
         let poison = std::env::var_os("RERAIL_TAPE_POISON").is_some();
-        // The working rows, their sizes and the supertypes only where the nodes are passed from rows (not `direct`).
+        // The working rows and their sizes only where the nodes are passed from rows (not `direct`).
         let rowed = !self.direct;
-        // Each buffer the thread's last tape gave back for it (`Spare`), where it holds `n`: its pages are the
-        // process's already, as simdjson's parser keeps its room from one document to the next. Else a new one.
-        let room = |slot: usize, n: usize, used: bool| -> Vector<u32> {
+        // Each buffer a Vector in the run's room, whose free list gives back the regions a tape before dropped
+        // (0696's reuse, as simdjson's parser keeps its room from one document to the next).
+        let room = |n: usize, used: bool| -> Vector<u32> {
             match (used, poison) {
                 (false, _) => Vector::new(),
                 (true, true) => filled(n, u32::MAX),
-                (true, false) => SPARE.with(|s| spare_or_new(&mut s.borrow_mut().words[slot], n)),
+                (true, false) => Vector::with_capacity(n),
             }
         };
-        let bytes = |slot: usize, n: usize, used: bool| -> Vector<u8> {
+        let bytes = |n: usize, used: bool| -> Vector<u8> {
             match (used, poison) {
                 (false, _) => Vector::new(),
                 (true, true) => filled(n, u8::MAX),
-                (true, false) => SPARE.with(|s| spare_or_new(&mut s.borrow_mut().bytes[slot], n)),
+                (true, false) => Vector::with_capacity(n),
             }
         };
         let wraps = |n: usize| if self.wraps { n } else { 0 };
         let w = self.widths;
         let returns = if self.context { 2 * pushes } else { pushes };
         let mut t = Tape {
-            rows: bytes(0, ROW as usize * nodes + SLACK, rowed),
-            size: bytes(1, usize::from(w.size) * nodes + SLACK, rowed),
-            super_node: room(0, supers, rowed),
-            super_kind: room(1, supers, rowed),
+            rows: bytes(ROW as usize * nodes + SLACK, rowed),
+            size: bytes(usize::from(w.size) * nodes + SLACK, rowed),
             // The stack of open nodes: the Rust's format 16 run keeps its own here.
-            open: room(2, nodes, true),
-            returns: room(3, returns, true),
+            open: room(nodes, true),
+            returns: room(returns, true),
             counts: [0; 2],
-            frames: std::array::from_fn(|k| room(4 + k, wraps(nodes + 1), true)),
-            chains: std::array::from_fn(|k| room(7 + k, wraps(if k == 2 { 2 * nodes + 2 } else { nodes }), true)),
-            room: [nodes, supers, pushes],
+            frames: std::array::from_fn(|_| room(wraps(nodes + 1), true)),
+            chains: std::array::from_fn(|k| room(wraps(if k == 2 { 2 * nodes + 2 } else { nodes }), true)),
+            room: [nodes, pushes],
             writer: std::ptr::null_mut(),
             numbers: std::ptr::null(),
         };
@@ -8250,7 +8255,7 @@ impl CompiledStream {
         if self.bounds.unchecked(self.marks) {
             let n = self.tokens(fed_bound(&tier1, len), len);
             let paths = n as u64 + 2;
-            let fits = tape.room[0] as u64 > self.bounds.nodes * paths && tape.room[1] as u64 > self.bounds.supers * paths && tape.room[2] as u64 > self.bounds.pushes * paths;
+            let fits = tape.room[0] as u64 > self.bounds.nodes * paths && tape.room[1] as u64 > self.bounds.pushes * paths;
             if !fits {
                 *tape = self.full_tape(n);
             }
@@ -8277,8 +8282,6 @@ impl CompiledStream {
             codes: tier1.codes,
             totals: tier1.totals.cast(),
             rows: tape.rows.as_mut_ptr(),
-            super_node: tape.super_node.as_mut_ptr(),
-            super_kind: tape.super_kind.as_mut_ptr(),
             open: tape.open.as_mut_ptr(),
             returns: tape.returns.as_mut_ptr(),
             counts: tape.counts.as_mut_ptr(),
@@ -8295,8 +8298,7 @@ impl CompiledStream {
             totals_stride: tier1.totals_stride as u64,
             totals_mask: tier1.totals_mask,
             room_nodes: tape.room[0] as u64,
-            room_supers: tape.room[1] as u64,
-            room_pushes: tape.room[2] as u64,
+            room_pushes: tape.room[1] as u64,
             stack_base: 0,
             stack_limit: 0,
             frame_shift: self.frame_shift,
@@ -8426,8 +8428,8 @@ impl CompiledStream {
                 let m = starts.0.len().max(lasts.0.len()).max(codes.len());
                 let end = bytes.len() as u32;
                 let mut r = vec![0u32; 3 * m];
-                for (k, row) in r.chunks_exact_mut(3).enumerate() {
-                    row.copy_from_slice(&[starts.0.get(k).copied().unwrap_or(end), lasts.0.get(k).copied().unwrap_or(end), codes.get(k).copied().unwrap_or(0)]);
+                for (k, row) in r.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    *row = [starts.0.get(k).copied().unwrap_or(end), lasts.0.get(k).copied().unwrap_or(end), codes.get(k).copied().unwrap_or(0)];
                 }
                 r
             }
@@ -8463,7 +8465,7 @@ impl CompiledStream {
 impl Tape {
     /// The columns' lengths: none, before a call (the code writes through their room).
     fn clear(&mut self) {
-        for v in [&mut self.super_node, &mut self.super_kind, &mut self.open, &mut self.returns] {
+        for v in [&mut self.open, &mut self.returns] {
             v.clear();
         }
         for v in self.frames.iter_mut().chain(&mut self.chains) {
@@ -8474,28 +8476,19 @@ impl Tape {
         }
     }
 
-    /// The lengths after a call: where it accepted, the supertypes'; else none.
+    /// The lengths after a call: none to set (the writer wrote the tape; the working rows are read by the passes
+    /// alone).
     ///
     /// # Safety
-    /// The call wrote, where it accepted, `counts[1]` supertypes.
-    unsafe fn written(&mut self, accepted: bool) {
-        let s = self.counts[1] as usize;
+    /// None past `clear`'s.
+    unsafe fn written(&mut self, _accepted: bool) {
         self.clear();
-        if !accepted {
-            return;
-        }
-        // SAFETY: the caller's contract; each is within its room (the code checks it).
-        unsafe {
-            for v in [&mut self.super_node, &mut self.super_kind] {
-                v.set_len(s);
-            }
-        }
     }
 
-    /// The bytes it holds of the working rows (the rows, their sizes, the supertypes): a direct run's
-    /// (`CompiledStream::direct`) none.
+    /// The bytes it holds of the working rows (the rows and their sizes): a direct run's (`CompiledStream::direct`)
+    /// none.
     pub fn held(&self) -> usize {
-        self.rows.capacity() + self.size.capacity() + 4 * (self.super_node.capacity() + self.super_kind.capacity())
+        self.rows.capacity() + self.size.capacity()
     }
 
     /// The nodes the tape has room for.
@@ -8542,12 +8535,13 @@ fn against_by(t2: &CompiledStream, bytes: &[u8], want: Result<Vec<crate::stream:
 pub struct Parser {
     pub tier1: crate::native_cpu_block::CompiledBlock,
     pub tier2: CompiledStream,
-    /// Tier 2 reading the record stride from `ctx` (`Cut::stride` `None`), compiled the first time records of
-    /// another stride come (`tier2_at`), from the structure and cut kept here. `None` for a parser made `from_parts`.
+    /// Tier 2 for another tier 1's records (`tier2_at`, a device's), compiled on first use. `None` for a parser
+    /// made `from_parts`.
     any: Option<AnyStride>,
 }
 
-/// What a parser compiles its tier 2 for records of any stride from, and that tier 2 once compiled.
+/// What a parser compiles a tier 2 that reads the record stride from `ctx` (`Cut::stride` `None`) from, and that tier
+/// 2, compiled on first use (0696).
 struct AnyStride {
     native: Structure,
     cut: crate::native_cpu_clusters::Cut,
@@ -8555,14 +8549,13 @@ struct AnyStride {
 }
 
 impl AnyStride {
-    fn new(native: &Structure, cut: crate::native_cpu_clusters::Cut) -> Option<Self> {
-        Some(AnyStride { native: native.clone(), cut, stream: Default::default() })
+    fn new(native: &Structure, cut: &crate::native_cpu_clusters::Cut) -> Option<Self> {
+        Some(AnyStride { native: native.clone(), cut: crate::native_cpu_clusters::Cut { stride: None, ..cut.clone() }, stream: Default::default() })
     }
 
-    /// The tier 2, compiled on first use; `None` where the compiler refuses the structure so.
-    fn at(&self) -> Option<&CompiledStream> {
-        let cut = crate::native_cpu_clusters::Cut { stride: None, ..self.cut.clone() };
-        self.stream.get_or_init(|| compile_cut(&self.native, &cut).ok()).as_ref()
+    /// The tier 2, compiled the first time; `None` where the compiler refuses it.
+    fn get(&self) -> Option<&CompiledStream> {
+        self.stream.get_or_init(|| compile_cut(&self.native, &self.cut).ok()).as_ref()
     }
 }
 
@@ -8583,7 +8576,7 @@ impl Parser {
         let block = native.block_programs.first().ok_or(Error::UnsupportedBackend)?;
         let tier1 = crate::native_cpu_block::compile(block)?;
         let cut = crate::native_cpu_clusters::Cut { stride: Some(cpu_stride(&tier1)), ..cut.clone() };
-        Ok(Parser { tier2: compile_cut(native, &cut)?, any: AnyStride::new(native, cut), tier1 })
+        Ok(Parser { tier2: compile_cut(native, &cut)?, any: AnyStride::new(native, &cut), tier1 })
     }
 
     /// Tier 2 for records of `stride` (another tier 1's: a device's, `rerail_cpu_stream::tier2_on`): `tier2` where
@@ -8593,13 +8586,13 @@ impl Parser {
         if self.tier2.stride.is_none_or(|s| s == stride) {
             return Some(&self.tier2);
         }
-        self.any.as_ref()?.at()
+        self.any.as_ref()?.get()
     }
 
-    /// Tiers 1 and 2 of `native` cut by `cut`, compiled by the caller (`native_cpu_block::compile`, `compile_cut`, timed
-    /// apart), with the tier 2 for records of another stride that `with_cut` keeps (`tier2_at`).
+    /// Tiers 1 and 2 of `native` cut by `cut`, compiled by the caller (`native_cpu_block::compile`, `compile_cut`,
+    /// timed apart), with the tier 2 for another stride `with_cut` keeps (`tier2_at`).
     pub fn with_tiers(native: &Structure, cut: &crate::native_cpu_clusters::Cut, tier1: crate::native_cpu_block::CompiledBlock, tier2: CompiledStream) -> Self {
-        Parser { tier1, tier2, any: AnyStride::new(native, cut.clone()) }
+        Parser { tier1, tier2, any: AnyStride::new(native, cut) }
     }
 
     /// Tiers 1 and 2 compiled by the caller (`native_cpu_block::compile`, `compile_cut`, timed apart).

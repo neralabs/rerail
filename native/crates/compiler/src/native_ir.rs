@@ -65,6 +65,8 @@ pub enum On {
     /// A field's only: the node made last at the level, where it has none (a call's field, set
     /// where it returns: the callee's own field, or its relabel's, is kept).
     MadeUnset = 4,
+    /// A field's only: the node the innermost open node, a wrap, holds first (`retag K inner G`).
+    OpenFirst = 5,
 }
 
 impl On {
@@ -74,6 +76,7 @@ impl On {
             1 => On::Moved,
             2 => On::Made,
             4 => On::MadeUnset,
+            5 => On::OpenFirst,
             _ => On::Inner,
         }
     }
@@ -119,9 +122,12 @@ pub enum StructuralOperation {
     /// The token's bytes against a string: refuse where they differ, or with `test`, skip the
     /// next word.
     Word { string: u16, test: bool },
-    Open { kind: u16 },
+    /// `attached` (`OPEN m=1`): at the end of the record before the token, an `attached` rule's.
+    Open { kind: u16, attached: bool },
     /// At the end of this token (`this`), or of the one before.
-    Close { this: bool },
+    /// `deep`: an indented level's node, which keeps the extras pending at least as deep as the
+    /// level's indent (`CLOSE m=2`).
+    Close { this: bool, deep: bool },
     /// A token's leaf; `deferred`: an extra's, left out of the nodes closed before the next
     /// node (docs/parser-generators/24-rr-and-bitlex-plan.md §2.3).
     /// `extra`: an extra's leaf placed now, never the node made last at its level.
@@ -156,7 +162,9 @@ pub enum StructuralOperation {
     Merge { kind: u16, fold: bool },
     /// A node's field: the last node's, or another's (`On`).
     NodeField { field: u16, on: On },
-    NodeSuper { kind: u16 },
+    /// A node's slot (decision 0698): the last node's (`On::Here`), or the node a wrap moved
+    /// (`On::Moved`).
+    NodeSuper { kind: u16, on: On },
     /// `flag`: the flag the call runs with, set or cleared (`push_flag`).
     Push { target: u16, flag: Option<(u16, bool)> },
     /// The token just taken is its level's word, of `kind` (`REMEMBER`).
@@ -243,8 +251,8 @@ impl StructuralOperation {
             Self::Switch { table } => (SWITCH, 0, table),
             Self::Span { last, len } => (SPAN, u8::from(last), len),
             Self::Word { string, test } => (WORD_IS, u8::from(test), string),
-            Self::Open { kind } => (OPEN, 0, kind),
-            Self::Close { this } => (CLOSE, u8::from(this), 0),
+            Self::Open { kind, attached } => (OPEN, u8::from(attached), kind),
+            Self::Close { this, deep } => (CLOSE, u8::from(this) | u8::from(deep) << 1, 0),
             Self::Leaf { kind, deferred, extra } => (LEAF, if extra { 2 } else { u8::from(deferred) }, kind),
             Self::Settle { kind } => (LEAF, 3, kind),
             Self::Mark { mask, order, end, keep, .. } => (MARK, order | if end { crate::program::MARK_END } else { 0 } | if keep { MARK_KEEP } else { 0 }, mask),
@@ -255,7 +263,7 @@ impl StructuralOperation {
             Self::Wrap { kind } => (WRAP, 0, kind),
             Self::Merge { kind, fold } => (MERGE, u8::from(fold), kind),
             Self::NodeField { field, on } => (NODE_FIELD, on as u8, field),
-            Self::NodeSuper { kind } => (NODE_SUPER, 0, kind),
+            Self::NodeSuper { kind, on } => (NODE_SUPER, on as u8, kind),
             Self::Push { target, flag } => (PUSH, flag.map_or(0, |(k, set)| push_flag(k, set)), target),
             Self::Remember { kind } => (REMEMBER, 0, kind),
             Self::Indent => (crate::program::INDENT, 0, 0),
@@ -408,6 +416,8 @@ pub struct Structure {
     pub taken: Vec<u64>,
     /// The gap patterns (`Words::gap_patterns`).
     pub gap_patterns: Vec<crate::program::TokenMark>,
+    /// A node's supertypes by its slot and kind (`Words::super_classes`).
+    pub super_classes: Vec<(u16, u16, Vec<u16>)>,
     /// The local checks (`Words::local_checks`).
     pub local_checks: Vec<crate::program::LocalCheck>,
     pub rules: Vec<u16>,
@@ -508,8 +518,8 @@ pub fn lower(program: &Words, value_functions: u16, capture_functions: u16) -> R
             SWITCH => StructuralOperation::Switch { table: operand },
             SPAN => StructuralOperation::Span { last: mode != 0, len: operand },
             WORD_IS => StructuralOperation::Word { string: operand, test: mode != 0 },
-            OPEN => StructuralOperation::Open { kind: operand },
-            CLOSE => StructuralOperation::Close { this: mode != 0 },
+            OPEN => StructuralOperation::Open { kind: operand, attached: mode == 1 },
+            CLOSE => StructuralOperation::Close { this: mode & 1 != 0, deep: mode & 2 != 0 },
             LEAF if mode == 3 => StructuralOperation::Settle { kind: operand },
             LEAF => StructuralOperation::Leaf { kind: operand, deferred: mode == 1, extra: mode == 2 },
             MARK => StructuralOperation::Mark {
@@ -528,7 +538,7 @@ pub fn lower(program: &Words, value_functions: u16, capture_functions: u16) -> R
             WRAP => StructuralOperation::Wrap { kind: operand },
             MERGE => StructuralOperation::Merge { kind: operand, fold: mode == 1 },
             NODE_FIELD => StructuralOperation::NodeField { field: operand, on: On::of(mode) },
-            NODE_SUPER => StructuralOperation::NodeSuper { kind: operand },
+            NODE_SUPER => StructuralOperation::NodeSuper { kind: operand, on: On::of(mode) },
             PUSH => StructuralOperation::Push { target: operand, flag: push_flag_of(mode) },
             REMEMBER => StructuralOperation::Remember { kind: operand },
             crate::program::INDENT => StructuralOperation::Indent,
@@ -601,6 +611,7 @@ pub fn lower(program: &Words, value_functions: u16, capture_functions: u16) -> R
         recover: program.recover.clone(),
         taken: (0..64u8).map(|k| program.taken(k)).collect(),
         gap_patterns: program.gap_patterns.clone(),
+        super_classes: program.super_classes.clone(),
         local_checks: program.local_checks.clone(),
         block_programs: program.block_programs.iter().map(BlockNative::lower).collect(),
         output: FunctionRef::Output,

@@ -19,15 +19,21 @@
 //! Tier 2 (`bitlex_rust`) reads the masks it splits a region by from tier 1's `Masks`, by name
 //! (`readers`).
 
-use ::bitlex::syntax::{Arg, Expr, PartLen, Region, Stmt, TokenRule, TokenTest};
-use std::collections::HashMap;
+use ::bitlex::syntax::{Arg, Expr, Gram, PartLen, Region, Stmt, TokenRule, TokenTest};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-// Mounted by `rerail-bitlex` from the compiler's folder (`#[path]`): its submodule is found beside it.
+// Mounted by `rerail-bitlex` from the compiler's folder (`#[path]`): its submodules are found beside it.
 #[path = "bitlex_lex_rust/bytes.rs"]
 mod bytes;
 #[path = "bitlex_lex_rust/interleave.rs"]
 mod interleave;
+#[path = "bitlex_lex_rust/reader.rs"]
+mod reader;
+#[path = "bitlex_lex_rust/middle.rs"]
+pub mod middle;
+#[path = "bitlex_lex_rust/chunked.rs"]
+mod chunked;
 
 /// What the generator reads: the lexer's statements and the compiler's tables.
 pub struct Input<'a> {
@@ -376,6 +382,12 @@ pub struct Reader {
     pub region_or: Vec<Option<String>>,
     /// Each part: its kind, its start's field, and its bytes or its last's field.
     pub parts: Vec<(String, String, PartLen, Option<String>)>,
+    /// Each part read by its check (`Parts::checked`, `P = E check else K`), by the part: its grammar and `K`. The
+    /// part's start is `E`; at it the check's match is `P` through its end, else `K` one byte, as the lean lexer reads
+    /// an escape at a backslash.
+    pub checks: Vec<Option<(Gram, String)>>,
+    /// With a `prefix` (`Parts::prefix`): the field of its regions' openers, where its first piece ends.
+    pub open_last: Option<String>,
     pub content: String,
     /// Each closer of a kind of its own (`closes { K = E bytes N }`): its kind, its field, its bytes.
     pub closes: Vec<(String, String, u8)>,
@@ -766,13 +778,31 @@ fn is_last_byte(e: &Expr, defs: &HashMap<String, Expr>, pre: usize) -> bool {
     })
 }
 
-/// The regions tier 2 reads in parts, in the order their tokens are declared: one a kind.
+/// The kinds of the grammar's string readers (`read R { … }`, decision 0698): tier 1 reads their tokens in pieces, as
+/// the lean lexer's `string` pushes them, and tier 2 reads the pieces as records.
+pub fn string_reader_kinds(stmts: &[Stmt]) -> Vec<String> {
+    stmts
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Rounds { regions: Some(rg), .. } => Some(rg.readers.iter().flat_map(|rd| rd.kinds.iter().cloned()).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// The regions tier 2 reads in parts, in the order their tokens are declared: one a kind. A string reader's are not
+/// (`string_reader_kinds`): tier 1 gives their pieces.
 pub fn readers(stmts: &[Stmt]) -> Vec<Reader> {
     let mut out: Vec<Reader> = Vec::new();
     let mut starts: HashMap<String, Vec<Expr>> = HashMap::new();
     let mut all = Vec::new();
+    let owned = string_reader_kinds(stmts);
     for s in stmts {
         let Stmt::Token { kind, start, rule: Some(TokenRule::ReadParts(rs, parts)), .. } = s else { continue };
+        if rs.iter().all(|r| owned.contains(&r.kind)) {
+            continue;
+        }
         starts.entry(kind.clone()).or_default().push(start.clone());
         if out.iter().any(|r| r.kind == *kind) {
             continue;
@@ -794,21 +824,33 @@ pub fn readers(stmts: &[Stmt]) -> Vec<Reader> {
         let close = field_of(&closer, r, "close", &mut masks, &mut all);
         let region_open = if rs.len() > 1 { rs.iter().map(|q| field_of(&name(format!("o_{}", q.kind)), r, "in", &mut masks, &mut all)).collect() } else { Vec::new() };
         let region_or = rs.iter().enumerate().map(|(q, g)| g.or.as_ref().map(|(c2, _)| field_of(c2, r, &format!("or{q}"), &mut masks, &mut all))).collect();
-        let parts_out = parts
-            .parts
-            .iter()
-            .enumerate()
-            .map(|(i, (p, e, len))| {
-                let start = field_of(e, r, &format!("part{i}"), &mut masks, &mut all);
-                let last = match len {
-                    PartLen::Last(l) => Some(field_of(l, r, &format!("part{i}_last"), &mut masks, &mut all)),
-                    PartLen::Bytes(_) => None,
-                };
-                (p.clone(), start, len.clone(), last)
-            })
-            .collect();
+        // A checked part's two (`P` and `K`) are one, at `E`.
+        let mut parts_out = Vec::new();
+        let mut checks = Vec::new();
+        for (p, e, len) in &parts.parts {
+            if parts.checked.iter().any(|c| c.3 == *p) {
+                continue;
+            }
+            let i = parts_out.len();
+            if let Some((_, at, g, other)) = parts.checked.iter().find(|c| c.0 == *p) {
+                parts_out.push((p.clone(), field_of(at, r, &format!("part{i}"), &mut masks, &mut all), PartLen::Bytes(1), None));
+                checks.push(Some((g.clone(), other.clone())));
+                continue;
+            }
+            let start = field_of(e, r, &format!("part{i}"), &mut masks, &mut all);
+            let last = match len {
+                PartLen::Last(l) => Some(field_of(l, r, &format!("part{i}_last"), &mut masks, &mut all)),
+                PartLen::Bytes(_) => None,
+            };
+            parts_out.push((p.clone(), start, len.clone(), last));
+            checks.push(None);
+        }
         let closes = parts.closes.iter().enumerate().map(|(j, (k, e, n))| (k.clone(), field_of(e, r, &format!("closes{j}"), &mut masks, &mut all), *n)).collect();
-        out.push(Reader { kind: kind.clone(), open: String::new(), close, regions: rs.clone(), region_open, region_or, parts: parts_out, content: parts.content.clone(), closes, masks });
+        let open_last = parts.prefix.as_ref().map(|_| {
+            let o = rs.iter().map(|q| name(format!("o_{}", q.kind))).reduce(or).expect("a region");
+            field_of(&o, r, "open_last", &mut masks, &mut all)
+        });
+        out.push(Reader { kind: kind.clone(), open: String::new(), close, regions: rs.clone(), region_open, region_or, parts: parts_out, checks, open_last, content: parts.content.clone(), closes, masks });
     }
     for (r, rd) in out.iter_mut().enumerate() {
         let open = starts[&rd.kind].iter().cloned().reduce(|a, b| Expr::Or(Box::new(a), Box::new(b))).expect("a row");
@@ -820,21 +862,21 @@ pub fn readers(stmts: &[Stmt]) -> Vec<Reader> {
 /// The record kind of a piece of reader `reader`'s region (`Stmt::Token` rows inside it): its
 /// row's own, where its start gives it; `None`, its first byte's.
 pub fn piece_kind(stmts: &[Stmt], row_kinds: &[Option<u8>], reader: &str, name: &str, closes: bool) -> Option<u8> {
-    let rows = stmts.iter().filter(|s| matches!(s, Stmt::Token { .. }));
-    for (i, s) in rows.enumerate() {
-        if let Stmt::Token { kind, rule: Some(TokenRule::Inside(_, of, c, _)), .. } = s
-            && kind == name
-            && of == reader
-            && *c == closes
-        {
-            return row_kinds.get(i).copied().flatten();
-        }
-    }
-    None
+    let rows = || stmts.iter().filter(|s| matches!(s, Stmt::Token { .. })).enumerate();
+    // Its own row's kind; a row the records gave none (a closer of several readers, the records keep its kind at one
+    // of them) has that piece's in another reader: a closer is one record kind in each reader that has it.
+    let own = rows().find_map(|(i, s)| match s {
+        Stmt::Token { kind, rule: Some(TokenRule::Inside(_, of, c, _)), .. } if kind == name && of == reader && *c == closes => Some(row_kinds.get(i).copied().flatten()),
+        _ => None,
+    })?;
+    own.or_else(|| rows().find_map(|(i, s)| match s {
+        Stmt::Token { kind, rule: Some(TokenRule::Inside(_, _, c, _)), .. } if kind == name && *c == closes => row_kinds.get(i).copied().flatten(),
+        _ => None,
+    }))
 }
 
 /// A name as a Rust identifier.
-fn ident(name: &str) -> String {
+pub(crate) fn ident(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
     const KEYWORDS: &[&str] = &[
         "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "async", "await", "dyn", "abstract", "become", "box", "do", "final", "macro", "override", "priv", "typeof", "unsized", "virtual", "yield", "try", "gen",
@@ -1215,15 +1257,23 @@ fn body2(q: i64, t: i64) -> u8 {
 /// The masks made after stage 1 (`body`): its escapes' tests as they are, and the regions' walk and
 /// the masks of it in a block only a test build makes, which gives out those `rest` reads (the test
 /// build's checks).
-fn gate_walk(body: &str, rest: &str) -> String {
+fn gate_walk(body: &str, rest: &str, passes: &[(String, Vec<String>)]) -> String {
     // Its statements, each with the comments before it.
     let mut stmts: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut depth = 0i64;
     for line in body.lines() {
+        let t = line.trim();
+        // A pass's marker (`Gen::fuse`): a statement of its own, the masks it makes, in the walk's order.
+        if t.starts_with("//~pass") && depth == 0 {
+            if !cur.trim().is_empty() {
+                stmts.push(std::mem::take(&mut cur));
+            }
+            stmts.push(format!("{line}\n"));
+            continue;
+        }
         cur.push_str(line);
         cur.push('\n');
-        let t = line.trim();
         if t.starts_with("//") {
             continue;
         }
@@ -1240,6 +1290,21 @@ fn gate_walk(body: &str, rest: &str) -> String {
         let c = code_of(st);
         c.starts_with("let mut refused = escapes;") || c.starts_with("refused |=")
     });
+    // An escape tested over the file that reads a mask the walk makes (Python's, of its regions): the walk is the
+    // product's too, in its order, not a test build's alone.
+    // The names a statement makes: its `let`'s, and every mask of a pass whose marker it holds (`Gen::fuse`).
+    let made = |st: &String| -> Vec<String> {
+        let c = code_of(st);
+        let mut out: Vec<String> = passes.iter().filter(|(m, _)| st.contains(m.as_str())).flat_map(|(_, ns)| ns.iter().cloned()).collect();
+        if let Some(r) = c.strip_prefix("let ") {
+            let r = r.strip_prefix("mut ").unwrap_or(r);
+            out.push(r.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<String>());
+        }
+        out
+    };
+    if walk.iter().flat_map(made).any(|name| !name.is_empty() && keep.iter().any(|k| code_of(k).starts_with("refused |=") && uses(k, &name))) {
+        return body.to_owned();
+    }
     let mut out = keep.concat();
     if walk.is_empty() {
         return out;
@@ -1247,10 +1312,7 @@ fn gate_walk(body: &str, rest: &str) -> String {
     // The names the walk makes that the rest reads.
     let mut names: Vec<String> = Vec::new();
     for st in &walk {
-        let c = code_of(st);
-        if let Some(r) = c.strip_prefix("let ") {
-            let r = r.strip_prefix("mut ").unwrap_or(r);
-            let name: String = r.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        for name in made(st) {
             if !name.is_empty() && (uses(rest, &name) || uses(&out, &name)) && !names.contains(&name) {
                 names.push(name);
             }
@@ -1443,6 +1505,15 @@ struct Gen<'a> {
     /// The regions' nest (`RegionNest`, decision 0621): its opener's and closer's masks, its
     /// levels, and the name of its `else`.
     nest: Option<(String, String, u8, String)>,
+    /// The counts the token loop keeps (`token_scans`) that a template's close counts too (a region term `X &
+    /// prev(f_K | …)`, `X` the `or` of each `K`: an interpolation's `{`): each count's name, its kinds' indexes, up
+    /// (else down) and its bound.
+    scan_templates: Vec<(String, Vec<usize>, bool, u32)>,
+    /// A level's brackets (`regions … level`, decision 0698): its opens' and closes' masks, and how
+    /// many templates nest. The token loop counts them in a template's code: a tail opens at level 0.
+    level: Option<(String, String, u8)>,
+    /// The walk's escape mask with a level (`else D`): where it holds is the walk's alone, in no region's parts.
+    deep: Option<String>,
     /// The fills the token loop keeps.
     spans: Vec<Span>,
     /// The bytes the loop skips between tokens: no token starts at one.
@@ -1513,6 +1584,72 @@ struct Gen<'a> {
     tangles: std::cell::RefCell<Option<Vec<bool>>>,
     /// `opener_bytes`' answers, by region and offset (emptied with `kept`).
     opener_cache: std::cell::RefCell<HashMap<(usize, i64), Bytes>>,
+    /// The passes over the file's words the masks made of the regions are made in (`fuse`), as stage 1 makes the rest
+    /// in one pass over the blocks: each in the code where its marker is (`pass_marker`), the pass open last too.
+    passes: Vec<Vec<PassNode>>,
+    open_pass: Option<usize>,
+    /// The passes of the masks made of the loop's `code_l` (`code_escape`): a lane of the token loop's, each a word at a
+    /// time behind the loop (`render_passes`), not a pass after it.
+    lane_passes: HashSet<usize>,
+    /// Whether the masks made now are the lane's.
+    in_lane: bool,
+    /// Whether the token loop writes the regions' masks as the walk makes them (`lw_…`): every region a row reads,
+    /// none with an `else` form, in the loop of the blocks (not the one pass).
+    walk_writes: bool,
+    /// The string readers' kinds (`read R { … }`): read by the reader's arms, no region's code (`reader`).
+    reader_kinds: Vec<String>,
+    /// The string readers.
+    readers: Vec<::bitlex::syntax::StringReader>,
+    /// Their interpolation's level: its brackets, its bound, its nest (`RegionLevel`).
+    reader_level: Option<::bitlex::syntax::RegionLevel>,
+    /// A count the token loop keeps reads the regions: its region tokens keep their closer (`close`, `region_scan`).
+    region_counts: bool,
+}
+
+/// A mask of a pass over the file's words (`Gen::fuse`): its word at word `i` a local of the step (`w_NAME`), the word
+/// before kept where a `prev` reads it (`p_NAME`), its words in a vector only where code outside the pass reads them.
+struct PassNode {
+    name: String,
+    /// The statement it is, as the body's comment had it.
+    comment: String,
+    /// Its word at `i`: another pass's mask or the walk's at `X[i]`, this pass's at `w_X`.
+    code: String,
+    /// A carry from word to word of its own (`fill`, `escaped`, `toggle`): `c_NAME`.
+    carry: bool,
+    /// A later mask of the pass reads its word before (`prev`).
+    prev: bool,
+}
+
+/// The token loop's head, where the lane (`Gen::lane_passes`) is stepped.
+const LOOP_HEAD: &str = "    'tokens: while b < nw {\n        let base = b * 64;\n";
+
+/// Where the lane's last words are made, after the token loop.
+const LANE_DRAIN: &str = "    //~lane drain\n";
+
+/// The line that stands for pass `k` in the code until it is written (`Gen::render_passes`).
+fn pass_marker(k: usize) -> String {
+    format!("    //~pass {k}\n")
+}
+
+/// The masks a word's code reads, each with how: `X[i]`, `prev(&X, i, K)`, `next(&X, i, K)`.
+fn pass_operands(code: &str) -> Vec<(String, u8, u32)> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for (i, _) in code.match_indices("[i]") {
+        let start = code[..i].rfind(|c: char| !ident(c)).map_or(0, |j| j + 1);
+        if start < i {
+            out.push((code[start..i].to_owned(), 0, 0));
+        }
+    }
+    for (how, f) in [(1u8, "prev(&"), (2u8, "next(&")] {
+        for (i, _) in code.match_indices(f) {
+            let r = &code[i + f.len()..];
+            let name: String = r.chars().take_while(|&c| ident(c)).collect();
+            let k: String = r[name.len()..].trim_start_matches(", i, ").chars().take_while(|c| c.is_ascii_digit()).collect();
+            out.push((name, how, k.parse().unwrap_or(1)));
+        }
+    }
+    out
 }
 
 /// What a name means where a statement reads it: made of the regions or not, its local after stage 1,
@@ -1584,11 +1721,15 @@ impl Gen<'_> {
             return f(self);
         }
         let now = std::mem::replace(&mut self.regional, at.regional.clone());
+        // What `in_region_of` read has changed.
+        self.region_values.get_mut().clear();
         let names = std::mem::replace(&mut self.names, at.names.clone());
         let node_of = std::mem::replace(&mut self.node_of, at.node_of.clone());
         let temps = std::mem::take(&mut self.temps);
         let r = f(self);
         (self.regional, self.names, self.node_of, self.temps) = (now, names, node_of, temps);
+        // What `in_region_of` read has changed.
+        self.region_values.get_mut().clear();
         r
     }
 
@@ -1628,9 +1769,33 @@ impl Gen<'_> {
     }
 
     /// Whether row `row`'s read keeps its closer (`close`): a fill the loop keeps opens after
-    /// it, or it resumes a string's record, which a close at its template keeps open.
+    /// it, or it resumes a string's record, which a close at its template keeps open (and a count reads it there:
+    /// `region_scan`).
     fn keeps_close(&self, row: usize, rule: &Option<TokenRule>) -> bool {
         self.spans.iter().any(|sp| sp.opens_at.iter().any(|(r, _)| *r == row)) || matches!(rule, Some(TokenRule::ReadParts(rs, _)) if rs.iter().all(|r| r.resumes))
+    }
+
+    /// Whether `e` reads a region's opener, fill or hidden bytes where they hold (`pos`: not under an odd number of `~`):
+    /// then it may hold at a region token. `code = ~hidden & …` reads them where they do not.
+    fn reads_regions_positively(&self, e: &Expr, pos: bool, seen: &mut HashSet<(String, bool)>) -> bool {
+        match e {
+            Expr::Name(n) => {
+                let base = *n == self.hidden || self.kinds.iter().any(|q| *n == format!("o_{}", q.kind) || *n == format!("f_{}", q.kind));
+                if base {
+                    return pos;
+                }
+                if !seen.insert((n.clone(), pos)) {
+                    return false;
+                }
+                self.defs.get(n).is_some_and(|d| self.reads_regions_positively(d, pos, seen))
+            }
+            Expr::Empty => false,
+            Expr::Not(a) => self.reads_regions_positively(a, !pos, seen),
+            Expr::And(a, b) | Expr::Or(a, b) => self.reads_regions_positively(a, pos, seen) || self.reads_regions_positively(b, pos, seen),
+            Expr::Xor(a, b) => [a, b].iter().any(|x| self.reads_regions_positively(x, true, seen) || self.reads_regions_positively(x, false, seen)),
+            Expr::Call(_, args) => args.iter().any(|a| matches!(a, Arg::E(x) if self.reads_regions_positively(x, pos, seen))),
+            Expr::Test { .. } => true,
+        }
     }
 
     /// Whether `e` reads a region's mask (`regional`): it is made after stage 1.
@@ -1641,7 +1806,8 @@ impl Gen<'_> {
             Expr::Not(a) => self.regional(a),
             Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => self.regional(a) || self.regional(b),
             Expr::Call(_, args) => args.iter().any(|a| matches!(a, Arg::E(e) if self.regional(e))),
-            Expr::Test { .. } => false,
+            // A count's frame: a pass over the count's bytes, as its bound's (`make`).
+            Expr::Test { method, .. } => method == "frame",
         }
     }
 
@@ -1670,7 +1836,7 @@ impl Gen<'_> {
         if let Some(&id) = self.node_of.get(&key) {
             return id;
         }
-        let code = format!("S::eq_mask(v, {c:#04x}) & lv");
+        let code = format!("s::eq_mask(v, {c:#04x}) & lv");
         self.push_node(key, format!("b_{c:02x}"), format!("the byte {c:#04x}"), code, 0, false)
     }
 
@@ -1753,7 +1919,11 @@ impl Gen<'_> {
                     let code = format!("{{\n        let (s, e) = ({s}, {x});\n        let b = !e | s;\n        let into = s.wrapping_add(b).wrapping_add(c_{name}) ^ s ^ b;\n        let f = s | (!e & into);\n        c_{name} = f >> 63;\n        f & lv\n    }}");
                     return Ok(self.push_node(key, name, what, code, lag, true));
                 }
-                "escaped" => {
+                // `escaped_from(b, o)`: a field's write in a region token, read only by the field's windows
+                // (`field_on`, which knows the token's opener, and reads the run from after it). Its stage 1 mask, for
+                // a test build, is `escaped(b)`'s: a product build has no stage 1, so a field write left as a read of it
+                // does not compile there.
+                "escaped" | "escaped_from" => {
                     let a = self.node(ea(0)?)?;
                     let lag = self.nodes[a].lag;
                     let a = self.ring(a, "q");
@@ -1843,7 +2013,7 @@ impl Gen<'_> {
                 // A `prev` takes bits from the block before, so past the file's end it holds there too.
                 if f == "prev" { (format!("{} & lv", self.shifted(id, f, k)), l) } else { (self.shifted(id, f, k), l + 1) }
             }
-            Expr::Call(f, _) if matches!(f.as_str(), "fill" | "escaped" | "text" | "toggle") => {
+            Expr::Call(f, _) if matches!(f.as_str(), "fill" | "escaped" | "escaped_from" | "text" | "toggle") => {
                 let id = self.node(e)?;
                 (self.ring(id, "q"), self.nodes[id].lag)
             }
@@ -1991,7 +2161,7 @@ impl Gen<'_> {
         let indexes = std::mem::take(&mut out);
         let _ = writeln!(
             out,
-            "/// Stage 1: one pass over the blocks, 64 bytes a step, as the lean lexer's `Blocks::of`: the classes of block `t`{}, each mask a local of its block{}.\n#[inline(always)]\nunsafe fn stage1<S: rerail_simd8::Simd8x64>({}) -> Stage1 {{\n{}    let nw = n.div_ceil(64);",
+            "/// Stage 1: one pass over the blocks, 64 bytes a step, as the lean lexer's `Blocks::of`: the classes of block `t`{}, each mask a local of its block{}.\n#[inline(always)]\nunsafe fn stage1({}) -> Stage1 {{\n{}    let nw = n.div_ceil(64);",
             if most > 0 { ", each mask of block `t - lag` (a `next` reads the block after its operand's)" } else { "" },
             if rings { format!(", the block before's where it is read, its last {ring} words in a ring where older ones are") } else { " and the block before's where it is read".to_owned() },
             if self.index.is_some() { "src: &[u8], n: usize" } else { "src: &[u8]" },
@@ -2036,7 +2206,7 @@ impl Gen<'_> {
             let _ = writeln!(out, "    let mut {a} = vec![0u64; nw];");
         }
         if self.lookup.is_some() {
-            out.push_str("    // The byte-pair errors' check, simdjson's `utf8_checker`: the block before, the errors, and whether the block before left\n    // a sequence open.\n    let mut prev_input = unsafe { S::splat(0) };\n    let mut error = unsafe { S::splat(0) };\n    let mut prev_incomplete = unsafe { S::splat(0) };\n    let max_value = unsafe { S::load(&MAX_VALUE) };\n");
+            out.push_str("    // The byte-pair errors' check, simdjson's `utf8_checker`: the block before, the errors, and whether the block before left\n    // a sequence open.\n    let mut prev_input = s::splat(0);\n    let mut error = s::splat(0);\n    let mut prev_incomplete = s::splat(0);\n    let max_value = s::load(&MAX_VALUE);\n");
         }
         // The file's bits of each block (`lv`), once a block: a stage behind takes the block before's.
         if let Some(b) = &self.prefix
@@ -2087,15 +2257,15 @@ impl Gen<'_> {
                 if padded {
                     // The source padded: each block of the file loaded where it is (`PADDING` past its end).
                     if most == 0 {
-                        let _ = writeln!(out, "            let b: &[u8; 64] = src[{0}..{0} + 64].try_into().expect(\"a padded block\");\n            let v = unsafe {{ S::load(b) }};", off("q"));
+                        let _ = writeln!(out, "            let b: &[u8; 64] = src[{0}..{0} + 64].try_into().expect(\"a padded block\");\n            let v = s::load(b);", off("q"));
                     } else {
-                        let _ = writeln!(out, "            const NONE: [u8; 64] = [0u8; 64];\n            let b: &[u8; 64] = if q < nw {{ src[64 * q..64 * q + 64].try_into().expect(\"a padded block\") }} else {{ &NONE }};\n            let v = unsafe {{ S::load(b) }};");
+                        let _ = writeln!(out, "            const NONE: [u8; 64] = [0u8; 64];\n            let b: &[u8; 64] = if q < nw {{ src[64 * q..64 * q + 64].try_into().expect(\"a padded block\") }} else {{ &NONE }};\n            let v = s::load(b);");
                     }
                 } else {
-                    let _ = writeln!(out, "            let b = if q < nw {{ block(src, q) }} else {{ [0u8; 64] }};\n            let v = unsafe {{ S::load(&b) }};");
+                    let _ = writeln!(out, "            let b = if q < nw {{ block(src, q) }} else {{ [0u8; 64] }};\n            let v = s::load(&b);");
                 }
                 for p in 0..pairs.len() {
-                    let _ = writeln!(out, "            let c{p} = unsafe {{ S::classify(v, &LO_{p}, &HI_{p}) }};");
+                    let _ = writeln!(out, "            let c{p} = s::classify(v, &LO_{p}, &HI_{p});");
                 }
                 if let Some(l) = &self.lookup {
                     out.push_str(&lookup_code(l));
@@ -2107,7 +2277,7 @@ impl Gen<'_> {
                 let code = if bare { without_lv(&code) } else { code };
                 let code = indent(&code, "            ");
                 let code = code.trim();
-                let unsafe_ = if codes[i].contains("S::") { format!("unsafe {{ {code} }}") } else { code.to_owned() };
+                let unsafe_ = code.to_owned();
                 // The block's word: a local of the block's code, or of the pass where it is read past it.
                 let w = format!("v_{}", n.name);
                 if needs_p[i] {
@@ -2182,7 +2352,7 @@ impl Gen<'_> {
         }
         if self.lookup.is_some() {
             // The block past the file's end is zeros: an ASCII block, so the same test as there.
-            out.push_str("    // The byte-pair errors (simdjson's `errors()`), and a sequence the file's last block leaves open (`check_eof`).\n    refused |= unsafe { S::nonzero(S::or(error, prev_incomplete)) } != 0;\n");
+            out.push_str("    // The byte-pair errors (simdjson's `errors()`), and a sequence the file's last block leaves open (`check_eof`).\n    refused |= s::nonzero(s::or(error, prev_incomplete)) != 0;\n");
         }
         if self.index.is_some() {
             // simdjson's: the index ends in `n`, `n` and 0, so that stage 2 reads past its last record unchecked.
@@ -2199,8 +2369,232 @@ impl Gen<'_> {
         if self.index.is_some() {
             out.push_str("        starts,\n        count,\n");
         }
-        let _ = write!(out, "        refused,\n    }}\n}}\n\nrerail_simd8::dispatch! {{\n    fn stage1_best({}) -> Stage1 = stage1, on stage1_on;\n}}\n\n", if self.index.is_some() { "src: &[u8], n: usize" } else { "src: &[u8]" });
+        let _ = write!(out, "        refused,\n    }}\n}}\n\nrerail_simd8::kernel! {{\n    fn stage1_best({}) -> Stage1 = stage1, on stage1_on;\n}}\n\n", if self.index.is_some() { "src: &[u8], n: usize" } else { "src: &[u8]" });
         Stage1Text { tables, record, indexes, header, decls, steps, most, body, finals, ret: out }
+    }
+
+    /// Stage 1 from the middle of a file (the design page "Lexing From the Middle"), in two passes over chunks of blocks,
+    /// each chunk on its own (`lex_chunked`):
+    ///
+    /// 1. `stage1_ends`: a chunk's end from every entry state at once (`LANES`, each value of the carries). A line no
+    ///    carry reaches is the bytes' alone and runs once a block; a line a carry reaches runs once a lane. Nothing but
+    ///    the carries is written, so the compiler keeps only their lines. A lane whose carries are an earlier lane's at
+    ///    a block's end stops: its end is that lane's.
+    /// 2. `stage1_from`: with each chunk's entry known from the ends before it, the chunk's records from that entry, as
+    ///    `stage1`'s, written once.
+    ///
+    /// Empty where stage 1 is not of the shape this writes (a stage behind the classes, a mask kept, a state of more
+    /// than the carries).
+    fn stage1_lanes(&self) -> String {
+        let (live, pairs, codes) = self.stage1_codes();
+        let most = self.nodes.iter().zip(&live).filter(|(_, l)| **l).map(|(n, _)| n.lag).max().unwrap_or(0);
+        let Some(index) = self.index else { return String::new() };
+        if most != 0 || self.nodes.iter().any(|n| n.kept || !n.also.is_empty()) {
+            return String::new();
+        }
+        if !self.outputs.iter().all(|e| false_at(e, b' ', self.x.stmts)) {
+            return String::new();
+        }
+        let by_name: HashMap<&str, usize> = self.nodes.iter().enumerate().map(|(i, n)| (n.name.as_str(), i)).collect();
+        // The lines a carry reaches, in order, and the words read at the next block.
+        let mut lane = vec![false; self.nodes.len()];
+        let mut needs_p = vec![false; self.nodes.len()];
+        for i in (0..self.nodes.len()).filter(|&i| live[i]) {
+            let reads = ring_reads(&codes[i], &by_name);
+            for &(x, off) in &reads {
+                if age(0, 0, off) == Some(1) {
+                    needs_p[x] = true;
+                }
+            }
+            lane[i] = self.nodes[i].carry || reads.iter().any(|(x, _)| lane[*x]);
+        }
+        let carried = |i: usize| self.toggles.get(&i).is_some_and(|op| false_at(op, b' ', self.x.stmts));
+        // A lane's state is its carries alone: no word of a lane's line read at the next block, no test at the end
+        // but a carry's.
+        if (0..self.nodes.len()).any(|i| lane[i] && needs_p[i]) || self.end_sinks.iter().any(|(_, s)| lane[*s] && !carried(*s)) {
+            return String::new();
+        }
+        let carries: Vec<&str> = (0..self.nodes.len()).filter(|&i| live[i] && self.nodes[i].carry).map(|i| self.nodes[i].name.as_str()).collect();
+        if carries.is_empty() || carries.len() > 4 {
+            return String::new();
+        }
+        // The carries each line reads, through the lines before it.
+        let mut reach: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
+        for i in (0..self.nodes.len()).filter(|&i| live[i]) {
+            let mut r: Vec<usize> = ring_reads(&codes[i], &by_name).iter().flat_map(|(x, _)| reach[*x].clone()).collect();
+            if self.nodes[i].carry {
+                r.push(i);
+            }
+            r.sort_unstable();
+            r.dedup();
+            reach[i] = r;
+        }
+        // A toggle no other carry reads: its end from entry 1 is its end from entry 0, inverted (a toggle is its
+        // operand's prefix xor, then its entry xored in), and nothing else depends on its entry. Pass 1 runs it from 0
+        // alone.
+        let free: Vec<bool> = (0..self.nodes.len()).map(|i| self.nodes[i].carry && self.toggles.contains_key(&i) && (0..self.nodes.len()).all(|j| j == i || !self.nodes[j].carry || !reach[j].contains(&i))).collect();
+        let run: Vec<&str> = (0..self.nodes.len()).filter(|&i| live[i] && self.nodes[i].carry && !free[i]).map(|i| self.nodes[i].name.as_str()).collect();
+        let free_names: Vec<&str> = (0..self.nodes.len()).filter(|&i| live[i] && free[i]).map(|i| self.nodes[i].name.as_str()).collect();
+        // A lane's line in pass 1: each carry its lane's word.
+        let lane_code = |code: &str| -> String {
+            let mut out = String::new();
+            let mut rest = code;
+            while let Some(k) = rest.find("c_") {
+                let before_ok = !rest[..k].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+                let tail = &rest[k + 2..];
+                let len = tail.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(tail.len());
+                out.push_str(&rest[..k + 2 + len]);
+                if before_ok && carries.contains(&&tail[..len]) {
+                    out.push_str("[l]");
+                }
+                rest = &tail[len..];
+            }
+            out.push_str(rest);
+            out
+        };
+        let line = |i: usize, lanes: bool, out: &mut String, pad: &str| {
+            let n = &self.nodes[i];
+            let code = without_lv(&local_reads(&codes[i], &by_name, &self.nodes, 0).replace(" & lv & lv", " & lv"));
+            let code = if lanes && lane[i] { lane_code(&code) } else { code };
+            let code = indent(&code, pad);
+            let code = code.trim();
+            let code = code.to_owned();
+            let outer = needs_p[i] || (!lane[i] || !lanes) && self.end_sinks.iter().any(|(_, s)| *s == i && !carried(*s));
+            if needs_p[i] {
+                let _ = writeln!(out, "{pad}let p_{0} = v_{0};", n.name);
+            }
+            let _ = writeln!(out, "{pad}// {}\n{pad}{}v_{} = {code};", n.what, if outer { "" } else { "let " }, n.name);
+        };
+        let off = if self.prefix.is_some() { "off + 64 * q" } else { "64 * q" };
+        let head = |out: &mut String| {
+            if let Some(b) = &self.prefix {
+                let bytes = b.iter().map(|x| format!("{x:#04x}")).collect::<Vec<_>>().join(", ");
+                let _ = writeln!(out, "    let off = if src.starts_with(&[{bytes}]) {{ {} }} else {{ 0 }};\n    let nw = (n - off).div_ceil(64);", b.len());
+            } else {
+                out.push_str("    let nw = n.div_ceil(64);\n");
+            }
+            out.push_str("    let to = to.min(nw);\n");
+            for (i, n) in self.nodes.iter().enumerate().filter(|(i, _)| live[*i]) {
+                if needs_p[i] || !lane[i] && self.end_sinks.iter().any(|(_, s)| *s == i) {
+                    let _ = writeln!(out, "    let mut v_{} = 0u64;", n.name);
+                }
+            }
+        };
+        let load = |out: &mut String| {
+            out.push_str("    for q in from.saturating_sub(1)..to {\n        // The block before the chunk: the words of the bytes alone it leaves the chunk's first block.\n        let warm = q < from;\n");
+            let _ = writeln!(out, "        let b: &[u8; 64] = src[{off}..{off} + 64].try_into().expect(\"a padded block\");\n        let v = s::load(b);");
+            for p in 0..pairs.len() {
+                let _ = writeln!(out, "        let c{p} = s::classify(v, &LO_{p}, &HI_{p});");
+            }
+        };
+        let mut out = String::new();
+        let fields: String = carries.iter().map(|c| format!("    pub {c}: u64,\n")).collect();
+        let _ = write!(
+            out,
+            "/// A chunk's entry or end state: each carry stage 1 holds from block to block, 0 or 1.\n#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]\npub struct Carries {{\n{fields}}}\n\n/// The lanes `stage1_ends` runs at once: one for each value of the carries.\npub const LANES: usize = {};\n\n/// Lane `l`'s entry: carry `k` is bit `k` of `l`.\npub fn lane_carries(l: usize) -> Carries {{\n    Carries {{\n{}    }}\n}}\n\n/// The lane whose entry is `c`.\npub fn lane_of(c: Carries) -> usize {{\n    {}\n}}\n\n",
+            1usize << carries.len(),
+            carries.iter().enumerate().map(|(k, c)| format!("        {c}: (l >> {k} & 1) as u64,\n")).collect::<String>(),
+            carries.iter().enumerate().map(|(k, c)| format!("(c.{c} as usize) << {k}")).collect::<Vec<_>>().join(" | ")
+        );
+        // Pass 1.
+        let _ = writeln!(
+            out,
+            "/// Pass 1 over blocks `from..to`: each entry's end (entry `l` is `lane_carries(l)`). The block before is read for the\n/// words of the bytes alone it leaves the chunk; each block's lines of the bytes run once, its lines of the carries once\n/// a lane, and a lane whose carries are an earlier lane's at a block's end stops there, its end that lane's. A lane a\n/// value of the carries other than the toggles no other carry reads ({}): those run from 0, and an entry of 1 ends\n/// inverted.\n#[inline(always)]\nunsafe fn stage1_ends(src: &[u8], n: usize, from: usize, to: usize) -> [Carries; LANES] {{\n    const RUN: usize = {};",
+            if free_names.is_empty() { "none".to_owned() } else { free_names.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ") },
+            1usize << run.len()
+        );
+        head(&mut out);
+        for c in &carries {
+            let _ = writeln!(out, "    let mut c_{c} = [0u64; RUN];");
+        }
+        let _ = writeln!(out, "    for l in 0..RUN {{\n{}    }}\n    let mut met: [Option<usize>; RUN] = [None; RUN];", run.iter().enumerate().map(|(k, c)| format!("        c_{c}[l] = (l >> {k} & 1) as u64;\n")).collect::<String>());
+        load(&mut out);
+        for i in (0..self.nodes.len()).filter(|&i| live[i] && !lane[i]) {
+            line(i, true, &mut out, "        ");
+        }
+        out.push_str("        if warm {\n            continue;\n        }\n        for l in 0..RUN {\n            if met[l].is_some() {\n                continue;\n            }\n");
+        for i in (0..self.nodes.len()).filter(|&i| live[i] && lane[i]) {
+            line(i, true, &mut out, "            ");
+        }
+        let same: Vec<String> = carries.iter().map(|c| format!("c_{c}[k] == c_{c}[l]")).collect();
+        let lane_bits: Vec<String> = carries.iter().enumerate().filter(|(_, c)| run.contains(c)).map(|(k, _)| k).enumerate().map(|(r, k)| format!("(l >> {k} & 1) << {r}")).collect();
+        let _ = writeln!(
+            out,
+            "        }}\n        // A lane whose carries are an earlier lane's: its end is that lane's.\n        for l in 1..RUN {{\n            if met[l].is_none() {{\n                met[l] = (0..l).find(|&k| met[k].is_none() && {});\n            }}\n        }}\n    }}\n    core::array::from_fn(|l| {{\n        let e = lane_carries(l);\n        let mut k = {};\n        while let Some(j) = met[k] {{\n            k = j;\n        }}\n        Carries {{\n{}        }}\n    }})\n}}\n\nrerail_simd8::kernel! {{\n    pub fn stage1_ends_best(src: &[u8], n: usize, from: usize, to: usize) -> [Carries; LANES] = stage1_ends, on stage1_ends_on;\n}}\n",
+            same.join(" && "),
+            if lane_bits.is_empty() { "0".to_owned() } else { lane_bits.join(" | ") },
+            carries.iter().map(|c| if free_names.contains(c) { format!("            {c}: c_{c}[k] ^ e.{c},\n") } else { format!("            {c}: c_{c}[k],\n") }).collect::<String>()
+        );
+        // Pass 2.
+        out.push_str("/// Pass 2 over blocks `from..to`, from entry `e`: the records into `starts` (as `stage1`'s), whether the chunk refuses,\n/// and its end.\n#[inline(always)]\nunsafe fn stage1_from(src: &[u8], n: usize, from: usize, to: usize, e: Carries, starts: &mut Vec<u32>) -> (bool, Carries) {\n");
+        head(&mut out);
+        for c in &carries {
+            let _ = writeln!(out, "    let mut c_{c} = e.{c};");
+        }
+        if self.lookup.is_some() {
+            out.push_str("    let mut prev_input = s::splat(0);\n    let mut error = s::splat(0);\n    let mut prev_incomplete = s::splat(0);\n    let max_value = s::load(&MAX_VALUE);\n");
+        }
+        out.push_str("    let mut errors = 0u64;\n    // Room for a record a byte of the bytes from the chunk on (at most a record a byte before it), and the slack of a\n    // block's unconditional writes: within `lex`'s `n + 67`.\n    starts.reserve((n - (64 * from).min(n)) + 64);\n    let si = starts.as_mut_ptr();\n    let mut count = starts.len();\n    // The block before's records, written at the next block (simdjson's `prev_structurals`).\n    let mut prev_structurals = 0u64;\n");
+        // The block before the chunk, apart from the loop (as `stage1` has no such block): the words of the bytes alone it
+        // leaves the chunk's first block, and the byte-pair check's.
+        let block = |out: &mut String, pad: &str| {
+            let _ = writeln!(out, "{pad}let b: &[u8; 64] = src[{off}..{off} + 64].try_into().expect(\"a padded block\");\n{pad}let v = s::load(b);");
+            for p in 0..pairs.len() {
+                let _ = writeln!(out, "{pad}let c{p} = s::classify(v, &LO_{p}, &HI_{p});");
+            }
+            if let Some(l) = &self.lookup {
+                out.extend(lookup_code(l).lines().map(|x| format!("{pad}{}\n", x.strip_prefix("            ").unwrap_or(x))));
+            }
+        };
+        out.push_str("    if from > 0 {\n        let q = from - 1;\n");
+        block(&mut out, "        ");
+        // Every line of the bytes alone, those the carried words are made of among them (the rest the compiler drops).
+        for i in (0..self.nodes.len()).filter(|&i| live[i] && !lane[i]) {
+            line(i, false, &mut out, "        ");
+        }
+        if self.lookup.is_some() {
+            out.push_str("        error = s::splat(0);\n");
+        }
+        out.push_str("    }\n    for q in from..to {\n");
+        block(&mut out, "        ");
+        // The lines in `stage1`'s order, each record and error where `stage1` has it.
+        for i in (0..self.nodes.len()).filter(|&i| live[i]) {
+            line(i, false, &mut out, "        ");
+            let w = format!("v_{}", self.nodes[i].name);
+            for (why, _) in self.sinks.iter().filter(|(_, s)| *s == i) {
+                let _ = writeln!(out, "        // {why}\n        errors |= {w};");
+            }
+            if i == index {
+                let _ = writeln!(out, "        // The block before's records (simdjson's `indexer.write(idx - 64, prev_structurals)`).\n        unsafe {{ write_indexes(si, &mut count, (({off}) as u32).wrapping_sub(64), prev_structurals) }};\n        prev_structurals = {w};");
+            }
+        }
+        let _ = writeln!(out, "    }}\n    // The last block's records.\n    let q = to;\n    unsafe {{ write_indexes(si, &mut count, (({off}) as u32).wrapping_sub(64), prev_structurals) }};\n    // SAFETY: `count` records written, within the room reserved.\n    unsafe {{ starts.set_len(count) }};\n    let mut refused = errors != 0;");
+        for (why, id) in &self.end_sinks {
+            let name = &self.nodes[*id].name;
+            if carried(*id) {
+                let _ = writeln!(out, "    // {why}: the carry out of the file's last block.\n    refused |= to == nw && c_{name} != 0;");
+            } else {
+                let o = if self.prefix.is_some() { "off" } else { "0" };
+                let _ = writeln!(out, "    // {why}: at the file's last byte.\n    refused |= to == nw && n > {o} && v_{name} >> ((n - 1 - {o}) % 64) & 1 != 0;");
+            }
+        }
+        if self.lookup.is_some() {
+            out.push_str("    // The byte-pair errors, and at the file's end a sequence left open.\n    refused |= s::nonzero(error) != 0 || to == nw && s::nonzero(prev_incomplete) != 0;\n");
+        }
+        let _ = writeln!(
+            out,
+            "    (refused, Carries {{\n{}    }})\n}}\n\nrerail_simd8::kernel! {{\n    pub fn stage1_from_best(src: &[u8], n: usize, from: usize, to: usize, e: Carries, starts: &mut Vec<u32>) -> (bool, Carries) = stage1_from, on stage1_from_on;\n}}\n",
+            carries.iter().map(|c| format!("        {c}: c_{c},\n")).collect::<String>()
+        );
+        let off_of = match &self.prefix {
+            Some(b) => format!("if buf.starts_with(&[{}]) {{ {} }} else {{ 0 }}", b.iter().map(|x| format!("{x:#04x}")).collect::<Vec<_>>().join(", "), b.len()),
+            None => "0".to_owned(),
+        };
+        let _ = writeln!(
+            out,
+            "/// Pass 3, across the chunks: each chunk's one entry, from the chunks' maps of entry to end (pass 1), by a prefix scan\n/// of their compositions. Round `r` composes each chunk's map after the map `2^r` chunks before it, so that after\n/// `log2` of the chunks rounds each chunk's map is the file's start's to its end. In a round each chunk is on its own,\n/// as a device's scan; the two buffers a round reads and writes swap.\npub fn entries(ends: &[[Carries; LANES]]) -> Vec<Carries> {{\n    let mut maps: Vec<[u8; LANES]> = ends.iter().map(|e| core::array::from_fn(|l| lane_of(e[l]) as u8)).collect();\n    let mut next = maps.clone();\n    let mut d = 1;\n    while d < maps.len() {{\n        next[..d].copy_from_slice(&maps[..d]);\n        for c in d..maps.len() {{\n            next[c] = core::array::from_fn(|l| maps[c][usize::from(maps[c - d][l])]);\n        }}\n        std::mem::swap(&mut maps, &mut next);\n        d *= 2;\n    }}\n    // Chunk `c`'s entry: the file's start, through the chunks before it.\n    let start = lane_of(Carries::default());\n    (0..maps.len()).map(|c| if c == 0 {{ Carries::default() }} else {{ lane_carries(usize::from(maps[c - 1][start])) }}).collect()\n}}\n\n/// The records of `buf[..n]` from the middle: its blocks in chunks of `blocks`, each chunk's ends from every entry\n/// (pass 1), each chunk's one entry by a scan of those (pass 3), then each chunk's records from its entry (pass 2).\n/// Each pass's chunks are each on their own. The records are `lex`'s.\npub fn lex_chunked(buf: &[u8], n: usize, blocks: usize) -> Lexed {{\n    assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b\"        \"), \"the source padded with spaces\");\n    let blocks = blocks.max(1);\n    let off = {off_of};\n    let nw = (n - off).div_ceil(64);\n    let ends: Vec<[Carries; LANES]> = (0..nw).step_by(blocks).map(|b| stage1_ends_best(buf, n, b, b + blocks)).collect();\n    let entries = entries(&ends);\n    let mut starts: Vec<u32> = Vec::with_capacity(n + 64 + 3);\n    let mut refused = false;\n    for (c, b) in (0..nw).step_by(blocks).enumerate() {{\n        let (r, end) = stage1_from_best(buf, n, b, b + blocks, entries[c], &mut starts);\n        debug_assert_eq!(end, ends[c][lane_of(entries[c])], \"pass 2 ends where pass 1 did\");\n        refused |= r;\n    }}\n    let count = starts.len();\n    starts.extend([n as u32, n as u32, 0]);\n    Lexed {{ starts, count, len: n, refused }}\n}}\n"
+        );
+        out
     }
 
     /// A local holding `e`'s words: stage 1's (kept), or, made of the regions, its own after them.
@@ -2226,33 +2620,220 @@ impl Gen<'_> {
 
     /// `let NAME = e`, a word at a time; a carried operation by its own pass.
     fn make(&mut self, name: &str, e: &Expr) -> Result<(), String> {
+        // `C.frame(a)`: whether the frame open before each byte was opened by a byte of `a`. One pass over the count's
+        // bytes in order, its value and, per level, whether its opener was `a`'s (a bit each); the bytes from one of
+        // them to the next read the frame open before the next.
+        if let Expr::Test { target, method, arg: Some(a), .. } = e
+            && method == "frame"
+        {
+            let Some((up, down)) = self.x.stmts.iter().find_map(|s| match s {
+                Stmt::Count { name, up, down, reset: None, .. } if name == target => Some((up.clone(), down.clone())),
+                _ => None,
+            }) else {
+                return Err(format!("tier 1 as Rust: `{target}.frame`: no count `{target}`"));
+            };
+            let both = Expr::Or(Box::new(up.clone()), Box::new(down));
+            let shown = show(a);
+            let (u, b, a) = (self.val(&up)?, self.val(&both)?, self.val(a)?);
+            let _ = write!(
+                self.body,
+                "    // `{target}.frame({})`: the frame open before each byte opened by a byte of it.\n    let mut {name} = vec![0u64; nw];\n    {{\n        let (mut c, mut opened, mut from) = (0u32, 0u64, 0usize);\n        for (q, &word) in {b}.iter().enumerate() {{\n            let mut bits = word;\n            while bits != 0 {{\n                let i = bits.trailing_zeros();\n                bits &= bits - 1;\n                let x = 64 * q + i as usize;\n                if c > 0 && c < 64 && opened >> c & 1 == 1 {{\n                    set(&mut {name}, from, x + 1);\n                }}\n                if {u}[q] >> i & 1 == 1 {{\n                    c += 1;\n                    if c < 64 {{\n                        opened = opened & !(1 << c) | ({a}[q] >> i & 1) << c;\n                    }}\n                }} else {{\n                    c = c.saturating_sub(1);\n                }}\n                from = x + 1;\n            }}\n        }}\n        if c > 0 && c < 64 && opened >> c & 1 == 1 {{\n            set(&mut {name}, from, n);\n        }}\n    }}\n",
+                shown
+            );
+            return Ok(());
+        }
         if let Expr::Call(f, args) = e {
             let ea = |i: usize| match args.get(i) {
                 Some(Arg::E(e)) => Ok(e),
                 _ => Err(format!("tier 1 as Rust: `{f}`'s argument {i} is no mask")),
             };
             match f.as_str() {
+                // The carried operations, a word at a time with a carry of their own, as stage 1's (`make_node`).
                 "fill" => {
                     let (s, x) = (self.val(ea(0)?)?, self.val(ea(1)?)?);
-                    let _ = writeln!(self.body, "    let {name} = fill(&{s}, &{x});");
+                    let code = format!("{{\n            let (s, e) = ({s}[i], {x}[i]);\n            let b = !e | s;\n            let into = s.wrapping_add(b).wrapping_add(c_{name}) ^ s ^ b;\n            let f = s | (!e & into);\n            c_{name} = f >> 63;\n            f\n        }}");
+                    self.fuse(name, code, true);
                     return Ok(());
                 }
                 "escaped" => {
                     let a = self.val(ea(0)?)?;
-                    let _ = writeln!(self.body, "    let {name} = escaped(&{a});");
+                    let code = format!("{{\n            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;\n            let bs = {a}[i];\n            let potential = bs & !c_{name};\n            let series = ((potential << 1) | ODD).wrapping_sub(potential);\n            let escape_and_terminal = series ^ ODD;\n            let escaped = escape_and_terminal ^ (bs | c_{name});\n            c_{name} = (escape_and_terminal & bs) >> 63;\n            escaped\n        }}");
+                    self.fuse(name, code, true);
                     return Ok(());
                 }
                 "toggle" => {
                     let a = self.val(ea(0)?)?;
-                    let _ = writeln!(self.body, "    let {name} = toggle(&{a});");
+                    let code = format!("{{\n            let mut v = {a}[i];\n            v ^= v << 1;\n            v ^= v << 2;\n            v ^= v << 4;\n            v ^= v << 8;\n            v ^= v << 16;\n            v ^= v << 32;\n            let v = v ^ 0u64.wrapping_sub(c_{name});\n            c_{name} = v >> 63;\n            v\n        }}");
+                    self.fuse(name, code, true);
                     return Ok(());
                 }
                 _ => {}
             }
         }
         let w = self.word(e)?;
-        let _ = writeln!(self.body, "    let {name}: Vec<u64> = (0..nw).map(|i| {w}).collect();");
+        self.fuse(name, w, false);
         Ok(())
+    }
+
+    /// Mask `name`, its word at `i` `code`, in the pass open last where it may be: one more step of it, as stage 1 makes
+    /// a mask a block at a time. Else in a new pass, here: where it reads a word after its own of the pass's (`next`),
+    /// or a mask the code after the pass's start reads or writes (the walk's, the token loop's `code_l`), whose words
+    /// the pass, where it is, would read before they are made.
+    fn fuse(&mut self, name: &str, code: String, carry: bool) {
+        // The statement's comment, written just before: the mask's own.
+        let mut comment = String::new();
+        if self.body.ends_with('\n') {
+            let last = self.body[..self.body.len() - 1].rfind('\n').map_or(0, |i| i + 1);
+            if self.body[last..].trim_start().starts_with("// ") && !self.body[last..].contains("//~pass") {
+                comment = self.body[last..].to_owned();
+                self.body.truncate(last);
+            }
+        }
+        let ops = pass_operands(&code);
+        let open = self.open_pass.filter(|&k| {
+            let Some(at) = self.body.find(&pass_marker(k)) else { return false };
+            let after = &self.body[at + pass_marker(k).len()..];
+            if self.lane_passes.contains(&k) != self.in_lane {
+                return false;
+            }
+            let mine = |n: &str| self.passes[k].iter().any(|x| x.name == n);
+            // A mask of a pass after it: made after its marker too.
+            let later = |n: &str| self.passes[k + 1..].iter().any(|p| p.iter().any(|x| x.name == n));
+            ops.iter().all(|(n, how, _)| if mine(n) { *how != 2 } else { !uses(after, n) && !later(n) })
+        });
+        let k = match open {
+            Some(k) => k,
+            None => {
+                self.passes.push(Vec::new());
+                let k = self.passes.len() - 1;
+                if self.in_lane {
+                    self.lane_passes.insert(k);
+                }
+                self.body.push_str(&pass_marker(k));
+                self.open_pass = Some(k);
+                k
+            }
+        };
+        let mut code = code;
+        for (n, how, by) in &ops {
+            let Some(j) = self.passes[k].iter().position(|x| x.name == *n) else { continue };
+            if *how == 1 {
+                code = code.replace(&format!("prev(&{n}, i, {by})"), &format!("(w_{n} << {by} | p_{n} >> {})", 64 - by));
+                self.passes[k][j].prev = true;
+            } else {
+                code = replace_word(&code, &format!("{n}[i]"), &format!("w_{n}"));
+            }
+        }
+        self.passes[k].push(PassNode { name: name.to_owned(), comment, code, carry, prev: false });
+    }
+
+    /// `text` with each pass's marker its code: one loop over the file's words, each mask a local of the step, its words
+    /// kept in a vector where `readers`, `text` outside the pass or another pass reads them.
+    fn render_passes(&self, text: &str, readers: &str) -> String {
+        let mut text = text.to_owned();
+        // The lane (`lane_passes`): its decls before the token loop, its steps in it and after it.
+        let (mut lane_decl, mut lane_step, mut lanes) = (String::new(), String::new(), 0usize);
+        for (k, nodes) in self.passes.iter().enumerate() {
+            let marker = pass_marker(k);
+            let Some(at) = text.find(&marker) else { continue };
+            let lane = self.lane_passes.contains(&k) && text.contains(LOOP_HEAD);
+            // A lane's escape is tested at each word, as the step makes it.
+            let mut tests = String::new();
+            if lane {
+                for x in nodes {
+                    let line = format!("    refused |= any(&{});\n", x.name);
+                    if let Some(j) = text.find(&line) {
+                        let comment = text[..j].rfind("\n    // ").map(|c| c + 1).filter(|&c| !text[c..j].trim_end().contains('\n'));
+                        let from = comment.unwrap_or(j);
+                        let why = text[from..j].to_owned();
+                        text.replace_range(from..j + line.len(), "");
+                        let _ = writeln!(tests, "{}            refused |= w_{} != 0;", indent(&why, "        "), x.name);
+                    }
+                }
+            }
+            let Some(at) = text.find(&marker).or(Some(at)) else { continue };
+            let others: Vec<&str> = self.passes.iter().enumerate().filter(|(j, _)| *j != k).flat_map(|(_, p)| p.iter().map(|x| x.code.as_str())).collect();
+            let stored: Vec<bool> = nodes.iter().map(|x| uses(&text, &x.name) || uses(readers, &x.name) || others.iter().any(|c| uses(c, &x.name))).collect();
+            // Live: kept, tested, or read by a live mask of the pass.
+            let mut live: Vec<bool> = nodes.iter().zip(&stored).map(|(x, s)| *s || uses(&tests, &format!("w_{}", x.name))).collect();
+            for i in (0..nodes.len()).rev() {
+                if live[i] {
+                    for j in 0..i {
+                        if uses(&nodes[i].code, &format!("w_{}", nodes[j].name)) || uses(&nodes[i].code, &format!("p_{}", nodes[j].name)) {
+                            live[j] = true;
+                        }
+                    }
+                }
+            }
+            // A carried word (`p_…`) where a live mask of the pass reads it.
+            let carried: Vec<bool> = nodes.iter().zip(&live).map(|(x, l)| *l && x.prev && nodes.iter().zip(&live).any(|(y, ly)| *ly && uses(&y.code, &format!("p_{}", x.name)))).collect();
+            let mut decl = String::new();
+            let mut step = String::new();
+            if live.iter().any(|l| *l) {
+                let names: Vec<&str> = nodes.iter().zip(&stored).filter(|(_, s)| **s).map(|(x, _)| x.name.as_str()).collect();
+                for n in &names {
+                    let _ = writeln!(decl, "    let mut {n} = vec![0u64; nw];");
+                }
+                for ((x, l), p) in nodes.iter().zip(&live).zip(&carried) {
+                    if *l && x.carry {
+                        let _ = writeln!(decl, "    let mut c_{} = 0u64;", x.name);
+                    }
+                    if *p {
+                        let _ = writeln!(decl, "    let mut p_{} = 0u64;", x.name);
+                    }
+                }
+                for ((x, l), st) in nodes.iter().zip(&live).zip(&stored) {
+                    if !*l {
+                        continue;
+                    }
+                    if !x.comment.is_empty() {
+                        step.push_str(&indent(&x.comment, "        "));
+                    }
+                    let _ = writeln!(step, "            let w_{} = {};", x.name, x.code.replace("\n", "\n    "));
+                    if *st {
+                        let _ = writeln!(step, "            {}[i] = w_{};", x.name, x.name);
+                    }
+                }
+                step.push_str(&tests);
+                for (x, p) in nodes.iter().zip(&carried) {
+                    if *p {
+                        let _ = writeln!(step, "            p_{} = w_{};", x.name, x.name);
+                    }
+                }
+            }
+            let mut out = String::new();
+            if lane {
+                if !step.is_empty() {
+                    // Pass `lanes` of the lane makes word `lane - lanes`: the word after it is made by the pass before.
+                    lane_decl.push_str(&decl);
+                    let test = if lanes == 0 { "lane < nw".to_owned() } else { format!("lane >= {lanes} && lane - {lanes} < nw") };
+                    let _ = write!(lane_step, "        if {test} {{\n            let i = lane - {lanes};\n{}        }}\n", indent(&step, "    "));
+                    lanes += 1;
+                }
+                if lanes == 1 && !step.is_empty() {
+                    out.push_str(LANE_DRAIN);
+                }
+            } else if !step.is_empty() {
+                let names: Vec<&str> = nodes.iter().zip(&stored).filter(|(_, s)| **s).map(|(x, _)| x.name.as_str()).collect();
+                let _ = writeln!(out, "    // A pass over the file's words: the masks below, each word a local of its step{}.", if names.is_empty() { String::new() } else { format!(", kept for what reads them later ({})", names.join(", ")) });
+                out.push_str(&decl.lines().filter(|l| l.contains("vec![")).map(|l| format!("{l}\n")).collect::<String>());
+                out.push_str("    {\n");
+                out.push_str(&indent(&decl.lines().filter(|l| !l.contains("vec![")).map(|l| format!("{l}\n")).collect::<String>(), "    "));
+                out.push_str("        for i in 0..nw {\n");
+                out.push_str(&step);
+                out.push_str("        }\n    }\n");
+            }
+            let at = text.find(&marker).unwrap_or(at);
+            text.replace_range(at..at + marker.len(), &out);
+        }
+        if lanes > 0 {
+            // The lane's words a step at a time: in the token loop, each word whose next the loop has passed (its
+            // `code_l` final there: a region token clears its bytes before the loop moves past them); after it, the rest.
+            let step = format!("    // The masks of the loop's code (`code_l`) and their escapes, a word at a time behind the loop, as the lean\n    // lexer's readers test a token's bytes as they read them: each pass a word behind the one before, whose next it reads.\n    let mut lane = 0usize;\n{lane_decl}");
+            text = text.replacen(LOOP_HEAD, &format!("{step}{LOOP_HEAD}        // The lane, to the words the loop has passed.\n        while lane + 2 <= b {{\n{}            lane += 1;\n        }}\n", indent(&lane_step, "    ")), 1);
+            text = text.replacen(LANE_DRAIN, &format!("    // The lane's words the loop left.\n    while lane < nw + {} {{\n{lane_step}        lane += 1;\n    }}\n", lanes - 1), 1);
+        }
+        text
     }
 
     /// `e`'s word `i`, as code.
@@ -2278,7 +2859,7 @@ impl Gen<'_> {
                 format!("{f}(&{}, i, {k})", self.val(a)?)
             }
             // A carried operation: its own pass (`make`).
-            Expr::Call(f, _) if matches!(f.as_str(), "fill" | "escaped" | "text") => format!("{}[i]", self.val(e)?),
+            Expr::Call(f, _) if matches!(f.as_str(), "fill" | "escaped" | "escaped_from" | "text") => format!("{}[i]", self.val(e)?),
             Expr::Call(f, _) => return Err(format!("tier 1 as Rust: `{f}` is not written yet")),
             Expr::Test { .. } => return Err(format!("tier 1 as Rust: `{}` is not written yet", show(e))),
         })
@@ -2332,7 +2913,10 @@ impl Gen<'_> {
         }
         Ok(match e {
             Expr::Name(n) => {
-                if let Some(k) = self.opens.as_ref().and_then(|opens| opens.iter().position(|(kind, _, _)| *n == format!("o_{kind}") || *n == format!("f_{kind}"))) {
+                if self.reader_kinds.iter().any(|k| *n == format!("o_{k}") || *n == format!("f_{k}")) {
+                    // A string reader's region: its arms read it, picked at its own token's start or its template's level 0.
+                    Some("false".to_owned())
+                } else if let Some(k) = self.opens.as_ref().and_then(|opens| opens.iter().position(|(kind, _, _)| *n == format!("o_{kind}") || *n == format!("f_{kind}"))) {
                     Some(match self.start_open {
                         Some(o) => (o == k).to_string(),
                         None => format!("open == {k}"),
@@ -3921,6 +4505,8 @@ impl Gen<'_> {
             return self.inside_shift(f, args, kk, part, ctx, memo);
         }
         Some(match e {
+            // The walk's escape with a level: at brackets and closers the walk counts, told of no region's part.
+            Expr::Name(n) if self.deep.as_ref() == Some(n) => return None,
             // Assumed at a region token's last byte: none outside one, nor before its closer.
             Expr::Name(n) if matches!(shape, Shape::Name(m) if self.is_end_id(m, n)) => {
                 if k.is_none() || !is_closer(part) {
@@ -3974,8 +4560,71 @@ impl Gen<'_> {
                 simplify(if matches!(e, Expr::Or(..)) { Expr::Or(x, y) } else { Expr::Xor(x, y) })
             }
             Expr::Call(..) if !self.regional_id(id) => e.clone(),
+            // `escaped(a)` in a region token, after its first byte: the run of `a` before the byte, from the token's
+            // bytes alone where `a`'s body value holds at none of the opener's (so its run can not reach before
+            // the token).
+            Expr::Call(f, args) if f == "escaped" && k.is_some() && part != 0 => return self.escaped_inside(args, k?, part, memo),
             Expr::Call(..) | Expr::Test { .. } => return None,
         })
+    }
+
+    /// `escaped(a)` (`args`) at part `part` of region `k`'s token (not its first byte): `escaped(b)`, `b` `a`'s value
+    /// over the body, where `a` is none at the token's first byte, none at the opener's other bytes, and `b` holds at
+    /// none of the opener's bytes: the run before the byte is the body's. At a closer byte past its first, likewise
+    /// `a` none over the closer and `b` at none of its bytes before the last.
+    fn escaped_inside(&self, args: &[Arg], k: usize, part: u8, memo: &mut ByteMemo) -> Option<Expr> {
+        let [Arg::E(a)] = args else { return None };
+        let r = self.kinds.get(k)?;
+        let b = self.in_region(a, Some(k), 1).filter(|v| !self.regional(v))?;
+        let none = |v: Option<Expr>| matches!(v, Some(Expr::Empty));
+        if !none(self.in_region_of(a, Some(k), 0, &Ctx::all(), memo)) {
+            return None;
+        }
+        let bb = self.bytes_at(&b, 0, memo);
+        let opens = i64::from(r.opens);
+        if (1..opens).any(|q| !none(self.in_region_of(a, Some(k), body_part(q), &Ctx::all(), memo))) {
+            return None;
+        }
+        // Where `b` may hold at an opener byte, the run is read from the byte after the opener (`escaped_from`).
+        let from = (0..opens).any(|d| bb.meets(&self.opener_bytes(k, d)));
+        if is_closer(part) {
+            let most = i64::from(r.bytes.max(r.or.as_ref().map_or(0, |o| o.1)));
+            let first = part != 2 && (part - CLOSE_AT) % 4 == 0;
+            if most > 1 && !first {
+                let closers = r.closers();
+                if !none(self.in_region(a, Some(k), 2)) || (0..most - 1).any(|d| bb.meets(&self.bytes_at(&closers, d, memo))) {
+                    return None;
+                }
+            }
+        }
+        if !from {
+            return Some(Expr::Call("escaped".to_owned(), vec![Arg::E(b)]));
+        }
+        // The part's byte at a fixed offset `q` from the token's first: the run of `b` over the `q - opens` bytes after the
+        // opener, an odd run of `j` ending before it (`prev(b, 1..=j)`, and `prev(b, j + 1)` not, unless the run reaches
+        // the opener), a read of the bytes anywhere. Elsewhere `escaped_from`, which only a read that knows the token's
+        // first byte makes (the field's windows, `field_on`; the token loop's reads of its bytes).
+        let q = match part {
+            p if (BODY_AT + 1..BODY_AT + 5).contains(&p) => Some(i64::from(p - BODY_AT)),
+            p if is_closer(p) && p != 2 && (p - CLOSE_AT) / 4 < 4 => Some(i64::from((p - CLOSE_AT) / 4 + 1 + (p - CLOSE_AT) % 4)),
+            p if (BODY2_AT..BODY2_AT + 25).contains(&p) && (p - BODY2_AT) / 5 < 4 => Some(i64::from((p - BODY2_AT) / 5 + 1)),
+            _ => None,
+        };
+        let Some(q) = q else { return Some(Expr::Call("escaped_from".to_owned(), vec![Arg::E(b), Arg::N(opens as u64)])) };
+        let room = q - opens;
+        let prev = |i: i64| Expr::Call("prev".to_owned(), vec![Arg::E(b.clone()), Arg::N(i as u64)]);
+        let mut runs = Expr::Empty;
+        for j in (1..=room).step_by(2) {
+            let mut t = prev(1);
+            for i in 2..=j {
+                t = Expr::And(Box::new(t), Box::new(prev(i)));
+            }
+            if j < room {
+                t = Expr::And(Box::new(t), Box::new(Expr::Not(Box::new(prev(j + 1)))));
+            }
+            runs = if matches!(runs, Expr::Empty) { t } else { Expr::Or(Box::new(runs), Box::new(t)) };
+        }
+        Some(runs)
     }
 
     /// `prev`, `next` or `fill` (`f` of `args`) at a byte outside the regions that is one of
@@ -3984,11 +4633,12 @@ impl Gen<'_> {
     /// out; `next(a, j)` likewise at a region token's start; `fill(s, e)` where `e` stops it at
     /// a region token's last byte (or at its closer after it), and `s` does not start it there.
     fn outside_shift(&self, f: &str, args: &[Arg], ctx: &Ctx, memo: &mut ByteMemo) -> Option<Expr> {
-        self.shift_before(f, args, ctx, &|_| Bytes::ALL, memo)
+        self.shift_before(f, args, ctx, &|_| Bytes::ALL, 0, memo)
     }
 
-    /// `outside_shift`, where the bytes `o` on from the byte are `near(o)`'s.
-    fn shift_before(&self, f: &str, args: &[Arg], ctx: &Ctx, near: &dyn Fn(i64) -> Bytes, memo: &mut ByteMemo) -> Option<Expr> {
+    /// `outside_shift`, where the bytes `o` on from the byte are `near(o)`'s, and the `own` bytes before it are its
+    /// token's (no other token ends in them).
+    fn shift_before(&self, f: &str, args: &[Arg], ctx: &Ctx, near: &dyn Fn(i64) -> Bytes, own: i64, memo: &mut ByteMemo) -> Option<Expr> {
         let ends = self.ends.as_ref()?;
         let all = Bytes::ALL;
         let meets = |x: &Bytes, y: &Bytes| x.meets(y);
@@ -4028,6 +4678,10 @@ impl Gen<'_> {
                 // The `j` bytes before (after) in a region token at its end (start): `a` there,
                 // in it or as outside, holds in no way the bytes there fit.
                 for m in 0..j {
+                    // A token's last byte `j - m` before: none in the byte's own token's bytes.
+                    if f == "prev" && m - j >= -own {
+                        continue;
+                    }
                     let ok = if f == "prev" {
                         ends.iter().all(|end| {
                             // `o` bytes on from the byte is `m - j - o` before the token's last.
@@ -4105,7 +4759,8 @@ impl Gen<'_> {
         // The bytes `d` on from the token's first byte, or from its closer's first.
         let from_open = |d: i64, memo: &mut ByteMemo| if (0..4).contains(&d) { self.bytes_at(&opener, d, memo) } else { all };
         let from_close = |d: i64, memo: &mut ByteMemo| if (0..4).contains(&d) { self.bytes_at(&closers, d, memo) } else { all };
-        let val = |a: &Expr, p: u8, memo: &mut ByteMemo| self.in_region_of(a, Some(k), p, &Ctx::all(), memo).filter(|v| !self.regional(v));
+        // The body as `in_region` reads it: by its bytes at each offset where it is one mask over them.
+        let val = |a: &Expr, p: u8, memo: &mut ByteMemo| if p == 1 { self.in_region(a, Some(k), 1) } else { self.in_region_of(a, Some(k), p, &Ctx::all(), memo) }.filter(|v| !self.regional(v));
         let same = |a: &Option<Expr>, b: &Expr| a.as_ref() == Some(b);
         match (f, args) {
             ("prev" | "next", [Arg::E(a), rest @ ..]) => {
@@ -4127,7 +4782,7 @@ impl Gen<'_> {
                     let ob = self.bytes_at(&opener, 0, memo);
                     let c = ctx.and0(&ob);
                     let near = |o: i64| if (0..4).contains(&o) { self.opener_bytes(k, o) } else { all };
-                    return self.shift_before(f, args, &c, &near, memo);
+                    return self.shift_before(f, args, &c, &near, 0, memo);
                 }
                 // Every byte, at a byte in the token: every byte.
                 let full = |v: Expr| if matches!(&v, Expr::Not(x) if matches!(**x, Expr::Empty)) { v } else { simplify(shifted(&v)) };
@@ -4140,7 +4795,7 @@ impl Gen<'_> {
                         // Before the token: as before a byte outside, the token's bytes known.
                         ..0 => {
                             let near = |o: i64| if (0..4).contains(&(q + o)) { self.opener_bytes(k, q + o) } else { all };
-                            self.shift_before(f, args, ctx, &near, memo)
+                            self.shift_before(f, args, ctx, &near, q, memo)
                         }
                         0 => val(a, 0, memo).map(full),
                         t => val(a, body_part(t), memo).map(full),
@@ -4162,7 +4817,7 @@ impl Gen<'_> {
                         return match q - j {
                             ..0 => {
                                 let near = |o: i64| if (0..4).contains(&(q + o)) { self.opener_bytes(k, q + o) } else { all };
-                                self.shift_before(f, args, ctx, &near, memo)
+                                self.shift_before(f, args, ctx, &near, q, memo)
                             }
                             0 => val(a, 0, memo).map(full),
                             nq => val(a, body2(nq, t + j), memo).map(full),
@@ -4190,7 +4845,7 @@ impl Gen<'_> {
                         return match q - j {
                             ..0 => {
                                 let near = |o: i64| if (0..4).contains(&(q + o)) { self.opener_bytes(k, q + o) } else { all };
-                                self.shift_before(f, args, ctx, &near, memo)
+                                self.shift_before(f, args, ctx, &near, q, memo)
                             }
                             0 => val(a, 0, memo).map(full),
                             t => val(a, body2(t, j - rr), memo).map(full),
@@ -4217,7 +4872,9 @@ impl Gen<'_> {
                     9..=12 => body_part(i64::from(part) - 8 + j),
                     p => p,
                 };
-                let v = val(a, at_part, memo)?;
+                let Some(v) = val(a, at_part, memo) else {
+                    return None;
+                };
                 let v0 = val(a, 0, memo);
                 if f == "prev" {
                     // From the token's first byte `q` on: `j - q` before it, out of it; at it, part 0.
@@ -4229,10 +4886,22 @@ impl Gen<'_> {
                         }
                     }
                     if part == 2 {
-                        // From the closer's first byte `r` on, `j` or more: in the closer.
+                        // From the closer's first byte `r` on, `j` or more: in the closer, of the closers with more than
+                        // `r` bytes (each over its own bytes, as `fits_closer` reads them).
                         let v2 = val(a, 2, memo);
-                        let at_close: Vec<Bytes> = (0..8).map(|d| from_close(d - 4, memo)).collect();
-                        for rr in j..i64::from(r.bytes) {
+                        let most = i64::from(r.bytes.max(r.or.as_ref().map_or(0, |o| o.1)));
+                        for rr in j..most {
+                            let mut long = Vec::new();
+                            if i64::from(r.bytes) > rr {
+                                long.push(r.closer.clone());
+                            }
+                            if let Some((c2, m)) = &r.or
+                                && i64::from(*m) > rr
+                            {
+                                long.push(c2.clone());
+                            }
+                            let Some(cl) = long.into_iter().reduce(|a, b| Expr::Or(Box::new(a), Box::new(b))) else { continue };
+                            let at_close: Vec<Bytes> = (0..8).map(|d| if (0..4).contains(&(d - 4)) { self.bytes_at(&cl, d - 4, memo) } else { all }).collect();
                             let at = |o: i64| at_close.get((rr + o + 4) as usize).copied().unwrap_or(all);
                             if !safe(&v, v2.clone(), &at, memo) {
                                 return None;
@@ -4441,7 +5110,9 @@ impl Gen<'_> {
                     continue;
                 }
                 let at = if exact(k) { "true".to_owned() } else { format!("bit(&{local}, s)") };
-                let cond = if after.is_empty() { at } else { format!("({}) && {at}", after.iter().map(|a| format!("template == {a}")).collect::<Vec<_>>().join(" || ")).replace(" && true", "") };
+                // With a level, a tail opens only at level 0 of the template's code (`flat`).
+                let flat = if self.level.is_some() { " && flat" } else { "" };
+                let cond = if after.is_empty() { at } else { format!("({}){flat} && {at}", after.iter().map(|a| format!("template == {a}")).collect::<Vec<_>>().join(" || ")).replace(" && true", "") };
                 chain.push((cond, k.to_string()));
             }
             // The regions a token here may open: those tested, to the first that is no test, or none.
@@ -4463,6 +5134,10 @@ impl Gen<'_> {
             let mut chain: Vec<(String, String)> = Vec::new();
             let mut left = may_open.clone();
             let mut reads: Vec<Option<String>> = Vec::new();
+            // The rows that read a region first, then those of code, each in its order: the loop decides a region's
+            // token by `open`, so a row of code is asked only where no region opens, and an at-starts assumption is
+            // read only there (decision 0607), as the fused chain asks them.
+            let mut order: Vec<(usize, String)> = Vec::new();
             for (i, r) in rows.iter().enumerate() {
                 if sig[opens.len() + i] == 0 {
                     continue;
@@ -4471,6 +5146,12 @@ impl Gen<'_> {
                     Some(t) => t,
                     None => format!("bit(&{}, s)", self.val(&r.start)?),
                 };
+                order.push((i, st));
+            }
+            let (mut order, code): (Vec<(usize, String)>, Vec<(usize, String)>) = order.into_iter().partition(|(_, st)| uses(st, "open"));
+            order.extend(code);
+            for (i, st) in order {
+                let r = &rows[i];
                 // A test of the region opened, of those it may be here.
                 let st = match st.strip_prefix("open == ") {
                     Some(k) if !may_open.iter().any(|m| m == k) => "false".to_owned(),
@@ -4769,7 +5450,9 @@ impl Gen<'_> {
                 let read = if these.is_empty() { r.clone() } else { substitute(r, &these, &self.defs) };
                 self.bytes_at(&read, 0, &mut memo).bools()
             }
+            // A pair whose mask never holds is one byte (`pair empty`): no byte after its first.
             None if last.is_none() => [false; 256],
+            Some(TokenRule::Pair(Expr::Empty)) => [false; 256],
             _ => [true; 256],
         }
     }
@@ -5605,7 +6288,11 @@ impl Gen<'_> {
             }
         }
         let before = std::mem::take(&mut self.body);
+        let open = self.open_pass.take();
+        self.in_lane = true;
         let v = self.val(&x);
+        self.in_lane = false;
+        self.open_pass = open;
         let lines = std::mem::replace(&mut self.body, before);
         let v = v?;
         let _ = write!(self.code_after, "{lines}    // {why_l}\n    refused |= any(&{v});\n");
@@ -5765,8 +6452,8 @@ impl Gen<'_> {
             let _ = write!(span, "        {k} => {{\n            // `{kind}`\n            if !bit(&{o}, s) {{\n                return None;\n            }}\n            let c = {search}?;\n            Some(Span {{ k, s, c, last: {last} }})\n        }}\n");
             let _ = writeln!(open, "        // `{kind}`\n        {k} => bit(&{o}, s),");
         }
-        let _ = write!(out, "/// Region `k`'s token from its opener `s`, as the walk reads it: none where its opener does not hold there, or no\n/// closer follows.\n///\n/// # Safety\n/// The CPU runs `S`'s backend.\n#[allow(unused_variables)]\nunsafe fn span_on<S: rerail_simd8::Simd8x64>(src: &[u8], k: u8, s: usize) -> Option<Span> {{\n    let n = src.len();\n    match k {{\n{span}        _ => None,\n    }}\n}}\n\nrerail_simd8::dispatch! {{\n    /// Region `k`'s token from its opener `s` (`span_on`).\n    pub fn span(src: &[u8], k: u8, s: usize) -> Option<Span> = span_on, on span_on_best;\n}}\n\n");
-        let _ = write!(out, "/// Whether region `k`'s opener holds at byte `s`.\n///\n/// # Safety\n/// The CPU runs `S`'s backend.\n#[allow(unused_variables)]\nunsafe fn opens_on<S: rerail_simd8::Simd8x64>(src: &[u8], k: u8, s: usize) -> bool {{\n    let n = src.len();\n    match k {{\n{open}        _ => false,\n    }}\n}}\n\nrerail_simd8::dispatch! {{\n    /// Whether region `k`'s opener holds at byte `s` (`opens_on`).\n    pub fn opens(src: &[u8], k: u8, s: usize) -> bool = opens_on, on opens_on_best;\n}}\n\n/// The token of the first region of `ks` (in the walk's order) whose opener holds at `s`.\npub fn open_at(src: &[u8], ks: &[u8], s: usize) -> Option<Span> {{\n    ks.iter().find(|&&k| opens(src, k, s)).and_then(|&k| span(src, k, s))\n}}\n\n");
+        let _ = write!(out, "/// Region `k`'s token from its opener `s`, as the walk reads it: none where its opener does not hold there, or no\n/// closer follows.\n#[allow(unused_variables)]\nunsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {{\n    let n = src.len();\n    match k {{\n{span}        _ => None,\n    }}\n}}\n\nrerail_simd8::kernel! {{\n    /// Region `k`'s token from its opener `s` (`span_on`).\n    pub fn span(src: &[u8], k: u8, s: usize) -> Option<Span> = span_on, on span_on_best;\n}}\n\n");
+        let _ = write!(out, "/// Whether region `k`'s opener holds at byte `s`.\n#[allow(unused_variables)]\nunsafe fn opens_on(src: &[u8], k: u8, s: usize) -> bool {{\n    let n = src.len();\n    match k {{\n{open}        _ => false,\n    }}\n}}\n\nrerail_simd8::kernel! {{\n    /// Whether region `k`'s opener holds at byte `s` (`opens_on`).\n    pub fn opens(src: &[u8], k: u8, s: usize) -> bool = opens_on, on opens_on_best;\n}}\n\n/// The token of the first region of `ks` (in the walk's order) whose opener holds at `s`.\npub fn open_at(src: &[u8], ks: &[u8], s: usize) -> Option<Span> {{\n    ks.iter().find(|&&k| opens(src, k, s)).and_then(|&k| span(src, k, s))\n}}\n\n");
         let per: Vec<Vec<(usize, String)>> = (0..opens.len()).map(|k| self.field_lines(k)).collect();
         let mut arms = String::new();
         for (i, (f, v)) in field_plan.iter().enumerate() {
@@ -5792,7 +6479,7 @@ impl Gen<'_> {
             }
             arms.push_str("        }\n");
         }
-        let _ = write!(out, "/// Field `f`'s bits at the 64 bytes from `p` (a multiple of 64) in region token `sp`, as tier 1 wrote them over the token.\n///\n/// # Safety\n/// The CPU runs `S`'s backend.\n#[allow(unused_variables, unused_mut)]\nunsafe fn field_on<S: rerail_simd8::Simd8x64>(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {{\n    let n = src.len();\n    let Span {{ k, s, c, last }} = sp;\n    let mut fwin = 0u64;\n    match f {{\n{arms}        _ => {{}}\n    }}\n    fwin\n}}\n\nrerail_simd8::dispatch! {{\n    /// Field `f`'s bits at the 64 bytes from `p` in region token `sp` (`field_on`).\n    pub fn field(f: u8, src: &[u8], sp: Span, p: usize) -> u64 = field_on, on field_on_best;\n}}\n\n");
+        let _ = write!(out, "/// Field `f`'s bits at the 64 bytes from `p` (a multiple of 64) in region token `sp`, as tier 1 wrote them over the token.\n#[allow(unused_variables, unused_mut)]\nunsafe fn field_on(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {{\n    let n = src.len();\n    let Span {{ k, s, c, last }} = sp;\n    let mut fwin = 0u64;\n    match f {{\n{arms}        _ => {{}}\n    }}\n    fwin\n}}\n\nrerail_simd8::kernel! {{\n    /// Field `f`'s bits at the 64 bytes from `p` in region token `sp` (`field_on`).\n    pub fn field(f: u8, src: &[u8], sp: Span, p: usize) -> u64 = field_on, on field_on_best;\n}}\n\n");
         out.push_str(WIN_HELPERS);
         out.push_str(T2_END);
         out
@@ -6007,6 +6694,9 @@ impl Gen<'_> {
         let ks = &rg.kinds;
         self.kinds = ks.clone();
         self.forget_cubes();
+        self.readers = rg.readers.clone();
+        self.reader_level = if rg.readers.is_empty() { None } else { rg.level.clone() };
+        self.reader_kinds = rg.readers.iter().flat_map(|rd| rd.kinds.iter().cloned()).collect();
         self.hidden = rg.hidden.clone();
         let mut opens = Vec::new();
         let mut closers = Vec::new();
@@ -6019,6 +6709,16 @@ impl Gen<'_> {
                 None => None,
             });
         }
+        // A level: its brackets, counted in a template's code (`block::Walk`'s level).
+        let level = match &rg.level {
+            Some(l) => {
+                let (o, c) = (self.val(&l.opens)?, self.val(&l.closes)?);
+                let nest = l.nest.as_ref().map_or(1, |x| x.0);
+                self.level = Some((o.clone(), c.clone(), nest));
+                Some((o, c, nest, l.max, format!("m_{}", ident(&l.deep)), l.deep.clone()))
+            }
+            None => None,
+        };
         if ks.iter().all(|r| r.empty.is_none()) {
             let mut v = Vec::new();
             for (k, r) in ks.iter().enumerate() {
@@ -6060,6 +6760,9 @@ impl Gen<'_> {
         let hidden = format!("m_{}", ident(&rg.hidden));
         let _ = writeln!(self.body, "    // regions {} {{ … }}: the first opener not hidden opens its region, to its closer.", rg.hidden);
         let _ = writeln!(self.body, "    let mut {hidden} = vec![0u64; nw];");
+        if let Some((_, _, _, _, deep, name)) = &level {
+            let _ = writeln!(self.body, "    // `{name}`: a frame past the level's bound, a template past its nest, or a close with a template's frame on top.\n    let mut {deep} = vec![0u64; nw];");
+        }
         for r in ks {
             let _ = writeln!(self.body, "    let mut m_o_{0} = vec![0u64; nw];\n    let mut m_f_{0} = vec![0u64; nw];", ident(&r.kind));
             if let Some((e, _)) = &r.empty {
@@ -6073,7 +6776,11 @@ impl Gen<'_> {
         // `after`, a string resumed, the nest).
         let reads_template = rg.nest.is_some() || ks.iter().any(|r| r.or.is_some() || !r.after.is_empty() || r.resumes);
         let template = if reads_template { "\n        // The kind of string the template is in: the region closed last at its second closer (a template's `$`), of the kinds with no `after`.\n        let mut template = usize::MAX;" } else { "" };
-        let _ = writeln!(self.body, "    {{\n        let mut at = 0usize;{template}\n        // Each kind's next opener, at or after where it was looked for (`n`: none).");
+        let frames = match &level {
+            Some((_, _, nest, _, _, _)) => format!("\n        // The brackets open in the template's code, and every template's frames (its own and its brackets'), which `max` bounds.\n        let (mut level, mut total) = (0u8, 0u8);\n        // The templates around the one open: each its kind and level.\n        let mut around = [(usize::MAX, 0u8); {nest}];\n        let mut depth = 0usize;"),
+            None => String::new(),
+        };
+        let _ = writeln!(self.body, "    {{\n        let mut at = 0usize;{template}{frames}\n        // Each kind's next opener, at or after where it was looked for (`n`: none).");
         if let Some(n) = &rg.nest {
             let (o, c) = (self.val(&n.opener)?, self.val(&n.closer)?);
             let deep = format!("m_{}", ident(&n.deep));
@@ -6090,12 +6797,16 @@ impl Gen<'_> {
                 let _ = write!(self.body, "            // `{}`\n{look}", r.kind);
             } else {
                 let after: Vec<String> = r.after.iter().map(|a| ks.iter().position(|q| q.kind == *a).map(|q| format!("template == {q}")).ok_or_else(|| format!("tier 1 as Rust: region `{}` after no region `{a}`", r.kind))).collect::<Result<_, _>>()?;
-                let _ = write!(self.body, "            // `{}`, after {}\n            if {} {{\n{}            }}\n", r.kind, r.after.join(" "), after.join(" || "), indent(&look, "    "));
+                let when = if level.is_some() { format!("({}) && level == 0", after.join(" || ")) } else { after.join(" || ") };
+                let _ = write!(self.body, "            // `{}`, after {}\n            if {when} {{\n{}            }}\n", r.kind, r.after.join(" "), indent(&look, "    "));
             }
         }
         if let Some((o, c, d, deep)) = &self.nest {
             let deep = format!("m_{}", ident(deep));
             let _ = writeln!(self.body, "            // The nest: a bracket's `{{` (not a template's) or a level's closer before the next opener, where a level is open.\n            if depth > 0 {{\n                let b = match first_bit(&{o}, at) {{\n                    Some(x) if x == tb => first_bit(&{o}, x + 1).unwrap_or(n),\n                    x => x.unwrap_or(n),\n                }};\n                let c = first_bit(&{c}, at).unwrap_or(n);\n                if b < p && b < c {{\n                    if depth == {d} {{\n                        set(&mut {deep}, b, b + 1);\n                    }} else {{\n                        nest[depth] = usize::MAX;\n                        depth += 1;\n                    }}\n                    template = usize::MAX;\n                    at = b + 1;\n                    continue;\n                }}\n                if c < p {{\n                    depth -= 1;\n                    template = if depth > 0 {{ nest[depth - 1] }} else {{ usize::MAX }};\n                    at = c + 1;\n                    continue;\n                }}\n            }}");
+        }
+        if let Some((o, c, _, max, deep, _)) = &level {
+            let _ = write!(self.body, "            // A bracket in a template's code before the opener: the level, then on past it.\n            if template != usize::MAX {{\n                let x = first_bit(&{o}, at).unwrap_or(n).min(first_bit(&{c}, at).unwrap_or(n));\n                if x < p {{\n                    if bit(&{o}, x) {{\n                        if total == {max} {{\n                            set(&mut {deep}, x, x + 1);\n                        }} else {{\n                            level += 1;\n                            total += 1;\n                        }}\n                    }} else if level == 0 {{\n                        set(&mut {deep}, x, x + 1);\n                    }} else {{\n                        level -= 1;\n                        total -= 1;\n                    }}\n                    at = x + 1;\n                    continue;\n                }}\n            }}\n");
         }
         let _ = writeln!(self.body, "            match k {{");
         for (k, r) in ks.iter().enumerate() {
@@ -6121,9 +6832,15 @@ impl Gen<'_> {
                 let resumed = r.after.first().and_then(|a| ks.iter().position(|q| q.kind == *a)).unwrap_or(usize::MAX);
                 // A plain kind's close at its second closer: a template opens in it.
                 let last = match &ors[k] {
-                    Some((c2, _)) if r.after.is_empty() => format!("{{\n                                if bit(&{c2}, c) {{\n                                    {}\n                                }}\n                                {last}\n                            }}", push(k)),
+                    Some((c2, _)) if r.after.is_empty() => match &level {
+                        // A template in a template's code: the outer one waits, to `nest` deep.
+                        Some((_, _, nest, max, deep, _)) => format!("{{\n                                if bit(&{c2}, c) {{\n                                    if template != usize::MAX {{\n                                        if depth + 1 < {nest} {{\n                                            around[depth] = (template, level);\n                                            depth += 1;\n                                        }} else {{\n                                            set(&mut {deep}, c, c + 1);\n                                        }}\n                                    }}\n                                    if total == {max} {{\n                                        set(&mut {deep}, c, c + 1);\n                                    }} else {{\n                                        total += 1;\n                                    }}\n                                    (template, level) = ({k}, 0);\n                                }}\n                                {last}\n                            }}"),
+                        None => format!("{{\n                                if bit(&{c2}, c) {{\n                                    {}\n                                }}\n                                {last}\n                            }}", push(k)),
+                    },
                     // With a nest, a resuming kind's close at its second closer: its string's template.
                     Some((c2, _)) if r.resumes && self.nest.is_some() => format!("{{\n                                if bit(&{c2}, c) {{\n                                    {}\n                                }}\n                                {last}\n                            }}", push(resumed)),
+                    // A resuming kind's close at its own closer: the string ended, and the template around it goes on (none: none open).
+                    Some((c2, _)) if r.resumes && level.is_some() => format!("{{\n                                if !bit(&{c2}, c) {{\n                                    (template, level) = if depth > 0 {{\n                                        depth -= 1;\n                                        around[depth]\n                                    }} else {{\n                                        (usize::MAX, 0)\n                                    }};\n                                    total = total.saturating_sub(1);\n                                }}\n                                {last}\n                            }}"),
                     // A resuming kind's close at its own closer: the string ended, no template open.
                     Some((c2, _)) if r.resumes => format!("{{\n                                if !bit(&{c2}, c) {{\n                                    template = usize::MAX;\n                                }}\n                                {last}\n                            }}"),
                     _ => last,
@@ -6148,6 +6865,14 @@ impl Gen<'_> {
         // The nest's `else`: no mask of the loop's (it refuses where it would push past its levels).
         if let Some(n) = &rg.nest {
             self.names.insert(n.deep.clone(), format!("m_{}", ident(&n.deep)));
+        }
+        if let Some((_, _, _, _, deep, name)) = &level {
+            self.names.insert(name.clone(), deep.clone());
+            self.forget_name(name);
+            self.regional.insert(name.clone());
+            // What `in_region_of` read has changed.
+            self.region_values.get_mut().clear();
+            self.deep = Some(name.clone());
         }
         for r in ks {
             self.names.insert(format!("o_{}", r.kind), format!("m_o_{}", ident(&r.kind)));
@@ -6237,6 +6962,62 @@ impl Gen<'_> {
             }}", k = r.kind))
     }
 
+    /// `e`'s disjuncts, through the names of the regions' masks defined as disjunctions (`o_t = o_ts1 | …`).
+    fn scan_disjuncts(&self, e: &Expr, out: &mut Vec<Expr>) {
+        match e {
+            Expr::Or(a, b) => {
+                self.scan_disjuncts(a, out);
+                self.scan_disjuncts(b, out);
+            }
+            Expr::Name(n) if self.regional(e) && matches!(self.defs.get(n), Some(Expr::Or(..))) => {
+                let d = self.defs[n].clone();
+                self.scan_disjuncts(&d, out);
+            }
+            _ => out.push(e.clone()),
+        }
+    }
+
+    /// The kinds a template's close term is of (`X & prev(f_K | …)`, `X` each `K`'s `or`: the byte a string closes at
+    /// to open its template), by their indexes; `None` where `e` is not one.
+    fn template_term(&self, e: &Expr) -> Option<Vec<usize>> {
+        let e = match e {
+            Expr::Name(n) if !self.kinds.iter().any(|r| *n == format!("o_{}", r.kind) || *n == format!("f_{}", r.kind)) => self.defs.get(n)?.clone(),
+            e => e.clone(),
+        };
+        let (Expr::And(a, b)) = &e else { return None };
+        let (x, f) = match (&**a, &**b) {
+            (x, Expr::Call(p, args)) | (Expr::Call(p, args), x) if p == "prev" && args.len() == 1 => match &args[0] {
+                Arg::E(f) => (x, f.clone()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let mut names = Vec::new();
+        self.scan_disjuncts(&f, &mut names);
+        let mut ks = Vec::new();
+        for n in &names {
+            let Expr::Name(n) = n else { return None };
+            let k = self.kinds.iter().position(|r| *n == format!("f_{}", r.kind))?;
+            let (c2, _) = self.kinds[k].or.as_ref()?;
+            if format!("{c2:?}") != format!("{x:?}") {
+                return None;
+            }
+            ks.push(k);
+        }
+        (!ks.is_empty()).then_some(ks)
+    }
+
+    /// A region opener's term (`o_K`, or a disjunction of them): its test at a token's start (the region the loop
+    /// opens there); `None` where `e` is not one.
+    fn opener_term(&mut self, e: &Expr) -> Option<String> {
+        let mut ds = Vec::new();
+        self.scan_disjuncts(e, &mut ds);
+        if !ds.iter().all(|d| matches!(d, Expr::Name(n) if self.kinds.iter().any(|r| *n == format!("o_{}", r.kind)))) {
+            return None;
+        }
+        self.at_start(e).ok().flatten().filter(|t| t != "false" && t.contains("open"))
+    }
+
     fn template_close(&mut self, kind: &str, found: String) -> Result<String, String> {
         let Some(k) = self.kinds.iter().position(|q| q.kind == kind) else { return Ok(found) };
         let named = self.kinds.iter().any(|q| q.after.iter().any(|a| a == kind));
@@ -6245,12 +7026,31 @@ impl Gen<'_> {
         // Resumed (decision 0600): this token's record, the next pushed, stays open, over any
         // open already (a template in a template's code, decision 0621) as deep as the nest.
         let resumed = self.kinds.iter().any(|q| q.resumes && q.after.iter().any(|a| a == kind));
+        // The template's record, pushed on the open records (`held`, the first `opened`, innermost last). With a level
+        // (Python's), the template around it waits first, to `nest` deep (one past it: the walk's `deep` refuses the
+        // file); with a nest (Kotlin's), its level is pushed.
+        let wait = match (resumed, &self.level) {
+            (true, Some((_, _, nest))) => format!("\n                        if template != usize::MAX && depth < {nest} {{\n                            frames[depth] = (template, level);\n                            depth += 1;\n                        }}\n                        level = 0;"),
+            _ => String::new(),
+        };
         let open = if resumed { "\n                        if opened == held.len() {\n                            refused = true;\n                            break;\n                        }\n                        held[opened] = len;\n                        opened += 1;" } else { "" };
         let push = match &self.nest {
             Some((_, _, d, _)) => format!("\n                        if depth == {d} {{\n                            refused = true;\n                            break;\n                        }}\n                        nest[depth] = {k};\n                        depth += 1;"),
             None => String::new(),
         };
-        Ok(format!("{{\n                    if bit(&{c2}, c) {{\n                        template = {k};{push}{open}\n                    }}\n                    {}\n                }}", found.trim_start_matches(' ')))
+        // The counts the loop keeps that count a template's `{` (`scan_templates`).
+        let mut counts = String::new();
+        for (name, ks, up, max) in &self.scan_templates {
+            if ks.contains(&k) {
+                let name = ident(name);
+                if *up {
+                    let _ = write!(counts, "\n                        c_{name} += 1;\n                        if c_{name} > {max} {{\n                            refused = true;\n                            break;\n                        }}");
+                } else {
+                    let _ = write!(counts, "\n                        c_{name} = c_{name}.saturating_sub(1);");
+                }
+            }
+        }
+        Ok(format!("{{\n                    if bit(&{c2}, c) {{{wait}\n                        template = {k};{push}{open}{counts}\n                    }}\n                    {}\n                }}", found.trim_start_matches(' ')))
     }
 
     fn closer_last(&mut self, r: &Region, closes: &[(String, Expr, u8)]) -> Result<String, String> {
@@ -6277,6 +7077,89 @@ impl Gen<'_> {
     }
 
     /// The region a row reads, by its start (`start & o_K`), or of its rule's one.
+    /// Count `name` at a token reading one of regions `rs` (its parts' closers `closes`): down one where `down` holds at
+    /// its start, up one where `up` holds at its last byte, as each closer leaves it (`row_geos`, `at_end`); neither in
+    /// its body nor at its closer's other bytes. `Err`: where they hold otherwise, or are not known there.
+    fn region_scan(&mut self, name: &str, up: &Expr, down: &Expr, max: u32, rs: &[Region], closes: &[(String, Expr, u8)]) -> Result<String, String> {
+        let mut out = String::new();
+        let c = ident(name);
+        let unknown = |r: &Region, e: &Expr, place: &str| format!("tier 1 as Rust: count {name} at region {}: `{}` not known {place}", r.kind, show(e));
+        for r in rs {
+            let Some(k) = self.kinds.iter().position(|q| q.kind == r.kind) else { return Err(format!("tier 1 as Rust: count {name} at region {}, not one of the regions", r.kind)) };
+            let (u0, u1) = (self.in_region(up, Some(k), 0).ok_or_else(|| unknown(r, up, "at its start"))?, self.in_region(up, Some(k), 1).ok_or_else(|| unknown(r, up, "in its body"))?);
+            let (d0, d1) = (self.in_region(down, Some(k), 0).ok_or_else(|| unknown(r, down, "at its start"))?, self.in_region(down, Some(k), 1).ok_or_else(|| unknown(r, down, "in its body"))?);
+            // In its body, before its first closer, none of its closers holds.
+            fn alts(e: &Expr, out: &mut Vec<String>) {
+                match e {
+                    Expr::Or(a, b) => {
+                        alts(a, out);
+                        alts(b, out);
+                    }
+                    Expr::Name(n) => out.push(n.clone()),
+                    _ => {}
+                }
+            }
+            let mut cs = Vec::new();
+            alts(&r.closers(), &mut cs);
+            let none: Vec<(&str, &Expr)> = cs.iter().map(|c| (c.as_str(), &Expr::Empty)).collect();
+            // At the byte itself only: a shifted mask may read the region's start, where a closer's bytes may be.
+            fn shifts(e: &Expr) -> bool {
+                match e {
+                    Expr::Call(..) | Expr::Test { .. } => true,
+                    Expr::Not(a) => shifts(a),
+                    Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => shifts(a) || shifts(b),
+                    _ => false,
+                }
+            }
+            let body = |e: Expr| if shifts(&e) { e } else { simplify_all(substitute(&e, &none, &HashMap::new())) };
+            let (u1, d1) = (body(u1), body(d1));
+            if !matches!((&u0, &u1, &d1), (Expr::Empty, Expr::Empty, Expr::Empty)) {
+                return Err(format!("tier 1 as Rust: count {name} at region {}: a count at its start's `up` or in its body is not written yet (up {} {}, down {})", r.kind, show(&u0), show(&u1), show(&d1)));
+            }
+            // At its closer: each closer's test, and the count's there.
+            // A part's closer that holds at no closer of this region (as `closer_last` reads them): none of its.
+            let mine: Vec<(String, Expr, u8)> = if rs.len() == 1 {
+                closes.iter().filter(|(_, e, _)| {
+                    let at = self.closer_parts(e, k).and_then(|p| {
+                        let first: Vec<String> = p.iter().map(|(_, v)| format!("{:?}", v[0])).collect();
+                        first.iter().all(|f| *f == first[0]).then(|| p[0].1[0].clone())
+                    });
+                    !matches!(at, Some(Expr::Empty))
+                }).cloned().collect()
+            } else {
+                Vec::new()
+            };
+            let Some(geos) = self.row_geos(r, &mine)? else { return Err(unknown(r, up, "at its closers")) };
+            let mut at_l = Known::No;
+            // A closer outside the token (`outside`): its last byte is its body's.
+            for (test, g) in geos.iter().filter(|(_, g)| g.ext >= 0) {
+                for d in 0..=g.ext {
+                    let Some(dn) = self.at_end(down, d, g)? else { return Err(unknown(r, down, "at its closer")) };
+                    let Some(u) = self.at_end(up, d, g)? else { return Err(unknown(r, up, "at its closer")) };
+                    if !matches!(dn, Known::No) || d > 0 && !matches!(u, Known::No) {
+                        return Err(format!("tier 1 as Rust: count {name} at region {}: a count at its closer but its last byte's `up` is not written yet (byte {d} before its last: down {}, up {})", r.kind, dn.code(), u.code()));
+                    }
+                    if d == 0 {
+                        let cond = if test == "true" { Known::Yes } else { Known::Test(format!("({test})")) };
+                        at_l = at_l.or(cond.and(u));
+                    }
+                }
+            }
+            let only = if rs.len() > 1 { format!("bit(&{}, s) && ", self.val(&Expr::Name(format!("o_{}", r.kind)))?) } else { String::new() };
+            match &d0 {
+                Expr::Empty => {}
+                e => {
+                    let t = if matches!(e, Expr::Not(a) if matches!(**a, Expr::Empty)) { "true".to_owned() } else { format!("bit(&{}, s)", self.val(e)?) };
+                    let _ = write!(out, "            // scan {name}: down at the region's start\n            if {only}{t} {{\n                c_{c} = c_{c}.saturating_sub(1);\n            }}\n");
+                }
+            }
+            if !matches!(at_l, Known::No) {
+                let _ = write!(out, "            // scan {name}: up at the region's last byte\n            if {only}{} {{\n                c_{c} += 1;\n                if c_{c} > {max} {{\n                    refused = true;\n                    break;\n                }}\n            }}\n", at_l.code());
+            }
+        }
+        Ok(out.replace("if true {", "{").replace("&& true {", "{"))
+    }
+
     fn row_region<'r>(start: &Expr, rs: &'r [Region]) -> Option<&'r Region> {
         if let [r] = rs {
             return Some(r);
@@ -6288,6 +7171,8 @@ impl Gen<'_> {
                     terms.push(a);
                     terms.push(b);
                 }
+                // Where a `prefix`'s row reaches its opener (`Parts::reach`): `o_K | …`.
+                Expr::Or(a, _) => terms.push(a),
                 Expr::Name(n) => {
                     if let Some(r) = rs.iter().find(|r| *n == format!("o_{}", r.kind)) {
                         return Some(r);
@@ -6354,7 +7239,7 @@ impl Gen<'_> {
             let _ = writeln!(fields_init, "            {f}: {v},");
         }
         let mut out = String::new();
-        out.push_str("// Generated by native/crates/compiler/src/bitlex_lex_rust.rs; do not edit. The Bitlex compiler's Rust from the grammar's lexer statements.\n\n");
+        out.push_str("// Generated by native/crates/compiler/src/bitlex_lex_rust.rs; do not edit. The Bitlex compiler's Rust from the grammar's lexer statements.\n\n#[allow(unused_imports)]\nuse rerail_simd8::portable as s;\n\n");
         if !in_pass {
             let _ = write!(out, "/// The masks tier 2 reads, a bit a byte: those it finds a token's end by, and splits a region by.\npub struct Masks {{\n{decl}}}\n\n");
         }
@@ -6366,6 +7251,7 @@ impl Gen<'_> {
             out.push_str("/// The bytes the source has past its end, spaces (simdjson's padding): tier 1 loads each block where it is, and\n/// tier 2 reads the byte at the index's last entries.\npub const PADDING: usize = 64;\n\n");
             out.push_str("/// Tier 1's records, simdjson's stage 1: each token's first byte (its structural index), then `len`, `len` and 0;\n/// their count; the file's length; and whether the file goes to tree-sitter. Tier 2 reads the rest from the bytes.\npub struct Lexed {\n    pub starts: Vec<u32>,\n    pub count: usize,\n    pub len: usize,\n    pub refused: bool,\n}\n\n");
             out.push_str(&self.stage1());
+            out.push_str(&self.stage1_lanes());
             let kept: Vec<&str> = self.nodes.iter().filter(|n| n.kept).map(|n| n.name.as_str()).collect();
             let _ = write!(
                 out,
@@ -6387,6 +7273,8 @@ impl Gen<'_> {
             out,
             "    // The tokens: each bit of a row's start, in order, its kind its row's.\n    let mut starts: Vec<u32> = Vec::with_capacity(n / 4 + 1);\n    let mut codes: Vec<u32> = Vec::with_capacity(n / 4 + 1);\n    for (q, &word) in {all}.iter().enumerate() {{\n        let mut bits = word;\n        while bits != 0 {{\n            let s = 64 * q + bits.trailing_zeros() as usize;\n            bits &= bits - 1;\n            let kind: u32 = {chain}else {{\n                0\n            }};\n            starts.push(s as u32);\n            codes.push(kind);\n        }}\n    }}\n    Lexed {{\n        starts,\n        codes,\n        masks: Masks {{\n{fields_init}        }},\n        refused,\n    }}\n}}\n"
         );
+        // The passes over the file's words, in place: what reads their masks is all written now.
+        let mut out = self.render_passes(&out, "");
         out.push_str(HELPERS);
         if self.body.contains("toggle(&") {
             out.push_str(TOGGLE);
@@ -6491,11 +7379,29 @@ impl Gen<'_> {
         // One pass (decision 0619): stage 1 makes the blocks as the token loop comes to need them, where the loop keeps
         // nothing over a token but its records and counts (no template's string, no fill kept over regions, no region
         // read in parts for tier 2), and the file is read from its first byte (no `prefix`).
+        // A string reader's kinds (`read R { … }`, decision 0698) are its arms', which the loop reads as the lean lexer's
+        // `string` does: their templates and parts are no region's.
+        let owned = |k: &str| self.reader_kinds.iter().any(|q| q == k);
         let fused = skip.is_some()
             && self.prefix.is_none()
             && x.assumed_ends.is_empty()
-            && self.kinds.iter().all(|r| !r.resumes && r.or.is_none() && r.after.is_empty())
-            && !x.stmts.iter().any(|s| matches!(s, Stmt::Token { rule: Some(TokenRule::ReadParts(..)), .. }));
+            && self.kinds.iter().all(|r| owned(&r.kind) || !r.resumes && r.or.is_none() && r.after.is_empty())
+            && !x.stmts.iter().any(|s| matches!(s, Stmt::Token { rule: Some(TokenRule::ReadParts(rs, _)), .. } if !rs.iter().all(|r| owned(&r.kind))));
+        if !self.reader_kinds.is_empty() && !fused {
+            return Err("tier 1 as Rust: a string reader in a loop that is not one pass is not written".into());
+        }
+        // The loop writes the regions' masks where it reads every region, as the walk makes them (`lw_…`).
+        let read: Vec<&str> = x
+            .stmts
+            .iter()
+            .filter_map(|s| match s {
+                Stmt::Token { rule: Some(TokenRule::Read(rs) | TokenRule::ReadParts(rs, _)), .. } => Some(rs),
+                _ => None,
+            })
+            .flatten()
+            .map(|r| r.kind.as_str())
+            .collect();
+        self.walk_writes = !fused && !self.kinds.is_empty() && self.kinds.iter().all(|r| r.empty.is_none() && read.contains(&r.kind.as_str()));
         // The escapes and errors: a bit of any sends the file to tree-sitter.
         // Those not made of the regions, stage 1 tests a block at a time.
         // Those made of the regions where they hold only in a region a token reads: tests there.
@@ -6635,7 +7541,9 @@ impl Gen<'_> {
             self.find_loop_fills(&rows, &exprs, &escape_exprs)?;
         }
         let mut refuse = Vec::new();
-        for (why, e, at) in escapes.iter().filter(|(_, e, _)| !covered.contains(&(*e as *const Expr))) {
+        // A string reader's refusals are its arms' (`reader_refusals`), where they read its strings as the lean lexer does.
+        let reader_whys: Vec<String> = self.readers.iter().flat_map(|rd| rd.escapes.iter().cloned()).collect();
+        for (why, e, at) in escapes.iter().filter(|(why, e, _)| !covered.contains(&(*e as *const Expr)) && !reader_whys.iter().any(|w| w == why)) {
             let line = self.in_scope(at, e, |g| {
                 // Past the nest's levels: the loop refuses where it would push one more.
                 if let (Expr::Name(x), Some((.., deep))) = (e, &g.nest)
@@ -6693,6 +7601,17 @@ impl Gen<'_> {
         // hold no region's mask (a region opens only at a token's start, and its bytes are its token's), and at none of
         // the skipped bytes. Its name, its masks (`up`, then both) as stage 1 makes them, and its bound.
         let mut token_scans: Vec<(String, String, String, u32, [bool; 256])> = Vec::new();
+        // The kept counts' ups by their form (a mark's `C.frame(a)` of its own up holds where it is past 0), and the
+        // tests at a token's start of the region openers they count (`o_K`: the region the loop opens there), each
+        // the count's name, the test and up (else down).
+        let mut kept_ups: Vec<(String, String)> = Vec::new();
+        // The counts a gap mark reads the frame of (`cb_C`, the count before the token).
+        let mut frame_reads: Vec<String> = Vec::new();
+        let mut scan_starts: Vec<(String, String, bool, u32)> = Vec::new();
+        // Its `up` and `down` as written, where they read the regions too: at a region token, where they hold at its
+        // start and at its closer (`region_scan`).
+        let mut scan_regional: Vec<(String, Expr, Expr, u32)> = Vec::new();
+        self.region_counts = false;
         if skip.is_some() {
             let regional: Vec<String> = self.kinds.iter().flat_map(|r| [format!("o_{}", r.kind), format!("f_{}", r.kind)].into_iter().chain(r.empty.iter().map(|(e, _)| e.clone()))).chain(std::iter::once(self.hidden.clone())).collect();
             let none: Vec<(&str, &Expr)> = regional.iter().map(|n| (n.as_str(), &Expr::Empty)).collect();
@@ -6704,15 +7623,52 @@ impl Gen<'_> {
                 if self.regional(&both) || skipped.meets(&bytes) {
                     return true;
                 }
+                // Its terms of the regions alone (none of their bytes code): each one of the loop's events, a
+                // template's close (`X & prev(f_K | …)`, `X` each `K`'s `or`) or a region's opener at a token's start
+                // (`o_K`); with another, the count is stage 1's.
+                // With a string reader, its arms step the count at its tokens instead (`scan_regional`).
+                let mut templates = Vec::new();
+                let mut starts = Vec::new();
+                let read_by_arms = !self.readers.is_empty();
+                for (e, is_up) in [(*up, true), (*down, false)].into_iter().filter(|_| !read_by_arms) {
+                    let mut ds = Vec::new();
+                    self.scan_disjuncts(e, &mut ds);
+                    let ds: Vec<Expr> = ds.into_iter().filter(|d| self.regional(d)).collect();
+                    for d in ds {
+                        let alone = substitute(&d, &none, &self.defs);
+                        if !self.bytes_at(&alone, 0, &mut HashMap::new()).bools().iter().all(|&b| !b) {
+                            continue;
+                        }
+                        if let Some(ks) = self.template_term(&d) {
+                            templates.push((ks, is_up));
+                        } else if let Some(t) = self.opener_term(&d) {
+                            starts.push((t, is_up));
+                        } else {
+                            return true;
+                        }
+                    }
+                }
                 match self.in_scope(at, &both, |g| Ok((g.val(&u)?, g.val(&both)?))) {
                     Ok((u, b)) => {
                         token_scans.push((name.to_string(), u, b, *max, bytes.bools()));
+                        kept_ups.push((name.to_string(), format!("{:?}", *up)));
+                        let whole = Expr::Or(Box::new((*up).clone()), Box::new((*down).clone()));
+                        if !self.readers.is_empty() && self.reads_regions_positively(&whole, true, &mut HashSet::new()) {
+                            scan_regional.push((name.to_string(), (*up).clone(), (*down).clone(), *max));
+                        }
+                        for (ks, is_up) in templates {
+                            self.scan_templates.push((name.to_string(), ks, is_up, *max));
+                        }
+                        for (t, is_up) in starts {
+                            scan_starts.push((name.to_string(), t, is_up, *max));
+                        }
                         false
                     }
                     Err(_) => true,
                 }
             });
         }
+        self.region_counts = !scan_regional.is_empty();
         for (name, up, down, max, at) in &counts {
             let both = Expr::Or(Box::new((*up).clone()), Box::new((*down).clone()));
             let (u, b) = self.in_scope(at, &both, |g| Ok((g.val(up)?, g.val(&both)?)))?;
@@ -6744,6 +7700,8 @@ impl Gen<'_> {
             byte: Option<u8>,
             /// Its mask (under its `unless after`, `under_unless`).
             at: Expr,
+            /// `X & C.eq(k)`: the loop's count `C` is `k` over the gap (`c_C == k`), its bits only at tokens.
+            count: Option<String>,
         }
         /// A gap mark's mask made of the regions, kept by the loop as it reads (the lean lexer's
         /// "a line break since the token before"): whether it held since the grammar token before
@@ -6781,6 +7739,31 @@ impl Gen<'_> {
         for (m, s) in marks.iter().enumerate() {
             let Stmt::Mark { kind, at, unless, unplaced, checks, .. } = s else { continue };
             let Some(bit) = x.mark_bits.get(m).copied().flatten() else { continue };
+            // `X & C.eq(k)`, `C` a count the token loop keeps: no bit of it is in the gap, so over the gap it is the count
+            // after the token before, as the lean lexer's loop knows its bracket depth at a line break.
+            let (at, count) = {
+                fn split(e: &Expr, kept: &[String], out: &mut Vec<String>) -> Expr {
+                    match e {
+                        Expr::And(a, b) => {
+                            let (a, b) = (split(a, kept, out), split(b, kept, out));
+                            match (a, b) {
+                                (Expr::Not(x), y) | (y, Expr::Not(x)) if matches!(*x, Expr::Empty) => y,
+                                (a, b) => Expr::And(Box::new(a), Box::new(b)),
+                            }
+                        }
+                        Expr::Test { target, method, k: Some(k), .. } if method == "eq" && kept.contains(target) => {
+                            out.push(format!("g_{} == {k}", ident(target)));
+                            Expr::Not(Box::new(Expr::Empty))
+                        }
+                        e => e.clone(),
+                    }
+                }
+                let kept: Vec<String> = token_scans.iter().map(|t| t.0.clone()).collect();
+                let mut eqs = Vec::new();
+                let rest = split(at, &kept, &mut eqs);
+                (rest, (!eqs.is_empty()).then(|| eqs.join(" && ")))
+            };
+            let at = &at;
             mark_names.insert(bit, kind.clone());
             // Under `unless after` one-byte tokens, none of their bytes is code in the gap: a code byte of one is a
             // grammar token, the one before (decision 0703). Its mask with those terms gone, so a mark that is its
@@ -6801,42 +7784,95 @@ impl Gen<'_> {
                 if let Some(&j) = acc_of.get(&key) {
                     acc = Some(j);
                 } else {
-                    let n = self.opens.as_ref().map_or(0, Vec::len);
-                    let gap = self.in_region_of(at, None, 0, &Ctx::of(skipped), &mut HashMap::new());
-                    let set = match &gap {
-                        Some(Expr::Empty) => Some([false; 256]),
-                        Some(g) if !self.regional(g) => self.exact_bytes(g).map(|b| std::array::from_fn(|i| b[i] && skipped[i])),
-                        _ => None,
+                    // A count the loop keeps read by its frame (`C.frame(a)`, `a` its own up): the mask where the frame is
+                    // open (the count before the token past 0, `cb_C`) and where it is not, each made as any other; one
+                    // accumulator of the two.
+                    let whole = if kept_ups.is_empty() { at.clone() } else { inline_frames(at, &kept_ups, &self.defs, 0) };
+                    let mut frames = Vec::new();
+                    kept_frames(&whole, &kept_ups, &mut frames);
+                    for (_, c) in &frames {
+                        if !frame_reads.contains(c) {
+                            frame_reads.push(c.clone());
+                        }
+                    }
+                    let cases: Vec<(Option<String>, Expr)> = match frames.as_slice() {
+                        [] => vec![(None, whole.clone())],
+                        [(t, c)] => vec![(Some(format!("cb_{} > 0", ident(c))), simplify_all(subst_expr(&whole, t, &Expr::Not(Box::new(Expr::Empty))))), (Some(format!("cb_{} == 0", ident(c))), simplify_all(subst_expr(&whole, t, &Expr::Empty)))],
+                        _ => Vec::new(),
                     };
-                    let code = self.in_region(at, None, 0);
-                    let inside = (0..n).all(|k| (1..3).all(|part| matches!(self.in_region(at, Some(k), part), Some(Expr::Empty))));
-                    let here = self.at_start(at)?;
-                    // Over a token of code after its start, a mask that reads a fill the loop keeps
-                    // must hold at none of its bytes.
-                    let code = match code {
-                        Some(c) if self.reads_fill(&c) => {
-                            let b = self.bytes_at(&self.fills_as_all(&c), 0, &mut HashMap::new());
-                            let clear = rows.iter().all(|(_, st)| match st {
+                    let mut made: Vec<(Option<String>, Option<String>, Expr, String, Option<[bool; 256]>)> = Vec::new();
+                    for (when, at) in &cases {
+                        let at = at;
+                        let n = self.opens.as_ref().map_or(0, Vec::len);
+                        let gap = self.in_region_of(at, None, 0, &Ctx::of(skipped), &mut HashMap::new());
+                        let set = match &gap {
+                            Some(Expr::Empty) => Some([false; 256]),
+                            Some(g) if !self.regional(g) => self.exact_bytes(g).map(|b| std::array::from_fn(|i| b[i] && skipped[i])),
+                            _ => None,
+                        };
+                        let code = self.in_region(at, None, 0);
+                        let inside = (0..n).all(|k| (1..3).all(|part| matches!(self.in_region(at, Some(k), part), Some(Expr::Empty))));
+                        let here = self.at_start(at)?;
+                        // Over a token of code after its start, a mask that reads a fill the loop keeps
+                        // must hold at none of its bytes.
+                        let code = match code {
+                            Some(c) if self.reads_fill(&c) => {
+                                let b = self.bytes_at(&self.fills_as_all(&c), 0, &mut HashMap::new());
+                                let clear = rows.iter().all(|(_, st)| match st {
+                                    Stmt::Token { kind, last, rule, .. } if !matches!(rule, Some(TokenRule::Inside(..) | TokenRule::Read(_) | TokenRule::ReadParts(..))) => {
+                                        let tb = self.row_tail_bytes(kind, rule, last);
+                                        !(0..256).any(|i| b[i] && tb[i])
+                                    }
+                                    _ => true,
+                                });
+                                if clear { Some(Expr::Empty) } else { None }
+                            }
+                            c => c,
+                        };
+                        let gap = match gap {
+                            Some(g) => self.gap_code(&g, &mut fill_used)?,
+                            None => None,
+                        };
+                        let (Some(gap), Some(code), true, Some(here)) = (gap, code, inside, here) else { break };
+                        if self.regional(&code) {
+                            break;
+                        }
+                        made.push((when.clone(), if gap == "false" { None } else { Some(gap) }, code, here, set));
+                    }
+                    // The cases' masks over a token of code after its start, where they differ: none where no such token
+                    // holds a byte of any (as a fill's, above).
+                    if made.len() == cases.len() && made.iter().any(|m| format!("{:?}", m.2) != format!("{:?}", made[0].2)) {
+                        let clear = made.iter().all(|m| {
+                            let b = self.bytes_at(&m.2, 0, &mut HashMap::new());
+                            rows.iter().all(|(_, st)| match st {
                                 Stmt::Token { kind, last, rule, .. } if !matches!(rule, Some(TokenRule::Inside(..) | TokenRule::Read(_) | TokenRule::ReadParts(..))) => {
                                     let tb = self.row_tail_bytes(kind, rule, last);
                                     !(0..256).any(|i| b[i] && tb[i])
                                 }
                                 _ => true,
-                            });
-                            if clear { Some(Expr::Empty) } else { None }
+                            })
+                        });
+                        if clear {
+                            for m in &mut made {
+                                m.2 = Expr::Empty;
+                            }
                         }
-                        c => c,
-                    };
-                    let gap = match gap {
-                        Some(g) => self.gap_code(&g, &mut fill_used)?,
-                        None => None,
-                    };
-                    if let (Some(gap), Some(code), true, Some(here)) = (gap, code, inside, here)
-                        && !self.regional(&code)
-                    {
+                    }
+                    if !cases.is_empty() && made.len() == cases.len() && made.iter().all(|m| format!("{:?}", m.2) == format!("{:?}", made[0].2)) {
+                        let k = |c: &str| if c == "false" { Known::No } else if c == "true" { Known::Yes } else { Known::Test(format!("({c})")) };
+                        let join = |f: &dyn Fn(&(Option<String>, Option<String>, Expr, String, Option<[bool; 256]>)) -> String| -> String {
+                            made.iter().map(|m| match &m.0 {
+                                Some(w) => Known::Test(w.clone()).and(k(&f(m))),
+                                None => k(&f(m)),
+                            }).reduce(|a, b| a.or(b)).expect("a case").code()
+                        };
+                        let gap = join(&|m| m.1.clone().unwrap_or_else(|| "false".to_owned()));
+                        let here = join(&|m| m.3.clone());
                         let gap = if gap == "false" { None } else { Some(gap) };
-                        let what = self.brief(at);
-                        accs.push(GapAcc { gap, code, here, own: false, what, set });
+                        // A set of bytes only with no frame: a frame's mask is not its bytes alone.
+                        let set = if frames.is_empty() { made[0].4 } else { None };
+                        let what = self.brief(&whole);
+                        accs.push(GapAcc { gap, code: made[0].2.clone(), here, own: false, what, set });
                         acc_of.insert(key, accs.len() - 1);
                         acc = Some(accs.len() - 1);
                     }
@@ -6919,13 +7955,17 @@ impl Gen<'_> {
                 tests.push((c.kind.clone(), c.after, c.test, c.expr.clone(), c.least, bit));
             }
             let byte = match (&mask, acc, unplaced, x.own >> bit & 1) {
+                _ if count.is_some() => None,
                 (Some(_), None, None, 0) => bytes_of_expr(at, x.stmts).and_then(|set| {
                     let mut one = (0..=255u8).filter(|&b| set[usize::from(b)]);
                     one.next().filter(|_| one.next().is_none())
                 }),
                 _ => None,
             };
-            gaps.push(Gap { bit, mask, unless, name: kind.clone(), acc, rec, rec_at, byte, at: at.clone() });
+            if count.is_some() && unplaced.is_some() {
+                return Err(format!("tier 1 as Rust: mark {kind}: a count's `eq` with `else escape` is not written yet"));
+            }
+            gaps.push(Gap { bit, mask, unless, name: kind.clone(), acc, rec, rec_at, byte, at: at.clone(), count });
         }
         let skip = match &skip {
             Some(e) => self.val(e)?,
@@ -6971,14 +8011,55 @@ impl Gen<'_> {
         let mut row_shapes: Vec<Option<String>> = Vec::new();
         // Every row's start: an escape with one as a factor holds only at a token's first byte.
         let row_starts: Vec<Expr> = rows.iter().filter_map(|(_, s)| if let Stmt::Token { start, .. } = s { Some(start.clone()) } else { None }).collect();
+        // A string reader's rows (decision 0698): its string's, its tail's, its spec's, its conversion's, read by its arms.
+        let reader_code = if self.readers.is_empty() {
+            None
+        } else {
+            let mut own: Vec<String> = Vec::new();
+            for rd in &self.readers {
+                if let Some(i) = &rd.interpolation {
+                    own.push(i.close_kind.clone());
+                    own.extend(i.spec.iter().map(|x| x.0.clone()));
+                    own.extend(i.conversion.iter().map(|x| x.0.clone()));
+                }
+            }
+            let mut rr: Vec<(usize, String, Expr)> = Vec::new();
+            for (row, s) in &rows {
+                let Stmt::Token { kind, start, rule, .. } = s else { continue };
+                let read = match rule {
+                    Some(TokenRule::ReadParts(rs, _) | TokenRule::Read(rs)) => rs.iter().all(|r| self.reader_kinds.contains(&r.kind)),
+                    _ => false,
+                };
+                if read || own.contains(kind) {
+                    rr.push((*row, kind.clone(), start.clone()));
+                }
+            }
+            let rc = self.reader_code(&rr, &scan_regional, &pair_fns)?;
+            pair_fns.push_str(&rc.fns);
+            Some(rc)
+        };
         for (row, s) in &rows {
             let Stmt::Token { kind, start, last, rule, .. } = s else { continue };
             if matches!(rule, Some(TokenRule::Inside(..))) {
                 continue;
             }
-            let mut st = match self.at_start(start)? {
-                Some(t) => t,
-                None => format!("bit(&{}, s)", self.val(start)?),
+            let reader_row = reader_code.as_ref().and_then(|rc| rc.rows.iter().find(|r| r.0 == *row)).map(|r| (r.1.clone(), r.2.clone()));
+            let picked = reader_code.as_ref().is_some_and(|rc| rc.picked.contains(row));
+            if reader_code.as_ref().is_some_and(|rc| rc.skip.contains(row)) {
+                continue;
+            }
+            let start = match &reader_code {
+                Some(rc) if rc.head.0 == *row => &rc.head.1,
+                _ => start,
+            };
+            let mut st = if picked {
+                // Picked at its template's level 0 (`rd_pick`), never by its first byte.
+                "false".to_owned()
+            } else {
+                match self.at_start(start)? {
+                    Some(t) => t,
+                    None => format!("bit(&{}, s)", self.val(start)?),
+                }
             };
             // The at-starts assumptions the prover did not prove, checked in a test build where the
             // loop first reads them: at the first row whose start reads the mask, the rows before
@@ -6996,9 +8077,28 @@ impl Gen<'_> {
             if !check.is_empty() {
                 st = format!("{{{check}\n            {st}\n        }}");
             }
+            // At a region token: a count whose `up` or `down` reads the regions, where it holds at the token's start
+            // and at its closer, as the lean lexer counts an interpolation's `{` and `}` with the brackets of its loop.
+            let mut region_scans = String::new();
+            if let Some(TokenRule::Read(rs) | TokenRule::ReadParts(rs, _)) = rule {
+                let (rs, closes): (Vec<Region>, Vec<(String, Expr, u8)>) = match rule {
+                    Some(TokenRule::ReadParts(_, parts)) => (Self::row_region(start, rs).into_iter().cloned().collect(), parts.closes.clone()),
+                    _ => (rs.clone(), Vec::new()),
+                };
+                for (name, up, down, max) in &scan_regional {
+                    region_scans.push_str(&self.region_scan(name, up, down, *max, &rs, &closes)?);
+                }
+            }
+            // A reader's arm counts at its own `{` and `}`.
+            if reader_row.is_some() {
+                region_scans.clear();
+            }
+            // Its closer kept (`close`) where the count reads it.
+            let scan_close = region_scans.contains("close)");
             let k = self.kind_of(*row);
             let mut open_k: Option<String> = None;
             let (how, l) = match rule {
+                _ if reader_row.is_some() => reader_row.clone().expect("a reader row"),
                 Some(TokenRule::Run(r)) => {
                     // Its run as its kind's assumptions read it (`in KIND`, decision 0607).
                     let these: Vec<(&str, &Expr)> = x.assumed.iter().filter(|a| a.0.as_ref() == Some(kind)).map(|a| (a.1.as_str(), &a.2)).collect();
@@ -7097,7 +8197,11 @@ impl Gen<'_> {
                         };
                         let c = self.val(&r.closers())?;
                         let tests = self.region_tests(&r.kind);
-                        let one = if r.outside {
+                        let one = if r.outside && self.walk_writes {
+                            // To its closer, or the file's end, outside it; its masks as the walk writes them.
+                            let k = ident(&r.kind);
+                            format!("{{\n                let c = first_bit(&{c}, s + 1).unwrap_or(n);\n                let last = c - 1;\n{}                set(&mut lw_o_{k}, s, s + 1);\n                set(&mut lw_f_{k}, s, c);\n                set(&mut lw_{h}, s + 1, c);\n                last\n            }}", indent(&tests, "                "), h = ident(&self.hidden))
+                        } else if r.outside {
                             // To its closer, or the file's end, outside it.
                             if tests.is_empty() {
                                 format!("first_bit(&{c}, s + 1).unwrap_or(n) - 1")
@@ -7108,7 +8212,8 @@ impl Gen<'_> {
                             let found = self.closer_last(r, &[])?;
                             let some = if tests.is_empty() { found } else { format!("{{\n                    let last = {found};\n{}                    last\n                }}", indent(&tests, "                    ")) };
                             let some = self.template_close(&r.kind, some)?;
-                            let some = if !self.keeps_close(*row, rule) { some } else { with_close(&some) };
+                            let some = if self.walk_writes { with_walk_writes(&some, &r.kind, &self.hidden, None) } else { some };
+                            let some = if !(self.keeps_close(*row, rule) || scan_close) { some } else { with_close(&some) };
                             let search = self.closer_from(r, &format!("s + {}", r.opens), false)?;
                             format!("match {search} {{\n                Some(c) => {some},\n                None => {none}\n            }}")
                         };
@@ -7136,16 +8241,51 @@ impl Gen<'_> {
                     let tests = self.region_tests(&r.kind);
                     let found = if tests.is_empty() { found } else { format!("{{\n                    let last = {found};\n{}                    last\n                }}", indent(&tests, "                    ")) };
                     let found = self.template_close(&r.kind, found)?;
-                    let found = if !self.keeps_close(*row, rule) { found } else { with_close(&found) };
+                    let found = if self.walk_writes {
+                        let own = self.closer_last(&r, &[])?;
+                        let token = self.closer_last(&r, &parts.closes)?;
+                        with_walk_writes(&found, &r.kind, &self.hidden, (own != token).then_some(format!("({own})")).as_deref())
+                    } else {
+                        found
+                    };
+                    let found = if !(self.keeps_close(*row, rule) || scan_close) { found } else { with_close(&found) };
                     let search = self.closer_from(&r, &format!("s + {}", r.opens), false)?;
                     let _ = &c;
-                    (format!("read {} parts, to its closer", r.kind), format!("match {search} {{\n                Some(c) => {found},\n                None => {{\n                    refused = true;\n                    break;\n                }}\n            }}"))
+                    let read = format!("match {search} {{\n                Some(c) => {found},\n                None => {{\n                    refused = true;\n                    break;\n                }}\n            }}");
+                    // Past a `prefix` (a string's letters): the region read from its opener, the record from the start.
+                    let read = match &parts.prefix {
+                        Some(_) => format!("{{\n                let s = first_bit(&{}, s).unwrap_or(s);\n                {}\n            }}", self.val(&Expr::Name(format!("o_{}", r.kind)))?, indent(&read, "    ").trim_start()),
+                        None => read,
+                    };
+                    (format!("read {} parts, to its closer", r.kind), read)
                 }
                 None => match last {
                     Some(l) => (format!("last {}", show(l)), format!("first_bit(&{}, s).unwrap_or(s)", self.val(l)?)),
                     None => ("one byte".to_owned(), "s".to_owned()),
                 },
                 Some(TokenRule::Inside(..)) => unreachable!(),
+            };
+            // `check KIND = G`: the token's bytes must be `G`'s match, as the lean lexer reads a number by its grammar;
+            // one that is not sends the file to tree-sitter.
+            let (how, l) = match x.stmts.iter().find_map(|t| match t {
+                Stmt::Check { kind: k, body } if k == kind => Some(body),
+                _ => None,
+            }) {
+                Some(body) => {
+                    let f = ident(kind);
+                    if !pair_fns.contains(&format!("fn check_{f}(")) {
+                        pair_fns.push_str(&crate::bitlex_check_rust::Checks::new(x.stmts, "tier 1 as Rust").check_fn(&f, kind, body, false)?);
+                    }
+                    (format!("{how}, checked"), format!("{{
+                let l = {l};
+                if check_{f}(&src[s..]) != Some(l + 1 - s) {{
+                    refused = true;
+                    break;
+                }}
+                l
+            }}"))
+                }
+                None => (how, l),
             };
             let row_shape: Option<String> = match rule {
                 Some(TokenRule::Run(r)) if l == format!("run_last(&{}, s)", self.val(r)?) => Some(format!("run {}", self.val(r)?)),
@@ -7168,12 +8308,15 @@ impl Gen<'_> {
                 }
             }
             let mut hits = String::new();
+            // Its kind's assumptions (`in KIND`, decision 0607), over its token's bytes.
+            let these: Vec<(&str, &Expr)> = x.assumed.iter().filter(|a| a.0.as_ref() == Some(kind)).map(|a| (a.1.as_str(), &a.2)).collect();
             for (tk, after, test, v, least, bit) in &tests {
                 if tk != kind {
                     continue;
                 }
                 let ever = if *least == 1 && matches!(test, TokenTest::Count) { run_terms(v, rule, kind, x.assumed, &self.defs) } else { None };
-                let v = self.row_val(v, rule)?;
+                let v = if these.is_empty() || !self.regional(v) { v.clone() } else { simplify_all(substitute(v, &these, &self.defs)) };
+                let v = self.row_val(&v, rule)?;
                 let holds = match test {
                     TokenTest::Count if let Some(m) = ever => format!("ever_in(&{v}, s, l, {m:#b})"),
                     TokenTest::Count => format!("count_in(&{v}, s, l) >= {least}"),
@@ -7367,9 +8510,11 @@ impl Gen<'_> {
             // one's, which a close at its template keeps open, as the lean lexer's string reader
             // goes on after the template's code; then the loop on past it, as after a record.
             let resume = match rule {
-                Some(TokenRule::ReadParts(rs, _)) if rs.iter().all(|r| r.resumes) => {
+                Some(TokenRule::ReadParts(rs, _)) if rs.iter().all(|r| r.resumes) && reader_row.is_none() => {
                     let again = match rs.first().and_then(|r| r.or.clone()) {
                         // Closed at its quote: the string ended, and no template is open (`template`).
+                        // With a level, the string ended: its record off the open ones, and the template around it goes on.
+                        Some((c2, _)) if self.level.is_some() => format!("if !bit(&{}, close) {{\n                        opened -= 1;\n                        (template, level) = if depth > 0 {{\n                            depth -= 1;\n                            frames[depth]\n                        }} else {{\n                            (usize::MAX, 0)\n                        }};\n                    }}", self.val(&c2)?),
                         // The row's own region's string (`tail | rtail`: one a row).
                         Some((c2, _)) => match (self.nest.clone(), Self::row_region(start, rs).and_then(|r| r.after.first()).and_then(|a| self.kinds.iter().position(|q| q.kind == *a))) {
                             // With a nest the `}` closed its template's level (before the row); a
@@ -7379,7 +8524,9 @@ impl Gen<'_> {
                         },
                         None => "opened -= 1;".to_owned(),
                     };
-                    Some(format!("            // Resumes the open string's record: no record of its own.\n            match opened {{\n                0 => {{\n                    refused = true;\n                    break;\n                }}\n                _ => {{\n                    // SAFETY: record `held[opened - 1]` is written (`< len`).\n                    unsafe {{ (*out.add(held[opened - 1])).last = l as u32 }};\n                    {again}\n                }}\n            }}\n            at = l + 1;\n            if at >= base + 64 {{\n                b = at / 64;\n                continue 'tokens;\n            }}\n            firsts &= !0u64 << (at - base);\n            continue;\n        }}"))
+                    // Its bytes are a region token's, out of the code the loop keeps (`code_l`), as a record's are.
+                    let code_l = if self.code_after.is_empty() { "" } else { "            clear(&mut code_l, s, l);\n" };
+                    Some(format!("            // Resumes the open string's record: no record of its own.\n            match opened {{\n                0 => {{\n                    refused = true;\n                    break;\n                }}\n                _ => {{\n                    // SAFETY: record `held[opened - 1]` is written (`< len`).\n                    unsafe {{ (*out.add(held[opened - 1])).last = l as u32 }};\n                    {again}\n                }}\n            }}\n{code_l}            at = l + 1;\n            if at >= base + 64 {{\n                b = at / 64;\n                continue 'tokens;\n            }}\n            firsts &= !0u64 << (at - base);\n            continue;\n        }}"))
                 }
                 _ => None,
             };
@@ -7393,7 +8540,7 @@ impl Gen<'_> {
             };
             // The counts in the token loop, at a token of code whose bytes may hold its: its bits in the token's bytes,
             // in order.
-            let mut scans = String::new();
+            let mut scans = region_scans;
             if !matches!(rule, Some(TokenRule::Read(_) | TokenRule::ReadParts(..))) {
                 for (name, u, both, max, _) in token_scans.iter().filter(|c| (0..256).any(|i| (sb[i] || tail[i]) && c.4[i])) {
                     let _ = write!(scans, "            // scan {name}: its bits in the token's bytes, all of them code\n            let mut q = s;\n            while let Some(i) = first_in(&{both}, q, l) {{\n                if bit(&{u}, i) {{\n                    c_{name} += 1;\n                    if c_{name} > {max} {{\n                        refused = true;\n                        break;\n                    }}\n                }} else {{\n                    c_{name} = c_{name}.saturating_sub(1);\n                }}\n                q = i + 1;\n            }}\n", name = ident(name));
@@ -7424,7 +8571,16 @@ impl Gen<'_> {
                 let these: Vec<(&str, &Expr)> = x.assumed.iter().filter(|a| a.0.as_ref() == Some(kind)).map(|a| (a.1.as_str(), &a.2)).collect();
                 if these.is_empty() { start.clone() } else { substitute(&start, &these, &self.defs) }
             };
-            row_arms.push(RowArm { resume, word, open: open_k.is_some(), row: *row, first: sb, tail, starts: first_tests, start: start.clone(), start_read, check, body: format!("{{\n            // `{kind}`: {how}\n{decl}            //~defs\n            //~spans\n            let l = {l};\n            let l = l.max(s);\n{pause}{scans}            //~passed\n{hits}            (l, {k}, {extra_is}, "), bits });
+            // A template's code's brackets, in a token of code whose bytes may hold one.
+            if let Some(rc) = &reader_code
+                && reader_row.is_none()
+                && !matches!(rule, Some(TokenRule::Read(_) | TokenRule::ReadParts(..)))
+                && (0..256).any(|i| (sb[i] || tail[i]) && rc.level_bytes[i])
+            {
+                scans.push_str(&rc.level);
+            }
+            let sb = if picked { [false; 256] } else { sb };
+            row_arms.push(RowArm { resume, word, open: open_k.is_some(), row: *row, first: sb, tail, starts: first_tests, start: if picked { Expr::Empty } else { start.clone() }, start_read: if picked { Expr::Empty } else { start_read }, check, body: format!("{{\n            // `{kind}`: {how}\n{decl}            //~defs\n            //~spans\n            let l = {l};\n            let l = l.max(s);\n{pause}{scans}            //~passed\n{hits}            (l, {k}, {extra_is}, "), bits });
         }
         // Each gap mark's bit at a grammar token, and at an extra the marks it keeps of its own gap.
         let mut gap_code = String::new();
@@ -7564,13 +8720,19 @@ impl Gen<'_> {
                 let _ = write!(gap_tested, "                // `{}`: its carrier's bit (`DERIVED`)\n", g.name);
                 continue;
             }
+            // `C.eq(k)`: the count's test, before the gap's.
+            let (cq, cq_paren) = match &g.count {
+                Some(c) => (format!("{c} && "), true),
+                None => (String::new(), false),
+            };
+            let grp = |x: String| if cq_paren { format!("{cq}({x})") } else { x };
             let since = match (&g.mask, g.acc) {
                 _ if let Some((j, a)) = &g.rec => match a {
-                    None => format!("tested >> {} & 1 == 1 || rec_{j}", g.bit),
-                    Some(a) => format!("tested >> {} & 1 == 1 || rec_{j} && {a}", g.bit),
+                    None => format!("tested >> {} & 1 == 1 || {}", g.bit, grp(format!("rec_{j}"))),
+                    Some(a) => format!("tested >> {} & 1 == 1 || {}", g.bit, grp(format!("rec_{j} && {a}"))),
                 },
-                (_, Some(j)) => format!("tested >> {0} & 1 == 1 || acc_{j}{1}", g.bit, if accs[j].here == "false" { String::new() } else { format!(" || here_{j}") }),
-                (Some(m), None) => format!("tested >> {0} & 1 == 1 || any_in(&{m}, from, s)", g.bit),
+                (_, Some(j)) => format!("tested >> {0} & 1 == 1 || {1}", g.bit, grp(format!("acc_{j}{}", if accs[j].here == "false" { String::new() } else { format!(" || here_{j}") }))),
+                (Some(m), None) => format!("tested >> {0} & 1 == 1 || {1}any_in(&{m}, from, s)", g.bit, cq),
                 (None, None) => format!("tested >> {} & 1 == 1", g.bit),
             };
             let unless = if g.unless.is_empty() { String::new() } else { format!(" && !matches!(before, {})", g.unless.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(" | ")) };
@@ -7579,8 +8741,8 @@ impl Gen<'_> {
             }
             let untested = match (&g.mask, g.acc, g.byte) {
                 (_, _, Some(_)) | (None, None, None) => None,
-                (_, Some(j), None) => Some(format!("acc_{j}{}", if accs[j].here == "false" { String::new() } else { format!(" || here_{j}") })),
-                (Some(m), None, None) => Some(format!("any_in(&{m}, from, s)")),
+                (_, Some(j), None) => Some(grp(format!("acc_{j}{}", if accs[j].here == "false" { String::new() } else { format!(" || here_{j}") }))),
+                (Some(m), None, None) => Some(format!("{cq}any_in(&{m}, from, s)")),
             };
             if let Some(since) = untested {
                 let _ = write!(gap_tested, "                // `{}`\n                if ({since}){unless} {{\n                    marks |= 1 << {};\n                }}\n", g.name, g.bit);
@@ -7598,9 +8760,9 @@ impl Gen<'_> {
             if x.own >> g.bit & 1 == 1 {
                 if let Some(j) = g.acc {
                     let here = if accs[j].here == "false" { String::new() } else { format!(" || here_{j}") };
-                    let _ = write!(own_code, "                if rec_{j}{here} {{\n                    marks |= 1 << {};\n                }}\n", g.bit);
+                    let _ = write!(own_code, "                if {} {{\n                    marks |= 1 << {};\n                }}\n", grp(format!("rec_{j}{here}")), g.bit);
                 } else if let Some(m) = &g.mask {
-                    let _ = write!(own_code, "                if any_in(&{m}, from_record, s) {{\n                    marks |= 1 << {};\n                }}\n", g.bit);
+                    let _ = write!(own_code, "                if {cq}any_in(&{m}, from_record, s) {{\n                    marks |= 1 << {};\n                }}\n", g.bit);
                 }
             }
         }
@@ -7663,9 +8825,22 @@ impl Gen<'_> {
             let _ = writeln!(fields_init, "            {f}: {v},");
         }
         let mut fw_decl = String::new();
+        if self.walk_writes {
+            let _ = writeln!(fw_decl, "    // The regions' masks as the walk makes them (`regions`), written as the loop reads each region: its opener, its\n    // fill to its closer, and the bytes it hides.\n    let mut lw_{} = vec![0u64; nw];", ident(&self.hidden));
+            for r in &self.kinds {
+                let _ = writeln!(fw_decl, "    let mut lw_o_{0} = vec![0u64; nw];\n    let mut lw_f_{0} = vec![0u64; nw];", ident(&r.kind));
+            }
+        }
         // The region a token's start opens, as the walk opens them (`regions`): the first declared whose
         // opener holds there, a kind `after` others where the region opened last of those with none is one.
         let mut open_code = String::new();
+        // A count a gap mark reads (`C.eq(k)`): as it is after the token before, before this token's bytes count.
+        for (name, ..) in &token_scans {
+            let c = ident(name);
+            if gaps.iter().any(|g| g.count.as_deref().is_some_and(|q| q.contains(&format!("g_{c} ")))) {
+                let _ = write!(open_code, "        // The count `{name}` over the gap: as the token before left it.\n        let g_{c} = c_{c};\n");
+            }
+        }
         let (tables, picks, chains, row_opens) = self.dispatch(&row_arms)?;
         // Each mark of rows, at the row picked: a row of a set starts where the row picked is one,
         // and may where one is after it in a group's chain it is in (those before it do not start).
@@ -7695,9 +8870,31 @@ impl Gen<'_> {
                 tests_of(&mut token_code, &mut token_read, &mut unread, test, *bit);
             }
         }
+        if let Some((o, c, _)) = &self.level
+            && reader_code.is_none()
+        {
+            // The level before the token (a tail opens at 0), then the token's own bracket: the walk's, whose `deep` refuses a file it cannot count.
+            let _ = write!(open_code, "        // The level of the template's code before the token: a tail opens only at 0.\n        let flat = level == 0;\n        if template != usize::MAX {{\n            if bit(&{o}, s) {{\n                level = level.saturating_add(1);\n            }} else if !flat && bit(&{c}, s) {{\n                level -= 1;\n            }}\n        }}\n");
+        }
         open_code.push_str(GROUP_LINE);
-        if self.opens.is_some() && !picks.fused {
+        if self.opens.is_some() && !picks.fused && reader_code.is_none() {
             let _ = write!(open_code, "        // The region a token here opens, as the walk opens them: the first declared whose opener holds, a kind after others where the string the template is in (`template`) is one; of those whose opener may be the byte's.\n        let open = match group {{\n{}            _ => usize::MAX,\n        }};\n", picks.open);
+        }
+        // The counts the loop keeps, before the token: a gap's value of each (a gap mark's `C.frame`, past 0 where the
+        // frame is open); then the region opener the token is, if one counts it.
+        for (name, ..) in &token_scans {
+            if frame_reads.iter().any(|n| n == name) {
+                let _ = writeln!(open_code, "        let cb_{0} = c_{0};", ident(name));
+            }
+        }
+        // Fused, the region a token opens is its row's: each row's arm steps the counts (below).
+        for (name, t, up, max) in scan_starts.iter().filter(|_| !picks.fused) {
+            let name = ident(name);
+            if *up {
+                let _ = write!(open_code, "        if {t} {{\n            c_{name} += 1;\n            if c_{name} > {max} {{\n                refused = true;\n            }}\n        }}\n");
+            } else {
+                let _ = write!(open_code, "        if {t} {{\n            c_{name} = c_{name}.saturating_sub(1);\n        }}\n");
+            }
         }
         let mut span_decl = String::new();
         let mut span_after = String::new();
@@ -7743,7 +8940,7 @@ impl Gen<'_> {
         }
         // The fills the loop keeps: each its first byte and its end (`usize::MAX`: none open), the
         // escapes at the starts in it, and at its end.
-        if !self.spans.is_empty() || self.kinds.iter().any(|q| q.resumes) {
+        if !self.spans.is_empty() || self.kinds.iter().any(|q| q.resumes) || self.region_counts {
             span_decl.push_str("    // The closer the region token read ends at, where a fill the loop keeps opens after it, or a read resumes a string's.\n    let mut close: usize;\n");
         }
         for (i, sp) in self.spans.iter().enumerate() {
@@ -7843,6 +9040,20 @@ impl Gen<'_> {
                     }
                 }
             }
+            // The counts stepped at the region opener this row is (`scan_starts`).
+            for (name, t, up, max) in scan_starts.iter().filter(|_| picks.fused) {
+                let t = fold_open(t, opens);
+                let name = ident(name);
+                match (t.as_str(), up) {
+                    ("false", _) => {}
+                    (_, true) => {
+                        let _ = write!(code, "            if {t} {{\n                c_{name} += 1;\n                if c_{name} > {max} {{\n                    refused = true;\n                }}\n            }}\n");
+                    }
+                    (_, false) => {
+                        let _ = write!(code, "            if {t} {{\n                c_{name} = c_{name}.saturating_sub(1);\n            }}\n");
+                    }
+                }
+            }
             for (why, t) in &arm.starts {
                 let t = if picks.fused || opens.len() == 1 { fold_open(t, opens) } else { t.clone() };
                 if t != "false" {
@@ -7927,6 +9138,20 @@ impl Gen<'_> {
                     }
                 }
             }
+        }
+        // The regions' masks the loop wrote, the walk's in a test build.
+        if self.walk_writes {
+            let mut checks = String::new();
+            let mut pairs = vec![(ident(&self.hidden), self.names.get(&self.hidden).cloned().unwrap_or_default())];
+            for r in &self.kinds {
+                for p in ["o", "f"] {
+                    pairs.push((format!("{p}_{}", ident(&r.kind)), self.names.get(&format!("{p}_{}", r.kind)).cloned().unwrap_or_default()));
+                }
+            }
+            for (lw, walk) in pairs {
+                let _ = writeln!(checks, "        assert!(lw_{lw} == {walk}, \"the loop's `{lw}` is the walk's\");");
+            }
+            let _ = write!(span_after, "    #[cfg(feature = \"test-hooks\")]\n    if !refused {{\n{checks}    }}\n");
         }
         // The bytes outside the region tokens, for the escapes made of `code`.
         if !self.code_after.is_empty() {
@@ -8107,7 +9332,7 @@ impl Gen<'_> {
         acc_after = shared(&acc_after);
         span_after.push_str(&fill_end);
         let mut out = String::new();
-        out.push_str("// Generated by native/crates/compiler/src/bitlex_lex_rust.rs; do not edit. The Bitlex compiler's Rust from the grammar's lexer statements.\n\n");
+        out.push_str("// Generated by native/crates/compiler/src/bitlex_lex_rust.rs; do not edit. The Bitlex compiler's Rust from the grammar's lexer statements.\n\n#[allow(unused_imports)]\nuse rerail_simd8::portable as s;\n\n");
         if fields.is_empty() {
             // No region tier 2 reads in parts (decision 0619, as 0586's): no mask for it.
             out.push_str("/// A token's record (the lean lexer's `Tok`): its first and last byte, and its code (its kind, its word and its marks).\n#[derive(Clone, Copy)]\npub struct Rec {\n    pub start: u32,\n    pub last: u32,\n    pub code: u32,\n}\n\n/// Tier 1's records, one a grammar token; the comments (the extras) apart, as the lean lexer keeps its comments; and\n/// whether the file goes to tree-sitter.\npub struct Lexed {\n    pub recs: Vec<Rec>,\n    pub extras: Vec<Rec>,\n    pub refused: bool,\n}\n\n");
@@ -8142,7 +9367,7 @@ impl Gen<'_> {
                 alone.steps,
                 alone.body,
                 alone.finals,
-                alone.ret.replacen("rerail_simd8::dispatch!", &format!("{test}rerail_simd8::dispatch!"), 1)
+                alone.ret.replacen("rerail_simd8::kernel!", &format!("{test}rerail_simd8::kernel!"), 1)
             );
             out.push_str(&alone_text);
         } else {
@@ -8156,7 +9381,7 @@ impl Gen<'_> {
             out.push_str(&self.lex_head());
         }
         let open_decl = if self.kinds.iter().any(|q| q.resumes) {
-            let d = self.nest.as_ref().map_or(1, |n| n.2);
+            let d = self.nest.as_ref().map(|n| n.2).or(self.level.as_ref().map(|l| l.2)).unwrap_or(1);
             format!("    // The strings' records templates left open (decisions 0600 and 0621), over their templates' code: the first `opened`, innermost last.\n    let mut held = [0usize; {d}];\n    let mut opened = 0usize;\n")
         } else {
             String::new()
@@ -8165,7 +9390,11 @@ impl Gen<'_> {
             Some((_, _, d, _)) => format!("    // The nest (decision 0621): its levels, each a template's kind or a bracket's `usize::MAX`, innermost last, as the lean lexer's `interpolation_end` counts a template's braces.\n    let mut nest = [usize::MAX; {d}];\n    let mut depth = 0usize;\n"),
             None => String::new(),
         };
-        let span_decl = format!("{open_decl}{nest_decl}{span_decl}");
+        let level_decl = match &self.level {
+            Some((_, _, nest)) => format!("    // The brackets open in the template's code; the templates around it, each its kind and level.\n    let mut level = 0u8;\n    let mut frames = [(usize::MAX, 0u8); {nest}];\n    let mut depth = 0usize;\n"),
+            None => String::new(),
+        };
+        let span_decl = format!("{open_decl}{nest_decl}{level_decl}{span_decl}");
         let plain_decl_text = format!("{}{span_decl}", if self.opens.is_some() { "    // The kind of string the template is in, as the lean lexer's string reader keeps it over the template's code: the region read last that closed at its second closer (a template's `$`), of the kinds with no `after`.\n    let mut template = usize::MAX;\n" } else { "" });
         let kept: Vec<String> = self.nodes.iter().filter(|n| n.kept).map(|n| n.name.clone()).chain(self.nodes.iter().flat_map(|n| &n.also).map(|a| format!("mut {a}"))).collect();
         if !fused {
@@ -8242,6 +9471,8 @@ impl Gen<'_> {
         // Each row's start as its run reads it, and its first bytes (`Bytes::row_start`).
         let row_starts: HashMap<String, Expr> = row_ids.iter().zip(&row_arms).map(|(r, a)| (r.0.clone(), a.start_read.clone())).collect();
         let row_firsts: HashMap<String, [bool; 256]> = row_ids.iter().zip(&row_arms).map(|(r, a)| (r.0.clone(), a.first)).collect();
+        // Each region's end from inside it, for lexing from the middle (`chunked_lean`): its name and its function.
+        let mut enter_fns: Option<(Vec<(String, String)>, [bool; 256])> = None;
         let from_bytes = if fused && self.stage1_parts(true).finals.trim().is_empty() && !self.body.lines().any(|l| l.trim_start().starts_with("refused |=")) {
             let locals: HashMap<String, Expr> = self.nodes.iter().filter_map(|n| n.expr.clone().map(|e| (n.name.clone(), e))).collect();
             // Each class stage 1 writes, by the nibble tables the file holds (`stage1_codes`).
@@ -8319,7 +9550,33 @@ impl Gen<'_> {
                 let head = if pieces[7].is_empty() { format!("{words}        let mut firsts = {starts}") } else { words };
                 Ok((pieces, head, decl))
             };
-            go().ok().map(|(p, st, decl)| (p, st, by.code(), decl))
+            let made = go().ok();
+            // A region the chunk's first byte is inside: its end is its closer's next from there, as the region's reader
+            // finds it (`micro_first`). None where a region has a second closer or follows another (a template's).
+            let opens = self.kinds.iter().try_fold([false; 256], |acc, r| by.first_bytes(&r.opener, 0).map(|b| std::array::from_fn(|c| acc[c] || b[c])));
+            if let Some(opens) = opens
+                && self.kinds.iter().all(|r| r.or.is_none() && r.after.is_empty())
+            {
+                enter_fns = self
+                    .kinds
+                    .iter()
+                    .map(|r| {
+                        let read = by.micro_first(&r.closer, "from")?;
+                        // A quote no backslash escapes: from the run of backslashes before the chunk, which says whether
+                        // its first byte is escaped.
+                        let from = if read.starts_with("micro::string_end") { "start - run_before(src, start, b'\\\\')" } else { "start" };
+                        let end = if r.outside { "p".to_owned() } else { format!("p + {}", r.bytes) };
+                        let name = format!("enter_{}", ident(&r.kind));
+                        let read = read.replace("&src[..n]", "&src[..lim]");
+                        Some((
+                            name.clone(),
+                            format!("/// Where a `{k}` the chunk `start..end` is inside at its first byte ends: the byte after its closer's next in\n/// the chunk (`NONE` where none is: the next chunk's, by `fill_far`; the file's end where it is the last).\n#[inline]\nfn {name}(src: &[u8], n: usize, start: usize, end: usize) -> usize {{\n    // The closer's bytes past the chunk's end too, where one starts in it.\n    let lim = n.min(end + 3);\n    let from = {from};\n    match {read} {{\n        Some(p) if p < end => ({end_e}).min(n),\n        _ if end >= n => n,\n        _ => NONE,\n    }}\n}}\n\n", k = r.kind, end_e = end),
+                        ))
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .map(|e| (e, opens));
+            }
+            made.map(|(p, st, decl)| (p, st, by.code(), decl))
         } else {
             None
         };
@@ -8327,16 +9584,18 @@ impl Gen<'_> {
             Some((p, ..)) => (p[0].clone(), p[1].clone(), p[2].clone(), p[3].clone(), p[4].clone(), p[5].clone()),
             None => (open_code, branches, token_code, own_code, gap_code, acc_after),
         };
-        let walk = gate_walk(&self.body, &rest);
+        // A pass's marker makes every mask of the pass, for the walk's statements.
+        let made: Vec<(String, Vec<String>)> = self.passes.iter().enumerate().map(|(k, p)| (pass_marker(k), p.iter().map(|x| x.name.clone()).collect())).collect();
+        let walk = gate_walk(&self.body, &rest, &made);
         // The counts' words over the tokens.
         // No count where the loop reads the bytes (`strip_scans`).
         let scan_decl: String = if from_bytes.is_some() { String::new() } else { token_scans.iter().map(|(name, ..)| format!("    let mut c_{} = 0u32;\n", ident(name))).collect() };
         if fused {
             let head = if from_bytes.is_some() {
-                String::from("/// `src`'s records, in one pass over its blocks (decisions 0619, 0623): each block's token starts from its 64 bytes, and\n/// each mask a token reads from the bytes where it reads it, as the lean lexer reads its window's.\n#[inline(always)]\nunsafe fn lex_on<S: rerail_simd8::Simd8x64>(src: &[u8], n: usize) -> Lexed {\n    let nw = n.div_ceil(64);\n    let mut refused = false;\n")
+                String::from("/// `src`'s records, in one pass over its blocks (decisions 0619, 0623): each block's token starts from its 64 bytes, and\n/// each mask a token reads from the bytes where it reads it, as the lean lexer reads its window's.\n#[inline(always)]\nunsafe fn lex_on(src: &[u8], n: usize) -> Lexed {\n    let nw = n.div_ceil(64);\n    let mut refused = false;\n")
             } else {
                 format!(
-                    "/// `src`'s records, in one pass over its blocks (decision 0619): stage 1 makes each block's masks as the token loop\n/// comes to need them, and the token loop reads its tokens from them, as the lean lexer's `lex_blocks` reads its\n/// blocks' masks.\n#[inline(always)]\nunsafe fn lex_on<S: rerail_simd8::Simd8x64>(src: &[u8], n: usize) -> Lexed {{\n    let nw = n.div_ceil(64);\n{}    let mut refused = false;\n    // Stage 1's next step, the blocks whose masks it has made, and those the token loop waits for.\n    let mut t = 0usize;\n    let mut made = 0usize;\n    let mut wait = nw.min(1);\n",
+                    "/// `src`'s records, in one pass over its blocks (decision 0619): stage 1 makes each block's masks as the token loop\n/// comes to need them, and the token loop reads its tokens from them, as the lean lexer's `lex_blocks` reads its\n/// blocks' masks.\n#[inline(always)]\nunsafe fn lex_on(src: &[u8], n: usize) -> Lexed {{\n    let nw = n.div_ceil(64);\n{}    let mut refused = false;\n    // Stage 1's next step, the blocks whose masks it has made, and those the token loop waits for.\n    let mut t = 0usize;\n    let mut made = 0usize;\n    let mut wait = nw.min(1);\n",
                     s1.decls
                 )
             };
@@ -8400,6 +9659,36 @@ impl Gen<'_> {
             masks_init = String::new(),
         );
         }
+        // A string reader's (decision 0698): its state, its pick at a template's level 0, the pieces after its record.
+        if let Some(rc) = &reader_code {
+            let mut rd = rc.pick.clone();
+            for (i, arm) in row_arms.iter().enumerate() {
+                rd = rd.replace(&reader::arm_of(arm.row), &i.to_string());
+            }
+            for (from, to) in [
+                ("    // The blocks of 64 bytes, and in each the bytes `skip` does not hold", format!("{}    // The blocks of 64 bytes, and in each the bytes `skip` does not hold", rc.decl)),
+                ("        let mut hits = 0u32;\n        let (l, kind, extra, mut marks, word)", format!("{rd}        let mut hits = 0u32;\n        let (l, kind, extra, mut marks, word)")),
+                ("            unsafe { out.add(len).write(rec) };\n            len += 1;\n", "            unsafe { out.add(len).write(rec) };\n            // A string's record is its first piece, its others after it (`more`), to its last byte (`rd_end`).\n            len += 1 + more;\n            more = 0;\n".to_owned()),
+                ("        } else {\n            let tested = pending | hits;\n", "        } else if rd_bare {\n            // A string's tail: its gap is the next token's.\n            marks = 0;\n        } else {\n            let tested = pending | hits;\n".to_owned()),
+                ("        from_record = s + 1;\n", "        if !rd_bare {\n            from_record = s + 1;\n        }\n".to_owned()),
+                ("code: kind | word << 8 | marks << 16 };\n", "code: kind | if rd_bare { 0 } else { word << 8 } | marks << 16 };\n        rd_bare = false;\n".to_owned()),
+                ("        at = l + 1;\n        if at >= base + 64 {", "        at = if rd_end != usize::MAX { rd_end } else { l } + 1;\n        rd_end = usize::MAX;\n        if at >= base + 64 {".to_owned()),
+                ("    let _ = (from, from_record, before, pending);\n", format!("{}    let _ = (from, from_record, before, pending);\n", rc.end)),
+            ] {
+                if !out.contains(from) {
+                    return Err(format!("tier 1 as Rust: a string reader's loop: no `{}`", from.trim()));
+                }
+                out = out.replacen(from, &to, 1);
+            }
+            // At a template's level 0, its `}`, its spec, its conversion are the reader's: the rows' pick only elsewhere.
+            let anchor = "            };\n            match row {\n";
+            let (Some(e), Some(p)) = (out.find(anchor), out.find("            let row = match ")) else { return Err("tier 1 as Rust: a string reader's loop: no rows' pick".into()) };
+            if p > e {
+                return Err("tier 1 as Rust: a string reader's loop: the rows' pick after its arms".into());
+            }
+            out.replace_range(e..e + anchor.len(), "            } };\n            match row {\n");
+            out.insert_str(p + "            let row = ".len(), "if rd_pick != usize::MAX { rd_pick } else { ");
+        }
         if from_bytes.is_some() {
             out = out.replacen(&alone_text, "", 1);
             out = no_test_checks(&out);
@@ -8428,7 +9717,7 @@ impl Gen<'_> {
                 }
                 out = out.replacen("    // SAFETY: `len` records written.\n    unsafe { recs.set_len(len) };\n", &format!("    // SAFETY: `len` records written.\n    unsafe {{ recs.set_len(len) }};\n{end}"), 1);
             }
-            let body = &out[out.find("unsafe fn lex_on<").unwrap_or(0)..];
+            let body = &out[out.find("unsafe fn lex_on(").unwrap_or(0)..];
             if !body[..body.find("\n}\n").unwrap_or(body.len())].contains("marks |=") {
                 out = out.replacen("let (l, kind, extra, mut marks, word)", "let (l, kind, extra, marks, word)", 1);
             }
@@ -8440,7 +9729,7 @@ impl Gen<'_> {
             ];
             if kept.iter().all(|k| out.contains(k)) {
                 let none = kept.iter().fold(out.clone(), |o, k| o.replacen(k, "", 1));
-                let at = none.find("unsafe fn lex_on<").unwrap_or(0);
+                let at = none.find("unsafe fn lex_on(").unwrap_or(0);
                 let body = &none[at..];
                 // Its code, not its comments.
                 let body: String = body[..body.find("\n}\n").unwrap_or(body.len())].lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n").replace("::from(", "");
@@ -8450,7 +9739,7 @@ impl Gen<'_> {
             }
         }
         if fused {
-            out.push_str("\nrerail_simd8::dispatch! {\n    fn lex_best(src: &[u8], n: usize) -> Lexed = lex_on, on lex_on_best;\n}\n\n/// The spaces after a file `lex` reads, as simdjson's `SIMDJSON_PADDING`: each block of it is loaded where it is.\npub const PADDING: usize = 64;\n\n/// The records of `buf[..n]`, its `PADDING` bytes after it spaces.\npub fn lex(buf: &[u8], n: usize) -> Lexed {\n    assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b\"        \"), \"the source padded with spaces\");\n    lex_best(buf, n)\n}\n");
+            out.push_str("\nrerail_simd8::kernel! {\n    fn lex_best(src: &[u8], n: usize) -> Lexed = lex_on, on lex_on_best;\n}\n\n/// The spaces after a file `lex` reads, as simdjson's `SIMDJSON_PADDING`: each block of it is loaded where it is.\npub const PADDING: usize = 64;\n\n/// The records of `buf[..n]`, its `PADDING` bytes after it spaces.\npub fn lex(buf: &[u8], n: usize) -> Lexed {\n    assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b\"        \"), \"the source padded with spaces\");\n    lex_best(buf, n)\n}\n");
         }
         if let Some((_, _, code, _)) = &from_bytes {
             out.push_str(code);
@@ -8459,12 +9748,12 @@ impl Gen<'_> {
                     continue;
                 }
                 // Each pair's two tests and the pairs joined in the vectors, then one mask (lean's `pair`, of its one classify).
-                let pairs: Vec<String> = two.iter().map(|(a, b)| format!("S::and(S::eq(v, S::splat({a:#04x})), S::eq(w, S::splat({b:#04x})))")).collect();
-                let joined = pairs.iter().skip(1).fold(pairs.first().cloned().unwrap_or_default(), |acc, p| format!("S::or({acc},\n            {p})"));
-                let test = [format!("S::to_bitmask({joined})")];
+                let pairs: Vec<String> = two.iter().map(|(a, b)| format!("s::and(s::eq(v, s::splat({a:#04x})), s::eq(w, s::splat({b:#04x})))")).collect();
+                let joined = pairs.iter().skip(1).fold(pairs.first().cloned().unwrap_or_default(), |acc, p| format!("s::or({acc},\n            {p})"));
+                let test = [format!("s::to_bitmask({joined})")];
                 // Its own loads only where the block's classes are not made (`Bytes::block_words`).
-                if out.contains(&format!("w_{f}::<S>")) {
-                    let _ = write!(out, "\n/// `{f}`'s pairs' first bytes in the block at `base`, as the lean lexer's `pair`: where a pair's two bytes are. A token\n/// never starts at a pair's second byte, so at a token's start this is the grammar's mask of pairs (read left to right).\n///\n/// # Safety\n/// The CPU runs `S`'s backend.\n#[inline(always)]\nunsafe fn w_{f}<S: rerail_simd8::Simd8x64>(src: &[u8], base: usize) -> u64 {{\n    // The block and the one a byte on: in the padded source.\n    let at: &[u8; 64] = src[base..base + 64].try_into().expect(\"the padded source\");\n    let on: &[u8; 64] = src[base + 1..base + 65].try_into().expect(\"the padded source\");\n    // SAFETY: the caller's.\n    unsafe {{\n        let (v, w) = (S::load(at), S::load(on));\n        {}\n    }}\n}}\n", test.join("\n            | "));
+                if out.contains(&format!("w_{f}")) {
+                    let _ = write!(out, "\n/// `{f}`'s pairs' first bytes in the block at `base`, as the lean lexer's `pair`: where a pair's two bytes are. A token\n/// never starts at a pair's second byte, so at a token's start this is the grammar's mask of pairs (read left to right).\n#[inline(always)]\nunsafe fn w_{f}(src: &[u8], base: usize) -> u64 {{\n    // The block and the one a byte on: in the padded source.\n    let at: &[u8; 64] = src[base..base + 64].try_into().expect(\"the padded source\");\n    let on: &[u8; 64] = src[base + 1..base + 65].try_into().expect(\"the padded source\");\n    // SAFETY: the caller's.\n    unsafe {{\n        let (v, w) = (s::load(at), s::load(on));\n        {}\n    }}\n}}\n", test.join("\n            | "));
                 }
                 // The function the mask replaces, where nothing calls it.
                 if !out.contains(&format!("{f}(src, s)"))
@@ -8571,7 +9860,7 @@ impl Gen<'_> {
                 let unless = if unless.is_empty() { String::new() } else { format!("    // A mark's `unless after`: none at a token after those words.\n    let before = j.checked_sub(1).map_or(0, |p| recs[p].code >> 8 & 0xff);\n    let unless = match b {{\n{unless}        _ => true,\n    }};\n    if !unless {{\n        return false;\n    }}\n") };
                 let _ = write!(
                     out,
-                    "\n/// The marks whose token tests tier 2 asks where a rule reads the mark (decision 0655 step 6), as the lean parser asks\n/// what it reads of a token where it reads it: no record holds them.\npub const TESTED: u32 = {tested_bits:#x};\n\n/// Whether token `r` (an extra, where `extra`) holds a token test of mark `b`: one of the token after it (`after`), else\n/// one of its own. Its row by its first byte, its kind and whether it is an extra.\n///\n/// # Safety\n/// The CPU runs `S`'s backend.\n#[inline(always)]\nunsafe fn token_test_on<S: rerail_simd8::Simd8x64>(src: &[u8], n: usize, r: &Rec, extra: bool, b: u32, after: bool) -> bool {{\n    let (s, l, kind) = (r.start as usize, r.last as usize, r.code & 0xff);\n    let _ = (l, kind);\n{}}}\n\nrerail_simd8::dispatch! {{\n    fn token_test(src: &[u8], n: usize, r: &Rec, extra: bool, b: u32, after: bool) -> bool = token_test_on, on token_test_on_best;\n}}\n\n/// Whether a token test of mark `b` holds at grammar token `j` of `recs` (`recs.len()`: the file's end), as tier 1's loop\n/// carried them: `j`'s own, or one of the token after it at the grammar token before or at an extra (`xs`) between.\npub fn tested(src: &[u8], recs: &[Rec], xs: &[Rec], j: usize, b: u32) -> bool {{\n    let n = src.len();\n{unless}    let p = j.checked_sub(1);\n    let (from, to) = (p.map_or(0, |p| recs[p].start + 1), recs.get(j).map_or(u32::MAX, |r| r.start));\n    let k = xs.partition_point(|x| x.start < from);\n    (j < recs.len() && token_test(src, n, &recs[j], false, b, false))\n        || p.is_some_and(|p| token_test(src, n, &recs[p], false, b, true))\n        || xs[k..].iter().take_while(|x| x.start < to).any(|x| token_test(src, n, x, true, b, false) || token_test(src, n, x, true, b, true))\n}}\n",
+                    "\n/// The marks whose token tests tier 2 asks where a rule reads the mark (decision 0655 step 6), as the lean parser asks\n/// what it reads of a token where it reads it: no record holds them.\npub const TESTED: u32 = {tested_bits:#x};\n\n/// Whether token `r` (an extra, where `extra`) holds a token test of mark `b`: one of the token after it (`after`), else\n/// one of its own. Its row by its first byte, its kind and whether it is an extra.\n#[inline(always)]\nunsafe fn token_test_on(src: &[u8], n: usize, r: &Rec, extra: bool, b: u32, after: bool) -> bool {{\n    let (s, l, kind) = (r.start as usize, r.last as usize, r.code & 0xff);\n    let _ = (l, kind);\n{}}}\n\nrerail_simd8::kernel! {{\n    fn token_test(src: &[u8], n: usize, r: &Rec, extra: bool, b: u32, after: bool) -> bool = token_test_on, on token_test_on_best;\n}}\n\n/// Whether a token test of mark `b` holds at grammar token `j` of `recs` (`recs.len()`: the file's end), as tier 1's loop\n/// carried them: `j`'s own, or one of the token after it at the grammar token before or at an extra (`xs`) between.\npub fn tested(src: &[u8], recs: &[Rec], xs: &[Rec], j: usize, b: u32) -> bool {{\n    let n = src.len();\n{unless}    let p = j.checked_sub(1);\n    let (from, to) = (p.map_or(0, |p| recs[p].start + 1), recs.get(j).map_or(u32::MAX, |r| r.start));\n    let k = xs.partition_point(|x| x.start < from);\n    (j < recs.len() && token_test(src, n, &recs[j], false, b, false))\n        || p.is_some_and(|p| token_test(src, n, &recs[p], false, b, true))\n        || xs[k..].iter().take_while(|x| x.start < to).any(|x| token_test(src, n, x, true, b, false) || token_test(src, n, x, true, b, true))\n}}\n",
                     p[6]
                 );
             }
@@ -8625,7 +9914,7 @@ impl Gen<'_> {
         // The escapes made of `code` tested at their bytes (`code_escape`): their tests, and `code` of the spans.
         if let Some(r) = &self.rare {
             out.push_str(&r.named_code());
-            out.push_str("/// Whether byte `q` is code: in none of the region tokens' spans read (`code_spans`, in order).\n#[inline]\nfn code_of(spans: &[(usize, usize)], q: usize) -> bool {\n    let k = spans.partition_point(|&(a, _)| a <= q);\n    k == 0 || spans[k - 1].1 < q\n}\n\n");
+            out.push_str("/// Whether byte `q` is code: in none of the region tokens' spans read (`code_spans`, in order).\n#[inline]\n#[allow(dead_code)]\nfn code_of(spans: &[(usize, usize)], q: usize) -> bool {\n    let k = spans.partition_point(|&(a, _)| a <= q);\n    k == 0 || spans[k - 1].1 < q\n}\n\n");
         }
         // Whether a byte is code, of the records: no extra, nor a region's token, holds it.
         let mut rk = region_kinds.clone();
@@ -8646,6 +9935,8 @@ impl Gen<'_> {
             }
             out.push_str("        _ => false,\n    }\n}\n");
         }
+        // The passes over the file's words, in place: what reads their masks is all written now.
+        out = self.render_passes(&out, "");
         out.push_str(HELPERS);
         if self.body.contains("toggle(&") {
             out.push_str(TOGGLE);
@@ -8657,6 +9948,12 @@ impl Gen<'_> {
         // One `match` of the rare tokens' first byte, a group's tests its guards (decision 0655 step 7).
         if let Some(o) = one_pick(&out) {
             out = tidy_lean(&o);
+        }
+        // Lexing from the middle: the token loop a block at a time, its lanes from each region a chunk may start in.
+        if let Some((enters, opens)) = &enter_fns
+            && let Some(t) = chunked::chunked_lean(&out, enters, opens)
+        {
+            out.push_str(&t);
         }
         // The lean lexer's micro-lexers, where a read is one (decision 0655 step 7).
         if out.contains("micro::")
@@ -8682,15 +9979,15 @@ const LEX_HEAD: &str = "\u{0}lex_on's head\u{0}";
 /// The byte-pair errors' check of block `q` (its bytes `b`, its vector `v`), as simdjson's `utf8_checker::check_next_input`.
 fn lookup_code(l: &crate::bitlex_pair_lookup::Lookup) -> String {
     let mut out = String::new();
-    out.push_str("            // The byte-pair errors, as simdjson's `utf8_checker`: a block of ASCII holds one only where the block before left a\n            // sequence open.\n            if unsafe { S::to_bitmask(v) } == 0 {\n                error = unsafe { S::or(error, prev_incomplete) };\n            } else {\n");
-    out.push_str("                // The byte before's nibbles and this byte's high nibble, each rule a bit (`check_special_cases`).\n                let p1 = unsafe { S::prev(v, prev_input, 1) };\n                let sc = unsafe { S::and(S::and(S::lookup_16(S::high_nibbles(p1), &BYTE_1_HIGH), S::lookup_16(S::low_nibbles(p1), &BYTE_1_LOW)), S::lookup_16(S::high_nibbles(v), &BYTE_2_HIGH)) };\n");
+    out.push_str("            // The byte-pair errors, as simdjson's `utf8_checker`: a block of ASCII holds one only where the block before left a\n            // sequence open.\n            if s::to_bitmask(v) == 0 {\n                error = s::or(error, prev_incomplete);\n            } else {\n");
+    out.push_str("                // The byte before's nibbles and this byte's high nibble, each rule a bit (`check_special_cases`).\n                let p1 = s::prev(v, prev_input, 1);\n                let sc = s::and(s::and(s::lookup_16(s::high_nibbles(p1), &BYTE_1_HIGH), s::lookup_16(s::low_nibbles(p1), &BYTE_1_LOW)), s::lookup_16(s::high_nibbles(v), &BYTE_2_HIGH));\n");
     match l.xor {
         Some((x, y)) => {
-            let _ = writeln!(out, "                // A continuation needed 2 or 3 bytes after a lead byte (`must_be_2_3_continuation`), against two in a row (bit 0x80).\n                let must23 = unsafe {{ S::and(S::or(S::ge(S::prev(v, prev_input, 2), {x:#04x}), S::ge(S::prev(v, prev_input, 3), {y:#04x})), S::splat(0x80)) }};\n                error = unsafe {{ S::or(error, S::xor(sc, must23)) }};");
+            let _ = writeln!(out, "                // A continuation needed 2 or 3 bytes after a lead byte (`must_be_2_3_continuation`), against two in a row (bit 0x80).\n                let must23 = s::and(s::or(s::ge(s::prev(v, prev_input, 2), {x:#04x}), s::ge(s::prev(v, prev_input, 3), {y:#04x})), s::splat(0x80));\n                error = s::or(error, s::xor(sc, must23));");
         }
-        None => out.push_str("                error = unsafe { S::or(error, sc) };\n"),
+        None => out.push_str("                error = s::or(error, sc);\n"),
     }
-    out.push_str("                // A sequence the block's last bytes leave open (`is_incomplete`): the bytes above `MAX_VALUE`'s.\n                prev_incomplete = unsafe { S::gt_bits(v, max_value) };\n            }\n            prev_input = v;\n");
+    out.push_str("                // A sequence the block's last bytes leave open (`is_incomplete`): the bytes above `MAX_VALUE`'s.\n                prev_incomplete = s::gt_bits(v, max_value);\n            }\n            prev_input = v;\n");
     out
 }
 
@@ -8990,7 +10287,7 @@ fn class_code(pairs: &mut Vec<Vec<Rect>>, set: &[bool; 256]) -> String {
     let bytes: Vec<u8> = (0..=255u8).filter(|&c| set[usize::from(c)]).collect();
     match bytes.as_slice() {
         [] => "0".to_owned(),
-        [c] => format!("S::eq_mask(v, {c:#04x}) & lv"),
+        [c] => format!("s::eq_mask(v, {c:#04x}) & lv"),
         _ => {
             // Its bytes by high nibble; the high nibbles with the same low ones are one bit.
             let mut lows = [0u16; 16];
@@ -9032,12 +10329,21 @@ fn class_code(pairs: &mut Vec<Vec<Rect>>, set: &[bool; 256]) -> String {
                         None => rest.push(r),
                     }
                 }
-                tests.push(format!("S::to_bitmask(S::test(c{p}, S::splat({bits:#04x})))"));
+                tests.push(format!("s::to_bitmask(s::test(c{p}, s::splat({bits:#04x})))"));
                 left = rest;
             }
             if tests.len() == 1 { format!("{} & lv", tests[0]) } else { format!("({}) & lv", tests.join(" | ")) }
         }
     }
+}
+
+/// A read's arm at its closer `c` (`Some(c) => …`), its region's masks written as the walk writes them (`Gen::regions`):
+/// its opener at `s`, its fill to the closer, the hidden bytes after its opener through the region's last (`lw_…`):
+/// `region_last`, the walk's, where the token's closers are its parts' (a template's `${` to the region's `$`).
+fn with_walk_writes(arm: &str, kind: &str, hidden: &str, region_last: Option<&str>) -> String {
+    let k = ident(kind);
+    let end = region_last.map_or_else(|| "last + 1".to_owned(), |l| format!("{l} + 1"));
+    format!("{{\n                    let last = {arm};\n                    set(&mut lw_o_{k}, s, s + 1);\n                    set(&mut lw_f_{k}, s, c);\n                    set(&mut lw_{h}, s + 1, {end});\n                    last\n                }}", h = ident(hidden))
 }
 
 /// A read's arm at its closer `c` (`Some(c) => …`), keeping `c` as `close` first.
@@ -9139,6 +10445,72 @@ pub fn substitute(e: &Expr, assumed: &[(&str, &Expr)], defs: &HashMap<String, Ex
 
 /// `e` with its constants folded: `empty` (none) and `~empty` (every byte).
 /// `simplify` at each level of `e`, from its leaves.
+/// `e` with each subexpression `target` is (by its form) as `with`.
+fn subst_expr(e: &Expr, target: &Expr, with: &Expr) -> Expr {
+    if format!("{e:?}") == format!("{target:?}") {
+        return with.clone();
+    }
+    let s = |a: &Expr| Box::new(subst_expr(a, target, with));
+    match e {
+        Expr::Not(a) => Expr::Not(s(a)),
+        Expr::And(a, b) => Expr::And(s(a), s(b)),
+        Expr::Or(a, b) => Expr::Or(s(a), s(b)),
+        Expr::Xor(a, b) => Expr::Xor(s(a), s(b)),
+        Expr::Call(f, args) => Expr::Call(f.clone(), args.iter().map(|a| match a {
+            Arg::E(x) => Arg::E(subst_expr(x, target, with)),
+            a => a.clone(),
+        }).collect()),
+        e => e.clone(),
+    }
+}
+
+/// `e` with each name whose definition reaches a frame of a count the loop keeps (`kept_frames`) as its definition,
+/// so the frame is a term of `e` itself.
+fn inline_frames(e: &Expr, ups: &[(String, String)], defs: &HashMap<String, Expr>, depth: u32) -> Expr {
+    let r = |a: &Expr| Box::new(inline_frames(a, ups, defs, depth));
+    match e {
+        Expr::Name(n) if depth < 64 => match defs.get(n) {
+            Some(d) => {
+                let d = inline_frames(d, ups, defs, depth + 1);
+                let mut fs = Vec::new();
+                kept_frames(&d, ups, &mut fs);
+                if fs.is_empty() { e.clone() } else { d }
+            }
+            None => e.clone(),
+        },
+        Expr::Not(a) => Expr::Not(r(a)),
+        Expr::And(a, b) => Expr::And(r(a), r(b)),
+        Expr::Or(a, b) => Expr::Or(r(a), r(b)),
+        Expr::Xor(a, b) => Expr::Xor(r(a), r(b)),
+        e => e.clone(),
+    }
+}
+
+/// The frames of counts the loop keeps in `e` (`C.frame(a)`, `a` the count's own up, `ups`): each the test, and its
+/// count's name. A frame then holds where the count is past 0.
+fn kept_frames(e: &Expr, ups: &[(String, String)], out: &mut Vec<(Expr, String)>) {
+    match e {
+        Expr::Test { target, method, arg: Some(a), .. } if method == "frame" && ups.iter().any(|(n, u)| n == target && *u == format!("{a:?}")) => {
+            if !out.iter().any(|(t, _)| format!("{t:?}") == format!("{e:?}")) {
+                out.push((e.clone(), target.clone()));
+            }
+        }
+        Expr::Not(a) => kept_frames(a, ups, out),
+        Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => {
+            kept_frames(a, ups, out);
+            kept_frames(b, ups, out);
+        }
+        Expr::Call(_, args) => {
+            for a in args {
+                if let Arg::E(x) = a {
+                    kept_frames(x, ups, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn simplify_all(e: Expr) -> Expr {
     let s = |a: Box<Expr>| Box::new(simplify_all(*a));
     simplify(match e {
@@ -9356,6 +10728,23 @@ fn if_chain(chain: &[(String, String)], none: &str, at: &str) -> String {
         let _ = write!(out, "{}if {c} {{\n{at}    {v}\n{at}}} ", if i == 0 { "" } else { "else " });
     }
     let _ = write!(out, "else {{\n{at}    {none}\n{at}}}");
+    out
+}
+
+/// `text` with each `from` that is no part of a longer name (`uses`) `to`.
+fn replace_word(text: &str, from: &str, to: &str) -> String {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut last = 0;
+    for (i, _) in text.match_indices(from) {
+        if i < last || text[..i].chars().next_back().is_some_and(ident) {
+            continue;
+        }
+        out.push_str(&text[last..i]);
+        out.push_str(to);
+        last = i + from.len();
+    }
+    out.push_str(&text[last..]);
     out
 }
 
@@ -9661,7 +11050,7 @@ fn toggle(x: &[u64]) -> Vec<u64> {
 
 /// Tier 1's Rust, written from the lexer's statements.
 pub fn tier1(x: &Input<'_>) -> Result<String, String> {
-    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, spans: Vec::new(), skipped: [false; 256], start_in: None, start_open: None, fills: Vec::new(), field_writes: Vec::new(), t2_spans: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), gap_escapes: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default() }.source().map(|t| interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t)))))
+    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, scan_templates: Vec::new(), level: None, deep: None, passes: Vec::new(), open_pass: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fills: Vec::new(), field_writes: Vec::new(), t2_spans: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), in_lane: false, lane_passes: HashSet::new(), walk_writes: false, region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, gap_escapes: Vec::new() }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t)))))))
 }
 
 /// Whether `e` names `n`.
@@ -9692,6 +11081,12 @@ fn bytes_in(cubes: &Cubes, d: i64) -> Bytes {
 /// comment that says why, and a block left holding its value alone (`if {\n    E\n} {`) as that value (`if E {`), as
 /// the lean lexer holds no checker.
 /// The lean lexer's `left_to_right`: a run of pairs' first bytes (`=>=`) read left to right.
+/// `t` with its lines' common leading spaces removed.
+fn dedent(t: &str) -> String {
+    let k = t.lines().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+    t.lines().map(|l| format!("{}\n", l.get(k..).unwrap_or(""))).collect()
+}
+
 const LEFT_TO_RIGHT: &str = "\n/// A run of pairs' first bytes (`=>=`), read left to right, as the lean lexer's: one whose first byte is the second of\n/// the one before is none.\n#[inline(always)]\nfn left_to_right(mut m: u64) -> u64 {\n    if m & m << 1 == 0 {\n        return m;\n    }\n    let mut kept = 0;\n    while m != 0 {\n        let i = m.trailing_zeros();\n        kept |= 1 << i;\n        m &= !(1 << i);\n        if i < 63 {\n            m &= !(1 << (i + 1));\n        }\n    }\n    kept\n}\n";
 
 /// The token loop's block in the lean lexer's shape (decision 0655 steps 4, 5): the block's starts at once from its four
@@ -10113,15 +11508,15 @@ fn tidy_lean(out: &str) -> String {
         out = out.replace("its code (its kind, its word and its marks).", "its code (its kind and its word).");
     }
     // The token tests read no vector: a plain function, as the lean parser's tests of a token.
-    if let Some(a) = out.find("unsafe fn token_test_on<S: rerail_simd8::Simd8x64>(")
-        && let Some(d) = out[a..].find("\nrerail_simd8::dispatch! {\n    fn token_test(").map(|d| d + a)
+    if let Some(a) = out.find("unsafe fn token_test_on(")
+        && let Some(d) = out[a..].find("\nrerail_simd8::kernel! {\n    fn token_test(").map(|d| d + a)
         && let Some(e) = out[d..].find("\n}\n").map(|e| e + d + 3)
-        && !out[a..d].contains("S::")
+        && !out[a..d].contains("s::")
         && !out[a..d].contains("<S>")
     {
         out.replace_range(d..e, "");
-        out.replace_range(a..a + "unsafe fn token_test_on<S: rerail_simd8::Simd8x64>(".len(), "fn token_test(");
-        out = out.replace("one of its own. Its row by its first byte, its kind and whether it is an extra.\n///\n/// # Safety\n/// The CPU runs `S`'s backend.\n#[inline(always)]\nfn token_test(", "one of its own. Its row by its first byte, its kind and whether it is an extra.\nfn token_test(");
+        out.replace_range(a..a + "unsafe fn token_test_on(".len(), "fn token_test(");
+        out = out.replace("one of its own. Its row by its first byte, its kind and whether it is an extra.\n#[inline(always)]\nfn token_test(", "one of its own. Its row by its first byte, its kind and whether it is an extra.\nfn token_test(");
     }
     out
 }
@@ -10466,7 +11861,7 @@ fn drop_uncalled_fns(code: &str) -> String {
             }
             i += 1;
         }
-        // A call of the function: its name and `(`, `::<S>(`, or the name given (`= lex_on, on …;`, as `dispatch!` takes
+        // A call of the function: its name and `(`, `(`, or the name given (`= lex_on, on …;`, as `dispatch!` takes
         // it); a table's name read (`&LO_0,`, `RARE_0.0`). Not in a comment, not a method's (`.any(`), not in its own
         // body (a variable of the same name is no call, nor is the function calling itself).
         let named = |n: &str, own: (usize, usize)| {
@@ -10612,11 +12007,16 @@ fn one_pass_after(code: &str) -> Option<String> {
         Fill(&'a str, &'a str, &'a str),
         Any(&'a str),
         At(&'a str, &'a str),
+        Mark(&'a str),
     }
     let mut lines = Vec::new();
     for l in code.lines() {
         let t = l.trim_start();
-        if t.starts_with("//") {
+        // A fused pass's marker (`pass_marker`): its pass makes whole vectors, so it ends the pass before it and
+        // stands between the two.
+        if t.starts_with("//~pass ") {
+            lines.push(L::Mark(l));
+        } else if t.starts_with("//") {
             lines.push(L::Note(t));
         } else if let Some(r) = t.strip_prefix("let ") && let Some((name, r)) = r.split_once(": Vec<u64> = (0..nw).map(|i| ") && let Some(e) = r.strip_suffix(").collect();") {
             lines.push(L::Pass(name, e));
@@ -10651,6 +12051,10 @@ fn one_pass_after(code: &str) -> Option<String> {
     let mut cur = 0;
     let mut here: Vec<&str> = Vec::new();
     for (k, l) in lines.iter().enumerate() {
+        if matches!(l, L::Mark(_)) && seg[..k].iter().any(|&s| s == cur) {
+            cur += 1;
+            here.clear();
+        }
         let (name, e) = match l {
             L::Pass(n, e) => (Some(*n), Some(*e)),
             L::Fill(n, _, _) => (Some(*n), None),
@@ -10679,7 +12083,7 @@ fn one_pass_after(code: &str) -> Option<String> {
             L::Pass(_, e) => vec![*e],
             L::Fill(_, a, b) => vec![*a, *b],
             L::Any(x) | L::At(x, _) => vec![*x],
-            L::Note(_) => vec![],
+            L::Note(_) | L::Mark(_) => vec![],
         };
         for t in &masks {
             if of[t] < seg[k] && text.iter().any(|e| reads(e, t) || e == t) {
@@ -10726,6 +12130,7 @@ fn one_pass_after(code: &str) -> Option<String> {
         for (k, l) in lines.iter().enumerate().filter(|(k, _)| seg[*k] == p) {
             let _ = k;
             match l {
+                L::Mark(_) => {}
                 L::Note(t) => {
                     let _ = writeln!(body, "        {t}");
                 }
@@ -10741,13 +12146,19 @@ fn one_pass_after(code: &str) -> Option<String> {
                 }
                 // At each byte the escape's bytes hold at, the escape: `code` of the region spans read.
                 L::At(x, call) => {
-                    let _ = writeln!(body, "        {{\n            let mut h = {};\n            let code = &|q: usize| code_of(&code_spans, q);\n            while h != 0 {{\n                let q = 64 * i + h.trailing_zeros() as usize;\n                h &= h - 1;\n                refused |= {call};\n            }}\n        }}", word(x));
+                    let _ = writeln!(body, "        {{\n            let mut h = {};\n            let code = &|q: usize| bit(&code_l, q);\n            while h != 0 {{\n                let q = 64 * i + h.trailing_zeros() as usize;\n                h &= h - 1;\n                refused |= {call};\n            }}\n        }}", word(x));
                 }
             }
             if let L::Pass(n, _) | L::Fill(n, _, _) = l
                 && kept.contains(n)
             {
                 let _ = writeln!(body, "        {n}_v[i] = {n};");
+            }
+        }
+        // A fused pass the escapes read, before the pass that reads it.
+        for l in lines.iter().zip(&seg).filter(|x| *x.1 == p) {
+            if let L::Mark(m) = l.0 {
+                let _ = writeln!(out, "{m}");
             }
         }
         let _ = writeln!(out, "    // The escapes made of `code`: one pass over the words, each mask a word ({} masks).", mine.len());

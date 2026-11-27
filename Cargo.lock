@@ -3259,6 +3259,9 @@ name = "rerail-bitlex"
 version = "0.1.0"
 dependencies = [
  "bitlex",
+ "foldhash",
+ "libc",
+ "rayon",
  "rerail-bitlex",
  "rerail-blocks",
  "rerail-compiler",
@@ -3449,7 +3452,6 @@ dependencies = [
  "cranelift-jit-wasm",
  "cranelift-module",
  "cranelift-native",
- "foldhash",
  "libc",
  "rayon",
  "rerail-blocks",
@@ -5683,9 +5685,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-python-aot"
+version = "0.1.0"
+dependencies = [
+ "rerail-python-aot",
+ "rerail-simd8",
+ "rerail-tape-format",
+]
+
+[[package]]
 name = "rerail-python-lean"
 version = "0.1.0"
 dependencies = [
+ "rerail-python-aot",
  "rerail-python-lean",
  "rerail-simd8",
  "rerail-tape-format",
@@ -5701,6 +5713,7 @@ dependencies = [
  "rerail-compiler",
  "rerail-cpu-block",
  "rerail-cpu-stream",
+ "rerail-python-aot",
  "rerail-python-lean",
  "rerail-python-parser",
  "rerail-rir",
@@ -6396,6 +6409,9 @@ version = "0.1.0"
 [[package]]
 name = "rerail-simd8"
 version = "0.1.0"
+dependencies = [
+ "rerail-simd",
+]
 
 [[package]]
 name = "rerail-simdjson"

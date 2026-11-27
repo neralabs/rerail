@@ -243,7 +243,7 @@ pub fn coded(x: &StreamFacts<'_>) -> bool {
 }
 
 /// The key bits node word `pc`'s key gets from the words after it that make no node (`coded`):
-/// each supertype's class (`native_cpu_tape::commit`'s), and a field set there (in `kf`'s
+/// its slot (`native_cpu_tape::slot_key`), and a field set there (in `kf`'s
 /// place, above its kind). Of a node with its field in the next word (`field_after`), that one
 /// is its own already.
 pub fn key_after(x: &StreamFacts<'_>, pc: usize) -> (u32, u32) {
@@ -253,11 +253,8 @@ pub fn key_after(x: &StreamFacts<'_>, pc: usize) -> (u32, u32) {
     for _ in 0..words.len() {
         let &[t] = plain_succ(x, q).as_slice() else { break };
         match words[t].operation {
-            Op::NodeSuper { kind } => {
-                if let Some(j) = x.classes.iter().position(|&c| c == kind) {
-                    bits |= 1 << (16 + j);
-                }
-            }
+            // Its slot (decision 0698), as `native_cpu_tape::slot_key` keys a node.
+            Op::NodeSuper { kind, on: On::Here } => bits = crate::stream_analysis::slot_of(&x.classes, kind) << 16,
             Op::NodeField { field: f, on: On::Here } => field = u32::from(f) << 16,
             Op::Goto { .. } | Op::Span { .. } => {}
             _ => break,
@@ -536,7 +533,7 @@ pub fn plain_succ(x: &StreamFacts<'_>, pc: usize) -> Vec<usize> {
 /// Whether rows carry marks (`head`): where a field is set on a wrap's inner node, or a reread
 /// may meet a dropped row's place (`native_cpu_stream::TableFns` keeps the same).
 pub fn marks(n: &Structure) -> bool {
-    n.structural.iter().any(|b| matches!(b.operation, Op::NodeField { on: On::Inner, .. } | Op::Reread { .. }))
+    n.structural.iter().any(|b| matches!(b.operation, Op::NodeField { on: On::Inner | On::OpenFirst, .. } | Op::Reread { .. }))
 }
 
 /// The field the word after a node's sets on it (`NODE_FIELD` on the node just made), stored

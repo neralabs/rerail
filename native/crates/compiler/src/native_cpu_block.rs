@@ -585,19 +585,14 @@ pub struct State {
     pub words: usize,
 }
 
-/// A walk's state from one block to the next (`build_walk`): bits 0..4 the kind of region open
-/// at the block's end, plus one (0: none); bits 4..6 the hidden bytes it hides past its end (a
-/// closer's bytes, an empty literal's); bit `8 + k` that kind `k`'s closer has no byte left in
-/// the file (its `else` is taken from there on, with no scan); with a kind with `after`, the
-/// four bits after those the last kind with none opened, plus one (0: none).
+/// A walk's state from one block to the next (`build_walk`), one carried field laid out by its kinds
+/// (`block::WalkLayout`).
 pub struct WalkState;
 
 impl WalkState {
-    pub const SKIP: u8 = 4;
-    pub const NONE: u8 = 8;
-    /// The field's width for a walk of `kinds` kinds.
-    pub fn width(kinds: usize, after: bool) -> u8 {
-        Self::NONE + kinds as u8 + if after { 4 } else { 0 }
+    /// The field's width for `walk`.
+    pub fn width(walk: &crate::block::Walk) -> u8 {
+        walk.layout().width() as u8
     }
 }
 
@@ -643,7 +638,7 @@ impl State {
             }
         }
         for (w, walk) in native.walks.iter().enumerate().filter(|(_, w)| !w.kinds.is_empty()) {
-            wanted.push((usize::from(walk.hidden), WalkState::width(walk.kinds.len(), walk.kinds.iter().any(|k| k.after != 0)), 2 + w, false));
+            wanted.push((usize::from(walk.hidden), WalkState::width(walk), 2 + w, false));
         }
         let mut used: Vec<u8> = Vec::new();
         let (mut fields, mut top, mut flag, mut walk) = (Vec::new(), vec![None; n], vec![None; n], vec![None; native.walks.len()]);
@@ -1935,7 +1930,7 @@ impl Emit<'_, '_> {
         let calls = self.walks.expect("a walk's function");
         let field = self.state.fields[self.state.walk[w].expect("a walk's state field")];
         let made = walk.made();
-        let n = crate::native_cpu_walk::layout(walk.kinds.len(), made.len());
+        let n = crate::native_cpu_walk::layout(walk);
         let slot = f.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(cranelift_codegen::ir::StackSlotKind::ExplicitSlot, 8 * n as u32, 3));
         let state_in = self.read(&mut *f, &field, 0, field.width);
         f.ins().stack_store(state_in, slot, 0);
@@ -1949,6 +1944,12 @@ impl Emit<'_, '_> {
                 None => f.ins().iconst(types::I64, 0),
             };
             f.ins().stack_store(c2, slot, 8 * (3 + 3 * k as i32));
+        }
+        if let Some(l) = walk.level {
+            for (j, v) in [l.opens, l.closes].into_iter().enumerate() {
+                let x = plain(&mut *f, &self.syms, &mut self.values, usize::from(v));
+                f.ins().stack_store(x, slot, 8 * (1 + 3 * walk.kinds.len() + j) as i32);
+            }
         }
         if calls.built.borrow()[w].is_none() {
             let func = crate::native_cpu_walk::build_walk(native, w, calls).expect("a walk the program verified");
@@ -1964,7 +1965,7 @@ impl Emit<'_, '_> {
         self.put(&mut *f, field, state_out);
         self.walked[w] = true;
         for (j, &v) in made.iter().enumerate() {
-            self.set(usize::from(v), Sym::Slot(slot, 8 * (1 + 3 * walk.kinds.len() + j) as i32, false));
+            self.set(usize::from(v), Sym::Slot(slot, 8 * (crate::native_cpu_walk::made_at(walk) + j) as i32, false));
             self.carry(&mut *f, usize::from(v));
         }
     }
@@ -4030,6 +4031,38 @@ fn inside_or_past(f: &mut FunctionBuilder<'_>, inside: Value, to: cranelift_code
     past(f, l, end, args);
 }
 
+/// The first bit of output `o` at or after byte `from`, a word at a time, its words read while final (`bound`, else
+/// `past` to `end` with `args`): where a prefix's token reaches its region's opener (`records::Reader::open_last`).
+#[allow(clippy::too_many_arguments)]
+fn first_bit_at(f: &mut FunctionBuilder<'_>, rd: &Reads<'_>, c: &FileCols, from: Value, o: u16, limit: Option<Limit>, (end, args): (cranelift_codegen::ir::Block, &[BlockArg]), heads: &mut Vec<(cranelift_codegen::ir::Block, Step)>) -> Value {
+    let limit = rd.limit(o, limit);
+    let (scan, look, found) = (f.create_block(), f.create_block(), f.create_block());
+    f.append_block_param(scan, types::I64);
+    f.append_block_param(scan, types::I64);
+    f.append_block_param(found, types::I64);
+    let q = f.ins().ushr_imm(from, 6);
+    let sh = f.ins().band_imm(from, 63);
+    let ones = f.ins().iconst(types::I64, -1);
+    let m = f.ins().ishl(ones, sh);
+    f.ins().jump(scan, &[q.into(), m.into()]);
+    f.switch_to_block(scan);
+    heads.push((scan, Step::Word));
+    let (w, m) = (f.block_params(scan)[0], f.block_params(scan)[1]);
+    let inside = f.ins().icmp(IntCC::UnsignedLessThan, w, bound(c, limit));
+    inside_or_past(f, inside, look, limit, end, args);
+    f.switch_to_block(look);
+    let x = rd.word(f, c, w, o, heads);
+    let x = f.ins().band(x, m);
+    let w64 = f.ins().ishl_imm(w, 6);
+    let tz = f.ins().ctz(x);
+    let l = f.ins().iadd(w64, tz);
+    let w1 = f.ins().iadd_imm(w, 1);
+    let ones = f.ins().iconst(types::I64, -1);
+    f.ins().brif(x, found, &[l.into()], scan, &[w1.into(), ones.into()]);
+    f.switch_to_block(found);
+    f.block_params(found)[0]
+}
+
 /// The two common rules `rule_last` if-converts (decision 0177): the pair rule (`Next`) and the
 /// run rule whose word is in the block's registers (`runs`), each the rule most first bytes take
 /// of its form, where their tests are all by first-byte bits; where no token of the two can be
@@ -4153,7 +4186,7 @@ fn read_in_parts(f: &mut FunctionBuilder<'_>, r: &crate::records::Records, t: &R
     let mut parts: Vec<crate::records::ReadPart> = reader.parts.clone();
     parts.sort_by_key(|p| (p.bytes, p.start));
     let opener_limit = rd.limit(a.opener, limit);
-    let limit = if std::iter::once(a.closer).chain(a.last).chain(parts.iter().flat_map(|p| std::iter::once(p.start).chain(p.last))).all(|o| rd.bytewise(o)) { None } else { limit };
+    let limit = if std::iter::once(a.closer).chain(a.last).chain(reader.open_last).chain(parts.iter().flat_map(|p| std::iter::once(p.start).chain(p.last))).all(|o| rd.bytewise(o)) { None } else { limit };
     let (walk, join) = (f.create_block(), f.create_block());
     f.append_block_param(join, types::I64);
     f.append_block_param(join, types::I64);
@@ -4207,7 +4240,12 @@ fn read_in_parts(f: &mut FunctionBuilder<'_>, r: &crate::records::Records, t: &R
         f.append_block_param(scan, types::I64);
     }
     f.append_block_param(after, types::I64);
-    let at0 = f.ins().iadd_imm(s, 1);
+    // Past a prefix: the parts from the byte after its opener (`Reader::open_last`).
+    let o = match reader.open_last {
+        Some(ol) => first_bit_at(f, rd, c, s, ol, limit, (none, &[]), heads),
+        None => s,
+    };
+    let at0 = f.ins().iadd_imm(o, 1);
     f.ins().jump(tok, &[cur.into(), at0.into()]);
     f.switch_to_block(tok);
     heads.push((tok, Step::Token));
@@ -4465,7 +4503,7 @@ fn rule_last(f: &mut FunctionBuilder<'_>, r: &crate::records::Records, t: &Recor
                 let l = last(f);
                 f.ins().jump(fdone, &[l.into(), nohits.into(), untag.into(), nohits.into()]);
             } else {
-                let (to, _) = tested(f, &tests, rd, c, s, entry, fdone, None, &[], 1, None, None, heads);
+                let (to, _) = tested(f, &tests, rd, c, s, entry, fdone, limit, None, &[], 1, None, None, heads);
                 let l = last(f);
                 f.ins().jump(to, &[l.into(), untag.into(), nohits.into()]);
             }
@@ -4747,7 +4785,7 @@ fn rule_last(f: &mut FunctionBuilder<'_>, r: &crate::records::Records, t: &Recor
             _ => None,
         };
         let firsts_k = first_bytes(r, k);
-        let (ended, rest) = if tests.is_empty() { (ended, None) } else { tested(f, &tests, rd, c, s, entry, done, most, &pre, pre_stride, lanes.map(|l| (l, firsts_k)), way_lane.map(|w| (w, firsts_k)), heads) };
+        let (ended, rest) = if tests.is_empty() { (ended, None) } else { tested(f, &tests, rd, c, s, entry, done, limit, most, &pre, pre_stride, lanes.map(|l| (l, firsts_k)), way_lane.map(|w| (w, firsts_k)), heads) };
         debug_assert!(by_way.is_none() || rest.is_some(), "a split's counts by way with no tests' tail");
         // The split's term as the arm runs it, made after `tested`'s blocks (it starts from an
         // empty one).
@@ -5080,6 +5118,7 @@ fn rule_last(f: &mut FunctionBuilder<'_>, r: &crate::records::Records, t: &Recor
                         inside_or_past(f, inside, ready, ol, ended, &[none.into(), untag.into(), nohits.into()]);
                         f.switch_to_block(ready);
                     }
+                    let open_limit = limit;
                     let limit = rd.limit(a.closer, limit);
                     let (arm, not) = (f.create_block(), f.create_block());
                     let bit = rd.bit_first(f, c, s, a.opener, Some(firsts), heads);
@@ -5088,7 +5127,15 @@ fn rule_last(f: &mut FunctionBuilder<'_>, r: &crate::records::Records, t: &Recor
                     // A region read in parts (decision 0323): its token here is its opener's byte;
                     // the loop's tail walks its parts and its closer (`read_in_parts`).
                     if reader.parts_in_tier1() {
-                        f.ins().jump(ended, &[s.into(), tag.into(), nohits.into()]);
+                        // Past a prefix: its token runs through its opener (`Reader::open_last`).
+                        let o = match reader.open_last {
+                            Some(ol) => {
+                                let none = if r.skip.is_some() { s } else { f.ins().iadd_imm(s, -1) };
+                                first_bit_at(f, rd, c, s, ol, limit, (ended, &[none.into(), untag.into(), nohits.into()]), heads)
+                            }
+                            None => s,
+                        };
+                        f.ins().jump(ended, &[o.into(), tag.into(), nohits.into()]);
                         f.switch_to_block(not);
                         continue;
                     }
@@ -5322,7 +5369,7 @@ fn rule_last(f: &mut FunctionBuilder<'_>, r: &crate::records::Records, t: &Recor
                     // (`Reader::resumes`), in the refusal's value, which only its sign refuses.
                     let flags = if flagged {
                         let resumes = f.ins().iconst(types::I64, if reader.resumes { RESUME_FLAG } else { 0 });
-                        match a.template {
+                        let flags = match a.template {
                             Some(t) => {
                                 let q = f.ins().ushr_imm(at, 6);
                                 let x = word_at(f, q, t, heads);
@@ -5333,7 +5380,10 @@ fn rule_last(f: &mut FunctionBuilder<'_>, r: &crate::records::Records, t: &Recor
                                 f.ins().bor(b, resumes)
                             }
                             None => resumes,
-                        }
+                        };
+                        // Templates that nest (`Reader::nest`): the open records' stack
+                        // holds the string's record at its depth (`open_slot`).
+                        flags
                     } else {
                         nohits
                     };
@@ -5953,7 +6003,7 @@ fn always_hits<'t>(tests: impl Iterator<Item = &'t crate::records::TokenCheck>) 
 /// length, as the lean lexer asks of a number's `.` in its digits' pass. The output is never
 /// set at the token's first byte.
 #[allow(clippy::too_many_arguments)]
-fn tested(f: &mut FunctionBuilder<'_>, tests: &[(crate::records::TokenCheck, Option<i64>)], rd: &Reads<'_>, c: &FileCols, s: Value, entry: Value, done: cranelift_codegen::ir::Block, most: Option<u32>, pre: &[(u16, Value)], pre_stride: u32, lanes: Option<(crate::native_cpu_bytes::RunLanes, [u64; 4])>, way_lane: Option<([u64; 4], [u64; 4])>, heads: &mut Vec<(cranelift_codegen::ir::Block, Step)>) -> (cranelift_codegen::ir::Block, Option<cranelift_codegen::ir::Block>) {
+fn tested(f: &mut FunctionBuilder<'_>, tests: &[(crate::records::TokenCheck, Option<i64>)], rd: &Reads<'_>, c: &FileCols, s: Value, entry: Value, done: cranelift_codegen::ir::Block, limit: Option<Limit>, most: Option<u32>, pre: &[(u16, Value)], pre_stride: u32, lanes: Option<(crate::native_cpu_bytes::RunLanes, [u64; 4])>, way_lane: Option<([u64; 4], [u64; 4])>, heads: &mut Vec<(cranelift_codegen::ir::Block, Step)>) -> (cranelift_codegen::ir::Block, Option<cranelift_codegen::ir::Block>) {
     let here = f.current_block().expect("a rule's block");
     let mut lanes = lanes;
     let ended = f.create_block();
@@ -5963,6 +6013,20 @@ fn tested(f: &mut FunctionBuilder<'_>, tests: &[(crate::records::TokenCheck, Opt
     f.switch_to_block(ended);
     let (mut l, mut tag, no) = (f.block_params(ended)[0], f.block_params(ended)[1], f.block_params(ended)[2]);
     let word_at = |f: &mut FunctionBuilder<'_>, q: Value, o: u16, heads: &mut Vec<(cranelift_codegen::ir::Block, Step)>| rd.word(f, c, q, o, heads);
+    // A test of an output not made from the bytes reads its rows to the token's last: a token
+    // that ends past the blocks made (`Limit::ready`; a delayed output's last block is final
+    // only after the next) waits for them, as its run's search would, and the part after reads
+    // it again.
+    if let Some(lim) = limit.filter(|_| tests.iter().any(|(t, _)| !t.always() && !rd.bytewise(t.o))) {
+        let ql = f.ins().ushr_imm(l, 6);
+        let inside = f.ins().icmp(IntCC::UnsignedLessThan, ql, lim.ready);
+        let (go, out) = (f.create_block(), f.create_block());
+        f.ins().brif(inside, go, &[], out, &[]);
+        f.switch_to_block(out);
+        f.set_cold_block(out);
+        f.ins().brif(lim.last, go, &[], lim.wait, &[]);
+        f.switch_to_block(go);
+    }
     // The rule's cut first (`run R once D`, `records::cut`): the token ends before it, and the
     // other tests are of the token it leaves.
     // A token of 16 bytes at most whose run's window has `D` (`pre`, `run_tests`) is cut there:
@@ -7321,6 +7385,16 @@ fn record_tokens(f: &mut FunctionBuilder<'_>, r: &crate::records::Records, t: &R
     if common {
         let (punct, rest) = (f.create_block(), f.create_block());
         let is_p = f.ins().band_imm(entry, 1 << TOKEN_PUNCT);
+        // A token a reader tagged is its reader's, though its first byte is a punctuation's
+        // (Python's format spec at a `:`): its tag below, not the punctuation's code.
+        let is_p = match retag {
+            Some(tag) => {
+                let untagged = f.ins().icmp_imm(IntCC::SignedLessThan, tag, 0);
+                let zero = f.ins().iconst(types::I64, 0);
+                f.ins().select(untagged, is_p, zero)
+            }
+            None => is_p,
+        };
         f.ins().brif(is_p, punct, &[], rest, &[]);
         f.switch_to_block(punct);
         let bits = if by_pair.is_some() {

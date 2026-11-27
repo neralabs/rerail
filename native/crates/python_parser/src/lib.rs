@@ -44,6 +44,11 @@ pub fn lang() -> &'static rerail_tape_format::f16::Lang {
 /// A key's number in Python's table, as the lean parser's sink numbers it (`lean::names`, by its names): the grammar's
 /// kinds, fields and supertypes are the lean parser's, so its keys are too.
 fn number(kind: u16, field: u16, classes: &[u16], extra: bool) -> Option<u32> {
+    lang().number_named(&key_names(kind, field, classes, extra)?)
+}
+
+/// A key's names in Python's table (`number`'s): the lean parser's kind, field and set of supertypes.
+fn key_names(kind: u16, field: u16, classes: &[u16], extra: bool) -> Option<rerail_tape_format::KeyNames> {
     let &(kind, named) = lean::KINDS.get(usize::from(kind))?;
     let field = lean::FIELDS.get(usize::from(field)).copied()?;
     let names: Vec<&str> = classes.iter().map(|&c| c.checked_sub(SUPERTYPE_IDS).and_then(|j| SUPERTYPES.get(usize::from(j))).copied()).collect::<Option<_>>()?;
@@ -53,7 +58,7 @@ fn number(kind: u16, field: u16, classes: &[u16], extra: bool) -> Option<u32> {
         true => return None,
         false => lean::CLASSES.iter().copied().find(|set| set.len() == names.len() && names.iter().all(|n| set.contains(n)))?,
     };
-    lang().number_named(&rerail_tape_format::KeyNames { kind, named, field, flags: if extra { rerail_tape_format::CODE_EXTRA } else { 0 }, classes })
+    Some(rerail_tape_format::KeyNames { kind, named, field, flags: if extra { rerail_tape_format::CODE_EXTRA } else { 0 }, classes })
 }
 
 /// The provers' answers by question (decision 0414).
@@ -82,13 +87,14 @@ pub fn compile_answered(grammar: &str) -> Result<Compiled, String> {
     rerail_bitlex::answers::answered("python", grammar.as_bytes(), shipped_answers(), |known| {
         // `RERAIL_PYTHON_LAPS`: each phase's time, as it ends, on stderr.
         let laps = std::env::var_os("RERAIL_PYTHON_LAPS").is_some();
-        let c = compile_timed(grammar, known, &mut |name, d| {
+        let mut lap = |name: &'static str, d: std::time::Duration| {
             if laps {
                 eprintln!("lap {name}: {d:?}");
             }
-        })?;
-        let made = c.proofs.clone();
-        Ok((c, made))
+        };
+        let out = kept(grammar, known, &mut lap)?;
+        let made = out.proofs.clone();
+        Ok((from_output(out, &mut lap)?, made))
     })
 }
 
@@ -130,9 +136,62 @@ pub fn compile_text(grammar: &str) -> Result<Compiled, String> {
     compile_timed(grammar, Default::default(), &mut |_, _| {})
 }
 
+/// Tier 1 and tier 2 of `grammar` as Rust (`rerail-python-aot`), as the Bitlex compiler writes them from the lexer's
+/// statements (`bitlex_lex_rust`) and the tree rules (`bitlex_rust`), without either tier compiled. The provers start
+/// from the shipped answers ([`ANSWERS`]), as every other compile of the grammar.
+pub fn tiers_rust(grammar: &str) -> Result<(String, String), String> {
+    tiers_rust_given(grammar, shipped_answers()).map(|(t1, t2, _)| (t1, t2))
+}
+
+/// [`tiers_rust`] from the answers `known`, and the answers its compile made: the Rust's compile asks what the
+/// grammar's (`compile_timed`) does not, so the shipped answers hold both (`tests::the_shipped_answers_answer_the_grammar`).
+pub fn tiers_rust_given(grammar: &str, known: Proofs) -> Result<(String, String, Vec<(rerail_bitlex::bitlex_prove::Key, rerail_bitlex::bitlex_prove::Answer)>), String> {
+    let stmts = ::bitlex::syntax::parse(grammar)?;
+    let own = std::cell::RefCell::new(std::collections::HashMap::<String, u16>::new());
+    let kind = |name: &str| {
+        lean_kind(name).or_else(|| {
+            let mut own = own.borrow_mut();
+            let next = OWN_IDS + own.len() as u16;
+            Some(*own.entry(name.to_owned()).or_insert(next))
+        })
+    };
+    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field, terminators: rerail_tape_format::newlines::Terminators::Newlines };
+    let compiled = bitlex_compile::compile_proved(&stmts, &[bitlex_compile::FALLBACK], Some(&symbols), bitlex_compile::Shape::Rules, known, bitlex_compile::AsRust::Yes)?;
+    let tier1 = compiled.lexer_rust.ok_or_else(|| "no tree section".to_owned())??;
+    let tier2 = compiled.rust.ok_or_else(|| "no tree section".to_owned())??;
+    Ok((tier1, tier2, compiled.proofs))
+}
+
 /// `compile_text`, each phase's time given to `lap` as it ends, as `rerail_kotlin_parser`'s.
 /// `known`: the provers' answers a compile made before (`Compiled::proofs`, decision 0414).
 pub fn compile_timed(grammar: &str, known: Proofs, lap: &mut dyn FnMut(&'static str, std::time::Duration)) -> Result<Compiled, String> {
+    let out = bitlex_output(grammar, known, lap)?;
+    from_output(out, lap)
+}
+
+/// What the Bitlex compiler makes of a grammar that the rest of a compile reads (`from_output`): the program's text,
+/// tier 2's words and its machine as text, and the provers' answers it made.
+pub struct Output {
+    pub text: String,
+    pub words: String,
+    pub machine: String,
+    pub proofs: Vec<(rerail_bitlex::bitlex_prove::Key, rerail_bitlex::bitlex_prove::Answer)>,
+}
+
+/// `bitlex_output`, kept for this test binary's other processes (`answers::kept_output`): its first process compiles
+/// the grammar, the others read what it made.
+fn kept(grammar: &str, known: Proofs, lap: &mut dyn FnMut(&'static str, std::time::Duration)) -> Result<Output, String> {
+    let bytes = rerail_bitlex::answers::kept_output("python-compiled", grammar.as_bytes(), || {
+        let o = bitlex_output(grammar, known, lap)?;
+        Ok(rerail_bitlex::answers::pack(&[o.text.as_bytes(), o.words.as_bytes(), o.machine.as_bytes(), &rerail_bitlex::bitlex_prove::encode(&o.proofs)]))
+    })?;
+    let parts = rerail_bitlex::answers::unpack(&bytes, 4).ok_or("a kept compile not of four parts")?;
+    let text = |b: &[u8]| String::from_utf8(b.to_vec()).map_err(|e| e.to_string());
+    Ok(Output { text: text(parts[0])?, words: text(parts[1])?, machine: text(parts[2])?, proofs: rerail_bitlex::bitlex_prove::decode(parts[3]).into_iter().collect() })
+}
+
+/// The Bitlex compiler's half of a compile (`compile_timed`): the grammar's syntax and the compiler.
+pub fn bitlex_output(grammar: &str, known: Proofs, lap: &mut dyn FnMut(&'static str, std::time::Duration)) -> Result<Output, String> {
     let mut at = std::time::Instant::now();
     let mut lap = |name: &'static str| {
         lap(name, at.elapsed());
@@ -151,7 +210,18 @@ pub fn compile_timed(grammar: &str, known: Proofs, lap: &mut dyn FnMut(&'static 
     let symbols = bitlex_compile::Symbols { kind: &kind, field: &field, terminators: rerail_tape_format::newlines::Terminators::Newlines };
     let compiled = bitlex_compile::compile_proved(&stmts, &[bitlex_compile::FALLBACK], Some(&symbols), bitlex_compile::Shape::Rules, known, bitlex_compile::AsRust::No)?;
     lap("bitlex compiler");
-    let program = rir::assemble(&compiled.text()).map_err(|e| format!("{e}\n{}", compiled.words))?;
+    Ok(Output { text: compiled.text(), words: compiled.words.clone(), machine: compiled.machine.clone(), proofs: compiled.proofs.clone() })
+}
+
+/// The rest of a compile, from the Bitlex compiler's output: the words assembled, lowered to the native IR, tier 2's
+/// functions cut into clusters, and Cranelift's code for each tier.
+pub fn from_output(compiled: Output, lap: &mut dyn FnMut(&'static str, std::time::Duration)) -> Result<Compiled, String> {
+    let mut at = std::time::Instant::now();
+    let mut lap = |name: &'static str| {
+        lap(name, at.elapsed());
+        at = std::time::Instant::now();
+    };
+    let program = rir::assemble(&compiled.text).map_err(|e| format!("{e}\n{}", compiled.words))?;
     lap("assembled");
     let mut native = native_ir::lower(&program, 0, 0).map_err(|e| format!("lowers: {e:?}"))?;
     lap("native IR");
