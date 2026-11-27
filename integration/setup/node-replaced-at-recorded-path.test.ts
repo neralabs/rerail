@@ -244,9 +244,11 @@ describe("an older Node at the path set-up recorded", () => {
       const done = await inShell(shell, step, p.root, node24First);
       expect(done.code, `${done.stdout}\n${done.stderr}`).toBe(0);
     }
+    // Past the refusal, `rerail status` says no daemon runs (exit 3): every test runs with RERAIL_AUTOSTART=0.
     const again = await inShell(shell, rerailLine(shell, p, "status"), p.repo, node24First);
     expect(again.stderr).not.toContain(refusal);
-    expect(again.code, again.stderr).toBe(0);
+    expect(again.stdout).toContain("The Rerail daemon is not running");
+    expect(again.code, `${again.stdout}\n${again.stderr}`).toBe(3);
     // The daemon's starter now runs the Node the step recorded, and the daemon starts on it.
     const started = await inShell(shell, rerailLine(shell, p, "daemon start --port 0"), p.repo, node24First);
     try {

@@ -135,6 +135,7 @@ describe("checkNodeVersion with the launcher that may have started this Node", (
     const { home, folder } = await launcherRecording("gone");
     const keg = join(folder, "Cellar", "node", "22.20.0", "bin", "node");
     await madeNode(keg);
+    await mkdir(join(folder, "system"));
     await symlink(keg, join(folder, "system", NODE));
     expect(messageFrom(keg, home)).toContain(olderNodeStep(home));
   });
