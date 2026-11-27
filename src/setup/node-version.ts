@@ -1,4 +1,5 @@
-import { renderNodeTooOld, type SetupLane } from "../harness/setup-screens.js";
+import { recordedNodeStep } from "../harness/launcher-node.js";
+import { renderNodeTooOld, type NodeTooOldInput, type SetupLane } from "../harness/setup-screens.js";
 import { REQUIRED_NODE_MAJOR } from "../engine/package-root.js";
 
 export type NodeVersionCheck =
@@ -12,6 +13,11 @@ const NODE_VERSION = /^v?(\d+)(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.-]*)?$/;
 export interface NodeOrigin {
   readonly execPath: string;
   readonly env: NodeJS.ProcessEnv;
+  /**
+   * The Rerail home whose `rerail` launcher may have started this Node, given by the command line and the daemon, which
+   * it starts. Set-up gives none: npx and a person start it with the Node first on PATH.
+   */
+  readonly launcherHome?: string;
 }
 
 /**
@@ -60,11 +66,24 @@ export function checkNodeVersion(
   const major = majorText === undefined ? Number.NaN : Number.parseInt(majorText, 10);
   if (major >= requiredMajor) return { ok: true, major };
   const shown = version.replace(/^v/, "") || "unknown";
-  const upgradeCommand = nodeUpgradeCommand(origin, requiredMajor);
   return {
     ok: false,
     found: shown,
     requiredMajor,
-    message: renderNodeTooOld({ found: shown, requiredMajor, ...(upgradeCommand === undefined ? {} : { upgradeCommand }) }, lane),
+    message: renderNodeTooOld({ found: shown, requiredMajor, ...remedies(origin, requiredMajor) }, lane),
+  };
+}
+
+/**
+ * The steps the message names beside installing Node: how to upgrade it the way it was installed, and the step past
+ * the launcher where this Node is the one it records, since run again the same command would start this Node again
+ * whatever PATH holds. Each is left out where nothing says it.
+ */
+function remedies(origin: NodeOrigin, requiredMajor: number): Pick<NodeTooOldInput, "upgradeCommand" | "launcherStep"> {
+  const upgradeCommand = nodeUpgradeCommand(origin, requiredMajor);
+  const launcherStep = origin.launcherHome === undefined ? undefined : recordedNodeStep(origin.launcherHome, origin.execPath);
+  return {
+    ...(upgradeCommand === undefined ? {} : { upgradeCommand }),
+    ...(launcherStep === undefined ? {} : { launcherStep }),
   };
 }

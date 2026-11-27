@@ -4,7 +4,7 @@
  * may not import.
  */
 import { join } from "node:path";
-import { PACKAGE_ROOT } from "../engine/package-root.js";
+import { PACKAGE_ROOT, REQUIRED_NODE_MAJOR } from "../engine/package-root.js";
 import { defaultRerailHome, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
 import { startGitWithoutCopying } from "../engine/git-start.js";
 import { loadNativeBinding } from "../engine/native/native.js";
@@ -28,9 +28,14 @@ import { stampLines } from "./daemon-log.js";
 stampLines([process.stdout, process.stderr]);
 for (const stream of [process.stdout, process.stderr]) scrubWrites(stream);
 
-// Whatever starts the daemon passes on its own node, which can be an older `node` from PATH once the one set-up
-// recorded is gone; the daemon refuses it with set-up's message, which its starter shows from the log.
-const node = checkNodeVersion(process.versions.node, "agent");
+// Whatever starts the daemon passes on its own node, which can be older: the one set-up recorded, replaced at its path,
+// or `node` from PATH once that is gone. The daemon refuses it with set-up's message, which its starter shows from the
+// log, and which names the step past the launcher where this is the node it records.
+const node = checkNodeVersion(process.versions.node, "agent", REQUIRED_NODE_MAJOR, {
+  execPath: process.execPath,
+  env: process.env,
+  launcherHome: defaultRerailHome(),
+});
 if (!node.ok) {
   process.stderr.write(node.message);
   process.exit(1);

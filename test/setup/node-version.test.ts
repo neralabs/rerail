@@ -1,6 +1,11 @@
+import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkNodeVersion, nodeUpgradeCommand } from "../../src/setup/node-version.js";
 import { REQUIRED_NODE_MAJOR } from "../../src/engine/index.js";
+import { olderNodeStep } from "../../src/harness/index.js";
+import { launcherShim } from "../../src/setup/updater.js";
+import { temporaryDirectories } from "../support/hook-events.js";
 
 const NVM = { execPath: "/home/me/.nvm/versions/node/v20.11.1/bin/node", env: { NVM_DIR: "/home/me/.nvm" } };
 
@@ -75,5 +80,91 @@ describe("checkNodeVersion", () => {
     if (terminal.ok || agent.ok) throw new Error("expected Node 20 to fail");
     expect(terminal.message).toMatch(ANSI);
     expect(agent.message).not.toMatch(ANSI);
+  });
+});
+
+const WINDOWS = process.platform === "win32";
+const NODE = WINDOWS ? "node.exe" : "node";
+const temporaryDirectory = temporaryDirectories("rerail-node-version-");
+/** The message's last lines where the same command, run again with a newer Node first on PATH, gets past it. */
+const SAME_COMMAND_ENDING = [
+  "  Nothing was changed on this machine.",
+  "  Install Node 24 or newer from https://nodejs.org or your package manager.",
+  "  Then run the same command again.",
+  "",
+].join("\n");
+const ending = (message: string): string => message.slice(-SAME_COMMAND_ENDING.length);
+
+/** A Rerail home whose launcher, as set-up writes it, records `<folder>/system/<node>`; that file is made unless `gone`. */
+async function launcherRecording(made: "runs" | "gone" = "runs"): Promise<{ home: string; recorded: string; folder: string }> {
+  const folder = await temporaryDirectory({ started: false });
+  const [home, recorded] = [join(folder, "home"), join(folder, "system", NODE)];
+  await mkdir(join(home, "bin"), { recursive: true });
+  await writeFile(join(home, "bin", WINDOWS ? "rerail.cmd" : "rerail"), launcherShim(join(home, "current"), recorded));
+  if (made === "runs") await madeNode(recorded);
+  return { home, recorded, folder };
+}
+
+async function madeNode(path: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, "#!/bin/sh\n");
+  await chmod(path, 0o755);
+}
+
+/** The message the command line and the daemon print on Node 22 running as `execPath`, with the launcher of `home`. */
+function messageFrom(execPath: string, home: string): string {
+  const check = checkNodeVersion("22.20.0", "agent", 24, { execPath, env: {}, launcherHome: home });
+  if (check.ok) throw new Error("expected Node 22 to fail");
+  return check.message;
+}
+
+/**
+ * The `rerail` launcher runs the node set-up recorded while that file is there, whatever PATH holds. Where that node is
+ * the one running, the same command run again starts it again, so the message names the step past the launcher, in the
+ * hooks' own words; anywhere else the same command run again with a newer Node first on PATH gets past it.
+ */
+describe("checkNodeVersion with the launcher that may have started this Node", () => {
+  it("names the step past the launcher, in the hooks' words, where this Node is the one the launcher records", async () => {
+    const { home, recorded } = await launcherRecording();
+    const message = messageFrom(recorded, home);
+    expect(message).toContain(`  ${olderNodeStep(home)}\n  Then run the same command again.\n`);
+    expect(message).toContain(` install --refresh: the rerail command runs ${recorded} while that file is there, whatever PATH holds.`);
+  });
+
+  it.runIf(!WINDOWS)("knows the recorded node by the file it names, as Homebrew's link to the keg running", async () => {
+    const { home, folder } = await launcherRecording("gone");
+    const keg = join(folder, "Cellar", "node", "22.20.0", "bin", "node");
+    await madeNode(keg);
+    await symlink(keg, join(folder, "system", NODE));
+    expect(messageFrom(keg, home)).toContain(olderNodeStep(home));
+  });
+
+  it.runIf(WINDOWS)("knows the recorded node however Windows spells its path", async () => {
+    const { home, recorded } = await launcherRecording();
+    expect(messageFrom(recorded.toUpperCase(), home)).toContain(olderNodeStep(home));
+  });
+
+  it("keeps the same command where another Node runs than the one the launcher records", async () => {
+    const { home, folder } = await launcherRecording();
+    const other = join(folder, "other", NODE);
+    await madeNode(other);
+    expect(ending(messageFrom(other, home))).toBe(SAME_COMMAND_ENDING);
+  });
+
+  it("keeps the same command once the recorded node is gone, since the launcher then runs node from PATH", async () => {
+    const { home, recorded } = await launcherRecording("gone");
+    expect(ending(messageFrom(recorded, home))).toBe(SAME_COMMAND_ENDING);
+  });
+
+  it("keeps the same command where there is no launcher", async () => {
+    const folder = await temporaryDirectory({ started: false });
+    expect(ending(messageFrom(join(folder, "system", NODE), join(folder, "home")))).toBe(SAME_COMMAND_ENDING);
+  });
+
+  it("keeps set-up's words, which name no launcher, whatever node runs", async () => {
+    const { recorded } = await launcherRecording();
+    const check = checkNodeVersion("22.20.0", "agent", 24, { execPath: recorded, env: {} });
+    if (check.ok) throw new Error("expected Node 22 to fail");
+    expect(ending(check.message)).toBe(SAME_COMMAND_ENDING);
   });
 });

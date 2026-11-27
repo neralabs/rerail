@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { spawn } from "../engine/child-process.js";
 import { requireExperiment } from "../engine/experimental-features.js";
 import { ADAPTER_CAPABILITIES, type RerailHost } from "../engine/adapter-contract.js";
-import { ENTRY_POINTS, PACKAGE_ROOT as packageRoot, RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
+import { ENTRY_POINTS, PACKAGE_ROOT as packageRoot, RERAIL_PACKAGE_NAME, REQUIRED_NODE_MAJOR } from "../engine/package-root.js";
 import { internalTesting } from "../engine/internal-testing.js";
 import { claudeWorkspace } from "../hosts/claude/claude-event-adapter.js";
 import { readRerailSummary, readRulesDashboard, type RerailSummaryRead } from "../presentation/session-presentation.js";
@@ -842,15 +842,18 @@ function isVersionIndependentCommand(args: readonly string[]): boolean {
 }
 
 /**
- * The launcher runs `node` from PATH once the node set-up recorded is gone, and that one can be older than Rerail runs
- * on. Every command but `setup`, which makes the same check in its own output, refuses there with set-up's message,
- * as one set-up step under `--json`; undefined where this Node is new enough.
+ * The launcher runs the node set-up recorded while that file is there, and `node` from PATH once it is gone; either can
+ * be older than Rerail runs on. Every command but `setup`, which makes the same check in its own output, refuses there
+ * with set-up's message, as one set-up step under `--json`; undefined where this Node is new enough. Where this Node is
+ * the one the launcher records, the message names the step past the launcher, since the same command would start it
+ * again whatever PATH holds.
  */
 function refuseUnsupportedNode(args: readonly string[]): number | undefined {
   if (takeOption(args, "--profile").args[0] === "setup") return undefined;
   const json = args.includes(JSON_FLAG);
   const terminal = !args.includes(SETUP_FLAGS.relay) && process.stdin.isTTY && process.stdout.isTTY;
-  const node = checkNodeVersion(process.versions.node, json ? "json" : terminal ? "terminal" : "agent");
+  const origin = { execPath: process.execPath, env: process.env, launcherHome: defaultRerailHome() };
+  const node = checkNodeVersion(process.versions.node, json ? "json" : terminal ? "terminal" : "agent", REQUIRED_NODE_MAJOR, origin);
   if (node.ok) return undefined;
   if (json) process.stdout.write(`${JSON.stringify(errorStep(node.message.replace(/\n$/u, "")))}\n`);
   else process.stderr.write(node.message);

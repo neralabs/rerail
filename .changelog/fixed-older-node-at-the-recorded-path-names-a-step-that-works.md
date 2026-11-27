@@ -1,0 +1,1 @@
+When the Node path set-up recorded now runs a Node older than 24, every `rerail` command and the daemon now say to put Node 24 first on PATH and run `node <Rerail home>/current/dist/cli/cli.js install --refresh` before the same command again. Before, they said only to run the same command again, which started the older Node again.
