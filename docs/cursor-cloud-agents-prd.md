@@ -43,6 +43,14 @@ Also from the same page:
 - Self-hosted pool workers are different: they run user hooks from the worker's home, and fire `sessionStart` and
   `sessionEnd` when a session claims and releases the worker.
 
+Seen on real cloud agents (2026-11-27 to 2026-11-30, stage 2), against the docs:
+
+- **Every prompt runs on its own VM.** Cursor accepts a follow-up only once the turn has ended ("Sub-agent is currently
+  running" before that, not queued), and by then the VM is gone: the next prompt boots a new one from the Build, with
+  a new boot id and nothing left in `/tmp` or `~/.rerail`. So `start`, the daemon's start and everything Rerail keeps
+  on disk last one prompt.
+- **`beforeSubmitPrompt` never fires**, although the docs list it as supported (CC-6).
+
 ### What Rerail does today without `sessionStart` and `sessionEnd`
 
 | Job | Today | Code |
@@ -217,6 +225,11 @@ gh workflow run env-matrix.yml --ref <pr-branch> -f environments=ubuntu-24.04-x6
 gh run download <run-id> -n rerail-package -D bundle
 ```
 
+On a branch, the run ends red: Azure accepts its sign-in only from the branches it trusts, so "Stage the package" and
+"Sweep leftovers" fail. The package is built before that, and `rerail-package` is uploaded all the same. Run
+46060382580 built this PR's 0.2.2. The core tarball's `npm-shrinkwrap.json` pins each engine's checksum, so the core
+and engine tarballs have to come from the same run.
+
 **A test repository of our own**, never the customer's, with:
 
 - the packs the customer uses, and a rule with a violation we can plant on request;
@@ -244,8 +257,8 @@ gh run download <run-id> -n rerail-package -D bundle
 | Run | Do | Check |
 |---|---|---|
 | A. First prompt | First prompt asks for an edit with the planted violation | Session recorded under the agent's id; events > 0 (the customer had 0); the steer is relayed in the chat; the session note is in the first `postToolUse` answer. Whether a `user-prompt` event exists for this prompt answers open question 2. |
-| B. Follow-up | Second prompt in the same agent | Same session, new events |
-| C. Daemon down | The agent runs `rerail daemon stop`, then makes an edit | The edit's event is recorded once the daemon is back, not logged as lost (R2) |
+| B. Follow-up | Second prompt in the same agent. It runs on a new VM, so the checks run in the same prompt | The same session id as run A; the new VM's daemon records this prompt's events, and its first `postToolUse` answer carries the note again |
+| C. Daemon down | In one prompt, since the next runs on a new VM: the agent runs `rerail daemon stop`, makes an edit, then runs the checks | The edit's event is recorded once the daemon is back, not logged as lost (R2) |
 | D. PR | The agent opens a PR | The diff has no Rerail hook entries and no `.cursor/hooks.json` change; `git status` was clean before the PR |
 | E. Second agent | A new agent from the same Build | Works without the install step running again (`start` runs on every boot) |
 | F. Customer's script | `install` with exactly the command we'll send the customer | Same as run A |
@@ -275,21 +288,29 @@ who follows it (docs/release.md).
 
 ## Open questions
 
-1. When does Cursor read the project `.cursor/hooks.json` relative to the environment script: once before it runs, or
-   again later?
-2. Does `beforeSubmitPrompt` fire on the VM for the first prompt? Cursor's docs list it as supported; field notes say
-   the first prompt is sent before the VM exists. If it doesn't fire, that prompt's text never reaches the VM and
-   isn't recorded. The first turn's tool calls and edits still are.
+1. ~~When does Cursor read the project `.cursor/hooks.json` relative to the environment script?~~ A file written in
+   `install` is in the Build and loaded: on 2026-11-27 both the payload logger and Rerail's entries ran on every agent.
+   Whether a file written only in `start` would be loaded was not tested; the test kit writes it in `install` too.
+2. ~~Does `beforeSubmitPrompt` fire on the VM?~~ No, for any prompt (2026-11-27 to 2026-11-30, logger). Every prompt
+   runs on a VM booted for it (see "What Cursor cloud agents do and don't run"), and none fired it, while
+   `preToolUse`, `postToolUse`, `beforeShellExecution`, `beforeReadFile` and `afterAgentThought` did. No prompt's text
+   reaches the VM (CC-6).
 3. ~~Which environment step runs on every container start?~~ Answered by
    [Cursor's environment docs](https://cursor.com/docs/cloud-agent/setup): `install` runs when Cursor creates a Build,
    which keeps disk state only, with no running processes or exported variables. `start` runs after every agent boots
    from a Build. Set-up goes in `install`; the daemon has to start in `start`.
-4. Which fields do cloud hook payloads carry: `session_id`, `conversation_id`, `cwd`, `workspace_roots`,
-   `transcript_path`?
+4. ~~Which fields do cloud hook payloads carry?~~ A `preToolUse` (2026-11-27, Cursor `1.0.0`): `conversation_id` and
+   `session_id` (the same `bc-…` id), `generation_id`, `model`, `tool_name`, `tool_input`, `tool_use_id`,
+   `hook_event_name`, `cursor_version`, `workspace_roots` (`["/agent/repos/<repo>"]`). `cwd` is `""`, and
+   `user_email` and `transcript_path` are `null`. The adapter already falls back from an empty `cwd` to
+   `workspace_roots` (`cursorWorkspace`).
 5. Ship behind an internal-testing gate (`RERAIL_EXPERIMENTAL_…`, as [headless scan](headless-scan.md) does) until
    acceptance criterion 8 passes?
 6. ~~Can set-up and `rerail start --cursor-cloud` be one command?~~ No: they run in different steps (open question 3).
    Still open: should the hooks file be written in `install` (with set-up) rather than in `start` (risk above)?
+7. Does Rerail's `stop` answer reach the agent in the cloud? It hands steers still held at the turn's end to Cursor as
+   a `followup_message`, which Cursor sends as the person's next message. That message would start a new turn on a
+   new VM. If Cursor drops it, those steers are lost with the VM, since steers held on disk last one prompt.
 
 ## Issue log
 
@@ -302,5 +323,6 @@ Add new issues here as they come in. Each one is either covered by a requirement
 | CC-3 | Without `sessionStart`, the first hooks find no daemon and their events are dropped while it boots | R1.4, R2 | Open |
 | CC-4 | The session note is only sent at `sessionStart`, so a cloud agent never gets it | R3 | Open |
 | CC-5 | Hook entries hold machine-specific absolute paths, so they can't be committed for both cloud and local use | R1.2, R1.3 (VM-only file) | Open |
-| CC-6 | The first prompt's text may never reach the VM | Open question 2 | Open |
+| CC-6 | No prompt's text reaches the VM: `beforeSubmitPrompt` never fires there, and every prompt is the first on its VM | Open question 2 | Confirmed, no fix in Rerail: `transcript_path` is `null` too, so the transcript can't stand in. Conversation rules on what the person writes see nothing in the cloud |
 | CC-7 | Set-up in a script needs several `npx` runs: session agreement uses up the one `--answer`, and every run stops at the next question | R6 | Open |
+| CC-8 | No steer reached the agent for a planted violation (runs A and E: `// TODO: localize` in `notes.ts`, rule `scan-test-no-todo`) | Cause unknown. Either the edit fired no hook (the log showed none, and the database held only the diagnostic's shell calls), or the edit ran on a VM that was shut down before the diagnostic prompt, whose VM then held none of it. Rerun with the edit and the diagnostics in one prompt | Open, test pending |

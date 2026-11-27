@@ -5,13 +5,13 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { startForCursorCloud, type CloudDaemon } from "../../src/cli/cursor-cloud-start.js";
-import { startRerail } from "../../src/cli/repository-setup.js";
-import { openRerailDatabase, recordCheckout, setUpRepository } from "../../src/engine/index.js";
-import { cursorCloudMarkerPath } from "../../src/hosts/cursor/cursor-cloud.js";
-import { CURSOR_HOOK_EVENTS } from "../../src/setup/harness-registration.js";
-import { fakeSetupEnvironment } from "../support/fake-setup-environment.js";
-import { agentIo, fixture, removeFixtures, SETUP_TIMEOUT_MS, type Fixture, type Recorded } from "../support/repository-setup.js";
+import { startRerail } from "../../../src/cli/index.js";
+import { openRerailDatabase, recordCheckout, setUpRepository } from "../../../src/engine/index.js";
+import { cursorCloudMarkerPath } from "../../../src/hosts/cursor/cursor-cloud.js";
+import { startForCursorCloud, type CloudDaemon } from "../../../src/hosts/cursor/cursor-cloud-start.js";
+import { CURSOR_HOOK_EVENTS } from "../../../src/setup/index.js";
+import { fakeSetupEnvironment } from "../../support/fake-setup-environment.js";
+import { agentIo, fixture, removeFixtures, SETUP_TIMEOUT_MS, type Fixture, type Recorded } from "../../support/repository-setup.js";
 
 afterEach(async () => {
   await removeFixtures();

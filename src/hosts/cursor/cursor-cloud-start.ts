@@ -1,12 +1,11 @@
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { gitText, runGit } from "../engine/git.js";
-import { cursorCloudMarkerPath, markCursorCloud } from "../hosts/cursor/cursor-cloud.js";
-import { defaultRerailHome } from "../engine/storage/rerail-home.js";
-import { DAEMON_LOG_FILE, daemonEngineEndpoint, lookupDaemon, type DaemonState } from "../runtime/daemon-control.js";
-import { CURSOR_HOOK_EVENTS, registerCursorProjectHooks, type RegistrationChange } from "../setup/harness-registration.js";
-import type { RepositoryStartReport } from "./repository-setup.js";
+import { gitText, runGit } from "../../engine/git.js";
+import { cursorCloudMarkerPath, markCursorCloud } from "./cursor-cloud.js";
+import { defaultRerailHome } from "../../engine/storage/rerail-home.js";
+import { DAEMON_LOG_FILE, daemonEngineEndpoint, lookupDaemon, type DaemonState } from "../../runtime/daemon-control.js";
+import { CURSOR_HOOK_EVENTS, registerCursorProjectHooks, type RegistrationChange } from "../../setup/harness-registration.js";
 
 /** The flag of `rerail start` that prepares a Cursor cloud agent's VM. */
 export const CURSOR_CLOUD_FLAG = "--cursor-cloud";
@@ -16,6 +15,12 @@ const PROJECT_HOOKS_FILE = ".cursor/hooks.json";
 
 /** The daemon this VM's hooks send their events to, once it answers: where it serves, and its process. */
 export type CloudDaemon = Pick<DaemonState, "url" | "pid">;
+
+/** What this needs of the report of the `rerail start` it runs first (the CLI's `RepositoryStartReport`). */
+export interface CloudStartReport {
+  status: string;
+  repositoryName: string;
+}
 
 export interface CursorCloudStartOptions {
   /** The folder `rerail start` acts on: `--repo`, or the current folder. */
@@ -29,7 +34,7 @@ export interface CursorCloudStartOptions {
   platform?: NodeJS.Platform;
   say: (text: string) => void;
   /** Starts Rerail in the checkout, as a plain `rerail start` does (`startRerail`). */
-  start: () => Promise<RepositoryStartReport>;
+  start: () => Promise<CloudStartReport>;
   /** Brings the daemon up, or finds it, and waits until it answers; tests pass their own. */
   daemon?: () => Promise<CloudDaemon>;
 }

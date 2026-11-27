@@ -27,7 +27,7 @@ import {
 import { repositoryFolderName, repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import { gitExecutable, GitUnavailableError } from "../engine/git.js";
 import { checkSetupAnswer, setupAgents, setupPacks, startRerail } from "./repository-setup.js";
-import { CURSOR_CLOUD_FLAG, startForCursorCloud } from "./cursor-cloud-start.js";
+import { CURSOR_CLOUD_FLAG, startForCursorCloud } from "../hosts/cursor/cursor-cloud-start.js";
 import { isPreSetupHealthCheck, skipsSessionsApproval, startForPreSetupHealthCheck } from "../runtime/pre-setup-health-check.js";
 import {
   assertHostBindable,

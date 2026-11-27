@@ -15,6 +15,13 @@
 # Safe to run again: Cursor runs `install` for every Build, on the disk state an earlier one left.
 set -euo pipefail
 
+# Set-up needs Node 24, and the test VM's image has an older one: Node 24 over the Node on PATH (or into /usr/local),
+# so every shell finds it. Rerail then runs this Node by its full path.
+node -e 'process.exit(+process.versions.node.split(".")[0] < 24)' 2>/dev/null ||
+  curl -fsSL "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/').tar.xz" |
+  sudo tar -xJ -C "$(dirname "$(dirname "$(command -v node || echo /usr/local/bin/node)")")" --strip-components=1
+hash -r
+
 : "${RERAIL_PACKS:?set RERAIL_PACKS to the packs to start with, e.g. complexity@0.1.9}"
 REPO="$(pwd)"
 WORK="$(mktemp -d)"
