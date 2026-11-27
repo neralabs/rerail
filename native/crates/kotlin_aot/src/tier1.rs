@@ -4893,73 +4893,95 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     // `fill(as_dot & text("<"), ((~as_dot | text("?")) | text("<")) | (gt & prev(gt)))`: at the byte before the token.
                     let fs_13 = fill_13 && fs_12;
                     let l = {
-        // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).
+        // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
+        // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
         let mut q = s;
-        let mut last = 0u32;
+        let last: u32;
         let mut seen = 0u32;
         let mut fills = 0u32;
         fills |= 1 << 0;
-        // The first byte: the terms that follow none, as its row's start tells them.
-        let mut now = 0b1u32;
-        while now != 0 {
-            if q > s && matches!(src[q], b'+' | b'-') {
-                seen |= 1 << 0;
-            }
-            if q > s && src[q] == b'.' {
-                seen |= 1 << 1;
-            }
-            if q > s && matches!(src[q], b'+' | b'-' | b'.') {
-                fills &= !(1 << 0);
-            }
-            last = now;
-            // `decd`'s run: term 0 alone holds over it (the lean lexer's `class_end`).
-            // `decd`'s run: term 3 alone holds over it (the lean lexer's `class_end`).
-            // `decd`'s run: term 6 alone holds over it (the lean lexer's `class_end`).
-            q = if now == 1 << 0 && matches!(src[q], b'0'..=b'9' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n)
-            } else if now == 1 << 3 && matches!(src[q], b'0'..=b'9' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n)
-            } else if now == 1 << 6 && matches!(src[q], b'0'..=b'9' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n)
-            } else {
-                q + 1
-            };
-            if q >= n {
-                break;
-            }
-            now = 0;
-            // Term 0: a run of `decd`.
-            if matches!(src[q], b'0'..=b'9' | b'_') && last >> 0 & 1 == 1 {
-                now |= 1 << 0;
-            }
+        // Term 0: a run of `decd`.
+        q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+        if q < n && src[q] == b'.' && q + 1 < n && matches!(src[q + 1], b'0'..=b'9') {
             // Term 1: a byte.
-            if src[q] == b'.' && last >> 0 & 1 == 1 && q + 1 < n && matches!(src[q + 1], b'0'..=b'9') {
-                now |= 1 << 1;
-            }
-            // Term 2: a byte.
-            if src[q] == b'.' && last >> 5 & 1 == 1 && q + 1 < n && matches!(src[q + 1], b'0'..=b'9') {
-                now |= 1 << 2;
-            }
+            seen |= 1 << 1;
+            fills &= !(1 << 0);
+            q += 1;
             // Term 3: a run of `decd`.
-            if last & 0b110 != 0 || (matches!(src[q], b'0'..=b'9' | b'_') && last >> 3 & 1 == 1) {
-                now |= 1 << 3;
+            q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+            if q < n && matches!(src[q], b'E' | b'e') && ((q + 1 < n && matches!(src[q + 1], b'0'..=b'9')) || (q + 1 < n && matches!(src[q + 1], b'+' | b'-') && q + 2 < n && matches!(src[q + 2], b'0'..=b'9'))) {
+                // Term 4: a byte.
+                q += 1;
+                if q < n && matches!(src[q], b'+' | b'-') {
+                    // Term 5: a byte.
+                    seen |= 1 << 0;
+                    fills &= !(1 << 0);
+                    q += 1;
+                    // Term 6: a run of `decd`.
+                    q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+                    if q < n && matches!(src[q], b'F' | b'f') {
+                        // Term 7: a byte.
+                        q += 1;
+                        last = 1 << 7;
+                    } else {
+                        last = 1 << 6;
+                    }
+                } else if q < n && matches!(src[q], b'0'..=b'9') {
+                    // Term 6: a run of `decd`.
+                    q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+                    if q < n && matches!(src[q], b'F' | b'f') {
+                        // Term 7: a byte.
+                        q += 1;
+                        last = 1 << 7;
+                    } else {
+                        last = 1 << 6;
+                    }
+                } else {
+                    last = 1 << 4;
+                }
+            } else if q < n && matches!(src[q], b'F' | b'f') {
+                // Term 7: a byte.
+                q += 1;
+                last = 1 << 7;
+            } else {
+                last = 1 << 3;
             }
+        } else if q < n && matches!(src[q], b'E' | b'e') && ((q + 1 < n && matches!(src[q + 1], b'0'..=b'9')) || (q + 1 < n && matches!(src[q + 1], b'+' | b'-') && q + 2 < n && matches!(src[q + 2], b'0'..=b'9'))) {
             // Term 4: a byte.
-            if matches!(src[q], b'E' | b'e') && last & 0b1001 != 0 && ((q + 1 < n && matches!(src[q + 1], b'0'..=b'9')) || (q + 1 < n && matches!(src[q + 1], b'+' | b'-') && q + 2 < n && matches!(src[q + 2], b'0'..=b'9'))) {
-                now |= 1 << 4;
+            q += 1;
+            if q < n && matches!(src[q], b'+' | b'-') {
+                // Term 5: a byte.
+                seen |= 1 << 0;
+                fills &= !(1 << 0);
+                q += 1;
+                // Term 6: a run of `decd`.
+                q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+                if q < n && matches!(src[q], b'F' | b'f') {
+                    // Term 7: a byte.
+                    q += 1;
+                    last = 1 << 7;
+                } else {
+                    last = 1 << 6;
+                }
+            } else if q < n && matches!(src[q], b'0'..=b'9') {
+                // Term 6: a run of `decd`.
+                q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+                if q < n && matches!(src[q], b'F' | b'f') {
+                    // Term 7: a byte.
+                    q += 1;
+                    last = 1 << 7;
+                } else {
+                    last = 1 << 6;
+                }
+            } else {
+                last = 1 << 4;
             }
-            // Term 5: a byte.
-            if matches!(src[q], b'+' | b'-') && last >> 4 & 1 == 1 {
-                now |= 1 << 5;
-            }
-            // Term 6: a run of `decd`.
-            if (matches!(src[q], b'0'..=b'9') && last >> 4 & 1 == 1) || (matches!(src[q], b'0'..=b'9' | b'_') && last >> 6 & 1 == 1) || last >> 5 & 1 == 1 {
-                now |= 1 << 6;
-            }
+        } else if q < n && matches!(src[q], b'F' | b'f') {
             // Term 7: a byte.
-            if matches!(src[q], b'F' | b'f') && last & 0b1001001 != 0 {
-                now |= 1 << 7;
-            }
+            q += 1;
+            last = 1 << 7;
+        } else {
+            last = 1 << 0;
         }
         end_last = last;
         end_seen = seen;
@@ -4970,7 +4992,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     #[cfg(feature = "test-hooks")]
                     assert_eq!(run_last(&m_nb, s), l, "assume in integer_literal at byte {s}");
                     let l = l.max(s);
-                    if { let x = end_last & 0b11111110 != 0; #[cfg(feature = "test-hooks")] assert_eq!(x, count_in(&Col { m: &s1.m, k: S1_T199 }, s, l) >= 1, "a union of the run's terms over its bytes, at byte {s}"); x } {
+                    if { let x = end_last & 0b11111010 != 0; #[cfg(feature = "test-hooks")] assert_eq!(x, count_in(&Col { m: &s1.m, k: S1_T199 }, s, l) >= 1, "a union of the run's terms over its bytes, at byte {s}"); x } {
                         hits |= 1 << 9;
                     }
                     // `assume … at ends t_brace`, not proved: a test build checks it.
@@ -5017,72 +5039,52 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     // `fill(as_dot & text("<"), ((~as_dot | text("?")) | text("<")) | (gt & prev(gt)))`: at the byte before the token.
                     let fs_13 = fill_13 && fs_12;
                     let l = {
-        // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).
+        // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
+        // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
         let mut q = s;
-        let mut last = 0u32;
+        let last: u32;
         let mut seen = 0u32;
         let mut fills = 0u32;
-        // The first byte: the terms that follow none, as its row's start tells them.
-        let mut now = 0b100u32;
-        while now != 0 {
-            if q > s && matches!(src[q], b'+' | b'-') {
-                seen |= 1 << 0;
-            }
-            if q > s && src[q] == b'.' {
-                seen |= 1 << 1;
-            }
-            if q > s && matches!(src[q], b'+' | b'-' | b'.') {
-                fills &= !(1 << 0);
-            }
-            last = now;
-            // `decd`'s run: term 0 alone holds over it (the lean lexer's `class_end`).
-            // `decd`'s run: term 3 alone holds over it (the lean lexer's `class_end`).
-            // `decd`'s run: term 6 alone holds over it (the lean lexer's `class_end`).
-            q = if now == 1 << 0 && matches!(src[q], b'0'..=b'9' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n)
-            } else if now == 1 << 3 && matches!(src[q], b'0'..=b'9' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n)
-            } else if now == 1 << 6 && matches!(src[q], b'0'..=b'9' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n)
-            } else {
-                q + 1
-            };
-            if q >= n {
-                break;
-            }
-            now = 0;
-            // Term 0: a run of `decd`.
-            if matches!(src[q], b'0'..=b'9' | b'_') && last >> 0 & 1 == 1 {
-                now |= 1 << 0;
-            }
-            // Term 1: a byte.
-            if src[q] == b'.' && last >> 0 & 1 == 1 && q + 1 < n && matches!(src[q + 1], b'0'..=b'9') {
-                now |= 1 << 1;
-            }
-            // Term 2: a byte.
-            if src[q] == b'.' && last >> 5 & 1 == 1 && q + 1 < n && matches!(src[q + 1], b'0'..=b'9') {
-                now |= 1 << 2;
-            }
-            // Term 3: a run of `decd`.
-            if last & 0b110 != 0 || (matches!(src[q], b'0'..=b'9' | b'_') && last >> 3 & 1 == 1) {
-                now |= 1 << 3;
-            }
+        // Term 2.
+        q += 1;
+        // Term 3: a run of `decd`.
+        q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+        if q < n && matches!(src[q], b'E' | b'e') && ((q + 1 < n && matches!(src[q + 1], b'0'..=b'9')) || (q + 1 < n && matches!(src[q + 1], b'+' | b'-') && q + 2 < n && matches!(src[q + 2], b'0'..=b'9'))) {
             // Term 4: a byte.
-            if matches!(src[q], b'E' | b'e') && last & 0b1001 != 0 && ((q + 1 < n && matches!(src[q + 1], b'0'..=b'9')) || (q + 1 < n && matches!(src[q + 1], b'+' | b'-') && q + 2 < n && matches!(src[q + 2], b'0'..=b'9'))) {
-                now |= 1 << 4;
+            q += 1;
+            if q < n && matches!(src[q], b'+' | b'-') {
+                // Term 5: a byte.
+                seen |= 1 << 0;
+                fills &= !(1 << 0);
+                q += 1;
+                // Term 6: a run of `decd`.
+                q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+                if q < n && matches!(src[q], b'F' | b'f') {
+                    // Term 7: a byte.
+                    q += 1;
+                    last = 1 << 7;
+                } else {
+                    last = 1 << 6;
+                }
+            } else if q < n && matches!(src[q], b'0'..=b'9') {
+                // Term 6: a run of `decd`.
+                q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+                if q < n && matches!(src[q], b'F' | b'f') {
+                    // Term 7: a byte.
+                    q += 1;
+                    last = 1 << 7;
+                } else {
+                    last = 1 << 6;
+                }
+            } else {
+                last = 1 << 4;
             }
-            // Term 5: a byte.
-            if matches!(src[q], b'+' | b'-') && last >> 4 & 1 == 1 {
-                now |= 1 << 5;
-            }
-            // Term 6: a run of `decd`.
-            if (matches!(src[q], b'0'..=b'9') && last >> 4 & 1 == 1) || (matches!(src[q], b'0'..=b'9' | b'_') && last >> 6 & 1 == 1) || last >> 5 & 1 == 1 {
-                now |= 1 << 6;
-            }
+        } else if q < n && matches!(src[q], b'F' | b'f') {
             // Term 7: a byte.
-            if matches!(src[q], b'F' | b'f') && last & 0b1001001 != 0 {
-                now |= 1 << 7;
-            }
+            q += 1;
+            last = 1 << 7;
+        } else {
+            last = 1 << 3;
         }
         end_last = last;
         end_seen = seen;
@@ -5137,32 +5139,19 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     // `fill(as_dot & text("<"), ((~as_dot | text("?")) | text("<")) | (gt & prev(gt)))`: at the byte before the token.
                     let fs_13 = fill_13 && fs_12;
                     let l = {
-        // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).
+        // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
+        // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
         let mut q = s;
-        let mut last = 0u32;
+        let last: u32;
         let mut seen = 0u32;
         let mut fills = 0u32;
-        // The first byte: no term holds there, as its row's start tells it; the run is read from the byte after
-        // (`run_last`'s).
+        // No term holds at the first byte, as its row's start tells it: the run is read from the byte after.
         q += 1;
-        let mut now = 0b1u32;
-        while now != 0 {
-            last = now;
-            // `hexd`'s run: term 1 alone holds over it (the lean lexer's `class_end`).
-            q = if now == 1 << 1 && matches!(src[q], b'0'..=b'9' | b'A'..=b'F' | b'_' | b'a'..=b'f') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_hexd(src, n, p) })).unwrap_or(n)
-            } else {
-                q + 1
-            };
-            if q >= n {
-                break;
-            }
-            now = 0;
-            // Term 1: a run of `hexd`.
-            if (matches!(src[q], b'0'..=b'9' | b'A'..=b'F' | b'_' | b'a'..=b'f') && last >> 1 & 1 == 1) || last >> 0 & 1 == 1 {
-                now |= 1 << 1;
-            }
-        }
+        // Term 0.
+        q += 1;
+        // Term 1: a run of `hexd`.
+        q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_hexd(src, n, p) })).unwrap_or(n);
+        last = 1 << 1;
         end_last = last;
         end_seen = seen;
         end_fills = fills;
@@ -5211,32 +5200,19 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     // `fill(as_dot & text("<"), ((~as_dot | text("?")) | text("<")) | (gt & prev(gt)))`: at the byte before the token.
                     let fs_13 = fill_13 && fs_12;
                     let l = {
-        // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).
+        // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
+        // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
         let mut q = s;
-        let mut last = 0u32;
+        let last: u32;
         let mut seen = 0u32;
         let mut fills = 0u32;
-        // The first byte: no term holds there, as its row's start tells it; the run is read from the byte after
-        // (`run_last`'s).
+        // No term holds at the first byte, as its row's start tells it: the run is read from the byte after.
         q += 1;
-        let mut now = 0b1u32;
-        while now != 0 {
-            last = now;
-            // `bind`'s run: term 1 alone holds over it (the lean lexer's `class_end`).
-            q = if now == 1 << 1 && matches!(src[q], b'0' | b'1' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_bind(src, n, p) })).unwrap_or(n)
-            } else {
-                q + 1
-            };
-            if q >= n {
-                break;
-            }
-            now = 0;
-            // Term 1: a run of `bind`.
-            if (matches!(src[q], b'0' | b'1' | b'_') && last >> 1 & 1 == 1) || last >> 0 & 1 == 1 {
-                now |= 1 << 1;
-            }
-        }
+        // Term 0.
+        q += 1;
+        // Term 1: a run of `bind`.
+        q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_bind(src, n, p) })).unwrap_or(n);
+        last = 1 << 1;
         end_last = last;
         end_seen = seen;
         end_fills = fills;
@@ -9005,73 +8981,95 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     // `fill(as_dot & text("<"), ((~as_dot | text("?")) | text("<")) | (gt & prev(gt)))`: at the byte before the token.
                     let fs_13 = fill_13 && fs_12;
                     let l = {
-        // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).
+        // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
+        // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
         let mut q = s;
-        let mut last = 0u32;
+        let last: u32;
         let mut seen = 0u32;
         let mut fills = 0u32;
         fills |= 1 << 0;
-        // The first byte: the terms that follow none, as its row's start tells them.
-        let mut now = 0b1u32;
-        while now != 0 {
-            if q > s && matches!(src[q], b'+' | b'-') {
-                seen |= 1 << 0;
-            }
-            if q > s && src[q] == b'.' {
-                seen |= 1 << 1;
-            }
-            if q > s && matches!(src[q], b'+' | b'-' | b'.') {
-                fills &= !(1 << 0);
-            }
-            last = now;
-            // `decd`'s run: term 0 alone holds over it (the lean lexer's `class_end`).
-            // `decd`'s run: term 3 alone holds over it (the lean lexer's `class_end`).
-            // `decd`'s run: term 6 alone holds over it (the lean lexer's `class_end`).
-            q = if now == 1 << 0 && matches!(src[q], b'0'..=b'9' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n)
-            } else if now == 1 << 3 && matches!(src[q], b'0'..=b'9' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n)
-            } else if now == 1 << 6 && matches!(src[q], b'0'..=b'9' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n)
-            } else {
-                q + 1
-            };
-            if q >= n {
-                break;
-            }
-            now = 0;
-            // Term 0: a run of `decd`.
-            if matches!(src[q], b'0'..=b'9' | b'_') && last >> 0 & 1 == 1 {
-                now |= 1 << 0;
-            }
+        // Term 0: a run of `decd`.
+        q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+        if q < n && src[q] == b'.' && q + 1 < n && matches!(src[q + 1], b'0'..=b'9') {
             // Term 1: a byte.
-            if src[q] == b'.' && last >> 0 & 1 == 1 && q + 1 < n && matches!(src[q + 1], b'0'..=b'9') {
-                now |= 1 << 1;
-            }
-            // Term 2: a byte.
-            if src[q] == b'.' && last >> 5 & 1 == 1 && q + 1 < n && matches!(src[q + 1], b'0'..=b'9') {
-                now |= 1 << 2;
-            }
+            seen |= 1 << 1;
+            fills &= !(1 << 0);
+            q += 1;
             // Term 3: a run of `decd`.
-            if last & 0b110 != 0 || (matches!(src[q], b'0'..=b'9' | b'_') && last >> 3 & 1 == 1) {
-                now |= 1 << 3;
+            q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+            if q < n && matches!(src[q], b'E' | b'e') && ((q + 1 < n && matches!(src[q + 1], b'0'..=b'9')) || (q + 1 < n && matches!(src[q + 1], b'+' | b'-') && q + 2 < n && matches!(src[q + 2], b'0'..=b'9'))) {
+                // Term 4: a byte.
+                q += 1;
+                if q < n && matches!(src[q], b'+' | b'-') {
+                    // Term 5: a byte.
+                    seen |= 1 << 0;
+                    fills &= !(1 << 0);
+                    q += 1;
+                    // Term 6: a run of `decd`.
+                    q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+                    if q < n && matches!(src[q], b'F' | b'f') {
+                        // Term 7: a byte.
+                        q += 1;
+                        last = 1 << 7;
+                    } else {
+                        last = 1 << 6;
+                    }
+                } else if q < n && matches!(src[q], b'0'..=b'9') {
+                    // Term 6: a run of `decd`.
+                    q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+                    if q < n && matches!(src[q], b'F' | b'f') {
+                        // Term 7: a byte.
+                        q += 1;
+                        last = 1 << 7;
+                    } else {
+                        last = 1 << 6;
+                    }
+                } else {
+                    last = 1 << 4;
+                }
+            } else if q < n && matches!(src[q], b'F' | b'f') {
+                // Term 7: a byte.
+                q += 1;
+                last = 1 << 7;
+            } else {
+                last = 1 << 3;
             }
+        } else if q < n && matches!(src[q], b'E' | b'e') && ((q + 1 < n && matches!(src[q + 1], b'0'..=b'9')) || (q + 1 < n && matches!(src[q + 1], b'+' | b'-') && q + 2 < n && matches!(src[q + 2], b'0'..=b'9'))) {
             // Term 4: a byte.
-            if matches!(src[q], b'E' | b'e') && last & 0b1001 != 0 && ((q + 1 < n && matches!(src[q + 1], b'0'..=b'9')) || (q + 1 < n && matches!(src[q + 1], b'+' | b'-') && q + 2 < n && matches!(src[q + 2], b'0'..=b'9'))) {
-                now |= 1 << 4;
+            q += 1;
+            if q < n && matches!(src[q], b'+' | b'-') {
+                // Term 5: a byte.
+                seen |= 1 << 0;
+                fills &= !(1 << 0);
+                q += 1;
+                // Term 6: a run of `decd`.
+                q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+                if q < n && matches!(src[q], b'F' | b'f') {
+                    // Term 7: a byte.
+                    q += 1;
+                    last = 1 << 7;
+                } else {
+                    last = 1 << 6;
+                }
+            } else if q < n && matches!(src[q], b'0'..=b'9') {
+                // Term 6: a run of `decd`.
+                q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+                if q < n && matches!(src[q], b'F' | b'f') {
+                    // Term 7: a byte.
+                    q += 1;
+                    last = 1 << 7;
+                } else {
+                    last = 1 << 6;
+                }
+            } else {
+                last = 1 << 4;
             }
-            // Term 5: a byte.
-            if matches!(src[q], b'+' | b'-') && last >> 4 & 1 == 1 {
-                now |= 1 << 5;
-            }
-            // Term 6: a run of `decd`.
-            if (matches!(src[q], b'0'..=b'9') && last >> 4 & 1 == 1) || (matches!(src[q], b'0'..=b'9' | b'_') && last >> 6 & 1 == 1) || last >> 5 & 1 == 1 {
-                now |= 1 << 6;
-            }
+        } else if q < n && matches!(src[q], b'F' | b'f') {
             // Term 7: a byte.
-            if matches!(src[q], b'F' | b'f') && last & 0b1001001 != 0 {
-                now |= 1 << 7;
-            }
+            q += 1;
+            last = 1 << 7;
+        } else {
+            last = 1 << 0;
         }
         end_last = last;
         end_seen = seen;
@@ -9081,7 +9079,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     // Not proved: a test build checks it against the rule over the file.
                     
                     let l = l.max(s);
-                    if { let x = end_last & 0b11111110 != 0;  x } {
+                    if { let x = end_last & 0b11111010 != 0;  x } {
                         hits |= 1 << 9;
                     }
                     // `assume … at ends t_brace`, not proved: a test build checks it.
@@ -9124,72 +9122,52 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     // `fill(as_dot & text("<"), ((~as_dot | text("?")) | text("<")) | (gt & prev(gt)))`: at the byte before the token.
                     let fs_13 = fill_13 && fs_12;
                     let l = {
-        // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).
+        // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
+        // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
         let mut q = s;
-        let mut last = 0u32;
+        let last: u32;
         let mut seen = 0u32;
         let mut fills = 0u32;
-        // The first byte: the terms that follow none, as its row's start tells them.
-        let mut now = 0b100u32;
-        while now != 0 {
-            if q > s && matches!(src[q], b'+' | b'-') {
-                seen |= 1 << 0;
-            }
-            if q > s && src[q] == b'.' {
-                seen |= 1 << 1;
-            }
-            if q > s && matches!(src[q], b'+' | b'-' | b'.') {
-                fills &= !(1 << 0);
-            }
-            last = now;
-            // `decd`'s run: term 0 alone holds over it (the lean lexer's `class_end`).
-            // `decd`'s run: term 3 alone holds over it (the lean lexer's `class_end`).
-            // `decd`'s run: term 6 alone holds over it (the lean lexer's `class_end`).
-            q = if now == 1 << 0 && matches!(src[q], b'0'..=b'9' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n)
-            } else if now == 1 << 3 && matches!(src[q], b'0'..=b'9' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n)
-            } else if now == 1 << 6 && matches!(src[q], b'0'..=b'9' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n)
-            } else {
-                q + 1
-            };
-            if q >= n {
-                break;
-            }
-            now = 0;
-            // Term 0: a run of `decd`.
-            if matches!(src[q], b'0'..=b'9' | b'_') && last >> 0 & 1 == 1 {
-                now |= 1 << 0;
-            }
-            // Term 1: a byte.
-            if src[q] == b'.' && last >> 0 & 1 == 1 && q + 1 < n && matches!(src[q + 1], b'0'..=b'9') {
-                now |= 1 << 1;
-            }
-            // Term 2: a byte.
-            if src[q] == b'.' && last >> 5 & 1 == 1 && q + 1 < n && matches!(src[q + 1], b'0'..=b'9') {
-                now |= 1 << 2;
-            }
-            // Term 3: a run of `decd`.
-            if last & 0b110 != 0 || (matches!(src[q], b'0'..=b'9' | b'_') && last >> 3 & 1 == 1) {
-                now |= 1 << 3;
-            }
+        // Term 2.
+        q += 1;
+        // Term 3: a run of `decd`.
+        q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+        if q < n && matches!(src[q], b'E' | b'e') && ((q + 1 < n && matches!(src[q + 1], b'0'..=b'9')) || (q + 1 < n && matches!(src[q + 1], b'+' | b'-') && q + 2 < n && matches!(src[q + 2], b'0'..=b'9'))) {
             // Term 4: a byte.
-            if matches!(src[q], b'E' | b'e') && last & 0b1001 != 0 && ((q + 1 < n && matches!(src[q + 1], b'0'..=b'9')) || (q + 1 < n && matches!(src[q + 1], b'+' | b'-') && q + 2 < n && matches!(src[q + 2], b'0'..=b'9'))) {
-                now |= 1 << 4;
+            q += 1;
+            if q < n && matches!(src[q], b'+' | b'-') {
+                // Term 5: a byte.
+                seen |= 1 << 0;
+                fills &= !(1 << 0);
+                q += 1;
+                // Term 6: a run of `decd`.
+                q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+                if q < n && matches!(src[q], b'F' | b'f') {
+                    // Term 7: a byte.
+                    q += 1;
+                    last = 1 << 7;
+                } else {
+                    last = 1 << 6;
+                }
+            } else if q < n && matches!(src[q], b'0'..=b'9') {
+                // Term 6: a run of `decd`.
+                q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_decd(src, n, p) })).unwrap_or(n);
+                if q < n && matches!(src[q], b'F' | b'f') {
+                    // Term 7: a byte.
+                    q += 1;
+                    last = 1 << 7;
+                } else {
+                    last = 1 << 6;
+                }
+            } else {
+                last = 1 << 4;
             }
-            // Term 5: a byte.
-            if matches!(src[q], b'+' | b'-') && last >> 4 & 1 == 1 {
-                now |= 1 << 5;
-            }
-            // Term 6: a run of `decd`.
-            if (matches!(src[q], b'0'..=b'9') && last >> 4 & 1 == 1) || (matches!(src[q], b'0'..=b'9' | b'_') && last >> 6 & 1 == 1) || last >> 5 & 1 == 1 {
-                now |= 1 << 6;
-            }
+        } else if q < n && matches!(src[q], b'F' | b'f') {
             // Term 7: a byte.
-            if matches!(src[q], b'F' | b'f') && last & 0b1001001 != 0 {
-                now |= 1 << 7;
-            }
+            q += 1;
+            last = 1 << 7;
+        } else {
+            last = 1 << 3;
         }
         end_last = last;
         end_seen = seen;
@@ -9239,32 +9217,19 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     // `fill(as_dot & text("<"), ((~as_dot | text("?")) | text("<")) | (gt & prev(gt)))`: at the byte before the token.
                     let fs_13 = fill_13 && fs_12;
                     let l = {
-        // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).
+        // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
+        // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
         let mut q = s;
-        let mut last = 0u32;
+        let last: u32;
         let mut seen = 0u32;
         let mut fills = 0u32;
-        // The first byte: no term holds there, as its row's start tells it; the run is read from the byte after
-        // (`run_last`'s).
+        // No term holds at the first byte, as its row's start tells it: the run is read from the byte after.
         q += 1;
-        let mut now = 0b1u32;
-        while now != 0 {
-            last = now;
-            // `hexd`'s run: term 1 alone holds over it (the lean lexer's `class_end`).
-            q = if now == 1 << 1 && matches!(src[q], b'0'..=b'9' | b'A'..=b'F' | b'_' | b'a'..=b'f') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_hexd(src, n, p) })).unwrap_or(n)
-            } else {
-                q + 1
-            };
-            if q >= n {
-                break;
-            }
-            now = 0;
-            // Term 1: a run of `hexd`.
-            if (matches!(src[q], b'0'..=b'9' | b'A'..=b'F' | b'_' | b'a'..=b'f') && last >> 1 & 1 == 1) || last >> 0 & 1 == 1 {
-                now |= 1 << 1;
-            }
-        }
+        // Term 0.
+        q += 1;
+        // Term 1: a run of `hexd`.
+        q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_hexd(src, n, p) })).unwrap_or(n);
+        last = 1 << 1;
         end_last = last;
         end_seen = seen;
         end_fills = fills;
@@ -9308,32 +9273,19 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     // `fill(as_dot & text("<"), ((~as_dot | text("?")) | text("<")) | (gt & prev(gt)))`: at the byte before the token.
                     let fs_13 = fill_13 && fs_12;
                     let l = {
-        // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).
+        // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:
+        // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).
         let mut q = s;
-        let mut last = 0u32;
+        let last: u32;
         let mut seen = 0u32;
         let mut fills = 0u32;
-        // The first byte: no term holds there, as its row's start tells it; the run is read from the byte after
-        // (`run_last`'s).
+        // No term holds at the first byte, as its row's start tells it: the run is read from the byte after.
         q += 1;
-        let mut now = 0b1u32;
-        while now != 0 {
-            last = now;
-            // `bind`'s run: term 1 alone holds over it (the lean lexer's `class_end`).
-            q = if now == 1 << 1 && matches!(src[q], b'0' | b'1' | b'_') {
-                s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_bind(src, n, p) })).unwrap_or(n)
-            } else {
-                q + 1
-            };
-            if q >= n {
-                break;
-            }
-            now = 0;
-            // Term 1: a run of `bind`.
-            if (matches!(src[q], b'0' | b'1' | b'_') && last >> 1 & 1 == 1) || last >> 0 & 1 == 1 {
-                now |= 1 << 1;
-            }
-        }
+        // Term 0.
+        q += 1;
+        // Term 1: a run of `bind`.
+        q = s1_past(src, &mut st1, &mut s1, wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| unsafe { cls_bind(src, n, p) })).unwrap_or(n);
+        last = 1 << 1;
         end_last = last;
         end_seen = seen;
         end_fills = fills;

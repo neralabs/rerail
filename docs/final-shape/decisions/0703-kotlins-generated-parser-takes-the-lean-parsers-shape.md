@@ -488,6 +488,28 @@ them.
    the count, as before. The run's other notes (a sign, a `.`, for the `as` type's fills) are of bytes, not of its
    terms, and stay.
 
+49. **A run whose terms are a chain is read as the lean lexer reads a number: each term in turn**: the run was a loop
+   over a set of terms, each tested at each byte against those at the byte before (`now`, `last`). Where one term
+   holds at its first byte (or, none there, at the byte after), every term after the first follows given terms (none
+   may follow any), the terms that may follow each start at bytes apart, and none follows one after it but itself,
+   the run is written as the chain it is (`straight_run`): a term's run of its class jumped once (`class_end`), where
+   its bytes are all of the class and none after the run goes on with it, else a byte read (`q += 1`); then the term
+   its next byte starts, tested as that term reads the term before (`\0lastK` decided), in an `if` and `else if`, or
+   none, and the run ends there (`last = 1 << K`). A term the facts decide follows with no test. Each term's notes are
+   its own (`term_notes`): a note of a class its bytes are all of is set, one they are none of is gone, the others
+   are tested. So Kotlin's decimal number is its digits, then a `.` and digits, an `e`, a sign and digits, and an
+   `f`, each where its byte comes; a hex number is its `0`, its `x` and its digits.
+   - A union of which one side alone agrees with the facts gathered is that side's facts (`facts_of`): `e_at`'s
+     `next(digit) | next(sign) & next(digit, 2)` after its sign is a digit after the sign. So a `.` after the
+     exponent's sign (term 2 after term 5, step 48) follows no term, and the terms are a chain.
+   - A test build checks the run's end against the rule (`run_last`), its terms against the counts, and its fills
+     against their masks, as before.
+
+   What stays unlike lean's `number`: a term two terms may follow is written after each (the exponent after the
+   digits and after the fraction, as lean calls `exponent` from both); an `e` neither a sign nor a digit follows
+   still ends a run (`last = 1 << 4`), which its own test rules out; and the notes of a sign and a `.` for the `as`
+   type's fills.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

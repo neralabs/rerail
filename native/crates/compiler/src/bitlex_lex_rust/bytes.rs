@@ -54,6 +54,8 @@ pub(super) struct Bytes<'a> {
     fwd_seen: Vec<(String, Vec<Expr>)>,
     /// Each run's fills kept as it reads (`run_fill`): `X`, `E` and the fill's value at the run's first byte.
     fwd_fills: Vec<Vec<(String, String, String)>>,
+    /// Of each such fill, its stop's class where it is one (a note at a term of the run's chain, `seen_tests`).
+    fwd_fill_sets: Vec<Vec<Option<[bool; 256]>>>,
     /// Each run's terms (`forward_run`'s), by its marker's number.
     fwd_terms: Vec<Vec<Expr>>,
     /// Each run's terms as a graph, by its marker's number: the terms at its first byte (or the byte after), and of
@@ -128,7 +130,7 @@ impl<'a> Bytes<'a> {
                 _ => {}
             }
         }
-        Bytes { classes, defs, locals, written: Vec::new(), cls: Vec::new(), code: String::new(), block: Vec::new(), class_code, in_region: false, pairs: Vec::new(), escapes: HashMap::new(), escape_bytes: HashMap::new(), rare: None, lean: false, fence: false, named: Default::default(), scalar: Default::default(), row_firsts: HashMap::new(), row: None, row_start: HashMap::new(), kind_assumed, run_row: None, partial: false, failed: Default::default(), wmemo: HashMap::new(), amemo: Default::default(), code_fn: false, tag: "", fwd: None, fwd_stops: Vec::new(), found: None, found_close: None, fwd_used: false, fwd_seen: Vec::new(), fwd_fills: Vec::new(), fwd_terms: Vec::new(), fwd_graph: Vec::new(), fwd_id: None, fwd_jumps: Vec::new() }
+        Bytes { classes, defs, locals, written: Vec::new(), cls: Vec::new(), code: String::new(), block: Vec::new(), class_code, in_region: false, pairs: Vec::new(), escapes: HashMap::new(), escape_bytes: HashMap::new(), rare: None, lean: false, fence: false, named: Default::default(), scalar: Default::default(), row_firsts: HashMap::new(), row: None, row_start: HashMap::new(), kind_assumed, run_row: None, partial: false, failed: Default::default(), wmemo: HashMap::new(), amemo: Default::default(), code_fn: false, tag: "", fwd: None, fwd_stops: Vec::new(), found: None, found_close: None, fwd_used: false, fwd_seen: Vec::new(), fwd_fills: Vec::new(), fwd_fill_sets: Vec::new(), fwd_terms: Vec::new(), fwd_graph: Vec::new(), fwd_id: None, fwd_jumps: Vec::new() }
     }
 
     /// `code` with each read of the masks it has (`locals`) in the windows' form, no block's words (decision 0703): a
@@ -619,6 +621,24 @@ impl<'a> Bytes<'a> {
                     out.bytes.push((d, b.map(|c| !c)));
                 }
                 out.at.push((d, x, false));
+            }
+            // A union of which one side alone may hold with what is known (`e_at`'s `next(digit) | next(sign) &
+            // next(digit, 2)` after its sign): that side's facts.
+            Expr::Or(a, b) => {
+                let fits = |x: &Expr| {
+                    let mut f = out.clone();
+                    self.facts_of(x, d, &mut f, depth + 1);
+                    !f.contradicts()
+                };
+                let (fa, fb) = (fits(a), fits(b));
+                if fa != fb {
+                    self.facts_of(if fa { a } else { b }, d, out, depth + 1);
+                } else {
+                    let own = self.own_bytes(e, 0);
+                    if !own.iter().all(|&c| c) {
+                        out.bytes.push((d, own));
+                    }
+                }
             }
             // A fill or another test: the bytes it may hold at.
             _ => {
@@ -1635,6 +1655,11 @@ impl<'a> Bytes<'a> {
         }
         let first_terms = at_first.iter().flatten().fold(0u32, |m, x| m | 1 << x.0);
         let mut graph: Vec<(u32, bool)> = vec![(0, false); parts.len()];
+        // Each term's test after the first byte, its comment and its jump over its class's run, for the run read as a
+        // chain (`straight_run`).
+        let mut term_all: Vec<Option<Expr>> = vec![None; parts.len()];
+        let mut term_why: Vec<String> = vec![String::new(); parts.len()];
+        let mut term_jump: Vec<Option<(String, String, [bool; 256])>> = vec![None; parts.len()];
         let now_of = |at: &[(usize, Option<String>)], pad: &str, decl: bool| -> String {
             let bits = at.iter().filter(|x| x.1.is_none()).fold(0u32, |m, x| m | 1 << x.0);
             let mut out = if decl { format!("{pad}let mut now = {bits:#b}u32;\n") } else { format!("{pad}now = {bits:#b};\n") };
@@ -1680,6 +1705,7 @@ impl<'a> Bytes<'a> {
                 continue;
             }
             graph[k] = term_preds(&all);
+            term_all[k] = Some(all.clone());
             let test = self.lean_at(&all, true).ok()?;
             let why = match stop {
                 Some(Expr::Not(c)) if let Expr::Name(cn) = &**c => format!(": a run of `{cn}`"),
@@ -1687,6 +1713,7 @@ impl<'a> Bytes<'a> {
                 None => ": a byte".to_owned(),
             };
             let _ = write!(tests, "            // Term {k}{why}.\n            if {test} {{\n                now |= 1 << {k};\n            }}\n");
+            term_why[k] = why.clone();
             // A fill whose stop is a class's complement, where no other term starts in the class's run.
             if let Some(Expr::Not(c)) = stop
                 && let Expr::Name(cn) = &**c
@@ -1700,6 +1727,7 @@ impl<'a> Bytes<'a> {
                     let here = class_test("q", &set);
                     let _ = write!(jump_why, "            // `{cn}`'s run: term {k} alone holds over it (the lean lexer's `class_end`).\n");
                     let _ = write!(jumps, "if now == 1 << {k} && {here} {{\n                wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| {cls}).unwrap_or(n)\n            }} else ");
+                    term_jump[k] = Some((here.clone(), cls.clone(), set));
                 }
             }
         }
@@ -1707,8 +1735,9 @@ impl<'a> Bytes<'a> {
         self.fwd_id = Some(self.fwd_seen.len());
         self.fwd_seen.push((s0.to_owned(), Vec::new()));
         self.fwd_fills.push(Vec::new());
+        self.fwd_fill_sets.push(Vec::new());
         self.fwd_terms.push(full.iter().map(|t| self.norm(t, 0)).collect());
-        self.fwd_graph.push((first_terms, graph));
+        self.fwd_graph.push((first_terms, graph.clone()));
         self.fwd_jumps = jumped;
         let marker = format!("{SEEN}{}\u{0}\n", self.fwd_seen.len() - 1);
         let pre = format!("{SEEN}pre{}\u{0}\n", self.fwd_seen.len() - 1);
@@ -1720,6 +1749,10 @@ impl<'a> Bytes<'a> {
             })
             .collect();
         self.fwd_used = true;
+        let id = self.fwd_seen.len() - 1;
+        if let Some(code) = self.straight_run(id, s0, &at_first, after_in, &graph, &term_all, &term_why, &term_jump, &pre) {
+            return Some(code);
+        }
         let step = if jumps.is_empty() { "            q += 1;\n".to_owned() } else { format!("{jump_why}            q = {jumps}{{\n                q + 1\n            }};\n") };
         Some(format!("{{\n        // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).\n        let mut q = {s0};\n        let mut last = 0u32;\n        let mut seen = 0u32;\n        let mut fills = 0u32;\n{pre}{firsts}        while now != 0 {{\n{marker}            last = now;\n{step}            if q >= n {{\n                break;\n            }}\n            now = 0;\n{tests}        }}\n        end_last = last;\n        end_seen = seen;\n        end_fills = fills;\n        q.saturating_sub(1)\n    }}"))
     }
@@ -1767,6 +1800,7 @@ impl<'a> Bytes<'a> {
                 {
                     let k = self.fwd_fills[id].len();
                     self.fwd_fills[id].push((xt, et, args[2].clone()));
+                    self.fwd_fill_sets[id].push(eb);
                     return Ok(Some(format!("(end_fills >> {k} & 1 == 1)")));
                 }
             }
@@ -2152,9 +2186,122 @@ impl<'a> Bytes<'a> {
                     let _ = write!(notes, "            if q > {s0} {{\n                if {xt} {{\n                    fills |= 1 << {k};\n                }} else if {et} {{\n                    fills &= !(1 << {k});\n                }}\n            }}\n");
                 }
             }
+            // A term's own notes where the run is read as a chain (`straight_run`): its marker names the term, the one
+            // before it (32 at the first byte), whether it is at the first byte, and the indent.
+            let node = format!("{SEEN}{id}\u{0}");
+            let mut from = 0;
+            while let Some(found) = t[from..].find(&node) {
+                let at = from + found;
+                let rest = &t[at + node.len()..];
+                let fields: Vec<&str> = rest.splitn(5, '\u{0}').collect();
+                let parsed = (fields.len() == 5 && fields[4].starts_with('\n'))
+                    .then(|| Some((fields[0].parse::<usize>().ok()?, fields[1].parse::<usize>().ok()?, fields[2] == "1", fields[3].parse::<usize>().ok()?)))
+                    .flatten();
+                let Some((k, before, first, indent)) = parsed else {
+                    from = at + node.len();
+                    continue;
+                };
+                let len = node.len() + fields[..4].iter().map(|f| f.len() + 1).sum::<usize>() + 1;
+                let notes = self.term_notes(id, es, k, before, first, &" ".repeat(indent), &run);
+                t.replace_range(at..at + len, &notes);
+                from = at + notes.len();
+            }
             t = t.replace(&marker, &notes).replace(&format!("{SEEN}pre{id}\u{0}\n"), &pre);
         }
         t
+    }
+
+    /// The notes of run `id` at a byte where its term `k` holds, after term `before` (`straight_run`): a note of a
+    /// class its bytes are all of is set, one they are none of is not, else tested; at the first byte only the run's
+    /// terms' (`ever_in`), as the loop's `q > s` asks.
+    #[allow(clippy::too_many_arguments)]
+    fn term_notes(&self, id: usize, es: &[Expr], k: usize, before: usize, first: bool, pad: &str, run: &[bool; 256]) -> String {
+        let own = self.fwd_terms.get(id).and_then(|t| t.get(k)).map_or([true; 256], |t| self.own_bytes(t, 0));
+        // Whether the term's bytes are all of `b` (`Some(true)`), none (`Some(false)`), or some.
+        let of = |b: &[bool; 256]| -> Option<bool> {
+            if (0..256).all(|c| !own[c] || b[c]) {
+                Some(true)
+            } else if (0..256).all(|c| !(own[c] && b[c])) {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        let mut out = String::new();
+        let set = |out: &mut String, test: Option<String>, what: &str| {
+            match test {
+                None => {
+                    let _ = writeln!(out, "{pad}{what};");
+                }
+                Some(t) => {
+                    let _ = write!(out, "{pad}if {t} {{\n{pad}    {what};\n{pad}}}\n");
+                }
+            }
+        };
+        for (i, e) in es.iter().enumerate().filter(|(i, _)| *i < 32) {
+            if let Expr::Name(t) = e
+                && let Some(bits) = t.strip_prefix("\u{0}terms")
+            {
+                if bits.parse::<u32>().unwrap_or(0) >> k & 1 == 1 {
+                    set(&mut out, None, &format!("seen |= 1 << {i}"));
+                }
+                continue;
+            }
+            if first {
+                continue;
+            }
+            match self.byte_set(e, 0) {
+                Some(b) => match of(&b) {
+                    Some(true) => set(&mut out, None, &format!("seen |= 1 << {i}")),
+                    Some(false) => {}
+                    None => set(&mut out, Some(class_test_in("q", &b, run)), &format!("seen |= 1 << {i}")),
+                },
+                None => {
+                    if let Ok(t) = self.at(e, "q", 0) {
+                        set(&mut out, Some(t), &format!("seen |= 1 << {i}"));
+                    }
+                }
+            }
+        }
+        if first {
+            return out;
+        }
+        // A fill's start reads the terms at the byte before (`last`) and here (`now`): theirs at this term.
+        let lone = |x: &str| -> String {
+            let mut x = x.to_owned();
+            for (w, v) in [("last", before), ("now", k)] {
+                let mut y = String::new();
+                let b = x.as_bytes();
+                let mut i = 0;
+                while i < x.len() {
+                    let word = |j: usize| b.get(j).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
+                    if x[i..].starts_with(w) && !(i > 0 && word(i - 1)) && !word(i + w.len()) {
+                        let _ = write!(y, "(1u32 << {v})");
+                        i += w.len();
+                    } else {
+                        let c = x[i..].chars().next().unwrap_or(' ');
+                        y.push(c);
+                        i += c.len_utf8();
+                    }
+                }
+                x = y;
+            }
+            x
+        };
+        for (i, (xt, et, _)) in self.fwd_fills[id].iter().enumerate().filter(|(i, _)| *i < 32) {
+            let stop = self.fwd_fill_sets.get(id).and_then(|v| v.get(i)).copied().flatten();
+            let clear = format!("fills &= !(1 << {i})");
+            if xt == "false" {
+                match stop.map(|b| of(&b)) {
+                    Some(Some(true)) => set(&mut out, None, &clear),
+                    Some(Some(false)) => {}
+                    _ => set(&mut out, Some(et.clone()), &clear),
+                }
+            } else {
+                let _ = write!(out, "{pad}if {} {{\n{pad}    fills |= 1 << {i};\n{pad}}} else if {et} {{\n{pad}    {clear};\n{pad}}}\n", lone(xt));
+            }
+        }
+        out
     }
 
     /// A fill's note in run `id` (`run_fill`): its start `x` as the terms at the byte before tell it (`in_run_test`),
@@ -2184,6 +2331,129 @@ impl<'a> Bytes<'a> {
             out.push_str("        // The terms a run read forward ended in (`forward_run`), at its token's last byte, and those it read after its first.\n        #[allow(unused_assignments)]\n        let mut end_last = 0u32;\n        #[allow(unused_assignments)]\n        let mut end_seen = 0u32;\n        // The fills a run read forward kept as it read (`run_fill`), at its token's last byte.\n        #[allow(unused_assignments)]\n        let mut end_fills = 0u32;\n");
         }
         out
+    }
+
+    /// Run `id` read as the lean lexer reads a number: each term in turn, from the one at its first byte, its class's
+    /// run jumped (`class_end`), then the term after it that its next byte starts, or none, and the run ends there.
+    /// Where one term holds at the first byte (or, none there, at the byte after), no term may follow any (`term_preds`),
+    /// the terms that may follow each start at bytes apart, and none follows one after it but itself: the terms are a
+    /// chain, and at each byte one holds. Each term's notes are its own (`SEEN`'s with the term, `seen_tests`). `None`
+    /// where it is not so, or the chain read out is past 64 terms.
+    #[allow(clippy::too_many_arguments)]
+    fn straight_run(&self, id: usize, s0: &str, at_first: &[Vec<(usize, Option<String>)>], after_in: bool, graph: &[(u32, bool)], term_all: &[Option<Expr>], term_why: &[String], term_jump: &[Option<(String, String, [bool; 256])>], pre: &str) -> Option<String> {
+        let n = graph.len();
+        if n >= 32 || graph.iter().any(|g| g.1) {
+            return None;
+        }
+        let (k0, skip) = match (at_first[0].as_slice(), at_first[1].as_slice()) {
+            ([(k, None)], _) => (*k, false),
+            ([], [(k, None)]) if after_in => (*k, true),
+            _ => return None,
+        };
+        let own: Vec<[bool; 256]> = self.fwd_terms.get(id)?.iter().take(n).map(|t| self.own_bytes(t, 0)).collect();
+        // Term `k`'s test where term `j` held at the byte before.
+        let after = |k: usize, j: usize| -> Option<Option<Test>> {
+            fn at_last(e: &Expr, j: usize) -> Expr {
+                match e {
+                    Expr::Name(x) if let Some(i) = x.strip_prefix("\u{0}last").and_then(|i| i.parse::<usize>().ok()) => {
+                        if i == j { Expr::Not(Box::new(Expr::Empty)) } else { Expr::Empty }
+                    }
+                    Expr::Not(a) => Expr::Not(Box::new(at_last(a, j))),
+                    Expr::And(a, b) => Expr::And(Box::new(at_last(a, j)), Box::new(at_last(b, j))),
+                    Expr::Or(a, b) => Expr::Or(Box::new(at_last(a, j)), Box::new(at_last(b, j))),
+                    Expr::Xor(a, b) => Expr::Xor(Box::new(at_last(a, j)), Box::new(at_last(b, j))),
+                    e => e.clone(),
+                }
+            }
+            let Some(all) = &term_all[k] else { return Some(None) };
+            let g = super::simplify_all(at_last(all, j));
+            if matches!(g, Expr::Empty) {
+                return Some(None);
+            }
+            // One the facts decide: no test.
+            if matches!(&g, Expr::Not(x) if matches!(**x, Expr::Empty)) {
+                return Some(Some(Test { code: "true".to_owned(), bytes: None }));
+            }
+            Some(Some(Test { code: self.lean_at(&g, true).ok()?, bytes: self.byte_set(&g, 0) }))
+        };
+        let succ = |j: usize| -> Vec<usize> { (0..n).filter(|&k| graph[k].0 >> j & 1 == 1 && term_all[k].is_some()).collect() };
+        // The terms after each are of bytes apart.
+        for j in 0..n {
+            let s = succ(j);
+            for (x, &a) in s.iter().enumerate() {
+                for &b in &s[x + 1..] {
+                    if (0..256).any(|c| own[a][c] && own[b][c]) {
+                        return None;
+                    }
+                }
+            }
+        }
+        /// A term's test after another: its code, and the bytes it holds of where it is a test of the byte alone.
+        struct Test {
+            code: String,
+            bytes: Option<[bool; 256]>,
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn write(me: &Bytes, id: usize, k: usize, before: usize, first: bool, pad: &str, nodes: &mut usize, succ: &dyn Fn(usize) -> Vec<usize>, after: &dyn Fn(usize, usize) -> Option<Option<Test>>, why: &[String], jump: &[Option<(String, String, [bool; 256])>], own: &[[bool; 256]], path: &mut Vec<usize>) -> Option<String> {
+            *nodes += 1;
+            if *nodes > 64 || path.contains(&k) {
+                return None;
+            }
+            path.push(k);
+            let mut out = format!("{pad}// Term {k}{}.\n{SEEN}{id}\u{0}{k}\u{0}{before}\u{0}{}\u{0}{}\u{0}\n", why[k], u8::from(first), pad.len());
+            let next: Vec<usize> = succ(k);
+            let within = |a: &[bool; 256], b: &[bool; 256]| (0..256).all(|c| !a[c] || b[c]);
+            let more = if next.contains(&k) { after(k, k)? } else { None };
+            match &jump[k] {
+                // The term's bytes all of the class, and none after its run may go on with it: its run is the class's,
+                // jumped once, as the lean lexer's `class_end`.
+                Some((_, cls, set)) if within(&own[k], set) && more.as_ref().is_none_or(|m| m.bytes.is_some_and(|b| within(&b, set))) => {
+                    let _ = writeln!(out, "{pad}q = wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| {cls}).unwrap_or(n);");
+                }
+                j => {
+                    let step = match j {
+                        Some((here, cls, _)) => format!("if {here} {{\n{pad}    wfirst_clear(n, q + 1, n, |p: isize, esc: &mut u64| {cls}).unwrap_or(n)\n{pad}}} else {{\n{pad}    q + 1\n{pad}}}"),
+                        None => "q + 1".to_owned(),
+                    };
+                    match &more {
+                        Some(m) => {
+                            let _ = write!(out, "{pad}loop {{\n{pad}    q = {};\n{pad}    if !(q < n && {}) {{\n{pad}        break;\n{pad}    }}\n{SEEN}{id}\u{0}{k}\u{0}{k}\u{0}0\u{0}{}\u{0}\n{pad}}}\n", step.replace('\n', "\n    "), m.code, pad.len() + 4);
+                        }
+                        None if step == "q + 1" => {
+                            let _ = writeln!(out, "{pad}q += 1;");
+                        }
+                        None => {
+                            let _ = writeln!(out, "{pad}q = {step};");
+                        }
+                    }
+                }
+            }
+            let mut arms = Vec::new();
+            for t in next.into_iter().filter(|&t| t != k) {
+                let Some(test) = after(t, k)? else { continue };
+                // One that always follows (the facts decide its test, and place its byte in the file): read on, with
+                // no test.
+                if test.code == "true" {
+                    let inner = write(me, id, t, k, false, pad, nodes, succ, after, why, jump, own, path)?;
+                    path.pop();
+                    out.push_str(&inner);
+                    return Some(out);
+                }
+                let inner = write(me, id, t, k, false, &format!("{pad}    "), nodes, succ, after, why, jump, own, path)?;
+                arms.push(format!("if q < n && {} {{\n{inner}{pad}}}", test.code));
+            }
+            path.pop();
+            if arms.is_empty() {
+                let _ = write!(out, "{pad}last = 1 << {k};\n");
+            } else {
+                let _ = write!(out, "{pad}{} else {{\n{pad}    last = 1 << {k};\n{pad}}}\n", arms.join(" else "));
+            }
+            Some(out)
+        }
+        let mut nodes = 0;
+        let body = write(self, id, k0, 32, !skip, "        ", &mut nodes, &succ, &after, term_why, term_jump, &own, &mut Vec::new())?;
+        let first = if skip { "        // No term holds at the first byte, as its row's start tells it: the run is read from the byte after.\n        q += 1;\n" } else { "" };
+        Some(format!("{{\n        // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:\n        // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).\n        let mut q = {s0};\n        let last: u32;\n        let mut seen = 0u32;\n        let mut fills = 0u32;\n{pre}{first}{body}        end_last = last;\n        end_seen = seen;\n        end_fills = fills;\n        q.saturating_sub(1)\n    }}"))
     }
 
     /// Of run `id`, the terms after a term of `terms` (`B`, those reachable from one), where whether the run read one is
@@ -3953,10 +4223,22 @@ struct OneByte {
 
 /// What an expression known to hold states (`Bytes::facts_of`): its factors at their offsets, each whether it holds,
 /// and the bytes at offsets.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Facts {
     at: Vec<(i64, Expr, bool)>,
     bytes: Vec<(i64, [bool; 256])>,
     /// The offsets where a term of the run holds: its token's bytes, where its kind's assumptions hold.
     tok: Vec<i64>,
+}
+
+impl Facts {
+    /// Whether they cannot all hold: an offset no byte may be, or a test that both holds and does not there.
+    fn contradicts(&self) -> bool {
+        let mut at: HashMap<i64, [bool; 256]> = HashMap::new();
+        for (d, b) in &self.bytes {
+            let x = at.entry(*d).or_insert([true; 256]);
+            *x = std::array::from_fn(|c| x[c] && b[c]);
+        }
+        at.values().any(|x| x.iter().all(|&c| !c)) || self.at.iter().any(|(d, e, h)| self.at.iter().any(|(d2, e2, h2)| d == d2 && e == e2 && h != h2))
+    }
 }
