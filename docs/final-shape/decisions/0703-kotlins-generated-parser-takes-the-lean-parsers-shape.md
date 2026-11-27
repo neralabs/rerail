@@ -437,6 +437,21 @@ them.
    at a hex or binary row's first byte with `num_start` written out, as before) and their windows. The generated
    tier 1 has 42 KB more product code (646 KB against 604 KB) and 7 KB more checks.
 
+46. **A `0x` or `0b` with no digit of its own is a decimal number and a name, as the lean lexer's `number` reads it**:
+   lean takes the hex path only where `digits(s + 2, &HEX)` finds a digit, and `HEX` has no `_`; else the `0` is a
+   decimal number and the `x…` a name after it, which its parser refuses. The grammar's `hex_at` and `bin_at` now
+   ask for that digit (`next(hex_digit, 2)`, `next(bin_digit, 2)`), and so do their `at starts` assumptions and
+   `int_at`'s. The escape "a `0x` or `0b` with no digit" is gone, with every reader of it: the test over the integer
+   and real tokens' bytes, the one at a hex or binary row's first byte, and their windows. `0xg`, `0x` and `0b2`
+   are refused by the integer's suffix rule, as `1x` is. The masks read `0x_1` and `0b_1` as hex and binary
+   numbers (`hexd` and `bind` hold `_`), where lean reads `0` and a name: both are refused now
+   (`tests::a_0x_with_no_digit_is_a_decimal_number`, which replaces `the_0x_escape_is_the_interpreters`).
+
+   Against the merge before it (c4feb4d921), tier 1's product code is 12 KB less (494 KB against 507 KB, comments and
+   test-build code left out) and its checks 6 KB less. The windows that read an exponent's `e` are 24 KB, against 33
+   KB before and 21 KB at step 44: the rest of step 45's cost is the escapes after a number, which read `num_start`
+   through `int_last`, `n_last` and `number`.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, the run's note since step 45). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

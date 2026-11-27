@@ -76,13 +76,18 @@ fn the_template_spans_are_the_interpreters() {
     ]);
 }
 
-/// "A `0x` or `0b` with no digit", tested at a number's first byte and, where a `0` may start a
-/// number inside one (`1e+0x`), over its bytes after (decision 0587). There the `x` is also a name
-/// touching a number, refused either way.
+/// A `0x` or `0b` with no digit of its own after it starts no hex or binary number, as the lean lexer's `number`
+/// reads it: the `0` is a decimal number and the `x` or `b` a name touching it, which the integer's suffix rule
+/// refuses, as the lean parser does. A `_` is no first digit (`0x_1`).
 #[test]
-fn the_0x_escape_is_the_interpreters() {
-    refused(&["val a = 0x\n", "val a = 0xg\n", "val a = 0b\n", "val a = 0b2\n", "val a = 1e+0x\n"]);
-    tier1_same(&["val a = 0x", "val a = 0x1F\n", "val a = 0b10\n", "val a = x0x\n", "val a = \"0x\"\n", "val a = 0\nval x = 1\n", "val a = 10x\n"]);
+fn a_0x_with_no_digit_is_a_decimal_number() {
+    let lean_refuses = ["val a = 0x\n", "val a = 0xg\n", "val a = 0b\n", "val a = 0b2\n", "val a = 1e+0x\n", "val a = 0x_1\n", "val a = 0b_1\n"];
+    for text in lean_refuses {
+        assert!(lean_text(text).is_none(), "the lean parser reads {text:?}");
+    }
+    refused(&lean_refuses);
+    same(&["val a = 0x1F\n", "val a = 0b10\n", "val a = 0x1_F\n", "val a = \"0x\"\n", "val a = 0\nval x = 1\n"]);
+    tier1_same(&["val a = 0x", "val a = x0x\n", "val a = 10x\n"]);
 }
 
 /// The masks of a type after `as` the lean parser may split (`as_run`, `as_lt`), as the

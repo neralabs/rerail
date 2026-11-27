@@ -66,6 +66,7 @@ class decd      = '0'..'9' '_'
 class hexd      = '0'..'9' 'a'..'f' 'A'..'F' '_'
 class hex_digit = '0'..'9' 'a'..'f' 'A'..'F'
 class bind      = '0' '1' '_'
+class bin_digit = '0' '1'
 class backslash = '\\'
 class dollar    = '$'
 class lbrace    = '{'
@@ -278,11 +279,13 @@ mask num_start  = w & digit & ~prev(w) & ~prev(dot & ~prev(dot)) & ~prev(sign & 
 # digits, then a fraction (a `.` and digits), an exponent (`e`, a sign, digits) and an `f`,
 # each where it may come. A `.` before a digit starts one too (`.5`), but not after a word or
 # a `.` (`1..2` is a range).
-mask hex_at     = num_start & zero & next(x_letter)
-mask bin_at     = num_start & zero & next(b_letter)
+# A `0x` or `0b` starts a hex or binary number only before a digit of its own, as the lean
+# lexer's `number` asks `digits(s + 2, …)`: else the `0` is a decimal number, and the `x` or `b`
+# a name touching it (`0xg`, `0x_1`), which the integer's suffix rule refuses.
+mask hex_at     = num_start & zero & next(x_letter) & next(hex_digit, 2)
+mask bin_at     = num_start & zero & next(b_letter) & next(bin_digit, 2)
 mask hx         = fill(prev(hex_at, 2) & hexd, ~hexd)
 mask bx         = fill(prev(bin_at, 2) & bind, ~bind)
-escape "a `0x` or `0b` with no digit" when prev(hex_at, 2) & ~hexd | prev(bin_at, 2) & ~bind
 mask dot_at     = code & dot & next(digit) & ~prev(w) & ~prev(dot)
 mask di         = fill(num_start & ~hex_at & ~bin_at, ~decd)
 mask frac_dot   = code & dot & prev(di) & next(digit)
@@ -379,9 +382,9 @@ mask name_more  = name_tok & ~word_start
 # What the token loop reads of the masks above at a token's start (decision 0607): the regions
 # open only at a token's start, so no start is in one, and the token before a start ends there.
 assume "a name starts at a word's first letter: a start is never in a word" at starts word_start = alpha | high
-assume "a number starts at a digit not after one `.`: a start is never in a word" at starts int_at = digit & ~(zero & (next(x_letter) | next(b_letter))) & ~prev(dot & ~prev(dot))
-assume "a `0x` starts a hex number at a start" at starts hex_at = zero & next(x_letter) & ~prev(dot & ~prev(dot))
-assume "a `0b` starts a binary number at a start" at starts bin_at = zero & next(b_letter) & ~prev(dot & ~prev(dot))
+assume "a number starts at a digit not after one `.`: a start is never in a word" at starts int_at = digit & ~(zero & (next(x_letter) & next(hex_digit, 2) | next(b_letter) & next(bin_digit, 2))) & ~prev(dot & ~prev(dot))
+assume "a `0x` and a hex digit start a hex number at a start" at starts hex_at = zero & next(x_letter) & next(hex_digit, 2) & ~prev(dot & ~prev(dot))
+assume "a `0b` and a binary digit start a binary number at a start" at starts bin_at = zero & next(b_letter) & next(bin_digit, 2) & ~prev(dot & ~prev(dot))
 assume "a `.` starts a real number before a digit, not after a word or a `.`" at starts dot_at = dot & next(digit) & ~prev(word | high) & ~prev(dot)
 assume "an operator starts at its first byte: a start is never a pair's second" at starts p_start = punct & ~(prev(two_start) | prev(two_start_three, 2)) & ~(dot & next(digit) & ~prev(word) & ~prev(dot))
 assume "no token starts touching an `as` or `is` before it: the two would be one word" at starts as_end = empty
