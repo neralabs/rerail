@@ -2188,34 +2188,86 @@ impl<'a> Bytes<'a> {
         let mut full = terms.clone();
         full.push(run.clone());
         let all = Expr::Not(Box::new(Expr::Empty));
-        fn go(me: &Bytes, e: &Expr, off: i64, run: &Expr, terms: &[Expr], full: &[Expr], all: &Expr, depth: usize) -> Expr {
+        // The run and its terms are read as the row's kind's assumptions read them, at every byte (`substitute`); a
+        // mask of `e` is matched to one so read, and left as it is where it matches none.
+        let pairs: Vec<(Expr, Expr)> = self
+            .run_row
+            .as_ref()
+            .and_then(|k| self.kind_assumed.get(k))
+            .into_iter()
+            .flatten()
+            .map(|(m, x)| (self.norm(&Expr::Name(m.clone()), 0), self.norm(x, 0)))
+            .collect();
+        let as_run = |e: &Expr| -> Expr {
+            fn sub(e: &Expr, pairs: &[(Expr, Expr)]) -> Expr {
+                if let Some((_, x)) = pairs.iter().find(|(m, _)| m == e) {
+                    return x.clone();
+                }
+                let r = |x: &Expr| Box::new(sub(x, pairs));
+                match e {
+                    Expr::Not(a) => Expr::Not(r(a)),
+                    Expr::And(a, b) => Expr::And(r(a), r(b)),
+                    Expr::Or(a, b) => Expr::Or(r(a), r(b)),
+                    Expr::Xor(a, b) => Expr::Xor(r(a), r(b)),
+                    Expr::Call(f, args) => Expr::Call(f.clone(), args.iter().map(|a| match a {
+                        Arg::E(x) => Arg::E(sub(x, pairs)),
+                        a => a.clone(),
+                    }).collect()),
+                    e => e.clone(),
+                }
+            }
+            if pairs.is_empty() { e.clone() } else { fold(sub(e, &pairs)) }
+        };
+        let run_f = fold(run.clone());
+        let terms_f: Vec<Expr> = terms.iter().map(|t| fold(t.clone())).collect();
+        let mut full_f = full.clone();
+        full_f.extend(terms_f.iter().cloned());
+        full_f.push(run_f.clone());
+        struct Run<'a> {
+            run: &'a Expr,
+            terms: &'a [Expr],
+            run_f: &'a Expr,
+            terms_f: &'a [Expr],
+            full: &'a [Expr],
+            all: &'a Expr,
+            as_run: &'a dyn Fn(&Expr) -> Expr,
+        }
+        impl Run<'_> {
+            fn reads(&self, me: &Bytes, x: &Expr) -> bool {
+                reads_terms(me, x, self.full, 0) || reads_terms(me, &(self.as_run)(x), self.full, 0)
+            }
+        }
+        let rn = Run { run, terms, run_f: &run_f, terms_f: &terms_f, full: &full_f, all: &all, as_run: &as_run };
+        fn go(me: &Bytes, e: &Expr, off: i64, rn: &Run, depth: usize) -> Expr {
+            let (run, terms, all) = (rn.run, rn.terms, rn.all);
             if depth > 48 {
                 return e.clone();
             }
-            if e == run {
+            let read = if matches!(off, 0 | 1) && (e == run || terms.contains(e)) { e.clone() } else if matches!(off, 0 | 1) { (rn.as_run)(e) } else { e.clone() };
+            if e == run || read == *rn.run_f {
                 return match off {
                     0 => all.clone(),
                     1 => Expr::Empty,
                     _ => e.clone(),
                 };
             }
-            if let Some(k) = terms.iter().position(|t| t == e) {
+            if let Some(k) = terms.iter().position(|t| t == e).or_else(|| rn.terms_f.iter().position(|t| *t == read)) {
                 return match off {
                     0 => Expr::Name(format!("\u{0}end{k}")),
                     1 => Expr::Empty,
                     _ => e.clone(),
                 };
             }
-            let r = |x: &Expr, o: i64| Box::new(go(me, x, o, run, terms, full, all, depth + 1));
+            let r = |x: &Expr, o: i64| Box::new(go(me, x, o, rn, depth + 1));
             match e {
                 Expr::Name(n) if !me.classes.contains_key(n.as_str()) => match me.locals.get(n).or_else(|| me.defs.get(n)) {
-                    Some(d) if reads_terms(me, d, full, 0) => go(me, d, off, run, terms, full, all, depth + 1),
+                    Some(d) if rn.reads(me, d) => go(me, d, off, rn, depth + 1),
                     _ => e.clone(),
                 },
                 Expr::Call(f, args) if matches!(f.as_str(), "prev" | "next") => match Bytes::shift(f, args) {
-                    Some((x, k)) if reads_terms(me, &x, full, 0) => {
-                        let inner = go(me, &x, off + k, run, terms, full, all, depth + 1);
-                        if inner == Expr::Empty || inner == *all || !reads_terms(me, &x, full, 0) || no_byte(&inner) {
+                    Some((x, k)) if rn.reads(me, &x) => {
+                        let inner = go(me, &x, off + k, rn, depth + 1);
+                        if inner == Expr::Empty || inner == *all || !rn.reads(me, &x) || no_byte(&inner) {
                             inner
                         } else {
                             Expr::Call(f.clone(), vec![Arg::E(inner), Arg::N(k.unsigned_abs())])
@@ -2230,7 +2282,7 @@ impl<'a> Bytes<'a> {
                 _ => e.clone(),
             }
         }
-        let got = fold(go(self, &self.norm(e, 0), off, run, terms, &full, &all, 0));
+        let got = fold(go(self, &self.norm(e, 0), off, &rn, 0));
         Some(fold(self.past_run(&got, off)))
     }
 

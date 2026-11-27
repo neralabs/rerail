@@ -452,6 +452,29 @@ them.
    KB before and 21 KB at step 44: the rest of step 45's cost is the escapes after a number, which read `num_start`
    through `int_last`, `n_last` and `number`.
 
+47. **A number's escapes at its end read the run, as the lean lexer refuses at the number's end**: the escapes after
+   a number (a digit after a binary number, a word touching a real number, a number that ends in `_`) are tested at
+   the token's last byte `l` or the byte after, where the run tells their masks (`at_run_end`): its mask holds at `l`,
+   at `l + 1` neither it nor its terms hold, and its terms at `l` are those it ended in (`end_last`). The run's terms
+   are read as the row's kind's assumptions read them, at every byte; an escape's masks were read with them at its
+   own byte alone (`kind_read`), so a `di` or an `nb` inside `int_last` or `n_last` matched no term, and each was
+   written out from the bytes, `num_start` and its `word_span` fill with it. A mask is now matched to a term as the
+   kind's assumptions read it, and left as it is where it matches none (a test outside the token, as `code` at
+   `l + 1`, is never read so). So the tests are:
+   - a word touching a real number, at the integer and real rows: `!end0 && (word | high)(src[l + 1])`;
+   - a number that ends in `_`: `(end0 | end3 | end6) && src[l] == '_'` at a decimal row, `end1 && src[l] == '_'`
+     at a hex or binary row;
+   - a digit after a binary number: `digit(src[l + 1]) && end1` at the binary row, and none at the decimal rows,
+     where the run's stop at a byte no `decd` decides it.
+   - The windows those tests read are no longer named: the generator drops a window function nothing names
+     (`unread_windows_dropped`), with its doc and attributes.
+
+   Against step 46, tier 1's product code is 423 KB against 494 KB (comments and test-build code left out), and its
+   checks 171 KB against 189 KB. Of the 71 KB, 55 KB are window functions nothing called, some since before this
+   step: rustc left them out of the program, so the program shrinks less than its source. The windows that read an
+   exponent's `e` are 7 KB, against 24 KB at step 46 and 21 KB at step 44, before `word_span`. The other generated
+   lexers (rr's, JSON's, Python's) are unchanged.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, the run's note since step 45). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
