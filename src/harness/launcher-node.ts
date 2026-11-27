@@ -79,11 +79,13 @@ function refreshStep(cli: string): string {
   return NOT_TEXT_IN_DOUBLE_QUOTES.test(cli) ? `in PowerShell run ${command(powershellLiteral(cli))}` : `run ${command(`"${cli}"`)}`;
 }
 
-/** `path` with every link and short name resolved, in one case on Windows, whose file names ignore it; undefined where it cannot be read. */
+/**
+ * `path` with every link resolved, and on Windows every short name and each name's case as the file system keeps it;
+ * undefined where it cannot be read.
+ */
 function resolvedPath(path: string): string | undefined {
   try {
-    const resolved = realpathSync.native(path);
-    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    return realpathSync.native(path);
   } catch {
     return undefined;
   }
