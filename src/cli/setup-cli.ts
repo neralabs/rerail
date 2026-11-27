@@ -19,7 +19,7 @@ import {
 } from "../setup/coding-agents.js";
 import { RERAIL_DATABASE_FILE } from "../engine/storage/database.js";
 import { commandLine, powershellLiteral, type Shell } from "../engine/command-line.js";
-import { ENTRY_POINTS } from "../engine/package-root.js";
+import { ENTRY_POINTS, REQUIRED_NODE_MAJOR } from "../engine/package-root.js";
 import { RULES_DUMP_FILE } from "../engine/catalog/rule-bootstrap.js";
 import { INSTALLED_PACKS_DIR, installedPacksPrefix, loadRuleCatalog, packsWithRulesNotRun } from "../engine/catalog/rule-catalog.js";
 import { PACK_COMPILE_CHECKS_FILE } from "../engine/catalog/pack-compile-checks.js";
@@ -70,7 +70,7 @@ import {
   type RegistrationOptions,
   type RegistrationReport,
 } from "../setup/harness-registration.js";
-import { checkNodeVersion } from "../setup/node-version.js";
+import { checkNodeVersion, type NodeVersionCheck } from "../setup/node-version.js";
 import { pinnedNodePath } from "../setup/node-path.js";
 import { setupPreflight, wslNote } from "../setup/preflight.js";
 import { addLauncherToPath, describeLauncherPath, LAUNCHER_PATH_FILE, launcherPathMarker, recordLauncherPath, removeLauncherFromPath, type LauncherPathChange } from "../setup/shell-path.js";
@@ -1491,9 +1491,19 @@ function setupWslNote(place: SetupPlace, parsed: SetupArguments, lane: SetupLane
   return wslNote(resolve(place.cwd, parsed.repo ?? "."), lane)?.replace(/\n$/u, "");
 }
 
+/**
+ * E2, set-up's check of the Node running it. The `rerail` launcher in the set-up's home runs the node it records while
+ * that file is there, whatever PATH holds: where that node runs set-up, `rerail setup` run again would start it again,
+ * so the message names the step past the launcher, as every other command's does. Run by npx or by hand with another
+ * Node, the same command run again takes the Node first on PATH, and the message keeps its words.
+ */
+function setupNodeCheck(nodeVersion: string, lane: SetupLane, context: SetupContext): NodeVersionCheck {
+  return checkNodeVersion(nodeVersion, lane, REQUIRED_NODE_MAJOR, { execPath: process.execPath, env: process.env, launcherHome: context.home });
+}
+
 async function setupText(args: readonly string[], context: SetupContext, io: SetupIo, nodeVersion: string): Promise<number> {
   // E2 before anything else: an older Node changes nothing on this machine.
-  const node = checkNodeVersion(nodeVersion, io.lane);
+  const node = setupNodeCheck(nodeVersion, io.lane, context);
   if (!node.ok) {
     io.say(node.message.replace(/\n$/u, ""));
     return 1;
@@ -1525,7 +1535,7 @@ export function setupStep(args: readonly string[], context: SetupContext, place:
 
 async function jsonSetupStep(args: readonly string[], context: SetupContext, place: SetupPlace, nodeVersion: string, origin: SetupOrigin): Promise<SetupStep> {
   try {
-    const node = checkNodeVersion(nodeVersion, "json");
+    const node = setupNodeCheck(nodeVersion, "json", context);
     if (!node.ok) return errorStep(node.message.replace(/\n$/u, ""));
     const stop = setupPreflight("json");
     if (stop !== undefined) return errorStep(stop.replace(/\n$/u, ""));

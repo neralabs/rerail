@@ -478,8 +478,8 @@ the launcher, every connected agent's hooks and the status line.
 
 If an older Node took the place of the recorded one at the same path (a package downgraded, Homebrew's `node` linked
 to an older formula), `rerail` still runs that path whatever `PATH` holds, so running the same command again starts
-that Node again. The hooks' line, every `rerail` command and the daemon then name the launcher's own command with
-`node` from `PATH` in its place, before the same command again:
+that Node again. The hooks' line, every `rerail` command, `rerail setup` included, and the daemon then name the
+launcher's own command with `node` from `PATH` in its place, before the same command again:
 
 ```text
 rerail hook: Rerail needs Node 24 or newer and this is Node 22.12.0, so it is off in this session. Put Node 24 or newer first on PATH, then run node /home/me/.rerail/current/dist/cli/cli.js install --refresh: the rerail command runs /usr/local/bin/node while that file is there, whatever PATH holds.

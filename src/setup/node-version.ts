@@ -14,8 +14,9 @@ export interface NodeOrigin {
   readonly execPath: string;
   readonly env: NodeJS.ProcessEnv;
   /**
-   * The Rerail home whose `rerail` launcher may have started this Node, given by the command line and the daemon, which
-   * it starts. Set-up gives none: npx and a person start it with the Node first on PATH.
+   * The Rerail home whose `rerail` launcher may have started this Node, given by every command, set-up included, and by
+   * the daemon. The message names the step past that launcher only where this Node is the one it records, so set-up run
+   * by npx with another Node keeps its words.
    */
   readonly launcherHome?: string;
 }
