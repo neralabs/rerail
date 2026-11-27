@@ -267,12 +267,14 @@ escape "a `*/*/` in a block comment" when f_block & slash & prev(star) & prev(sl
 
 mask w          = code & (word | high)
 mask word_run       = fill(w & (alpha | high) & ~prev(w), ~w)
-# A word's bytes from its first letter, read over the bytes alone (stage 1's): a region's bytes at
-# its start and end touch no word of code (a quote, a `/`, a line end).
-mask word_span      = fill((word | high) & (alpha | high) & ~prev(word | high), ~(word | high))
+# A word's bytes from its first letter, or a hex number's from its `0x` and digit, read over the
+# bytes alone (stage 1's): a region's bytes at its start and end touch no word of code (a quote, a
+# `/`, a line end).
+mask word_span      = fill((word | high) & (alpha | high | zero & next(x_letter) & next(hex_digit, 2)) & ~prev(word | high), ~(word | high))
 # A digit after a `.` is a fraction's, but after `..` a number's first (`1..2`). After an
 # exponent's sign it is the exponent's (`1e+5`), as the lean lexer's `exponent` reads it: an `e`
-# of code in no word is a number's, as a name's first byte is a letter (`x1e+5` is `x1e + 5`).
+# of code in no word is a number's, as a name's first byte is a letter (`x1e+5` is `x1e + 5`), and
+# a hex number's `e` a digit (`0x1e+5` is `0x1e + 5`).
 mask num_start  = w & digit & ~prev(w) & ~prev(dot & ~prev(dot)) & ~prev(sign & prev(w & e_letter & ~word_span))
 
 # A number, as the lean lexer reads one: hex (`0x`) and binary (`0b`) digits; else decimal
@@ -353,10 +355,12 @@ escape "a `;` after a line break and a comment" when code & semicolon & prev(fil
 # `split_type` reads `x as a.b.C<D>` as tree-sitter does: navigations over `x as a`, then a
 # call's type arguments where `(` or `{` starts the next line, or comparisons where an operand
 # does (`as_open`, `as_split`). A blank, a comment or a `\r` after that `>`, which the lean
-# parser reads past to the next line: not read.
+# parser reads past to the next line: not read. A number's first byte ends it, a digit or a `.`
+# before one after no word byte: the lean parser's `as_split` reads names, dots and angles, and
+# splits no type with a number in it.
 mask as_kw      = kw_start & (text("as") | text("is")) & ~next(w, 2)
 mask as_end     = prev(as_kw)
-mask as_run     = fill(prev(as_kw, 2), ~(code & (word | high | dot | text(" ") | text("?") | text("<") | text(">"))))
+mask as_run     = fill(prev(as_kw, 2), ~(code & (word | high | dot | text(" ") | text("?") | text("<") | text(">"))) | (digit | dot & next(digit)) & ~prev(word | high))
 mask as_dot     = fill(as_run & dot, ~as_run)
 # Names and dots alone between the angles, as the lean parser's `as_split` asks: the run from a
 # `<` stops at a `?`, at a `<` (which starts one again) and at a second `>` in a row, so after
@@ -395,6 +399,12 @@ assume "a number's bytes are code" in integer_literal code = ~empty
 assume "a number's bytes are code" in real_literal code = ~empty
 assume "a number's bytes are code" in hex_literal code = ~empty
 assume "a number's bytes are code" in bin_literal code = ~empty
+# A number holds no byte of a type after `as` or `is`: the type's run stops at a number's first
+# byte (`as_run`), and nothing starts it again in a word.
+assume "a number is in no type after `as`" in integer_literal as_run = empty
+assume "a number is in no type after `as`" in real_literal as_run = empty
+assume "a number is in no type after `as`" in hex_literal as_run = empty
+assume "a number is in no type after `as`" in bin_literal as_run = empty
 # A byte is one token's: a number of one kind holds no other kind's number at its bytes, nor at the
 # byte after (a number's end tests read there, as the lean lexer reads one kind of number at a time).
 assume "a decimal number is no hex number" in integer_literal hx = empty

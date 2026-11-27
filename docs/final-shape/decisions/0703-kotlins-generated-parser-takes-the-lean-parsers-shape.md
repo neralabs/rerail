@@ -505,10 +505,34 @@ them.
    - A test build checks the run's end against the rule (`run_last`), its terms against the counts, and its fills
      against their masks, as before.
 
-   What stays unlike lean's `number`: a term two terms may follow is written after each (the exponent after the
-   digits and after the fraction, as lean calls `exponent` from both); an `e` neither a sign nor a digit follows
-   still ends a run (`last = 1 << 4`), which its own test rules out; and the notes of a sign and a `.` for the `as`
-   type's fills.
+50. **A term two terms lead to is read once, as the lean lexer calls `exponent` from two places**: a straight-line run
+   (step 49) wrote a term after each term it may follow, so Kotlin's exponent, its sign and its digits were written
+   twice, after the digits and after the fraction. Each term now names itself the run's end where it is read
+   (`last = 1 << K`), and the terms after it are `if`s. Where one of those, through terms that each always follow
+   (the fraction's `.`, then its digits), reaches a term the others follow as they follow it, it is read in its `if`
+   and the others once after it (`Chain::write`). A term read after either names the one before it as `last` holds
+   it (`RUNTIME`).
+   - The last of the terms after a byte is read with no test where the byte's own tests place the next byte among the
+     tests' bytes (`Chain::arms`, `ways` at offset 1): an `e`'s lookahead is a digit, or a sign and a digit, so after
+     the `e` a sign is tested, else the digits are read. The end at an `e` neither follows (`last = 1 << 4`) is gone.
+   - The type after `as` or `is` (`as_run`) stops at a number's first byte, a digit or a `.` before one after no word
+     byte, as the lean parser's `as_split` reads names, dots and angles. The four number kinds assume it
+     (`in integer_literal as_run = empty`, and the others). A fill's value at a token's last byte is the kind's
+     assumption where it states the fill's mask, and a test build checks it. So `as_run` and `as_dot` are false over
+     a number's bytes, and the number run keeps no note for the `as` type.
+   - A read of a mask at a row's first byte is the mask as the row's start and first bytes state it, where that
+     reads less (`row_facts`, `given_at`): the `as` type's stop at a name's first byte has no digit's part.
+   - `word_span` starts at a hex number's `0x` and digit too: the `e` of `0x1e` is a hex digit, and `0x1e+5` is
+     `0x1e + 5`, as in lean. Step 45 had refused it.
+   - The names of stage 1 in a string are left as they are (`prefixed`): a test build's message showed a mask's text,
+     and its names became reads of the blocks, braces in a format string.
+   - `tests::a_number_after_a_type_ends_it`; `0x1e+5` and `0x1E-0b1` in `tests::an_exponents_digits_start_no_number`.
+
+   Kotlin's decimal number is now lean's `number`: its digits, a `.` and digits, then one exponent (an `e`, a sign or
+   none, digits), then an `f`. What stays unlike it: one note, `number`'s own fill (`fill(num_start, ~w)`), cleared at
+   the number's `.` and sign. A `number` that runs over them sends the escape of a letter past ASCII touching a number
+   to a test over the file (`code_escape`), and the token loop then loses its form from the middle (0715). The
+   generated tier 1 has 4 KB more product code than at step 49 (426 KB against 422 KB) and 1 KB fewer checks.
 
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`

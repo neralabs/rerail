@@ -18,7 +18,25 @@ fn prefixed(text: &str, names: &HashSet<&str>, pre: &str) -> String {
     let id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     let mut out = String::with_capacity(text.len() + text.len() / 8);
     let mut i = 0;
+    // In a line comment (to its line's end, its names prefixed as the code's), or not.
+    let mut comment = false;
     while i < b.len() {
+        if b[i] == b'\n' {
+            comment = false;
+        } else if !comment && b[i] == b'/' && b.get(i + 1) == Some(&b'/') {
+            comment = true;
+        }
+        // A string literal (a message's text) as it is: its names are no reads.
+        if !comment && b[i] == b'"' && !(i > 0 && b[i - 1] == b'\'' && b.get(i + 1) == Some(&b'\'')) && !(i > 1 && b[i - 1] == b'\\' && b[i - 2] == b'\'') {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != b'"' {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            let j = (j + 1).min(b.len());
+            out.push_str(&text[i..j]);
+            i = j;
+            continue;
+        }
         if (b[i].is_ascii_alphabetic() || b[i] == b'_') && (i == 0 || !(id(b[i - 1]) || b[i - 1] == b'.')) {
             let mut j = i;
             while j < b.len() && id(b[j]) {

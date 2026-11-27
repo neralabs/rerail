@@ -410,6 +410,8 @@ fn an_exponents_digits_start_no_number() {
 ", "val a = x1e+5
 ", "val a = 1E-10 + 2e+0
 ", "val a = x1e-0x1
+", "val a = 0x1e+5
+", "val a = 0x1E-0b1
 "]);
     // The lean parser refuses these; the grammar too, at the exponent.
     let lean_refuses = ["val a = 1e+5.5
@@ -424,6 +426,19 @@ fn an_exponents_digits_start_no_number() {
     // The lean parser reads this as a number, `e` and `+5`; the grammar refuses it, which is safe.
     refused(&["val a = 1e+5e+5
 "]);
+}
+
+/// A number after `as` or `is` ends the type (`as_run`), as the lean parser's `as_split` reads names, dots and angles
+/// alone; a number's own sign and `.` are in it (`number`).
+#[test]
+fn a_number_after_a_type_ends_it() {
+    same(&[
+        "val a = b as Int > 1e+5\n",
+        "val a = b as Int > 1.5\n",
+        "val a = b as Int == 2.5e-3f + 1\n",
+        "val a = b is Int && 1e+5 > c\n",
+        "val a = b as Int\nval c = 1e+5\n",
+    ]);
 }
 
 /// A number's suffix is the name touching it (`sfx`), as the lean parser's `integer` reads the

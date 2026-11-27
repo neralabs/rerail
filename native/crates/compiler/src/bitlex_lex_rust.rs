@@ -3879,7 +3879,18 @@ impl Gen<'_> {
                             let (a, b) = (a.code(), b.code());
                             if a == b { if a == "true" { Known::Yes } else if a == "false" { Known::No } else { Known::Test(a) } } else { Known::Test(format!("if l > s {{ {a} }} else {{ {b} }}")) }
                         };
-                        let fl = pick(ft, fs.clone());
+                        // The fill's mask as the kind assumes it at the token's bytes (`in integer_literal as_run = empty`):
+                        // its value at the last byte.
+                        let assumed = self.x.assumed.iter().find(|a| a.0.as_deref() == Some(kind.as_str()) && (name.as_deref() == Some(a.1.as_str()) || self.defs.get(&a.1) == Some(e))).map(|a| &a.2);
+                        // Not proved: a test build checks the fill against its mask, as the other reads of the assumptions.
+                        if matches!(assumed, Some(Expr::Empty)) || matches!(assumed, Some(Expr::Not(a)) if matches!(**a, Expr::Empty)) {
+                            assumed_rows.push((*row, kind.clone(), false));
+                        }
+                        let fl = match assumed {
+                            Some(Expr::Empty) => Known::No,
+                            Some(Expr::Not(a)) if matches!(**a, Expr::Empty) => Known::Yes,
+                            _ => pick(ft, fs.clone()),
+                        };
                         info.push(RowFill { row: *row, at_s: fs, at_l: fl.clone(), tail_starts, tail_stop: et, region: false, dies: false });
                         (fl, pick(xt, xs))
                     }
