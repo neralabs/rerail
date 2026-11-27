@@ -4902,14 +4902,11 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
         // The first byte: the terms that follow none, as its row's start tells them.
         let mut now = 0b1u32;
         while now != 0 {
-            if now & 0b10010010 != 0 {
+            if q > s && matches!(src[q], b'+' | b'-') {
                 seen |= 1 << 0;
             }
-            if q > s && matches!(src[q], b'+' | b'-') {
-                seen |= 1 << 1;
-            }
             if q > s && src[q] == b'.' {
-                seen |= 1 << 2;
+                seen |= 1 << 1;
             }
             if q > s && matches!(src[q], b'+' | b'-' | b'.') {
                 fills &= !(1 << 0);
@@ -4973,7 +4970,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     #[cfg(feature = "test-hooks")]
                     assert_eq!(run_last(&m_nb, s), l, "assume in integer_literal at byte {s}");
                     let l = l.max(s);
-                    if { let x = end_seen >> 0 & 1 == 1; #[cfg(feature = "test-hooks")] assert_eq!(x, count_in(&Col { m: &s1.m, k: S1_T199 }, s, l) >= 1, "a union of the run's terms over its bytes, at byte {s}"); x } {
+                    if { let x = end_last & 0b11111110 != 0; #[cfg(feature = "test-hooks")] assert_eq!(x, count_in(&Col { m: &s1.m, k: S1_T199 }, s, l) >= 1, "a union of the run's terms over its bytes, at byte {s}"); x } {
                         hits |= 1 << 9;
                     }
                     // `assume … at ends t_brace`, not proved: a test build checks it.
@@ -4983,9 +4980,9 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     xl_5 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in integer_literal: `number` at the token's last byte {l}"); x };
                     fill_7 = if l > s { (end_fills >> 0 & 1 == 1) } else { true };
                     fill_10 = false;
-                    fill_11 = if l > s { (!(end_seen >> 1 & 1 == 1) && (xs_11 || fs_11)) } else { (xs_11 || fs_11) };
+                    fill_11 = if l > s { (!(end_seen >> 0 & 1 == 1) && (xs_11 || fs_11)) } else { (xs_11 || fs_11) };
                     xl_11 = false;
-                    fill_12 = (fill_11 && (((xs_11 || fs_11) && fs_12) || (end_seen >> 2 & 1 == 1)));
+                    fill_12 = (fill_11 && (((xs_11 || fs_11) && fs_12) || (end_seen >> 1 & 1 == 1)));
                     fill_13 = (fill_12 && (xs_11 || fs_11) && fs_12 && fs_13);
                     fill_14 = false;
                     // a digit after a binary number, as `integer_literal`'s assumptions read it: not proved, a test build checks it.
@@ -9017,14 +9014,11 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
         // The first byte: the terms that follow none, as its row's start tells them.
         let mut now = 0b1u32;
         while now != 0 {
-            if now & 0b10010010 != 0 {
+            if q > s && matches!(src[q], b'+' | b'-') {
                 seen |= 1 << 0;
             }
-            if q > s && matches!(src[q], b'+' | b'-') {
-                seen |= 1 << 1;
-            }
             if q > s && src[q] == b'.' {
-                seen |= 1 << 2;
+                seen |= 1 << 1;
             }
             if q > s && matches!(src[q], b'+' | b'-' | b'.') {
                 fills &= !(1 << 0);
@@ -9087,7 +9081,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     // Not proved: a test build checks it against the rule over the file.
                     
                     let l = l.max(s);
-                    if { let x = end_seen >> 0 & 1 == 1;  x } {
+                    if { let x = end_last & 0b11111110 != 0;  x } {
                         hits |= 1 << 9;
                     }
                     // `assume … at ends t_brace`, not proved: a test build checks it.
@@ -9096,9 +9090,9 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     xl_5 = { let x = true;  x };
                     fill_7 = if l > s { (end_fills >> 0 & 1 == 1) } else { true };
                     fill_10 = false;
-                    fill_11 = if l > s { (!(end_seen >> 1 & 1 == 1) && (xs_11 || fs_11)) } else { (xs_11 || fs_11) };
+                    fill_11 = if l > s { (!(end_seen >> 0 & 1 == 1) && (xs_11 || fs_11)) } else { (xs_11 || fs_11) };
                     xl_11 = false;
-                    fill_12 = (fill_11 && (((xs_11 || fs_11) && fs_12) || (end_seen >> 2 & 1 == 1)));
+                    fill_12 = (fill_11 && (((xs_11 || fs_11) && fs_12) || (end_seen >> 1 & 1 == 1)));
                     fill_13 = (fill_12 && (xs_11 || fs_11) && fs_12 && fs_13);
                     fill_14 = false;
                     // a digit after a binary number, as `integer_literal`'s assumptions read it: not proved, a test build checks it.

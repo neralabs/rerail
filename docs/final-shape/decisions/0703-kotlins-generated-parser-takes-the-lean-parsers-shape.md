@@ -475,6 +475,19 @@ them.
    exponent's `e` are 7 KB, against 24 KB at step 46 and 21 KB at step 44, before `word_span`. The other generated
    lexers (rr's, JSON's, Python's) are unchanged.
 
+48. **Whether a run read a term of a union is told by the term it ended in, where its terms say so**: a decimal
+   number's `real` was a note the run set at each byte where a fraction's `.`, an `e` or an `f` held (`seen`, step
+   45), which lean's `number` has no counterpart for: it knows the number real by the path it read. Of a run's terms
+   as a graph (each term's test after the first byte names the terms it may follow, `\0lastK`; a branch that names
+   none, or names one under a `~`, may follow any), `A` is the terms reachable from the first byte's without a term
+   of the union, and `B` those reachable from one. Where no term is of both, and no term of `A` may hold at a byte
+   with one of `B` (their bytes meet, and the terms before them may, from the first byte's), a byte's terms are all
+   of `A` until a term of the union and all of `B` from it on, so the run read one exactly where it ended in a term of
+   `B` (`told_by_end`). So `real` is `end_last & 0b11111110 != 0`: the run ended in no term but the integer's digits.
+   The note and its test at each byte are gone from both of the integer row's loops. A test build checks it against
+   the count, as before. The run's other notes (a sign, a `.`, for the `as` type's fills) are of bytes, not of its
+   terms, and stay.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
-`nl`) and `real` (its real literal's kind, the run's note since step 45). The lookahead of `as_split` and `is_split`
+`nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
