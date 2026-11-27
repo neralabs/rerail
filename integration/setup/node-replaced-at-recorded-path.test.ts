@@ -174,11 +174,14 @@ async function inShell(shell: (typeof SHELLS)[number], step: string, cwd: string
     : await run("/bin/sh", ["-c", step], cwd, env);
 }
 
-/** `rerail <args>` as a person types it in `shell`, through the launcher set-up wrote: `bin/rerail`, or `bin/rerail.cmd` on Windows. */
+/**
+ * `rerail <args>` as a person types it in `shell`, through the launcher set-up wrote: `bin/rerail`, or `bin/rerail.cmd`
+ * on Windows. PowerShell's `-Command` exits 1 for any failed command, so its line passes the launcher's own code on.
+ */
 function rerailLine(shell: (typeof SHELLS)[number], p: Place, args: string): string {
   const launcher = join(p.user, ".rerail", "bin", WINDOWS ? "rerail.cmd" : "rerail");
   if (shell === "sh") return `'${launcher}' ${args}`;
-  return shell === "PowerShell" ? `& "${launcher}" ${args}` : `"${launcher}" ${args}`;
+  return shell === "PowerShell" ? `& "${launcher}" ${args}; exit $LASTEXITCODE` : `"${launcher}" ${args}`;
 }
 
 /**
