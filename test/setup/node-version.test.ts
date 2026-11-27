@@ -1,9 +1,11 @@
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { runSetupCommand } from "../../src/cli/index.js";
 import { checkNodeVersion, nodeUpgradeCommand } from "../../src/setup/node-version.js";
 import { REQUIRED_NODE_MAJOR } from "../../src/engine/index.js";
-import { olderNodeStep } from "../../src/harness/index.js";
+import { olderNodeStep, type SetupStep } from "../../src/harness/index.js";
+import { ManagedUpdater } from "../../src/setup/index.js";
 import { launcherShim } from "../../src/setup/updater.js";
 import { temporaryDirectories } from "../support/hook-events.js";
 
@@ -99,10 +101,15 @@ const ending = (message: string): string => message.slice(-SAME_COMMAND_ENDING.l
 async function launcherRecording(made: "runs" | "gone" = "runs"): Promise<{ home: string; recorded: string; folder: string }> {
   const folder = await temporaryDirectory({ started: false });
   const [home, recorded] = [join(folder, "home"), join(folder, "system", NODE)];
-  await mkdir(join(home, "bin"), { recursive: true });
-  await writeFile(join(home, "bin", WINDOWS ? "rerail.cmd" : "rerail"), launcherShim(join(home, "current"), recorded));
+  await writeLauncher(home, recorded);
   if (made === "runs") await madeNode(recorded);
   return { home, recorded, folder };
+}
+
+/** The `rerail` launcher set-up writes in `home`, recording the node `recorded`. */
+async function writeLauncher(home: string, recorded: string): Promise<void> {
+  await mkdir(join(home, "bin"), { recursive: true });
+  await writeFile(join(home, "bin", WINDOWS ? "rerail.cmd" : "rerail"), launcherShim(join(home, "current"), recorded));
 }
 
 async function madeNode(path: string): Promise<void> {
@@ -162,10 +169,63 @@ describe("checkNodeVersion with the launcher that may have started this Node", (
     expect(ending(messageFrom(join(folder, "system", NODE), join(folder, "home")))).toBe(SAME_COMMAND_ENDING);
   });
 
-  it("keeps set-up's words, which name no launcher, whatever node runs", async () => {
+  it("keeps the same command where it is given no launcher home, whatever node runs", async () => {
     const { recorded } = await launcherRecording();
     const check = checkNodeVersion("22.20.0", "agent", 24, { execPath: recorded, env: {} });
     if (check.ok) throw new Error("expected Node 22 to fail");
     expect(ending(check.message)).toBe(SAME_COMMAND_ENDING);
+  });
+});
+
+/**
+ * What `rerail setup <args>` prints on Node 22, run as this process's own node, from a Rerail home of its own whose
+ * launcher records `recorded`; and that home.
+ */
+async function setupOnNode22(args: readonly string[], recorded: string): Promise<{ home: string; said: string }> {
+  const folder = await temporaryDirectory({ started: false });
+  const [home, packageRoot] = [join(folder, "home"), join(folder, "package")];
+  await writeLauncher(home, recorded);
+  const said: string[] = [];
+  const io: NonNullable<Parameters<typeof runSetupCommand>[2]> = { lane: "agent", say: text => { said.push(text); }, close: () => {} };
+  const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0" });
+  expect(await runSetupCommand(args, { home, packageRoot, updater }, io, "22.20.0")).toBe(1);
+  return { home, said: said.join("\n") };
+}
+
+/** The message set-up printed before it read the launcher, for this process's own node: its words, byte for byte. */
+const setupWordsOnNode22 = (lane: "agent" | "json"): string => {
+  const check = checkNodeVersion("22.20.0", lane);
+  if (check.ok) throw new Error("expected Node 22 to fail");
+  return check.message.replace(/\n$/u, "");
+};
+
+/**
+ * `rerail setup` makes the check in its own output. Run through the launcher by the node it records, `rerail setup` run
+ * again would start that Node again, so set-up names the step past the launcher too; run by npx or by hand with another
+ * Node, the same command run again takes the Node first on PATH, and set-up keeps its words.
+ */
+describe("rerail setup on a Node older than Rerail runs on", () => {
+  it("names the step past the launcher where the node the launcher records runs it", async () => {
+    const { home, said } = await setupOnNode22([], process.execPath);
+    expect(said).toContain(`  ${olderNodeStep(home)}\n  Then run the same command again.`);
+    expect(said).toContain(` install --refresh: the rerail command runs ${process.execPath} while that file is there, whatever PATH holds.`);
+  });
+
+  it("names the same step in its one --json step", async () => {
+    const { home, said } = await setupOnNode22(["--json"], process.execPath);
+    const step = JSON.parse(said) as SetupStep;
+    expect(step.step).toBe("error");
+    expect(step.screen).toContain(`  ${olderNodeStep(home)}\n  Then run the same command again.`);
+  });
+
+  it("keeps its words, byte for byte, where another Node runs it, as npx does with the Node first on PATH", async () => {
+    const other = join(await temporaryDirectory({ started: false }), "system", NODE);
+    await madeNode(other);
+    const text = await setupOnNode22([], other);
+    expect(text.said).toBe(setupWordsOnNode22("agent"));
+    expect(text.said).not.toContain("install --refresh");
+    const json = JSON.parse((await setupOnNode22(["--json"], other)).said) as SetupStep;
+    expect(json.step).toBe("error");
+    expect(json.screen).toBe(setupWordsOnNode22("json"));
   });
 });

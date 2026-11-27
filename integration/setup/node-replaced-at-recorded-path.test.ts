@@ -3,8 +3,8 @@
  * older formula leaves it: the launcher and the hooks run that path while it is there, whatever PATH holds. The hook
  * then says in one line why Rerail is off and what to run; done as written in a person's shell (`sh` here, cmd.exe and
  * PowerShell on Windows) with this Node first on PATH, that step gets Rerail back: the hook gives its start note again.
- * Every `rerail` command and the daemon's own start refuse that Node, and name the same step; done as written, the same
- * command run again gets past the refusal.
+ * Every `rerail` command, `rerail setup` included, and the daemon's own start refuse that Node, and name the same step;
+ * done as written, the same command run again gets past the refusal.
  *
  * Set-up records a copy of this Node, which later reports itself as Node 22 (`OLDER_NODE_VERSION`, in
  * `process.versions.node`, which Rerail reads): every node of the run loads a module that changes only that copy, so
@@ -222,7 +222,7 @@ describe("an older Node at the path set-up recorded", () => {
     expect((await sessionStart(p, agent, older)).note).not.toBe("");
   }, 120_000);
 
-  it.each(SHELLS)("leaves every rerail command and the daemon's own start naming a step that, done as written in %s with Node 24 first on PATH, gets the same command past the refusal", async shell => {
+  it.each(SHELLS)("leaves every rerail command, set-up included, and the daemon's own start naming a step that, done as written in %s with Node 24 first on PATH, gets the same command past the refusal", async shell => {
     const p = await place();
     const installed = await run(p.recorded, [join(PACKAGE_ROOT, ENTRY_POINTS.cli), "install", "--root", PACKAGE_ROOT, "--agents", "claude-code"], p.root, p.env);
     expect(installed.code, installed.stderr).toBe(0);
@@ -239,8 +239,12 @@ describe("an older Node at the path set-up recorded", () => {
       expect(refused.code, refused.stdout).toBe(1);
       expect(refused.stderr).toContain(refusal);
     }
+    // `rerail setup` makes the check in its own output, on stdout.
+    const setup = await inShell(shell, rerailLine(shell, p, "setup"), p.repo, node24First);
+    expect(setup.code, setup.stderr).toBe(1);
+    expect(setup.stdout).toContain(refusal);
     const step = stepBeforeAgain(status.stderr);
-    expect([stepBeforeAgain(daemonStart.stderr), stepBeforeAgain(daemonOwn.stderr)]).toEqual([step, step]);
+    expect([stepBeforeAgain(daemonStart.stderr), stepBeforeAgain(daemonOwn.stderr), stepBeforeAgain(setup.stdout)]).toEqual([step, step, step]);
 
     // The step as the message wrote it, then the same command again, as the message's last line says.
     if (step !== undefined) {
@@ -252,6 +256,10 @@ describe("an older Node at the path set-up recorded", () => {
     expect(again.stderr).not.toContain(refusal);
     expect(again.stdout).toContain("The Rerail daemon is not running");
     expect(again.code, `${again.stdout}\n${again.stderr}`).toBe(3);
+    // `rerail setup` again gets past the check: with no terminal it stops at its first question for the coding agent.
+    const setupAgain = await inShell(shell, rerailLine(shell, p, "setup"), p.repo, node24First);
+    expect(setupAgain.stdout).not.toContain(refusal);
+    expect(setupAgain.code, `${setupAgain.stdout}\n${setupAgain.stderr}`).toBe(0);
     // The daemon's starter now runs the Node the step recorded, and the daemon starts on it.
     const started = await inShell(shell, rerailLine(shell, p, "daemon start --port 0"), p.repo, node24First);
     try {
