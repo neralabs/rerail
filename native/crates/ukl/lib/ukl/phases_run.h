@@ -10,8 +10,8 @@
 // The grammar's, declared here: the merges and their units by op (`ukl_ph_merge`, `ukl_ph_unit`, the printer's from
 // the Rust the CPU's phases run), and the program's items (`ukl_ph_item`, `ukl_ph_items`).
 //
-// The pool (u32s, coherent): its header (`UKL_PH_H` words: the epoch, the arrivals' stride, each phase's tickets, each
-// tree's layout), then whatever the program lays out.
+// The pool (u32s, coherent): its header (`UKL_PH_H` words: the epoch, the arrivals' stride, each phase's tickets, the
+// program's trees' state), then the trees and whatever else the program lays out.
 
 #pragma once
 #include <ukl/simd.h>
@@ -28,8 +28,7 @@ typedef UKL_COHERENT uint32_t* UklPhPool;
 // Each phase's tickets (at most `UKL_PH_PHASES` phases).
 #define UKL_PH_TICKET 8u
 #define UKL_PH_PHASES 64u
-// Each tree's layout, `UKL_PH_TW` words: its values' offset (`2 * leaves` nodes, `width` words each), its sums'
-// (two records a leaf), its width, its leaves (the host's, or a phase's before the tree's), its op.
+// Words the program may keep its trees' state in (`UKL_PH_TW` a tree: its leaves where a phase counts them).
 #define UKL_PH_TREE 72u
 #define UKL_PH_TW 5u
 #define UKL_PH_TREES 24u
@@ -74,7 +73,11 @@ UKL_INLINE void ukl_ph_unit_w(uint32_t op, uint32_t w, UKL_COHERENT uint32_t* ou
     }
 }
 
-UKL_INLINE uint32_t ukl_ph_t(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t k) { return r->m[UKL_PH_TREE + UKL_PH_TW * t + k]; }
+// The program's: tree `t`'s layout, word `k`: its values' offset in the pool (`UKL_PH_NODES(leaves)` nodes, `width`
+// words each), its sums' (two records a leaf), its width, its leaves, its op. A function of what the run is given,
+// computed where it is read; nothing lays it out first.
+UKL_INLINE uint32_t ukl_ph_tree(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t k);
+UKL_INLINE uint32_t ukl_ph_t(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t k) { return ukl_ph_tree(r, t, k); }
 UKL_INLINE uint32_t ukl_ph_width(UKL_PRIVATE UklPh* r, uint32_t t) { return ukl_ph_t(r, t, 2u); }
 UKL_INLINE uint32_t ukl_ph_leaves(UKL_PRIVATE UklPh* r, uint32_t t) { return ukl_ph_t(r, t, 3u); }
 // Tree `t`'s node `x` (leaves first, then each level's nodes): its record.

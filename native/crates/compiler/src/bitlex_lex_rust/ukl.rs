@@ -1886,6 +1886,13 @@ DEFINE_KERNEL2(tier2, {p}tokens,
     for f in PHASE_FNS {
         ph.insert((*f).into(), format!("{p}{f}"));
     }
+    // The layout's words (`t2_layout`'s `LAY_*`).
+    for l in lines.iter() {
+        if let Some((n, v)) = l.strip_prefix("pub const LAY_").and_then(|r| r.strip_suffix(';')).and_then(|r| r.split_once(": u32 = ")) {
+            ph.insert(format!("LAY_{n}"), format!("{p}LAY_{n}"));
+            let _ = writeln!(out, "#define {p}LAY_{n} {v}u");
+        }
+    }
     let places = lines
         .iter()
         .find_map(|l| l.strip_prefix("pub const STEP_PLACES: usize = ").and_then(|r| r.strip_suffix(';')))
@@ -1964,6 +1971,10 @@ UKL_INLINE uint32_t ukl_t2_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const
     return x.kind == 2u ? 1u : 2u + x.kind;
 }}
 UKL_INLINE uint32_t ukl_t2_places(void) {{ return {p}STEP_PLACES; }}
+UKL_INLINE uint32_t ukl_t2_layout(uint32_t size, uint32_t recs, uint32_t most, uint32_t k) {{ return {p}t2_layout(size, recs, most, k); }}
+UKL_INLINE uint32_t ukl_t2_lay_tree(void) {{ return {p}LAY_TREES; }}
+UKL_INLINE uint32_t ukl_t2_lay_arrays(void) {{ return {p}LAY_ARRAYS; }}
+UKL_INLINE uint32_t ukl_t2_lay_widths(void) {{ return {p}LAY_WIDTHS; }}
 UKL_INLINE uint32_t ukl_t2_depth(void) {{ return {p}DEPTH; }}
 UKL_INLINE uint32_t ukl_t2_walk_refused(void) {{ return {p}STEP_REFUSED; }}
 // P4 and P5: chunk `a..b` walked from place `pl` (`Phases::walk`), its known levels (`known_rets`, P1's lowest depth
@@ -2016,7 +2027,7 @@ UKL_INLINE void ukl_t2_p1_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const 
 }
 
 /// The phases' block operators the printer prints, in order (each after the ones it calls).
-const PHASE_FNS: &[&str] = &["bracket_code", "empty_close_at", "p1_unit", "p1_run", "p1_merge", "p1_write", "starts_level", "last_unit", "last_merge", "p3_run", "p3_write", "step_cont", "walk_depth_at", "known_rets", "places_unit_w", "places_merge_w", "shape_unit", "shape_merge", "p8a_write", "kids_unit", "kids_merge", "p8b_run", "p8b_write", "chunk_frames"];
+const PHASE_FNS: &[&str] = &["bracket_code", "empty_close_at", "p1_unit", "p1_run", "p1_merge", "p1_write", "starts_level", "last_unit", "last_merge", "p3_run", "p3_write", "step_cont", "walk_depth_at", "known_rets", "places_unit_w", "places_merge_w", "shape_unit", "shape_merge", "p8a_write", "kids_unit", "kids_merge", "p8b_run", "p8b_write", "chunk_frames", "t2_layout"];
 
 /// Tier 2 as phases as UKL kernels (decision 0726), launched a phase at a time in order: `{p}phases` the program's
 /// phases, each lane its item, and `{p}zphases` those of group items (16z's).

@@ -1724,6 +1724,12 @@ DEFINE_KERNEL2(tier2, json_t2_sort,
     ukl_t2_sort_stage((UklPhPool)pool, refused, arrays, args.phase, t, l, scratch __UKL_ARGS);
 }
 #endif
+#define json_t2_LAY_TREES 0u
+#define json_t2_LAY_ROOM 18u
+#define json_t2_LAY_ARRAYS 19u
+#define json_t2_LAY_AROOM 42u
+#define json_t2_LAY_MS 43u
+#define json_t2_LAY_WIDTHS 44u
 #define json_t2_STEP_PLACES 17u
 #define json_t2_STEP_DEPTH json_t2_DEPTH
 #define json_t2_STEP_REFUSED 255u
@@ -2072,6 +2078,237 @@ w += 1u;
 return w;
 }
 
+UKL_INLINE uint32_t json_t2_t2_layout(uint32_t size, uint32_t recs, uint32_t most, uint32_t k)
+{
+uint32_t chunks = ((((recs + 1u) + size) - 1u) / size);
+uint32_t items = (2u * (recs + 1u));
+uint32_t ichunks = (((items + size) - 1u) / size);
+uint32_t most_ev = ((2u * (recs + 1u)) + 2u);
+uint32_t echunks = ((((2u * most_ev) + size) - 1u) / size);
+uint32_t zp = (4u * most);
+uint32_t zchunks = (((zp + size) - 1u) / size);
+// The trees (P1, P3, P4, P5, P8a, P8b, B, ZH, Z3), each at its leaves' bound, `w` words a node: its nodes (each
+// level half the one below, rounded up), then two sum records a leaf.
+uint32_t at = 280u;
+uint32_t ms = 0u;
+if ((k == 0u)) {
+return at;
+}
+at += (((2u * chunks) + 40u) * 3u);
+if ((k == 1u)) {
+return at;
+}
+at += ((2u * chunks) * 3u);
+ms = ((((2u * chunks) + 40u) > ms) ? ((2u * chunks) + 40u) : ms);
+if ((k == 2u)) {
+return at;
+}
+at += (((2u * ichunks) + 40u) * 2u);
+if ((k == 3u)) {
+return at;
+}
+at += ((2u * ichunks) * 2u);
+ms = ((((2u * ichunks) + 40u) > ms) ? ((2u * ichunks) + 40u) : ms);
+if ((k == 4u)) {
+return at;
+}
+at += (((2u * chunks) + 40u) * 32u);
+if ((k == 5u)) {
+return at;
+}
+at += ((2u * chunks) * 32u);
+ms = ((((2u * chunks) + 40u) > ms) ? ((2u * chunks) + 40u) : ms);
+if ((k == 6u)) {
+return at;
+}
+at += (((2u * chunks) + 40u) * 10u);
+if ((k == 7u)) {
+return at;
+}
+at += ((2u * chunks) * 10u);
+ms = ((((2u * chunks) + 40u) > ms) ? ((2u * chunks) + 40u) : ms);
+if ((k == 8u)) {
+return at;
+}
+at += (((2u * echunks) + 40u) * 2u);
+if ((k == 9u)) {
+return at;
+}
+at += ((2u * echunks) * 2u);
+ms = ((((2u * echunks) + 40u) > ms) ? ((2u * echunks) + 40u) : ms);
+if ((k == 10u)) {
+return at;
+}
+at += (((2u * echunks) + 40u) * 3u);
+if ((k == 11u)) {
+return at;
+}
+at += ((2u * echunks) * 3u);
+ms = ((((2u * echunks) + 40u) > ms) ? ((2u * echunks) + 40u) : ms);
+if ((k == 12u)) {
+return at;
+}
+at += (((2u * most) + 40u) * 5u);
+if ((k == 13u)) {
+return at;
+}
+at += ((2u * most) * 5u);
+ms = ((((2u * most) + 40u) > ms) ? ((2u * most) + 40u) : ms);
+if ((k == 14u)) {
+return at;
+}
+at += (((2u * zchunks) + 40u) * 2u);
+if ((k == 15u)) {
+return at;
+}
+at += ((2u * zchunks) * 2u);
+ms = ((((2u * zchunks) + 40u) > ms) ? ((2u * zchunks) + 40u) : ms);
+if ((k == 16u)) {
+return at;
+}
+at += (((2u * zchunks) + 40u) * 1u);
+if ((k == 17u)) {
+return at;
+}
+at += ((2u * zchunks) * 1u);
+ms = ((((2u * zchunks) + 40u) > ms) ? ((2u * zchunks) + 40u) : ms);
+if ((k == 18u)) {
+return at;
+}
+if ((k == 43u)) {
+return ms;
+}
+// Each tree's width (`LAY_WIDTHS + t`).
+if ((k == 44u)) {
+return 3u;
+}
+if ((k == 45u)) {
+return 2u;
+}
+if ((k == 46u)) {
+return 32u;
+}
+if ((k == 47u)) {
+return 10u;
+}
+if ((k == 48u)) {
+return 2u;
+}
+if ((k == 49u)) {
+return 3u;
+}
+if ((k == 50u)) {
+return 5u;
+}
+if ((k == 51u)) {
+return 2u;
+}
+if ((k == 52u)) {
+return 1u;
+}
+// The arrays, each at its bound.
+uint32_t aw = 0u;
+if ((k == 19u)) {
+return aw;
+}
+aw += (recs + 1u);
+if ((k == 20u)) {
+return aw;
+}
+aw += (3u * items);
+if ((k == 21u)) {
+return aw;
+}
+aw += (recs + 1u);
+if ((k == 22u)) {
+return aw;
+}
+aw += (recs + 1u);
+if ((k == 23u)) {
+return aw;
+}
+aw += chunks;
+if ((k == 24u)) {
+return aw;
+}
+aw += (10u * chunks);
+if ((k == 25u)) {
+return aw;
+}
+aw += (8u * most_ev);
+if ((k == 26u)) {
+return aw;
+}
+aw += (6u * most_ev);
+if ((k == 27u)) {
+return aw;
+}
+aw += (2u * most_ev);
+if ((k == 28u)) {
+return aw;
+}
+aw += (6u * most_ev);
+if ((k == 29u)) {
+return aw;
+}
+aw += zp;
+if ((k == 30u)) {
+return aw;
+}
+aw += zp;
+if ((k == 31u)) {
+return aw;
+}
+aw += (3u * zp);
+// The sorts' buffers (the library's sort of rows, `<ukl/stages.h>`), for the most rows of the three: its keys at
+// even words; its histograms (`UKL_SORT_ROWS_HIST`) and its tiles' sums. Then 16z's pieces' repeats, stored
+// bytes, starts and kinds.
+uint32_t ns0 = ((items > (2u * most_ev)) ? items : (2u * most_ev));
+uint32_t ns = ((ns0 > zp) ? ns0 : zp);
+aw += (aw & 1u);
+if ((k == 32u)) {
+return aw;
+}
+aw += (2u * ns);
+if ((k == 33u)) {
+return aw;
+}
+aw += (2u * ns);
+if ((k == 34u)) {
+return aw;
+}
+aw += ns;
+if ((k == 35u)) {
+return aw;
+}
+aw += ns;
+if ((k == 36u)) {
+return aw;
+}
+aw += ((256u * ((ns + 1023u) / 1024u)) + 1u);
+if ((k == 37u)) {
+return aw;
+}
+aw += (1024u + 1u);
+if ((k == 38u)) {
+return aw;
+}
+aw += zp;
+if ((k == 39u)) {
+return aw;
+}
+aw += zp;
+if ((k == 40u)) {
+return aw;
+}
+aw += zp;
+if ((k == 41u)) {
+return aw;
+}
+aw += zp;
+return aw;
+}
+
 UKL_INLINE void ukl_ph_merge(uint32_t op, UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out)
 {
     if (op == UKL_T2_OP_P1)
@@ -2139,6 +2376,10 @@ UKL_INLINE uint32_t ukl_t2_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const
     return x.kind == 2u ? 1u : 2u + x.kind;
 }
 UKL_INLINE uint32_t ukl_t2_places(void) { return json_t2_STEP_PLACES; }
+UKL_INLINE uint32_t ukl_t2_layout(uint32_t size, uint32_t recs, uint32_t most, uint32_t k) { return json_t2_t2_layout(size, recs, most, k); }
+UKL_INLINE uint32_t ukl_t2_lay_tree(void) { return json_t2_LAY_TREES; }
+UKL_INLINE uint32_t ukl_t2_lay_arrays(void) { return json_t2_LAY_ARRAYS; }
+UKL_INLINE uint32_t ukl_t2_lay_widths(void) { return json_t2_LAY_WIDTHS; }
 UKL_INLINE uint32_t ukl_t2_depth(void) { return json_t2_DEPTH; }
 UKL_INLINE uint32_t ukl_t2_walk_refused(void) { return json_t2_STEP_REFUSED; }
 // P4 and P5: chunk `a..b` walked from place `pl` (`Phases::walk`), its known levels (`known_rets`, P1's lowest depth

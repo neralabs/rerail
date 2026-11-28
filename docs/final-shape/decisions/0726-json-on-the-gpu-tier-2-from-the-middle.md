@@ -540,6 +540,23 @@ should carry the counts too, so tier 1 is two launches.
   arrivals). A file alone is a batch of one; a thread past its file's chunks does nothing. The token pass and tier 2
   bind each file's parts at their places (`buffer_at`), a launch a file still.
 
+### 15. Tier 2's layout is a function, not a phase (2026-11-28)
+
+Tier 2's first launch was LAY: one lane of a full launch writing each tree's and array's offset into the pool, from
+the records' count, and refusing a file that needed more than the host's room. Its every word is a function of what
+the host gives, and the host already repeated its formulas to size the buffers: the layout written twice.
+
+- **The layout is one function, `t2_layout(size, recs, most, k)`**, in `phases.in.rs`, printed into `tier2.uglykl`
+  and called by the host: from the records a chunk, the records' room and the blocks' room, word `k`: each tree's
+  values and sums, the pool's words, each array's offset, the arrays' words, the arrivals' stride, each tree's width.
+- **Each phase computes what it reads** (`ukl_t2_at`, and the runner's trees through the program's `ukl_ph_tree`); a
+  tree's leaves are the file's chunks, or the count the phase before it wrote (P1W's items, P5W's events' items,
+  blocks and pieces). Nothing lays out the pool first.
+- **The room check goes**: the host sizes the buffers by the same function, so no file needs more than they hold.
+  The host's header gives the records' room and starts the two minima (refused at, stopped) at none.
+- The trees are numbered 0-8, so the arrivals take 9 strides, not 24. Tier 2 is 61 launches, at the same time (the M1
+  Max, chunks of 16 records: 23.5 ms GPU for 2 MB).
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

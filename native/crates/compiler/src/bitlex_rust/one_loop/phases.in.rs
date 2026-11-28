@@ -252,6 +252,251 @@ pub const MOST_RECORDS: usize = 1 << 29;
 /// A word of a phase's record: a chunk's output, a sum (a tree's node on the device, `<ukl/phases_run.h>`).
 pub type Rec = u32;
 
+/// The device program's layout (`<ukl/t2_phases.h>`), word `k` of it: a pure function of what the run is given
+/// (`size` records a chunk, `recs` the records' room, `most` the tape's blocks at most), which every phase computes
+/// where it reads it and the host sizes its buffers by. Nothing lays it out before the phases. Words `LAY_TREES..`: each tree's values and its sums in the
+/// pool, two words a tree (P1, P3, P4, P5, P8a, P8b, B, ZH, Z3), at its leaves' bound; `LAY_ROOM` the pool's words;
+/// `LAY_ARRAYS..` each array's offset in `arrays`, in the order the phases name them; `LAY_AROOM` the arrays' words;
+/// `LAY_MS` the most nodes of any tree (the arrivals' stride).
+pub fn t2_layout(size: u32, recs: u32, most: u32, k: u32) -> u32 {
+    let chunks = (recs + 1 + size - 1) / size;
+    let items = 2 * (recs + 1);
+    let ichunks = (items + size - 1) / size;
+    let most_ev = 2 * (recs + 1) + 2;
+    let echunks = (2 * most_ev + size - 1) / size;
+    let zp = 4 * most;
+    let zchunks = (zp + size - 1) / size;
+    // The trees (P1, P3, P4, P5, P8a, P8b, B, ZH, Z3), each at its leaves' bound, `w` words a node: its nodes (each
+    // level half the one below, rounded up), then two sum records a leaf.
+    let mut at = 280;
+    let mut ms = 0;
+    if k == 0 {
+        return at;
+    }
+    at += (2 * chunks + 40) * 3;
+    if k == 1 {
+        return at;
+    }
+    at += 2 * chunks * 3;
+    ms = if 2 * chunks + 40 > ms { 2 * chunks + 40 } else { ms };
+    if k == 2 {
+        return at;
+    }
+    at += (2 * ichunks + 40) * 2;
+    if k == 3 {
+        return at;
+    }
+    at += 2 * ichunks * 2;
+    ms = if 2 * ichunks + 40 > ms { 2 * ichunks + 40 } else { ms };
+    if k == 4 {
+        return at;
+    }
+    at += (2 * chunks + 40) * 32;
+    if k == 5 {
+        return at;
+    }
+    at += 2 * chunks * 32;
+    ms = if 2 * chunks + 40 > ms { 2 * chunks + 40 } else { ms };
+    if k == 6 {
+        return at;
+    }
+    at += (2 * chunks + 40) * 10;
+    if k == 7 {
+        return at;
+    }
+    at += 2 * chunks * 10;
+    ms = if 2 * chunks + 40 > ms { 2 * chunks + 40 } else { ms };
+    if k == 8 {
+        return at;
+    }
+    at += (2 * echunks + 40) * 2;
+    if k == 9 {
+        return at;
+    }
+    at += 2 * echunks * 2;
+    ms = if 2 * echunks + 40 > ms { 2 * echunks + 40 } else { ms };
+    if k == 10 {
+        return at;
+    }
+    at += (2 * echunks + 40) * 3;
+    if k == 11 {
+        return at;
+    }
+    at += 2 * echunks * 3;
+    ms = if 2 * echunks + 40 > ms { 2 * echunks + 40 } else { ms };
+    if k == 12 {
+        return at;
+    }
+    at += (2 * most + 40) * 5;
+    if k == 13 {
+        return at;
+    }
+    at += 2 * most * 5;
+    ms = if 2 * most + 40 > ms { 2 * most + 40 } else { ms };
+    if k == 14 {
+        return at;
+    }
+    at += (2 * zchunks + 40) * 2;
+    if k == 15 {
+        return at;
+    }
+    at += 2 * zchunks * 2;
+    ms = if 2 * zchunks + 40 > ms { 2 * zchunks + 40 } else { ms };
+    if k == 16 {
+        return at;
+    }
+    at += (2 * zchunks + 40) * 1;
+    if k == 17 {
+        return at;
+    }
+    at += 2 * zchunks * 1;
+    ms = if 2 * zchunks + 40 > ms { 2 * zchunks + 40 } else { ms };
+    if k == 18 {
+        return at;
+    }
+    if k == 43 {
+        return ms;
+    }
+    // Each tree's width (`LAY_WIDTHS + t`).
+    if k == 44 {
+        return 3;
+    }
+    if k == 45 {
+        return 2;
+    }
+    if k == 46 {
+        return 32;
+    }
+    if k == 47 {
+        return 10;
+    }
+    if k == 48 {
+        return 2;
+    }
+    if k == 49 {
+        return 3;
+    }
+    if k == 50 {
+        return 5;
+    }
+    if k == 51 {
+        return 2;
+    }
+    if k == 52 {
+        return 1;
+    }
+    // The arrays, each at its bound.
+    let mut aw = 0;
+    if k == 19 {
+        return aw;
+    }
+    aw += recs + 1;
+    if k == 20 {
+        return aw;
+    }
+    aw += 3 * items;
+    if k == 21 {
+        return aw;
+    }
+    aw += recs + 1;
+    if k == 22 {
+        return aw;
+    }
+    aw += recs + 1;
+    if k == 23 {
+        return aw;
+    }
+    aw += chunks;
+    if k == 24 {
+        return aw;
+    }
+    aw += 10 * chunks;
+    if k == 25 {
+        return aw;
+    }
+    aw += 8 * most_ev;
+    if k == 26 {
+        return aw;
+    }
+    aw += 6 * most_ev;
+    if k == 27 {
+        return aw;
+    }
+    aw += 2 * most_ev;
+    if k == 28 {
+        return aw;
+    }
+    aw += 6 * most_ev;
+    if k == 29 {
+        return aw;
+    }
+    aw += zp;
+    if k == 30 {
+        return aw;
+    }
+    aw += zp;
+    if k == 31 {
+        return aw;
+    }
+    aw += 3 * zp;
+    // The sorts' buffers (the library's sort of rows, `<ukl/stages.h>`), for the most rows of the three: its keys at
+    // even words; its histograms (`UKL_SORT_ROWS_HIST`) and its tiles' sums. Then 16z's pieces' repeats, stored
+    // bytes, starts and kinds.
+    let ns0 = if items > 2 * most_ev { items } else { 2 * most_ev };
+    let ns = if ns0 > zp { ns0 } else { zp };
+    aw += aw & 1;
+    if k == 32 {
+        return aw;
+    }
+    aw += 2 * ns;
+    if k == 33 {
+        return aw;
+    }
+    aw += 2 * ns;
+    if k == 34 {
+        return aw;
+    }
+    aw += ns;
+    if k == 35 {
+        return aw;
+    }
+    aw += ns;
+    if k == 36 {
+        return aw;
+    }
+    aw += 256 * ((ns + 1023) / 1024) + 1;
+    if k == 37 {
+        return aw;
+    }
+    aw += 1024 + 1;
+    if k == 38 {
+        return aw;
+    }
+    aw += zp;
+    if k == 39 {
+        return aw;
+    }
+    aw += zp;
+    if k == 40 {
+        return aw;
+    }
+    aw += zp;
+    if k == 41 {
+        return aw;
+    }
+    aw += zp;
+    aw
+}
+
+/// `t2_layout`'s words: the trees' (two a tree), the pool's room, the arrays' (`LAY_ARRAYS + x`), their room, the
+/// arrivals' stride, the trees' widths (`LAY_WIDTHS + t`).
+pub const LAY_TREES: u32 = 0;
+pub const LAY_ROOM: u32 = 18;
+pub const LAY_ARRAYS: u32 = 19;
+pub const LAY_AROOM: u32 = 42;
+pub const LAY_MS: u32 = 43;
+pub const LAY_WIDTHS: u32 = 44;
+
 /// Record `r`'s bracket code (`n` the file's records; `n` its end, none): twice its kind, plus one where it opens;
 /// `NONE` for none.
 pub fn bracket_code(src: &[u8], starts: &[u32], n: usize, r: usize) -> u32 {

@@ -253,7 +253,7 @@ fn json_tier2_timings() {
 }
 
 /// The program's phases (`<ukl/t2_phases.h>`'s numbers) by the page's names: each name's first and past-last phase.
-const PHASE_GROUPS: [(&str, usize, usize); 14] = [("LAY", 0, 1), ("P1", 1, 3), ("P2", 3, 15), ("P3", 15, 17), ("P4", 17, 19), ("P5", 19, 21), ("P7", 21, 33), ("P8", 33, 37), ("MAKE", 37, 38), ("P6", 38, 40), ("END", 40, 41), ("FIN", 41, 42), ("TAIL", 42, 44), ("16z", 44, 62)];
+const PHASE_GROUPS: [(&str, usize, usize); 13] = [("P1", 0, 2), ("P2", 2, 14), ("P3", 14, 16), ("P4", 16, 18), ("P5", 18, 20), ("P7", 20, 32), ("P8", 32, 36), ("MAKE", 36, 37), ("P6", 37, 39), ("END", 39, 40), ("FIN", 40, 41), ("TAIL", 41, 43), ("16z", 43, 61)];
 
 /// A JSON file of at least `bytes` bytes: a list of objects (numbers, strings, lists, a nest every 50), its numbers
 /// from `seed`.
@@ -899,35 +899,28 @@ struct Ph {
     aroom: usize,
     region: usize,
     zroom: usize,
+    /// The layout's inputs (`t2_layout`): the records a chunk, the records' room, the blocks' room.
+    lay: [u32; 3],
 }
 
 impl Ph {
     /// The program's phases, and those of group items (16z's ZP1 and ZP4).
-    const PHASES: u32 = 62;
-    const GROUP: [u32; 3] = [44, 58, 61];
+    const PHASES: u32 = 61;
+    const GROUP: [u32; 3] = [43, 57, 60];
     /// The sorts' stages (P2, P7, 16z's ZS: the library's sort of rows, `json_t2_sort`).
-    const SORTS: [std::ops::Range<u32>; 3] = [3..15, 21..33, 45..57];
+    const SORTS: [std::ops::Range<u32>; 3] = [2..14, 20..32, 44..56];
 
     /// The rooms of `lex`'s file in chunks of `size` records, from its records' bound; the writer `mw` (begun) hands
     /// its region over; the pool's header set.
     fn lay(kept: &mut Kept, lex: &Lex, size: usize, mw: &mut rerail_tape_format::f16::Writer) -> Ph {
         let count = lex.said().1;
         let chunks = (lex.records + 1).div_ceil(size);
-        // The level sort's chunks at their bound (two items a record), the events' (two a record), the blocks'.
-        let ichunks = (2 * (lex.records + 1)).div_ceil(size);
-        let tree = |leaves: usize, w: usize| w * (2 * leaves + 40 + 2 * leaves);
-        let most_ev = 2 * (lex.records + 1) + 2;
-        let echunks = (2 * most_ev).div_ceil(size);
         let most = 1 + count + lex.token_nodes();
         let most_blocks = most.div_ceil(1024).max(1);
-        let zc = (4 * most_blocks).div_ceil(size);
-        let ms = [ichunks, echunks, most_blocks, zc].into_iter().map(|n| 2 * n + 40).max().unwrap();
-        let room = T2_H + tree(chunks, 3) + tree(ichunks, 2) + tree(chunks, 32) + tree(chunks, 10);
-        let room = room + tree(echunks, 2) + tree(echunks, 3) + tree(most_blocks, 5);
-        let room = room + tree(zc, 2) + tree(zc, 1);
-        // The arrays as LAY lays them, and the sorts' (`<ukl/stages.h>`'s sort of rows) for the most rows of the three.
-        let ns = (2 * (lex.records + 1)).max(2 * most_ev).max(4 * most_blocks);
-        let aroom = 9 * (lex.records + 1) + 11 * chunks + 22 * most_ev + 36 * most_blocks + 6 * ns + 256 * ns.div_ceil(1024) + 1 + 1025 + 1;
+        // The layout the phases compute (`t2_layout`), from the records' room and the blocks'.
+        let lay = [size as u32, lex.records as u32, most_blocks as u32];
+        let at = |k: u32| rerail_json_aot::t2_layout(lay[0], lay[1], lay[2], k) as usize;
+        let (room, aroom, ms) = (at(rerail_json_aot::LAY_ROOM), at(rerail_json_aot::LAY_AROOM), at(rerail_json_aot::LAY_MS));
         // The writer's region, with room for the nodes the records and their tokens can make.
         mw.reserve_run(most, (1024 + 1) * 3 + 1);
         mw.final_as_written();
@@ -940,7 +933,7 @@ impl Ph {
         let ph = Ph {
             pb: kept.get("phases pool", 4 * room),
             ab: kept.get("phases arrays", 4 * aroom),
-            meet: kept.meet("phases meet", 24 * ms),
+            meet: kept.meet("phases meet", 9 * ms),
             rb: kept.get("phases rets", 1024 * chunks),
             fb: kept.get("phases frames", 4 * 25 * (lex.records + 1 + chunks)),
             tb,
@@ -949,13 +942,21 @@ impl Ph {
             aroom,
             region,
             zroom,
+            lay,
         };
         let epoch = kept.next_epoch();
         let h = words_of(&ph.pb, T2_H);
         h.fill(0);
         (h[0], h[1]) = (epoch, ms as u32);
-        (h[PH_H], h[PH_H + 1], h[PH_H + 8], h[PH_H + 28], h[PH_H + 50]) = (size as u32, room as u32, aroom as u32, most_blocks as u32, zroom as u32);
+        (h[PH_H], h[PH_H + 3], h[PH_H + 28], h[PH_H + 50]) = (size as u32, lex.records as u32, most_blocks as u32, zroom as u32);
+        // None refused at its place, none stopped.
+        (h[PH_H + 18], h[PH_H + 68]) = (u32::MAX, u32::MAX);
         ph
+    }
+
+    /// Array `x`'s offset in the arrays (`t2_layout`'s, `<ukl/t2_phases.h>`'s `ukl_t2_at`).
+    fn at(&self, x: u32) -> usize {
+        rerail_json_aot::t2_layout(self.lay[0], self.lay[1], self.lay[2], rerail_json_aot::LAY_ARRAYS + x) as usize
     }
 
     /// Phase `phase`'s launch.
@@ -1084,29 +1085,27 @@ fn json_tier2_phases_are_the_cpus() {
             let (room, aroom, region, zroom) = (dev.room, dev.aroom, dev.region, dev.zroom);
             let m: Vec<u32> = read(&dev.pb, room);
             let arr: Vec<u32> = read(&dev.ab, aroom);
-            assert_eq!(m[PH_H + 2], 0, "{}", at("the room"));
-            assert_eq!(m[PH_H + 3] as usize, count, "{}", at("the records"));
             let ph = middle::Phases::run(&buf, &typed.lexed, &toks, size, &middle::in_order);
-            let od = m[PH_H + 5] as usize;
+            let od = dev.at(0);
             let depth: Vec<i64> = arr[od..od + count + 1].iter().map(|&d| i64::from(d) - (1i64 << 30)).collect();
             if let Some(r) = (0..depth.len().max(ph.depth.len())).find(|&r| depth.get(r) != ph.depth.get(r)) {
                 let lo = r.saturating_sub(3);
                 panic!("{}", at(&format!("record {r}'s depth of {}: {:?}, the CPU's {:?}", count + 1, &depth[lo..(r + 3).min(depth.len())], &ph.depth[lo..(r + 3).min(ph.depth.len())])));
             }
-            let (oi, ni) = (m[PH_H + 6] as usize, m[PH_H + 7] as usize);
+            let (oi, ni) = (dev.at(1), m[PH_H + 7] as usize);
             let items: Vec<middle::phases::Item> = arr[oi..oi + 3 * ni].chunks_exact(3).map(|w| middle::phases::Item { level: w[0], record: w[1], head: w[2] != 0 }).collect();
             assert_eq!(items.len(), ph.items.len(), "{}", at("the items"));
             if let Some(x) = (0..ni).find(|&x| items[x] != ph.items[x]) {
                 panic!("{}", at(&format!("item {x} of {ni} by level: {:?}, the CPU's {:?}", items[x], ph.items[x])));
             }
-            for (what, o, want) in [("container", m[PH_H + 12] as usize, &ph.container), ("head item", m[PH_H + 13] as usize, &ph.head_at)] {
+            for (what, o, want) in [("container", dev.at(2), &ph.container), ("head item", dev.at(3), &ph.head_at)] {
                 if let Some(r) = (0..count + 1).find(|&r| arr[o + r] != want[r]) {
                     panic!("{}", at(&format!("record {r}'s {what}: {}, the CPU's {}", arr[o + r], want[r])));
                 }
             }
             // P4: each chunk's place, and the first refused.
             let rc = (count + 1).div_ceil(size);
-            let op = m[PH_H + 14] as usize;
+            let op = dev.at(4);
             for c in 0..rc {
                 assert_eq!(arr[op + c], u32::from(ph.place[c]), "{}", at(&format!("chunk {c}'s place")));
             }
@@ -1118,24 +1117,24 @@ fn json_tier2_phases_are_the_cpus() {
                 continue;
             }
             // P5: each chunk's sum, the events and their items (in frame order as P7 orders them).
-            let os = m[PH_H + 15] as usize;
+            let os = dev.at(5);
             for c in 0..rc {
                 let want = middle::phases::shape_words(&ph.shape_at[c]);
                 assert_eq!(&arr[os + 10 * c..os + 10 * c + 10], &want[..], "{}", at(&format!("chunk {c}'s shape before it")));
             }
             let (ne, nei) = (m[PH_H + 19] as usize, m[PH_H + 20] as usize);
             assert_eq!(ne, ph.events.len(), "{}", at("the events"));
-            let oe = m[PH_H + 16] as usize;
+            let oe = dev.at(6);
             for (g, w) in ph.events.iter().enumerate() {
                 let e = &arr[oe + 8 * g..oe + 8 * g + 8];
                 let have = (e[0] as u8, e[1], e[2], e[3], u64::from(e[4]) | (u64::from(e[5]) << 32), u64::from(e[6]) | (u64::from(e[7]) << 32));
                 assert_eq!(have, (w.what, w.f, w.node, w.nodes, w.start, w.last), "{}", at(&format!("event {g}")));
             }
             // P7, P8: the events' items in frame order, each one's frame and its frame's children so far.
-            let oei = m[PH_H + 17] as usize;
+            let oei = dev.at(7);
             let eitems: Vec<middle::phases::Item> = arr[oei..oei + 3 * nei].chunks_exact(3).map(|w| middle::phases::Item { level: w[0], record: w[1], head: w[2] != 0 }).collect();
             assert!(eitems == ph.eitems, "{}", at("the events' items in frame order"));
-            let (of, ok) = (m[PH_H + 25] as usize, m[PH_H + 26] as usize);
+            let (of, ok) = (dev.at(8), dev.at(9));
             assert!(arr[of..of + nei] == ph.frame_of[..], "{}", at("each event item's frame"));
             for (x, kd) in ph.kids.iter().enumerate() {
                 assert_eq!(&arr[ok + 3 * x..ok + 3 * x + 3], &[u32::from(kd.reset), kd.count, kd.last], "{}", at(&format!("event item {x}'s frame's children")));
