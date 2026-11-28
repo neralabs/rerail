@@ -1466,7 +1466,7 @@ impl<'v> Program<'v> {
         let union = |k: usize| {
             let documents: Vec<&Lit> = forms.get(k).lits.iter().filter(|l| match l {
                 Lit::Read { rel: x, unset, .. } => !placeless_or_input[*x as usize] && !rels.at_unset(*x, unset, &locs),
-                Lit::Ast | Lit::Nearest(..) => true,
+                Lit::Ast(..) | Lit::Nearest(..) => true,
                 Lit::Cmp | Lit::Same(..) => false,
             }).collect();
             matches!(documents.as_slice(), [] | [Lit::Read { neg: false, plain: true, .. }])
@@ -2170,7 +2170,11 @@ impl<'v> Program<'v> {
             let (atom, plain) = match l.view() {
                 L::Atom(a) => (a, true),
                 L::Agg { atom, .. } => (atom, false),
-                L::Ast { .. } => return Some("an AST pattern".to_owned()),
+                // `ast(d, x, pattern, NAME: n)`: `x` and each capture are nodes of `d`'s tree, one document's.
+                L::Ast { document, node, captures, .. } => {
+                    groups.push([document, node].into_iter().chain(captures.map(|(_, c)| c)).map(var).collect());
+                    continue;
+                }
                 L::Nearest { n, a, .. } => {
                     groups.push(BTreeSet::from([var(n), var(a)]));
                     continue;
@@ -2325,6 +2329,10 @@ fn one_place<'c>(v: &Version, reader: RuleRef<'_>, r: u32, placeless: &dyn Fn(u3
                 }
             }
             L::Nearest { n, a, .. } => join(&mut doc, n.0, a.0),
+            L::Ast { document, node, captures, .. } => {
+                join(&mut doc, document.0, node.0);
+                captures.for_each(|(_, c)| join(&mut doc, document.0, c.0));
+            }
             _ => {}
         }
     }
@@ -2846,6 +2854,10 @@ fn maps_in<'c>(v: &Version, rule: RuleRef<'_>, head: &[Vec<Bound>], every: bool,
                 }
             }
             L::Nearest { n: x, a: y, .. } => join(&mut doc, x.0, y.0),
+            L::Ast { document, node, captures, .. } => {
+                join(&mut doc, document.0, node.0);
+                captures.for_each(|(_, c)| join(&mut doc, document.0, c.0));
+            }
             _ => {}
         }
     }
@@ -3466,7 +3478,8 @@ enum Lit {
     /// `bcgp_line("a.py", l, sp)`), each numbered among the rule's (`Form::paths`).
     /// `unset`: the arguments that are the empty value -1 (`unset(x)`).
     Read { neg: bool, plain: bool, rel: u32, args: Vec<Option<u32>>, consts: Vec<Option<u32>>, unset: Vec<bool>, binder: bool, tapes: Vector<u32> },
-    Ast,
+    /// `ast(d, x, pattern, NAME: n)`: the classes of its document, its node and its captures, all of `d`'s tree.
+    Ast(Vector<u32>),
     Nearest(u32, u32),
     Cmp,
     /// `@doc(a) = @doc(b)`, or `d = @doc(n)`: the two classes are of one document (decision 0652), as `docof` says.
@@ -3548,6 +3561,12 @@ impl Form {
                     named[x.0 as usize] = true;
                     named[y.0 as usize] = true;
                 }
+                // The document, the node and each capture: bound by the pattern's match of the tree.
+                L::Ast { document, node, captures, .. } => {
+                    named[document.0 as usize] = true;
+                    named[node.0 as usize] = true;
+                    captures.for_each(|(_, c)| named[c.0 as usize] = true);
+                }
                 _ => {}
             }
         }
@@ -3602,7 +3621,9 @@ impl Form {
                         tapes: stand,
                     }
                 }
-                L::Ast { .. } => Lit::Ast,
+                L::Ast { document, node, captures, .. } => {
+                    Lit::Ast([document, node].into_iter().chain(captures.map(|(_, c)| c)).map(|s| class[s.0 as usize]).collect())
+                }
                 L::Nearest { n, a, .. } => Lit::Nearest(class[n.0 as usize], class[a.0 as usize]),
                 L::Cmp { l, op: CmpOp::Eq, r } => match (doc_side(v, l), doc_side(v, r)) {
                     (Some((a, x)), Some((b, y))) if x || y => Lit::Same(class[a.0 as usize], class[b.0 as usize]),
@@ -3678,6 +3699,11 @@ impl Form {
             if let Lit::Nearest(n, a) = l {
                 out.set(*n);
                 out.set(*a);
+                continue;
+            }
+            // `ast(d, x, …)`: its document, node and captures each place a row in `d`.
+            if let Lit::Ast(classes) = l {
+                classes.iter().for_each(|&c| out.set(c));
                 continue;
             }
             if let Lit::Read { neg: false, rel, args, .. } = l {
@@ -3928,7 +3954,12 @@ impl Form {
                     }
                     firsts.push(first);
                 }
-                Lit::Ast => return false,
+                Lit::Ast(classes) => {
+                    for &c in &classes[1..] {
+                        join(&mut root, classes[0], c);
+                    }
+                    firsts.push(classes[0]);
+                }
                 Lit::Nearest(n, a) => {
                     join(&mut root, *n, *a);
                     firsts.push(*n);

@@ -2853,13 +2853,14 @@ mod pack_split_tests {
         found
     }
 
-    /// Option C (decision 0727): a relation each of whose rows is one file's, but which names its document in no
-    /// column, is the author's to place, and the split's refusal says so first. The W benchmark's `def_property_at(id,
-    /// s)` over `inventory`'s nodes, reduced from its program: the deferred join's pass rewrote it before `locate`
-    /// could place it, and its factor, its pushed part and the exports it reads were refused as nodes in the cross part,
-    /// none of them a relation the author wrote. With its document column (`def_property_at(id, d, s)`), it runs.
+    /// The W benchmark's `def_property_at(id, s)` over `inventory`'s nodes, reduced from its program: a relation of
+    /// names each of whose rows is one file's, with no document column. Its rules read `ast()` patterns' nodes, which
+    /// the split counted cross-file before staging lowered them (decision 0709 §1a): nothing above them was staged,
+    /// the deferred join's pass rewrote `def_property_at` in the cross part, and option C (decision 0727) named it for
+    /// its author. With the patterns placed by their documents, `property`'s chain is staged and the program runs as
+    /// written: no refusal, `def_property_at` with no document column.
     #[test]
-    fn a_relation_of_one_files_rows_with_no_document_is_named_for_its_author() {
+    fn a_relation_of_names_over_ast_patterns_runs_with_no_document_column() {
         let program = r#".decl dl_doc(d: number, path: symbol)
 dl_doc(d, p) :- doc(d, p, _).
 .decl start(n: node, s: number)
@@ -2890,25 +2891,23 @@ kept(id) :- dead_traits(id, _, _, k, _, _, _), k != "class", property(id).
 high_confidence(id, d, n, k, s) :- dead_traits(id, d, n, k, _, _, s), !kept(id).
 .decl outside_browser(d: number)
 finding("high_confidence_functions", id, x) :- high_confidence(id, d, _, k, s), k != "class", outside_browser(d), def_at(id, d, s, x).
+start(n, s) :- node(_, n, _, s, _).
+property_like(x) :- raw_function(x, _).
+raw_function(f, name) :- ast(d, f, {"language": "python", "rule": {"all": [{"kind": "function_definition"}, {"has": {"pattern": "$NAME", "field": "name"}}]}}, NAME: n), text(n, name).
+raw_function_class(f, c) :- raw_function(f, _), raw_class(k, c), field(k, "body", b), child(b, f, _).
+declarations(id, d, n, k, m, fq, s) :- inventory(id, x, d, n, k, m, fq), start(x, s).
+dead_traits(id, d, n, k, m, n, s) :- declarations(id, d, n, k, m, _, s).
+def_at(id, d, s, x) :- inventory(id, x, d, _, _, _, _), start(x, s).
+outside_browser(d) :- dl_doc(d, _).
 "#;
-        let run = |text: &str| {
-            let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().join("root");
-            std::fs::create_dir_all(&root).unwrap();
-            std::fs::write(root.join("a.py"), "class A:\n    @property\n    def f(self):\n        return 1\n").unwrap();
-            let rules = dir.path().join("rules");
-            std::fs::create_dir_all(&rules).unwrap();
-            std::fs::write(rules.join("idc.rerail"), text).unwrap();
-            super::logic_command(&[rules.display().to_string(), root.display().to_string(), dir.path().join("out").display().to_string()])
-        };
-        let refused = run(program).unwrap_err();
-        let first = refused.lines().nth(1).unwrap_or("");
-        assert!(first.starts_with("  def_property_at: one file's rows but no document: add its document column"), "{refused}");
-        let placed = program
-            .replace(".decl def_property_at(id: symbol, s: number)", ".decl def_property_at(id: symbol, d: number, s: number)")
-            .replace("def_property_at(id, s) :- inventory(id, x, _, _, _, _, _)", "def_property_at(id, d, s) :- inventory(id, x, d, _, _, _, _)")
-            .replace("declarations(id, d, _, _, _, _, s), def_property_at(id, s)", "declarations(id, d, _, _, _, _, s), def_property_at(id, d, s)");
-        assert!(!run(&placed).is_err_and(|e| e.contains("def_property_at")), "placed by its document");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.py"), "class A:\n    @property\n    def f(self):\n        return 1\n").unwrap();
+        let rules = dir.path().join("rules");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::write(rules.join("idc.rerail"), program).unwrap();
+        super::logic_command(&[rules.display().to_string(), root.display().to_string(), dir.path().join("out").display().to_string()]).unwrap();
     }
 
     /// A finding no file places (a gate at a written-out path, whose body reads no file) does not take a program's
