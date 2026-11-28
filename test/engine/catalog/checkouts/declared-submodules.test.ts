@@ -14,7 +14,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 /**
  * What a Git asked for the declared submodules of `folder` (`config --file .gitmodules`, then `ls-files`) does: on the
  * caller's thread (`onThread`), answer, answer as a Git whose `.gitmodules` names only its first submodule
- * (`firstOnly`), or run past its limit as `spawnSync` ends a Git that runs past Rerail's (at 200 ms); off the thread (`offThread`), answer, run past a limit of 200 ms (`pastLimit`), end as a Git that cannot load
+ * (`firstOnly`), or run past its limit as `spawnSync` ends a Git that runs past Rerail's (at 200 ms); off the thread
+ * (`offThread`), answer, run past a limit of 200 ms (`pastLimit`), end as a Git that cannot load
  * its libraries ends (`cannotStart`, exit 127), fail as a read that throws when no Git is found (`fails`), or stay until
  * Rerail's own limit or a stop ends it (`held`). Each Git started on the thread is counted (`blocking`), and each ask
  * off it at its first question (`asks`); every process started for an ask is kept until it has exited (`children`), and
