@@ -32,30 +32,30 @@ UKL_REFLECT_STRUCT(UklHistogramArgs, width)
 #define UKL_HIST_CODE uint32_t
 #include <ukl/body/histogram_part.h>
 
-DEFINE_KERNEL2(ukl, ukl_histogram_u16,
-               ARGS,     UklHistogramArgs, args,    ,
-               ROBUFFER, uint16_t,         codes,   "[offsets[parts]]",
-               ROBUFFER, uint32_t,         offsets, "[parts + 1]",
-               RWBUFFER, uint32_t,         H,       "[parts * width]",
-               RWBUFFER, uint32_t,         bad,     "[1]",
-               SHARED,   uint32_t,         table,   UKL_HIST_TABLE,
-               TGID0,    uint32_t,         p,       ,
-               LID0,     uint32_t,         lid,     ,
-               LSZ0,     uint32_t,         lsz,     )
+UKL_DEFINE_KERNEL(ukl, ukl_histogram_u16,
+                  ARGS,     UklHistogramArgs, args,    ,
+                  ROBUFFER, uint16_t,         codes,   "[offsets[parts]]",
+                  ROBUFFER, uint32_t,         offsets, "[parts + 1]",
+                  RWBUFFER, uint32_t,         H,       "[parts * width]",
+                  RWBUFFER, uint32_t,         bad,     "[1]",
+                  SHARED,   uint32_t,         table,   UKL_HIST_TABLE,
+                  TGID0,    uint32_t,         p,       ,
+                  LID0,     uint32_t,         lid,     ,
+                  LSZ0,     uint32_t,         lsz,     )
 {
     ukl_histogram_part_u16(codes, offsets, H, bad, args.width, table, p, lid, lsz);
 }
 
-DEFINE_KERNEL2(ukl, ukl_histogram_u32,
-               ARGS,     UklHistogramArgs, args,    ,
-               ROBUFFER, uint32_t,         codes,   "[offsets[parts]]",
-               ROBUFFER, uint32_t,         offsets, "[parts + 1]",
-               RWBUFFER, uint32_t,         H,       "[parts * width]",
-               RWBUFFER, uint32_t,         bad,     "[1]",
-               SHARED,   uint32_t,         table,   UKL_HIST_TABLE,
-               TGID0,    uint32_t,         p,       ,
-               LID0,     uint32_t,         lid,     ,
-               LSZ0,     uint32_t,         lsz,     )
+UKL_DEFINE_KERNEL(ukl, ukl_histogram_u32,
+                  ARGS,     UklHistogramArgs, args,    ,
+                  ROBUFFER, uint32_t,         codes,   "[offsets[parts]]",
+                  ROBUFFER, uint32_t,         offsets, "[parts + 1]",
+                  RWBUFFER, uint32_t,         H,       "[parts * width]",
+                  RWBUFFER, uint32_t,         bad,     "[1]",
+                  SHARED,   uint32_t,         table,   UKL_HIST_TABLE,
+                  TGID0,    uint32_t,         p,       ,
+                  LID0,     uint32_t,         lid,     ,
+                  LSZ0,     uint32_t,         lsz,     )
 {
     ukl_histogram_part_u32(codes, offsets, H, bad, args.width, table, p, lid, lsz);
 }

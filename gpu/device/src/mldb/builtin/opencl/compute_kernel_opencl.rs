@@ -1679,19 +1679,19 @@ typedef struct Args {
 } Args;
 UKL_REFLECT_STRUCT(Args, value)
 
-DEFINE_KERNEL2(t, t_write,
-               ARGS,     Args,     args, ,
-               RWBUFFER, uint32_t, out,  "[1]",
-               GID0,     uint32_t, i,    )
+UKL_DEFINE_KERNEL(t, t_write,
+                  ARGS,     Args,     args, ,
+                  RWBUFFER, uint32_t, out,  "[1]",
+                  GID0,     uint32_t, i,    )
 {
     if (i == 0u)
         out[0] = out[0] * 10u + args.value;
 }
 
-DEFINE_KERNEL2(t, t_count,
-               ARGS,     Args,     args, ,
-               RWBUFFER, uint32_t, out,  "[1]",
-               GID0,     uint32_t, i,    )
+UKL_DEFINE_KERNEL(t, t_count,
+                  ARGS,     Args,     args, ,
+                  RWBUFFER, uint32_t, out,  "[1]",
+                  GID0,     uint32_t, i,    )
 {
     if (i < args.value)
         ukl_atomic_add(&out[0], 1u);

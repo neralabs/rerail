@@ -144,7 +144,7 @@ pub fn translate(funcs: &[(u32, ir::Function)], entries: &[(u32, &str)], reads: 
         writeln!(
             out,
             "// The entry over a batch: each worker takes contexts by ticket until none is left.\n\
-             DEFINE_KERNEL2(pp, {n}, RWBUFFER, uint64_t, ctxs, \"[count + 1]\", RWBUFFER, uint64_t, results, \"[count]\",\n\
+             UKL_DEFINE_KERNEL(pp, {n}, RWBUFFER, uint64_t, ctxs, \"[count + 1]\", RWBUFFER, uint64_t, results, \"[count]\",\n\
              \x20              RWBUFFER, uint32_t, ticket, \"[1]\", RWBUFFER, uint8_t, heap, \"[arena]\", ARGS, PpBatch, p, )\n\
              {{\n\
              \x20 for (uint32_t k = 0u; k < p.count; k++) {{\n\

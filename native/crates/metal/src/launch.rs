@@ -68,7 +68,7 @@ mod tests {
     }
 
     /// A UKL kernel that counts its runs: launched by the engine's commands (`crate::lane`), on the process's device.
-    const MARK: &str = "#include <ukl/backend.h>\nDEFINE_KERNEL2(guard, launch_guard_mark, RWBUFFER, uint32_t, count, \"[1]\", GID0, uint32_t, i, ) { if (i == 0u) ukl_atomic_add(count, 1u); }\n";
+    const MARK: &str = "#include <ukl/backend.h>\nUKL_DEFINE_KERNEL(guard, launch_guard_mark, RWBUFFER, uint32_t, count, \"[1]\", GID0, uint32_t, i, ) { if (i == 0u) ukl_atomic_add(count, 1u); }\n";
 
     fn word(b: &crate::lane::Buffer) -> u32 {
         // SAFETY: a buffer of at least one u32 the device is done with (its command waited for).

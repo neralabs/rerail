@@ -544,7 +544,7 @@ mod tests {
 #include <ukl/backend.h>
 typedef struct FillP { uint32_t at; uint32_t n; } FillP;
 UKL_REFLECT_STRUCT(FillP, at, n)
-DEFINE_KERNEL2(blocks_tests, fill, RWBUFFER, uint32_t, p, "[block]", ARGS, FillP, a, , GID0, uint32_t, i, )
+UKL_DEFINE_KERNEL(blocks_tests, fill, RWBUFFER, uint32_t, p, "[block]", ARGS, FillP, a, , GID0, uint32_t, i, )
 {
     if (i < a.n) p[a.at + i] = i * 2654435761u;
 }

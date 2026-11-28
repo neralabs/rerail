@@ -282,6 +282,12 @@ pub const PREDICT_GROUP_THREADS: u32 = 128;
 
 pub const GRID_KERNELS: [&str; 17] = ["bagRows", "rootWeights", "rowBuckets", "decodeRows", "testFeature", "getPartitionSplits", "bestPartitionSplit", "assignPartitionNumbers", "clearBuckets", "updatePartitionNumbers", "updateBuckets", "fixupBuckets", "predictForest", "numericBuckets", "markCodes", "categoricalBuckets", "packBuckets"];
 
+/// The kernels as static declarations (decision 0731): each `UKL_DEFINE_KERNEL`'s rows and each
+/// `UKL_REFLECT_STRUCT`'s fields, as the build step read them from `randomforest_kernels_ukl.h`.
+pub mod declared {
+    include!(concat!(env!("OUT_DIR"), "/randomforest_kernels_declared.rs"));
+}
+
 /// Grid kernel `name`, specialized against its Metal function (once).
 pub fn kernel(name: &str) -> Result<&'static GridComputeKernelSpecialization, String> {
     static KS: OnceLock<Mutex<HashMap<String, &'static GridComputeKernelSpecialization>>> = OnceLock::new();
@@ -298,6 +304,47 @@ pub fn kernel(name: &str) -> Result<&'static GridComputeKernelSpecialization, St
 
 #[cfg(test)]
 mod tests {
+    /// Each registration's parameters are its kernel's declared rows: a buffer or threadgroup row by its name and
+    /// bound, an `ARGS` row by its structure's fields. Every difference is listed (decision 0731: the rows are to
+    /// carry what the registrations say, and the registrations to go).
+    #[test]
+    fn every_registration_is_its_kernels_declared_rows() {
+        use super::declared::{KERNELS, STRUCTS};
+        use crate::compute_kernel_grid::Expr;
+        let mut differ = Vec::new();
+        for name in super::GRID_KERNELS {
+            let t = super::template(name).unwrap();
+            let Some(k) = KERNELS.iter().find(|k| k.name == t.function_name && k.library == t.library_name) else {
+                differ.push(format!("{name}: {} is not declared", t.function_name));
+                continue;
+            };
+            let fields: Vec<&str> = k
+                .rows
+                .iter()
+                .filter(|r| r.access == "ARGS")
+                .flat_map(|r| STRUCTS.iter().find(|s| s.name == r.ty).map_or(&[][..], |s| s.fields).iter().copied())
+                .collect();
+            for p in &t.params {
+                match k.row(&p.name) {
+                    Some(r) => {
+                        let bound = r.bounds.strip_prefix('[').and_then(|b| b.strip_suffix(']')).map(Expr::parse);
+                        let same = match (&p.ty.bound, bound) {
+                            (None, None) => true,
+                            (Some(a), Some(Ok(b))) => *a == b,
+                            _ => false,
+                        };
+                        if !same {
+                            differ.push(format!("{name}: {} is {:?} registered, {:?} declared", p.name, p.ty.bound, r.bounds));
+                        }
+                    }
+                    None if fields.contains(&p.name.as_str()) => {}
+                    None => differ.push(format!("{name}: {} is registered, not declared", p.name)),
+                }
+            }
+        }
+        assert!(differ.is_empty(), "{} differences:\n{}", differ.len(), differ.join("\n"));
+    }
+
     use super::*;
 
     /// Every registration specializes against its Metal function: each reflected argument finds its parameter,

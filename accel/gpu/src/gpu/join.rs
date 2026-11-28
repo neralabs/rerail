@@ -989,12 +989,12 @@ UKL_INLINE void join_screen_add(UKL_GLOBAL uint8_t* f, uint32_t at, uint64_t key
 fn screen_source(key: Width) -> String {
     format!(
         r#"{COMMON}{reads}
-DEFINE_KERNEL2(join, screen_bloom,
-               ROBUFFER, {k}, rkeys, "[a.p0]",
-               ROBUFFER, uint32_t, nruns, "[1]",
-               RWBUFFER, uint8_t, f, "[screen]",
-               ARGS, JoinP, a, ,
-               GID0, uint32_t, r, )
+UKL_DEFINE_KERNEL(join, screen_bloom,
+                  ROBUFFER, {k}, rkeys, "[a.p0]",
+                  ROBUFFER, uint32_t, nruns, "[1]",
+                  RWBUFFER, uint8_t, f, "[screen]",
+                  ARGS, JoinP, a, ,
+                  GID0, uint32_t, r, )
 {{
   if (r >= a.p0 || r >= nruns[0]) return;
   join_screen_add(f, 0u, (uint64_t)rkeys[r] + (uint64_t)a.b0);
@@ -1433,7 +1433,7 @@ UKL_INLINE bool probe_find(uint64_t key, UKL_GLOBAL const {kt}* rkeys, uint32_t 
 }}
 
 // Each left row's pairs. p0: the left rows; p1: the screen's offset (`NO_SCREEN`: none).
-DEFINE_KERNEL2(join, probe_count,
+UKL_DEFINE_KERNEL(join, probe_count,
 {head}               RWBUFFER, uint32_t, counts, "[a.p0]",
                ARGS, JoinP, a, ,
                GID0, uint32_t, t, )
@@ -1448,7 +1448,7 @@ DEFINE_KERNEL2(join, probe_count,
 }}
 
 // Each left row's pairs at its offset, those within the space of p1 pairs. p0: the left rows; p2: the screen's offset.
-DEFINE_KERNEL2(join, probe_scatter,
+UKL_DEFINE_KERNEL(join, probe_scatter,
 {head}               ROBUFFER, uint32_t, offsets, "[a.p0]",
                RWBUFFER, uint32_t, out, "[2 * a.p1]",
                ARGS, JoinP, a, ,

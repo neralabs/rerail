@@ -274,7 +274,7 @@ static inline uint32_t ukl_prefix_exclusive_sum_bitmask(uint32_t bits, uint16_t 
     uint16_t __laneid [[thread_index_in_simdgroup]], \
     uint16_t __lanesz [[threads_per_simdgroup]]
 
-#define DEFINE_KERNEL2(Library, Name, ...) \
+#define UKL_DEFINE_KERNEL(Library, Name, ...) \
     inline void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) ); \
     kernel void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__), __UKL_METAL_LAUNCH_ARGS ) \
     { \

@@ -3186,13 +3186,13 @@ UKL_INLINE uint32_t phase_group(UKL_GLOBAL const Item* items, UKL_GLOBAL const u
 // that phase), and texts that found the text arena full (64) park it for them (its top bit): the host maps the room
 // or the arena, and goes on from there. Else its groups (`phase_groups`), and the phase the program's last begun
 // (`ctl[11]`, the phase and one).
-DEFINE_KERNEL2(join, join_grid,
-               ROBUFFER, uint32_t,  phases,  "[4 * phases]",
-               ROBUFFER, Seg,       segs,    "[segs]",
-               RWBUFFER, uint32_t,  ctl,     "[16]",
-               RWBUFFER, uint32_t,  grids,   "[3 * grids]",
-               ARGS,     PhaseP,    a,       ,
-               LID0,     uint32_t,  l,       )
+UKL_DEFINE_KERNEL(join, join_grid,
+                  ROBUFFER, uint32_t,  phases,  "[4 * phases]",
+                  ROBUFFER, Seg,       segs,    "[segs]",
+                  RWBUFFER, uint32_t,  ctl,     "[16]",
+                  RWBUFFER, uint32_t,  grids,   "[3 * grids]",
+                  ARGS,     PhaseP,    a,       ,
+                  LID0,     uint32_t,  l,       )
 {
     if (l != 0u) return;
     uint32_t flags = ukl_atomic_poll(&ctl[6]), n = 0u, before = ukl_atomic_poll(&ctl[11]) - 1u;
@@ -3258,27 +3258,27 @@ UKL_INLINE bool phase_begins(UKL_GLOBAL uint32_t* ctl, uint32_t q, uint32_t seq)
 // phase of no segments (`a.slot` NONE, decision 0647) is dispatched at its items' count with no grid before it: its
 // groups check the program's flags themselves (`phase_begins`, its dispatch's sequence `a.at`). A size script that found its arena's pages short parks: its item listed (`slots[ctl[3]]`, the next one), the
 // program parked (`ctl[6]`'s 32), and the host maps the pages and runs the listed items again before the phases after.
-DEFINE_KERNEL2(join, join_phase,
-               RWBUFFER, Job,       jobs,    "[jobs]",
-               ROBUFFER, Item,      items,   "[items]",
-               ROBUFFER, uint32_t,  phases,  "[4 * phases]",
-               ROBUFFER, Seg,       segs,    "[segs]",
-               RWBUFFER, ScanLevel, scans,   "[scans]",
-               ROBUFFER, SortPass,  sorts,   "[sorts]",
-               ROBUFFER, SizeOp,    script,  "[ops]",
-               RWBUFFER, uint32_t,  ctl,     "[16]",
-               RWBUFFER, uint32_t,  slots,   "[slots]",
-               RWBUFFER, uint32_t,  counts,  "[counts]",
-               ROBUFFER, uint32_t,  grids,   "[3 * grids]",
-               ARGS,     PhaseP,    a,       ,
-               SHARED,   uint32_t,  scratch, UKL_TG_SCRATCH,
-               SHARED,   uint32_t,  h,       UKL_RADIX_DIGITS,
-               SHARED,   uint32_t,  rcounts, UKL_RADIX_GROUPS * UKL_RADIX_DIGITS,
-               SHARED,   uint32_t,  before,  UKL_RADIX_DIGITS,
-               SHARED,   uint32_t,  base,    UKL_RADIX_DIGITS,
-               SHARED,   uint32_t,  digits,  UKL_RADIX_SPILL,
-               LID0,     uint32_t,  l,       ,
-               TGID0,    uint32_t,  gid,     )
+UKL_DEFINE_KERNEL(join, join_phase,
+                  RWBUFFER, Job,       jobs,    "[jobs]",
+                  ROBUFFER, Item,      items,   "[items]",
+                  ROBUFFER, uint32_t,  phases,  "[4 * phases]",
+                  ROBUFFER, Seg,       segs,    "[segs]",
+                  RWBUFFER, ScanLevel, scans,   "[scans]",
+                  ROBUFFER, SortPass,  sorts,   "[sorts]",
+                  ROBUFFER, SizeOp,    script,  "[ops]",
+                  RWBUFFER, uint32_t,  ctl,     "[16]",
+                  RWBUFFER, uint32_t,  slots,   "[slots]",
+                  RWBUFFER, uint32_t,  counts,  "[counts]",
+                  ROBUFFER, uint32_t,  grids,   "[3 * grids]",
+                  ARGS,     PhaseP,    a,       ,
+                  SHARED,   uint32_t,  scratch, UKL_TG_SCRATCH,
+                  SHARED,   uint32_t,  h,       UKL_RADIX_DIGITS,
+                  SHARED,   uint32_t,  rcounts, UKL_RADIX_GROUPS * UKL_RADIX_DIGITS,
+                  SHARED,   uint32_t,  before,  UKL_RADIX_DIGITS,
+                  SHARED,   uint32_t,  base,    UKL_RADIX_DIGITS,
+                  SHARED,   uint32_t,  digits,  UKL_RADIX_SPILL,
+                  LID0,     uint32_t,  l,       ,
+                  TGID0,    uint32_t,  gid,     )
 {
     ProgLocal m;
     m.scratch = scratch;
@@ -3313,27 +3313,27 @@ DEFINE_KERNEL2(join, join_phase,
 // at most, those one after another, a barrier over the device's memory between each two. Its first phase of more
 // groups, or the first the program's flags stop, it hands back: `ctl[13]`, the first phase it did not run, which the
 // phases' own dispatches after it (their grids, their checks) pass over below.
-DEFINE_KERNEL2(join, join_chain,
-               RWBUFFER, Job,       jobs,    "[jobs]",
-               ROBUFFER, Item,      items,   "[items]",
-               ROBUFFER, uint32_t,  phases,  "[4 * phases]",
-               ROBUFFER, Seg,       segs,    "[segs]",
-               RWBUFFER, ScanLevel, scans,   "[scans]",
-               ROBUFFER, SortPass,  sorts,   "[sorts]",
-               ROBUFFER, SizeOp,    script,  "[ops]",
-               RWBUFFER, uint32_t,  ctl,     "[16]",
-               RWBUFFER, uint32_t,  slots,   "[slots]",
-               RWBUFFER, uint32_t,  counts,  "[counts]",
-               ROBUFFER, uint32_t,  grids,   "[3 * grids]",
-               ARGS,     PhaseP,    a,       ,
-               SHARED,   uint32_t,  scratch, UKL_TG_SCRATCH,
-               SHARED,   uint32_t,  h,       UKL_RADIX_DIGITS,
-               SHARED,   uint32_t,  rcounts, UKL_RADIX_GROUPS * UKL_RADIX_DIGITS,
-               SHARED,   uint32_t,  before,  UKL_RADIX_DIGITS,
-               SHARED,   uint32_t,  base,    UKL_RADIX_DIGITS,
-               SHARED,   uint32_t,  digits,  UKL_RADIX_SPILL,
-               LID0,     uint32_t,  l,       ,
-               TGID0,    uint32_t,  gid,     )
+UKL_DEFINE_KERNEL(join, join_chain,
+                  RWBUFFER, Job,       jobs,    "[jobs]",
+                  ROBUFFER, Item,      items,   "[items]",
+                  ROBUFFER, uint32_t,  phases,  "[4 * phases]",
+                  ROBUFFER, Seg,       segs,    "[segs]",
+                  RWBUFFER, ScanLevel, scans,   "[scans]",
+                  ROBUFFER, SortPass,  sorts,   "[sorts]",
+                  ROBUFFER, SizeOp,    script,  "[ops]",
+                  RWBUFFER, uint32_t,  ctl,     "[16]",
+                  RWBUFFER, uint32_t,  slots,   "[slots]",
+                  RWBUFFER, uint32_t,  counts,  "[counts]",
+                  ROBUFFER, uint32_t,  grids,   "[3 * grids]",
+                  ARGS,     PhaseP,    a,       ,
+                  SHARED,   uint32_t,  scratch, UKL_TG_SCRATCH,
+                  SHARED,   uint32_t,  h,       UKL_RADIX_DIGITS,
+                  SHARED,   uint32_t,  rcounts, UKL_RADIX_GROUPS * UKL_RADIX_DIGITS,
+                  SHARED,   uint32_t,  before,  UKL_RADIX_DIGITS,
+                  SHARED,   uint32_t,  base,    UKL_RADIX_DIGITS,
+                  SHARED,   uint32_t,  digits,  UKL_RADIX_SPILL,
+                  LID0,     uint32_t,  l,       ,
+                  TGID0,    uint32_t,  gid,     )
 {
     ProgLocal m;
     m.scratch = scratch;
@@ -3408,11 +3408,11 @@ UKL_INLINE UKL_GLOBAL const ViewRow* axis_doc(UKL_GLOBAL const ViewDir* d, uint3
 
 // Each node row's rows (its ancestors in the set), into `start`; the extra value past the last row is 0, so the scan
 // after leaves the total there.
-DEFINE_KERNEL2(join, axis_count,
-               ROBUFFER, uint32_t, bits,  "[8192]",
-               RWBUFFER, uint32_t, start, "[p->n + 1]",
-               ROBUFFER, AxisP,    p,     "[1]",
-               GID0,     uint32_t, v,     )
+UKL_DEFINE_KERNEL(join, axis_count,
+                  ROBUFFER, uint32_t, bits,  "[8192]",
+                  RWBUFFER, uint32_t, start, "[p->n + 1]",
+                  ROBUFFER, AxisP,    p,     "[1]",
+                  GID0,     uint32_t, v,     )
 {
     uint32_t n = p->n;
     if (v > n) return;
@@ -3440,12 +3440,12 @@ DEFINE_KERNEL2(join, axis_count,
 // Each node row's rows from its start (the scanned counts), nearest first: the ids of `n` and `a` (the `node` view's
 // `n`), written once into the axis's relation (decision 0353 step 5) through the writer written once, bounded by its
 // chunks. A solve whose total is past the rows the relation holds writes nothing.
-DEFINE_KERNEL2(join, axis_write,
-               ROBUFFER, uint32_t, bits,  "[8192]",
-               ROBUFFER, uint32_t, start, "[p->n + 1]",
-               RWBUFFER, uint8_t,  out,   "[block]",
-               ROBUFFER, AxisP,    p,     "[1]",
-               GID0,     uint32_t, v,     )
+UKL_DEFINE_KERNEL(join, axis_write,
+                  ROBUFFER, uint32_t, bits,  "[8192]",
+                  ROBUFFER, uint32_t, start, "[p->n + 1]",
+                  RWBUFFER, uint8_t,  out,   "[block]",
+                  ROBUFFER, AxisP,    p,     "[1]",
+                  GID0,     uint32_t, v,     )
 {
     if (v >= p->n || (uint64_t)start[p->n] > p->rows) return;
     UKL_GLOBAL const ViewDir* d = p->dir;

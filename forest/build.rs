@@ -13,12 +13,18 @@ const TARGET: &str = "apple7";
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/mldb");
+    let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("src");
+    let dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let main = root.join("mldb/plugins/jml/randomforest_kernels_ukl.h");
+    // The kernels as static declarations, on every system (decision 0731): each one's library, name and rows.
+    let declared = rerail_ukl::declared::declarations(&main.to_string_lossy(), &[&root.to_string_lossy()])
+        .unwrap_or_else(|e| panic!("declaring the forest's kernels: {e}"));
+    std::fs::write(dir.join("randomforest_kernels_declared.rs"), rerail_ukl::declared::rust(&declared))
+        .expect("write the kernels' declarations");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
-    let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("src");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("randomforest_kernels.metal");
-    let main = root.join("mldb/plugins/jml/randomforest_kernels_ukl.h");
+    let out = dir.join("randomforest_kernels.metal");
     let text = Target::named(TARGET)
         .expect("a Metal tier")
         .preprocess()

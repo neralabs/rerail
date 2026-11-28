@@ -191,14 +191,14 @@ pub fn prepare_anchor_scan_with_eligibility(
         r#"{view}
 typedef struct AnchorArgs {{ uint32_t count; uint32_t documents; }} AnchorArgs;
 UKL_REFLECT_STRUCT(AnchorArgs, count, documents)
-DEFINE_KERNEL2(anchor_scan, anchors,
-               ROBUFFER, DocView,  docs,         "[args.documents]",
-               ROBUFFER, uint32_t, groupEnabled, "[args.documents * {group_words}]",
-               RWBUFFER, uint32_t, hits,         "[2 * args.count]",
-               RWBUFFER, uint32_t, hitCount,     "[1]",
-               ARGS,     AnchorArgs, args,       ,
-               ROBUFFER, uint8_t,  chunk,        "[slab]",
-               GID0,     uint32_t, id,           )
+UKL_DEFINE_KERNEL(anchor_scan, anchors,
+                  ROBUFFER, DocView,  docs,         "[args.documents]",
+                  ROBUFFER, uint32_t, groupEnabled, "[args.documents * {group_words}]",
+                  RWBUFFER, uint32_t, hits,         "[2 * args.count]",
+                  RWBUFFER, uint32_t, hitCount,     "[1]",
+                  ARGS,     AnchorArgs, args,       ,
+                  ROBUFFER, uint8_t,  chunk,        "[slab]",
+                  GID0,     uint32_t, id,           )
 {{
  if(id>=args.count)return;
  uint32_t file=doc_index(docs,args.documents,id);

@@ -6,35 +6,35 @@
 // before it, and its runs and the gather after it.
 
 // Each row's key and its place. p0: the rows.
-DEFINE_KERNEL2(join, sort_init,
-               ROBUFFER, COL_T,    col,  "[a.p0]",
-               RWBUFFER, KEY_T,    keys, "[a.p0]",
-               RWBUFFER, uint32_t, idx,  "[a.p0]",
-               ARGS,     JoinP,    a,    ,
-               GID0,     uint32_t, t,    )
+UKL_DEFINE_KERNEL(join, sort_init,
+                  ROBUFFER, COL_T,    col,  "[a.p0]",
+                  RWBUFFER, KEY_T,    keys, "[a.p0]",
+                  RWBUFFER, uint32_t, idx,  "[a.p0]",
+                  ARGS,     JoinP,    a,    ,
+                  GID0,     uint32_t, t,    )
 {
   if (t < a.p0) { keys[t] = (KEY_T)col[t]; idx[t] = t; }
 }
 
 // Whether each sorted place starts a run. p0: the rows.
-DEFINE_KERNEL2(join, run_heads,
-               ROBUFFER, KEY_T,    keys,  "[a.p0]",
-               RWBUFFER, uint32_t, heads, "[a.p0]",
-               ARGS,     JoinP,    a,     ,
-               GID0,     uint32_t, t,     )
+UKL_DEFINE_KERNEL(join, run_heads,
+                  ROBUFFER, KEY_T,    keys,  "[a.p0]",
+                  RWBUFFER, uint32_t, heads, "[a.p0]",
+                  ARGS,     JoinP,    a,     ,
+                  GID0,     uint32_t, t,     )
 {
   if (t < a.p0) heads[t] = (uint32_t)(t == 0u || keys[t] != keys[t - 1u]);
 }
 
 // Each run's first place and key; the runs' count, and the end of the last. p0: the rows.
-DEFINE_KERNEL2(join, run_compact,
-               ROBUFFER, KEY_T,    keys,   "[a.p0]",
-               ROBUFFER, uint32_t, rid,    "[a.p0]",
-               RWBUFFER, uint32_t, starts, "[a.p0 + 1]",
-               RWBUFFER, KEY_T,    rkeys,  "[a.p0]",
-               RWBUFFER, uint32_t, nruns,  "[1]",
-               ARGS,     JoinP,    a,      ,
-               GID0,     uint32_t, t,      )
+UKL_DEFINE_KERNEL(join, run_compact,
+                  ROBUFFER, KEY_T,    keys,   "[a.p0]",
+                  ROBUFFER, uint32_t, rid,    "[a.p0]",
+                  RWBUFFER, uint32_t, starts, "[a.p0 + 1]",
+                  RWBUFFER, KEY_T,    rkeys,  "[a.p0]",
+                  RWBUFFER, uint32_t, nruns,  "[1]",
+                  ARGS,     JoinP,    a,      ,
+                  GID0,     uint32_t, t,      )
 {
   uint32_t n = a.p0;
   if (t >= n) return;
@@ -44,12 +44,12 @@ DEFINE_KERNEL2(join, run_compact,
 }
 
 // A column gathered into a sorted order. p0: the rows.
-DEFINE_KERNEL2(join, gather,
-               ROBUFFER, COL_T,    col,  "[rows]",
-               ROBUFFER, uint32_t, perm, "[a.p0]",
-               RWBUFFER, COL_T,    out,  "[a.p0]",
-               ARGS,     JoinP,    a,    ,
-               GID0,     uint32_t, t,    )
+UKL_DEFINE_KERNEL(join, gather,
+                  ROBUFFER, COL_T,    col,  "[rows]",
+                  ROBUFFER, uint32_t, perm, "[a.p0]",
+                  RWBUFFER, COL_T,    out,  "[a.p0]",
+                  ARGS,     JoinP,    a,    ,
+                  GID0,     uint32_t, t,    )
 {
   if (t < a.p0) out[t] = col[perm[t]];
 }
@@ -67,16 +67,16 @@ UKL_INLINE void join_tg_sums(UKL_LOCAL uint64_t* S, UKL_LOCAL uint64_t* C, uint3
 
 // Each run's length (0 past the runs), 1,024 a threadgroup, four a thread; the group's sums of lengths squared and
 // cubed into `part` (two words a group). p0: the rows.
-DEFINE_KERNEL2(join, col_stats,
-               ROBUFFER, uint32_t, starts, "[a.p0 + 1]",
-               ROBUFFER, uint32_t, nruns,  "[1]",
-               RWBUFFER, uint32_t, lens,   "[a.p0]",
-               RWBUFFER, uint64_t, part,   "[2 * tiles]",
-               ARGS,     JoinP,    a,      ,
-               SHARED,   uint64_t, S,      256,
-               SHARED,   uint64_t, C,      256,
-               TGID0,    uint32_t, g,      ,
-               LID0,     uint32_t, t,      )
+UKL_DEFINE_KERNEL(join, col_stats,
+                  ROBUFFER, uint32_t, starts, "[a.p0 + 1]",
+                  ROBUFFER, uint32_t, nruns,  "[1]",
+                  RWBUFFER, uint32_t, lens,   "[a.p0]",
+                  RWBUFFER, uint64_t, part,   "[2 * tiles]",
+                  ARGS,     JoinP,    a,      ,
+                  SHARED,   uint64_t, S,      256,
+                  SHARED,   uint64_t, C,      256,
+                  TGID0,    uint32_t, g,      ,
+                  LID0,     uint32_t, t,      )
 {
   uint32_t n = a.p0;
   uint32_t runs = n > 0u ? nruns[0] : 0u;
@@ -95,14 +95,14 @@ DEFINE_KERNEL2(join, col_stats,
 }
 
 // One threadgroup: the groups' sums (p[1] of them) and the runs' count into `out`. p0: the rows.
-DEFINE_KERNEL2(join, col_sum,
-               ROBUFFER, uint64_t, part,  "[2 * a.p1]",
-               ROBUFFER, uint32_t, nruns, "[1]",
-               RWBUFFER, uint64_t, out,   "[3]",
-               ARGS,     JoinP,    a,     ,
-               SHARED,   uint64_t, S,     256,
-               SHARED,   uint64_t, C,     256,
-               LID0,     uint32_t, t,     )
+UKL_DEFINE_KERNEL(join, col_sum,
+                  ROBUFFER, uint64_t, part,  "[2 * a.p1]",
+                  ROBUFFER, uint32_t, nruns, "[1]",
+                  RWBUFFER, uint64_t, out,   "[3]",
+                  ARGS,     JoinP,    a,     ,
+                  SHARED,   uint64_t, S,     256,
+                  SHARED,   uint64_t, C,     256,
+                  LID0,     uint32_t, t,     )
 {
   uint32_t n = a.p0, groups = a.p1;
   uint64_t sq = 0u, cube = 0u;
@@ -113,13 +113,13 @@ DEFINE_KERNEL2(join, col_sum,
 
 // The k longest runs, longest first, from the lengths' sort (ascending, stable): each one's key and length.
 // p: the rows, k.
-DEFINE_KERNEL2(join, col_top,
-               ROBUFFER, uint32_t, perm,  "[a.p0]",
-               ROBUFFER, uint32_t, lens,  "[a.p0]",
-               ROBUFFER, KEY_T,    rkeys, "[a.p0]",
-               RWBUFFER, uint64_t, out,   "[3 + 2 * a.p1]",
-               ARGS,     JoinP,    a,     ,
-               GID0,     uint32_t, t,     )
+UKL_DEFINE_KERNEL(join, col_top,
+                  ROBUFFER, uint32_t, perm,  "[a.p0]",
+                  ROBUFFER, uint32_t, lens,  "[a.p0]",
+                  ROBUFFER, KEY_T,    rkeys, "[a.p0]",
+                  RWBUFFER, uint64_t, out,   "[3 + 2 * a.p1]",
+                  ARGS,     JoinP,    a,     ,
+                  GID0,     uint32_t, t,     )
 {
   uint32_t n = a.p0, k = a.p1;
   if (t >= k) return;
@@ -143,13 +143,13 @@ UKL_INLINE uint64_t join_bloom_hash(uint64_t x)
 // Each run's key, its value the key plus the column's base, into a blocked Bloom filter of p1 (a power of two)
 // 64-bit words, two halves each: its word from the hash's bits 40 on, five bits of it from its low 30. The base is
 // the host's (b0), or with p2 the device's span (`col_base`). p0: the rows.
-DEFINE_KERNEL2(join, col_bloom,
-               ROBUFFER, KEY_T,    rkeys, "[a.p0]",
-               ROBUFFER, uint32_t, nruns, "[1]",
-               ROBUFFER, int64_t,  span,  "[1]",
-               RWBUFFER, uint32_t, words, "[2 * a.p1]",
-               ARGS,     JoinP,    a,     ,
-               GID0,     uint32_t, r,     )
+UKL_DEFINE_KERNEL(join, col_bloom,
+                  ROBUFFER, KEY_T,    rkeys, "[a.p0]",
+                  ROBUFFER, uint32_t, nruns, "[1]",
+                  ROBUFFER, int64_t,  span,  "[1]",
+                  RWBUFFER, uint32_t, words, "[2 * a.p1]",
+                  ARGS,     JoinP,    a,     ,
+                  GID0,     uint32_t, r,     )
 {
   if (r >= a.p0 || r >= nruns[0]) return;
   int64_t base = a.p2 != 0u ? span[0] : a.b0;

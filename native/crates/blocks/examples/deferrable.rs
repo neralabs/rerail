@@ -30,7 +30,7 @@ fn main() {
 #include <ukl/backend.h>
 typedef struct FillP { uint32_t at; uint32_t n; uint32_t seed; uint32_t pad; } FillP;
 UKL_REFLECT_STRUCT(FillP, at, n, seed, pad)
-DEFINE_KERNEL2(deferrable, fill, RWBUFFER, uint32_t, p, "[block]", ARGS, FillP, a, , GID0, uint32_t, i, )
+UKL_DEFINE_KERNEL(deferrable, fill, RWBUFFER, uint32_t, p, "[block]", ARGS, FillP, a, , GID0, uint32_t, i, )
 {
     if (i < a.n) p[a.at + i] = (i * 2654435761u) ^ a.seed;
 }

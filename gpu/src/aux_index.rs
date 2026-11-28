@@ -486,7 +486,7 @@ mod tests {
         };
         let mut queue = crate::device::ComputeQueue::new(&shared.queue);
         const K: &str = "#include <ukl/reads/aux_index.h>\n\
-            DEFINE_KERNEL2(t, t_hash, ROBUFFER, uint8_t, src, \"[bytes]\", ROBUFFER, uint32_t, at, \"[n * 3]\", RWBUFFER, uint64_t, out, \"[n]\", GID0, uint32_t, i, )\n\
+            UKL_DEFINE_KERNEL(t, t_hash, ROBUFFER, uint8_t, src, \"[bytes]\", ROBUFFER, uint32_t, at, \"[n * 3]\", RWBUFFER, uint64_t, out, \"[n]\", GID0, uint32_t, i, )\n\
             { if (i < at[0]) out[i] = ukl_aux_text_hash(src + at[3u * i + 1u], at[3u * i + 2u], at[3u * i + 3u]); }\n";
         let p = crate::kernels::program("aux_index_hash", K).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
         let src: Vec<u8> = (0..256u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();

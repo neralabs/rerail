@@ -232,7 +232,7 @@ static inline uint32_t __ukl_vec_lid(void)
 #define __UKL_KERNEL_INFO(Name, ...) static const char Name ## __ukl_params[] = #__VA_ARGS__;
 
 // A kernel: its rows named, its body (inner), and its entry, which declares the threadgroup memory.
-#define DEFINE_KERNEL2(Library, Name, ...) \
+#define UKL_DEFINE_KERNEL(Library, Name, ...) \
     __UKL_KERNEL_INFO(Name, __VA_ARGS__) \
     static void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) ); \
     __UKL_KERNEL void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint32_t, __ukl_groups, ) ) \

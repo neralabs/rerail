@@ -61,3 +61,34 @@ also take a look at the abstraction design branch to see another place that we w
 The page's order of work. The first is the rename (2 above). The CPU's Rust is keyed by a digest of the source's raw
 text (`rerail_ukl_rust::digest`), so the rename rewrites `JOIN_PROGRAM` and `LABEL_PASSES_16` in the same commit,
 through the tests that write them.
+
+## Built (2026-11-28)
+
+**The rename.** `DEFINE_KERNEL2` is `UKL_DEFINE_KERNEL` in every shim and source (docs keep the old name where they
+quote history). `JOIN_PROGRAM` and `LABEL_PASSES_16` are the digests of the renamed text.
+
+**Kernel compile time** (the user, 2026-11-28: "get a handle on kernel compilation speed please. They need to be
+light, by controlling inlining and using libraries as much as possible."). Measured on the M3 from an empty store,
+`rerail-engine kernels compile --threads 4`, all 32 fixed kernels:
+
+| | wall | front end (summed) | back end (summed) |
+|---|---|---|---|
+| before | 88 s | 56 s | 168 s |
+| only what a kernel reaches defined | 75 s | 25.6 s | 145 s |
+
+- A split source's units (decision 0571) each carried the whole library: 28 units of about 473 KB each for the
+  join's. Each unit and kernel now defines only the functions it reaches (`rerail_ukl::split::reached_only`); every
+  other function keeps its declaration. A unit is about 160 KB. A forward declaration is not a use; a directive's
+  names are (a source not yet preprocessed). `RERAIL_METAL_REACH=off` compiles every body, for measuring.
+- The back end compiles each pipeline from what its function reaches, so unreached bodies cost only the front end.
+  What is left is reached code: `label passes 16`, `label sweep 16`, the join's `axis_count` and `axis_write`, and
+  `join_phase` take 20–50 s each.
+- Preprocessing is not the cost: 30–40 ms a library (`ukl_pp`, the join's and the label passes' sources).
+
+**Static declarations** (the user, 2026-11-28: "MLDB has a way to turn the kernels into static declarations without
+needing to run the preprocessor at runtime"). MLDB's CPU shim made each kernel a `Name_ArgInfo` table and a static
+registration. Here, `UKL_DECLARATIONS` makes the CPU shim write each `UKL_DEFINE_KERNEL` and `UKL_REFLECT_STRUCT` as
+one marker, and `rerail_ukl::declared` reads them. The forest's build step writes its kernels' rows and structures
+as statics (`randomforest_kernels_grid::declared`). Its test holds every grid registration to its kernel's declared
+rows. The rows had 30 bounds that differed from the registrations, which are the host's allocations
+(`bucketNumbers` is `nf + 1` words, `directions` `ceil(numRows / 32)`). The rows now carry those bounds.

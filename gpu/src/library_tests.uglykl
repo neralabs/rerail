@@ -15,11 +15,11 @@ typedef struct TestArgs {
 UKL_REFLECT_STRUCT(TestArgs, n, w)
 
 // ukl/memory.h: loads at every byte address, and bit fields of width `w` from bit `i * w + i % 5`.
-DEFINE_KERNEL2(tests, t_loads,
-               ARGS,     TestArgs, args,  ,
-               ROBUFFER, uint8_t,  bytes, "[n + 16]",
-               RWBUFFER, uint64_t, out,   "[n * 6]",
-               GID0,     uint32_t, i,     )
+UKL_DEFINE_KERNEL(tests, t_loads,
+                  ARGS,     TestArgs, args,  ,
+                  ROBUFFER, uint8_t,  bytes, "[n + 16]",
+                  RWBUFFER, uint64_t, out,   "[n * 6]",
+                  GID0,     uint32_t, i,     )
 {
     if (i >= args.n)
         return;
@@ -33,11 +33,11 @@ DEFINE_KERNEL2(tests, t_loads,
 
 // Stores into each thread's own 32 bytes at unaligned addresses (a u16 in its first 8, a u32 in its next 8, a u64
 // from 16), read back through the coherent loads.
-DEFINE_KERNEL2(tests, t_stores,
-               ARGS,     TestArgs, args,  ,
-               RWBUFFER, uint8_t,  bytes, "[n * 32]",
-               RWBUFFER, uint64_t, out,   "[n * 3]",
-               GID0,     uint32_t, i,     )
+UKL_DEFINE_KERNEL(tests, t_stores,
+                  ARGS,     TestArgs, args,  ,
+                  RWBUFFER, uint8_t,  bytes, "[n * 32]",
+                  RWBUFFER, uint64_t, out,   "[n * 3]",
+                  GID0,     uint32_t, i,     )
 {
     if (i >= args.n)
         return;
@@ -54,11 +54,11 @@ DEFINE_KERNEL2(tests, t_stores,
 
 // The word stores (`ukl_stw_*`) into each thread's own 32 bytes, as `t_stores`, and a byte at the end, read back
 // through the word loads (`ukl_ldw_*`).
-DEFINE_KERNEL2(tests, t_word_stores,
-               ARGS,     TestArgs, args,  ,
-               RWBUFFER, uint8_t,  bytes, "[n * 32]",
-               RWBUFFER, uint64_t, out,   "[n * 4]",
-               GID0,     uint32_t, i,     )
+UKL_DEFINE_KERNEL(tests, t_word_stores,
+                  ARGS,     TestArgs, args,  ,
+                  RWBUFFER, uint8_t,  bytes, "[n * 32]",
+                  RWBUFFER, uint64_t, out,   "[n * 4]",
+                  GID0,     uint32_t, i,     )
 {
     if (i >= args.n)
         return;
@@ -75,11 +75,11 @@ DEFINE_KERNEL2(tests, t_word_stores,
 }
 
 // ukl/bits.h on one word a thread.
-DEFINE_KERNEL2(tests, t_bits,
-               ARGS,     TestArgs, args,  ,
-               ROBUFFER, uint64_t, words, "[n]",
-               RWBUFFER, uint64_t, out,   "[n * 15]",
-               GID0,     uint32_t, i,     )
+UKL_DEFINE_KERNEL(tests, t_bits,
+                  ARGS,     TestArgs, args,  ,
+                  ROBUFFER, uint64_t, words, "[n]",
+                  RWBUFFER, uint64_t, out,   "[n * 15]",
+                  GID0,     uint32_t, i,     )
 {
     if (i >= args.n)
         return;
@@ -104,35 +104,35 @@ DEFINE_KERNEL2(tests, t_bits,
 }
 
 // The first set bit at or after `i`, in a bitset of `w` bits.
-DEFINE_KERNEL2(tests, t_bitset_next,
-               ARGS,     TestArgs, args,  ,
-               ROBUFFER, uint32_t, words, "[(w + 31) / 32]",
-               RWBUFFER, uint32_t, out,   "[n]",
-               GID0,     uint32_t, i,     )
+UKL_DEFINE_KERNEL(tests, t_bitset_next,
+                  ARGS,     TestArgs, args,  ,
+                  ROBUFFER, uint32_t, words, "[(w + 31) / 32]",
+                  RWBUFFER, uint32_t, out,   "[n]",
+                  GID0,     uint32_t, i,     )
 {
     if (i < args.n)
         out[i] = ukl_bitset_next(words, args.w, i);
 }
 
 // Threads set bits (some the same one): whether each was set before.
-DEFINE_KERNEL2(tests, t_bitset_set,
-               ARGS,     TestArgs, args,  ,
-               ROBUFFER, uint32_t, bits,  "[n]",
-               RWBUFFER, uint32_t, words, "[(w + 31) / 32]",
-               RWBUFFER, uint32_t, out,   "[n]",
-               GID0,     uint32_t, i,     )
+UKL_DEFINE_KERNEL(tests, t_bitset_set,
+                  ARGS,     TestArgs, args,  ,
+                  ROBUFFER, uint32_t, bits,  "[n]",
+                  RWBUFFER, uint32_t, words, "[(w + 31) / 32]",
+                  RWBUFFER, uint32_t, out,   "[n]",
+                  GID0,     uint32_t, i,     )
 {
     if (i < args.n)
         out[i] = ukl_bitset_set(words, bits[i]) ? 1u : 0u;
 }
 
 // ukl/simd.h: every operation, the backend's form and the reference.
-DEFINE_KERNEL2(tests, t_simd,
-               ARGS,     TestArgs, args, ,
-               ROBUFFER, uint32_t, in,   "[n]",
-               RWBUFFER, uint32_t, out,  "[n * 18]",
-               GID0,     uint32_t, i,    ,
-               LANE,     uint16_t, lane, )
+UKL_DEFINE_KERNEL(tests, t_simd,
+                  ARGS,     TestArgs, args, ,
+                  ROBUFFER, uint32_t, in,   "[n]",
+                  RWBUFFER, uint32_t, out,  "[n * 18]",
+                  GID0,     uint32_t, i,    ,
+                  LANE,     uint16_t, lane, )
 {
     uint32_t v = in[i];
     RWBUFFER(uint32_t) o = out + i * 18u;
@@ -159,14 +159,14 @@ DEFINE_KERNEL2(tests, t_simd,
 }
 
 // ukl/group.h: the group's sum, and each thread's exclusive scan and the total.
-DEFINE_KERNEL2(tests, t_group,
-               ARGS,     TestArgs, args,    ,
-               ROBUFFER, uint32_t, in,      "[n]",
-               RWBUFFER, uint32_t, out,     "[n * 3]",
-               SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,
-               GID0,     uint32_t, i,       ,
-               LID0,     uint32_t, lid,     ,
-               LSZ0,     uint32_t, lsz,     )
+UKL_DEFINE_KERNEL(tests, t_group,
+                  ARGS,     TestArgs, args,    ,
+                  ROBUFFER, uint32_t, in,      "[n]",
+                  RWBUFFER, uint32_t, out,     "[n * 3]",
+                  SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,
+                  GID0,     uint32_t, i,       ,
+                  LID0,     uint32_t, lid,     ,
+                  LSZ0,     uint32_t, lsz,     )
 {
     uint32_t v = in[i];
     uint32_t s = ukl_tg_sum(v, lid, lsz, scratch __UKL_ARGS);
@@ -177,14 +177,14 @@ DEFINE_KERNEL2(tests, t_group,
 }
 
 // ukl/lz4.h: a block a SIMD group; job `j` is {source offset, source length, output offset, capacity}.
-DEFINE_KERNEL2(tests, t_lz4,
-               ARGS,     TestArgs, args,    ,
-               ROBUFFER, uint32_t, jobs,    "[n * 4]",
-               ROBUFFER, uint8_t,  in,      "[inLength]",
-               RWBUFFER, uint8_t,  outData, "[outLength]",
-               RWBUFFER, uint32_t, lengths, "[n]",
-               TGID0,    uint32_t, j,       ,
-               LANE,     uint16_t, lane,    )
+UKL_DEFINE_KERNEL(tests, t_lz4,
+                  ARGS,     TestArgs, args,    ,
+                  ROBUFFER, uint32_t, jobs,    "[n * 4]",
+                  ROBUFFER, uint8_t,  in,      "[inLength]",
+                  RWBUFFER, uint8_t,  outData, "[outLength]",
+                  RWBUFFER, uint32_t, lengths, "[n]",
+                  TGID0,    uint32_t, j,       ,
+                  LANE,     uint16_t, lane,    )
 {
     if (j >= args.n)
         return;
@@ -226,12 +226,12 @@ UKL_INLINE UklWorkQueue test_queue(UKL_GLOBAL uint32_t* slots, UKL_GLOBAL uint32
     return q;
 }
 
-DEFINE_KERNEL2(tests, t_workqueue,
-               ARGS,     QueueArgs, args,   ,
-               RWBUFFER, uint32_t, slots,   "[4 * w]",
-               RWBUFFER, uint32_t, control, "[4]",
-               RWBUFFER, uint32_t, visits,  "[w]",
-               GID0,     uint32_t, i,       )
+UKL_DEFINE_KERNEL(tests, t_workqueue,
+                  ARGS,     QueueArgs, args,   ,
+                  RWBUFFER, uint32_t, slots,   "[4 * w]",
+                  RWBUFFER, uint32_t, control, "[4]",
+                  RWBUFFER, uint32_t, visits,  "[w]",
+                  GID0,     uint32_t, i,       )
 {
     UklWorkQueue q = test_queue(slots, control, args);
     uint32_t taken = 0u;
@@ -245,12 +245,12 @@ DEFINE_KERNEL2(tests, t_workqueue,
     }
 }
 
-DEFINE_KERNEL2(tests, t_workqueue_sg,
-               ARGS,     QueueArgs, args,   ,
-               RWBUFFER, uint32_t, slots,   "[4 * w]",
-               RWBUFFER, uint32_t, control, "[4]",
-               RWBUFFER, uint32_t, visits,  "[w]",
-               LANE,     uint16_t, lane,    )
+UKL_DEFINE_KERNEL(tests, t_workqueue_sg,
+                  ARGS,     QueueArgs, args,   ,
+                  RWBUFFER, uint32_t, slots,   "[4 * w]",
+                  RWBUFFER, uint32_t, control, "[4]",
+                  RWBUFFER, uint32_t, visits,  "[w]",
+                  LANE,     uint16_t, lane,    )
 {
     UklWorkQueue q = test_queue(slots, control, args);
     uint32_t taken = 0u;
@@ -278,17 +278,17 @@ UKL_INLINE UklTiles test_tiles(uint32_t gsz, uint32_t group, uint32_t lid, uint3
 
 // The scan of `in`'s first `count[0]` values into `out`, its total at `out[count[0]]`: stage `w & 0xff` (0 one tile's
 // alone, 1 the tiles' sums, 2 their scan by one tile, 3 the shares from their offsets).
-DEFINE_KERNEL2(tests, t_stage_scan,
-               ARGS,     TestArgs, args,    ,
-               ROBUFFER, uint32_t, count,   "[1]",
-               RWBUFFER, uint32_t, in,      "[n]",
-               RWBUFFER, uint32_t, out,     "[n + 1]",
-               RWBUFFER, uint32_t, sums,    "[4 * 256 + 4]",
-               SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,
-               GSZ0,     uint32_t, gsz,     ,
-               TGID0,    uint32_t, group,   ,
-               LID0,     uint32_t, lid,     ,
-               LSZ0,     uint32_t, lsz,     )
+UKL_DEFINE_KERNEL(tests, t_stage_scan,
+                  ARGS,     TestArgs, args,    ,
+                  ROBUFFER, uint32_t, count,   "[1]",
+                  RWBUFFER, uint32_t, in,      "[n]",
+                  RWBUFFER, uint32_t, out,     "[n + 1]",
+                  RWBUFFER, uint32_t, sums,    "[4 * 256 + 4]",
+                  SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,
+                  GSZ0,     uint32_t, gsz,     ,
+                  TGID0,    uint32_t, group,   ,
+                  LID0,     uint32_t, lid,     ,
+                  LSZ0,     uint32_t, lsz,     )
 {
     UklTiles t = test_tiles(gsz, group, lid, lsz);
     UklScanJob job;
@@ -303,19 +303,19 @@ DEFINE_KERNEL2(tests, t_stage_scan,
 // The segmented scan `op` (`w >> 16`) of `in`'s first `count[0]` values, cut at `heads`: stage `w & 0xff` (0 one
 // tile's alone, 1 the tiles' aggregates, 2 their carries by one thread, 3 the shares from them); `(w >> 8) & 0xff`
 // the tiles of stages 1 and 3.
-DEFINE_KERNEL2(tests, t_stage_seg,
-               ARGS,     TestArgs, args,  ,
-               ROBUFFER, uint32_t, count, "[1]",
-               RWBUFFER, uint32_t, in,    "[n]",
-               RWBUFFER, uint32_t, heads, "[n]",
-               RWBUFFER, uint32_t, out,   "[n]",
-               RWBUFFER, uint32_t, sums,  "[2 * 256]",
-               SHARED,   uint32_t, sv,    1024,
-               SHARED,   uint32_t, sf,    1024,
-               GSZ0,     uint32_t, gsz,   ,
-               TGID0,    uint32_t, group, ,
-               LID0,     uint32_t, lid,   ,
-               LSZ0,     uint32_t, lsz,   )
+UKL_DEFINE_KERNEL(tests, t_stage_seg,
+                  ARGS,     TestArgs, args,  ,
+                  ROBUFFER, uint32_t, count, "[1]",
+                  RWBUFFER, uint32_t, in,    "[n]",
+                  RWBUFFER, uint32_t, heads, "[n]",
+                  RWBUFFER, uint32_t, out,   "[n]",
+                  RWBUFFER, uint32_t, sums,  "[2 * 256]",
+                  SHARED,   uint32_t, sv,    1024,
+                  SHARED,   uint32_t, sf,    1024,
+                  GSZ0,     uint32_t, gsz,   ,
+                  TGID0,    uint32_t, group, ,
+                  LID0,     uint32_t, lid,   ,
+                  LSZ0,     uint32_t, lsz,   )
 {
     UklTiles t = test_tiles(gsz, group, lid, lsz);
     uint32_t stage = args.w & 0xffu, op = args.w >> 16, n = count[0];
@@ -335,27 +335,27 @@ DEFINE_KERNEL2(tests, t_stage_seg,
 // answer, by one thread, into `ctl` (0, 1 the bits that vary; 2 the passes so far; 3, the host's, stage 1's tiles); 3 a digit's histograms, where it
 // varies; 4 its scatter (the histograms scanned between, by `t_stage_scan`); 5 the passes counted, one thread; 6 the
 // rows moved where they end (`ukl_sort_in_input`), where they are not: the few rows' (`w >> 16`: 1) or the passes'.
-DEFINE_KERNEL2(tests, t_stage_sort,
-               ARGS,     TestArgs, args,    ,
-               ROBUFFER, uint32_t, count,   "[1]",
-               RWBUFFER, uint32_t, ctl,     "[4]",
-               RWBUFFER, uint64_t, keys,    "[n]",
-               RWBUFFER, uint32_t, values,  "[n]",
-               RWBUFFER, uint64_t, keys2,   "[n]",
-               RWBUFFER, uint32_t, values2, "[n]",
-               RWBUFFER, uint32_t, hist,    "[256 * n + 1]",
-               RWBUFFER, uint32_t, sums,    "[4 * 256 + 4]",
-               SHARED,   uint32_t, h,       UKL_RADIX_DIGITS,
-               SHARED,   uint32_t, counts,  UKL_RADIX_GROUPS * UKL_RADIX_DIGITS,
-               SHARED,   uint32_t, before,  UKL_RADIX_DIGITS,
-               SHARED,   uint32_t, base,    UKL_RADIX_DIGITS,
-               SHARED,   uint32_t, digits,  UKL_RADIX_SPILL,
-               SHARED,   uint32_t, tile,    UKL_SORT_TILE_WORDS,
-               SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,
-               GSZ0,     uint32_t, gsz,     ,
-               TGID0,    uint32_t, group,   ,
-               LID0,     uint32_t, lid,     ,
-               LSZ0,     uint32_t, lsz,     )
+UKL_DEFINE_KERNEL(tests, t_stage_sort,
+                  ARGS,     TestArgs, args,    ,
+                  ROBUFFER, uint32_t, count,   "[1]",
+                  RWBUFFER, uint32_t, ctl,     "[4]",
+                  RWBUFFER, uint64_t, keys,    "[n]",
+                  RWBUFFER, uint32_t, values,  "[n]",
+                  RWBUFFER, uint64_t, keys2,   "[n]",
+                  RWBUFFER, uint32_t, values2, "[n]",
+                  RWBUFFER, uint32_t, hist,    "[256 * n + 1]",
+                  RWBUFFER, uint32_t, sums,    "[4 * 256 + 4]",
+                  SHARED,   uint32_t, h,       UKL_RADIX_DIGITS,
+                  SHARED,   uint32_t, counts,  UKL_RADIX_GROUPS * UKL_RADIX_DIGITS,
+                  SHARED,   uint32_t, before,  UKL_RADIX_DIGITS,
+                  SHARED,   uint32_t, base,    UKL_RADIX_DIGITS,
+                  SHARED,   uint32_t, digits,  UKL_RADIX_SPILL,
+                  SHARED,   uint32_t, tile,    UKL_SORT_TILE_WORDS,
+                  SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,
+                  GSZ0,     uint32_t, gsz,     ,
+                  TGID0,    uint32_t, group,   ,
+                  LID0,     uint32_t, lid,     ,
+                  LSZ0,     uint32_t, lsz,     )
 {
     UklTiles t = test_tiles(gsz, group, lid, lsz);
     UklSortLocal l;
@@ -387,13 +387,13 @@ DEFINE_KERNEL2(tests, t_stage_sort,
 
 // ukl/dot.h: each dot product, the backend's form and the reference, on `a[i]`, `b[i]` and `c[i]` (the accumulator:
 // an i32, a u32 or an f32's bits); and the f16 conversion of `i`'s low 16 bits, the backend's and the reference's.
-DEFINE_KERNEL2(tests, t_dot,
-               ARGS,     TestArgs, args, ,
-               ROBUFFER, uint32_t, a,    "[n]",
-               ROBUFFER, uint32_t, b,    "[n]",
-               ROBUFFER, uint32_t, c,    "[n]",
-               RWBUFFER, uint32_t, out,  "[n * 10]",
-               GID0,     uint32_t, i,    )
+UKL_DEFINE_KERNEL(tests, t_dot,
+                  ARGS,     TestArgs, args, ,
+                  ROBUFFER, uint32_t, a,    "[n]",
+                  ROBUFFER, uint32_t, b,    "[n]",
+                  ROBUFFER, uint32_t, c,    "[n]",
+                  RWBUFFER, uint32_t, out,  "[n * 10]",
+                  GID0,     uint32_t, i,    )
 {
     if (i >= args.n)
         return;

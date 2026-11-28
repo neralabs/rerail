@@ -142,10 +142,10 @@ UKL_INLINE bool pass(uint32_t row, int64_t high, UKL_GLOBAL const int64_t* param
 {body}}}
 
 // Each tile's passing rows.
-DEFINE_KERNEL2(rows, rows_count,
-               ROBUFFER, Tile, tiles, "[tiles]",
-               ROBUFFER, int64_t, highs, "[groups]",
-               ROBUFFER, int64_t, params, "[3 * params + 1]",
+UKL_DEFINE_KERNEL(rows, rows_count,
+                  ROBUFFER, Tile, tiles, "[tiles]",
+                  ROBUFFER, int64_t, highs, "[groups]",
+                  ROBUFFER, int64_t, params, "[3 * params + 1]",
 {rows}               RWBUFFER, uint32_t, counts, "[tiles]",
                SHARED, uint32_t, part, JOIN_SGS,
                TGID0, uint32_t, tg, ,
@@ -160,10 +160,10 @@ DEFINE_KERNEL2(rows, rows_count,
 }}
 
 // Each tile's passing rows at its offset, in order.
-DEFINE_KERNEL2(rows, rows_scatter,
-               ROBUFFER, Tile, tiles, "[tiles]",
-               ROBUFFER, int64_t, highs, "[groups]",
-               ROBUFFER, int64_t, params, "[3 * params + 1]",
+UKL_DEFINE_KERNEL(rows, rows_scatter,
+                  ROBUFFER, Tile, tiles, "[tiles]",
+                  ROBUFFER, int64_t, highs, "[groups]",
+                  ROBUFFER, int64_t, params, "[3 * params + 1]",
 {rows}               ROBUFFER, uint32_t, offsets, "[tiles + 1]",
                ROBUFFER, uint32_t, perm, "[rows]",
                RWBUFFER, uint32_t, out, "[rows]",

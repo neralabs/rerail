@@ -9,15 +9,15 @@ UKL_REFLECT_STRUCT(ProgramArgs, steps, words, files, pad)
 
 // `steps`: four words a step: op (0 clear, 1 every node, 2 copy, 3 or, 4 and, 5 and-not, 6 within), out, a, b.
 // `files`: four words a file: its first word in a slot, its words, its nodes, unused.
-DEFINE_KERNEL2(set_steps, set_program,
-               RWBUFFER, uint64_t,    values, "[p.words * slots]",
-               ARGS,     ProgramArgs, p,      ,
-               ROBUFFER, uint32_t,    steps,  "[4 * p.steps]",
-               ROBUFFER, uint32_t,    files,  "[4 * p.files]",
-               SHARED,   uint32_t,    any,    1,
-               TGID0,    uint32_t,    file,   ,
-               LID0,     uint32_t,    lane,   ,
-               LSZ0,     uint32_t,    width,  )
+UKL_DEFINE_KERNEL(set_steps, set_program,
+                  RWBUFFER, uint64_t,    values, "[p.words * slots]",
+                  ARGS,     ProgramArgs, p,      ,
+                  ROBUFFER, uint32_t,    steps,  "[4 * p.steps]",
+                  ROBUFFER, uint32_t,    files,  "[4 * p.files]",
+                  SHARED,   uint32_t,    any,    1,
+                  TGID0,    uint32_t,    file,   ,
+                  LID0,     uint32_t,    lane,   ,
+                  LSZ0,     uint32_t,    width,  )
 {
   if (file >= p.files) return;
   UKL_GLOBAL const uint32_t* f = files + 4u * file;

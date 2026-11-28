@@ -13,11 +13,11 @@
 typedef struct MixArgs { uint32_t n, rounds, pad1, pad2; } MixArgs;
 UKL_REFLECT_STRUCT(MixArgs, n, rounds, pad1, pad2)
 
-DEFINE_KERNEL2(mix, mix_lanes,
-               RWBUFFER, uint32_t, in,   "[args.n]",
-               RWBUFFER, uint32_t, out,  "[args.n]",
-               ARGS,     MixArgs,  args, ,
-               GID0,     uint32_t, i,    )
+UKL_DEFINE_KERNEL(mix, mix_lanes,
+                  RWBUFFER, uint32_t, in,   "[args.n]",
+                  RWBUFFER, uint32_t, out,  "[args.n]",
+                  ARGS,     MixArgs,  args, ,
+                  GID0,     uint32_t, i,    )
 {
   if(i>=args.n)return;
   uint32_t x=in[i];

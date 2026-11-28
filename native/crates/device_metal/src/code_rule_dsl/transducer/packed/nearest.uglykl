@@ -20,11 +20,11 @@
 typedef struct NearestArgs { uint32_t nodes, cells, pad0, pad1; } NearestArgs;
 UKL_REFLECT_STRUCT(NearestArgs, nodes, cells, pad0, pad1)
 
-DEFINE_KERNEL2(nearest, nearest_jump,
-               RWBUFFER, uint32_t,    state, "[args.cells]",
-               RWBUFFER, uint32_t,    stats, "[1]",
-               ARGS,     NearestArgs, args,  ,
-               GID0,     uint32_t,    cell,  )
+UKL_DEFINE_KERNEL(nearest, nearest_jump,
+                  RWBUFFER, uint32_t,    state, "[args.cells]",
+                  RWBUFFER, uint32_t,    stats, "[1]",
+                  ARGS,     NearestArgs, args,  ,
+                  GID0,     uint32_t,    cell,  )
 {
   if(cell>=args.cells)return;
   uint32_t v=ukl_atomic_load(&state[cell]);

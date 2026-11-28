@@ -27,11 +27,11 @@ const UNITS: &str = r#"
         ukl_mma_##T(&c, &a, &b, at __UKL_ARGS);                                                                         \
         ukl_mma_store_c_##C(&c, (UKL_GLOBAL CT*)out, 16u, UKL_ROW_MAJOR, at);                                           \
     }
-DEFINE_KERNEL2(tests, t_mma_units,
-               ROBUFFER, uint64_t, mem, "[1024]",
-               RWBUFFER, uint32_t, out, "[256]",
-               ROBUFFER, uint32_t, sel, "[1]",
-               LID0,     uint32_t, lid, )
+UKL_DEFINE_KERNEL(tests, t_mma_units,
+                  ROBUFFER, uint64_t, mem, "[1024]",
+                  RWBUFFER, uint32_t, out, "[256]",
+                  ROBUFFER, uint32_t, sel, "[1]",
+                  LID0,     uint32_t, lid, )
 {
     UklMmaAt at = ukl_mma_at(lid);
     const uint32_t which = sel[0];

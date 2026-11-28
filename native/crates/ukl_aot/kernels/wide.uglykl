@@ -44,13 +44,13 @@ UKL_INLINE uint64_t wide_step(uint64_t a, uint32_t c)
   return (((uint64_t)1)<<32)|(c-s);
 }
 
-DEFINE_KERNEL2(wide, wide_lanes,
-               ROBUFFER, uint64_t, a,    "[args.n]",
-               ROBUFFER, uint64_t, b,    "[args.n]",
-               ROBUFFER, uint32_t, c,    "[args.n]",
-               RWBUFFER, uint64_t, out,  "[args.n * WIDE_ROWS]",
-               ARGS,     WideArgs, args, ,
-               GID0,     uint32_t, i,    )
+UKL_DEFINE_KERNEL(wide, wide_lanes,
+                  ROBUFFER, uint64_t, a,    "[args.n]",
+                  ROBUFFER, uint64_t, b,    "[args.n]",
+                  ROBUFFER, uint32_t, c,    "[args.n]",
+                  RWBUFFER, uint64_t, out,  "[args.n * WIDE_ROWS]",
+                  ARGS,     WideArgs, args, ,
+                  GID0,     uint32_t, i,    )
 {
   if(i>=args.n)return;
   uint64_t x=a[i];

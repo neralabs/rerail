@@ -75,23 +75,23 @@ UKL_INLINE void enqueue(UklWorkQueue q,UKL_GLOBAL uint32_t* queued,uint32_t cell
 }
 
 // `bins`: four words a binary transfer (op, left, right, unused).
-DEFINE_KERNEL2(lattice, lattice_queue,
-               RWBUFFER, uint32_t,    state,     "[args.cells]",
-               RWBUFFER, uint8_t,     values,    "[args.cells * 8]",
-               ROBUFFER, int64_t,     seeds,     "[args.cells]",
-               ROBUFFER, uint32_t,    copyStart, "[args.cells + 1]",
-               ROBUFFER, uint32_t,    copies,    "[copyStart[args.cells]]",
-               ROBUFFER, uint32_t,    binStart,  "[args.cells + 1]",
-               ROBUFFER, uint32_t,    binIndex,  "[binStart[args.cells]]",
-               ROBUFFER, uint32_t,    bins,      "[4 * bins]",
-               ROBUFFER, uint32_t,    outStart,  "[args.cells + 1]",
-               ROBUFFER, uint32_t,    outs,      "[outStart[args.cells]]",
-               RWBUFFER, uint32_t,    queued,    "[(args.cells + 31) / 32]",
-               RWBUFFER, uint32_t,    slots,     "[args.capacity]",
-               RWBUFFER, uint32_t,    control,   "[4]",
-               RWBUFFER, uint32_t,    stats,     "[4]",
-               ARGS,     LatticeArgs, args,      ,
-               GID0,     uint32_t,    worker,    )
+UKL_DEFINE_KERNEL(lattice, lattice_queue,
+                  RWBUFFER, uint32_t,    state,     "[args.cells]",
+                  RWBUFFER, uint8_t,     values,    "[args.cells * 8]",
+                  ROBUFFER, int64_t,     seeds,     "[args.cells]",
+                  ROBUFFER, uint32_t,    copyStart, "[args.cells + 1]",
+                  ROBUFFER, uint32_t,    copies,    "[copyStart[args.cells]]",
+                  ROBUFFER, uint32_t,    binStart,  "[args.cells + 1]",
+                  ROBUFFER, uint32_t,    binIndex,  "[binStart[args.cells]]",
+                  ROBUFFER, uint32_t,    bins,      "[4 * bins]",
+                  ROBUFFER, uint32_t,    outStart,  "[args.cells + 1]",
+                  ROBUFFER, uint32_t,    outs,      "[outStart[args.cells]]",
+                  RWBUFFER, uint32_t,    queued,    "[(args.cells + 31) / 32]",
+                  RWBUFFER, uint32_t,    slots,     "[args.capacity]",
+                  RWBUFFER, uint32_t,    control,   "[4]",
+                  RWBUFFER, uint32_t,    stats,     "[4]",
+                  ARGS,     LatticeArgs, args,      ,
+                  GID0,     uint32_t,    worker,    )
 {
   (void)worker;
   UKL_COHERENT uint8_t* cells=(UKL_COHERENT uint8_t*)values;
