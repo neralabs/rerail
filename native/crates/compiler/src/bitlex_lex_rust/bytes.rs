@@ -3288,7 +3288,7 @@ pub(super) fn closing(s: &str) -> Option<usize> {
 }
 
 /// A call's arguments, split at its own commas.
-fn split_args(s: &str) -> Vec<String> {
+pub(super) fn split_args(s: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let mut depth = 0i32;
     for c in s.chars() {

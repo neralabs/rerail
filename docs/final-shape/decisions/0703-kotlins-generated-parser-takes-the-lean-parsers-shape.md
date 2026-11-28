@@ -646,6 +646,23 @@ them.
    - Product code: 421.7 KB, against 421.9 at step 56. The three escape checks over a string's body
      (`l_t107`, `l_t108`, `l_t112`) still read it in windows: they are the grammar's `escape` masks.
 
+58. **Stage 1 makes only what the product reads, as the lean lexer's makes its block's masks**: the product's stage 1
+   made 77 classes and 23 masks and kept their carries in `Stage1Run`, though it reads three of them. Only their
+   stores were a test build's. A pass over the text (`interleave::stage1_live`) now keeps an assignment of `stage1`'s
+   in the product only where something the product reads depends on it, through every assignment it feeds
+   (one-line ones and those of a block's value, `X = { … };`):
+   - The roots: the fields of `Stage1` a product line reads through a run (`s1.F`, `o.F`), not in a test build's
+     statement, a comment or a function no product line calls; of the blocks' columns (`m`), those the product
+     names (`S1_K`); and what stage 1's other lines read (its control).
+   - Every other assignment, `Stage1Run`'s fields only they touch (in the struct and in `new`), `Stage1`'s unread
+     fields and an uncalled function that reads one are a test build's.
+   - Three of the four columns (`t118`, `t120`, `t203`) were read only by the test build's checks: their writes are
+     the test build's now. The block row keeps its four slots.
+
+   The product's stage 1 makes `word`, `high` and `name_byte` (the column the identifier's run reads, as the lean
+   lexer's `word_end` reads `word`): 1.6 KB, against 66.7 KB. Product code: 360.5 KB, against 421.7 at step 57. Both
+   builds compile (the bless's test build, and a check of `rerail-kotlin-aot` without `test-hooks`).
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
