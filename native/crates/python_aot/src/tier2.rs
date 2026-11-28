@@ -337,56 +337,15 @@ const ANON: [u16; 91] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 /// A word's leaf's kind where `aug_op` takes it (the lean parser's `anon()`); 0: none of its words.
 const AUG_OP: [u16; 91] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, k::PLUS_EQ, k::MINUS_EQ, k::STAR_EQ, k::SLASH_EQ, k::PERCENT_EQ, k::AMP_EQ, k::BAR_EQ, k::CARET_EQ, k::AT_EQ, 0, 0, k::STAR_STAR_EQ, k::SLASH_SLASH_EQ, k::LT_LT_EQ, k::GT_GT_EQ, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
-/// The word of a piece of record kind `kind`, its bytes `b`: its kind's keywords'.
-fn word_in(kind: u32, b: &[u8]) -> u32 {
-    match kind {
-        16 => match b {
-            b"False" => w::FALSE_1,
-            b"None" => w::NONE_2,
-            b"True" => w::TRUE_3,
-            b"and" => w::AND_4,
-            b"as" => w::AS_5,
-            b"assert" => w::ASSERT_6,
-            b"break" => w::BREAK_7,
-            b"class" => w::CLASS_8,
-            b"continue" => w::CONTINUE_9,
-            b"def" => w::DEF_10,
-            b"del" => w::DEL_11,
-            b"elif" => w::ELIF_12,
-            b"else" => w::ELSE_13,
-            b"except" => w::EXCEPT_14,
-            b"finally" => w::FINALLY_15,
-            b"for" => w::FOR_16,
-            b"from" => w::FROM_17,
-            b"global" => w::GLOBAL_18,
-            b"if" => w::IF_19,
-            b"import" => w::IMPORT_20,
-            b"in" => w::IN_21,
-            b"is" => w::IS_22,
-            b"lambda" => w::LAMBDA_23,
-            b"nonlocal" => w::NONLOCAL_24,
-            b"not" => w::NOT_25,
-            b"or" => w::OR_26,
-            b"pass" => w::PASS_27,
-            b"raise" => w::RAISE_28,
-            b"return" => w::RETURN_29,
-            b"try" => w::TRY_30,
-            b"while" => w::WHILE_31,
-            b"with" => w::WITH_32,
-            b"yield" => w::YIELD_33,
-            b"async" => w::ASYNC_82,
-            b"await" => w::AWAIT_83,
-            b"match" => w::MATCH_84,
-            b"case" => w::CASE_85,
-            b"type" => w::TYPE_86,
-            b"print" => w::PRINT_87,
-            b"exec" => w::EXEC_88,
-            b"__future__" => w::__FUTURE_89,
-            b"_" => w::X_90,
-            _ => 0,
-        },
-        _ => 0,
-    }
+/// The word of a piece of record kind `kind`, from byte `s` to `l`: tier 1's word of its bytes, where it is one of
+/// its kind's keywords.
+fn word_in(kind: u32, src: &[u8], s: usize, l: usize) -> u32 {
+    let word = crate::tier1::word_at(src, s, l + 1 - s);
+    let ok = match kind {
+        16 => matches!(word, w::FALSE_1..=w::YIELD_33 | w::ASYNC_82..=w::X_90),
+        _ => false,
+    };
+    if ok { word } else { 0 }
 }
 
 /// Each byte's record kind, as a token's first byte (`Records::kinds`).

@@ -4408,23 +4408,20 @@ impl<'a> G<'a> {
         }
         let _ = write!(out, "    /// Past the token, to the next grammar token's record{}.\n    #[inline(always)]\n    fn advance(&mut self, from: usize) -> R {{\n{resume}        // The next token, the comments before it passed.\n        self.i += 1;\n        self.pass_comments();\n        self.arrive()\n    }}\n\n", if resume.is_empty() { "" } else { ", or the string's parts a template's `}` resumes, at the record before the next (decision 0600)" });
         let _ = write!(out, "    /// Record `j` split where its first byte opens a region tier 2 reads in parts.\n    #[inline(always)]\n    fn split(&mut self, j: usize) -> R {{\n        let s = self.recs[j].start as usize;\n{at}        let _ = s;\n        Ok(())\n    }}\n\n");
-        // A piece's word: its kind's keywords', as the lean lexer finds a word.
+        // A piece's word: tier 1's word of its bytes (`word_at`, the lean lexer's `word_code`), where it is one of its
+        // kind's keywords.
         let mut arms = String::new();
         for (b, name) in self.x.tokens {
             let mut words: Vec<&Vec<u8>> = self.x.keywords.iter().filter(|r| r.0 == *name).flat_map(|r| r.1.iter().map(|(w, _)| w)).collect();
             words.extend(self.x.soft.iter().filter(|r| r.0 == *name).flat_map(|r| r.1.iter()));
-            let mut pats = String::new();
-            for w in words {
-                if let Some(id) = self.word_of(&String::from_utf8_lossy(w)) {
-                    let lit: String = w.iter().map(|&c| if c.is_ascii_alphanumeric() || c == b'_' { (c as char).to_string() } else { format!("\\x{c:02x}") }).collect();
-                    let _ = writeln!(pats, "            b\"{lit}\" => w::{},", self.word_const(id));
-                }
-            }
-            if !pats.is_empty() {
-                let _ = write!(arms, "        {b} => match b {{\n{pats}            _ => 0,\n        }},\n");
+            let mut ws: Vec<String> = words.iter().filter_map(|w| self.word_of(&String::from_utf8_lossy(w))).map(|id| format!("w::{}", self.word_const(id))).collect();
+            if !ws.is_empty() {
+                ws.sort_by_key(|w| w.rsplit('_').next().and_then(|d| d.parse::<u32>().ok()).unwrap_or(0));
+                ws.dedup();
+                let _ = writeln!(arms, "        {b} => matches!(word, {}),", moves::word_pattern(&ws));
             }
         }
-        let _ = write!(free, "/// The word of a piece of record kind `kind`, its bytes `b`: its kind's keywords'.\nfn word_in(kind: u32, b: &[u8]) -> u32 {{\n    match kind {{\n{arms}        _ => 0,\n    }}\n}}\n\n");
+        let _ = write!(free, "/// The word of a piece of record kind `kind`, from byte `s` to `l`: tier 1's word of its bytes, where it is one of\n/// its kind's keywords.\nfn word_in(kind: u32, src: &[u8], s: usize, l: usize) -> u32 {{\n    let word = crate::tier1::word_at(src, s, l + 1 - s);\n    let ok = match kind {{\n{arms}        _ => false,\n    }};\n    if ok {{ word }} else {{ 0 }}\n}}\n\n");
         let kinds: Vec<String> = self.x.kinds.iter().map(|k| k.to_string()).collect();
         let _ = write!(free, "/// Each byte's record kind, as a token's first byte (`Records::kinds`).\nconst KINDS: [u8; 256] = [{}];\n\n", kinds.join(", "));
         Ok(())
@@ -4922,7 +4919,7 @@ impl<'a> G<'a> {
                 ("sub: Vec::new(), k: 0, ", ""),
                 ("        if j == self.i && self.k < self.sub.len() && self.sub[self.k].0 as usize != s {\n            return false;\n        }\n", ""),
                 (" None at a\n    /// piece after its record's first.\n", "\n"),
-                ("    /// A piece of the record split, `s..=l`, of record kind `kind` and the word its bytes are.\n    fn piece(&mut self, s: usize, l: usize, kind: u32) {\n        let word = word_in(kind, &self.src[s..=l]);\n        self.sub.push((s as u32, l as u32, kind | word << 8));\n    }\n\n", ""),
+                ("    /// A piece of the record split, `s..=l`, of record kind `kind` and the word its bytes are.\n    fn piece(&mut self, s: usize, l: usize, kind: u32) {\n        let word = word_in(kind, self.src, s, l);\n        self.sub.push((s as u32, l as u32, kind | word << 8));\n    }\n\n", ""),
                 ("    /// Record `j`'s code, its first and its last byte: the piece's at the token.\n    #[inline(always)]\n    fn code_at(&self, j: usize) -> u32 {\n        if j == self.i && self.k < self.sub.len() { self.sub[self.k].2 } else { self.recs[j].code }\n    }\n", "    /// Record `j`'s code.\n    #[inline(always)]\n    fn code_at(&self, j: usize) -> u32 {\n        self.recs[j].code\n    }\n"),
                 ("        } else if self.k < self.sub.len() {\n            self.sub[self.k].0\n", ""),
                 ("string_k: [0; 8], ", ""),
@@ -5492,7 +5489,7 @@ impl<'a, L: Layout> P<'a, L> {
 
     /// A piece of the record split, `s..=l`, of record kind `kind` and the word its bytes are.
     fn piece(&mut self, s: usize, l: usize, kind: u32) {
-        let word = word_in(kind, &self.src[s..=l]);
+        let word = word_in(kind, self.src, s, l);
         self.sub.push((s as u32, l as u32, kind | word << 8));
     }
 

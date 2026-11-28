@@ -1062,6 +1062,13 @@ them.
    marks' tree's (step 90): one `scanned_run` writes both. The kotlin-parser library's tests pass (98, 13 ignored),
    Python's (32) and rr's (62); the product builds compile. Kotlin's tier 2: 213.3 KB (218.9).
 
+94. **A piece's word is tier 1's word of its bytes, as the lean lexer finds a word once** (the same message). Tier 2
+   found the word of a piece of a record it splits (`word_in`) by a `match` of each of its kind's keywords' bytes: in
+   Kotlin's tier 2, 7.8 KB. It is now tier 1's `word_at` (the lean lexer's `word_code`, one hash into `WORDS`) and a
+   test that the word is one of the piece's kind's (`matches!(word, w::COMMA_27..=w::AT_70)`), so that a piece of a
+   string is never a keyword. The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62);
+   the product builds compile. Kotlin's tier 2: 206.9 KB (213.3); Python's 120.1 (121.5); rr's 64.2 (66.6).
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
