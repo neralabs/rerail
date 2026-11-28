@@ -10,8 +10,9 @@
 // undo code around it, a patch active where it runs. What takes more than one file (a fixture in a conftest.py, a
 // helper in tests/helpers.py, a base class's tearDown, a callback a subclass registers) is answered over definitions'
 // symbols (python/points-to-file's `pt_def`, as python/calls' `calls` and `call_target` name them) and paths. A rule
-// hands each candidate change on by its def's symbol, a key and its place in its def (`djt_order`), asks the
-// symbol answers there, and its finding reads the answer back at the change's own node.
+// hands each candidate change on by its def's symbol and a key, orders a def's changes in the def's own file (no
+// position crosses, decision 0649), asks the symbol answers there, and its finding reads the answer back at the
+// change's own node.
 //
 // Interface
 //   Files:         djt_conftest(dir, p)        the conftest.py at path p is directory dir's ("" at the root, else
@@ -58,9 +59,6 @@
 //                  djt_covers(n, e, p, a)      a restore of path a below e puts back n's change of path p below e:
 //                                              a is p, a chain p runs through (`.config` for `.config['X']`), or a
 //                                              whole-container form (`.config[*]`, `.*`) of one
-//                  djt_order(n, o)             n's place in the outermost def around it (python's `earlier`, from
-//                                              that def's start), a number a rule hands on to name a def's first
-//                                              change: only an edit of that def moves it
 //   Undoing:       djt_undo_at(n, a)           n is undo code its own file shows, for def a (a symbol; asked for
 //                                              every djt_loc node and for calls): after the yield of a fixture or
 //                                              @contextmanager a; in a finally of a; a teardown hook or `__exit__` a;
@@ -392,15 +390,6 @@ djt_covers(n, e, p, "") :- djt_loc(n, e, p, how), how != "restore".
 djt_covers(n, e, p, "[*]") :- djt_loc(n, e, p, how), how != "restore", prefix("[", p).
 djt_covers(n, e, p, ".*") :- djt_loc(n, e, p, how), how != "restore", prefix(".", p).
 djt_covers(n, o, cat(s, p), cat(s, a)) :- djt_covers(n, m, p, a), djt_step(n, m, o, s).
-// djt_order(n, o): n's place in the outermost def around it (djt_top_fn), the order `earlier` compares counted from
-// that def's own place: a number a rule hands on with a change's key, the least one naming a def's first change of
-// the key. Counted from the def, not the file, so an edit above the def leaves it (decision 0677: no position
-// crosses). Asked for the nodes djt_undo_ask asks of (every djt_loc node, a rule's own writes, calls).
-.decl djt_top_fn(u: node, f: node)
-djt_top_fn(u, u) :- kind(u, "function_definition"), !nearest(u, _, fdef).
-djt_top_fn(u, f) :- kind(u, "function_definition"), nearest(u, s, fdef), djt_top_fn(s, f).
-.decl djt_order(n: node, o: number)
-djt_order(n, i - j) :- djt_undo_ask(n), def_frame(n, u), djt_top_fn(u, f), visit_index(n, i), visit_index(f, j).
 
 // ---- undoing -----------------------------------------------------------------------------------------------------
 // djt_undo_at is asked on demand (djt_undo_ask): asked for every node, its after-the-yield clause would order every

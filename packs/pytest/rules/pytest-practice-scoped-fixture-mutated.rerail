@@ -70,14 +70,15 @@
 #include "lib/pytest.rerail"
 
 .violation ScopedFixtureMutated(at: node, name: symbol, scope: symbol) "`{name}` is a {scope}-scoped fixture shared with later tests. Change it with monkeypatch.setitem/setattr or copy it in a function-scoped fixture; keep it if it collects state on purpose."
-ScopedFixtureMutated(n, x, sc) :- sfm_cand(n, t, _, p, _), pt_def(t, tq), pt_order(n, o), sfm_hit(tq, k, o, x, gq),
-    k = cat(x, p), sfm_first(tq, k, o), pt_fx_sym(gq, _, sc).
+ScopedFixtureMutated(n, x, sc) :- sfm_first_at(n, t, u, s, p, m), pt_def(t, tq), pt_def(u, uq),
+    sfm_hit(tq, uq, s, p, m, x, gq), !sfm_beaten(tq, uq, s, p, m, x), pt_fx_sym(gq, _, sc).
 
 // Which fixture a value comes from is a question of other files (a conftest.py, a helper's callers), asked by
 // symbol (decision 0677): a file names each value its defs read by a source (sfm_src: a fixture parameter by its
 // name, a helper's parameter by its position), hands on which calls pass which source to which def (sfm_flow), and
-// the library's pt_resolves resolves the fixtures (sfm_holds). A change is handed on by its def's symbol, source,
-// path and order (sfm_at), and the finding reads the answer back at its own node.
+// the library's pt_resolves resolves the fixtures (sfm_holds). A change is handed on by its def's symbol, source and
+// path (sfm_at), with which changes come first in its own file (sfm_ahead), and the finding reads the answer back at
+// its own node.
 
 .decl sfm_broad(s: symbol)
 sfm_broad("class"). sfm_broad("module"). sfm_broad("package"). sfm_broad("session").
@@ -129,6 +130,23 @@ sfm_hidden(t, cat("fx ", x)) :- sfm_parametrized(t, x).
 .decl sfm_kept(n: node, t: node, s: symbol, e: node, p: symbol)
 sfm_kept(n, t, s, e, p) :- sfm_src(e, t, s), pt_loc(n, e, p, _), pt_guard_restore(n, e2, a), sfm_src(e2, t, s),
     pt_covers(n, e, p, a).
+// sfm_change(n, t, u, s, p, m): candidate n, in def u, changes path p below source s of t; m is "call" for a method
+// call. sfm_first_at: the first such change of each (t, u, s, p, m), picked in its own file. sfm_ahead(t, u, s, p, m,
+// u2, s2, m2): below t, the first change of (u2, s2, p, m2) comes before the first of (u, s, p, m): compared in their
+// file, handed on as a yes (decision 0649: no position crosses files). A key (the fixture's name and the path) of one
+// path p is one fixture name x, so the finding is the first change that hits with no hit of the same name ahead of
+// it: t's first hit of its key. Two defs of one symbol (a redefinition) each report their own first change of a key
+// unless a hit of that key comes before it in either def; before positions stayed in their file, only the one
+// nearest its def's start was reported.
+.decl sfm_change(n: node, t: node, u: node, s: symbol, p: symbol, m: symbol)
+sfm_change(n, t, u, s, p, "call") :- sfm_cand(n, t, s, p, _), pt_mcall(n, _, _), def_frame(n, u).
+sfm_change(n, t, u, s, p, "") :- sfm_cand(n, t, s, p, _), !pt_mcall(n, _, _), def_frame(n, u).
+.decl sfm_first_at(n: node, t: node, u: node, s: symbol, p: symbol, m: symbol)
+sfm_first_at(n, t, u, s, p, m) :- sfm_change(n, t, u, s, p, m), visit_index(n, i),
+    i = min i2 : { sfm_change(n2, t, u, s, p, m), visit_index(n2, i2) }.
+.decl sfm_ahead(t: symbol, u: symbol, s: symbol, p: symbol, m: symbol, u2: symbol, s2: symbol, m2: symbol)
+sfm_ahead(tq, uq, s, p, m, uq2, s2, m2) :- sfm_first_at(n, t, u, s, p, m), sfm_first_at(n2, t, u2, s2, p, m2),
+    visit_index(n, i), visit_index(n2, i2), i2 < i, pt_def(t, tq), pt_def(u, uq), pt_def(u2, uq2).
 // sfm_fx_ok(g, s): fixture g has broad scope s and is neither a factory nor a collector; sfm_uniform(t, g): t is an
 // autouse fixture and g is class- or module-scoped: every test sharing g's value runs t, so the change is the same
 // for all of them (module-wide set-up).
@@ -186,15 +204,13 @@ sfm_parametrized(t, x) :- sfm_runner(t), (decorator(t, e0) ; pt_class_of(t, c), 
 sfm_indirect(e) :- kind(e, "call"), call_arg(e, -1, "indirect", v), !kind(v, "false").
 
 // By symbol: each file hands on its candidates (sfm_at: the change's def, the source's def, source, path, whether it
-// is a method call, order) and the paths that put each back (sfm_cov, the library's pt_covers). sfm_restored(u, t, s,
-// p, g): undo code that runs after u, or a function-scoped fixture u requests, puts back a path covering p below a
-// value of the same fixture g (the library's pt_restored, its state named by the def and source that read it).
+// is a method call), which come first (sfm_ahead), and the paths that put each back (sfm_cov, the library's
+// pt_covers). sfm_restored(u, t, s, p, g): undo code that runs after u, or a function-scoped fixture u requests, puts
+// back a path covering p below a value of the same fixture g (the library's pt_restored, its state named by the def
+// and source that read it).
 pt_root(e, cat(tq, "|", s)) :- sfm_src(e, t, s), pt_def(t, tq).
-.decl sfm_at(u: symbol, t: symbol, s: symbol, p: symbol, m: symbol, o: number)
-sfm_at(uq, tq, s, p, "call", o) :- sfm_cand(n, t, s, p, _), pt_mcall(n, _, _), def_frame(n, u), pt_def(u, uq),
-    pt_def(t, tq), pt_order(n, o).
-sfm_at(uq, tq, s, p, "", o) :- sfm_cand(n, t, s, p, _), !pt_mcall(n, _, _), def_frame(n, u), pt_def(u, uq),
-    pt_def(t, tq), pt_order(n, o).
+.decl sfm_at(u: symbol, t: symbol, s: symbol, p: symbol, m: symbol)
+sfm_at(uq, tq, s, p, m) :- sfm_change(_, t, u, s, p, m), pt_def(u, uq), pt_def(t, tq).
 .decl sfm_cov(u: symbol, t: symbol, s: symbol, p: symbol, a: symbol)
 sfm_cov(uq, tq, s, p, a) :- sfm_cand(n, t, s, p, e), pt_covers(n, e, p, a), def_frame(n, u), pt_def(u, uq),
     pt_def(t, tq).
@@ -204,15 +220,15 @@ sfm_key_holds(cat(tq, "|", s), gq) :- sfm_holds(tq, s, _, gq).
 sfm_restored(uq, tq, s, p, gq) :- sfm_cov(uq, tq, s, p, a), sfm_holds(tq, s, _, gq), pt_restored(uq, k, a),
     sfm_key_holds(k, gq).
 
-// sfm_hit(t, k, o, x, g): a change of k (the fixture's name and the path) at order o, read through t, of the value of
-// broad fixture g requested as x, that is not undo code and that nothing puts back; sfm_first(t, k, o): the first of
-// them in t, the one reported.
-.decl sfm_hit(t: symbol, k: symbol, o: number, x: symbol, g: symbol)
-sfm_hit(tq, cat(x, p), o, x, gq) :- sfm_at(uq, tq, s, p, m, o), sfm_holds(tq, s, x, gq), sfm_fx_ok(gq, _),
+// sfm_hit(t, u, s, p, m, x, g): a change in u of path p below source s of t, holding the value of broad fixture g
+// requested as x, that is not undo code and that nothing puts back; sfm_beaten: a hit of the same name and path comes
+// first below t.
+.decl sfm_hit(t: symbol, u: symbol, s: symbol, p: symbol, m: symbol, x: symbol, g: symbol)
+sfm_hit(tq, uq, s, p, m, x, gq) :- sfm_at(uq, tq, s, p, m), sfm_holds(tq, s, x, gq), sfm_fx_ok(gq, _),
     !sfm_uniform(tq, gq), !pt_undo_body(uq), !sfm_restored(uq, tq, s, p, gq),
     (m = "" ; z = @lower(x), !suffix("client", z), z != "api", !suffix("_api", z), z != "sdk").
-.decl sfm_first(t: symbol, k: symbol, o: number)
-sfm_first(tq, k, o) :- sfm_hit(tq, k, o, _, _), o = min o2 : { sfm_hit(tq, k, o2, _, _) }.
+.decl sfm_beaten(t: symbol, u: symbol, s: symbol, p: symbol, m: symbol, x: symbol)
+sfm_beaten(tq, uq, s, p, m, x) :- sfm_ahead(tq, uq, s, p, m, uq2, s2, m2), sfm_hit(tq, uq2, s2, p, m2, x, _).
 
 // The cases, `upstream/pytest-practice/authored/pytest-practice-scoped-fixture-mutated/` (pack test data in S3, not in
 // git: `npm run fixtures:pull -- --pack pytest`), read as one repository: each line ending in `# caught` is reported,

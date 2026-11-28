@@ -56,8 +56,9 @@
 // function around each does with them (ju_trust_at), whether it verifies the token too (ju_rv_local_at,
 // ju_rv_call_at), and what each function returns (ju_returned_at). The cross-file part follows the claims through
 // the call graph by symbol (ju_xsrc, ju_xret), and a finding reads the answer by its call's term. A decode is named
-// by its file and line (ju_sinfo). Header reads go the same way (ju_xhdr), and an `alg` handed to a helper's
-// parameter is resolved by lib/security's sec_xres (flavor "jua", the header's origin `S|hdr|<its term>`).
+// by its term, its file and line read only for a message (ju_sinfo). Header reads go the same way (ju_xhdr), and an
+// `alg` handed to a helper's parameter is resolved by lib/security's sec_xres (flavor "jua", the header's origin
+// `S|hdr|<its term>`).
 #include "lib/security.rerail"
 
 .violation Unverified(at: node, how: symbol) "This JWT's signature is unchecked and its claims {how}, so a forged token passes. Verify it with a key and fixed algorithms unless it is verified before its claims are used."
@@ -125,14 +126,13 @@ ju_src_fn(c, g) :- ju_cand(c), nearest(c, g, fdef).
 // ju_returned(c, g): function g, around c, returns the claims c returned.
 .decl ju_returned(c: node, g: node)
 ju_returned(c, g) :- ju_val(v, c), child(r, v, 0), kind(r, "return_statement"), nearest(r, g, fdef), ju_src_fn(c, g).
-// By term and symbol, for the cross-file part: ju_nosig_at(c, s) unverified decode c is source s (its file and
-// line, ju_sinfo); ju_site_cand(c, g) candidate call c may run def g; ju_returned_at(c, g) def g returns c's claims.
-.decl ju_skey(c: node, s: symbol)
-ju_skey(c, cat(p, cat(":", to_string(l)))) :- ju_nosig(c), docof(c, d), doc(d, p, _), line(c, l).
+// By term and symbol, for the cross-file part: ju_nosig_at(c) unverified decode c, by its term, is a source (its file
+// and line for a message, ju_sinfo: no line crosses files to be compared, decision 0649); ju_site_cand(c, g)
+// candidate call c may run def g; ju_returned_at(c, g) def g returns c's claims.
 .decl ju_sinfo(s: symbol, p: symbol, l: number)
-ju_sinfo(s, p, l) :- ju_skey(c, s), docof(c, d), doc(d, p, _), line(c, l).
-.decl ju_nosig_at(c: symbol, s: symbol)
-ju_nosig_at(ct, s) :- ju_skey(c, s), pt_tm(c, ct).
+ju_sinfo(st, p, l) :- ju_nosig(c), pt_tm(c, st), docof(c, d), doc(d, p, _), line(c, l).
+.decl ju_nosig_at(c: symbol)
+ju_nosig_at(ct) :- ju_nosig(c), pt_tm(c, ct).
 .decl ju_site_cand(c: symbol, g: symbol)
 ju_site_cand(kt, gq) :- ju_cand(k), call_target(k, gq), pt_tm(k, kt).
 .decl ju_returned_at(c: symbol, g: symbol)
@@ -142,11 +142,11 @@ ju_returned_at(ct, gq) :- ju_returned(c, g), pt_tm(c, ct), pt_def(g, gq).
 // returns the unverified claims of s and does not verify the token itself. Both span files on purpose (a helper
 // in one module, its callers in others), keyed by symbols and terms only: declared cross_file.
 .decl ju_xsrc(c: symbol, s: symbol) cross_file
-ju_xsrc(ct, s) :- ju_nosig_at(ct, s).
+ju_xsrc(ct, ct) :- ju_nosig_at(ct).
 ju_xsrc(ct, s) :- ju_site_cand(ct, gq), ju_xret(gq, s).
 .decl ju_xret(g: symbol, s: symbol) cross_file
 ju_xret(gq, s) :- ju_returned_at(ct, gq), ju_xsrc(ct, s), !ju_xreverified(ct).
-// ju_xsfirst(c, s): s is the least source call c returns claims of.
+// ju_xsfirst(c, s): s is the least source call c returns claims of, by term (its file's path, then its place there).
 .decl ju_xsfirst(c: symbol, s: symbol) cross_file
 ju_xsfirst(ct, s) :- ju_xsrc(ct, s), !ju_xslater(ct, s).
 .decl ju_xslater(c: symbol, s: symbol) cross_file

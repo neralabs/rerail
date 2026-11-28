@@ -239,12 +239,12 @@ bic_holder1(f, x, w, cat(cat("`", x), "`"), gq) :- kind(a, "assignment"), field(
 // not in an except handler of a try around it. bic_read(r): either level.
 .decl bic_read0(r: node, f: node, what: symbol, c: node)
 bic_read0(w, f, what, c) :- bic_value0(w, f, what, c), !bic_awaited(w).
-bic_read0(i, f, what, c) :- bic_holder0(f, x, w, what, c), kind(i, "identifier"), text(i, x), def_frame(i, f),
+bic_read0(i, f, what, c) :- bic_holder0(f, x, w, what, c), def_frame(i, f), kind(i, "identifier"), text(i, x),
     nameref(i, x), !bind_only(i), earlier(w, i), !within(i, w), !bic_failed(w, i),
     count : { bic_store(f, x, s), earlier(w, s), !within(s, w), earlier(s, i) } = 0.
 .decl bic_read1(r: node, f: node, what: symbol, gq: symbol)
 bic_read1(w, f, what, gq) :- bic_value1(w, f, what, gq), !bic_awaited(w).
-bic_read1(i, f, what, gq) :- bic_holder1(f, x, w, what, gq), kind(i, "identifier"), text(i, x), def_frame(i, f),
+bic_read1(i, f, what, gq) :- bic_holder1(f, x, w, what, gq), def_frame(i, f), kind(i, "identifier"), text(i, x),
     nameref(i, x), !bind_only(i), earlier(w, i), !within(i, w), !bic_failed(w, i),
     count : { bic_store(f, x, s), earlier(w, s), !within(s, w), earlier(s, i) } = 0.
 .decl bic_read(r: node)

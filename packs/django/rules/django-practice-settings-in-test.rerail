@@ -57,7 +57,7 @@
 #include "lib/django_tests.rerail"
 
 .violation DjangoSettingsInTest(at: node, name: symbol) "`settings.{name}` set directly stays changed for every later test. Use override_settings or pytest-django's settings fixture; keep it only if code this rule cannot see restores it."
-DjangoSettingsInTest(n, x) :- dst_cand(n, x, u), pt_def(u, uq), djt_order(n, o), dst_first(uq, x, o).
+DjangoSettingsInTest(n, x) :- dst_lead(n, u, x, p), pt_def(u, uq), dst_first(uq, x, p).
 
 // dst_setting(a, x): a is `settings.X`, X upper-case, settings being django.conf.settings.
 .decl dst_setting(a: node, x: symbol)
@@ -109,21 +109,38 @@ dst_cand(n, x, u) :- dst_write(n, x, how), def_frame(n, u), docof(n, d), dj_test
 
 // What takes other files is asked by u's symbol (decision 0677): whether u runs inside a test or is undo code itself
 // (djt_runs_in_test, djt_undo_body), and whether undo code that runs after u, or a function-scoped fixture u
-// requests, puts the write back (the library's djt_restored). Each file hands on its candidates by def, setting and
-// order (dst_at), and the paths that put each back (dst_cov, the library's djt_covers).
-.decl dst_at(u: symbol, x: symbol, o: number)
-dst_at(uq, x, o) :- dst_cand(n, x, u), pt_def(u, uq), djt_order(n, o).
-.decl dst_cov(u: symbol, o: number, a: symbol)
-dst_cov(uq, o, a) :- dst_cand(n, _, u), pt_def(u, uq), djt_order(n, o), djt_loc(n, e, p, _), dj_settings(e),
-    djt_covers(n, e, p, a).
-.decl dst_restored(u: symbol, o: number)
-dst_restored(uq, o) :- dst_cov(uq, o, a), djt_restored(uq, "django.conf.settings", a).
-// dst_hit(u, x, o): a write of x at order o in u, a def that runs inside a test, that is not itself undo code and
-// that nothing restores; dst_first(u, x, o): the first of them, the one reported.
-.decl dst_hit(u: symbol, x: symbol, o: number)
-dst_hit(uq, x, o) :- dst_at(uq, x, o), djt_runs_in_test(uq), !djt_undo_body(uq), !dst_restored(uq, o).
-.decl dst_first(u: symbol, x: symbol, o: number)
-dst_first(uq, x, o) :- dst_hit(uq, x, o), o = min o2 : { dst_hit(uq, x, o2) }.
+// requests, puts the write back (the library's djt_restored). Whether a write is put back depends only on its path
+// below settings (djt_covers reads the path alone), so each file hands on, per def and setting, the paths its
+// candidates change (dst_at), the paths that put each back (dst_cov), and which path's first change comes first
+// (dst_before): the order is compared in the file (decision 0649), and no position crosses.
+// dst_path(n, p): candidate n changes path p below django.conf.settings (`.X`, `.X['k']`, `.X[*]`).
+.decl dst_path(n: node, p: symbol)
+dst_path(n, p) :- dst_cand(n, _, _), djt_loc(n, e, p, _), dj_settings(e).
+// dst_lead(n, u, x, p): n is def u's first candidate change of path p, of setting x (`earlier`): the one reported when
+// nothing puts p back.
+.decl dst_lead(n: node, u: node, x: symbol, p: symbol)
+dst_lead(n, u, x, p) :- dst_cand(n, x, u), dst_path(n, p), !dst_later(n, u, p).
+.decl dst_later(n: node, u: node, p: symbol)
+dst_later(n, u, p) :- dst_cand(n, _, u), dst_path(n, p), dst_cand(m, _, u), dst_path(m, p), earlier(m, n).
+// dst_before(u, x, p, p2): in def u, the first change of path p comes before the first change of p2, both of x.
+.decl dst_before(u: symbol, x: symbol, p: symbol, p2: symbol)
+dst_before(uq, x, p, p2) :- dst_lead(n, u, x, p), dst_lead(m, u, x, p2), earlier(n, m), pt_def(u, uq).
+.decl dst_at(u: symbol, x: symbol, p: symbol)
+dst_at(uq, x, p) :- dst_lead(_, u, x, p), pt_def(u, uq).
+.decl dst_cov(u: symbol, p: symbol, a: symbol)
+dst_cov(uq, p, a) :- dst_lead(n, u, _, p), pt_def(u, uq), djt_loc(n, e, p, _), dj_settings(e), djt_covers(n, e, p, a).
+.decl dst_restored(u: symbol, p: symbol)
+dst_restored(uq, p) :- dst_cov(uq, p, a), djt_restored(uq, "django.conf.settings", a).
+// dst_hit(u, x, p): a change of path p of setting x in u, a def that runs inside a test, that is not itself undo code
+// and that nothing puts back; dst_first(u, x, p): the hit path whose first change comes first, the one reported. Two
+// defs of one symbol (a def redefined in its module) order their paths each their own way; a pair of paths they
+// order both ways is first both ways, and each is reported at its first change in each def.
+.decl dst_hit(u: symbol, x: symbol, p: symbol)
+dst_hit(uq, x, p) :- dst_at(uq, x, p), djt_runs_in_test(uq), !djt_undo_body(uq), !dst_restored(uq, p).
+.decl dst_first(u: symbol, x: symbol, p: symbol)
+dst_first(uq, x, p) :- dst_hit(uq, x, p), !dst_hit_before(uq, x, p).
+.decl dst_hit_before(u: symbol, x: symbol, p: symbol)
+dst_hit_before(uq, x, p) :- dst_hit(uq, x, p), dst_hit(uq, x, p2), dst_before(uq, x, p2, p), !dst_before(uq, x, p, p2).
 
 // The cases, `upstream/django-practice/authored/django-practice-settings-in-test/`, read as one repository: each line
 // ending in `# caught` is reported, and no other line.

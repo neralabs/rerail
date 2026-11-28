@@ -66,8 +66,8 @@
 #include "lib/pytest.rerail"
 
 .violation ModuleStateWithoutMonkeypatch(at: node, name: symbol) "`{name}` is module or class state, shared by every later test. Use monkeypatch.setattr/setitem or mock.patch.object instead; keep it only if a restore this rule cannot see puts it back."
-ModuleStateWithoutMonkeypatch(n, x) :- ms_cand(n, u, q, p, _), pt_def(u, uq), pt_order(n, o),
-    ms_first(uq, cat(q, p), o), ms_label(n, x).
+ModuleStateWithoutMonkeypatch(n, x) :- ms_first_at(n, u, q, p, k), pt_def(u, uq), docof(n, d), ms_hit(uq, q, p, k, d),
+    !ms_beaten(uq, q, p, k, d), ms_label(n, x).
 
 // A change's file shows what it writes and the symbol of the object it writes below (python/names' sym_of); whether
 // that symbol is shared state of the run is a question of the file that defines it, asked by symbol (decision 0677):
@@ -108,9 +108,9 @@ ms_private(q, d) :- ms_test_class(q, d), !ms_named_elsewhere(q, d).
 // ms_shared(q, d): q, named in document d, is shared state of the run: a module, a module-level variable, or a class
 // (not one defined inside a def, nor one of test document d that only d names).
 .decl ms_shared(q: symbol, d: number)
-ms_shared(q, d) :- ms_at(_, q, _, _, d, _), ms_module(q).
-ms_shared(q, d) :- ms_at(_, q, _, _, d, _), ms_var(q).
-ms_shared(q, d) :- ms_at(_, q, _, _, d, _), ms_class(q), !ms_private(q, d).
+ms_shared(q, d) :- ms_at(_, q, _, _, d), ms_module(q).
+ms_shared(q, d) :- ms_at(_, q, _, _, d), ms_var(q).
+ms_shared(q, d) :- ms_at(_, q, _, _, d), ms_class(q), !ms_private(q, d).
 
 // ---- changes ------------------------------------------------------------------------------------------------------
 // ms_view(n, e, q, p): change or restore n writes path p below e, which names q: one attribute, one item, or an
@@ -138,6 +138,19 @@ ms_label(n, x) :- ms_cand(n, _, _, _, _), !kind(n, "call"), text(n, x).
 ms_label(n, x) :- ms_cand(n, _, _, _, _), pt_mcall(n, r, _), text(r, x).
 ms_label(n, cat(t, ".", a)) :- ms_cand(n, _, _, _, _), pt_setattr_call(n, _), posarg(n, 0, o), text(o, t),
     posarg(n, 1, s), str(s, a).
+// ms_first_at(n, u, q, p, k): n is def u's first candidate change of q's path p that needs container k, picked in u's
+// own file. ms_ahead(u, q, p, k, q2, p2, k2): in def u the first change of (q2, p2, k2), of the same key ("pkg.mod.X"
+// and ".attr['key']" or "pkg.mod.X.attr" and "['key']"), comes before the first of (q, p, k): compared in u's file,
+// handed on as a yes (decision 0649: no position crosses files). The finding is the first change of a variant that
+// hits with no hit of the same key ahead of it: the first hit of its key. Two defs of one symbol (a redefinition) each
+// report their own first change of a key unless a hit of that key comes before it in either def; before positions
+// stayed in their file, only the one nearest its def's start was reported.
+.decl ms_first_at(n: node, u: node, q: symbol, p: symbol, k: symbol)
+ms_first_at(n, u, q, p, k) :- ms_cand(n, u, q, p, k), visit_index(n, i),
+    i = min i2 : { ms_cand(n2, u, q, p, k), visit_index(n2, i2) }.
+.decl ms_ahead(u: symbol, q: symbol, p: symbol, k: symbol, q2: symbol, p2: symbol, k2: symbol)
+ms_ahead(uq, q, p, k, q2, p2, k2) :- ms_first_at(n, u, q, p, k), ms_first_at(n2, u, q2, p2, k2), y = cat(q, p),
+    y = cat(q2, p2), visit_index(n, i), visit_index(n2, i2), i2 < i, pt_def(u, uq).
 
 // ---- undoing ------------------------------------------------------------------------------------------------------
 // ms_kept(n, q, p): a patch active where n runs puts q's path p back (pt_guard_restore, matched by pt_covers on the
@@ -155,28 +168,29 @@ ms_patch_name(c, @dot(s, x)) :- pt_patch(c, "multiple"), posarg(c, 0, a), str(a,
 // code registered; after a write of the test's own it is a restore by hand, and that write is the one reported.
 .decl ms_reset(n: node)
 ms_reset(n) :- pt_change(n), pt_at(n, _, _, "reset").
-// By u's symbol: each file hands on its candidates (ms_at: def, object, path, needed container, document, order), the
-// paths that put each back (ms_cov, the library's pt_covers), and the dotted names its fixtures patch (ms_fx_name).
+// By u's symbol: each file hands on its candidates (ms_at: def, object, path, needed container, document), which
+// come first (ms_ahead), the paths that put each back (ms_cov, the library's pt_covers), and the dotted names its
+// fixtures patch (ms_fx_name).
 // ms_restored(u, q, p): undo code that runs after u, or a function-scoped fixture u requests, puts q's path p back
 // (the library's pt_restored), or such a fixture patches its dotted name or one it runs through.
-.decl ms_at(u: symbol, q: symbol, p: symbol, k: symbol, d: number, o: number)
-ms_at(uq, q, p, k, d, o) :- ms_cand(n, u, q, p, k), pt_def(u, uq), docof(n, d), pt_order(n, o).
+.decl ms_at(u: symbol, q: symbol, p: symbol, k: symbol, d: number)
+ms_at(uq, q, p, k, d) :- ms_cand(n, u, q, p, k), pt_def(u, uq), docof(n, d).
 .decl ms_cov(u: symbol, q: symbol, p: symbol, a: symbol)
 ms_cov(uq, q, p, a) :- ms_cand(n, u, q, p, _), ms_view(n, e, q, p), pt_covers(n, e, p, a), pt_def(u, uq).
 .decl ms_fx_name(g: symbol, s: symbol)
 ms_fx_name(gq, s) :- pt_fixture(g), ms_patch_name(c, s), def_frame(c, g), pt_def(g, gq).
 .decl ms_restored(u: symbol, q: symbol, p: symbol)
 ms_restored(uq, q, p) :- ms_cov(uq, q, p, a), pt_restored(uq, q, a).
-ms_restored(uq, q, p) :- ms_at(uq, q, p, _, _, _), pt_guard_fx(uq, gq), ms_fx_name(gq, s), k = cat(q, p),
+ms_restored(uq, q, p) :- ms_at(uq, q, p, _, _), pt_guard_fx(uq, gq), ms_fx_name(gq, s), k = cat(q, p),
     (s = k ; prefix(cat(s, "."), k) ; prefix(cat(s, "["), k)).
 
-// ms_hit(u, k, o): a change of k ("pkg.mod.X.attr['key']") at order o in u, a def that runs inside a test, that is
-// not itself undo code and that nothing puts back; ms_first(u, k, o): the first of them, the one reported.
-.decl ms_hit(u: symbol, k: symbol, o: number)
-ms_hit(uq, cat(q, p), o) :- ms_at(uq, q, p, k, d, o), ms_shared(q, d), (k = "" ; ms_container(k)), pt_runs_in_test(uq),
+// ms_hit(u, q, p, k, d): u, a def of document d that runs inside a test and is not itself undo code, changes q's path p
+// (through container k), shared state that nothing puts back; ms_beaten: a hit of the same key comes first in u.
+.decl ms_hit(u: symbol, q: symbol, p: symbol, k: symbol, d: number)
+ms_hit(uq, q, p, k, d) :- ms_at(uq, q, p, k, d), ms_shared(q, d), (k = "" ; ms_container(k)), pt_runs_in_test(uq),
     !pt_undo_body(uq), !ms_restored(uq, q, p).
-.decl ms_first(u: symbol, k: symbol, o: number)
-ms_first(uq, k, o) :- ms_hit(uq, k, o), o = min o2 : { ms_hit(uq, k, o2) }.
+.decl ms_beaten(u: symbol, q: symbol, p: symbol, k: symbol, d: number)
+ms_beaten(uq, q, p, k, d) :- ms_ahead(uq, q, p, k, q2, p2, k2), ms_hit(uq, q2, p2, k2, d).
 
 // The cases, `upstream/pytest-practice/authored/pytest-practice-module-state-without-monkeypatch/` (pack test data in
 // S3, not in git: `npm run fixtures:pull -- --pack pytest`), read as one repository: each line ending in `# caught` is

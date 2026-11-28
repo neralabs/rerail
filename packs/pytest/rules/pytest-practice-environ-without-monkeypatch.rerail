@@ -58,8 +58,7 @@
 #include "lib/pytest.rerail"
 
 .violation EnvironWithoutMonkeypatch(at: node, name: symbol) "`{name}` changes the process environment for every later test. Use monkeypatch.setenv/delenv or mock.patch.dict(os.environ); keep it only if code this rule cannot see restores it."
-EnvironWithoutMonkeypatch(n, x) :- env_cand(n, p, u), pt_def(u, uq), pt_order(n, o), env_first(uq, p, o),
-    env_label(n, x).
+EnvironWithoutMonkeypatch(n, x) :- env_first_at(n, p, u), pt_def(u, uq), env_hit(uq, p), env_label(n, x).
 
 // env_write(n, p): n changes os.environ at path p below it: `['K']` for variable K, `[=expr]` for a computed name,
 // `[*]` for every variable (clear, popitem, update from a mapping it cannot read).
@@ -108,14 +107,21 @@ env_back(n, "[*]") :- pt_guarded(n, c), pt_patch(c, "dict"), (posarg(c, 0, s) ; 
     str(s, "os.environ").
 .decl env_cand(n: node, p: symbol, u: node)
 env_cand(n, p, u) :- env_write(n, p), def_frame(n, u), !pt_undo_at(n, _), !env_kept(n, p).
+// env_first_at(n, p, u): n is def u's first candidate change of p, picked in u's own file. Whether a change is reported
+// depends only on u's symbol and p, so the first candidate is the first reported change. Two defs of one symbol (a
+// redefinition) each report their own first change; before positions stayed in their file, only the one nearest its
+// def's start was.
+.decl env_first_at(n: node, p: symbol, u: node)
+env_first_at(n, p, u) :- env_cand(n, p, u), visit_index(n, i),
+    i = min i2 : { env_cand(n2, p, u), visit_index(n2, i2) }.
 
 // What takes other files is asked by u's symbol (decision 0677): whether u runs inside a test or is undo code itself
 // (pt_runs_in_test, pt_undo_body), and whether undo code that runs after u, or a function-scoped fixture u requests,
-// puts variable p back (env_restored). Each file hands on its candidates by def, variable and order (env_hit_at), the
+// puts variable p back (env_restored). Each file hands on its candidates by def and variable (env_hit_at), the
 // paths that put p back (env_cov: p itself, the whole environment, and the library's pt_covers), and what its undo
 // code and fixtures do with putenv/unsetenv, monkeypatch.setenv/delenv and patch.dict("os.environ").
-.decl env_hit_at(u: symbol, p: symbol, o: number)
-env_hit_at(uq, p, o) :- env_cand(n, p, u), pt_def(u, uq), pt_order(n, o).
+.decl env_hit_at(u: symbol, p: symbol)
+env_hit_at(uq, p) :- env_cand(_, p, u), pt_def(u, uq).
 .decl env_cov(u: symbol, p: symbol, a: symbol)
 env_cov(uq, p, a) :- env_cand(n, p, u), pt_def(u, uq), (a = p ; a = "" ; a = "[*]").
 env_cov(uq, p, a) :- env_cand(n, p, u), pt_def(u, uq), pt_loc(n, e, p, _), pt_environ(e), pt_covers(n, e, p, a).
@@ -133,12 +139,10 @@ env_restored(uq, p) :- env_cov(uq, p, a), pt_restored(uq, "os.environ", a).
 env_restored(uq, p) :- env_cov(uq, p, a), env_os_put(aq, a), pt_undo_runs(aq, uq).
 env_restored(uq, p) :- env_cov(uq, p, a), env_os_body(gq, a), pt_body_runs(gq, uq).
 env_restored(uq, p) :- env_cov(uq, p, a), env_fx_back(gq, a), pt_guard_fx(uq, gq).
-// env_hit(u, p, o): a candidate change of p at order o in u, a def that runs inside a test, that is not itself undo
-// code and that nothing puts back; env_first(u, p, o): the first of them, the one reported.
-.decl env_hit(u: symbol, p: symbol, o: number)
-env_hit(uq, p, o) :- env_hit_at(uq, p, o), pt_runs_in_test(uq), !pt_undo_body(uq), !env_restored(uq, p).
-.decl env_first(u: symbol, p: symbol, o: number)
-env_first(uq, p, o) :- env_hit(uq, p, o), o = min o2 : { env_hit(uq, p, o2) }.
+// env_hit(u, p): u, a def that runs inside a test, that is not itself undo code, changes p, and nothing puts p back;
+// its first change of p (env_first_at) is the one reported.
+.decl env_hit(u: symbol, p: symbol)
+env_hit(uq, p) :- env_hit_at(uq, p), pt_runs_in_test(uq), !pt_undo_body(uq), !env_restored(uq, p).
 
 // The cases, `upstream/pytest-practice/authored/pytest-practice-environ-without-monkeypatch/` (pack test data in S3,
 // not in git: `npm run fixtures:pull -- --pack pytest`), read as one repository: each line ending in `# caught` is

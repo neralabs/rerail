@@ -7,7 +7,8 @@
 //
 // Per file and across files (decision 0691: no node, and no position, crosses files). Each file states its own flow,
 // at its own nodes, by origin: a symbol naming where a value may have come from, never a node of another file.
-//   S|<what>|<path>|<line>   a source (sec_key): its message's label, its file and its line, read where it is
+//   S|<what>|<path>|<term>   a source (sec_key): its message's label, its file and its term (pt_tm), read where it is;
+//                            its line, for a message, only from sec_src_info (no position crosses files to be compared)
 //   P|<flavor>|<def>|<x>     whatever the callers pass to parameter x of the def whose symbol (pt_def) is <def>
 //   R|<flavor>|<call>        whatever the call whose term (pt_tm) is <call> returns, a call of the run's functions
 //   G|<cond>|<site>          a gate: whatever passed it (sec_gin, per file), if a condition that another file decides
@@ -130,12 +131,12 @@
 //     reads the request itself).
 //   e.g.  def search(request):
 //             q = request.GET.get("q", "")              sec_source(<request.GET>, "request.GET"),
-//                                                       sec_tainted(<q>, "S|request.GET|views.py|2") at every read
-//             rows = run_query(q)                       sec_fpass("t", <run_query(q)>, <q>, "S|request.GET|views.py|2")
+//                                                       sec_tainted(<q>, "S|request.GET|views.py|<term>") at every read
+//             rows = run_query(q)                       sec_fpass("t", <run_query(q)>, <q>, "S|request.GET|views.py|<term>")
 //         def run_query(term):                          (in another module)
 //             sql = f"SELECT * FROM t WHERE a = '{term}'"
 //             cursor.execute(sql)                       sec_tainted(<sql>, "P|t|reports.run_query|term"), which
-//                                                       sec_xres resolves to "S|request.GET|views.py|2"
+//                                                       sec_xres resolves to "S|request.GET|views.py|<term>"
 //
 // Gaps: captures of an `include()`d URLconf's prefix are not read; values stored on objects (`self.url = …`) or in
 // containers and read back later are not followed; `request.user`, `request.session` and `request.path` are not
@@ -560,9 +561,11 @@ sec_validated_attr("cleaned_data"). sec_validated_attr("validated_data"). sec_va
 sec_origin(s, what, p, l) :- sec_source(s, what), docof(s, d), doc(d, p, _), line(s, l).
 sec_origin(s, "self.kwargs", p, l) :- sec_kwargs_source(s, _), docof(s, d), doc(d, p, _), line(s, l).
 sec_origin(s, cat("route parameter ", x), p, l) :- sec_view_param(_, x, s), docof(s, d), doc(d, p, _), line(s, l).
-// sec_key(s, k): source s's key, `S|<what>|<path>|<line>`: what its findings name it by, in every file.
+// sec_key(s, k): source s's key, `S|<what>|<path>|<s's term>`: what its findings name it by, in every file. By the
+// source's term (pt_tm), never its line: a key is joined and compared across files (sec_xres, sec_xfirst's least key),
+// where a line may not be read (decision 0649); the line reaches a message through sec_src_info only.
 .decl sec_key(s: node, k: symbol)
-sec_key(s, cat("S|", cat(what, cat("|", cat(p, cat("|", to_string(l))))))) :- sec_origin(s, what, p, l).
+sec_key(s, cat("S|", cat(what, cat("|", cat(p, cat("|", st)))))) :- sec_origin(s, what, p, _), pt_tm(s, st).
 // sec_src_info(k, what, p, l): key k's label, path and line, for a finding's message in any file.
 .decl sec_src_info(k: symbol, what: symbol, p: symbol, l: number)
 sec_src_info(k, what, p, l) :- sec_origin(s, what, p, l), sec_key(s, k).
@@ -737,7 +740,8 @@ sec_bxret(fl, gq) :- sec_bret_at(fl, gq, o), sec_bres(o).
 
 // A rule's findings. sec_hit_at(r, c, o): rule r's sink, the node whose term is c, takes origin o. sec_xhit(r, c, k):
 // it takes source k (sec_xdrop: a source the rule leaves alone). sec_xfirst(r, c, k): k is the least such key, so one
-// sink is reported once.
+// sink is reported once: by label, path, then the source's term (its scope and place there), not its line, which no
+// cross-file rule compares (sec_key).
 .decl sec_hit_at(r: symbol, c: symbol, o: symbol)
 sec_hit_at(r, ct, o) :- sec_fhit(r, c, o), pt_tm(c, ct).
 .decl sec_xdrop(r: symbol, k: symbol) cross_file extensible

@@ -159,17 +159,21 @@ bw_cols_unknown_q(wk) :- bw_write_q(wk, k, _, _), k != "delete", sa_exec_stmt_q(
 bw_has_values_q(wk) :- sa_exec_stmt_q(wk, dk), bw_dml_values_q(dk).
 
 // ---- the hooks -----------------------------------------------------------------------------------------------------
-// bw_skipped_q(wk, h): h describes a hook write wk skips, and that the write does not make up for.
+// bw_skipped_q(wk, h): h describes a hook write wk skips, and that the write does not make up for. The description,
+// which names the hook's place, is joined in last (bw_hook_desc_q): a place only rides along to the message, so no
+// cross-file rule reasons on a line (decision 0649).
 .decl bw_skipped_q(wk: symbol, h: symbol)
-bw_skipped_q(wk, h) :- bw_write_q(wk, k, mq, _), bw_hook_q(mq, k, "", ak, h), !bw_done_q(wk, ak), !bw_redone_q(wk, ak).
+bw_skipped_q(wk, h) :- bw_write_q(wk, k, mq, _), bw_hook_q(mq, k, "", ak), !bw_done_q(wk, ak), !bw_redone_q(wk, ak),
+    bw_hook_desc_q(ak, k, "", h).
 bw_skipped_q(wk, h) :- bw_write_q(wk, k, mq, _), (k = "insert" ; k = "update"), !bw_objects_any_q(wk),
-    bw_hook_q(mq, k, x, ak, h), x != "", (bw_cols_unknown_q(wk) ; bw_sets_q(wk, x)), !bw_done_q(wk, ak).
+    bw_hook_q(mq, k, x, ak), x != "", (bw_cols_unknown_q(wk) ; bw_sets_q(wk, x)), !bw_done_q(wk, ak),
+    bw_hook_desc_q(ak, k, x, h).
 
 // ---- writes that do a hook's work themselves ------------------------------------------------------------------------
 // bw_done_q(wk, ak): the listener registered at ak only assigns columns of its target (`target.updated_at = now()`,
 // maybe under an if), and write wk sets every one of them: the write does the listener's work.
 .decl bw_done_q(wk: symbol, ak: symbol)
-bw_done_q(wk, ak) :- bw_write_q(wk, k, mq, _), bw_hook_at_q(mq, k, _, ak, _), bw_listener_q(ak, fq), bw_reg_q(ak, ev),
+bw_done_q(wk, ak) :- bw_write_q(wk, k, mq, _), bw_hook_at_q(mq, k, _, ak), bw_listener_q(ak, fq), bw_reg_q(ak, ev),
     bw_ev_param(ev, i), bw_assigns_only_q(fq, i), !bw_cols_unknown_q(wk),
     count : { bw_assigned_q(fq, i, x), !bw_sets_q(wk, x) } = 0.
 // bw_ev_param(ev, i): a listener for event ev receives the instance as its parameter i: a mapper event's third
@@ -221,7 +225,7 @@ bw_reads_q(fq, i) :- bw_lparam(f, i, t), bw_reads(f, t), pt_def(f, fq).
 // version), and the function of write wk later changes, adds or deletes an instance of the same model through the
 // session, an operation the same listener is registered for: the flush runs it once, which is all it does.
 .decl bw_redone_q(wk: symbol, ak: symbol)
-bw_redone_q(wk, ak) :- bw_write_q(wk, k, mq, _), bw_hook_at_q(mq, k, "", ak, _), bw_listener_q(ak, fq),
+bw_redone_q(wk, ak) :- bw_write_q(wk, k, mq, _), bw_hook_at_q(mq, k, "", ak), bw_listener_q(ak, fq),
     bw_reg_q(ak, ev), bw_ev_param(ev, i), bw_lparam_q(fq, i), !bw_reads_q(fq, i), bw_later_q(wk, mq, k2),
     bw_listener_q(ak2, fq), bw_reg_q(ak2, ev2), bw_mapper_ev(ev2, k2), bw_covers_q(ak2, mq).
 // bw_later_q(wk, mq, k): after write call wk, in the same function, an instance of class mq is changed (`obj.col =
@@ -265,15 +269,19 @@ bw_listener_name(at, n) :- bw_reg(at, t, _, a), bw_declare_cls(at, t, b), def_na
     text(o, "cls"), n = cat(bn, ".", m).
 .decl bw_propagates(at: node)
 bw_propagates(at) :- call_arg(at, -1, "propagate", v), unparen(v, t), kind(t, "true").
-.decl bw_place(n: node, p: symbol)
-bw_place(n, p) :- docof(n, d), doc(d, path, _), line(n, l), p = cat(path, ":", to_string(l)).
+// bw_place(n, path, l): node n is at line l of path; a message names it `path:l`. The line is handed on as it is and
+// spelled out only inside a description, `cat(pre, cat(path, cat(":", cat(to_string(l), ")"))))`: a cat of variables
+// alone runs backwards (each part a slice of the result), which would make every part of a description that holds a
+// place a position too, and so a key compared across files (decision 0649).
+.decl bw_place(n: node, path: symbol, l: number)
+bw_place(n, path, l) :- docof(n, d), doc(d, path, _), line(n, l).
 // What each file states about its registrations, by the registration's term ak: bw_reg_q(ak, ev), its event;
 // bw_listener_q(ak, f), its listener def's symbol (the decorated def, or the name or `M.method` the call names,
-// resolved by symbol, or `cls.method` in a `__declare_last__`); bw_lname_q(ak, n), bw_place_q(ak, p), its listener's
-// name and its place for the message; bw_reg_target_q(ak, q), its target names q; bw_propagates_q(ak), it says
-// `propagate=True`; bw_declare_q(ak, bq), its target is `cls` in class bq's `__declare_last__`; bw_reg_attr_q(ak, oq,
-// x), its target is `O.x`, O naming oq; bw_live_q(ak), bw_nontest_q(ak), it is in no test or migration file, in no
-// test file.
+// resolved by symbol, or `cls.method` in a `__declare_last__`); bw_lname_q(ak, n), bw_place_q(ak, path, l), its
+// listener's name and its place for the message; bw_reg_target_q(ak, q), its target names q; bw_propagates_q(ak), it
+// says `propagate=True`; bw_declare_q(ak, bq), its target is `cls` in class bq's `__declare_last__`;
+// bw_reg_attr_q(ak, oq, x), its target is `O.x`, O naming oq; bw_live_q(ak), bw_nontest_q(ak), it is in no test or
+// migration file, in no test file.
 .decl bw_reg_q(ak: symbol, ev: symbol)
 bw_reg_q(ak, ev) :- bw_reg(at, _, ev, _), pt_tm(at, ak).
 .decl bw_listener_q(ak: symbol, f: symbol)
@@ -284,8 +292,8 @@ bw_listener_q(ak, @dot(bq, m)) :- bw_reg(at, t, _, a), bw_declare_cls(at, t, b),
     text(o, "cls"), class_def(b, bq), pt_tm(at, ak).
 .decl bw_lname_q(ak: symbol, n: symbol)
 bw_lname_q(ak, n) :- bw_listener_name(at, n), pt_tm(at, ak).
-.decl bw_place_q(ak: symbol, p: symbol)
-bw_place_q(ak, p) :- bw_reg(at, _, _, _), bw_place(at, p), pt_tm(at, ak).
+.decl bw_place_q(ak: symbol, path: symbol, l: number)
+bw_place_q(ak, path, l) :- bw_reg(at, _, _, _), bw_place(at, path, l), pt_tm(at, ak).
 .decl bw_reg_target_q(ak: symbol, q: symbol)
 bw_reg_target_q(ak, q) :- bw_reg(at, t, _, _), sym_of(t, q), pt_tm(at, ak).
 .decl bw_propagates_q(ak: symbol)
@@ -300,14 +308,17 @@ bw_live_q(fq) :- bw_validator(_, f, _), docof(f, d), !sa_test_doc(d), !sa_migrat
 .decl bw_nontest_q(ak: symbol)
 bw_nontest_q(ak) :- bw_reg(at, _, _, _), docof(at, d), !sa_test_doc(d), pt_tm(at, ak).
 // bw_validator(b, f, x): method f of class b is `@validates("x", ...)` (sqlalchemy.orm.validates; b a model or a
-// mixin). bw_validator_q(bq, f, x, h): by class bq and def symbol f, h its description.
+// mixin). bw_validator_q(bq, f, x): by class bq and def symbol f; bw_validator_desc_q(f, x, h): h its description.
 .decl bw_validator(b: node, f: node, x: symbol)
 bw_validator(b, f, x) :- decorator(f, e), kind(e, "call"), field(e, "function", vf), sym_of(vf, vq),
     (vq = "sqlalchemy.orm.validates" ; vq = "sqlalchemy.orm.mapper.validates"), call_arg(e, _, "", a), str(a, x),
     nearest(f, b, scope), kind(b, "class_definition").
-.decl bw_validator_q(bq: symbol, f: symbol, x: symbol, h: symbol)
-bw_validator_q(bq, fq, x, h) :- bw_validator(b, f, x), class_def(b, bq), def_name(b, bn), def_name(f, fn),
-    bw_place(f, p), pt_def(f, fq), h = cat("validator `", bn, ".", fn, "` for ", x, " (", p, ")").
+.decl bw_validator_q(bq: symbol, f: symbol, x: symbol)
+bw_validator_q(bq, fq, x) :- bw_validator(b, f, x), class_def(b, bq), pt_def(f, fq).
+.decl bw_validator_desc_q(f: symbol, x: symbol, h: symbol)
+bw_validator_desc_q(fq, x, h) :- bw_validator(b, f, x), def_name(b, bn), def_name(f, fn), bw_place(f, path, l),
+    pt_def(f, fq), pre = cat("validator `", bn, ".", fn, "` for ", x, " ("),
+    h = cat(pre, cat(path, cat(":", cat(to_string(l), ")")))).
 
 // ---- the hooks of a model, across files ----------------------------------------------------------------------------
 // bw_mapper_ev(ev, k): mapper event ev runs for operation k.
@@ -324,24 +335,29 @@ bw_covers_q(ak, mq) :- bw_declare_q(ak, bq), sa_model_super_q(mq, bq).
 .decl bw_set_covers_q(ak: symbol, x: symbol, mq: symbol)
 bw_set_covers_q(ak, x, mq) :- bw_reg_attr_q(ak, mq, x), sa_mapped_q(mq).
 bw_set_covers_q(ak, x, mq) :- bw_reg_attr_q(ak, bq, x), bw_propagates_q(ak), sa_model_super_q(mq, bq).
-// bw_hook_at_q(mq, k, x, ak, h): a hook of model mq that write operation k skips, registered at ak (a validator: its
-// def's symbol); x is the column it watches ("" for a mapper event); h describes it.
-.decl bw_hook_at_q(mq: symbol, k: symbol, x: symbol, ak: symbol, h: symbol)
-bw_hook_at_q(mq, k, "", ak, h) :- bw_reg_q(ak, ev), bw_mapper_ev(ev, k), bw_covers_q(ak, mq), bw_lname_q(ak, n),
-    bw_place_q(ak, p), h = cat(ev, " listener `", n, "` (", p, ")").
-bw_hook_at_q(mq, k, x, ak, h) :- bw_reg_q(ak, "set"), (k = "insert" ; k = "update"), bw_set_covers_q(ak, x, mq),
-    bw_lname_q(ak, n), bw_place_q(ak, p), h = cat("set listener `", n, "` on ", x, " (", p, ")").
-bw_hook_at_q(mq, k, x, fq, h) :- bw_validator_q(bq, fq, x, h), (k = "insert" ; k = "update"),
+// bw_hook_at_q(mq, k, x, ak): a hook of model mq that write operation k skips, registered at ak (a validator: its
+// def's symbol); x is the column it watches ("" for a mapper event). bw_hook_desc_q(ak, k, x, h): h describes it.
+.decl bw_hook_at_q(mq: symbol, k: symbol, x: symbol, ak: symbol)
+bw_hook_at_q(mq, k, "", ak) :- bw_reg_q(ak, ev), bw_mapper_ev(ev, k), bw_covers_q(ak, mq).
+bw_hook_at_q(mq, k, x, ak) :- bw_reg_q(ak, "set"), (k = "insert" ; k = "update"), bw_set_covers_q(ak, x, mq).
+bw_hook_at_q(mq, k, x, fq) :- bw_validator_q(bq, fq, x), (k = "insert" ; k = "update"),
     (mq = bq, sa_mapped_q(bq) ; sa_model_super_q(mq, bq)).
-.decl bw_hook_q(mq: symbol, k: symbol, x: symbol, ak: symbol, h: symbol)
-bw_hook_q(mq, k, x, ak, h) :- bw_hook_at_q(mq, k, x, ak, h), bw_live_q(ak).
+.decl bw_hook_desc_q(ak: symbol, k: symbol, x: symbol, h: symbol)
+bw_hook_desc_q(ak, k, "", h) :- bw_reg_q(ak, ev), bw_mapper_ev(ev, k), bw_lname_q(ak, n), bw_place_q(ak, path, l),
+    pre = cat(ev, " listener `", n, "` ("), h = cat(pre, cat(path, cat(":", cat(to_string(l), ")")))).
+bw_hook_desc_q(ak, k, x, h) :- bw_reg_q(ak, "set"), (k = "insert" ; k = "update"), bw_reg_attr_q(ak, _, x),
+    bw_lname_q(ak, n), bw_place_q(ak, path, l), pre = cat("set listener `", n, "` on ", x, " ("),
+    h = cat(pre, cat(path, cat(":", cat(to_string(l), ")")))).
+bw_hook_desc_q(fq, k, x, h) :- bw_validator_desc_q(fq, x, h), (k = "insert" ; k = "update").
+.decl bw_hook_q(mq: symbol, k: symbol, x: symbol, ak: symbol)
+bw_hook_q(mq, k, x, ak) :- bw_hook_at_q(mq, k, x, ak), bw_live_q(ak).
 
 // bw_in_hook_q(wk, mq): write wk runs inside one of mq's own hooks: a listener def (decorated, named by the
 // registration, or a method the registration names) or a validator. bw_within_q(wk, f): wk is inside def f.
 .decl bw_in_hook_q(wk: symbol, mq: symbol)
-bw_in_hook_q(wk, mq) :- bw_write_q(wk, _, mq, _), bw_hook_at_q(mq, _, _, ak, _), bw_listener_q(ak, fq),
+bw_in_hook_q(wk, mq) :- bw_write_q(wk, _, mq, _), bw_hook_at_q(mq, _, _, ak), bw_listener_q(ak, fq),
     bw_within_q(wk, fq).
-bw_in_hook_q(wk, mq) :- bw_write_q(wk, _, mq, _), bw_hook_at_q(mq, _, _, fq, _), bw_within_q(wk, fq).
+bw_in_hook_q(wk, mq) :- bw_write_q(wk, _, mq, _), bw_hook_at_q(mq, _, _, fq), bw_within_q(wk, fq).
 .decl bw_within_q(wk: symbol, f: symbol)
 bw_within_q(wk, fq) :- bw_call(c, wk), within(c, f), kind(f, "function_definition"), pt_def(f, fq).
 

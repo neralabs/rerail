@@ -141,10 +141,18 @@ rpl_saved(u, h) :- kind(s, "call"), nearest(s, h, fdef), field(s, "function", a)
 rpl_saved(u, h) :- kind(asg, "assignment"), nearest(asg, h, fdef), field(asg, "right", r), unparen(r, u),
     kind(u, "call"), field(asg, "left", l), kind(l, "identifier"), text(l, v), kind(s, "call"), field(s, "function", a),
     attr_of(a, o, "save"), kind(o, "identifier"), text(o, v), nearest(o, h, fdef).
-// rpl_site(h, u, q, p, l): model use u (its term) in def h's frame names q, at line l of path p.
+// rpl_site(h, u, q, p, l): model use u (its term) in def h's frame names q, at line l of path p: the place the finding
+// names, carried unread to it. rpl_site_k(h, u, q): the same without the place, what the walk reads.
+// rpl_site_before(h, u, v): in def h, use u comes before use v (by line, then `earlier`): compared in the file, as no
+// position crosses (decision 0649).
 .decl rpl_site(h: symbol, u: symbol, q: symbol, p: symbol, l: number)
 rpl_site(hq, ut, q, p, l) :- rpl_model_site(h, u, _, q), pt_def(h, hq), pt_tm(u, ut), line(u, l), docof(u, d),
     doc(d, p, _).
+.decl rpl_site_k(h: symbol, u: symbol, q: symbol)
+rpl_site_k(hq, ut, q) :- rpl_model_site(h, u, _, q), pt_def(h, hq), pt_tm(u, ut).
+.decl rpl_site_before(h: symbol, u: symbol, v: symbol)
+rpl_site_before(hq, ut, vt) :- rpl_model_site(h, u, _, _), rpl_model_site(h, v, _, _), line(u, l), line(v, k),
+    (l < k ; l = k, earlier(u, v)), pt_def(h, hq), pt_tm(u, ut), pt_tm(v, vt).
 // rpl_live_model(q, x): class q (its qualified name), a model of the run defined outside migrations and tests, is
 // named x.
 .decl rpl_live_model(q: symbol, x: symbol)
@@ -195,23 +203,42 @@ rpl_blocked(et, hq, nt) :- rpl_edge(_, et, hq), rpl_guard(hq, nt, _, k, "self"),
 rpl_at(xt, tq, tq, xt) :- rpl_exit(xt, tq).
 rpl_at(xt, tq, hq, ct) :- rpl_at(xt, tq, gq, et), rpl_edge(gq, ct, hq), rpl_def(hq, _, _, "other"),
     !rpl_blocked(et, gq, ct).
-// rpl_hit(c, t, p, l, m): exit c's helper t reaches a use of live model m, at line l of path p.
-.decl rpl_hit(c: symbol, t: symbol, p: symbol, l: number, m: symbol)
-rpl_hit(xt, tq, p, l, mx) :- rpl_at(xt, tq, hq, et), rpl_site(hq, ut, q, p, l), rpl_model_q(q, mx),
+// rpl_use(c, t, h, u, q, m): exit c's helper t reaches use u, in def h, of q, live model m.
+.decl rpl_use(c: symbol, t: symbol, h: symbol, u: symbol, q: symbol, m: symbol)
+rpl_use(xt, tq, hq, ut, q, mx) :- rpl_at(xt, tq, hq, et), rpl_site_k(hq, ut, q), rpl_model_q(q, mx),
     !rpl_blocked(et, hq, ut).
-// rpl_first(c, t): the helper exit c names, the least of its helpers that hit (a symbol's order); rpl_first_use(c, t,
-// p, l, m): the use it names, the first by line, path and model.
+// rpl_first(c, t): the helper exit c names, the least of its helpers that hit (a symbol's order). The use the finding
+// names is chosen without comparing places across files: the helper's own first use, else the first use in the least
+// def it reaches (rpl_first_h), first by line in that def (rpl_first_u), then by model and name (rpl_pick).
 .decl rpl_hit_t(c: symbol, t: symbol)
-rpl_hit_t(ct, tq) :- rpl_hit(ct, tq, _, _, _).
+rpl_hit_t(ct, tq) :- rpl_use(ct, tq, _, _, _, _).
 .decl rpl_first(c: symbol, t: symbol)
 rpl_first(ct, tq) :- rpl_hit_t(ct, tq), !rpl_later_t(ct, tq).
 .decl rpl_later_t(c: symbol, t: symbol)
 rpl_later_t(ct, tq) :- rpl_hit_t(ct, tq), rpl_hit_t(ct, t2), t2 < tq.
+.decl rpl_h(c: symbol, t: symbol, h: symbol)
+rpl_h(ct, tq, hq) :- rpl_first(ct, tq), rpl_use(ct, tq, hq, _, _, _).
+.decl rpl_first_h(c: symbol, t: symbol, h: symbol)
+rpl_first_h(ct, tq, tq) :- rpl_h(ct, tq, tq).
+rpl_first_h(ct, tq, hq) :- rpl_h(ct, tq, hq), !rpl_h(ct, tq, tq), !rpl_later_h(ct, tq, hq).
+.decl rpl_later_h(c: symbol, t: symbol, h: symbol)
+rpl_later_h(ct, tq, hq) :- rpl_h(ct, tq, hq), rpl_h(ct, tq, h2), h2 < hq.
+.decl rpl_u(c: symbol, t: symbol, h: symbol, u: symbol)
+rpl_u(ct, tq, hq, ut) :- rpl_first_h(ct, tq, hq), rpl_use(ct, tq, hq, ut, _, _).
+.decl rpl_first_u(c: symbol, t: symbol, h: symbol, u: symbol)
+rpl_first_u(ct, tq, hq, ut) :- rpl_u(ct, tq, hq, ut), !rpl_later_u(ct, tq, hq, ut).
+.decl rpl_later_u(c: symbol, t: symbol, h: symbol, u: symbol)
+rpl_later_u(ct, tq, hq, ut) :- rpl_u(ct, tq, hq, ut), rpl_u(ct, tq, hq, vt), rpl_site_before(hq, vt, ut).
+.decl rpl_qm(c: symbol, t: symbol, h: symbol, u: symbol, q: symbol, m: symbol)
+rpl_qm(ct, tq, hq, ut, q, mx) :- rpl_first_u(ct, tq, hq, ut), rpl_use(ct, tq, hq, ut, q, mx).
+.decl rpl_pick(c: symbol, t: symbol, h: symbol, u: symbol, q: symbol, m: symbol)
+rpl_pick(ct, tq, hq, ut, q, mx) :- rpl_qm(ct, tq, hq, ut, q, mx), !rpl_later_qm(ct, tq, hq, ut, q, mx).
+.decl rpl_later_qm(c: symbol, t: symbol, h: symbol, u: symbol, q: symbol, m: symbol)
+rpl_later_qm(ct, tq, hq, ut, q, mx) :- rpl_qm(ct, tq, hq, ut, q, mx), rpl_qm(ct, tq, hq, ut, q2, m2),
+    (m2 < mx ; m2 = mx, q2 < q).
+// rpl_first_use(c, t, p, l, m): the use exit c's finding names: model m, at line l of path p.
 .decl rpl_first_use(c: symbol, t: symbol, p: symbol, l: number, m: symbol)
-rpl_first_use(ct, tq, p, l, m) :- rpl_first(ct, tq), rpl_hit(ct, tq, p, l, m), !rpl_later_use(ct, tq, p, l, m).
-.decl rpl_later_use(c: symbol, t: symbol, p: symbol, l: number, m: symbol)
-rpl_later_use(ct, tq, p, l, m) :- rpl_hit(ct, tq, p, l, m), rpl_hit(ct, tq, p2, l2, m2),
-    (l2 < l ; l2 = l, p2 < p ; l2 = l, p2 = p, m2 < m).
+rpl_first_use(ct, tq, p, l, mx) :- rpl_pick(ct, tq, hq, ut, q, mx), rpl_site(hq, ut, q, p, l).
 
 // The cases, `upstream/django-practice/authored/django-practice-runpython-live-model/`, read as one repository: each
 // line ending in `# caught` is reported, and no other line.
