@@ -11195,6 +11195,108 @@ fn if_chain(chain: &[(String, String)], none: &str, at: &str) -> String {
     out
 }
 
+/// `t` without its blanks at its ends and the brackets around the whole of it.
+fn bare(t: &str) -> &str {
+    let mut t = t.trim();
+    while t.starts_with('(') && t.ends_with(')') && bytes::closing(&t[1..]) == Some(t.len() - 2) {
+        t = t[1..t.len() - 1].trim();
+    }
+    t
+}
+
+/// The token loop's picks of a row (`match group {`), as the lean lexer's `match` of a token's first byte: in a chain of
+/// tests (`if A {` … `} else if B {`), a test that is the negation of one before it (`!(A)`, or `A` after `!(A)`) holds
+/// where it is asked, and is the chain's `else` (the `else` after it reached by none); and the arms whose values are the
+/// same are one arm, its patterns each's (`11 | 13`, the two quotes).
+fn picks_tidied(code: &str) -> String {
+    let negates = |a: &str, b: &str| bare(a).strip_prefix('!').is_some_and(|x| bare(x) == bare(b));
+    let mut out = String::new();
+    // Each open chain: its indent, its tests, whether a test of it always holds.
+    let mut chains: Vec<(usize, Vec<String>, bool)> = Vec::new();
+    // The indent of the chain whose `else` none reaches, while its lines go.
+    let mut skip: Option<usize> = None;
+    for l in code.split_inclusive('\n') {
+        let t = l.trim_end_matches('\n');
+        let body = t.trim_start();
+        let pad = t.len() - body.len();
+        if let Some(p) = skip {
+            if pad == p && body.starts_with('}') {
+                skip = None;
+                chains.retain(|ch| ch.0 < p);
+                out.push_str(l);
+            }
+            continue;
+        }
+        let cond_of = |r: &str| r.strip_suffix(" {").map(str::to_owned);
+        if let Some(c) = body.strip_prefix("} else if ").and_then(cond_of) {
+            if let Some(ch) = chains.iter_mut().rev().find(|ch| ch.0 == pad) {
+                if !ch.2 && ch.1.iter().any(|b| negates(&c, b) || negates(b, &c)) {
+                    ch.2 = true;
+                    let _ = writeln!(out, "{}}} else {{", &t[..pad]);
+                    continue;
+                }
+                ch.1.push(c);
+            }
+        } else if body == "} else {" {
+            if chains.iter().rev().find(|ch| ch.0 == pad).is_some_and(|ch| ch.2) {
+                skip = Some(pad);
+                continue;
+            }
+        } else if let Some(c) = body.split_once(" => if ").and_then(|(_, r)| cond_of(r)).or_else(|| body.strip_prefix("if ").and_then(cond_of)) {
+            chains.retain(|ch| ch.0 < pad);
+            chains.push((pad, vec![c], false));
+        } else if body.starts_with('}') {
+            chains.retain(|ch| ch.0 < pad);
+        }
+        out.push_str(l);
+    }
+    merged_picks(&out)
+}
+
+/// `code` with each `match group {`'s arms whose values are the same one arm (`picks_tidied`).
+fn merged_picks(code: &str) -> String {
+    let lines: Vec<&str> = code.split_inclusive('\n').collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < lines.len() {
+        out.push_str(lines[i]);
+        if !lines[i].trim_end().ends_with("match group {") {
+            i += 1;
+            continue;
+        }
+        let pad = lines[i].len() - lines[i].trim_start().len() + 4;
+        let at = " ".repeat(pad);
+        let head = format!("{at}// `");
+        i += 1;
+        // An arm's head: a comment of its bytes, then its patterns (the groups' numbers).
+        let arm_at = |i: usize| lines[i].starts_with(&head) && lines.get(i + 1).and_then(|l| l.strip_prefix(&at)).is_some_and(|l| l.starts_with(|c: char| c.is_ascii_digit()));
+        // The arms: its head, its value, to the next arm's head.
+        let mut arms: Vec<(String, String, String)> = Vec::new();
+        while i < lines.len() && arm_at(i) {
+            let shown = lines[i].trim_end().strip_prefix(&head).and_then(|c| c.strip_suffix('`')).unwrap_or("").to_owned();
+            i += 1;
+            let Some((pats, first)) = lines.get(i).and_then(|l| l.strip_prefix(&at)).and_then(|l| l.split_once(" => ")) else { break };
+            let mut value = first.to_owned();
+            i += 1;
+            while i < lines.len() && !arm_at(i) && !lines[i].starts_with(&format!("{at}_ =>")) && lines[i].len() - lines[i].trim_start().len() > pad - 4 {
+                value.push_str(lines[i]);
+                i += 1;
+            }
+            match arms.iter_mut().find(|a| a.2 == value) {
+                Some(a) => {
+                    a.0.push_str(&shown);
+                    a.1 = format!("{} | {pats}", a.1);
+                }
+                None => arms.push((shown, pats.to_owned(), value)),
+            }
+        }
+        for (shown, pats, value) in &arms {
+            let _ = write!(out, "{head}{shown}`\n{at}{pats} => {value}");
+        }
+    }
+    out
+}
+
 /// `text` with each `from` that is no part of a longer name (`uses`) `to`.
 fn replace_word(text: &str, from: &str, to: &str) -> String {
     let ident = |c: char| c.is_alphanumeric() || c == '_';
@@ -11515,7 +11617,7 @@ fn toggle(x: &[u64]) -> Vec<u64> {
 /// Tier 1's Rust, written from the lexer's statements.
 pub fn tier1(x: &Input<'_>) -> Result<String, String> {
     let chunk_reader = std::cell::RefCell::new(None);
-    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, types: Vec::new(), outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, scan_templates: Vec::new(), level: None, deep: None, passes: Vec::new(), open_pass: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fold_pick: false, fills: Vec::new(), field_writes: Vec::new(), t2_spans: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), in_lane: false, lane_passes: HashSet::new(), walk_writes: false, region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, gap_escapes: Vec::new(), sigil_ends: HashMap::new(), sigil_bytes: None, chunk_reader: &chunk_reader }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))), chunk_reader.borrow().as_ref())).map(|t| interleave::unread_fns_for_tests(&interleave::stage1_for_tests(&interleave::stage1_live(&unread_windows_dropped(&t))))).map(|t| sigil_arms::sigil_arms_merged(&t))
+    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, types: Vec::new(), outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, scan_templates: Vec::new(), level: None, deep: None, passes: Vec::new(), open_pass: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fold_pick: false, fills: Vec::new(), field_writes: Vec::new(), t2_spans: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), in_lane: false, lane_passes: HashSet::new(), walk_writes: false, region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, gap_escapes: Vec::new(), sigil_ends: HashMap::new(), sigil_bytes: None, chunk_reader: &chunk_reader }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))), chunk_reader.borrow().as_ref())).map(|t| interleave::unread_fns_for_tests(&interleave::stage1_for_tests(&interleave::stage1_live(&unread_windows_dropped(&t))))).map(|t| sigil_arms::sigil_arms_merged(&t)).map(|t| picks_tidied(&t))
 }
 
 /// `text` without the window functions (`w_`, `l_`, `wf_`, `af_`) nothing names: a test the token loop decides

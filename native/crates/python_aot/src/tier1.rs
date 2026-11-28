@@ -392,9 +392,9 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
         let lv = valid(n, base as isize);
         let k_m_lf = cur[0];
         let k_m_word = cur[1];
-        let k_m_num_run = ((cur[1] | cur[2]) | ((cur[3] & (cur[4] << 1 | u64::from(base >= 1 && matches!(src[base - 1], b'e' | b'E')))) & (cur[5] >> 1 | u64::from(base + 64 < n && matches!(src[base + 64], b'0'..=b'9')) << 63)));
+        let k_m_num_run = ((cur[1] | cur[2]) | ((cur[3] & (cur[4] << 1 | bits_before(src, base, 1, |c| matches!(c, b'e' | b'E')))) & (cur[5] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'0'..=b'9')))));
         let k_t99 = (cur[2] | cur[4]);
-        let k_t71 = ((((cur[6] & (!(cur[1] << 1 | u64::from(base >= 1 && matches!(src[base - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))) & lv)) & (cur[6] >> 1 | u64::from(base + 64 < n && matches!(src[base + 64], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 63)) & (cur[6] >> 2 | u64::from(base + 64 < n && matches!(src[base + 64], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 62 | u64::from(base + 65 < n && matches!(src[base + 65], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 63)) & ((cur[7] >> 3 | u64::from(base + 64 < n && matches!(src[base + 64], b'\'' | b'"')) << 61 | u64::from(base + 65 < n && matches!(src[base + 65], b'\'' | b'"')) << 62 | u64::from(base + 66 < n && matches!(src[base + 66], b'\'' | b'"')) << 63) | ((cur[6] >> 3 | u64::from(base + 64 < n && matches!(src[base + 64], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 61 | u64::from(base + 65 < n && matches!(src[base + 65], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 62 | u64::from(base + 66 < n && matches!(src[base + 66], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 63) & (cur[7] >> 4 | u64::from(base + 64 < n && matches!(src[base + 64], b'\'' | b'"')) << 60 | u64::from(base + 65 < n && matches!(src[base + 65], b'\'' | b'"')) << 61 | u64::from(base + 66 < n && matches!(src[base + 66], b'\'' | b'"')) << 62 | u64::from(base + 67 < n && matches!(src[base + 67], b'\'' | b'"')) << 63))));
+        let k_t71 = ((((cur[6] & (!(cur[1] << 1 | bits_before(src, base, 1, |c| matches!(c, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))) & lv)) & (cur[6] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & (cur[6] >> 2 | bits_after(src, n, base, 2, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & ((cur[7] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'\'' | b'"'))) | ((cur[6] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) & (cur[7] >> 4 | bits_after(src, n, base, 4, |c| matches!(c, b'\'' | b'"'))))));
         let k_t80 = ((cur[8] | 0u64) | cur[9]);
         let k_t94 = (cur[8] | cur[9]);
         let k_m_dot = cur[2];
@@ -452,29 +452,21 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                 } else {
                     usize::MAX
                 },
-                // `"`
-                11 => if ((!(s >= 1 && (is_pw(src, n, (s - 1)) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && is_p2(src, n, (s - 2))))) {
+                // `"'`
+                11 | 13 => if ((!(s >= 1 && (is_pw(src, n, (s - 1)) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && is_p2(src, n, (s - 2))))) {
                     6
                 } else {
                     usize::MAX
                 },
                 // `#`
                 12 => 5,
-                // `'`
-                13 => if ((!(s >= 1 && (is_pw(src, n, (s - 1)) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && is_p2(src, n, (s - 2))))) {
-                    6
-                } else {
-                    usize::MAX
-                },
                 // `.`
                 14 => if (((s + 1 < n && matches!(src[s + 1], b'0'..=b'9')) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) {
                     2
                 } else if (!(((s + 1 < n && (src[s + 1] == b'.')) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
                     3
-                } else if ((((s + 1 < n && (src[s + 1] == b'.')) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
-                    4
                 } else {
-                    usize::MAX
+                    4
                 },
                 // `0`
                 15 => if (((((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) || (s + 1 < n && matches!(src[s + 1], b'o' | b'O'))) || (s + 1 < n && matches!(src[s + 1], b'b' | b'B'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
@@ -490,8 +482,8 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                 } else {
                     usize::MAX
                 },
-                // `:`
-                17 => {
+                // `:}`
+                17 | 23 => {
                     3
                 },
                 // `ACDEGHIJKLMNOPQSVWXYZ_acdeghijklmnopqsvwxyz`
@@ -503,10 +495,6 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                     6
                 } else {
                     usize::MAX
-                },
-                // `}`
-                23 => {
-                    3
                 },
                 _ => usize::MAX,
             } };
@@ -1116,6 +1104,21 @@ fn brun_last(n: usize, base: usize, k: u64, s: usize, w: impl FnMut(isize, &mut 
         return s + ones;
     }
     wrun_last(n, base + 63, w)
+}
+
+/// Class `t`'s bits of the `k` bytes after the 64 from `base`, at the word's top `k` bits (none past the file), as the
+/// lean lexer's `shift_in` carries the next block's bytes into a mask read `k` bytes on.
+#[inline(always)]
+#[allow(dead_code)]
+fn bits_after(src: &[u8], n: usize, base: usize, k: usize, t: impl Fn(u8) -> bool) -> u64 {
+    (0..k).fold(0, |m, j| m | u64::from(base + 64 + j < n && t(src[base + 64 + j])) << (64 - k + j))
+}
+
+/// Class `t`'s bits of the `k` bytes before `base`, at the word's low `k` bits (none before the file).
+#[inline(always)]
+#[allow(dead_code)]
+fn bits_before(src: &[u8], base: usize, k: usize, t: impl Fn(u8) -> bool) -> u64 {
+    (0..k).fold(0, |m, j| m | u64::from(base >= k - j && t(src[base - (k - j)])) << j)
 }
 
 /// Whether mask `pw` holds at byte `q`, from the bytes.
@@ -2285,9 +2288,9 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         let lv = valid(n, base as isize);
         let k_m_lf = cur[0];
         let k_m_word = cur[1];
-        let k_m_num_run = ((cur[1] | cur[2]) | ((cur[3] & (cur[4] << 1 | u64::from(base >= 1 && matches!(src[base - 1], b'e' | b'E')))) & (cur[5] >> 1 | u64::from(base + 64 < n && matches!(src[base + 64], b'0'..=b'9')) << 63)));
+        let k_m_num_run = ((cur[1] | cur[2]) | ((cur[3] & (cur[4] << 1 | bits_before(src, base, 1, |c| matches!(c, b'e' | b'E')))) & (cur[5] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'0'..=b'9')))));
         let k_t99 = (cur[2] | cur[4]);
-        let k_t71 = ((((cur[6] & (!(cur[1] << 1 | u64::from(base >= 1 && matches!(src[base - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))) & lv)) & (cur[6] >> 1 | u64::from(base + 64 < n && matches!(src[base + 64], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 63)) & (cur[6] >> 2 | u64::from(base + 64 < n && matches!(src[base + 64], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 62 | u64::from(base + 65 < n && matches!(src[base + 65], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 63)) & ((cur[7] >> 3 | u64::from(base + 64 < n && matches!(src[base + 64], b'\'' | b'"')) << 61 | u64::from(base + 65 < n && matches!(src[base + 65], b'\'' | b'"')) << 62 | u64::from(base + 66 < n && matches!(src[base + 66], b'\'' | b'"')) << 63) | ((cur[6] >> 3 | u64::from(base + 64 < n && matches!(src[base + 64], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 61 | u64::from(base + 65 < n && matches!(src[base + 65], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 62 | u64::from(base + 66 < n && matches!(src[base + 66], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) << 63) & (cur[7] >> 4 | u64::from(base + 64 < n && matches!(src[base + 64], b'\'' | b'"')) << 60 | u64::from(base + 65 < n && matches!(src[base + 65], b'\'' | b'"')) << 61 | u64::from(base + 66 < n && matches!(src[base + 66], b'\'' | b'"')) << 62 | u64::from(base + 67 < n && matches!(src[base + 67], b'\'' | b'"')) << 63))));
+        let k_t71 = ((((cur[6] & (!(cur[1] << 1 | bits_before(src, base, 1, |c| matches!(c, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))) & lv)) & (cur[6] >> 1 | bits_after(src, n, base, 1, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & (cur[6] >> 2 | bits_after(src, n, base, 2, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')))) & ((cur[7] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'\'' | b'"'))) | ((cur[6] >> 3 | bits_after(src, n, base, 3, |c| matches!(c, b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) & (cur[7] >> 4 | bits_after(src, n, base, 4, |c| matches!(c, b'\'' | b'"'))))));
         let k_t80 = ((cur[8] | 0u64) | cur[9]);
         let k_t94 = (cur[8] | cur[9]);
         let k_m_dot = cur[2];
@@ -2354,29 +2357,21 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                 } else {
                     usize::MAX
                 },
-                // `"`
-                11 => if ((!(s >= 1 && (is_pw(src, n, (s - 1)) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && is_p2(src, n, (s - 2))))) {
+                // `"'`
+                11 | 13 => if ((!(s >= 1 && (is_pw(src, n, (s - 1)) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && is_p2(src, n, (s - 2))))) {
                     6
                 } else {
                     usize::MAX
                 },
                 // `#`
                 12 => 5,
-                // `'`
-                13 => if ((!(s >= 1 && (is_pw(src, n, (s - 1)) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && is_p2(src, n, (s - 2))))) {
-                    6
-                } else {
-                    usize::MAX
-                },
                 // `.`
                 14 => if (((s + 1 < n && matches!(src[s + 1], b'0'..=b'9')) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) {
                     2
                 } else if (!(((s + 1 < n && (src[s + 1] == b'.')) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
                     3
-                } else if ((((s + 1 < n && (src[s + 1] == b'.')) && (s + 2 < n && (src[s + 2] == b'.'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
-                    4
                 } else {
-                    usize::MAX
+                    4
                 },
                 // `0`
                 15 => if (((((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) || (s + 1 < n && matches!(src[s + 1], b'o' | b'O'))) || (s + 1 < n && matches!(src[s + 1], b'b' | b'B'))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.'))))) {
@@ -2392,8 +2387,8 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                 } else {
                     usize::MAX
                 },
-                // `:`
-                17 => {
+                // `:}`
+                17 | 23 => {
                     3
                 },
                 // `ACDEGHIJKLMNOPQSVWXYZ_acdeghijklmnopqsvwxyz`
@@ -2405,10 +2400,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     6
                 } else {
                     usize::MAX
-                },
-                // `}`
-                23 => {
-                    3
                 },
                 _ => usize::MAX,
             } };

@@ -1004,6 +1004,17 @@ them.
    (`lex_range`) 24.4 KB (25.0; 41.8 at step 81). Kotlin's, rr's and JSON's as they were. The kotlin-parser
    library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
 
+86. **A block's masks read the bytes past it through one helper, and the rows' pick is the lean lexer's `match` of
+   the first byte** ("do the 8 KB of block masks at the loop's head and Kotlin's tier 2"). The masks a block makes
+   from its classes (`k_M`, `blk`) read a class's bytes past the block or before it each as its own test
+   (`u64::from(base + 64 < n && matches!(src[base + 64], …)) << 63`, one a byte); now `bits_after(src, n, base, k,
+   |c| …)` and `bits_before(src, base, k, |c| …)`, as the lean lexer's `shift_in`, written where a mask reads them
+   (`EDGES`). And a last pass over the loop's picks (`picks_tidied`): in a chain of tests, one that is the negation
+   of one before it is the chain's `else` (the `.` row's ellipsis after its not-an-ellipsis); and the arms of the
+   same value one arm (`11 | 13`, the two quotes; `17 | 23`). Python's token loop (`lex_range`): 22.9 KB (24.4); its
+   tier 1 105.0 KB (106.0). Kotlin's, rr's and JSON's as they were. The kotlin-parser library's tests pass (98, 13
+   ignored), Python's (32) and rr's (62); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

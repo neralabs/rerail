@@ -111,6 +111,8 @@ pub(super) struct Bytes<'a> {
     run_row: Option<String>,
     /// Each long test of the bytes at a byte written once (`at_raw`): its function's name, by the test.
     smemo: std::cell::RefCell<HashMap<Expr, String>>,
+    /// Whether a block's mask reads the bytes past it or before it (`EDGES`).
+    edges: std::cell::Cell<bool>,
     /// Whether long tests are written once (`at_raw`): where the helpers are written with the code (`code`).
     pub(super) share: bool,
 }
@@ -149,7 +151,7 @@ impl<'a> Bytes<'a> {
                 _ => {}
             }
         }
-        Bytes { sigil_found, classes, defs, locals, written: Vec::new(), cls: Vec::new(), code: String::new(), block: Vec::new(), class_code, in_region: false, pairs: Vec::new(), escapes: HashMap::new(), escape_bytes: HashMap::new(), rare: None, lean: false, fence: false, named: Default::default(), scalar: Default::default(), row_firsts: HashMap::new(), row: None, row_start: HashMap::new(), kind_assumed, run_row: None, partial: false, failed: Default::default(), wmemo: HashMap::new(), amemo: Default::default(), code_fn: false, tag: "", fwd: None, fwd_stops: Vec::new(), found: None, found_close: None, fwd_used: false, fwd_seen: Vec::new(), fwd_fills: Vec::new(), fwd_fill_sets: Vec::new(), fwd_terms: Vec::new(), fwd_graph: Vec::new(), fwd_id: None, fwd_jumps: Vec::new(), smemo: Default::default(), share: false }
+        Bytes { sigil_found, classes, defs, locals, written: Vec::new(), cls: Vec::new(), code: String::new(), block: Vec::new(), class_code, in_region: false, pairs: Vec::new(), escapes: HashMap::new(), escape_bytes: HashMap::new(), rare: None, lean: false, fence: false, named: Default::default(), scalar: Default::default(), row_firsts: HashMap::new(), row: None, row_start: HashMap::new(), kind_assumed, run_row: None, partial: false, failed: Default::default(), wmemo: HashMap::new(), amemo: Default::default(), code_fn: false, tag: "", fwd: None, fwd_stops: Vec::new(), found: None, found_close: None, fwd_used: false, fwd_seen: Vec::new(), fwd_fills: Vec::new(), fwd_fill_sets: Vec::new(), fwd_terms: Vec::new(), fwd_graph: Vec::new(), fwd_id: None, fwd_jumps: Vec::new(), smemo: Default::default(), share: false, edges: Default::default() }
     }
 
     /// `code` with each read of the masks it has (`locals`) in the windows' form, no block's words (decision 0703): a
@@ -3480,19 +3482,15 @@ impl<'a> Bytes<'a> {
                     }
                 };
                 let rs = self.classes[n.as_str()];
+                if off == 0 {
+                    return Some(format!("cur[{i}]"));
+                }
+                // Bytes on or back: the neighbour block's bytes, each tested where it is (lean's `shift_in`), not the
+                // block classified.
+                self.edges.set(true);
                 match off {
-                    0 => format!("cur[{i}]"),
-                    // Bytes on or back: the neighbour block's bytes, each tested where it is (lean's `shift_in`), not
-                    // the block classified.
-                    o if o > 0 => {
-                        let next: Vec<String> = (0..o).map(|j| format!("u64::from(base + {} < n && {}) << {}", 64 + j, pattern_test(&format!("src[base + {}]", 64 + j), rs), 64 - o + j)).collect();
-                        format!("(cur[{i}] >> {o} | {})", next.join(" | "))
-                    }
-                    o => {
-                        let k = -o;
-                        let before: Vec<String> = (0..k).map(|j| format!("u64::from(base >= {} && {}){}", k - j, pattern_test(&format!("src[base - {}]", k - j), rs), if j == 0 { String::new() } else { format!(" << {j}") })).collect();
-                        format!("(cur[{i}] << {k} | {})", before.join(" | "))
-                    }
+                    o if o > 0 => format!("(cur[{i}] >> {o} | bits_after(src, n, base, {o}, |c| {}))", pattern_test("c", rs)),
+                    o => format!("(cur[{i}] << {k} | bits_before(src, base, {k}, |c| {}))", pattern_test("c", rs), k = -o),
                 }
             }
             Expr::Name(n) => self.blk(self.defs.get(n)?, off, depth + 1, used)?,
@@ -3514,7 +3512,7 @@ impl<'a> Bytes<'a> {
     /// The window functions and helpers the rewritten reads call.
     pub(super) fn code(&self) -> String {
         let named: String = self.named.borrow().iter().map(|x| x.1.as_str()).collect();
-        format!("{HELPERS}{}{named}{}{}", if self.fence { FENCE } else { "" }, self.class_table(), self.code)
+        format!("{HELPERS}{}{}{named}{}{}", if self.edges.get() { EDGES } else { "" }, if self.fence { FENCE } else { "" }, self.class_table(), self.code)
     }
 }
 
@@ -4011,6 +4009,24 @@ fn find_fence(b: &[u8], from: usize, fence: &[u8]) -> Option<usize> {
         }
         i = at + 1;
     }
+}
+
+"#;
+
+/// The bytes past a block and before it, read where a block's mask reads them (`blk`).
+const EDGES: &str = r#"/// Class `t`'s bits of the `k` bytes after the 64 from `base`, at the word's top `k` bits (none past the file), as the
+/// lean lexer's `shift_in` carries the next block's bytes into a mask read `k` bytes on.
+#[inline(always)]
+#[allow(dead_code)]
+fn bits_after(src: &[u8], n: usize, base: usize, k: usize, t: impl Fn(u8) -> bool) -> u64 {
+    (0..k).fold(0, |m, j| m | u64::from(base + 64 + j < n && t(src[base + 64 + j])) << (64 - k + j))
+}
+
+/// Class `t`'s bits of the `k` bytes before `base`, at the word's low `k` bits (none before the file).
+#[inline(always)]
+#[allow(dead_code)]
+fn bits_before(src: &[u8], base: usize, k: usize, t: impl Fn(u8) -> bool) -> u64 {
+    (0..k).fold(0, |m, j| m | u64::from(base >= k - j && t(src[base - (k - j)])) << j)
 }
 
 "#;
