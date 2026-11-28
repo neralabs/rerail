@@ -2399,9 +2399,12 @@ impl<'a> G<'a> {
         let _ = writeln!(b, "            if depth.iter().all(|&d| d == 0) && {} {{
                 return Some(j + 1);
             }}", self.elem(&seq[h + 2], "j")?);
-        let _ = writeln!(b, "            if j >= self.n || !({}) {{
+        let inside: Vec<String> = nests.iter().enumerate().filter(|(_, n)| n.whole).map(|(d, _)| format!("depth[{d}] > 0")).collect();
+        let c = self.elem(choices, "j")?;
+        let c = if inside.is_empty() { c } else { format!("{} || {c}", inside.join(" || ")) };
+        let _ = writeln!(b, "            if j >= self.n || !({c}) {{
                 return None;
-            }}", self.elem(choices, "j")?);
+            }}");
         for (d, n) in nests.iter().enumerate() {
             let _ = writeln!(b, "            if {} {{
                 depth[{d}] += 1;
@@ -2488,6 +2491,12 @@ impl<'a> G<'a> {
             let seqs: Vec<&[Vec<TokenElem>]> = seqs.iter().map(Vec::as_slice).collect();
             let body = self.trie_block(&seqs, "        ", "return false", &mut 0, trie)?;
             let _ = write!(fns, "    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens, unused_labels)]\n    fn {name}(&self, j: usize, prev: usize) -> bool {{\n{body}    }}\n\n");
+        }
+        for code in std::mem::take(&mut trie.scans) {
+            let head = code.lines().find(|l| l.trim_start().starts_with("fn ")).unwrap_or_default().to_owned();
+            if !fns.contains(&head) {
+                fns.push_str(&code);
+            }
         }
         Ok(())
     }
@@ -2582,6 +2591,56 @@ impl<'a> G<'a> {
                 // lookaheads ask `is_p_at(j) && rest(j + 1)`.
                 let plain = !e.iter().any(|x| matches!(x, TokenElem::Keeps(_) | TokenElem::Reads(_)));
                 let done = rests.iter().any(|r| r.is_empty());
+                // An opening token, the run of a bracket's tokens and its closing token (`bracket`): what follows the
+                // run can start only at its closing token where every depth is 0, where the run stops. One scan to
+                // the close (`scan_fn`, every mark's that asks it), then the rest from the token after it, as the
+                // lean parser's `type_args_end` and `paren_end`.
+                let opens = plain && !done && rests.iter().all(|r| r.len() >= 2 && r[..2] == rests[0][..2]);
+                let three = if opens { vec![e.clone(), rests[0][0].clone(), rests[0][1].clone()] } else { Vec::new() };
+                if opens && Self::bracket(&three) == Some(0) {
+                    let (f, code) = self.scan_fn(&three, 0)?;
+                    trie.scans.push(code);
+                    let after: Vec<&[Vec<TokenElem>]> = rests.iter().map(|r| &r[2..]).collect();
+                    let one = after.iter().all(|r| r.len() == 1 && !r[0].iter().any(|x| matches!(x, TokenElem::Many(..) | TokenElem::Keeps(_) | TokenElem::Reads(_))));
+                    if one && label.is_none() && gfail == "return false" {
+                        let mut tests: Vec<String> = Vec::new();
+                        for r in &after {
+                            let t = moves::bare(&self.elem(&r[0], "e")?).to_owned();
+                            if !tests.contains(&t) {
+                                tests.push(t);
+                            }
+                        }
+                        let _ = writeln!(b, "{ind}return self.{f}(j).is_some_and(|e| {});", tests.join(" || "));
+                        continue;
+                    }
+                    let _ = writeln!(g, "{gind}let Some(s) = self.{f}(j) else {{\n{gind}    {gfail};\n{gind}}};");
+                    if after.iter().any(|r| r.is_empty()) {
+                        let _ = writeln!(g, "{gind}return true;");
+                    } else {
+                        if reads_prev(&after) {
+                            let _ = writeln!(g, "{gind}prev = s - 1;");
+                        }
+                        let _ = writeln!(g, "{gind}j = s;");
+                        match Self::shared_rest(&after, trie) {
+                            Some(f) if gfail == "return false" => {
+                                let _ = writeln!(g, "{gind}return self.{f}(j, prev);");
+                            }
+                            Some(f) => {
+                                let _ = writeln!(g, "{gind}if self.{f}(j, prev) {{\n{gind}    return true;\n{gind}}}\n{gind}{gfail};");
+                            }
+                            None => g.push_str(&self.trie_code(&after, &gind, &gfail, labels, trie)?),
+                        }
+                    }
+                    match label {
+                        Some(l) => {
+                            let pre = if g.contains("j = s;") { format!("{gind}let mut j = j;\n") } else { String::new() };
+                            let pre = if g.contains("prev = ") { format!("{pre}{gind}let mut prev = prev;\n") } else { pre };
+                            let _ = write!(b, "{ind}{l}: {{\n{pre}{g}{ind}}}\n");
+                        }
+                        None => b.push_str(&g),
+                    }
+                    continue;
+                }
                 let shared = if plain && !done { Self::shared_rest(&rests, trie) } else { None };
                 if plain && (done || shared.is_some()) {
                     let pos = moves::bare(&self.elem(e, "j")?).to_owned();
@@ -6318,6 +6377,8 @@ struct Trie {
     names: HashMap<String, String>,
     shared: HashSet<String>,
     todo: Vec<(String, Vec<Vec<Vec<TokenElem>>>)>,
+    /// The bracket scans its branches call (`scan_fn`), each one's code.
+    scans: Vec<String>,
 }
 
 /// A node's key: its runs, in no order.

@@ -1022,6 +1022,20 @@ them.
    225.9 KB (230.7); Python's 121.8 (122.4); rr's 66.6 (66.9). The kotlin-parser library's tests pass (98, 13
    ignored), Python's (32) and rr's (62); the product builds compile, with no warning.
 
+88. **A held mark's bracket is one scan, every mark's, as the lean parser's `type_args_end`** (the same message).
+   Where a held mark's tokens are an opening token, the run of a bracket's tokens and its closing token, what follows
+   the run can start only at that closing token where every depth is 0, where the run stops: the tree of the marks'
+   runs (`trie_code`) calls the bracket's scan (`scan_fn`, `past_lt`, `past_lparen_1`), written once however many
+   marks ask it, and tests what follows from the token after the close, as the peeks did already. `generic` and
+   `gen_nav` share `past_lt`; each was its own loop (1.3 KB). The scan takes a depth's contents whole where its run
+   does (`whole`), as the run's loop.
+89. **A property's accessor is asked as the lean parser's `accessor_ahead`, once.** `acc` was three entries of the
+   same four tests, after a line break, after a visibility word's line, and after an annotation on the line. The
+   grammar asks it where a declaration's rest comes, after its modifiers and annotations (`declaration_rest`), as the
+   lean parser's `declaration_ahead` asks `accessor_ahead` after it has read past them: one entry, with no test of
+   what comes before the `get` or `set`. The kotlin-parser library's tests pass (98, 13 ignored), each against the
+   lean parser's trees; Python's (32) and rr's (62); the product builds compile. Kotlin's tier 2: 221.9 KB (225.9).
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
