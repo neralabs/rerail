@@ -329,10 +329,10 @@ describe("rerail scrub alongside running sessions", () => {
         ["a1", false, false], ["a2", true, false], ["a3", false, false], ["a4", false, false],
       ]);
       expect(rows[1]!.v).toBe(damaged(violations));
-      expect(rows[2]!.f.startsWith(`{"clauseId":"read"`)).toBe(true);
+      expect(rows[2]!.f.startsWith(`{{"clauseId":"read"`)).toBe(true);
       const page = live.$client.prepare("SELECT violations_json FROM audit_result_pages").pluck().get() as string;
       expect(page).not.toContain(token);
-      expect(page.startsWith(`{"id":"v1"`)).toBe(true);
+      expect(page.startsWith(`{{"id":"v1"`)).toBe(true);
       // The one copy left is a2's violations: the replaced text is gone from the file's free pages and WAL.
       expect(databaseBytes(path).split(token)).toHaveLength(2);
       const lines = printed().split("\n").filter(line => line.startsWith(`In ${path}, `));

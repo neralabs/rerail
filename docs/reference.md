@@ -188,7 +188,7 @@ Code-rule path filters (`scope.include`, `scope.exclude`; exclusions win) apply 
 
 `rerail scrub` covers:
 
-- **Database**: event payloads, audit findings (message, captured variables, fix text) and audit errors, in batches, then `VACUUM` in place as `rerail reset` does. An event payload whose stored text is no JSON (a damaged file or a hand edit) is scrubbed as text.
+- **Database**: event payloads, audit findings (message, captured variables, fix text) and audit errors, in batches, then `VACUUM` in place as `rerail reset` does. An event payload, an audit's failures or a result page's list whose stored text is no JSON (a damaged file or a hand edit) is scrubbed as text. An audit's own violations text that is no JSON is left as it is, since the violation history reads every text written there; the command names each such audit and list.
 - **Ledgers**: each checkout's `.rerail/sessions/*/events.jsonl` (linked folders skipped). Sample text, delivery content and the steers and findings a session still owes after its memory was freed or its daemon stopped are scrubbed; a secret-holding preimage becomes its SHA-256 and size.
 - **Held steers**: `.rerail/sessions/<host>-pending/*.json`, under the hook's session lock.
 - **`daemon.log`**.
