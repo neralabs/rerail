@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import Database from "better-sqlite3";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { auditSettings, audits, codeRuleSchema, NativeCodeRuleEnforcer, openRerailDatabase, recordCheckout, SqliteAuditControlStore } from "../../src/engine/index.js";
 import { RerailRuntime, type RerailRuntimeOptions } from "../../src/runtime/runtime.js";
 import { SqliteSessionStore } from "../../src/runtime/session-store.js";
@@ -405,6 +406,150 @@ describe("The runtime's audit control polling", () => {
       await owner.dispose();
     }
   }, 30_000);
+});
+
+/** What the runtime wrote of its control timer's reads to stderr, which is daemon.log in a daemon. */
+function controlLines(stderr: { mock: { calls: unknown[][] } }): string[] {
+  return stderr.mock.calls.map(([text]) => String(text)).filter(text => text.includes(" scan settings for "));
+}
+
+const unreadLine = (root: string, message: string): string => `rerail daemon: could not read the scan settings for ${root}: ${message}. `
+  + "Its sessions keep the settings they had, and scans asked for there wait; each later check reads them again.\n";
+const readAgainLine = (root: string): string => `rerail daemon: the scan settings for ${root} are read again.\n`;
+
+/** The status of the request `id` in `sessionId`'s queue, as another connection reads it. */
+const requestStatus = (other: SqliteAuditControlStore, sessionId: string, id: string): string | undefined =>
+  other.listAuditRequests(sessionId).find(request => request.id === id)?.status;
+
+// The control timer runs on no request: an error thrown in a tick reached Node uncaught and ended the daemon, with every
+// session it held, 0.1 to 0.3 s after a damaged page of the settings table or a later Rerail's renamed column.
+describe("The control timer when a read throws", () => {
+  it.each([
+    ["a SQLite error", () => new Database.SqliteError("database disk image is malformed", "SQLITE_CORRUPT")],
+    ["a validation error", () => z.enum(["steer", "log"]).safeParse("nope").error!],
+    ["a plain error", () => new Error("the settings could not be read")],
+  ])("goes on after %s, reads again at each tick, and writes it to the daemon's log once", async (_kind, made) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { runtime, root } = await idleRuntime(["a"]);
+    const error = made();
+    const reads = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings").mockImplementation(() => {
+      throw error;
+    });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      vi.advanceTimersByTime(8 * 250);
+      expect(reads).toHaveBeenCalledTimes(8);
+      expect(controlLines(stderr)).toEqual([unreadLine(root, error.message)]);
+      reads.mockRestore();
+      vi.advanceTimersByTime(4 * 250);
+      expect(controlLines(stderr)).toEqual([unreadLine(root, error.message), readAgainLine(root)]);
+    } finally {
+      await runtime.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("writes each different message once while reads fail, and again after a tick that read", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { runtime, root } = await idleRuntime(["a"]);
+    let calls = 0;
+    const reads = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings").mockImplementation(() => {
+      calls += 1;
+      throw new Error(calls % 2 === 0 ? "second cause" : "first cause");
+    });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      vi.advanceTimersByTime(8 * 250);
+      reads.mockRestore();
+      vi.advanceTimersByTime(250);
+      vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings").mockImplementation(() => {
+        throw new Error("first cause");
+      });
+      vi.advanceTimersByTime(4 * 250);
+      expect(controlLines(stderr)).toEqual([
+        unreadLine(root, "first cause"), unreadLine(root, "second cause"), readAgainLine(root), unreadLine(root, "first cause"),
+      ]);
+    } finally {
+      await runtime.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a session's settings and its queued scan while reads fail, then takes the settings saved meanwhile and claims the scan once", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { runtime, databasePath } = await idleRuntime(["a"]);
+    const other = new SqliteAuditControlStore(databasePath);
+    vi.advanceTimersByTime(250);
+    const applied = vi.spyOn(NativeCodeRuleEnforcer.prototype, "updateSettings");
+    const claims = vi.spyOn(SqliteAuditControlStore.prototype, "claim");
+    const reads = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings").mockImplementation(() => {
+      throw new Database.SqliteError("database disk image is malformed", "SQLITE_CORRUPT");
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      other.updateSettings("a", { mode: "log" });
+      const queued = await other.requestAudit("a", { scope: "repository" });
+      vi.advanceTimersByTime(4 * 250);
+      expect({ applied: applied.mock.calls.length, claims: claims.mock.calls.length, status: requestStatus(other, "a", queued.id) })
+        .toEqual({ applied: 0, claims: 0, status: "queued" });
+      reads.mockRestore();
+      vi.advanceTimersByTime(250);
+      expect(applied.mock.calls.map(([settings]) => settings.mode)).toEqual(["log"]);
+      await vi.waitFor(() => expect(requestStatus(other, "a", queued.id)).toBe("completed"), { timeout: 10_000, interval: 50 });
+      expect(claims.mock.results.filter(result => result.type === "return" && result.value !== undefined)).toHaveLength(1);
+    } finally {
+      other.close();
+      await runtime.dispose();
+      vi.useRealTimers();
+    }
+  }, 20_000);
+
+  // The tick's last step before a scan is claimed hands the settings to the session's evaluator; the claim and the
+  // scan run in `#runAuditRequests`, whose failures were caught already.
+  it("leaves a queued scan to the next tick when the tick threw after reading the settings, and that tick claims it once", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { runtime, databasePath, root } = await idleRuntime(["a"]);
+    const other = new SqliteAuditControlStore(databasePath);
+    vi.advanceTimersByTime(250);
+    const claims = vi.spyOn(SqliteAuditControlStore.prototype, "claim");
+    vi.spyOn(NativeCodeRuleEnforcer.prototype, "updateSettings").mockImplementationOnce(() => {
+      throw new Error("the evaluator refused the settings");
+    });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const queued = await other.requestAudit("a", { scope: "repository" });
+      vi.advanceTimersByTime(250);
+      expect({ claims: claims.mock.calls.length, status: requestStatus(other, "a", queued.id) }).toEqual({ claims: 0, status: "queued" });
+      vi.advanceTimersByTime(250);
+      await vi.waitFor(() => expect(requestStatus(other, "a", queued.id)).toBe("completed"), { timeout: 10_000, interval: 50 });
+      expect(claims.mock.results.filter(result => result.type === "return" && result.value !== undefined)).toHaveLength(1);
+      expect(controlLines(stderr)).toEqual([unreadLine(root, "the evaluator refused the settings"), readAgainLine(root)]);
+    } finally {
+      other.close();
+      await runtime.dispose();
+      vi.useRealTimers();
+    }
+  }, 20_000);
+
+  it("stops the timer whose reads throw when the runtime is disposed, and throws nothing", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { runtime } = await idleRuntime(["a", "b"]);
+    vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings").mockImplementation(() => {
+      throw new Database.SqliteError("database disk image is malformed", "SQLITE_CORRUPT");
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const versions = vi.spyOn(SqliteAuditControlStore.prototype, "dataVersion");
+    try {
+      vi.advanceTimersByTime(2 * 250);
+      expect(versions).toHaveBeenCalledTimes(2);
+      await runtime.dispose();
+      versions.mockClear();
+      expect(() => vi.advanceTimersByTime(4 * 250)).not.toThrow();
+      expect(versions).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe.runIf(process.platform === "win32")("A session in a Windows folder outside Git spelt otherwise than the disk stores it", () => {

@@ -1451,6 +1451,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #controls: SqliteAuditControlStore;
   /** The control timer (`#pollControlsWhileSessionsOpen`): set only while some session is open here. */
   #controlTimer: NodeJS.Timeout | undefined;
+  /**
+   * The message of each error the control timer met since its last tick that read with none, each written to the
+   * daemon's log once (`#controlsUnread`): a cause that stands writes one line, not four a second.
+   */
+  readonly #controlErrors = new Set<string>();
+  /** The folder this runtime's sessions work in, which the control timer's lines in the daemon's log name. */
+  readonly #workspaceRoot: string;
   /** Set as `dispose` begins: the sessions it closes start no control timer again. */
   #disposing = false;
   readonly #autostart: boolean;
@@ -1504,6 +1511,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     else throw new Error("RerailRuntime requires embedder or modelPath");
     const databasePath = options.databasePath ?? defaultRerailDatabasePath();
     const workspaceRoot = resolve(options.workspaceRoot);
+    this.#workspaceRoot = workspaceRoot;
     let catalogs: CheckoutCatalogs | undefined;
     let sessionStore: SqliteSessionStore | undefined;
     let audits: SqliteAuditStore | undefined;
@@ -1556,12 +1564,52 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * commit by another connection (`rerail settings`, `rerail scan`, the daemon's API), so a session read at the
    * database's current `data_version` is not read again until it moves: an idle daemon then makes one pragma call per
    * tick, however many sessions it holds open.
+   *
+   * An error thrown from a timer reaches Node uncaught and ends the daemon, with every session it holds. A read that
+   * throws here (a damaged page, a column a later Rerail renamed) goes to the daemon's log instead, and the tick goes on
+   * with the next session. That session keeps the settings it last read and its queued scans, and its
+   * `controlsVersion`, left as it was, has the next tick read it again.
    */
   #pollAuditControls(): void {
-    const version = this.#controls.dataVersion();
-    for (const [sessionId, state] of this.#sessions) {
-      if (state.controlsVersion !== version) this.#scheduleAuditRequests(sessionId, version);
+    let version: number;
+    try {
+      version = this.#controls.dataVersion();
+    } catch (error) {
+      this.#controlsUnread(error);
+      return;
     }
+    let read = true;
+    for (const [sessionId, state] of this.#sessions) {
+      if (state.controlsVersion !== version) read = this.#readControls(sessionId, version) && read;
+    }
+    if (read) this.#controlsReadAgain();
+  }
+
+  /** `#scheduleAuditRequests` for the control timer: false, with the error in the daemon's log, when it throws. */
+  #readControls(sessionId: string, version: number): boolean {
+    try {
+      this.#scheduleAuditRequests(sessionId, version);
+      return true;
+    } catch (error) {
+      this.#controlsUnread(error);
+      return false;
+    }
+  }
+
+  /** Writes why the control timer could not read to the daemon's log, once for each message until a tick reads again. */
+  #controlsUnread(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    if (this.#controlErrors.has(message)) return;
+    this.#controlErrors.add(message);
+    process.stderr.write(`rerail daemon: could not read the scan settings for ${this.#workspaceRoot}: ${message}. `
+      + "Its sessions keep the settings they had, and scans asked for there wait; each later check reads them again.\n");
+  }
+
+  /** Says once in the daemon's log that the control timer reads again, after a tick that met no error. */
+  #controlsReadAgain(): void {
+    if (this.#controlErrors.size === 0) return;
+    this.#controlErrors.clear();
+    process.stderr.write(`rerail daemon: the scan settings for ${this.#workspaceRoot} are read again.\n`);
   }
 
   /** Stopped repositories record and steer nothing, even in sessions that attached before the stop. */

@@ -1,0 +1,1 @@
+The daemon no longer ends, and takes every open session with it, when it cannot read a checkout's scan settings while a session is open there, as after a damaged copy of the database is put back: `daemon.log` says why once for each cause, the sessions keep the settings they had, and each later check reads them again.
