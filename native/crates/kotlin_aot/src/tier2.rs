@@ -6660,144 +6660,146 @@ impl<L: Layout> P<'_, L> {
         self.reread(root, Self::reading_assignable, Self::reading_field_assignable)
     }
 
-    /// `"`'s region (`read d1 | d3 | d1_2 | d3_2 parts`), record `j`: its opener's byte, each part, each run of the bytes between, its closer.
+    /// `"`'s region (`read d1 | d3 | d1_2 | d3_2`), record `j`: read as the lean parser's `string_literal` reads one.
     fn split_0(&mut self, j: usize, sp: crate::tier1::Span) -> R {
         let s = self.recs[j].start as usize;
         self.sub.clear();
         self.k = 0;
         self.sub.push((s as u32, s as u32, self.recs[j].code));
-        let mut at = s + 1;
+        let (triple, prefix) = match sp.k {
+            crate::tier1::regions::k_d1 => (false, 1),
+            crate::tier1::regions::k_d3 => (true, 1),
+            crate::tier1::regions::k_d1_2 => (false, 2),
+            crate::tier1::regions::k_d3_2 => (true, 2),
+            _ => return self.refuse(),
+        };
+        let src = self.src;
+        let at = |k: usize| src.get(k).copied().unwrap_or(0);
+        let mut i = s + 1;
+        if triple {
+            self.piece(s + 1, s + 2, 5);
+            i = s + 3;
+        }
         loop {
-            let Some(c) = self.ffirst(crate::tier1::fields::rd0_close, sp, at) else {
-                return self.refuse();
-            };
-            // The part first after `at`, before the closer: the earliest, the shortest at one byte.
-            let mut part: Option<(usize, u8, usize)> = None;
-            // From stop to stop (`sstop`), as the lean parser's `string_literal` reads a string: a part starts at
-            // `at` or at a stop byte.
-            let mut e = at;
-            while e < c {
-                // `""`
-                if self.fat(crate::tier1::fields::rd0_part0, sp, e) && part.is_none_or(|q| (2, 0) < (q.1, q.2)) {
-                    part = Some((e, 2, 0));
+            let mut j = i;
+            let mut has = false;
+            loop {
+                if j >= src.len() {
+                    return self.refuse();
                 }
-                // `string_content`
-                if self.fat(crate::tier1::fields::r_start, sp, e) && part.is_none_or(|q| (0, 1) < (q.1, q.2)) {
-                    part = Some((e, 0, 1));
-                }
-                // `""`
-                if self.fat(crate::tier1::fields::r_lead, sp, e) && part.is_none_or(|q| (1, 2) < (q.1, q.2)) {
-                    part = Some((e, 1, 2));
-                }
-                // `interpolation_identifier_start`
-                if self.fat(crate::tier1::fields::id_dollar, sp, e) && part.is_none_or(|q| (1, 3) < (q.1, q.2)) {
-                    part = Some((e, 1, 3));
-                }
-                // `interpolated_identifier`
-                if self.fat(crate::tier1::fields::rd0_part4, sp, e) && part.is_none_or(|q| (0, 4) < (q.1, q.2)) {
-                    part = Some((e, 0, 4));
-                }
-                // `string_content`
-                if self.fat(crate::tier1::fields::lone1, sp, e) && part.is_none_or(|q| (1, 5) < (q.1, q.2)) {
-                    part = Some((e, 1, 5));
-                }
-                // `string_content`
-                if self.fat(crate::tier1::fields::d_first, sp, e) && part.is_none_or(|q| (0, 6) < (q.1, q.2)) {
-                    part = Some((e, 0, 6));
-                }
-                // `esc_q`
-                if self.fat(crate::tier1::fields::rd0_part7, sp, e) && part.is_none_or(|q| (2, 7) < (q.1, q.2)) {
-                    part = Some((e, 2, 7));
-                }
-                // `esc_qd`
-                if self.fat(crate::tier1::fields::rd0_part8, sp, e) && part.is_none_or(|q| (2, 8) < (q.1, q.2)) {
-                    part = Some((e, 2, 8));
-                }
-                // `interpolation_identifier_start`
-                if self.fat(crate::tier1::fields::id2, sp, e) && part.is_none_or(|q| (2, 9) < (q.1, q.2)) {
-                    part = Some((e, 2, 9));
-                }
-                // `string_content`
-                if self.fat(crate::tier1::fields::extra2, sp, e) && part.is_none_or(|q| (1, 10) < (q.1, q.2)) {
-                    part = Some((e, 1, 10));
-                }
-                // `string_content`
-                if self.fat(crate::tier1::fields::d2_first, sp, e) && part.is_none_or(|q| (0, 11) < (q.1, q.2)) {
-                    part = Some((e, 0, 11));
-                }
-                if part.is_some() {
+                let c = src[j];
+                if c == b'$' {
+                    if has {
+                        self.piece(i, j - 1, 3);
+                        i = j;
+                        break;
+                    }
+                    j += 1;
+                    let first = j;
+                    while at(j) == b'$' {
+                        j += 1;
+                    }
+                    let total = j - i;
+                    if total >= prefix && (at(j) == b'{' || matches!(at(j), b'A'..=b'Z' | b'_' | b'a'..=b'z' | 0x80..=0xff)) {
+                        // More `$`s than the string's: the first is text.
+                        if total > prefix {
+                            self.piece(i, first - 1, 3);
+                            i = first;
+                            break;
+                        }
+                        if at(j) == b'{' {
+                            if at(j + 1) == b'}' {
+                                return self.refuse();
+                            }
+                            self.piece(i, j, 2);
+                            if self.strings < self.string_k.len() {
+                                self.string_k[self.strings] = sp.k;
+                            }
+                            self.strings += 1;
+                            return Ok(());
+                        }
+                        self.piece(i, j - 1, 4);
+                        let mut e = j;
+                        while matches!(at(e), b'0'..=b'9' | b'A'..=b'Z' | b'_' | b'a'..=b'z' | 0x80..=0xff) {
+                            e += 1;
+                        }
+                        self.piece(j, e - 1, 6);
+                        i = e;
+                        break;
+                    }
+                    self.piece(i, j - 1, 3);
+                    i = j;
                     break;
                 }
-                e = crate::tier1::sstop(self.src.len(), self.src, e + 1).map_or(c, |x| x.min(c));
-            }
-            let to = part.map_or(c, |q| q.0);
-            if to > at {
-                self.piece(at, to - 1, 3);
-            }
-            match part {
-                Some((e, _, i)) => {
-                    let (l, kind) = match i {
-                        0 => (e + 1, 5),
-                        1 => (match self.ffirst(crate::tier1::fields::rd0_part1_last, sp, e) {
-                            Some(l) => l,
-                            None => return self.refuse(),
-                        }, 3),
-                        2 => (e + 0, 5),
-                        3 => (e + 0, 4),
-                        4 => (match self.ffirst(crate::tier1::fields::id_last, sp, e) {
-                            Some(l) => l,
-                            None => return self.refuse(),
-                        }, 6),
-                        5 => (e + 0, 3),
-                        6 => (match self.ffirst(crate::tier1::fields::d_last, sp, e) {
-                            Some(l) => l,
-                            None => return self.refuse(),
-                        }, 3),
-                        7 => (e + 1, 18),
-                        8 => (e + 1, 17),
-                        9 => (e + 1, 4),
-                        10 => (e + 0, 3),
-                        11 => (match self.ffirst(crate::tier1::fields::d2_last, sp, e) {
-                            Some(l) => l,
-                            None => return self.refuse(),
-                        }, 3),
-                        _ => unreachable!(),
-                    };
-                    self.piece(e, l, kind);
-                    at = l + 1;
-                }
-                None => {
-                    let (l, kind) = if self.fat(crate::tier1::fields::i_open, sp, c) {
-                        (c + 1, 2)
-                    } else if self.fat(crate::tier1::fields::i_open2, sp, c) {
-                        (c + 2, 2)
-                    } else if sp.k == crate::tier1::regions::k_d1 {
-                        // `d1`
-                        (if self.fat(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 0 }, 13)
-                    } else if sp.k == crate::tier1::regions::k_d3 {
-                        // `d3`
-                        (if self.fat(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 2 }, 13)
-                    } else if sp.k == crate::tier1::regions::k_d1_2 {
-                        // `d1_2`
-                        (if self.fat(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 0 }, 13)
-                    } else {
-                        // `d3_2`
-                        (if self.fat(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 2 }, 13)
-                    };
-                    self.piece(c, l, kind);
-                    if self.fat(crate::tier1::fields::i_open, sp, c) || self.fat(crate::tier1::fields::i_open2, sp, c) {
-                        if self.strings < self.string_k.len() {
-                            self.string_k[self.strings] = sp.k;
+                if c == b'\\' {
+                    j += 1;
+                    if at(j) == b'$' {
+                        j += 1;
+                        if at(j) == b'"' {
+                            // `\$` before the quote: the end; the text before it the piece `drop` takes.
+                            if has {
+                                self.piece(i, j - 3, 3);
+                                self.piece(j - 2, j - 1, 17);
+                            } else {
+                                self.piece(j - 2, j - 1, 18);
+                            }
+                            self.piece(j, j, 13);
+                            return Ok(());
                         }
-                        self.strings += 1;
+                    } else if triple && at(j) == b'"' {
+                        has = true;
+                        continue;
                     }
+                    if j >= src.len() {
+                        return self.refuse();
+                    }
+                    j += 1;
+                    has = true;
+                    continue;
+                }
+                if c == b'"' {
+                    if triple {
+                        if at(j + 1) != b'"' {
+                            self.piece(i, j, 3);
+                            i = j + 1;
+                            break;
+                        }
+                        if at(j + 2) != b'"' {
+                            self.piece(i, j + 1, 3);
+                            i = j + 2;
+                            break;
+                        }
+                        if has {
+                            self.piece(i, j - 1, 3);
+                            i = j;
+                            break;
+                        }
+                        // The closer: the run's last three quotes, the quotes before them `lead`s.
+                        let mut k = j + 3;
+                        while at(k) == b'"' {
+                            k += 1;
+                        }
+                        for p in j..k - 3 {
+                            self.piece(p, p, 5);
+                        }
+                        self.piece(k - 3, k - 1, 13);
+                        return Ok(());
+                    }
+                    if has {
+                        self.piece(i, j - 1, 3);
+                        i = j;
+                        break;
+                    }
+                    self.piece(j, j, 13);
                     return Ok(());
                 }
+                j = crate::tier1::sstop(src.len(), src, j + 1).unwrap_or(src.len());
+                has = true;
             }
         }
     }
 
-    /// `interpolation_expression_end`'s region (`read td1 | td3 | td1_2 | td3_2 parts`), at byte `s`, no record of its own: the string's parts after its template's `}`: its opener's byte, each part, each run of the bytes between, its closer.
+    /// `interpolation_expression_end`'s region (`read td1 | td3 | td1_2 | td3_2`), at byte `s`, no record of its own: the string's parts after its template's `}`: read as the lean parser's `string_literal` reads one.
     fn resume_1(&mut self, s: usize) -> R {
         let Some(sp) = crate::tier1::span(self.src, match self.string_k[(self.strings - 1).min(self.string_k.len() - 1)] { crate::tier1::regions::k_d1 => crate::tier1::regions::k_td1, crate::tier1::regions::k_d3 => crate::tier1::regions::k_td3, crate::tier1::regions::k_d1_2 => crate::tier1::regions::k_td1_2, crate::tier1::regions::k_d3_2 => crate::tier1::regions::k_td3_2, _ => u8::MAX }, s) else {
             return self.refuse();
@@ -6805,129 +6807,130 @@ impl<L: Layout> P<'_, L> {
         self.sub.clear();
         self.k = 0;
         self.piece(s, s, 1);
-        let mut at = s + 1;
+        let (triple, prefix) = match sp.k {
+            crate::tier1::regions::k_td1 => (false, 1),
+            crate::tier1::regions::k_td3 => (true, 1),
+            crate::tier1::regions::k_td1_2 => (false, 2),
+            crate::tier1::regions::k_td3_2 => (true, 2),
+            _ => return self.refuse(),
+        };
+        let src = self.src;
+        let at = |k: usize| src.get(k).copied().unwrap_or(0);
+        let mut i = s + 1;
         loop {
-            let Some(c) = self.ffirst(crate::tier1::fields::rd1_close, sp, at) else {
-                return self.refuse();
-            };
-            // The part first after `at`, before the closer: the earliest, the shortest at one byte.
-            let mut part: Option<(usize, u8, usize)> = None;
-            // From stop to stop (`sstop`), as the lean parser's `string_literal` reads a string: a part starts at
-            // `at` or at a stop byte.
-            let mut e = at;
-            while e < c {
-                // `string_content`
-                if self.fat(crate::tier1::fields::r_start, sp, e) && part.is_none_or(|q| (0, 0) < (q.1, q.2)) {
-                    part = Some((e, 0, 0));
+            let mut j = i;
+            let mut has = false;
+            loop {
+                if j >= src.len() {
+                    return self.refuse();
                 }
-                // `""`
-                if self.fat(crate::tier1::fields::r_lead, sp, e) && part.is_none_or(|q| (1, 1) < (q.1, q.2)) {
-                    part = Some((e, 1, 1));
-                }
-                // `interpolation_identifier_start`
-                if self.fat(crate::tier1::fields::id_dollar, sp, e) && part.is_none_or(|q| (1, 2) < (q.1, q.2)) {
-                    part = Some((e, 1, 2));
-                }
-                // `interpolated_identifier`
-                if self.fat(crate::tier1::fields::rd0_part4, sp, e) && part.is_none_or(|q| (0, 3) < (q.1, q.2)) {
-                    part = Some((e, 0, 3));
-                }
-                // `string_content`
-                if self.fat(crate::tier1::fields::lone1, sp, e) && part.is_none_or(|q| (1, 4) < (q.1, q.2)) {
-                    part = Some((e, 1, 4));
-                }
-                // `string_content`
-                if self.fat(crate::tier1::fields::d_first, sp, e) && part.is_none_or(|q| (0, 5) < (q.1, q.2)) {
-                    part = Some((e, 0, 5));
-                }
-                // `esc_q`
-                if self.fat(crate::tier1::fields::rd0_part7, sp, e) && part.is_none_or(|q| (2, 6) < (q.1, q.2)) {
-                    part = Some((e, 2, 6));
-                }
-                // `esc_qd`
-                if self.fat(crate::tier1::fields::rd0_part8, sp, e) && part.is_none_or(|q| (2, 7) < (q.1, q.2)) {
-                    part = Some((e, 2, 7));
-                }
-                // `interpolation_identifier_start`
-                if self.fat(crate::tier1::fields::id2, sp, e) && part.is_none_or(|q| (2, 8) < (q.1, q.2)) {
-                    part = Some((e, 2, 8));
-                }
-                // `string_content`
-                if self.fat(crate::tier1::fields::extra2, sp, e) && part.is_none_or(|q| (1, 9) < (q.1, q.2)) {
-                    part = Some((e, 1, 9));
-                }
-                // `string_content`
-                if self.fat(crate::tier1::fields::d2_first, sp, e) && part.is_none_or(|q| (0, 10) < (q.1, q.2)) {
-                    part = Some((e, 0, 10));
-                }
-                if part.is_some() {
+                let c = src[j];
+                if c == b'$' {
+                    if has {
+                        self.piece(i, j - 1, 3);
+                        i = j;
+                        break;
+                    }
+                    j += 1;
+                    let first = j;
+                    while at(j) == b'$' {
+                        j += 1;
+                    }
+                    let total = j - i;
+                    if total >= prefix && (at(j) == b'{' || matches!(at(j), b'A'..=b'Z' | b'_' | b'a'..=b'z' | 0x80..=0xff)) {
+                        // More `$`s than the string's: the first is text.
+                        if total > prefix {
+                            self.piece(i, first - 1, 3);
+                            i = first;
+                            break;
+                        }
+                        if at(j) == b'{' {
+                            if at(j + 1) == b'}' {
+                                return self.refuse();
+                            }
+                            self.piece(i, j, 2);
+                            return Ok(());
+                        }
+                        self.piece(i, j - 1, 4);
+                        let mut e = j;
+                        while matches!(at(e), b'0'..=b'9' | b'A'..=b'Z' | b'_' | b'a'..=b'z' | 0x80..=0xff) {
+                            e += 1;
+                        }
+                        self.piece(j, e - 1, 6);
+                        i = e;
+                        break;
+                    }
+                    self.piece(i, j - 1, 3);
+                    i = j;
                     break;
                 }
-                e = crate::tier1::sstop(self.src.len(), self.src, e + 1).map_or(c, |x| x.min(c));
-            }
-            let to = part.map_or(c, |q| q.0);
-            if to > at {
-                self.piece(at, to - 1, 3);
-            }
-            match part {
-                Some((e, _, i)) => {
-                    let (l, kind) = match i {
-                        0 => (match self.ffirst(crate::tier1::fields::rd0_part1_last, sp, e) {
-                            Some(l) => l,
-                            None => return self.refuse(),
-                        }, 3),
-                        1 => (e + 0, 5),
-                        2 => (e + 0, 4),
-                        3 => (match self.ffirst(crate::tier1::fields::id_last, sp, e) {
-                            Some(l) => l,
-                            None => return self.refuse(),
-                        }, 6),
-                        4 => (e + 0, 3),
-                        5 => (match self.ffirst(crate::tier1::fields::d_last, sp, e) {
-                            Some(l) => l,
-                            None => return self.refuse(),
-                        }, 3),
-                        6 => (e + 1, 18),
-                        7 => (e + 1, 17),
-                        8 => (e + 1, 4),
-                        9 => (e + 0, 3),
-                        10 => (match self.ffirst(crate::tier1::fields::d2_last, sp, e) {
-                            Some(l) => l,
-                            None => return self.refuse(),
-                        }, 3),
-                        _ => unreachable!(),
-                    };
-                    self.piece(e, l, kind);
-                    at = l + 1;
-                }
-                None => {
-                    let (l, kind) = if self.fat(crate::tier1::fields::rd1_closes0, sp, c) {
-                        (c + 0, 13)
-                    } else if self.fat(crate::tier1::fields::rd1_closes1, sp, c) {
-                        (c + 2, 13)
-                    } else if self.fat(crate::tier1::fields::i_open, sp, c) {
-                        (c + 1, 2)
-                    } else if self.fat(crate::tier1::fields::i_open2, sp, c) {
-                        (c + 2, 2)
-                    } else if sp.k == crate::tier1::regions::k_td1 {
-                        // `td1`
-                        (if self.fat(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 0 }, 19)
-                    } else if sp.k == crate::tier1::regions::k_td3 {
-                        // `td3`
-                        (if self.fat(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 2 }, 19)
-                    } else if sp.k == crate::tier1::regions::k_td1_2 {
-                        // `td1_2`
-                        (if self.fat(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 0 }, 19)
-                    } else {
-                        // `td3_2`
-                        (if self.fat(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 2 }, 19)
-                    };
-                    self.piece(c, l, kind);
-                    if !(self.fat(crate::tier1::fields::i_open, sp, c) || self.fat(crate::tier1::fields::i_open2, sp, c)) {
-                        self.strings = self.strings.saturating_sub(1);
+                if c == b'\\' {
+                    j += 1;
+                    if at(j) == b'$' {
+                        j += 1;
+                        if at(j) == b'"' {
+                            // `\$` before the quote: the end; the text before it the piece `drop` takes.
+                            if has {
+                                self.piece(i, j - 3, 3);
+                                self.piece(j - 2, j - 1, 17);
+                            } else {
+                                self.piece(j - 2, j - 1, 18);
+                            }
+                            self.piece(j, j, 13);
+                    self.strings = self.strings.saturating_sub(1);
+                            return Ok(());
+                        }
+                    } else if triple && at(j) == b'"' {
+                        has = true;
+                        continue;
                     }
+                    if j >= src.len() {
+                        return self.refuse();
+                    }
+                    j += 1;
+                    has = true;
+                    continue;
+                }
+                if c == b'"' {
+                    if triple {
+                        if at(j + 1) != b'"' {
+                            self.piece(i, j, 3);
+                            i = j + 1;
+                            break;
+                        }
+                        if at(j + 2) != b'"' {
+                            self.piece(i, j + 1, 3);
+                            i = j + 2;
+                            break;
+                        }
+                        if has {
+                            self.piece(i, j - 1, 3);
+                            i = j;
+                            break;
+                        }
+                        // The closer: the run's last three quotes, the quotes before them `lead`s.
+                        let mut k = j + 3;
+                        while at(k) == b'"' {
+                            k += 1;
+                        }
+                        for p in j..k - 3 {
+                            self.piece(p, p, 5);
+                        }
+                        self.piece(k - 3, k - 1, 13);
+                    self.strings = self.strings.saturating_sub(1);
+                        return Ok(());
+                    }
+                    if has {
+                        self.piece(i, j - 1, 3);
+                        i = j;
+                        break;
+                    }
+                    self.piece(j, j, 13);
+                    self.strings = self.strings.saturating_sub(1);
                     return Ok(());
                 }
+                j = crate::tier1::sstop(src.len(), src, j + 1).unwrap_or(src.len());
+                has = true;
             }
         }
     }
@@ -7003,11 +7006,6 @@ impl<L: Layout> P<'_, L> {
             }
             w = crate::tier1::field(f, self.src, sp, p);
         }
-    }
-
-    /// Whether field `f` holds at byte `q` of region token `sp`, of the bytes at `q` (`field_at`).
-    fn fat(&self, f: u8, sp: crate::tier1::Span, q: usize) -> bool {
-        crate::tier1::field_at(f, self.src, sp, q)
     }
 
     /// Where a template's `}` resumes its string (region `k`'s opener): the first byte from `from`, before the next

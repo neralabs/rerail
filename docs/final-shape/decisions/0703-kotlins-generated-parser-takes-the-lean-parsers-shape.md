@@ -889,6 +889,19 @@ them.
    JSON's as they were. The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the
    product builds compile.
 
+73. **A sigil's string is read by tier 2 from its bytes, as the lean parser's `string_literal`** (the same message,
+   the first item "String parts written by sclose"). Tier 2 read a string's pieces through fields tier 1 wrote over
+   the token (`field`, `field_at`: `field_on`, `field_at_on` and the `w_t*`, `af_*`, `d_*` and `cls_*` they reach,
+   about 80 KB of tier 1), at each stop byte. Now a reader with a sigil (`Reader::stops`) is read in tier 2 as lean
+   reads one: from stop to stop (`sstop`), a piece at each `$` (its run against the string's prefix: text, a
+   template's name, its `{`), `\` (the byte after it text; `\$` before the quote the end, its text the piece `drop`
+   takes) and quote (a triple's closer the last three of a run, the quotes before it `lead`s). Its bytes are the
+   reader's masks' (`at_byte`, each one byte; the names' a class), its pieces' kinds its parts' and closers' as
+   before. Tier 1 writes no field of it; `field_at`, its tier 2 reader `fat` and the generator's `at_form` are
+   removed, no reader reading at a byte. Kotlin's tier 1: 130.4 KB (205.3); its tier 2 256.7 (258.3); Python's, rr's
+   and JSON's as they were. The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62);
+   the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

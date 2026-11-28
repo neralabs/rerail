@@ -3915,6 +3915,205 @@ impl<'a> G<'a> {
         Ok(())
     }
 
+    /// A sigil's reader's string from its opener (`resumes`: from a template's `}`), as the lean parser's
+    /// `string_literal` reads one: from stop to stop, a piece at each `$` (text, a template's name, or its `{`, where
+    /// the string's `$`s are as many as its prefix's), `\` (the byte after it text; `\$` and the quote the end), and
+    /// quote (a triple's closer the last three of a run, the quotes before them `lead`s). Its byte tests the reader's
+    /// masks' bytes (each one byte, the names' a class), its pieces' kinds its parts'.
+    fn sigil_reader(&self, rd: &crate::bitlex_lex_rust::Reader, resumes: bool, piece: &dyn Fn(&str, bool) -> Option<u8>, kind_or: &dyn Fn(Option<u8>, &str) -> String) -> Result<String, String> {
+        let sr = self
+            .x
+            .lexer
+            .iter()
+            .filter_map(|s| match s {
+                ::bitlex::syntax::Stmt::Rounds { regions: Some(rg), .. } => Some(rg.readers.iter()),
+                _ => None,
+            })
+            .flatten()
+            .find(|x| x.sigil.is_some() && rd.regions.iter().all(|g| x.kinds.contains(&g.kind)))
+            .ok_or("tier 2 as Rust: a sigil's reader's regions with no reader")?;
+        let bytes = |m: &str| -> Vec<u8> { (0..=255u8).filter(|&b| crate::bitlex_lex_rust::at_byte(&::bitlex::syntax::Expr::Name(m.to_owned()), b, self.x.lexer) == Some(true)).collect() };
+        let one = |m: &str| -> Result<String, String> {
+            match bytes(m).as_slice() {
+                [b] => Ok(byte_lit(*b)),
+                _ => Err(format!("tier 2 as Rust: a sigil's reader's `{m}` of more than one byte")),
+            }
+        };
+        let class = |m: &str, v: &str| -> String {
+            let bs = bytes(m);
+            let mut runs: Vec<(u8, u8)> = Vec::new();
+            for b in bs {
+                match runs.last_mut() {
+                    Some(r) if u16::from(r.1) + 1 == u16::from(b) => r.1 = b,
+                    _ => runs.push((b, b)),
+                }
+            }
+            let pats: Vec<String> = runs.iter().map(|&(a, z)| if a == z { byte_lit(a) } else { format!("{}..={}", byte_lit(a), byte_lit(z)) }).collect();
+            format!("matches!({v}, {})", pats.join(" | "))
+        };
+        let (Some((d, _)), Some(it), Some((nk, nf, nj, nw))) = (&sr.sigil, &sr.interpolation, &sr.names) else {
+            return Err("tier 2 as Rust: a sigil's reader with no interpolation or names".into());
+        };
+        let q = one(sr.quotes.first().ok_or("tier 2 as Rust: a sigil's reader with no quote")?)?;
+        let (e, d, o, cl) = (one(&sr.escape)?, one(d)?, one(&it.open)?, one(&it.close)?);
+        let k = |name: &str, closes: bool, at: &str| kind_or(piece(name, closes), at);
+        let text = |at: &str| k(&sr.text, false, at);
+        // The string's closer: a closer of a kind of its own (`closes`, a tail's quote), else its region's.
+        let close_name = rd.closes.iter().map(|c| c.0.as_str()).find(|n| *n != it.open_kind);
+        let closer = |at: &str| match close_name {
+            Some(c) => kind_or(piece(c, true), at),
+            None => kind_or(piece(&rd.kind, true), at),
+        };
+        let (qk, qd) = sr.quote_escape.clone().ok_or("tier 2 as Rust: a sigil's reader with no `quote escape`")?;
+        // Each region's triple and its sigils, of its kind's name (`d3`, `d1_2`: the reader's).
+        let mut regions = String::new();
+        for g in &rd.regions {
+            let base = g.kind.strip_suffix("_2").unwrap_or(&g.kind);
+            let _ = writeln!(regions, "            crate::tier1::regions::k_{} => ({}, {}),", g.kind, base.ends_with('3'), if base.len() == g.kind.len() { 1 } else { 2 });
+        }
+        let end = if resumes { "                    self.strings = self.strings.saturating_sub(1);\n" } else { "" };
+        let template = if resumes { String::new() } else { "                            if self.strings < self.string_k.len() {\n                                self.string_k[self.strings] = sp.k;\n                            }\n                            self.strings += 1;\n".to_owned() };
+        let first = if resumes {
+            "        let mut i = s + 1;\n".to_owned()
+        } else {
+            let more = sr.more.as_deref().ok_or("tier 2 as Rust: a sigil's reader with no `start`")?;
+            format!("        let mut i = s + 1;\n        if triple {{\n            self.piece(s + 1, s + 2, {});\n            i = s + 3;\n        }}\n", k(more, false, "s + 1"))
+        };
+        let lead = sr.lead.as_deref().ok_or("tier 2 as Rust: a sigil's reader with no `lead`")?;
+        let mut b = String::new();
+        let _ = write!(b, "        let (triple, prefix) = match sp.k {{\n{regions}            _ => return self.refuse(),\n        }};\n        let src = self.src;\n        let at = |k: usize| src.get(k).copied().unwrap_or(0);\n{first}");
+        let _ = write!(
+            b,
+            r#"        loop {{
+            let mut j = i;
+            let mut has = false;
+            loop {{
+                if j >= src.len() {{
+                    return self.refuse();
+                }}
+                let c = src[j];
+                if c == {d} {{
+                    if has {{
+                        self.piece(i, j - 1, {text_ij});
+                        i = j;
+                        break;
+                    }}
+                    j += 1;
+                    let first = j;
+                    while at(j) == {d} {{
+                        j += 1;
+                    }}
+                    let total = j - i;
+                    if total >= prefix && (at(j) == {o} || {name_first}) {{
+                        // More `$`s than the string's: the first is text.
+                        if total > prefix {{
+                            self.piece(i, first - 1, {text_ij});
+                            i = first;
+                            break;
+                        }}
+                        if at(j) == {o} {{
+                            if at(j + 1) == {cl} {{
+                                return self.refuse();
+                            }}
+                            self.piece(i, j, {open});
+{template}                            return Ok(());
+                        }}
+                        self.piece(i, j - 1, {name_start});
+                        let mut e = j;
+                        while {name_byte} {{
+                            e += 1;
+                        }}
+                        self.piece(j, e - 1, {name_k});
+                        i = e;
+                        break;
+                    }}
+                    self.piece(i, j - 1, {text_ij});
+                    i = j;
+                    break;
+                }}
+                if c == {e} {{
+                    j += 1;
+                    if at(j) == {d} {{
+                        j += 1;
+                        if at(j) == {q} {{
+                            // `\$` before the quote: the end; the text before it the piece `drop` takes.
+                            if has {{
+                                self.piece(i, j - 3, {text_ij});
+                                self.piece(j - 2, j - 1, {qd_k});
+                            }} else {{
+                                self.piece(j - 2, j - 1, {qk_k});
+                            }}
+                            self.piece(j, j, {close_j});
+{end}                            return Ok(());
+                        }}
+                    }} else if triple && at(j) == {q} {{
+                        has = true;
+                        continue;
+                    }}
+                    if j >= src.len() {{
+                        return self.refuse();
+                    }}
+                    j += 1;
+                    has = true;
+                    continue;
+                }}
+                if c == {q} {{
+                    if triple {{
+                        if at(j + 1) != {q} {{
+                            self.piece(i, j, {text_ij});
+                            i = j + 1;
+                            break;
+                        }}
+                        if at(j + 2) != {q} {{
+                            self.piece(i, j + 1, {text_ij});
+                            i = j + 2;
+                            break;
+                        }}
+                        if has {{
+                            self.piece(i, j - 1, {text_ij});
+                            i = j;
+                            break;
+                        }}
+                        // The closer: the run's last three quotes, the quotes before them `lead`s.
+                        let mut k = j + 3;
+                        while at(k) == {q} {{
+                            k += 1;
+                        }}
+                        for p in j..k - 3 {{
+                            self.piece(p, p, {lead_k});
+                        }}
+                        self.piece(k - 3, k - 1, {close_k3});
+{end}                        return Ok(());
+                    }}
+                    if has {{
+                        self.piece(i, j - 1, {text_ij});
+                        i = j;
+                        break;
+                    }}
+                    self.piece(j, j, {close_j});
+{end}                    return Ok(());
+                }}
+                j = crate::tier1::sstop(src.len(), src, j + 1).unwrap_or(src.len());
+                has = true;
+            }}
+        }}
+"#,
+            text_ij = text("i"),
+            name_first = class(nf, "at(j)"),
+            name_byte = class(nw, "at(e)"),
+            // A template's `{`: a closer of the string's (`closes`).
+            open = k(&it.open_kind, true, "i"),
+            name_start = k(nk, false, "i"),
+            name_k = k(nj, false, "j"),
+            qd_k = k(&qd, false, "j - 2"),
+            qk_k = k(&qk, false, "j - 2"),
+            close_j = closer("j"),
+            close_k3 = closer("k - 3"),
+            lead_k = k(lead, false, "p"),
+        );
+        Ok(b)
+    }
+
     /// The split of each region tier 2 reads in parts (`Split::Tier2`, decision 0323's lowering B),
     /// as `records::read_parts` reads one: `split` at a record whose first byte opens one, a
     /// `split_R` a reader; `word_in`, a piece's word; `KINDS`, a byte's record kind.
@@ -3937,9 +4136,6 @@ impl<'a> G<'a> {
             }
             let content = kind_or(piece(&rd.content, false), "at");
             let mut parts = String::new();
-            // From stop to stop (`Reader::stops`): each part's start tested at the byte, as the lean parser's
-            // `string_literal` tells a piece at its byte.
-            let mut at_stop = String::new();
             let mut lasts = String::new();
             for (i, (name, start, len, last)) in rd.parts.iter().enumerate() {
                 let bytes = match len {
@@ -3947,7 +4143,6 @@ impl<'a> G<'a> {
                     ::bitlex::syntax::PartLen::Last(_) => 0,
                 };
                 let _ = write!(parts, "            // `{name}`\n            if let Some(e) = self.ffirst(crate::tier1::fields::{start}, sp, at).filter(|&e| e < c) {{\n                if part.is_none_or(|q| (e, {bytes}, {i}) < q) {{\n                    part = Some((e, {bytes}, {i}));\n                }}\n            }}\n");
-                let _ = write!(at_stop, "                // `{name}`\n                if self.fat(crate::tier1::fields::{start}, sp, e) && part.is_none_or(|q| ({bytes}, {i}) < (q.1, q.2)) {{\n                    part = Some((e, {bytes}, {i}));\n                }}\n");
                 // A part read by its check (`P = E check else K`): at `E`, the check's match is `P`, else `K` one byte, as
                 // the lean lexer's `backslash` reads an escape or a lone `\`.
                 if let Some((g, other)) = &rd.checks[i] {
@@ -4026,16 +4221,13 @@ impl<'a> G<'a> {
                 };
                 (format!("split_{r}"), "record `j`", format!("j: usize, sp: crate::tier1::Span) -> R {{\n        let s = self.recs[j].start as usize;{o}\n        self.sub.clear();\n        self.k = 0;\n        self.sub.push((s as u32, {at} as u32, self.recs[j].code));{from}"))
             };
-            // From stop to stop: the parts' starts at `at`, then at each stop byte before the closer; each test at its byte.
-            let (parts, closer, strings) = if rd.stops {
-                (
-                    format!("            // From stop to stop (`sstop`), as the lean parser's `string_literal` reads a string: a part starts at\n            // `at` or at a stop byte.\n            let mut e = at;\n            while e < c {{\n{at_stop}                if part.is_some() {{\n                    break;\n                }}\n                e = crate::tier1::sstop(self.src.len(), self.src, e + 1).map_or(c, |x| x.min(c));\n            }}\n"),
-                    closer.replace("self.fbit(", "self.fat("),
-                    strings.replace("self.fbit(", "self.fat("),
-                )
-            } else {
-                (parts, closer, strings)
-            };
+            // A sigil's reader's strings (`stops`): read from the bytes as the lean parser's `string_literal` reads one,
+            // its quote, escape, sigil, opener and names the reader's (`StringReader`), no field of tier 1's.
+            if rd.stops {
+                let body = self.sigil_reader(rd, resumes, &piece, &kind_or)?;
+                let _ = write!(out, "    /// `{kind}`'s region (`read {regions}`), {doc}: read as the lean parser's `string_literal` reads one.\n    fn {name}(&mut self, {head}\n{body}    }}\n\n", kind = rd.kind, regions = regions.join(" | "));
+                continue;
+            }
             let _ = write!(
                 out,
                 "    /// `{kind}`'s region (`read {regions} parts`), {doc}: its opener's byte, each part, each run of the bytes between, its closer.\n    fn {name}(&mut self, {head}\n        let mut at = s + 1;\n        loop {{\n            let Some(c) = self.ffirst(crate::tier1::fields::{close}, sp, at) else {{\n                return self.refuse();\n            }};\n            // The part first after `at`, before the closer: the earliest, the shortest at one byte.\n            let mut part: Option<(usize, u8, usize)> = None;\n{parts}            let to = part.map_or(c, |q| q.0);\n            if to > at {{\n                self.piece(at, to - 1, {content});\n            }}\n            match part {{\n                Some((e, _, i)) => {{\n                    let (l, kind) = match i {{\n{lasts}                        _ => unreachable!(),\n                    }};\n                    self.piece(e, l, kind);\n                    at = l + 1;\n                }}\n                None => {{\n                    let (l, kind) = {closer};\n                    self.piece(c, l, kind);\n{strings}                    return Ok(());\n                }}\n            }}\n        }}\n    }}\n\n",
@@ -5595,11 +5787,6 @@ const SPAN_READS: &str = r#"    /// Field `f`'s first byte at or after `from` in
         }
     }
 
-    /// Whether field `f` holds at byte `q` of region token `sp`, of the bytes at `q` (`field_at`).
-    fn fat(&self, f: u8, sp: crate::tier1::Span, q: usize) -> bool {
-        crate::tier1::field_at(f, self.src, sp, q)
-    }
-
     /// Whether field `f` holds at byte `q` of region token `sp`, of the bytes.
     fn fbit(&self, f: u8, sp: crate::tier1::Span, q: usize) -> bool {
         crate::tier1::field(f, self.src, sp, q & !63) >> (q & 63) & 1 == 1
@@ -5860,4 +6047,14 @@ fn node_key(seqs: &[&[Vec<TokenElem>]]) -> String {
     key.sort();
     key.dedup();
     key.join("\n")
+}
+
+/// Byte `b` as a Rust byte literal.
+fn byte_lit(b: u8) -> String {
+    match b {
+        b'\\' => "b'\\\\'".to_owned(),
+        b'\'' => "b'\\''".to_owned(),
+        0x21..=0x7e => format!("b'{}'", b as char),
+        _ => format!("{b:#04x}"),
+    }
 }
