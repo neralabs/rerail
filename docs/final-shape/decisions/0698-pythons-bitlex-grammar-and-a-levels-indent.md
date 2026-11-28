@@ -1383,3 +1383,27 @@ statements and blocks end.
     - **As measured** (10 passes, 16 blocks a chunk, the M1 Max at load 13 to 23, two runs each; the walk's
       summaries as stage 4 less stage 3): instructions 15573M and 15951M (16876M and 16888M before), cycles 2952M
       and 3097M (3168M and 3193M).
+127. **The walk's layout one event a step: a block's first in `walk_block`, each next a call of `walk_more`**
+    (as built: `middle::layout_step`, `layout_block`, `walk_more`; `FIRST_EVENTS` and `layout_more` removed).
+    - **Counted first** (a counter in the profiling build, removed: 10 passes at 16 blocks a chunk, 2.0M blocks):
+      456080 blocks with no layout event (23%), 935076 with 1 (47%), 476329 with 2 (24%), 132515 with 3 or more
+      (7%). Item 117's 2 steps a block, and 4 more for a block of 3 or more, ran 2.26 steps a block for 1.15 events;
+      46% of the steps had no event. A step is about 1100 of `walk_block`'s instructions.
+    - **As built:** `walk_block` takes a block's first event (`layout_step`: the tokens before it read, each lane's
+      step, and where no event is left the tokens after it). Where events are left, the loop over blocks calls
+      `walk_more` for each next one, a step a call, to `EVENTS` steps in all; past them the chunk is not known
+      (`WHY_MANY`), as before. About 1.38 steps a block. The loop's test is the loop over blocks' choice, as item
+      117's was; the block functions have no branch.
+    - **As tested:** the 30 tests pass on AArch64 and x86-64. `check_strata_branch_free.sh`: 0 conditional branches
+      and 0 calls in every block function on both; `walk_block::<false, false>` 4432 instructions on AArch64 (5520
+      before) and 5657 on x86-64 (6814), `walk_more` 1360 and 1513 (4480 and 4892). On the corpus, in the build with
+      the tests' asserts, `lex_middle`'s check gives the serial lexer's records in 1644 of 1644 files, 0 wrong, at 1,
+      2, 3 and 16 blocks a chunk.
+    - **As measured** (10 passes, 16 blocks a chunk, both builds on the M1 Max, two runs each; this one at load 27
+      to 31, the one before at 8 to 10):
+
+      | Stage | Before | After |
+      |---|---|---|
+      | The walk's summaries, instructions | 16042M, 15790M | 13736M, 13497M |
+      | The walk's summaries, cycles | 3052M, 3031M | 2674M, 2568M |
+      | All of `lex_middle`, cycles | 8540M, 8393M | 8088M, 8034M |

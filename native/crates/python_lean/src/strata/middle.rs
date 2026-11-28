@@ -1657,42 +1657,29 @@ fn lanes_read(lanes: &mut Lanes, n: u32, colon: bool) {
     lanes.check();
 }
 
-/// The steps `layout_block` takes: a block of more events (6.7% of the corpus's at 16 blocks a chunk) goes on in
-/// `layout_more`.
-const FIRST_EVENTS: usize = 2;
-
-/// One block's layout by masks, for each lane: its window `em`, its tokens `tk` (starts in the chunk's range) and
-/// loop tops `tops` (in it, and at bit 64 one at the text's end just past it), its first `FIRST_EVENTS` events in
-/// steps of selections, written out. Why masks do not know it (`WHY_*`), and the events and tokens left (none
-/// where it took them all). No branch: pass 1 runs it for every lane at once.
+/// A block's layout by masks, one event a step: `layout_block` takes the block's first event, and each call of
+/// `walk_more` the next, while events are left (7% of the corpus's blocks have 3 or more, 23% none), to `EVENTS`.
+///
+/// One step of a block's layout by masks, for each lane: its window `em`, the events `rest` and tokens `k` left (the
+/// tokens starts in the chunk's range): the tokens before the event read, then each lane's step, and where it was
+/// the last event, the tokens after it read. Why masks do not know it (`WHY_*`), and the events and tokens left
+/// (none where it took them all). No branch: pass 1 runs it for every lane at once.
 #[inline(always)]
-fn layout_block<const S: bool>(src: &[u8], em: &EventMasks, bi: usize, tk: u64, tops: u128, lanes: &mut Lanes, last: &mut LastToks) -> (u32, u128, u64) {
-    let (events, mut bad) = em.events(tops);
-    let (mut rest, mut k) = (events, tk);
-    // The steps written out (a loop of them may stay a loop).
-    const _: () = assert!(FIRST_EVENTS == 2);
-    bad |= event_step::<S>(src, em, bi, &mut rest, &mut k, lanes, last);
-    bad |= event_step::<S>(src, em, bi, &mut rest, &mut k, lanes, last);
-    // The tokens after the last event, where no event is left (else `layout_more` reads them).
+fn layout_step<const S: bool>(src: &[u8], em: &EventMasks, bi: usize, mut rest: u128, mut k: u64, lanes: &mut Lanes, last: &mut LastToks) -> (u32, u128, u64) {
+    let bad = event_step::<S>(src, em, bi, &mut rest, &mut k, lanes, last);
+    // The tokens after the last event, where no event is left (else the next step reads them).
     let done = rest == 0;
     let n = read_toks::<S>(src, em, bi, pick(done, k, 0), last);
     lanes_read(lanes, n, last.colon);
     (bad, rest, pick(done, 0, k))
 }
 
-/// The rest of a block's layout by masks after `layout_block`: its events `rest` and tokens `k` left, in
-/// `EVENTS - FIRST_EVENTS` more steps, then the tokens after them. No branch.
+/// A block's first layout step, among its loop tops `tops` and its tokens `tk` (see `layout_step`).
 #[inline(always)]
-fn layout_more<const S: bool>(src: &[u8], em: &EventMasks, bi: usize, mut rest: u128, mut k: u64, lanes: &mut Lanes, last: &mut LastToks) -> u32 {
-    let mut bad = 0;
-    const _: () = assert!(EVENTS - FIRST_EVENTS == 4);
-    bad |= event_step::<S>(src, em, bi, &mut rest, &mut k, lanes, last);
-    bad |= event_step::<S>(src, em, bi, &mut rest, &mut k, lanes, last);
-    bad |= event_step::<S>(src, em, bi, &mut rest, &mut k, lanes, last);
-    bad |= event_step::<S>(src, em, bi, &mut rest, &mut k, lanes, last);
-    let n = read_toks::<S>(src, em, bi, k, last);
-    lanes_read(lanes, n, last.colon);
-    bad | why(rest != 0, WHY_MANY)
+fn layout_block<const S: bool>(src: &[u8], em: &EventMasks, bi: usize, tk: u64, tops: u128, lanes: &mut Lanes, last: &mut LastToks) -> (u32, u128, u64) {
+    let (events, bad) = em.events(tops);
+    let (b, rest, k) = layout_step::<S>(src, em, bi, events, tk, lanes, last);
+    (bad | b, rest, k)
 }
 
 /// What the walk's pass 1 by masks carries from a block to the next in a chunk.
@@ -1704,7 +1691,7 @@ struct WalkAcc {
     extras: usize,
     /// Why masks do not know the chunk (`WHY_*`).
     bad: u32,
-    /// The last block's events and tokens `layout_block` left (`walk_more`'s).
+    /// The block's events and tokens its layout steps left (`walk_more`'s).
     rest: u128,
     k: u64,
     /// The byte classes the last block carries to this one (`starts::cls_next`).
@@ -1745,12 +1732,15 @@ fn walk_block<const S: bool, const INTERP: bool>(r: &Win<'_, S>, lo: usize, hi: 
     rest != 0
 }
 
-/// The rest of block `r.bi`'s layout after `walk_block` (the events and tokens it left), for every lane at once: its
-/// window's masks again (a rare block's). No branch.
+/// The next step of block `r.bi`'s layout after `walk_block` (of the events and tokens left), for every lane at once:
+/// its window's masks again (a block of more than one event's). Whether events are left. No branch.
 #[inline(never)]
-fn walk_more<const S: bool>(r: &Win<'_, S>, far: Far, acc: &mut WalkAcc) {
+fn walk_more<const S: bool>(r: &Win<'_, S>, far: Far, acc: &mut WalkAcc) -> bool {
     let em = EventMasks { far, ..EventMasks::of(r) };
-    acc.bad |= layout_more::<S>(r.src, &em, r.bi, acc.rest, acc.k, &mut acc.lanes, &mut acc.last);
+    let (bad, rest, k) = layout_step::<S>(r.src, &em, r.bi, acc.rest, acc.k, &mut acc.lanes, &mut acc.last);
+    acc.bad |= bad;
+    (acc.rest, acc.k) = (rest, k);
+    rest != 0
 }
 
 /// Pass 1 of the walk by masks: the summary of the chunk that ends at block `to` from its place `p` to the chunk
@@ -1805,9 +1795,12 @@ fn walk_summary_masks(src: &[u8], b: &[B], to: usize, p: Place, next: Option<Pla
                 } else {
                     walk_block::<$s, false>(&r, lo, hi, far, &mut acc)
                 };
-                if more {
-                    walk_more(&r, far, &mut acc);
+                // A step a call while events are left, to `EVENTS` steps: more is not known.
+                let mut steps = (more, 1);
+                while steps.0 & (steps.1 < EVENTS) {
+                    steps = (walk_more(&r, far, &mut acc), steps.1 + 1);
                 }
+                acc.bad |= why(steps.0, WHY_MANY);
             }};
         }
         let first = b0.min(nb.saturating_sub(1));
