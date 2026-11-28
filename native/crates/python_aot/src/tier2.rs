@@ -834,7 +834,7 @@ impl<L: Layout> P<'_, L> {
     fn module(&mut self) -> R {
         self.open_root(k::MODULE);
         loop {
-            if self.m_m_stmt() || self.word() == w::TYPE_86 && self.is_identifier_at(self.i + 1) || matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::ASSERT_6..=w::DEL_11 | w::FOR_16..=w::IMPORT_20 | w::LAMBDA_23..=w::NOT_25 | w::PASS_27..=w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45..=w::STAR_47 | w::TILDE_53 | w::AT_56 | w::ASYNC_82 | w::AWAIT_83) || self.ahead_0() {
+            if self.m_m_stmt() || self.word() == w::TYPE_86 && self.is_identifier_at(self.i + 1) || matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::ASSERT_6..=w::DEL_11 | w::FOR_16..=w::IMPORT_20 | w::LAMBDA_23..=w::NOT_25 | w::PASS_27..=w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45..=w::STAR_47 | w::TILDE_53 | w::AT_56 | w::ASYNC_82 | w::AWAIT_83) || self.ahead_2() {
                 self.r_statement()?;
             } else {
                 break;
@@ -877,7 +877,7 @@ impl<L: Layout> P<'_, L> {
                 break;
             }
             self.p_stored(w::SEMI_42, k::SEMI)?;
-            if !self.m_newline() && (self.word() == w::TYPE_86 && self.is_identifier_at(self.i + 1) || matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::ASSERT_6 | w::BREAK_7 | w::CONTINUE_9 | w::DEL_11 | w::FROM_17 | w::GLOBAL_18 | w::IMPORT_20 | w::LAMBDA_23..=w::NOT_25 | w::PASS_27..=w::RETURN_29 | w::YIELD_33 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45..=w::STAR_47 | w::TILDE_53 | w::AWAIT_83) || self.ahead_0()) {
+            if !self.m_newline() && (self.word() == w::TYPE_86 && self.is_identifier_at(self.i + 1) || matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::ASSERT_6 | w::BREAK_7 | w::CONTINUE_9 | w::DEL_11 | w::FROM_17 | w::GLOBAL_18 | w::IMPORT_20 | w::LAMBDA_23..=w::NOT_25 | w::PASS_27..=w::RETURN_29 | w::YIELD_33 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45..=w::STAR_47 | w::TILDE_53 | w::AWAIT_83) || self.ahead_2()) {
                 self.simple_statement()?;
             }
         }
@@ -1112,7 +1112,7 @@ impl<L: Layout> P<'_, L> {
         self.open(k::WITH_CLAUSE);
         if self.i > 0 && self.word_at(self.i - 1) == w::WITH_32 && self.pat_w_paren_0(self.i, self.n) {
             self.list_0(Self::with_item)?;
-        } else if self.ahead_1() {
+        } else if self.ahead_0() {
             self.list_4(Self::with_item)?;
         } else {
             return self.refuse();
@@ -1223,7 +1223,7 @@ impl<L: Layout> P<'_, L> {
             self.close()?;
         } else if self.word() == w::X_90 {
             self.implied()?;
-        } else if matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::MINUS_46 | w::STAR_47 | w::STAR_STAR_58) || self.is_identifier() || self.ahead_8() {
+        } else if matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::MINUS_46 | w::STAR_47 | w::STAR_STAR_58) || self.is_identifier() || matches!(self.kind(), t::INTEGER | t::BASED | t::STRING_START) {
             self.case_simple()?;
             if self.word() == w::BAR_51 {
                 self.wrap(k::UNION_PATTERN, 0)?;
@@ -1248,7 +1248,7 @@ impl<L: Layout> P<'_, L> {
                     self.bump_as(k::MINUS)?;
                     if self.bit_at(self.i, 6) {
                         self.tk_as(self.kind() == t::INTEGER, k::FLOAT, 0)?;
-                    } else if self.kind() == t::INTEGER || self.kind() == t::BASED {
+                    } else if matches!(self.kind(), t::INTEGER | t::BASED) {
                         self.bump_as(k::INTEGER)?;
                     } else {
                         return self.refuse();
@@ -1288,7 +1288,7 @@ impl<L: Layout> P<'_, L> {
                 w::LBRACE_38 => {
                     self.open(k::DICT_PATTERN);
                     self.implied()?;
-                    if matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::MINUS_46 | w::STAR_47 | w::STAR_STAR_58) || self.ahead_8() {
+                    if matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::MINUS_46 | w::STAR_47 | w::STAR_STAR_58) || matches!(self.kind(), t::STRING_START | t::INTEGER | t::BASED) {
                         self.list_4(Self::dict_entry)?;
                     }
                     self.p(w::RBRACE_39)?;
@@ -1354,7 +1354,7 @@ impl<L: Layout> P<'_, L> {
 
     /// `dict_entry`.
     fn dict_entry(&mut self) -> R {
-        if matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::MINUS_46) || self.ahead_8() {
+        if matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::MINUS_46) || matches!(self.kind(), t::STRING_START | t::INTEGER | t::BASED) {
             self.case_key()?;
             self.field_made(f::KEY);
             self.p(w::COLON_41)?;
@@ -1795,7 +1795,7 @@ impl<L: Layout> P<'_, L> {
             self.rhs()?;
             self.field_made(f::RIGHT);
             self.close()?;
-        } else if self.ahead_1() {
+        } else if self.ahead_0() {
             self.r_expression()?;
             self.slot_made(1);
             match self.word() {
@@ -1907,7 +1907,7 @@ impl<L: Layout> P<'_, L> {
             self.list_parts()?;
         } else if self.word() == w::YIELD_33 {
             self.r_yield()?;
-        } else if self.ahead_1() {
+        } else if self.ahead_0() {
             self.r_expression()?;
             self.slot_made(1);
             match self.word() {
@@ -1998,7 +1998,7 @@ impl<L: Layout> P<'_, L> {
                 self.list_part()?;
             }
             self.list_parts()?;
-        } else if self.ahead_1() {
+        } else if self.ahead_0() {
             self.r_expression()?;
             self.slot_made(1);
             if self.word() == w::COMMA_40 && !self.at_newline_or_dedent() {
@@ -2019,7 +2019,7 @@ impl<L: Layout> P<'_, L> {
 
     /// `list_part`.
     fn list_part(&mut self) -> R {
-        if self.ahead_1() {
+        if self.ahead_0() {
             self.r_expression()?;
         } else {
             self.star_item()?;
@@ -2105,7 +2105,7 @@ impl<L: Layout> P<'_, L> {
             self.slot_made(1);
             self.field_made(f::BODY);
             self.close()?;
-        } else if matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::NOT_25 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45 | w::MINUS_46 | w::TILDE_53 | w::AWAIT_83) || self.ahead_0() {
+        } else if matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::NOT_25 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45 | w::MINUS_46 | w::TILDE_53 | w::AWAIT_83) || self.ahead_2() {
             if self.word() == w::NOT_25 {
                 self.not_operator()?;
             } else if self.starts_primary_expression() {
@@ -2601,7 +2601,7 @@ impl<L: Layout> P<'_, L> {
             self.await_operand()?;
             self.slot_made(2);
             self.close()?;
-        } else if matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38) || self.ahead_0() {
+        } else if matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38) || self.ahead_2() {
             self.atom()?;
             self.postfixs()?;
         } else {
@@ -2648,7 +2648,7 @@ impl<L: Layout> P<'_, L> {
 
     /// `sub_item`.
     fn sub_item(&mut self) -> R {
-        if self.ahead_1() {
+        if self.ahead_0() {
             self.r_expression()?;
             self.slot_made(1);
             if self.word() == w::COLON_41 {
@@ -2668,13 +2668,13 @@ impl<L: Layout> P<'_, L> {
     /// `slice_rest`.
     fn slice_rest(&mut self) -> R {
         self.p_stored(w::COLON_41, k::COLON)?;
-        if self.ahead_1() {
+        if self.ahead_0() {
             self.r_expression()?;
             self.slot_made(1);
         }
         if self.word() == w::COLON_41 {
             self.bump_as(k::COLON)?;
-            if self.ahead_1() {
+            if self.ahead_0() {
                 self.r_expression()?;
                 self.slot_made(1);
             }
@@ -2796,7 +2796,7 @@ impl<L: Layout> P<'_, L> {
         self.p(w::LPAREN_34)?;
         if self.word() == w::RPAREN_35 {
             self.implied()?;
-        } else if matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LAMBDA_23 | w::NOT_25 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45..=w::STAR_47 | w::TILDE_53 | w::STAR_STAR_58 | w::AWAIT_83) || self.ahead_0() {
+        } else if matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LAMBDA_23 | w::NOT_25 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45..=w::STAR_47 | w::TILDE_53 | w::STAR_STAR_58 | w::AWAIT_83) || self.ahead_2() {
             self.argument()?;
             if matches!(self.word(), w::ASYNC_82 | w::FOR_16) {
                 self.relabel_field(f::BODY)?;
@@ -2829,7 +2829,7 @@ impl<L: Layout> P<'_, L> {
     fn argument(&mut self) -> R {
         if self.word() == w::STAR_47 {
             self.list_splat()?;
-        } else if self.ahead_1() {
+        } else if self.ahead_0() {
             self.r_expression()?;
             self.slot_made(1);
             if self.word() == w::EQ_44 {
@@ -2872,7 +2872,7 @@ impl<L: Layout> P<'_, L> {
         self.p(w::LBRACK_36)?;
         if self.word() == w::RBRACK_37 {
             self.implied()?;
-        } else if self.ahead_1() {
+        } else if self.ahead_0() {
             self.r_expression()?;
             self.slot_made(1);
             if matches!(self.word(), w::ASYNC_82 | w::FOR_16) {
@@ -2901,7 +2901,7 @@ impl<L: Layout> P<'_, L> {
 
     /// `list_item`.
     fn list_item(&mut self) -> R {
-        if self.ahead_1() {
+        if self.ahead_0() {
             self.r_expression()?;
             self.slot_made(1);
         } else {
@@ -3038,7 +3038,7 @@ impl<L: Layout> P<'_, L> {
 
     /// `dict_item`.
     fn dict_item(&mut self) -> R {
-        if self.ahead_1() {
+        if self.ahead_0() {
             self.r_expression()?;
             self.slot_made(1);
             self.wrap(k::PAIR, f::KEY)?;
@@ -3071,7 +3071,7 @@ impl<L: Layout> P<'_, L> {
             self.retag(k::TUPLE);
             self.list_splat()?;
             self.paren_more()?;
-        } else if self.ahead_1() {
+        } else if self.ahead_0() {
             self.r_expression()?;
             self.slot_made(1);
             match self.word() {
@@ -3148,7 +3148,7 @@ impl<L: Layout> P<'_, L> {
         if self.kind() == t::QUOTE2 {
             self.merge_as(true, k::STRING_START)?;
         }
-        if self.kind() == t::STR_TEXT || self.kind() == t::ESCAPE_SEQUENCE || self.kind() == t::BACKSLASH || self.kind() == t::ESCAPE_INTERPOLATION {
+        if matches!(self.kind(), t::STR_TEXT | t::ESCAPE_SEQUENCE | t::BACKSLASH | t::ESCAPE_INTERPOLATION) {
             self.string_content()?;
         }
         while self.kind() == t::INTERP_OPEN {
@@ -3168,7 +3168,7 @@ impl<L: Layout> P<'_, L> {
             }
             self.implied_if(matches!(self.kind(), t::INTERP_END | t::INTERP_END_CLOSE))?;
             self.close()?;
-            if self.kind() == t::STR_TEXT || self.kind() == t::ESCAPE_SEQUENCE || self.kind() == t::BACKSLASH || self.kind() == t::ESCAPE_INTERPOLATION {
+            if matches!(self.kind(), t::STR_TEXT | t::ESCAPE_SEQUENCE | t::BACKSLASH | t::ESCAPE_INTERPOLATION) {
                 self.string_content()?;
             }
         }
@@ -3905,13 +3905,8 @@ impl<L: Layout> P<'_, L> {
 #[allow(clippy::all, dead_code)]
 impl<L: Layout> P<'_, L> {
     /// Whether the token starts what the code that asks this goes on to read: the test, written once.
-    fn ahead_0(&mut self) -> bool {
-        self.is_identifier() || self.ahead_8() || self.kind() == t::ELLIPSIS
-    }
-
-    /// Whether the token starts what the code that asks this goes on to read: the test, written once.
-    fn ahead_1(&mut self) -> bool {
-        matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LAMBDA_23 | w::NOT_25 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45 | w::MINUS_46 | w::TILDE_53 | w::AWAIT_83) || self.ahead_0()
+    fn ahead_0(&self) -> bool {
+        matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LAMBDA_23 | w::NOT_25 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45 | w::MINUS_46 | w::TILDE_53 | w::AWAIT_83) || self.ahead_2()
     }
 
     /// Whether the token starts what the code that asks this goes on to read: the test, written once.
@@ -3920,23 +3915,28 @@ impl<L: Layout> P<'_, L> {
     }
 
     /// Whether the token starts what the code that asks this goes on to read: the test, written once.
-    fn ahead_3(&mut self) -> bool {
+    fn ahead_2(&self) -> bool {
+        self.is_identifier() || matches!(self.kind(), t::INTEGER | t::BASED | t::STRING_START | t::ELLIPSIS)
+    }
+
+    /// Whether the token starts what the code that asks this goes on to read: the test, written once.
+    fn ahead_3(&self) -> bool {
         self.word() == w::COMMA_40 && matches!(self.word_at(self.i + 1), w::RPAREN_35 | w::RBRACK_37 | w::RBRACE_39 | w::EQ_44)
     }
 
     /// Whether the token starts what the code that asks this goes on to read: the test, written once.
     fn starts_list_part(&mut self) -> bool {
-        matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LAMBDA_23 | w::NOT_25 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45..=w::STAR_47 | w::TILDE_53 | w::AWAIT_83) && !self.at_newline_or_dedent() || self.ahead_0() && !self.at_newline_or_dedent()
+        matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LAMBDA_23 | w::NOT_25 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45..=w::STAR_47 | w::TILDE_53 | w::AWAIT_83) && !self.at_newline_or_dedent() || self.ahead_2() && !self.at_newline_or_dedent()
     }
 
     /// Whether the token starts what the code that asks this goes on to read: the test, written once.
-    fn starts_case_item(&mut self) -> bool {
-        self.is_identifier() && self.word_at(self.i + 1) == w::EQ_44 || matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::MINUS_46 | w::STAR_47 | w::STAR_STAR_58 | w::X_90) || self.is_identifier() || self.ahead_8()
+    fn starts_case_item(&self) -> bool {
+        self.is_identifier() && self.word_at(self.i + 1) == w::EQ_44 || matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::MINUS_46 | w::STAR_47 | w::STAR_STAR_58 | w::X_90) || self.is_identifier() || matches!(self.kind(), t::INTEGER | t::BASED | t::STRING_START)
     }
 
     /// Whether the token starts what the code that asks this goes on to read: the test, written once.
-    fn starts_primary_expression(&mut self) -> bool {
-        matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45 | w::MINUS_46 | w::TILDE_53 | w::AWAIT_83) || self.ahead_0()
+    fn starts_primary_expression(&self) -> bool {
+        matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45 | w::MINUS_46 | w::TILDE_53 | w::AWAIT_83) || self.ahead_2()
     }
 
     /// Whether the token starts what the code that asks this goes on to read: the test, written once.
@@ -3945,12 +3945,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     /// Whether the token starts what the code that asks this goes on to read: the test, written once.
-    fn ahead_8(&mut self) -> bool {
-        self.kind() == t::INTEGER || self.kind() == t::BASED || self.kind() == t::STRING_START
-    }
-
-    /// Whether the token starts what the code that asks this goes on to read: the test, written once.
     fn starts_expressions(&mut self) -> bool {
-        matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LAMBDA_23 | w::NOT_25 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45..=w::STAR_47 | w::TILDE_53 | w::AWAIT_83) && !(!self.marked && self.m_newline()) || self.ahead_0() && !(!self.marked && self.m_newline())
+        matches!(self.word(), w::FALSE_1..=w::TRUE_3 | w::LAMBDA_23 | w::NOT_25 | w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38 | w::PLUS_45..=w::STAR_47 | w::TILDE_53 | w::AWAIT_83) && !(!self.marked && self.m_newline()) || self.ahead_2() && !(!self.marked && self.m_newline())
     }
 }

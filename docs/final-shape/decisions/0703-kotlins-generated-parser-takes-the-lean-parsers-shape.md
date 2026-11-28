@@ -935,6 +935,15 @@ them.
    (249.0); Python's 123.2 (its `m_stmt` run a tree's root); rr's and JSON's as they were. The kotlin-parser
    library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
 
+78. **A test asked at a pattern's token is a helper of the token, `ahead_K(j)`, and a set of words one `matches!`,
+   as the lean parser's `starts_expression` and its `matches!(t.kind, …)`** (the same message). The tokens an
+   operand starts with were written in full at `j` in the trees (`nx_*`, about 900 bytes a time), the shared tests
+   leaving out any test of a local. Now a test whose one local is `j` is shared too, its helper taking `j` (`&self`
+   where every method it calls is, as the trees' functions are), and a `return` line's test is read as an `if`'s.
+   The parts of a test that compare one word or kind are one `matches!` where the first is (`word_sets`). Kotlin's
+   tier 2: 231.7 KB (238.1); Python's 123.2; rr's 67.2 (67.4). The kotlin-parser library's tests pass (98, 13
+   ignored), Python's (32) and rr's (62); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

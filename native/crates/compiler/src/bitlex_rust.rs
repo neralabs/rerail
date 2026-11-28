@@ -4387,7 +4387,7 @@ impl<'a> G<'a> {
         if !helpers.is_empty() {
             let _ = write!(out, "\n#[allow(clippy::all, dead_code)]\nimpl<L: Layout> P<'_, L> {{\n{}}}\n", helpers.trim_end_matches('\n').to_owned() + "\n");
         }
-        Self::condition_helpers(empty_arms(out))
+        Self::condition_helpers(word_sets(empty_arms(out)))
     }
 
     /// Tests their arms ask at two places or more as predicates of their own, as the lean parser's
@@ -4401,6 +4401,36 @@ impl<'a> G<'a> {
         }
         let mut text = lines.join("\n");
         text.push('\n');
+        // Each helper read through `&self`: where each method it calls is (the file's `fn X(&self`, the helpers so).
+        let mut by_ref: HashSet<String> = text
+            .lines()
+            .filter_map(|l| {
+                let r = l.trim_start().strip_prefix("fn ").or_else(|| l.trim_start().strip_prefix("pub fn "))?;
+                let name: String = r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                let after = &r[name.len()..];
+                let after = if after.starts_with('<') { &after[after.find('>')? + 1..] } else { after };
+                after.starts_with("(&self").then_some(name)
+            })
+            .collect();
+        let calls_of = |b: &str| -> Vec<String> { b.match_indices("self.").filter_map(|(i, _)| {
+            let r = &b[i + 5..];
+            let name: String = r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            r[name.len()..].starts_with('(').then_some(name)
+        }).collect() };
+        let mut shared = vec![false; found.len()];
+        loop {
+            let mut changed = false;
+            for (k, b) in found.iter().enumerate() {
+                if !shared[k] && calls_of(b).iter().all(|c| by_ref.contains(c)) {
+                    shared[k] = true;
+                    by_ref.insert(format!("__h{k}"));
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
         // Each helper's name: the rule the code after a test that is the helper alone calls, where every such test's
         // code calls one.
         let mut helpers = String::new();
@@ -4409,6 +4439,7 @@ impl<'a> G<'a> {
         let mut renames = Vec::new();
         for (k, body) in found.iter().enumerate() {
             let at = format!("self.__h{k}()");
+            let at_j = reads_local(body);
             let mut calls = Vec::new();
             for (i, l) in tlines.iter().enumerate() {
                 let t = l.trim_start();
@@ -4444,7 +4475,9 @@ impl<'a> G<'a> {
                 names.insert(name.clone());
             }
             renames.push((format!("__h{k}("), format!("{name}(")));
-            let _ = write!(helpers, "    /// Whether the token starts what the code that asks this goes on to read: the test, written once.\n    fn __h{k}(&mut self) -> bool {{\n        {body}\n    }}\n\n");
+            let recv = if shared[k] { "&self" } else { "&mut self" };
+            let (param, doc) = if at_j { (", j: usize", "token `j`") } else { ("", "the token") };
+            let _ = write!(helpers, "    /// Whether {doc} starts what the code that asks this goes on to read: the test, written once.\n    fn __h{k}({recv}{param}) -> bool {{\n        {body}\n    }}\n\n");
         }
         let _ = write!(text, "\n#[allow(clippy::all, dead_code)]\nimpl<L: Layout> P<'_, L> {{\n{}}}\n", helpers.trim_end_matches('\n').to_owned() + "\n");
         // Longest placeholder first, so `__h1(` is not renamed inside `__h12(`: each ends at its `(`.
@@ -5881,8 +5914,8 @@ const SPAN_READS: &str = r#"    /// Field `f`'s first byte at or after `from` in
 fn test_slots(l: &str) -> Vec<(usize, usize)> {
     let t = l.trim_start();
     let lead = l.len() - t.len();
-    let Some((pre, rest)) = ["} else if ", "if ", "while "].iter().find_map(|p| t.strip_prefix(p).map(|r| (p.len(), r))) else { return Vec::new() };
-    let Some(c) = rest.strip_suffix(" {") else { return Vec::new() };
+    let Some((pre, rest)) = ["} else if ", "if ", "while ", "return "].iter().find_map(|p| t.strip_prefix(p).map(|r| (p.len(), r))) else { return Vec::new() };
+    let Some(c) = rest.strip_suffix(" {").or_else(|| t.starts_with("return ").then(|| rest.strip_suffix(';')).flatten()) else { return Vec::new() };
     let s = lead + pre;
     let mut out = vec![(s, s + c.len())];
     let b = c.as_bytes();
@@ -5931,6 +5964,11 @@ fn disjuncts(c: &str) -> Vec<&str> {
 /// Whether test `c` reads a local (a held scan, a pattern's `j`): a name not after `.` or `::`, no path, macro or
 /// literal.
 fn reads_local(c: &str) -> bool {
+    reads_local_but(c, "")
+}
+
+/// Whether test `c` reads a local other than `but`.
+fn reads_local_but(c: &str, but: &str) -> bool {
     let b = c.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -5940,7 +5978,7 @@ fn reads_local(c: &str) -> bool {
                 i += 1;
             }
             let qualified = s > 0 && (b[s - 1] == b'.' || b[s - 1] == b':' || b[s - 1].is_ascii_digit());
-            if !qualified && !c[i..].starts_with("::") && !c[i..].starts_with('!') && !["self", "true", "false", "as", "usize", "u8", "u16", "u32", "u64"].contains(&&c[s..i]) {
+            if !qualified && !c[i..].starts_with("::") && !c[i..].starts_with('!') && c[s..i] != *but && !["self", "true", "false", "as", "usize", "u8", "u16", "u32", "u64"].contains(&&c[s..i]) {
                 return true;
             }
         } else {
@@ -6000,7 +6038,7 @@ fn shared_tests(lines: &mut [String]) -> Vec<String> {
         let mut tried = HashSet::new();
         for (x, a) in distinct.iter().enumerate() {
             for b in distinct[x..].iter() {
-                let h: Vec<usize> = a.iter().copied().filter(|d| b.contains(d) && !reads_local(text[*d])).collect();
+                let h: Vec<usize> = a.iter().copied().filter(|d| b.contains(d) && !reads_local_but(text[*d], "j")).collect();
                 let len: usize = h.iter().map(|&d| text[d].len() + 4).sum();
                 if h.is_empty() || len < if h.len() > 1 { SET } else { LONG } || !tried.insert(h.clone()) {
                     continue;
@@ -6020,7 +6058,8 @@ fn shared_tests(lines: &mut [String]) -> Vec<String> {
         let k = helpers.len();
         let set: HashSet<&str> = h.iter().map(|&d| text[d]).collect();
         let body = h.iter().map(|&d| text[d]).collect::<Vec<_>>().join(" || ");
-        let call = format!("self.__h{k}()");
+        // A test at a pattern's token `j`: its argument.
+        let call = if reads_local(&body) { format!("self.__h{k}(j)") } else { format!("self.__h{k}()") };
         let rewrite = |l: &mut String| loop {
             let mut done = true;
             for (a, b) in test_slots(l) {
@@ -6128,6 +6167,57 @@ fn empty_arms(out: String) -> String {
             continue;
         }
         i += 1;
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    text
+}
+
+/// The parts of a test that compare one word or kind (`self.word_at(j) == w::A || self.word_at(j) == w::B`, and
+/// `matches!` of it) one `matches!`, where the first of them is, as the lean parser writes a set of tokens. The parts
+/// read the tokens alone, so their order is no answer's.
+fn word_sets(out: String) -> String {
+    // A part's subject and its patterns: `S == P` or `matches!(S, P)`, `S` a word's or a kind's read.
+    fn split(d: &str) -> Option<(&str, &str)> {
+        let subject = |x: &str| ["self.word", "self.kind"].iter().any(|p| x.starts_with(p)) && !x.contains(' ');
+        let path = |x: &str| x.split(" | ").all(|p| p.split("..=").all(|q| (q.starts_with("w::") || q.starts_with("t::")) && q[3..].bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')));
+        if let Some(r) = d.strip_prefix("matches!(").and_then(|r| r.strip_suffix(')')) {
+            let (a, b) = r.split_once(", ")?;
+            return (subject(a) && path(b)).then_some((a, b));
+        }
+        let (a, b) = d.split_once(" == ")?;
+        (subject(a) && path(b)).then_some((a, b))
+    }
+    let mut lines: Vec<String> = out.lines().map(str::to_owned).collect();
+    for l in lines.iter_mut() {
+        'again: loop {
+            for (a, b) in test_slots(l) {
+                let ds = disjuncts(&l[a..b]);
+                if ds.len() < 2 {
+                    continue;
+                }
+                let subs: Vec<Option<(&str, &str)>> = ds.iter().map(|d| split(d)).collect();
+                let Some(s0) = subs.iter().flatten().map(|x| x.0).find(|s| subs.iter().flatten().filter(|x| x.0 == *s).count() > 1) else { continue };
+                let pats: Vec<&str> = subs.iter().flatten().filter(|x| x.0 == s0).map(|x| x.1).collect();
+                let mut parts: Vec<String> = Vec::new();
+                let mut put = false;
+                for (d, x) in ds.iter().zip(&subs) {
+                    match x {
+                        Some((sj, _)) if *sj == s0 => {
+                            if !put {
+                                parts.push(format!("matches!({s0}, {})", pats.join(" | ")));
+                                put = true;
+                            }
+                        }
+                        _ => parts.push((*d).to_owned()),
+                    }
+                }
+                let new = parts.join(" || ");
+                l.replace_range(a..b, &new);
+                continue 'again;
+            }
+            break;
+        }
     }
     let mut text = lines.join("\n");
     text.push('\n');
