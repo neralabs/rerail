@@ -76,18 +76,28 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case], shape: Some(&crate::trace::TRACE_UKL) },
 ];
 
+/// Module `module`'s source (`text`, its kernels): its operations' params' declarations, then its kernels.
+fn module_source(module: &str, text: &str) -> String {
+    let mut decls: Vec<String> = Vec::new();
+    for p in VERSIONS.iter().filter(|u| u.module == module && u.sig.params.size > 0).map(|u| u.sig.params.ukl()) {
+        if !decls.contains(&p) {
+            decls.push(p);
+        }
+    }
+    format!("{}\n{text}", decls.join("\n"))
+}
+
+/// Each module's name and source as a device runs it (`Impl::Ukl`'s): what a device's programs are compiled from, for
+/// a device to write their code ahead of time (the CPU's Rust, `rerail-delta-device`'s tests).
+pub fn sources() -> Vec<(&'static str, String)> {
+    MODULES.iter().map(|&(module, text)| (module, module_source(module, text))).collect()
+}
+
 /// Each operation's UKL version checked on `device` against its twin, at `TILINGS`, and registered as the device's
 /// default.
 pub(crate) fn register_on(reg: &mut Registry, device: &dyn Kernels) -> Result<(), String> {
     for &(module, text) in MODULES {
-        let params: Vec<String> = VERSIONS.iter().filter(|u| u.module == module && u.sig.params.size > 0).map(|u| u.sig.params.ukl()).collect();
-        let mut decls: Vec<String> = Vec::new();
-        for p in params {
-            if !decls.contains(&p) {
-                decls.push(p);
-            }
-        }
-        let source: &'static str = Box::leak(format!("{}\n{text}", decls.join("\n")).into_boxed_str());
+        let source: &'static str = Box::leak(module_source(module, text).into_boxed_str());
         for u in VERSIONS.iter().filter(|u| u.module == module) {
             let op = reg.find(u.sig).ok_or_else(|| format!("{}: not declared", u.sig.name))?;
             let twin = reg.reference(op).ok_or_else(|| format!("{}: no twin", u.sig.name))?;

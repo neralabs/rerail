@@ -21,5 +21,9 @@ rerail-gpu = { path = "../../../gpu" }
 
 [dev-dependencies]
 rerail-delta-device = { path = ".", features = ["test-hooks"] }
+# The CPU device's Rust of the programs (`the_cpu_programs_rust_is_the_checked_in_one`): written by the vector path's
+# Rust (`group_rust`), checked in to `rerail-ukl-rust`'s `delta`, by the digest its device finds them by.
+rerail-ukl-vec = { path = "../ukl_vec", features = ["test-hooks"] }
+rerail-ukl-rust = { path = "../ukl_rust" }
 # The sample operations' twins: the references the UKL versions are checked against.
 rerail-delta-twins = { path = "../delta_twins", features = ["test-hooks"] }

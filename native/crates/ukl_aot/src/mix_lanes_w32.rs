@@ -492,6 +492,7 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], arg0: *const u8
 	let mut x7: u32 = 0;
 	let mut x8: u32 = 0;
 	let mut live = k;
+	if !any(&live) { return; }
 	let t0 = iota(gid0);
 	let t1 = splat(a0);
 	let t2 = cge_r(t0, t1);

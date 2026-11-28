@@ -497,6 +497,7 @@ unsafe fn b0_r0r1r2r3sg_p(l: &Launch, lid0: u32, k: [uint32x4_t; 2], arg0: *cons
 	let mut x14: u32 = 0;
 	let mut x15: u32 = 0;
 	let mut live = k;
+	if !any(&live) { return; }
 	let t0: [uint32x4_t; 2] = [vaddq_u32(vdupq_n_u32(gid0), vld1q_u32(LANE[0].as_ptr())), vaddq_u32(vdupq_n_u32(gid0), vld1q_u32(LANE[1].as_ptr()))];
 	let t1 = [vdupq_n_u32(a0); 2];
 	let t2: [uint32x4_t; 2] = [vcgeq_u32(t0[0], t1[0]), vcgeq_u32(t0[1], t1[1])];
@@ -1420,6 +1421,7 @@ unsafe fn b5_r0ns_p(l: &Launch, lid0: u32, k: [uint32x4_t; 2], arg0: *const u8, 
 	let mut x5 = [vdupq_n_u32(0); 4];
 	let mut live = k;
 	let mut res = [vdupq_n_u32(0); 4];
+	if !any(&live) { return res; }
 	if ((x2) == (8u32)) {
 		let t0: [uint32x4_t; 4];
 		if (x1s) == 8u32 && ((x1f) as u64) + 7 * ((x1s) as u64) <= u32::MAX as u64 && all(&live) {

@@ -121,6 +121,19 @@ pub fn program(p: &rerail_ukl::Preprocess, main: &str) -> Result<lower::Program,
     lower::lower(&s, &tape)
 }
 
+/// Each kernel of the program `text` (at `path`, preprocessed as the CPU device's vector path does: `rerail-gpu`'s
+/// `vec::library`) as Rust of groups of one SIMD group (`rs::kernel_group`): its name and its module's text, in the
+/// program's order. A kernel it cannot write is the error, named.
+pub fn group_rust(path: &str, text: &str) -> Result<Vec<(String, String)>, Error> {
+    let p = program(&preprocess().file(path, text), path)?;
+    let mut out = Vec::new();
+    for (k, f) in p.funcs.iter().enumerate().filter(|(_, f)| f.kernel) {
+        let vk = vector::vectorize(&p, k as u32).map_err(|e| Error(format!("{}: {}", f.name, e.0)))?;
+        out.push((f.name.clone(), rs::kernel_group(&p, &vk).map_err(|e| Error(format!("{}: {}", f.name, e.0)))?));
+    }
+    Ok(out)
+}
+
 /// The C tape of `source` (tree-sitter-c's, from its tokens), or where the parser refused it.
 pub fn c_tape(source: &Source) -> Result<Tape, Error> {
     let x = &source.expanded;

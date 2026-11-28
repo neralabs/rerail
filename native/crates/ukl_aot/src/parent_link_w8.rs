@@ -488,6 +488,7 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: [uint32x4_t; 2], arg0: *const u8
 	let mut x5: u32 = 0;
 	let mut x6 = [vdupq_n_u32(0); 2];
 	let mut live = k;
+	if !any(&live) { return; }
 	let t0: [uint32x4_t; 2] = [vaddq_u32(vdupq_n_u32(gid0), vld1q_u32(LANE[0].as_ptr())), vaddq_u32(vdupq_n_u32(gid0), vld1q_u32(LANE[1].as_ptr()))];
 	let t1 = [vdupq_n_u32((x2 as *const u32).read_unaligned()); 2];
 	let t2: [uint32x4_t; 2] = [vcgeq_u32(t0[0], t1[0]), vcgeq_u32(t0[1], t1[1])];

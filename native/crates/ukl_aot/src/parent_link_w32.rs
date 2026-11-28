@@ -488,6 +488,7 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], arg0: *const u8
 	let mut x5: u32 = 0;
 	let mut x6 = [Z; 8];
 	let mut live = k;
+	if !any(&live) { return; }
 	let t0 = iota(gid0);
 	let t1 = splat((x2 as *const u32).read_unaligned());
 	let t2 = cge_r(t0, t1);

@@ -611,7 +611,14 @@ impl ComputeFunctionLibrary {
     pub fn with_rust(self, text: &str, defines: &[(&str, &str)]) -> Result<Self, String> {
         Ok(match self {
             ComputeFunctionLibrary::Cpu(l) => {
-                let host = rerail_ukl_rust::kernels(text, defines)?;
+                let mut host = rerail_ukl_rust::kernels(text, defines)?;
+                // `RERAIL_CPU_RUST_SKIP=a,b`, a development aid: kernels `a` and `b` run as their UKL build, the others
+                // as their Rust, to find which kernel's Rust differs from its source (the join program's never).
+                if let Ok(skip) = std::env::var("RERAIL_CPU_RUST_SKIP")
+                    && !rerail_ukl_rust::is_join_program(text, defines)
+                {
+                    host.retain(|(name, _)| !skip.split(',').any(|s| s == *name));
+                }
                 ComputeFunctionLibrary::Cpu(l.with_host(host))
             }
             other => other,

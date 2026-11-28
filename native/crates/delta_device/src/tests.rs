@@ -473,3 +473,69 @@ fn l9_as_it_runs_on_the_device_or_mixed() {
         assert!(e.contains("L9") && e.contains("[99]"), "{name}: {e}");
     }
 }
+
+/// The CPU device's programs (each module's source as `program_text` makes it for groups of `CPU_GROUP`) as Rust of
+/// one SIMD group a group (`rerail_ukl_vec::group_rust`): `rerail-ukl-rust`'s `delta`, checked in, each program's
+/// kernels found by its text's digest (`rerail_ukl_rust::digest`). `UKL_RS_WRITE=1` writes them again (and removes a
+/// kernel's file no program has).
+#[test]
+fn the_cpu_programs_rust_is_the_checked_in_one() {
+    let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_rust/src/delta"));
+    let write = std::env::var_os("UKL_RS_WRITE").is_some();
+    let mut files: Vec<(String, String)> = Vec::new();
+    let (mut mods, mut programs, mut arms) = (String::new(), String::new(), String::new());
+    // The operations' modules, and the tests' samples (`square_ukl`'s square and cube).
+    let mut sources = rerail_delta_exec::ukl::sources();
+    sources.extend([("square", square_ukl(2).to_string()), ("cube", square_ukl(3).to_string())]);
+    for (module, source) in sources {
+        let text = super::program_text(&source, super::CPU_GROUP);
+        let d = rerail_ukl_rust::digest(&text, &[]);
+        let kernels = rerail_ukl_vec::group_rust(&format!("/<kernels>/delta_{module}.uglykl"), &text).unwrap_or_else(|e| panic!("{module}: {}", e.0));
+        programs.push_str(&format!("    {d:#018x}, // {module}\n"));
+        arms.push_str(&format!("        {d:#018x} => vec![\n"));
+        for (name, rust) in kernels {
+            let m = format!("{module}_{name}");
+            mods.push_str(&format!("mod {m};\n"));
+            arms.push_str(&format!("            (\"{name}\", {m}::{name}_w32 as Kernel),\n"));
+            // Written by this test, not `rerail-ukl-vec`'s: its own command in the file's header.
+            let rust = rust.replacen("`UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes", "`UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes", 1);
+            files.push((format!("{m}.rs"), rust));
+        }
+        arms.push_str("        ],\n");
+    }
+    let n = programs.lines().count();
+    let index = format!(
+        "//! The delta operations' programs (decision 0686) as the CPU device runs them: each kernel rerail-ukl-vec's Rust of\n\
+         //! one SIMD group a group (`group_rust`), of its module's source as rerail-delta-device's `program_text` makes it\n\
+         //! for groups of 32. Written by rerail-delta-device's tests: do not edit;\n\
+         //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes them again.\n\
+         \n\
+         use crate::Kernel;\n\
+         \n\
+         {mods}\n\
+         /// Each program's digest (`crate::digest` of its text, no defines).\n\
+         pub const PROGRAMS: [u64; {n}] = [\n{programs}];\n\
+         \n\
+         /// The kernels of the program of digest `d`, each its name and Rust; none for another.\n\
+         pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {{\n    match d {{\n{arms}        _ => Vec::new(),\n    }}\n}}\n"
+    );
+    files.push(("mod.rs".into(), index));
+    if write {
+        std::fs::create_dir_all(dir).unwrap();
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if !files.iter().any(|(f, _)| p.file_name().is_some_and(|n| n == f.as_str())) {
+                std::fs::remove_file(&p).unwrap();
+            }
+        }
+        for (f, text) in &files {
+            if std::fs::read_to_string(dir.join(f)).ok().as_deref() != Some(text.as_str()) {
+                std::fs::write(dir.join(f), text).unwrap();
+            }
+        }
+    }
+    let stale: Vec<&str> = files.iter().filter(|(f, text)| std::fs::read_to_string(dir.join(f)).ok().as_deref() != Some(text.as_str())).map(|(f, _)| f.as_str()).collect();
+    assert!(stale.is_empty(), "{} is not the CPU programs' Rust (UKL_RS_WRITE=1 writes it): {stale:?}", dir.display());
+    let extra: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| !files.iter().any(|(f, _)| f == n)).collect();
+    assert!(extra.is_empty(), "{}: files no program has (UKL_RS_WRITE=1 removes them): {extra:?}", dir.display());
+}

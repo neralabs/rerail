@@ -239,6 +239,42 @@ fn every_chain_of_links_is_at_most_seven() {
     assert_eq!(longest, 7, "the documents hold a chain of the most links");
 }
 
+/// rerail-ukl-vec's Rust of `exits_lanes` at 8 and 32 lanes: the scalar answers, on values found at each place of
+/// the table and not at all, whose varints are one byte to six, multiples of 3 and not, and keys whose count is
+/// there, taken to 0, or absent; at groups that end in part of a chunk, and of one thread.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn the_kernels_rust_exits_is_the_scalar_one() {
+    let mut r = 0x2545_F491u32;
+    let mut next = move || {
+        r ^= r << 13;
+        r ^= r >> 17;
+        r ^= r << 5;
+        r
+    };
+    let table: Vec<u32> = vec![5, 0, 977, 3, 0xFFFF_FFFF, 12, 7, 130];
+    let m = table.len();
+    let inputs: Vec<Vec<u32>> = vec![
+        vec![],
+        vec![0],
+        (0..37).collect(),
+        (0..64).map(|i| table[i % m]).collect(),
+        (0..100).map(|i| if i % 4 == 0 { 0 } else { 1 << (i % 32) }).collect(),
+        (0..333).map(|_| next()).collect(),
+    ];
+    for input in &inputs {
+        // Each group's pairs (those of its index): the keys in an order of its own, its key never first, some counts 0.
+        let pairs: Vec<u32> = (0..input.len()).flat_map(|i| (0..m).flat_map(move |k| [((k + i) % m) as u32, ((k * 3 + i) % 4) as u32])).collect();
+        for block in [1, 8, 20, 32, 36, 256] {
+            let want = crate::scalar::exits(input, &table, &pairs, block);
+            for (w, k) in [(8, crate::exits_lanes_w8::exits_lanes_w8 as crate::Kernel), (32, crate::exits_lanes_w32::exits_lanes_w32)] {
+                let got = unsafe { crate::exits_run(k, input, &table, &pairs, block) };
+                assert_eq!(got, want, "{} values, groups of {block}, {w} lanes", input.len());
+            }
+        }
+    }
+}
+
 /// rerail-ukl-vec's Rust of `wide_lanes` at 8 lanes (64-bit lanes as their halves): the scalar answers, on values
 /// that carry and borrow between the halves, of each sign, equal in either half, zero, and shifted by every count
 /// that ends below, at and past 32; at groups that end in part of a chunk.

@@ -99,3 +99,44 @@ pub fn wide(a: &[u64], b: &[u64], c: &[u32], k: u64, i: usize) -> [u64; crate::W
         { let v = (k & 7) as usize + 1; window(a, i * v) & if v == 8 { u64::MAX } else { (1u64 << (8 * v)) - 1 } },
     ]
 }
+
+/// `exits_lanes` (`kernels/exits.uglykl`) one thread at a time, in groups of `block`: what it leaves.
+pub fn exits(input: &[u32], table: &[u32], pairs: &[u32], block: u32) -> crate::Exits {
+    let (n, m) = (input.len(), table.len());
+    let mut r = crate::Exits { out: vec![0u32; 4 * n], bytes: vec![0u8; 16 * n], pairs: pairs.to_vec() };
+    let varint = |b: &mut [u8], mut v: u64| {
+        let mut at = 0;
+        while v >= 0x80 {
+            b[at] = (v as u8) | 0x80;
+            v >>= 7;
+            at += 1;
+        }
+        b[at] = v as u8;
+        at as u32 + 1
+    };
+    for (i, &x) in input.iter().enumerate() {
+        r.out[4 * i] = table.iter().position(|&t| t == x).map_or(u32::MAX, |k| k as u32);
+        let len = varint(&mut r.bytes[16 * i..16 * i + 10], u64::from(x) * 977);
+        r.out[4 * i + 1] = len * 100 + len;
+        let (want, at, end) = if x.is_multiple_of(3) { (0, 0, 0) } else { (1, x, x.wrapping_add(5)) };
+        r.out[4 * i + 2] = want + 2u32.wrapping_mul(end.wrapping_sub(at)) + 64u32.wrapping_mul(x);
+        let lead = i % block as usize == 0;
+        let mut taken = -2i32;
+        if lead {
+            r.bytes[16 * i + 10] = 7;
+            r.bytes[16 * i + 11] = x as u8;
+            let g = i / block as usize;
+            let key = ((5 * g + 3) % m) as u32;
+            let p = &mut r.pairs[2 * m * g..2 * m * (g + 1)];
+            taken = -1;
+            if let Some(k) = (0..m).find(|&k| p[2 * k] == key)
+                && p[2 * k + 1] != 0
+            {
+                p[2 * k + 1] -= 1;
+                taken = p[2 * k + 1] as i32;
+            }
+        }
+        r.out[4 * i + 3] = (taken as u32).wrapping_add(4);
+    }
+    r
+}

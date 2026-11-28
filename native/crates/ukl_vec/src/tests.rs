@@ -1424,6 +1424,28 @@ fn mix_rust() -> String {
     super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()))
 }
 
+fn exits_rust() -> String {
+    let text = include_str!("../../ukl_aot/kernels/exits.uglykl");
+    let src = super::source("/<kernels>/exits.uglykl", text, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("exits_lanes").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()))
+}
+
+/// `exits.uglykl` (rerail-ukl-aot's test kernel of the exits and stores the delta programs' Rust once had wrong) as
+/// Rust at 8 lanes, checked in as `mix` is: its answers are the scalar ones there.
+#[test]
+fn the_exits_kernels_rust_is_the_checked_in_one() {
+    let rust = exits_rust();
+    let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_aot/src/exits_lanes_w8.rs");
+    if std::env::var_os("UKL_RS_WRITE").is_some() {
+        std::fs::write(at, &rust).unwrap();
+    }
+    let kept = std::fs::read_to_string(at).unwrap_or_default();
+    assert!(kept == rust, "{at} is not the kernel's Rust (UKL_RS_WRITE=1 writes it):\n{rust}");
+}
+
 /// `wide.uglykl` (rerail-ukl-aot's test kernel of 64-bit lanes) as Rust at 8 lanes, checked in as `mix` is: its
 /// answers are the scalar ones there.
 #[test]
@@ -1709,6 +1731,7 @@ fn the_kernels_rust_at_32_lanes_is_the_checked_in_one() {
         ("nearest_jump", super::source("/<kernels>/nearest.uglykl", include_str!("../../device_metal/src/code_rule_dsl/transducer/packed/nearest.uglykl"), &[]).unwrap()),
         ("mix_lanes", super::source("/<kernels>/mix.uglykl", include_str!("../../ukl_aot/kernels/mix.uglykl"), &[]).unwrap()),
         ("wide_lanes", super::source("/<kernels>/wide.uglykl", include_str!("../../ukl_aot/kernels/wide.uglykl"), &[]).unwrap()),
+        ("exits_lanes", super::source("/<kernels>/exits.uglykl", include_str!("../../ukl_aot/kernels/exits.uglykl"), &[]).unwrap()),
     ];
     for kernel in ["parent_group", "parent_back", "parent_step", "parent_link"] {
         sources.push((kernel, super::source("/<kernels>/f16_parent.uglykl", include_str!("../../ukl_aot/kernels/f16_parent.uglykl"), &[]).unwrap()));
@@ -1745,4 +1768,86 @@ fn arrays_of_one_name_in_sibling_blocks_are_each_their_own() {
         })
         .collect();
     assert_eq!(out, want);
+}
+
+/// Every kernel of each source in the directory `RERAIL_UKL_VEC_RS` names (the device's libraries, written by
+/// `rerail-gpu`'s `vec::library` with `RERAIL_UKL_VEC_SOURCES`) is Rust of a group of one SIMD group (`rs::kernel_group`):
+/// the delta operations' kernels, which the CPU device runs as that Rust.
+#[test]
+fn the_written_sources_are_rust() {
+    let Ok(dir) = std::env::var("RERAIL_UKL_VEC_RS") else { return };
+    let mut failed = Vec::new();
+    let mut paths: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "uglykl")).collect();
+    paths.sort();
+    let (mut kernels, mut ok, mut bytes) = (0, 0, 0);
+    for path in paths {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let name = format!("/<kernels>/{}", path.file_name().unwrap().to_string_lossy());
+        let p = match super::program(&super::preprocess().file(&name, text.as_str()), &name) {
+            Ok(p) => p,
+            Err(e) => {
+                failed.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        for (k, f) in p.funcs.iter().enumerate().filter(|(_, f)| f.kernel) {
+            kernels += 1;
+            let only = std::env::var("RERAIL_UKL_VEC_ONLY").ok();
+            if only.as_ref().is_some_and(|o| *o != f.name) {
+                kernels -= 1;
+                continue;
+            }
+            let r = super::vector::vectorize(&p, k as u32).map_err(|e| e.0).and_then(|vk| {
+                super::rs::kernel_group(&p, &vk).map_err(|e| {
+                    // The kernel named alone: its vector tape's listing beside the sources, to read the refused node.
+                    if only.is_some() {
+                        std::fs::write(format!("{dir}/{}.listing", f.name), super::k::View::new(&vk.tape).listing()).unwrap();
+                    }
+                    e.0
+                })
+            });
+            match r {
+                Ok(rust) => {
+                    ok += 1;
+                    bytes += rust.len();
+                    // `RERAIL_UKL_VEC_RS_OUT`: each kernel's Rust there, as a module of its own, to compile.
+                    if let Ok(out) = std::env::var("RERAIL_UKL_VEC_RS_OUT") {
+                        let stem = path.file_name().unwrap().to_string_lossy().split('.').next().unwrap().to_string();
+                        std::fs::write(format!("{out}/{stem}__{}.rs", f.name), rust).unwrap();
+                    }
+                }
+                Err(e) => failed.push(format!("{} {}: {e}", path.file_name().unwrap().to_string_lossy(), f.name)),
+            }
+        }
+    }
+    eprintln!("{ok} of {kernels} kernels are Rust, {bytes} bytes of it");
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Kernel `body`'s Rust (`out` and `lid` its parameters) for groups of one SIMD group.
+fn group_rust(prelude: &str, body: &str) -> Result<String, String> {
+    let text = format!(
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\n{prelude}\nDEFINE_KERNEL2(rule, t_rule,\n               RWBUFFER, uint32_t, out, \"[64]\",\n               LID0,     uint32_t, lid, )\n{{\n{body}\n}}\n"
+    );
+    let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("t_rule").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    super::rs::kernel_group(&p, &k).map_err(|e| format!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()))
+}
+
+/// A function's results through its pointer parameters (a structure, one value, a structure's field), written where
+/// the caller's variables are: each is Rust of one SIMD group.
+#[test]
+fn results_through_pointer_parameters_are_rust_of_a_group() {
+    let probes = [
+        ("struct through a pointer", "typedef struct R2 { UKL_GLOBAL uint32_t* p; uint32_t n; } R2;\ntypedef struct W2 { R2 r; int64_t d; } W2;\nUKL_INLINE R2 mk(UKL_GLOBAL uint32_t* p, uint32_t n) { R2 r = {p, n}; return r; }\nUKL_INLINE uint32_t item(UKL_GLOBAL uint32_t* out, uint32_t i, UKL_PRIVATE W2* w, UKL_PRIVATE uint32_t* k) { *k = i * 2u; w->r = mk(out, i); w->d = i; return i + 1u; }\n", "    W2 w;\n    uint32_t k;\n    uint32_t c = item(out, lid, &w, &k);\n    out[lid] = c + k + w.r.n + (uint32_t)w.d;"),
+        ("scalar through a pointer", "UKL_INLINE uint32_t item(uint32_t i, UKL_PRIVATE uint32_t* k) { *k = i * 2u; return i + 1u; }\n", "    uint32_t k;\n    uint32_t c = item(lid, &k);\n    out[lid] = c + k;"),
+        ("struct field through a pointer", "typedef struct W3 { uint32_t a; int64_t d; } W3;\nUKL_INLINE void item(uint32_t i, UKL_PRIVATE W3* w) { w->a = i; w->d = i * 3u; }\n", "    W3 w;\n    item(lid, &w);\n    out[lid] = w.a + (uint32_t)w.d;"),
+    ];
+    for (name, pre, body) in probes {
+        if let Err(e) = group_rust(pre, body) {
+            panic!("{name}: {e}");
+        }
+    }
 }

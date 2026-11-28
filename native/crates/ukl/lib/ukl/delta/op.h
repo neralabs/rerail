@@ -29,8 +29,11 @@ typedef CLIF_BLOCK_SPACE const uint8_t* CBlk;
 #define DELTA_FAULT_AT (3u * MAX_SLOTS)
 #define DELTA_OVER_AT (3u * MAX_SLOTS + 1u)
 // A threadgroup's threads, where a phase's item is a threadgroup's (`Unit::Threadgroup`), and its words of group
-// memory beside `ukl/group.h`'s scratch.
+// memory beside `ukl/group.h`'s scratch. A program may define the threads first: the CPU's are one SIMD group (32),
+// the groups its Rust runs (`rerail-delta-device`).
+#ifndef DELTA_TG
 #define DELTA_TG 64u
+#endif
 #define DELTA_SHARED 1024u
 
 #define DELTA_ARGS(name, ...)                                                                                       \

@@ -325,19 +325,26 @@ UKL_INLINE uint32_t parts_rel(CBlk out) { return (uint32_t)U64(out, LAYER_PARTS_
 UKL_INLINE uint32_t gone_rel(CBlk out) { return (uint32_t)U64(out, LAYER_GONE_AT); }
 
 // `place`, a chunk a threadgroup: each row out's item, sign and rows added before it, at its place (the chunk's rows
-// out before it and the group's scan); each row added's values at its own.
+// out before it and the group's scan); each row added's values at its own. The chunk in rounds of the group's threads:
+// one where they are as many as its rows (a GPU's 64), two on the CPU's 32.
 UKL_INLINE void phase_place(Src s, Work w, Blk out, uint32_t k, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS) {
-    uint32_t i = k * DELTA_CHUNK + lid;
-    int32_t v = i < s.n ? I32(w.b, w.seg + 4u * i) : 0;
-    UklScan o = ukl_tg_exclusive_sum(v != 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
-    UklScan a = ukl_tg_exclusive_sum(v > 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
-    if (v == 0) return;
-    uint32_t at = W(w, cc, k) + o.exclusive, added = W(w, ac, k) + a.exclusive, item = U32(w.b, delta_sort_from(w.b, W_SORT, w.pa, w.pb) + 4u * i);
-    W(w, net, at) = item;
-    W(w, sgn, at) = v > 0 ? 1u : 0xFFFFFFFFu;
-    W(w, ab, at) = added;
-    if (v > 0)
-        for (uint32_t c = 0u, n = src_arity(s); c < n; c++) rel_put(out, rows_rel(out), added, c, src_get(s, item, c));
+    uint32_t outs = W(w, cc, k), adds = W(w, ac, k);
+    for (uint32_t base = 0u; base < DELTA_CHUNK; base += lsz) {
+        uint32_t i = k * DELTA_CHUNK + base + lid;
+        int32_t v = base + lid < DELTA_CHUNK && i < s.n ? I32(w.b, w.seg + 4u * i) : 0;
+        UklScan o = ukl_tg_exclusive_sum(v != 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
+        UklScan a = ukl_tg_exclusive_sum(v > 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
+        if (v != 0) {
+            uint32_t at = outs + o.exclusive, added = adds + a.exclusive, item = U32(w.b, delta_sort_from(w.b, W_SORT, w.pa, w.pb) + 4u * i);
+            W(w, net, at) = item;
+            W(w, sgn, at) = v > 0 ? 1u : 0xFFFFFFFFu;
+            W(w, ab, at) = added;
+            if (v > 0)
+                for (uint32_t c = 0u, n = src_arity(s); c < n; c++) rel_put(out, rows_rel(out), added, c, src_get(s, item, c));
+        }
+        outs += o.total;
+        adds += a.total;
+    }
 }
 // Whether layer `l`'s row `id` is item `i`, in every column.
 UKL_INLINE bool row_is(Src s, Layer l, uint32_t id, uint32_t i) {
@@ -441,17 +448,23 @@ UKL_INLINE void phase_pscan(Work w, Blk out, uint32_t lid, uint32_t lsz, UKL_LOC
 }
 
 // `digests`, a chunk of rows out a threadgroup: each row out's digest (taken for a row gone), summed over the rows out
-// of its chunk before it; the chunk's sum.
+// of its chunk before it; the chunk's sum. The chunk in rounds of the group's threads, as `place`'s.
 UKL_INLINE void phase_digests(Src s, Work w, Sw x, uint32_t k, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* sh __UKL_PARAMS) {
-    uint32_t o = k * DELTA_CHUNK + lid, n = n_out(w);
-    uint64_t d = 0u;
-    if (o < n) {
-        d = item_digest(s, W(w, net, o));
-        d = W(w, sgn, o) == 1u ? d : 0u - d;
+    uint32_t n = n_out(w);
+    uint64_t run = 0u;
+    for (uint32_t base = 0u; base < DELTA_CHUNK; base += lsz) {
+        uint32_t o = k * DELTA_CHUNK + base + lid;
+        bool in = base + lid < DELTA_CHUNK && o < n;
+        uint64_t d = 0u;
+        if (in) {
+            d = item_digest(s, W(w, net, o));
+            d = W(w, sgn, o) == 1u ? d : 0u - d;
+        }
+        UklScan64 r = ukl_tg_exclusive_sum_u64(d, lid, lsz, sh __UKL_ARGS);
+        if (in) U64(x.b, x.dg + 8u * o) = run + r.exclusive;
+        run += r.total;
     }
-    UklScan64 r = ukl_tg_exclusive_sum_u64(d, lid, lsz, sh __UKL_ARGS);
-    if (o < n) U64(x.b, x.dg + 8u * o) = r.exclusive;
-    if (lid == 0u) U64(x.b, x.ds + 8u * k) = r.total;
+    if (lid == 0u) U64(x.b, x.ds + 8u * k) = run;
 }
 
 // `dscan` (one threadgroup): the chunks' sums scanned, the total after them and into the work.
@@ -787,10 +800,14 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
     DELTA_GROUPS(op##_count) {                                                                                      \
         DELTA_GROUP_ITEM(k);                                                                                        \
         TR;                                                                                                         \
-        uint32_t j = k * DELTA_CHUNK + lid;                                                                         \
-        int32_t v = j < s.n ? I32(w.b, w.seg + 4u * j) : 0;                                                         \
-        uint32_t nz = ukl_tg_sum(v != 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);                                   \
-        uint32_t pos = ukl_tg_sum(v > 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);                                   \
+        /* the chunk in rounds of the group's threads, as `place`'s */                                             \
+        uint32_t nz = 0u, pos = 0u;                                                                                 \
+        for (uint32_t base = 0u; base < DELTA_CHUNK; base += lsz) {                                                 \
+            uint32_t j = k * DELTA_CHUNK + base + lid;                                                              \
+            int32_t v = base + lid < DELTA_CHUNK && j < s.n ? I32(w.b, w.seg + 4u * j) : 0;                         \
+            nz += ukl_tg_sum(v != 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);                                       \
+            pos += ukl_tg_sum(v > 0 ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);                                       \
+        }                                                                                                           \
         if (lid == 0u) { W(w, cc, k) = nz; W(w, ac, k) = pos; }                                                     \
     }                                                                                                               \
     /* the counts scanned (one group), then the layer opened and its indexes' entries (one thread) */               \
