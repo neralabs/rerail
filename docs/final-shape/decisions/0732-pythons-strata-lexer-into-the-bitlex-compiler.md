@@ -1,0 +1,77 @@
+# 0732: Python's lexer of strata into the Bitlex compiler
+
+Status: building (the user, 2026-11-28: "make a list of all the changes in items 93 to 128, then make EACH AND
+EVERY ONE happen in the compiler. NEVER EDIT GENERATED CODE EVER AGAIN"). Follows 0698 (items 93 to 128) and
+0715 (the passes from the middle).
+
+## Intro
+
+0698's items 93 to 128 built Python's lexer of strata by hand, in `rerail-python-lean`'s `strata` (`strata.rs`,
+`strata/middle.rs`, `strata/starts.rs`: 5868 lines without their tests). That was item 93's spike, a reference to
+compare with the lean lexer. From item 95 on it was grown and tuned by hand instead of the changes being made
+where Python's lexer comes from: the Bitlex compiler (`rerail_bitlex::bitlex_lex_rust`), which writes
+`rerail-python-aot`'s `tier1.rs` from `python.bitlex`.
+
+The compiler's passes from the middle are 0715's: a chunk's summary runs its lanes one after another
+(`lanes_from`, `chunk_ends`), pass 3 is a look-back (`entries_waits`), pass 2 lexes each chunk from its entry
+(`lex_chunked`). None of the strata design is in the generator: no stratum made by masks for a whole block, no
+superposed pass 1, no machine composed by Kogge–Stone, no depth by prefix sums, no walk by masks.
+
+## The decision
+
+Every change of items 93 to 128 is made in the compiler, so that the tier 1 it writes for `python.bitlex` has it.
+The hand-written strata stay only as the reference the generated code is compared with, for its records and for
+its code's shape and size, until the generated tier 1 has each item; then they are removed. No generated file is
+edited by hand: each change is in the generator, and the file is written again from it (`RERAIL_BLESS=1`).
+
+## The list
+
+Each item's changes, and where the compiler stands. "Absent" was checked in `bitlex_lex_rust` and the generated
+`tier1.rs`; "to check" is not yet read there.
+
+| Item | The change | In the compiler |
+|---|---|---|
+| 93 | The lexer as strata made by bit operations, the regions' openers and terminators included; a nested f-string refused; the bracket depth's bound (31) a refusal | Absent: tier 1 is one token loop over stage 1's masks |
+| 94 | The bracket depth clamped at 0, one bit (`depth0`) a byte; `\N{…}` in an f-string refused; a string's prefix read at its quote; the walk reads a run of tokens from one mask of starts; the line end's look taken once | To check |
+| 95 | The depth as a prefix sum in SIMD registers with a prefix minimum for the clamp; escaped braces by the odd-run trick (`lbu`); a string's prefix by masks (`leading_zeros` below the quote); region variant A (an outer block loop, each opener the lowest live bit, its closer one mask search) and variant B (triples and one-line strings by bit-sliced three-state machines composed by Kogge–Stone, comments by an addition carry chain, the prefix XOR shortcut where no quote of one kind lies in the other's strings, each layer's guess checked by masks, A where B's check fails); the walk reads a string to stratum 2's closer (`send`) | Absent (no Kogge–Stone, no prefix-sum depth) |
+| 96 | A run's tokens from its start bits one by one (`starts &= starts - 1`); a name's keyword by a perfect hash of its first 8 bytes; stratum 1's classes by simdjson's nibble tables, a union of classes one bit test | To check (the generator has nibble classes of its own) |
+| 97 | From the middle: stratum 2 is variant B's, its carries a few bits; what crosses a chunk's start (`Entry`: stratum 1's three escape bits, B's carries and the depth, the walk's state); each stratum run over a range of blocks from its carries | Partly: 0715's `Entry` and pass 2 for its token loop; no strata carries |
+| 98 | Stratum 1's carries read from the bytes below a block (`s1_at`); B's carries as 144 lanes; the depth a clamped counter whose runs compose (`Depth::then`); a chunk's summary each lane's exit and depth run | Absent |
+| 99 | The walk from the middle: its place in a chunk; its summary a lane for each of `open` and `header`'s 3 states, the indents a symbolic stack (`Sym`: the levels opened, a filter `t`, the reads of the entry's top); two summaries composed; each chunk's exit checked against the next chunk's entry | Absent (0715's lanes have no indents) |
+| 100 | Pass 1 superposed for strata 2 and 3: a block's map over the 144 lanes made layer by layer (the triples' machine once and run from its 3 states, the strings' for each of the triples' 12, the comments' for each of the strings' 36); B's checks as masks, a failed lane `WRONG`; the depth's run by masks (`Depth::of_masks`); the prefixes' refusal one addition a lane (`pfx`, made in stratum 1); the block loop the only loop, the lanes unrolled, a zero block below the text's start, the maps composed by gathers (`then_block`) | Absent (0715's pass 1 runs lane by lane) |
+| 101 | Stratum 1 tests nothing per block (each class a compare in every block); the last block not copied (one 64-byte load from the lesser of its start and the text's last 64 bytes, shifted); a text under 64 bytes padded, chosen once a call; carries kept by a select, blocks written by one `extend`; pass 3's composition is `then_block`, the depth's application a select | To check |
+| 102 | The walk's token starts in code by masks: operators' longest match from masks of the byte and the two after, the walk's choice by a three-state machine composed by Kogge–Stone; numbers as runs by carry additions (digits, underscores, fraction, exponent and sign, suffix, bases 16, 8, 2), made twice for a signed exponent; names the other word runs' starts; the walk's quirks (a number's rest in a word run); the rare cases waiting for the chunk before | Absent |
+| 103 | The token starts in strings by masks: a string's start, its interior, its kinds from the prefix filled through it, its escapes (lengths as `escape_at`'s from masks), a format string's brace pairs by the odd-run trick, its text runs, its end; the carry from a block to the next; the rare cases | Absent |
+| 104 | The starts in interpolations by masks: each one's end by a prefix sum of the brackets, the format spec and the conversion; five rounds unrolled; the tokens inside by the code's starts (`starts_in`); the carry; the rare cases | Absent |
+| 105 | The extras by masks: each comment's `#` (`cstart`); each backslash in code one extra unless the next line starts a string's prefix and quote; the rare cases | Absent |
+| 106 | The walk's loop tops by masks (a run's end, a string's, a comment's at `cend`, a continuation's); a chunk's place its first top, or the chunk after's | Absent |
+| 107 | The walk's summary by masks: a chunk's tokens and extras the popcounts of their starts in its range; its layout from its events (a top whose next byte past blanks ends a line): in brackets or not, the next line's width and its first comment's by popcounts, a quote next; each lane's levels, `t`, phantoms, reads, `open`, `header` in fixed arrays; the dedent check's last two records; the lanes not known | Absent |
+| 108 | `lex_middle` takes the walk's pass 1 by masks; a chunk masks do not know waits for the one before | Absent |
+| 109 | The walk's pass 1 one block function with no branch, every lane at once; the layout's events in steps of selections; the dedent check's kinds carried as codes; the text read by one load (a text under 64 bytes byte by byte, an instance each); the block below chosen by the loop over blocks; x86-64 at `x86-64-v3` | Absent |
+| 110 | The walk's pass 3 in fixed-size lanes with no branch (`WLane`, `then_walk`); x86-64's cmov converter off for memory operands | Absent |
+| 111 | Why a lane is not known as bits (`WHY_*`); the next line past the window read from the chunks after (`Far`, `far_block`), filled from the right; two fixes (the mask below an event's content, a comment from below the window) | Absent |
+| 112 | Rare starts by cause; a run's name start known whatever is below the window; a string in an interpolation's code read by its quotes (`iq`, `idq`) | Absent |
+| 113 | Measuring: `lex_middle_to` stopped after a pass (`Stage`), the counts of lanes, waits and chunks lexed again (`MiddleCounts`) | Absent |
+| 114 | The strata's pass 1 shares its lanes' depths: 72 codes, a few sets of brackets each block, chosen by selections (`Sets`, `REPS` = 6), a depth a set; more sets read by `block_map_each`, the loop over blocks' choice | Absent |
+| 115 | The sets chosen by compares in vectors (nine `u64x8`); the strings' machine once for each of the triples' 3 states, composed from byte 2 on (`run_from_2`) | Absent |
+| 116 | A chunk's later blocks read on tracks, one for each state its lanes are in (`TRACKS` = 3, `block_map_tracks`); more states read from every lane, chosen once a chunk | Absent |
+| 117 | The layout's steps split: a few in the block function, the rest in `walk_more` where events are left (as item 127 has it now) | Absent |
+| 118 | The walk's pass 3 by look-back in waves of `IN_FLIGHT` (32), a chunk waiting where its entry is not known (`walk_after_by_sym`, else lexed again) | 0715's look-back for its lanes (`entries_waits`); not for the walk's indents |
+| 119 | The interpolations' rounds only where a block may hold one (`interp_may`, an instance each); the byte classes once a block, the shifted ones from the block's and the next's masks (`Bytes::from`, `SBytes::from`) | Absent |
+| 120 | The byte classes carried from block to block (`ClsCarry`: the next block's classified alone); the layout's folds kept scalar (vector compares measured, no gain) | Absent |
+| 121 | One read of the entry kept a layout step (`line` and `in_brackets` return theirs, `cond` once a step) | Absent |
+| 122 | The operators' machine scanned a block at a time from each of its 3 states (`ks3_64`), the window's scan from the block below's carried scan and a selection (`ops_window`, `Ops`) | Absent |
+| 123 | Two layout lanes stepped, the third made from the first (`Lanes`: `pending`, `more`) | Absent |
+| 124 | The strata's masks made once for the text (`text_masks`: each chunk's blocks from its entries, stratum 2's prefix write into the block below held, each chunk's carries checked against the next's entries), read by every pass of the walk | Absent |
+| 125 | The strata's pass 3 by look-back in waves of `IN_FLIGHT`, one composition a chunk in place (`apply_strata`) | Absent (0715's look-back is over its own summaries) |
+| 126 | A token's 8 bytes by one load for its kind (`bytes8`); a block's reads by value (by reference measured slower) | Absent |
+| 127 | The layout one event a step: a block's first in `walk_block`, each next a call of `walk_more` while events are left, to `EVENTS` | Absent |
+| 128 | The strings' classes from stratum 1's masks (quotes, line ends, braces), a union of classes one mask | Absent |
+
+## The order
+
+The generator builds each stratum, then the passes over them, in the items' order of dependence: stratum 1's
+classes (96, 101, 128), the regions (95, 97) and the depth (95, 98), then the walk's starts (102 to 106, 112, 119,
+120, 122, 126), its layout (107, 109, 117, 121, 123, 127), and the passes (98 to 100, 108, 110, 111, 113 to 116, 118,
+124, 125). Each is checked against the hand-written reference: the generated tier 1's records against the serial
+lexer's on the test texts and the 1644-file corpus, and its code against the reference's, part by part.
