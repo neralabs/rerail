@@ -398,12 +398,12 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
         let k_t80 = ((cur[8] | 0u64) | cur[9]);
         let k_t94 = (cur[8] | cur[9]);
         let k_m_dot = cur[2];
-        let k_m_hash = cur[10];
-        let k_m_rbrace = cur[11];
-        let k_t89 = (cur[12] | cur[0]);
-        let k_m_ws = cur[13];
-        let k_t72_a = cur[14];
-        let k_t76 = (cur[14] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
+        let k_m_rbrace = cur[10];
+        let k_t89 = (cur[11] | cur[0]);
+        let k_m_ws = cur[12];
+        let k_t72_a = cur[13];
+        let k_t76 = (cur[13] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
+        let k_m_hash = cur[14];
         let mut firsts = !k_m_ws & (!0u64 << at.saturating_sub(base));
         while firsts != 0 {
         let s = base + firsts.trailing_zeros() as usize;
@@ -422,6 +422,10 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
             acc_0 = true;
             rec_0 = true;
         }
+        // At an interpolation's end (an interpolation's `=`).
+        let rd_end_bad = |s: usize| ((((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2)))))));
+        // At an interpolation's end (an empty interpolation; a comment in an interpolation).
+        let rd_code_bad = |s: usize| (s == rd_open + 1) || (rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some());
         // A template open at its level 0 (the lean lexer's `interpolation`, at its count 0): its `rbrace`, its spec, its conversion are the string reader's.
         let rd_pick = if rd_on && rd_level == 0 {
             if ((src[s] == b'}')) {
@@ -695,18 +699,13 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                         more = 0;
                         // Its `}`, then the string's text as the template's string reads it.
                         let (qi, fl, seg, o1) = (rd_q, rd_fl, s, s + 1);
-                        if (((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2)))))) {
+                        if rd_end_bad(s) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
                         }
-                        if s == rd_open + 1 {
-                            // an empty interpolation
-                            refused = true;
-                            break 'tokens;
-                        }
-                        if rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some() {
-                            // a comment in an interpolation
+                        if rd_code_bad(s) {
+                            // an empty interpolation; a comment in an interpolation
                             refused = true;
                             break 'tokens;
                         }
@@ -749,18 +748,13 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                     // `spec_text`: `colon`, a format spec, at its template's level 0
                     let l = {
                         more = 0;
-                        if (((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2)))))) {
+                        if rd_end_bad(s) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
                         }
-                        if s == rd_open + 1 {
-                            // an empty interpolation
-                            refused = true;
-                            break 'tokens;
-                        }
-                        if rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some() {
-                            // a comment in an interpolation
+                        if rd_code_bad(s) {
+                            // an empty interpolation; a comment in an interpolation
                             refused = true;
                             break 'tokens;
                         }
@@ -791,7 +785,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                     // `type_conversion`: a conversion, at its template's level 0
                     let l = {
                         more = 0;
-                        if (((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2)))))) {
+                        if rd_end_bad(s) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
@@ -1355,21 +1349,6 @@ unsafe fn w_t1(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     (unsafe { cls_sq(src, n, p) } | unsafe { cls_dq(src, n, p) })
 }
 
-/// Class `hash`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_hash(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0x23);
-    padded(b, q, p)
-}
-
-/// `m_hash`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn w_m_hash(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
-    unsafe { cls_hash(src, n, p) }
-}
-
 /// Class `rbrace`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
 unsafe fn cls_rbrace(src: &[u8], n: usize, p: isize) -> u64 {
@@ -1443,6 +1422,21 @@ unsafe fn l_t72_a(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u
 #[allow(unused_variables)]
 unsafe fn l_t76(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
     ((live & unsafe { cls_tab_ff(src, n, p) }) & (!(!0u64 & valid(n, (p - 1))) & valid(n, p)))
+}
+
+/// Class `hash`'s bits in the 64 bytes from `p`: none past the file or before it.
+#[inline(always)]
+unsafe fn cls_hash(src: &[u8], n: usize, p: isize) -> u64 {
+    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
+    let b = s::eq_mask(v, 0x23);
+    padded(b, q, p)
+}
+
+/// `m_hash`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+#[inline(always)]
+#[allow(unused_variables)]
+unsafe fn w_m_hash(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+    unsafe { cls_hash(src, n, p) }
 }
 
 /// `m_hash`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
@@ -1523,7 +1517,7 @@ unsafe fn l_t91(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64
     ((live & (!unsafe { cls_bslash(src, n, p) } & valid(n, p))) & (!{ let a = escaped_step(unsafe { cls_bslash(src, n, p) }, esc); if a == 0 { 0 } else { a & ((unsafe { cls_quote(src, n, p) } | unsafe { cls_bslash(src, n, p) }) | unsafe { cls_lf(src, n, p) }) } } & valid(n, p)))
 }
 
-/// The classes the block's words read (`lf`, `word`, `dot`, `sign`, `exp_l`, `digit`, `pfx`, `quote`, `opens`, `closes`, `hash`, `rbrace`, `lbrace`, `ws`, `tab_ff`), each's bits in the block at `base`, a byte of the file: one load, and one
+/// The classes the block's words read (`lf`, `word`, `dot`, `sign`, `exp_l`, `digit`, `pfx`, `quote`, `opens`, `closes`, `rbrace`, `lbrace`, `ws`, `tab_ff`, `hash`), each's bits in the block at `base`, a byte of the file: one load, and one
 /// classify a pair of nibble tables, as the lean lexer's `Window`. None past the file.
 #[inline(always)]
 unsafe fn block_classes(src: &[u8], n: usize, base: usize) -> [u64; 15] {
@@ -1536,7 +1530,7 @@ unsafe fn block_classes(src: &[u8], n: usize, base: usize) -> [u64; 15] {
         let c1 = s::classify(v, &LO_1, &HI_1);
         let c2 = s::classify(v, &LO_2, &HI_2);
         let c4 = s::classify(v, &LO_4, &HI_4);
-        [s::eq_mask(v, 0x0a) & lv, s::to_bitmask(s::test(c0, s::splat(0x78))) & lv, s::eq_mask(v, 0x2e) & lv, s::to_bitmask(s::test(c2, s::splat(0x80))) & lv, s::to_bitmask(s::test(c4, s::splat(0x08))) & lv, s::to_bitmask(s::test(c0, s::splat(0x08))) & lv, s::to_bitmask(s::test(c1, s::splat(0xc0))) & lv, s::to_bitmask(s::test(c0, s::splat(0x80))) & lv, s::to_bitmask(s::test(c1, s::splat(0x03))) & lv, s::to_bitmask(s::test(c1, s::splat(0x0c))) & lv, s::eq_mask(v, 0x23) & lv, s::eq_mask(v, 0x7d) & lv, s::eq_mask(v, 0x7b) & lv, s::to_bitmask(s::test(c0, s::splat(0x06))) & lv, s::to_bitmask(s::test(c1, s::splat(0x20))) & lv]
+        [s::eq_mask(v, 0x0a) & lv, s::to_bitmask(s::test(c0, s::splat(0x78))) & lv, s::eq_mask(v, 0x2e) & lv, s::to_bitmask(s::test(c2, s::splat(0x80))) & lv, s::to_bitmask(s::test(c4, s::splat(0x08))) & lv, s::to_bitmask(s::test(c0, s::splat(0x08))) & lv, s::to_bitmask(s::test(c1, s::splat(0xc0))) & lv, s::to_bitmask(s::test(c0, s::splat(0x80))) & lv, s::to_bitmask(s::test(c1, s::splat(0x03))) & lv, s::to_bitmask(s::test(c1, s::splat(0x0c))) & lv, s::eq_mask(v, 0x7d) & lv, s::eq_mask(v, 0x7b) & lv, s::to_bitmask(s::test(c0, s::splat(0x06))) & lv, s::to_bitmask(s::test(c1, s::splat(0x20))) & lv, s::eq_mask(v, 0x23) & lv]
     }
 }
 
@@ -1951,7 +1945,7 @@ unsafe fn w_m_ws(src: &[u8], n: usize, p: isize, _esc: &mut u64) -> u64 {
         return 0;
     }
     let base = p as usize & !63;
-    (unsafe { block_classes(src, n, base) })[13] >> (p as usize - base)
+    (unsafe { block_classes(src, n, base) })[12] >> (p as usize - base)
 }
 
 /// An interpolation's kind of string: its level's kind (251: none, a string no interpolation is in).
@@ -2297,12 +2291,12 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
         let k_t80 = ((cur[8] | 0u64) | cur[9]);
         let k_t94 = (cur[8] | cur[9]);
         let k_m_dot = cur[2];
-        let k_m_hash = cur[10];
-        let k_m_rbrace = cur[11];
-        let k_t89 = (cur[12] | cur[0]);
-        let k_m_ws = cur[13];
-        let k_t72_a = cur[14];
-        let k_t76 = (cur[14] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
+        let k_m_rbrace = cur[10];
+        let k_t89 = (cur[11] | cur[0]);
+        let k_m_ws = cur[12];
+        let k_t72_a = cur[13];
+        let k_t76 = (cur[13] & (!(!0u64 & valid(n, base as isize - 1)) & lv));
+        let k_m_hash = cur[14];
         let mut firsts = !k_m_ws & (!0u64 << at.saturating_sub(base));
         while firsts != 0 || force.is_some() {
         let s = match force {
@@ -2328,6 +2322,11 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
             acc_0 = true;
             rec_0 = true;
         }
+        // At an interpolation's end (an interpolation's `=`).
+        let rd_end_bad = |s: usize| ((((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2)))))));
+        // At an interpolation's end (an empty interpolation; a comment in an interpolation).
+        rd_code_read(reads);
+        let rd_code_bad = |s: usize| (s == rd_open + 1) || (rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some());
         // A template open at its level 0 (the lean lexer's `interpolation`, at its count 0): its `rbrace`, its spec, its conversion are the string reader's.
         rd_top(reads);
         let rd_pick = if rd_on && rd_level == 0 {
@@ -2614,18 +2613,13 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         // Its `}`, then the string's text as the template's string reads it.
                         rd_frame(reads);
                         let (qi, fl, seg, o1) = (rd_q, rd_fl, s, s + 1);
-                        if !forced && ((((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2))))))) {
+                        if !forced && (rd_end_bad(s)) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
                         }
-                        if !forced && (s == rd_open + 1) {
-                            // an empty interpolation
-                            refused = true;
-                            break 'tokens;
-                        }
-                        if !forced && (rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some()) {
-                            // a comment in an interpolation
+                        if !forced && (rd_code_bad(s)) {
+                            // an empty interpolation; a comment in an interpolation
                             refused = true;
                             break 'tokens;
                         }
@@ -2675,18 +2669,13 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     // `spec_text`: `colon`, a format spec, at its template's level 0
                     let l = {
                         more = 0;
-                        if !forced && ((((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2))))))) {
+                        if !forced && (rd_end_bad(s)) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
                         }
-                        if !forced && (s == rd_open + 1) {
-                            // an empty interpolation
-                            refused = true;
-                            break 'tokens;
-                        }
-                        if !forced && (rd_code != usize::MAX && bfirst_in(n, base, k_m_hash, rd_code, s - 1, |p: isize, esc: &mut u64| unsafe { w_m_hash(src, n, p, esc) }).is_some()) {
-                            // a comment in an interpolation
+                        if !forced && (rd_code_bad(s)) {
+                            // an empty interpolation; a comment in an interpolation
                             refused = true;
                             break 'tokens;
                         }
@@ -2719,7 +2708,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     // `type_conversion`: a conversion, at its template's level 0
                     let l = {
                         more = 0;
-                        if !forced && ((((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2))))))) {
+                        if !forced && (rd_end_bad(s)) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;

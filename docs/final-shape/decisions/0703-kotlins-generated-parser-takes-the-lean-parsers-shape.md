@@ -996,6 +996,14 @@ them.
    rr's). Python's tier 1: 106.6 KB (108.9); Kotlin's, rr's and JSON's as they were. The kotlin-parser library's
    tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
 
+85. **An interpolation's end's refusals are written once, as the lean lexer's `interpolation` asks them where its
+   code ends** (the same message). Each row of an end at a template's level 0 (its `}`, its spec's `:`, its
+   conversion's `!`) wrote the end's refusals (an interpolation's `=`) and, but the conversion's, the code's since
+   its `{` (an empty interpolation, a comment in it). Now the pick writes them once, `rd_end_bad` and `rd_code_bad`
+   (closures of the end's byte), and each row asks them. Python's tier 1: 106.0 KB (106.6); its token loop
+   (`lex_range`) 24.4 KB (25.0; 41.8 at step 81). Kotlin's, rr's and JSON's as they were. The kotlin-parser
+   library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
