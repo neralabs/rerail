@@ -2062,14 +2062,15 @@ impl<'a> G<'a> {
         ))
     }
 
-    /// The trial reads, added to `out`: `trial_at`, a parser at a token, of the caller's flags and depth, its tree its
-    /// own (dropped with it), made as `P::new` makes the parser; and each rule's `reads_R`, where `R` read from the
-    /// token stopped, none where it refused. The lean parser's `split_operand_reads` reads and rewinds.
+    /// The trial reads, added to `out`, as the lean parser's `split_operand_reads` reads one: `trial`, the parser's
+    /// state saved, a rule read in place from token `j` as `P::new` starts a read (the caller's flags, depth and
+    /// strings kept), then the writer rewound and the state given back; and each rule's `reads_R`, where `R` read
+    /// from the token stopped, none where it refused. The functions on a way to a trial read take the parser `mut`, and
+    /// so do the marks' `h_` and `held`'s.
     fn trial_reads(mut out: String, rules: &std::collections::BTreeSet<String>) -> Result<String, String> {
         let at = out.find("        let mut p = P { ").ok_or("tier 2 as Rust: the trial reads: no `P::new`")?;
         let line = &out[at..at + out[at..].find('\n').ok_or("tier 2 as Rust: the trial reads: `P::new`'s line")?];
         let fields = line.trim().strip_prefix("let mut p = P { ").and_then(|l| l.strip_suffix(" };")).ok_or("tier 2 as Rust: the trial reads: `P::new`'s fields")?;
-        let mut made = Vec::new();
         // The fields, split at the commas outside brackets.
         let (mut parts, mut depth, mut from) = (Vec::new(), 0i32, 0usize);
         for (k, c) in fields.char_indices() {
@@ -2084,27 +2085,89 @@ impl<'a> G<'a> {
             }
         }
         parts.push(fields[from..].to_owned());
+        // Each field: kept and not saved (the input), the writer's checkpoint, a list's length (its entries past it the
+        // trial's) or the pieces taken aside, else saved and given back, and set as a read starts or kept as it is.
+        let (mut saved, mut set, mut lens) = (Vec::new(), Vec::new(), Vec::new());
         for f in parts {
             let name = f.split(':').next().unwrap_or(&f).trim().to_owned();
-            made.push(match name.as_str() {
-                "src" | "recs" | "xs" | "n" | "flags" | "depth" | "string_k" | "strings" | "asks" => format!("{name}: self.{name}"),
-                "i" | "leaf_from" => format!("{name}: j"),
-                "pend" => "pend: xi".to_owned(),
-                "xi" => "xi".to_owned(),
-                "next_x" => "next_x: self.xs.get(xi).map_or(u32::MAX, |x| x.start)".to_owned(),
-                "last_end" => "last_end: self.recs[j - 1].last + 1".to_owned(),
-                "w" => "w: Writer::new(self.w.layout(), 64)".to_owned(),
-                "levels" => "levels: Vec::new()".to_owned(),
-                _ => f.trim().to_owned(),
-            });
+            let init = f.split_once(':').map_or(name.as_str(), |(_, v)| v).trim().to_owned();
+            match name.as_str() {
+                "src" | "recs" | "xs" | "n" | "w" | "sub" => {}
+                _ if init.starts_with("Vec::") => lens.push(name),
+                _ => {
+                    let to = match name.as_str() {
+                        "flags" | "depth" | "string_k" | "strings" | "asks" => None,
+                        "i" | "leaf_from" => Some("j".to_owned()),
+                        "pend" | "xi" => Some("xi".to_owned()),
+                        "next_x" => Some("self.xs.get(xi).map_or(u32::MAX, |x| x.start)".to_owned()),
+                        "last_end" => Some("self.recs[j - 1].last + 1".to_owned()),
+                        _ => Some(init),
+                    };
+                    if let Some(to) = to {
+                        set.push((name.clone(), to));
+                    }
+                    saved.push(name);
+                }
+            }
         }
-        let mut code = format!("\n#[allow(clippy::all, dead_code)]\nimpl<L: Layout> P<'_, L> {{\n    /// A parser at token `j` (after the first), of this one's flags and depth, its tree its own: a trial read's, dropped\n    /// with it (the lean parser's `split_operand_reads`, which reads and rewinds).\n    fn trial_at(&self, j: usize) -> Self {{\n        let xi = self.xs.partition_point(|x| x.start < self.recs[j].start);\n        P {{ {} }}\n    }}\n", made.join(", "));
+        let join = |v: &[String]| v.iter().map(|n| format!("self.{n}")).collect::<Vec<_>>().join(", ");
+        let set_names: Vec<String> = set.iter().map(|(n, _)| n.clone()).collect();
+        let set_values: Vec<String> = set.iter().map(|(_, v)| v.clone()).collect();
+        let mut lens_of: Vec<String> = lens.iter().map(|n| format!("self.{n}.len()")).chain(lens.is_empty().then(|| "0".to_owned())).collect();
+        // A tuple of one is `(x,)`.
+        if lens_of.len() == 1 {
+            lens_of[0].push(',');
+        }
+        let truncate: String = lens.iter().enumerate().map(|(k, n)| format!("        self.{n}.truncate(lens.{k});\n")).collect();
+        let mut code = format!(
+            "\n#[allow(clippy::all, dead_code)]\nimpl<L: Layout> P<'_, L> {{\n    /// `read` from token `j` (after the first) as a trial, in place: the state saved, the tree rewound and the state\n    /// given back after it, as the lean parser's `split_operand_reads`. Where it stopped; none where it refused.\n    fn trial(&mut self, j: usize, read: fn(&mut Self) -> R) -> Option<usize> {{\n        let (w, lens, sub) = (self.w.checkpoint(), ({}), std::mem::take(&mut self.sub));\n        let saved = ({});\n        let xi = self.xs.partition_point(|x| x.start < self.recs[j].start);\n        ({}) = ({});\n        let r = self.arrive().and_then(|()| read(self));\n        let stop = self.i;\n        self.w.rewind(w);\n{truncate}        self.sub = sub;\n        ({}) = saved;\n        r.ok().map(|()| stop)\n    }}\n",
+            lens_of.join(", "),
+            join(&saved),
+            join(&set_names),
+            set_values.join(", "),
+            join(&saved)
+        );
         for r in rules {
             let f = rule_fn(r);
-            let _ = write!(code, "\n    /// Where `{r}` read from token `j` stops: none where it refused (a trial read, its tree dropped).\n    fn reads_{f}(&self, j: usize) -> Option<usize> {{\n        let mut t = self.trial_at(j);\n        t.arrive().ok()?;\n        t.{f}().ok()?;\n        Some(t.i)\n    }}\n");
+            let _ = write!(code, "\n    /// Where `{r}` read from token `j` stops: none where it refused (a trial read, its tree rewound).\n    fn reads_{f}(&mut self, j: usize) -> Option<usize> {{\n        self.trial(j, Self::{f})\n    }}\n");
         }
         code.push_str("}\n");
         out.push_str(&code);
+        // The token marks' functions on a way to a trial read: `&mut self`, from those that read to those that call them.
+        let sig = |name: &str| format!("    fn {name}(&self, j: usize, prev: usize) -> bool {{\n");
+        let mut bodies: Vec<(String, String)> = Vec::new();
+        for (k, _) in out.match_indices("    fn ") {
+            let head = &out[k + 7..];
+            let Some(name) = head.split('(').next().filter(|n| n.starts_with("nx_") || n.starts_with("pat_")) else { continue };
+            if !out[k..].starts_with(&sig(name)) {
+                continue;
+            }
+            let end = out[k..].find("\n    }\n").map_or(out.len(), |e| k + e);
+            bodies.push((name.to_owned(), out[k..end].to_owned()));
+        }
+        let mut mutable: std::collections::BTreeSet<String> = bodies.iter().filter(|(_, b)| b.contains("self.reads_")).map(|(n, _)| n.clone()).collect();
+        loop {
+            let more: Vec<String> = bodies.iter().filter(|(n, b)| !mutable.contains(n) && mutable.iter().any(|m| b.contains(&format!("self.{m}(")))).map(|(n, _)| n.clone()).collect();
+            if more.is_empty() {
+                break;
+            }
+            mutable.extend(more);
+        }
+        for n in &mutable {
+            out = out.replace(&sig(n), &format!("    fn {n}(&mut self, j: usize, prev: usize) -> bool {{\n"));
+        }
+        let held = "fn held(&mut self, order: u32, h: fn(&Self) -> bool) -> bool {";
+        if out.matches(held).count() != 1 {
+            return Err("tier 2 as Rust: the trial reads: `held`".into());
+        }
+        out = out.replace(held, "fn held(&mut self, order: u32, h: fn(&mut Self) -> bool) -> bool {");
+        let mut k = 0;
+        while let Some(at) = out[k..].find("    fn h_").map(|a| a + k) {
+            let line_end = out[at..].find('\n').map_or(out.len(), |e| at + e);
+            let line = out[at..line_end].replace("(&self) -> bool", "(&mut self) -> bool");
+            out.replace_range(at..line_end, &line);
+            k = at + line.len();
+        }
         Ok(out)
     }
 

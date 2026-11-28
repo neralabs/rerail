@@ -747,6 +747,17 @@ them.
    against 267.5 (three token marks fewer). The kotlin-parser library's tests pass (97, 13 ignored), each text read by
    the interpreter, Cranelift and the Rust the same as the lean parser reads it, and the product build compiles.
 
+64. **A trial read is read in place and rewound, as the lean parser's `split_operand_reads`** (the user, 2026-11-28:
+   "go ahead and do that", of moving the Rust's trial to lean's save-and-rewind form). Step 63's Rust made a parser
+   of its own for each trial (`trial_at`), a writer of its own allocated each time. `trial` now saves the parser's
+   state (its fields as `P::new` lists them; the writer's checkpoint; the lists' lengths; the pieces of the token's
+   record, taken aside), sets it as a read starts at token `j` (the caller's flags, depth, strings and `asks` kept),
+   reads the rule, then rewinds the writer (`Writer::rewind`, as the lean parser's `t.rewind`), truncates the lists
+   and gives the state back. `reads_R(j)` is `self.trial(j, Self::R)`. The token marks' functions on a way to a trial
+   take the parser `mut` (10 of them), and so do the marks' `h_` and `held`'s. Tier 2's product code: 297.1 KB,
+   against 296.3 at step 63. The kotlin-parser library's tests pass (97, 13 ignored), and the product build
+   compiles.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

@@ -779,7 +779,7 @@ impl<'a, L: Layout> P<'a, L> {
     /// Whether mark `order` holds at the token (`h`), found once a token, as the lean parser
     /// keeps its `asi`.
     #[inline(always)]
-    fn held(&mut self, order: u32, h: fn(&Self) -> bool) -> bool {
+    fn held(&mut self, order: u32, h: fn(&mut Self) -> bool) -> bool {
         if self.known >> order & 1 == 0 {
             self.known |= 1 << order;
             let v = h(self);
@@ -4781,7 +4781,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_head_ctor(&self) -> bool {
+    fn h_head_ctor(&mut self) -> bool {
         (self.bit_at(self.i, 0) && (self.nx_0(self.i, self.n)))
     }
 
@@ -4810,7 +4810,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_by_lf(&self) -> bool {
+    fn h_by_lf(&mut self) -> bool {
         (self.bit_at(self.i, 1) && (self.nx_6(self.i, self.n)))
     }
 
@@ -4836,7 +4836,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_ann_lf(&self) -> bool {
+    fn h_ann_lf(&mut self) -> bool {
         (self.bit_at(self.i, 2) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::SEMI_32 } && !self.nx_7(self.i, self.n))
     }
 
@@ -4862,7 +4862,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_semi(&self) -> bool {
+    fn h_semi(&mut self) -> bool {
         ((if self.i < self.n { self.bit_at(self.i, 3) } else { true }) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::SEMI_32 } && !self.nx_9(self.i, self.n))
     }
 
@@ -4909,7 +4909,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_semi_close(&self) -> bool {
+    fn h_semi_close(&mut self) -> bool {
         (self.bit_at(self.i, 4) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::SEMI_32 } && (self.nx_10(self.i, self.n)))
     }
 
@@ -4930,7 +4930,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_bt_cref(&self) -> bool {
+    fn h_bt_cref(&mut self) -> bool {
         (((self.pat_bt_cref_0_0(self.i, self.n))))
     }
 
@@ -4941,7 +4941,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_label_at(&self) -> bool {
+    fn h_label_at(&mut self) -> bool {
         (!self.nx_11(self.i, self.n) && ((self.pat_label_at_0_0(self.i, self.n))))
     }
 
@@ -4967,7 +4967,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_lab_loop(&self) -> bool {
+    fn h_lab_loop(&mut self) -> bool {
         (((self.pat_lab_loop_0_0(self.i, self.n))))
     }
 
@@ -4993,7 +4993,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_lab_lam(&self) -> bool {
+    fn h_lab_lam(&mut self) -> bool {
         (((self.pat_lab_lam_0_0(self.i, self.n))))
     }
 
@@ -5019,7 +5019,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_as_split(&self) -> bool {
+    fn h_as_split(&mut self) -> bool {
         (((self.pat_as_split_0_0(self.i, self.n)) || self.nx_14(self.i, self.n))) || (((self.pat_as_split_1_0(self.i, self.n)) || self.nx_21(self.i, self.n)))
     }
 
@@ -5045,7 +5045,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_is_split(&self) -> bool {
+    fn h_is_split(&mut self) -> bool {
         (((self.pat_is_split_0_0(self.i, self.n)) || self.nx_23(self.i, self.n))) || (((self.pat_is_split_1_0(self.i, self.n)) || self.nx_24(self.i, self.n)))
     }
 
@@ -5071,7 +5071,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_ann_expr(&self) -> bool {
+    fn h_ann_expr(&mut self) -> bool {
         (!self.nx_25(self.i, self.n) && ((self.pat_ann_expr_0_0(self.i, self.n))))
     }
 
@@ -5097,7 +5097,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_enum_k(&self) -> bool {
+    fn h_enum_k(&mut self) -> bool {
         (((self.pat_enum_k_0_0(self.i, self.n)) || self.nx_39(self.i, self.n)))
     }
 
@@ -5123,7 +5123,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_generic(&self) -> bool {
+    fn h_generic(&mut self) -> bool {
         (((self.pat_generic_0_0(self.i, self.n))))
     }
 
@@ -5149,7 +5149,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_gen_nav(&self) -> bool {
+    fn h_gen_nav(&mut self) -> bool {
         (((self.pat_gen_nav_0_0(self.i, self.n))))
     }
 
@@ -5175,7 +5175,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_paren_amp(&self) -> bool {
+    fn h_paren_amp(&mut self) -> bool {
         (((self.pat_paren_amp_0_0(self.i, self.n))))
     }
 
@@ -5201,7 +5201,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_named(&self) -> bool {
+    fn h_named(&mut self) -> bool {
         (((self.pat_named_0_0(self.i, self.n)) || self.nx_41(self.i, self.n)))
     }
 
@@ -5227,7 +5227,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_fn_recv(&self) -> bool {
+    fn h_fn_recv(&mut self) -> bool {
         (!self.nx_43(self.i, self.n) && ((self.pat_fn_recv_0_0(self.i, self.n) && { let p = self.prev_tok(self.i); p >= self.n || (p < self.n && !matches!(self.word_at(p), w::DOT_59 | w::LT_39 | w::GT_40)) })))
     }
 
@@ -5253,7 +5253,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_acc(&self) -> bool {
+    fn h_acc(&mut self) -> bool {
         (((self.pat_acc_0_0(self.i, self.n)) || self.nx_44(self.i, self.n))) || (((self.pat_acc_1_0(self.i, self.n) && { let p = self.prev_tok(self.i); p < self.n && matches!(self.word_at(p), w::PUBLIC_88..=w::PROTECTED_91) && self.bit_at(p, 3) }) || self.nx_46(self.i, self.n))) || (((self.pat_acc_2_0(self.i, self.n) && { let p = self.prev_tok(self.i); p < self.n && (self.word_at(p) == w::RPAREN_29 || self.word_at(p) == w::GT_40 || self.kind_at(p) == t::SIMPLE_IDENTIFIER && !(w::AS_1..=w::DO_26).contains(&self.word_at(p)) || self.kind_at(p) == t::BACKTICK_NAME) }) || self.nx_47(self.i, self.n)))
     }
 
@@ -5279,7 +5279,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[inline]
-    fn h_recv(&self) -> bool {
+    fn h_recv(&mut self) -> bool {
         (!self.nx_48(self.i, self.n) && ((self.pat_recv_0_0(self.i, self.n))))
     }
 
@@ -5657,13 +5657,13 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[allow(unused_variables)]
-    fn nx_19(&self, j: usize, prev: usize) -> bool {
+    fn nx_19(&mut self, j: usize, prev: usize) -> bool {
         let _ = prev;
         ((self.kind_at(j) == t::SIMPLE_IDENTIFIER && !(w::AS_1..=w::DO_26).contains(&self.word_at(j)) || self.kind_at(j) == t::BACKTICK_NAME || self.kind_at(j) == t::INTEGER_LITERAL || self.kind_at(j) == t::HEX_LITERAL || self.kind_at(j) == t::BIN_LITERAL || self.kind_at(j) == t::REAL_LITERAL || matches!(self.kind_at(j), t::QUOTE__CLOSE | t::QUOTE) || matches!(self.kind_at(j), t::TICK | t::TICK__CLOSE) || self.word_at(j) == w::MINUS_67 || self.word_at(j) == w::PLUS_66 || self.word_at(j) == w::BANG_68 || self.word_at(j) == w::PLUS_PLUS_64 || self.word_at(j) == w::MINUS_MINUS_65 || self.word_at(j) == w::AT_70 || self.word_at(j) == w::THIS_5 || self.word_at(j) == w::SUPER_6 || self.word_at(j) == w::NULL_16 || self.word_at(j) == w::TRUE_14 || self.word_at(j) == w::FALSE_15 || self.word_at(j) == w::IF_7 || self.word_at(j) == w::WHEN_8 || self.word_at(j) == w::TRY_9 || self.word_at(j) == w::RETURN_10 || self.word_at(j) == w::THROW_11 || self.word_at(j) == w::BREAK_12 || self.word_at(j) == w::CONTINUE_13 || self.word_at(j) == w::OBJECT_20 || self.word_at(j) == w::FOR_24 || self.word_at(j) == w::WHILE_25 || self.word_at(j) == w::DO_26 || self.word_at(j) == w::CLASS_21 || self.word_at(j) == w::INTERFACE_22 || self.word_at(j) == w::TYPEALIAS_23 || self.word_at(j) == w::PACKAGE_71) && self.bit_at(j, 5) && self.reads_split_operand(j).is_some_and(|s| self.nx_20(s, s - 1)))
     }
 
     #[allow(unused_variables)]
-    fn nx_18(&self, j: usize, prev: usize) -> bool {
+    fn nx_18(&mut self, j: usize, prev: usize) -> bool {
         let (mut j, mut prev) = (j, prev);
         let mut depth = [0u32; 1];
         loop {
@@ -5679,25 +5679,25 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[allow(unused_variables)]
-    fn nx_17(&self, j: usize, prev: usize) -> bool {
+    fn nx_17(&mut self, j: usize, prev: usize) -> bool {
         let _ = prev;
         self.nx_18(j, prev)
     }
 
     #[allow(unused_variables)]
-    fn nx_16(&self, j: usize, prev: usize) -> bool {
+    fn nx_16(&mut self, j: usize, prev: usize) -> bool {
         let _ = prev;
         (self.word_at(j) == w::DOT_59 && self.nx_17(j + 1, j))
     }
 
     #[allow(unused_variables)]
-    fn nx_15(&self, j: usize, prev: usize) -> bool {
+    fn nx_15(&mut self, j: usize, prev: usize) -> bool {
         let _ = prev;
         (self.kind_at(j) == t::SIMPLE_IDENTIFIER && !(w::AS_1..=w::DO_26).contains(&self.word_at(j)) && self.nx_16(j + 1, j))
     }
 
     #[allow(unused_variables)]
-    fn nx_14(&self, j: usize, prev: usize) -> bool {
+    fn nx_14(&mut self, j: usize, prev: usize) -> bool {
         let _ = prev;
         (self.word_at(j) == w::AS_1 && self.nx_15(j + 1, j))
     }
@@ -5749,13 +5749,13 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[allow(unused_variables)]
-    fn nx_22(&self, j: usize, prev: usize) -> bool {
+    fn nx_22(&mut self, j: usize, prev: usize) -> bool {
         let _ = prev;
         (self.word_at(j) == w::QUEST_37 && !self.bit_at(j, 8) && self.nx_15(j + 1, j))
     }
 
     #[allow(unused_variables)]
-    fn nx_21(&self, j: usize, prev: usize) -> bool {
+    fn nx_21(&mut self, j: usize, prev: usize) -> bool {
         let _ = prev;
         (self.word_at(j) == w::AS_1 && self.nx_22(j + 1, j))
     }
@@ -5801,7 +5801,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[allow(unused_variables)]
-    fn nx_23(&self, j: usize, prev: usize) -> bool {
+    fn nx_23(&mut self, j: usize, prev: usize) -> bool {
         let _ = prev;
         (self.word_at(j) == w::IS_2 && self.nx_15(j + 1, j))
     }
@@ -5853,7 +5853,7 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[allow(unused_variables)]
-    fn nx_24(&self, j: usize, prev: usize) -> bool {
+    fn nx_24(&mut self, j: usize, prev: usize) -> bool {
         let _ = prev;
         (self.word_at(j) == w::BANG_68 && self.nx_23(j + 1, j))
     }
@@ -7048,19 +7048,27 @@ impl<L: Layout> P<'_, L> {
 
 #[allow(clippy::all, dead_code)]
 impl<L: Layout> P<'_, L> {
-    /// A parser at token `j` (after the first), of this one's flags and depth, its tree its own: a trial read's, dropped
-    /// with it (the lean parser's `split_operand_reads`, which reads and rewinds).
-    fn trial_at(&self, j: usize) -> Self {
+    /// `read` from token `j` (after the first) as a trial, in place: the state saved, the tree rewound and the state
+    /// given back after it, as the lean parser's `split_operand_reads`. Where it stopped; none where it refused.
+    fn trial(&mut self, j: usize, read: fn(&mut Self) -> R) -> Option<usize> {
+        let (w, lens, sub) = (self.w.checkpoint(), (self.levels.len(), self.gone.len(), self.dead.len()), std::mem::take(&mut self.sub));
+        let saved = (self.i, self.k, self.pend, self.string_k, self.xi, self.next_x, self.top, self.last_end, self.leaf_from, self.taken, self.known, self.holds, self.cur, self.flags, self.depth, self.marked, self.asks, self.lost, self.moved, self.strings);
         let xi = self.xs.partition_point(|x| x.start < self.recs[j].start);
-        P { src: self.src, recs: self.recs, xs: self.xs, n: self.n, i: j, sub: Vec::new(), k: 0, pend: xi, string_k: self.string_k, xi, next_x: self.xs.get(xi).map_or(u32::MAX, |x| x.start), w: Writer::new(self.w.layout(), 64), top: (NONE, NONE), levels: Vec::new(), last_end: self.recs[j - 1].last + 1, leaf_from: j, taken: 0, known: 0, holds: 0, cur: END_CODE, flags: self.flags, depth: self.depth, marked: false, asks: self.asks, gone: Vec::new(), dead: Vec::new(), lost: None, moved: None, strings: self.strings }
+        (self.i, self.k, self.pend, self.xi, self.next_x, self.top, self.last_end, self.leaf_from, self.taken, self.known, self.holds, self.cur, self.marked, self.lost, self.moved) = (j, 0, xi, xi, self.xs.get(xi).map_or(u32::MAX, |x| x.start), (NONE, NONE), self.recs[j - 1].last + 1, j, 0, 0, 0, END_CODE, false, None, None);
+        let r = self.arrive().and_then(|()| read(self));
+        let stop = self.i;
+        self.w.rewind(w);
+        self.levels.truncate(lens.0);
+        self.gone.truncate(lens.1);
+        self.dead.truncate(lens.2);
+        self.sub = sub;
+        (self.i, self.k, self.pend, self.string_k, self.xi, self.next_x, self.top, self.last_end, self.leaf_from, self.taken, self.known, self.holds, self.cur, self.flags, self.depth, self.marked, self.asks, self.lost, self.moved, self.strings) = saved;
+        r.ok().map(|()| stop)
     }
 
-    /// Where `split_operand` read from token `j` stops: none where it refused (a trial read, its tree dropped).
-    fn reads_split_operand(&self, j: usize) -> Option<usize> {
-        let mut t = self.trial_at(j);
-        t.arrive().ok()?;
-        t.split_operand().ok()?;
-        Some(t.i)
+    /// Where `split_operand` read from token `j` stops: none where it refused (a trial read, its tree rewound).
+    fn reads_split_operand(&mut self, j: usize) -> Option<usize> {
+        self.trial(j, Self::split_operand)
     }
 }
 
