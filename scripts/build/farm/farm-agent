@@ -984,6 +984,7 @@ def run_command(job):
             print(f"farm-agent: {e}", file=sys.stderr, flush=True)
             os._exit(127)
         argv, env = windows["argv"], windows["env"]
+    tmp_before = tmp_entries()
     try:
         # (Windows' cmd started in a WSL directory says it cannot use it: started on its drive)
         proc = subprocess.Popen(argv if windows else ["nice", "-n", str(job.get("nice", 10))] + argv,
@@ -1029,8 +1030,12 @@ def run_command(job):
             pass  # the connection is gone: the cleaning below still runs
     if job.get("target") and job.get("cleaner"):
         clean(os.path.join(TARGETS, job["target"]), job["cleaner"], env.get("RELAX_HOME"))
-    if job.get("target"):
-        tidy_root(job.get("min_free_gb", 40))
+    try:
+        record_tmp_made(tmp_before)
+    except OSError as e:
+        print(f"farm-agent: what the command left in {SYS_TMP} is not recorded: {e}", file=sys.stderr, flush=True)
+    # After every command (at most every ROOT_SECONDS): what it left in /tmp is pruned too.
+    tidy_root(job.get("min_free_gb", 40))
     os._exit(code if code >= 0 else 128 - code)
 
 
@@ -1191,6 +1196,103 @@ ROOT_SHORT_DAYS = (1, 0.25)
 ROOT_SECONDS = 3600
 
 
+# What the commands leave in the host's own temporary directory. TMPDIR is the farm's (TMP), but
+# a script that names /tmp itself (a benchmark's `/tmp/wvh-TAG`, a capture's store) writes there:
+# on the M3 Max, 1,900 such run directories held 594 GB, about 135 GB a day, which macOS's
+# three-day sweep of /tmp could not keep up with, and the disk filled (2026-11-28). So each entry
+# of /tmp a command's run makes (this user's, there after the command and not before) is the
+# farm's: recorded in TMP_MADE, and removed once nothing in it was read or written for
+# TMP_MADE_DAYS (sooner while the disk is short, prune_roots). Nothing else of /tmp is touched.
+SYS_TMP = "/private/tmp" if MACOS else "/tmp"
+TMP_MADE = os.path.join(FARM, "tmp-made.json")
+TMP_MADE_DAYS = 1
+
+
+def tmp_entries():
+    """The names of this user's directories and files directly in SYS_TMP."""
+    import stat
+    names = set()
+    try:
+        for e in os.scandir(SYS_TMP):
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if st.st_uid == os.getuid() and (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+                names.add(e.name)
+    except OSError:
+        pass
+    return names
+
+
+def tmp_made(change=None):
+    """TMP_MADE's {name: when first seen}, read under its lock; `change(made)` edits it in place."""
+    import fcntl
+    os.makedirs(FARM, exist_ok=True)
+    with open(TMP_MADE + ".lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(TMP_MADE) as f:
+                made = json.load(f)
+        except (OSError, ValueError):
+            made = {}
+        if change:
+            change(made)
+            with open(TMP_MADE + ".part", "w") as f:
+                json.dump(made, f)
+            os.replace(TMP_MADE + ".part", TMP_MADE)
+        return made
+
+
+def record_tmp_made(before):
+    """Records the entries of SYS_TMP that appeared since `before` (tmp_entries() at the command's start)."""
+    new = tmp_entries() - before
+    if new:
+        now = time.time()
+        tmp_made(lambda made: [made.setdefault(n, now) for n in new])
+
+
+def prune_tmp_made(days):
+    """Removes each recorded entry of SYS_TMP none of whose files was read or written for `days`.
+    Returns (paths, bytes)."""
+    import shutil
+    cutoff = time.time() - days * 86400
+    gone, removed = [], [0, 0]
+    for name in list(tmp_made()):
+        path = os.path.join(SYS_TMP, name)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            gone.append(name)
+            continue
+        last, size = max(st.st_mtime, st.st_atime), st.st_blocks * 512
+        if os.path.isdir(path) and not os.path.islink(path):
+            for d, dirs, files in os.walk(path):
+                for n in files + dirs:
+                    try:
+                        s = os.lstat(os.path.join(d, n))
+                    except OSError:
+                        continue
+                    last, size = max(last, s.st_mtime, s.st_atime), size + s.st_blocks * 512
+                if last >= cutoff:
+                    break
+        if last >= cutoff:
+            continue
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+        except OSError:
+            continue
+        gone.append(name)
+        removed[0] += 1
+        removed[1] += size
+    if gone:
+        tmp_made(lambda made: [made.pop(n, None) for n in gone])
+    return tuple(removed)
+
+
 def tidy_root(min_free_gb):
     """Starts prune_root in a process of its own (the command's exit is not held up), logged in
     the farm's `root.log` beside the root."""
@@ -1238,8 +1340,9 @@ def prune_roots(min_free_gb, days_list, say):
         n, b = prune_root(days, keep)
         n2, b2 = prune_root(days, keep, TMP, every_file=True)
         n3, b3 = prune_root(days, keep, XC_PM, every_file=True) if os.path.isdir(XC_PM) else (0, 0)
-        say(f"{time.strftime('%Y-%m-%d %H:%M')}: idle {days:g}+ days: {n + n2 + n3} paths, "
-            f"{(b + b2 + b3) / 1e9:.1f} GB; {free_gb():.0f} GB free")
+        n4, b4 = prune_tmp_made(min(days, TMP_MADE_DAYS))
+        say(f"{time.strftime('%Y-%m-%d %H:%M')}: idle {days:g}+ days: {n + n2 + n3 + n4} paths, "
+            f"{(b + b2 + b3 + b4) / 1e9:.1f} GB; {free_gb():.0f} GB free")
 
 
 def free_space(job):
