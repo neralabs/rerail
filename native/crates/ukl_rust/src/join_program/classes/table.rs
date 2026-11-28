@@ -1,9 +1,9 @@
 //! The classes, by shape key: written by `join-lab classes` from the captures' labels (each run's shape and its
 //! stage records' forms), merged with those it held. Not edited by hand: each form is a stage's parts
-//! (`stage::<F>()`), each class its shape's key, name and forms.
+//! (`stage::<f_<form>::M>(f_<form>::run)`, its type and root), each class its shape's key, name and forms.
 
 #[allow(unused_imports)]
-use super::{Class, StageClass, stage};
+use super::{Bufs, Class, Job, St, StageClass, stage};
 
 pub const CLASSES: &[Class] = &[
     Class { key: 0x05abfdf41f8768fe, name: "s-05abfdf41f8768fe", stages: &[&F_0100000400000000] },
@@ -147,81 +147,783 @@ pub const CLASSES: &[Class] = &[
     Class { key: 0xff8bc98dcf0e848a, name: "s-ff8bc98dcf0e848a", stages: &[&F_0100000400002210, &F_0100000c00000000, &F_0100608408006410] },
 ];
 
-const F_0100000000000001: StageClass = stage::<0x0100000000000001>();
-const F_0100000000000002: StageClass = stage::<0x0100000000000002>();
-const F_0100000000002211: StageClass = stage::<0x0100000000002211>();
-const F_0100000000002212: StageClass = stage::<0x0100000000002212>();
-const F_0100000000002411: StageClass = stage::<0x0100000000002411>();
-const F_0100000000004411: StageClass = stage::<0x0100000000004411>();
-const F_0100000000006491: StageClass = stage::<0x0100000000006491>();
-const F_010000000000e611: StageClass = stage::<0x010000000000e611>();
-const F_010000000000e612: StageClass = stage::<0x010000000000e612>();
-const F_010000000001e811: StageClass = stage::<0x010000000001e811>();
-const F_010000000001e812: StageClass = stage::<0x010000000001e812>();
-const F_010000000040221b: StageClass = stage::<0x010000000040221b>();
-const F_0100000000402411: StageClass = stage::<0x0100000000402411>();
-const F_0100000000406411: StageClass = stage::<0x0100000000406411>();
-const F_0100000000406611: StageClass = stage::<0x0100000000406611>();
-const F_0100000400000000: StageClass = stage::<0x0100000400000000>();
-const F_0100000400000210: StageClass = stage::<0x0100000400000210>();
-const F_0100000400000290: StageClass = stage::<0x0100000400000290>();
-const F_0100000400002210: StageClass = stage::<0x0100000400002210>();
-const F_0100000400002290: StageClass = stage::<0x0100000400002290>();
-const F_0100000400002490: StageClass = stage::<0x0100000400002490>();
-const F_0100000400006410: StageClass = stage::<0x0100000400006410>();
-const F_010000040000e810: StageClass = stage::<0x010000040000e810>();
-const F_0100000400402210: StageClass = stage::<0x0100000400402210>();
-const F_0100000400406410: StageClass = stage::<0x0100000400406410>();
-const F_0100000800000000: StageClass = stage::<0x0100000800000000>();
-const F_0100000800000080: StageClass = stage::<0x0100000800000080>();
-const F_0100000800000210: StageClass = stage::<0x0100000800000210>();
-const F_0100000800000290: StageClass = stage::<0x0100000800000290>();
-const F_0100000800002210: StageClass = stage::<0x0100000800002210>();
-const F_0100000800402210: StageClass = stage::<0x0100000800402210>();
-const F_0100000c00000000: StageClass = stage::<0x0100000c00000000>();
-const F_0100001000000000: StageClass = stage::<0x0100001000000000>();
-const F_0100001000002210: StageClass = stage::<0x0100001000002210>();
-const F_0100100400000000: StageClass = stage::<0x0100100400000000>();
-const F_0100100800000000: StageClass = stage::<0x0100100800000000>();
-const F_0100400000000004: StageClass = stage::<0x0100400000000004>();
-const F_0100400000000006: StageClass = stage::<0x0100400000000006>();
-const F_0100400000000007: StageClass = stage::<0x0100400000000007>();
-const F_010040000000000a: StageClass = stage::<0x010040000000000a>();
-const F_0100400000002214: StageClass = stage::<0x0100400000002214>();
-const F_010040000000221a: StageClass = stage::<0x010040000000221a>();
-const F_0100400000006414: StageClass = stage::<0x0100400000006414>();
-const F_010040000000641a: StageClass = stage::<0x010040000000641a>();
-const F_0100400000402214: StageClass = stage::<0x0100400000402214>();
-const F_0100400400000000: StageClass = stage::<0x0100400400000000>();
-const F_0100400800000000: StageClass = stage::<0x0100400800000000>();
-const F_0100408400000003: StageClass = stage::<0x0100408400000003>();
-const F_0100608008000003: StageClass = stage::<0x0100608008000003>();
-const F_0100608408000210: StageClass = stage::<0x0100608408000210>();
-const F_0100608408000290: StageClass = stage::<0x0100608408000290>();
-const F_0100608408002210: StageClass = stage::<0x0100608408002210>();
-const F_0100608408002290: StageClass = stage::<0x0100608408002290>();
-const F_0100608408002490: StageClass = stage::<0x0100608408002490>();
-const F_0100608408006410: StageClass = stage::<0x0100608408006410>();
-const F_0100608408402210: StageClass = stage::<0x0100608408402210>();
-const F_010060841000e610: StageClass = stage::<0x010060841000e610>();
-const F_0100608428000000: StageClass = stage::<0x0100608428000000>();
-const F_0100608808000000: StageClass = stage::<0x0100608808000000>();
-const F_0100608808000210: StageClass = stage::<0x0100608808000210>();
-const F_0100609008000000: StageClass = stage::<0x0100609008000000>();
-const F_0100610018000003: StageClass = stage::<0x0100610018000003>();
-const F_0100610418000290: StageClass = stage::<0x0100610418000290>();
-const F_0100610418002210: StageClass = stage::<0x0100610418002210>();
-const F_0100610418002490: StageClass = stage::<0x0100610418002490>();
-const F_0100610818000000: StageClass = stage::<0x0100610818000000>();
-const F_0100610818000290: StageClass = stage::<0x0100610818000290>();
-const F_0100610c18000080: StageClass = stage::<0x0100610c18000080>();
-const F_0100618828000290: StageClass = stage::<0x0100618828000290>();
-const F_01008000000022a1: StageClass = stage::<0x01008000000022a1>();
-const F_01008000000022ab: StageClass = stage::<0x01008000000022ab>();
-const F_01008000000024a1: StageClass = stage::<0x01008000000024a1>();
-const F_01008000000024b2: StageClass = stage::<0x01008000000024b2>();
-const F_01008000000064a1: StageClass = stage::<0x01008000000064a1>();
-const F_01008004000024a0: StageClass = stage::<0x01008004000024a0>();
-const F_01008004000064a0: StageClass = stage::<0x01008004000064a0>();
-const F_01008008000022a0: StageClass = stage::<0x01008008000022a0>();
-const F_0100e084080024b0: StageClass = stage::<0x0100e084080024b0>();
+const F_0100000000000001: StageClass = stage::<f_0100000000000001::M>(f_0100000000000001::run);
+mod f_0100000000000001 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000000000001;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000000000002: StageClass = stage::<f_0100000000000002::M>(f_0100000000000002::run);
+mod f_0100000000000002 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000000000002;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000000002211: StageClass = stage::<f_0100000000002211::M>(f_0100000000002211::run);
+mod f_0100000000002211 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000000002211;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000000002212: StageClass = stage::<f_0100000000002212::M>(f_0100000000002212::run);
+mod f_0100000000002212 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000000002212;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000000002411: StageClass = stage::<f_0100000000002411::M>(f_0100000000002411::run);
+mod f_0100000000002411 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000000002411;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000000004411: StageClass = stage::<f_0100000000004411::M>(f_0100000000004411::run);
+mod f_0100000000004411 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000000004411;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000000006491: StageClass = stage::<f_0100000000006491::M>(f_0100000000006491::run);
+mod f_0100000000006491 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000000006491;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_010000000000e611: StageClass = stage::<f_010000000000e611::M>(f_010000000000e611::run);
+mod f_010000000000e611 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x010000000000e611;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_010000000000e612: StageClass = stage::<f_010000000000e612::M>(f_010000000000e612::run);
+mod f_010000000000e612 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x010000000000e612;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_010000000001e811: StageClass = stage::<f_010000000001e811::M>(f_010000000001e811::run);
+mod f_010000000001e811 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x010000000001e811;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_010000000001e812: StageClass = stage::<f_010000000001e812::M>(f_010000000001e812::run);
+mod f_010000000001e812 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x010000000001e812;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_010000000040221b: StageClass = stage::<f_010000000040221b::M>(f_010000000040221b::run);
+mod f_010000000040221b {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x010000000040221b;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000000402411: StageClass = stage::<f_0100000000402411::M>(f_0100000000402411::run);
+mod f_0100000000402411 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000000402411;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000000406411: StageClass = stage::<f_0100000000406411::M>(f_0100000000406411::run);
+mod f_0100000000406411 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000000406411;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000000406611: StageClass = stage::<f_0100000000406611::M>(f_0100000000406611::run);
+mod f_0100000000406611 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000000406611;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000400000000: StageClass = stage::<f_0100000400000000::M>(f_0100000400000000::run);
+mod f_0100000400000000 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000400000000;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000400000210: StageClass = stage::<f_0100000400000210::M>(f_0100000400000210::run);
+mod f_0100000400000210 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000400000210;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000400000290: StageClass = stage::<f_0100000400000290::M>(f_0100000400000290::run);
+mod f_0100000400000290 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000400000290;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000400002210: StageClass = stage::<f_0100000400002210::M>(f_0100000400002210::run);
+mod f_0100000400002210 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000400002210;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000400002290: StageClass = stage::<f_0100000400002290::M>(f_0100000400002290::run);
+mod f_0100000400002290 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000400002290;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000400002490: StageClass = stage::<f_0100000400002490::M>(f_0100000400002490::run);
+mod f_0100000400002490 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000400002490;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000400006410: StageClass = stage::<f_0100000400006410::M>(f_0100000400006410::run);
+mod f_0100000400006410 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000400006410;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_010000040000e810: StageClass = stage::<f_010000040000e810::M>(f_010000040000e810::run);
+mod f_010000040000e810 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x010000040000e810;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000400402210: StageClass = stage::<f_0100000400402210::M>(f_0100000400402210::run);
+mod f_0100000400402210 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000400402210;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000400406410: StageClass = stage::<f_0100000400406410::M>(f_0100000400406410::run);
+mod f_0100000400406410 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000400406410;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000800000000: StageClass = stage::<f_0100000800000000::M>(f_0100000800000000::run);
+mod f_0100000800000000 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000800000000;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000800000080: StageClass = stage::<f_0100000800000080::M>(f_0100000800000080::run);
+mod f_0100000800000080 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000800000080;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000800000210: StageClass = stage::<f_0100000800000210::M>(f_0100000800000210::run);
+mod f_0100000800000210 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000800000210;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000800000290: StageClass = stage::<f_0100000800000290::M>(f_0100000800000290::run);
+mod f_0100000800000290 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000800000290;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000800002210: StageClass = stage::<f_0100000800002210::M>(f_0100000800002210::run);
+mod f_0100000800002210 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000800002210;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000800402210: StageClass = stage::<f_0100000800402210::M>(f_0100000800402210::run);
+mod f_0100000800402210 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000800402210;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100000c00000000: StageClass = stage::<f_0100000c00000000::M>(f_0100000c00000000::run);
+mod f_0100000c00000000 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100000c00000000;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100001000000000: StageClass = stage::<f_0100001000000000::M>(f_0100001000000000::run);
+mod f_0100001000000000 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100001000000000;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100001000002210: StageClass = stage::<f_0100001000002210::M>(f_0100001000002210::run);
+mod f_0100001000002210 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100001000002210;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100100400000000: StageClass = stage::<f_0100100400000000::M>(f_0100100400000000::run);
+mod f_0100100400000000 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100100400000000;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100100800000000: StageClass = stage::<f_0100100800000000::M>(f_0100100800000000::run);
+mod f_0100100800000000 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100100800000000;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100400000000004: StageClass = stage::<f_0100400000000004::M>(f_0100400000000004::run);
+mod f_0100400000000004 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100400000000004;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100400000000006: StageClass = stage::<f_0100400000000006::M>(f_0100400000000006::run);
+mod f_0100400000000006 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100400000000006;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100400000000007: StageClass = stage::<f_0100400000000007::M>(f_0100400000000007::run);
+mod f_0100400000000007 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100400000000007;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_010040000000000a: StageClass = stage::<f_010040000000000a::M>(f_010040000000000a::run);
+mod f_010040000000000a {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x010040000000000a;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100400000002214: StageClass = stage::<f_0100400000002214::M>(f_0100400000002214::run);
+mod f_0100400000002214 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100400000002214;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_010040000000221a: StageClass = stage::<f_010040000000221a::M>(f_010040000000221a::run);
+mod f_010040000000221a {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x010040000000221a;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100400000006414: StageClass = stage::<f_0100400000006414::M>(f_0100400000006414::run);
+mod f_0100400000006414 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100400000006414;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_010040000000641a: StageClass = stage::<f_010040000000641a::M>(f_010040000000641a::run);
+mod f_010040000000641a {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x010040000000641a;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100400000402214: StageClass = stage::<f_0100400000402214::M>(f_0100400000402214::run);
+mod f_0100400000402214 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100400000402214;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100400400000000: StageClass = stage::<f_0100400400000000::M>(f_0100400400000000::run);
+mod f_0100400400000000 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100400400000000;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100400800000000: StageClass = stage::<f_0100400800000000::M>(f_0100400800000000::run);
+mod f_0100400800000000 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100400800000000;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100408400000003: StageClass = stage::<f_0100408400000003::M>(f_0100408400000003::run);
+mod f_0100408400000003 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100408400000003;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100608008000003: StageClass = stage::<f_0100608008000003::M>(f_0100608008000003::run);
+mod f_0100608008000003 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100608008000003;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100608408000210: StageClass = stage::<f_0100608408000210::M>(f_0100608408000210::run);
+mod f_0100608408000210 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100608408000210;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100608408000290: StageClass = stage::<f_0100608408000290::M>(f_0100608408000290::run);
+mod f_0100608408000290 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100608408000290;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100608408002210: StageClass = stage::<f_0100608408002210::M>(f_0100608408002210::run);
+mod f_0100608408002210 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100608408002210;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100608408002290: StageClass = stage::<f_0100608408002290::M>(f_0100608408002290::run);
+mod f_0100608408002290 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100608408002290;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100608408002490: StageClass = stage::<f_0100608408002490::M>(f_0100608408002490::run);
+mod f_0100608408002490 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100608408002490;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100608408006410: StageClass = stage::<f_0100608408006410::M>(f_0100608408006410::run);
+mod f_0100608408006410 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100608408006410;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100608408402210: StageClass = stage::<f_0100608408402210::M>(f_0100608408402210::run);
+mod f_0100608408402210 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100608408402210;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_010060841000e610: StageClass = stage::<f_010060841000e610::M>(f_010060841000e610::run);
+mod f_010060841000e610 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x010060841000e610;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100608428000000: StageClass = stage::<f_0100608428000000::M>(f_0100608428000000::run);
+mod f_0100608428000000 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100608428000000;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100608808000000: StageClass = stage::<f_0100608808000000::M>(f_0100608808000000::run);
+mod f_0100608808000000 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100608808000000;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100608808000210: StageClass = stage::<f_0100608808000210::M>(f_0100608808000210::run);
+mod f_0100608808000210 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100608808000210;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100609008000000: StageClass = stage::<f_0100609008000000::M>(f_0100609008000000::run);
+mod f_0100609008000000 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100609008000000;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100610018000003: StageClass = stage::<f_0100610018000003::M>(f_0100610018000003::run);
+mod f_0100610018000003 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100610018000003;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100610418000290: StageClass = stage::<f_0100610418000290::M>(f_0100610418000290::run);
+mod f_0100610418000290 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100610418000290;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100610418002210: StageClass = stage::<f_0100610418002210::M>(f_0100610418002210::run);
+mod f_0100610418002210 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100610418002210;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100610418002490: StageClass = stage::<f_0100610418002490::M>(f_0100610418002490::run);
+mod f_0100610418002490 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100610418002490;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100610818000000: StageClass = stage::<f_0100610818000000::M>(f_0100610818000000::run);
+mod f_0100610818000000 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100610818000000;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100610818000290: StageClass = stage::<f_0100610818000290::M>(f_0100610818000290::run);
+mod f_0100610818000290 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100610818000290;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100610c18000080: StageClass = stage::<f_0100610c18000080::M>(f_0100610c18000080::run);
+mod f_0100610c18000080 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100610c18000080;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100618828000290: StageClass = stage::<f_0100618828000290::M>(f_0100618828000290::run);
+mod f_0100618828000290 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100618828000290;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_01008000000022a1: StageClass = stage::<f_01008000000022a1::M>(f_01008000000022a1::run);
+mod f_01008000000022a1 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x01008000000022a1;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_01008000000022ab: StageClass = stage::<f_01008000000022ab::M>(f_01008000000022ab::run);
+mod f_01008000000022ab {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x01008000000022ab;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_01008000000024a1: StageClass = stage::<f_01008000000024a1::M>(f_01008000000024a1::run);
+mod f_01008000000024a1 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x01008000000024a1;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_01008000000024b2: StageClass = stage::<f_01008000000024b2::M>(f_01008000000024b2::run);
+mod f_01008000000024b2 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x01008000000024b2;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_01008000000064a1: StageClass = stage::<f_01008000000064a1::M>(f_01008000000064a1::run);
+mod f_01008000000064a1 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x01008000000064a1;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_01008004000024a0: StageClass = stage::<f_01008004000024a0::M>(f_01008004000024a0::run);
+mod f_01008004000024a0 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x01008004000024a0;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_01008004000064a0: StageClass = stage::<f_01008004000064a0::M>(f_01008004000064a0::run);
+mod f_01008004000064a0 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x01008004000064a0;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_01008008000022a0: StageClass = stage::<f_01008008000022a0::M>(f_01008008000022a0::run);
+mod f_01008008000022a0 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x01008008000022a0;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}
+const F_0100e084080024b0: StageClass = stage::<f_0100e084080024b0::M>(f_0100e084080024b0::run);
+mod f_0100e084080024b0 {
+    pub struct M;
+    impl super::super::Form for M {
+        const F: u64 = 0x0100e084080024b0;
+    }
+    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {
+        unsafe { <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }
+    }
+}

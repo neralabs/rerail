@@ -2,7 +2,7 @@
 //! (`rerail_ukl_rust::join_program::classes`' `table.rs`) written from the shapes the captures' labels name and the
 //! forms their stage records had, merged with the classes the table has.
 //!
-//! A class is its shape's key and name and the forms of its stages (each `stage::<F>()`, its parts compiled for the
+//! A class is its shape's key and name and the forms of its stages (each `stage::<M>(root)`, its parts compiled for the
 //! form): every form a run of the shape had, as a shape's runs may differ in what the shape's key leaves out (a
 //! counter's, a live length's). Each form is one static, which every class with a stage of it names.
 
@@ -54,9 +54,9 @@ pub fn write(t: &Table) -> String {
     let mut s = String::from(
         "//! The classes, by shape key: written by `join-lab classes` from the captures' labels (each run's shape and its\n\
          //! stage records' forms), merged with those it held. Not edited by hand: each form is a stage's parts\n\
-         //! (`stage::<F>()`), each class its shape's key, name and forms.\n\n\
+         //! (`stage::<f_<form>::M>(f_<form>::run)`, its type and root), each class its shape's key, name and forms.\n\n\
          #[allow(unused_imports)]\n\
-         use super::{Class, StageClass, stage};\n\n\
+         use super::{Bufs, Class, Job, St, StageClass, stage};\n\n\
          pub const CLASSES: &[Class] = &[\n",
     );
     for (key, (name, forms)) in t {
@@ -69,7 +69,11 @@ pub fn write(t: &Table) -> String {
         s += "\n";
     }
     for f in forms {
-        s += &format!("const F_{f:016x}: StageClass = stage::<0x{f:016x}>();\n");
+        s += &format!("const F_{f:016x}: StageClass = stage::<f_{f:016x}::M>(f_{f:016x}::run);\n");
+        // Its own type and root, so its parts are compiled in units of its own (`classes::Form`).
+        s += &format!(
+            "mod f_{f:016x} {{\n    pub struct M;\n    impl super::super::Form for M {{\n        const F: u64 = 0x{f:016x};\n    }}\n    pub(super) unsafe fn run(kind: u32, st: &super::St, j: &super::Job, b: &super::Bufs, t0: u32, t1: u32) -> bool {{\n        unsafe {{ <M as super::super::Parts>::run(kind, st, j, b, t0, t1) }}\n    }}\n}}\n"
+        );
     }
     s
 }

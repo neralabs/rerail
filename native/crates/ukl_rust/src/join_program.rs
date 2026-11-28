@@ -846,6 +846,12 @@ impl St<'_> {
         if how == 1 { rel_group_row(self.r as *const u8, self.s.r_at, self.s.r_index, q) } else { q }
     }
 
+    /// `walk_tape` for the classes (`classes`): one copy for every form's, its candidates given through `f`.
+    #[inline(never)]
+    unsafe fn walk_tape_dyn(&self, how: u32, q: u32, f: &mut dyn FnMut(u32) -> bool) {
+        unsafe { self.walk_tape(how, q, f) }
+    }
+
     /// A walk of the tape (`how` 2: a parent's children from `child` row `q`; 3: a node's numbered ancestors from
     /// `node` row `q`), each candidate's row given to `f` until it returns false: its document found once (`Found`),
     /// each step from the tape node in hand (the next sibling, the parent), as the host's walks take them
@@ -2636,6 +2642,12 @@ fn colp_mut(o: *mut i64, c: u32, stride: u32, t: u32) -> *mut i64 {
     o.wrapping_add(c as usize * stride as usize + t as usize)
 }
 
+/// `kept_runs` for the classes (`classes`): one copy for every form's, its runs given through `f`.
+#[inline(never)]
+unsafe fn kept_runs_dyn(offsets: *const u32, o0: u32, t0: u32, t1: u32, f: &mut dyn FnMut(u32, u32, u32)) {
+    unsafe { kept_runs(offsets, o0, t0, t1, f) }
+}
+
 /// The kept rows of [t0, t1) by their scanned counts (`offsets[t + 1] - offsets[t]`, 0 or 1): each run of rows whose
 /// places out follow one another, as its first row, its first place and its rows. Four rows' counts a compare: a
 /// vector of none skipped, a vector of ones a run's four more rows.
@@ -2711,7 +2723,7 @@ unsafe fn stage_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
     // The stage's counters, the range's added once.
     let mut acc = [0u32; 17];
     if stage_lanes::runs_at_lanes(s) {
-        stage_lanes::stage_count_lanes::<{ stage_lanes::LANES }, 0>(st, j, b.c, b.v, t0.min(live), live, &mut acc);
+        stage_lanes::stage_count_lanes::<{ stage_lanes::LANES }>(st, j, b.c, b.v, t0.min(live), live, &mut acc);
     } else {
         for t in t0..live {
             stage_count_one(st, j, b, t, &mut acc);
@@ -2762,7 +2774,7 @@ unsafe fn stage_scatter_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
         if t0 == 0 && t1 > 0 {
             *j.totals.add(s.out_slot as usize) = (*b.c.add(n as usize)).wrapping_sub(*b.c);
         }
-        stage_lanes::stage_scatter_lanes::<{ stage_lanes::LANES }, 0>(st, j, b.c, b.o, b.v, t0.min(n), t1.min(n));
+        stage_lanes::stage_scatter_lanes::<{ stage_lanes::LANES }>(st, j, b.c, b.o, b.v, t0.min(n), t1.min(n));
         return;
     }
     if !matches!(s.mode, 1 | 2 | 7) {

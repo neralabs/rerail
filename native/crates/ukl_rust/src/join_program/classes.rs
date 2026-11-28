@@ -200,9 +200,11 @@ impl StageClass {
     }
 }
 
-/// The parts of form `F`, as a class's stage.
-pub const fn stage<const F: u64>() -> StageClass {
-    StageClass { form: F, run: run::<F> }
+/// The parts of form `M` (its type, `table`'s `f_<form>::M`), as a class's stage: its code and `root`, its
+/// `Parts::run` called from the form's module (`table`'s `f_<form>::run`), which keeps what the parts inline in the
+/// form's units (`Form`).
+pub(super) const fn stage<M: Form>(root: unsafe fn(u32, &St, &Job, &Bufs, u32, u32) -> bool) -> StageClass {
+    StageClass { form: M::F, run: root }
 }
 
 /// A shape's class: its key and name, and its stages' forms as the runs had them.
@@ -300,588 +302,671 @@ impl Classes {
 
 // ---- The parts: a stage's reads, its candidates, its tests, its row program, its rows out, each of form `F`. ----
 
-/// Column `col` of candidate row `r` (`St::rget`, its way of reading fixed).
-#[inline(always)]
-unsafe fn rget<const F: u64>(st: &St, r: u32, col: u32) -> i64 {
-    let s = st.s;
-    if read(F) == R_REL {
-        return unsafe { rel_get(st.r as *const u8, s.r_at, r, col, st.far) as i64 };
-    }
-    let has = read(F) == R_HAS1 || read(F) == R_HAS2;
-    let col = if has { 1 } else { col };
-    let mut f = st.found.borrow_mut();
-    if let (q, Some(row)) = st.last.get()
-        && q == r
-    {
-        return unsafe { row.get(col, &mut f) };
-    }
-    let row = unsafe { if has { vrow(1, s.v_dir, r, &f) } else { vrow(s.r_view, s.v_dir, r, &f) } };
-    st.last.set((r, Some(row)));
-    unsafe { row.get(col, &mut f) }
+/// A form: its code (`form_of`), the constant its class's parts are compiled for. Each is a type of its own (`table`'s
+/// `f_<form>::M`), so its parts' copies, the methods of `impl Parts for M`, are compiled in a codegen unit of its own:
+/// rustc puts a method's copies in the unit of its self type's module, a generic function's in its own module's one,
+/// which LLVM optimizes on one thread (every form's, 14 GB and more of it). Its root is a function of its module
+/// (`table`'s `f_<form>::run`): with `M::run` taken in `stage`, the std adapters and closures the parts inline went to
+/// one unit (5756 of the table's class items).
+pub trait Form {
+    const F: u64;
 }
 
-#[inline(always)]
-unsafe fn row_live<const F: u64>(st: &St, r: u32) -> bool {
-    !dead(F) || unsafe { rel_dead(st.r as *const u8, st.s.r_dead, r) } == 0
+/// The generic parts, each a stage's work for a form (`Self::F`) with what its form fixes known.
+pub(super) trait Parts: Form {
+    unsafe fn rget(st: &St, r: u32, col: u32) -> i64;
+    unsafe fn row_live(st: &St, r: u32) -> bool;
+    fn key_value(st: &St, t: u32, k: u32) -> i64;
+    unsafe fn keys_are(st: &St, r: u32, kv: &[i64; 8]) -> bool;
+    unsafe fn matches(st: &St, r: u32, kv: &[i64; 8], key: bool) -> bool;
+    unsafe fn rows(st: &St) -> u32;
+    unsafe fn probe_of(st: &St, kv: &[i64; 8]) -> Walk;
+    unsafe fn candidates(st: &St, t: u32, f: *const u8, kv: &mut [i64; 8]) -> Walk;
+    unsafe fn each(st: &St, w: Walk, kv: &[i64; 8], f: impl FnMut(u32, u32, bool) -> bool);
+    unsafe fn cand_row(st: &St, q: u32) -> u32;
+    unsafe fn colval(st: &St, k: u32, t: u32, r: u32) -> i64;
+    unsafe fn arith(st: &St, j: u32, t: u32, r: u32) -> Option<i64>;
+    unsafe fn defined(st: &St, t: u32, r: u32) -> bool;
+    unsafe fn eval(st: &St, t: u32, r: u32) -> u64;
+    fn let_out(st: &St, v: u64) -> bool;
+    unsafe fn write_binds(st: &St, t: u32, r: u32, o: *mut i64, at: u32);
+    unsafe fn write_row(st: &St, t: u32, r: u32, o: *mut i64, at: u32);
+    unsafe fn aggregate(st: &St, t: u32, w: Walk, kv: &[i64; 8]) -> Result<i64, u32>;
+    unsafe fn run(kind: u32, st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) -> bool;
+    fn at_lanes(s: &Stage) -> bool;
+    unsafe fn count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32);
+    unsafe fn count_one(st: &St, j: &Job, b: &Bufs, t: u32, acc: &mut [u32; 17]);
+    unsafe fn scatter_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32);
+    unsafe fn scatter_one(st: &St, j: &Job, b: &Bufs, t: u32, o0: u32);
+    unsafe fn scan_cands(st: &St, j: &Job) -> ([i64; 8], ScanCands);
+    unsafe fn scan_cand(st: &St, c: &ScanCands, r: u32) -> Option<u32>;
+    unsafe fn scan_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32);
+    unsafe fn scan_scatter_range(st: &St, j: &Job, b: &Bufs, r0: u32, r1: u32);
+    unsafe fn witness_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32);
 }
 
-#[inline(always)]
-fn key_value<const F: u64>(st: &St, t: u32, k: u32) -> i64 {
-    let s = st.s;
-    // SAFETY: a binding's slot, as the source reads it.
-    if key_slot(F, k) { unsafe { st.slot(s.key_slot[k as usize], t) } } else { s.key_const[k as usize] }
-}
-
-#[inline(always)]
-unsafe fn keys_are<const F: u64>(st: &St, r: u32, kv: &[i64; 8]) -> bool {
-    (0..nkeys(F)).all(|i| unsafe { rget::<F>(st, r, st.s.key_rcol[i as usize]) } == kv[i as usize])
-}
-
-/// Whether candidate `r` has the binding's keys and passes the relation's column tests (`St::matches`).
-#[inline(always)]
-unsafe fn matches<const F: u64>(st: &St, r: u32, kv: &[i64; 8], key: bool) -> bool {
-    if read(F) == R_HAS1 {
-        return ntests(F) == 0;
-    }
-    if read(F) == R_HAS2 {
-        return ntests(F) == 0 && unsafe { st.has_member(r) };
-    }
-    if !unsafe { row_live::<F>(st, r) } {
-        return false;
-    }
-    let s = st.s;
-    (key || unsafe { keys_are::<F>(st, r, kv) }) && (0..ntests(F)).all(|i| unsafe { rget::<F>(st, r, s.test_a[i as usize]) == rget::<F>(st, r, s.test_b[i as usize]) })
-}
-
-#[inline(always)]
-unsafe fn rows<const F: u64>(st: &St) -> u32 {
-    let s = st.s;
-    if !live(F) {
-        return s.nr;
-    }
-    let len = unsafe { rel_len(st.r as *const u8, s.r_at) };
-    if len > s.r_from { (len - s.r_from).min(s.nr) } else { 0 }
-}
-
-/// The candidates of keys `kv` (`St::probe`): a relation's rows and an index's group of form `F`'s; the tape's walks
-/// the program's.
-#[inline(always)]
-unsafe fn probe_of<const F: u64>(st: &St, kv: &[i64; 8]) -> Walk {
-    let s = st.s;
-    match probe(F) {
-        P_ROWS => Walk { lo: s.r_from, hi: s.r_from.wrapping_add(unsafe { rows::<F>(st) }), how: 0, tag: 0 },
-        P_INDEX => {
-            let h = key_hash(&kv[..nkeys(F) as usize]);
-            let g = unsafe { rel_group(st.r as *const u8, s.r_at, s.r_index, h) };
-            let lo = (g >> 32) as u32;
-            Walk { lo, hi: lo.wrapping_add(g as u32), how: 1, tag: mark_tag(h) }
+impl<M: Form> Parts for M {
+    /// Column `col` of candidate row `r` (`St::rget`, its way of reading fixed).
+    #[inline(always)]
+    unsafe fn rget(st: &St, r: u32, col: u32) -> i64 {
+        let s = st.s;
+        if read(Self::F) == R_REL {
+            return unsafe { rel_get(st.r as *const u8, s.r_at, r, col, st.far) as i64 };
         }
-        P_OWN => unsafe { st.by_own(kv) },
-        _ => unsafe { st.probe(kv) },
+        let has = read(Self::F) == R_HAS1 || read(Self::F) == R_HAS2;
+        let col = if has { 1 } else { col };
+        let mut f = st.found.borrow_mut();
+        if let (q, Some(row)) = st.last.get()
+            && q == r
+        {
+            return unsafe { row.get(col, &mut f) };
+        }
+        let row = unsafe { if has { vrow(1, s.v_dir, r, &f) } else { vrow(s.r_view, s.v_dir, r, &f) } };
+        st.last.set((r, Some(row)));
+        unsafe { row.get(col, &mut f) }
     }
-}
 
-/// A binding's candidates and its keys' values (`St::candidates`).
-#[inline(always)]
-unsafe fn candidates<const F: u64>(st: &St, t: u32, f: *const u8, kv: &mut [i64; 8]) -> Walk {
-    let s = st.s;
-    if mode(F) == 3 {
-        return Walk { lo: 0, hi: 1, how: 0, tag: 0 };
+    #[inline(always)]
+    unsafe fn row_live(st: &St, r: u32) -> bool {
+        !dead(Self::F) || unsafe { rel_dead(st.r as *const u8, st.s.r_dead, r) } == 0
     }
-    for i in 0..nkeys(F) {
-        kv[i as usize] = key_value::<F>(st, t, i);
+
+    #[inline(always)]
+    fn key_value(st: &St, t: u32, k: u32) -> i64 {
+        let s = st.s;
+        // SAFETY: a binding's slot, as the source reads it.
+        if key_slot(Self::F, k) { unsafe { st.slot(s.key_slot[k as usize], t) } } else { s.key_const[k as usize] }
     }
-    if screened(F) {
-        let h = bloom_hash(kv[s.screen as usize - 1] as u64);
-        if unsafe { bloom_may(f, s.screen_at as u64, h) } == 0 {
-            return Walk { lo: 0, hi: 0, how: 0, tag: 0 };
+
+    #[inline]
+    unsafe fn keys_are(st: &St, r: u32, kv: &[i64; 8]) -> bool {
+        (0..nkeys(Self::F)).all(|i| unsafe { Self::rget(st, r, st.s.key_rcol[i as usize]) } == kv[i as usize])
+    }
+
+    /// Whether candidate `r` has the binding's keys and passes the relation's column tests (`St::matches`).
+    #[inline]
+    unsafe fn matches(st: &St, r: u32, kv: &[i64; 8], key: bool) -> bool {
+        if read(Self::F) == R_HAS1 {
+            return ntests(Self::F) == 0;
+        }
+        if read(Self::F) == R_HAS2 {
+            return ntests(Self::F) == 0 && unsafe { st.has_member(r) };
+        }
+        if !unsafe { Self::row_live(st, r) } {
+            return false;
+        }
+        let s = st.s;
+        (key || unsafe { Self::keys_are(st, r, kv) }) && (0..ntests(Self::F)).all(|i| unsafe { Self::rget(st, r, s.test_a[i as usize]) == Self::rget(st, r, s.test_b[i as usize]) })
+    }
+
+    #[inline]
+    unsafe fn rows(st: &St) -> u32 {
+        let s = st.s;
+        if !live(Self::F) {
+            return s.nr;
+        }
+        let len = unsafe { rel_len(st.r as *const u8, s.r_at) };
+        if len > s.r_from { (len - s.r_from).min(s.nr) } else { 0 }
+    }
+
+    /// The candidates of keys `kv` (`St::probe`): a relation's rows and an index's group of form `F`'s; the tape's walks
+    /// the program's.
+    #[inline]
+    unsafe fn probe_of(st: &St, kv: &[i64; 8]) -> Walk {
+        let s = st.s;
+        match probe(Self::F) {
+            P_ROWS => Walk { lo: s.r_from, hi: s.r_from.wrapping_add(unsafe { Self::rows(st) }), how: 0, tag: 0 },
+            P_INDEX => {
+                let h = key_hash(&kv[..nkeys(Self::F) as usize]);
+                let g = unsafe { rel_group(st.r as *const u8, s.r_at, s.r_index, h) };
+                let lo = (g >> 32) as u32;
+                Walk { lo, hi: lo.wrapping_add(g as u32), how: 1, tag: mark_tag(h) }
+            }
+            P_OWN => unsafe { st.by_own(kv) },
+            _ => unsafe { st.probe(kv) },
         }
     }
-    unsafe { probe_of::<F>(st, kv) }
-}
 
-/// The candidates of keys `kv` in their walk's order (`St::each`): each one's row, place, and whether its keys are
-/// known to be `kv`.
-#[inline(always)]
-unsafe fn each<const F: u64>(st: &St, w: Walk, kv: &[i64; 8], mut f: impl FnMut(u32, u32, bool) -> bool) {
-    let s = st.s;
-    let mut q = w.lo;
-    if matches!(probe(F), P_CHILDREN | P_CLIMB) && (w.how == 2 || w.how == 3) && q != NONE {
-        let known = st.parent_known(w.how);
-        unsafe { st.walk_tape(w.how, q, |r| f(r, r, known)) };
-        return;
+    /// A binding's candidates and its keys' values (`St::candidates`).
+    #[inline]
+    unsafe fn candidates(st: &St, t: u32, f: *const u8, kv: &mut [i64; 8]) -> Walk {
+        let s = st.s;
+        if mode(Self::F) == 3 {
+            return Walk { lo: 0, hi: 1, how: 0, tag: 0 };
+        }
+        for i in 0..nkeys(Self::F) {
+            kv[i as usize] = Self::key_value(st, t, i);
+        }
+        if screened(Self::F) {
+            let h = bloom_hash(kv[s.screen as usize - 1] as u64);
+            if unsafe { bloom_may(f, s.screen_at as u64, h) } == 0 {
+                return Walk { lo: 0, hi: 0, how: 0, tag: 0 };
+            }
+        }
+        unsafe { Self::probe_of(st, kv) }
     }
-    if probe(F) != P_INDEX {
+
+    /// The candidates of keys `kv` in their walk's order (`St::each`): each one's row, place, and whether its keys are
+    /// known to be `kv`.
+    #[inline]
+    unsafe fn each(st: &St, w: Walk, kv: &[i64; 8], mut f: impl FnMut(u32, u32, bool) -> bool) {
+        let s = st.s;
+        let mut q = w.lo;
+        if matches!(probe(Self::F), P_CHILDREN | P_CLIMB) && (w.how == 2 || w.how == 3) && q != NONE {
+            let known = st.parent_known(w.how);
+            unsafe { st.walk_tape_dyn(w.how, q, &mut |r| f(r, r, known)) };
+            return;
+        }
+        if probe(Self::F) != P_INDEX {
+            while q < w.hi {
+                if !f(q, q, false) {
+                    return;
+                }
+                q = q.wrapping_add(1);
+            }
+            return;
+        }
+        // An index group's (decision 0671): the places of the key's tag, each one's key known by the last of the tag.
+        let mut last = 0u32;
         while q < w.hi {
-            if !f(q, q, false) {
+            let m = unsafe { rel_group_mark(st.r as *const u8, s.r_at, s.r_index, q) };
+            if (m ^ w.tag) & !MARK_SAME != 0 {
+                q = q.wrapping_add(1);
+                continue;
+            }
+            let row = unsafe { rel_group_row(st.r as *const u8, s.r_at, s.r_index, q) };
+            let key = if last != 0 && m & MARK_SAME != 0 { last == 1 } else { unsafe { Self::keys_are(st, row, kv) } };
+            last = if key { 1 } else { 2 };
+            if key && !f(row, q, true) {
                 return;
             }
             q = q.wrapping_add(1);
         }
-        return;
     }
-    // An index group's (decision 0671): the places of the key's tag, each one's key known by the last of the tag.
-    let mut last = 0u32;
-    while q < w.hi {
-        let m = unsafe { rel_group_mark(st.r as *const u8, s.r_at, s.r_index, q) };
-        if (m ^ w.tag) & !MARK_SAME != 0 {
-            q = q.wrapping_add(1);
-            continue;
+
+    #[inline]
+    unsafe fn cand_row(st: &St, q: u32) -> u32 {
+        if probe(Self::F) == P_INDEX { unsafe { rel_group_row(st.r as *const u8, st.s.r_at, st.s.r_index, q) } } else { q }
+    }
+
+    #[inline]
+    unsafe fn colval(st: &St, k: u32, t: u32, r: u32) -> i64 {
+        let (s, k) = (st.s, k as usize);
+        let v = if s.col_kind[k] == 0 { unsafe { Self::rget(st, r, s.col_idx[k]) } } else { unsafe { st.slot(s.col_idx[k], t) } };
+        if s.col_doc[k] != 0 { v >> 32 } else { v }
+    }
+
+    #[inline]
+    unsafe fn arith(st: &St, j: u32, t: u32, r: u32) -> Option<i64> {
+        let a = &st.s.arith[j as usize];
+        let x = if a[3] & 1 != 0 { unsafe { st.parval(a[1], t) } } else { unsafe { Self::colval(st, a[1], t, r) } };
+        let y = if a[3] & 2 != 0 { unsafe { st.parval(a[2], t) } } else { unsafe { Self::colval(st, a[2], t, r) } };
+        match a[0] {
+            0 => x.checked_add(y),
+            1 => x.checked_sub(y),
+            2 => x.checked_mul(y),
+            3 => x.checked_div(y),
+            4 => x.checked_rem(y),
+            5 => Some(x.max(y)),
+            6 => Some(x.min(y)),
+            _ => unsafe { node_order(st.s.v_dir, x, &mut { NONE }) },
         }
-        let row = unsafe { rel_group_row(st.r as *const u8, s.r_at, s.r_index, q) };
-        let key = if last != 0 && m & MARK_SAME != 0 { last == 1 } else { unsafe { keys_are::<F>(st, row, kv) } };
-        last = if key { 1 } else { 2 };
-        if key && !f(row, q, true) {
+    }
+
+    #[inline]
+    unsafe fn defined(st: &St, t: u32, r: u32) -> bool {
+        let s = st.s;
+        (0..nbinds(Self::F) as usize).all(|b| s.bind_kind[b] != 3 || unsafe { Self::arith(st, s.bind_idx[b], t, r) }.is_some())
+    }
+
+    /// The row program (`St::eval`), of `nops(F)` operations.
+    #[inline]
+    unsafe fn eval(st: &St, t: u32, r: u32) -> u64 {
+        let s = st.s;
+        let mut v = 0u64;
+        for x in 0..nops(Self::F) {
+            let o = &s.ops[x as usize];
+            let bit = |k: u32| (v >> (k & 63)) & 1;
+            let b = match o[0] {
+                0 => {
+                    let w = (o[3] >> 8) & 255;
+                    let a = lane_of(unsafe { Self::colval(st, o[1], t, r) }, w);
+                    let c = if o[2] & 0x8000_0000 != 0 { unsafe { st.parval(o[2] & 0xffff, t) } } else { unsafe { Self::colval(st, o[2], t, r) } };
+                    let c = lane_of(c, w);
+                    match o[3] & 255 {
+                        0 => a == c,
+                        1 => a != c,
+                        2 => a < c,
+                        _ => a <= c,
+                    }
+                }
+                1 => o[1] != 0,
+                2 => bit(o[1]) == 0,
+                3 => bit(o[1]) & bit(o[2]) != 0,
+                4 => bit(o[1]) | bit(o[2]) != 0,
+                5 => bit(o[1]) ^ bit(o[2]) != 0,
+                _ => bit(o[1]) & !bit(o[2]) & 1 != 0,
+            };
+            v |= (b as u64) << x;
+        }
+        v
+    }
+
+    /// Whether a candidate's row program lets it out (its last output).
+    #[inline]
+    fn let_out(st: &St, v: u64) -> bool {
+        !gated(Self::F) || st.out_bit(v, st.s.last)
+    }
+
+    /// Binding `t`'s row `r`'s binds out at `at` of `o` (`St::write_binds`).
+    #[inline]
+    unsafe fn write_binds(st: &St, t: u32, r: u32, o: *mut i64, at: u32) {
+        let s = st.s;
+        for b in 0..nbinds(Self::F) as usize {
+            let i = s.bind_idx[b];
+            let v = match s.bind_kind[b] {
+                3 => unsafe { Self::arith(st, i, t, r) }.unwrap_or(0),
+                0 => unsafe { Self::colval(st, i, t, r) },
+                1 => unsafe { st.parval(i, t) },
+                _ => unsafe { Self::rget(st, r, i) },
+            };
+            unsafe { col_put(o, s.bind_slot[b], s.cap_out, at, v) };
+        }
+    }
+
+    /// `Emit`: binding `t`'s row `r` out at `at` of `o`, its slots then its binds (`St::write_row`).
+    #[inline]
+    unsafe fn write_row(st: &St, t: u32, r: u32, o: *mut i64, at: u32) {
+        let s = st.s;
+        for k in 0..s.nslots {
+            unsafe { col_put(o, k, s.cap_out, at, st.slot(k, t)) };
+        }
+        unsafe { Self::write_binds(st, t, r, o, at) };
+    }
+
+    /// `Lattice`: an aggregate over the binding's matching rows (`St::aggregate`).
+    unsafe fn aggregate(st: &St, t: u32, w: Walk, kv: &[i64; 8]) -> Result<i64, u32> {
+        let s = st.s;
+        let kind = s.agg[0] & 0xff;
+        let (mut cnt, mut sum, mut mn, mut mx, mut any, mut over) = (0i64, 0i64, 0i64, 0i64, false, false);
+        unsafe {
+            Self::each(st, w, kv, |r, _, key| {
+                if Self::matches(st, r, kv, key) {
+                    cnt += 1;
+                    if s.agg[1] != NONE {
+                        let x = Self::rget(st, r, s.agg[1]);
+                        let (y, o) = sum.overflowing_add(x);
+                        over |= o;
+                        sum = y;
+                        mn = if any { mn.min(x) } else { x };
+                        mx = if any { mx.max(x) } else { x };
+                        any = true;
+                    }
+                }
+                true
+            })
+        };
+        if kind == 1 && over {
+            return Err(2);
+        }
+        if (kind == 2 || kind == 3) && !any {
+            return Err(1);
+        }
+        let v = match kind {
+            0 => cnt,
+            1 => sum,
+            2 => mn,
+            _ => mx,
+        };
+        if (s.agg[0] >> 8) & 1 == 0 && unsafe { st.slot(s.bind_slot[0], t) } != v {
+            return Err(1);
+        }
+        Ok(v)
+    }
+
+    /// The parts' work of the form for threads [t0, t1) of a job of kind `kind`: the form's root, which `table`'s
+    /// `f_<form>::run` calls (`Form`).
+    #[inline]
+    unsafe fn run(kind: u32, st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) -> bool {
+        // Its text work is the program's (`Text<names>`, `Text<textop>`): a text's reads, not its stage's branches.
+        if mode(Self::F) == 6 || mode(Self::F) == 7 {
+            return false;
+        }
+        unsafe {
+            match kind {
+                PK_STAGE_COUNT => Self::count_range(st, j, b, t0, t1),
+                PK_STAGE_SCATTER => Self::scatter_range(st, j, b, t0, t1),
+                PK_SCAN_COUNT => Self::scan_count_range(st, j, b, t0, t1),
+                PK_SCAN_SCATTER => Self::scan_scatter_range(st, j, b, t0, t1),
+                PK_WITNESS_COUNT => Self::witness_count_range(st, j, b, t0, t1),
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Whether a stage of form `F` runs on lanes (`stage_lanes::runs_at_lanes`, the program's choice): its form's part
+    /// of the test fixed, its slots' and keys' counts (which the form caps) the record's. Its lanes are the program's own
+    /// (`stage_lanes`, reading the record): one copy of their walks for every form, as a copy a form would put each in
+    /// the one codegen unit of `stage_lanes`, which LLVM optimizes on one thread.
+    #[inline(always)]
+    fn at_lanes(s: &Stage) -> bool {
+        mode(Self::F) <= 2 && matches!(read(Self::F), R_REL | R_VIEW) && !parented(Self::F) && s.nkeys <= 8 && s.nslots <= 16
+    }
+
+    #[inline]
+    unsafe fn count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
+        let s = st.s;
+        let t1 = t1.min(s.cap_in.saturating_add(1));
+        if t0 >= t1 {
             return;
         }
-        q = q.wrapping_add(1);
+        let n = unsafe { (*j.totals.add(s.in_slot as usize)).min(s.cap_in) };
+        unsafe { fill_u32(b.c, t0.max(n), t1, 0) };
+        let mut acc = [0u32; 17];
+        if Self::at_lanes(s) {
+            unsafe { stage_lanes::stage_count_lanes::<{ stage_lanes::LANES }>(st, j, b.c, b.v, t0.min(n), t1.min(n), &mut acc) };
+        } else {
+            for t in t0..t1.min(n) {
+                unsafe { Self::count_one(st, j, b, t, &mut acc) };
+            }
+        }
+        if counted(Self::F) {
+            for (m, &a) in acc.iter().enumerate().filter(|(_, a)| **a > 0) {
+                unsafe { at(j.counters.add(s.counter as usize + m)).fetch_add(a, SeqCst) };
+            }
+        }
     }
-}
 
-#[inline(always)]
-unsafe fn cand_row<const F: u64>(st: &St, q: u32) -> u32 {
-    if probe(F) == P_INDEX { unsafe { rel_group_row(st.r as *const u8, st.s.r_at, st.s.r_index, q) } } else { q }
-}
-
-#[inline(always)]
-unsafe fn colval<const F: u64>(st: &St, k: u32, t: u32, r: u32) -> i64 {
-    let (s, k) = (st.s, k as usize);
-    let v = if s.col_kind[k] == 0 { unsafe { rget::<F>(st, r, s.col_idx[k]) } } else { unsafe { st.slot(s.col_idx[k], t) } };
-    if s.col_doc[k] != 0 { v >> 32 } else { v }
-}
-
-#[inline(always)]
-unsafe fn arith<const F: u64>(st: &St, j: u32, t: u32, r: u32) -> Option<i64> {
-    let a = &st.s.arith[j as usize];
-    let x = if a[3] & 1 != 0 { unsafe { st.parval(a[1], t) } } else { unsafe { colval::<F>(st, a[1], t, r) } };
-    let y = if a[3] & 2 != 0 { unsafe { st.parval(a[2], t) } } else { unsafe { colval::<F>(st, a[2], t, r) } };
-    match a[0] {
-        0 => x.checked_add(y),
-        1 => x.checked_sub(y),
-        2 => x.checked_mul(y),
-        3 => x.checked_div(y),
-        4 => x.checked_rem(y),
-        5 => Some(x.max(y)),
-        6 => Some(x.min(y)),
-        _ => unsafe { node_order(st.s.v_dir, x, &mut { NONE }) },
+    /// Binding `t`'s rows out, counted (`stage_count_one`).
+    #[inline]
+    unsafe fn count_one(st: &St, j: &Job, b: &Bufs, t: u32, acc: &mut [u32; 17]) {
+        let s = st.s;
+        let counts = b.c;
+        let mut kv = [0i64; 8];
+        let w = unsafe { Self::candidates(st, t, j.f, &mut kv) };
+        if mode(Self::F) == 4 {
+            let got = unsafe { Self::aggregate(st, t, w, &kv) };
+            if got == Err(2) && counted(Self::F) {
+                unsafe { at(j.counters.add(s.counter as usize)).store(1, SeqCst) };
+            }
+            unsafe { *counts.add(t as usize) = got.is_ok() as u32 };
+            return;
+        }
+        let exists = mode(Self::F) == 1 || mode(Self::F) == 2;
+        let (mut c, mut p0, mut found) = (0u32, 0u32, false);
+        let mut q_counts = [0u32; 16];
+        let passed = npassed(Self::F) as usize;
+        // Its probe is a relation's rows or an index's group (`how` at most 1) where it is no walk of the tape.
+        let kept = mode(Self::F) == 0 && matches!(read(Self::F), R_REL | R_VIEW) && !parented(Self::F) && w.hi.wrapping_sub(w.lo) <= FINDS_MAX;
+        let mut finds = 0u32;
+        unsafe {
+            Self::each(st, w, &kv, |r, q, key| {
+                if if mode(Self::F) == 3 { !Self::row_live(st, r) } else { !Self::matches(st, r, &kv, key) } {
+                    return true;
+                }
+                if exists {
+                    found = true;
+                    return false;
+                }
+                p0 += 1;
+                let ok = Self::defined(st, t, r);
+                let v = if nops(Self::F) > 0 { Self::eval(st, t, r) } else { 0 };
+                for (q, &bit) in q_counts.iter_mut().zip(&s.passed).take(passed) {
+                    *q += (ok && (bit == NONE || st.out_bit(v, bit))) as u32;
+                }
+                if ok && Self::let_out(st, v) {
+                    if kept {
+                        finds |= 1 << (q.wrapping_sub(w.lo) & 31);
+                    }
+                    c += 1;
+                }
+                true
+            })
+        };
+        if exists {
+            c = (found != (mode(Self::F) == 2)) as u32;
+        } else if mode(Self::F) == 0 {
+            unsafe { *b.v.add(t as usize) = if kept { (u64::from(w.lo) | u64::from(finds) << 32) as i64 } else { FINDS_WALK } };
+        }
+        unsafe { *counts.add(t as usize) = c };
+        if !exists {
+            acc[0] += p0;
+            for (a, &q) in acc[1..].iter_mut().zip(&q_counts).take(passed) {
+                *a += q;
+            }
+        }
     }
-}
 
-#[inline(always)]
-unsafe fn defined<const F: u64>(st: &St, t: u32, r: u32) -> bool {
-    let s = st.s;
-    (0..nbinds(F) as usize).all(|b| s.bind_kind[b] != 3 || unsafe { arith::<F>(st, s.bind_idx[b], t, r) }.is_some())
-}
+    #[inline]
+    unsafe fn scatter_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
+        let s = st.s;
+        let (offsets, o) = (b.c, b.o);
+        let o0 = unsafe { *offsets };
+        let n = unsafe { (*j.totals.add(s.in_slot as usize)).min(s.cap_in) };
+        if t0 == 0 && t1 > 0 {
+            unsafe { *j.totals.add(s.out_slot as usize) = (*offsets.add(n as usize)).wrapping_sub(o0) };
+        }
+        if mode(Self::F) == 0 && Self::at_lanes(s) {
+            unsafe { stage_lanes::stage_scatter_lanes::<{ stage_lanes::LANES }>(st, j, offsets, o, b.v, t0.min(n), t1.min(n)) };
+            return;
+        }
+        if mode(Self::F) == 1 || mode(Self::F) == 2 {
+            // A binding kept as it is: its slots a run's copy of each column, its binds a row at a time.
+            unsafe {
+                kept_runs_dyn(offsets, o0, t0, t1.min(n), &mut |t, a, len| {
+                    let len = below(a, len, s.cap_out);
+                    for k in 0..s.nslots {
+                        copy_col(colp(st.l, k, s.cap_in, t), colp_mut(o, k, s.cap_out, a), len, false);
+                    }
+                    for i in 0..len {
+                        Self::write_binds(st, t + i, 0, o, a + i);
+                    }
+                })
+            };
+            return;
+        }
+        for t in t0..t1.min(n) {
+            unsafe { Self::scatter_one(st, j, b, t, o0) };
+        }
+    }
 
-/// The row program (`St::eval`), of `nops(F)` operations.
-#[inline(always)]
-unsafe fn eval<const F: u64>(st: &St, t: u32, r: u32) -> u64 {
-    let s = st.s;
-    let mut v = 0u64;
-    for x in 0..nops(F) {
-        let o = &s.ops[x as usize];
-        let bit = |k: u32| (v >> (k & 63)) & 1;
-        let b = match o[0] {
-            0 => {
-                let w = (o[3] >> 8) & 255;
-                let a = lane_of(unsafe { colval::<F>(st, o[1], t, r) }, w);
-                let c = if o[2] & 0x8000_0000 != 0 { unsafe { st.parval(o[2] & 0xffff, t) } } else { unsafe { colval::<F>(st, o[2], t, r) } };
-                let c = lane_of(c, w);
-                match o[3] & 255 {
-                    0 => a == c,
-                    1 => a != c,
-                    2 => a < c,
-                    _ => a <= c,
+    /// Binding `t`'s rows out written (`stage_scatter_one`).
+    #[inline]
+    unsafe fn scatter_one(st: &St, j: &Job, b: &Bufs, t: u32, o0: u32) {
+        let s = st.s;
+        let (offsets, o) = (b.c, b.o);
+        let mut a = unsafe { (*offsets.add(t as usize)).wrapping_sub(o0) };
+        if a >= s.cap_out {
+            return;
+        }
+        let kept = unsafe { (*offsets.add(t as usize + 1)).wrapping_sub(o0) } > a;
+        if mode(Self::F) == 4 {
+            if kept {
+                let mut kv = [0i64; 8];
+                let w = unsafe { Self::candidates(st, t, j.f, &mut kv) };
+                let v = unsafe { Self::aggregate(st, t, w, &kv) };
+                unsafe { Self::write_row(st, t, 0, o, a) };
+                if (s.agg[0] >> 8) & 1 != 0 {
+                    unsafe { col_put(o, s.bind_slot[0], s.cap_out, a, v.unwrap_or(0)) };
                 }
             }
-            1 => o[1] != 0,
-            2 => bit(o[1]) == 0,
-            3 => bit(o[1]) & bit(o[2]) != 0,
-            4 => bit(o[1]) | bit(o[2]) != 0,
-            5 => bit(o[1]) ^ bit(o[2]) != 0,
-            _ => bit(o[1]) & !bit(o[2]) & 1 != 0,
-        };
-        v |= (b as u64) << x;
-    }
-    v
-}
-
-/// Whether a candidate's row program lets it out (its last output).
-#[inline(always)]
-fn let_out<const F: u64>(st: &St, v: u64) -> bool {
-    !gated(F) || st.out_bit(v, st.s.last)
-}
-
-/// Binding `t`'s row `r`'s binds out at `at` of `o` (`St::write_binds`).
-#[inline(always)]
-unsafe fn write_binds<const F: u64>(st: &St, t: u32, r: u32, o: *mut i64, at: u32) {
-    let s = st.s;
-    for b in 0..nbinds(F) as usize {
-        let i = s.bind_idx[b];
-        let v = match s.bind_kind[b] {
-            3 => unsafe { arith::<F>(st, i, t, r) }.unwrap_or(0),
-            0 => unsafe { colval::<F>(st, i, t, r) },
-            1 => unsafe { st.parval(i, t) },
-            _ => unsafe { rget::<F>(st, r, i) },
-        };
-        unsafe { col_put(o, s.bind_slot[b], s.cap_out, at, v) };
-    }
-}
-
-/// `Emit`: binding `t`'s row `r` out at `at` of `o`, its slots then its binds (`St::write_row`).
-#[inline(always)]
-unsafe fn write_row<const F: u64>(st: &St, t: u32, r: u32, o: *mut i64, at: u32) {
-    let s = st.s;
-    for k in 0..s.nslots {
-        unsafe { col_put(o, k, s.cap_out, at, st.slot(k, t)) };
-    }
-    unsafe { write_binds::<F>(st, t, r, o, at) };
-}
-
-/// `Lattice`: an aggregate over the binding's matching rows (`St::aggregate`).
-unsafe fn aggregate<const F: u64>(st: &St, t: u32, w: Walk, kv: &[i64; 8]) -> Result<i64, u32> {
-    let s = st.s;
-    let kind = s.agg[0] & 0xff;
-    let (mut cnt, mut sum, mut mn, mut mx, mut any, mut over) = (0i64, 0i64, 0i64, 0i64, false, false);
-    unsafe {
-        each::<F>(st, w, kv, |r, _, key| {
-            if matches::<F>(st, r, kv, key) {
-                cnt += 1;
-                if s.agg[1] != NONE {
-                    let x = rget::<F>(st, r, s.agg[1]);
-                    let (y, o) = sum.overflowing_add(x);
-                    over |= o;
-                    sum = y;
-                    mn = if any { mn.min(x) } else { x };
-                    mx = if any { mx.max(x) } else { x };
-                    any = true;
-                }
+            return;
+        }
+        if mode(Self::F) == 0 && unsafe { *b.v.add(t as usize) } as u32 != NONE {
+            // Its finds (`count_one`'s): its rows out, each found once, none walked again.
+            let found = unsafe { *b.v.add(t as usize) } as u64;
+            let (first, mut bits) = (found as u32, (found >> 32) as u32);
+            while bits != 0 && a < s.cap_out {
+                let q = first + bits.trailing_zeros();
+                unsafe { Self::write_row(st, t, if nkeys(Self::F) == 0 { q } else { Self::cand_row(st, q) }, o, a) };
+                bits &= bits - 1;
+                a += 1;
             }
-            true
-        })
-    };
-    if kind == 1 && over {
-        return Err(2);
+            return;
+        }
+        let mut kv = [0i64; 8];
+        let w = unsafe { Self::candidates(st, t, j.f, &mut kv) };
+        unsafe {
+            Self::each(st, w, &kv, |r, _, key| {
+                if a >= s.cap_out {
+                    return false;
+                }
+                if if mode(Self::F) == 3 { !Self::row_live(st, r) } else { !Self::matches(st, r, &kv, key) } {
+                    return true;
+                }
+                if !Self::defined(st, t, r) || (gated(Self::F) && !st.out_bit(Self::eval(st, t, r), s.last)) {
+                    return true;
+                }
+                Self::write_row(st, t, r, o, a);
+                a += 1;
+                true
+            })
+        };
     }
-    if (kind == 2 || kind == 3) && !any {
-        return Err(1);
+
+    /// A scan's keys and candidates (`St::scan_cands`).
+    #[inline]
+    unsafe fn scan_cands(st: &St, j: &Job) -> ([i64; 8], ScanCands) {
+        let s = st.s;
+        let mut kv = [0i64; 8];
+        for i in 0..nkeys(Self::F) as usize {
+            kv[i] = if key_slot(Self::F, i as u32) { unsafe { col(st.l, s.key_slot[i], s.cap_in, 0) } } else { s.key_const[i] };
+        }
+        let rows = if unsafe { *j.totals.add(s.in_slot as usize) } == 0 { 0 } else { unsafe { Self::rows(st) } };
+        if !matches!(probe(Self::F), P_INDEX | P_OWN) || rows == 0 {
+            return (kv, ScanCands { lo: s.r_from, n: rows, tag: 0, grouped: false });
+        }
+        let w = unsafe { Self::probe_of(st, &kv) };
+        (kv, ScanCands { lo: w.lo, n: w.hi.wrapping_sub(w.lo).min(rows), tag: w.tag, grouped: probe(Self::F) == P_INDEX })
     }
-    let v = match kind {
-        0 => cnt,
-        1 => sum,
-        2 => mn,
-        _ => mx,
-    };
-    if (s.agg[0] >> 8) & 1 == 0 && unsafe { st.slot(s.bind_slot[0], t) } != v {
-        return Err(1);
+
+    #[inline]
+    unsafe fn scan_cand(st: &St, c: &ScanCands, r: u32) -> Option<u32> {
+        if r >= c.n {
+            return None;
+        }
+        if probe(Self::F) != P_INDEX {
+            return Some(c.lo.wrapping_add(r));
+        }
+        let s = st.s;
+        let q = c.lo.wrapping_add(r);
+        let m = unsafe { rel_group_mark(st.r as *const u8, s.r_at, s.r_index, q) };
+        if (m ^ c.tag) & !MARK_SAME != 0 {
+            return None;
+        }
+        Some(unsafe { rel_group_row(st.r as *const u8, s.r_at, s.r_index, q) })
     }
-    Ok(v)
+
+    #[inline]
+    unsafe fn scan_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
+        let s = st.s;
+        let t1 = t1.min(s.nr.saturating_add(1));
+        if t0 >= t1 {
+            return;
+        }
+        let (kv, cands) = unsafe { Self::scan_cands(st, j) };
+        unsafe { fill_u32(b.c, t0.max(cands.n), t1, 0) };
+        for r in t0..t1.min(cands.n) {
+            let Some(id) = (unsafe { Self::scan_cand(st, &cands, r) }) else {
+                unsafe { *b.c.add(r as usize) = 0 };
+                continue;
+            };
+            let mut c = 0;
+            if unsafe { Self::matches(st, id, &kv, false) } {
+                let v = if nops(Self::F) > 0 { unsafe { Self::eval(st, 0, id) } } else { 0 };
+                if counted(Self::F) {
+                    unsafe { at(j.counters.add(s.counter as usize)).fetch_add(1, SeqCst) };
+                    for m in 0..npassed(Self::F) as usize {
+                        if s.passed[m] == NONE || st.out_bit(v, s.passed[m]) {
+                            unsafe { at(j.counters.add(s.counter as usize + 1 + m)).fetch_add(1, SeqCst) };
+                        }
+                    }
+                }
+                c = Self::let_out(st, v) as u32;
+            }
+            unsafe { *b.c.add(r as usize) = c };
+        }
+    }
+
+    #[inline]
+    unsafe fn scan_scatter_range(st: &St, j: &Job, b: &Bufs, r0: u32, r1: u32) {
+        let s = st.s;
+        let offsets = b.c;
+        let o0 = unsafe { *offsets };
+        let rows = unsafe { Self::rows(st) };
+        if r0 == 0 && r1 > 0 {
+            unsafe { *j.totals.add(s.out_slot as usize) = (*offsets.add(rows as usize)).wrapping_sub(o0) };
+        }
+        let (_, cands) = unsafe { Self::scan_cands(st, j) };
+        unsafe {
+            kept_runs_dyn(offsets, o0, r0, r1.min(rows).min(cands.n), &mut |r, a, len| {
+                for i in 0..below(a, len, s.cap_out) {
+                    let id = Self::scan_cand(st, &cands, r + i).expect("a kept candidate is one of the scan's");
+                    Self::write_row(st, 0, id, b.o, a + i);
+                }
+            })
+        };
+    }
+
+    #[inline]
+    unsafe fn witness_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
+        let s = st.s;
+        let t1 = t1.min(s.cap_in.saturating_add(1));
+        let n = unsafe { (*j.totals.add(s.in_slot as usize)).min(s.cap_in) };
+        unsafe { fill_u32(b.c, t0.max(n), t1, 0) };
+        let nb = s.agg[0].min(3) as usize;
+        for t in t0..t1.min(n) {
+            let mut kv = [0i64; 8];
+            let w = unsafe { Self::candidates(st, t, j.f, &mut kv) };
+            let mut found = 0;
+            unsafe {
+                Self::each(st, w, &kv, |r, _, key| {
+                    if !Self::matches(st, r, &kv, key) {
+                        return true;
+                    }
+                    let all = (0..nb).all(|k| witness_probe(&*j.bs.add(k), st.l, t, s.cap_in, st, r, j.w[k], j.wf[k]));
+                    if all {
+                        found = 1;
+                    }
+                    !all
+                })
+            };
+            unsafe { *b.c.add(t as usize) = found };
+        }
+    }
+
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 // ---- A stage's work, each of its item kinds, as the program's (`stage_count_one`, ...) of form `F`. ----
 
-/// The parts' work of form `F` for threads [t0, t1) of a job of kind `kind`.
-unsafe fn run<const F: u64>(kind: u32, st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) -> bool {
-    // Its text work is the program's (`Text<names>`, `Text<textop>`): a text's reads, not its stage's branches.
-    if mode(F) == 6 || mode(F) == 7 {
-        return false;
-    }
-    unsafe {
-        match kind {
-            PK_STAGE_COUNT => count_range::<F>(st, j, b, t0, t1),
-            PK_STAGE_SCATTER => scatter_range::<F>(st, j, b, t0, t1),
-            PK_SCAN_COUNT => scan_count_range::<F>(st, j, b, t0, t1),
-            PK_SCAN_SCATTER => scan_scatter_range::<F>(st, j, b, t0, t1),
-            PK_WITNESS_COUNT => witness_count_range::<F>(st, j, b, t0, t1),
-            _ => return false,
-        }
-    }
-    true
-}
 
-/// Whether a stage of form `F` runs on lanes (`stage_lanes::runs_at_lanes`, the program's choice): its form's part
-/// of the test fixed, its slots' and keys' counts (which the form caps) the record's.
-#[inline(always)]
-fn at_lanes<const F: u64>(s: &Stage) -> bool {
-    mode(F) <= 2 && matches!(read(F), R_REL | R_VIEW) && !parented(F) && s.nkeys <= 8 && s.nslots <= 16
-}
 
-unsafe fn count_range<const F: u64>(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
-    let s = st.s;
-    let t1 = t1.min(s.cap_in.saturating_add(1));
-    if t0 >= t1 {
-        return;
-    }
-    let n = unsafe { (*j.totals.add(s.in_slot as usize)).min(s.cap_in) };
-    unsafe { fill_u32(b.c, t0.max(n), t1, 0) };
-    let mut acc = [0u32; 17];
-    if at_lanes::<F>(s) {
-        unsafe { stage_lanes::stage_count_lanes::<{ stage_lanes::LANES }, F>(st, j, b.c, b.v, t0.min(n), t1.min(n), &mut acc) };
-    } else {
-        for t in t0..t1.min(n) {
-            unsafe { count_one::<F>(st, j, b, t, &mut acc) };
-        }
-    }
-    if counted(F) {
-        for (m, &a) in acc.iter().enumerate().filter(|(_, a)| **a > 0) {
-            unsafe { at(j.counters.add(s.counter as usize + m)).fetch_add(a, SeqCst) };
-        }
-    }
-}
 
-/// Binding `t`'s rows out, counted (`stage_count_one`).
-#[inline(always)]
-unsafe fn count_one<const F: u64>(st: &St, j: &Job, b: &Bufs, t: u32, acc: &mut [u32; 17]) {
-    let s = st.s;
-    let counts = b.c;
-    let mut kv = [0i64; 8];
-    let w = unsafe { candidates::<F>(st, t, j.f, &mut kv) };
-    if mode(F) == 4 {
-        let got = unsafe { aggregate::<F>(st, t, w, &kv) };
-        if got == Err(2) && counted(F) {
-            unsafe { at(j.counters.add(s.counter as usize)).store(1, SeqCst) };
-        }
-        unsafe { *counts.add(t as usize) = got.is_ok() as u32 };
-        return;
-    }
-    let exists = mode(F) == 1 || mode(F) == 2;
-    let (mut c, mut p0, mut found) = (0u32, 0u32, false);
-    let mut q_counts = [0u32; 16];
-    let passed = npassed(F) as usize;
-    // Its probe is a relation's rows or an index's group (`how` at most 1) where it is no walk of the tape.
-    let kept = mode(F) == 0 && matches!(read(F), R_REL | R_VIEW) && !parented(F) && w.hi.wrapping_sub(w.lo) <= FINDS_MAX;
-    let mut finds = 0u32;
-    unsafe {
-        each::<F>(st, w, &kv, |r, q, key| {
-            if if mode(F) == 3 { !row_live::<F>(st, r) } else { !matches::<F>(st, r, &kv, key) } {
-                return true;
-            }
-            if exists {
-                found = true;
-                return false;
-            }
-            p0 += 1;
-            let ok = defined::<F>(st, t, r);
-            let v = if nops(F) > 0 { eval::<F>(st, t, r) } else { 0 };
-            for (q, &bit) in q_counts.iter_mut().zip(&s.passed).take(passed) {
-                *q += (ok && (bit == NONE || st.out_bit(v, bit))) as u32;
-            }
-            if ok && let_out::<F>(st, v) {
-                if kept {
-                    finds |= 1 << (q.wrapping_sub(w.lo) & 31);
-                }
-                c += 1;
-            }
-            true
-        })
-    };
-    if exists {
-        c = (found != (mode(F) == 2)) as u32;
-    } else if mode(F) == 0 {
-        unsafe { *b.v.add(t as usize) = if kept { (u64::from(w.lo) | u64::from(finds) << 32) as i64 } else { FINDS_WALK } };
-    }
-    unsafe { *counts.add(t as usize) = c };
-    if !exists {
-        acc[0] += p0;
-        for (a, &q) in acc[1..].iter_mut().zip(&q_counts).take(passed) {
-            *a += q;
-        }
-    }
-}
 
-unsafe fn scatter_range<const F: u64>(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
-    let s = st.s;
-    let (offsets, o) = (b.c, b.o);
-    let o0 = unsafe { *offsets };
-    let n = unsafe { (*j.totals.add(s.in_slot as usize)).min(s.cap_in) };
-    if t0 == 0 && t1 > 0 {
-        unsafe { *j.totals.add(s.out_slot as usize) = (*offsets.add(n as usize)).wrapping_sub(o0) };
-    }
-    if mode(F) == 0 && at_lanes::<F>(s) {
-        unsafe { stage_lanes::stage_scatter_lanes::<{ stage_lanes::LANES }, F>(st, j, offsets, o, b.v, t0.min(n), t1.min(n)) };
-        return;
-    }
-    if mode(F) == 1 || mode(F) == 2 {
-        // A binding kept as it is: its slots a run's copy of each column, its binds a row at a time.
-        unsafe {
-            kept_runs(offsets, o0, t0, t1.min(n), |t, a, len| {
-                let len = below(a, len, s.cap_out);
-                for k in 0..s.nslots {
-                    copy_col(colp(st.l, k, s.cap_in, t), colp_mut(o, k, s.cap_out, a), len, false);
-                }
-                for i in 0..len {
-                    write_binds::<F>(st, t + i, 0, o, a + i);
-                }
-            })
-        };
-        return;
-    }
-    for t in t0..t1.min(n) {
-        unsafe { scatter_one::<F>(st, j, b, t, o0) };
-    }
-}
 
-/// Binding `t`'s rows out written (`stage_scatter_one`).
-#[inline(always)]
-unsafe fn scatter_one<const F: u64>(st: &St, j: &Job, b: &Bufs, t: u32, o0: u32) {
-    let s = st.s;
-    let (offsets, o) = (b.c, b.o);
-    let mut a = unsafe { (*offsets.add(t as usize)).wrapping_sub(o0) };
-    if a >= s.cap_out {
-        return;
-    }
-    let kept = unsafe { (*offsets.add(t as usize + 1)).wrapping_sub(o0) } > a;
-    if mode(F) == 4 {
-        if kept {
-            let mut kv = [0i64; 8];
-            let w = unsafe { candidates::<F>(st, t, j.f, &mut kv) };
-            let v = unsafe { aggregate::<F>(st, t, w, &kv) };
-            unsafe { write_row::<F>(st, t, 0, o, a) };
-            if (s.agg[0] >> 8) & 1 != 0 {
-                unsafe { col_put(o, s.bind_slot[0], s.cap_out, a, v.unwrap_or(0)) };
-            }
-        }
-        return;
-    }
-    if mode(F) == 0 && unsafe { *b.v.add(t as usize) } as u32 != NONE {
-        // Its finds (`count_one`'s): its rows out, each found once, none walked again.
-        let found = unsafe { *b.v.add(t as usize) } as u64;
-        let (first, mut bits) = (found as u32, (found >> 32) as u32);
-        while bits != 0 && a < s.cap_out {
-            let q = first + bits.trailing_zeros();
-            unsafe { write_row::<F>(st, t, if nkeys(F) == 0 { q } else { cand_row::<F>(st, q) }, o, a) };
-            bits &= bits - 1;
-            a += 1;
-        }
-        return;
-    }
-    let mut kv = [0i64; 8];
-    let w = unsafe { candidates::<F>(st, t, j.f, &mut kv) };
-    unsafe {
-        each::<F>(st, w, &kv, |r, _, key| {
-            if a >= s.cap_out {
-                return false;
-            }
-            if if mode(F) == 3 { !row_live::<F>(st, r) } else { !matches::<F>(st, r, &kv, key) } {
-                return true;
-            }
-            if !defined::<F>(st, t, r) || (gated(F) && !st.out_bit(eval::<F>(st, t, r), s.last)) {
-                return true;
-            }
-            write_row::<F>(st, t, r, o, a);
-            a += 1;
-            true
-        })
-    };
-}
 
-/// A scan's keys and candidates (`St::scan_cands`).
-#[inline(always)]
-unsafe fn scan_cands<const F: u64>(st: &St, j: &Job) -> ([i64; 8], ScanCands) {
-    let s = st.s;
-    let mut kv = [0i64; 8];
-    for i in 0..nkeys(F) as usize {
-        kv[i] = if key_slot(F, i as u32) { unsafe { col(st.l, s.key_slot[i], s.cap_in, 0) } } else { s.key_const[i] };
-    }
-    let rows = if unsafe { *j.totals.add(s.in_slot as usize) } == 0 { 0 } else { unsafe { rows::<F>(st) } };
-    if !matches!(probe(F), P_INDEX | P_OWN) || rows == 0 {
-        return (kv, ScanCands { lo: s.r_from, n: rows, tag: 0, grouped: false });
-    }
-    let w = unsafe { probe_of::<F>(st, &kv) };
-    (kv, ScanCands { lo: w.lo, n: w.hi.wrapping_sub(w.lo).min(rows), tag: w.tag, grouped: probe(F) == P_INDEX })
-}
 
-#[inline(always)]
-unsafe fn scan_cand<const F: u64>(st: &St, c: &ScanCands, r: u32) -> Option<u32> {
-    if r >= c.n {
-        return None;
-    }
-    if probe(F) != P_INDEX {
-        return Some(c.lo.wrapping_add(r));
-    }
-    let s = st.s;
-    let q = c.lo.wrapping_add(r);
-    let m = unsafe { rel_group_mark(st.r as *const u8, s.r_at, s.r_index, q) };
-    if (m ^ c.tag) & !MARK_SAME != 0 {
-        return None;
-    }
-    Some(unsafe { rel_group_row(st.r as *const u8, s.r_at, s.r_index, q) })
-}
 
-unsafe fn scan_count_range<const F: u64>(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
-    let s = st.s;
-    let t1 = t1.min(s.nr.saturating_add(1));
-    if t0 >= t1 {
-        return;
-    }
-    let (kv, cands) = unsafe { scan_cands::<F>(st, j) };
-    unsafe { fill_u32(b.c, t0.max(cands.n), t1, 0) };
-    for r in t0..t1.min(cands.n) {
-        let Some(id) = (unsafe { scan_cand::<F>(st, &cands, r) }) else {
-            unsafe { *b.c.add(r as usize) = 0 };
-            continue;
-        };
-        let mut c = 0;
-        if unsafe { matches::<F>(st, id, &kv, false) } {
-            let v = if nops(F) > 0 { unsafe { eval::<F>(st, 0, id) } } else { 0 };
-            if counted(F) {
-                unsafe { at(j.counters.add(s.counter as usize)).fetch_add(1, SeqCst) };
-                for m in 0..npassed(F) as usize {
-                    if s.passed[m] == NONE || st.out_bit(v, s.passed[m]) {
-                        unsafe { at(j.counters.add(s.counter as usize + 1 + m)).fetch_add(1, SeqCst) };
-                    }
-                }
-            }
-            c = let_out::<F>(st, v) as u32;
-        }
-        unsafe { *b.c.add(r as usize) = c };
-    }
-}
 
-unsafe fn scan_scatter_range<const F: u64>(st: &St, j: &Job, b: &Bufs, r0: u32, r1: u32) {
-    let s = st.s;
-    let offsets = b.c;
-    let o0 = unsafe { *offsets };
-    let rows = unsafe { rows::<F>(st) };
-    if r0 == 0 && r1 > 0 {
-        unsafe { *j.totals.add(s.out_slot as usize) = (*offsets.add(rows as usize)).wrapping_sub(o0) };
-    }
-    let (_, cands) = unsafe { scan_cands::<F>(st, j) };
-    unsafe {
-        kept_runs(offsets, o0, r0, r1.min(rows).min(cands.n), |r, a, len| {
-            for i in 0..below(a, len, s.cap_out) {
-                let id = scan_cand::<F>(st, &cands, r + i).expect("a kept candidate is one of the scan's");
-                write_row::<F>(st, 0, id, b.o, a + i);
-            }
-        })
-    };
-}
 
-unsafe fn witness_count_range<const F: u64>(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
-    let s = st.s;
-    let t1 = t1.min(s.cap_in.saturating_add(1));
-    let n = unsafe { (*j.totals.add(s.in_slot as usize)).min(s.cap_in) };
-    unsafe { fill_u32(b.c, t0.max(n), t1, 0) };
-    let nb = s.agg[0].min(3) as usize;
-    for t in t0..t1.min(n) {
-        let mut kv = [0i64; 8];
-        let w = unsafe { candidates::<F>(st, t, j.f, &mut kv) };
-        let mut found = 0;
-        unsafe {
-            each::<F>(st, w, &kv, |r, _, key| {
-                if !matches::<F>(st, r, &kv, key) {
-                    return true;
-                }
-                let all = (0..nb).all(|k| witness_probe(&*j.bs.add(k), st.l, t, s.cap_in, st, r, j.w[k], j.wf[k]));
-                if all {
-                    found = 1;
-                }
-                !all
-            })
-        };
-        unsafe { *b.c.add(t as usize) = found };
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -915,7 +1000,14 @@ mod tests {
         s.mode = 3;
         assert_eq!(probe(form_of(&s)), P_ROWS);
         // A class's stage is its form's parts.
-        const S: StageClass = stage::<0x0100_0000_0000_0200>();
+        struct M;
+        impl Form for M {
+            const F: u64 = 0x0100_0000_0000_0200;
+        }
+        unsafe fn root(kind: u32, st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) -> bool {
+            unsafe { <M as Parts>::run(kind, st, j, b, t0, t1) }
+        }
+        const S: StageClass = stage::<M>(root);
         assert_eq!(S.form, 0x0100_0000_0000_0200);
         assert!(class_of(0).is_none());
     }
