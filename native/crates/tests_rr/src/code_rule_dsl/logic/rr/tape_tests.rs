@@ -978,7 +978,7 @@ fn no_rule_file_breaks_the_document_rules() {
     rerail_accel::budget::set_metal_mb(4096).unwrap();
     let root = crate::source_tree::native().join("..");
     let out = crate::code_rule_dsl::fixtures::temp().with_extension("rr-doc-columns-shipped");
-    let found: Vec<String> = document_findings(&root, &out).into_iter().filter(|f| !f.starts_with("packs/data-layer/upstream/") && !f.starts_with("tmp/") && !f.contains("/tmp/")).collect();
+    let found: Vec<String> = document_findings(&root, &out).into_iter().filter(|f| !f.starts_with("tmp/") && !f.contains("/tmp/")).collect();
     let _ = std::fs::remove_dir_all(&out);
     let mut by_code: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     for f in &found {
@@ -994,8 +994,8 @@ fn no_rule_file_reads_a_base_relation_in_its_cross_part() {
     rerail_accel::budget::set_metal_mb(4096).unwrap();
     let root = crate::source_tree::native().join("..");
     let out = crate::code_rule_dsl::fixtures::temp().with_extension("rr-cross-base-shipped");
-    // `packs/data-layer/upstream` is another repository's rule files, copied as it has them: not ours to rewrite.
-    let found: Vec<String> = cross_base_reads(&root, &out).into_iter().filter(|f| !f.starts_with("packs/data-layer/upstream/") && !f.starts_with("tmp/") && !f.contains("/tmp/")).collect();
+    // `packs/data-layer/upstream` too, rewritten to the rules (the user, decision 0729).
+    let found: Vec<String> = cross_base_reads(&root, &out).into_iter().filter(|f| !f.starts_with("tmp/") && !f.contains("/tmp/")).collect();
     let _ = std::fs::remove_dir_all(&out);
     assert!(found.is_empty(), "{} cross-file rules read a base relation (decision 0727):\n{}", found.len(), found.join("\n"));
 }

@@ -84,16 +84,27 @@ column; staging and probes stay; the node and base-relation checks stay, as chec
 3. The engine refuses at load what the rules find (rules 1, 3, 4), and evaluates per-file rules over one document
    (rule 2).
 4. The split reads placement from the declarations; the inference and the repairs of §4 are deleted.
-5. The document key made a function of the path alone (today `memo::doc_keys` probes on a collision, so a key
-   depends on the run's other paths), and a guest's key of its host's path and node path.
+5. The document key made a function of the path, and a guest's key of its host's path and node path. The user
+   (2026-11-28), asked how, since a key is 30 bits (a node id is `key << 32 | index`) and path hashes collide (about
+   a 4% chance of one in the 9,010-file repository, certain at 100k files): "Keep probing, sorted". A key is its
+   path's hash; on a collision the paths that share it probe to the next free key in sorted path order, so a key
+   changes only when a path hashing to the same key is added or removed, never with the order a run lists them.
+
+`packs/data-layer/upstream` is another repository's rule files. The user (2026-11-28), asked whether the load check
+refuses them, rewrites them or warns: "Rewrite upstream's files". They are rewritten to the rules in step 2, as the
+repository's were, and the check has no exemption.
 
 ## Built
 
 - Step 1: the `doc` type and the lints (RR320–RR322 in `rr-document-columns`, RR301 in
   `rr-cross-part-reads-a-base-relation`), with their own tests' bad examples.
 - Step 2: the repository's rule files and every program in the tests' sources keep the rules: the four tree tests
-  (`no_rule_file_*`, `no_test_program_*`) pass. `packs/data-layer/upstream` (another repository's rule files) is left
-  as it is.
+  (`no_rule_file_*`, `no_test_program_*`) pass, over `packs/data-layer/upstream` too (its two programs of 34
+  findings: `rf_imported` staged, `rf_own_fn` joining per-file relations that name their documents).
 - Step 3, rule 4 in the engine: a relation declared `staged` is a stage's, whatever document columns it holds
   (`later(d: doc, t)`), and one declared `cross_file staged` too (cross-file in its stage); a staged flag is not
   applied last (0686). 0494's R4–R7, rewritten to these rules, pass with no base relation read in the cross part.
+- Step 5, a file's key (`memo::doc_keys`): its path's hash whatever the run's other paths and their order; of paths
+  of one hash the least keeps it and the others probe, in path order, to keys no path hashes to
+  (`colliding_paths_are_keyed_in_path_order`). A guest's key still hashes its host node's id (`at`), which moves with
+  an edit above it: its node path is next.
