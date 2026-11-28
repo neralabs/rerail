@@ -413,7 +413,8 @@ function controlLines(stderr: { mock: { calls: unknown[][] } }): string[] {
   return stderr.mock.calls.map(([text]) => String(text)).filter(text => text.includes(" scan settings for "));
 }
 
-const unreadLine = (root: string, message: string): string => `rerail daemon: could not read the scan settings for ${root}: ${message}. `
+/** The line for `message`, on one line: a validation error's message spans several. */
+const unreadLine = (root: string, message: string): string => `rerail daemon: could not read the scan settings for ${root}: ${message.split("\n").map(part => part.trim()).join(" ")}. `
   + "Its sessions keep the settings they had, and scans asked for there wait; each later check reads them again.\n";
 const readAgainLine = (root: string): string => `rerail daemon: the scan settings for ${root} are read again.\n`;
 

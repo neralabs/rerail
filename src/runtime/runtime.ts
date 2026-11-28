@@ -1601,7 +1601,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     const message = error instanceof Error ? error.message : String(error);
     if (this.#controlErrors.has(message)) return;
     this.#controlErrors.add(message);
-    process.stderr.write(`rerail daemon: could not read the scan settings for ${this.#workspaceRoot}: ${message}. `
+    // On one line: a validation error's message spans several.
+    process.stderr.write(`rerail daemon: could not read the scan settings for ${this.#workspaceRoot}: ${message.replace(/\s*\n\s*/gu, " ")}. `
       + "Its sessions keep the settings they had, and scans asked for there wait; each later check reads them again.\n");
   }
 
