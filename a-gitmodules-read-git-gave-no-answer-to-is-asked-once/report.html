@@ -319,9 +319,9 @@ td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px;
   </div>
   <p class="rec"><b>We recommend:</b> approve it: in the issue&#x27;s steps the reads no longer hold the daemon, the other session&#x27;s worst hook goes from 30 s to 0.67 s, nothing is lost, and lookups decide as on <code>main</code>.</p>
   <div class="big">
-    <div><b class="w">537 lines</b><span>in 6 files. 166 ship, 371 are tests and text.</span></div><div><b class="w">Automated review</b><span>No high-risk path in <code>REVIEW.md</code>; the reviewer may approve.</span></div><div><b class="w">Waits on nothing</b><span>No CI run at this head yet: not pushed.</span></div><div><b class="w">3 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
+    <div><b class="w">556 lines</b><span>in 6 files. 166 ship, 390 are tests and text.</span></div><div><b class="w">Automated review</b><span>No high-risk path in <code>REVIEW.md</code>; the reviewer may approve.</span></div><div><b class="w">Waits on nothing</b><span>No CI run at this head yet: not pushed.</span></div><div><b class="w">3 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
   </div>
-  <p class="state">Read from <a href="https://github.com/neralabs/rerail/pull/1221">GitHub</a> on 28 November 2026, at head 5cab694e4e.</p>
+  <p class="state">Read from <a href="https://github.com/neralabs/rerail/pull/1221">GitHub</a> on 28 November 2026, at head b9e7ba956b.</p>
 </header>
 <section id="intent"><h2>2. Intent, and the gap</h2>
 <figure class="fg flat"><table class="tc it"><colgroup><col style="width:15%"><col style="width:25%"><col style="width:29%"><col style="width:31%"></colgroup><thead><tr><th>Change</th><th>Intended</th><th>Found</th><th>Now</th></tr></thead><tbody><tr><td class="k"><b>Each listing waits again</b></td><td class="in" data-l="Intended">&quot;Git&#x27;s answer is kept per checkout while what Git read for it reads the same.&quot; <span class="tagx">code comment</span></td><td class="fo" data-l="Found">29 reads of 10 s each held the daemon 291 s of a 352 s session; another session&#x27;s worst hook 30 s. <span class="tagx">CLI runs, #1216</span></td><td class="now" data-l="Now"><b>Closes the gap</b> by keeping the read past its limit as no answer and asking Git again off the thread, one ask at a time.</td></tr></tbody></table>
@@ -367,7 +367,7 @@ td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px;
 <p>We ask no ruling.</p>
 </section><section id="evidence"><h2>10. Evidence</h2>
 <p>The description on GitHub is the record: &quot;How you tested it&quot; holds the runs over <code>main</code>&#x27;s source and here, and the cost of a listing.</p>
-<details class="ev"><summary>Sources</summary><p>The branch at 5cab694e4e and its diff against <code>main</code> fde444236a, read on 28 November 2026; runs on Linux x64 machines and Windows 11 machines.</p></details>
+<details class="ev"><summary>Sources</summary><p>The branch at b9e7ba956b and its diff against <code>main</code> fde444236a, read on 28 November 2026; runs on Linux x64 machines and Windows 11 machines.</p></details>
 </section>
 <footer><p>A figure we could not source is left out.</p></footer>
 </main>

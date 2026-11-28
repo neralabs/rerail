@@ -1,6 +1,6 @@
 # A submodule read Git gives no answer to holds the daemon once
 
-For [pull request #1221](https://github.com/neralabs/rerail/pull/1221), head 5cab694e4e. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1221](https://github.com/neralabs/rerail/pull/1221), head b9e7ba956b. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1221](https://github.com/neralabs/rerail/pull/1221), head 5ca
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 537 lines in 6 files: 166 ship, 371 are tests and text | Automated. No high-risk path in `REVIEW.md`; the reviewer may approve. | Nothing. No CI run at this head yet: not pushed. | 3 |
+| 556 lines in 6 files: 166 ship, 390 are tests and text | Automated. No high-risk path in `REVIEW.md`; the reviewer may approve. | Nothing. No CI run at this head yet: not pushed. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -113,6 +113,6 @@ We ask no ruling.
 
 The description on GitHub is the record: "How you tested it" holds the runs over `main`'s source and here, and the cost of a listing.
 
-**Sources.** The branch at 5cab694e4e and its diff against `main` fde444236a, read on 28 November 2026; runs on Linux x64 machines and Windows 11 machines.
+**Sources.** The branch at b9e7ba956b and its diff against `main` fde444236a, read on 28 November 2026; runs on Linux x64 machines and Windows 11 machines.
 
 </details>
