@@ -512,6 +512,31 @@ The old program's walks, its count and write, took 3.2 ms each at chunks of 64. 
 - 16z's few thousand pieces, FIN's and TAIL's blocks, in chunks of `size` on one lane each, leave the GPU nearly
   idle.
 
+### 14. Tier 1 in two launches: every entry's counts in its sum (2026-11-28)
+
+The user (2026-11-28), on tier 1's three reads of the bytes: the first layer gives each chunk a superposition, and it
+should carry the counts too, so tier 1 is two launches.
+
+- **One pass gives each chunk its sum** (`stage1_sum`, generated with the rest of tier 1): from every entry lane at
+  once, its end lane and its counts (records, each type's, newlines). A line no carry reaches runs once a block, a
+  carry's line once a lane; a lane whose carries meet an earlier lane's at a block's end stops, and takes that lane's
+  counts past there after its own. Every carry runs as a lane: a toggle's end from 1 is its end from 0 inverted, but
+  its counts are not.
+- **Its prefix sum resolves the superposition** (`sum_merge`, `sum_unit`, generated and printed to UKL): lane `l` of
+  `a` then `b` ends at `b`'s end of `a`'s, its counts `a`'s plus `b`'s from there. From the file's start lane, each
+  chunk's prefix gives its entry and its first places at once. The CPU (`lex_count`) and the device run the same merge.
+- **Two phases on the device** (`<ukl/lex_run.h>`): SUM (each chunk's sum, a leaf of one tree, up by arrivals; the
+  root the file's totals) and WRITE (each chunk's prefix walked down, then pass 2 writing from it, and the refusal).
+  The pass that only counted, and the maps' own tree, are gone. A launch is a thread a chunk, its grid the chunks.
+- **Tests:** `every_entrys_sum_is_pass_2s_from_it` (each chunk's end and counts from every entry are pass 2's from it,
+  in chunks of 1, 2, 3 and 16 blocks; the merge associative, its unit an identity); on the device
+  `json_tier1_as_ukl_is_its_rust` checks each chunk's sum and prefix against the CPU's.
+- **Time** (M1 Max, the 2 MB file, load averages 18–22): tier 1 and the token pass 1.02 ms of GPU in three launches,
+  against 1.58 ms in four (load 5–14).
+
+Open: one launch for a batch's files (a grid of the widest file's chunks by the files), where each file now launches
+its own.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

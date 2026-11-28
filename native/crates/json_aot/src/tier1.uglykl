@@ -14,6 +14,8 @@ UKL_TABLE uint8_t json_t1_BYTE_1_LOW[16] = {0xdd, 0x8d, 0x8c, 0x8c, 0x8e, 0xce, 
 UKL_TABLE uint8_t json_t1_BYTE_2_HIGH[16] = {0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0xd9, 0x9b, 0xab, 0xab, 0x04, 0x04, 0x04, 0x04};
 UKL_TABLE uint8_t json_t1_MAX_VALUE[64] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xef, 0xdf, 0xbf};
 #define json_t1_LANES 4u
+#define json_t1_SUM_K 5u
+#define json_t1_SUM_W 24u
 #define json_t1_TYPES 3u
 
 typedef struct json_t1_Carries {
@@ -67,24 +69,34 @@ ukl_atomic_or(&(lines)[(w + 1u)], ((uint32_t)((part >> (32u - sh)))));
 }
 }
 
-UKL_INLINE void json_t1_stage1_ends(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, UKL_PRIVATE json_t1_Carries* ends_out)
+UKL_INLINE void json_t1_stage1_sum(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, UKL_PRIVATE uint32_t* cnt, UKL_PRIVATE json_t1_Carries* ends_out)
 {
 uint32_t off = ((src[0] == 0xefu && src[1] == 0xbbu && src[2] == 0xbfu) ? 3u : 0u);
 uint32_t nw = (((n - off) + 64u - 1u) / 64u);
 to = (to < nw ? to : nw);
 uint64_t v_m_nonquote_scalar = 0ull;
-uint64_t c_m_escaped[2u];
-for (uint32_t i_ = 0u; i_ < 2u; i_++)
+uint64_t c_m_escaped[4u];
+for (uint32_t i_ = 0u; i_ < 4u; i_++)
 c_m_escaped[i_] = 0ull;
-uint64_t c_m_in_string[2u];
-for (uint32_t i_ = 0u; i_ < 2u; i_++)
+uint64_t c_m_in_string[4u];
+for (uint32_t i_ = 0u; i_ < 4u; i_++)
 c_m_in_string[i_] = 0ull;
-for (uint32_t l = 0u; l < 2u; l++) {
+for (uint32_t l = 0u; l < 4u; l++) {
 c_m_escaped[l] = ((uint64_t)(((l >> 0u) & 1u)));
+c_m_in_string[l] = ((uint64_t)(((l >> 1u) & 1u)));
 }
-uint32_t met[2u];
-for (uint32_t i_ = 0u; i_ < 2u; i_++)
+uint32_t met[4u];
+for (uint32_t i_ = 0u; i_ < 4u; i_++)
 met[i_] = UKL_NONE;
+// Each lane's met lane's counts when it met it.
+uint32_t at_met[20u];
+for (uint32_t i_ = 0u; i_ < 20u; i_++)
+at_met[i_] = 0u;
+for (uint32_t x = 0u; x < (4u * 5u); x++) {
+cnt[x] = 0u;
+at_met[x] = 0u;
+}
+uint32_t nl = 0u;
 for (uint32_t q = (from > 1u ? from - 1u : 0u); q < to; q++) {
 // The block before the chunk: the words of the bytes alone it leaves the chunk's first block.
 bool warm = (q < from);
@@ -111,7 +123,16 @@ uint64_t v_m_follows = ((v_m_nonquote_scalar << 1u) | (p_m_nonquote_scalar >> 63
 if (warm) {
 continue;
 }
-for (uint32_t l = 0u; l < 2u; l++) {
+// The line ends (decision 0612): each terminator's last byte, the bytes' alone.
+uint64_t nlm = (ukl_b64_eq_mask(v, 0x0au) | ukl_b64_eq_mask(v, 0x0du));
+while ((nlm != 0u)) {
+uint32_t o = ((off + (64u * q)) + ((uint32_t)(ukl_ctz64(nlm))));
+nlm &= (nlm - 1u);
+if (((o < n) && ((src[o] == 0x0au) || ((src[o] == 0x0du) && (src[(o + 1u)] != 0x0au))))) {
+nl += 1u;
+}
+}
+for (uint32_t l = 0u; l < 4u; l++) {
 if ((met[l] != UKL_NONE)) {
 continue;
 }
@@ -154,30 +175,66 @@ uint64_t v_t3 = (v_m_q & (~v_m_string_tail));
 uint64_t v_t4 = (v_m_structural_start & v_m_op);
 // structural_start & nonquote_scalar
 uint64_t v_t5 = (v_m_structural_start & v_m_nonquote_scalar);
+cnt[(l * 5u)] += ((uint32_t)(ukl_popcount64(v_m_structural_start)));
+cnt[((l * 5u) + 1u)] += ((uint32_t)(ukl_popcount64(v_t3)));
+cnt[((l * 5u) + 2u)] += ((uint32_t)(ukl_popcount64(v_t4)));
+cnt[((l * 5u) + 3u)] += ((uint32_t)(ukl_popcount64(v_t5)));
 }
-// A lane whose carries are an earlier lane's: its end is that lane's.
-for (uint32_t l = 1u; l < 2u; l++) {
-if ((met[l] == UKL_NONE)) {
-met[l] = UKL_NONE;
-for (uint32_t k = 0u; k < l; k++) {
-if ((((met[k] == UKL_NONE) && (c_m_escaped[k] == c_m_escaped[l])) && (c_m_in_string[k] == c_m_in_string[l]))) {
-met[l] = k;
-break;
+// A lane whose carries are an earlier lane's: from here on it is that lane.
+for (uint32_t l = 1u; l < 4u; l++) {
+for (uint32_t j = 0u; j < l; j++) {
+if (((((met[l] == UKL_NONE) && (met[j] == UKL_NONE)) && (c_m_escaped[j] == c_m_escaped[l])) && (c_m_in_string[j] == c_m_in_string[l]))) {
+met[l] = j;
+for (uint32_t x = 0u; x < 5u; x++) {
+at_met[((l * 5u) + x)] = cnt[((j * 5u) + x)];
 }
 }
 }
 }
+}
+// A lane that met another: that lane's counts past the meeting, after its own (each met lane's before it).
+for (uint32_t l = 1u; l < 4u; l++) {
+for (uint32_t j = 0u; j < l; j++) {
+if ((met[l] == j)) {
+for (uint32_t x = 0u; x < 5u; x++) {
+cnt[((l * 5u) + x)] = ((cnt[((l * 5u) + x)] + cnt[((j * 5u) + x)]) - at_met[((l * 5u) + x)]);
+}
+}
+}
+}
+for (uint32_t l = 0u; l < 4u; l++) {
+cnt[(((l * 5u) + 5u) - 1u)] = nl;
 }
 for (uint32_t l = 0u; l < json_t1_LANES; l++) {
-json_t1_Carries e = json_t1_lane_carries(l);
-uint32_t k = (((l >> 0u) & 1u) << 0u);
+uint32_t k = l;
 while (met[k] != UKL_NONE) {
 uint32_t j = met[k];
 k = j;
 }
 ends_out[l].m_escaped = c_m_escaped[k];
-ends_out[l].m_in_string = (c_m_in_string[k] ^ e.m_in_string);
+ends_out[l].m_in_string = c_m_in_string[k];
 
+}
+}
+
+UKL_INLINE void json_t1_sum_merge(UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out)
+{
+for (uint32_t l = 0u; l < json_t1_LANES; l++) {
+uint32_t m = ((uint32_t)(a[l]));
+(*(out + l)) = b[m];
+for (uint32_t x = 0u; x < json_t1_SUM_K; x++) {
+(*(out + ((json_t1_LANES + (l * json_t1_SUM_K)) + x))) = (a[((json_t1_LANES + (l * json_t1_SUM_K)) + x)] + b[((json_t1_LANES + (m * json_t1_SUM_K)) + x)]);
+}
+}
+}
+
+UKL_INLINE void json_t1_sum_unit(UKL_COHERENT uint32_t* out)
+{
+for (uint32_t l = 0u; l < json_t1_LANES; l++) {
+(*(out + l)) = ((uint32_t)(l));
+for (uint32_t x = 0u; x < json_t1_SUM_K; x++) {
+(*(out + ((json_t1_LANES + (l * json_t1_SUM_K)) + x))) = 0u;
+}
 }
 }
 
@@ -384,16 +441,26 @@ return refused;
 
 #define UKL_LEX_LANES json_t1_LANES
 #define UKL_LEX_TYPES json_t1_TYPES
+#define UKL_LEX_W json_t1_SUM_W
+#define UKL_LEX_SK json_t1_SUM_K
 #include <ukl/lex_run.h>
 
-// Pass 1 (`stage1_ends`): each entry lane's end lane (`lane_of`).
-UKL_INLINE void ukl_lex_ends(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, UKL_PRIVATE uint32_t* ends)
+// Pass 1 (`stage1_sum`): the chunk's sum, its record (`SUM_W`): each entry lane's end lane (`lane_of`), then each
+// lane's counts.
+UKL_INLINE void ukl_lex_sum(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, UKL_COHERENT uint32_t* out)
 {
     json_t1_Carries e[json_t1_LANES];
-    json_t1_stage1_ends(src, n, from, to, e);
+    uint32_t cnt[json_t1_LANES * json_t1_SUM_K];
+    json_t1_stage1_sum(src, n, from, to, cnt, e);
     for (uint32_t l = 0u; l < json_t1_LANES; l++)
-        ends[l] = ((uint32_t)(e[l].m_escaped & 1u) << 0u) | ((uint32_t)(e[l].m_in_string & 1u) << 1u);
+        out[l] = ((uint32_t)(e[l].m_escaped & 1u) << 0u) | ((uint32_t)(e[l].m_in_string & 1u) << 1u);
+    for (uint32_t x = 0u; x < json_t1_LANES * json_t1_SUM_K; x++)
+        out[json_t1_LANES + x] = cnt[x];
 }
+
+// The sums' merge and unit (`sum_merge`, `sum_unit`).
+UKL_INLINE void ukl_lex_merge(UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out) { json_t1_sum_merge(a, b, out); }
+UKL_INLINE void ukl_lex_unit(UKL_COHERENT uint32_t* out) { json_t1_sum_unit(out); }
 
 // Pass 2 (`stage1_from`) from entry lane `lane` (`lane_carries`).
 UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_PRIVATE uint32_t* at,
@@ -410,10 +477,10 @@ typedef struct json_t1_LArgs {
 } json_t1_LArgs;
 UKL_REFLECT_STRUCT(json_t1_LArgs, n, phase)
 
-// Tier 1 from the bytes (`<ukl/lex_run.h>`), its phase `args.phase`: its SIMD groups take the phase's chunks by
-// ticket. The pool's header is the host's layout and what the phases say (the records, the refusal, the room they
-// need past their room); `starts` takes the records and their three words after, `types` each type's records'
-// numbers, `tokens` each record's token none; `meet` the trees' arrivals.
+// Tier 1 from the bytes (`<ukl/lex_run.h>`), its phase `args.phase`: a thread a chunk, the grid the chunks. The pool's
+// header is the host's layout and what the phases say (the records, the refusal, the room they need past their room);
+// `starts` takes the records and their three words after, `types` each type's records' numbers, `tokens` each
+// record's token none; `meet` the tree's arrivals.
 DEFINE_KERNEL2(tier1, json_t1_lex,
                ARGS,     json_t1_LArgs, args,   ,
                ROBUFFER, uint8_t,  src,    "[n + 64]",
@@ -421,8 +488,8 @@ DEFINE_KERNEL2(tier1, json_t1_lex,
                RWBUFFER, uint32_t, starts, "[room + 3]",
                RWBUFFER, uint32_t, types,  "[room]",
                RWBUFFER, uint32_t, tokens, "[room * 5]",
-               RWBUFFER, uint32_t, meet,   "[2 * tn]",
-               LANE,     uint16_t, lane,   )
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               GID0,     uint32_t, gid,    )
 {
     UklLex r;
     r.src = src;
@@ -432,5 +499,5 @@ DEFINE_KERNEL2(tier1, json_t1_lex,
     r.tokens = tokens;
     r.meet = meet;
     r.phase = args.phase;
-    ukl_lex_worker(&r, lane __UKL_ARGS);
+    ukl_lex_thread(&r, gid);
 }

@@ -75,6 +75,59 @@ fn chunked_is_the_serial_lexer() {
     eprintln!("{} files, each in chunks of 1, 2, 3 and 16 blocks: the serial lexer's records", files.len());
 }
 
+/// Pass 1's superposition: from every entry lane, each chunk's end and counts are pass 2's from that entry; and the
+/// sums' merge is associative, its unit both sides' identity (on random sums of a file's chunks).
+#[test]
+fn every_entrys_sum_is_pass_2s_from_it() {
+    let files = files();
+    let mut checked = 0;
+    let none = [core::ptr::null_mut::<u32>(); crate::TYPES];
+    let rec = |buf: &[u8], n: usize, q: usize, blocks: usize| -> Vec<crate::Rec> {
+        let mut cnt = [0usize; crate::LANES * crate::SUM_K];
+        let ends = crate::stage1_sum_best(buf, n, q, q + blocks, &mut cnt);
+        let mut r: Vec<crate::Rec> = ends.iter().map(|&e| crate::lane_of(e) as crate::Rec).collect();
+        r.extend(cnt.iter().map(|&x| x as crate::Rec));
+        r
+    };
+    let merge = |a: &[crate::Rec], b: &[crate::Rec]| -> Vec<crate::Rec> {
+        let mut o = vec![0; crate::SUM_W];
+        // SAFETY: `o` has `SUM_W` words, apart from `a` and `b`.
+        unsafe { crate::sum_merge(a, b, o.as_mut_ptr()) };
+        o
+    };
+    let mut unit = vec![0; crate::SUM_W];
+    // SAFETY: `unit` has `SUM_W` words.
+    unsafe { crate::sum_unit(unit.as_mut_ptr()) };
+    for (k, f) in files.iter().enumerate() {
+        let buf = padded(f);
+        let n = f.len();
+        let off = if buf.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
+        let nw = (n - off).div_ceil(64);
+        for blocks in [1, 2, 3, 16] {
+            let mut sums = Vec::new();
+            for q in (0..nw).step_by(blocks) {
+                let mut cnt = [0usize; crate::LANES * crate::SUM_K];
+                let ends = crate::stage1_sum_best(&buf, n, q, q + blocks, &mut cnt);
+                for l in 0..crate::LANES {
+                    let mut at = [0usize; crate::TYPES + 2];
+                    let (_, end) = crate::stage1_from_best(&buf, n, q, q + blocks, crate::lane_carries(l), &mut at, core::ptr::null_mut(), none, false, core::ptr::null_mut(), [0; 4]);
+                    assert_eq!(ends[l], end, "file {k}, chunks of {blocks}, block {q}, entry {l}: the end");
+                    assert_eq!(&cnt[l * crate::SUM_K..(l + 1) * crate::SUM_K], &at[..], "file {k}, chunks of {blocks}, block {q}, entry {l}: the counts");
+                    checked += 1;
+                }
+                sums.push(rec(&buf, n, q, blocks));
+            }
+            for (i, a) in sums.iter().enumerate() {
+                let (b, c) = (&sums[(i * 7 + 3) % sums.len()], &sums[(i * 13 + 5) % sums.len()]);
+                assert_eq!(merge(&merge(a, b), c), merge(a, &merge(b, c)), "file {k}: associative");
+                assert_eq!(merge(&unit, a), *a, "file {k}: the unit on the left");
+                assert_eq!(merge(a, &unit), *a, "file {k}: the unit on the right");
+            }
+        }
+    }
+    eprintln!("{} files in chunks of 1, 2, 3 and 16 blocks: {checked} chunks' entries, each one's end and counts pass 2's from it; the merge associative", files.len());
+}
+
 /// A random order of `n` chunks at each ask (Fisher and Yates' shuffle, xorshift's numbers from `seed`): every pass, and
 /// each round of every scan, runs its chunks in a new one.
 fn shuffled(seed: u64) -> impl Fn(usize) -> Vec<usize> {
@@ -165,11 +218,27 @@ fn report_chunked_speed() {
         let chunked = time(&|b, n| lex_chunked(b, n, blocks).count);
         eprintln!("  chunks of {blocks} blocks ({} KB), {} lanes: {:.2} GB/s, {:.2}x the serial time", blocks * 64 / 1024, crate::LANES, bytes as f64 / chunked / 1e9, chunked / serial);
         let off = |b: &[u8]| if b.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
-        let ends = time(&|b, n| (0..(n - off(b)).div_ceil(64)).step_by(blocks).map(|q| crate::stage1_ends_best(b, n, q, q + blocks)[0].m_in_string as usize).sum());
-        // Each chunk's true entry (passes 1 and 3), made before pass 2 is timed from it.
-        let ends_of = |b: &[u8], n: usize| -> Vec<[crate::Carries; crate::LANES]> { (0..(n - off(b)).div_ceil(64)).step_by(blocks).map(|q| crate::stage1_ends_best(b, n, q, q + blocks)).collect() };
-        let entries: Vec<Vec<crate::Carries>> = bufs.iter().map(|(b, n)| crate::entries(&ends_of(b, *n))).collect();
-        let scan = time(&|b, n| crate::entries(&ends_of(b, n)).len()) - ends;
+        let ends = time(&|b, n| (0..(n - off(b)).div_ceil(64)).step_by(blocks).map(|q| crate::stage1_sum_best(b, n, q, q + blocks, &mut [0; crate::LANES * crate::SUM_K])[0].m_in_string as usize).sum());
+        // Each chunk's true entry (pass 1 and its prefix sum), made before pass 2 is timed from it.
+        let entries_of = |b: &[u8], n: usize| -> Vec<crate::Carries> {
+            let mut cnt = [0usize; crate::LANES * crate::SUM_K];
+            let mut pre = vec![0; crate::SUM_W];
+            // SAFETY: `pre` has `SUM_W` words.
+            unsafe { crate::sum_unit(pre.as_mut_ptr()) };
+            (0..(n - off(b)).div_ceil(64)).step_by(blocks).map(|q| {
+                let e = crate::lane_carries(pre[0] as usize);
+                let ends = crate::stage1_sum_best(b, n, q, q + blocks, &mut cnt);
+                let mut r: Vec<crate::Rec> = ends.iter().map(|&e| crate::lane_of(e) as crate::Rec).collect();
+                r.extend(cnt.iter().map(|&x| x as crate::Rec));
+                let mut o = vec![0; crate::SUM_W];
+                // SAFETY: `o` has `SUM_W` words, apart from the two.
+                unsafe { crate::sum_merge(&pre, &r, o.as_mut_ptr()) };
+                pre = o;
+                e
+            }).collect()
+        };
+        let entries: Vec<Vec<crate::Carries>> = bufs.iter().map(|(b, n)| entries_of(b, *n)).collect();
+        let scan = time(&|b, n| entries_of(b, n).len()) - ends;
         let from = {
             let mut best = f64::MAX;
             for _ in 0..5 {
@@ -188,7 +257,7 @@ fn report_chunked_speed() {
             }
             best
         };
-        eprintln!("    pass 1 alone {:.2}x the serial time ({:.2} GB/s), pass 3 {:.3}x, pass 2 from the true entries {:.2}x", ends / serial, bytes as f64 / ends / 1e9, scan.max(0.0) / serial, from / serial);
+        eprintln!("    pass 1 (every entry's end and counts) alone {:.2}x the serial time ({:.2} GB/s), its prefix sum {:.3}x, pass 2 from the true entries {:.2}x", ends / serial, bytes as f64 / ends / 1e9, scan.max(0.0) / serial, from / serial);
     }
 }
 

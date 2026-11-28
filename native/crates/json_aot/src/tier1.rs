@@ -237,7 +237,7 @@ pub struct Carries {
     pub m_in_string: u64,
 }
 
-/// The lanes `stage1_ends` runs at once: one for each value of the carries.
+/// The lanes `stage1_sum` runs at once: one for each value of the carries.
 pub const LANES: usize = 4;
 
 /// Lane `l`'s entry: carry `k` is bit `k` of `l`.
@@ -253,14 +253,15 @@ pub fn lane_of(c: Carries) -> usize {
     (c.m_escaped as usize) << 0 | (c.m_in_string as usize) << 1
 }
 
-/// Pass 1 over blocks `from..to`: each entry's end (entry `l` is `lane_carries(l)`). The block before is read for the
-/// words of the bytes alone it leaves the chunk; each block's lines of the bytes run once, its lines of the carries once
-/// a lane, and a lane whose carries are an earlier lane's at a block's end stops there, its end that lane's. A lane a
-/// value of the carries other than the toggles no other carry reads (`m_in_string`): those run from 0, and an entry of 1 ends
-/// inverted.
+/// Pass 1 over blocks `from..to`, from every entry at once (entry `l` is `lane_carries(l)`): each entry's end, and its
+/// records, each type's and its newlines counted at `cnt[l * SUM_K..]` (`stage1_from`'s counts from that entry). The
+/// block before is read for the words of the bytes alone it leaves the chunk; each block's lines of the bytes run once,
+/// its lines of the carries once a lane. A lane whose carries are an earlier lane's at a block's end stops there: its
+/// end is that lane's, and its counts that lane's past there plus its own before.
 #[inline(always)]
-unsafe fn stage1_ends(src: &[u8], n: usize, from: usize, to: usize) -> [Carries; LANES] {
-    const RUN: usize = 2;
+unsafe fn stage1_sum(src: &[u8], n: usize, from: usize, to: usize, cnt: &mut [usize; 20]) -> [Carries; LANES] {
+    const RUN: usize = 4;
+    const K: usize = 5;
     let off = if src.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
     let nw = (n - off).div_ceil(64);
     let to = to.min(nw);
@@ -269,8 +270,16 @@ unsafe fn stage1_ends(src: &[u8], n: usize, from: usize, to: usize) -> [Carries;
     let mut c_m_in_string = [0u64; RUN];
     for l in 0..RUN {
         c_m_escaped[l] = (l >> 0 & 1) as u64;
+        c_m_in_string[l] = (l >> 1 & 1) as u64;
     }
     let mut met: [Option<usize>; RUN] = [None; RUN];
+    // Each lane's met lane's counts when it met it.
+    let mut at_met = [0usize; 20];
+    for x in 0..RUN * K {
+        cnt[x] = 0;
+        at_met[x] = 0;
+    }
+    let mut nl = 0usize;
     for q in from.saturating_sub(1)..to {
         // The block before the chunk: the words of the bytes alone it leaves the chunk's first block.
         let warm = q < from;
@@ -296,6 +305,15 @@ unsafe fn stage1_ends(src: &[u8], n: usize, from: usize, to: usize) -> [Carries;
         let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> 63);
         if warm {
             continue;
+        }
+        // The line ends (decision 0612): each terminator's last byte, the bytes' alone.
+        let mut nlm = s::eq_mask(v, 0x0a) | s::eq_mask(v, 0x0d);
+        while nlm != 0 {
+            let o = off + 64 * q + nlm.trailing_zeros() as usize;
+            nlm &= nlm - 1;
+            if o < n && ((src[o] == 0x0a) || (src[o] == 0x0d && src[o + 1] != 0x0a)) {
+                nl += 1;
+            }
         }
         for l in 0..RUN {
             if met[l].is_some() {
@@ -339,29 +357,84 @@ unsafe fn stage1_ends(src: &[u8], n: usize, from: usize, to: usize) -> [Carries;
             let v_t4 = v_m_structural_start & v_m_op;
             // structural_start & nonquote_scalar
             let v_t5 = v_m_structural_start & v_m_nonquote_scalar;
+            cnt[l * K] += v_m_structural_start.count_ones() as usize;
+            cnt[l * K + 1] += v_t3.count_ones() as usize;
+            cnt[l * K + 2] += v_t4.count_ones() as usize;
+            cnt[l * K + 3] += v_t5.count_ones() as usize;
         }
-        // A lane whose carries are an earlier lane's: its end is that lane's.
+        // A lane whose carries are an earlier lane's: from here on it is that lane.
         for l in 1..RUN {
-            if met[l].is_none() {
-                met[l] = (0..l).find(|&k| met[k].is_none() && c_m_escaped[k] == c_m_escaped[l] && c_m_in_string[k] == c_m_in_string[l]);
+            for j in 0..l {
+                if met[l].is_none() && met[j].is_none() && c_m_escaped[j] == c_m_escaped[l] && c_m_in_string[j] == c_m_in_string[l] {
+                    met[l] = Some(j);
+                    for x in 0..K {
+                        at_met[l * K + x] = cnt[j * K + x];
+                    }
+                }
             }
         }
     }
+    // A lane that met another: that lane's counts past the meeting, after its own (each met lane's before it).
+    for l in 1..RUN {
+        for j in 0..l {
+            if met[l] == Some(j) {
+                for x in 0..K {
+                    cnt[l * K + x] = cnt[l * K + x] + cnt[j * K + x] - at_met[l * K + x];
+                }
+            }
+        }
+    }
+    for l in 0..RUN {
+        cnt[l * K + K - 1] = nl;
+    }
     core::array::from_fn(|l| {
-        let e = lane_carries(l);
-        let mut k = (l >> 0 & 1) << 0;
+        let mut k = l;
         while let Some(j) = met[k] {
             k = j;
         }
         Carries {
             m_escaped: c_m_escaped[k],
-            m_in_string: c_m_in_string[k] ^ e.m_in_string,
+            m_in_string: c_m_in_string[k],
         }
     })
 }
 
 rerail_simd8::kernel! {
-    pub fn stage1_ends_best(src: &[u8], n: usize, from: usize, to: usize) -> [Carries; LANES] = stage1_ends, on stage1_ends_on;
+    pub fn stage1_sum_best(src: &[u8], n: usize, from: usize, to: usize, cnt: &mut [usize; 20]) -> [Carries; LANES] = stage1_sum, on stage1_sum_on;
+}
+
+/// The counts a lane: the records, each type's, the newlines.
+pub const SUM_K: usize = 5;
+/// A chunk's sum as words (`stage1_sum`'s): each entry lane's end lane, then each lane's counts (`SUM_K`).
+pub const SUM_W: usize = 24;
+
+pub type Rec = u32;
+
+/// The sum that is `a` then `b`: lane `l` ends at `b`'s end of `a`'s, its counts `a`'s and then `b`'s from there.
+///
+/// # Safety
+/// `out` has room for `SUM_W` words, apart from `a` and `b`.
+pub unsafe fn sum_merge(a: &[Rec], b: &[Rec], out: *mut Rec) {
+    for l in 0..LANES {
+        let m = a[l] as usize;
+        unsafe { *out.add(l) = b[m] };
+        for x in 0..SUM_K {
+            unsafe { *out.add(LANES + l * SUM_K + x) = a[LANES + l * SUM_K + x] + b[LANES + m * SUM_K + x] };
+        }
+    }
+}
+
+/// The sum of no blocks: each lane its own end, no counts.
+///
+/// # Safety
+/// `out` has room for `SUM_W` words.
+pub unsafe fn sum_unit(out: *mut Rec) {
+    for l in 0..LANES {
+        unsafe { *out.add(l) = l as u32 };
+        for x in 0..SUM_K {
+            unsafe { *out.add(LANES + l * SUM_K + x) = 0 };
+        }
+    }
 }
 
 /// The records' types: the grammar's tokens, each a mask of its starts (decision 0726).
@@ -642,14 +715,6 @@ rerail_simd8::kernel! {
     pub fn stage1_from_best(src: &[u8], n: usize, from: usize, to: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4]) -> (bool, Carries) = stage1_from, on stage1_from_on;
 }
 
-/// Pass 3, across the chunks: each chunk's one entry, from the chunks' maps of entry to end (pass 1), by a prefix scan
-/// of their compositions. Round `r` composes each chunk's map after the map `2^r` chunks before it, so that after
-/// `log2` of the chunks rounds each chunk's map is the file's start's to its end. In a round each chunk is on its own,
-/// as a device's scan; the two buffers a round reads and writes swap.
-pub fn entries(ends: &[[Carries; LANES]]) -> Vec<Carries> {
-    entries_in(ends, &in_order)
-}
-
 /// The order a pass runs its chunks in: a permutation of `0..n`, asked once each time a pass runs them. Each chunk is
 /// on its own, so any order gives the same answer (`in_order`; the tests' random ones).
 pub type Order<'a> = &'a dyn Fn(usize) -> Vec<usize>;
@@ -682,18 +747,9 @@ fn scan<T: Clone>(xs: Vec<T>, order: Order<'_>, op: impl Fn(&T, &T) -> T) -> Vec
     acc
 }
 
-/// `entries`, each round's chunks in `order`'s order.
-pub fn entries_in(ends: &[[Carries; LANES]], order: Order<'_>) -> Vec<Carries> {
-    let maps: Vec<[u8; LANES]> = each(ends.len(), order, |c| core::array::from_fn(|l| lane_of(ends[c][l]) as u8));
-    let maps = scan(maps, order, |a, b| core::array::from_fn(|l| b[usize::from(a[l])]));
-    // Chunk `c`'s entry: the file's start, through the chunks before it.
-    let start = lane_of(Carries::default());
-    each(maps.len(), order, |c| if c == 0 { Carries::default() } else { lane_carries(usize::from(maps[c - 1][start])) })
-}
-
-/// The records of `buf[..n]` from the middle: its blocks in chunks of `blocks`, each chunk's ends from every entry
-/// (pass 1), each chunk's one entry by a scan of those (pass 3), then each chunk's records from its entry (pass 2).
-/// Each pass's chunks are each on their own. The records are `lex`'s.
+/// The records of `buf[..n]` from the middle: its blocks in chunks of `blocks`, each chunk's end and counts from every
+/// entry (pass 1), each chunk's one entry and its first places by a prefix sum of those, then each chunk's records
+/// from its entry (pass 2). Each pass's chunks are each on their own. The records are `lex`'s.
 pub fn lex_chunked(buf: &[u8], n: usize, blocks: usize) -> Lexed {
     lex_typed(buf, n, blocks).lexed
 }
@@ -709,15 +765,15 @@ pub fn lex_typed(buf: &[u8], n: usize, blocks: usize) -> Typed {
     lex_typed_in(buf, n, blocks, &in_order)
 }
 
-/// `lex_chunked`'s records, and the records of each type apart: L1 each chunk's ends from every entry and their
-/// scan, L2 (`lex_count`) each chunk's records, each type's and its newlines counted, L3 (`Counted::write`) each
-/// written at its place (decision 0726). Every pass's chunks, and each round of its scans, in `order`'s order.
+/// `lex_chunked`'s records, and the records of each type apart: L1 (`lex_count`) each chunk's end and its records',
+/// each type's and its newlines' counts from every entry, and their prefix sum (`sum_merge`); L2 (`Counted::write`)
+/// each written at its place (decision 0726). Every pass's chunks, and each round of its scans, in `order`'s order.
 pub fn lex_typed_in(buf: &[u8], n: usize, blocks: usize, order: Order<'_>) -> Typed {
     lex_count(buf, n, blocks, order).write(None, order)
 }
 
-/// L1 and L2 of `buf[..n]` (`lex_typed_in`): each chunk's entry, and its first places in the records, in each type's
-/// and among the newlines (the tape's line index, decision 0612), from an exclusive scan of the chunks' counts.
+/// L1 of `buf[..n]` (`lex_typed_in`): each chunk's entry, and its first places in the records, in each type's and among
+/// the newlines (the tape's line index, decision 0612), from the prefix sum of the chunks' sums.
 pub struct Counted<'b> {
     buf: &'b [u8],
     n: usize,
@@ -727,25 +783,32 @@ pub struct Counted<'b> {
     firsts: Vec<[usize; TYPES + 2]>,
 }
 
-/// L1 and L2 of `buf[..n]`, its blocks in chunks of `blocks`.
+/// L1 of `buf[..n]`, its blocks in chunks of `blocks`: each chunk's sum from every entry, and their prefix sum.
 pub fn lex_count<'b>(buf: &'b [u8], n: usize, blocks: usize, order: Order<'_>) -> Counted<'b> {
     assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b"        "), "the source padded with spaces");
     let blocks = blocks.max(1);
     let off = if buf.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
     let nw = (n - off).div_ceil(64);
     let chunks = nw.div_ceil(blocks);
-    let ends: Vec<[Carries; LANES]> = each(chunks, order, |c| stage1_ends_best(buf, n, c * blocks, c * blocks + blocks));
-    let entries = entries_in(&ends, order);
-    let none = [core::ptr::null_mut::<u32>(); TYPES];
-    // L2: each chunk's records, each type's and its newlines.
-    let counts: Vec<[usize; TYPES + 2]> = each(chunks, order, |c| {
-        let mut at = [0usize; TYPES + 2];
-        stage1_from_best(buf, n, c * blocks, c * blocks + blocks, entries[c], &mut at, core::ptr::null_mut(), none, false, core::ptr::null_mut(), [0; 4]);
-        at
+    // Each chunk's sum: from every entry, its end and its counts.
+    let sums: Vec<([Carries; LANES], Vec<Rec>)> = each(chunks, order, |c| {
+        let mut cnt = [0usize; LANES * SUM_K];
+        let ends = stage1_sum_best(buf, n, c * blocks, c * blocks + blocks, &mut cnt);
+        let mut r: Vec<Rec> = ends.iter().map(|&e| lane_of(e) as Rec).collect();
+        r.extend(cnt.iter().map(|&x| x as Rec));
+        (ends, r)
     });
-    // Each chunk's first places: an exclusive scan of the counts.
-    let sums = scan(counts, order, |a, b| core::array::from_fn(|k| a[k] + b[k]));
-    let firsts: Vec<[usize; TYPES + 2]> = each(chunks + 1, order, |c| if c == 0 { [0; TYPES + 2] } else { sums[c - 1] });
+    let (ends, recs): (Vec<[Carries; LANES]>, Vec<Vec<Rec>>) = sums.into_iter().unzip();
+    // Their prefix sum: each chunk's from the file's start, its entry and its first places the start lane's.
+    let pre = scan(recs, order, |a, b| {
+        let mut o = vec![0; SUM_W];
+        // SAFETY: `o` has `SUM_W` words, apart from `a` and `b`.
+        unsafe { sum_merge(a, b, o.as_mut_ptr()) };
+        o
+    });
+    let start = lane_of(Carries::default());
+    let entries: Vec<Carries> = each(chunks, order, |c| if c == 0 { Carries::default() } else { lane_carries(pre[c - 1][start] as usize) });
+    let firsts: Vec<[usize; TYPES + 2]> = each(chunks + 1, order, |c| if c == 0 { [0; TYPES + 2] } else { core::array::from_fn(|k| pre[c - 1][LANES + start * SUM_K + k] as usize) });
     Counted { buf, n, blocks, ends, entries, firsts }
 }
 

@@ -24,7 +24,8 @@ fn files() -> Vec<Vec<u8>> {
 }
 
 /// Tier 1 and the token pass on the device from the file's bytes alone (`Lex`: `json_t1_lex`, `<ukl/lex_run.h>`, and
-/// `json_t2_tokens`) are their Rust's: each chunk's entry (`entries`, the maps' scan) and counts, the refusal, and
+/// `json_t2_tokens`) are their Rust's: each chunk's sum from every entry lane (`stage1_sum`) and its prefix (the
+/// sums before it, by `sum_merge`), the refusal, and
 /// where the file is not refused the records, each type's records and every record's token (`lex_typed`,
 /// `middle::tokens`), for the tier 1 cases and the token errors (numbers, words, surrogate pairs, bad escapes), in
 /// chunks of 1, 3 and 16 blocks.
@@ -56,21 +57,26 @@ fn json_tier1_as_ukl_is_its_rust() {
             let typed = rerail_json_aot::lex_typed(&buf, n, blocks);
             let (refused, count, typed_count) = lex.said();
             assert_eq!(refused, typed.lexed.refused, "{}", at("the verdict"));
-            // Each chunk's entry and counts: Rust's chunks (the device's may have one more, past a byte-order mark,
-            // empty).
+            // Each chunk's sum (from every entry lane, its end and counts) and its prefix (the sums before it): Rust's
+            // chunks' (the device's may have one more, past a byte-order mark, empty).
             let rchunks = nw.div_ceil(blocks);
-            let ends: Vec<[rerail_json_aot::Carries; 4]> = (0..rchunks).map(|c| rerail_json_aot::stage1_ends_best(&buf, n, c * blocks, (c + 1) * blocks)).collect();
-            let ent = rerail_json_aot::entries(&ends);
-            // K's values: each chunk's records, each type's and its newlines.
-            let kw = rerail_json_aot::TYPES + 2;
-            let pool: Vec<u32> = read(&lex.pool, 32 + (1 + kw) * (2 * lex.chunks + 64) + lex.chunks);
-            let (ok, oe) = (pool[5] as usize, pool[6] as usize);
+            let w = rerail_json_aot::SUM_W;
+            let pool: Vec<u32> = read(&lex.pool, 32 + w * (2 * lex.chunks + 64) + 2 * w * lex.chunks);
+            let (om, op) = (pool[4] as usize, pool[5] as usize);
+            let mut pre = vec![0; w];
+            // SAFETY: `pre` has `SUM_W` words.
+            unsafe { rerail_json_aot::sum_unit(pre.as_mut_ptr()) };
             for c in 0..rchunks {
-                assert_eq!(pool[oe + c] as usize, rerail_json_aot::lane_of(ent[c]), "{}", at(&format!("chunk {c}'s entry")));
-                let mut want = [0usize; rerail_json_aot::TYPES + 2];
-                rerail_json_aot::stage1_from_best(&buf, n, c * blocks, (c + 1) * blocks, ent[c], &mut want, std::ptr::null_mut(), [std::ptr::null_mut(); 3], false, std::ptr::null_mut(), [0; 4]);
-                let have: Vec<usize> = pool[ok + kw * c..ok + kw * c + kw].iter().map(|&x| x as usize).collect();
-                assert_eq!(have, want.to_vec(), "{}", at(&format!("chunk {c}'s counts")));
+                let mut cnt = [0usize; rerail_json_aot::LANES * rerail_json_aot::SUM_K];
+                let ends = rerail_json_aot::stage1_sum_best(&buf, n, c * blocks, (c + 1) * blocks, &mut cnt);
+                let mut want: Vec<u32> = ends.iter().map(|&e| rerail_json_aot::lane_of(e) as u32).collect();
+                want.extend(cnt.iter().map(|&x| x as u32));
+                assert_eq!(&pool[om + w * c..om + w * (c + 1)], &want[..], "{}", at(&format!("chunk {c}'s sum")));
+                assert_eq!(&pool[op + 2 * w * c..op + 2 * w * c + w], &pre[..], "{}", at(&format!("chunk {c}'s prefix")));
+                let mut o = vec![0; w];
+                // SAFETY: `o` has `SUM_W` words, apart from the two.
+                unsafe { rerail_json_aot::sum_merge(&pre, &want, o.as_mut_ptr()) };
+                pre = o;
             }
             chunks_run += rchunks;
             if refused {
@@ -91,7 +97,7 @@ fn json_tier1_as_ukl_is_its_rust() {
             records += count;
         }
     }
-    eprintln!("{}: tier 1 and the token pass from the bytes, {chunks_run} chunks in chunks of 1, 3 and 16 blocks ({refusals} runs refused): each chunk's entry and counts Rust's; {records} records, their types and their tokens ({tokens_refused} refused) lex_typed's and tokens'", crate::device::backend());
+    eprintln!("{}: tier 1 and the token pass from the bytes, {chunks_run} chunks in chunks of 1, 3 and 16 blocks ({refusals} runs refused): each chunk's sum from every entry and its prefix Rust's; {records} records, their types and their tokens ({tokens_refused} refused) lex_typed's and tokens'", crate::device::backend());
 }
 
 /// Timings of tier 2 as phases on the device against the CPU's tiers, on a synthetic file of about 2 MB (objects with
@@ -241,7 +247,7 @@ fn json_tier2_timings() {
             m.recycle(done.tape);
             (lexing, chain) = (lexing.min(gl - g0), chain.min(g1 - gl));
         }
-        eprintln!("{}, {} groups, chunks of {size} records: tier 1 and the token pass {:.2} ms GPU (4 launches), tier 2 to the finished tape and 16z {:.2} ms GPU ({} launches), all {:.2} ms", crate::device::backend(), groups(), lexing * 1e3, chain * 1e3, Ph::PHASES, (lexing + chain) * 1e3);
+        eprintln!("{}, {} groups, chunks of {size} records: tier 1 and the token pass {:.2} ms GPU ({} launches), tier 2 to the finished tape and 16z {:.2} ms GPU ({} launches), all {:.2} ms", crate::device::backend(), groups(), lexing * 1e3, LEX_PHASES, chain * 1e3, Ph::PHASES, (lexing + chain) * 1e3);
         eprintln!("  wall: the first round {first:?} (buffers made: {}), the best {wall:?}: tier 1 {:?}, tier 2's host part {:?}, tier 2 and 16z {:?}, the tapes read {:?}; buffers held {} MB", kept.made - made, steps[0], steps[1], steps[2], steps[3], kept.held() >> 20);
     }
 }
@@ -671,29 +677,29 @@ impl Lex {
     fn lay(kept: &mut Kept, n: usize, blocks: usize, records: usize) -> Lex {
         let chunks = n.div_ceil(64).div_ceil(blocks).max(1);
         let tn = 2 * chunks + 64;
-        let (om, ok) = (32, 32 + tn);
-        // K's values: each chunk's records, each type's and its newlines.
-        let oe = ok + (rerail_json_aot::TYPES + 2) * tn;
-        let words = oe + chunks + 64;
+        // The sums' tree (`SUM_W` words a node), then each chunk's prefix and its walk's scratch.
+        let w = rerail_json_aot::SUM_W;
+        let (om, op) = (32, 32 + w * tn);
+        let words = op + 2 * w * chunks + 64;
         let pb = kept.get("lex pool", 4 * words);
         let epoch = kept.next_epoch();
         {
             // The layout, and the header's words the phases count into.
             let pool = words_of(&pb, 32);
-            pool[..7].copy_from_slice(&[chunks as u32, n as u32, blocks as u32, tn as u32, om as u32, ok as u32, oe as u32]);
-            pool[7..32].fill(0);
+            pool[..6].copy_from_slice(&[chunks as u32, n as u32, blocks as u32, 0, om as u32, op as u32]);
+            pool[6..32].fill(0);
             (pool[21], pool[22]) = (epoch, records as u32);
         }
-        let meet = kept.meet("lex meet", 2 * tn);
+        let meet = kept.meet("lex meet", tn);
         let src = kept.bufs["src"].clone();
         let (starts, types, tokens) = (kept.get("starts", 4 * (records + 3)), kept.get("types", 4 * records), kept.get("tokens", 20 * records));
         Lex { pool: pb, src, starts, types, tokens, meet, n, chunks, records }
     }
 
-    /// Its phase `phase`: tier 1's three (`json_t1_lex`), then the token pass, a thread a typed record (at most the
-    /// room's), 64 a group.
+    /// Its phase `phase`: tier 1's two (`json_t1_lex`, a thread a chunk), then the token pass, a thread a typed
+    /// record (at most the room's), 64 a group.
     fn launch(&self, q: &mut crate::device::ComputeQueue, p1: &crate::kernels::Program, p2: &crate::kernels::Program, phase: u32) {
-        if phase < 3 {
+        if phase < 2 {
             launch(q, p1.function("json_t1_lex").unwrap())
                 .value("args", &T1LArgs { n: self.n as u32, phase })
                 .buffer("src", &self.src)
@@ -702,7 +708,7 @@ impl Lex {
                 .buffer("types", &self.types)
                 .buffer("tokens", &self.tokens)
                 .buffer("meet", &self.meet)
-                .run(&[groups()], &[64])
+                .run(&[self.chunks.div_ceil(64) as u64], &[64])
                 .unwrap();
         } else {
             let args = T2Args { n: self.records.next_multiple_of(64) as u32, count: self.records as u32 };
@@ -742,8 +748,8 @@ impl Lex {
     }
 }
 
-/// Tier 1's three phases and the token pass.
-const LEX_PHASES: u32 = 4;
+/// Tier 1's two phases (its sums, then its writes) and the token pass.
+const LEX_PHASES: u32 = 3;
 
 /// The token pass's arguments: the threads, the records' room.
 #[repr(C)]

@@ -1286,7 +1286,7 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
     }
     let _ = writeln!(out, "}} {p}Carries;\n");
     // The functions of the passes, in their order.
-    let wanted = ["lane_carries", "write_exact", "write_numbers", "put_line", "stage1_ends", "stage1_from"];
+    let wanted = ["lane_carries", "write_exact", "write_numbers", "put_line", "stage1_sum", "sum_merge", "sum_unit", "stage1_from"];
     for f in wanted {
         names.insert(f.into(), format!("{p}{f}"));
     }
@@ -1294,7 +1294,7 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
     for f in wanted {
         let at = lines
             .iter()
-            .position(|l| (l.starts_with("fn ") || l.starts_with("pub fn ") || l.starts_with("unsafe fn ")) && l.contains(&format!("fn {f}(")))
+            .position(|l| (l.starts_with("fn ") || l.starts_with("pub fn ") || l.starts_with("unsafe fn ") || l.starts_with("pub unsafe fn ")) && l.contains(&format!("fn {f}(")))
             .ok_or_else(|| format!("tier 1 as UKL: no `{f}`"))?;
         let sig = lines[at];
         // Its parameters: to the parenthesis that closes the first; then its return type.
@@ -1366,16 +1366,26 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         out,
         r#"#define UKL_LEX_LANES {p}LANES
 #define UKL_LEX_TYPES {p}TYPES
+#define UKL_LEX_W {p}SUM_W
+#define UKL_LEX_SK {p}SUM_K
 #include <ukl/lex_run.h>
 
-// Pass 1 (`stage1_ends`): each entry lane's end lane (`lane_of`).
-UKL_INLINE void ukl_lex_ends(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, UKL_PRIVATE uint32_t* ends)
+// Pass 1 (`stage1_sum`): the chunk's sum, its record (`SUM_W`): each entry lane's end lane (`lane_of`), then each
+// lane's counts.
+UKL_INLINE void ukl_lex_sum(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, UKL_COHERENT uint32_t* out)
 {{
     {c} e[{p}LANES];
-    {p}stage1_ends(src, n, from, to, e);
+    uint32_t cnt[{p}LANES * {p}SUM_K];
+    {p}stage1_sum(src, n, from, to, cnt, e);
     for (uint32_t l = 0u; l < {p}LANES; l++)
-        ends[l] = {lane_of};
+        out[l] = {lane_of};
+    for (uint32_t x = 0u; x < {p}LANES * {p}SUM_K; x++)
+        out[{p}LANES + x] = cnt[x];
 }}
+
+// The sums' merge and unit (`sum_merge`, `sum_unit`).
+UKL_INLINE void ukl_lex_merge(UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out) {{ {p}sum_merge(a, b, out); }}
+UKL_INLINE void ukl_lex_unit(UKL_COHERENT uint32_t* out) {{ {p}sum_unit(out); }}
 
 // Pass 2 (`stage1_from`) from entry lane `lane` (`lane_carries`).
 UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_PRIVATE uint32_t* at,
@@ -1392,10 +1402,10 @@ typedef struct {p}LArgs {{
 }} {p}LArgs;
 UKL_REFLECT_STRUCT({p}LArgs, n, phase)
 
-// Tier 1 from the bytes (`<ukl/lex_run.h>`), its phase `args.phase`: its SIMD groups take the phase's chunks by
-// ticket. The pool's header is the host's layout and what the phases say (the records, the refusal, the room they
-// need past their room); `starts` takes the records and their three words after, `types` each type's records'
-// numbers, `tokens` each record's token none; `meet` the trees' arrivals.
+// Tier 1 from the bytes (`<ukl/lex_run.h>`), its phase `args.phase`: a thread a chunk, the grid the chunks. The pool's
+// header is the host's layout and what the phases say (the records, the refusal, the room they need past their room);
+// `starts` takes the records and their three words after, `types` each type's records' numbers, `tokens` each
+// record's token none; `meet` the tree's arrivals.
 DEFINE_KERNEL2(tier1, {p}lex,
                ARGS,     {p}LArgs, args,   ,
                ROBUFFER, uint8_t,  src,    "[n + 64]",
@@ -1403,8 +1413,8 @@ DEFINE_KERNEL2(tier1, {p}lex,
                RWBUFFER, uint32_t, starts, "[room + 3]",
                RWBUFFER, uint32_t, types,  "[room]",
                RWBUFFER, uint32_t, tokens, "[room * 5]",
-               RWBUFFER, uint32_t, meet,   "[2 * tn]",
-               LANE,     uint16_t, lane,   )
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               GID0,     uint32_t, gid,    )
 {{
     UklLex r;
     r.src = src;
@@ -1414,7 +1424,7 @@ DEFINE_KERNEL2(tier1, {p}lex,
     r.tokens = tokens;
     r.meet = meet;
     r.phase = args.phase;
-    ukl_lex_worker(&r, lane __UKL_ARGS);
+    ukl_lex_thread(&r, gid);
 }}
 "#
     );
