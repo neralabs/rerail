@@ -669,6 +669,22 @@ them.
    only the walked loop (`lex_walked`) and the test build's checks read are no product code now: 303.5 KB, against
    360.5 at step 58. Both builds compile.
 
+60. **Tier 2 splits a sigil's string from stop to stop, as the lean parser's `string_literal`**: `split_0` and
+   `resume_1` asked each of a string's twelve parts for its first byte after `at` (`ffirst`), and each ask built the
+   part's field over 64 bytes (`field_on`), the body's windows with it. A sigil's string's parts start only where the
+   piece before ends or at a stop byte (`"`, `\`, `$`), so a reader of a sigil's regions (`Reader::stops`) now walks
+   `at`, then each stop to the closer (`sstop`), and tests each part's start at that byte (`fat`); the first byte a
+   part starts at is the piece, the shortest at one byte, as before. Its closers' and templates' kinds are tests at the
+   byte too.
+   - `field_at` is each field's writes of `field_on` read at one byte (`at_form`): a write over `a..=b` covering it
+     gives its bit there. Each field is written only into the form tier 2 asks of it: the parts' last bytes and the
+     closer stay `field_on`'s (windows); the starts of a stop reader's parts are `field_at`'s alone.
+   - The regions whose writes of a field are the same are one arm (`4 | 5 | 8 | 9`), in both forms.
+   - The char literal's split (`split_2`) is no sigil's: it keeps the windows.
+
+   Product code: 268.5 KB, against 303.5 at step 59 (`field_on` 10.6 KB and `field_at` 19.2, against `field_on`'s
+   35.0; the windows 41.4 KB, against 72.7). The answers are the same, and both builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

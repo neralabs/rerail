@@ -3469,6 +3469,9 @@ impl<'a> G<'a> {
             }
             let content = kind_or(piece(&rd.content, false), "at");
             let mut parts = String::new();
+            // From stop to stop (`Reader::stops`): each part's start tested at the byte, as the lean parser's
+            // `string_literal` tells a piece at its byte.
+            let mut at_stop = String::new();
             let mut lasts = String::new();
             for (i, (name, start, len, last)) in rd.parts.iter().enumerate() {
                 let bytes = match len {
@@ -3476,6 +3479,7 @@ impl<'a> G<'a> {
                     ::bitlex::syntax::PartLen::Last(_) => 0,
                 };
                 let _ = write!(parts, "            // `{name}`\n            if let Some(e) = self.ffirst(crate::tier1::fields::{start}, sp, at).filter(|&e| e < c) {{\n                if part.is_none_or(|q| (e, {bytes}, {i}) < q) {{\n                    part = Some((e, {bytes}, {i}));\n                }}\n            }}\n");
+                let _ = write!(at_stop, "                // `{name}`\n                if self.fat(crate::tier1::fields::{start}, sp, e) && part.is_none_or(|q| ({bytes}, {i}) < (q.1, q.2)) {{\n                    part = Some((e, {bytes}, {i}));\n                }}\n");
                 // A part read by its check (`P = E check else K`): at `E`, the check's match is `P`, else `K` one byte, as
                 // the lean lexer's `backslash` reads an escape or a lone `\`.
                 if let Some((g, other)) = &rd.checks[i] {
@@ -3553,6 +3557,16 @@ impl<'a> G<'a> {
                     None => (String::new(), "s", ""),
                 };
                 (format!("split_{r}"), "record `j`", format!("j: usize, sp: crate::tier1::Span) -> R {{\n        let s = self.recs[j].start as usize;{o}\n        self.sub.clear();\n        self.k = 0;\n        self.sub.push((s as u32, {at} as u32, self.recs[j].code));{from}"))
+            };
+            // From stop to stop: the parts' starts at `at`, then at each stop byte before the closer; each test at its byte.
+            let (parts, closer, strings) = if rd.stops {
+                (
+                    format!("            // From stop to stop (`sstop`), as the lean parser's `string_literal` reads a string: a part starts at\n            // `at` or at a stop byte.\n            let mut e = at;\n            while e < c {{\n{at_stop}                if part.is_some() {{\n                    break;\n                }}\n                e = crate::tier1::sstop(self.src.len(), self.src, e + 1).map_or(c, |x| x.min(c));\n            }}\n"),
+                    closer.replace("self.fbit(", "self.fat("),
+                    strings.replace("self.fbit(", "self.fat("),
+                )
+            } else {
+                (parts, closer, strings)
             };
             let _ = write!(
                 out,
@@ -4972,6 +4986,11 @@ const SPAN_READS: &str = r#"    /// Field `f`'s first byte at or after `from` in
             }
             w = crate::tier1::field(f, self.src, sp, p);
         }
+    }
+
+    /// Whether field `f` holds at byte `q` of region token `sp`, of the bytes at `q` (`field_at`).
+    fn fat(&self, f: u8, sp: crate::tier1::Span, q: usize) -> bool {
+        crate::tier1::field_at(f, self.src, sp, q)
     }
 
     /// Whether field `f` holds at byte `q` of region token `sp`, of the bytes.

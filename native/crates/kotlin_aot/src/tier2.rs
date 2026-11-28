@@ -29810,77 +29810,62 @@ impl<L: Layout> P<'_, L> {
             };
             // The part first after `at`, before the closer: the earliest, the shortest at one byte.
             let mut part: Option<(usize, u8, usize)> = None;
-            // `""`
-            if let Some(e) = self.ffirst(crate::tier1::fields::rd0_part0, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 2, 0) < q) {
+            // From stop to stop (`sstop`), as the lean parser's `string_literal` reads a string: a part starts at
+            // `at` or at a stop byte.
+            let mut e = at;
+            while e < c {
+                // `""`
+                if self.fat(crate::tier1::fields::rd0_part0, sp, e) && part.is_none_or(|q| (2, 0) < (q.1, q.2)) {
                     part = Some((e, 2, 0));
                 }
-            }
-            // `string_content`
-            if let Some(e) = self.ffirst(crate::tier1::fields::r_start, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 0, 1) < q) {
+                // `string_content`
+                if self.fat(crate::tier1::fields::r_start, sp, e) && part.is_none_or(|q| (0, 1) < (q.1, q.2)) {
                     part = Some((e, 0, 1));
                 }
-            }
-            // `""`
-            if let Some(e) = self.ffirst(crate::tier1::fields::r_lead, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 1, 2) < q) {
+                // `""`
+                if self.fat(crate::tier1::fields::r_lead, sp, e) && part.is_none_or(|q| (1, 2) < (q.1, q.2)) {
                     part = Some((e, 1, 2));
                 }
-            }
-            // `interpolation_identifier_start`
-            if let Some(e) = self.ffirst(crate::tier1::fields::id_dollar, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 1, 3) < q) {
+                // `interpolation_identifier_start`
+                if self.fat(crate::tier1::fields::id_dollar, sp, e) && part.is_none_or(|q| (1, 3) < (q.1, q.2)) {
                     part = Some((e, 1, 3));
                 }
-            }
-            // `interpolated_identifier`
-            if let Some(e) = self.ffirst(crate::tier1::fields::rd0_part4, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 0, 4) < q) {
+                // `interpolated_identifier`
+                if self.fat(crate::tier1::fields::rd0_part4, sp, e) && part.is_none_or(|q| (0, 4) < (q.1, q.2)) {
                     part = Some((e, 0, 4));
                 }
-            }
-            // `string_content`
-            if let Some(e) = self.ffirst(crate::tier1::fields::lone1, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 1, 5) < q) {
+                // `string_content`
+                if self.fat(crate::tier1::fields::lone1, sp, e) && part.is_none_or(|q| (1, 5) < (q.1, q.2)) {
                     part = Some((e, 1, 5));
                 }
-            }
-            // `string_content`
-            if let Some(e) = self.ffirst(crate::tier1::fields::d_first, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 0, 6) < q) {
+                // `string_content`
+                if self.fat(crate::tier1::fields::d_first, sp, e) && part.is_none_or(|q| (0, 6) < (q.1, q.2)) {
                     part = Some((e, 0, 6));
                 }
-            }
-            // `esc_q`
-            if let Some(e) = self.ffirst(crate::tier1::fields::rd0_part7, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 2, 7) < q) {
+                // `esc_q`
+                if self.fat(crate::tier1::fields::rd0_part7, sp, e) && part.is_none_or(|q| (2, 7) < (q.1, q.2)) {
                     part = Some((e, 2, 7));
                 }
-            }
-            // `esc_qd`
-            if let Some(e) = self.ffirst(crate::tier1::fields::rd0_part8, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 2, 8) < q) {
+                // `esc_qd`
+                if self.fat(crate::tier1::fields::rd0_part8, sp, e) && part.is_none_or(|q| (2, 8) < (q.1, q.2)) {
                     part = Some((e, 2, 8));
                 }
-            }
-            // `interpolation_identifier_start`
-            if let Some(e) = self.ffirst(crate::tier1::fields::id2, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 2, 9) < q) {
+                // `interpolation_identifier_start`
+                if self.fat(crate::tier1::fields::id2, sp, e) && part.is_none_or(|q| (2, 9) < (q.1, q.2)) {
                     part = Some((e, 2, 9));
                 }
-            }
-            // `string_content`
-            if let Some(e) = self.ffirst(crate::tier1::fields::extra2, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 1, 10) < q) {
+                // `string_content`
+                if self.fat(crate::tier1::fields::extra2, sp, e) && part.is_none_or(|q| (1, 10) < (q.1, q.2)) {
                     part = Some((e, 1, 10));
                 }
-            }
-            // `string_content`
-            if let Some(e) = self.ffirst(crate::tier1::fields::d2_first, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 0, 11) < q) {
+                // `string_content`
+                if self.fat(crate::tier1::fields::d2_first, sp, e) && part.is_none_or(|q| (0, 11) < (q.1, q.2)) {
                     part = Some((e, 0, 11));
                 }
+                if part.is_some() {
+                    break;
+                }
+                e = crate::tier1::sstop(self.src.len(), self.src, e + 1).map_or(c, |x| x.min(c));
             }
             let to = part.map_or(c, |q| q.0);
             if to > at {
@@ -29919,25 +29904,25 @@ impl<L: Layout> P<'_, L> {
                     at = l + 1;
                 }
                 None => {
-                    let (l, kind) = if self.fbit(crate::tier1::fields::i_open, sp, c) {
+                    let (l, kind) = if self.fat(crate::tier1::fields::i_open, sp, c) {
                         (c + 1, 2)
-                    } else if self.fbit(crate::tier1::fields::i_open2, sp, c) {
+                    } else if self.fat(crate::tier1::fields::i_open2, sp, c) {
                         (c + 2, 2)
                     } else if sp.k == crate::tier1::regions::k_d1 {
                         // `d1`
-                        (if self.fbit(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 0 }, 13)
+                        (if self.fat(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 0 }, 13)
                     } else if sp.k == crate::tier1::regions::k_d3 {
                         // `d3`
-                        (if self.fbit(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 2 }, 13)
+                        (if self.fat(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 2 }, 13)
                     } else if sp.k == crate::tier1::regions::k_d1_2 {
                         // `d1_2`
-                        (if self.fbit(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 0 }, 13)
+                        (if self.fat(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 0 }, 13)
                     } else {
                         // `d3_2`
-                        (if self.fbit(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 2 }, 13)
+                        (if self.fat(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 2 }, 13)
                     };
                     self.piece(c, l, kind);
-                    if self.fbit(crate::tier1::fields::i_open, sp, c) || self.fbit(crate::tier1::fields::i_open2, sp, c) {
+                    if self.fat(crate::tier1::fields::i_open, sp, c) || self.fat(crate::tier1::fields::i_open2, sp, c) {
                         if self.strings < self.string_k.len() {
                             self.string_k[self.strings] = sp.k;
                         }
@@ -29964,71 +29949,58 @@ impl<L: Layout> P<'_, L> {
             };
             // The part first after `at`, before the closer: the earliest, the shortest at one byte.
             let mut part: Option<(usize, u8, usize)> = None;
-            // `string_content`
-            if let Some(e) = self.ffirst(crate::tier1::fields::r_start, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 0, 0) < q) {
+            // From stop to stop (`sstop`), as the lean parser's `string_literal` reads a string: a part starts at
+            // `at` or at a stop byte.
+            let mut e = at;
+            while e < c {
+                // `string_content`
+                if self.fat(crate::tier1::fields::r_start, sp, e) && part.is_none_or(|q| (0, 0) < (q.1, q.2)) {
                     part = Some((e, 0, 0));
                 }
-            }
-            // `""`
-            if let Some(e) = self.ffirst(crate::tier1::fields::r_lead, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 1, 1) < q) {
+                // `""`
+                if self.fat(crate::tier1::fields::r_lead, sp, e) && part.is_none_or(|q| (1, 1) < (q.1, q.2)) {
                     part = Some((e, 1, 1));
                 }
-            }
-            // `interpolation_identifier_start`
-            if let Some(e) = self.ffirst(crate::tier1::fields::id_dollar, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 1, 2) < q) {
+                // `interpolation_identifier_start`
+                if self.fat(crate::tier1::fields::id_dollar, sp, e) && part.is_none_or(|q| (1, 2) < (q.1, q.2)) {
                     part = Some((e, 1, 2));
                 }
-            }
-            // `interpolated_identifier`
-            if let Some(e) = self.ffirst(crate::tier1::fields::rd0_part4, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 0, 3) < q) {
+                // `interpolated_identifier`
+                if self.fat(crate::tier1::fields::rd0_part4, sp, e) && part.is_none_or(|q| (0, 3) < (q.1, q.2)) {
                     part = Some((e, 0, 3));
                 }
-            }
-            // `string_content`
-            if let Some(e) = self.ffirst(crate::tier1::fields::lone1, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 1, 4) < q) {
+                // `string_content`
+                if self.fat(crate::tier1::fields::lone1, sp, e) && part.is_none_or(|q| (1, 4) < (q.1, q.2)) {
                     part = Some((e, 1, 4));
                 }
-            }
-            // `string_content`
-            if let Some(e) = self.ffirst(crate::tier1::fields::d_first, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 0, 5) < q) {
+                // `string_content`
+                if self.fat(crate::tier1::fields::d_first, sp, e) && part.is_none_or(|q| (0, 5) < (q.1, q.2)) {
                     part = Some((e, 0, 5));
                 }
-            }
-            // `esc_q`
-            if let Some(e) = self.ffirst(crate::tier1::fields::rd0_part7, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 2, 6) < q) {
+                // `esc_q`
+                if self.fat(crate::tier1::fields::rd0_part7, sp, e) && part.is_none_or(|q| (2, 6) < (q.1, q.2)) {
                     part = Some((e, 2, 6));
                 }
-            }
-            // `esc_qd`
-            if let Some(e) = self.ffirst(crate::tier1::fields::rd0_part8, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 2, 7) < q) {
+                // `esc_qd`
+                if self.fat(crate::tier1::fields::rd0_part8, sp, e) && part.is_none_or(|q| (2, 7) < (q.1, q.2)) {
                     part = Some((e, 2, 7));
                 }
-            }
-            // `interpolation_identifier_start`
-            if let Some(e) = self.ffirst(crate::tier1::fields::id2, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 2, 8) < q) {
+                // `interpolation_identifier_start`
+                if self.fat(crate::tier1::fields::id2, sp, e) && part.is_none_or(|q| (2, 8) < (q.1, q.2)) {
                     part = Some((e, 2, 8));
                 }
-            }
-            // `string_content`
-            if let Some(e) = self.ffirst(crate::tier1::fields::extra2, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 1, 9) < q) {
+                // `string_content`
+                if self.fat(crate::tier1::fields::extra2, sp, e) && part.is_none_or(|q| (1, 9) < (q.1, q.2)) {
                     part = Some((e, 1, 9));
                 }
-            }
-            // `string_content`
-            if let Some(e) = self.ffirst(crate::tier1::fields::d2_first, sp, at).filter(|&e| e < c) {
-                if part.is_none_or(|q| (e, 0, 10) < q) {
+                // `string_content`
+                if self.fat(crate::tier1::fields::d2_first, sp, e) && part.is_none_or(|q| (0, 10) < (q.1, q.2)) {
                     part = Some((e, 0, 10));
                 }
+                if part.is_some() {
+                    break;
+                }
+                e = crate::tier1::sstop(self.src.len(), self.src, e + 1).map_or(c, |x| x.min(c));
             }
             let to = part.map_or(c, |q| q.0);
             if to > at {
@@ -30066,29 +30038,29 @@ impl<L: Layout> P<'_, L> {
                     at = l + 1;
                 }
                 None => {
-                    let (l, kind) = if self.fbit(crate::tier1::fields::rd1_closes0, sp, c) {
+                    let (l, kind) = if self.fat(crate::tier1::fields::rd1_closes0, sp, c) {
                         (c + 0, 13)
-                    } else if self.fbit(crate::tier1::fields::rd1_closes1, sp, c) {
+                    } else if self.fat(crate::tier1::fields::rd1_closes1, sp, c) {
                         (c + 2, 13)
-                    } else if self.fbit(crate::tier1::fields::i_open, sp, c) {
+                    } else if self.fat(crate::tier1::fields::i_open, sp, c) {
                         (c + 1, 2)
-                    } else if self.fbit(crate::tier1::fields::i_open2, sp, c) {
+                    } else if self.fat(crate::tier1::fields::i_open2, sp, c) {
                         (c + 2, 2)
                     } else if sp.k == crate::tier1::regions::k_td1 {
                         // `td1`
-                        (if self.fbit(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 0 }, 19)
+                        (if self.fat(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 0 }, 19)
                     } else if sp.k == crate::tier1::regions::k_td3 {
                         // `td3`
-                        (if self.fbit(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 2 }, 19)
+                        (if self.fat(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 2 }, 19)
                     } else if sp.k == crate::tier1::regions::k_td1_2 {
                         // `td1_2`
-                        (if self.fbit(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 0 }, 19)
+                        (if self.fat(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 0 }, 19)
                     } else {
                         // `td3_2`
-                        (if self.fbit(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 2 }, 19)
+                        (if self.fat(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 2 }, 19)
                     };
                     self.piece(c, l, kind);
-                    if !(self.fbit(crate::tier1::fields::i_open, sp, c) || self.fbit(crate::tier1::fields::i_open2, sp, c)) {
+                    if !(self.fat(crate::tier1::fields::i_open, sp, c) || self.fat(crate::tier1::fields::i_open2, sp, c)) {
                         self.strings = self.strings.saturating_sub(1);
                     }
                     return Ok(());
@@ -30170,9 +30142,9 @@ impl<L: Layout> P<'_, L> {
         }
     }
 
-    /// Whether field `f` holds at byte `q` of region token `sp`, of the bytes.
-    fn fbit(&self, f: u8, sp: crate::tier1::Span, q: usize) -> bool {
-        crate::tier1::field(f, self.src, sp, q & !63) >> (q & 63) & 1 == 1
+    /// Whether field `f` holds at byte `q` of region token `sp`, of the bytes at `q` (`field_at`).
+    fn fat(&self, f: u8, sp: crate::tier1::Span, q: usize) -> bool {
+        crate::tier1::field_at(f, self.src, sp, q)
     }
 
     /// Where a template's `}` resumes its string (region `k`'s opener): the first byte from `from`, before the next

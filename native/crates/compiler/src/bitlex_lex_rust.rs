@@ -369,6 +369,9 @@ pub enum CodeMask {
 /// A region tier 2 reads in parts (`read K | … parts { … }`), and the masks tier 1 gives it, each
 /// a field of tier 1's `Masks`.
 pub struct Reader {
+    /// Whether its regions are a sigil's reader's strings (`sigil`): its parts start only at a stop byte (`sstop`) or
+    /// where the piece before ends, so tier 2 reads them from stop to stop.
+    pub stops: bool,
     /// Its token's kind.
     pub kind: String,
     /// The field its tokens' starts are in: where tier 2 splits a record.
@@ -799,6 +802,14 @@ pub fn readers(stmts: &[Stmt]) -> Vec<Reader> {
     let mut starts: HashMap<String, Vec<Expr>> = HashMap::new();
     let mut all = Vec::new();
     let owned = string_reader_kinds(stmts);
+    let sigil: Vec<String> = stmts
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Rounds { regions: Some(rg), .. } => Some(rg.readers.iter().filter(|rd| rd.sigil.is_some()).flat_map(|rd| rd.kinds.iter().cloned()).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
     for s in stmts {
         let Stmt::Token { kind, start, rule: Some(TokenRule::ReadParts(rs, parts)), .. } = s else { continue };
         if rs.iter().all(|r| owned.contains(&r.kind)) {
@@ -851,7 +862,7 @@ pub fn readers(stmts: &[Stmt]) -> Vec<Reader> {
             let o = rs.iter().map(|q| name(format!("o_{}", q.kind))).reduce(or).expect("a region");
             field_of(&o, r, "open_last", &mut masks, &mut all)
         });
-        out.push(Reader { kind: kind.clone(), open: String::new(), close, regions: rs.clone(), region_open, region_or, parts: parts_out, checks, open_last, content: parts.content.clone(), closes, masks });
+        out.push(Reader { stops: rs.iter().all(|q| sigil.contains(&q.kind)), kind: kind.clone(), open: String::new(), close, regions: rs.clone(), region_open, region_or, parts: parts_out, checks, open_last, content: parts.content.clone(), closes, masks });
     }
     for (r, rd) in out.iter_mut().enumerate() {
         let open = starts[&rd.kind].iter().cloned().reduce(|a, b| Expr::Or(Box::new(a), Box::new(b))).expect("a row");
@@ -6480,19 +6491,48 @@ impl Gen<'_> {
         let _ = write!(out, "/// Region `k`'s token from its opener `s`, as the walk reads it: none where its opener does not hold there, or no\n/// closer follows.\n#[allow(unused_variables)]\nunsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {{\n    let n = src.len();\n    match k {{\n{span}        _ => None,\n    }}\n}}\n\nrerail_simd8::kernel! {{\n    /// Region `k`'s token from its opener `s` (`span_on`).\n    pub fn span(src: &[u8], k: u8, s: usize) -> Option<Span> = span_on, on span_on_best;\n}}\n\n");
         let _ = write!(out, "/// Whether region `k`'s opener holds at byte `s`.\n#[allow(unused_variables)]\nunsafe fn opens_on(src: &[u8], k: u8, s: usize) -> bool {{\n    let n = src.len();\n    match k {{\n{open}        _ => false,\n    }}\n}}\n\nrerail_simd8::kernel! {{\n    /// Whether region `k`'s opener holds at byte `s` (`opens_on`).\n    pub fn opens(src: &[u8], k: u8, s: usize) -> bool = opens_on, on opens_on_best;\n}}\n\n/// The token of the first region of `ks` (in the walk's order) whose opener holds at `s`.\npub fn open_at(src: &[u8], ks: &[u8], s: usize) -> Option<Span> {{\n    ks.iter().find(|&&k| opens(src, k, s)).and_then(|&k| span(src, k, s))\n}}\n\n");
         let per: Vec<Vec<(usize, String)>> = (0..opens.len()).map(|k| self.field_lines(k)).collect();
-        let mut arms = String::new();
+        // Who asks each field: tier 2's split, of its 64 bytes (`ffirst`, `fbit`), or at a byte (`fat`, a reader read from
+        // stop to stop: its parts' starts, its closers' and templates' kinds).
+        let (mut by_window, mut by_byte): (HashSet<String>, HashSet<String>) = Default::default();
+        for rd in readers(x.stmts) {
+            by_window.insert(rd.close.clone());
+            by_window.extend(rd.parts.iter().filter_map(|p| p.3.clone()));
+            by_window.extend(rd.open_last.iter().cloned());
+            let tests = rd.parts.iter().map(|p| p.1.clone()).chain(rd.closes.iter().map(|c| c.1.clone())).chain(rd.region_or.iter().flatten().cloned());
+            if rd.stops {
+                by_byte.extend(tests);
+            } else {
+                by_window.extend(tests);
+            }
+        }
+        let mut outer_arms = String::new();
+        let mut at_arms = String::new();
         for (i, (f, v)) in field_plan.iter().enumerate() {
+            let (window, byte) = (by_window.contains(f), by_byte.contains(f));
+            if !window && !byte {
+                continue;
+            }
+            let mut arms_f = String::new();
+            let arms = &mut arms_f;
             let _ = write!(arms, "        {i} => {{\n            // `{f}`\n");
             match self.field_writes.iter().position(|fw| fw.var == *v) {
                 Some(w) => {
                     if let Some(o) = &self.field_writes[w].outside {
                         let _ = writeln!(arms, "            put(&mut fwin, &{o}, p, p + 63);");
                     }
-                    let mut ks = String::new();
+                    // The regions whose writes are the same: one arm.
+                    let mut same: Vec<(Vec<usize>, String)> = Vec::new();
                     for (k, lines) in per.iter().enumerate() {
                         if let Some((_, l)) = lines.iter().find(|l| l.0 == w) {
-                            let _ = write!(ks, "                {k} => {{\n{}\n                }}\n", l.lines().map(|l| format!("                    {l}")).collect::<Vec<_>>().join("\n"));
+                            match same.iter_mut().find(|(_, b)| b == l) {
+                                Some((ks, _)) => ks.push(k),
+                                None => same.push((vec![k], l.clone())),
+                            }
                         }
+                    }
+                    let mut ks = String::new();
+                    for (k, l) in &same {
+                        let _ = write!(ks, "                {} => {{\n{}\n                }}\n", k.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(" | "), l.lines().map(|l| format!("                    {l}")).collect::<Vec<_>>().join("\n"));
                     }
                     if !ks.is_empty() {
                         let _ = write!(arms, "            match k {{\n{ks}                _ => {{}}\n            }}\n");
@@ -6503,8 +6543,18 @@ impl Gen<'_> {
                 }
             }
             arms.push_str("        }\n");
+            if byte {
+                at_arms.push_str(&at_form(&arms_f));
+            }
+            if window {
+                outer_arms.push_str(&arms_f);
+            }
         }
+        let arms = outer_arms;
         let _ = write!(out, "/// Field `f`'s bits at the 64 bytes from `p` (a multiple of 64) in region token `sp`, as tier 1 wrote them over the token.\n#[allow(unused_variables, unused_mut)]\nunsafe fn field_on(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {{\n    let n = src.len();\n    let Span {{ k, s, c, last }} = sp;\n    let mut fwin = 0u64;\n    match f {{\n{arms}        _ => {{}}\n    }}\n    fwin\n}}\n\nrerail_simd8::kernel! {{\n    /// Field `f`'s bits at the 64 bytes from `p` in region token `sp` (`field_on`).\n    pub fn field(f: u8, src: &[u8], sp: Span, p: usize) -> u64 = field_on, on field_on_best;\n}}\n\n");
+        // Each field's bit at one byte, of the same writes (`field_at`): a reader that reads a string from stop to stop
+        // asks a part's start there, as the lean parser's `string_literal` tells a piece at its byte.
+        let _ = write!(out, "/// Field `f`'s bit at byte `q` in region token `sp`, as `field_on` writes it there: a test of the bytes at `q`.\n#[allow(unused_variables, unused_mut, unused_assignments)]\nunsafe fn field_at_on(f: u8, src: &[u8], sp: Span, q: usize) -> bool {{\n    let n = src.len();\n    let Span {{ k, s, c, last }} = sp;\n    let mut v = false;\n    match f {{\n{}        _ => {{}}\n    }}\n    v\n}}\n\nrerail_simd8::kernel! {{\n    /// Field `f`'s bit at byte `q` in region token `sp` (`field_at_on`).\n    pub fn field_at(f: u8, src: &[u8], sp: Span, q: usize) -> bool = field_at_on, on field_at_on_best;\n}}\n\n", at_arms);
         out.push_str(WIN_HELPERS);
         out.push_str(T2_END);
         out
@@ -9402,7 +9452,7 @@ impl Gen<'_> {
 /// The first byte from `at` a sigil's string stops at (`{qc}`, `{ec}` or `{dc}`), as the lean lexer's `string_stop`: the
 /// stop bytes' bits a window of 64 at a time.
 #[inline(always)]
-fn sstop(n: usize, src: &[u8], at: usize) -> Option<usize> {{
+pub(crate) fn sstop(n: usize, src: &[u8], at: usize) -> Option<usize> {{
     let mut p = at as isize;
     while p < n as isize {{
         if let Some((v, q)) = unsafe {{ window(src, n, p) }} {{
@@ -12457,4 +12507,32 @@ fn or_and(e: &Expr, out: &mut Vec<Expr>) {
         }
         e => out.push(e.clone()),
     }
+}
+
+/// `field_on`'s writes of its word (`put`, `clear`, `set` of `fwin` over bytes `a..=b`) as the bit at byte `q`
+/// (`field_at_on`'s `v`): each write that covers `q` its value there.
+fn at_form(arms: &str) -> String {
+    let mut out = String::new();
+    let mut rest = arms;
+    loop {
+        let next = ["put(&mut fwin, ", "clear(&mut fwin, ", "set(&mut fwin, "].iter().filter_map(|p| rest.find(p).map(|i| (i, *p))).min();
+        let Some((i, pat)) = next else { break };
+        out.push_str(&rest[..i]);
+        let inner = &rest[i + pat.len()..];
+        let Some(close) = bytes::closing(inner) else { break };
+        let args: Vec<String> = bytes::split_args(&inner[..close]).into_iter().map(|a| a.trim().to_owned()).collect();
+        let after = &inner[close + 1..];
+        let after = after.strip_prefix(';').unwrap_or(after);
+        let code = match (pat, args.as_slice()) {
+            ("put(&mut fwin, ", [m, a, b]) if a == "p" && b == "p + 63" => format!("v = bit({m}, q);"),
+            ("put(&mut fwin, ", [m, a, b]) => format!("if {a} <= q && q <= {b} {{ v = bit({m}, q); }}"),
+            ("clear(&mut fwin, ", [a, b]) => format!("if {a} <= q && q <= {b} {{ v = false; }}"),
+            ("set(&mut fwin, ", [a, b]) => format!("if {a} <= q && q < {b} {{ v = true; }}"),
+            _ => format!("{pat}{})", &inner[..close]),
+        };
+        out.push_str(&code);
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
