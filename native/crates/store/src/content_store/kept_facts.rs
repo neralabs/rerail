@@ -4,16 +4,18 @@
 //! transaction that commits a run's writes.
 //!
 //! The store's writer appends the space's next file behind the run (`write_space`): what the run put, packed there
-//! (0456 K3: freezing is encoding), merged with the chain's newest files where they weigh no more than twice what
-//! joins them, so the files' sizes grow geometrically; or with the whole chain, when what its newer entries replaced
-//! outweighs what it still reads. A merged entry is copied whole (one `memcpy`). Each file is made under a name no reader opens, frozen, renamed into place
+//! (0456 K3: freezing is encoding). Rows stay in the file they were written in (the user, 2026-11-28): a write merges
+//! files only when the chain would hold more than a launch reading it binds (`kept::MAX_FILES`), then the newest ones,
+//! as few as bring it back within and each next one that weighs no more than twice what joins it, so the files' sizes
+//! grow geometrically; or the whole chain, when what its newer entries replaced outweighs what it still reads. A
+//! merged entry is moved whole (one `memcpy`). Each file is made under a name no reader opens, frozen, renamed into place
 //! and its directory synced before its row names it. The files a committed write replaced are removed by the next
 //! write (`sweep`): the transaction may still roll back when this one returns, and a process that mapped one keeps
 //! reading it.
 
 use super::atoms::stored::{clone_file, new_tag, private_dir, sync_dir};
 use super::{StoreError, StoreResult};
-use rerail_blocks::kept::{FactKey, KeptChain, KeptFacts, KeptRead, KeptW, Meta, Newest};
+use rerail_blocks::kept::{FactKey, KeptChain, KeptFacts, KeptRead, KeptW, MAX_FILES, Meta, Newest};
 use rerail_blocks::packed::RowsIn;
 use rerail_blocks::relation::{Relation, View};
 use rusqlite::Connection;
@@ -515,10 +517,6 @@ fn room_of(what: &KeptWhat) -> usize {
     }
 }
 
-/// What a write weighs at least when choosing the files it merges: small files are copied into the next write, so a
-/// chain of small commits stays one small file, not one file a commit (each file costs a header and a lookup).
-const MERGE_FLOOR: usize = 1 << 16;
-
 /// The bytes a put's rows are expected to pack into: about 3 bytes a value (ep2's kept facts, 0456 step 4). Weighs
 /// the new file against the chain's newest ones; never sizes anything.
 fn expected_bytes(what: &KeptWhat) -> usize {
@@ -530,10 +528,11 @@ fn expected_bytes(what: &KeptWhat) -> usize {
     }
 }
 
-/// Appends `space`'s next file in transaction `t`, with `puts` (each key once), merged with the chain's newest files
-/// where they weigh no more than twice what joins them (0456 K4: sizes grow geometrically, so a chain stays
-/// logarithmic in its bytes and a value is copied a logarithmic number of times), or with the whole chain when what
-/// it holds that newer entries replaced outweighs the rest. `map` maps a forked process's atom ids to the store's.
+/// Appends `space`'s next file in transaction `t`, with `puts` (each key once). Past `MAX_FILES` it is merged with
+/// the chain's newest files, as few as bring the chain back within and each next one that weighs no more than twice
+/// what joins it (0456 K4: sizes grow geometrically, so a value is moved a logarithmic number of times), or with the
+/// whole chain when what it holds that newer entries replaced outweighs the rest. `map` maps a forked process's atom
+/// ids to the store's.
 pub fn write_space(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut>, map: Option<MapIds>) -> StoreResult<Option<ChainRows>> {
     write_chain(store, t, space, puts, map, None)
 }
@@ -612,12 +611,17 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
         puts.extend(gone);
     }
     let put_keys: HashSet<FactKey<'_>> = puts.iter().map(KeptPut::key).collect();
-    // The files merged into this one: the newest ones, each weighing no more than twice the bytes joining it.
+    // The files merged into this one: none while the chain with it keeps within `MAX_FILES`, its rows staying where
+    // they were written. Past that the newest ones, as few as bring it back within, and each next one that weighs no
+    // more than twice the bytes joining it.
     let mut from = old.files.len();
-    let mut joining: usize = puts.iter().map(|p| expected_bytes(&p.what)).sum::<usize>().max(MERGE_FLOOR);
-    while from > 0 && old.files[from - 1].bytes() <= 2 * joining {
-        joining += old.files[from - 1].bytes();
-        from -= 1;
+    let need = (old.files.len() + 1).saturating_sub(MAX_FILES);
+    if need > 0 {
+        let mut joining: usize = puts.iter().map(|p| expected_bytes(&p.what)).sum();
+        while from > 0 && (old.files.len() - from < need || old.files[from - 1].bytes() <= 2 * joining) {
+            joining += old.files[from - 1].bytes();
+            from -= 1;
+        }
     }
     // Or every file, when what the chain would hold that newer entries replaced outweighs what it reads.
     let replaced: usize = puts.iter().filter(|p| !matches!(p.what, KeptWhat::Reads)).filter_map(|p| chain.get(&p.key())).map(|k| k.bytes()).sum();

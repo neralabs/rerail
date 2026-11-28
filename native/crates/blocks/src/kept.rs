@@ -80,6 +80,12 @@ pub const GONE: u32 = 1;
 /// The rows are the newest older entry's of the same key; the reads are this entry's.
 pub const SAME: u32 = 2;
 
+/// The most files a space's chain holds: each is a block a launch reading the chain binds, and a launch binds at most
+/// 30 (`delta_twins::MAX_SLOTS`: Metal's argument table less the params'). A quarter of them, so that two chains and
+/// an operation's own blocks fit one launch. A chain's rows stay in the file they were written in until a write would
+/// pass this; that write merges the newest files to free their slots (the user, 2026-11-28).
+pub const MAX_FILES: usize = 8;
+
 /// `KeptEntry::atoms_max` of rows with no atom.
 pub const NO_ATOMS: i64 = i64::MIN;
 
@@ -624,13 +630,17 @@ impl KeptW {
         })
     }
 
-    /// An entry of another file of the chain, its rows copied whole (a roll-up, K4: one `memcpy`, nothing
-    /// re-encoded), with `meta` in place of what it records when given (new reads, its rows the same).
+    /// An entry of another file of the chain, its rows moved whole into this one (a merge, K4: one `memcpy`, nothing
+    /// re-encoded), with `meta` in place of what it records when given (new reads, its rows the same). Only a merge
+    /// calls it: the chain past `MAX_FILES`, or most of it replaced; the merged files are swept once it commits.
     pub fn copy(&mut self, kept: &Kept, meta: Option<Meta>) -> io::Result<()> {
         let (from, len) = kept.range;
         let at = self.block.try_alloc(len, 8).ok_or_else(room)?;
+        // The chain outgrew the blocks a launch binds (`MAX_FILES`), or its bytes are mostly replaced: its newest
+        // files' rows move once into one file, and the files they leave are swept (0353 rule 5).
         // SAFETY: `len` bytes just allocated in this open block; the source is the frozen file's range of the rows,
         // whose references are relative and all within it (`Prepared::place_in`), both 8-aligned.
+        // copy: growth (a merge's move, above)
         unsafe { std::ptr::copy_nonoverlapping(kept.file.base_ptr().add(from), self.block.base_ptr().add(at), len) };
         let reads: Vec<(&str, u64)> = kept.reads().collect();
         let meta = meta.unwrap_or(Meta { key: kept.key, digest: kept.digest, reads: &reads, types: kept.types });

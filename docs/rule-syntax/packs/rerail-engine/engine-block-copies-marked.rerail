@@ -1,7 +1,7 @@
 .policy "engine-block-copies-marked" revision 1
 .description "Mark each copy of values into another structure in the new engine with the kind 0353 allows, or read the block in place."
 .language rust
-.mode log
+.mode steer
 .scope include "native/crates/blocks/src/**/*.rs", "native/crates/delta_core/src/**/*.rs", "native/crates/delta_exec/src/**/*.rs", "native/crates/delta_device/src/**/*.rs", "native/crates/delta_twins/src/**/*.rs"
 #include "rust/rerail-engine.rerail"
 // Decision 0353 (AGENTS.md, "Blocks are never copied"): data lives in one place, in one layout, and every reader reads

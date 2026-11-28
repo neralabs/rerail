@@ -7,7 +7,7 @@ runs both:
 
 ```sh
 python3 scripts/check/check_engine_rules.py            # each rule's tests, then every rule over the checkout
-python3 scripts/check/check_engine_rules.py --list     # and list each Log rule's findings
+python3 scripts/check/check_engine_rules.py --list     # and list each Log rule's findings (none is Log today)
 RERAIL_ENGINE=path/to/rerail-engine python3 scripts/check/check_engine_rules.py engine-host-never-sorts
 ```
 
@@ -20,7 +20,7 @@ comment's mark on a line or the line above.
 
 | Rule | The requirement | Mode | Findings |
 |---|---|---|---|
-| `engine-block-copies-marked` | Decision 0353: a call that copies values into another structure says which allowed kind it is (`// copy: load \| growth \| derived \| not block data \| index \| memory hierarchy`, `// copy (0353 step N)`) | Log | 6 |
+| `engine-block-copies-marked` | Decision 0353: a call that copies values into another structure says which allowed kind it is (`// copy: load \| growth \| derived \| not block data \| index \| memory hierarchy`, `// copy (0353 step N)`) | Steer | 0 |
 | `engine-copy-mark-kinds` | 0353: a copy's mark names one of those seven kinds, nothing else | Steer | 0 |
 | `engine-no-zeroing-on-hand-out` | The user, 2026-11-26: no allocator, room, chunk or region zeroes what it hands out; no "a region reads zero" contract | Steer | 0 |
 | `engine-host-never-sorts` | The user, 2026-11-24: "the host should not be sorting ANYTHING" (the executor's crates) | Steer | 0 |
@@ -31,15 +31,16 @@ comment's mark on a line or the line above.
 | `engine-no-language-labels` | No language knowledge in the generic layers (the user, 2026-11-26; REVIEW.md) | Steer | 0 |
 
 The counts are this tree's. Three rules logged at first (5 zeroed hand-outs, 7 host sorts, 2 global states) and steer
-since the code was fixed (decision 0686, "Three logged rules hold").
+since the code was fixed (decision 0686, "Three logged rules hold"). The copies rule logged 41 and steers since
+2026-11-28 (below).
 
 One mark excuses a zeroing: `// zeroing: fresh memory (…)` on a fresh allocation's call (`alloc_zeroed`, `calloc`),
 where a reservation must read zero as an OS mapping does (`mem.rs`'s fallback for a platform with no mapping). It
 never excuses a `write_bytes` or `fill`.
 
-## What the Log rule names today
+## What the copies rule logged, and where each went
 
-- **Unmarked copies (1, of 41 on 2026-11-28).** 34 were not copies and carry their kind's mark: a key built in a stack
+- **Unmarked copies (0, of 41 on 2026-11-28).** 34 were not copies and carry their kind's mark: a key built in a stack
   array, a sort's or an encoder's scratch, a fact written once where it is computed (a twin's counts, a column's
   encoding, an interned text), a block or a vector that outgrew its room. Two are the memory hierarchy, a kind 0353's
   rule 3 names and the marks lacked (`copy: memory hierarchy`, and `copy: index` beside it): `blocks/src/region.rs`'s
@@ -56,7 +57,10 @@ never excuses a `write_bytes` or `fill`.
     §13: "its own full/cumulative-delta roll-up goes", the program a trace): the roll-up is the trace's, geometric
     (0686 O5).
 
-  The one left: `kept.rs`'s `KeptW::copy`, a merged kept file's rows into the merge's file.
+  The sixth, `kept.rs`'s `KeptW::copy` (a merged kept file's rows into the merge's file), now runs only when the
+  chain would hold more files than a launch binds (`kept::MAX_FILES`, 8) or its bytes are mostly replaced: rows
+  stay in the file they were written in until then (the user, 2026-11-28; 0456 K4). It is a chain outgrowing its
+  room, moved once (0353 rule 5), and carries `copy: growth`.
 
 ## What the rules do not see
 

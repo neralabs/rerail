@@ -2108,3 +2108,32 @@ The device tests' default is the CPU device (`RERAIL_GPU=cpu`, `RERAIL_CPU_EXEC=
 same way at this commit and at c579632582, on two farm Macs: `k0_pass`'s UKL version writes other facts than its
 twin, rows that read as addresses. So the CPU device's run of that UKL version reads its inputs wrongly. It is open,
 apart from this work.
+
+## The copies rule holds (2026-11-28)
+
+`engine-block-copies-marked` logged 41 calls that copy values with no 0353 mark, and now steers at 0. 34 were not
+copies and carry their kind (a stack key, a sort's or an encoder's scratch, a fact written once, a block that outgrew
+its room). Two are the memory hierarchy, a kind 0353's rule 3 names that the marks lacked (`copy: memory hierarchy`,
+with `copy: index`). Six copied block data into another block:
+
+- **A chunk reads its documents' tapes and its memo hits in place.** `chunk::Doc` holds each column, and the chunk's
+  hits each entry, as a reference of two parts: the block, by its row in the table its readers bind (`chunk::Bound`),
+  and an offset there (*Block References Across Blocks*). No address is in the block. paces writes a document's tape
+  into its block where the generator makes it. `Block::copy_in` is gone.
+- **A memo entry is written where it is kept.** `Journal::add_entry` writes an entry's relations in the journal, one
+  entry at a time so that its range is its bytes. `SegmentBytes::made` and the accel test write theirs through
+  `journal::place`. `journal::add`, `journal::put` and `chunk::build_entry` are gone.
+- **`Facts` and `Program` have no roll-up of their own** (*Delta-first engine primitives* §13: "its own
+  full/cumulative-delta roll-up goes"; the program a trace). The roll-up is the trace's, geometric (O5).
+  `FrozenFacts::rollup`, `copy_stratum`, the ski-rental bookkeeping (`charge`, `cost`) and `blocks::program` are gone.
+- **The kept chain's rows stay where they were written** (the user: "Where possible they should stay where written,
+  but we may have a problem with the number of kernel buffer arguments available and need to merge them on occasion
+  to free up slots"). A write merges only once the chain would hold more than `kept::MAX_FILES` (8) files, a quarter
+  of a launch's 30 slots, or once its bytes are mostly replaced (0456 K4). A merge's move (`KeptW::copy`) is the
+  chain outgrowing its room, moved once (0353 rule 5, `copy: growth`).
+
+paces passes its 131 checks on the CPU (`PACES_NO_GPU`), memo-warm runs over its reopened journals included. The memo
+image's two tests, accel's `a_deferrable_journal_is_handed_off_and_its_file_reused` (a farm Mac), and the store's 16
+kept-facts tests pass. maintain fails at edit 2 (60 documents) and edit 3 (300) with "Delta: unresolved/resolved
+differs from the derive from scratch", the same at 1248862978. HEAD never rolled up before those edits either, so the
+failure is not this work's. It is open.
