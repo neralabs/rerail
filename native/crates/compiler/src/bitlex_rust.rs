@@ -3920,7 +3920,7 @@ impl<'a> G<'a> {
     /// the string's `$`s are as many as its prefix's), `\` (the byte after it text; `\$` and the quote the end), and
     /// quote (a triple's closer the last three of a run, the quotes before them `lead`s). Its byte tests the reader's
     /// masks' bytes (each one byte, the names' a class), its pieces' kinds its parts'.
-    fn sigil_reader(&self, rd: &crate::bitlex_lex_rust::Reader, resumes: bool, piece: &dyn Fn(&str, bool) -> Option<u8>, kind_or: &dyn Fn(Option<u8>, &str) -> String) -> Result<String, String> {
+    fn sigil_reader(&self, rd: &crate::bitlex_lex_rust::Reader, resumes: bool, piece: &dyn Fn(&str, bool) -> Option<u8>, kind_or: &dyn Fn(Option<u8>, &str) -> String) -> Result<(String, String), String> {
         let sr = self
             .x
             .lexer
@@ -3971,8 +3971,7 @@ impl<'a> G<'a> {
             let base = g.kind.strip_suffix("_2").unwrap_or(&g.kind);
             let _ = writeln!(regions, "            crate::tier1::regions::k_{} => ({}, {}),", g.kind, base.ends_with('3'), if base.len() == g.kind.len() { 1 } else { 2 });
         }
-        let end = if resumes { "                    self.strings = self.strings.saturating_sub(1);\n" } else { "" };
-        let template = if resumes { String::new() } else { "                            if self.strings < self.string_k.len() {\n                                self.string_k[self.strings] = sp.k;\n                            }\n                            self.strings += 1;\n".to_owned() };
+        let template = "                            if !resumes {\n                                if self.strings < self.string_k.len() {\n                                    self.string_k[self.strings] = k;\n                                }\n                                self.strings += 1;\n                            }\n";
         let first = if resumes {
             "        let mut i = s + 1;\n".to_owned()
         } else {
@@ -3981,10 +3980,18 @@ impl<'a> G<'a> {
         };
         let lead = sr.lead.as_deref().ok_or("tier 2 as Rust: a sigil's reader with no `lead`")?;
         let mut b = String::new();
-        let _ = write!(b, "        let (triple, prefix) = match sp.k {{\n{regions}            _ => return self.refuse(),\n        }};\n        let src = self.src;\n        let at = |k: usize| src.get(k).copied().unwrap_or(0);\n{first}");
+        let _ = write!(b, "        let (triple, prefix) = match sp.k {{\n{regions}            _ => return self.refuse(),\n        }};\n{first}        self.string_parts(i, sp.k, triple, prefix, {resumes})\n");
+        // The walk, one for the string's opener and its tails (`resumes`: from a template's `}`, the string's level
+        // gone at its closer; else a template's opener the string's level).
+        let mut w = String::new();
         let _ = write!(
-            b,
-            r#"        loop {{
+            w,
+            r#"    /// A string's pieces from byte `i`, of region `k`: from stop to stop, as the lean parser's `string_literal` reads
+    /// one (`resumes`: from a template's `}}`).
+    fn string_parts(&mut self, mut i: usize, k: u8, triple: bool, prefix: usize, resumes: bool) -> R {{
+        let src = self.src;
+        let at = |k: usize| src.get(k).copied().unwrap_or(0);
+        'string: loop {{
             let mut j = i;
             let mut has = false;
             loop {{
@@ -4044,7 +4051,7 @@ impl<'a> G<'a> {
                                 self.piece(j - 2, j - 1, {qk_k});
                             }}
                             self.piece(j, j, {close_j});
-{end}                            return Ok(());
+                            break 'string;
                         }}
                     }} else if triple && at(j) == {q} {{
                         has = true;
@@ -4083,7 +4090,7 @@ impl<'a> G<'a> {
                             self.piece(p, p, {lead_k});
                         }}
                         self.piece(k - 3, k - 1, {close_k3});
-{end}                        return Ok(());
+                        break 'string;
                     }}
                     if has {{
                         self.piece(i, j - 1, {text_ij});
@@ -4091,12 +4098,18 @@ impl<'a> G<'a> {
                         break;
                     }}
                     self.piece(j, j, {close_j});
-{end}                    return Ok(());
+                    break 'string;
                 }}
                 j = crate::tier1::sstop(src.len(), src, j + 1).unwrap_or(src.len());
                 has = true;
             }}
         }}
+        if resumes {{
+            self.strings = self.strings.saturating_sub(1);
+        }}
+        Ok(())
+    }}
+
 "#,
             text_ij = text("i"),
             name_first = class(nf, "at(j)"),
@@ -4111,7 +4124,7 @@ impl<'a> G<'a> {
             close_k3 = closer("k - 3"),
             lead_k = k(lead, false, "p"),
         );
-        Ok(b)
+        Ok((b, w))
     }
 
     /// The split of each region tier 2 reads in parts (`Split::Tier2`, decision 0323's lowering B),
@@ -4224,7 +4237,13 @@ impl<'a> G<'a> {
             // A sigil's reader's strings (`stops`): read from the bytes as the lean parser's `string_literal` reads one,
             // its quote, escape, sigil, opener and names the reader's (`StringReader`), no field of tier 1's.
             if rd.stops {
-                let body = self.sigil_reader(rd, resumes, &piece, &kind_or)?;
+                let (body, walk) = self.sigil_reader(rd, resumes, &piece, &kind_or)?;
+                // The walk once, the opener's and its tails' (each reader's the same).
+                match out.find("    fn string_parts(") {
+                    None => out.push_str(&walk),
+                    Some(_) if out.contains(&walk) => {}
+                    Some(_) => return Err("tier 2 as Rust: two sigil readers whose strings' walks differ".into()),
+                }
                 let _ = write!(out, "    /// `{kind}`'s region (`read {regions}`), {doc}: read as the lean parser's `string_literal` reads one.\n    fn {name}(&mut self, {head}\n{body}    }}\n\n", kind = rd.kind, regions = regions.join(" | "));
                 continue;
             }

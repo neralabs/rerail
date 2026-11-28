@@ -918,6 +918,13 @@ them.
    alone are none (`empty_arms`). Kotlin's tier 2: 252.9 KB (256.7); Python's 123.2 (124.1); rr's as it was. The
    kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
 
+76. **A string's walk is one function, its opener's and its tails', as the lean parser's one `string_literal`**
+   (the same message). Step 73 wrote the walk twice, from the opener (`split_0`) and from a template's `}`
+   (`resume_1`), the same but for the string's level: the opener's template opens it, a tail's closer ends it. Now
+   both call `string_parts(i, k, triple, prefix, resumes)`, its three ends one `break 'string`, as lean's. Kotlin's
+   tier 2: 249.0 KB (252.9); Python's, rr's and JSON's as they were. The kotlin-parser library's tests pass (98, 13
+   ignored); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

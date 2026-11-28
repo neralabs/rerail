@@ -6617,27 +6617,12 @@ impl<L: Layout> P<'_, L> {
         self.reread(root, Self::reading_assignable, Self::reading_field_assignable)
     }
 
-    /// `"`'s region (`read d1 | d3 | d1_2 | d3_2`), record `j`: read as the lean parser's `string_literal` reads one.
-    fn split_0(&mut self, j: usize, sp: crate::tier1::Span) -> R {
-        let s = self.recs[j].start as usize;
-        self.sub.clear();
-        self.k = 0;
-        self.sub.push((s as u32, s as u32, self.recs[j].code));
-        let (triple, prefix) = match sp.k {
-            crate::tier1::regions::k_d1 => (false, 1),
-            crate::tier1::regions::k_d3 => (true, 1),
-            crate::tier1::regions::k_d1_2 => (false, 2),
-            crate::tier1::regions::k_d3_2 => (true, 2),
-            _ => return self.refuse(),
-        };
+    /// A string's pieces from byte `i`, of region `k`: from stop to stop, as the lean parser's `string_literal` reads
+    /// one (`resumes`: from a template's `}`).
+    fn string_parts(&mut self, mut i: usize, k: u8, triple: bool, prefix: usize, resumes: bool) -> R {
         let src = self.src;
         let at = |k: usize| src.get(k).copied().unwrap_or(0);
-        let mut i = s + 1;
-        if triple {
-            self.piece(s + 1, s + 2, 5);
-            i = s + 3;
-        }
-        loop {
+        'string: loop {
             let mut j = i;
             let mut has = false;
             loop {
@@ -6669,10 +6654,12 @@ impl<L: Layout> P<'_, L> {
                                 return self.refuse();
                             }
                             self.piece(i, j, 2);
-                            if self.strings < self.string_k.len() {
-                                self.string_k[self.strings] = sp.k;
+                            if !resumes {
+                                if self.strings < self.string_k.len() {
+                                    self.string_k[self.strings] = k;
+                                }
+                                self.strings += 1;
                             }
-                            self.strings += 1;
                             return Ok(());
                         }
                         self.piece(i, j - 1, 4);
@@ -6701,7 +6688,7 @@ impl<L: Layout> P<'_, L> {
                                 self.piece(j - 2, j - 1, 18);
                             }
                             self.piece(j, j, 13);
-                            return Ok(());
+                            break 'string;
                         }
                     } else if triple && at(j) == b'"' {
                         has = true;
@@ -6740,7 +6727,7 @@ impl<L: Layout> P<'_, L> {
                             self.piece(p, p, 5);
                         }
                         self.piece(k - 3, k - 1, 13);
-                        return Ok(());
+                        break 'string;
                     }
                     if has {
                         self.piece(i, j - 1, 3);
@@ -6748,12 +6735,37 @@ impl<L: Layout> P<'_, L> {
                         break;
                     }
                     self.piece(j, j, 13);
-                    return Ok(());
+                    break 'string;
                 }
                 j = crate::tier1::sstop(src.len(), src, j + 1).unwrap_or(src.len());
                 has = true;
             }
         }
+        if resumes {
+            self.strings = self.strings.saturating_sub(1);
+        }
+        Ok(())
+    }
+
+    /// `"`'s region (`read d1 | d3 | d1_2 | d3_2`), record `j`: read as the lean parser's `string_literal` reads one.
+    fn split_0(&mut self, j: usize, sp: crate::tier1::Span) -> R {
+        let s = self.recs[j].start as usize;
+        self.sub.clear();
+        self.k = 0;
+        self.sub.push((s as u32, s as u32, self.recs[j].code));
+        let (triple, prefix) = match sp.k {
+            crate::tier1::regions::k_d1 => (false, 1),
+            crate::tier1::regions::k_d3 => (true, 1),
+            crate::tier1::regions::k_d1_2 => (false, 2),
+            crate::tier1::regions::k_d3_2 => (true, 2),
+            _ => return self.refuse(),
+        };
+        let mut i = s + 1;
+        if triple {
+            self.piece(s + 1, s + 2, 5);
+            i = s + 3;
+        }
+        self.string_parts(i, sp.k, triple, prefix, false)
     }
 
     /// `interpolation_expression_end`'s region (`read td1 | td3 | td1_2 | td3_2`), at byte `s`, no record of its own: the string's parts after its template's `}`: read as the lean parser's `string_literal` reads one.
@@ -6771,125 +6783,8 @@ impl<L: Layout> P<'_, L> {
             crate::tier1::regions::k_td3_2 => (true, 2),
             _ => return self.refuse(),
         };
-        let src = self.src;
-        let at = |k: usize| src.get(k).copied().unwrap_or(0);
         let mut i = s + 1;
-        loop {
-            let mut j = i;
-            let mut has = false;
-            loop {
-                if j >= src.len() {
-                    return self.refuse();
-                }
-                let c = src[j];
-                if c == b'$' {
-                    if has {
-                        self.piece(i, j - 1, 3);
-                        i = j;
-                        break;
-                    }
-                    j += 1;
-                    let first = j;
-                    while at(j) == b'$' {
-                        j += 1;
-                    }
-                    let total = j - i;
-                    if total >= prefix && (at(j) == b'{' || matches!(at(j), b'A'..=b'Z' | b'_' | b'a'..=b'z' | 0x80..=0xff)) {
-                        // More `$`s than the string's: the first is text.
-                        if total > prefix {
-                            self.piece(i, first - 1, 3);
-                            i = first;
-                            break;
-                        }
-                        if at(j) == b'{' {
-                            if at(j + 1) == b'}' {
-                                return self.refuse();
-                            }
-                            self.piece(i, j, 2);
-                            return Ok(());
-                        }
-                        self.piece(i, j - 1, 4);
-                        let mut e = j;
-                        while matches!(at(e), b'0'..=b'9' | b'A'..=b'Z' | b'_' | b'a'..=b'z' | 0x80..=0xff) {
-                            e += 1;
-                        }
-                        self.piece(j, e - 1, 6);
-                        i = e;
-                        break;
-                    }
-                    self.piece(i, j - 1, 3);
-                    i = j;
-                    break;
-                }
-                if c == b'\\' {
-                    j += 1;
-                    if at(j) == b'$' {
-                        j += 1;
-                        if at(j) == b'"' {
-                            // `\$` before the quote: the end; the text before it the piece `drop` takes.
-                            if has {
-                                self.piece(i, j - 3, 3);
-                                self.piece(j - 2, j - 1, 17);
-                            } else {
-                                self.piece(j - 2, j - 1, 18);
-                            }
-                            self.piece(j, j, 13);
-                    self.strings = self.strings.saturating_sub(1);
-                            return Ok(());
-                        }
-                    } else if triple && at(j) == b'"' {
-                        has = true;
-                        continue;
-                    }
-                    if j >= src.len() {
-                        return self.refuse();
-                    }
-                    j += 1;
-                    has = true;
-                    continue;
-                }
-                if c == b'"' {
-                    if triple {
-                        if at(j + 1) != b'"' {
-                            self.piece(i, j, 3);
-                            i = j + 1;
-                            break;
-                        }
-                        if at(j + 2) != b'"' {
-                            self.piece(i, j + 1, 3);
-                            i = j + 2;
-                            break;
-                        }
-                        if has {
-                            self.piece(i, j - 1, 3);
-                            i = j;
-                            break;
-                        }
-                        // The closer: the run's last three quotes, the quotes before them `lead`s.
-                        let mut k = j + 3;
-                        while at(k) == b'"' {
-                            k += 1;
-                        }
-                        for p in j..k - 3 {
-                            self.piece(p, p, 5);
-                        }
-                        self.piece(k - 3, k - 1, 13);
-                    self.strings = self.strings.saturating_sub(1);
-                        return Ok(());
-                    }
-                    if has {
-                        self.piece(i, j - 1, 3);
-                        i = j;
-                        break;
-                    }
-                    self.piece(j, j, 13);
-                    self.strings = self.strings.saturating_sub(1);
-                    return Ok(());
-                }
-                j = crate::tier1::sstop(src.len(), src, j + 1).unwrap_or(src.len());
-                has = true;
-            }
-        }
+        self.string_parts(i, sp.k, triple, prefix, true)
     }
 
     /// `'`'s region (`read chr parts`), record `j`: its opener's byte, each part, each run of the bytes between, its closer.
