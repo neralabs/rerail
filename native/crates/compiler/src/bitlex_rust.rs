@@ -5861,7 +5861,30 @@ pub fn tier2(x: &Input<'_>) -> Result<String, String> {
     }
     let g = G::new(x);
     let out = g.source()?;
-    Ok(g.kind_helpers(out))
+    Ok(hoisted_allows(&g.kind_helpers(out)))
+}
+
+/// `code` with its items' `#[allow(…)]` of the lints a generated function may raise (a local it writes and never
+/// reads, a label it never breaks to, …) once for the file (`#![allow(…)]`, after its header), as the lean parser's
+/// file allows what it allows once: none at each function.
+pub(crate) fn hoisted_allows(code: &str) -> String {
+    const LINTS: [&str; 8] = ["clippy::all", "dead_code", "unreachable_code", "unused_assignments", "unused_labels", "unused_mut", "unused_parens", "unused_variables"];
+    let mut used = [false; LINTS.len()];
+    let mut out = String::new();
+    for l in code.split_inclusive('\n') {
+        let lints: Option<Vec<usize>> = l.trim().strip_prefix("#[allow(").and_then(|r| r.strip_suffix(")]")).and_then(|r| r.split(',').map(|x| LINTS.iter().position(|y| *y == x.trim())).collect());
+        match lints {
+            Some(ls) => ls.into_iter().for_each(|i| used[i] = true),
+            None => out.push_str(l),
+        }
+    }
+    if !used.contains(&true) {
+        return code.to_owned();
+    }
+    let all: Vec<&str> = LINTS.iter().zip(used).filter(|(_, u)| *u).map(|(l, _)| *l).collect();
+    let at = out.find("\n\n").map_or(0, |i| i + 2);
+    out.insert_str(at, &format!("#![allow({})]\n\n", all.join(", ")));
+    out
 }
 
 /// Tier 2's reads of a region token's fields (decision 0703 step 16): of the bytes at the token, a word of 64 at a time,

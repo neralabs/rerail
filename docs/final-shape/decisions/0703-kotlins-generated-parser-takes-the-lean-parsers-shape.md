@@ -1015,6 +1015,13 @@ them.
    tier 1 105.0 KB (106.0). Kotlin's, rr's and JSON's as they were. The kotlin-parser library's tests pass (98, 13
    ignored), Python's (32) and rr's (62); the product builds compile.
 
+87. **Tier 2 allows its lints once for the file, as the lean parser's file does** (the same message). Each
+   look-ahead (`nx_K`, `pat_K`), test helper and helper `impl` carried its own `#[allow(unused_variables,
+   unused_assignments, unused_mut, unused_parens, unused_labels)]`: 70 in Kotlin's tier 2, 4.9 KB. They are now one
+   `#![allow(…)]` after the file's header, of the lints any of them allowed (`hoisted_allows`). Kotlin's tier 2:
+   225.9 KB (230.7); Python's 121.8 (122.4); rr's 66.6 (66.9). The kotlin-parser library's tests pass (98, 13
+   ignored), Python's (32) and rr's (62); the product builds compile, with no warning.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
