@@ -1069,6 +1069,14 @@ them.
    string is never a keyword. The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62);
    the product builds compile. Kotlin's tier 2: 206.9 KB (213.3); Python's 120.1 (121.5); rr's 64.2 (66.6).
 
+95. **A gap question reads as the lean lexer's `asi` asks of the records around a line break** (the same message).
+   Each place's test was `({ match self.back(here, 1) { Some((x, j)) => ((x && …)), None => false } })`, and each word
+   of a place a test of its own (`(!x && code == w::A) || (!x && code == w::B) || …`). A place is now
+   `self.back(here, 1).is_some_and(|(x, j)| …)` (`is_none_or` where the place's test is negated), a place's words one
+   `matches!`, its comments' kinds another, a word negated `x || word != W`, and a comment since the token before at
+   `x0 + i`. The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds
+   compile. Kotlin's tier 2: 205.7 KB (206.9); its questions (`loses_`, `drops_`, `moves_`, `refuses_`) 6.3 KB (7.0).
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

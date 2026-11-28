@@ -2871,16 +2871,16 @@ impl<'a> G<'a> {
             [TokenElem::Not(inner)] => (true, inner.as_slice()),
             c => (false, c),
         };
-        let mut pos = Vec::new();
-        let mut and = Vec::new();
+        // The comments' kinds one test, the words one, as the lean lexer asks `matches!(kind, …)`.
+        let (mut extras, mut words, mut pos, mut and) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for c in choices {
             match c {
-                TokenElem::Kind(k) if self.x.extras.contains(k) => pos.push(format!("(x && extra_kind(self.xs[{j}].code) == {})", self.kind_const(k)?)),
+                TokenElem::Kind(k) if self.x.extras.contains(k) => extras.push(self.kind_const(k)?),
                 TokenElem::Kind(k) => {
-                    pos.push(format!("(!x && {})", self.kind_test(k, &format!("(self.recs[{j}].code & 0xff)"), &format!("(self.recs[{j}].code >> 8 & 0xff)"))));
+                    pos.push(format!("!x && {}", self.kind_test(k, &format!("(self.recs[{j}].code & 0xff)"), &format!("(self.recs[{j}].code >> 8 & 0xff)"))));
                 }
                 TokenElem::Word(w) => match self.word_of(&String::from_utf8_lossy(w)) {
-                    Some(id) => pos.push(format!("(!x && self.recs[{j}].code >> 8 & 0xff == w::{})", self.word_const(id))),
+                    Some(id) => words.push(format!("w::{}", self.word_const(id))),
                     None => pos.push("false".into()),
                 },
                 TokenElem::With(m) => and.push(format!("self.rec_marks_hold(x, {j}, 1 << {})", self.bit_num(m)?)),
@@ -2889,11 +2889,35 @@ impl<'a> G<'a> {
                 TokenElem::End | TokenElem::Not(_) | TokenElem::Many(..) | TokenElem::Reads(_) | TokenElem::Keeps(_) => return Err(format!("a gap question's element {c:?}")),
             }
         }
-        // No kinds or words: any record.
-        let takes = if pos.is_empty() { "true".to_owned() } else { format!("({})", pos.join(" || ")) };
-        let mut c = if not { format!("!{takes}") } else { takes };
+        match extras.as_slice() {
+            [] => {}
+            [k] => pos.insert(0, format!("x && extra_kind(self.xs[{j}].code) == {k}")),
+            ks => pos.insert(0, format!("x && matches!(extra_kind(self.xs[{j}].code), {})", ks.join(" | "))),
+        }
+        match words.len() {
+            0 => {}
+            1 => pos.push(format!("!x && self.recs[{j}].code >> 8 & 0xff == {}", words[0])),
+            _ => pos.push(format!("!x && matches!(self.recs[{j}].code >> 8 & 0xff, {})", moves::word_pattern(&words))),
+        }
+        // No kinds or words: any record. A word's test negated is `x || word != W`.
+        let word_ne = |t: &str| t.strip_prefix("!x && ").and_then(|r| r.split_once(" == ")).filter(|(_, w)| !w.contains(' ')).map(|(a, w)| format!("x || {a} != {w}"));
+        let mut c = match (pos.len(), not) {
+            (0, false) => String::new(),
+            (0, true) => "false".to_owned(),
+            (1, true) => match word_ne(&pos[0]) {
+                Some(t) if and.is_empty() => t,
+                Some(t) => format!("({t})"),
+                None => format!("!({})", pos[0]),
+            },
+            (1, false) => pos.remove(0),
+            (_, true) => format!("!({})", pos.join(" || ")),
+            (_, false) => format!("({})", pos.join(" || ")),
+        };
         for a in and {
-            c = format!("{c} && {a}");
+            c = if c.is_empty() { a } else { format!("{c} && {a}") };
+        }
+        if c.is_empty() {
+            c = "true".to_owned();
         }
         Ok((c, not))
     }
@@ -2920,14 +2944,14 @@ impl<'a> G<'a> {
             let (c, not) = self.gap_elem(e, "j")?;
             if q.since && i == 0 {
                 // The grammar token before (none before the file's first).
-                let none = if not { "true" } else { "false" };
-                conds.push(format!("{{ if here == 0 {{ {none} }} else {{ let (x, j) = (false, here - 1); {c} }} }}"));
+                conds.push(if not { format!("(here == 0 || {{ let (x, j) = (false, here - 1); {c} }})") } else { format!("here > 0 && {{ let (x, j) = (false, here - 1); {c} }}") });
             } else if q.since {
                 // The comments since it, before the token.
-                conds.push(format!("{{ let (x, j) = (true, x0 + {i} - 1); j < self.xi && {c} }}"));
+                let at = if i == 1 { "x0".to_owned() } else { format!("x0 + {}", i - 1) };
+                conds.push(format!("{{ let (x, j) = (true, {at}); j < self.xi && {c} }}"));
             } else {
-                let none = if not { "true" } else { "false" };
-                conds.push(format!("{{ match self.back(here, {}) {{ Some((x, j)) => {c}, None => {none} }} }}", a - i as isize));
+                let way = if not { "is_none_or" } else { "is_some_and" };
+                conds.push(format!("self.back(here, {}).{way}(|(x, j)| {c})", a - i as isize));
             }
         }
         for (i, e) in q.before.iter().enumerate() {
@@ -2936,10 +2960,10 @@ impl<'a> G<'a> {
                 continue;
             }
             let (c, _) = self.gap_elem(e, "j")?;
-            conds.push(format!("{{ match self.ahead(here, {i}) {{ Some((x, j)) => {c}, None => false }} }}"));
+            conds.push(format!("self.ahead(here, {i}).is_some_and(|(x, j)| {c})"));
         }
         let g = if q.since { "        let x0 = self.since_comments(here);\n" } else { "" };
-        let _ = write!(fns, "    #[allow(unused_variables)]\n    fn {name}(&self, here: usize) -> bool {{\n{g}        {}\n    }}\n\n", if conds.is_empty() { "true".to_owned() } else { conds.iter().map(|c| format!("({c})")).collect::<Vec<_>>().join("\n            && ") });
+        let _ = write!(fns, "    #[allow(unused_variables)]\n    fn {name}(&self, here: usize) -> bool {{\n{g}        {}\n    }}\n\n", if conds.is_empty() { "true".to_owned() } else { conds.join("\n            && ") });
         Ok(())
     }
 

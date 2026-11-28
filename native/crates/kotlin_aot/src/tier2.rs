@@ -4675,8 +4675,8 @@ impl<L: Layout> P<'_, L> {
     }
 
     fn refuses_taken_head_ctor_0(&self, here: usize) -> bool {
-        ({ match self.back(here, 2) { Some((x, j)) => !((!x && self.recs[j].code >> 8 & 0xff == w::SEMI_32)), None => true } })
-            && ({ match self.back(here, 1) { Some((x, j)) => ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) && self.rec_marks_hold(x, j, 1 << 3), None => false } })
+        self.back(here, 2).is_none_or(|(x, j)| x || self.recs[j].code >> 8 & 0xff != w::SEMI_32)
+            && self.back(here, 1).is_some_and(|(x, j)| x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT && self.rec_marks_hold(x, j, 1 << 3))
     }
 
     fn refuses_taken_head_ctor(&self) -> bool {
@@ -4684,26 +4684,26 @@ impl<L: Layout> P<'_, L> {
     }
 
     fn drops_semi_0(&self, here: usize) -> bool {
-        ({ match self.back(here, 2) { Some((x, j)) => !((!x && self.recs[j].code >> 8 & 0xff == w::SEMI_32)), None => true } })
-            && ({ match self.back(here, 1) { Some((x, j)) => ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) && self.rec_marks_hold(x, j, 1 << 3), None => false } })
-            && ({ match self.ahead(here, 0) { Some((x, j)) => true && matches!(self.src[self.record(x, j).start as usize], 0x61 | 0x65 | 0x77), None => false } })
+        self.back(here, 2).is_none_or(|(x, j)| x || self.recs[j].code >> 8 & 0xff != w::SEMI_32)
+            && self.back(here, 1).is_some_and(|(x, j)| x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT && self.rec_marks_hold(x, j, 1 << 3))
+            && self.ahead(here, 0).is_some_and(|(x, j)| matches!(self.src[self.record(x, j).start as usize], 0x61 | 0x65 | 0x77))
     }
 
     fn drops_semi_1(&self, here: usize) -> bool {
-        ({ match self.back(here, 1) { Some((x, j)) => ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)), None => false } })
-            && ({ match self.ahead(here, 0) { Some((x, j)) => ((!x && self.recs[j].code >> 8 & 0xff == w::AS_1) || (!x && self.recs[j].code >> 8 & 0xff == w::WHERE_117)), None => false } })
+        self.back(here, 1).is_some_and(|(x, j)| x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)
+            && self.ahead(here, 0).is_some_and(|(x, j)| !x && matches!(self.recs[j].code >> 8 & 0xff, w::AS_1 | w::WHERE_117))
     }
 
     fn drops_semi_2(&self, here: usize) -> bool {
-        ({ match self.back(here, 1) { Some((x, j)) => ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)), None => false } })
-            && ({ match self.ahead(here, 0) { Some((x, j)) => ((!x && self.recs[j].code >> 8 & 0xff == w::ELSE_3)), None => false } })
-            && ({ match self.ahead(here, 1) { Some((x, j)) => !((!x && self.recs[j].code >> 8 & 0xff == w::MINUS_GT_38)), None => false } })
+        self.back(here, 1).is_some_and(|(x, j)| x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)
+            && self.ahead(here, 0).is_some_and(|(x, j)| !x && self.recs[j].code >> 8 & 0xff == w::ELSE_3)
+            && self.ahead(here, 1).is_some_and(|(x, j)| x || self.recs[j].code >> 8 & 0xff != w::MINUS_GT_38)
     }
 
     fn drops_semi_3(&self, here: usize) -> bool {
-        ({ match self.back(here, 3) { Some((x, j)) => !((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT) || (x && extra_kind(self.xs[j].code) == k::LINE_COMMENT)), None => true } })
-            && ({ match self.back(here, 2) { Some((x, j)) => ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) && self.rec_marks_hold(x, j, 1 << 3), None => false } })
-            && ({ match self.back(here, 1) { Some((x, j)) => ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) && self.rec_marks_hold(x, j, 1 << 3), None => false } })
+        self.back(here, 3).is_none_or(|(x, j)| !(x && matches!(extra_kind(self.xs[j].code), k::MULTILINE_COMMENT | k::LINE_COMMENT)))
+            && self.back(here, 2).is_some_and(|(x, j)| x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT && self.rec_marks_hold(x, j, 1 << 3))
+            && self.back(here, 1).is_some_and(|(x, j)| x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT && self.rec_marks_hold(x, j, 1 << 3))
     }
 
     fn drops_semi(&self) -> bool {
@@ -4712,10 +4712,10 @@ impl<L: Layout> P<'_, L> {
 
     fn refuses_semi_0(&self, here: usize) -> bool {
         let x0 = self.since_comments(here);
-        ({ if here == 0 { true } else { let (x, j) = (false, here - 1); !((!x && self.recs[j].code >> 8 & 0xff == w::SEMI_32)) } })
-            && ({ let (x, j) = (true, x0 + 1 - 1); j < self.xi && ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) && self.rec_marks_hold(x, j, 1 << 3) })
-            && ({ let (x, j) = (true, x0 + 2 - 1); j < self.xi && ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) })
-            && ({ match self.ahead(here, 0) { Some((x, j)) => true && !self.rec_marks_hold(x, j, 1 << 6), None => false } })
+        (here == 0 || { let (x, j) = (false, here - 1); x || self.recs[j].code >> 8 & 0xff != w::SEMI_32 })
+            && { let (x, j) = (true, x0); j < self.xi && x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT && self.rec_marks_hold(x, j, 1 << 3) }
+            && { let (x, j) = (true, x0 + 1); j < self.xi && x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT }
+            && self.ahead(here, 0).is_some_and(|(x, j)| !self.rec_marks_hold(x, j, 1 << 6))
     }
 
     fn refuses_semi(&self) -> bool {
@@ -4723,28 +4723,28 @@ impl<L: Layout> P<'_, L> {
     }
 
     fn loses_semi_0(&self, here: usize) -> bool {
-        ({ match self.back(here, 2) { Some((x, j)) => !((!x && self.recs[j].code >> 8 & 0xff == w::SEMI_32)), None => true } })
-            && ({ match self.back(here, 1) { Some((x, j)) => ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) && self.rec_marks_hold(x, j, 1 << 3), None => false } })
-            && ({ match self.ahead(here, 0) { Some((x, j)) => true && matches!(self.src[self.record(x, j).start as usize], 0x2c | 0x2e | 0x3a | 0x2a | 0x25 | 0x3e | 0x3c | 0x3d | 0x7b | 0x5b | 0x28 | 0x3f | 0x7c | 0x26 | 0x2f), None => false } })
+        self.back(here, 2).is_none_or(|(x, j)| x || self.recs[j].code >> 8 & 0xff != w::SEMI_32)
+            && self.back(here, 1).is_some_and(|(x, j)| x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT && self.rec_marks_hold(x, j, 1 << 3))
+            && self.ahead(here, 0).is_some_and(|(x, j)| matches!(self.src[self.record(x, j).start as usize], 0x2c | 0x2e | 0x3a | 0x2a | 0x25 | 0x3e | 0x3c | 0x3d | 0x7b | 0x5b | 0x28 | 0x3f | 0x7c | 0x26 | 0x2f))
     }
 
     fn loses_semi_1(&self, here: usize) -> bool {
-        ({ match self.back(here, 2) { Some((x, j)) => !((!x && self.recs[j].code >> 8 & 0xff == w::SEMI_32)), None => true } })
-            && ({ match self.back(here, 1) { Some((x, j)) => ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) && self.rec_marks_hold(x, j, 1 << 3), None => false } })
-            && ({ match self.ahead(here, 0) { Some((x, j)) => ((!x && self.recs[j].code >> 8 & 0xff == w::BANG_EQ_56) || (!x && self.recs[j].code >> 8 & 0xff == w::BANG_EQ_EQ_58) || (!x && self.recs[j].code >> 8 & 0xff == w::AS_1) || (!x && self.recs[j].code >> 8 & 0xff == w::WHERE_117) || (!x && self.recs[j].code >> 8 & 0xff == w::BY_73)), None => false } })
+        self.back(here, 2).is_none_or(|(x, j)| x || self.recs[j].code >> 8 & 0xff != w::SEMI_32)
+            && self.back(here, 1).is_some_and(|(x, j)| x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT && self.rec_marks_hold(x, j, 1 << 3))
+            && self.ahead(here, 0).is_some_and(|(x, j)| !x && matches!(self.recs[j].code >> 8 & 0xff, w::BANG_EQ_56 | w::BANG_EQ_EQ_58 | w::AS_1 | w::WHERE_117 | w::BY_73))
     }
 
     fn loses_semi_2(&self, here: usize) -> bool {
-        ({ match self.back(here, 2) { Some((x, j)) => !((!x && self.recs[j].code >> 8 & 0xff == w::SEMI_32)), None => true } })
-            && ({ match self.back(here, 1) { Some((x, j)) => ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) && self.rec_marks_hold(x, j, 1 << 3), None => false } })
-            && ({ match self.ahead(here, 0) { Some((x, j)) => ((!x && self.recs[j].code >> 8 & 0xff == w::ELSE_3)), None => false } })
-            && ({ match self.ahead(here, 1) { Some((x, j)) => !((!x && self.recs[j].code >> 8 & 0xff == w::MINUS_GT_38)), None => false } })
+        self.back(here, 2).is_none_or(|(x, j)| x || self.recs[j].code >> 8 & 0xff != w::SEMI_32)
+            && self.back(here, 1).is_some_and(|(x, j)| x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT && self.rec_marks_hold(x, j, 1 << 3))
+            && self.ahead(here, 0).is_some_and(|(x, j)| !x && self.recs[j].code >> 8 & 0xff == w::ELSE_3)
+            && self.ahead(here, 1).is_some_and(|(x, j)| x || self.recs[j].code >> 8 & 0xff != w::MINUS_GT_38)
     }
 
     fn loses_semi_3(&self, here: usize) -> bool {
-        ({ match self.back(here, 3) { Some((x, j)) => !((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT) || (x && extra_kind(self.xs[j].code) == k::LINE_COMMENT)), None => true } })
-            && ({ match self.back(here, 2) { Some((x, j)) => ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) && self.rec_marks_hold(x, j, 1 << 3), None => false } })
-            && ({ match self.back(here, 1) { Some((x, j)) => ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) && self.rec_marks_hold(x, j, 1 << 3), None => false } })
+        self.back(here, 3).is_none_or(|(x, j)| !(x && matches!(extra_kind(self.xs[j].code), k::MULTILINE_COMMENT | k::LINE_COMMENT)))
+            && self.back(here, 2).is_some_and(|(x, j)| x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT && self.rec_marks_hold(x, j, 1 << 3))
+            && self.back(here, 1).is_some_and(|(x, j)| x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT && self.rec_marks_hold(x, j, 1 << 3))
     }
 
     fn loses_semi(&self) -> bool {
@@ -4753,17 +4753,17 @@ impl<L: Layout> P<'_, L> {
 
     fn moves_semi_0(&self, here: usize) -> bool {
         let x0 = self.since_comments(here);
-        ({ if here == 0 { true } else { let (x, j) = (false, here - 1); !((!x && self.recs[j].code >> 8 & 0xff == w::SEMI_32)) } })
-            && ({ let (x, j) = (true, x0 + 1 - 1); j < self.xi && ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) && self.rec_marks_hold(x, j, 1 << 3) })
-            && ({ let (x, j) = (true, x0 + 2 - 1); j < self.xi && ((x && extra_kind(self.xs[j].code) == k::LINE_COMMENT)) })
+        (here == 0 || { let (x, j) = (false, here - 1); x || self.recs[j].code >> 8 & 0xff != w::SEMI_32 })
+            && { let (x, j) = (true, x0); j < self.xi && x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT && self.rec_marks_hold(x, j, 1 << 3) }
+            && { let (x, j) = (true, x0 + 1); j < self.xi && x && extra_kind(self.xs[j].code) == k::LINE_COMMENT }
     }
 
     fn moves_semi_1(&self, here: usize) -> bool {
         let x0 = self.since_comments(here);
-        ({ if here == 0 { true } else { let (x, j) = (false, here - 1); !((!x && self.recs[j].code >> 8 & 0xff == w::SEMI_32)) } })
-            && ({ let (x, j) = (true, x0 + 1 - 1); j < self.xi && ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) && self.rec_marks_hold(x, j, 1 << 3) })
-            && ({ let (x, j) = (true, x0 + 2 - 1); j < self.xi && ((x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT)) })
-            && ({ match self.ahead(here, 0) { Some((x, j)) => true && self.rec_marks_hold(x, j, 1 << 6), None => false } })
+        (here == 0 || { let (x, j) = (false, here - 1); x || self.recs[j].code >> 8 & 0xff != w::SEMI_32 })
+            && { let (x, j) = (true, x0); j < self.xi && x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT && self.rec_marks_hold(x, j, 1 << 3) }
+            && { let (x, j) = (true, x0 + 1); j < self.xi && x && extra_kind(self.xs[j].code) == k::MULTILINE_COMMENT }
+            && self.ahead(here, 0).is_some_and(|(x, j)| self.rec_marks_hold(x, j, 1 << 6))
     }
 
     fn moves_semi(&self) -> bool {
