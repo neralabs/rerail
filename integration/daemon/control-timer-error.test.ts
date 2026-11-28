@@ -147,7 +147,7 @@ function raiseTheFloor(home: string): Promise<void> {
 
 const daemonLog = (home: string): string => (existsSync(join(home, "daemon.log")) ? readFileSync(join(home, "daemon.log"), "utf8") : "");
 const unreadLines = (home: string, folder: string): string[] =>
-  daemonLog(home).split("\n").filter(line => line.startsWith(`rerail daemon: could not read the scan settings for ${folder}: `));
+  daemonLog(home).split("\n").filter(line => line.includes(`rerail daemon: could not read the scan settings for ${folder}: `));
 
 afterEach(async () => {
   if (root === undefined) return;
@@ -168,13 +168,17 @@ describe("a daemon whose control timer's read of the scan settings throws", () =
     const checkouts = [await checkout("app", home), await checkout("other", home)];
     const child = await startDaemon(home);
     const sessions = checkouts.map((folder, index) => ({ folder, sessionId: `control-timer-${String(index)}` }));
-    for (const { folder, sessionId } of sessions) await hook(home, folder, { session_id: sessionId, hook_event_name: "SessionStart", source: "startup" });
+    for (const { folder, sessionId } of sessions) {
+      await hook(home, folder, { session_id: sessionId, hook_event_name: "SessionStart", source: "startup" });
+      // A saved row: the read finds its key in the table's index, then reads the table's page.
+      await promisify(execFile)(process.execPath, [CLI, "settings", "--session", sessionId, "--mode", "steer"], { cwd: folder, env: environment(home), windowsHide: true });
+    }
     const before = sessions.map(({ sessionId }) => recordedEvents(home, sessionId));
 
     await damage(home);
     // The tick that meets the error says so in daemon.log, or, before, ended the daemon 0.1 to 0.3 s after the damage.
     await vi.waitFor(() => {
-      expect(child.exitCode !== null || checkouts.every(folder => unreadLines(home, folder).length > 0)).toBe(true);
+      expect(child.exitCode !== null || checkouts.every(folder => unreadLines(home, folder).length > 0), daemonLog(home).slice(-2_000)).toBe(true);
     }, { timeout: 15_000, interval: 50 });
     expect(child.exitCode, `daemon.log:\n${daemonLog(home).slice(-2_000)}`).toBeNull();
 

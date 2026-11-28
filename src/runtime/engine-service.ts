@@ -712,6 +712,11 @@ async function sweepIdle(state: EngineRoutingState, options: EngineServiceOption
   await Promise.all([state.kept.sweep(), sweepSessions(state, idleMs, options.now ?? Date.now, databasePath)]);
 }
 
+/** Writes an idle sweep's failure that none of its steps reported to the daemon's log; the next sweep runs as ever. */
+function reportIdleSweepFailure(error: unknown): void {
+  process.stderr.write(`rerail daemon: the sweep of idle sessions failed: ${error instanceof Error ? error.message : String(error)}\n`);
+}
+
 /**
  * The idle sweep's sessions: suspends this service's quiet sessions (`closeIdleSessions`), ends those that can no longer
  * open again (`endUnopenableSessions`), then ends what a daemon that died left open (`endAbandonedSessions`), as a start
@@ -1503,8 +1508,9 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     },
   };
   server.requestTimeout = 30_000;
-  // Never keeps the process alive; `closeIdleSessions` reports its own failures.
-  const idleSweep = setInterval(() => void sweepIdleSessions(), IDLE_SWEEP_MS);
+  // Never keeps the process alive. Each step of a sweep reports its own failures; a rejection that still came out of one
+  // would reach Node unhandled from this timer and end the daemon, so it goes to the daemon's log.
+  const idleSweep = setInterval(() => void sweepIdleSessions().catch(reportIdleSweepFailure), IDLE_SWEEP_MS);
   idleSweep.unref();
   try {
     socketPath = await listenOnSocket(server, options.socketPath, options);

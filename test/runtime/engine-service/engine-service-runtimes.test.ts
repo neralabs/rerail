@@ -225,6 +225,26 @@ describe("the engine service's runtimes", () => {
     }
   });
 
+  // The idle sweep runs on a timer, outside any request: a rejection that came out of it reached Node unhandled and
+  // ended the daemon, with every session it held. Its steps report their own failures; a clock that cannot be read
+  // throws where none of them catches.
+  it("writes an idle sweep that failed to the daemon's log, and the daemon goes on", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { first, start, clock } = await twoCheckouts(undefined);
+      await start("a", first);
+      Object.defineProperty(clock, "now", { get: () => {
+        throw new Error("the clock could not be read");
+      } });
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(stderr.mock.calls.map(([text]) => String(text)).filter(text => text.includes("idle sessions")))
+        .toEqual(["rerail daemon: the sweep of idle sessions failed: the clock could not be read\n"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Short of room, every runtime no session uses was freed 15 minutes after its last session left, the one left last
   // too: a daemon serving many worktrees freed each one's records. It still is, and none sooner, so a /clear or a
   // session back within 15 minutes finds its rules compiled as it did.
