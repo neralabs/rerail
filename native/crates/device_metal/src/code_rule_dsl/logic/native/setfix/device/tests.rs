@@ -3048,8 +3048,10 @@ use rerail_blocks::vector::Vector;
         let u = format!("r:{}", hex("within_u"));
         let joins: Vec<_> = [format!("pos {q} v0\npos {u} v0 v1\nhead v0 v1"), format!("pos {q} v1\npos {u} v0 v1\nhead v0 v1"), format!("pos {q2} v0 v1\npos {u} v0 v1\nhead v0 v1")]
             .iter().map(|r| crate::code_rule_dsl::logic::native::setfix::spec::JoinSpec::parse(r).unwrap().encode()).collect();
-        let built = crate::code_rule_dsl::logic::native::setfix::prefetch_device_indexes(&db, &joins.iter().collect::<Vec<_>>(), false).unwrap();
-        assert!(!fresh.is_solved(), "the build ahead solved a walked containment ({built} indexes built)");
+        let items = crate::code_rule_dsl::logic::native::setfix::ahead_items(&db, &Default::default(), &Default::default(), &joins.iter().collect::<Vec<_>>(), Some(false)).unwrap();
+        let keys: Vec<String> = items.iter().map(|i| i.key.clone()).collect();
+        let built: usize = items.into_iter().map(|i| (i.build)().unwrap()).sum();
+        assert!(!fresh.is_solved(), "the build ahead solved a walked containment ({built} indexes built: {keys:?})");
     }
 
     /// Decision 0287 §2: a node's text (`@rr_node_text_any`, at any length, and the long-text twin's `@rr_node_text`,
