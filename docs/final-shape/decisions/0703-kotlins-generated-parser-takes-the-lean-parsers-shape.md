@@ -944,6 +944,15 @@ them.
    tier 2: 231.7 KB (238.1); Python's 123.2; rr's 67.2 (67.4). The kotlin-parser library's tests pass (98, 13
    ignored), Python's (32) and rr's (62); the product builds compile.
 
+79. **A letter past ASCII is tested at its byte, as the lean lexer's `letter` decodes one** (the same message, of
+   tier 1's `lex_range`). The escape "a byte above 0x7f outside a comment, not a name's letter" read `uni` (its
+   UTF-8 byte patterns, `u_lead2`, `u_lead3`) as a window of 64 bytes where a byte past ASCII was: `d_uni`,
+   `d_u_lead2`, `d_u_lead3` and their 30 classes `cls_u*`, about 13 KB. Now a gate of the bytes past ASCII before a
+   mask of the bytes (or its complement) is a test at each byte the gate holds (`at_bits(a, p, |q| !at_uni(src, n,
+   q))`), the mask's scalar form, which the string's checks read already; its window is not written. Kotlin's tier
+   1: 116.7 KB (130.0); Python's, rr's and JSON's as they were. The kotlin-parser library's tests pass (98, 13
+   ignored); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

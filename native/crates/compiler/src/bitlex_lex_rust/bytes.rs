@@ -1279,7 +1279,22 @@ impl<'a> Bytes<'a> {
             Expr::Not(a) => format!("(!{} & valid(n, {p}))", self.win(a, off, depth + 1)?),
             Expr::And(a, b) if self.none(a) || self.none(b) => "0u64".to_owned(),
             Expr::And(a, b) => {
-                let (a, b) = (self.win(a, off, depth + 1)?, self.win(b, off, depth + 1)?);
+                let eb = (**b).clone();
+                let a = self.win(a, off, depth + 1)?;
+                // Past a gate of the bytes past ASCII, a mask of the bytes (or its complement) tested at each byte the
+                // gate holds (`at_bits`), as the lean lexer decodes a character at such a byte, not the window's every
+                // class: its window is not written.
+                let mask = |x: &Expr| matches!(x, Expr::Name(m) if self.defs.contains_key(m));
+                if off == 0 && self.partial && a.contains("cls_high(") && !a.contains("esc") && (mask(&eb) || matches!(&eb, Expr::Not(x) if mask(x))) {
+                    let test = match &eb {
+                        Expr::Not(x) => self.at(x, "q", depth + 1).map(|t| format!("!{t}")),
+                        x => self.at(x, "q", depth + 1),
+                    };
+                    if let Ok(t) = test {
+                        return Ok(format!("{{ let a = {a}; if a == 0 {{ 0 }} else {{ at_bits(a, {p}, |q| {t}) }} }}"));
+                    }
+                }
+                let b = self.win(b, off, depth + 1)?;
                 // A test of several windows after one that rarely holds (a `\u` escape's digits after its `\u`): read
                 // only where the first holds, as the lean lexer unescapes a string only when it saw a `\u`. A side
                 // that carries escapes is always read, its carry the next window's.
@@ -3953,6 +3968,22 @@ fn held(b: u64, q: isize, n: usize, p: isize) -> u64 {
 #[inline(always)]
 fn padded(b: u64, q: isize, p: isize) -> u64 {
     if p < q { b << (q - p) } else { b }
+}
+
+/// The bits of `a` (of the window from `p`) whose byte passes `t`: a test at each byte, as the lean lexer decodes a
+/// character only at a byte past ASCII.
+#[inline(always)]
+#[allow(dead_code)]
+fn at_bits(mut a: u64, p: isize, t: impl Fn(usize) -> bool) -> u64 {
+    let mut r = 0;
+    while a != 0 {
+        let k = a.trailing_zeros();
+        if t((p + k as isize) as usize) {
+            r |= 1 << k;
+        }
+        a &= a - 1;
+    }
+    r
 }
 
 /// The bits of the window from `p` that are the file's bytes.

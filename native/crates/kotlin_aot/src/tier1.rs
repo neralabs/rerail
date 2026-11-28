@@ -6267,6 +6267,22 @@ fn padded(b: u64, q: isize, p: isize) -> u64 {
     if p < q { b << (q - p) } else { b }
 }
 
+/// The bits of `a` (of the window from `p`) whose byte passes `t`: a test at each byte, as the lean lexer decodes a
+/// character only at a byte past ASCII.
+#[inline(always)]
+#[allow(dead_code)]
+fn at_bits(mut a: u64, p: isize, t: impl Fn(usize) -> bool) -> u64 {
+    let mut r = 0;
+    while a != 0 {
+        let k = a.trailing_zeros();
+        if t((p + k as isize) as usize) {
+            r |= 1 << k;
+        }
+        a &= a - 1;
+    }
+    r
+}
+
 /// The bits of the window from `p` that are the file's bytes.
 #[inline(always)]
 fn valid(n: usize, p: isize) -> u64 {
@@ -6659,6 +6675,27 @@ fn at_q2(src: &[u8], n: usize, q: usize) -> bool {
     ((q >= 1 && (q - 1 < n && (src[q - 1] == b'$'))) && (q >= 2 && (q - 2 < n && (src[q - 2] == b'$'))))
 }
 
+/// Whether mask `uni` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn at_uni(src: &[u8], n: usize, q: usize) -> bool {
+    ((((at_u_lead2(src, n, q) || (q >= 1 && at_u_lead2(src, n, (q - 1)))) || at_u_lead3(src, n, q)) || (q >= 1 && at_u_lead3(src, n, (q - 1)))) || (q >= 2 && at_u_lead3(src, n, (q - 2))))
+}
+
+/// Whether mask `u_lead2` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn at_u_lead2(src: &[u8], n: usize, q: usize) -> bool {
+    ((((((((q < n && (src[q] == 0xc3)) && (q + 1 < n && matches!(src[q + 1], 0x80..=0x96 | 0x98..=0xb6 | 0xb8..=0xbf))) || ((q < n && matches!(src[q], 0xc4..=0xc8 | 0xd0 | 0xd1 | 0xd3)) && (q + 1 < n && matches!(src[q + 1], 0x80..=0xbf)))) || ((q < n && (src[q] == 0xc9)) && (q + 1 < n && matches!(src[q + 1], 0x80..=0x8f)))) || ((q < n && (src[q] == 0xcd)) && (q + 1 < n && matches!(src[q + 1], 0xb0..=0xb4 | 0xb6 | 0xb7 | 0xba..=0xbd | 0xbf)))) || ((q < n && (src[q] == 0xce)) && (q + 1 < n && matches!(src[q + 1], 0x86 | 0x88..=0x8a | 0x8c | 0x8e..=0xa1 | 0xa3..=0xbf)))) || ((q < n && (src[q] == 0xcf)) && (q + 1 < n && matches!(src[q + 1], 0x80..=0xb5 | 0xb7..=0xbf)))) || ((q < n && (src[q] == 0xd2)) && (q + 1 < n && matches!(src[q + 1], 0x80 | 0x81 | 0x8a..=0xbf))))
+}
+
+/// Whether mask `u_lead3` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn at_u_lead3(src: &[u8], n: usize, q: usize) -> bool {
+    ((((((q < n && (src[q] == 0xe3)) && ((((q + 1 < n && (src[q + 1] == 0x81)) && (q + 2 < n && matches!(src[q + 2], 0x81..=0xbf))) || ((q + 1 < n && (src[q + 1] == 0x82)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0x96 | 0x9d..=0x9f | 0xa1..=0xbf)))) || ((q + 1 < n && (src[q + 1] == 0x83)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xba | 0xbc..=0xbf))))) || (((q < n && (src[q] == 0xe4)) && (q + 1 < n && matches!(src[q + 1], 0xb8..=0xbf))) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xbf)))) || (((q < n && matches!(src[q], 0xe5..=0xe9 | 0xeb | 0xec)) && (q + 1 < n && matches!(src[q + 1], 0x80..=0xbf))) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xbf)))) || (((q < n && (src[q] == 0xea)) && (q + 1 < n && matches!(src[q + 1], 0xb0..=0xbf))) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xbf)))) || ((q < n && (src[q] == 0xed)) && (((q + 1 < n && matches!(src[q + 1], 0x80..=0x9d)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xbf))) || ((q + 1 < n && (src[q + 1] == 0x9e)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xa3))))))
+}
+
 /// Whether a fill or an escape holds at byte `q`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
@@ -6755,27 +6792,6 @@ fn at_name_first(src: &[u8], n: usize, q: usize) -> bool {
 #[allow(unused_variables, dead_code)]
 fn at_name_byte(src: &[u8], n: usize, q: usize) -> bool {
     ((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q < n && matches!(src[q], 0x80..=0xff)))
-}
-
-/// Whether mask `uni` holds at byte `q`, from the bytes.
-#[inline]
-#[allow(unused_variables, dead_code)]
-fn at_uni(src: &[u8], n: usize, q: usize) -> bool {
-    ((((at_u_lead2(src, n, q) || (q >= 1 && at_u_lead2(src, n, (q - 1)))) || at_u_lead3(src, n, q)) || (q >= 1 && at_u_lead3(src, n, (q - 1)))) || (q >= 2 && at_u_lead3(src, n, (q - 2))))
-}
-
-/// Whether mask `u_lead2` holds at byte `q`, from the bytes.
-#[inline]
-#[allow(unused_variables, dead_code)]
-fn at_u_lead2(src: &[u8], n: usize, q: usize) -> bool {
-    ((((((((q < n && (src[q] == 0xc3)) && (q + 1 < n && matches!(src[q + 1], 0x80..=0x96 | 0x98..=0xb6 | 0xb8..=0xbf))) || ((q < n && matches!(src[q], 0xc4..=0xc8 | 0xd0 | 0xd1 | 0xd3)) && (q + 1 < n && matches!(src[q + 1], 0x80..=0xbf)))) || ((q < n && (src[q] == 0xc9)) && (q + 1 < n && matches!(src[q + 1], 0x80..=0x8f)))) || ((q < n && (src[q] == 0xcd)) && (q + 1 < n && matches!(src[q + 1], 0xb0..=0xb4 | 0xb6 | 0xb7 | 0xba..=0xbd | 0xbf)))) || ((q < n && (src[q] == 0xce)) && (q + 1 < n && matches!(src[q + 1], 0x86 | 0x88..=0x8a | 0x8c | 0x8e..=0xa1 | 0xa3..=0xbf)))) || ((q < n && (src[q] == 0xcf)) && (q + 1 < n && matches!(src[q + 1], 0x80..=0xb5 | 0xb7..=0xbf)))) || ((q < n && (src[q] == 0xd2)) && (q + 1 < n && matches!(src[q + 1], 0x80 | 0x81 | 0x8a..=0xbf))))
-}
-
-/// Whether mask `u_lead3` holds at byte `q`, from the bytes.
-#[inline]
-#[allow(unused_variables, dead_code)]
-fn at_u_lead3(src: &[u8], n: usize, q: usize) -> bool {
-    ((((((q < n && (src[q] == 0xe3)) && ((((q + 1 < n && (src[q + 1] == 0x81)) && (q + 2 < n && matches!(src[q + 2], 0x81..=0xbf))) || ((q + 1 < n && (src[q + 1] == 0x82)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0x96 | 0x9d..=0x9f | 0xa1..=0xbf)))) || ((q + 1 < n && (src[q + 1] == 0x83)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xba | 0xbc..=0xbf))))) || (((q < n && (src[q] == 0xe4)) && (q + 1 < n && matches!(src[q + 1], 0xb8..=0xbf))) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xbf)))) || (((q < n && matches!(src[q], 0xe5..=0xe9 | 0xeb | 0xec)) && (q + 1 < n && matches!(src[q + 1], 0x80..=0xbf))) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xbf)))) || (((q < n && (src[q] == 0xea)) && (q + 1 < n && matches!(src[q + 1], 0xb0..=0xbf))) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xbf)))) || ((q < n && (src[q] == 0xed)) && (((q + 1 < n && matches!(src[q + 1], 0x80..=0x9d)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xbf))) || ((q + 1 < n && (src[q + 1] == 0x9e)) && (q + 2 < n && matches!(src[q + 2], 0x80..=0xa3))))))
 }
 
 /// Whether mask `pre_at` holds at byte `q`, from the bytes.
@@ -6985,273 +7001,12 @@ unsafe fn w_m_high(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
     unsafe { cls_high(src, n, p) }
 }
 
-/// Class `u_c3`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u_c3(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0xc3);
-    padded(b, q, p)
-}
-
-/// Class `u2_c3`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u2_c3(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0x80)) & !s::to_bitmask(s::ge(v, 0x97))) | (s::to_bitmask(s::ge(v, 0x98)) & !s::to_bitmask(s::ge(v, 0xb7))) | (s::to_bitmask(s::ge(v, 0xb8)) & !s::to_bitmask(s::ge(v, 0xc0)));
-    padded(b, q, p)
-}
-
-/// Class `u_c4`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u_c4(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0xc4)) & !s::to_bitmask(s::ge(v, 0xc9))) | s::eq_mask(v, 0xd0) | s::eq_mask(v, 0xd1) | s::eq_mask(v, 0xd3);
-    padded(b, q, p)
-}
-
-/// Class `cont`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_cont(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0x80)) & !s::to_bitmask(s::ge(v, 0xc0)));
-    padded(b, q, p)
-}
-
-/// Class `u_c9`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u_c9(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0xc9);
-    padded(b, q, p)
-}
-
-/// Class `u2_c9`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u2_c9(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0x80)) & !s::to_bitmask(s::ge(v, 0x90)));
-    padded(b, q, p)
-}
-
-/// Class `u_cd`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u_cd(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0xcd);
-    padded(b, q, p)
-}
-
-/// Class `u2_cd`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u2_cd(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0xb0)) & !s::to_bitmask(s::ge(v, 0xb5))) | s::eq_mask(v, 0xb6) | s::eq_mask(v, 0xb7) | (s::to_bitmask(s::ge(v, 0xba)) & !s::to_bitmask(s::ge(v, 0xbe))) | s::eq_mask(v, 0xbf);
-    padded(b, q, p)
-}
-
-/// Class `u_ce`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u_ce(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0xce);
-    padded(b, q, p)
-}
-
-/// Class `u2_ce`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u2_ce(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0x86) | (s::to_bitmask(s::ge(v, 0x88)) & !s::to_bitmask(s::ge(v, 0x8b))) | s::eq_mask(v, 0x8c) | (s::to_bitmask(s::ge(v, 0x8e)) & !s::to_bitmask(s::ge(v, 0xa2))) | (s::to_bitmask(s::ge(v, 0xa3)) & !s::to_bitmask(s::ge(v, 0xc0)));
-    padded(b, q, p)
-}
-
-/// Class `u_cf`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u_cf(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0xcf);
-    padded(b, q, p)
-}
-
-/// Class `u2_cf`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u2_cf(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0x80)) & !s::to_bitmask(s::ge(v, 0xb6))) | (s::to_bitmask(s::ge(v, 0xb7)) & !s::to_bitmask(s::ge(v, 0xc0)));
-    padded(b, q, p)
-}
-
-/// Class `u_d2`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u_d2(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0xd2);
-    padded(b, q, p)
-}
-
-/// Class `u2_d2`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u2_d2(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0x80) | s::eq_mask(v, 0x81) | (s::to_bitmask(s::ge(v, 0x8a)) & !s::to_bitmask(s::ge(v, 0xc0)));
-    padded(b, q, p)
-}
-
-/// Mask `u_lead2`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
-#[inline]
-#[allow(unused_variables, dead_code)]
-unsafe fn d_u_lead2(src: &[u8], n: usize, p: isize) -> u64 {
-    (((((((unsafe { cls_u_c3(src, n, p) } & (unsafe { cls_u2_c3(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0x96 | 0x98..=0xb6 | 0xb8..=0xbf)) << 63)) | (unsafe { cls_u_c4(src, n, p) } & (unsafe { cls_cont(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0xbf)) << 63))) | (unsafe { cls_u_c9(src, n, p) } & (unsafe { cls_u2_c9(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0x8f)) << 63))) | (unsafe { cls_u_cd(src, n, p) } & (unsafe { cls_u2_cd(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0xb0..=0xb4 | 0xb6 | 0xb7 | 0xba..=0xbd | 0xbf)) << 63))) | (unsafe { cls_u_ce(src, n, p) } & (unsafe { cls_u2_ce(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x86 | 0x88..=0x8a | 0x8c | 0x8e..=0xa1 | 0xa3..=0xbf)) << 63))) | (unsafe { cls_u_cf(src, n, p) } & (unsafe { cls_u2_cf(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0xb5 | 0xb7..=0xbf)) << 63))) | (unsafe { cls_u_d2(src, n, p) } & (unsafe { cls_u2_d2(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80 | 0x81 | 0x8a..=0xbf)) << 63)))
-}
-
-/// Class `u_e3`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u_e3(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0xe3);
-    padded(b, q, p)
-}
-
-/// Class `u2_81`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u2_81(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0x81);
-    padded(b, q, p)
-}
-
-/// Class `u3_81`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u3_81(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0x81)) & !s::to_bitmask(s::ge(v, 0xc0)));
-    padded(b, q, p)
-}
-
-/// Class `u2_82`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u2_82(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0x82);
-    padded(b, q, p)
-}
-
-/// Class `u3_82`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u3_82(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0x80)) & !s::to_bitmask(s::ge(v, 0x97))) | (s::to_bitmask(s::ge(v, 0x9d)) & !s::to_bitmask(s::ge(v, 0xa0))) | (s::to_bitmask(s::ge(v, 0xa1)) & !s::to_bitmask(s::ge(v, 0xc0)));
-    padded(b, q, p)
-}
-
-/// Class `u2_83`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u2_83(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0x83);
-    padded(b, q, p)
-}
-
-/// Class `u3_83`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u3_83(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0x80)) & !s::to_bitmask(s::ge(v, 0xbb))) | (s::to_bitmask(s::ge(v, 0xbc)) & !s::to_bitmask(s::ge(v, 0xc0)));
-    padded(b, q, p)
-}
-
-/// Class `u_e4`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u_e4(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0xe4);
-    padded(b, q, p)
-}
-
-/// Class `u2_b8`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u2_b8(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0xb8)) & !s::to_bitmask(s::ge(v, 0xc0)));
-    padded(b, q, p)
-}
-
-/// Class `u_e5`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u_e5(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0xe5)) & !s::to_bitmask(s::ge(v, 0xea))) | s::eq_mask(v, 0xeb) | s::eq_mask(v, 0xec);
-    padded(b, q, p)
-}
-
-/// Class `u_ea`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u_ea(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0xea);
-    padded(b, q, p)
-}
-
-/// Class `u2_b0`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u2_b0(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0xb0)) & !s::to_bitmask(s::ge(v, 0xc0)));
-    padded(b, q, p)
-}
-
-/// Class `u_ed`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u_ed(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0xed);
-    padded(b, q, p)
-}
-
-/// Class `u2_ed`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u2_ed(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0x80)) & !s::to_bitmask(s::ge(v, 0x9e)));
-    padded(b, q, p)
-}
-
-/// Class `u2_9e`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u2_9e(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0x9e);
-    padded(b, q, p)
-}
-
-/// Class `u3_9e`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_u3_9e(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = (s::to_bitmask(s::ge(v, 0x80)) & !s::to_bitmask(s::ge(v, 0xa4)));
-    padded(b, q, p)
-}
-
-/// Mask `u_lead3`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
-#[inline]
-#[allow(unused_variables, dead_code)]
-unsafe fn d_u_lead3(src: &[u8], n: usize, p: isize) -> u64 {
-    (((({ let a = unsafe { cls_u_e3(src, n, p) }; if a == 0 { 0 } else { a & ((((unsafe { cls_u2_81(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x81)) << 63) & (unsafe { cls_u3_81(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x81..=0xbf)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x81..=0xbf)) << 63)) | ((unsafe { cls_u2_82(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x82)) << 63) & (unsafe { cls_u3_82(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0x96 | 0x9d..=0x9f | 0xa1..=0xbf)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x80..=0x96 | 0x9d..=0x9f | 0xa1..=0xbf)) << 63))) | ((unsafe { cls_u2_83(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x83)) << 63) & (unsafe { cls_u3_83(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0xba | 0xbc..=0xbf)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x80..=0xba | 0xbc..=0xbf)) << 63))) } } | ((unsafe { cls_u_e4(src, n, p) } & (unsafe { cls_u2_b8(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0xb8..=0xbf)) << 63)) & (unsafe { cls_cont(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0xbf)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x80..=0xbf)) << 63))) | ((unsafe { cls_u_e5(src, n, p) } & (unsafe { cls_cont(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0xbf)) << 63)) & (unsafe { cls_cont(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0xbf)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x80..=0xbf)) << 63))) | ((unsafe { cls_u_ea(src, n, p) } & (unsafe { cls_u2_b0(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0xb0..=0xbf)) << 63)) & (unsafe { cls_cont(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0xbf)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x80..=0xbf)) << 63))) | { let a = unsafe { cls_u_ed(src, n, p) }; if a == 0 { 0 } else { a & (((unsafe { cls_u2_ed(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0x9d)) << 63) & (unsafe { cls_cont(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0xbf)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x80..=0xbf)) << 63)) | ((unsafe { cls_u2_9e(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x9e)) << 63) & (unsafe { cls_u3_9e(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0xa3)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x80..=0xa3)) << 63))) } })
-}
-
-/// Mask `uni`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
-#[inline]
-#[allow(unused_variables, dead_code)]
-unsafe fn d_uni(src: &[u8], n: usize, p: isize) -> u64 {
-    ((((unsafe { d_u_lead2(src, n, p) } | unsafe { d_u_lead2(src, n, (p - 1)) }) | unsafe { d_u_lead3(src, n, p) }) | unsafe { d_u_lead3(src, n, (p - 1)) }) | unsafe { d_u_lead3(src, n, (p - 2)) })
-}
-
 
 /// `t92`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
 #[inline(always)]
 #[allow(unused_variables)]
 unsafe fn l_t92(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
-    { let a = (live & unsafe { cls_high(src, n, p) }); if a == 0 { 0 } else { a & (!unsafe { d_uni(src, n, p) } & valid(n, p)) } }
+    { let a = (live & unsafe { cls_high(src, n, p) }); if a == 0 { 0 } else { at_bits(a, p, |q| !at_uni(src, n, q)) } }
 }
 
 /// `t101_a`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
