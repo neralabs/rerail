@@ -447,6 +447,9 @@ fn matched(
             }
         }
         crate::code_rule_dsl::prof::count("ast.matched", rows as usize);
+        // Each matcher's rows over its tapes: a wave run again over the same tapes (an asked phase's round) gives the
+        // same line again, counted.
+        profile::decision("ast matcher rows: relation, tapes, rows, columns", || format!("{}: {} tapes, {rows} rows, {} columns", m.rel, held.len(), columns.len()));
         out.push((m.rel.clone(), r));
     }
     Ok(out)
