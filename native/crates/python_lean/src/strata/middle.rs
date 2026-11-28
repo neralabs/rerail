@@ -908,33 +908,37 @@ fn each<T>(n: usize, order: Order<'_>, mut f: impl FnMut(usize) -> T) -> Vec<T> 
     out.into_iter().map(|x| x.expect("every chunk run")).collect()
 }
 
-/// Summary `a` then `b`: each lane of `a` on in the lane of `b` it leaves in.
-pub fn compose(a: &Summary, b: &Summary) -> Summary {
-    let mut x = *a;
-    then_block(&mut x.exit, &mut x.depth, b);
-    x
+/// Summary `s` applied to an entry: the lane it leaves in and its depth there, none where B reads that lane wrongly
+/// or its depth goes past the bound.
+fn apply_strata(s: &Summary, e: Option<(usize, i8)>) -> Option<(usize, i8)> {
+    let (l, d) = e?;
+    let (d, ok) = s.depth[l].apply_sel(d);
+    let x = usize::from(s.exit[l]);
+    (ok & (x != WRONG)).then_some((x, d))
 }
 
 /// Pass 3: each chunk's carries into its first block of strata 2 and 3 and its depth there, from the chunks' summaries,
-/// by Hillis and Steele's scan of their compositions (JSON's `entries_in`), each round's chunks in `order`'s order.
-/// None from the first chunk whose entry B reads wrongly or whose depth goes past the bound.
-pub fn entries_in(sums: &[Summary], order: Order<'_>) -> Vec<Option<(RB, i8)>> {
-    let mut acc = sums.to_vec();
-    let mut d = 1;
-    while d < acc.len() {
-        acc = each(acc.len(), order, |c| if c < d { acc[c] } else { compose(&acc[c - d], &acc[c]) });
-        d *= 2;
-    }
+/// by a single-pass prefix sum with decoupled look-back (Merrill and Garland's, as the walk's pass 3,
+/// `walk_entries_look_back`). The chunks go in waves of `IN_FLIGHT`. A wave's first chunk's entry is its
+/// predecessor's summary applied to that one's entry; each chunk after composes the wave's summaries before it
+/// (`then_block`, in place) and applies the composition to the first's. A summary knows every lane, so no chunk
+/// waits. None from the first chunk whose entry B reads wrongly or whose depth goes past the bound.
+pub fn entries_in(sums: &[Summary]) -> Vec<Option<(RB, i8)>> {
     let start = rb_lane(RB::default()).expect("the start's lane");
-    each(acc.len(), order, |c| {
-        if c == 0 {
-            return Some((RB::default(), 0));
+    let mut out: Vec<Option<(usize, i8)>> = Vec::with_capacity(sums.len());
+    let mut w = 0;
+    while w < sums.len() {
+        let first = if w == 0 { Some((start, 0)) } else { apply_strata(&sums[w - 1], out[w - 1]) };
+        out.push(first);
+        let top = (w + IN_FLIGHT).min(sums.len());
+        let mut agg = sums[w];
+        for s in &sums[w + 1..top] {
+            out.push(apply_strata(&agg, first));
+            then_block(&mut agg.exit, &mut agg.depth, s);
         }
-        let (d, ok) = acc[c - 1].depth[start].apply_sel(0);
-        let e = acc[c - 1].exit[start];
-        let ok = ok & (usize::from(e) != WRONG);
-        ok.then(|| (lane_rb(usize::from(e)), d))
-    })
+        w = top;
+    }
+    out.into_iter().map(|e| e.map(|(l, d)| (lane_rb(l), d))).collect()
 }
 
 /// Where the walk enters a chunk: at its first loop top from the chunk's start on (`Entry::p`), and whether the text's
@@ -1022,7 +1026,7 @@ fn strata_of(src: &[u8], blocks: usize) -> Option<Vec<(RB, i8)>> {
     let blocks = blocks.max(1);
     let k = n.div_ceil(blocks).max(1);
     let sums: Vec<_> = (0..k).map(|c| summary_superposed(src, c * blocks, (c + 1) * blocks)).collect();
-    entries_in(&sums, &|k| (0..k).collect()).into_iter().collect()
+    entries_in(&sums).into_iter().collect()
 }
 
 
@@ -2145,7 +2149,7 @@ pub fn lex_middle_to(src: &[u8], blocks: usize, order: Order<'_>, stop: Stage, c
     if stop == Stage::StrataSummaries {
         return Ok(Middle::Stopped(sums.len()));
     }
-    let strata = entries_in(&sums, order);
+    let strata = entries_in(&sums);
     if stop == Stage::StrataScan {
         return Ok(Middle::Stopped(strata.iter().flatten().count()));
     }
@@ -2263,7 +2267,7 @@ pub fn entries_are_the_folds(src: &[u8], blocks: usize, order: Order<'_>) -> Opt
     let n = src.len().div_ceil(64);
     let k = n.div_ceil(blocks.max(1)).max(1);
     let sums = each(k, order, |c| BlockMap::of_lanes(&summary(src, c * blocks.max(1), (c + 1) * blocks.max(1))));
-    let es = entries_in(&sums, order);
+    let es = entries_in(&sums);
     for (c, (e, f)) in es.iter().zip(&fold).enumerate() {
         let from = c * blocks.max(1);
         if *e != Some((f.rb, f.depth)) {

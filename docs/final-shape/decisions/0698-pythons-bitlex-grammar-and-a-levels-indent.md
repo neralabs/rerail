@@ -1320,3 +1320,43 @@ statements and blocks end.
       | The look-back and the records | 14029M, 13699M | 5210M, 5365M |
       | All of `lex_middle` | 56347M, 56272M | 44158M, 44137M |
       | All of `lex_middle`, cycles | 12049M, 12460M | 9316M, 9488M |
+125. **The strata's pass 3 by look-back; its Hillis–Steele scan removed** (as built: `middle::entries_in`,
+    `apply_strata`; `compose` removed).
+    - **Counted first** (at item 124's commit, as item 113's table: 10 passes, 16 blocks a chunk, the M1 Max at load
+      10 to 14, two runs each; a pass's cycles are its stage's less the stage before; a byte of the corpus's 14.3 MB):
+
+      | Pass | Cycles | Cycles a byte |
+      |---|---|---|
+      | Strata's summaries (pass 1) | 3019M | 21.1 |
+      | Strata's scan (pass 3) | 904M | 6.3 |
+      | The walk's inputs (with the masks made) | 693M | 4.8 |
+      | The walk's summaries (pass 1) | 3247M | 22.7 |
+      | The walk's look-back (pass 3) | 226M | 1.6 |
+      | Each chunk lexed (pass 2) | 1203M | 8.4 |
+      | From the middle, all | 9292M | 65.0 |
+      | The serial lexer | 1166M | 8.2 |
+
+      In a profile of the whole `lex_middle` (Time Profiler, the same host), `entries_in` had 2301 of 24636
+      samples, 1063 of them in `memmove`.
+    - **Why:** the design page gives the entries by the core's look-back, and item 118 gave the walk's pass 3 that
+      form. The strata's pass 3 was still Hillis and Steele's scan: log2 of the chunks rounds, each composing every
+      chunk's summary into a new vector of them (each a lane's exit and depth for every one of the 144 lanes).
+    - **As built:** the chunks go in waves of `IN_FLIGHT`, as the walk's. A wave's first chunk's entry is its
+      predecessor's summary applied to that one's entry (`apply_strata`). Each chunk after it applies the wave's
+      summaries before it, composed in place (`then_block`), to the first's entry: one composition a chunk, and one
+      summary copied a wave. A summary knows every lane, so no chunk waits. A lane B reads wrongly, or a depth past
+      the bound, gives none from that chunk on, as the scan did. The pass takes no order: a wave's composition runs
+      from its first chunk, as the walk's.
+    - **As tested:** the 30 tests pass on AArch64 and x86-64 (`entries_are_the_folds` compares each chunk's entry
+      with the chunks lexed one after another). On the corpus, in the build with the tests' asserts, `lex_middle`'s
+      check gives the serial lexer's records in 1644 of 1644 files, 0 wrong, at 1, 2, 3 and 16 blocks a chunk
+      (`lex_chunked`: 1641 and 3 read by A, as before).
+    - **As measured** (10 passes, the M1 Max at load 6 to 8, both builds there, two runs each; the strata's scan as
+      stage 2 less stage 1):
+
+      | Chunk size (blocks) | Instructions before | After | Cycles before | After |
+      |---|---|---|---|---|
+      | 16 | 4380M, 4382M | 619M, 627M | 891M, 884M | 91M, 90M |
+      | 1 | 128838M, 128938M | 9992M, 10027M | 27062M, 26949M | 1621M, 1726M |
+
+      At 16 blocks a chunk the pass is 0.6 cycles a byte, from 6.3, and from the middle all passes about 59.
