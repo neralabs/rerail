@@ -5,7 +5,7 @@
 import type { ChildProcess } from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,14 +13,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 /**
  * What a Git asked for the declared submodules of `folder` (`config --file .gitmodules`, then `ls-files`) does: on the
- * caller's thread (`onThread`), answer, or run past its limit as `spawnSync` ends a Git that runs past Rerail's (at
- * 200 ms); off the thread (`offThread`), answer, run past a limit of 200 ms (`pastLimit`), end as a Git that cannot load
+ * caller's thread (`onThread`), answer, answer as a Git whose `.gitmodules` names only its first submodule
+ * (`firstOnly`), or run past its limit as `spawnSync` ends a Git that runs past Rerail's (at 200 ms); off the thread (`offThread`), answer, run past a limit of 200 ms (`pastLimit`), end as a Git that cannot load
  * its libraries ends (`cannotStart`, exit 127), fail as a read that throws when no Git is found (`fails`), or stay until
  * Rerail's own limit or a stop ends it (`held`). Each Git started on the thread is counted (`blocking`), and each ask
  * off it at its first question (`asks`); every process started for an ask is kept until it has exited (`children`), and
  * `heldStarted` settles with the first one `held` starts.
  */
-type Asked = "answers" | "pastLimit" | "cannotStart" | "fails" | "held";
+type Asked = "answers" | "firstOnly" | "pastLimit" | "cannotStart" | "fails" | "held";
 const git = vi.hoisted(() => {
   const asked = {
     folder: "", onThread: "answers" as Asked, offThread: "answers" as Asked, blocking: 0, asks: 0,
@@ -50,7 +50,9 @@ vi.mock("../../../../src/engine/child-process.js", async () => {
     if (!git.reading(parameters[1])) return original.spawnSync(...parameters);
     git.blocking += 1;
     if (git.onThread === "pastLimit") return original.spawnSync(process.execPath, ["-e", STAYS], { encoding: "utf8", timeout: 200 });
-    return original.spawnSync(...parameters);
+    const answer = original.spawnSync(...parameters);
+    // Each answer up to its first entry: the first `.gitmodules` path, then that path's gitlink.
+    return git.onThread === "firstOnly" ? { ...answer, stdout: `${String(answer.stdout).split("\0")[0]}\0` } : answer;
   }) as typeof original.spawnSync;
   return { ...original, spawn, spawnSync };
 });
@@ -226,20 +228,36 @@ describe("a checkout's declared submodules while Git runs past its time limit re
     await submodulesAskedAgain(alpha);
   });
 
-  it.each([
-    ["runs past its limit", "pastLimit"],
-    ["answers", "answers"],
-  ] as const)("keeps the answer a listing's Git gave while a placement's learning ran when the learning's Git %s", async (_, offThread) => {
+  it("keeps the answer a listing's Git gave while a placement's learning ran when the learning's Git runs past its limit", async () => {
     const { alpha, sub } = await checkoutWithSubmodule();
-    Object.assign(git, { onThread: "answers", offThread });
+    Object.assign(git, { onThread: "answers", offThread: "pastLimit" });
     const learning = learnDeclaredSubmodules(alpha);
     // The listing's Git answers on the thread first: the learning's 200 ms limit is a timer this thread runs only after it.
     const owners = new CheckoutOwners();
     expect(owners.declaredSubmodules(alpha)).toEqual([sub]);
-    // A learning gives each path relative to the checkout.
-    expect(await learning).toEqual(offThread === "answers" ? ["sub"] : []);
+    expect(await learning).toEqual([]);
 
     expect(owners.declaredSubmodules(alpha)).toEqual([sub]);
+    expect([git.blocking, git.asks]).toEqual([2, 1]);
+  });
+
+  it("keeps the answer of a placement's learning whose Git answered over the one a listing's Git gave while it ran", async () => {
+    const { alpha, sub } = await checkoutWithSubmodule();
+    // A second submodule, which the listing's Git on the thread does not name: the two Gits answer different paths.
+    const sub2 = join(alpha, "sub2");
+    mkdirSync(sub2);
+    gitIn(sub2, "init", "--quiet");
+    appendFileSync(join(alpha, ".gitmodules"), "[submodule \"sub2\"]\n\tpath = sub2\n\turl = ./sub2\n");
+    gitIn(alpha, "update-index", "--add", "--cacheinfo", `160000,${gitIn(sub, "rev-parse", "HEAD").trim()},sub2`);
+    Object.assign(git, { onThread: "firstOnly", offThread: "answers" });
+    const learning = learnDeclaredSubmodules(alpha);
+    // The listing's Git answers on the thread before this thread reads the learning's answer.
+    const owners = new CheckoutOwners();
+    expect(owners.declaredSubmodules(alpha)).toEqual([sub]);
+    // A learning gives each path relative to the checkout.
+    expect(await learning).toEqual(["sub", "sub2"]);
+
+    expect(owners.declaredSubmodules(alpha)).toEqual([sub, sub2]);
     expect([git.blocking, git.asks]).toEqual([2, 1]);
   });
 
