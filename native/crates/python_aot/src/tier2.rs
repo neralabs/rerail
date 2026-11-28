@@ -3490,7 +3490,7 @@ impl<L: Layout> P<'_, L> {
 
     #[inline]
     fn h_m_stmt(&self) -> bool {
-        (!self.nx_0(self.i, self.n) && ((self.pat_m_stmt_0(self.i, self.n))))
+        (!self.nx_1(self.i, self.n) && (self.nx_0(self.i, self.n)))
     }
 
     /// Mark `m_stmt` taken: it and the marks before it passed at this token.
@@ -3617,8 +3617,18 @@ impl<L: Layout> P<'_, L> {
         return false;
     }
 
-    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens)]
-    fn pat_m_stmt_0(&self, j: usize, prev: usize) -> bool {
+    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens, unused_labels)]
+    fn nx_1(&self, j: usize, prev: usize) -> bool {
+        return self.word_at(j) == w::MATCH_84 && self.nx_2(j + 1, j);
+    }
+
+    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens, unused_labels)]
+    fn nx_2(&self, j: usize, prev: usize) -> bool {
+        return self.word_at(j) == w::COLON_41;
+    }
+
+    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens, unused_labels)]
+    fn nx_0(&self, j: usize, prev: usize) -> bool {
         let mut j = j;
         if self.word_at(j) != w::MATCH_84 {
             return false;
@@ -3627,10 +3637,7 @@ impl<L: Layout> P<'_, L> {
         let mut depth = [0u32; 1];
         loop {
             if depth.iter().all(|&d| d == 0) {
-                'r1: {
-                    if self.word_at(j) != w::COLON_41 {
-                        break 'r1;
-                    }
+                if self.nx_2(j, prev) {
                     return true;
                 }
             }
@@ -3648,16 +3655,6 @@ impl<L: Layout> P<'_, L> {
             j += 1;
         }
         return false;
-    }
-
-    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens, unused_labels)]
-    fn nx_0(&self, j: usize, prev: usize) -> bool {
-        let mut j = j;
-        if self.word_at(j) != w::MATCH_84 {
-            return false;
-        }
-        j += 1;
-        return self.word_at(j) == w::COLON_41;
     }
 
     /// Past the token, to the next grammar token's record.

@@ -925,6 +925,16 @@ them.
    tier 2: 249.0 KB (252.9); Python's, rr's and JSON's as they were. The kotlin-parser library's tests pass (98, 13
    ignored); the product builds compile.
 
+77. **A mark's runs are one tree, its `tokens` run with its `before`s and its definitions together, as the lean
+   parser's `as_split` reads `as`, `as?` and the type after them once** (the same message). A mark's `tokens` run
+   was a function of its own (`pat_as_split_0`), beside the tree of its `before`s (`nx_6`), each definition its own
+   pair: the type walk `a.b.C<T>` written five times for `as_split` and `is_split`. Now a `tokens` run with no token
+   before it to test is a root of its definition's tree, and the definitions that are runs alone (no other test, no
+   `unless`) one tree, by the token before their first: `h_as_split` is `self.nx_10(self.i, self.n)`, `as` then the
+   type or `?` and the type, the walk one function both marks call. Kotlin's 13 `pat_*` (29); tier 2 238.1 KB
+   (249.0); Python's 123.2 (its `m_stmt` run a tree's root); rr's and JSON's as they were. The kotlin-parser
+   library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

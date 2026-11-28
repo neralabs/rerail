@@ -3694,6 +3694,11 @@ impl<'a> G<'a> {
                 any.then_some(a)
             }));
             let mut holds = Vec::new();
+            // The runs of the definitions that are runs alone (no other test), by the token before their first: one
+            // tree each, in `holds` where the first of them is, as the lean parser's `as_split` reads `as` and `as?`
+            // and the type after them once.
+            let mut pool: Vec<(&str, Vec<&[Vec<TokenElem>]>)> = Vec::new();
+            let mut pool_at: Option<usize> = None;
             // The words the token must be for any definition to hold: a guard before the mark's cache (`held`).
             let mut firsts: Option<Vec<String>> = Some(Vec::new());
             for (d, (_, def)) in defs.iter().enumerate() {
@@ -3715,7 +3720,12 @@ impl<'a> G<'a> {
                 // A token mark's run and its `after`: one of the mark's patterns, its other
                 // `before`s the rest (decision 0633).
                 let mut main = None;
-                if let Some((before, seq)) = def.tokens {
+                // A run with no token before it to test: a root of the tree its `before`s are.
+                let mut main_seq: Option<&[Vec<TokenElem>]> = None;
+                if let Some((before, seq)) = def.tokens.filter(|(b, _)| b.is_empty()) {
+                    let _ = before;
+                    main_seq = Some(&seq[..]);
+                } else if let Some((before, seq)) = def.tokens {
                     let pat = format!("pat_{n}_{d}");
                     self.run(seq, &pat, &mut fns)?;
                     let mut m = vec![format!("self.{pat}(self.i, {})", Self::run_prev(seq))];
@@ -3747,8 +3757,12 @@ impl<'a> G<'a> {
                 // elements (`runs`): a prefix they share tested once, as the lean parser's `as_split` reads the
                 // names and angles once and then tells the cases apart.
                 let (mut yes, mut no) = (Vec::new(), Vec::new());
+                let alone = c.is_empty() && main.is_none() && def.next.iter().all(|(u, _)| !*u);
                 for unless in [false, true] {
                     let mut by_prev: Vec<(&str, Vec<&[Vec<TokenElem>]>)> = Vec::new();
+                    if !unless && let Some(seq) = main_seq {
+                        by_prev.push((Self::run_prev(seq), vec![seq]));
+                    }
                     for (u, seq) in def.next {
                         if *u != unless {
                             continue;
@@ -3758,6 +3772,19 @@ impl<'a> G<'a> {
                             Some(g) => g.1.push(seq.as_slice()),
                             None => by_prev.push((p, vec![seq.as_slice()])),
                         }
+                    }
+                    if alone && !unless {
+                        for (p, seqs) in by_prev {
+                            match pool.iter_mut().find(|g| g.0 == p) {
+                                Some(g) => g.1.extend(seqs),
+                                None => pool.push((p, seqs)),
+                            }
+                        }
+                        if pool_at.is_none() {
+                            pool_at = Some(holds.len());
+                            holds.push(String::new());
+                        }
+                        continue;
                     }
                     for (p, seqs) in by_prev {
                         let f = self.runs(&seqs, &mut trie);
@@ -3774,7 +3801,13 @@ impl<'a> G<'a> {
                 if !yes.is_empty() {
                     c.push(format!("({})", yes.join(" || ")));
                 }
-                holds.push(format!("({})", c.join(" && ")));
+                if !alone {
+                    holds.push(format!("({})", c.join(" && ")));
+                }
+            }
+            if let Some(at) = pool_at {
+                let calls: Vec<String> = pool.iter().map(|(p, seqs)| format!("self.{}(self.i, {p})", self.runs(seqs, &mut trie))).collect();
+                holds[at] = if holds.len() == 1 { calls.join(" || ") } else { format!("({})", calls.join(" || ")) };
             }
             guards.insert(n.clone(), firsts.clone());
             // A test of the tokens alone (no state the rules set): `open_mark` asks it afresh, not through the cache.
