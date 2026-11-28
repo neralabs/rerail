@@ -480,6 +480,17 @@ impl<'a, L: Layout> P<'a, L> {
         self.recs[j].code
     }
 
+    /// Mark `order` where the rule takes it: it must hold (`holds`); it and the marks before it passed at this
+    /// token.
+    fn mark(&mut self, holds: fn(&mut Self) -> bool, order: u32) -> R {
+        if !holds(self) {
+            return self.refuse();
+        }
+        self.marked = true;
+        self.taken |= u64::MAX >> (63 - order);
+        Ok(())
+    }
+
     /// Whether mark `order` holds at the token (`h`), found once a token, as the lean parser
     /// keeps its `asi`.
     #[inline(always)]
@@ -941,7 +952,7 @@ impl<L: Layout> P<'_, L> {
             }
             _ => {
                 self.open(k::MATCH_STATEMENT);
-                self.mark_m_stmt()?;
+                self.mark(Self::m_m_stmt, 10)?;
                 self.p(w::MATCH_84)?;
                 self.r_expression()?;
                 self.slot_made(1);
@@ -3443,19 +3454,7 @@ impl<L: Layout> P<'_, L> {
     /// Mark `newline` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_newline(&mut self) -> bool {
-        self.taken >> 0 & 1 == 0 && self.held(0, Self::h_newline)
-    }
-
-    #[inline]
-    fn h_newline(&self) -> bool {
-        ((if self.i < self.n { self.bit_at(self.i, 0) } else { true }))
-    }
-
-    /// Mark `newline` taken: it and the marks before it passed at this token.
-    fn take_newline(&mut self) -> R {
-        self.settle(0);
-        self.taken |= 0x1;
-        Ok(())
+        self.taken >> 0 & 1 == 0 && self.held(0, |me| ((if me.i < me.n { me.bit_at(me.i, 0) } else { true })))
     }
 
     /// Mark `newline` where the rule takes it: it must hold.
@@ -3464,44 +3463,21 @@ impl<L: Layout> P<'_, L> {
             return self.refuse();
         }
         self.marked = true;
-        self.take_newline()
+        self.settle(0);
+        self.taken |= 0x1;
+        Ok(())
     }
 
     /// Mark `dedent` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_dedent(&mut self) -> bool {
-        self.taken >> 2 & 1 == 0 && self.held(2, Self::h_dedent) && self.column() < self.indent
-    }
-
-    #[inline]
-    fn h_dedent(&self) -> bool {
-        ((if self.i < self.n { self.bit_at(self.i, 2) } else { true }))
+        self.taken >> 2 & 1 == 0 && self.held(2, |me| ((if me.i < me.n { me.bit_at(me.i, 2) } else { true }))) && self.column() < self.indent
     }
 
     /// Mark `m_stmt` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_m_stmt(&mut self) -> bool {
-        matches!(self.word(), w::MATCH_84) && self.taken >> 10 & 1 == 0 && self.held(10, Self::h_m_stmt)
-    }
-
-    #[inline]
-    fn h_m_stmt(&self) -> bool {
-        (!self.nx_1(self.i, self.n) && (self.nx_0(self.i, self.n)))
-    }
-
-    /// Mark `m_stmt` taken: it and the marks before it passed at this token.
-    fn take_m_stmt(&mut self) -> R {
-        self.taken |= 0x7ff;
-        Ok(())
-    }
-
-    /// Mark `m_stmt` where the rule takes it: it must hold.
-    fn mark_m_stmt(&mut self) -> R {
-        if !self.m_m_stmt() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_m_stmt()
+        matches!(self.word(), w::MATCH_84) && self.taken >> 10 & 1 == 0 && self.held(10, |me| (!me.nx_1(me.i, me.n) && (me.nx_0(me.i, me.n))))
     }
 
     fn pat_w_paren_0(&self, j: usize, prev: usize) -> bool {

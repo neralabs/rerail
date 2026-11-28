@@ -2529,6 +2529,37 @@ impl<'a> G<'a> {
         Ok(pre + &code)
     }
 
+    /// A run `(C)*` that nothing it takes follows (`disjoint`), at `ind`: a scan to where it stops, its depths counted
+    /// (a closer whose depth is 0 is one the run takes, where what follows does not start: `fail`), then its `ending`
+    /// asked of its last token (`prev`, kept where `track`) and every depth 0, else `fail`.
+    fn scanned_run(&self, choices: &[TokenElem], nests: &[::bitlex::syntax::Nest], ending: &[TokenElem], track: bool, ind: &str, fail: &str) -> Result<String, String> {
+        let mut g = String::new();
+        let step = if track { format!("{ind}    prev = j;\n") } else { String::new() };
+        let c = self.elem(choices, "j")?;
+        if nests.is_empty() {
+            let _ = writeln!(g, "{ind}while j < self.n && {c} {{\n{step}{ind}    j += 1;\n{ind}}}");
+        } else {
+            let inside: Vec<String> = nests.iter().enumerate().filter(|(_, n)| n.whole).map(|(d, _)| format!("depth[{d}] > 0")).collect();
+            let c = if inside.is_empty() { c } else { format!("({} || {c})", inside.join(" || ")) };
+            let _ = writeln!(g, "{ind}let mut depth = [0u32; {}];\n{ind}while j < self.n && {c} {{", nests.len());
+            for (d, nn) in nests.iter().enumerate() {
+                let _ = writeln!(g, "{ind}    if {} {{\n{ind}        depth[{d}] += 1;\n{ind}    }} else if {} {{\n{ind}        if depth[{d}] == 0 {{\n{ind}            {fail};\n{ind}        }}\n{ind}        depth[{d}] -= 1;\n{ind}    }}", moves::bare(&self.elem(&nn.open, "j")?), moves::bare(&self.elem(&nn.close, "j")?));
+            }
+            let _ = writeln!(g, "{step}{ind}    j += 1;\n{ind}}}");
+        }
+        let all = match nests.len() {
+            0 => String::new(),
+            1 => "depth[0] == 0".to_owned(),
+            _ => "depth.iter().all(|&d| d == 0)".to_owned(),
+        };
+        let end = if ending.is_empty() { String::new() } else { format!("prev < self.n && {}", self.elem(ending, "prev")?) };
+        let ok = [all, end].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" && ");
+        if !ok.is_empty() {
+            let _ = writeln!(g, "{ind}if !({ok}) {{\n{ind}    {fail};\n{ind}}}");
+        }
+        Ok(g)
+    }
+
     fn trie_code(&self, seqs: &[&[Vec<TokenElem>]], ind: &str, fail: &str, labels: &mut usize, trie: &mut Trie) -> Result<String, String> {
         // A run done: the node holds.
         if seqs.iter().any(|q| q.is_empty()) {
@@ -2561,28 +2592,8 @@ impl<'a> G<'a> {
             if let [TokenElem::Many(choices, nests, ending)] = e.as_slice()
                 && rests.iter().all(|r| r.first().is_some_and(|f| disjoint(choices, f)))
             {
-                // With depths, the run stops where every depth is 0 at a token it does not take; a closer whose depth
-                // is 0 is one it takes, where what follows does not start, so the run fails there.
                 let track = !ending.is_empty() || reads_prev(&rests);
-                let step = if track { format!("{gind}    prev = j;\n") } else { String::new() };
-                let c = self.elem(choices, "j")?;
-                if nests.is_empty() {
-                    let _ = writeln!(g, "{gind}while j < self.n && {c} {{\n{step}{gind}    j += 1;\n{gind}}}");
-                } else {
-                    let inside: Vec<String> = nests.iter().enumerate().filter(|(_, n)| n.whole).map(|(d, _)| format!("depth[{d}] > 0")).collect();
-                    let c = if inside.is_empty() { c } else { format!("({} || {c})", inside.join(" || ")) };
-                    let _ = writeln!(g, "{gind}let mut depth = [0u32; {}];\n{gind}while j < self.n && {c} {{", nests.len());
-                    for (d, nn) in nests.iter().enumerate() {
-                        let _ = writeln!(g, "{gind}    if {} {{\n{gind}        depth[{d}] += 1;\n{gind}    }} else if {} {{\n{gind}        if depth[{d}] == 0 {{\n{gind}            {gfail};\n{gind}        }}\n{gind}        depth[{d}] -= 1;\n{gind}    }}", moves::bare(&self.elem(&nn.open, "j")?), moves::bare(&self.elem(&nn.close, "j")?));
-                    }
-                    let _ = writeln!(g, "{step}{gind}    j += 1;\n{gind}}}");
-                }
-                let all = if nests.is_empty() { String::new() } else { "depth.iter().all(|&d| d == 0)".to_owned() };
-                let end = if ending.is_empty() { String::new() } else { format!("prev < self.n && {}", self.elem(ending, "prev")?) };
-                let ok = [all, end].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" && ");
-                if !ok.is_empty() {
-                    let _ = writeln!(g, "{gind}if !({ok}) {{\n{gind}    {gfail};\n{gind}}}");
-                }
+                g.push_str(&self.scanned_run(choices, nests, ending, track, &gind, &gfail)?);
                 match Self::shared_rest(&rests, trie) {
                     Some(f) if gfail == "return false" => {
                         let _ = writeln!(g, "{gind}return self.{f}(j, prev);");
@@ -2779,6 +2790,14 @@ impl<'a> G<'a> {
         }
         for (k, e) in seq.iter().enumerate() {
             let rest = &seq[k + 1..];
+            // A run that nothing it takes follows: a scan to its end, then the rest (`scanned_run`).
+            if let [TokenElem::Many(choices, nests, ending)] = e.as_slice()
+                && rest.first().is_some_and(|f| disjoint(choices, f))
+            {
+                let track = !ending.is_empty() || reads_prev(k + 1);
+                b.push_str(&self.scanned_run(choices, nests, ending, track, ind, fail)?);
+                continue;
+            }
             if let [TokenElem::Many(choices, nests, ending)] = e.as_slice() {
                 let deeper = format!("{ind}    ");
                 let inner = format!("{deeper}    ");
@@ -5957,7 +5976,93 @@ pub fn tier2(x: &Input<'_>) -> Result<String, String> {
     }
     let g = G::new(x);
     let out = g.source()?;
-    Ok(hoisted_allows(&g.kind_helpers(out)))
+    Ok(hoisted_allows(&marks_folded(&g.kind_helpers(out))))
+}
+
+/// The span of function `name`'s item in `code`: from its doc comment and attributes to the blank line after it, and
+/// its body's lines (between its braces).
+fn item_of(code: &str, name: &str) -> Option<(usize, usize, String)> {
+    let head = format!("\n    fn {name}(");
+    let at = code.find(&head)? + 1;
+    let open = at + code[at..].find("{\n")? + 2;
+    let close = open + code[open..].find("\n    }\n")?;
+    let mut end = close + "\n    }\n".len();
+    if code[end..].starts_with('\n') {
+        end += 1;
+    }
+    let mut start = at;
+    while let Some(p) = code[..start - 1].rfind('\n') {
+        let line = &code[p + 1..start - 1];
+        if line.starts_with("    ///") || line.starts_with("    #[") {
+            start = p + 1;
+        } else {
+            break;
+        }
+    }
+    Some((start, end, code[open..close].to_owned()))
+}
+
+/// `code` with its marks' plumbing folded, as the lean parser goes on past a decision with no function of its own: a
+/// mark whose taking only passes it and the marks before it (`take_M`: `self.taken |= ` every bit up to its order)
+/// taken by one function of every mark's, `self.mark(Self::m_M, order)`; another's taking written in its `mark_M`;
+/// and a mark's test (`h_M`) that only its `m_M` asks, written there, the closure `held` caches.
+pub(crate) fn marks_folded(code: &str) -> String {
+    let mut out = code.to_owned();
+    let names: Vec<String> = out.match_indices("\n    fn take_").map(|(k, _)| out[k + 13..].split('(').next().unwrap_or_default().to_owned()).collect();
+    let (mut plain, mut marked) = (false, false);
+    for n in names {
+        let (Some((ts, te, take)), Some((_, _, mark))) = (item_of(&out, &format!("take_{n}")), item_of(&out, &format!("mark_{n}"))) else { continue };
+        if out.matches(&format!("self.take_{n}()")).count() != 1 || !mark.ends_with(&format!("        self.take_{n}()")) {
+            continue;
+        }
+        let head = format!("        if !self.m_{n}() {{\n            return self.refuse();\n        }}\n");
+        let standard = mark == format!("{head}        self.take_{n}()") || mark == format!("{head}        self.marked = true;\n        self.take_{n}()");
+        let mask = take.strip_prefix("        self.taken |= ").and_then(|r| r.strip_suffix(";\n        Ok(())")).and_then(|h| u64::from_str_radix(h.trim_start_matches("0x"), 16).ok());
+        match mask {
+            Some(m) if standard && m != 0 && m & (m + 1) == 0 => {
+                marked |= mark.contains("self.marked = true;");
+                out.replace_range(ts..te, "");
+                let (ms, me, _) = item_of(&out, &format!("mark_{n}")).expect("its mark");
+                out.replace_range(ms..me, "");
+                out = out.replace(&format!("self.mark_{n}()"), &format!("self.mark(Self::m_{n}, {})", m.count_ones() - 1));
+                plain = true;
+            }
+            _ => {
+                out.replace_range(ts..te, "");
+                out = out.replace(&format!("        self.take_{n}()\n    }}\n"), &format!("{take}\n    }}\n"));
+            }
+        }
+    }
+    if plain && let Some(at) = out.find("    /// Whether mark `order` holds at the token") {
+        let set = if marked { "        self.marked = true;\n" } else { "" };
+        out.insert_str(at, &format!("    /// Mark `order` where the rule takes it: it must hold (`holds`); it and the marks before it passed at this\n    /// token.\n    fn mark(&mut self, holds: fn(&mut Self) -> bool, order: u32) -> R {{\n        if !holds(self) {{\n            return self.refuse();\n        }}\n{set}        self.taken |= u64::MAX >> (63 - order);\n        Ok(())\n    }}\n\n"));
+    }
+    let tests: Vec<String> = out.match_indices("\n    fn h_").map(|(k, _)| out[k + 10..].split('(').next().unwrap_or_default().to_owned()).collect();
+    for n in tests {
+        let call = format!("Self::h_{n})");
+        let Some((_, _, body)) = item_of(&out, &format!("h_{n}")) else { continue };
+        if out.matches(&call).count() != 1 || body.contains('\n') || body.contains("me.") {
+            continue;
+        }
+        // A test that is one call of the token's look-ahead: that call where the test is asked afresh too.
+        let direct = format!("self.h_{n}()");
+        if out.contains(&direct) {
+            let one = body.trim();
+            let simple = one.strip_prefix("self.").and_then(|r| r.strip_suffix("(self.i, self.n)")).is_some_and(|f| f.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            if !simple {
+                continue;
+            }
+            out = out.replace(&direct, one);
+        }
+        let Some((hs, he, _)) = item_of(&out, &format!("h_{n}")) else { continue };
+        let test = body.trim().replace("self.", "me.");
+        if test.contains("self") {
+            continue;
+        }
+        out.replace_range(hs..he, "");
+        out = out.replace(&call, &format!("|me| {test})"));
+    }
+    out
 }
 
 /// `code` with its items' `#[allow(…)]` of the lints a generated function may raise (a local it writes and never

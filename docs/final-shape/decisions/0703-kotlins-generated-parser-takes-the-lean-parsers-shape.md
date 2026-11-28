@@ -1051,6 +1051,17 @@ them.
    kotlin-parser library's tests pass (98, 13 ignored), each against the lean parser's trees; Python's (32) and
    rr's (62); the product builds compile. Kotlin's tier 2: 218.9 KB (221.9).
 
+92. **A mark is taken by one function of every mark's, as the lean parser goes on past what it decided** (the user:
+   "do all of these", of the mark plumbing, the peeks' loops, `word_in` and the semicolon questions). Each mark had
+   four functions: `m_M` (whether it holds, cached), `h_M` (its test), `take_M` and `mark_M`. A mark whose taking only
+   passes it and the marks before it is now `self.mark(Self::m_M, order)`, one `mark` for all; another's taking is
+   written in its `mark_M`; a test only its `m_M` asks is the closure `held` caches, and one that is a single call of
+   a look-ahead is that call where `open_mark` asks it afresh (`marks_folded`, the file's last pass but the lints').
+   Kotlin's 81 such functions are 27: 20 `m_M`, 5 `mark_M` and 2 `h_M`.
+93. **The peeks' runs are scans where nothing they take follows them** (`run_block`, the `pat_K` functions), as the
+   marks' tree's (step 90): one `scanned_run` writes both. The kotlin-parser library's tests pass (98, 13 ignored),
+   Python's (32) and rr's (62); the product builds compile. Kotlin's tier 2: 213.3 KB (218.9).
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

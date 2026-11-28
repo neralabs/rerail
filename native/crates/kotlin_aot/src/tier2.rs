@@ -777,6 +777,17 @@ impl<'a, L: Layout> P<'a, L> {
         if j == self.i && self.k < self.sub.len() { self.sub[self.k].2 } else { self.recs[j].code }
     }
 
+    /// Mark `order` where the rule takes it: it must hold (`holds`); it and the marks before it passed at this
+    /// token.
+    fn mark(&mut self, holds: fn(&mut Self) -> bool, order: u32) -> R {
+        if !holds(self) {
+            return self.refuse();
+        }
+        self.marked = true;
+        self.taken |= u64::MAX >> (63 - order);
+        Ok(())
+    }
+
     /// Whether mark `order` holds at the token (`h`), found once a token, as the lean parser
     /// keeps its `asi`.
     #[inline(always)]
@@ -1526,7 +1537,7 @@ impl<L: Layout> P<'_, L> {
                 self.close()?;
             }
         } else if self.m_lab_loop() {
-            self.mark_lab_loop()?;
+            self.mark(Self::m_lab_loop, 12)?;
             self.label()?;
             match self.word() {
                 w::FOR_24 => {
@@ -1543,7 +1554,7 @@ impl<L: Layout> P<'_, L> {
             self.declaration()?;
         } else if self.m_named() {
             self.open(k::ASSIGNMENT);
-            self.mark_named()?;
+            self.mark(Self::m_named, 52)?;
             self.open(k::DIRECTLY_ASSIGNABLE_EXPRESSION);
             self.name()?;
             self.close()?;
@@ -1702,7 +1713,7 @@ impl<L: Layout> P<'_, L> {
             self.retag(k::CLASS_DECLARATION);
             self.class_rest()?;
         } else if self.m_acc() {
-            self.mark_acc()?;
+            self.mark(Self::m_acc, 56)?;
             if self.word() == w::GET_107 {
                 self.retag(k::GETTER);
                 self.getter_rest()?;
@@ -1800,7 +1811,7 @@ impl<L: Layout> P<'_, L> {
         self.ask_semi(true)?;
         if self.m_by_lf() || !(self.at_semi_or_semi_close() || self.word() == w::EQ_36) && (self.word() == w::BY_73) {
             if self.m_by_lf() {
-                self.mark_by_lf()?;
+                self.mark(Self::m_by_lf, 1)?;
             }
             self.open(k::PROPERTY_DELEGATE);
             self.p(w::BY_73)?;
@@ -1927,7 +1938,7 @@ impl<L: Layout> P<'_, L> {
         self.asks = 0x8;
         self.open(k::ENUM_CLASS_BODY);
         if self.m_enum_k() {
-            self.mark_enum_k()?;
+            self.mark(Self::m_enum_k, 35)?;
             self.p_stored(w::LBRACE_69, k::LBRACE)?;
             self.p_stored(w::SEMI_32, k::SEMI)?;
             self.ask_semi(false)?;
@@ -1975,7 +1986,7 @@ impl<L: Layout> P<'_, L> {
                 }
                 self.p_stored(w::RBRACE_30, k::RBRACE)?;
             } else if self.m_enum_k() {
-                self.mark_enum_k()?;
+                self.mark(Self::m_enum_k, 35)?;
                 if self.word() == w::COMMA_27 {
                     self.bump_as(k::COMMA)?;
                     self.ask_semi(false)?;
@@ -2226,7 +2237,7 @@ impl<L: Layout> P<'_, L> {
         if self.m_by_lf() || !(self.at_semi_or_semi_close() || self.m_enum_k()) && (self.word() == w::BY_73) {
             self.wrap(k::EXPLICIT_DELEGATION, 0)?;
             if self.m_by_lf() {
-                self.mark_by_lf()?;
+                self.mark(Self::m_by_lf, 1)?;
             }
             self.p(w::BY_73)?;
             let flags = self.flags;
@@ -2247,7 +2258,7 @@ impl<L: Layout> P<'_, L> {
             self.bump_as(k::SUSPEND)?;
             self.r_type()?;
         } else if self.m_fn_recv() {
-            self.mark_fn_recv()?;
+            self.mark(Self::m_fn_recv, 55)?;
             self.recv_function_type()?;
         } else if self.word() == w::LPAREN_61 {
             self.parenthesized_type()?;
@@ -2469,10 +2480,10 @@ impl<L: Layout> P<'_, L> {
     fn type_parameters(&mut self) -> R {
         self.open(k::TYPE_PARAMETERS);
         if self.m_generic() {
-            self.mark_generic()?;
+            self.mark(Self::m_generic, 41)?;
         }
         if self.m_gen_nav() {
-            self.mark_gen_nav()?;
+            self.mark(Self::m_gen_nav, 42)?;
         }
         self.list(Self::type_parameter)?;
         self.close()?;
@@ -2688,7 +2699,7 @@ impl<L: Layout> P<'_, L> {
         }
         self.ask_semi(true)?;
         if self.m_ann_lf() {
-            self.mark_ann_lf()?;
+            self.mark(Self::m_ann_lf, 3)?;
         }
         self.close()?;
         self.depth -= 1;
@@ -2715,11 +2726,11 @@ impl<L: Layout> P<'_, L> {
         if self.past_lparen(self.i).is_some_and(|e| self.word_at(e) == w::MINUS_GT_38) {
             self.function_type()?;
         } else if self.m_paren_amp() {
-            self.mark_paren_amp()?;
+            self.mark(Self::m_paren_amp, 44)?;
             self.parenthesized_user_type()?;
             self.not_null()?;
         } else if self.m_fn_recv() {
-            self.mark_fn_recv()?;
+            self.mark(Self::m_fn_recv, 55)?;
             self.recv_function_type()?;
         } else if self.word() == w::LPAREN_61 {
             self.parenthesized_type()?;
@@ -2870,7 +2881,7 @@ impl<L: Layout> P<'_, L> {
 
     /// `receiver`.
     fn receiver(&mut self) -> R {
-        self.mark_recv()?;
+        self.mark(Self::m_recv, 57)?;
         self.open(k::RECEIVER_TYPE);
         self.recv_type()?;
         if self.pat_nq_0(self.i, self.n) {
@@ -2940,10 +2951,10 @@ impl<L: Layout> P<'_, L> {
     fn type_arguments(&mut self) -> R {
         self.open(k::TYPE_ARGUMENTS);
         if self.m_generic() {
-            self.mark_generic()?;
+            self.mark(Self::m_generic, 41)?;
         }
         if self.m_gen_nav() {
-            self.mark_gen_nav()?;
+            self.mark(Self::m_gen_nav, 42)?;
         }
         self.list(Self::type_projection)?;
         self.close()?;
@@ -3019,7 +3030,7 @@ impl<L: Layout> P<'_, L> {
         if self.past_lparen(self.i).is_some_and(|e| self.word_at(e) == w::MINUS_GT_38) || self.m_paren_amp() || self.word() == w::SUSPEND_97 && (self.ahead_7() || self.word_at(self.i + 1) == w::LPAREN_61) {
             self.r_type()?;
         } else if self.m_named() {
-            self.mark_named()?;
+            self.mark(Self::m_named, 52)?;
             self.parameter()?;
         } else if self.m_fn_recv() || matches!(self.word(), w::LPAREN_61 | w::AT_70 | w::FILE_74 | w::SEALED_81..=w::ENUM_123) || self.ahead_10() {
             self.r_type()?;
@@ -3042,11 +3053,11 @@ impl<L: Layout> P<'_, L> {
     /// `gen_op`.
     fn gen_op(&mut self) -> R {
         if self.m_generic() {
-            self.mark_generic()?;
+            self.mark(Self::m_generic, 41)?;
             self.wrap(k::CALL_EXPRESSION, 0)?;
             self.generic_suffix()?;
         } else if self.m_gen_nav() {
-            self.mark_gen_nav()?;
+            self.mark(Self::m_gen_nav, 42)?;
             self.wrap(k::NAVIGATION_EXPRESSION, 0)?;
             self.generic_nav()?;
         } else {
@@ -3124,11 +3135,11 @@ impl<L: Layout> P<'_, L> {
         if self.past_lparen(self.i).is_some_and(|e| self.word_at(e) == w::MINUS_GT_38) {
             self.function_type()?;
         } else if self.m_paren_amp() {
-            self.mark_paren_amp()?;
+            self.mark(Self::m_paren_amp, 44)?;
             self.parenthesized_user_type()?;
             self.not_null()?;
         } else if self.m_fn_recv() {
-            self.mark_fn_recv()?;
+            self.mark(Self::m_fn_recv, 55)?;
             self.recv_function_type()?;
         } else if self.word() == w::LPAREN_61 {
             self.parenthesized_type()?;
@@ -3293,7 +3304,7 @@ impl<L: Layout> P<'_, L> {
         } else if self.word() == w::GT_40 {
             self.bump_as(k::GT)?;
             if self.m_as_open() {
-                self.mark_as_open()?;
+                self.mark(Self::m_as_open, 5)?;
                 self.split_operand()?;
             } else {
                 self.cmp_operand()?;
@@ -3498,15 +3509,15 @@ impl<L: Layout> P<'_, L> {
     fn prefix_expression(&mut self) -> R {
         self.open(k::PREFIX_EXPRESSION);
         if self.m_label_at() {
-            self.mark_label_at()?;
+            self.mark(Self::m_label_at, 11)?;
             self.label()?;
             self.r_expression()?;
         } else if self.m_lab_lam() {
-            self.mark_lab_lam()?;
+            self.mark(Self::m_lab_lam, 13)?;
             self.label()?;
             self.r_expression()?;
         } else if self.m_ann_expr() {
-            self.mark_ann_expr()?;
+            self.mark(Self::m_ann_expr, 28)?;
             self.annotation()?;
             self.r_expression()?;
         } else {
@@ -3569,7 +3580,7 @@ impl<L: Layout> P<'_, L> {
     fn annotated_lambda(&mut self) -> R {
         self.open(k::ANNOTATED_LAMBDA);
         if self.m_lab_lam() {
-            self.mark_lab_lam()?;
+            self.mark(Self::m_lab_lam, 13)?;
             self.label()?;
         }
         self.lambda_literal()?;
@@ -3699,7 +3710,7 @@ impl<L: Layout> P<'_, L> {
         if self.starts_unary_tight() || self.ahead_14() || self.ahead_18() {
             self.r_expression()?;
         } else if self.m_named() {
-            self.mark_named()?;
+            self.mark(Self::m_named, 52)?;
             self.name()?;
             self.p_stored(w::EQ_36, k::EQ)?;
             self.r_expression()?;
@@ -3912,7 +3923,7 @@ impl<L: Layout> P<'_, L> {
         self.retag(k::CALL_SUFFIX);
         self.type_arguments()?;
         if self.m_as_open() {
-            self.mark_as_open()?;
+            self.mark(Self::m_as_open, 5)?;
         }
         if self.flags & FLAG_NO_LAMBDA == 0 && self.m_lab_lam() || self.word() == w::LBRACE_69 && self.flags & FLAG_NO_LAMBDA == 0 {
             self.annotated_lambda()?;
@@ -4297,7 +4308,7 @@ impl<L: Layout> P<'_, L> {
         if self.starts_unary_tight() || self.ahead_14() || self.ahead_18() {
             self.r_expression()?;
         } else if self.m_named() {
-            self.mark_named()?;
+            self.mark(Self::m_named, 52)?;
             self.neg_test()?;
         } else if self.word() == w::IN_4 {
             self.open(k::RANGE_TEST);
@@ -4629,21 +4640,7 @@ impl<L: Layout> P<'_, L> {
     /// Mark `head_ctor` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_head_ctor(&mut self) -> bool {
-        self.taken >> 0 & 1 == 0 && self.held(0, Self::h_head_ctor)
-    }
-
-    #[inline]
-    fn h_head_ctor(&mut self) -> bool {
-        (self.bit_at(self.i, 0) && (self.nx_0(self.i, self.n)))
-    }
-
-    /// Mark `head_ctor` taken: it and the marks before it passed at this token.
-    fn take_head_ctor(&mut self) -> R {
-        if self.refuses_taken_head_ctor() {
-            return self.refuse();
-        }
-        self.taken |= 0x1;
-        Ok(())
+        self.taken >> 0 & 1 == 0 && self.held(0, |me| (me.bit_at(me.i, 0) && (me.nx_0(me.i, me.n))))
     }
 
     /// Mark `head_ctor` where the rule takes it: it must hold.
@@ -4652,80 +4649,29 @@ impl<L: Layout> P<'_, L> {
             return self.refuse();
         }
         self.marked = true;
-        self.take_head_ctor()
+        if self.refuses_taken_head_ctor() {
+            return self.refuse();
+        }
+        self.taken |= 0x1;
+        Ok(())
     }
 
     /// Mark `by_lf` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_by_lf(&mut self) -> bool {
-        self.taken >> 1 & 1 == 0 && self.held(1, Self::h_by_lf)
-    }
-
-    #[inline]
-    fn h_by_lf(&mut self) -> bool {
-        (self.bit_at(self.i, 1) && (self.nx_1(self.i, self.n)))
-    }
-
-    /// Mark `by_lf` taken: it and the marks before it passed at this token.
-    fn take_by_lf(&mut self) -> R {
-        self.taken |= 0x3;
-        Ok(())
-    }
-
-    /// Mark `by_lf` where the rule takes it: it must hold.
-    fn mark_by_lf(&mut self) -> R {
-        if !self.m_by_lf() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_by_lf()
+        self.taken >> 1 & 1 == 0 && self.held(1, |me| (me.bit_at(me.i, 1) && (me.nx_1(me.i, me.n))))
     }
 
     /// Mark `ann_lf` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_ann_lf(&mut self) -> bool {
-        self.taken >> 2 & 1 == 0 && self.held(2, Self::h_ann_lf)
-    }
-
-    #[inline]
-    fn h_ann_lf(&mut self) -> bool {
-        (self.bit_at(self.i, 2) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::SEMI_32 } && !self.nx_2(self.i, self.n))
-    }
-
-    /// Mark `ann_lf` taken: it and the marks before it passed at this token.
-    fn take_ann_lf(&mut self) -> R {
-        self.taken |= 0xf;
-        Ok(())
-    }
-
-    /// Mark `ann_lf` where the rule takes it: it must hold.
-    fn mark_ann_lf(&mut self) -> R {
-        if !self.m_ann_lf() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_ann_lf()
+        self.taken >> 2 & 1 == 0 && self.held(2, |me| (me.bit_at(me.i, 2) && { let p = me.prev_tok(me.i); p >= me.n || me.word_at(p) != w::SEMI_32 } && !me.nx_2(me.i, me.n)))
     }
 
     /// Mark `semi` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_semi(&mut self) -> bool {
-        self.taken >> 3 & 1 == 0 && self.held(3, Self::h_semi)
-    }
-
-    #[inline]
-    fn h_semi(&mut self) -> bool {
-        ((if self.i < self.n { self.bit_at(self.i, 3) } else { true }) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::SEMI_32 } && !self.nx_3(self.i, self.n))
-    }
-
-    /// Mark `semi` taken: it and the marks before it passed at this token.
-    fn take_semi(&mut self) -> R {
-        self.settle(3);
-        if self.drops_semi() {
-            self.drop_pending();
-        }
-        self.taken |= 0xf;
-        Ok(())
+        self.taken >> 3 & 1 == 0 && self.held(3, |me| ((if me.i < me.n { me.bit_at(me.i, 3) } else { true }) && { let p = me.prev_tok(me.i); p >= me.n || me.word_at(p) != w::SEMI_32 } && !me.nx_3(me.i, me.n)))
     }
 
     /// Mark `semi` where the rule takes it: it must hold.
@@ -4734,7 +4680,12 @@ impl<L: Layout> P<'_, L> {
             return self.refuse();
         }
         self.marked = true;
-        self.take_semi()
+        self.settle(3);
+        if self.drops_semi() {
+            self.drop_pending();
+        }
+        self.taken |= 0xf;
+        Ok(())
     }
 
     /// Mark `semi`'s questions, where a decision tests it (`end`: where the level may end at it).
@@ -4757,19 +4708,7 @@ impl<L: Layout> P<'_, L> {
     /// Mark `semi_close` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_semi_close(&mut self) -> bool {
-        self.taken >> 4 & 1 == 0 && self.held(4, Self::h_semi_close)
-    }
-
-    #[inline]
-    fn h_semi_close(&mut self) -> bool {
-        (self.bit_at(self.i, 4) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::SEMI_32 } && (self.nx_4(self.i, self.n)))
-    }
-
-    /// Mark `semi_close` taken: it and the marks before it passed at this token.
-    fn take_semi_close(&mut self) -> R {
-        self.settle(4);
-        self.taken |= 0x1f;
-        Ok(())
+        self.taken >> 4 & 1 == 0 && self.held(4, |me| (me.bit_at(me.i, 4) && { let p = me.prev_tok(me.i); p >= me.n || me.word_at(p) != w::SEMI_32 } && (me.nx_4(me.i, me.n))))
     }
 
     /// Mark `semi_close` where the rule takes it: it must hold.
@@ -4778,33 +4717,15 @@ impl<L: Layout> P<'_, L> {
             return self.refuse();
         }
         self.marked = true;
-        self.take_semi_close()
+        self.settle(4);
+        self.taken |= 0x1f;
+        Ok(())
     }
 
     /// Mark `as_open` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_as_open(&mut self) -> bool {
-        self.taken >> 5 & 1 == 0 && self.held(5, Self::h_as_open)
-    }
-
-    #[inline]
-    fn h_as_open(&mut self) -> bool {
-        (self.kept == self.i + 1)
-    }
-
-    /// Mark `as_open` taken: it and the marks before it passed at this token.
-    fn take_as_open(&mut self) -> R {
-        self.taken |= 0x3f;
-        Ok(())
-    }
-
-    /// Mark `as_open` where the rule takes it: it must hold.
-    fn mark_as_open(&mut self) -> R {
-        if !self.m_as_open() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_as_open()
+        self.taken >> 5 & 1 == 0 && self.held(5, |me| (me.kept == me.i + 1))
     }
 
     #[inline]
@@ -4823,89 +4744,22 @@ impl<L: Layout> P<'_, L> {
         (!self.nx_7(self.i, self.n) && (self.nx_6(self.i, self.n)))
     }
 
-    /// Mark `label_at` taken: it and the marks before it passed at this token.
-    fn take_label_at(&mut self) -> R {
-        self.taken |= 0xfff;
-        Ok(())
-    }
-
-    /// Mark `label_at` where the rule takes it: it must hold.
-    fn mark_label_at(&mut self) -> R {
-        if !self.m_label_at() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_label_at()
-    }
-
     /// Mark `lab_loop` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_lab_loop(&mut self) -> bool {
-        self.taken >> 12 & 1 == 0 && self.held(12, Self::h_lab_loop)
-    }
-
-    #[inline]
-    fn h_lab_loop(&mut self) -> bool {
-        self.nx_8(self.i, self.n)
-    }
-
-    /// Mark `lab_loop` taken: it and the marks before it passed at this token.
-    fn take_lab_loop(&mut self) -> R {
-        self.taken |= 0x1fff;
-        Ok(())
-    }
-
-    /// Mark `lab_loop` where the rule takes it: it must hold.
-    fn mark_lab_loop(&mut self) -> R {
-        if !self.m_lab_loop() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_lab_loop()
+        self.taken >> 12 & 1 == 0 && self.held(12, |me| me.nx_8(me.i, me.n))
     }
 
     /// Mark `lab_lam` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_lab_lam(&mut self) -> bool {
-        self.taken >> 13 & 1 == 0 && self.held(13, Self::h_lab_lam)
-    }
-
-    #[inline]
-    fn h_lab_lam(&mut self) -> bool {
-        self.nx_9(self.i, self.n)
-    }
-
-    /// Mark `lab_lam` taken: it and the marks before it passed at this token.
-    fn take_lab_lam(&mut self) -> R {
-        self.taken |= 0x3fff;
-        Ok(())
-    }
-
-    /// Mark `lab_lam` where the rule takes it: it must hold.
-    fn mark_lab_lam(&mut self) -> R {
-        if !self.m_lab_lam() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_lab_lam()
+        self.taken >> 13 & 1 == 0 && self.held(13, |me| me.nx_9(me.i, me.n))
     }
 
     /// Mark `as_split` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_as_split(&mut self) -> bool {
-        matches!(self.word(), w::AS_1) && self.taken >> 16 & 1 == 0 && self.held(16, Self::h_as_split)
-    }
-
-    #[inline]
-    fn h_as_split(&mut self) -> bool {
-        self.nx_10(self.i, self.n)
-    }
-
-    /// Mark `as_split` taken: it and the marks before it passed at this token.
-    fn take_as_split(&mut self) -> R {
-        self.kept = self.keep_at;
-        self.taken |= 0x1ffff;
-        Ok(())
+        matches!(self.word(), w::AS_1) && self.taken >> 16 & 1 == 0 && self.held(16, |me| me.nx_10(me.i, me.n))
     }
 
     /// Mark `as_split` where the rule takes it: it must hold.
@@ -4914,25 +4768,15 @@ impl<L: Layout> P<'_, L> {
             return self.refuse();
         }
         self.marked = true;
-        self.take_as_split()
+        self.kept = self.keep_at;
+        self.taken |= 0x1ffff;
+        Ok(())
     }
 
     /// Mark `is_split` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_is_split(&mut self) -> bool {
-        matches!(self.word(), w::BANG_68 | w::IS_2) && self.taken >> 17 & 1 == 0 && self.held(17, Self::h_is_split)
-    }
-
-    #[inline]
-    fn h_is_split(&mut self) -> bool {
-        self.nx_11(self.i, self.n)
-    }
-
-    /// Mark `is_split` taken: it and the marks before it passed at this token.
-    fn take_is_split(&mut self) -> R {
-        self.kept = self.keep_at;
-        self.taken |= 0x3ffff;
-        Ok(())
+        matches!(self.word(), w::BANG_68 | w::IS_2) && self.taken >> 17 & 1 == 0 && self.held(17, |me| me.nx_11(me.i, me.n))
     }
 
     /// Mark `is_split` where the rule takes it: it must hold.
@@ -4941,241 +4785,63 @@ impl<L: Layout> P<'_, L> {
             return self.refuse();
         }
         self.marked = true;
-        self.take_is_split()
+        self.kept = self.keep_at;
+        self.taken |= 0x3ffff;
+        Ok(())
     }
 
     /// Mark `ann_expr` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_ann_expr(&mut self) -> bool {
-        matches!(self.word(), w::AT_70) && self.taken >> 28 & 1 == 0 && self.held(28, Self::h_ann_expr)
-    }
-
-    #[inline]
-    fn h_ann_expr(&mut self) -> bool {
-        (!self.nx_13(self.i, self.n) && (self.nx_12(self.i, self.n)))
-    }
-
-    /// Mark `ann_expr` taken: it and the marks before it passed at this token.
-    fn take_ann_expr(&mut self) -> R {
-        self.taken |= 0x1fffffff;
-        Ok(())
-    }
-
-    /// Mark `ann_expr` where the rule takes it: it must hold.
-    fn mark_ann_expr(&mut self) -> R {
-        if !self.m_ann_expr() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_ann_expr()
+        matches!(self.word(), w::AT_70) && self.taken >> 28 & 1 == 0 && self.held(28, |me| (!me.nx_13(me.i, me.n) && (me.nx_12(me.i, me.n))))
     }
 
     /// Mark `enum_k` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_enum_k(&mut self) -> bool {
-        matches!(self.word(), w::COMMA_27 | w::LBRACE_69 | w::SEMI_32) && self.taken >> 35 & 1 == 0 && self.held(35, Self::h_enum_k)
-    }
-
-    #[inline]
-    fn h_enum_k(&mut self) -> bool {
-        self.nx_14(self.i, self.n)
-    }
-
-    /// Mark `enum_k` taken: it and the marks before it passed at this token.
-    fn take_enum_k(&mut self) -> R {
-        self.taken |= 0xfffffffff;
-        Ok(())
-    }
-
-    /// Mark `enum_k` where the rule takes it: it must hold.
-    fn mark_enum_k(&mut self) -> R {
-        if !self.m_enum_k() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_enum_k()
+        matches!(self.word(), w::COMMA_27 | w::LBRACE_69 | w::SEMI_32) && self.taken >> 35 & 1 == 0 && self.held(35, |me| me.nx_14(me.i, me.n))
     }
 
     /// Mark `generic` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_generic(&mut self) -> bool {
-        matches!(self.word(), w::LT_39) && self.taken >> 41 & 1 == 0 && self.held(41, Self::h_generic)
-    }
-
-    #[inline]
-    fn h_generic(&mut self) -> bool {
-        self.nx_15(self.i, self.n)
-    }
-
-    /// Mark `generic` taken: it and the marks before it passed at this token.
-    fn take_generic(&mut self) -> R {
-        self.taken |= 0x3ffffffffff;
-        Ok(())
-    }
-
-    /// Mark `generic` where the rule takes it: it must hold.
-    fn mark_generic(&mut self) -> R {
-        if !self.m_generic() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_generic()
+        matches!(self.word(), w::LT_39) && self.taken >> 41 & 1 == 0 && self.held(41, |me| me.nx_15(me.i, me.n))
     }
 
     /// Mark `gen_nav` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_gen_nav(&mut self) -> bool {
-        matches!(self.word(), w::LT_39) && self.taken >> 42 & 1 == 0 && self.held(42, Self::h_gen_nav)
-    }
-
-    #[inline]
-    fn h_gen_nav(&mut self) -> bool {
-        self.nx_16(self.i, self.n)
-    }
-
-    /// Mark `gen_nav` taken: it and the marks before it passed at this token.
-    fn take_gen_nav(&mut self) -> R {
-        self.taken |= 0x7ffffffffff;
-        Ok(())
-    }
-
-    /// Mark `gen_nav` where the rule takes it: it must hold.
-    fn mark_gen_nav(&mut self) -> R {
-        if !self.m_gen_nav() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_gen_nav()
+        matches!(self.word(), w::LT_39) && self.taken >> 42 & 1 == 0 && self.held(42, |me| me.nx_16(me.i, me.n))
     }
 
     /// Mark `paren_amp` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_paren_amp(&mut self) -> bool {
-        matches!(self.word(), w::LPAREN_61) && self.taken >> 44 & 1 == 0 && self.held(44, Self::h_paren_amp)
-    }
-
-    #[inline]
-    fn h_paren_amp(&mut self) -> bool {
-        self.nx_17(self.i, self.n)
-    }
-
-    /// Mark `paren_amp` taken: it and the marks before it passed at this token.
-    fn take_paren_amp(&mut self) -> R {
-        self.taken |= 0x1fffffffffff;
-        Ok(())
-    }
-
-    /// Mark `paren_amp` where the rule takes it: it must hold.
-    fn mark_paren_amp(&mut self) -> R {
-        if !self.m_paren_amp() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_paren_amp()
+        matches!(self.word(), w::LPAREN_61) && self.taken >> 44 & 1 == 0 && self.held(44, |me| me.nx_17(me.i, me.n))
     }
 
     /// Mark `named` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_named(&mut self) -> bool {
-        self.taken >> 52 & 1 == 0 && self.held(52, Self::h_named)
-    }
-
-    #[inline]
-    fn h_named(&mut self) -> bool {
-        self.nx_18(self.i, self.n)
-    }
-
-    /// Mark `named` taken: it and the marks before it passed at this token.
-    fn take_named(&mut self) -> R {
-        self.taken |= 0x1fffffffffffff;
-        Ok(())
-    }
-
-    /// Mark `named` where the rule takes it: it must hold.
-    fn mark_named(&mut self) -> R {
-        if !self.m_named() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_named()
+        self.taken >> 52 & 1 == 0 && self.held(52, |me| me.nx_18(me.i, me.n))
     }
 
     /// Mark `fn_recv` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_fn_recv(&mut self) -> bool {
-        self.taken >> 55 & 1 == 0 && self.held(55, Self::h_fn_recv)
-    }
-
-    #[inline]
-    fn h_fn_recv(&mut self) -> bool {
-        (!self.nx_19(self.i, self.n) && ((self.pat_fn_recv_0(self.i, self.n) && { let p = self.prev_tok(self.i); p >= self.n || (p < self.n && !matches!(self.word_at(p), w::DOT_59 | w::LT_39 | w::GT_40)) })))
-    }
-
-    /// Mark `fn_recv` taken: it and the marks before it passed at this token.
-    fn take_fn_recv(&mut self) -> R {
-        self.taken |= 0xffffffffffffff;
-        Ok(())
-    }
-
-    /// Mark `fn_recv` where the rule takes it: it must hold.
-    fn mark_fn_recv(&mut self) -> R {
-        if !self.m_fn_recv() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_fn_recv()
+        self.taken >> 55 & 1 == 0 && self.held(55, |me| (!me.nx_19(me.i, me.n) && ((me.pat_fn_recv_0(me.i, me.n) && { let p = me.prev_tok(me.i); p >= me.n || (p < me.n && !matches!(me.word_at(p), w::DOT_59 | w::LT_39 | w::GT_40)) }))))
     }
 
     /// Mark `acc` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_acc(&mut self) -> bool {
-        matches!(self.word(), w::GET_107 | w::SET_108) && self.taken >> 56 & 1 == 0 && self.held(56, Self::h_acc)
-    }
-
-    #[inline]
-    fn h_acc(&mut self) -> bool {
-        self.nx_20(self.i, self.n)
-    }
-
-    /// Mark `acc` taken: it and the marks before it passed at this token.
-    fn take_acc(&mut self) -> R {
-        self.taken |= 0x1ffffffffffffff;
-        Ok(())
-    }
-
-    /// Mark `acc` where the rule takes it: it must hold.
-    fn mark_acc(&mut self) -> R {
-        if !self.m_acc() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_acc()
+        matches!(self.word(), w::GET_107 | w::SET_108) && self.taken >> 56 & 1 == 0 && self.held(56, |me| me.nx_20(me.i, me.n))
     }
 
     /// Mark `recv` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_recv(&mut self) -> bool {
-        self.taken >> 57 & 1 == 0 && self.held(57, Self::h_recv)
-    }
-
-    #[inline]
-    fn h_recv(&mut self) -> bool {
-        (!self.nx_22(self.i, self.n) && (self.nx_21(self.i, self.n)))
-    }
-
-    /// Mark `recv` taken: it and the marks before it passed at this token.
-    fn take_recv(&mut self) -> R {
-        self.taken |= 0x3ffffffffffffff;
-        Ok(())
-    }
-
-    /// Mark `recv` where the rule takes it: it must hold.
-    fn mark_recv(&mut self) -> R {
-        if !self.m_recv() {
-            return self.refuse();
-        }
-        self.marked = true;
-        self.take_recv()
+        self.taken >> 57 & 1 == 0 && self.held(57, |me| (!me.nx_22(me.i, me.n) && (me.nx_21(me.i, me.n))))
     }
 
     fn refuses_taken_head_ctor_0(&self, here: usize) -> bool {
@@ -5392,29 +5058,24 @@ impl<L: Layout> P<'_, L> {
         }
         j += 1;
         let mut depth = [0u32; 1];
-        loop {
-            if depth.iter().all(|&d| d == 0) {
-                'r1: {
-                    if self.word_at(j) != w::IF_7 {
-                        break 'r1;
-                    }
-                    return true;
-                }
-            }
-            if j >= self.n || !(depth[0] > 0 || (j < self.n && !matches!(self.word_at(j), w::MINUS_GT_38 | w::IF_7 | w::SEMI_32))) {
-                break;
-            }
+        while j < self.n && (depth[0] > 0 || (j < self.n && !matches!(self.word_at(j), w::MINUS_GT_38 | w::IF_7 | w::SEMI_32))) {
             if matches!(self.word_at(j), w::LPAREN_61 | w::LBRACK_62 | w::LBRACE_69) {
                 depth[0] += 1;
             } else if matches!(self.word_at(j), w::RPAREN_29..=w::RBRACK_31) {
                 if depth[0] == 0 {
-                    break;
+                    return false;
                 }
                 depth[0] -= 1;
             }
             j += 1;
         }
-        return false;
+        if !(depth[0] == 0) {
+            return false;
+        }
+        if self.word_at(j) != w::IF_7 {
+            return false;
+        }
+        return true;
     }
 
     /// Where the bracket that opens at token `j` closes: the token after its close; none where no bracket opens there
@@ -5587,7 +5248,7 @@ impl<L: Layout> P<'_, L> {
             prev = j;
             j += 1;
         }
-        if !(depth.iter().all(|&d| d == 0) && prev < self.n && (self.is_simple_identifier_at(prev) || self.kind_at(prev) == t::BACKTICK_NAME)) {
+        if !(depth[0] == 0 && prev < self.n && (self.is_simple_identifier_at(prev) || self.kind_at(prev) == t::BACKTICK_NAME)) {
             return false;
         }
         if self.word_at(j) == w::RPAREN_29 && self.nx_24(j + 1, j) {
@@ -5609,7 +5270,7 @@ impl<L: Layout> P<'_, L> {
             }
             j += 1;
         }
-        if !(depth.iter().all(|&d| d == 0)) {
+        if !(depth[0] == 0) {
             return false;
         }
         return self.nx_23(j, prev);
@@ -5951,7 +5612,7 @@ impl<L: Layout> P<'_, L> {
                 }
                 j += 1;
             }
-            if !(depth.iter().all(|&d| d == 0)) {
+            if !(depth[0] == 0) {
                 break 'b3;
             }
             if self.word_at(j) == w::CONSTRUCTOR_122 {
@@ -5972,7 +5633,7 @@ impl<L: Layout> P<'_, L> {
             prev = j;
             j += 1;
         }
-        if !(depth.iter().all(|&d| d == 0) && prev < self.n && matches!(self.word_at(prev), w::PUBLIC_88..=w::PROTECTED_91)) {
+        if !(depth[0] == 0 && prev < self.n && matches!(self.word_at(prev), w::PUBLIC_88..=w::PROTECTED_91)) {
             return false;
         }
         return self.nx_28(j, prev);
@@ -6055,9 +5716,9 @@ impl<L: Layout> P<'_, L> {
     /// A mark no rule takes holds at the token (a mark not hidden).
     fn open_mark(&mut self) -> bool {
         match self.word() {
-            w::LPAREN_61 => ((self.taken >> 44 & 1 == 0 && self.h_paren_amp())) || (((self.kind() == t::BACKTICK_NAME)) && ((self.taken >> 10 & 1 == 0 && self.h_bt_cref()))) || (((self.is_simple_identifier())) && ((self.taken >> 13 & 1 == 0 && self.h_lab_lam()) || (self.taken >> 12 & 1 == 0 && self.h_lab_loop()) || (self.taken >> 11 & 1 == 0 && self.h_label_at()))),
-            w::LT_39 => ((self.taken >> 42 & 1 == 0 && self.h_gen_nav())) || ((self.taken >> 41 & 1 == 0 && self.h_generic())) || (((self.kind() == t::BACKTICK_NAME)) && ((self.taken >> 10 & 1 == 0 && self.h_bt_cref()))) || (((self.is_simple_identifier())) && ((self.taken >> 13 & 1 == 0 && self.h_lab_lam()) || (self.taken >> 12 & 1 == 0 && self.h_lab_loop()) || (self.taken >> 11 & 1 == 0 && self.h_label_at()))),
-            _ => (((self.kind() == t::BACKTICK_NAME)) && ((self.taken >> 10 & 1 == 0 && self.h_bt_cref()))) || (((self.is_simple_identifier())) && ((self.taken >> 13 & 1 == 0 && self.h_lab_lam()) || (self.taken >> 12 & 1 == 0 && self.h_lab_loop()) || (self.taken >> 11 & 1 == 0 && self.h_label_at()))),
+            w::LPAREN_61 => ((self.taken >> 44 & 1 == 0 && self.nx_17(self.i, self.n))) || (((self.kind() == t::BACKTICK_NAME)) && ((self.taken >> 10 & 1 == 0 && self.h_bt_cref()))) || (((self.is_simple_identifier())) && ((self.taken >> 13 & 1 == 0 && self.nx_9(self.i, self.n)) || (self.taken >> 12 & 1 == 0 && self.nx_8(self.i, self.n)) || (self.taken >> 11 & 1 == 0 && self.h_label_at()))),
+            w::LT_39 => ((self.taken >> 42 & 1 == 0 && self.nx_16(self.i, self.n))) || ((self.taken >> 41 & 1 == 0 && self.nx_15(self.i, self.n))) || (((self.kind() == t::BACKTICK_NAME)) && ((self.taken >> 10 & 1 == 0 && self.h_bt_cref()))) || (((self.is_simple_identifier())) && ((self.taken >> 13 & 1 == 0 && self.nx_9(self.i, self.n)) || (self.taken >> 12 & 1 == 0 && self.nx_8(self.i, self.n)) || (self.taken >> 11 & 1 == 0 && self.h_label_at()))),
+            _ => (((self.kind() == t::BACKTICK_NAME)) && ((self.taken >> 10 & 1 == 0 && self.h_bt_cref()))) || (((self.is_simple_identifier())) && ((self.taken >> 13 & 1 == 0 && self.nx_9(self.i, self.n)) || (self.taken >> 12 & 1 == 0 && self.nx_8(self.i, self.n)) || (self.taken >> 11 & 1 == 0 && self.h_label_at()))),
         }
     }
 
