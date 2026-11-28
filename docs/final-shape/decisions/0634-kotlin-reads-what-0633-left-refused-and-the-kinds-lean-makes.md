@@ -1,7 +1,8 @@
 # 0634: Kotlin reads what 0633 left refused, and the node kinds the lean parser makes
 
-Status: decided (2026-11-23, on the standing order to make the Kotlin parser's Rust read as the lean
-parser's does). Follows 0633.
+Status: built, not a decision of the user. Claude wrote this record and chose its approach on 2026-11-23, working
+under the user's session goal "get the Rust code in phase 1 and phase 2 AS FUNCTIONALLY IDENTICAL AS POSSIBLE to the
+lean rust code" (a Stop hook). It extends 0633's token patterns, Claude's choice, not the user's. Follows 0633.
 
 ## Intro
 
@@ -22,7 +23,7 @@ A comparison of the node kinds the lean parser makes (`kinds.rs`) with the gramm
 three. They are kinds the lean parser writes and the grammar never did (`not_nullable_type`,
 `parenthesized_user_type`, `anonymous_function`, `guard_condition`).
 
-## The decision
+## What was built
 
 - **`kind "N"` in a token mark** names a token kind whose name is quoted (`kind '"'`, `kind "'"`). A
   quoted name alone is a word.
