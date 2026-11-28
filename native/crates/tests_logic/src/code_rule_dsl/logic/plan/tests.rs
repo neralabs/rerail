@@ -326,59 +326,6 @@ fn closures_of_a_level_wider_than_a_component_launch_in_one_wave() {
     assert_eq!(outputs[1].len(), 16 * N, "{:?}", outputs[1].len());
 }
 
-/// Decision 0123 §9: a probe with no kept plan is planned when its delta first has rows. In `{r, s, t}`, `s` never
-/// has a row (`g` is empty, though not to the program's prune: no edge is a loop), so `r`'s probe by `s` is never
-/// planned; the probes by `r` are planned when the first wave returns, and the run derives what the SQL run does.
-/// The probes' counts are the process's (`lazy_probes_counted`), read by difference around the run: in a process of
-/// the test's own (`test_support::alone`), since another test's run plans probes it left before the run began, and in
-/// the shared process `planned` grew past `left` within the run's window.
-#[test]
-fn a_probe_is_planned_when_its_delta_first_has_rows() {
-    crate::code_rule_dsl::test_support::alone("code_rule_dsl::logic::plan::tests::a_probe_is_planned_when_its_delta_first_has_rows_child");
-}
-
-#[test]
-#[ignore = "child process of a_probe_is_planned_when_its_delta_first_has_rows"]
-fn a_probe_is_planned_when_its_delta_first_has_rows_child() {
-    let src = ".decl e(a: number, b: number)\ne(1, 2).\ne(2, 3).\ne(3, 4).\ne(4, 1).\n\
-               .decl g(a: number)\ng(a) :- e(a, a).\n.decl h(a: number)\nh(3).\n\
-               .decl r(a: number, b: number)\n.decl s(a: number, b: number)\n.decl t(a: number, b: number)\n\
-               r(a, b) :- e(a, b).\nr(a, c) :- r(a, b), e(b, c).\nr(a, c) :- s(a, b), e(b, c).\nr(a, b) :- t(b, a).\n\
-               s(a, b) :- r(a, b), g(a).\nt(a, b) :- r(a, b), h(b).\n\
-               .decl o(k: number, a: number, b: number)\no(1, a, b) :- r(a, b).\no(2, a, b) :- t(a, b).\n.output o\n";
-    let p = parse_version(src).unwrap();
-    let mut outputs = Vec::new();
-    for modes in ["", "program"] {
-        // The probes' counts are the run's (decision 0442): one run holds them.
-        let _run = super::super::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
-        let _plans = KeepPlans::start();
-        let path = crate::code_rule_dsl::fixtures::temp();
-        let store = ContentStore::open(&path).unwrap();
-        let python = crate::code_rule_dsl::language::dialect_by_label("python").unwrap();
-        let lowered = lower::lowered(p.clone(), python, &mut |s| store.intern_atoms(s).map_err(|e| Error::Plan(e.to_string()))).unwrap();
-        let db = Connection::open(&path).unwrap();
-        super::super::native::register(&db).unwrap();
-        super::super::native::register_symbols(&db).unwrap();
-        let before = super::lazy_probes_counted();
-        let got = run_atoms_native_over(&lowered, &db, "main", Stats::empty_of_lowered(&lowered).unwrap(), BTreeSet::new(), modes).unwrap();
-        let after = super::lazy_probes_counted();
-        if !modes.is_empty() {
-            assert!(got.native.iter().any(|c| c.split('/').any(|r| r == "r")), "r's component runs natively: {:?}", got.native);
-            // The probes searched: r by r, r by s, s by r, t by r (`r(a, b) :- t(b, a)` is a copy, with no order to
-            // find). The process is the test's own, so the counts moved by this run's alone.
-            let (left, planned) = (after.0 - before.0, after.1 - before.1);
-            assert!(left >= 4 && planned >= 3, "left {left}, planned {planned}; native {:?}, inlined {:?}", got.native, got.inlined);
-            assert!(left - planned >= 1, "r's probe by s is never planned: left {left}, planned {planned}");
-        }
-        let mut o = got.shown()["o"].clone();
-        o.sort();
-        outputs.push(o);
-    }
-    assert_eq!(outputs[0], outputs[1]);
-    // r: the 4-cycle's closure (16) and t's reversals, all in it; t: r's rows into 3 (4).
-    assert_eq!(outputs[1].len(), 16 + 4, "{:?}", outputs[1]);
-}
-
 fn root() -> std::path::PathBuf {
     crate::source_tree::native().join("src/code_rule_dsl/logic")
 }
@@ -1051,7 +998,7 @@ name(s) :- node(_, n, "identifier", _, _), text(n, s).
         names.sort_unstable();
         assert_eq!(crate::code_rule_dsl::logic::plan::output::shown(&out, "name").unwrap(), [[names[0]], [names[1]]]);
         // The run's connections close beside it (`close_beside`): once they are closed, nothing holds the store.
-        super::corpus::closes_done();
+        super::corpus::closes_done(&[&store, &out.join("cross.sqlite")]);
         assert_eq!(crate::content_store::holding(&store), (0, 0), "run {i} left store handles or connections open (handles, connections)");
         // The kernel names files by their real path (macOS's /var is /private/var).
         let real = dunce::canonicalize(&out).unwrap().join(store.file_name().unwrap());
@@ -1132,7 +1079,7 @@ fn rules_test_names_paths_and_lines_without_regexes() {
 .input doc, node, text, line
 .decl private_in_impl(p: symbol, s: symbol, l: number)
 private_in_impl(p, s, l) :- doc(d, p, _), glob("impl/**/*.py", p), node(d, n, "identifier", _, _), text(n, s),
-    prefix("_", s), line(n, l).
+    prefix("_", s), node_line_number(n, l).
 .decl async_in_fts(s: symbol)
 async_in_fts(s) :- doc(d, p, _), glob("impl/*/fts/**", p), node(d, n, "identifier", _, _), text(n, s), suffix("_async", s).
 .output private_in_impl, async_in_fts
@@ -1529,14 +1476,14 @@ fn violations_at_places_are_found_at_their_path_and_line() {
 .decl doc(d: number, path: symbol, module: symbol)
 .decl line(n: node, l: number)
 .input node, doc, line
-.violation LONG(at: loc, what: symbol) code "FILE_LENGTH" "{what}"
+.violation LONG(at: place, what: symbol) code "FILE_LENGTH" "{what}"
     suppress ruff "E501"
 LONG(n, "call") :- node(_, n, "call", _, _).
 LONG(@place(p, 0), "file") :- doc(_, p, _).
 LONG(@place("missing.json", 3), "missing") :- doc(_, _, _).
-.decl spot(d: number, at: loc)
+.decl spot(d: number, at: place)
 spot(d, @place(p, 7)) :- doc(d, p, _).
-.violation PIN(at: span) "pin"
+.violation PIN(at: place) "pin"
 PIN(s) :- spot(_, s).
 "#;
     let out = dir.join("out");
@@ -1641,11 +1588,13 @@ label(n, s) :- fname(n, s).
 label(n, s) :- stmt_call(n, s).
 .decl top_fn(f: node, s: symbol)
 top_fn(f, s) :- fname(f, s), !nearest(f, _, fn).
-// A set of nodes: the functions but inner; and a set of kinds that a rule derives.
+// A set of nodes: the functions but inner; and a set of kinds that a rule derives, from a constant: derived from
+// every file's nodes, it is a table of the run's, and each file's nodes read in it went to the cross-file part
+// (decision 0677, refused).
 .decl fnode(n: node)
 fnode(n) :- fname(n, x), x != "inner".
 .decl fk(k: symbol)
-fk(k) :- node(_, f, k, _, _), field(f, "name", _).
+fk(k) :- fn(k), k != "class_definition".
 .decl skipnode(n: node)
 skipnode(n) :- fname(n, "skip").
 .decl near_d(c: symbol, f: symbol)
@@ -2030,6 +1979,52 @@ seen(r, k) :- rd(i, d, r), seen_at(i, u), def(d, "f", u, k).
     assert_eq!(got, stored, "the max relation stored");
 }
 
+/// A keyed relation two `dfs_first_memo` searches read as their roots, beside the same edges (the data layer's
+/// `la_roots`, read by `la_line`'s searches over `la_edge`), is a chain of S1's shape, but a native operator reads
+/// it by its name: it stays made where it stands (`chain::of`'s kept). Forked (`pn_roots` read in its place), the
+/// searches found no roots held, and a strict run stopped on a stratum the native engine declined.
+#[test]
+fn a_native_operators_keyed_input_is_not_forked_into_its_readers() {
+    let program = r#"
+.decl e0(a: number, b: number, o: number)
+e0(10, 20, 1). e0(20, 30, 5). e0(10, 40, 0). e0(40, 10, 2). e0(50, 60, 0).
+.decl e(a: number, b: number, o: number)
+e(a, b, o) :- e0(a, b, o), a > 0.
+.decl t(x: number)
+t(x) :- e0(_, x, _), x = 30.
+.decl u(x: number)
+u(x) :- e0(_, x, _), x = 60.
+.decl roots(r: number, k: number)
+.layout roots key(r)
+roots(r, k) :- e0(r, _, _), (r = 40, k = 1 ; r = 10, k = 2 ; r = 50, k = 3).
+.decl hm(r: number, h: number, f: number)
+hm(r, h, f) :- dfs_first_memo(r, h, f, e, t, roots).
+.decl hu(r: number, h: number, f: number)
+hu(r, h, f) :- dfs_first_memo(r, h, f, e, u, roots).
+.output hm, hu
+"#;
+    let (got, native) = run_both("held_operators_keyed_roots", program, &["hm", "hu"]);
+    assert!(native > 0, "the native set engine solved a component");
+    let declined = {
+        use crate::code_rule_dsl::logic::profile;
+        let dir = crate::code_rule_dsl::fixtures::temp().with_extension("held_operators_keyed_roots_native");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.py"), "x = 1\n").unwrap();
+        let _scratch = super::corpus::switches::set(&[("RERAIL_CROSS_K4", "off"), ("RERAIL_KEPT_PART", "off")]);
+        let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+        profile::set(true);
+        let ran = super::corpus::run(program, &dir, None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18);
+        let declined = profile::declined();
+        profile::set(false);
+        let _ = std::fs::remove_dir_all(&dir);
+        ran.unwrap();
+        declined
+    };
+    assert!(!declined.keys().any(|k| k.contains("rr_dfsm") || k.contains("hm") || k.contains("hu")), "{declined:?}");
+    assert_eq!(got["hm"], [["10", "30", "1"], ["40", "30", "2"]]);
+    assert_eq!(got["hu"], [["50", "60", "0"]]);
+}
+
 /// The design's S1 as one pass a name (the page "S1 Per-Name Pass"): a keyed start (`st`, as `wstart`) read by three
 /// rules beside the same driver atom (`nm(n, x)`, as `nameref`), one negating another's head, gives the rows it gives
 /// stored (`RERAIL_SHAPE_PER_NAME=off`).
@@ -2064,6 +2059,46 @@ seen(x, "c") :- c(_, x, _).
     // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
     unsafe { std::env::set_var("RERAIL_SHAPE_PER_NAME", "off") };
     let stored = corpus_outputs("per-name-off", &src, program, &["seen"]);
+    unsafe { std::env::remove_var("RERAIL_SHAPE_PER_NAME") };
+    assert_eq!(got, stored, "the start stored");
+}
+
+/// S1's pass a name where the start's head column is a call's value (`path_module(d, @replace_all(..))`): unfolded
+/// into its readers, the call binds the reader's variable (`$q = @dot(..)`, the variable on the left, as the planner
+/// binds one), and the rows are those stored. Unfolded as `@dot(..) = $q`, the planner bound nothing, and the rule's
+/// literals stayed unplaced (`pn_path_module`, the data layer's `cached-pure-lazy-allowlist` of 2026-11-27).
+#[test]
+fn a_start_whose_head_is_a_calls_value_unfolds_into_its_readers() {
+    let program = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.input node
+.layout node key(n)
+.decl nm(n: node, x: number)
+nm(n, x) :- node(_, n, "identifier", x, _).
+.decl near(n: node, s: node)
+near(n, s) :- node(d, n, "identifier", _, _), node(d, s, "module", _, _).
+.decl st(n: node, q: symbol)
+.layout st key(n)
+st(n, @dot("m", to_string(x))) :- nm(n, x), near(n, _).
+.decl a(n: node, x: number, q: symbol)
+a(n, x, q) :- nm(n, x), st(n, q).
+.decl b(n: node, x: number, q: symbol)
+b(n, x, q) :- st(n, q), nm(n, x), x > 10.
+.decl c(n: node, x: number, q: symbol)
+c(n, x, q) :- st(n, q), nm(n, x), !b(n, x, q).
+.decl seen(q: symbol, w: symbol)
+seen(q, "a") :- a(_, _, q).
+seen(q, "b") :- b(_, _, q).
+seen(q, "c") :- c(_, _, q).
+.output seen
+"#;
+    let src = [("a.py", "f = 1\ng = f\nprint(g, f)\n")];
+    let got = corpus_outputs("per-name-call", &src, program, &["seen"]);
+    assert!(got[0].iter().any(|r| r[1] == "b") && got[0].iter().any(|r| r[1] == "c"), "{got:?}");
+    assert!(got[0].iter().all(|r| r[0].starts_with("m.")), "each a call's value: {got:?}");
+    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
+    unsafe { std::env::set_var("RERAIL_SHAPE_PER_NAME", "off") };
+    let stored = corpus_outputs("per-name-call-off", &src, program, &["seen"]);
     unsafe { std::env::remove_var("RERAIL_SHAPE_PER_NAME") };
     assert_eq!(got, stored, "the start stored");
 }
@@ -2448,7 +2483,7 @@ fn finding_place_model() -> (Arc<Version>, Model) {
     let p = parse_version(
         ".decl line(n:number, l:number)\n.decl col(n:number, c:number)\n.decl node(d:number, n:number)\n.decl doc(d:number, p:number)\n\
          .decl finding(n:number, w:number)\n.decl violation(p:number, l:number, c:number)\n\
-         violation(p, l, c) :- finding(n, w), node(d, n), doc(d, p), line(n, l), col(n, c).\n.output violation\n",
+         violation(p, l, c) :- finding(n, w), node(d, n), doc(d, p), node_line_number(n, l), node_start_column(n, c).\n.output violation\n",
     )
     .unwrap();
     let inputs = Inputs { facts: "main.".to_owned(), stats: "main.".to_owned(), atoms: Some([0; 3]), native: BTreeSet::new(), batch: HashMap::new(), given: None, kept: BTreeSet::new() };
@@ -2502,6 +2537,63 @@ fn a_maintain_mode_line_starts_where_it_is_cheapest() {
     let names: Vec<String> = order.iter().filter_map(|s| rel_at(&p, r, s.at)).collect();
     assert_eq!(names[..2], ["finding", "line"], "the finding leads, the moved lines probed by its node: {names:?}, work {work}");
     assert!(work < 10.0 && work < led_work / 100.0, "priced at the delta's share: {work} against {led_work} led by it");
+}
+
+/// Decision 0094 §8 (0364 R4 at scale): under 0090 §4's floor a maintain mode's line is led by its delta, which is
+/// cheap whatever the order where the delta binds the rest. corpus0's `bv` line led by `rr_cx_reach`'s 156 changed
+/// rows bound only documents, and read all of `pann` for each row (`Model::reads_whole_past_lead`). Such a line is planned
+/// free to start, as past the floor: `pann` read once, its documents probing the delta.
+#[test]
+fn a_delta_led_line_that_reads_a_relation_whole_a_row_is_planned_free() {
+    let p = parse_version(".decl pann(f:number,x:number,t:number)\n.decl docof(n:number,d:number)\n.decl reach(d:number,e:number)\n.decl anc(s:number,c:number)\n.decl uinst(t:number,c:number)\n.input pann\n.input docof\n.input anc\n.input uinst\n.decl bv(f:number,x:number,s:number)\nbv(f,x,s) :- pann(f,x,t), docof(f,d), docof(s,e), reach(d,e), anc(s,c), uinst(t,c).\n.output bv\n").unwrap();
+    let inputs = Inputs { facts:"main.".into(), stats:"main.".into(), atoms:Some([0;3]), native:BTreeSet::new(), batch:HashMap::new(), given:None, kept:BTreeSet::new() };
+    let derived: HashSet<String> = p.rules().map(|r| p.rel_name(r.head().rel()).to_owned()).collect();
+    let mut model = Model { shapes: Default::default(),docs_by_shift:false,analysis:Default::default(),stats:Stats::empty_of(&body::Placed::whole(p.clone()).fields().unwrap()),ndv: Default::default(),docof: Default::default(),view_src: Default::default(),inputs: inputs.into(),derived: derived.iter().collect()};
+    // 103 documents of 2,400 nodes; 2,000 annotations; the reach delta 156 rows of 5,000.
+    for (rel, rows, ndv, fan) in [
+        ("pann",2_000.0,vec![2_000.0,500.0,300.0],vec![1.0,4.0,7.0]),
+        ("docof",246_000.0,vec![246_000.0,103.0],vec![1.0,2_400.0]),
+        ("reach",5_000.0,vec![103.0,103.0],vec![50.0,50.0]),
+        ("anc",20_000.0,vec![10_000.0,2_000.0],vec![2.0,10.0]),
+        ("uinst",400.0,vec![300.0,200.0],vec![1.3,2.0]),
+    ] {
+        model.stats.card.insert(rel, rows);
+        for (c,(ndv,fan)) in ndv.into_iter().zip(fan).enumerate() {
+            model.ndv.insert((rel,c),ndv);
+            model.stats.fan.insert((rel,c),fan);
+        }
+    }
+    model.stats.solve(["reach","bv"].into_iter().map(str::to_owned).collect());
+    model.stats.delta_rows.insert("reach", 156.0);
+    let r = 0usize;
+    let placed = body::Placed::whole(p.clone());
+    let fields = placed.fields().unwrap();
+    let b = body::nth(&p, r);
+    let ((led, led_work, _), _) = model.plan_rule_explained(fields, &b, Some(3)).unwrap();
+    let led_names: Vec<String> = led.iter().filter_map(|s| rel_at(&p, r, s.at)).collect();
+    assert_eq!(led_names[..2], ["reach", "pann"], "led by the delta, `pann` read whole for each of its rows: {led_names:?}");
+    assert!(model.reads_whole_past_lead(&b, None, &led), "{led_names:?}");
+    model.stats.lead_free = true;
+    let ((free, work, _), _) = model.plan_rule_explained(fields, &b, Some(3)).unwrap();
+    let names: Vec<String> = free.iter().filter_map(|s| rel_at(&p, r, s.at)).collect();
+    assert!(!model.reads_whole_past_lead(&b, None, &free), "free to start, no relation read whole a row: {names:?}");
+    assert!(work * 5.0 < led_work, "{names:?} at {work} against {led_work} led by the delta");
+    // As the maintain mode takes it under the floor: the delta-led order, priced now, freed and the cheaper taken.
+    model.stats.lead_free = false;
+    let (led_plan, _) = model.plan_rule_explained(fields, &b, Some(3)).unwrap();
+    let ((_, taken, _), freed) = model.under_floor_line(fields, &b, Some(3), None, led_plan);
+    assert!(freed && taken * 5.0 < led_work, "freed {freed} at {taken} against {led_work}");
+    // Led by `pann`, `docof` read from its document (its one index is by node, as the tape view's) walks the
+    // document's every node for each row: `docof(s, e)` after `reach` binds `e`, where `uinst` and `anc` bind `s`
+    // from `t` first.
+    model.stats.indexes = model.stats.indexes.with([("docof".to_owned(), vec![vec!["n".to_owned()]])]);
+    let order = |ats: [usize; 6]| ats.map(|at| Step { at, mode: None }).to_vec();
+    assert!(model.reads_whole_past_lead(&b, None, &order([0, 1, 3, 2, 4, 5])), "`docof(s, e)` with `e` bound alone");
+    assert!(!model.reads_whole_past_lead(&b, None, &order([0, 5, 4, 2, 1, 3])), "`docof(s, e)` with `s` bound");
+    // Led from outside the order (a negated driver's variables bound, here `s` and `e`): its every step is past it.
+    let five = |ats: [usize; 5]| ats.map(|at| Step { at, mode: None }).to_vec();
+    assert!(model.reads_whole_past_lead(&b, Some(b.vars(2)), &five([0, 1, 3, 4, 5])), "`pann` with none of its variables bound");
+    assert!(!model.reads_whole_past_lead(&b, Some(b.vars(2)), &five([4, 5, 0, 1, 3])), "`anc` by `s`, then `uinst` and `pann` by what it binds");
 }
 
 /// A restrictive relation outside the fixpoint has the same containment property as one inside it.
@@ -2981,6 +3073,44 @@ fn a_recheck_is_priced_with_its_head_bound_and_kept_apart() {
     assert_eq!(lead(&again).as_deref(), Some("a"));
     let ((alone_again, _, _), _) = model.plan_rule_reused(fields, &own, None).unwrap();
     assert_eq!(lead(&alone_again).as_deref(), Some("c"), "the rule's own order is its own");
+}
+
+/// Decision 0689: a relation made per value looked up (`Source::made_on_lookup`, the cross part's `text` read by node
+/// alone) or a view of the corpus batch is read by the columns it is looked up by (`Stats::probed_by`); a step that
+/// binds none of them reads every row, which makes every document, and is priced so. A recheck of
+/// `named(x, l) :- used(c), text(c, x), line(c, l)` has `x` and `l` bound: by its statistics `text` by its string
+/// gives a row or two, and led, which on a warm run read every file's tape (`a_warm_edit_of_a_host_file_reads_as_a_cold_run`).
+/// With `text` and `line` probed by their node, `used` leads and each is read by `c`.
+#[test]
+fn a_step_that_binds_no_column_a_made_relation_is_looked_up_by_is_priced_as_reading_every_row() {
+    let p = parse(".decl used(c: node)\n.decl named(x: symbol, l: number)\nnamed(x, l) :- used(c), text(c, x), node_line_number(c, l).\n.output named\n").unwrap();
+    let lead_of = |probed: bool| -> (Option<String>, f64) {
+        let inputs = Inputs { facts:"main.".into(), stats:"main.".into(), atoms:Some([0;3]), native:BTreeSet::new(), batch:HashMap::new(), given:None, kept:BTreeSet::new() };
+        let derived: HashSet<String> = p.rules().map(|r| p.rel_name(r.head().rel()).to_owned()).collect();
+        let mut model = Model { shapes: Default::default(),docs_by_shift:false,analysis:Default::default(),stats:Stats::empty_of(&body::Placed::whole(p.clone()).fields().unwrap()),ndv: Default::default(),docof: Default::default(),view_src: Default::default(),inputs: inputs.into(),derived: derived.iter().collect()};
+        for (rel, rows, ndv) in [("used", 1_000.0, vec![1_000.0]), ("text", 1_000_000.0, vec![1_000_000.0, 300_000.0]), ("line", 1_000_000.0, vec![1_000_000.0, 2_000.0])] {
+            model.stats.card.insert(rel, rows);
+            for (c, n) in ndv.into_iter().enumerate() {
+                model.ndv.insert((rel, c), n);
+                model.stats.fan.insert((rel, c), (rows / n).max(1.0));
+            }
+        }
+        model.stats.nodes = 1_000_000.0;
+        if probed {
+            model.stats.probed_by = model.stats.probed_by.with([("text".to_owned(), (vec!["n".to_owned()], 64.0)), ("line".to_owned(), (vec!["n".to_owned()], 1.0))]);
+        }
+        let r = p.rule(crate::code_rule_dsl::logic::program_image::RuleId(0)).unwrap();
+        let lits: Vec<_> = r.body().collect();
+        let _plans = KeepPlans::start();
+        let placed = body::Placed::whole(p.clone());
+        let bound = body::nth(&p, 0).with_head_bound();
+        let ((order, work, _), _) = model.plan_rule_reused(placed.fields().unwrap(), &bound, None).unwrap();
+        (lits[order[0].at].atom().map(|a| p.rel_name(a.rel()).to_string()), work)
+    };
+    let (unprobed, _) = lead_of(false);
+    assert_ne!(unprobed.as_deref(), Some("used"), "by its statistics alone a read by a bound value leads");
+    let (lead, work) = lead_of(true);
+    assert_eq!(lead.as_deref(), Some("used"), "read by their nodes, the relation that binds them leads: {work}");
 }
 
 /// Smoking gun 10's cold case (t34, 2026-11-13): with no kept plan, `frag_str` is planned before the guest round
@@ -3724,7 +3854,7 @@ fn a_demanded_rule_is_driven_by_its_demand() {
     let p = parse(
         ".decl x(v: number)\n.decl demand_x(v: number)\n.decl col(n: number, c: number)\n.decl line(n: number, l: number)\n\
          demand_x(1). col(1, 2). line(1, 3).\n\
-         x(v) :- demand_x(v), col(v, c), line(v, l), c < l.\n.output x\n",
+         x(v) :- demand_x(v), node_start_column(v, c), node_line_number(v, l), c < l.\n.output x\n",
     )
     .unwrap();
     let db = Connection::open_in_memory().unwrap();

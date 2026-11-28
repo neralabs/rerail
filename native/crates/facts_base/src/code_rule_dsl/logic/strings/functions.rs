@@ -139,6 +139,34 @@ const FUNCTIONS: &[(&str, &[Kind], Kind)] = &[
     // A node's string literal's content (the syntax table's `LongTexts::str_any`): `str`'s answer (decisions 0174,
     // 0353 step 3).
     ("rr_node_str", &[Number], Text),
+    // A node's structural digest's 64 hex digits (the syntax table's `LongTexts::digest_hex`), read in its document's
+    // hashes: `@tree_digest_hex(n)`, for a key or a signature over the digest's text; `@tree_digest(n)` is its 64-bit
+    // value, a number.
+    ("tree_digest_hex", &[Number], Text),
+    // The length in characters of a node's, token's or span's text (the syntax table's `LongTexts::text_len`), counted
+    // in its source: `@text_len(n)`, strlen of its text with no text made.
+    ("text_len", &[Number], Number),
+    // How many spaces, tabs and form feeds a node's, token's or span's text starts with (`LongTexts::indent`), counted
+    // in its source: `@indent(n)`.
+    ("indent", &[Number], Number),
+    // Node paths (decision 0722, the syntax table's `Batch::node_path`): a node's name across files, its granule's key
+    // atom in the high 32 bits and its steps below; the node a path names in its document; its granule's own path.
+    ("node_path", &[Number], Number),
+    ("path_node", &[Number], Number),
+    ("path_unit", &[Number], Number),
+    ("path_spelling", &[Number], Text),
+    ("path_file", &[Number], Text),
+    // `core.rerail`'s per-node values of a node (the syntax table's `LongTexts::core_read`), each read where a rule binds
+    // the node instead of a row a node (decision 0353 step 3): `name`, `comment`, `strprefix`.
+    ("rr_node_name", &[Number], Text),
+    ("rr_node_comment", &[Number], Text),
+    ("rr_node_strprefix", &[Number], Text),
+    // `op_at(n, i, s)`'s `s`: node `n`'s operator at place `i`, `""` past its last (`core_rr::node_ops`).
+    ("rr_node_op_at", &[Number, Number], Text),
+    // T's `text`, `intval` and `op` (`op_t` in core.rerail's shape) of a node (`syntax::TRel`).
+    ("rr_node_t_text", &[Number], Text),
+    ("rr_node_intval", &[Number], Number),
+    ("rr_node_op_t", &[Number], Text),
     // A node's preorder key (the syntax table's `LongTexts::order_any`): `node_order`'s `k`, which a comparison of two
     // nodes reads (`lowering_tail::OrderNodes`).
     ("rr_node_order", &[Number], Number),
@@ -209,8 +237,10 @@ pub(in crate::code_rule_dsl) fn register(db: &Connection) -> rusqlite::Result<()
     let data = crate::code_rule_dsl::facts::vtab::connection_data(db);
     for name in NODE_READS {
         let data = std::sync::Arc::clone(&data);
-        db.create_scalar_function(name, 1, FunctionFlags::SQLITE_UTF8, move |ctx| {
-            let read = ctx.get::<Option<i64>>(0)?.and_then(|n| node_read(name, crate::code_rule_dsl::facts::vtab::bound_source_in(&data, LONG_TEXT_NODES).as_deref(), n));
+        let arity = signature(name).map_or(1, |(_, args, _)| args.len());
+        db.create_scalar_function(name, i32::try_from(arity).expect("few arguments"), FunctionFlags::SQLITE_UTF8, move |ctx| {
+            let more: Vec<i64> = (1..arity).map(|i| ctx.get::<Option<i64>>(i).map(Option::unwrap_or_default)).collect::<rusqlite::Result<_>>()?;
+            let read = ctx.get::<Option<i64>>(0)?.and_then(|n| node_read(name, crate::code_rule_dsl::facts::vtab::bound_source_in(&data, LONG_TEXT_NODES).as_deref(), n, &more));
             Ok(read.unwrap_or(Value::Null))
         })?;
     }
@@ -221,8 +251,17 @@ pub(in crate::code_rule_dsl) fn register(db: &Connection) -> rusqlite::Result<()
 /// A node read (`vtab::NODE_READS`) of node `n`: `@rr_node_text`'s text past `text`'s inline bound,
 /// `@rr_node_text_any`'s text at any length, `@rr_node_value`'s value, read through `nodes`, the run's binding of the
 /// long-text nodes with their batch (`syntax::LongTexts`); none without one. Its value is the run's, so `eval` has none.
-pub fn node_read(name: &str, nodes: Option<&dyn crate::code_rule_dsl::facts::vtab::Source>, n: i64) -> Option<Value> {
-    nodes?.node_read(name, n)
+pub fn node_read(name: &str, nodes: Option<&dyn crate::code_rule_dsl::facts::vtab::Source>, n: i64, more: &[i64]) -> Option<Value> {
+    nodes?.node_read(name, n, more)
+}
+
+/// A node read's text as the value its signature returns: a number's (`@rr_node_intval`) from its decimal (none where
+/// it is not one), else the text.
+pub fn node_text_value(name: &str, text: String) -> Option<Value> {
+    match signature(name).map(|(_, _, ret)| ret) {
+        Some(Kind::Number) => text.parse::<i64>().ok().map(Value::Integer),
+        _ => Some(Value::Text(text)),
+    }
 }
 
 /// `product x : {…}` as the SQL aggregate `rr_product(x)`: the product of the integers, saturating at i64's range;
@@ -364,11 +403,10 @@ pub fn eval(name: &str, text: &[&str], numbers: &[i64]) -> Value {
         }
         "rr_place" => {
             let (p, l) = (numbers[0], numbers[1]);
-            let place = (0..1i64 << 32).contains(&l).then(|| p.checked_mul(1 << 32).and_then(|x| x.checked_add(l)).and_then(|x| (-2i64).checked_sub(x))).flatten();
-            return Value::Integer(place.unwrap_or(-1));
+            return Value::Integer(rerail_blocks::located::place(p, l).unwrap_or(-1));
         }
-        "rr_place_path" => return (-2i64).checked_sub(numbers[0]).map_or(Value::Null, |n| Value::Integer(n / (1 << 32))),
-        "rr_place_line" => return (-2i64).checked_sub(numbers[0]).map_or(Value::Null, |n| Value::Integer(n - n / (1 << 32) * (1 << 32))),
+        "rr_place_path" => return rerail_blocks::located::place_parts(numbers[0]).map_or(Value::Null, |(p, _)| Value::Integer(p)),
+        "rr_place_line" => return rerail_blocks::located::place_parts(numbers[0]).map_or(Value::Null, |(_, l)| Value::Integer(l)),
         "rr_strlen" | "sql_length" => return Value::Integer(t(0).chars().count() as i64),
         "sql_instr" => return Value::Integer(t(0).find(t(1)).map_or(0, |at| t(0)[..at].chars().count() as i64 + 1)),
         "sql_substr" => Some(sql_substr(t(0), numbers[0], Some(numbers[1]))),
@@ -394,7 +432,7 @@ pub fn eval(name: &str, text: &[&str], numbers: &[i64]) -> Value {
         "rr_to_string" => Some(numbers[0].to_string()),
         "zero_pad" => Some(format!("{:0w$}", numbers[0], w = usize::try_from(numbers[1].clamp(0, 64)).unwrap_or(0))),
         // Read through the run's binding of its batch (`node_read`), never by value alone.
-        "rr_node_text" | "rr_node_text_any" | "rr_node_value" | "rr_node_str" | "rr_node_order" => None,
+        name if NODE_READS.contains(&name) => None,
         "rr_substr" => Some(substr(t(0), numbers[0], numbers[1])),
         "semver_valid" => return Value::Integer(i64::from(crate::code_rule_dsl::semver::Range::parse(t(0)).is_some())),
         "semver_subset" => {
@@ -428,7 +466,7 @@ pub fn eval(name: &str, text: &[&str], numbers: &[i64]) -> Value {
         "ascii_lower" => Some(t(0).to_ascii_lowercase()),
         "sha256" => {
             use sha2::Digest;
-            Some(sha2::Sha256::digest(t(0).as_bytes()).iter().map(|b| format!("{b:02x}")).collect())
+            Some(rerail_prof::code_rule_dsl::prof::lower_hex(&sha2::Sha256::digest(t(0).as_bytes())))
         }
         "json_str" => Some(json_str(t(0))),
         "str_concat" => Some(format!("{}{}", t(0), t(1))),

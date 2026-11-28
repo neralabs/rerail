@@ -244,10 +244,13 @@ fn rest_join_to(rest: Vec<Made>, out: Vec<Term>, nslots: usize, bound: &[usize])
         multi: Vec::new(),
         probes: Vec::new(),
         fused: (0..n).map(|_| None).collect(),
+        spans: Vec::new(),
         spec: 0,
         from: (0..n).collect(),
         plan_steps: n,
         ranges: Vec::new(),
+        lookups: Vec::new(),
+        one: Vec::new(),
     };
     let drafted = plan.encode();
     plan.probes = super::probes(&drafted.steps, &drafted.out);
@@ -339,7 +342,8 @@ pub(super) fn recognize(c: &Component) -> Option<Closure> {
     if !c.edges.is_empty() || !c.gates.is_empty() || !c.requests.is_empty() || !c.produced.is_empty() {
         return None;
     }
-    // A lattice relation folds its rows by key (`Rel::fold`); the closure keeps sets of rows reached, unfolded.
+    // A lattice relation's rows are folded, one a key, by its join (`Rel::lat`): the closure's reach is of distinct
+    // rows, its seeds pending for its dedup tests, which a fold has no place for. Such a component runs semi-naive.
     if store.rels.iter().any(|r| r.lat.is_some()) {
         return None;
     }
@@ -592,6 +596,9 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
     // A test asked as the index's probe alone (the spike, decision 0561); `RERAIL_DIRECT_TESTS=off` asks it as a join.
     let direct = std::env::var("RERAIL_DIRECT_TESTS").map_or(true, |v| v != "off");
     let asked: Vec<std::cell::RefCell<super::cands::Asked>> = cl.tests.iter().map(|_| Default::default()).collect();
+    // A test that is a node read binding nothing (decision 0706 E1): its rows' nodes read as one batch
+    // (`kinds::OwnRead`).
+    let kinds: Vec<Option<super::kinds::OwnRead<'_>>> = cl.tests.iter().map(|t| if direct && super::kinds::in_closures() { super::kinds::own_read(t, 0).filter(|r| r.tests_only()) } else { None }).collect();
     while !frontier.is_empty() {
         depths += 1;
         made.clear();
@@ -605,7 +612,24 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
             let mut alive: Vector<u32> = (0..n as u32).collect();
             for &(t, want) in need {
                 let ask: Vector<u32> = alive.iter().copied().filter(|&i| answers[t][i as usize] == 0).collect();
-                if !ask.is_empty() && direct {
+                if !ask.is_empty() && let Some(kt) = &kinds[t] {
+                    let rows: Vec<i64> = ask.iter().flat_map(|&r| frontier[r as usize * k..(r as usize + 1) * k].iter().copied()).collect();
+                    let (mut vals, mut got) = (Vec::new(), Vec::new());
+                    if super::kinds::trace() { eprintln!("RERAIL_KIND_TRACE closure {}", ask.len()); }
+                    kt.read(&rows, k, &mut vals, &mut got);
+                    let mut a = asked[t].borrow_mut();
+                    for (&r, &g) in ask.iter().zip(got.iter()) {
+                        // Whether the row is there, before the step's negation (as `cands::holds` answers).
+                        answers[t][r as usize] = match g {
+                            super::kinds::Answer::Yes | super::kinds::Answer::No if (g == super::kinds::Answer::Yes) != kt.neg => 1,
+                            super::kinds::Answer::Yes | super::kinds::Answer::No => 2,
+                            super::kinds::Answer::Probe => {
+                                let row = &frontier[r as usize * k..(r as usize + 1) * k];
+                                if super::cands::holds(&cl.tests[t], &cl.tests[t].steps[0], store, row, &mut a) { 1 } else { 2 }
+                            }
+                        };
+                    }
+                } else if !ask.is_empty() && direct {
                     let mut a = asked[t].borrow_mut();
                     for &r in ask.iter() {
                         let r = r as usize;

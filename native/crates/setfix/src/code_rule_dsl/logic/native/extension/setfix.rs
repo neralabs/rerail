@@ -271,6 +271,11 @@ pub fn open(st: &State, conn: &Connection, spec: &str) -> Result<String> {
             "probe" => probes.push(ProbeRule { head: num(toks[1])?, delta: num(toks[2])?, body: Body::Sql(unhex(toks[3])?), whole: None }),
             "seed" => probes.push(ProbeRule { head: num(toks[1])?, delta: SEED, body: Body::Join(parse_join(st, conn, &unhex(toks[2])?, &mut syms)?), whole: None }),
             "nowrite" => write = false,
+            // Where the placement put the stratum (`device`, `device host`): this extension evaluates it here either way.
+            "device" => {}
+            // A layout's declared key, checked where the engine writes the rows (decision 0361 step 6): a check that
+            // makes no row, which this extension does not make. Its rows are the same.
+            "key" => {}
             "gate" => {
                 let list = |t: &str| -> Result<Vector<usize>> { if t == "-" { Ok(rerail_blocks::vector::Vector::new()) } else { t.split(',').map(num::<usize>).collect() } };
                 let src = if toks[2] == "-" { None } else { Some(num(toks[2])?) };
@@ -529,7 +534,7 @@ pub fn stats(st: &State, name: &str) -> Result<String> {
             let vals: Vec<String> = ix.table.iter().map(|p| {
                 let v = r.row(p.head as usize)[c];
                 let text = if r.types[c] == b's' { syms.names[v as usize].clone() } else { v.to_string() };
-                format!("{}={}", text.bytes().map(|b| format!("{b:02x}")).collect::<String>(), p.len)
+                format!("{}={}", rerail_prof::code_rule_dsl::prof::lower_hex(text.as_bytes()), p.len)
             }).collect();
             line.push_str(&format!(" |{c}:{}", vals.join(",")));
         }

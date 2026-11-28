@@ -76,6 +76,9 @@ pub struct ViewInPlace {
     pub dir: u64,
     pub kind: u32,
     pub buffers: Vec<rerail_device::device::Buffer>,
+    /// The binary's own memory its reads reach (the codes' directory, decision 0697): resident with `buffers`, held
+    /// by nothing, as it outlives every launch (`Pass::use_read_fixed`).
+    pub fixed: Vec<rerail_device::device::Buffer>,
     pub caches: Vec<ZCache>,
     pub failed: u32,
     /// Its batch's tape format (`ViewsInPlace::format`; 0: several), which the stages reading it are compiled for.
@@ -83,13 +86,39 @@ pub struct ViewInPlace {
     pub keep: Arc<dyn std::any::Any + Send + Sync>,
 }
 
+/// A `node` view's rows by kind (`Source::kind_table`): the table's offset in its directory's block, and that
+/// directory's addresses, the host's and the device's (0 for none): a stage reads it only where its view's directory
+/// is one of them (a layered view's directory is made anew as values are admitted).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[derive(Clone, Copy, Debug)]
+pub struct KindTableAt {
+    pub at: u64,
+    pub dirs: [u64; 2],
+    /// The directory's offset in the block (`ViewsInPlace::at`): the table's address is a directory's less it, and `at`.
+    pub dir_at: u64,
+}
+
 /// A `has` axis read off the tape (`Source::has_walk`): its batch's `node` view in place, of `nodes` rows, through which
-/// a stage climbs a node's ancestors or reads a node's subtree, and its set's kind atoms, ascending.
+/// a stage climbs a node's ancestors or reads a node's subtree, and its set's kind atoms, ascending. `axis`: which
+/// ancestors are a node's (`HasWalk::HAS` and the rest).
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub struct HasWalk {
     pub nodes: usize,
     pub view: ViewInPlace,
     pub kinds: Arc<[i64]>,
+    pub axis: u32,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl HasWalk {
+    /// Every ancestor, where the node is in the set (`has`).
+    pub const HAS: u32 = 0;
+    /// Every ancestor in the set (`inside`).
+    pub const INSIDE: u32 = 1;
+    /// The nearest ancestor in the set (`nearest`).
+    pub const NEAREST: u32 = 2;
+    /// Every ancestor, the set every kind (`kinds` none): containment, `within(n, a)`, `n` strictly below `a`.
+    pub const EVERY: u32 = 3;
 }
 
 /// A batch's 16z cache as its views' directory names it (decision 0353 step 4b, `view::cache`): the batch's one cache
@@ -136,6 +165,9 @@ pub struct ProbeCursor {
     /// A second key column's value of this probe, `(column, value)`, which the source may keep its matches to (a
     /// child by its place: `child(p, c, i)` by `p` and `i`). A hint too: the caller checks every key column.
     pub also: Option<(usize, i64)>,
+    /// Where the last probe's id was found in its document (a view of the tape): its slot's entry in the granule
+    /// table, and its select's group. Hints, checked before use; any value gives the same rows.
+    pub near: [u32; 2],
     /// The read's memo of the node id a probe last found, where the source reads nodes (`NodeMemo`): one cell the
     /// join gives each of its steps' cursors, as a rule's body probes several views by the same node in turn, each
     /// from inside the step before's read. None: the probe's own (a lookup alone).
@@ -201,22 +233,31 @@ pub const LONG_TEXT_NODES: &str = "rr_long_text_node";
 
 /// The functions that read a node's text, value or order from the run's batch (`Source::node_read`): their values are
 /// the run's, so `functions::eval` gives none. `rr_node_order` is a node's preorder key, `node_order`'s `k`: what a
-/// comparison of two nodes reads (`lowering_tail::OrderNodes`), with no join.
-pub const NODE_READS: [&str; 5] = ["rr_node_text", "rr_node_text_any", "rr_node_value", "rr_node_str", "rr_node_order"];
-
-/// `Source::holds_each` answered a value at a time, by the source's probe (`lookup_read_at`, else `lookup`): a
-/// wrapper's answer where its parts hold rows, and the tests' reference. `false` where the source has neither.
-pub fn holds_each_probed<S: Source + ?Sized>(src: &S, by: usize, ids: &[i64], col: usize, want: Option<i64>, cursor: &mut ProbeCursor, out: &mut [i64]) -> bool {
-    for (o, &v) in out.iter_mut().zip(ids) {
-        let mut found = false;
-        if !src.lookup_read_at(by, v, &[col], cursor, &mut |_, got| found |= want.is_none_or(|w| got[0] == w)) {
-            let Some(rows) = src.lookup(by, &[v]) else { return false };
-            found = rows.iter().any(|&r| want.is_none_or(|w| src.value(r, col) == w));
-        }
-        *o = i64::from(found);
-    }
-    true
-}
+/// comparison of two nodes reads (`lowering_tail::OrderNodes`), with no join. `name`, `comment`, `strprefix`, `op_at`
+/// and T's `text`, `intval` and `op` are core.rerail's and T's per-node values, read where a rule binds the node
+/// (decision 0353 step 3). Node paths are decision 0722's.
+pub const NODE_READS: [&str; 20] = [
+    "rr_node_text",
+    "rr_node_text_any",
+    "rr_node_value",
+    "rr_node_str",
+    "rr_node_name",
+    "rr_node_comment",
+    "rr_node_strprefix",
+    "rr_node_op_at",
+    "rr_node_intval",
+    "rr_node_op_t",
+    "rr_node_t_text",
+    "rr_node_order",
+    "tree_digest_hex",
+    "text_len",
+    "indent",
+    "node_path",
+    "path_node",
+    "path_unit",
+    "path_spelling",
+    "path_file",
+];
 
 /// A row a producer hands a relation (`Relation::from_rows`, `staged`): its values on the stack, as the relation
 /// copies them into its block (decision 0687); a row past 8 columns goes on the heap.
@@ -281,18 +322,31 @@ impl<'a> Seq<'a> {
     }
 }
 
+/// A node read (`Source::node_read_ref`): a text the source lends, or a value made.
+pub enum NodeRead<'a> {
+    Text(&'a str),
+    Value(rusqlite::types::Value),
+}
+
 pub trait Source: Send + Sync {
     /// The syntax batch it reads (the syntax table's `Batch`, rerail-facts'), which its readers take as their own
     /// type (`syntax::PythonBatch`).
     fn syntax_batch(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> { None }
-    /// Node `n`'s text, value or order as the function `name` reads it (`NODE_READS`), for a binding of
-    /// `LONG_TEXT_NODES` (the syntax table's `LongTexts`); none for another source or function.
-    fn node_read(&self, _name: &str, _n: i64) -> Option<rusqlite::types::Value> { None }
-    /// Node `n`'s text as `name` reads it, as its value, read where the text lies, no text made: the value `held` gives
+    /// Node `n`'s text, value or order as the function `name` reads it (`NODE_READS`), its further arguments `more`
+    /// (`op_at`'s place), for a binding of `LONG_TEXT_NODES` (the syntax table's `LongTexts`); none for another source
+    /// or function.
+    fn node_read(&self, _name: &str, _n: i64, _more: &[i64]) -> Option<rusqlite::types::Value> { None }
+    /// `node_read`, a text lent where the source holds it, with none made: what a join's walk reads
+    /// (`NodeRead::Text`).
+    fn node_read_ref(&self, name: &str, n: i64, more: &[i64]) -> Option<NodeRead<'_>> { self.node_read(name, n, more).map(NodeRead::Value) }
+    /// Decision 0706 E1: node `n`'s text as `name` reads it, as its value, read where the text lies, no text made: the value `held` gives
     /// it (the atom it has, or a value the reader gave it), else, with `make`, its atom made (as the `text` view's reads
     /// make it). `None` where the source has no such read, or the text has no value and none is made (a reader then
-    /// reads it by `node_read`).
-    fn node_atom(&self, _name: &str, _n: i64, _make: bool, _held: &dyn Fn(&str) -> Option<i64>) -> Option<i64> { None }
+    /// reads it by `node_read`), or where the source's atoms are neither `table`'s nor of its database (`table`: the
+    /// run's symbols' atom table, `Interner::atoms`, its address and its database, `AtomTable::database`: a batch made
+    /// over another store's atoms names another table's symbols, which the run cannot read; the reader then reads the
+    /// text. One database's tables number their atoms alike).
+    fn node_atom(&self, _name: &str, _n: i64, _make: bool, _held: &dyn Fn(&str) -> Option<i64>, _table: (*const (), Option<&std::path::Path>)) -> Option<i64> { None }
     /// Column `c`'s rows a value, where the source knows them without reading its rows (`docof`'s documents: each
     /// one's nodes); `None` otherwise.
     fn column_counts(&self, _c: usize) -> Option<Vec<(i64, u64)>> { None }
@@ -331,6 +385,7 @@ pub trait Source: Send + Sync {
     /// Row `row`'s values of `columns`, into `out`: one value at a time by default; a source that finds a row's
     /// place first (a view of a batch's documents) finds it once.
     fn row_at(&self, row: usize, columns: &[usize], out: &mut [i64]) {
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
         for (o, &c) in out.iter_mut().zip(columns) {
             *o = self.value(row, c);
         }
@@ -360,6 +415,30 @@ pub trait Source: Send + Sync {
     fn lookup_read(&self, _column: usize, _value: i64, _columns: &[usize], _each: &mut dyn FnMut(usize, &[i64])) -> bool {
         false
     }
+    /// Decision 0706 E1: for each of `values` of `column` (a row's own id: a node's, at most one row each), its row's
+    /// values of the columns `reads` into `out` (`reads.len()` a value), and in `found` whether it has a row (1), has
+    /// none (0), or the source cannot say in a batch (2: the caller probes it as one row). The batch's ids found first,
+    /// then their columns read. The one read of rows by their own id: a batched walk's step (`kinds::OwnRead`), a
+    /// fused row program's tests of the nodes it bound (`rowcode::Test::view`), a step whose walk can't batch. The
+    /// cursor is the caller's, kept from batch to batch (the source's hints, node memo and plan of the reads).
+    /// `false` where the source has no such read of `column` (nothing written); asked with no values, whether it has
+    /// one.
+    fn read_own_batch(&self, _column: usize, _values: &[i64], _reads: &[usize], _out: &mut [i64], _found: &mut [u8], _cursor: &mut ProbeCursor) -> bool {
+        false
+    }
+    /// Decision 0706 E4: the source's value index of `column` (its rows by value, in its block) built now, ahead of
+    /// its readers, where it keeps one: the rows read to build it. `None` where it keeps none, or had it built.
+    fn build_value_index(&self, _column: usize) -> Option<usize> { None }
+    /// The prepare of a filter by a constant (`access::Kind::ValueBits`): the values of column `node`, the source's own
+    /// ids, of the rows that hold `value` in `column`, as node bits (`rerail_blocks::relation::node_bits_chunk`) in its
+    /// block, built now, ahead of its readers: the ids they hold. `None` where it keeps no such bits (`node` is not its
+    /// own column), or had them built.
+    fn build_value_bits(&self, _node: usize, _column: usize, _value: i64) -> Option<usize> { None }
+    /// The bits `build_value_bits` made for `node`, `column` and `value` (`ValueBits`), for a reader to keep while
+    /// its walk runs.
+    fn value_bits(&self, _node: usize, _column: usize, _value: i64) -> Option<ValueBits> { None }
+    /// Whether the source has built bits since it was made: 0 where it never has (no `value_bits` to ask).
+    fn value_bits_gen(&self) -> u32 { 0 }
     /// `lookup_read` from a probe cursor (`hint`, the step's, zeroed at its start): where the last probe of the step
     /// ended, which a source may keep its place in (a view of the tape: the document and granule). Probes in key
     /// order (a scan's rows sorted by the next key, decision 0112) then find their place without a search. A hint is
@@ -367,19 +446,11 @@ pub trait Source: Send + Sync {
     fn lookup_read_at(&self, column: usize, value: i64, columns: &[usize], _cursor: &mut ProbeCursor, each: &mut dyn FnMut(usize, &[i64])) -> bool {
         self.lookup_read(column, value, columns, each)
     }
-    /// Whether the source answers `holds_each` by column `by` (`reads_tests_by`): a fused row program tests a node
-    /// by it only then (t57 E6). None by default: a source no probe of its own answers is probed through the join's
-    /// index on it, which a chunk's tests do not reach.
-    fn reads_tests_by(&self, _by: usize) -> bool {
-        false
-    }
-    /// A chunk of tests at once (t57 E6): for each value `ids[i]` of column `by`, whether some row with it has `want`
-    /// in column `col` (any value: `None`), into `out[i]` (1 or 0). A fused row program's test of a node it bound,
-    /// `kind(n, #k)` after the atom that binds `n`, reads its chunk's nodes so, in place (a view of the tape: each
-    /// node's tape node and kind, no row found or list made). `false` (`out` unset) where the source has no such read
-    /// (`reads_tests_by`).
-    fn holds_each(&self, _by: usize, _ids: &[i64], _col: usize, _want: Option<i64>, _cursor: &mut ProbeCursor, _out: &mut [i64]) -> bool {
-        false
+    /// Whether some row with `value` in `column` has `want` in `columns` (a membership step's test, `exists`), read
+    /// as `lookup_read_at` would find it, without a row or its values handed on: `None` where the source has no such
+    /// test (the caller reads the matches instead).
+    fn test_at(&self, _column: usize, _value: i64, _columns: &[usize], _want: &[i64], _cursor: &mut ProbeCursor) -> Option<bool> {
+        None
     }
     /// `for_rows` over rows `range` alone, until `each` returns false: a join step's scan of a view reads its rows
     /// so (decision 0353 step 2), a view of a batch's documents walking the documents the range holds once, each row's
@@ -405,10 +476,17 @@ pub trait Source: Send + Sync {
     /// after row with the row's number. A view of a batch's documents gives each document's rows its key, reading no
     /// row's id.
     fn documents_of(&self, column: usize, each: &mut dyn FnMut(usize, i64)) {
-        self.for_rows(&[column], &mut |r, row| each(r, if row[0] >= 1 << 32 { row[0] >> 32 } else { row[0] }));
+        self.for_rows(&[column], &mut |r, row| each(r, rerail_blocks::located::document_of(row[0])));
     }
     fn estimated_len(&self) -> usize {
         self.len()
+    }
+    /// `estimated_len` where it makes no row; `None` where only a make would tell (a batch's relation that no count
+    /// gives, before its rows or sample are made: its `estimated_len` makes the sample, decision 0494). A chunk that
+    /// reuses a kept measure scales it by this, else by its documents: asking `estimated_len` there made every chunk's
+    /// sample, a matcher wave of its own before the wave that makes the rest (the `all` run: 25 more waves, 6.9 s).
+    fn known_len(&self) -> Option<usize> {
+        Some(self.estimated_len())
     }
     /// Whether it may hold a row: `false` only where it holds none. A test for an empty input (a rule over one is
     /// not run) asks this, not `len`, so a source whose rows are made when read (a batch's, decision 0494) answers
@@ -456,6 +534,11 @@ pub trait Source: Send + Sync {
     fn rows_of_documents(&self, _docs: &std::collections::BTreeSet<u32>) -> Option<rerail_blocks::vector::Vector<usize>> {
         None
     }
+    /// Decision 0706 E5: for each pair of `pairs` (flat, two a pair: the values of columns `cols[0]` and `cols[1]`),
+    /// whether a row holds both, in `out`: 1 it does, 0 it does not, 2 the source cannot say in a batch (the caller
+    /// asks it as one row). `false` where it has no such test of these columns (nothing written); asked with no
+    /// pairs, whether it has one.
+    fn holds_batch(&self, _cols: [usize; 2], _pairs: &[i64], _out: &mut [u8]) -> bool { false }
     /// Whether the relation holds the row of these values, every column given (`(column, value)`), answered by a
     /// test and not by its rows: a join step that reads no column of the row asks only this (`within(n, a)` with
     /// both bound is an interval test on the tape, t50 step 4). `None`: the source has no such test; `lookup_all`.
@@ -489,8 +572,16 @@ pub trait Source: Send + Sync {
     }
     /// The rows whose columns hold every `(column, value)` of `eqs`, ascending: a scan, which a source may do faster
     /// than a `value` call per row.
+    /// Read in row order (`for_rows`): a view of the tape walks each document once, not a point read a row.
     fn filter_eq(&self, eqs: &[(usize, i64)]) -> Vector<u32> {
-        (0..self.len()).filter(|&r| eqs.iter().all(|&(c, v)| self.value(r, c) == v)).map(|r| r as u32).collect()
+        let columns: Vec<usize> = eqs.iter().map(|&(c, _)| c).collect();
+        let mut out = Vector::new();
+        self.for_rows(&columns, &mut |r, vals| {
+            if eqs.iter().zip(vals).all(|(&(_, v), &x)| x == v) {
+                out.push(r as u32);
+            }
+        });
+        out
     }
     /// A `has` axis the device reads off the tape (decision 0353 step 5): a stage probes it by one column, each
     /// binding's rows walked there (`metal_join::Batch::by_has`). `None` for any other source.
@@ -498,10 +589,32 @@ pub trait Source: Send + Sync {
     fn has_walk(&self) -> Option<HasWalk> {
         None
     }
+    /// The `node` view's rows by kind over its directory (`rerail_reads::views::KindTable`, decision 0706 step 0): its
+    /// offset in the directory's block, where a stage probing the view by its kind reads its batches' lists, no index
+    /// of the view built; and the directory it is over (`KindTableAt::dirs`). `None` for any other source, or a view
+    /// not read in place.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn kind_table(&self) -> Option<KindTableAt> {
+        None
+    }
+    /// The `node` view of the batch whose nodes' texts this source reads (`node_read`), where the device reads every
+    /// one of its documents' sources in place (decision 0287 §2, `ViewsInPlace::sources`): its rows and directory,
+    /// through which a stage reads a node's text where it lies. `None` for any other source.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn node_view(&self) -> Option<(usize, ViewInPlace)> {
+        None
+    }
     /// A view the device reads in place (decision 0353 step 4): its code (`syntax::device_chunk::VIEW_*`), its rows,
     /// its directory. `None`: the device does not read it where it lies.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_view(&self) -> Option<DeviceView> {
+        None
+    }
+    /// The node reads' batch's `node` view in place (`syntax::LongTexts`'s): the directory through which a stage reads
+    /// a node's text where its source lies (`@rr_node_text_any`, the join program's `OPND_NODE`), no text made.
+    /// `None`: no node is read so.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn node_texts_in_place(&self) -> Option<ViewInPlace> {
         None
     }
     /// Its rows as one relation of `rerail_blocks` in one block, every source column at its own place, which the
@@ -533,10 +646,23 @@ pub trait Source: Send + Sync {
     /// The planner expects `keys` lookups on `column` (decision 0143): a source that can make every row at once for
     /// less than that many lookups cost chooses to.
     fn expect_lookups(&self, _column: usize, _keys: f64) {}
-    /// The planner's statistics (`syntax::statistics`'s rows) where the source knows them without
-    /// reading every row: a source whose rows are made on lookup.
+    /// Column `column`'s least and greatest value over its rows, where it holds them and can say so without making
+    /// rows (a stored table's cells); `[MAX, MIN]` with no rows. None: not known (an axis made per node).
+    fn col_bounds(&self, _column: usize) -> Option<[i64; 2]> {
+        None
+    }
+    /// The relation's statistics (`syntax::statistics`'s rows) where the source knows them exactly without reading
+    /// every row: a source whose rows are made on lookup (`within`'s, from the tree), or one counted where it lies. A
+    /// run counts and keeps them as the relation's: an estimate is `estimated_statistics`'.
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         None
+    }
+    /// The planner's statistics: `statistics`, or before them an estimate made with no row of the whole made (a
+    /// sample of its documents, `made::MadeRows::sampled`). Only a plan reads them: the chunks' counts and the kept
+    /// statistics read `statistics`, and took a sample's for a count (a text test's passing strings went unioned by
+    /// no chunk, and the cross part's scan of one made every document: 27 s of `all`'s CPU, 2026-11-24).
+    fn estimated_statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
+        self.statistics()
     }
     /// How many rows hold each value `v` in column `c`, for each `(c, v)` of `wanted`, where the source keeps them
     /// (its rows do not change): `None` when the caller counts them.
@@ -595,6 +721,12 @@ pub trait Source: Send + Sync {
     /// documents its rows are of, as a node id's high bits do.
     fn keys_documents(&self, _column: usize) -> bool {
         false
+    }
+    /// Whether `column` may hold node ids, whose high bits name their document (an admitted value's rows are found by
+    /// them, `values::Layered`). A source that knows its columns' kinds says which hold none (`node`'s kind, `field`'s
+    /// name, `text`'s atom).
+    fn keys_nodes(&self, _column: usize) -> bool {
+        true
     }
     /// Whether every row is of the source's own documents: each node id it holds, and each document key, one of
     /// theirs (a view of a batch's tapes), never a host's that a place names. An admitted value's part of such a
@@ -1205,6 +1337,20 @@ pub fn view_columns(db: &Connection, name: &str) -> Option<Vec<Vector<i64>>> {
     Some(columns)
 }
 
+/// A source's node bits by a constant (`Source::value_bits`): the bits' chunk (`rerail_blocks::relation::NodeIndex::
+/// in_chunk`) in the source's block, which lives as long as the source; and the document keys, sorted, whose nodes
+/// the bits do not answer for (a layered source's parts' rows: a node of one is read as without the bits).
+#[derive(Clone)]
+pub struct ValueBits {
+    pub bits: *const u8,
+    pub others: Arc<[u32]>,
+}
+
+// SAFETY: the bits are read only, in a block that lives as long as the source that gave them.
+unsafe impl Send for ValueBits {}
+// SAFETY: as `Send`'s.
+unsafe impl Sync for ValueBits {}
+
 /// The source bound now to the table `name` on `db`'s connection, if one is.
 pub fn bound_source(db: impl Scoped, name: &str) -> Option<Arc<dyn Source>> {
     bound_source_in(db.db().data(), name)
@@ -1761,25 +1907,79 @@ unsafe impl VTabCursor for Cursor {
 /// A column whose values were pushed in order (a document's lines, columns and texts, by node) is its own index:
 /// searched in the cells, with no sort and no row list. Its distinct values are counted as it is pushed.
 pub struct Relation {
-    columns: Vec<String>,
+    /// Its columns' names, interned once a schema (`column_names`): a relation makes none of its own.
+    columns: &'static [&'static str],
     /// Rows pushed and not yet read, row-major: the first read moves them into `cells`.
     staged: std::sync::Mutex<Vector<i64>>,
     rows: usize,
     cells: OnceLock<super::rows::Rows>,
-    indexes: Box<[OnceLock<ColumnIndex>]>,
-    /// Per column, its distinct values while its values have come in nondecreasing order, else `None`.
-    ordered: Box<[Option<usize>]>,
+    /// Per column, its index and its order, in one list.
+    cols: Box<[Col]>,
     /// Every row's id in order, made when a column pushed in order is first probed for a slice of its rows
     /// (`sorted_rows`): such a column's rows of one value are consecutive, and need no index of their own.
     identity: OnceLock<Vector<u32>>,
     /// Rows a later relation goes on from (`grown`, decision 0431 §6): frozen when they are written into their block,
     /// so that one takes their writer and its rows follow these in the same block relation.
     grows: bool,
+    /// Each column's least and greatest value, measured from its cells when first asked (`Source::col_bounds`).
+    bounds: OnceLock<Vec<[i64; 2]>>,
+    /// Per column, whether its builder writes atoms there (`with_atoms`): a `u32` whatever rows come, so a source
+    /// that makes it later bounds it before its rows are made.
+    atoms: Box<[bool]>,
 }
 /// A column's sorted order, in the relation's block (t56 step 3), searched by the orders' one search
 /// (`rerail_blocks::order`): its rows in value order (then row), the value at every `FENCE`th, and each row's print of
 /// its value. A probe of one value reads the fences, then its span's prints, eight a word, and only the rows whose
 /// print is the value's: about one row read where a bisection read eight, each a decode of its sealed chunk.
+/// A relation's column: its index (made when it is first probed), and its distinct values while its values have come
+/// in nondecreasing order, else `None`.
+struct Col {
+    /// Boxed: most columns are never probed, and an index held in place made every relation's column list ~140
+    /// bytes a column (981 bytes a relation on average, 4,799 GB·s on cold PostHog).
+    index: OnceLock<Box<ColumnIndex>>,
+    ordered: Option<usize>,
+}
+impl Col {
+    fn of(ordered: Option<usize>) -> Self {
+        Col { index: OnceLock::new(), ordered }
+    }
+}
+
+/// `columns` interned: one list a schema, made once in the process and never freed (an append-only interner of the
+/// engine's own names, as its atoms' are). A relation's columns were a `Vec` of a `String` each, `1 + k` allocations
+/// a relation, and a chunk makes millions of relations.
+fn column_names<S: AsRef<str>>(columns: &[S]) -> &'static [&'static str] {
+    use std::hash::{BuildHasher, Hasher};
+    type Names = &'static [&'static str];
+    thread_local! { static NEAR: std::cell::RefCell<rustc_hash::FxHashMap<u64, Names>> = Default::default(); }
+    static ALL: std::sync::Mutex<Option<rustc_hash::FxHashMap<u64, Vec<Names>>>> = std::sync::Mutex::new(None);
+    let same = |n: Names| n.len() == columns.len() && n.iter().zip(columns).all(|(a, b)| *a == b.as_ref());
+    let mut h = rustc_hash::FxBuildHasher.build_hasher();
+    for c in columns {
+        h.write(c.as_ref().as_bytes());
+        h.write_u8(0xff);
+    }
+    let key = h.finish();
+    // The thread's list of the names' hash, else the process's (a hash two lists share: the process's alone).
+    if let Ok(Some(n)) = NEAR.try_with(|m| m.borrow().get(&key).copied().filter(|&n| same(n))) {
+        return n;
+    }
+    let n = {
+        let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+        let lists = all.get_or_insert_with(Default::default).entry(key).or_default();
+        match lists.iter().copied().find(|&n| same(n)) {
+            Some(n) => n,
+            None => {
+                let n: Names = Box::leak(columns.iter().map(|c| &*Box::leak(Box::<str>::from(c.as_ref()))).collect::<Vec<&'static str>>().into_boxed_slice());
+                lists.push(n);
+                n
+            }
+        }
+    };
+    let _ = NEAR.try_with(|m| m.borrow_mut().insert(key, n));
+    n
+}
+
 struct ColumnIndex {
     /// The rows in value order; empty for a column pushed in order (`Relation::ordered`): its rows are their order.
     ids: Vector<u32>,
@@ -1804,15 +2004,27 @@ impl Relation {
     pub fn new(columns: &[&str]) -> Self {
         assert!(!columns.is_empty());
         Self {
-            columns: columns.iter().map(|c| (*c).to_owned()).collect(),
+            columns: column_names(columns),
             staged: Default::default(),
             rows: 0,
             cells: OnceLock::new(),
-            indexes: columns.iter().map(|_| OnceLock::new()).collect(),
-            ordered: columns.iter().map(|_| Some(0)).collect(),
+            cols: columns.iter().map(|_| Col::of(Some(0))).collect(),
             identity: OnceLock::new(),
             grows: false,
+            bounds: OnceLock::new(),
+            atoms: columns.iter().map(|_| false).collect(),
         }
+    }
+
+    /// This relation, its builder writing atoms (`u32`) in each column `atoms` marks.
+    pub fn with_atoms(mut self, atoms: &[bool]) -> Self {
+        assert_eq!(atoms.len(), self.columns.len(), "an atom flag per column");
+        self.atoms = atoms.into();
+        self
+    }
+    /// Whether column `column` holds atoms (`with_atoms`).
+    pub fn atom_column(&self, column: usize) -> bool {
+        self.atoms.get(column).copied().unwrap_or(false)
     }
 
     /// This relation as one a later relation goes on from (`grown`): its rows frozen in their block (`Rows::freeze`),
@@ -1851,20 +2063,22 @@ impl Relation {
         let k = columns.len();
         let mut parts = Vec::new();
         for (r, range) in runs {
-            assert_eq!(&r.columns, columns, "a run of a relation of other columns");
+            assert!(r.columns.len() == columns.len() && r.columns.iter().zip(columns).all(|(a, b)| a == b), "a run of a relation of other columns");
             parts.extend(r.cells().runs(range.start as u32, range.end as u32));
         }
         let cells = super::rows::Rows::of_parts(k, super::rows::Life::Source, parts);
         let rows = cells.rows();
         Relation {
-            columns: columns.to_vec(),
+            columns: column_names(columns),
             staged: Default::default(),
             rows,
             cells: OnceLock::from(cells),
-            indexes: columns.iter().map(|_| OnceLock::new()).collect(),
-            ordered: columns.iter().map(|_| None).collect(),
+            cols: columns.iter().map(|_| Col::of(None)).collect(),
             identity: OnceLock::new(),
             grows: true,
+            bounds: OnceLock::new(),
+            // A column of atoms where every run's relation writes atoms there.
+            atoms: (0..k).map(|c| !runs.is_empty() && runs.iter().all(|(r, _)| r.atoms.get(c).copied().unwrap_or(false))).collect(),
         }
     }
 
@@ -1877,14 +2091,15 @@ impl Relation {
         let k = self.columns.len();
         let base = self.cells();
         let mut r = Relation {
-            columns: self.columns.clone(),
+            columns: self.columns,
             staged: Default::default(),
             rows: self.rows,
             cells: OnceLock::from(base.shared(self.rows)),
-            indexes: self.columns.iter().map(|_| OnceLock::new()).collect(),
-            ordered: self.ordered.clone(),
+            cols: self.cols.iter().map(|c| Col::of(c.ordered)).collect(),
             identity: OnceLock::new(),
             grows: true,
+            bounds: OnceLock::new(),
+            atoms: self.atoms.clone(),
         };
         let Relation { staged, cells, rows, .. } = more;
         match cells.into_inner() {
@@ -1931,7 +2146,7 @@ impl Relation {
         // The last row read where it is: staged, or (pushed after a read) in the block.
         let staged = self.staged.get_mut().unwrap_or_else(|e| e.into_inner());
         let cells = self.cells.get();
-        for (c, o) in self.ordered.iter_mut().enumerate() {
+        for (c, o) in self.cols.iter_mut().map(|c| &mut c.ordered).enumerate() {
             let prev = last.map(|l| cells.map_or_else(|| staged[l * k + c], |r| r.get(l as u32, c)));
             *o = match (*o, prev) {
                 (Some(d), None) => Some(d + 1),
@@ -1945,7 +2160,7 @@ impl Relation {
             None => staged.extend_from_slice(row),
         }
         self.rows += 1;
-        self.indexes.iter_mut().for_each(|i| *i = OnceLock::new());
+        self.cols.iter_mut().for_each(|c| c.index = OnceLock::new());
         self.identity = OnceLock::new();
     }
     /// Column `c` of rows `range`, resolved once where they lie in one part (`Rows::range_reader`).
@@ -1965,32 +2180,36 @@ impl Relation {
         })
     }
     fn index(&self, column: usize) -> &ColumnIndex {
-        crate::code_rule_dsl::logic::profile::once(&self.indexes[column], "relation: a column's index built", || {
+        crate::code_rule_dsl::logic::profile::once::<Box<ColumnIndex>>(&self.cols[column].index, "relation: a column's index built", || {
             use super::rows::collect_in;
             use rerail_blocks::order::print_vals;
             let home = self.cells().home();
             let print = |v: i64| print_vals(std::iter::once(v));
-            if let Some(distinct) = self.ordered[column] {
+            if let Some(distinct) = self.cols[column].ordered {
                 // Its rows are its order: the fences and prints of its values as they lie, each read once.
                 let vals = (0..self.len()).map(|r| self.value(r, column));
                 let prints = collect_in(home.as_ref(), vals.map(print));
                 let fences = collect_in(home.as_ref(), (0..self.len()).step_by(FENCE).map(|r| self.value(r, column)));
-                return ColumnIndex { ids: collect_in(home.as_ref(), std::iter::empty()), distinct, fences, prints };
+                return Box::new(ColumnIndex { ids: collect_in(home.as_ref(), std::iter::empty()), distinct, fences, prints });
             }
             // Each value read once, and the pairs sorted (ties by row, as a stable sort by value): a sort reading the
             // rows' values at every comparison read each of them about 2 log n times.
-            let mut pairs: Vec<(i64, u32)> = (0..self.len()).map(|r| (self.value(r, column), r as u32)).collect();
-            pairs.sort_unstable();
-            let distinct = 1 + pairs.windows(2).filter(|w| w[0].0 != w[1].0).count();
-            let fences = collect_in(home.as_ref(), pairs.iter().step_by(FENCE).map(|p| p.0));
-            let prints = collect_in(home.as_ref(), pairs.iter().map(|p| print(p.0)));
-            let ids = collect_in(home.as_ref(), pairs.into_iter().map(|p| p.1));
-            ColumnIndex { ids, distinct, fences, prints }
+            // The pairs are the build's working memory: in a frame. The index is written once, in the block.
+            rerail_blocks::frame::op(|fr| {
+                // Each pair its value and its row.
+                let mut pairs = fr.collect((0..self.len()).map(|r| [self.value(r, column), r as i64]));
+                pairs.sort_unstable();
+                let distinct = 1 + pairs.windows(2).filter(|w| w[0][0] != w[1][0]).count();
+                let fences = collect_in(home.as_ref(), pairs.iter().step_by(FENCE).map(|p| p[0]));
+                let prints = collect_in(home.as_ref(), pairs.iter().map(|p| print(p[0])));
+                let ids = collect_in(home.as_ref(), pairs.iter().map(|p| p[1] as u32));
+                Box::new(ColumnIndex { ids, distinct, fences, prints })
+            })
         })
     }
     /// Whether `column`'s values were pushed in order, so that it is its own index.
     pub fn ordered(&self, column: usize) -> bool {
-        self.ordered[column].is_some()
+        self.cols[column].ordered.is_some()
     }
     /// The positions in `column`'s order of the rows holding `value` (`rerail_blocks::order::find`: the fences, then
     /// the span's prints, then the rows whose print is the value's).
@@ -2047,7 +2266,7 @@ fn first_from(n: usize, from: usize, below: impl Fn(usize) -> bool) -> usize {
 impl Source for Relation {
     fn revision(&self)->Option<u64> {Some(0)}
     fn columns(&self) -> Vec<String> {
-        self.columns.clone()
+        self.columns.iter().map(|c| (*c).to_owned()).collect()
     }
     fn len(&self) -> usize {
         self.rows
@@ -2056,7 +2275,7 @@ impl Source for Relation {
         self.cells().in_block()
     }
     fn estimated_matches(&self, column: usize, batch: bool) -> usize {
-        let distinct = self.ordered[column].unwrap_or_else(|| self.index(column).distinct);
+        let distinct = self.cols[column].ordered.unwrap_or_else(|| self.index(column).distinct);
         let one = self.len().div_ceil(distinct.max(1));
         if batch { one * 8 } else { one }
     }
@@ -2096,7 +2315,7 @@ impl Source for Relation {
     /// collected its rows into a list, and the join copied it into another: 6,400 samples of a cold PostHog run.
     fn sorted_rows(&self, column: usize, value: i64) -> Option<&[u32]> {
         let range = self.equal(column, value);
-        if self.ordered[column].is_some() {
+        if self.cols[column].ordered.is_some() {
             let ids = self.identity.get_or_init(|| (0..self.len() as u32).collect());
             return Some(&ids[range]);
         }
@@ -2122,7 +2341,7 @@ impl Source for Relation {
     }
     /// A column pushed in order of the rows' ids: its rows a range, no identity list made.
     fn sorted_range(&self, column: usize, value: i64) -> Option<Range<u32>> {
-        self.ordered[column].is_some().then(|| {
+        self.cols[column].ordered.is_some().then(|| {
             let r = self.equal(column, value);
             r.start as u32..r.end as u32
         })
@@ -2133,7 +2352,7 @@ impl Source for Relation {
     /// A column pushed in order whose values are each one row (`ordered`: as many distinct values as rows) is a key:
     /// a view of the relation's rows probes it here (`setfix::hold_view_in_place`), with no index of its own.
     fn keys_rows(&self, column: usize) -> bool {
-        self.ordered[column] == Some(self.len())
+        self.cols[column].ordered == Some(self.len())
     }
     /// The row of `value` in a key column (`keys_rows`): a search of the cells, as `lookup`'s.
     fn key_row(&self, column: usize, value: i64) -> Option<usize> {

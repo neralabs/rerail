@@ -12,7 +12,9 @@ fn temp(what: &str) -> PathBuf {
 }
 
 /// For every field the documents hold, and one they do not: `lookup` by the field and a cursor's read give exactly the
-/// rows whose field column is that field (a scan of every row), in order, and the read's values are each row's.
+/// rows whose field column is that field (a scan of every row), in order, and the read's values are each row's, once the
+/// planner's build made the batch's field index (decision 0706 E4, `build_value_index`). Before it there is no lookup by
+/// the field alone, and the scan of the field column (`filter_eq`) finds those rows.
 #[test]
 fn a_fields_rows_by_field_alone_are_the_rows_a_scan_finds() {
     let store = ContentStore::open(&temp("by-field")).unwrap();
@@ -27,14 +29,24 @@ fn a_fields_rows_by_field_alone_are_the_rows_a_scan_finds() {
     let absent = by.keys().last().unwrap() + 1;
     by.insert(absent, Vec::new());
     let columns: Vec<usize> = (0..field.columns().len()).collect();
-    let mut cursor = ProbeCursor::default();
-    for (&f, want) in &by {
-        let got = field.lookup(1, &[f]).expect("field looks up by its field");
-        assert_eq!(got.iter().copied().collect::<Vec<_>>(), *want, "field {f}: lookup");
-        let mut read = Vec::new();
-        assert!(field.lookup_read_at(1, f, &columns, &mut cursor, &mut |r, vals| read.push((r, vals.to_vec()))), "field {f}: read as found");
-        let rows: Vec<(usize, Vec<i64>)> = want.iter().map(|&r| (r, columns.iter().map(|&c| field.value(r, c)).collect())).collect();
-        assert_eq!(read, rows, "field {f}: a cursor's read");
+    for built in [false, true] {
+        if built {
+            assert!(field.build_value_index(1).is_some_and(|rows| rows == n), "the field index holds every row");
+        }
+        let mut cursor = ProbeCursor::default();
+        for (&f, want) in &by {
+            if !built {
+                assert!(field.lookup(1, &[f]).is_none(), "field {f}: no lookup before the index is built");
+                assert_eq!(field.filter_eq(&[(1, f)]).iter().map(|&r| r as usize).collect::<Vec<_>>(), *want, "field {f}: the scan");
+                continue;
+            }
+            let got = field.lookup(1, &[f]).expect("field looks up by its field");
+            assert_eq!(got.iter().copied().collect::<Vec<_>>(), *want, "field {f}: lookup");
+            let mut read = Vec::new();
+            assert!(field.lookup_read_at(1, f, &columns, &mut cursor, &mut |r, vals| read.push((r, vals.to_vec()))), "field {f}: read as found");
+            let rows: Vec<(usize, Vec<i64>)> = want.iter().map(|&r| (r, columns.iter().map(|&c| field.value(r, c)).collect())).collect();
+            assert_eq!(read, rows, "field {f}: a cursor's read");
+        }
     }
 }
 
@@ -150,24 +162,34 @@ fn a_nodes_text_read_as_its_atom_is_the_atom_of_its_text() {
     let sources = made_sources(&batch);
     let texts = Arc::clone(&sources.iter().find(|(n, _, _)| *n == LONG_TEXT_NODES).unwrap().2);
     let ids: Vec<i64> = (0..batch.docs.len()).flat_map(|d| { let p = &batch.docs[d]; (0..p.len()).map(|l| p.global(l)).collect::<Vec<_>>() }).collect();
-    let text_of = |n: i64| match texts.node_read("rr_node_text_any", n) {
+    let text_of = |n: i64| match texts.node_read("rr_node_text_any", n, &[]) {
         Some(rusqlite::types::Value::Text(t)) => Some(t),
         _ => None,
     };
     let distinct: BTreeSet<String> = ids.iter().filter_map(|&n| text_of(n)).collect();
     let atom: BTreeMap<String, i64> = distinct.iter().enumerate().filter(|(i, _)| i % 3 == 0).map(|(i, t)| (t.clone(), i as i64)).collect();
     let existing = |s: &str| atom.get(s).copied();
+    // The run's symbols' arena: the store's atoms, which the batch's are (`Source::node_atom` answers only there).
+    let arena = (std::sync::Arc::as_ptr(&store.atoms_handle()).cast::<()>(), None);
     let mut held = 0;
     // Twice: the second read answered from the memo.
     for _ in 0..2 {
         for &n in &ids {
             let want = text_of(n).and_then(|t| atom.get(&t).copied());
-            assert_eq!(texts.node_atom("rr_node_text_any", n, false, &existing), want, "node {n:#x} ({:?})", text_of(n));
+            assert_eq!(texts.node_atom("rr_node_text_any", n, false, &existing, arena), want, "node {n:#x} ({:?})", text_of(n));
             held += usize::from(want.is_some());
         }
     }
     assert!(held > 10 && ids.len() > 50, "{held} held of {}", ids.len());
-    assert_eq!(texts.node_atom("rr_node_text", ids[1], false, &existing), None, "another read: none");
+    assert_eq!(texts.node_atom("rr_node_text", ids[1], false, &existing, arena), None, "another read: none");
+    // A run whose symbols are another arena's reads the text: none, for a node this arena answers.
+    let answered = *ids.iter().find(|&&n| texts.node_atom("rr_node_text_any", n, false, &existing, arena).is_some()).expect("a node answered");
+    assert_eq!(texts.node_atom("rr_node_text_any", answered, false, &existing, (std::ptr::null(), None)), None, "another arena's run: none");
+    // Another table of the batch's database (94df767cae): one database's tables number their atoms alike.
+    let atoms = store.atoms_handle();
+    assert!(atoms.database().is_some(), "the store's atoms are of its file");
+    let want = texts.node_atom("rr_node_text_any", answered, false, &existing, arena);
+    assert_eq!(texts.node_atom("rr_node_text_any", answered, false, &existing, (std::ptr::null(), atoms.database())), want, "its database's table: its atom");
 }
 
 /// Made where it has none (`make`), a node's text atom is the store's atom of the text `node_read` reads, for every
@@ -183,11 +205,12 @@ fn a_nodes_text_atom_made_is_the_stores_atom_of_its_text() {
     let texts = Arc::clone(&sources.iter().find(|(n, _, _)| *n == LONG_TEXT_NODES).unwrap().2);
     let ids: Vec<i64> = (0..batch.docs.len()).flat_map(|d| { let p = &batch.docs[d]; (0..p.len()).map(|l| p.global(l)).collect::<Vec<_>>() }).collect();
     let none = |_: &str| None;
+    let arena = (std::sync::Arc::as_ptr(&store.atoms_handle()).cast::<()>(), None);
     let mut made = 0;
     for _ in 0..2 {
         for &n in &ids {
-            let Some(rusqlite::types::Value::Text(t)) = texts.node_read("rr_node_text_any", n) else { continue };
-            let got = texts.node_atom("rr_node_text_any", n, true, &none).expect("made");
+            let Some(rusqlite::types::Value::Text(t)) = texts.node_read("rr_node_text_any", n, &[]) else { continue };
+            let got = texts.node_atom("rr_node_text_any", n, true, &none, arena).expect("made");
             assert_eq!(Some(got), store.atom(&t).unwrap().map(i64::from), "node {n:#x} ({t:?})");
             made += 1;
         }
@@ -212,6 +235,8 @@ fn a_layered_sources_node_atom_is_the_atom_of_the_text_it_reads() {
     let (name, base) = sources.iter().find(|(n, _)| n.as_str() == LONG_TEXT_NODES).expect("the node texts' source");
     let source = super::values::Layered::new(name, Arc::clone(base), Arc::clone(&values));
     let none = |_: &str| None;
+    // The run's symbols' table: the store's atoms, which the batch's and its values' are.
+    let table = (std::sync::Arc::as_ptr(&store.atoms_handle()).cast::<()>(), None);
     let mut read = [0usize; 2];
     // Every value any layered source holds, as a candidate id: the nodes are among them.
     let ids: BTreeSet<i64> = sources.iter().flat_map(|(nm, s)| {
@@ -222,11 +247,11 @@ fn a_layered_sources_node_atom_is_the_atom_of_the_text_it_reads() {
     {
         for &n in &ids {
             let key = n >> 32;
-            let Some(rusqlite::types::Value::Text(t)) = source.node_read("rr_node_text_any", n) else { continue };
+            let Some(rusqlite::types::Value::Text(t)) = source.node_read("rr_node_text_any", n, &[]) else { continue };
             let want = store.atom(&t).unwrap().map(i64::from);
-            assert_eq!(source.node_atom("rr_node_text_any", n, true, &none), want, "made, node {n:#x} ({t:?})");
+            assert_eq!(source.node_atom("rr_node_text_any", n, true, &none, table), want, "made, node {n:#x} ({t:?})");
             let held = |s: &str| store.atom(s).unwrap().map(i64::from);
-            assert_eq!(source.node_atom("rr_node_text_any", n, false, &held), want, "held, node {n:#x} ({t:?})");
+            assert_eq!(source.node_atom("rr_node_text_any", n, false, &held, table), want, "held, node {n:#x} ({t:?})");
             read[usize::from(key == 5)] += 1;
         }
     }

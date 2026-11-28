@@ -7,6 +7,10 @@
 // read by a second atom whose matcher is X alone, on the same node. The clause is repository-wide (no partitionBy):
 // symbols are joined across documents on computed names (`@cat`, `@concat`).
 //
+// No node crosses into the cross-file part (decisions 0677, 0727): a node's facts are read in its own file and handed
+// on by its node path (`@node_path`, 0722) and its start, and the cross part reads no base relation (`doc`, `start`,
+// ...). A finding is made in its node's file, from the cross part's `dead` (a relation of names, staged, 0709).
+//
 // Builtins (t17's catalogue; only `@cat` is built): @rx_replace, @rx_extract, @rx_matches, @replace, @concat, @substr,
 // @instr, @lower, @length, @ltrim, @trim, @sub (a − b − …), @printf, @drop_components (drop k trailing dotted components), @join_nonempty
 // (join the non-empty arguments after the first with the first). A builtin with no value (SQL NULL) binds nothing.
@@ -83,25 +87,38 @@ inventory(id, f, d, name, "method", m, fq) :- raw_function(f, name), raw_functio
     q = @dot(c, name), id = @concat(m, "::", q), fq = @dot(m, q).
 inventory(id, c, d, name, "class", m, fq) :- raw_class(c, name), docof(c, d), path_module(d, m),
     id = @concat(m, "::", name), fq = @dot(m, name).
+// Each definition handed on by its node path and its start (per file).
+.decl inv(id: symbol, p: node_path, s: number, d: number, name: symbol, kind: symbol, module: symbol, fqname: symbol)
+inv(id, p, s, d, n, k, m, fq) :- inventory(id, x, d, n, k, m, fq), start(x, s), p = @node_path(x).
 // row_number() OVER (PARTITION BY id ORDER BY __start DESC) = 1: the last definition of each id.
 .decl inventory_start(id: symbol, s: number)
-inventory_start(id, s) :- inventory(id, x, _, _, _, _, _), start(x, s).
+inventory_start(id, s) :- inv(id, _, s, _, _, _, _, _).
 .decl last_start(id: symbol, s: number)
 last_start(id, s) :- inventory_start(id, _), s = max t : { inventory_start(id, t) }.
-.decl declarations(id: symbol, x: node, d: number, name: symbol, kind: symbol, module: symbol, fqname: symbol)
-declarations(id, x, d, n, k, m, fq) :- inventory(id, x, d, n, k, m, fq), start(x, s), last_start(id, s).
+.decl declarations(id: symbol, p: node_path, d: number, name: symbol, kind: symbol, module: symbol, fqname: symbol)
+declarations(id, p, d, n, k, m, fq) :- inv(id, p, s, d, n, k, m, fq), last_start(id, s).
+// A method's class, by the function's node path (per file).
+.decl function_class_at(p: node_path, class: symbol)
+function_class_at(p, c) :- raw_function_class(f, c), p = @node_path(f).
 .decl decl_class(id: symbol, class: symbol)
-decl_class(id, c) :- declarations(id, x, _, _, "method", _, _), raw_function_class(x, c).
+decl_class(id, c) :- declarations(id, p, _, _, "method", _, _), function_class_at(p, c).
 .decl declared_fq(fqname: symbol)
 declared_fq(fq) :- declarations(_, _, _, _, _, _, fq).
 
 // ---- parameters, annotation_names ----
-.decl parameters(p: node, symbol: symbol, name: symbol)
-parameters(p, id, n) :- raw_parameter(p, o, n), declarations(id, o, _, _, _, _, _), !decl_class(id, _).
-parameters(p, id, n) :- raw_parameter(p, o, n), declarations(id, o, _, _, _, _, _), n != "self", n != "cls".
+// A parameter, its owner and their annotations, by node path (per file).
+.decl parameter_at(p: node_path, owner: node_path, name: symbol)
+parameter_at(pp, po, n) :- raw_parameter(p, o, n), pp = @node_path(p), po = @node_path(o).
+.decl parameter_annotation_at(p: node_path, name: symbol)
+parameter_annotation_at(pp, n) :- raw_parameter_annotation(_, p, n), pp = @node_path(p).
+.decl return_annotation_at(owner: node_path, name: symbol)
+return_annotation_at(po, n) :- raw_return_annotation(o, n), po = @node_path(o).
+.decl parameters(p: node_path, symbol: symbol, name: symbol)
+parameters(p, id, n) :- parameter_at(p, o, n), declarations(id, o, _, _, _, _, _), !decl_class(id, _).
+parameters(p, id, n) :- parameter_at(p, o, n), declarations(id, o, _, _, _, _, _), n != "self", n != "cls".
 .decl annotation_names(symbol: symbol, name: symbol)
-annotation_names(id, n) :- raw_return_annotation(o, n), declarations(id, o, _, _, _, _, _).
-annotation_names(id, n) :- raw_parameter_annotation(_, p, n), parameters(p, id, _).
+annotation_names(id, n) :- return_annotation_at(o, n), declarations(id, o, _, _, _, _, _).
+annotation_names(id, n) :- parameter_annotation_at(p, n), parameters(p, id, _).
 
 // ---- imports ----
 // The SQL splits the statement's text at commas (`tokens`, a recursion through @substr) and strips leading package
@@ -131,13 +148,19 @@ import_candidate(i, m, n, t, "symbol") :- import_item(i, x, o), raw_import_base(
 import_candidate(i, m, o, t, "symbol") :- import_item(i, x, o), raw_import_base(i, b), @substr(b, 0, 1) = ".", import_package(i, m, pkg),
     up = @sub(@length(b), @length(@ltrim(b, ".")), 1), prefix = @drop_components(pkg, up), t = @join_nonempty(".", prefix, @ltrim(b, "."), o),
     !import_alias(x, _).
+// Each import handed on by its statement's node path, its start and its document (per file), and whether it is a
+// child of the module.
+.decl import_at(p: node_path, s: number, d: number, module: symbol, name: symbol, target: symbol, kind: symbol)
+import_at(p, s, d, m, n, t, k) :- import_candidate(i, m, n, t, k), start(i, s), docof(i, d), p = @node_path(i).
+.decl import_top_at(p: node_path)
+import_top_at(p) :- raw_import_top(i), p = @node_path(i).
 // row_number() OVER (PARTITION BY module, name, base IS NULL ORDER BY ordinal DESC) = 1: the last import of a name.
 .decl import_start(module: symbol, name: symbol, kind: symbol, s: number)
-import_start(m, n, k, s) :- import_candidate(i, m, n, _, k), start(i, s).
+import_start(m, n, k, s) :- import_at(_, s, _, m, n, _, k).
 .decl import_last(module: symbol, name: symbol, kind: symbol, s: number)
 import_last(m, n, k, s) :- import_start(m, n, k, _), s = max t : { import_start(m, n, k, t) }.
-.decl imports(i: node, module: symbol, name: symbol, target: symbol, kind: symbol)
-imports(i, m, n, t, k) :- import_candidate(i, m, n, t, k), start(i, s), import_last(m, n, k, s).
+.decl imports(i: node_path, module: symbol, name: symbol, target: symbol, kind: symbol)
+imports(p, m, n, t, k) :- import_at(p, s, _, m, n, t, k), import_last(m, n, k, s).
 
 // ---- resolved_names: a set recursion over the re-export graph ----
 .decl reexport(target: symbol, fqname: symbol)
@@ -149,8 +172,11 @@ resolved_names(fq, id) :- resolved_names(t, id), reexport(t, fq).
 // ---- base_edges ----
 // coalesce(three lookups): the first that finds a class. The first two end in LIMIT 1 with no ORDER BY, an arbitrary
 // row; here every row they could pick is kept.
+// A class's base by the class's node path, its text and its start (per file).
+.decl base_at(owner: node_path, name: symbol, s: number)
+base_at(pc, name, s) :- raw_base(c, r, name), start(r, s), pc = @node_path(c).
 .decl base_name(owner: symbol, module: symbol, name: symbol, ordinal: number)
-base_name(id, m, bn, s) :- raw_base(c, r, name), declarations(id, c, _, _, _, m, _), start(r, s),
+base_name(id, m, bn, s) :- base_at(p, name, s), declarations(id, p, _, _, _, m, _),
     bn = @trim(@rx_replace(@rx_replace(name, "(?s)\\[.*$", ""), "^.*\\.", "")).
 // Each base resolves on its own (the SQL's coalesce per raw_bases row): keyed by the class and the base's ordinal.
 .decl base_via_import(owner: symbol, ordinal: number, base: symbol)
@@ -183,16 +209,19 @@ hierarchy(id, id, "") :- declarations(id, _, _, _, "class", _, _).
 hierarchy(o, b, r) :- hierarchy(o, x, r0), base_edges(x, b, ord), r = @concat(r0, @printf("%012d.", ord)).
 
 // ---- public_methods ----
-.decl property_like(x: node)
-property_like(x) :- raw_decorator(x, n), @rx_matches(n, "property$|\\.setter$|\\.deleter$") = 1.
+// A definition's decorators by its node path (per file).
+.decl decorator_at(owner: node_path, name: symbol)
+decorator_at(p, n) :- raw_decorator(o, n), p = @node_path(o).
+.decl property_like(p: node_path)
+property_like(p) :- decorator_at(p, n), @rx_matches(n, "property$|\\.setter$|\\.deleter$") = 1.
 .decl excluded_method(name: symbol)
 excluded_method("__aenter__"). excluded_method("__aexit__"). excluded_method("__enter__"). excluded_method("__exit__").
 excluded_method("__init__"). excluded_method("__repr__"). excluded_method("__str__"). excluded_method("authorize_internal_access").
 excluded_method("disable_thread_affinity_checks"). excluded_method("get_thread_checks_disabled"). excluded_method("set_disable_thread_checks").
 excluded_method("validate_legacy_delegates"). excluded_method("versioned_read"). excluded_method("versioned_write").
 .decl public_candidate(owner: symbol, name: symbol, symbol: symbol, len: number, route: symbol)
-public_candidate(o, n, id, l, r) :- hierarchy(o, c, r), declarations(c, _, _, cn, _, cm, _), declarations(id, x, _, n, "method", cm, _),
-    decl_class(id, cn), @substr(n, 0, 1) != "_", !excluded_method(n), !property_like(x), l = @length(r).
+public_candidate(o, n, id, l, r) :- hierarchy(o, c, r), declarations(c, _, _, cn, _, cm, _), declarations(id, p, _, n, "method", cm, _),
+    decl_class(id, cn), @substr(n, 0, 1) != "_", !excluded_method(n), !property_like(p), l = @length(r).
 // row_number() OVER (PARTITION BY owner, name ORDER BY depth, route) = 1, as two aggregates.
 .decl public_len(owner: symbol, name: symbol, len: number)
 public_len(o, n, l) :- public_candidate(o, n, _, l, _).
@@ -210,39 +239,45 @@ public_methods(o, n, id) :- public_candidate(o, n, id, _, r), public_best_route(
 
 // ---- exports ----
 // explicit_exports: row_number() OVER (PARTITION BY __path ORDER BY __start) = 1, the first __all__ of a file.
-.decl all_start(d: number, s: number)
-all_start(d, s) :- raw_all(a), docof(a, d), start(a, s).
-.decl first_all_start(d: number, s: number)
-first_all_start(d, s) :- all_start(d, _), s = min t : { all_start(d, t) }.
-.decl first_all(d: number, a: node)
-first_all(d, a) :- raw_all(a), docof(a, d), start(a, s), first_all_start(d, s).
+.decl later_all(a: node)
+later_all(a) :- raw_all(a), docof(a, d), start(a, s), raw_all(b), docof(b, d), start(b, t), t < s.
+.decl first_all(a: node)
+first_all(a) :- raw_all(a), !later_all(a).
+// The names a file's first __all__ lists, where it is a list or tuple (per file).
+.decl all_name(d: number, name: symbol)
+// With its negation in the body: a join of the file's nodes made in the file, not deferred to its cross-file
+// reader's requests (decision 0488's pairs, whose factor held the list's node in the cross part, 0677).
+all_name(d, n) :- raw_all(a), !later_all(a), raw_all_array(a), raw_all_name(a, n), docof(a, d).
+.decl has_all(d: number)
+has_all(d) :- first_all(a), docof(a, d).
+// A module directly under data_layer/ (per file).
+.decl top_module_file(d: number)
+top_module_file(d) :- doc(d, p), @rx_matches(p, "^data_layer/[^/]+\\.py$") = 1.
 .decl export_names(d: number, module: symbol, name: symbol, target: symbol)
-export_names(d, m, n, t) :- imports(i, m, n, t, "symbol"), raw_import_top(i), docof(i, d), doc(d, p), @rx_matches(p, "^data_layer/[^/]+\\.py$") = 1.
-export_names(d, m, n, fq) :- declarations(id, _, d, n, k, m, fq), k != "method", doc(d, p), @rx_matches(p, "^data_layer/[^/]+\\.py$") = 1.
+export_names(d, m, n, t) :- imports(p, m, n, t, "symbol"), import_top_at(p), import_at(p, _, d, m, n, t, "symbol"), top_module_file(d).
+export_names(d, m, n, fq) :- declarations(id, _, d, n, k, m, fq), k != "method", top_module_file(d).
 .decl exported_roots(symbol: symbol)
 exported_roots(id) :- export_names(d, _, n, t), resolved_names(t, id), @substr(n, 0, 1) != "_", !has_all(d).
-exported_roots(id) :- export_names(d, _, n, t), resolved_names(t, id), @substr(n, 0, 1) != "_", first_all(d, a), raw_all_array(a), raw_all_name(a, n).
-.decl has_all(d: number)
-has_all(d) :- first_all(d, _).
+exported_roots(id) :- export_names(d, _, n, t), resolved_names(t, id), @substr(n, 0, 1) != "_", all_name(d, n).
 
 // ---- dead_traits ----
-.decl dead_traits(id: symbol, x: node, d: number, name: symbol, kind: symbol, module: symbol, base_name: symbol)
-dead_traits(id, x, d, n, k, m, b) :- declarations(id, x, d, n, k, m, _), b = @rx_replace(n, "_(?:async|lazy)$", "").
+.decl dead_traits(id: symbol, p: node_path, d: number, name: symbol, kind: symbol, module: symbol, base_name: symbol)
+dead_traits(id, p, d, n, k, m, b) :- declarations(id, p, d, n, k, m, _), b = @rx_replace(n, "_(?:async|lazy)$", "").
 .decl class_id(id: symbol, class_id: symbol)
 class_id(id, cid) :- decl_class(id, c), declarations(id, _, _, _, _, m, _), cid = @concat(m, "::", c).
 .decl abstract(id: symbol)
-abstract(id) :- declarations(id, x, _, _, "class", _, _), raw_base(x, _, b), @instr(b, "ABC") > 0.
-abstract(id) :- declarations(id, x, _, _, k, _, _), k != "class", raw_decorator(x, n), @rx_matches(n, "abstractmethod$") = 1.
+abstract(id) :- declarations(id, p, _, _, "class", _, _), base_at(p, b, _), @instr(b, "ABC") > 0.
+abstract(id) :- declarations(id, p, _, _, k, _, _), k != "class", decorator_at(p, n), @rx_matches(n, "abstractmethod$") = 1.
 .decl property(id: symbol)
-property(id) :- declarations(id, x, _, _, _, _, _), property_like(x).
+property(id) :- declarations(id, p, _, _, _, _, _), property_like(p).
 .decl implicit(id: symbol)
 implicit(id) :- declarations(id, _, _, n, _, _, _), @rx_matches(n, "^__.*__$") = 1.
 implicit(id) :- declarations(id, _, _, "main", _, _, _).
 implicit(id) :- declarations(id, _, _, "pytest_configure", _, _, _).
 implicit(id) :- declarations(id, _, _, "pytest_collection_modifyitems", _, _, _).
-implicit(id) :- declarations(id, x, _, _, _, _, _), raw_decorator(x, n), @rx_matches(n, "validator$|overload$") = 1.
+implicit(id) :- declarations(id, p, _, _, _, _, _), decorator_at(p, n), @rx_matches(n, "validator$|overload$") = 1.
 .decl structural_protocol(id: symbol)
-structural_protocol(id) :- declarations(id, x, _, _, _, _, _), raw_base(x, _, b), @instr(b, "Protocol") > 0.
+structural_protocol(id) :- declarations(id, p, _, _, _, _, _), base_at(p, b, _), @instr(b, "Protocol") > 0.
 .decl protocol(id: symbol)
 protocol(id) :- structural_protocol(id).
 protocol(id) :- declarations(id, _, _, n, _, _, _), @rx_matches(n, "Protocol$") = 1.
@@ -291,8 +326,12 @@ dead_roots(s) :- raw_dynamic_import(e), resolved_names(fq, s),
     fq = @concat(mod, ".", attr).
 
 // ---- reach_edges ----
+// A definition's reference graph symbol by its node path (per file).
+.decl reference_at(p: node_path, s: symbol)
+reference_at(p, s) :- reference_def(x, s), p = @node_path(x).
 .decl reach_edges(source: symbol, target: symbol)
-reach_edges(s, t) :- reference_edge(sn, tn), declarations(s, sn, _, _, _, _, _), declarations(t, tn, _, _, _, _, _).
+reach_edges(s, t) :- reference_edge(rs, rt, _), reference_at(ps, rs), declarations(s, ps, _, _, _, _, _), reference_at(pt, rt),
+    declarations(t, pt, _, _, _, _, _).
 reach_edges(o, s) :- public_methods(o, _, s).
 reach_edges(o, m) :- hierarchy(o, c, _), declarations(c, _, _, cn, _, cm, _), declarations(m, _, _, n, "method", cm, _), decl_class(m, cn), constructor_hook(n).
 reach_edges(o, b) :- base_edges(o, b, _).
@@ -363,20 +402,34 @@ kept(id) :- dead_traits(id, _, _, n, k, _, _), k != "class", @rx_matches(n, "^_c
 kept(id) :- dead_traits(id, _, _, _, k, _, _), k != "class", class_protocol(id).
 kept(id) :- dead_traits(id, _, _, _, k, _, _), k != "class", overrides_abstract(id).
 kept(id) :- reachable_abstract_base(id).
-.decl high_confidence(id: symbol, x: node, d: number, name: symbol, kind: symbol)
-high_confidence(id, x, d, n, k) :- dead_traits(id, x, d, n, k, _, _), !kept(id).
+.decl high_confidence(id: symbol, p: node_path, d: number, name: symbol, kind: symbol)
+high_confidence(id, p, d, n, k) :- dead_traits(id, p, d, n, k, _, _), !kept(id).
 
 // ---- the clause's query: a category per finding, none under impl/browser/ ----
 .decl intent(id: symbol)
 intent(id) :- high_confidence(id, _, _, n, "class"), @rx_matches(n, "Intent$") = 1.
-intent(id) :- high_confidence(id, x, _, _, "class"), raw_base(x, _, b), @instr(b, "ServerPlanStep") > 0.
+intent(id) :- high_confidence(id, p, _, _, "class"), base_at(p, b, _), @instr(b, "ServerPlanStep") > 0.
+// A file under l2100_sql_grammar/, and one outside impl/browser/ (per file).
+.decl grammar_file(d: number)
+grammar_file(d) :- doc(d, p), @instr(p, "/l2100_sql_grammar/") > 0.
 .decl grammar_class(id: symbol)
-grammar_class(id) :- high_confidence(id, _, d, _, "class"), !protocol(id), doc(d, p), @instr(p, "/l2100_sql_grammar/") > 0.
+grammar_class(id) :- high_confidence(id, _, d, _, "class"), !protocol(id), grammar_file(d).
 grammar_class(id) :- high_confidence(id, _, _, n, "class"), !protocol(id), @rx_matches(n, "Grammar$|^Sql") = 1.
-grammar_class(id) :- high_confidence(id, x, _, _, "class"), !protocol(id), raw_base(x, _, b), @rx_matches(b, "Sql|Grammar") = 1.
+grammar_class(id) :- high_confidence(id, p, _, _, "class"), !protocol(id), base_at(p, b, _), @rx_matches(b, "Sql|Grammar") = 1.
 .decl outside_browser(d: number)
 outside_browser(d) :- doc(d, p), @instr(p, "impl/browser/") != 1.
-finding("high_confidence_functions", id, x) :- high_confidence(id, x, d, _, k), k != "class", outside_browser(d).
-finding("high_confidence_intents", id, x) :- high_confidence(id, x, d, _, "class"), intent(id), outside_browser(d).
-finding("high_confidence_grammar_classes", id, x) :- high_confidence(id, x, d, _, "class"), grammar_class(id), outside_browser(d).
-finding("high_confidence_other_classes", id, x) :- high_confidence(id, x, d, _, "class"), !intent(id), !grammar_class(id), outside_browser(d).
+// Each category's dead symbols (the cross part's answer).
+.decl dead_function(symbol: symbol)
+dead_function(id) :- high_confidence(id, _, d, _, k), k != "class", outside_browser(d).
+.decl dead_intent(symbol: symbol)
+dead_intent(id) :- high_confidence(id, _, d, _, "class"), intent(id), outside_browser(d).
+.decl dead_grammar_class(symbol: symbol)
+dead_grammar_class(id) :- high_confidence(id, _, d, _, "class"), grammar_class(id), outside_browser(d).
+.decl dead_other_class(symbol: symbol)
+dead_other_class(id) :- high_confidence(id, _, d, _, "class"), !intent(id), !grammar_class(id), outside_browser(d).
+// The finding, made in its node's file from the cross part's names (decision 0727): each category's dead symbols,
+// read by the definition's id alone (a set of names, staged: decision 0709).
+finding("high_confidence_functions", id, x) :- inventory(id, x, _, _, _, _, _), dead_function(id).
+finding("high_confidence_intents", id, x) :- inventory(id, x, _, _, _, _, _), dead_intent(id).
+finding("high_confidence_grammar_classes", id, x) :- inventory(id, x, _, _, _, _, _), dead_grammar_class(id).
+finding("high_confidence_other_classes", id, x) :- inventory(id, x, _, _, _, _, _), dead_other_class(id).

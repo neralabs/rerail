@@ -319,21 +319,23 @@ fn metavariable(
 }
 
 /// Where each of `names` binds in W's match of `grammar` at `node` of `root`'s tape (an `ast` atom's captures,
-/// decision 0107), and the steps W's matcher took (its utility steps: `work` less what was left), which price W's
-/// matcher against the transducer (decision 0334). Per name: its nodes as tape preorder ids, a single capture's node or
-/// a multi-capture's every node. A name of the rule's `transform` binds its text instead (`Capture::Text`), and so
-/// does a named group of `groups`, the rule's regexes of the node itself that hold a group no pattern binds
-/// ([`node_groups`]): the group's text at each of its bindings in the node's text, as the data layer's
-/// `capture.NAME` and `each` read a group. `None` where W does not match there or a name binds nothing; `Err` with
-/// the limit W's matcher hit within `work` visits.
-pub(in crate::code_rule_dsl) fn captured_counted(
+/// decision 0107), handed to `each` as it is read: per name in order (its index), its nodes as tape preorder ids, a
+/// single capture's node or a multi-capture's every node, or the text a name of the rule's `transform` binds. A named
+/// group of `groups` binds text too: `groups` are the rule's regexes of the node itself that hold a group no pattern
+/// binds ([`node_groups`]), and the name binds the group's text at each of its bindings in the node's text, as the
+/// data layer's `capture.NAME` and `each` read a group. Nothing is collected: the caller writes the values where its
+/// rows lie. `Ok(false)` where W does not match there (a name that binds nothing calls `each` for none of its values);
+/// `Err` with the limit W's matcher hit within `work` visits. And the steps W's matcher took (its utility steps: `work`
+/// less what was left), which price W's matcher against the transducer (decision 0334).
+pub(in crate::code_rule_dsl) fn captured_each(
     grammar: &GrammarMatcher,
     groups: &[Regex],
     root: &AstGrep<crate::code_rule_dsl::tape::TapeDoc>,
     node: u32,
     names: &[String],
     work: usize,
-) -> (Result<Option<Vec<Capture>>, String>, usize) {
+    each: &mut dyn FnMut(usize, Captured<'_>),
+) -> (Result<bool, String>, usize) {
     begin_clause(grammar, work);
     let mut found = grammar.match_rule(node_at(root, node));
     let transformed = match (&grammar.transform, &mut found) {
@@ -342,38 +344,37 @@ pub(in crate::code_rule_dsl) fn captured_counted(
     };
     let (left, exceeded) = end_clause();
     let used = work.saturating_sub(left);
-    let result = (move || {
-        if let Some(limit) = exceeded {
-            return Err(format!("{limit:?}"));
+    if let Some(limit) = exceeded {
+        return (Err(format!("{limit:?}")), used);
+    }
+    if !transformed {
+        return (Err("Work".to_owned()), used);
+    }
+    let Some(found) = found else { return (Ok(false), used) };
+    let env = found.get_env();
+    // The node's text, read once where a group is named.
+    let mut node_text: Option<String> = None;
+    for (k, name) in names.iter().enumerate() {
+        if let Some(text) = env.get_transformed(name) {
+            each(k, Captured::Text(text));
+        } else if groups.iter().any(|regex| regex.capture_names().flatten().any(|group| group == name)) {
+            let text = node_text.get_or_insert_with(|| node_at(root, node).text().into_owned());
+            for found in group_texts(groups, name, text) {
+                each(k, Captured::Text(found.as_bytes()));
+            }
+        } else if let Some(node) = env.get_match(name) {
+            each(k, Captured::Node(node.node_id() as u32));
+        } else {
+            for node in env.get_multiple_matches(name) {
+                each(k, Captured::Node(node.node_id() as u32));
+            }
         }
-        if !transformed {
-            return Err("Work".to_owned());
-        }
-        let Some(found) = found else { return Ok(None) };
-        let env = found.get_env();
-        Ok(names
-            .iter()
-            .map(|name| {
-                if let Some(text) = env.get_transformed(name) {
-                    return Some(Capture::Text(vec![String::from_utf8_lossy(text).into_owned()]));
-                }
-                if groups.iter().any(|regex| regex.capture_names().flatten().any(|group| group == name)) {
-                    let texts = group_texts(groups, name, &node_at(root, node).text());
-                    return (!texts.is_empty()).then_some(Capture::Text(texts));
-                }
-                let nodes: Vector<u32> = match env.get_match(name) {
-                    Some(node) => rerail_blocks::vector![node.node_id() as u32],
-                    None => env.get_multiple_matches(name).iter().map(|node| node.node_id() as u32).collect(),
-                };
-                (!nodes.is_empty()).then_some(Capture::Nodes(nodes))
-            })
-            .collect())
-    })();
-    (result, used)
+    }
+    (Ok(true), used)
 }
 
 /// The regexes of `grammar`'s rule that test the matched node itself and hold a named group of `names` (the captures
-/// that bind text but are no `transform`'s): the groups an `ast` atom's captures name ([`captured_counted`]).
+/// that bind text but are no `transform`'s): the groups an `ast` atom's captures name ([`captured_each`]).
 pub(in crate::code_rule_dsl) fn node_groups(grammar: &GrammarMatcher, names: &[String]) -> Vec<Regex> {
     crate::code_rule_dsl::violations::witness_regexes(&grammar.matcher, &grammar.utils)
         .into_iter()
@@ -383,7 +384,7 @@ pub(in crate::code_rule_dsl) fn node_groups(grammar: &GrammarMatcher, names: &[S
 
 /// The text of group `name` at each of its bindings in `text`, by every regex of `groups` holding it, each range once
 /// and in the order of the ranges.
-pub(in crate::code_rule_dsl) fn group_texts(groups: &[Regex], name: &str, text: &str) -> Vec<String> {
+pub(in crate::code_rule_dsl) fn group_texts<'t>(groups: &[Regex], name: &str, text: &'t str) -> Vec<&'t str> {
     let mut seen = BTreeSet::new();
     for regex in groups.iter().filter(|regex| regex.capture_names().flatten().any(|group| group == name)) {
         for found in regex.captures_iter(text) {
@@ -392,14 +393,14 @@ pub(in crate::code_rule_dsl) fn group_texts(groups: &[Regex], name: &str, text: 
             }
         }
     }
-    seen.into_iter().map(|(start, end)| text[start..end].to_owned()).collect()
+    seen.into_iter().map(|(start, end)| &text[start..end]).collect()
 }
 
-/// What a name of an `ast` atom binds at a match (`captured_counted`): nodes (a multi-capture's every node), or texts:
-/// the one a rule's `transform` makes, or a regex group's at each of its bindings.
-pub(in crate::code_rule_dsl) enum Capture {
-    Nodes(Vector<u32>),
-    Text(Vec<String>),
+/// One value a name of an `ast` atom binds at a match (`captured_each`): a node, or a text, the one a rule's
+/// `transform` makes (lent from W's match) or a regex group's at one of its bindings.
+pub(in crate::code_rule_dsl) enum Captured<'a> {
+    Node(u32),
+    Text(&'a [u8]),
 }
 
 pub struct Layer {

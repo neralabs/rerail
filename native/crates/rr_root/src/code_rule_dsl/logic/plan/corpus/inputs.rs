@@ -292,7 +292,7 @@ fn blob_id(bytes: &[u8]) -> String {
     let mut hash = sha1::Sha1::new();
     hash.update(format!("blob {}\0", bytes.len()).as_bytes());
     hash.update(bytes);
-    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    rerail_prof::code_rule_dsl::prof::lower_hex(&hash.finalize()[..])
 }
 
 /// The files of `root` the corpus sees (`corpus_paths`: Git's listing in a work tree, so none Git ignores, else the
@@ -328,7 +328,7 @@ pub(in crate::code_rule_dsl) fn inputs_digest(root: &Path, globs: &[String]) -> 
         hash.update(blob_id(&bytes).as_bytes());
         hash.update(*b"\n");
     }
-    Ok(format!("sha256:{}", hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()))
+    Ok(format!("sha256:{}", rerail_prof::code_rule_dsl::prof::lower_hex(&hash.finalize()[..])))
 }
 
 /// A stamped artifact's `data`, if it is there, well formed, ok and fresh against `digest`.
@@ -412,7 +412,7 @@ pub fn take_consulted() -> Vec<(String, String, String)> {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest as _;
-    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    rerail_prof::code_rule_dsl::prof::lower_hex(&sha2::Sha256::digest(bytes)[..])
 }
 
 pub(super) fn of_result(result: &ReadResult<String>) -> String {
@@ -654,6 +654,12 @@ fn populate_with(
             base_readers.rows(path, io, pointer, records, Vec::new(), columns, base)
         } else { readers.rows(path, io, pointer, records, Vec::new(), columns, read) };
         program.b.fields().retain_inputs(|name| name != rel);
+        // A repository file missing or holding no rows is stated empty: a fact of the run with no rows, as its readers
+        // read it, which the split takes as a constant, never a relation with neither rows nor a place (decision 0686).
+        // An unreadable base revision is incomplete, not empty: its readers are withheld (`withhold`).
+        if !at_base && !result.as_ref().is_ok_and(|rows| !rows.is_empty()) && program.b.fields().fact_rows(rel).is_empty() {
+            program.b.fields().set_facts(rel, &[]);
+        }
         match result {
             Ok(rows) => program.b.fields().add_facts(rel, &rows.into_iter().map(crate::code_rule_dsl::logic::front::List::from).collect::<Vec<_>>()),
             Err(error) if at_base => {
@@ -859,6 +865,31 @@ grew(e) :- now_entry(e), !was(_, e).
         assert!(heads(&program).iter().any(|h| h == "now_entry"));
     }
 
+    /// An input whose file is missing, or holds no rows, is stated empty: a fact of the run with no rows, as a
+    /// readable file's rows are, never a relation with neither rows nor a place. The split takes it as a constant, so
+    /// a per-file rule reading it stays per-file (swallowed-exceptions' `ignored` over a tree without its ignores
+    /// file, pure-lazy-runtime-purity's allowlist without its directory: decision 0686).
+    #[test]
+    fn an_input_file_missing_or_empty_is_stated_empty() {
+        const PROGRAM: &str = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl doc(d: number, p: symbol, m: symbol)
+.input node, doc
+.decl ignored(p: symbol, l: symbol)
+.input ignored(IO=file, filename="ignores.txt")
+.decl kept(n: node)
+kept(n) :- node(d, n, "call", _, _), doc(d, p, _), !ignored(p, "1").
+.output kept
+"#;
+        let reads: [(&str, ReadResult<String>); 2] = [("missing", Err(Failure { kind: "missing", detail: "no such file".into() })), ("empty", Ok(String::new()))];
+        for (why, read) in reads {
+            let program = populated(&version(PROGRAM), &mut |_| read.clone(), &mut none, &mut no_base).unwrap();
+            assert_eq!(facts(&program, "ignored"), Some(Vec::new()), "{why}: stated empty");
+            let split = crate::code_rule_dsl::logic::program_image::manager::analysis::<crate::code_rule_dsl::typing::file_local::FileLocal>(&program).unwrap();
+            assert!(split.local.contains("kept"), "{why}: kept is per-file: {:?}", split.causes);
+        }
+    }
+
     #[test]
     fn only_the_base_revision_is_read_and_only_from_a_file() {
         for input in [r#"at="head", filename="a.json""#, r#"at="base", dir="allow/""#, r#"at="base", artifact="x""#] {
@@ -937,7 +968,7 @@ grew(e) :- now_entry(e), !was(_, e).
         let globs = vec!["**/*.py".to_owned()];
         let first = inputs_digest(&root, &globs).unwrap();
         let line = format!("pkg/a.py\0{}\n", blob_id(b"x = 1\n"));
-        let named = sha2::Sha256::digest(line.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let named = rerail_prof::code_rule_dsl::prof::lower_hex(&sha2::Sha256::digest(line.as_bytes()));
         assert_eq!(first, format!("sha256:{named}"), "pkg/a.py, named with `/`");
         std::fs::write(root.join("README.md"), "two\n").unwrap();
         std::fs::write(root.join(".rerail/facts/x.py"), "hidden\n").unwrap();

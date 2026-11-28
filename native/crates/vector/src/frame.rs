@@ -79,10 +79,10 @@ thread_local! {
 }
 
 impl Arena {
-    /// `f` of the arena's list of chunks: the list lent for the call alone.
+    /// `f` of its chunks' list: the one borrow of it while `f` runs.
     fn with_chunks<R>(&self, f: impl FnOnce(&mut Vec<Chunk>) -> R) -> R {
-        // SAFETY: the arena is its thread's alone, the list is lent for this call only, and nothing `f` is given
-        // reaches the arena again (the bump and the trim read its cells, never its list).
+        // SAFETY: the arena is its thread's alone, and none of `f`'s callers (`bump_slow`, `trim`, a test) borrows
+        // the list again while it runs.
         f(unsafe { &mut *self.chunks.get() })
     }
 
@@ -103,10 +103,10 @@ impl Arena {
     #[cold]
     #[inline(never)]
     fn bump_slow(&self, bytes: usize, align: usize) -> *mut u8 {
-        self.with_chunks(|chunks| self.bump_into(chunks, bytes, align))
+        self.with_chunks(|chunks| self.bump_in(chunks, bytes, align))
     }
 
-    fn bump_into(&self, chunks: &mut Vec<Chunk>, bytes: usize, align: usize) -> *mut u8 {
+    fn bump_in(&self, chunks: &mut Vec<Chunk>, bytes: usize, align: usize) -> *mut u8 {
         let mut cur = self.cur.get();
         let mut top = chunks.get(cur).filter(|_| !self.top.get().is_null()).map_or(0, |c| self.top.get() as usize - c.ptr as usize);
         loop {
@@ -166,10 +166,10 @@ impl Arena {
 
     /// Keeps at most `KEEP` bytes of chunks (with no frame open), and puts the top at the first one's start.
     fn trim(&self) {
-        self.with_chunks(|chunks| self.trim_chunks(chunks));
+        self.with_chunks(|chunks| self.trim_in(chunks))
     }
 
-    fn trim_chunks(&self, chunks: &mut Vec<Chunk>) {
+    fn trim_in(&self, chunks: &mut Vec<Chunk>) {
         let mut kept = 0;
         let n = chunks.iter().take_while(|c| {
             kept += c.len;
