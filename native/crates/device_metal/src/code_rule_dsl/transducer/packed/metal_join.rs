@@ -653,8 +653,10 @@ pub(in crate::code_rule_dsl) struct DevRel {
     /// The relation's holder, for one read where it lies in its block (`in_block`): what an index built into it keeps
     /// until its batch is done (`Building`, Q268).
     kept: Option<crate::code_rule_dsl::facts::rows::Part>,
-    /// A `has` axis read off the tape (`DevRel::has`): its set's kind atoms, ascending, two words each.
+    /// A `has` axis read off the tape (`DevRel::has`): its set's kind atoms, ascending, two words each; and its axis
+    /// (`HasWalk::axis`: every kind, containment, reads none of them).
     has: Option<Words>,
+    has_axis: u32,
     /// Its rows are its length as the device claims it, `rows` at most (`live`): a recursive component's relation that
     /// grows round after round within one launch (decision 0603 step 3).
     live: bool,
@@ -695,7 +697,7 @@ impl DevRel {
         let buffer = held_block(device, part.facts(), Box::new(part.facts().clone()))?;
         debug_assert_eq!(part.rows_at(), part.rel_at() + REL_ROWS as usize);
         let home = Some(part.facts().clone());
-        Ok(DevRel { buffer, rows, cols, at: part.rel_at() as u64, dead: 0, part: Some(part), home, view: None, made: (0, 0), from: 0, kept: None, has: None, live: false, mapped: None, far: None }.noted())
+        Ok(DevRel { buffer, rows, cols, at: part.rel_at() as u64, dead: 0, part: Some(part), home, view: None, made: (0, 0), from: 0, kept: None, has: None, has_axis: 0, live: false, mapped: None, far: None }.noted())
     }
 
     /// A view of `cols` columns and `rows` rows read in place (decision 0353 step 4d): a relation of no columns of
@@ -719,18 +721,23 @@ impl DevRel {
     /// A `has` axis read off the tape (decision 0353 step 5): the batch's `node` view in place (`view`, of `nodes`
     /// rows) and its set's kind atoms `kinds`, ascending. It has no rows of its own: a stage probes it by one of its
     /// columns only (`Batch::by_has`), each binding's rows walked on the tape.
-    pub(in crate::code_rule_dsl) fn has(nodes: usize, view: crate::code_rule_dsl::facts::vtab::ViewInPlace, kinds: &[i64]) -> Result<DevRel, Error> {
+    /// `axis`: which ancestors are a node's (`HasWalk::axis`); of every kind (containment), its walks read no kind.
+    pub(in crate::code_rule_dsl) fn has(nodes: usize, view: crate::code_rule_dsl::facts::vtab::ViewInPlace, kinds: &[i64], axis: u32) -> Result<DevRel, Error> {
+        if kinds.len() >= 1 << HAS_AXIS || axis > 3 {
+            return Err(Error::UnsupportedFeature("a walked axis's set past its stage's bits"));
+        }
         // Nothing indexes it (`Batch::by_has` walks the tape): its relation of no columns has no room for an index.
         let part = crate::code_rule_dsl::facts::rows::Part::for_device_unindexed(nodes).map_err(|_| Error::BackendCapacity)?;
         let mut dev = DevRel::of_part(part, 0, nodes)?;
         dev.cols = 2;
         dev.view = Some(view);
-        let set = Words::zeroed(2 * kinds.len())?;
+        let set = Words::zeroed(2 * kinds.len().max(1))?;
         for (i, &k) in kinds.iter().enumerate() {
             set.set(2 * i, k as u32);
             set.set(2 * i + 1, (k >> 32) as u32);
         }
         dev.has = Some(set);
+        dev.has_axis = axis;
         Ok(dev)
     }
 
@@ -796,7 +803,7 @@ impl DevRel {
 
     /// The words of `buffer`, `words` of them (not a relation).
     fn raw(buffer: Held, words: usize) -> DevRel {
-        DevRel { buffer, rows: words, cols: 1, at: 0, dead: 0, part: None, home: None, view: None, made: (0, 0), from: 0, kept: None, has: None, live: false, mapped: None, far: None }
+        DevRel { buffer, rows: words, cols: 1, at: 0, dead: 0, part: None, home: None, view: None, made: (0, 0), from: 0, kept: None, has: None, has_axis: 0, live: false, mapped: None, far: None }
     }
 
     /// Whether it is a relation read where it lies (`in_block`): it holds the relation's block while it lives.
@@ -813,7 +820,7 @@ impl DevRel {
         // The block, the relation and its pages: not given back while the device reads them (decisions 0342, Q76).
         let buffer = held_block(device, &b.facts, Box::new(b.clone()))?;
         let far = b.far().map(|f| held_block(device, &f, Box::new(f.clone()))).transpose()?;
-        Ok(DevRel { buffer, rows: b.rows as usize, cols, at: b.at as u64, dead: b.dead as u64, part: None, home: Some(b.facts.clone()), view: None, made: (0, 0), from: 0, kept: b.part.clone(), has: None, live: false, mapped: None, far }.noted())
+        Ok(DevRel { buffer, rows: b.rows as usize, cols, at: b.at as u64, dead: b.dead as u64, part: None, home: Some(b.facts.clone()), view: None, made: (0, 0), from: 0, kept: b.part.clone(), has: None, has_axis: 0, live: false, mapped: None, far }.noted())
     }
 
     /// The buffer its kernels bind as its far base's block (`far`): `bound`, the buffer its own reads bind, when its
@@ -1078,14 +1085,17 @@ pub(in crate::code_rule_dsl) struct DevIndex {
     /// Whether this call built it (a sort made), or found it the relation's already.
     pub(in crate::code_rule_dsl) built: bool,
     /// No index, a walk on the tape: 1 the `child` view probed by its parent, the parent's children (`by_parent`); 2 a
-    /// `has` axis probed by its node, 3 by its ancestor (`by_has`); 0 an index.
+    /// `has` axis probed by its node, 3 by its ancestor (`by_has`); 4 a view's own row by its id (`by_own`); 5 the
+    /// `node` view's rows of a kind, its batches' lists (`by_kind`); 0 an index.
     walk: u32,
     /// Its block's buffer, taken once the index has its room, and its builder's bind; the block is held by it. Its
     /// probes bind the block's wrap as it is when they are encoded (`DevRel::wrap`): a block grown past its wrap
     /// since, by another index's room, is wrapped anew.
     buffer: Held,
     /// The relation's columns it is by (`Batch::index`'s `cols`), to find it again (`Batch::again`).
-    cols: Vec<usize>,
+    pub(in crate::code_rule_dsl) cols: Vec<usize>,
+    /// A walk by kind's table (`walk` 5, `by_kind`): its address where the stage reads the view's directory.
+    table: u64,
 }
 
 impl DevIndex {
@@ -1124,6 +1134,10 @@ pub(in crate::code_rule_dsl) struct Screen {
     pub(in crate::code_rule_dsl) key: u32,
 }
 
+/// Where a walked axis's stage holds its axis (`HasWalk::axis`): its set size's (`Stage::v_nset`) top two bits, as
+/// the join programs read it (`HAS_AXIS`).
+pub(in crate::code_rule_dsl) const HAS_AXIS: u32 = 30;
+
 /// A stage's probed relation `rel` (and its index, read by keys) into its fields.
 fn bind_right(stage: &mut Stage, rel: &DevRel, index: Option<&DevIndex>) {
     stage.nr = rel.rows as u32;
@@ -1134,16 +1148,22 @@ fn bind_right(stage: &mut Stage, rel: &DevRel, index: Option<&DevIndex>) {
     // A relation reads none: a stage bound before to a view reads its new relation, not the view.
     (stage.v_dir, stage.r_view) = rel.view.as_ref().map_or((0, 0), |v| (v.dir, v.kind));
     stage.v_parent = 0;
-    (stage.v_set, stage.v_nset, stage.v_has) = rel.has.as_ref().map_or((0, 0, 0), |set| (set.buffer.buffer.device_address().expect("a has axis's set where views are read in place"), (set.len / 2) as u32, 0));
+    // The set's size, its axis in the top bits (`HAS_AXIS`): of every kind, each node is in it, its words not read.
+    (stage.v_set, stage.v_nset, stage.v_has) = rel.has.as_ref().map_or((0, 0, 0), |set| (set.buffer.buffer.device_address().expect("a has axis's set where views are read in place"), if rel.has_axis == 3 { u32::MAX } else { (rel.has_axis << HAS_AXIS) | (set.len / 2) as u32 }, 0));
     if let Some(ix) = index {
         stage.r_index = ix.index;
         // Walks of the tape (`DevIndex::walk`): a parent's children (1), a `has` climb or subtree (2, 3), a node's own
         // row by its id (4).
+        // The `node` view by its kind (5): its batches' lists, by its table (`KindTable`, in the directory's block).
         stage.v_parent = match ix.walk {
             1 => 1,
             4 => 2,
+            5 => 3,
             _ => 0,
         };
+        if ix.walk == 5 {
+            stage.v_set = ix.table;
+        }
         stage.v_has = if matches!(ix.walk, 2 | 3) { ix.walk - 1 } else { 0 };
     }
 }
@@ -2304,46 +2324,74 @@ impl Batch {
         Ok(std::mem::take(&mut self.done))
     }
 
-    /// `rel`, the `child` view read in place, probed by its parent (its column 0): no index of it is built, as a
-    /// stage reads the parent's children off the tape (decision 0353 step 4c; the kernels' `by_parent`). `None` for
-    /// any other relation or key.
+    /// `rel`, the `child` or `field` view read in place, probed by its parent (its column 0): no index of it is
+    /// built, as a stage reads the parent's children off the tape (decision 0353 step 4c; the kernels' `by_parent`),
+    /// a `field`'s its fielded tape children (`view_field_first`, walk 6). `None` for any other relation or key, and
+    /// where the probe names the child too (column 1 of `child`, 2 of `field`: its one row, `by_own`).
     pub(in crate::code_rule_dsl) fn by_parent(&self, rel: &DevRel, cols: &[usize]) -> Result<Option<DevIndex>, Error> {
-        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::VIEW_CHILD;
+        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_CHILD, VIEW_FIELD};
         let Some(v) = &rel.view else { return Ok(None) };
-        if v.kind != 1 + VIEW_CHILD || cols != [0] {
+        // By its parent first, and any other columns (`child(p, c, i)` by `p` and `i`, `field(p, f, c)` by `p` and
+        // `f`): its children walked, the others checked on each (`matches`), as by the parent alone; no index of the
+        // view.
+        let own = if v.kind == 1 + VIEW_FIELD { 2 } else { 1 };
+        if !(v.kind == 1 + VIEW_CHILD || v.kind == 1 + VIEW_FIELD) || cols.first() != Some(&0) || cols.contains(&own) {
             return Ok(None);
         }
         let home = rel.home.clone().expect("a view's relation of no columns");
-        Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 1, buffer: bound(&home)?, cols: Vec::new() }))
+        Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 1, buffer: bound(&home)?, cols: Vec::new(), table: 0 }))
     }
 
     /// `rel`, the `node` or `child` view read in place, probed by its id (column 1, with any others): no index of it is
     /// built, as a stage finds the id's document and node (`view_number`) and its one row there, the others checked on
-    /// it, as the host's probe by a node's own id (`Batch::node_hint`). `None` for any other relation or key.
+    /// it, as the host's probe by a node's own id (`Batch::node_hint`). A `Loc` view (`line`, `end_line`, `col`,
+    /// `docof`) by its id (column 0): the id's position (`view_loc_number`), its one row (decision 0706 step 0: `docof`
+    /// by `n`, or by `n` and `d`, is `d = file(n)`, read). `None` for any other relation or key.
     pub(in crate::code_rule_dsl) fn by_own(&self, rel: &DevRel, cols: &[usize]) -> Result<Option<DevIndex>, Error> {
-        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_CHILD, VIEW_NODE};
+        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_CHILD, VIEW_FIELD, VIEW_LOC_DOCOF, VIEW_LOC_LINE, VIEW_NODE};
         let Some(v) = &rel.view else { return Ok(None) };
-        if !(v.kind == 1 + VIEW_NODE || v.kind == 1 + VIEW_CHILD) || !cols.contains(&1) || rel.is_has() {
+        let loc = (1 + VIEW_LOC_LINE..=1 + VIEW_LOC_DOCOF).contains(&v.kind);
+        // A `field` row's own id is its child's (column 2): its one row (`view_field_row`).
+        let own = if loc { 0 } else if v.kind == 1 + VIEW_FIELD { 2 } else { 1 };
+        if !(v.kind == 1 + VIEW_NODE || v.kind == 1 + VIEW_CHILD || v.kind == 1 + VIEW_FIELD || loc) || !cols.contains(&own) || rel.is_has() {
             return Ok(None);
         }
         let home = rel.home.clone().expect("a view's relation of no columns");
-        Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 4, buffer: bound(&home)?, cols: Vec::new() }))
+        Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 4, buffer: bound(&home)?, cols: Vec::new(), table: 0 }))
     }
 
-    /// A `has` axis probed by one of its columns (decision 0353 step 5): no index, each binding's rows walked on the
-    /// tape (the kernels' `by_has`), by its node `[0]` a climb, by its ancestor `[1]` the subtree. `None` for any
-    /// other relation; an error for any other probe of one, which reads it off the tape or not at all.
+    /// `rel`, the `node` view read in place, probed by its kind (column 2, with any others but its id: `by_own`'s): no
+    /// index of it is built, as a stage reads the kind's runs of its batches' lists (`KindTable` at `table`, in the
+    /// view's directory's block), the others checked on each (decision 0706 step 0). `None` for any other relation or
+    /// key.
+    /// `table` is the source's (`Source::kind_table`), read only where it is over the view's directory.
+    pub(in crate::code_rule_dsl) fn by_kind(&self, rel: &DevRel, cols: &[usize], table: Option<crate::code_rule_dsl::facts::vtab::KindTableAt>) -> Result<Option<DevIndex>, Error> {
+        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::VIEW_NODE;
+        let Some(v) = &rel.view else { return Ok(None) };
+        if v.kind != 1 + VIEW_NODE || !cols.contains(&2) || cols.contains(&1) || rel.is_has() {
+            return Ok(None);
+        }
+        let Some(t) = table.filter(|t| v.dir != 0 && t.dirs.contains(&v.dir)) else { return Ok(None) };
+        // Its address where the stage reads the directory: the directory's, less its offset in the block.
+        let table = v.dir - t.dir_at + t.at;
+        let home = rel.home.clone().expect("a view's relation of no columns");
+        Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 5, buffer: bound(&home)?, cols: Vec::new(), table }))
+    }
+
+    /// A `has` axis probed by its columns (decision 0353 step 5): no index, each binding's rows walked on the tape
+    /// (the kernels' `by_has`), by its node `[0]` a climb, by its ancestor `[1]` the subtree; by both, the node's climb,
+    /// each ancestor checked against the bound one. `None` for any other relation; an error for a probe by none.
     pub(in crate::code_rule_dsl) fn by_has(&self, rel: &DevRel, cols: &[usize]) -> Result<Option<DevIndex>, Error> {
         if !rel.is_has() {
             return Ok(None);
         }
         let walk = match cols {
-            [0] => 2,
+            [0] | [0, 1] | [1, 0] => 2,
             [1] => 3,
-            _ => return Err(Error::UnsupportedFeature("a has axis probed by both its columns, or none")),
+            _ => return Err(Error::UnsupportedFeature("a has axis probed by none of its columns")),
         };
         let home = rel.home.clone().expect("a view's relation of no columns");
-        Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk, buffer: bound(&home)?, cols: Vec::new() }))
+        Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk, buffer: bound(&home)?, cols: Vec::new(), table: 0 }))
     }
 
     /// `rel`'s index on its columns `cols`, the relation's own (decision 0325 step 5): found where it was built
@@ -2412,7 +2460,7 @@ impl Batch {
             // A delta read in place is its rows `from..`: its index is of those, not the relation's first rows. A live
             // relation's index is built again for each round (below): none found.
             if let Some(i) = r.find_index_from(&key, rel.from, rel.rows as u32).filter(|_| !rel.live) {
-                return Ok(DevIndex { index: i as u32, rows: rel.rows, fresh: None, built: false, walk: 0, buffer: bound(&home)?, cols: Vec::new() });
+                return Ok(DevIndex { index: i as u32, rows: rel.rows, fresh: None, built: false, walk: 0, buffer: bound(&home)?, cols: Vec::new(), table: 0 });
             }
             // This batch's own build: read by its stages after it. One in the open submission is ordered before them
             // (a submission's launches run in order); one in a submission already committed is not, as another batch's
@@ -2431,7 +2479,7 @@ impl Batch {
                     drop(held);
                     let buffer = bound(&home)?;
                     self.queue_index(rel, cols, &room, &buffer)?;
-                    return Ok(DevIndex { index: room.index as u32, rows: rel.rows, fresh: None, built: true, walk: 0, buffer, cols: Vec::new() });
+                    return Ok(DevIndex { index: room.index as u32, rows: rel.rows, fresh: None, built: true, walk: 0, buffer, cols: Vec::new(), table: 0 });
                 }
                 if queued {
                     let f = held.iter().find(|f| f.at == at && f.room.index == room.index).expect("a committed build is told to its block");
@@ -2444,7 +2492,7 @@ impl Batch {
                     Some(buffer) => Held::of_block(buffer, rerail_blocks::region::whole(&home.block), Box::new(home.clone())),
                     None => bound(&home)?,
                 };
-                return Ok(DevIndex { index: room.index as u32, rows: rel.rows, fresh: None, built: false, walk: 0, buffer, cols: Vec::new() });
+                return Ok(DevIndex { index: room.index as u32, rows: rel.rows, fresh: None, built: false, walk: 0, buffer, cols: Vec::new(), table: 0 });
             }
             // Another batch's, its work committed: taken, not built again. Building it again here took the block's room
             // twice (row 9 of 0353: two waves of a level each built [0,1], and the [0] after found no bytes left, and
@@ -2479,7 +2527,7 @@ impl Batch {
             if whole() && !unbuilt {
                 // Read again at this batch's finish (`borrowed`).
                 self.borrowed.push((rerail_accel_gpu::gpu::join::Submitted::watching(&done), whole));
-                return Ok(DevIndex { index: t.index as u32, rows: rel.rows, fresh: None, built: false, walk: 0, buffer: bound(&home)?, cols: Vec::new() });
+                return Ok(DevIndex { index: t.index as u32, rows: rel.rows, fresh: None, built: false, walk: 0, buffer: bound(&home)?, cols: Vec::new(), table: 0 });
             }
             crate::code_rule_dsl::prof::count_named("device.index taken in flight, its builder's program not at its end: built again here".into(), 4 * rel.rows);
             let at = home.block.offset_of(std::ptr::from_ref(r));
@@ -2489,7 +2537,7 @@ impl Batch {
             }
             // Its builder's batch may have marked it built meanwhile.
             if let Some(i) = r.find_index_from(&key, rel.from, rel.rows as u32) {
-                return Ok(DevIndex { index: i as u32, rows: rel.rows, fresh: None, built: false, walk: 0, buffer: bound(&home)?, cols: Vec::new() });
+                return Ok(DevIndex { index: i as u32, rows: rel.rows, fresh: None, built: false, walk: 0, buffer: bound(&home)?, cols: Vec::new(), table: 0 });
             }
             room = reserve();
         }
@@ -2556,7 +2604,7 @@ impl Batch {
         self.building[held].buffer = Some(buffer.buffer.clone());
         self.queue_index(rel, cols, &room, &buffer)?;
         self.building[held].encoded = true;
-        Ok(DevIndex { index: room.index as u32, rows: n, fresh: None, built: true, walk: 0, buffer, cols: Vec::new() })
+        Ok(DevIndex { index: room.index as u32, rows: n, fresh: None, built: true, walk: 0, buffer, cols: Vec::new(), table: 0 })
     }
 
     /// Commits the open work as a submission of its own (`submit_open`), and opens the next pass with what was resident
@@ -2599,9 +2647,11 @@ impl Batch {
         if n == 0 {
             return Ok(());
         }
-        // Its rows, by whether it is built again each round (a live relation's: a recursive stratum's own, decision
-        // 0707's 13.9 M rows) or once.
-        crate::code_rule_dsl::prof::count_named(if rel.live { "device.index rows built: a live relation's, again each round" } else { "device.index rows built: once" }.into(), n);
+        // Its rows built, or a live relation's room for them: a recursive stratum's own index is built over the rows its
+        // rounds claimed (`IX_LIVE`), which the host does not know here, and `n` is its bound. Counted as built, the
+        // bound read as 8.9-13.9 M rows rebuilt each round (decision 0707), where the stage profile measured the
+        // device's index work for that stratum at under 0.01 G cycles of 119 G (2026-11-27).
+        crate::code_rule_dsl::prof::count_named(if rel.live { "device.index room reserved (not rows built): a live relation's bound" } else { "device.index rows built: once" }.into(), n);
         assert!(cols.len() <= 8, "an index of {} columns", cols.len());
         let mut ix = IxParams { n: m as u32, ncols: cols.len() as u32 | if rel.live { IX_LIVE } else { 0 }, at: rel.at, mask: room.mask, cols: [0; 8], dir: 0, kind: 0, from: rel.from, pad: 0 };
         for (k, &c) in cols.iter().enumerate() {
@@ -2652,8 +2702,9 @@ impl Batch {
         };
         self.bind_node_texts(&mut stage)?;
         let fbuf = self.screen(&mut stage, screen);
-        // From one binding: a thread per candidate row (`scan_count`), its rows in the relation's order.
-        let from_one = left.room() == 1 && !left.placed() && stage.mode == JOIN && right.is_some();
+        // From one binding: a thread per candidate row (`scan_count`), its rows in the relation's order. Not a `has`
+        // walk's: its candidates are the walk's, not every row with its keys tested (`matches` takes them as found).
+        let from_one = left.room() == 1 && !left.placed() && stage.mode == JOIN && right.is_some() && stage.v_has == 0;
         let arena: Buffer = if matches!(stage.mode, STRCMP | TEXTOP) && (stage.agg[1] & 15 == OPND_ARENA || stage.agg[1] >> 4 == OPND_ARENA) {
             self.arena()?.buffer()
         } else {
@@ -2694,12 +2745,19 @@ impl Batch {
             job.desc.v = job.reach(&finds.buffer, 0, true)?;
             job.own.push(finds);
         }
+        // A scan's candidates, found once by its prep (`PK_SCAN_PREP`, before its level's size script): `lo, n, tag,
+        // how`. Its rows counted are `n`: its counts, their scan and its items its candidates', not its relation's
+        // rows (a probed scan's counts were zeros past them, 37% of the CPU's `scan_count`).
+        if from_one {
+            let cands = Held::new(16)?;
+            job.desc.v = job.reach(&cands.buffer, 0, true)?;
+            job.own.push(cands);
+        }
         (job.n, job.count, job.scatter) = (n, n, n);
-        job.m = match (from_one, stage.r_len != 0) {
-            (true, true) => (Some(job.desc.r + stage.r_at + REL_ROWS + ROWS_LEN), stage.nr as usize),
-            (true, false) => (None, stage.nr as usize),
-            (false, _) => (Some(job.desc.totals + 4 * in_slot as u64), left.room()),
-        };
+        job.m = if from_one { (Some(job.desc.v + 4), stage.nr as usize) } else { (Some(job.desc.totals + 4 * in_slot as u64), left.room()) };
+        // Where its level makes what it reads first (`queue`: an index it probes, rows copied, `prep_late`): its rows
+        // counted its relation's, as its prep runs after them.
+        job.m_late = (stage.r_len != 0).then(|| job.desc.r + stage.r_at + REL_ROWS + ROWS_LEN);
         let (l, o) = (left.key(job.desc.l), out.key(job.desc.o));
         job.order(&[l, job.desc.r, job.desc.totals], &[o, job.desc.totals]);
         self.queue(job)
@@ -3438,6 +3496,17 @@ impl Batch {
         if after {
             self.flush()?;
         }
+        // A scan that reads what a job of its level makes in an earlier phase (rows copied, or an index: an index's
+        // job names no writes, its room in its relation's block, so any index of the level where it probes one): its
+        // candidates found after them (`PK_SCAN_PREP`'s late phase), its counts its relation's rows', zeros past them.
+        let mut job = job;
+        let probes_index = job.stage.nkeys != 0 && job.stage.v_parent == 0 && job.stage.v_has == 0;
+        if job.kind == JobKind::Scan
+            && self.queued.iter().any(|q| (q.kind == JobKind::Index && probes_index) || (q.kind.phase() < job.kind.phase() && job.reads.iter().any(|a| q.writes.contains(a) || q.reads.contains(a) && q.kind == JobKind::Index)))
+        {
+            job.prep_late = true;
+            job.m.0 = job.m_late;
+        }
         // A block the job reaches through another wrap than the open program does: grown since (an index's room, a
         // head's rows), wrapped anew at another device address (`Block::device_buffer`). One launch reaching a block
         // through two wraps misreads on G15 (`launch`): the work encoded so far commits as a launch of its own, which
@@ -3692,7 +3761,7 @@ impl Batch {
                 for &(k, what, threads) in kinds {
                     // A fold's map left as it is has no pass to empty or grow it.
                     // A sorted dedup has no places to clear or claim, and an unsorted one no keys (t58 increment A).
-                    if j.kind == k && !(matches!(k, JobKind::Lattice | JobKind::Dedup) && threads(j) == 0) {
+                    if j.kind == k && !((matches!(k, JobKind::Lattice | JobKind::Dedup) || what == PK_SCAN_PREP) && threads(j) == 0) {
                         let n = if what == PK_ROW_TEXT { threads(j).div_ceil(rows_a_group).max(1) } else { groups(threads(j)) };
                         // Its items as many as its rows' count needs, where its kernel's threads past them do nothing;
                         // else all of them (`per` 0).
@@ -3729,6 +3798,8 @@ impl Batch {
         // The wide sort's passes after the index sort's.
         let wide_first = sort_first + if sort.is_some() { passes as usize } else { 0 };
         let wide_sizes = wide.map(|tiles| SortSizes { first: wide_first, passes: wide_passes, hist: prog.scan_levels_sized(ScanData::Script, 256 * tiles), tiles });
+        // Its scans' candidates, which its size script reads (`Job::rows_word`).
+        job_phase(prog, &[(JobKind::Scan, PK_SCAN_PREP, |j| usize::from(!j.prep_late))]);
         let sized = level_sizes(prog, &jobs, first_job, total, pa, &placed, sizes, wide_sizes)?;
         job_phase(prog, &[(JobKind::Copy, PK_COPY, |j| j.count)]);
         if let (Some((a, b, hist, tiles)), Some(f)) = (&sort, sorted) {
@@ -3791,6 +3862,7 @@ impl Batch {
             }
             prog.arena += units(16 * wide_rows.max(1) + 4 * (256 * tiles + 1));
         }
+        job_phase(prog, &[(JobKind::Scan, PK_SCAN_PREP, |j| usize::from(j.prep_late))]);
         job_phase(prog, &[
             (JobKind::Stage, PK_STAGE_COUNT, |j| j.count),
             (JobKind::Scan, PK_SCAN_COUNT, |j| j.count),
@@ -5060,6 +5132,8 @@ const PK_RADIX_SCATTER: u32 = 4;
 /// A sorted dedup's keys (t58 increment A, `dedup_key_one`).
 const PK_DEDUP_KEY: u32 = 32;
 const PK_SET_PLACE: u32 = 33;
+/// A scan's candidates found once (`scan_prep_one`), before its level's size script.
+const PK_SCAN_PREP: u32 = 34;
 
 /// `HeadKeyP`'s level's keys and its passes' parity (its size script's, `flush`'s).
 const HK_TOTAL: WordAt = WordAt::word(68);
@@ -5778,6 +5852,10 @@ struct Job {
     /// Its output placed by its level's size script at its start, its rows a word's or its input's room, not
     /// after the level's scan (`made_sizes`): a union's (`Batch::append_rows`), a fold's changed rows.
     o_rows: Option<OutRows>,
+    /// A scan's candidates found after its level's earlier phases (`queue`), its rows counted its relation's: the
+    /// word of its relation's length (none: `nr`).
+    prep_late: bool,
+    m_late: Option<u64>,
     v_place: bool,
     h_place: Option<HPlace>,
     /// Its rows counted: the word that holds them (none: all), at most its input's room where that is not placed.
@@ -5857,6 +5935,8 @@ impl Job {
             d_place: None,
             d_caps: Vec::new(),
             o_rows: None,
+            prep_late: false,
+            m_late: None,
             in_caps: Vec::new(),
             out_caps: Vec::new(),
             out_slots: 0,
@@ -5918,7 +5998,8 @@ impl Job {
         match self.kind {
             JobKind::Stage | JobKind::Witness | JobKind::Row => Some((self.desc.totals + 4 * u64::from(self.stage.in_slot), 1)),
             JobKind::Map => Some((self.desc.totals + 4 * u64::from(self.stage.in_slot), 0)),
-            JobKind::Scan if self.stage.r_len != 0 => Some((self.desc.r + self.stage.r_at + REL_ROWS + ROWS_LEN, 1)),
+            JobKind::Scan if !self.prep_late => Some((self.desc.v + 4, 1)),
+            JobKind::Scan => self.m_late.map(|w| (w, 1)),
             JobKind::Dedup => self.dedup.map(|d| (self.desc.totals + 4 * u64::from(d[1]), 1)),
             JobKind::Copy | JobKind::Lattice | JobKind::Index => self.rows,
             _ => None,

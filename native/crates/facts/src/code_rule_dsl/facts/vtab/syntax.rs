@@ -2779,27 +2779,9 @@ impl Projected {
         let _kind = rerail_prof::work::doing(rerail_prof::work::NODE);
         match &self.defs {
             Some(_) if granules::span_of(low).is_some() => granules::span_of(low).map(|i| self.len() + self.ranks.count(Item::Token) + i),
-            // SPIKE (local fixes, 1): a node's, from the entry's nodes by id where it is made (`ViewDoc::node_by_id`).
-            Some(_) if let Some(l) = self.node_by_id(low) => Some(l),
             Some(d) => d.table.number_of_near(&self.ranks, low, hint).map(|(item, k)| if item == Item::Node { k } else { self.len() + k }),
             None if self.tape => self.tape_local(low),
             None => Some(low),
-        }
-    }
-    /// SPIKE (local fixes, 1): the node whose id's low bits are `low`, from the entry's nodes by place (`ViewDoc::
-    /// node_by_id`) once the entry is made: the numbering's slot entry, then one load. `None` for no such node (a
-    /// token's id), or no table.
-    #[inline]
-    fn node_by_id(&self, low: u32) -> Option<u32> {
-        self.filled.get()?;
-        // SAFETY: the entry's run, set where it was made (before `filled` was) to cells of its block, or empty; the
-        // numbering is the projection's, read as every read of it.
-        unsafe {
-            let by = self.entry.node_by_id.as_slice::<u32>();
-            if by.is_empty() {
-                return None;
-            }
-            by.get(self.ranks.numbering().own_place_of(low)? as usize).copied()
         }
     }
     /// The node, token or span whose id's low bits are `low`, where ids are tape positions: a rank, no select.
@@ -2871,6 +2853,10 @@ pub struct Batch {
     /// for each of its dialect's kinds, made at the first lookup of one of them, and each kind's rows made at its own
     /// first lookup, over that tag's documents alone (Q183; decision 0494: a program's language stays unmade).
     kinds: Vec<(u8, OnceLock<Box<[OnceLock<KindRows>]>>)>,
+    /// The `node` view's rows by kind over the batch's own directory (`Batch::kind_table_over`), its offset in the
+    /// block: made the first time a stage probes the view by its kind on the device.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    kind_table: OnceLock<u64>,
     /// The `field` view's rows by field (decision 0706 E4), built ahead of the seed scans of a field (`field(_, #f, _)`)
     /// in one walk of every document's fielded nodes, when the run has seen a chunk's scans walk them for several
     /// fields (`Source::build_value_index`). None until then: a scan walks the field column (`filter_eq`).
@@ -4673,6 +4659,8 @@ impl Batch {
             dialects,
             offsets: made::Offsets::default(),
             kinds: (0..=u8::MAX).filter(|&t| tag_at[usize::from(t) + 1] > tag_at[usize::from(t)]).map(|t| (t, OnceLock::new())).collect(),
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            kind_table: OnceLock::new(),
             fields: OnceLock::new(),
             kind_bits: std::sync::Mutex::new(Vec::new()),
             bits_gen: std::sync::atomic::AtomicU32::new(1),
@@ -5393,6 +5381,65 @@ impl Batch {
         }
         x
     }
+    /// The `node` view's rows by kind over a views' directory of `batches` (the batch's own, or a layered one's: the
+    /// chunk's batch, then its values', `views_over`), as a stage probing the view by its kind reads them
+    /// (`rerail_reads::views::KindTable`): every batch's rows of each kind of its tape tags' dialects (`KindRows`,
+    /// decision 0700: made once a batch and a kind, here where not yet), and a table naming where each kind's rows
+    /// lie, written into the first batch's block (every batch's: a layered directory's are one block). Its offset in
+    /// the block. A table of where the rows lie, not a copy of them (decision 0353: an index in its relation's block).
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub(super) fn kind_table_over(batches: &[&Batch]) -> u64 {
+        use rerail_clif::view_reads::{KindSeg, KindTable};
+        let block = &batches[0].block;
+        let stride = i64::from(crate::code_rule_dsl::facts::core::KIND_STRIDE);
+        // Each batch's rows of each kind, its first document of the directory (the documents before it), in the
+        // directory's batches' order.
+        let mut lists: Vec<(i64, u32, &[u32])> = Vec::new();
+        let mut base = 0u32;
+        for b in batches {
+            debug_assert!(Arc::ptr_eq(&b.block, block), "a layered directory's batches share one block");
+            for &(tag, _) in &b.kinds {
+                let Some(dialect) = b.dialects.get(tag) else { continue };
+                for code in 0..dialect.canonical.len() as i64 {
+                    let kind = i64::from(tag) * stride + code;
+                    let rows = b.by_kind(kind);
+                    if !rows.is_empty() {
+                        lists.push((kind, base, rows));
+                    }
+                }
+            }
+            base += b.docs.len() as u32;
+        }
+        // The kinds, ascending, each with its runs in the batches' order (a stable sort).
+        lists.sort_by_key(|l| l.0);
+        let (mut kinds, mut vstart, mut segs) = (Vec::new(), Vec::new(), Vec::new());
+        let mut v = 0u32;
+        for &(kind, doc_base, rows) in &lists {
+            if kinds.last() != Some(&kind) {
+                kinds.push(kind);
+                vstart.push(v);
+            }
+            segs.push(KindSeg { v, doc_base, at: block.offset_of(rows.as_ptr()) as u64 });
+            v += rows.len() as u32;
+        }
+        vstart.push(v);
+        let (pk, pv, ps, pt) = (block.alloc_t::<i64>(kinds.len().max(1)), block.alloc_t::<u32>(vstart.len()), block.alloc_t::<KindSeg>(segs.len().max(1)), block.alloc_t::<KindTable>(1));
+        // SAFETY: each just allocated in the block, as many as written.
+        unsafe {
+            // copy: derived (the table of where each kind's runs of the batches' lists lie, written once)
+            std::ptr::copy_nonoverlapping(kinds.as_ptr(), pk, kinds.len());
+            std::ptr::copy_nonoverlapping(vstart.as_ptr(), pv, vstart.len());
+            std::ptr::copy_nonoverlapping(segs.as_ptr(), ps, segs.len());
+            pt.write(KindTable { nkinds: kinds.len() as u32, nsegs: segs.len() as u32, kinds: block.offset_of(pk) as u64, vstart: block.offset_of(pv) as u64, segs: block.offset_of(ps) as u64 });
+        }
+        crate::code_rule_dsl::prof::count("views.kind_table.segments", segs.len());
+        block.offset_of(pt) as u64
+    }
+    /// The batch's own `kind_table_over`, made once.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub(super) fn kind_table(&self) -> u64 {
+        *self.kind_table.get_or_init(|| Batch::kind_table_over(&[self]))
+    }
     /// The `node` view's rows whose `kind` (column 2) is `kind`, ascending (`KindRows`).
     fn by_kind(&self, kind: i64) -> &[u32] {
         let stride = i64::from(crate::code_rule_dsl::facts::core::KIND_STRIDE);
@@ -5718,6 +5765,12 @@ impl Source for Viewed {
         // binding probing it by another key made a fresh home of its own, never found again: ab138).
         let home = self.home.get_or_init(|| crate::code_rule_dsl::facts::rows::Part::for_device_indexed(0, self.len(), rerail_blocks::relation::ADDED_INDEXES).ok()).clone()?;
         Some(crate::code_rule_dsl::facts::vtab::DeviceView { view, rows: self.len(), in_place, home })
+    }
+    /// The `node` view's rows by kind (`Batch::kind_table`), where the view is read in place.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn kind_table(&self) -> Option<crate::code_rule_dsl::facts::vtab::KindTableAt> {
+        let v = device_chunk::views_in_place(&self.batch).filter(|_| matches!(self.view, View::Node))?;
+        Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at: self.batch.kind_table(), dirs: [v.host.dir, v.dir.unwrap_or(0)], dir_at: v.at as u64 })
     }
     fn columns(&self) -> Vec<String> {
         Self::columns(self.view).iter().map(|c| (*c).to_owned()).collect()
@@ -6768,7 +6821,7 @@ impl Viewed {
                     Place::Docof => P::Docof,
                     _ => P::Report,
                 };
-                if place.token() { d.token_loc(base, i, c) } else { d.loc(base, i, c) }
+                d.loc(base, i, c)
             }
             View::Spread | View::End | View::Unit | View::Text => unreachable!("a view the host reads alone has no directory read (`kernel_view`)"),
         }

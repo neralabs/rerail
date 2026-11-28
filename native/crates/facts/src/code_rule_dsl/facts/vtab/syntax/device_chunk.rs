@@ -196,14 +196,17 @@ pub(super) fn batch_cache(blocks: usize, entry: usize) -> rerail_tape_format::f1
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl ViewsInPlace {
+    /// Its `node` view's rows in all (`ViewDir::ends`), read in `block` (the batch's, which the directory lies in).
+    pub fn nodes(&self, block: &rerail_blocks::Block) -> usize {
+        // SAFETY: the directory lies in `block` at `at` (`build_views`, `views_over`), its counts written.
+        unsafe { (*block.ptr::<rerail_clif::view_reads::ViewDir>(self.at)).ends[0] as usize }
+    }
+
     /// Its `node` view as a stage reads it in place, `keep` keeping its directory's rows, and the view's rows in all
     /// (`ViewDir::ends`), read in `block` (the batch's, which the directory lies in), as the join programs here read
     /// it (`read_of`): `None` where the device reads none of it (`dir`).
     pub fn node_view(&self, block: &rerail_blocks::Block, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<(crate::code_rule_dsl::facts::vtab::ViewInPlace, usize)> {
-        let v = self.read_of(VIEW_NODE, keep)?;
-        // SAFETY: the directory lies in `block` at `at` (`build_views`, `views_over`), its counts written.
-        let nodes = unsafe { (*block.ptr::<rerail_clif::view_reads::ViewDir>(self.at)).ends[0] } as usize;
-        Some((v, nodes))
+        Some((self.read_of(VIEW_NODE, keep)?, self.nodes(block)))
     }
 }
 

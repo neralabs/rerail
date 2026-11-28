@@ -1692,7 +1692,8 @@ pub enum TailStep {
     SourcesOnRequest,
     OrderNodes,
     DeclareAxes,
-    /// Each place read by its value's type (decision 0724 step 3), once the findings' and core's reads are written.
+    /// Each place read by its value's type (decision 0724 step 3), once the findings' and core's reads are written: its
+    /// types inferred over every rule's heads, so the whole program's.
     TypedReads,
     /// `finish`'s checks, on the version.
     Checks,
@@ -1982,12 +1983,12 @@ impl TailStep {
         use TailStep::*;
         match self {
             ContextPasses | CrossingCycles | ThreeValued | SpanPatterns | Checks => Place::Upward,
-            KindSets | SourcesOnRequest => Place::Downward,
+            KindSets | SourcesOnRequest | TypedReads => Place::Downward,
             // What a module holds, kept, dropped or stated by what other modules derive or read: a prelude's `within`,
             // which its readers read; a context's pass, which each module that reads it states as its scope makes it,
             // and the host's copies its instance, made in a reader, holds.
             AggregateDemand | Widen | WithinRead | PassesOnce | HostCopiesOut => Place::Across,
-            Declared | Findings | CoreDecls | GrammarNames | BuiltinsOut | Unit | BooleanRelations | ScopeGlobs | OrderNodes | DeclareAxes | TypedReads | LiteralsOnce | DropSelfRules | DropRepeated | FactsOnce => Place::Local,
+            Declared | Findings | CoreDecls | GrammarNames | BuiltinsOut | Unit | BooleanRelations | ScopeGlobs | OrderNodes | DeclareAxes | LiteralsOnce | DropSelfRules | DropRepeated | FactsOnce => Place::Local,
         }
     }
 }

@@ -1301,7 +1301,7 @@ impl<'v> Program<'v> {
                     return crossed.map(|x| (head, format!("reads cross-file {}", self.name(x))));
                 }
                 if forms.get(k).one_document(head, rels, &placeless, &local_now, &filtering, &skip, &locs, &nulls, &whole, &keyed, &|root, x| self.root_held(self.rules[k], root, x, &placeless, &locs)) {
-                    debug_assert!(explain(k, &local_now).is_none(), "the numbered check and the text's agree on {}", self.name(head));
+                    debug_assert!(explain(k, &local_now).is_none(), "the numbered check and the text's agree on {}: the text's finds {:?} in {}", self.name(head), explain(k, &local_now), self.v.show_rule(self.rules[k]));
                     return None;
                 }
                 let why = explain(k, &local_now);
@@ -2163,6 +2163,8 @@ impl<'v> Program<'v> {
         }
         // `@doc(a) = @doc(b)` and `d = @doc(n)`: one document's (`Lit::Same`).
         let mut same_doc: Vec<(String, String)> = Vec::new();
+        // The groups of negated reads, mapped through `nullable_row` once every tie is known (below).
+        let mut negated: Vec<usize> = Vec::new();
         for &(n, t) in &placed.splices {
             groups.push(BTreeSet::from([var(n), tape(t)]));
         }
@@ -2266,12 +2268,27 @@ impl<'v> Program<'v> {
                 return Some(format!("reads {rel} with no location"));
             }
             vars.extend(at_key);
+            if atom.neg() {
+                negated.push(groups.len());
+            }
             groups.push(vars);
         }
         let mut equal: Vec<(String, String)> = super::var_equalities_in(v, rule).into_iter().map(|(a, b)| (var(a), var(b))).collect();
         equal.extend(same_doc);
         for g in &mut groups {
             super::close_under(g, &equal);
+        }
+        // `one_document`'s `nullable_row` is by class: a negated read of a variable one with a nullable column's
+        // (`!s(d), d = @doc(a)`, a nullable) is placed with the row holding the column, whichever literal ties them.
+        for &i in &negated {
+            for (x, anchor) in &nullable_row {
+                if groups[i].contains(x) {
+                    let mut class = BTreeSet::from([x.clone()]);
+                    super::close_under(&mut class, &equal);
+                    groups[i].retain(|y| !class.contains(y));
+                    groups[i].insert(anchor.clone());
+                }
+            }
         }
         let mut merged: Vec<BTreeSet<String>> = Vec::new();
         for group in groups {

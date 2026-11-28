@@ -146,23 +146,21 @@ pub fn set_lease_hook(hook: fn(usize, usize)) {
     let _ = LEASE_HOOK.set(hook);
 }
 
-/// A profiler's hook (`set_out_of_memory_hook`): told why the run ends for its device memory (`more_memory_needed`),
-/// before it ends, so it can say what holds the budget then (the engine's heap sampler: the live leases by the span
+/// A profiler's hook (`set_refusal_hook`): told of each lease or reservation past the Metal budget (`past_budget`),
+/// with its message, so it can say what holds the budget then (the engine's heap sampler: the live leases by the span
 /// that leased them).
-static OUT_OF_MEMORY_HOOK: OnceLock<fn(&str)> = OnceLock::new();
+static REFUSAL_HOOK: OnceLock<fn(&str)> = OnceLock::new();
 
-/// Sets the hook told why the run ends for its device memory.
-pub fn set_out_of_memory_hook(hook: fn(&str)) {
-    let _ = OUT_OF_MEMORY_HOOK.set(hook);
+/// Sets the hook told of every pass of the Metal budget.
+pub fn set_refusal_hook(hook: fn(&str)) {
+    let _ = REFUSAL_HOOK.set(hook);
 }
-
-/// The process's exit code when the run ends for its device memory (`more_memory_needed`).
-pub const OUT_OF_MEMORY_EXIT: i32 = 75;
 
 /// Room for `need` more bytes in the Metal budget, made where it can be (`make_room`), else why not: what the run
 /// holds, and the budget it would need (`--metal-mb`). Work placed on the device is never refused for its memory to
 /// the CPU path (a refusal hid the device path's cost) nor waits for it (a wait deadlocked a level, every thread
-/// waiting, each holding its wave, 2026-11-27): what does not fit ends the run (`more_memory_needed`).
+/// waiting, each holding its wave, 2026-11-27): what does not fit is taken past the budget, with a warning
+/// (`past_budget`, decision 0728).
 pub fn room_for(need: usize, what: &str) -> Result<(), String> {
     if make_room(need) {
         return Ok(());
@@ -178,13 +176,32 @@ pub fn room_for(need: usize, what: &str) -> Result<(), String> {
     ))
 }
 
-/// Ends the run: its device memory does not fit the budget (`room_for`'s `why`), and the user is told more is needed.
-pub fn more_memory_needed(why: &str) -> ! {
-    if let Some(hook) = OUT_OF_MEMORY_HOOK.get() {
+/// The times the Metal budget was passed (`past_budget`), and the most bytes past it: a warning, never a refusal
+/// (decision 0728). The run goes on over the line; the profile's warnings name them.
+static PAST: [std::sync::atomic::AtomicUsize; 2] = [std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0)];
+
+/// The times the Metal budget was passed, and the most bytes past it (decision 0728).
+pub fn budget_passed() -> (usize, usize) {
+    (PAST[0].load(std::sync::atomic::Ordering::Relaxed), PAST[1].load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A lease or reservation past the Metal budget by `past` bytes, taken: counted, the first few said on stderr, and
+/// the profiler's hook told (what holds the budget then). Decision 0728: the budget is a warning line, not a refusal.
+fn past_budget(why: &str, past: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if PAST[0].fetch_add(1, Relaxed) < 4 {
+        eprintln!("rerail: warning: {why} (going on past it; decision 0728)");
+    }
+    PAST[1].fetch_max(past, Relaxed);
+    if let Some(hook) = REFUSAL_HOOK.get() {
         hook(why);
     }
-    eprintln!("rerail: more memory is needed: {why}");
-    std::process::exit(OUT_OF_MEMORY_EXIT)
+}
+
+/// The bytes the device's leases, its reservations and the buffer pool's ledger would pass the Metal budget by with
+/// `need` more.
+fn past_by(need: usize) -> usize {
+    (other() + dev().live.load(std::sync::atomic::Ordering::Relaxed) + reserved() + need).saturating_sub(crate::budget::metal())
 }
 
 fn leased(b: &DeviceBuffer) {
@@ -706,7 +723,7 @@ fn lease_file(kind: u32, bytes: usize, path: &std::path::Path, for_device: bool)
 pub fn lease_deferrable_within(kind: u32, bytes: usize, path: &std::path::Path) -> Result<rerail_blocks::deferrable::Deferrable, String> {
     let need = class(bytes.max(SLAB_MIN));
     if !make_room(need) {
-        return Err(format!("device budget: a deferrable lease of {} MB past the Metal budget of {} MB", need >> 20, crate::budget::metal() >> 20));
+        past_budget(&format!("device budget: a deferrable lease of {} MB past the Metal budget of {} MB", need >> 20, crate::budget::metal() >> 20), past_by(need));
     }
     lease_deferrable(kind, bytes, path)
 }
@@ -856,7 +873,8 @@ pub fn make_room(need: usize) -> bool {
 }
 
 /// A lease that keeps within the Metal budget (`crate::budget::metal`, decision 0126): room is made for it
-/// (`make_room`), else the run ends with the memory it needs (`room_for`, `more_memory_needed`). The device joins'
+/// (`make_room`), else it is taken past the budget with a warning (`room_for`'s message, `past_budget`: decision
+/// 0728). The device joins'
 /// buffers are leased so: without it, their waves and the strata run apart from them held up to 600 MB of a 512 MB
 /// budget.
 pub fn lease_within(bytes: usize) -> Result<Pooled, String> {
@@ -867,7 +885,9 @@ pub fn lease_within(bytes: usize) -> Result<Pooled, String> {
         dev().reserved.fetch_sub(need, std::sync::atomic::Ordering::Relaxed);
         return lease(bytes);
     }
-    room_for(need, "a lease").unwrap_or_else(|why| more_memory_needed(&why));
+    if let Err(why) = room_for(need, "a lease") {
+        past_budget(&why, past_by(need));
+    }
     lease(bytes)
 }
 
@@ -887,13 +907,16 @@ pub fn draw_reserved(bytes: usize) -> bool {
 
 /// Admission (Q203): a stratum placed on the device reserves the bytes its tables are expected to take, whole, before
 /// it encodes anything (decision 0386); its bounded leases are then drawn from the reservation (`lease_within`). Room
-/// is made for it (`make_room`), else the run ends with the memory it needs (`room_for`, `more_memory_needed`): it
-/// neither waits nor sends the stratum to the CPU.
+/// is made for it (`make_room`), else it is taken past the budget, with a warning (`room_for`'s message,
+/// `past_budget`: decision 0728, the budget is a warning line): it neither waits (a wait deadlocked a level) nor sends
+/// the stratum to the CPU.
 pub fn admit(bytes: usize) -> Admitted {
     if bytes == 0 || q180_off("admit") {
         return Admitted;
     }
-    room_for(bytes, "an admission").unwrap_or_else(|why| more_memory_needed(&why));
+    if let Err(why) = room_for(bytes, "an admission") {
+        past_budget(&why, past_by(bytes));
+    }
     dev().reserved.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
     RESERVE_LEFT.with(|r| r.set(r.get() + bytes));
     ADMITTED.with(|a| a.set(a.get() + bytes));
@@ -1065,11 +1088,11 @@ mod tests {
         assert!(rerail_blocks::ledger::of_address(at).is_none());
     }
 
-    /// A bounded lease fits the Metal budget, and one that would pass it has no room: its message (the run's end,
-    /// `more_memory_needed`) says what holds the budget and the budget it would need. Room is there again once the
-    /// first lease is dropped.
+    /// A bounded lease past the Metal budget is taken, with a warning counted (decision 0728: the budget is a warning
+    /// line, never a refusal): its message (`room_for`) says what holds the budget and the budget it would need. It
+    /// fits within the budget again once the first is dropped.
     #[test]
-    fn past_the_metal_budget_the_run_is_told_the_memory_it_needs() {
+    fn a_bounded_lease_past_the_metal_budget_is_taken_with_a_warning() {
         if layer().is_none() {
             return;
         }
@@ -1080,13 +1103,18 @@ mod tests {
         let why = room_for(64 << 20, "a lease").expect_err("a second 64 MB passes the budget");
         assert!(why.starts_with("a lease of 64 MB past the Metal budget"), "{why}");
         assert!(why.contains("give it at least --metal-mb "), "the budget it needs: {why}");
+        let passed = budget_passed().0;
+        let past = lease_within(64 << 20).expect("a second 64 MB passes the budget, and is taken");
+        assert!(budget_passed().0 > passed && budget_passed().1 >= 32 << 20, "the pass counted, by at least 32 MB: {:?}", budget_passed());
         drop(first);
+        drop(past);
         assert!(room_for(64 << 20, "a lease").is_ok(), "room again once the first is dropped");
         crate::budget::METAL_TEST.with(|m| m.set(0));
     }
 
     /// Q203's admission: a reservation that fits is taken at once (no wait), its leases are drawn from it, and what they
-    /// did not take goes back when it is dropped; a buffer of another ledger drawn from it is counted once.
+    /// did not take goes back when it is dropped; a buffer of another ledger drawn from it is counted once. One past the
+    /// whole budget is taken at once too, with a warning (decision 0728).
     #[test]
     fn an_admission_reserves_and_its_leases_draw_from_it() {
         if layer().is_none() {
@@ -1094,7 +1122,12 @@ mod tests {
         }
         let _big = big_leases();
         let (live, _) = held_bytes();
-        crate::budget::METAL_TEST.with(|m| m.set(live + (96 << 20)));
+        let budget = live + (96 << 20);
+        crate::budget::METAL_TEST.with(|m| m.set(budget));
+        let passed = budget_passed().0;
+        let t0 = std::time::Instant::now();
+        drop(admit(budget + 1));
+        assert!(t0.elapsed().as_secs_f64() < 1.0 && budget_passed().0 > passed, "past the whole budget: no wait, one warning");
         let room = admit(64 << 20);
         let mine = lease_within(32 << 20).expect("out of the reservation");
         assert!(draw_reserved(16 << 20), "a buffer of another ledger drawn from the reservation");
