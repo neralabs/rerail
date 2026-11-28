@@ -1498,22 +1498,32 @@ const OP_KIND: [u8; 256] = {
     t
 };
 
-/// The 8 bytes of the text from `i`, zeros past its end, by single-byte loads: no branch.
+/// The 8 bytes of the text from `i`, zeros past its end: one load from the lesser of `i` and the text's last 8
+/// bytes' start, the bytes below `i` shifted out; a text under 64 bytes (`S`), by single-byte loads. No branch.
 #[inline(always)]
-fn bytes8(src: &[u8], i: usize) -> u64 {
-    (0..8).fold(0u64, |w, k| w | u64::from(byte(src, i + k)) << (8 * k))
+fn bytes8<const S: bool>(src: &[u8], i: usize) -> u64 {
+    if S {
+        (0..8).fold(0u64, |w, k| w | u64::from(byte(src, i + k)) << (8 * k))
+    } else {
+        let base = i.min(src.len() - 8);
+        // SAFETY: the text is 64 bytes or more (`S` is false), so `base + 8 <= src.len()`.
+        let w = u64::from_le_bytes(unsafe { src.as_ptr().add(base).cast::<[u8; 8]>().read_unaligned() });
+        let sh = i - base;
+        pick(sh >= 8, 0, w >> ((8 * sh) & 63))
+    }
 }
 
 /// The kind's code of the token starting at bit `q` of block `bi` as the walk's `closer_may_follow` reads it (a
 /// string's last token is its end; an operator it does not name is a `+`), and whether it is a header's `:`: from
 /// the block's masks and a few bytes at it, no branch.
 #[inline(always)]
-fn kind_of(src: &[u8], em: &EventMasks, bi: usize, q: u32) -> (u8, bool) {
+fn kind_of<const S: bool>(src: &[u8], em: &EventMasks, bi: usize, q: u32) -> (u8, bool) {
     let s = 64 * bi + q as usize;
     let bit = |x: u64| (x >> (q & 63)) & 1 == 1;
-    let (c, c1, c2) = (byte(src, s), byte(src, s + 1), byte(src, s + 2));
+    let w8 = bytes8::<S>(src, s);
+    let (c, c1, c2) = (w8 as u8, (w8 >> 8) as u8, (w8 >> 16) as u8);
     let len = (!(em.word >> (q & 63))).trailing_zeros() as usize;
-    let word = super::keyword_of(bytes8(src, s), len.max(1)).0 as u8;
+    let word = super::keyword_of(w8, len.max(1)).0 as u8;
     let dot = pick(c1.is_ascii_digit(), T::Float as u8, pick((c1 == b'.') & (c2 == b'.'), T::Ellipsis as u8, T::Plus as u8));
     let op = pick(c == b'.', dot, OP_KIND[usize::from(c)]);
     let code_kind = pick(bit(em.word as u64 & em.code), pick(c.is_ascii_digit(), T::Int as u8, word), op);
@@ -1523,11 +1533,11 @@ fn kind_of(src: &[u8], em: &EventMasks, bi: usize, q: u32) -> (u8, bool) {
 
 /// The tokens `bits` of block `bi` read (all after those before): `last` takes the last two, and their count.
 #[inline(always)]
-fn read_toks(src: &[u8], em: &EventMasks, bi: usize, bits: u64, last: &mut LastToks) -> u32 {
+fn read_toks<const S: bool>(src: &[u8], em: &EventMasks, bi: usize, bits: u64, last: &mut LastToks) -> u32 {
     let n = bits.count_ones();
     let h1 = 63 - bits.leading_zeros().min(63);
     let h2 = 63 - (bits & !(1u64 << h1)).leading_zeros().min(63);
-    let ((k1, colon), (k2, _)) = (kind_of(src, em, bi, h1), kind_of(src, em, bi, h2));
+    let ((k1, colon), (k2, _)) = (kind_of::<S>(src, em, bi, h1), kind_of::<S>(src, em, bi, h2));
     let k0 = last.k;
     last.k = [pick(n > 0, k1, k0[0]), pick(n > 1, k2, pick(n == 1, k0[0], k0[1]))];
     last.colon = pick(n > 0, colon, last.colon);
@@ -1616,13 +1626,13 @@ impl Lanes {
 
 /// The block's next event (the lowest of `rest`, where there is one): the tokens before it read, and each lane's step.
 #[inline(always)]
-fn event_step(src: &[u8], em: &EventMasks, bi: usize, rest: &mut u128, k: &mut u64, lanes: &mut Lanes, last: &mut LastToks) -> u32 {
+fn event_step<const S: bool>(src: &[u8], em: &EventMasks, bi: usize, rest: &mut u128, k: &mut u64, lanes: &mut Lanes, last: &mut LastToks) -> u32 {
     let on = *rest != 0;
     let e = rest.trailing_zeros();
     *rest &= rest.wrapping_sub(1);
     let before = *k & pick(e >= 64, !0, (1u64 << (e & 63)).wrapping_sub(1));
     *k &= !before;
-    let n = read_toks(src, em, bi, before, last);
+    let n = read_toks::<S>(src, em, bi, before, last);
     let (brackets, w, m, quote, ebad) = em.event(e);
     let ev = Ev { on, brackets, w, m, quote };
     let [a, c] = &mut lanes.l;
@@ -1656,16 +1666,16 @@ const FIRST_EVENTS: usize = 2;
 /// steps of selections, written out. Why masks do not know it (`WHY_*`), and the events and tokens left (none
 /// where it took them all). No branch: pass 1 runs it for every lane at once.
 #[inline(always)]
-fn layout_block(src: &[u8], em: &EventMasks, bi: usize, tk: u64, tops: u128, lanes: &mut Lanes, last: &mut LastToks) -> (u32, u128, u64) {
+fn layout_block<const S: bool>(src: &[u8], em: &EventMasks, bi: usize, tk: u64, tops: u128, lanes: &mut Lanes, last: &mut LastToks) -> (u32, u128, u64) {
     let (events, mut bad) = em.events(tops);
     let (mut rest, mut k) = (events, tk);
     // The steps written out (a loop of them may stay a loop).
     const _: () = assert!(FIRST_EVENTS == 2);
-    bad |= event_step(src, em, bi, &mut rest, &mut k, lanes, last);
-    bad |= event_step(src, em, bi, &mut rest, &mut k, lanes, last);
+    bad |= event_step::<S>(src, em, bi, &mut rest, &mut k, lanes, last);
+    bad |= event_step::<S>(src, em, bi, &mut rest, &mut k, lanes, last);
     // The tokens after the last event, where no event is left (else `layout_more` reads them).
     let done = rest == 0;
-    let n = read_toks(src, em, bi, pick(done, k, 0), last);
+    let n = read_toks::<S>(src, em, bi, pick(done, k, 0), last);
     lanes_read(lanes, n, last.colon);
     (bad, rest, pick(done, 0, k))
 }
@@ -1673,14 +1683,14 @@ fn layout_block(src: &[u8], em: &EventMasks, bi: usize, tk: u64, tops: u128, lan
 /// The rest of a block's layout by masks after `layout_block`: its events `rest` and tokens `k` left, in
 /// `EVENTS - FIRST_EVENTS` more steps, then the tokens after them. No branch.
 #[inline(always)]
-fn layout_more(src: &[u8], em: &EventMasks, bi: usize, mut rest: u128, mut k: u64, lanes: &mut Lanes, last: &mut LastToks) -> u32 {
+fn layout_more<const S: bool>(src: &[u8], em: &EventMasks, bi: usize, mut rest: u128, mut k: u64, lanes: &mut Lanes, last: &mut LastToks) -> u32 {
     let mut bad = 0;
     const _: () = assert!(EVENTS - FIRST_EVENTS == 4);
-    bad |= event_step(src, em, bi, &mut rest, &mut k, lanes, last);
-    bad |= event_step(src, em, bi, &mut rest, &mut k, lanes, last);
-    bad |= event_step(src, em, bi, &mut rest, &mut k, lanes, last);
-    bad |= event_step(src, em, bi, &mut rest, &mut k, lanes, last);
-    let n = read_toks(src, em, bi, k, last);
+    bad |= event_step::<S>(src, em, bi, &mut rest, &mut k, lanes, last);
+    bad |= event_step::<S>(src, em, bi, &mut rest, &mut k, lanes, last);
+    bad |= event_step::<S>(src, em, bi, &mut rest, &mut k, lanes, last);
+    bad |= event_step::<S>(src, em, bi, &mut rest, &mut k, lanes, last);
+    let n = read_toks::<S>(src, em, bi, k, last);
     lanes_read(lanes, n, last.colon);
     bad | why(rest != 0, WHY_MANY)
 }
@@ -1729,7 +1739,7 @@ fn walk_block<const S: bool, const INTERP: bool>(r: &Win<'_, S>, lo: usize, hi: 
     let end = u128::from(at_end & (n >= lo) & (n < hi)) << 64;
     let tops = u128::from(tp & range) | own | end;
     let em = EventMasks { far, ..EventMasks::of(r) };
-    let (bad, rest, k) = layout_block(src, &em, bi, tk, tops, &mut acc.lanes, &mut acc.last);
+    let (bad, rest, k) = layout_block::<S>(src, &em, bi, tk, tops, &mut acc.lanes, &mut acc.last);
     acc.bad |= bad;
     (acc.rest, acc.k) = (rest, k);
     rest != 0
@@ -1740,7 +1750,7 @@ fn walk_block<const S: bool, const INTERP: bool>(r: &Win<'_, S>, lo: usize, hi: 
 #[inline(never)]
 fn walk_more<const S: bool>(r: &Win<'_, S>, far: Far, acc: &mut WalkAcc) {
     let em = EventMasks { far, ..EventMasks::of(r) };
-    acc.bad |= layout_more(r.src, &em, r.bi, acc.rest, acc.k, &mut acc.lanes, &mut acc.last);
+    acc.bad |= layout_more::<S>(r.src, &em, r.bi, acc.rest, acc.k, &mut acc.lanes, &mut acc.last);
 }
 
 /// Pass 1 of the walk by masks: the summary of the chunk that ends at block `to` from its place `p` to the chunk

@@ -1360,3 +1360,26 @@ statements and blocks end.
       | 1 | 128838M, 128938M | 9992M, 10027M | 27062M, 26949M | 1621M, 1726M |
 
       At 16 blocks a chunk the pass is 0.6 cycles a byte, from 6.3, and from the middle all passes about 59.
+126. **The walk's token kinds read a token's 8 bytes in one load; a block's reads stay by value** (as built:
+    `middle::bytes8`, `kind_of`, and `read_toks` to `layout_more` taking the text's `S`).
+    - **Counted first** (the profiling build, AArch64, every instruction of `walk_block::<false, false>` by its
+      innermost function of ours): the layout 2870 of 5920 instructions, the byte classes 1066, the starts in code
+      978, in strings 499. The walk's pass 1 ran at about 5.3 instructions a cycle: bound by its instructions,
+      not by its reads of the text's masks.
+    - **Why:** a block reads the kinds of its last two tokens three times (before each of its two events and at its
+      end, `read_toks`). Each kind (`kind_of`) read its token's 8 bytes (`bytes8`) and then 3 of them again, each a
+      load at a clamped index and a selection.
+    - **As built:** for a text of 64 bytes or more (`S` false), `bytes8` is one load from the lesser of the byte and
+      the text's last 8 bytes' start, the bytes below the byte shifted out (zeros past the text's end, as before);
+      a token's first 3 bytes are its low bytes. A text under 64 bytes reads byte by byte, as before.
+    - **A block's reads stay by value:** `Win` holding references to the three blocks' masks, in place of copies,
+      took 1.6% of the walk's summaries' instructions but added 9% to 14% to their cycles (3458M and 3632M, from
+      3168M and 3193M, both builds on the M1 Max at load 23 to 25). The block functions then read the masks through
+      pointers their stores may alias.
+    - **As tested:** the 30 tests pass on AArch64 and x86-64. `check_strata_branch_free.sh`: 0 conditional branches
+      and 0 calls in every block function on both; `walk_block::<false, false>` 5520 instructions on AArch64 (5920
+      before), 6814 on x86-64. On the corpus, in the build with the tests' asserts, `lex_middle`'s check gives the
+      serial lexer's records in 1644 of 1644 files, 0 wrong, at 1, 2, 3 and 16 blocks a chunk.
+    - **As measured** (10 passes, 16 blocks a chunk, the M1 Max at load 13 to 23, two runs each; the walk's
+      summaries as stage 4 less stage 3): instructions 15573M and 15951M (16876M and 16888M before), cycles 2952M
+      and 3097M (3168M and 3193M).
