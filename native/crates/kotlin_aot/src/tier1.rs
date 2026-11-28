@@ -103,7 +103,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
             if !((((src[s] == b'"') && !at_dq3(src, n, s)) && !at_q2(src, n, s))) {
                 return None;
             }
-            let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t6(src, n, p, esc) })?;
+            let c = sclose(n, src, s + 1, false, false)?;
             Some(Span { k, s, c, last: if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } } })
         }
         4 => {
@@ -111,7 +111,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
             if !((at_dq3(src, n, s) && !at_q2(src, n, s))) {
                 return None;
             }
-            let c = wfirst_bit(n, s + 3, |p: isize, esc: &mut u64| unsafe { w_t4(src, n, p, esc) })?;
+            let c = sclose(n, src, s + 3, true, false)?;
             Some(Span { k, s, c, last: if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } } })
         }
         7 => {
@@ -119,7 +119,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
             if !((((src[s] == b'"') && !at_dq3(src, n, s)) && at_q2(src, n, s))) {
                 return None;
             }
-            let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t10(src, n, p, esc) })?;
+            let c = sclose(n, src, s + 1, false, true)?;
             Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } } })
         }
         6 => {
@@ -127,7 +127,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
             if !((at_dq3(src, n, s) && at_q2(src, n, s))) {
                 return None;
             }
-            let c = wfirst_bit(n, s + 3, |p: isize, esc: &mut u64| unsafe { w_t8(src, n, p, esc) })?;
+            let c = sclose(n, src, s + 3, true, true)?;
             Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 } })
         }
         8 => {
@@ -135,7 +135,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
             if !((src[s] == b'}')) {
                 return None;
             }
-            let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t6(src, n, p, esc) })?;
+            let c = sclose(n, src, s + 1, false, false)?;
             Some(Span { k, s, c, last: if ((c < n && (src[c] == b'"'))) { c + 0 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } } })
         }
         9 => {
@@ -143,7 +143,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
             if !((src[s] == b'}')) {
                 return None;
             }
-            let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t4(src, n, p, esc) })?;
+            let c = sclose(n, src, s + 1, true, false)?;
             Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } } })
         }
         10 => {
@@ -151,7 +151,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
             if !((src[s] == b'}')) {
                 return None;
             }
-            let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t10(src, n, p, esc) })?;
+            let c = sclose(n, src, s + 1, false, true)?;
             Some(Span { k, s, c, last: if ((c < n && (src[c] == b'"'))) { c + 0 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } } })
         }
         11 => {
@@ -159,7 +159,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
             if !((src[s] == b'}')) {
                 return None;
             }
-            let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t8(src, n, p, esc) })?;
+            let c = sclose(n, src, s + 1, true, true)?;
             Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 } })
         }
         2 => {
@@ -245,8 +245,7 @@ unsafe fn field_on(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {
                 }
                 4 => {
                     win_put(&mut fwin, p, s, s, |p: isize, esc: &mut u64| unsafe { w_m_dq3_c(src, n, p, esc) });
-                    win_clear(&mut fwin, p, s + 1, (s + 2).min(c - 1));
-                    win_put(&mut fwin, p, s + 3, c - 1, |p: isize, esc: &mut u64| unsafe { w_t4(src, n, p, esc) });
+                    win_clear(&mut fwin, p, s + 1, c - 1);
                     match c - s {
                         1 => {
                             win_put(&mut fwin, p, c, c, |p: isize, esc: &mut u64| unsafe { w_t147(src, n, p, esc) });
@@ -260,13 +259,12 @@ unsafe fn field_on(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {
                 }
                 5 => {
                     win_put(&mut fwin, p, s, s, |p: isize, esc: &mut u64| unsafe { w_m_dq_c(src, n, p, esc) });
-                    win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t6(src, n, p, esc) });
+                    win_clear(&mut fwin, p, s + 1, c - 1);
                     win_clear(&mut fwin, p, c + 1, (c + 1).min(last));
                 }
                 6 => {
                     win_put(&mut fwin, p, s, s, |p: isize, esc: &mut u64| unsafe { w_m_dq3_c(src, n, p, esc) });
-                    win_clear(&mut fwin, p, s + 1, (s + 2).min(c - 1));
-                    win_put(&mut fwin, p, s + 3, c - 1, |p: isize, esc: &mut u64| unsafe { w_t8(src, n, p, esc) });
+                    win_clear(&mut fwin, p, s + 1, c - 1);
                     match c - s {
                         1 => {
                             win_put(&mut fwin, p, c, c, |p: isize, esc: &mut u64| unsafe { w_t148(src, n, p, esc) });
@@ -280,7 +278,7 @@ unsafe fn field_on(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {
                 }
                 7 => {
                     win_put(&mut fwin, p, s, s, |p: isize, esc: &mut u64| unsafe { w_m_dq_c(src, n, p, esc) });
-                    win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t10(src, n, p, esc) });
+                    win_clear(&mut fwin, p, s + 1, c - 1);
                     win_clear(&mut fwin, p, c + 2, (c + 2).min(last));
                 }
                 8 => {
@@ -894,19 +892,19 @@ unsafe fn field_on(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {
                 }
                 8 => {
                     win_clear(&mut fwin, p, s, s);
-                    win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t6(src, n, p, esc) });
+                    win_clear(&mut fwin, p, s + 1, c - 1);
                 }
                 9 => {
                     win_clear(&mut fwin, p, s, s);
-                    win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t4(src, n, p, esc) });
+                    win_clear(&mut fwin, p, s + 1, c - 1);
                 }
                 10 => {
                     win_clear(&mut fwin, p, s, s);
-                    win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t10(src, n, p, esc) });
+                    win_clear(&mut fwin, p, s + 1, c - 1);
                 }
                 11 => {
                     win_clear(&mut fwin, p, s, s);
-                    win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t8(src, n, p, esc) });
+                    win_clear(&mut fwin, p, s + 1, c - 1);
                 }
                 _ => {}
             }
@@ -1090,6 +1088,74 @@ fn pair_155(src: &[u8], s: usize) -> usize {
     }
 }
 
+
+/// The first byte from `at` a sigil's string stops at (`"`, `\` or `$`), as the lean lexer's `string_stop`: the
+/// stop bytes' bits a window of 64 at a time.
+#[inline(always)]
+fn sstop(n: usize, src: &[u8], at: usize) -> Option<usize> {
+    let mut p = at as isize;
+    while p < n as isize {
+        if let Some((v, q)) = unsafe { window(src, n, p) } {
+            let b = padded(s::eq_mask(v, 0x22) | s::eq_mask(v, 0x5c) | s::eq_mask(v, 0x24), q, p) & valid(n, p);
+            if b != 0 {
+                return Some(p as usize + b.trailing_zeros() as usize);
+            }
+        }
+        p += 64;
+    }
+    None
+}
+
+/// A sigil's string's closer from `from`, as the lean lexer's `string_end` reads one: from stop to stop (`sstop`), what
+/// the stops before one escape kept while they are adjacent. The first quote no run of escapes escapes (in a triple,
+/// the last three of a run of three quotes or more, which no escape escapes), or the first template's sigil (`$`,
+/// two where `two`) before its `{` that no escape escapes and that follows no escaped `$`. None past the file's end.
+#[inline(always)]
+fn sclose(n: usize, src: &[u8], from: usize, triple: bool, two: bool) -> Option<usize> {
+    // Odd: the run of escapes before the stop (`raw`), and of those that escape (`bs`: one after an escaped sigil does
+    // not); the byte before the stop a sigil that escapes escape (`esc0`), and that escaping ones escape (`escd`).
+    let (mut raw, mut bs, mut esc0, mut escd) = (false, false, false, false);
+    let mut at = from;
+    loop {
+        let i = sstop(n, src, at)?;
+        if i != at {
+            (raw, bs, esc0, escd) = (false, false, false, false);
+        }
+        match src[i] {
+            0x22 if triple => {
+                let mut k = i + 1;
+                while k < n && src[k] == 0x22 {
+                    k += 1;
+                }
+                if k - i >= 3 {
+                    return Some(k - 3);
+                }
+                (raw, bs, esc0, escd) = (false, false, false, false);
+                at = k;
+                continue;
+            }
+            0x22 => {
+                if !bs {
+                    return Some(i);
+                }
+                (raw, bs, esc0, escd) = (false, false, false, false);
+            }
+            0x5c => {
+                bs = !esc0 && !bs;
+                raw = !raw;
+                (esc0, escd) = (false, false);
+            }
+            _ => {
+                if !bs && !escd && (if two { i + 2 < n && src[i + 1] == 0x24 && src[i + 2] == 0x7b } else { i + 1 < n && src[i + 1] == 0x7b }) {
+                    return Some(i);
+                }
+                (esc0, escd) = (raw, bs);
+                (raw, bs) = (false, false);
+            }
+        }
+        at = i + 1;
+    }
+}
 /// The classes' nibble tables, pair 0 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit `b`'s high and low nibbles.
 static LO_0: [u8; 16] = [0x36, 0x3c, 0xbc, 0x3c, 0x3c, 0x3c, 0x3c, 0x3c, 0x7c, 0x3d, 0x39, 0x08, 0x09, 0x09, 0x08, 0x18];
 static HI_0: [u8; 16] = [0x01, 0x00, 0x02, 0x04, 0x88, 0x50, 0x88, 0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
@@ -5227,7 +5293,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t6(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, false)) {
                         Some(c) => {
                             let last = {
                             if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) {
@@ -5299,7 +5365,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 3, |p: isize, esc: &mut u64| unsafe { w_t4(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 3, true, false)) {
                         Some(c) => {
                             let last = {
                             if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) {
@@ -5371,7 +5437,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t10(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, true)) {
                         Some(c) => {
                             let last = {
                             if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) {
@@ -5438,7 +5504,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 3, |p: isize, esc: &mut u64| unsafe { w_t8(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 3, true, true)) {
                         Some(c) => {
                             let last = {
                             if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) {
@@ -5505,7 +5571,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t6(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, false)) {
                         Some(c) => {
                             close = c;
                             let last = {
@@ -5594,7 +5660,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t4(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, true, false)) {
                         Some(c) => {
                             close = c;
                             let last = {
@@ -5683,7 +5749,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t10(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, true)) {
                         Some(c) => {
                             close = c;
                             let last = {
@@ -5757,7 +5823,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t8(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, true, true)) {
                         Some(c) => {
                             close = c;
                             let last = {
@@ -7171,11 +7237,11 @@ fn at_two_start_two(src: &[u8], n: usize, q: usize) -> bool {
     (q + 2 <= n && (AT_TWO_START_TWO_2_0[usize::from(src[q])] & AT_TWO_START_TWO_2_1[usize::from(src[q + 1])]) != 0)
 }
 
-/// Class `dq`'s bits in the 64 bytes from `p`: none past the file or before it.
+/// Class `sq`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
-unsafe fn cls_dq(src: &[u8], n: usize, p: isize) -> u64 {
+unsafe fn cls_sq(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0x22);
+    let b = s::eq_mask(v, 0x27);
     padded(b, q, p)
 }
 
@@ -7187,19 +7253,34 @@ unsafe fn cls_backslash(src: &[u8], n: usize, p: isize) -> u64 {
     padded(b, q, p)
 }
 
+/// A fill's or an escape's bits in the 64 bytes from `p`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+unsafe fn wf_0(src: &[u8], n: usize, p: isize) -> u64 {
+    { let mut c = esc_back(p, |q: usize| (q < n && (src[q] == b'\\'))); escaped_step(unsafe { cls_backslash(src, n, p) }, &mut c) }
+}
+
+/// `m_sq_close`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
+#[inline(always)]
+#[allow(unused_variables)]
+unsafe fn w_m_sq_close(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
+    { let a = unsafe { cls_sq(src, n, p) }; if a == 0 { 0 } else { a & (!unsafe { wf_0(src, n, p) } & valid(n, p)) } }
+}
+
+/// Class `dq`'s bits in the 64 bytes from `p`: none past the file or before it.
+#[inline(always)]
+unsafe fn cls_dq(src: &[u8], n: usize, p: isize) -> u64 {
+    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
+    let b = s::eq_mask(v, 0x22);
+    padded(b, q, p)
+}
+
 /// Class `dollar`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
 unsafe fn cls_dollar(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x24);
     padded(b, q, p)
-}
-
-/// A fill's or an escape's bits in the 64 bytes from `p`, from the bytes.
-#[inline]
-#[allow(unused_variables, dead_code)]
-unsafe fn wf_0(src: &[u8], n: usize, p: isize) -> u64 {
-    { let mut c = esc_back(p, |q: usize| (q < n && (src[q] == b'\\'))); escaped_step(unsafe { cls_backslash(src, n, p) }, &mut c) }
 }
 
 /// Mask `esc0`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
@@ -7252,13 +7333,6 @@ unsafe fn d_i_open(src: &[u8], n: usize, p: isize) -> u64 {
     { let a = { let a = (unsafe { cls_dollar(src, n, p) } & (unsafe { cls_lbrace(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x7b)) << 63)); if a == 0 { 0 } else { a & (!unsafe { wf_1(src, n, p) } & valid(n, p)) } }; if a == 0 { 0 } else { a & (!unsafe { d_esc_dollar(src, n, (p - 1)) } & valid(n, p)) } }
 }
 
-/// `t6`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn w_t6(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
-    (unsafe { d_dq_c(src, n, p) } | unsafe { d_i_open(src, n, p) })
-}
-
 /// Mask `dq3`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline]
 #[allow(unused_variables, dead_code)]
@@ -7273,47 +7347,11 @@ unsafe fn d_dq3_c(src: &[u8], n: usize, p: isize) -> u64 {
     (unsafe { d_dq3(src, n, p) } & (!(unsafe { cls_dq(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x22)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x22)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x22)) << 63) & valid(n, p)))
 }
 
-/// `t4`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn w_t4(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
-    (unsafe { d_dq3_c(src, n, p) } | unsafe { d_i_open(src, n, p) })
-}
-
 /// Mask `i_open2`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline]
 #[allow(unused_variables, dead_code)]
 unsafe fn d_i_open2(src: &[u8], n: usize, p: isize) -> u64 {
     { let a = { let a = ((unsafe { cls_dollar(src, n, p) } & (unsafe { cls_dollar(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x24)) << 63)) & (unsafe { cls_lbrace(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x7b)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x7b)) << 63)); if a == 0 { 0 } else { a & (!unsafe { wf_1(src, n, p) } & valid(n, p)) } }; if a == 0 { 0 } else { a & (!unsafe { d_esc_dollar(src, n, (p - 1)) } & valid(n, p)) } }
-}
-
-/// `t10`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn w_t10(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
-    (unsafe { d_dq_c(src, n, p) } | unsafe { d_i_open2(src, n, p) })
-}
-
-/// `t8`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn w_t8(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
-    (unsafe { d_dq3_c(src, n, p) } | unsafe { d_i_open2(src, n, p) })
-}
-
-/// Class `sq`'s bits in the 64 bytes from `p`: none past the file or before it.
-#[inline(always)]
-unsafe fn cls_sq(src: &[u8], n: usize, p: isize) -> u64 {
-    let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
-    let b = s::eq_mask(v, 0x27);
-    padded(b, q, p)
-}
-
-/// `m_sq_close`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
-#[inline(always)]
-#[allow(unused_variables)]
-unsafe fn w_m_sq_close(src: &[u8], n: usize, p: isize, esc: &mut u64) -> u64 {
-    { let a = unsafe { cls_sq(src, n, p) }; if a == 0 { 0 } else { a & (!unsafe { wf_0(src, n, p) } & valid(n, p)) } }
 }
 
 /// `t146`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
@@ -9198,7 +9236,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t6(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, false)) {
                         Some(c) => {
                             let last = {
                             if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) {
@@ -9270,7 +9308,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 3, |p: isize, esc: &mut u64| unsafe { w_t4(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 3, true, false)) {
                         Some(c) => {
                             let last = {
                             if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) {
@@ -9342,7 +9380,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t10(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, true)) {
                         Some(c) => {
                             let last = {
                             if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) {
@@ -9409,7 +9447,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 3, |p: isize, esc: &mut u64| unsafe { w_t8(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 3, true, true)) {
                         Some(c) => {
                             let last = {
                             if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) {
@@ -9476,7 +9514,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t6(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, false)) {
                         Some(c) => {
                             close = c;
                             let last = {
@@ -9567,7 +9605,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t4(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, true, false)) {
                         Some(c) => {
                             close = c;
                             let last = {
@@ -9658,7 +9696,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t10(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, true)) {
                         Some(c) => {
                             close = c;
                             let last = {
@@ -9731,7 +9769,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t8(src, n, p, esc) })) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, true, true)) {
                         Some(c) => {
                             close = c;
                             let last = {

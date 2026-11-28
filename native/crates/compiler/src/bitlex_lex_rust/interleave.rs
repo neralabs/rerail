@@ -206,7 +206,7 @@ pub(super) fn interleave(text: &str) -> Option<String> {
         }
         // A scan of the bytes (`bit_reads`) ends where stage 1 may not be made: made through its end, for the reads
         // there.
-        for scan in ["wfirst_bit", "wfirst_in", "wfirst_clear", "wrun_last", "wrun_once_last", "bfirst_bit", "bfirst_in", "bfirst_clear", "brun_last", "brun_once_last"] {
+        for scan in ["sclose", "wfirst_bit", "wfirst_in", "wfirst_clear", "wrun_last", "wrun_once_last", "bfirst_bit", "bfirst_in", "bfirst_clear", "brun_last", "brun_once_last"] {
             let pat = format!("{scan}(n, ");
             let mut o = String::new();
             let mut rest = t.as_str();

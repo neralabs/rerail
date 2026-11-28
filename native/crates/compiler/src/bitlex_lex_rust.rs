@@ -1605,6 +1605,11 @@ struct Gen<'a> {
     reader_level: Option<::bitlex::syntax::RegionLevel>,
     /// A count the token loop keeps reads the regions: its region tokens keep their closer (`close`, `region_scan`).
     region_counts: bool,
+    /// A sigil's reader's kinds (Kotlin's strings and their tails), each whether a triple's and at two sigils: their
+    /// closers found from stop to stop (`sclose`), as the lean lexer's `string_end`.
+    sigil_ends: HashMap<String, (bool, bool)>,
+    /// That reader's quote, escape, sigil and template opener, each one byte.
+    sigil_bytes: Option<[u8; 4]>,
 }
 
 /// A mask of a pass over the file's words (`Gen::fuse`): its word at word `i` a local of the step (`w_NAME`), the word
@@ -6662,7 +6667,11 @@ impl Gen<'_> {
                     Some(self.nodes[id].name.clone())
                 };
                 let mut parts = Vec::new();
-                for (p0, body, p2, grid) in per {
+                for (k, (p0, body, p2, grid)) in per.into_iter().enumerate() {
+                    // A region that does not nest: its closer `c` the first of its closers from `s + opens`, which so
+                    // hold at none of the bytes from there to `c - 1`.
+                    let r = self.kinds[k].clone();
+                    let own = if r.nests.is_none() { Some(self.val(&r.closers())?) } else { None };
                     // `None`: as outside, nothing to write; `0`: none; `!`: all; else a mask.
                     let mut code = |v: &Expr| -> Result<Option<String>, String> {
                         Ok(match v {
@@ -6680,6 +6689,7 @@ impl Gen<'_> {
                     let mut b: Vec<(i64, Option<i64>, Option<String>)> = Vec::new();
                     for (lo, hi, v) in body {
                         let m = code(&v)?;
+                        let m = if lo >= i64::from(r.opens) && m.is_some() && m == own { Some("0".to_owned()) } else { m };
                         match b.last_mut() {
                             Some((_, h, y)) if *y == m && h.is_some_and(|h| h == lo - 1) => *h = hi,
                             _ => b.push((lo, hi, m)),
@@ -6718,6 +6728,20 @@ impl Gen<'_> {
         self.readers = rg.readers.iter().filter(|rd| rd.sigil.is_none()).cloned().collect();
         self.reader_level = if self.readers.is_empty() { None } else { rg.level.clone() };
         self.reader_kinds = self.readers.iter().flat_map(|rd| rd.kinds.iter().cloned()).collect();
+        // A sigil's reader's closers, from stop to stop, where its quote, escape, sigil and opener are a byte each.
+        for rd in rg.readers.iter().filter(|rd| rd.sigil.is_some()) {
+            let one = |m: &str| self.exact_bytes(&Expr::Name(m.to_owned())).and_then(|b| {
+                let v: Vec<usize> = (0..256).filter(|&i| b[i]).collect();
+                (v.len() == 1).then(|| v[0] as u8)
+            });
+            let (Some((d, _)), Some(i)) = (&rd.sigil, &rd.interpolation) else { continue };
+            let (Some(q), Some(e), Some(d), Some(o)) = (rd.quotes.first().and_then(|q| one(q)), one(&rd.escape), one(d), one(&i.open)) else { continue };
+            self.sigil_bytes = Some([q, e, d, o]);
+            for k in &rd.kinds {
+                let base = k.strip_suffix("_2").unwrap_or(k);
+                self.sigil_ends.insert(k.clone(), (base.ends_with('3'), base.len() != k.len()));
+            }
+        }
         self.hidden = rg.hidden.clone();
         let mut opens = Vec::new();
         let mut closers = Vec::new();
@@ -6955,6 +6979,9 @@ impl Gen<'_> {
     /// the token loop refuses (`None`); the walk (`deep`) marks its `else` and opens none, as the
     /// rounds do.
     fn closer_from(&mut self, r: &Region, from: &str, deep: bool) -> Result<String, String> {
+        if let (false, Some(&(triple, two))) = (deep, self.sigil_ends.get(&r.kind)) {
+            return Ok(format!("sclose(n, src, {from}, {triple}, {two})"));
+        }
         let c = self.val(&r.closers())?;
         let Some((d, e)) = r.nests.clone() else { return Ok(format!("first_bit(&{c}, {from})")) };
         let io = self.val(&Expr::And(Box::new(r.opener.clone()), Box::new(Expr::Not(Box::new(r.closers())))))?;
@@ -9370,6 +9397,77 @@ impl Gen<'_> {
         let word_fn = format!("/// A token's word: the code of the word its bytes are, 0 for none.\nfn word(b: &[u8]) -> u32 {{\n    match b {{\n{words}        _ => 0,\n    }}\n}}\n\n");
         out.push_str(&word_fn);
         out.push_str(&pair_fns);
+        if let Some([q, e, d, o]) = self.sigil_bytes {
+            let _ = write!(out, r#"
+/// The first byte from `at` a sigil's string stops at (`{qc}`, `{ec}` or `{dc}`), as the lean lexer's `string_stop`: the
+/// stop bytes' bits a window of 64 at a time.
+#[inline(always)]
+fn sstop(n: usize, src: &[u8], at: usize) -> Option<usize> {{
+    let mut p = at as isize;
+    while p < n as isize {{
+        if let Some((v, q)) = unsafe {{ window(src, n, p) }} {{
+            let b = padded(s::eq_mask(v, {q:#04x}) | s::eq_mask(v, {e:#04x}) | s::eq_mask(v, {d:#04x}), q, p) & valid(n, p);
+            if b != 0 {{
+                return Some(p as usize + b.trailing_zeros() as usize);
+            }}
+        }}
+        p += 64;
+    }}
+    None
+}}
+
+/// A sigil's string's closer from `from`, as the lean lexer's `string_end` reads one: from stop to stop (`sstop`), what
+/// the stops before one escape kept while they are adjacent. The first quote no run of escapes escapes (in a triple,
+/// the last three of a run of three quotes or more, which no escape escapes), or the first template's sigil (`{dc}`,
+/// two where `two`) before its `{oc}` that no escape escapes and that follows no escaped `{dc}`. None past the file's end.
+#[inline(always)]
+fn sclose(n: usize, src: &[u8], from: usize, triple: bool, two: bool) -> Option<usize> {{
+    // Odd: the run of escapes before the stop (`raw`), and of those that escape (`bs`: one after an escaped sigil does
+    // not); the byte before the stop a sigil that escapes escape (`esc0`), and that escaping ones escape (`escd`).
+    let (mut raw, mut bs, mut esc0, mut escd) = (false, false, false, false);
+    let mut at = from;
+    loop {{
+        let i = sstop(n, src, at)?;
+        if i != at {{
+            (raw, bs, esc0, escd) = (false, false, false, false);
+        }}
+        match src[i] {{
+            {q:#04x} if triple => {{
+                let mut k = i + 1;
+                while k < n && src[k] == {q:#04x} {{
+                    k += 1;
+                }}
+                if k - i >= 3 {{
+                    return Some(k - 3);
+                }}
+                (raw, bs, esc0, escd) = (false, false, false, false);
+                at = k;
+                continue;
+            }}
+            {q:#04x} => {{
+                if !bs {{
+                    return Some(i);
+                }}
+                (raw, bs, esc0, escd) = (false, false, false, false);
+            }}
+            {e:#04x} => {{
+                bs = !esc0 && !bs;
+                raw = !raw;
+                (esc0, escd) = (false, false);
+            }}
+            _ => {{
+                if !bs && !escd && (if two {{ i + 2 < n && src[i + 1] == {d:#04x} && src[i + 2] == {o:#04x} }} else {{ i + 1 < n && src[i + 1] == {o:#04x} }}) {{
+                    return Some(i);
+                }}
+                (esc0, escd) = (raw, bs);
+                (raw, bs) = (false, false);
+            }}
+        }}
+        at = i + 1;
+    }}
+}}
+"#, qc = char::from(q), ec = char::from(e), dc = char::from(d), oc = char::from(o));
+        }
         let s1 = self.stage1_parts(fused);
         // Stage 1 as a function of its own, for the test build's walk: none where the loop reads the bytes (below).
         let mut alone_text = String::new();
@@ -11071,7 +11169,7 @@ fn toggle(x: &[u64]) -> Vec<u64> {
 
 /// Tier 1's Rust, written from the lexer's statements.
 pub fn tier1(x: &Input<'_>) -> Result<String, String> {
-    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, scan_templates: Vec::new(), level: None, deep: None, passes: Vec::new(), open_pass: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fills: Vec::new(), field_writes: Vec::new(), t2_spans: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), in_lane: false, lane_passes: HashSet::new(), walk_writes: false, region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, gap_escapes: Vec::new() }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))))).map(|t| unread_windows_dropped(&t))
+    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, scan_templates: Vec::new(), level: None, deep: None, passes: Vec::new(), open_pass: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fills: Vec::new(), field_writes: Vec::new(), t2_spans: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), in_lane: false, lane_passes: HashSet::new(), walk_writes: false, region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, gap_escapes: Vec::new(), sigil_ends: HashMap::new(), sigil_bytes: None }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))))).map(|t| unread_windows_dropped(&t))
 }
 
 /// `text` without the window functions (`w_`, `l_`, `wf_`, `af_`) nothing names: a test the token loop decides

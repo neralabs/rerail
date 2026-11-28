@@ -631,6 +631,21 @@ them.
    where it is set. The lanes set it (`chunk_ends`, `lanes_from`, the forced first token); the serial run, the entries
    (`serial_entries`) and pass 2 of `lex_chunked` do not, so the serial loop writes none (step 55 kept them).
 
+57. **A string's closer is found from stop to stop, as the lean lexer's `string_end`**: a sigil's reader's string and
+   tail (`d1`, `d3`, `d1_2`, `d3_2`, `td1`, …) found its closer as the first bit of a window of its closers' masks
+   (`dq_c | i_open`, each built from the escapes' masks 64 bytes at a time). It is now `sclose`: from one stop byte
+   (`"`, `\`, `$`, by `sstop`, 64 bytes at a time) to the next, the escapes' state kept over adjacent stops. A quote
+   closes where the run of escaping backslashes before it is even (in a triple, the last three of a run of three or
+   more, which no escape escapes); a sigil (two, at two sigils) before the template's `{` closes where it is not
+   escaped and follows no escaped sigil. Those are the masks' answers: `bs` is a backslash not after an escaped
+   sigil, and the window search started at the same byte with no escape carried in.
+   - The bytes pass knows the byte `sclose` finds holds the region's closers (`found`, from the reader's regions in
+     the grammar), so the tests at `c` are the bytes' alone, as at `first_bit`.
+   - Tier 2's fields over a region that does not nest wrote its closers' mask over `s + opens ..= c - 1`, where it
+     holds nowhere: they now clear it, and the closers' windows are gone with the search.
+   - Product code: 421.7 KB, against 421.9 at step 56. The three escape checks over a string's body
+     (`l_t107`, `l_t108`, `l_t112`) still read it in windows: they are the grammar's `escape` masks.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

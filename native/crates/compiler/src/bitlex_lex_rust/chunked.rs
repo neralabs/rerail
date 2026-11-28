@@ -212,7 +212,7 @@ fn region_entries(body: &str) -> Result<Vec<(usize, usize, usize, usize)>, Strin
         let a = body.find(&head).ok_or_else(|| format!("row {row}'s arm"))? + head.len();
         let z = a + body[a..].find("\n                }\n").ok_or("the arm's end")?;
         let arm = &body[a..z];
-        let from = ["wfirst_bit(n, s + ", "let mut q = s + "].iter().filter_map(|f| arm.find(f).map(|i| i + f.len())).chain(arm.find("first_bit(n, base, ").and_then(|i| arm[i..].find(", s + ").map(|j| i + j + 6))).min().ok_or_else(|| format!("row {row}: no closer search"))?;
+        let from = ["wfirst_bit(n, s + ", "sclose(n, src, s + ", "let mut q = s + "].iter().filter_map(|f| arm.find(f).map(|i| i + f.len())).chain(arm.find("first_bit(n, base, ").and_then(|i| arm[i..].find(", s + ").map(|j| i + j + 6))).min().ok_or_else(|| format!("row {row}: no closer search"))?;
         let k: usize = arm[from..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().map_err(|_| format!("row {row}: its closer's offset"))?;
         let levels = arm.find("if lv == ").and_then(|i| arm[i + 9..].chars().take_while(char::is_ascii_digit).collect::<String>().parse::<usize>().ok()).unwrap_or(0);
         for lv in 0..=levels {

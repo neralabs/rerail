@@ -47,6 +47,9 @@ pub(super) struct Bytes<'a> {
     found: Option<Expr>,
     /// The same of `close`, the byte a template's tail closes at (`close = c`).
     found_close: Option<Expr>,
+    /// A sigil's reader's closers (`dq_c | i_open`, …), by whether a triple's and at two sigils: what a scan of its
+    /// string's stops (`sclose(n, src, from, triple, two)`) finds, as `first_bit` of them would.
+    sigil_found: HashMap<(bool, bool), Expr>,
     /// Whether a run was read forward: the loop's blocks then hold `end_last`.
     fwd_used: bool,
     /// Each run read forward, by its marker's number: the classes tests after it ask of its bytes after its first,
@@ -117,6 +120,17 @@ impl<'a> Bytes<'a> {
         let mut classes = HashMap::new();
         let mut defs = HashMap::new();
         let mut kind_assumed: HashMap<String, Vec<(String, Expr)>> = HashMap::new();
+        let mut sigil_found = HashMap::new();
+        for s in stmts {
+            if let Stmt::Rounds { regions: Some(rg), .. } = s {
+                for rd in rg.readers.iter().filter(|rd| rd.sigil.is_some()) {
+                    for r in rg.kinds.iter().filter(|r| rd.kinds.contains(&r.kind)) {
+                        let base = r.kind.strip_suffix("_2").unwrap_or(&r.kind);
+                        sigil_found.insert((base.ends_with('3'), base.len() != r.kind.len()), r.closers());
+                    }
+                }
+            }
+        }
         for s in stmts {
             match s {
                 Stmt::Assume { scope: Some(k), name, expr, .. } => kind_assumed.entry(k.clone()).or_default().push((name.clone(), expr.clone())),
@@ -131,7 +145,7 @@ impl<'a> Bytes<'a> {
                 _ => {}
             }
         }
-        Bytes { classes, defs, locals, written: Vec::new(), cls: Vec::new(), code: String::new(), block: Vec::new(), class_code, in_region: false, pairs: Vec::new(), escapes: HashMap::new(), escape_bytes: HashMap::new(), rare: None, lean: false, fence: false, named: Default::default(), scalar: Default::default(), row_firsts: HashMap::new(), row: None, row_start: HashMap::new(), kind_assumed, run_row: None, partial: false, failed: Default::default(), wmemo: HashMap::new(), amemo: Default::default(), code_fn: false, tag: "", fwd: None, fwd_stops: Vec::new(), found: None, found_close: None, fwd_used: false, fwd_seen: Vec::new(), fwd_fills: Vec::new(), fwd_fill_sets: Vec::new(), fwd_terms: Vec::new(), fwd_graph: Vec::new(), fwd_id: None, fwd_jumps: Vec::new() }
+        Bytes { sigil_found, classes, defs, locals, written: Vec::new(), cls: Vec::new(), code: String::new(), block: Vec::new(), class_code, in_region: false, pairs: Vec::new(), escapes: HashMap::new(), escape_bytes: HashMap::new(), rare: None, lean: false, fence: false, named: Default::default(), scalar: Default::default(), row_firsts: HashMap::new(), row: None, row_start: HashMap::new(), kind_assumed, run_row: None, partial: false, failed: Default::default(), wmemo: HashMap::new(), amemo: Default::default(), code_fn: false, tag: "", fwd: None, fwd_stops: Vec::new(), found: None, found_close: None, fwd_used: false, fwd_seen: Vec::new(), fwd_fills: Vec::new(), fwd_fill_sets: Vec::new(), fwd_terms: Vec::new(), fwd_graph: Vec::new(), fwd_id: None, fwd_jumps: Vec::new() }
     }
 
     /// `code` with each read of the masks it has (`locals`) in the windows' form, no block's words (decision 0703): a
@@ -2050,6 +2064,17 @@ impl<'a> Bytes<'a> {
                     out.push_str(&r.0);
                     rest = &rest[r.1..];
                     continue 'scan;
+                }
+            }
+            // A scan of a sigil's string's stops: the byte it finds holds its closers (`at_found`).
+            if rest.starts_with("sclose(n, src, ") && !out.chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_') && !line.contains("assert") {
+                let inner = &rest["sclose(".len()..];
+                if let Some(close) = closing(inner) {
+                    let args = split_args(&inner[..close]);
+                    let flag = |i: usize| args.get(i).map(|a| a.trim() == "true");
+                    if let (Some(t), Some(two)) = (flag(3), flag(4)) {
+                        self.found = self.sigil_found.get(&(t, two)).map(|e| self.norm(e, 0));
+                    }
                 }
             }
             for (name, _) in READS {
