@@ -297,6 +297,56 @@ describe("rerail scrub alongside running sessions", () => {
     }
   });
 
+  it("scrubs the audits around one whose stored findings are no JSON, scrubs or leaves that one's text, names it and erases the old text", async () => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      const violations = JSON.stringify([{ id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "log", message: `Token ${token}`, path: "a.ts", captures: {}, variables: {} }]);
+      const failures = JSON.stringify([{ clauseId: "read", code: "adapter-error", stage: "evaluate", message: `read ${token} failed` }]);
+      const audit = live.$client.prepare(
+        "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
+          + "VALUES (?, 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', ?, ?)",
+      );
+      for (const id of ["a1", "a2", "a3", "a4"]) audit.run(id, root, violations, failures);
+      // The first byte of a list changed, as a damaged file leaves it: the history's triggers and the CHECKs, which
+      // would refuse such a write, are set aside for it and put back.
+      const damaged = (list: string) => `{${list.slice(1)}`;
+      live.$client.pragma("ignore_check_constraints = ON");
+      const triggers = live.$client.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audits'").all() as Array<{ name: string; sql: string }>;
+      live.$client.transaction(() => {
+        for (const trigger of triggers) live.$client.exec(`DROP TRIGGER "${trigger.name}"`);
+        live.$client.prepare("UPDATE audits SET violations_json = ? WHERE audit_id = 'a2'").run(damaged(violations));
+        live.$client.prepare("UPDATE audits SET failures_json = ? WHERE audit_id = 'a3'").run(damaged(failures));
+        for (const trigger of triggers) live.$client.exec(trigger.sql);
+      })();
+      live.$client.prepare("INSERT INTO audit_result_pages (audit_id, page_index, violations_json, failures_json) VALUES ('a1', 0, ?, '[]')").run(damaged(violations));
+      live.$client.pragma("ignore_check_constraints = OFF");
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const rows = live.$client.prepare("SELECT audit_id AS id, violations_json AS v, failures_json AS f FROM audits ORDER BY audit_id").all() as Array<{ id: string; v: string; f: string }>;
+      expect(rows.map(row => [row.id, row.v.includes(token), row.f.includes(token)])).toEqual([
+        ["a1", false, false], ["a2", true, false], ["a3", false, false], ["a4", false, false],
+      ]);
+      expect(rows[1]!.v).toBe(damaged(violations));
+      expect(rows[2]!.f.startsWith(`{"clauseId":"read"`)).toBe(true);
+      const page = live.$client.prepare("SELECT violations_json FROM audit_result_pages").pluck().get() as string;
+      expect(page).not.toContain(token);
+      expect(page.startsWith(`{"id":"v1"`)).toBe(true);
+      // The one copy left is a2's violations: the replaced text is gone from the file's free pages and WAL.
+      expect(databaseBytes(path).split(token)).toHaveLength(2);
+      const lines = printed().split("\n").filter(line => line.startsWith(`In ${path}, `));
+      expect(lines).toEqual([
+        expect.stringMatching(/^In .+, the stored violations of audit a2 are no JSON array of objects \(.+\), which only a damaged file or a hand edit leaves; left as they are, .+\.$/u),
+        expect.stringMatching(/^In .+, the stored failures of audit a3 are no JSON array of objects \(.+\), which only a damaged file or a hand edit leaves; scrubbed as text\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 are no JSON array of objects \(.+\), .+; scrubbed as text\.$/u),
+      ]);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+    } finally {
+      live.$client.close();
+    }
+  });
+
   it("reports a database rewrite that fails, still scrubs the rows, ledgers and daemon.log, and exits 1", async () => {
     const { home, ledger, token, live, printed } = await scrubFixture();
     try {
