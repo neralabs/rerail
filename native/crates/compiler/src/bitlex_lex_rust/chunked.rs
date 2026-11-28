@@ -589,6 +589,12 @@ fn instrument_reader(body: &str, free: &[u8], picked: &[usize]) -> Result<String
             prev = t;
             continue;
         }
+        // A string's text (`string_text`) writes its pieces where its caller's `WRITE` is on.
+        if t.contains("string_text::<true>(") {
+            let _ = writeln!(out, "{pad}{}", t.replace("string_text::<true>(", "string_text::<WRITE>("));
+            prev = t;
+            continue;
+        }
         if pad.len() == 16 && let Some(r) = t.strip_suffix(" => {").and_then(|r| r.parse::<usize>().ok()) {
             arm_head = picked.contains(&r);
         } else if arm_head && !(t.is_empty() || t.starts_with("//") || t.starts_with("if ") || matches!(t, "let l = {" | "more = 0;" | "refused = true;" | "break 'tokens;" | "}" | "let (qi, fl, seg, o1) = (rd_q, rd_fl, s, s + 1);")) {
