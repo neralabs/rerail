@@ -15,7 +15,7 @@ import { parseSampleSource, SAMPLE_BOUNDARIES } from "../engine/catalog/rule-sch
 import { openCheckoutConversationRules } from "../engine/code-rule/code-rule-dsl-catalog.js";
 import type { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
 import { MATCH_ENTRY_TYPE, MUTATION_ENTRY_TYPE, replaySessionState, TURN_ENTRY_TYPE, type DroppedEvents, type RuleMutation } from "../runtime/session-state.js";
-import { RerailRuntime } from "../runtime/runtime.js";
+import { RerailRuntime, type RerailRuntimeOptions } from "../runtime/runtime.js";
 import type { MergeAssistRuntime } from "../runtime/merge-assist/service.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 
@@ -156,6 +156,8 @@ export class NativeSessionServer {
    * database walks them on its own.
    */
   readonly #worktreeWalks: RepositoryWorktreeWalks | undefined;
+  /** What stops the daemon once `#databasePath` is a file this build can no longer open (`RerailRuntimeOptions`). */
+  readonly #onDatabaseRefused: ((refusal: string) => void) | undefined;
   readonly #sessionLeaseMs: number;
   readonly #sessions = new Map<string, NativeSession>();
   readonly #lanes = new SessionLanes();
@@ -173,6 +175,7 @@ export class NativeSessionServer {
     databasePath: string;
     mergeAssist?: MergeAssistRuntime;
     worktreeWalks?: RepositoryWorktreeWalks;
+    onDatabaseRefused?: (refusal: string) => void;
     sessionLeaseMs?: number;
     sessionSweepIntervalMs?: number;
     replyWithinMs?: number;
@@ -182,6 +185,7 @@ export class NativeSessionServer {
     this.#databasePath = resolve(options.databasePath);
     this.#mergeAssist = options.mergeAssist;
     this.#worktreeWalks = options.worktreeWalks;
+    this.#onDatabaseRefused = options.onDatabaseRefused;
     this.#sessionLeaseMs = options.sessionLeaseMs ?? NATIVE_SESSION_LEASE_MS;
     this.#replyWithinMs = options.replyWithinMs ?? NATIVE_REPLY_WITHIN_MS;
     if (this.#replyWithinMs <= 0) throw new RangeError("native reply bound must be positive");
@@ -420,12 +424,16 @@ export class NativeSessionServer {
     }
   }
 
-  /** The daemon's Merge Assist and worktree walks serve a session only over the daemon's own database. */
-  #sharedServices(databasePath: string): { mergeAssist?: MergeAssistRuntime; worktreeWalks?: RepositoryWorktreeWalks } {
+  /**
+   * The daemon's Merge Assist and worktree walks serve a session only over the daemon's own database, and only a refusal
+   * of that file stops the daemon.
+   */
+  #sharedServices(databasePath: string): Pick<RerailRuntimeOptions, "mergeAssist" | "worktreeWalks" | "onDatabaseRefused"> {
     if (databasePath !== this.#databasePath) return {};
     return {
       ...(this.#mergeAssist === undefined ? {} : { mergeAssist: this.#mergeAssist }),
       ...(this.#worktreeWalks === undefined ? {} : { worktreeWalks: this.#worktreeWalks }),
+      ...(this.#onDatabaseRefused === undefined ? {} : { onDatabaseRefused: this.#onDatabaseRefused }),
     };
   }
 

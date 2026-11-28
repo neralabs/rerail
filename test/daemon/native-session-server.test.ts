@@ -1,6 +1,7 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { NativeSessionServer } from "../../src/daemon/native-session-server.js";
@@ -425,4 +426,27 @@ describe("NativeSessionServer request boundary", () => {
     await server.handle({ ...session, operation: "ingest", event: { kind: "user-prompt", sessionId: "s", eventId: "p", text: "hi" } });
     await vi.waitFor(() => expect(of).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   });
+
+  // The daemon passes its way out's stop: a session here keeps it from running on a file a newer Rerail raised the floor of.
+  it("hands a refusal of the daemon's database to onDatabaseRefused once a newer Rerail raised its floor under an open session", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-native-server-"));
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    const databasePath = join(root, "rerail.sqlite");
+    startTestRepository(root, databasePath);
+    const refused = vi.fn<(refusal: string) => void>();
+    server = new NativeSessionServer({ workspaceRoot: root, modelPath: resolve("model"), databasePath, onDatabaseRefused: refused });
+    const session = { workspaceRoot: root, sessionId: "s", host: "omp" as const };
+    await server.handle({ ...session, operation: "initialize", entries: [] });
+    await server.handle({ ...session, operation: "await-code-rules" });
+    const later = new Database(databasePath);
+    const floor = z.number().parse(later.pragma("user_version", { simple: true }));
+    try {
+      later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next; PRAGMA user_version = 1000;");
+      await vi.waitFor(() => expect(refused).toHaveBeenCalledWith(expect.stringContaining("was written by a newer Rerail (schema v1000)")), { timeout: 15_000 });
+    } finally {
+      // Put back: the session's close reads the settings on its own path, which this change leaves as it was.
+      later.exec(`ALTER TABLE audit_settings RENAME COLUMN settings_json_next TO settings_json; PRAGMA user_version = ${floor};`);
+      later.close();
+    }
+  }, 20_000);
 });

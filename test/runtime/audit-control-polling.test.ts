@@ -32,9 +32,10 @@ function catalog() {
  */
 async function idleRuntime(
   sessions: readonly string[],
-  { background = false, createAuditor = options => new NativeCodeRuleEnforcer(catalog(), options) }: {
+  { background = false, createAuditor = options => new NativeCodeRuleEnforcer(catalog(), options), onDatabaseRefused }: {
     background?: boolean;
     createAuditor?: RerailRuntimeOptions["createAuditor"];
+    onDatabaseRefused?: (refusal: string) => void;
   } = {},
 ) {
   const root = await realpath(await temporaryDirectory());
@@ -42,6 +43,7 @@ async function idleRuntime(
   const runtime = new RerailRuntime({
     storageRoot: join(root, "sessions"), databasePath, workspaceRoot: root, autostart: false, embedder: testEmbedder, createAuditor,
     ...(background ? { deliverBackground: () => undefined } : {}),
+    ...(onDatabaseRefused === undefined ? {} : { onDatabaseRefused }),
   });
   for (const sessionId of sessions) {
     await runtime.ingest({ kind: "session-start", eventId: `start-${sessionId}`, session: { host: "claude-code", sessionId, cwd: root } });
@@ -418,6 +420,10 @@ const unreadLine = (root: string, message: string): string => `rerail daemon: co
   + "Its sessions keep the settings they had, and scans asked for there wait; each later check reads them again.\n";
 const readAgainLine = (root: string): string => `rerail daemon: the scan settings for ${root} are read again.\n`;
 
+/** The refusal an open of this build gives `databasePath` once a newer Rerail stamped it with schema v1000. */
+const newerRerail = (databasePath: string): RegExp => new RegExp(`^${databasePath.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")} was written by a newer Rerail `
+  + "\\(schema v1000\\); this Rerail supports schema v\\d+\\. Update Rerail to open it, or move the file aside to start fresh\\.$", "u");
+
 /** The status of the request `id` in `sessionId`'s queue, as another connection reads it. */
 const requestStatus = (other: SqliteAuditControlStore, sessionId: string, id: string): string | undefined =>
   other.listAuditRequests(sessionId).find(request => request.id === id)?.status;
@@ -581,6 +587,43 @@ describe("The control timer when a read throws", () => {
       vi.useRealTimers();
     }
   }, 20_000);
+
+  // A later Rerail's step that raises the floor: this build may misread the file after it, and the daemon stops on the
+  // refusal, which tells the person what to do where the read's own error does not.
+  it("hands the refusal an open would give to onDatabaseRefused, and writes no line of its own, once a newer Rerail raised the floor", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const refused = vi.fn<(refusal: string) => void>();
+    const { runtime, databasePath } = await idleRuntime(["a"], { onDatabaseRefused: refused });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      runElsewhere(databasePath, "ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next; PRAGMA user_version = 1000;");
+      vi.advanceTimersByTime(2 * 250);
+      expect(refused).toHaveBeenCalled();
+      for (const [refusal] of refused.mock.calls) expect(refusal).toMatch(newerRerail(databasePath));
+      expect(controlLines(stderr)).toEqual([]);
+    } finally {
+      await runtime.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("writes the error to the daemon's log and leaves onDatabaseRefused alone when the read fails on a file this build still opens", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const refused = vi.fn<(refusal: string) => void>();
+    const { runtime, root } = await idleRuntime(["a"], { onDatabaseRefused: refused });
+    vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings").mockImplementation(() => {
+      throw new Database.SqliteError("database disk image is malformed", "SQLITE_CORRUPT");
+    });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      vi.advanceTimersByTime(4 * 250);
+      expect(refused).not.toHaveBeenCalled();
+      expect(controlLines(stderr)).toEqual([unreadLine(root, "database disk image is malformed")]);
+    } finally {
+      await runtime.dispose();
+      vi.useRealTimers();
+    }
+  });
 
   it("stops the timer whose reads throw when the runtime is disposed, and throws nothing", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

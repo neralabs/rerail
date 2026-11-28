@@ -6,7 +6,7 @@ import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { z } from "zod/v4";
 import { checkoutRealpath, earlierRealpath, physicalPath } from "../catalog/checkout-control.js";
 import { outsideGit } from "../catalog/repository-identity.js";
-import { openRerailDatabase, type RerailDatabase } from "../storage/database.js";
+import { databaseRefusal, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
 import { openRecordWriter, type RecordWriter } from "../storage/record-writes.js";
 import { apartFromLockWaits } from "../storage/write-lock-wait.js";
 import { runGitWithoutBlocking } from "../git.js";
@@ -259,6 +259,11 @@ export class SqliteAuditControlStore {
    */
   dataVersion(): number {
     return z.number().int().parse(this.#database.$client.pragma("data_version", { simple: true }));
+  }
+
+  /** Why this build would no longer open the store's database as it stands now (`databaseRefusal`), or undefined. */
+  refusal(): string | undefined {
+    return databaseRefusal(this.#database, this.path);
   }
 
   /**

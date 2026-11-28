@@ -2,9 +2,10 @@
  * A daemon of this build, with a session open through the Claude Code hook in each of two checkouts, when its control
  * timer's read of a checkout's scan settings throws: a damaged page of the settings table, put back from a copy through
  * SQLite's backup API, or a later Rerail's step that renames a column the read names and raises the database's floor,
- * run by another process. The daemon goes on and daemon.log says why once for each checkout it cannot read, however
- * many ticks meet the error. With the damaged page, the session in the checkout that has no saved settings, whose read
- * never reaches that page, is answered and recorded as before.
+ * run by another process. After the damaged page the daemon goes on and daemon.log says why once for the checkout it
+ * cannot read, however many ticks meet the error; the session in the checkout that has no saved settings, whose read
+ * never reaches that page, is answered and recorded as before. After the raised floor the daemon stops, saying why in
+ * daemon.log, and the next hooks and `rerail status` say what the person can do, as they did when the daemon ended there.
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -37,6 +38,16 @@ async function git(args: readonly string[], cwd: string): Promise<void> {
 async function rerail(args: readonly string[], cwd: string, home: string): Promise<void> {
   await promisify(execFile)(process.execPath, [CLI, ...args], { cwd, env: environment(home), windowsHide: true });
 }
+
+/** `rerail status` in `cwd`: its exit code and what it printed. */
+async function rerailStatus(cwd: string, home: string): Promise<{ code: number; output: string }> {
+  const child = spawn(process.execPath, [CLI, "status"], { cwd, env: environment(home), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  const [stdout, stderr, [code]] = await Promise.all([text(child.stdout), text(child.stderr), once(child, "close") as Promise<[number | null]>]);
+  return { code: code ?? -1, output: `${stdout}${stderr}` };
+}
+
+/** `value` as a regular expression matches it, character for character: a path holds `.` and, on Windows, `\`. */
+const escaped = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 /** A checkout at `<root>/<name>` with one commit, recorded, set up and started in the home's database. */
 async function checkout(name: string, home: string): Promise<string> {
@@ -212,15 +223,24 @@ describe("a daemon whose control timer cannot read a checkout's scan settings", 
     expect(child.exitCode, report).toBeNull();
   }, 120_000);
 
-  it("goes on after a later Rerail's step renames a column the read names and raises the floor, and says why once for each checkout", async () => {
+  // A daemon kept up after the floor rose answered each event `400 no such column`, so no hook told the person to update.
+  it("stops after a later Rerail's step renames a column the read names and raises the floor, says why in daemon.log, and the next hooks and rerail status say what to do", async () => {
     const { home, child, app, other } = await twoSessions(true);
     raiseTheFloor(home);
-    await untilSaid(home, child, [app.folder, other.folder]);
+    await vi.waitFor(() => expect(child.exitCode, daemonLog(home).slice(-2_000)).not.toBeNull(), { timeout: 15_000, interval: 50 });
+    const refusal = new RegExp(`${escaped(join(home, "rerail.sqlite"))} was written by a newer Rerail \\(schema v1000\\); this Rerail supports schema v\\d+\\. `
+      + "Update Rerail to open it, or move the file aside to start fresh\\.");
     const answers = [await prompt(home, app), await prompt(home, other)];
-    const report = `answers: ${JSON.stringify(answers)}\ndaemon.log:\n${daemonLog(home).slice(-2_000)}`;
+    const status = await rerailStatus(app.folder, home);
+    const report = `answers: ${JSON.stringify(answers)}\nstatus: ${JSON.stringify(status)}\ndaemon.log:\n${daemonLog(home).slice(-2_000)}`;
+    // A stop in order: the close ran and the process exited 0, where an error that reached Node exits 1.
+    expect(child.exitCode, report).toBe(0);
+    const stopping = daemonLog(home).split("\n").filter(line => line.includes("rerail daemon: stopping: "));
+    expect(stopping, report).toEqual([expect.stringMatching(refusal)]);
+    expect([unreadLines(home, app.folder), unreadLines(home, other.folder)], report).toEqual([[], []]);
     expect(answers.map(answer => answer.code), report).toEqual([0, 0]);
-    expect([unreadLines(home, app.folder), unreadLines(home, other.folder)], report)
-      .toEqual([[expect.stringContaining("no such column")], [expect.stringContaining("no such column")]]);
-    expect(child.exitCode, report).toBeNull();
+    for (const answer of answers) expect(answer.stderr, report).toMatch(new RegExp(`^rerail hook: ${refusal.source}`, "mu"));
+    expect(status.code, report).toBe(1);
+    expect(status.output, report).toMatch(refusal);
   }, 120_000);
 });

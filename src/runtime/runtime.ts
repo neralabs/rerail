@@ -1362,6 +1362,12 @@ export interface RerailRuntimeOptions {
   gitIgnoreMatchers?: GitIgnoreMatchers;
   /** Receives the timing lines of session start and slow turn ends (the daemon passes its log); without it they are not written. */
   timingLog?: (line: string) => void;
+  /**
+   * Given the refusal an open of this build would give the database (`databaseRefusal`) when the control timer cannot
+   * read it and this build can no longer open it: a newer Rerail raised its floor. The daemon passes one that stops it;
+   * without one the timer goes on as it does after any other error.
+   */
+  onDatabaseRefused?: (refusal: string) => void;
   /** The sessions an engine service suspended (`closeIdleSession`), which this runtime takes back as it opens one. */
   suspendedSessions?: SuspendedSessions;
   /**
@@ -1467,6 +1473,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #gitIgnoreMatchers: GitIgnoreMatchers;
   readonly #discoveryWaitMs: number | undefined;
   readonly #timingLog: ((line: string) => void) | undefined;
+  readonly #onDatabaseRefused: ((refusal: string) => void) | undefined;
   readonly #startWatch: RepositoryStartWatch | undefined;
   readonly #suspendedSessions: SuspendedSessions | undefined;
   readonly #ownerLockId: string | undefined;
@@ -1495,6 +1502,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     this.#gitIgnoreMatchers = options.gitIgnoreMatchers ?? new GitIgnoreMatchers();
     this.#owners = new CheckoutOwners(() => this.#catalogs.recordedCheckoutsVersion(), this.#worktreeWalks.places);
     this.#timingLog = options.timingLog;
+    this.#onDatabaseRefused = options.onDatabaseRefused;
     this.#autostart = options.autostart ?? true;
     this.#createAuditor = options.createAuditor ?? ((auditorOptions) => new CheckoutCodeRuleRouter({
       ...auditorOptions,
@@ -1566,9 +1574,10 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * tick, however many sessions it holds open.
    *
    * An error thrown from a timer reaches Node uncaught and ends the daemon, with every session it holds. A read that
-   * throws here (a damaged page, a column a later Rerail renamed) goes to the daemon's log instead, and the tick goes on
-   * with the next session. That session keeps the settings it last read and its queued scans, and its
-   * `controlsVersion`, left as it was, has the next tick read it again.
+   * throws here (a damaged page, say) goes to the daemon's log instead, and the tick goes on with the next session. That
+   * session keeps the settings it last read and its queued scans, and its `controlsVersion`, left as it was, has the
+   * next tick read it again. A read that throws because a newer Rerail raised the file's floor is handed to
+   * `onDatabaseRefused` (`#refusedDatabase`), on which the daemon stops.
    */
   #pollAuditControls(): void {
     let version: number;
@@ -1596,14 +1605,31 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     }
   }
 
-  /** Writes why the control timer could not read to the daemon's log, once for each message until a tick reads again. */
+  /**
+   * Writes why the control timer could not read to the daemon's log, once for each message until a tick reads again;
+   * a database this build can no longer open goes to `onDatabaseRefused` instead (`#refusedDatabase`).
+   */
   #controlsUnread(error: unknown): void {
+    if (this.#refusedDatabase()) return;
     const message = error instanceof Error ? error.message : String(error);
     if (this.#controlErrors.has(message)) return;
     this.#controlErrors.add(message);
     // On one line: a validation error's message spans several.
     process.stderr.write(`rerail daemon: could not read the scan settings for ${this.#workspaceRoot}: ${message.replace(/\s*\n\s*/gu, " ")}. `
       + "Its sessions keep the settings they had, and scans asked for there wait; each later check reads them again.\n");
+  }
+
+  /**
+   * Whether a read failed because this build can no longer open the database, which `onDatabaseRefused` is then given:
+   * after a newer Rerail raised the file's floor, every read and write of this build may misread it, and a daemon that
+   * went on would answer each hook with its read's error, where the refusal says what to do. Without that option, false.
+   */
+  #refusedDatabase(): boolean {
+    const refused = this.#onDatabaseRefused;
+    const refusal = refused === undefined ? undefined : this.#controls.refusal();
+    if (refused === undefined || refusal === undefined) return false;
+    refused(refusal);
+    return true;
   }
 
   /** Says once in the daemon's log that the control timer reads again, after a tick that met no error. */
