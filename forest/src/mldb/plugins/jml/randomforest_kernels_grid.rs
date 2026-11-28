@@ -30,84 +30,38 @@ const WINDEXED_SIZE: i64 = std::mem::size_of::<WIndexed>() as i64;
 /// The registration of grid kernel `name`.
 pub fn template(name: &str) -> Option<GridComputeKernelTemplate> {
     let mut r = GridComputeKernelTemplate::new(name);
+    // The parameters are the kernel's declared rows (decision 0731): its buffers and threadgroup rows by name and
+    // bound, and its `ARGS` structures' fields.
     match name {
         "decodeRows" => {
             r.add_dimension_max("r", "nr", 256).allow_grid_padding();
-            r.add_parameter("rowData", "r", "u64[rowDataLength]")
-                .add_parameter("rowDataLength", "r", "u32")
-                .add_parameter("weightBits", "r", "u16")
-                .add_parameter("exampleNumBits", "r", "u16")
-                .add_parameter("numRows", "r", "u32")
-                .add_parameter("weightFormat", "r", "WeightFormat")
-                .add_parameter("weightMultiplier", "r", "f32")
-                .add_parameter("weightData", "r", "f32[weightDataLength]")
-                .add_parameter("numTargets", "r", "u32")
-                .add_parameter("targets", "r", "f32[targetsLength]")
-                .add_parameter("decodedRowsOut", "w", "f32[numRows * 2]");
             r.add_tuneable("threadsPerBlock", MAX_WORK_GROUP_SIZE).add_tuneable("blocksPerGrid", 16);
             r.set_grid_expression("[blocksPerGrid]", "[threadsPerBlock]");
             r.set_compute_function("randomforest_kernels", "decompressRowsKernel");
         }
         "testFeature" => {
             r.add_dimension("fidx", "naf").add_dimension("rowNum", "numRows");
-            r.add_parameter("decodedRows", "r", "f32[numRows * 2]")
-                .add_parameter("numRows", "r", "u32")
-                .add_parameter("bucketData", "r", "u32[bucketDataLength]")
-                .add_parameter("bucketDataOffsets", "r", "u32[nf + 1]")
-                .add_parameter("bucketNumbers", "r", "u32[nf + 1]")
-                .add_parameter("bucketEntryBits", "r", "u32[nf]")
-                .add_parameter("activeFeatureList", "r", "u32[naf]")
-                .add_parameter("partitionBuckets", "rw", "W32[numBuckets]");
             r.add_tuneable("maxLocalBuckets", rf_local_bucket_mem() / W_SIZE).add_tuneable("threadsPerBlock", MAX_WORK_GROUP_SIZE).add_tuneable("blocksPerGrid", 32);
-            r.add_parameter("w", "w", "W[maxLocalBuckets]");
             r.set_grid_expression("[naf,blocksPerGrid]", "[1,threadsPerBlock]").allow_grid_padding();
             r.set_compute_function("randomforest_kernels", "testFeatureKernel");
         }
         "getPartitionSplits" => {
             r.add_dimension("fidx", "naf");
-            r.add_parameter("treeTrainingInfo", "r", "TreeTrainingInfo[1]")
-                .add_parameter("bucketNumbers", "r", "u32[nf + 1]")
-                .add_parameter("activeFeatureList", "r", "u32[naf]")
-                .add_parameter("featureIsOrdinal", "r", "u32[nf]")
-                .add_parameter("buckets", "r", "W32[numActiveBuckets * nap]")
-                .add_parameter("wAll", "r", "W32[nap]")
-                .add_parameter("featurePartitionSplitsOut", "w", "PartitionSplit[nap * naf]")
-                .add_parameter("treeDepthInfo", "r", "TreeDepthInfo[1]");
             r.add_tuneable("numPartitionsInParallel", MAX_WORK_GROUP_SIZE).add_tuneable("wLocalSize", rf_local_bucket_mem() / WINDEXED_SIZE);
-            r.add_parameter("wLocal", "w", "WIndexed[wLocalSize]");
             r.set_grid_expression("[1,naf,numPartitionsInParallel]", "[64,1,1]");
             r.set_compute_function("randomforest_kernels", "getPartitionSplitsKernel");
         }
         "bestPartitionSplit" => {
-            r.add_parameter("treeTrainingInfo", "r", "TreeTrainingInfo[1]")
-                .add_parameter("treeDepthInfo", "r", "TreeDepthInfo[1]")
-                .add_parameter("activeFeatureList", "r", "u32[numActiveFeatures]")
-                .add_parameter("featurePartitionSplits", "r", "PartitionSplit[numActivePartitions * numActiveFeatures]")
-                .add_parameter("partitionIndexes", "r", "PartitionIndex[npi]")
-                .add_parameter("allPartitionSplitsOut", "w", "IndexedPartitionSplit[maxPartitions]");
             r.add_tuneable("numPartitionsAtOnce", MAX_WORK_GROUP_SIZE);
             r.set_grid_expression("[numPartitionsAtOnce]", "[1]");
             r.set_compute_function("randomforest_kernels", "bestPartitionSplitKernel");
         }
         "assignPartitionNumbers" => {
-            r.add_parameter("treeTrainingInfo", "r", "TreeTrainingInfo[1]")
-                .add_parameter("treeDepthInfo", "r", "TreeDepthInfo[1]")
-                .add_parameter("allPartitionSplits", "r", "IndexedPartitionSplit[np]")
-                .add_parameter("partitionIndexesOut", "w", "PartitionIndex[maxActivePartitions]")
-                .add_parameter("partitionInfoOut", "w", "PartitionInfo[numActivePartitions]")
-                .add_parameter("smallSideIndexesOut", "w", "u8[maxActivePartitions]")
-                .add_parameter("smallSideIndexToPartitionOut", "w", "u16[256]");
             r.set_grid_expression("[1]", "[32]");
             r.set_compute_function("randomforest_kernels", "assignPartitionNumbersKernel");
         }
         "clearBuckets" => {
             r.add_dimension("bucket", "numActiveBuckets");
-            r.add_parameter("treeTrainingInfo", "r", "TreeTrainingInfo[1]")
-                .add_parameter("treeDepthInfo", "r", "TreeDepthInfo[1]")
-                .add_parameter("bucketsOut", "w", "W32[numActiveBuckets * numActivePartitions]")
-                .add_parameter("wAllOut", "w", "W32[numActivePartitions]")
-                .add_parameter("numNonZeroDirectionIndices", "w", "u32[1]")
-                .add_parameter("smallSideIndexes", "r", "u8[numActivePartitions]");
             r.allow_grid_padding();
             r.add_tuneable("gridBlockSize", 64).add_tuneable("numPartitionsAtOnce", MAX_WORK_GROUP_SIZE);
             r.set_grid_expression("[numPartitionsAtOnce,ceilDiv(numActiveBuckets,gridBlockSize)]", "[1,gridBlockSize]");
@@ -116,44 +70,18 @@ pub fn template(name: &str) -> Option<GridComputeKernelTemplate> {
         "predictForest" => {
             // An item is a row and a forest (row * numForests + forest).
             r.add_dimension("r", "numItems");
-            r.add_parameter("numItems", "r", "u32")
-                .add_parameter("numForests", "r", "u32")
-                .add_parameter("maxDepth", "r", "u32")
-                .add_parameter("lanesPerRow", "r", "u32")
-                .add_parameter("columnStride", "r", "u32")
-                .add_parameter("bucketData", "r", "u32[bucketDataLength]")
-                .add_parameter("nodes", "r", "PredictNode[numNodes]")
-                .add_parameter("subsets", "r", "u32[numSubsetWords]")
-                .add_parameter("forestTreeStart", "r", "u32[numForests + 1]")
-                .add_parameter("treeRoots", "r", "i32[numTrees]")
-                .add_parameter("treeWeights", "r", "f32[numTrees]")
-                .add_parameter("leafPreds", "r", "f32[numLeafPreds]")
-                .add_parameter("predictionsOut", "w", "f32[numItems * 2]");
             r.add_tuneable("threadsPerGroup", PREDICT_GROUP_THREADS as i64);
-            r.add_parameter("partials", "w", "f32[threadsPerGroup * 2]");
             r.set_grid_expression("[ceilDiv(numItems,threadsPerGroup / lanesPerRow)]", "[threadsPerGroup]").allow_grid_padding();
             r.set_compute_function("randomforest_kernels", "predictForestKernel");
         }
         "numericBuckets" => {
             r.add_dimension("r", "numRows");
-            r.add_parameter("numRows", "r", "u32")
-                .add_parameter("numSplits", "r", "u32")
-                .add_parameter("numericOffset", "r", "u32")
-                .add_parameter("keys", "r", "i64[numRows]")
-                .add_parameter("splitKeys", "r", "i64[numSplitKeys]")
-                .add_parameter("bucketsOut", "w", "u32[numRows]");
             r.add_tuneable("threadsPerBlock", 256);
             r.set_grid_expression("[ceilDiv(numRows,threadsPerBlock)]", "[threadsPerBlock]").allow_grid_padding();
             r.set_compute_function("randomforest_kernels", "numericBucketsKernel");
         }
         "markCodes" | "categoricalBuckets" => {
             r.add_dimension("r", "numRows");
-            r.add_parameter("numRows", "r", "u32").add_parameter("numCodes", "r", "u32").add_parameter("codes", "r", "u32[numRows]");
-            if name == "markCodes" {
-                r.add_parameter("presentOut", "w", "u32[numCodes + 1]");
-            } else {
-                r.add_parameter("codeBuckets", "r", "u32[numCodes + 1]").add_parameter("bucketsOut", "w", "u32[numRows]");
-            }
             r.add_tuneable("threadsPerBlock", 256);
             r.set_grid_expression("[ceilDiv(numRows,threadsPerBlock)]", "[threadsPerBlock]").allow_grid_padding();
             r.set_compute_function("randomforest_kernels", if name == "markCodes" { "markCodesKernel" } else { "categoricalBucketsKernel" });
@@ -161,15 +89,6 @@ pub fn template(name: &str) -> Option<GridComputeKernelTemplate> {
         "rowBuckets" => {
             // Prediction rows' bucket columns, packed at predictForest's stride (an item is a column's word).
             r.add_dimension("i", "numColumnWords");
-            r.add_parameter("numRows", "r", "u32")
-                .add_parameter("numColumns", "r", "u32")
-                .add_parameter("columnStride", "r", "u32")
-                .add_parameter("columns", "r", "u32[numColumns * 8]")
-                .add_parameter("numbers", "r", "u64[numNumbers]")
-                .add_parameter("codes", "r", "u32[numCodes]")
-                .add_parameter("splitKeys", "r", "i64[numSplitKeys]")
-                .add_parameter("codeTables", "r", "u32[numTableEntries]")
-                .add_parameter("bucketDataOut", "w", "u32[numColumns * columnStride]");
             r.add_tuneable("threadsPerBlock", 256);
             r.set_grid_expression("[ceilDiv(numColumns * columnStride,threadsPerBlock)]", "[threadsPerBlock]").allow_grid_padding();
             r.set_compute_function("randomforest_kernels", "rowBucketsKernel");
@@ -177,55 +96,24 @@ pub fn template(name: &str) -> Option<GridComputeKernelTemplate> {
         "bagRows" => {
             // A tree's row sample (an item is an example).
             r.add_dimension("e", "numExamples");
-            r.add_parameter("numExamples", "r", "u32")
-                .add_parameter("seed", "r", "u32")
-                .add_parameter("keep24", "r", "u32")
-                .add_parameter("sample", "r", "u32")
-                .add_parameter("scale", "r", "f32")
-                .add_parameter("baseRows", "r", "f32[numExamples * 2]")
-                .add_parameter("decodedRowsOut", "w", "f32[numExamples * 2]");
             r.add_tuneable("threadsPerBlock", 256);
             r.set_grid_expression("[ceilDiv(numExamples,threadsPerBlock)]", "[threadsPerBlock]").allow_grid_padding();
             r.set_compute_function("randomforest_kernels", "bagRowsKernel");
         }
         "rootWeights" => {
             // One group summing the root's buckets in the first active feature.
-            r.add_parameter("bucketNumbers", "r", "u32[nf + 1]")
-                .add_parameter("activeFeatureList", "r", "u32[naf]")
-                .add_parameter("partitionBuckets", "r", "W32[numBuckets]")
-                .add_parameter("wAllOut", "rw", "W32[1]");
             r.add_tuneable("threadsPerBlock", 256);
             r.set_grid_expression("[1]", "[threadsPerBlock]");
             r.set_compute_function("randomforest_kernels", "rootWeightsKernel");
         }
         "packBuckets" => {
             r.add_dimension("w", "numWords");
-            r.add_parameter("numRows", "r", "u32")
-                .add_parameter("entryBits", "r", "u32")
-                .add_parameter("numWords", "r", "u32")
-                .add_parameter("buckets", "r", "u32[numRows]")
-                .add_parameter("wordsOut", "w", "u32[numWords]");
             r.add_tuneable("threadsPerBlock", 256);
             r.set_grid_expression("[ceilDiv(numWords,threadsPerBlock)]", "[threadsPerBlock]").allow_grid_padding();
             r.set_compute_function("randomforest_kernels", "packBucketsKernel");
         }
         "updatePartitionNumbers" => {
             r.add_dimension("r", "numRows");
-            r.add_parameter("treeTrainingInfo", "r", "TreeTrainingInfo[1]")
-                .add_parameter("treeDepthInfo", "r", "TreeDepthInfo[1]")
-                .add_parameter("partitions", "r", "RowPartitionInfo[numRows]")
-                .add_parameter("directions", "w", "u32[(numRows+31)/32]")
-                .add_parameter("numNonZeroDirectionIndices", "rw", "u32[1]")
-                .add_parameter("nonZeroDirectionIndices", "w", "UpdateWorkEntry[numRows / 2 + 2]")
-                .add_parameter("smallSideIndexes", "r", "u8[numActivePartitions]")
-                .add_parameter("allPartitionSplits", "r", "IndexedPartitionSplit[naps]")
-                .add_parameter("partitionInfo", "r", "PartitionInfo[np]")
-                .add_parameter("bucketData", "r", "u32[bucketDataLength]")
-                .add_parameter("bucketDataOffsets", "r", "u32[nf + 1]")
-                .add_parameter("bucketNumbers", "r", "u32[nf + 1]")
-                .add_parameter("bucketEntryBits", "r", "u32[nf]")
-                .add_parameter("featureIsOrdinal", "r", "u32[nf]")
-                .add_parameter("decodedRows", "r", "f32[numRows * 2]");
             r.add_tuneable("threadsPerBlock", MAX_WORK_GROUP_SIZE).add_tuneable("blocksPerGrid", 96);
             r.allow_grid_padding();
             r.set_grid_expression("[blocksPerGrid]", "[threadsPerBlock]");
@@ -233,25 +121,7 @@ pub fn template(name: &str) -> Option<GridComputeKernelTemplate> {
         }
         "updateBuckets" => {
             r.add_dimension("r", "numRows").add_dimension("fidx_plus_1", "naf_plus_1");
-            r.add_parameter("treeTrainingInfo", "r", "TreeTrainingInfo[1]")
-                .add_parameter("treeDepthInfo", "r", "TreeDepthInfo[1]")
-                .add_parameter("partitions", "r", "RowPartitionInfo[numRows]")
-                .add_parameter("directions", "r", "u32[(numRows + 31)/32]")
-                .add_parameter("numNonZeroDirectionIndices", "r", "u32[1]")
-                .add_parameter("nonZeroDirectionIndices", "r", "UpdateWorkEntry[numRows / 2 + 2]")
-                .add_parameter("buckets", "w", "W32[numActiveBuckets * numActivePartitions]")
-                .add_parameter("wAll", "w", "W32[numActivePartitions]")
-                .add_parameter("smallSideIndexes", "r", "u8[numActivePartitions]")
-                .add_parameter("smallSideIndexToPartition", "r", "u16[256]")
-                .add_parameter("decodedRows", "r", "f32[nr * 2]")
-                .add_parameter("bucketData", "r", "u32[bucketDataLength]")
-                .add_parameter("bucketDataOffsets", "r", "u32[nf + 1]")
-                .add_parameter("bucketNumbers", "r", "u32[nf + 1]")
-                .add_parameter("bucketEntryBits", "r", "u32[nf]")
-                .add_parameter("activeFeatureList", "r", "u32[numActiveFeatures]")
-                .add_parameter("featureIsOrdinal", "r", "u32[nf]");
             r.add_tuneable("maxLocalBuckets", rf_local_bucket_mem() / W_SIZE).add_tuneable("threadsPerBlock", MAX_WORK_GROUP_SIZE).add_tuneable("blocksPerGrid", 32);
-            r.add_parameter("wLocal", "w", "W[maxLocalBuckets]");
             r.add_constraint("naf_plus_1", "==", "numActiveFeatures + 1", "help the solver");
             r.add_constraint("numActiveFeatures", "==", "naf_plus_1 - 1", "help the solver");
             r.set_grid_expression("[blocksPerGrid,numActiveFeatures+1]", "[threadsPerBlock,1]");
@@ -260,12 +130,6 @@ pub fn template(name: &str) -> Option<GridComputeKernelTemplate> {
         }
         "fixupBuckets" => {
             r.add_dimension("bucket", "numActiveBuckets");
-            r.add_parameter("treeTrainingInfo", "r", "TreeTrainingInfo[=1]")
-                .add_parameter("treeDepthInfo", "r", "TreeDepthInfo[=1]")
-                .add_parameter("buckets", "rw", "W32[numActiveBuckets * newNumPartitions]")
-                .add_parameter("wAll", "rw", "W32[newNumPartitions]")
-                .add_parameter("partitionInfo", "r", "PartitionInfo[np]")
-                .add_parameter("smallSideIndexes", "r", "u8[newNumPartitions]");
             r.add_tuneable("gridBlockSize", 64).add_tuneable("numPartitionsAtOnce", MAX_WORK_GROUP_SIZE);
             r.allow_grid_padding();
             r.set_grid_expression("[numPartitionsAtOnce,ceilDiv(numActiveBuckets,gridBlockSize)]", "[1,gridBlockSize]");
@@ -273,7 +137,35 @@ pub fn template(name: &str) -> Option<GridComputeKernelTemplate> {
         }
         _ => return None,
     }
+    declared_parameters(&mut r)?;
     Some(r)
+}
+
+/// `r`'s parameters from its kernel's declaration: each buffer and threadgroup row as its type and bound, and each
+/// field of an `ARGS` structure (filled from the argument of its name, else from what the solver knows).
+fn declared_parameters(r: &mut GridComputeKernelTemplate) -> Option<()> {
+    let k = declared::KERNELS.iter().find(|k| k.library == r.library_name && k.name == r.function_name)?;
+    for row in k.rows {
+        let access = match row.access {
+            "ARGS" => {
+                for f in declared::STRUCTS.iter().find(|s| s.name == row.ty)?.fields {
+                    if !r.params.iter().any(|p| p.name == *f) {
+                        r.add_parameter(f, "r", "");
+                    }
+                }
+                continue;
+            }
+            "ROBUFFER" | "CONSTBUFFER" => "r",
+            "RWBUFFER" => "rw",
+            "WOBUFFER" | "RWLOCAL" => "w",
+            "LITERAL" | "TUNEABLE" => "r",
+            // Positions, sizes, lanes and the kernel's own threadgroup storage: no parameter.
+            _ => continue,
+        };
+        let ty = if row.bounds.starts_with('[') { format!("{}{}", row.ty, row.bounds) } else { row.ty.to_owned() };
+        r.add_parameter(row.name, access, &ty);
+    }
+    Some(())
 }
 
 /// The registered grid kernels, in the order a tree's training runs them.
@@ -304,45 +196,30 @@ pub fn kernel(name: &str) -> Result<&'static GridComputeKernelSpecialization, St
 
 #[cfg(test)]
 mod tests {
-    /// Each registration's parameters are its kernel's declared rows: a buffer or threadgroup row by its name and
-    /// bound, an `ARGS` row by its structure's fields. Every difference is listed (decision 0731: the rows are to
-    /// carry what the registrations say, and the registrations to go).
+    /// Every grid kernel is declared, and its registration's parameters are the declared rows: each buffer and
+    /// threadgroup row with its bound, and its `ARGS` structures' fields (decision 0731).
     #[test]
     fn every_registration_is_its_kernels_declared_rows() {
         use super::declared::{KERNELS, STRUCTS};
-        use crate::compute_kernel_grid::Expr;
-        let mut differ = Vec::new();
         for name in super::GRID_KERNELS {
-            let t = super::template(name).unwrap();
-            let Some(k) = KERNELS.iter().find(|k| k.name == t.function_name && k.library == t.library_name) else {
-                differ.push(format!("{name}: {} is not declared", t.function_name));
-                continue;
-            };
-            let fields: Vec<&str> = k
-                .rows
-                .iter()
-                .filter(|r| r.access == "ARGS")
-                .flat_map(|r| STRUCTS.iter().find(|s| s.name == r.ty).map_or(&[][..], |s| s.fields).iter().copied())
-                .collect();
-            for p in &t.params {
-                match k.row(&p.name) {
-                    Some(r) => {
-                        let bound = r.bounds.strip_prefix('[').and_then(|b| b.strip_suffix(']')).map(Expr::parse);
-                        let same = match (&p.ty.bound, bound) {
-                            (None, None) => true,
-                            (Some(a), Some(Ok(b))) => *a == b,
-                            _ => false,
-                        };
-                        if !same {
-                            differ.push(format!("{name}: {} is {:?} registered, {:?} declared", p.name, p.ty.bound, r.bounds));
+            let t = super::template(name).unwrap_or_else(|| panic!("{name}: its kernel is not declared"));
+            let k = KERNELS.iter().find(|k| k.name == t.function_name).unwrap();
+            for row in k.rows {
+                let p = t.params.iter().find(|p| p.name == row.name);
+                match row.access {
+                    "ARGS" => {
+                        for f in STRUCTS.iter().find(|s| s.name == row.ty).unwrap().fields {
+                            assert!(t.params.iter().any(|p| p.name == *f), "{name}: no parameter for {}.{f}", row.name);
                         }
                     }
-                    None if fields.contains(&p.name.as_str()) => {}
-                    None => differ.push(format!("{name}: {} is registered, not declared", p.name)),
+                    "ROBUFFER" | "CONSTBUFFER" | "RWBUFFER" | "WOBUFFER" | "RWLOCAL" => {
+                        let p = p.unwrap_or_else(|| panic!("{name}: no parameter for row {}", row.name));
+                        assert_eq!(p.ty.bound.is_some(), row.bounds.starts_with('['), "{name}: {}", row.name);
+                    }
+                    _ => assert!(p.is_none(), "{name}: {} is a parameter", row.name),
                 }
             }
         }
-        assert!(differ.is_empty(), "{} differences:\n{}", differ.len(), differ.join("\n"));
     }
 
     use super::*;

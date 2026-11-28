@@ -92,3 +92,8 @@ one marker, and `rerail_ukl::declared` reads them. The forest's build step write
 as statics (`randomforest_kernels_grid::declared`). Its test holds every grid registration to its kernel's declared
 rows. The rows had 30 bounds that differed from the registrations, which are the host's allocations
 (`bucketNumbers` is `nf + 1` words, `directions` `ceil(numRows / 32)`). The rows now carry those bounds.
+
+**The forest's parameters from its rows.** The grid registrations (`randomforest_kernels_grid.rs`) no longer list
+parameters: each takes its kernel's declared rows, each buffer and threadgroup row by name and bound, and each field
+of its `ARGS` structures (138 `add_parameter` calls removed). A registration still holds its dimensions, tuneables,
+constraints and grid expression.
