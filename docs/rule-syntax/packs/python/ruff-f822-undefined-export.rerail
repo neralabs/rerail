@@ -27,6 +27,6 @@ deleted(m, x) :- expr_ctx(n, "del"), kind(n, "identifier"), text(n, x), nearest(
 top_stmt(s, st) :- all_entry(s, _), docof(s, d), modnode(d, m), child(m, st, _), within(s, st).
 noqa_ask(st, "F822") :- top_stmt(_, st).
 // stub_annotated(d, x): `.pyi` stub d declares `x: T` at module level.
-.decl stub_annotated(d: number, x: symbol)
+.decl stub_annotated(d: doc, x: symbol)
 stub_annotated(d, x) :- doc(d, p, _), suffix(".pyi", p), modnode(d, m), child(m, st, _), child(st, a, 0),
     kind(a, "assignment"), field(a, "type", _), field(a, "left", l), text(l, x).

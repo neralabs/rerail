@@ -779,6 +779,11 @@ impl<'v> Program<'v> {
         let mut h = hasher();
         self.f.columns(self.name(r)).hash(&mut h);
         self.rels.output[r as usize].hash(&mut h);
+        // Its qualifiers, which place it as its rules do (`cross_file`, a move of `locate_all`'s, `read_located`): an
+        // edit of a qualifier alone (`MoveCrossFile`) is a change of the relation, its readers in the cone.
+        let mut words = self.f.qualifiers_of(self.name(r));
+        words.sort_unstable();
+        words.hash(&mut h);
         for &k in &self.rels.rules[r as usize] {
             h.write_u64(self.rules[k].hash());
         }
@@ -1238,6 +1243,10 @@ impl<'v> Program<'v> {
                 }
             };
             let mut also: Vector<usize> = Vector::new();
+            // The rules reading a view that left the file-local part here (below), asked in the next round as a
+            // relation's that leaves by `failing` are: a covered reader skips its check this round, and is asked again
+            // only through them.
+            let mut left_here: Vector<usize> = Vector::new();
             let mut asked = asked;
             let anchoring = Anchoring { candidate: &cover_candidate, memo: Default::default() };
             let keyed = self.keyed(&local_now, &family_values, &placeless, &locs);
@@ -1265,6 +1274,7 @@ impl<'v> Program<'v> {
                         let whole: Vec<bool> = (0..n).map(|x| local_now[x] && !covered_now[x]).collect();
                         if rels.rules[r as usize].iter().any(|&k| !forms.get(k).one_document(r, rels, &placeless, &local_now, &filtering, &skip, &locs, &nulls, &whole, &keyed, &|root, x| self.root_held(self.rules[k], root, x, &placeless, &locs))) {
                             local_now[r as usize] = false;
+                            left_here.extend(rels.reading(r).iter().copied());
                             let filters_now: BTreeSet<String> = filters.iter().cloned().chain((0..n as u32).filter(|&x| skip[x as usize]).map(|x| self.name(x).to_owned())).collect();
                             let why = rels.rules[r as usize].iter().find_map(|&k| self.why_not_local(k, &local_now, &constants, &filters_now, &placing, &nullable, &whole, &keyed, &placeless, &locs));
                             causes.entry(self.name(r).to_owned()).or_insert_with(|| why.unwrap_or_else(|| "places more than one document".to_owned()));
@@ -1317,8 +1327,8 @@ impl<'v> Program<'v> {
                     rules.into_iter().filter(|&k| local_now[rels.head[k] as usize]).filter_map(check).collect()
                 }
             };
-            let mut next: Vector<usize> = Vector::new();
-            let mut left = false;
+            let mut left = !left_here.is_empty();
+            let mut next: Vector<usize> = left_here;
             for (r, why) in failing {
                 if std::mem::replace(&mut local_now[r as usize], false) {
                     next.extend(rels.reading(r));

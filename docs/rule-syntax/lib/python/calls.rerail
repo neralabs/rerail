@@ -55,10 +55,10 @@ reach(f, g) :- calls(f, g).
 reach(f, h) :- reach(f, g), calls(g, h).
 // method_sym(cq, x, f): class cq defines method x, whose definition's symbol is f: `method` (python/scopes) by
 // symbol, so a rule that walks classes and calls across files holds no node.
-.decl method_sym(cq: symbol, x: symbol, f: symbol)
+.decl method_sym(cq: symbol, x: symbol, f: symbol) staged
 method_sym(cq, x, q) :- method(cq, x, f), pt_scope_tm(f, q).
 // mro_method_sym(cq, x, f): `mro_method` by symbol: cq's own method x, else each ancestor's.
-.decl mro_method_sym(cq: symbol, x: symbol, f: symbol)
+.decl mro_method_sym(cq: symbol, x: symbol, f: symbol) staged
 mro_method_sym(cq, x, q) :- method_sym(cq, x, q).
 mro_method_sym(cq, x, q) :- class_def(_, cq), !method_sym(cq, x, _), subclass(cq, b), method_sym(b, x, q).
 

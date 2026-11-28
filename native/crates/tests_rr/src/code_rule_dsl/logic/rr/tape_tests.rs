@@ -848,8 +848,9 @@ fn cross_base_root(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
 }
 
 /// A cross-file relation's rule reading `doc` is found; one reading what the files derive from it is not. What is
-/// cross-file is what is declared so (decision 0729): `closes`, declared `staged`, is, and its read of `doc` is found;
-/// `reach` is not, and its rules are per file.
+/// cross-file is what is declared so (decision 0729): `closes`, declared `cross_file`, is, and its read of `doc` is
+/// found; `reach` is not, and its rules are per file; `named`, declared `staged`, is derived per document in a stage,
+/// and its read of `doc` is not found.
 #[test]
 fn a_cross_part_read_of_a_base_relation_is_found() {
     let bad = r#".decl dep_from(a: number, m: symbol)
@@ -858,8 +859,10 @@ dep_from(a, m) :- impmod(i, m), docof(i, a).
 dep(a, b) :- dep_from(a, m), doc(b, _, m).
 .decl reach(a: number, b: number)
 reach(a, b) :- dep(a, b).
-.decl closes(ma: symbol, m: symbol) staged
+.decl closes(ma: symbol, m: symbol) cross_file
 closes(ma, m) :- dep_from(a, m), doc(a, _, ma), reach(_, a).
+.decl named(m: symbol) staged
+named(m) :- doc(_, _, m).
 .violation CYC(at: node) code "CYC" "x"
 CYC(i) :- impmod(i, m), docof(i, a), doc(a, _, ma), closes(ma, m).
 "#;
@@ -935,7 +938,22 @@ seen(m) :- py_names__reads_at(_, m), sides(_), named(m).
 .violation UNUSED(at: node) code "U" "x"
 UNUSED(i) :- kind(i, "import"), text(i, m), !named(m), py_names__reads_at(_, m).
 "#;
-    let root = cross_base_root("rr-doc-columns", &[("bad.rerail", bad), ("good.rerail", good)]);
+    // A library file's relations as the program that includes it declares them (`py-names-handed` in `py_names`):
+    // `res`, `cross_file staged`, is read per file; the library's cross-file `h_cls` reads the program's staged `cls`.
+    let handed = r#".decl res(k: symbol, q: symbol) cross_file staged
+res(k, k) :- sym_at(k).
+.decl sym_at(k: symbol) staged
+sym_at(k) :- kind(n, "name"), text(n, k).
+.decl h_cls(q: symbol) cross_file
+h_cls(q) :- cls(q).
+"#;
+    let names = r#"#include "handed.rerail"
+.decl cls(q: symbol) staged
+cls(q) :- kind(n, "class"), text(n, q).
+.decl handed(q: symbol)
+handed(q) :- res(_, q).
+"#;
+    let root = cross_base_root("rr-doc-columns", &[("bad.rerail", bad), ("good.rerail", good), ("lib/handed.rerail", handed), ("names.rerail", names)]);
     let found = document_findings(&root, &root.with_extension("out"));
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(root.with_extension("out"));
@@ -946,6 +964,8 @@ UNUSED(i) :- kind(i, "import"), text(i, m), !named(m), py_names__reads_at(_, m).
 /// must be fixed; until then the count is printed and the test fails.
 #[test]
 fn no_rule_file_breaks_the_document_rules() {
+    // The rules read every rule file of the tree at once: 1 GB of device memory does not hold their rows.
+    rerail_accel::budget::set_metal_mb(4096).unwrap();
     let root = crate::source_tree::native().join("..");
     let out = crate::code_rule_dsl::fixtures::temp().with_extension("rr-doc-columns-shipped");
     let found: Vec<String> = document_findings(&root, &out).into_iter().filter(|f| !f.starts_with("packs/data-layer/upstream/") && !f.starts_with("tmp/") && !f.contains("/tmp/")).collect();
@@ -983,6 +1003,7 @@ fn no_test_program_reads_a_base_relation_in_its_cross_part() {
 /// `no_test_program_reads_a_base_relation_in_its_cross_part` reads them).
 #[test]
 fn no_test_program_breaks_the_document_rules() {
+    rerail_accel::budget::set_metal_mb(4096).unwrap();
     let found = test_program_findings("rr-doc-columns-tests", document_findings, |f, h| f.split(" | ").nth(1).is_some_and(|g| g.split(' ').nth(2) == Some(h)));
     let mut by_code: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     for f in &found {

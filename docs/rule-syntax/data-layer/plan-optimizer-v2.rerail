@@ -68,7 +68,7 @@ pv2_phase_rank("NORMALIZE", 0). pv2_phase_rank("ANALYZE", 1). pv2_phase_rank("PH
 
 // ---- files -------------------------------------------------------------------------------------------------------
 // pv2_file(d, x): Python file d, named x, outside tests (the linter skips tests, __pycache__, .pytest_cache parts).
-.decl pv2_file(d: number, x: symbol)
+.decl pv2_file(d: doc, x: symbol)
 pv2_file(d, x) :- file_name(d, x), suffix(".py", x), !path_part(d, "tests"), !path_part(d, "__pycache__"),
     !path_part(d, ".pytest_cache").
 // pv2_in(n, x): node n is in such a file, named x.
@@ -217,16 +217,16 @@ pv2_names_verifier(w) :- pv2_def(_, w), within(n, w), ast_name(n, "PlanVerifier"
 
 // ---- PV2-050 … 052: the verifier's registry and the design doc ---------------------------------------------------
 // pv2_verifier(d): impl/common/l2065_plan_core/verifier.py. pv2_doc(d): the design doc, read as text.
-.decl pv2_verifier(d: number)
+.decl pv2_verifier(d: doc)
 pv2_verifier(d) :- doc(d, p, _), suffix("impl/common/l2065_plan_core/verifier.py", p), pv2_file(d, _).
-.decl pv2_doc_text(s: symbol)
+.decl pv2_doc_text(s: symbol) staged
 pv2_doc_text(s) :- doc(d, "docs/design/PLAN_OPTIMIZER_V2_INVARIANTS.md", _), document_source(d, sp), line_text(sp, s).
 // pv2_registered(c, code): call OptimizerInvariant(code="…") in the verifier.
 .decl pv2_registered(c: node, code: symbol)
 pv2_registered(c, v) :- pv2_verifier(d), docof(c, d), kind(c, "call"), field(c, "function", f), text(f, "OptimizerInvariant"),
     kind(f, "identifier"), call_arg(c, -1, "code", a0), unparen(a0, a), str_const(a, v).
 // pv2_doc_code(v): each `scope.x`, `schema.x`, `effects.x`, `cardinality.x`, `rewrite.x` in backticks in the doc.
-.decl pv2_doc_code(v: symbol)
+.decl pv2_doc_code(v: symbol) staged
 pv2_doc_code(v) :- pv2_doc_text(s), match_all("`(?<v>(scope|schema|effects|cardinality|rewrite)\\.[a-z_0-9]+)`", s).
 
 .violation PV2_050(at: node, v: symbol) code "PV2-050" "Invariant code '{v}' is registered but missing from the design doc."

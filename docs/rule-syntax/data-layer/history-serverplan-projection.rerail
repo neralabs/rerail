@@ -19,7 +19,7 @@
 .decl hsp_production(d: number)
 hsp_production(d) :- doc(d, p, _), glob("{impl,l7200_versioned_transactions}/**", p), !path_part(d, "tests"),
     file_name(d, f), !prefix("test_", f).
-.decl hsp_history_file(d: number)
+.decl hsp_history_file(d: doc)
 hsp_history_file(d) :- doc(d, p, _), glob("impl/common/l2070_server_plan/steps/**", p), file_name(d, f),
     glob("*history*.py", f).
 

@@ -140,7 +140,7 @@ rc_bails(f) :- rc_candidate(f, _), has(f, c, "catch_clause"), field(c, "paramete
 
 // rc_file(d): React's runtime (react_doc), and mayContainReactCode: a top-level function declaration, or a
 // const of a function, with a component's or hook's name; an `export default` of an anonymous function counts.
-.decl rc_file(d: number)
+.decl rc_file(d: doc)
 rc_file(d) :- react_doc(d), kind(p, "program"), docof(p, d), child(p, s, _), rc_top_decl(s).
 .decl rc_top_decl(s: node)
 rc_top_decl(s) :- kind(s, "export_statement"), field(s, "declaration", x), rc_top_decl(x).

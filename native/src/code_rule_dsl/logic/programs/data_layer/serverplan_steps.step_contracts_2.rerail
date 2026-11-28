@@ -214,7 +214,7 @@ authority_type("SyncSqlConnection"). authority_type("WriteTransaction").
 authority_parameters(f, p, n, i) :- parameters(f, p, n, i), parameters_annotation(p, t), descendants(t, x), kind(x, "identifier"), text(x, s),
     authority_type(s).
 // Keyed by (__path, name): the document is a column.
-.decl authority_returns(d: number, name: symbol)
+.decl authority_returns(d: doc, name: symbol)
 authority_returns(d, n) :- functions(f, n), docof(f, d), field(f, "return_type", t), descendants(t, x), kind(x, "identifier"), text(x, s),
     authority_type(s).
 .decl post_op_keyword(name: symbol)

@@ -43,15 +43,15 @@ use(at, a, how, nm) :- base(at, a, how, l, b), how = "new", c = cat(cat("new ", 
 
 // instead(d, api, how, t): ". Use … instead", or "". A list keeps the replacements whose `supported` release
 // precedes every release d may run on: the configured range does not meet "<supported".
-.decl used(d: number, api: symbol, how: symbol)
+.decl used(d: doc, api: symbol, how: symbol)
 used(d, a, how) :- use(at, a, how, _), docof(at, d).
-.decl kept(d: number, api: symbol, how: symbol, i: number, nm: symbol)
+.decl kept(d: doc, api: symbol, how: symbol, i: number, nm: symbol)
 kept(d, a, how, i, nm) :- used(d, a, how), dep_alt(a, how, i, nm, v), node_runs_on(d, r),
     @semver_subset(r, cat(">=", v)) = 1.
-.decl replacement(d: number, api: symbol, how: symbol, t: symbol)
+.decl replacement(d: doc, api: symbol, how: symbol, t: symbol)
 replacement(d, a, how, t) :- used(d, a, how), dep_hint(a, how, t).
 replacement(d, a, how, t) :- kept(d, a, how, _, _), t = join nm by i sep " or " : { kept(d, a, how, i, nm) }.
-.decl instead(d: number, api: symbol, how: symbol, t: symbol)
+.decl instead(d: doc, api: symbol, how: symbol, t: symbol)
 instead(d, a, how, cat(cat(". Use ", t), " instead")) :- replacement(d, a, how, t).
 instead(d, a, how, "") :- used(d, a, how), !replacement(d, a, how, _).
 

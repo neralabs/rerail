@@ -17,42 +17,59 @@
 //
 // The engine refuses such a program when it runs it (`corpus.rs`, "the cross-file part reads the base
 // relation(s)"); this finds the rules without running them. What is cross-file is what is declared so (decision
-// 0729): `cross_file`, or `staged` (a cross-file relation of names). Nothing becomes cross-file by reading one.
+// 0729): `cross_file`. A `staged` relation's rules run per document, in a stage. Nothing becomes cross-file by
+// reading one.
 
-// Each library file (`lib/`) is one program, the library, whose relations every other file sees; each other file is
-// a program of its own beside it. What this rule hands from file to file is relations of names alone.
+// Each file is a program; it sees the declarations of the library files it `#include`s, and theirs (decision 0089),
+// and a name none of those declares, a library file's that declares it. What this rule hands from file to file is relations of names alone.
 
 // ---- each file's program ---------------------------------------------------------------------------------------
 
-// xb_lib(p): p is a library file: the library is one program.
-.decl xb_lib(p: symbol)
-xb_lib(p) :- doc(_, p, _), match("(?:.*/)?lib/.*", p).
-
-// xb_key(d, k): document d's rules are program k's: "lib" for the library, else its own path.
+// xb_key(d, k): document d's rules are program k's, named `program <its path>`. A name, not the path: the split
+// today reads a path column as placing its row in that file (decision 0665's path keys, which 0729 step 4 deletes).
 .decl xb_key(d: doc, k: symbol)
-xb_key(d, "lib") :- doc(d, p, _), xb_lib(p).
-xb_key(d, p) :- doc(d, p, _), !xb_lib(p).
+// A scratch tree (`tmp/`, a build's `target/`: copies of other trees' rule files, git-ignored) is no program: its
+// declarations would be seen by the tree's own files through their includes, by name.
+xb_key(d, k) :- doc(d, p, _), !match("(?:.*/)?(?:tmp|target)/.*", p), k = cat("program ", p).
+
+// xb_lib(k): program k is a library file's.
+.decl xb_lib(k: symbol)
+xb_lib(k) :- xb_key(_, k), match("program (?:.*/)?lib/.*", k).
+
+// xb_sees(k, o): program k includes library file o, or a file it includes does.
+.decl xb_sees(k: symbol, o: symbol) staged
+xb_sees(k, o) :- kind(i, "include"), field(i, "path", ps), text(ps, t), match("\"(?<s>[^\"]*)\"", t), docof(i, d),
+    xb_key(d, k), xb_key(_, o), match("program (?:.*/)?lib/(?<s2>.*)", o), s2 = s.
+xb_sees(k, o) :- xb_sees(k, l), xb_sees(l, o).
 
 // ---- what each program declares -------------------------------------------------------------------------------
 
+// xb_tested(x): declaration or clause x is a `.test` block's: a test's program, not the file's (checked as a program
+// of its own, `no_test_program_reads_a_base_relation_in_its_cross_part`).
+.decl xb_tested(x: node)
+xb_tested(x) :- kind(t, "test_block"), within(x, t), (kind(x, "declaration") ; kind(x, "clause")).
+
 // xb_declared(k, r): program k declares r (a `.decl`).
-.decl xb_declared(k: symbol, r: symbol)
-xb_declared(k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), docof(x, d), xb_key(d, k).
+.decl xb_declared(k: symbol, r: symbol) staged
+xb_declared(k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), docof(x, d), xb_key(d, k), !xb_tested(x).
 
-// xb_decl_cross(k, r): program k declares r `cross_file`.
-.decl xb_decl_cross(k: symbol, r: symbol)
+// xb_decl_cross(k, r): program k declares r `cross_file`, and not `staged`: its rules are the cross part's. A staged
+// relation's rules run per document, in a stage, and read that document's base relations (decision 0729): it is
+// cross-file only to its readers.
+.decl xb_decl_cross(k: symbol, r: symbol) staged
 xb_decl_cross(k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), field(x, "modifier", w),
-    text(w, "cross_file"), docof(x, d), xb_key(d, k).
+    text(w, "cross_file"), docof(x, d), xb_key(d, k), !xb_decl_staged(k, r), !xb_tested(x).
 
-// xb_decl_cross(k, r): program k declares r `staged`, a cross-file relation of names (decision 0729).
-xb_decl_cross(k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), field(x, "modifier", w),
-    text(w, "staged"), docof(x, d), xb_key(d, k).
+// xb_decl_staged(k, r): program k declares r `staged`.
+.decl xb_decl_staged(k: symbol, r: symbol) staged
+xb_decl_staged(k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), field(x, "modifier", w),
+    text(w, "staged"), docof(x, d), xb_key(d, k), !xb_tested(x).
 
 // ---- the base relations ----------------------------------------------------------------------------------------
 
 // xb_base(r): a document's own facts: what core.rerail lists as `.input`, but the repository's facts and the
 // functions of strings (`parse_of`, `split_dot`), which are no document's.
-.decl xb_base(r: symbol)
+.decl xb_base(r: symbol) staged
 xb_base(r) :- kind(io, "io_directive"), text(io, s), match("\\.input.*", s), field(io, "relation", ir),
     field(ir, "name", n), text(n, r), docof(io, d), doc(d, p, _), match("(?:.*/)?lib/core\\.rerail", p),
     !xb_repository(r).
@@ -86,14 +103,19 @@ xb_repository("split_dot").
 
 // ---- what is cross-file ----------------------------------------------------------------------------------------
 
-// xb_prog(k): k is a program.
-.decl xb_prog(k: symbol)
-xb_prog(k) :- xb_key(_, k).
-
 // xb_cross(k, r): r as program k reads it is declared cross-file: by its own declaration, else the library's.
-.decl xb_cross(k: symbol, r: symbol)
+.decl xb_cross(k: symbol, r: symbol) staged
 xb_cross(k, r) :- xb_decl_cross(k, r).
-xb_cross(k, r) :- xb_prog(k), xb_decl_cross("lib", r), !xb_declared(k, r).
+xb_cross(k, r) :- xb_head(k, r), !xb_declared(k, r), xb_sees(k, o), xb_decl_cross(o, r).
+xb_cross(k, r) :- xb_head(k, r), !xb_declared(k, r), !xb_seen(k, r), xb_lib(o), xb_decl_cross(o, r).
+
+// xb_head(k, r): a clause of program k derives r.
+.decl xb_head(k: symbol, r: symbol) staged
+xb_head(k, r) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, r), docof(c, d), xb_key(d, k), !xb_tested(c).
+
+// xb_seen(k, r): a library file program k includes declares r.
+.decl xb_seen(k: symbol, r: symbol) staged
+xb_seen(k, r) :- xb_head(k, r), xb_sees(k, o), xb_declared(o, r).
 
 // ---- the finding -----------------------------------------------------------------------------------------------
 
@@ -101,7 +123,7 @@ xb_cross(k, r) :- xb_prog(k), xb_decl_cross("lib", r), !xb_declared(k, r).
 .decl xb_base_read(a: node, k: symbol, h: symbol, r: symbol)
 xb_base_read(a, k, h, r) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, h),
     field(c, "body", b), kind(a, "atom"), within(a, b), field(a, "relation", an), text(an, r), docof(c, d),
-    xb_key(d, k), xb_base(r).
+    xb_key(d, k), xb_base(r), !xb_tested(c).
 
 .violation cross_base_read(at: node, h: symbol, r: symbol) code "RR301"
     "A cross-file relation's rule reads this base relation: the cross part reads none (decision 0727). Read the document's facts in its file's own rules and join what they derive (a relation of names or of document keys)"

@@ -37,7 +37,7 @@ cdef("class_definition").
 .output violation
 
 // strategy-file-size (entryPoint "all"): file.content has a 1501st line, in impl/common/l2070_server_plan/strategies/**/*.py.
-.decl file_content(d: number, s: symbol)
+.decl file_content(d: doc, s: symbol)
 file_content(d, s) :- document_source(d, sp), line_text(sp, s).
 violation("data-layer-serverplan-quality", "strategy-file-size", D, N) :- doc(D, p),
     @rx_matches(p, "^impl/common/l2070_server_plan/strategies/(?:.*/)?[^/]*\\.py$") = 1, file_content(D, s),
@@ -81,7 +81,7 @@ c2_keywords(c, k, name, v) :- c2_calls_arguments(c, g), child(g, k, _), c2_nodes
 c2_assignments(a, tk, tt) :- c2_nodes(a), kind(a, "assignment"), field(a, "left", l), c2_nodes(l), kind(l, tk), text(l, tt).
 
 // ---- files: the gate's modules; primary_file, callback_file ----
-.decl c2_files(d: number)
+.decl c2_files(d: doc)
 c2_files(d) :- c2_nodes(m), kind(m, "module"), docof(m, d).
 // The two `__path IN (…)` lists.
 .decl c2_primary_path(p: symbol)
@@ -89,16 +89,16 @@ c2_primary_path("api/l2070_batching/executor.py"). c2_primary_path("impl/common/
 c2_primary_path("impl/common/l2070_server_plan/plan_helpers.py"). c2_primary_path("impl/common/l2070_server_plan/sql_backend_executor.py").
 c2_primary_path("l2070_batching/conditional_step.py"). c2_primary_path("impl/common/l2070_server_plan/steps/tests/test_conditional_compile_dialects.py").
 c2_primary_path("l2070_batching/compilation.py"). c2_primary_path("l2070_batching/optimizer.py"). c2_primary_path("l2070_batching/plan_prerequisites.py").
-.decl c2_non_init(d: number)
+.decl c2_non_init(d: doc)
 c2_non_init(d) :- c2_files(d), doc(d, p), @rx_matches(p, "(?:^|/)__init__\\.py$") = 0.
-.decl c2_primary_file(d: number)
+.decl c2_primary_file(d: doc)
 c2_primary_file(d) :- c2_files(d), doc(d, p), c2_primary_path(p).
 c2_primary_file(d) :- c2_non_init(d), doc(d, p), @substr(p, 1, 36) = "impl/common/l2070_server_plan/steps/".
 c2_primary_file(d) :- c2_non_init(d), doc(d, p), @substr(p, 1, 51) = "impl/common/l7300_sql_versioned_transactions/steps/".
 c2_primary_file(d) :- c2_non_init(d), doc(d, p), @substr(p, 1, 40) = "impl/common/l9700_sql_graph_query/steps/".
 c2_primary_file(d) :- c2_non_init(d), doc(d, p), @substr(p, 1, 41) = "impl/common/l2070_server_plan/strategies/".
 c2_primary_file(d) :- c2_non_init(d), doc(d, p), @rx_matches(p, "^impl/common/l2070_server_plan/[^/]+$") = 1.
-.decl c2_callback_file(d: number)
+.decl c2_callback_file(d: doc)
 c2_callback_file(d) :- c2_non_init(d), doc(d, p), @rx_matches(p, "^(?:impl|l[0-9]{4}_[^/]+)/") = 1.
 
 // ---- base_names: coalesce(rx_extract(b.text, …), b.text) ----
@@ -130,7 +130,7 @@ c2_py_names(n, t) :- c2_nodes(n), kind(n, "identifier"), child(p, n, _), c2_node
     !c2_attr_name_at(p, s), !c2_import_identifiers(n), text(n, t).
 
 // ---- diagnostics_0 (the clause's query): SPQ-051 ----
-.decl c2_scope(d: number)
+.decl c2_scope(d: doc)
 c2_scope(d) :- c2_primary_file(d), doc(d, p), @rx_matches(p, "(?:^|/)tests(?:/|$)") = 0.
 c2_scope(d) :- c2_callback_file(d), doc(d, p), @rx_matches(p, "(?:^|/)tests(?:/|$)") = 0.
 .decl c2_deleted_name(s: symbol)
@@ -168,7 +168,7 @@ c3_assignments(a, tk, tt) :- c3_nodes(a), kind(a, "assignment"), field(a, "left"
 // expr_kind: the right side's kind (LEFT JOIN: none without a right side in the table).
 .decl c3_assignments_expr_kind(a: node, expr_kind: symbol)
 c3_assignments_expr_kind(a, k) :- c3_assignments(a, _, _), field(a, "right", r), c3_nodes(r), kind(r, k).
-.decl c3_files(d: number)
+.decl c3_files(d: doc)
 c3_files(d) :- c3_nodes(m), kind(m, "module"), docof(m, d).
 
 // ---- ordered_occurrences: ORDERED_SEMANTIC attributes, ranked per (path, class name, function name) ----
@@ -183,7 +183,7 @@ c3_occurrence_function(n, f) :- c3_attributes(n, "ORDERED_SEMANTIC"), nearest(n,
 c3_occurrence_function(n, "<module>") :- c3_attributes(n, "ORDERED_SEMANTIC"), !c3_in_function(n).
 .decl c3_in_function(n: node)
 c3_in_function(n) :- c3_attributes(n, "ORDERED_SEMANTIC"), nearest(n, x, fdef), c3_functions(x, _).
-.decl c3_occurrence_key(n: node, d: number, class_name: symbol, function_name: symbol)
+.decl c3_occurrence_key(n: node, d: doc, class_name: symbol, function_name: symbol)
 c3_occurrence_key(n, d, c, f) :- c3_occurrence_class(n, c), c3_occurrence_function(n, f), docof(n, d).
 // row_number() OVER (PARTITION BY __path, class_name, function_name ORDER BY __start, __end DESC): the rows at or
 // before the node in that order, the node included.
@@ -191,7 +191,7 @@ c3_occurrence_key(n, d, c, f) :- c3_occurrence_class(n, c), c3_occurrence_functi
 c3_occurrence_before(n, m) :- c3_occurrence_key(n, d, c, f), c3_occurrence_key(m, d, c, f), start(n, s), start(m, t), t < s.
 c3_occurrence_before(n, m) :- c3_occurrence_key(n, d, c, f), c3_occurrence_key(m, d, c, f), node(d, n, _, s, e),
     node(d, m, _, s, em), em >= e.
-.decl c3_ordered_occurrences(n: node, d: number, class_name: symbol, function_name: symbol, occurrence: number)
+.decl c3_ordered_occurrences(n: node, d: doc, class_name: symbol, function_name: symbol, occurrence: number)
 c3_ordered_occurrences(n, d, c, f, k) :- c3_occurrence_key(n, d, c, f), k = count : { c3_occurrence_before(n, _) }.
 
 // ---- ordered_limits: json_each over a constant array, as facts ----
@@ -259,7 +259,7 @@ finding("quality-contracts-3", "SPQ-052", n) :- c3_attributes(n, _), docof(n, d)
 finding("quality-contracts-3", "SPQ-052", n) :- c3_assignments(n, "identifier", "MAINTENANCE"), c3_assignments_expr_kind(n, k),
     k != "assignment", child(e, n, _), c3_nodes(e), child(b, e, _), c3_classes(c, b, "SqlStatementBatchCategory"), docof(n, d), c3_files(d).
 // occurrence > coalesce(maximum, 0).
-.decl c3_inventory_file(d: number, path: symbol)
+.decl c3_inventory_file(d: doc, path: symbol)
 c3_inventory_file(d, p) :- c3_files(d), doc(d, p), @rx_matches(p, "(?:^|/)tests(?:/|$)") = 0,
     @rx_matches(p, "(?:^|/)(?:data_history|build)(?:/|$)") = 0.
 finding("quality-contracts-3", "SPQ-053", n) :- c3_ordered_occurrences(n, d, c, f, k), c3_inventory_file(d, p),

@@ -29,5 +29,5 @@ doc_part(s) :- docstring(_, e), (s = e ; kind(e, "concatenated_string"), child(e
 .decl deferred_annotation(s: node)
 deferred_annotation(s) :- ann_root(a), child(a, e, 0), unparen(e, m), (s = m ; kind(m, "concatenated_string"), child(m, s, _)),
     kind(s, "string"), (in_stub(s) ; targets(14) ; docof(s, d), future_annotations_in(d)).
-.decl future_annotations_in(d: number)
+.decl future_annotations_in(d: doc)
 future_annotations_in(d) :- kind(i, "future_import_statement"), within(n, i), text(n, "annotations"), docof(i, d).

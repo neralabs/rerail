@@ -41,15 +41,15 @@ SelectForUpdateOutsideAtomicCalled(c, x, g, w) :- field(c, "function", e), attr_
 // sfu_lock_call(c): c is `<qs>.select_for_update(…)`.
 .decl sfu_lock_call(c: node)
 sfu_lock_call(c) :- kind(c, "call"), field(c, "function", e), attr_of(e, _, "select_for_update").
-.decl sfu_site_cand(f: symbol, c: node_path)
+.decl sfu_site_cand(f: symbol, c: node_path) staged
 sfu_site_cand(fq, ct) :- sfu_lock_call(c), owner(c, f),
     !sfu_loc(c), !sfu_guarded(c), !sfu_built_loc(c), docof(c, d), !dj_test_doc(d), pt_scope_tm(f, fq), ct = @node_path(c).
-.decl sfu_site_via(f: symbol, c: node_path, s: symbol)
+.decl sfu_site_via(f: symbol, c: node_path, s: symbol) staged
 sfu_site_via(fq, ct, s) :- sfu_lock_call(c), owner(c, f),
     (sfu_via(c, s) ; sfu_built_via(c, s)), pt_scope_tm(f, fq), ct = @node_path(c).
-.decl sfu_site(f: symbol, c: node_path)
+.decl sfu_site(f: symbol, c: node_path) staged
 sfu_site(fq, ct) :- sfu_site_cand(fq, ct), !sfu_site_covered(fq, ct).
-.decl sfu_site_covered(f: symbol, c: node_path)
+.decl sfu_site_covered(f: symbol, c: node_path) staged
 sfu_site_covered(fq, ct) :- sfu_site_via(fq, ct, s), sfu_atomic(s).
 // sfu_built_loc(c), sfu_built_via(c, s): `qs = qs.select_for_update(…)` whose name the same function reads inside an
 // atomic region: the queryset is built first and evaluated in the transaction (`with transaction.atomic():
@@ -130,53 +130,53 @@ sfu_method_atomic(e) :- kind(e, "call"), field(e, "function", mf), sym_of(mf, "d
 // sfu_atomic(s): s opens a transaction: a context manager g (`cm:`) whose `yield` runs in one, or a decorator d
 // (`wrap:` and its qualified name) that calls the function it receives (its first parameter) in one. Each file
 // states its own: for a reason of its own (sfu_sym_loc), or if another does (sfu_sym_via).
-.decl sfu_sym_loc(s: symbol)
+.decl sfu_sym_loc(s: symbol) staged
 sfu_sym_loc(cat("cm:", gq)) :- kind(y, "yield"), sfu_loc(y), nearest(y, g, dj_region_stop),
     kind(g, "function_definition"), pt_scope_tm(g, gq).
 sfu_sym_loc(cat("wrap:", q)) :- sfu_wrapper_call(d, c), sfu_loc(c), qualname(d, q).
-.decl sfu_sym_via(s: symbol, t: symbol)
+.decl sfu_sym_via(s: symbol, t: symbol) staged
 sfu_sym_via(cat("cm:", gq), t) :- kind(y, "yield"), sfu_via(y, t), nearest(y, g, dj_region_stop),
     kind(g, "function_definition"), pt_scope_tm(g, gq).
 sfu_sym_via(cat("wrap:", q), t) :- sfu_wrapper_call(d, c), sfu_via(c, t), qualname(d, q).
 .decl sfu_wrapper_call(d: node, c: node)
 sfu_wrapper_call(d, c) :- kind(d, "function_definition"), param(d, x, 0), kind(c, "call"), field(c, "function", fn),
     kind(fn, "identifier"), text(fn, x), look(fn, x, d).
-.decl sfu_atomic(s: symbol)
+.decl sfu_atomic(s: symbol) staged
 sfu_atomic(s) :- sfu_sym_loc(s).
 sfu_atomic(s) :- sfu_sym_via(s, t), sfu_atomic(t).
 
 // sfu_plain(f): def f, outside tests, does not open a transaction around its whole body.
-.decl sfu_plain(f: symbol)
+.decl sfu_plain(f: symbol) staged
 sfu_plain(fq) :- sfu_def_cand(fq), !sfu_def_atomic(fq).
-.decl sfu_def_cand(f: symbol)
+.decl sfu_def_cand(f: symbol) staged
 sfu_def_cand(fq) :- kind(f, "function_definition"), !sfu_def_loc(f), docof(f, d), !dj_test_doc(d), pt_scope_tm(f, fq).
-.decl sfu_def_via_at(f: symbol, s: symbol)
+.decl sfu_def_via_at(f: symbol, s: symbol) staged
 sfu_def_via_at(fq, s) :- sfu_def_via(f, s), pt_scope_tm(f, fq).
-.decl sfu_def_atomic(f: symbol)
+.decl sfu_def_atomic(f: symbol) staged
 sfu_def_atomic(fq) :- sfu_def_via_at(fq, s), sfu_atomic(s).
 // sfu_up(f): def f holds a site, or calls a sfu_up def outside any atomic region: the only defs whose exposure
 // matters. (An atomic call site, or an atomic def, ends the walk up the callers.)
-.decl sfu_up(f: symbol)
+.decl sfu_up(f: symbol) staged
 sfu_up(fq) :- sfu_site(fq, _), sfu_plain(fq).
 sfu_up(gq) :- sfu_up(fq), sfu_bare(gq, _, fq), sfu_plain(gq).
 // sfu_bare(g, c, f): call c, in def g, reaches f and is not inside an atomic region. Each file states its calls
 // (sfu_call_cand, sfu_call_via) and the name of the def they are in (sfu_call_at).
-.decl sfu_call_cand(g: symbol, c: node_path, f: symbol)
+.decl sfu_call_cand(g: symbol, c: node_path, f: symbol) staged
 sfu_call_cand(gq, ct, fq) :- call_target(c, fq), owner(c, g), !sfu_loc(c), pt_scope_tm(g, gq), ct = @node_path(c).
-.decl sfu_call_via(g: symbol, c: node_path, s: symbol)
+.decl sfu_call_via(g: symbol, c: node_path, s: symbol) staged
 sfu_call_via(gq, ct, s) :- call_target(c, _), owner(c, g), sfu_via(c, s), pt_scope_tm(g, gq), ct = @node_path(c).
-.decl sfu_call_at(g: symbol, c: node_path, gx: symbol)
+.decl sfu_call_at(g: symbol, c: node_path, gx: symbol) staged
 sfu_call_at(gq, ct, gx) :- call_target(c, _), owner(c, g), pt_scope_tm(g, gq), ct = @node_path(c), def_name(g, gx).
-.decl sfu_call_covered(g: symbol, c: node_path)
+.decl sfu_call_covered(g: symbol, c: node_path) staged
 sfu_call_covered(gq, ct) :- sfu_call_via(gq, ct, s), sfu_atomic(s).
-.decl sfu_bare(g: symbol, c: node_path, f: symbol)
+.decl sfu_bare(g: symbol, c: node_path, f: symbol) staged
 sfu_bare(gq, ct, fq) :- sfu_call_cand(gq, ct, fq), !sfu_call_covered(gq, ct).
 // sfu_mod_call(f, l): a call at module level, outside tests, at line l reaches f.
 .decl sfu_mod_call(f: symbol, l: number)
 sfu_mod_call(fq, l) :- call_target(c, fq), !owner(c, _), docof(c, d), !dj_test_doc(d), node_line_number(c, l).
 // sfu_exposed(f): def f may run with no transaction open: an entry point, or called bare from a def that may, or from
 // module level.
-.decl sfu_exposed(f: symbol)
+.decl sfu_exposed(f: symbol) staged
 sfu_exposed(fq) :- sfu_entry(fq).
 sfu_exposed(fq) :- sfu_up(fq), sfu_bare(gq, _, fq), sfu_exposed(gq).
 sfu_exposed(fq) :- sfu_up(fq), sfu_mod_call(fq, _).
@@ -185,23 +185,23 @@ sfu_exposed(fq) :- sfu_up(fq), sfu_mod_call(fq, _).
 // do not count: they run in TestCase's transaction, and a task a test calls directly is still an entry point. f has
 // a shape a framework calls (sfu_framework_shape): an uncalled plain function is dead code or a helper for callers
 // outside the project, whose transaction is theirs.
-.decl sfu_entry(f: symbol)
+.decl sfu_entry(f: symbol) staged
 sfu_entry(fq) :- sfu_up(fq), !sfu_called(fq), sfu_name(fq, x), !sfu_open_name(x), !sfu_run_passed(x),
     !sfu_atomic_view(fq), !sfu_property(fq), sfu_framework_shape(fq).
-.decl sfu_name(f: symbol, x: symbol)
+.decl sfu_name(f: symbol, x: symbol) staged
 sfu_name(fq, x) :- kind(f, "function_definition"), def_name(f, x), pt_scope_tm(f, fq).
 // sfu_property(f): f is a `@property` or `@cached_property`: read as an attribute, never called, so "no caller" says
 // nothing (saleor's `Reordering.ordered_node_map`).
-.decl sfu_property(f: symbol)
+.decl sfu_property(f: symbol) staged
 sfu_property(fq) :- kind(f, "function_definition"), decorator(f, e), unparen(e, m), leaf_name(m, x),
     (x = "property" ; x = "cached_property"), pt_scope_tm(f, fq).
-.decl sfu_called(f: symbol)
+.decl sfu_called(f: symbol) staged
 sfu_called(fq) :- call_target(c, fq), docof(c, d), !dj_test_doc(d).
 // sfu_open_name(x): a call outside tests whose target is unknown or unresolved is spelled `x(…)` or `<obj>.x(…)`, x a
 // sfu_up def's name.
-.decl sfu_open_name(x: symbol)
+.decl sfu_open_name(x: symbol) staged
 sfu_open_name(x) :- sfu_up(fq), sfu_name(fq, x), sfu_open_spelled(x).
-.decl sfu_open_spelled(x: symbol)
+.decl sfu_open_spelled(x: symbol) staged
 sfu_open_spelled(x) :- call_open(c), field(c, "function", e), (attr_of(e, _, x) ; kind(e, "identifier"), text(e, x)),
     docof(c, d), !dj_test_doc(d).
 sfu_open_spelled(x) :- kind(c, "call"), field(c, "function", e), (attr_of(e, _, x) ; kind(e, "identifier"), text(e, x)),
@@ -209,61 +209,61 @@ sfu_open_spelled(x) :- kind(c, "call"), field(c, "function", e), (attr_of(e, _, 
 // sfu_run_passed(x) / sfu_framework_passed(x): a sfu_up def's name x (`f` or `<obj>.f`) is passed, outside tests,
 // as an argument to a function of the run, which then calls it (pontoon's `self.run_import(import_uploaded_file,
 // …)`), or to one outside the run (`path("x/", views.f)`, `app.task(f)`, `signal.connect(f)`): a framework entry.
-.decl sfu_passed(x: symbol, to: symbol)
+.decl sfu_passed(x: symbol, to: symbol) staged
 sfu_passed(x, "run") :- call_arg(k, _, _, a), (kind(a, "identifier"), text(a, x) ; attr_of(a, _, x)), docof(k, d),
     !dj_test_doc(d), call_target(k, _).
 sfu_passed(x, "framework") :- call_arg(k, _, _, a), (kind(a, "identifier"), text(a, x) ; attr_of(a, _, x)),
     docof(k, d), !dj_test_doc(d), !call_target(k, _).
-.decl sfu_run_passed(x: symbol)
+.decl sfu_run_passed(x: symbol) staged
 sfu_run_passed(x) :- sfu_up(fq), sfu_name(fq, x), sfu_passed(x, "run").
-.decl sfu_framework_passed(x: symbol)
+.decl sfu_framework_passed(x: symbol) staged
 sfu_framework_passed(x) :- sfu_up(fq), sfu_name(fq, x), sfu_passed(x, "framework").
 // sfu_framework_shape(f): f can be called by a framework: it is decorated (a task, a receiver, a view decorator), it
 // takes `request`, it is a method of a class other than a model or a model's mixin (a view's or a command's handler;
 // a model method nobody calls is an API for callers that hold the transaction, pretix's `LockModel.
 // refresh_for_update`), or its name is handed to a call outside the run.
-.decl sfu_framework_shape(f: symbol)
+.decl sfu_framework_shape(f: symbol) staged
 sfu_framework_shape(fq) :- sfu_shaped(fq).
 sfu_framework_shape(fq) :- sfu_method_of(fq, kq), !sfu_model_side(kq).
 sfu_framework_shape(fq) :- sfu_up(fq), sfu_name(fq, x), sfu_framework_passed(x).
-.decl sfu_shaped(f: symbol)
+.decl sfu_shaped(f: symbol) staged
 sfu_shaped(fq) :- kind(f, "function_definition"), decorator(f, _), pt_scope_tm(f, fq).
 sfu_shaped(fq) :- kind(f, "function_definition"), param(f, "request", _), pt_scope_tm(f, fq).
-.decl sfu_method_of(f: symbol, k: symbol)
+.decl sfu_method_of(f: symbol, k: symbol) staged
 sfu_method_of(fq, kq) :- kind(f, "function_definition"), nearest(f, k, scope), class_def(k, kq), pt_scope_tm(f, fq).
 // sfu_model_side(k): class k is a model, or a base of one of the run's models.
-.decl sfu_model_side(k: symbol)
+.decl sfu_model_side(k: symbol) staged
 sfu_model_side(kq) :- dj_model(k), class_def(k, kq).
 sfu_model_side(kq) :- sfu_model_side_of(mq), subclass(mq, kq).
-.decl sfu_model_side_of(m: symbol)
+.decl sfu_model_side_of(m: symbol) staged
 sfu_model_side_of(mq) :- dj_model(m), class_def(m, mq).
 // sfu_atomic_view(f): the project wraps requests in transactions (python/django's dj_atomic_requests) and f is a
 // view (sfu_view): it takes `request`, or it is a method of a view class. Each file states its views by symbol, and
 // the flag over every file is applied to symbols alone: a rule joining the flag with a file's nodes joins documents
 // (decision 0727), and no relation above it is staged.
-.decl sfu_view(f: symbol)
+.decl sfu_view(f: symbol) staged
 sfu_view(fq) :- kind(f, "function_definition"), param(f, "request", _), pt_scope_tm(f, fq).
 sfu_view(fq) :- dj_view_class(k), nearest(f, k, scope), kind(f, "function_definition"), pt_scope_tm(f, fq).
-.decl sfu_atomic_view(f: symbol)
+.decl sfu_atomic_view(f: symbol) staged
 sfu_atomic_view(fq) :- dj_atomic_requests(), sfu_view(fq).
 
 // sfu_why(f, why): f runs outside a transaction as an entry point. sfu_called_from(f, g, w): or by its first bare call,
 // by a key an edit in another file does not move (decision 0695): a module-level call first (it names no caller, so
 // no reason is given), then the exposed caller of the least symbol, then that caller's call of the least node path
 // (decision 0722), which the finding names.
-.decl sfu_why(f: symbol, why: symbol)
+.decl sfu_why(f: symbol, why: symbol) staged
 sfu_why(fq, "no code in the project calls it, so it is an entry point (a view, task, command or receiver) and nothing opens a transaction around it") :-
     sfu_entry(fq).
-.decl sfu_called_from(f: symbol, g: symbol, w: node_path)
+.decl sfu_called_from(f: symbol, g: symbol, w: node_path) staged
 sfu_called_from(fq, g, w) :- sfu_exposed(fq), !sfu_entry(fq), !sfu_mod_bare(fq), sfu_first_caller(fq, gq),
     w = min c2 : { sfu_bare(gq, c2, fq) }, sfu_call_at(gq, w, g).
-.decl sfu_mod_bare(f: symbol)
+.decl sfu_mod_bare(f: symbol) staged
 sfu_mod_bare(fq) :- sfu_up(fq), sfu_mod_call(fq, _).
-.decl sfu_bare_caller(f: symbol, g: symbol)
+.decl sfu_bare_caller(f: symbol, g: symbol) staged
 sfu_bare_caller(fq, gq) :- sfu_bare(gq, _, fq), sfu_exposed(gq).
-.decl sfu_later_caller(f: symbol, g: symbol)
+.decl sfu_later_caller(f: symbol, g: symbol) staged
 sfu_later_caller(fq, gq) :- sfu_bare_caller(fq, gq), sfu_bare_caller(fq, hq), hq < gq.
-.decl sfu_first_caller(f: symbol, g: symbol)
+.decl sfu_first_caller(f: symbol, g: symbol) staged
 sfu_first_caller(fq, gq) :- sfu_bare_caller(fq, gq), !sfu_later_caller(fq, gq).
 
 // The cases, `cases/django-practice-select-for-update-outside-atomic/`, read as one repository: each line ending in `#

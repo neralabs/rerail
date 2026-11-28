@@ -397,7 +397,7 @@
 .decl file_line(path: symbol, i: number, text: symbol)
 .decl file_digest(path: symbol, c: symbol)
 .decl file_interface(path: symbol, d: symbol)
-.decl load(path: symbol, module: symbol, grammar: symbol) extensible
+.decl load(path: symbol, module: symbol, grammar: symbol) cross_file extensible
 .decl loaded(path: symbol, module: symbol, grammar: symbol)
 // Each answered by a native step (t33 K3): the request, then what its answer adds rows to. A file system request is
 // derived from the literals that bind its key (`rr::lower`).

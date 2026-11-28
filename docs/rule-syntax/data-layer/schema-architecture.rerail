@@ -40,17 +40,17 @@ sap_target("l2000_connection/schema_transaction.py"). sap_target("l3200_metadata
 sap_target("l3200_metadata/bootstrap_state.py"). sap_target("impl/common/l2200_sql_dialect/sql_schema_services.py").
 sap_target("impl/common/l2200_sql_dialect/sql_versioning_services.py").
 sap_target("impl/common/l7245_versioned_backends/generic_sparse.py").
-.decl sap_dirs(d: number)     // under the plugin's directories
+.decl sap_dirs(d: doc)     // under the plugin's directories
 sap_dirs(d) :- doc(d, p, _), glob("{l2000_connection,l3200_metadata,impl/common/l7245_versioned_backends}/**", p).
-.decl sap_direct(d: number)   // outside both linters' files: handed to one directly
+.decl sap_direct(d: doc)   // outside both linters' files: handed to one directly
 sap_direct(d) :- doc(d, p, _), !sap_dirs(d), !sap_target(p).
-.decl sap_triggered(d: number)
+.decl sap_triggered(d: doc)
 sap_triggered(d) :- sap_dirs(d), document_source(d, sp),
     (contains("SchemaTransaction", sp) ; contains("Callable", sp) ; contains("_schema_operation_plan", sp)).
-.decl sap_doc(d: number)      // the plugin reads it
+.decl sap_doc(d: doc)      // the plugin reads it
 sap_doc(d) :- sap_triggered(d), !syntax_error(d, _, _).
 sap_doc(d) :- sap_direct(d).
-.decl cli_doc(d: number)      // the standalone script reads it
+.decl cli_doc(d: doc)      // the standalone script reads it
 cli_doc(d) :- doc(d, p, _), sap_target(p).
 cli_doc(d) :- sap_direct(d).
 .decl sap_in(n: node)         // n is in a file the plugin reads

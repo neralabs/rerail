@@ -53,61 +53,61 @@
 ma_marker("data_layer.matching"). ma_marker("l1470_matching_contracts"). ma_marker("l5250_matching").
 ma_marker("MatchSpec"). ma_marker("MatchResult"). ma_marker("MatchPhysicalPlanError"). ma_marker("MatchAccessMethodKind").
 // ma_text(d, t): the file's whole text.
-.decl ma_text(d: number, t: symbol)
+.decl ma_text(d: doc, t: symbol)
 ma_text(d, t) :- document_source(d, sp), line_text(sp, t).
 // ma_given_app(d): an application file the caller names: an application path, or a file under an application root.
-.decl ma_given_app(d: number)
+.decl ma_given_app(d: doc)
 ma_given_app(d) :- doc(d, p, _), option_item("applicationPaths", _, p).
 ma_given_app(d) :- doc(d, p, _), option_item("applicationRoots", _, r), prefix(cat(r, "/"), p).
 // ma_top_app(d): the path starts applications/, application/ or app/. No root of `lint` does, so under `lint` such a
 // file comes only from an application root; a direct scan_sources call scans it whole too.
-.decl ma_top_app(d: number)
+.decl ma_top_app(d: doc)
 ma_top_app(d) :- doc(d, p, _), glob("{applications,application,app}/**", p).
 // ma_app(d): an application file: one the caller names, a top-level application path, or one with an applications/
 // part.
-.decl ma_app(d: number)
+.decl ma_app(d: doc)
 ma_app(d) :- ma_given_app(d).
 ma_app(d) :- ma_top_app(d).
 ma_app(d) :- path_part(d, "applications"), file_name(d, f), f != "applications".
 // ma_prod(d): data_layer/matching.py, l1470_matching_contracts/**, or an l5250_matching part.
-.decl ma_prod(d: number)
+.decl ma_prod(d: doc)
 ma_prod(d) :- doc(d, "data_layer/matching.py", _).
 ma_prod(d) :- doc(d, p, _), prefix("l1470_matching_contracts/", p).
 ma_prod(d) :- path_part(d, "l5250_matching"), file_name(d, f), f != "l5250_matching".
 // ma_layer(d, k): the first lNNNN_ part of the path.
-.decl ma_layer(d: number, k: number)
+.decl ma_layer(d: doc, k: number)
 ma_layer(d, to_number(k)) :- doc(d, p, _), match("(?:[^/]*/)*?l(?<k>[0-9]{4})_.*", p).
 // ma_doc(d): the file is scanned: an application file the caller names or a top-level one, or any other file of the
 // scope that passes the linter's gate (_source_requires_matching_scan): `impl/common/applications/x.py` must pass it. The scope holds the linter's roots; matching_operator.py is in
 // it only for MA034, which reads its text: the linter never scans it.
-.decl ma_doc(d: number)
+.decl ma_doc(d: doc)
 ma_doc(d) :- ma_given_app(d).
 ma_doc(d) :- ma_top_app(d).
 ma_doc(d) :- ma_gate(d), !doc(d, "data_layer_testing/matching_operator.py", _).
-.decl ma_gate(d: number)
+.decl ma_gate(d: doc)
 ma_gate(d) :- ma_prod(d).
 ma_gate(d) :- ma_text(d, t), ma_marker(m), contains(m, t).
 ma_gate(d) :- ma_layer(d, _), ma_text(d, t), match("(?s).*\\bdef\\s+match(?:_async|_lazy)?\\s*\\(.*", t).
 // ma_uses(d): the file imports a matching module, or names a matching contract (_tree_uses_matching_contracts).
-.decl ma_uses(d: number)
+.decl ma_uses(d: doc)
 ma_uses(d) :- ma_import(i, m), glob("{data_layer.matching,l1470_matching_contracts,l1470_matching_contracts.**,l5250_matching,l5250_matching.**}", m), docof(i, d).
 ma_uses(d) :- ma_ref(n, x), glob("{MatchSpec,MatchResult,MatchPhysicalPlanError,MatchAccessMethodKind}", x), docof(n, d).
 // The kinds of file, each a scanned file.
-.decl ma_matching(d: number)
+.decl ma_matching(d: doc)
 ma_matching(d) :- ma_doc(d), ma_prod(d).
 ma_matching(d) :- ma_doc(d), ma_uses(d).
-.decl ma_impl(d: number)
+.decl ma_impl(d: doc)
 ma_impl(d) :- ma_doc(d), doc(d, p, _), prefix("impl/common/", p), (path_part(d, "l5250_matching") ; ma_uses(d)).
-.decl ma_facade(d: number)
+.decl ma_facade(d: doc)
 ma_facade(d) :- ma_doc(d), doc(d, p, _), (p = "data_layer/matching.py" ; p = "l5250_matching/api.py" ; p = "l5250_matching/__init__.py").
-.decl ma_conf(d: number)
+.decl ma_conf(d: doc)
 ma_conf(d) :- ma_doc(d), doc(d, p, _), prefix("conform/l5250_matching/", p).
-.decl ma_contracts(d: number)
+.decl ma_contracts(d: doc)
 ma_contracts(d) :- ma_doc(d), doc(d, p, _), prefix("l1470_matching_contracts/", p).
-.decl ma_lower(d: number)
+.decl ma_lower(d: doc)
 ma_lower(d) :- ma_doc(d), ma_layer(d, k), k < 5250.
 // ma_in(n, d): node n is in scanned file d, of the kind given by the caller.
-.decl ma_in(n: node, d: number)
+.decl ma_in(n: node, d: doc)
 ma_in(n, d) :- docof(n, d), ma_doc(d).
 
 // ---- 2. names ----------------------------------------------------------------------------------------------------
@@ -183,7 +183,7 @@ ma_plus_open(t) :- ma_plus_leaf(t, l), !ma_static_leaf(l, _).
 .violation MA001(at: match) "Application matching behavior cannot switch on backend identity"
 MA001(@place(p, l)) :- ma_app(d), ma_doc(d), ma_backend_line(d, p, l).
 // ma_backend_line(d, p, l): the first line of file d (at path p) that names BackendType; MA001 and MA026.
-.decl ma_backend_line(d: number, p: symbol, l: number)
+.decl ma_backend_line(d: doc, p: symbol, l: number)
 ma_backend_line(d, p, l) :- ma_doc(d), doc(d, p, _), l = min k : { ma_ref(n, "BackendType"), docof(n, d), node_line_number(n, k) }.
 
 .decl ma_physical(v: symbol)
@@ -200,7 +200,7 @@ MA010(i) :- ma_import(i, m), ma_impl_module(m), ma_in(i, d), ma_app(d).
 // argument of a match* call (the linter's _indirect_match_parameters). In `def run(txn, /, spec)` spec is 1.
 .decl ma_pos_param(f: node, nm: node)
 ma_pos_param(f, nm) :- kind(f, "function_definition"), sig_param(f, _, nm, _, pk, _, _), (pk = "posonly" ; pk = "pos").
-.decl ma_forwards(d: number, x: symbol, k: number)
+.decl ma_forwards(d: doc, x: symbol, k: number)
 ma_forwards(d, x, k) :- def_name(f, x), kind(f, "function_definition"), ma_in(f, d), ma_app(d), mf_walk(c, f),
     ma_spec_direct(c, a), kind(a, "identifier"), text(a, y), ma_pos_param(f, nm), text(nm, y),
     k = count : { ma_pos_param(f, nm2), nm2 < nm }.
@@ -276,7 +276,7 @@ MA037(v) :- kind(k, "keyword_argument"), field(k, "name", n), text(n, x), ma_dep
 
 // MA031: a planned round-trip variable; counters built from declared stages or predicted work; len(*_SQL_STAGES).
 // ma_predicted(d, x): x is assigned arithmetic over pair_evaluations / expression_node_count.
-.decl ma_predicted(d: number, x: symbol)
+.decl ma_predicted(d: doc, x: symbol)
 ma_predicted(d, x) :- ma_assign(a, x, v), (b = v ; within(b, v)), kind(b, "binary_operator"),
     (n = v ; within(n, v)), ast_name(n, y), (y = "pair_evaluations" ; y = "expression_node_count"), docof(a, d).
 .decl ma_counter_bad(c: node)
@@ -384,7 +384,7 @@ MA009(st) :- ma_contract(k, _), ma_field(k, st, _, e), ma_unsafe(e).
 
 // ---- 9. defs -----------------------------------------------------------------------------------------------------
 // ma_def(f, x, d): def f (async too), named x, in scanned file d. ma_calls(f, c, x): call c named x is in ast.walk(f).
-.decl ma_def(f: node, x: symbol, d: number)
+.decl ma_def(f: node, x: symbol, d: doc)
 ma_def(f, x, d) :- def_name(f, x), kind(f, "function_definition"), ma_in(f, d).
 .decl ma_calls(f: node, c: node, x: symbol)
 ma_calls(f, c, x) :- ma_def(f, _, _), mf_walk(c, f), mf_call_name(c, x).
@@ -464,7 +464,7 @@ ma_in_returns(f, c) :- ma_def(f, _, _), field(f, "return_type", t), within(c, t)
 
 // ---- 10. repository checks (lint only) ---------------------------------------------------------------------------
 // MA033: scanned matching-owner files exist and none of them names BranchAwareIndexPolicy.
-.decl ma_owner(d: number)
+.decl ma_owner(d: doc)
 ma_owner(d) :- ma_doc(d), path_part(d, "l5250_matching"), doc(d, p, _), !prefix("conform/", p), file_name(d, f),
     f != "l5250_matching".
 // Cross-file: whether any owner file names the policy (decision 0652).

@@ -36,11 +36,11 @@ reads_pack_rule(n) :- kind(n, "call_expression"),
     child(v, n, _), kind(v, "variable_declarator"), docof(n, d), picks_rule_by_id(d).
 
 // picks_rule_by_id(d): d compares `x.rule.id` with `===` somewhere.
-.decl picks_rule_by_id(d: number)
+.decl picks_rule_by_id(d: doc)
 picks_rule_by_id(d) :- kind(m, "member_expression"), match("[A-Za-z_$][\\w$]*\\.rule\\.id", m),
     inside(m, b, "binary_expression"), match("(?s:.*)\\.rule\\.id\\s*===(?s:.*)", b), docof(m, d).
 // conversation_rule_test(d): d names the conversation rules' parser, registry or schema.
-.decl conversation_rule_test(d: number)
+.decl conversation_rule_test(d: doc)
 conversation_rule_test(d) :- kind(i, "identifier"),
     glob("{parseConversationRule,ConversationRuleRegistry,conversationRuleSchema}", i), docof(i, d).
 
