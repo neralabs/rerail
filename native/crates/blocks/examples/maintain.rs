@@ -577,11 +577,22 @@ struct Change {
     added: Vec<Vec<i64>>,
 }
 
+/// Read before the relation is frozen: freezing sorts a delta's own rows in place, so past it the rows this run pushed
+/// are no longer the ones past the carried mark. This run's kills name rows of the old block (`old`'s ids, which the
+/// carry kept); its pushes are its own rows past the mark. The new state is the old one less the rows killed plus the
+/// rows pushed, so a pushed row the old block holds live, or one also killed, is no change, and a killed row pushed
+/// again is none either.
 fn change(old: &FrozenFacts, f: &Facts, r: usize, m: Mark) -> Change {
     let rel = f.rel(r).unwrap();
-    let (ov, nv) = (old.view(r), f.view(r));
-    let removed = (m.kills..rel.killed.len()).map(|k| ov.row(rel.killed.get(k, 0) as u32)).collect();
-    let added = (rel.base_rows + m.rows..rel.base_rows + rel.rows.len()).filter(|&id| nv.live(id)).map(|id| nv.row(id)).collect();
+    assert!(!rel.is_frozen(), "a change is read before its relation freezes");
+    let ov = old.view(r);
+    let a = rel.arity as usize;
+    let killed: Vec<Vec<i64>> = (m.kills..rel.killed.len()).map(|k| ov.row(rel.killed.get(k, 0) as u32)).collect();
+    let pushed: HashSet<Vec<i64>> = (m.rows..rel.rows.len()).map(|i| (0..a).map(|c| rel.rows.get(i, c)).collect()).collect();
+    let mut seen = HashSet::new();
+    let removed = killed.iter().filter(|row| !pushed.contains(*row) && seen.insert(*row)).cloned().collect();
+    let mut added: Vec<Vec<i64>> = pushed.into_iter().filter(|row| find(&ov, row).is_none()).collect();
+    added.sort();
     Change { removed, added }
 }
 
@@ -650,8 +661,8 @@ fn maintained(way: Way, kept: &FrozenFacts, prog: &[Rule], docs: &[Doc], edited:
                 }
             }
         }
-        f.freeze_rel(r);
         changes[r] = change(kept, &f, r, marks[r]);
+        f.freeze_rel(r);
     }
     f.end(0);
     let t0 = retired();
@@ -692,8 +703,8 @@ fn maintained(way: Way, kept: &FrozenFacts, prog: &[Rule], docs: &[Doc], edited:
             }
         }
         for &r in &rels {
-            f.freeze_rel(r);
             changes[r] = change(kept, &f, r, marks[r]);
+            f.freeze_rel(r);
         }
         f.end(s);
     }
