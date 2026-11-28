@@ -31,7 +31,10 @@ was 0.26–0.29 s of a 1.05–1.33 s span, and levels 16 to 21 each spanned 0.87
    connection, on any thread, into the relation's block (decision 0353: nothing copied). The device's indexes are
    one item per stage (`SolverDevice::index_items`; `device::index_stages`, keyed by `ahead_key` on the block, or
    the view's source and constants, and the columns), each built in a batch of its own (`device::build_index`).
-   Planning them (the join rules, their device plans) stays on the loop's thread, which holds the connection.
+   Planning them (the join rules, their device plans) reads the connection's scope alone (its data: the derived
+   relations, the bound sources, the memoized symbols; no SQL), so it is a job of the stream too (`Board::plan`,
+   `items_job` on `Db::detached`): an item of the board whose end offers the stratum's items. Only the seed joins'
+   specs (`seed_specs`, which read the planner's model) are made on the loop's thread.
 2. **The scoreboard holds them** (`issue::Board`: `items`, `by_key`, `needs`). A stratum offers its items
    (`Board::offer`) when its level begins or when it is issued ahead. An item whose key is known is the same item; a
    new one is submitted at once as a job of the host stream, ranked as its stratum is (decision 0282), beside every
@@ -43,6 +46,20 @@ was 0.26–0.29 s of a 1.05–1.33 s span, and levels 16 to 21 each spanned 0.87
    stream, beside each other (`build_now`), and the level's strata then run.
 5. Each key is built once, by its item's job: two strata never build one index side by side (0707's 12.2 M rows
    built twice).
+
+## Measured
+
+On the rules run over `all` (m1max, the CPU device, 107 runs of the planner; `RERAIL_STRATA_TRACE`):
+
+| | before 0730 | items planned on the loop | items planned by jobs |
+|---|---|---|---|
+| wall | 38.8 s | 39.6 s | 37.8 s |
+| no stratum running | 9.9 s (22%) | 5.7 s (10%) | 4.8 s (9%) |
+| the loop's thread: building ahead or planning it | 10.8 s | 7.1 s | 0.02 s |
+
+Profiled (`RERAIL_PROFILE`, own CPU): the strata's own work is the same (the program run, 30.4 s and 30.7 s; the
+engine's joins, 23.8 s and 24.2 s), and the CPU under strata fell from 103.0 s to 94.6 s, the indexes built in them
+now built as items (4.1 s, against 7.9 s of the device's index waves). The planning, in jobs, takes about 4 s of CPU.
 
 ## What changes
 

@@ -3965,8 +3965,10 @@ pub fn step_counts(conn: impl Scoped, name: &str) -> Result<Vec<Vec<(i64, i64)>>
 /// - the indexes its seed joins `specs` probe their relations by, as the device would compile them (`host`: its join
 ///   programs the host's; decision 0707), where the device is on.
 ///
-/// Made on the run's connection, built off it.
-pub fn ahead_items(conn: &Connection, reads: &std::collections::BTreeSet<String>, wants: &std::collections::BTreeSet<(String, Vector<usize>)>, specs: &[&Join], device: Option<bool>) -> Result<Vec<crate::code_rule_dsl::logic::device::Ahead>> {
+/// Made from the connection's scope alone (its data: the derived relations, the bound sources, the memoized symbols;
+/// no SQL), so on any thread: a job of the stream, beside the strata (decision 0730). Built off it too.
+pub fn ahead_items(conn: impl Scoped, reads: &std::collections::BTreeSet<String>, wants: &std::collections::BTreeSet<(String, Vector<usize>)>, specs: &[&Join], device: Option<bool>) -> Result<Vec<crate::code_rule_dsl::logic::device::Ahead>> {
+    let conn = conn.db();
     let on = on(conn);
     let mut items = access::items(reads, |name| on.derived.lock().get(name).cloned(), |name| crate::code_rule_dsl::facts::vtab::bound_source(conn, name));
     items.extend(table::items(wants, |name| on.derived.lock().get(name).cloned()));

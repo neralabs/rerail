@@ -1449,6 +1449,24 @@ fn ahead_device() -> Option<bool> {
 
 /// Builds `items` now, each a job of the stream, beside each other: what a maintained level's strata, which the loop
 /// runs one by one, wait for (decision 0730). How many were built.
+/// Decision 0730: a stratum's items planned off the loop's thread (`ahead_items` on the connection's scope alone, no
+/// SQL: `Db::detached`), for a job of the stream. The job holds the connection's data while it reads it.
+fn items_job(db: &crate::code_rule_dsl::facts::vtab::Db<'_>, reads: BTreeSet<String>, wants: BTreeSet<(String, Vector<usize>)>, specs: Vec<PlanJoin>, device: Option<bool>) -> impl FnOnce() -> std::result::Result<Vec<crate::code_rule_dsl::logic::device::Ahead>, String> + Send + 'static {
+    /// The scope and the data it reads, kept together (`Strand`'s last field, as there).
+    struct Scope(crate::code_rule_dsl::facts::vtab::Db<'static>, Arc<crate::code_rule_dsl::facts::vtab::ConnData>);
+    // SAFETY: a detached `Db` holds no connection (its SQL is an error); the data it reads is `Send + Sync`, kept
+    // alive by the `Arc` beside it.
+    unsafe impl Send for Scope {}
+    // SAFETY: the scope is used only while `keep` lives: both are moved into the job, together.
+    let (db, keep) = unsafe { db.detached() };
+    let scope = Scope(db, keep);
+    move || {
+        let scope = scope;
+        let specs: Vec<&PlanJoin> = specs.iter().collect();
+        super::native::component::ahead_items(scope.0, &reads, &wants, &specs, device).map_err(|e| e.to_string())
+    }
+}
+
 fn build_now<'s>(stream: &rerail_accel::stream::Stream<'s, '_>, ambient: &'s Ambient, items: Vec<crate::code_rule_dsl::logic::device::Ahead>) -> Result<usize> {
     let hs: Vec<_> = items.into_iter().map(|i| { let build = i.build; stream.submit(i.seconds, move || { let _in = ambient.enter(); build() }) }).collect();
     let mut n = 0;
@@ -7991,9 +8009,12 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             let mut ahead: Vec<(usize, Vec<crate::code_rule_dsl::logic::device::Ahead>)> = Vec::new();
             for (k, &j) in level.iter().chain(&later).enumerate() {
                 let mine: Vec<(PlanJoin, bool)> = if native_ones.contains(&j) || k >= level.len() { run.seed_specs(&sccs[j], &by_stratum[j]) } else { Vec::new() };
-                let (reads, wants) = if k < level.len() { (&level_reads[j], &wants_of[j]) } else { (&BTreeSet::new(), &BTreeSet::new()) };
-                let items = super::native::component::ahead_items(db, reads, wants, &mine.iter().map(|s| &s.0).collect::<Vec<_>>(), ahead_device().filter(|_| !mine.is_empty()))?;
-                ahead.push((j, items));
+                let (reads, wants) = if k < level.len() { (level_reads[j].clone(), wants_of[j].clone()) } else { (BTreeSet::new(), BTreeSet::new()) };
+                // With the board, planned by a job of the stream (`Board::plan`); without it, here, built at once.
+                match board.as_mut() {
+                    Some(b) => b.plan(j, &run.db, reads, wants, mine.iter().map(|s| s.0.clone()).collect(), ahead_device(), stream, &ambient)?,
+                    None => ahead.push((j, super::native::component::ahead_items(db, &reads, &wants, &mine.iter().map(|s| &s.0).collect::<Vec<_>>(), ahead_device().filter(|_| !mine.is_empty()))?)),
+                }
                 if k < level.len() {
                     own += mine.iter().filter(|s| s.1).count();
                 }
@@ -8001,11 +8022,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             }
             let offered: usize = ahead.iter().map(|(_, i)| i.len()).sum();
             match board.as_mut() {
-                Some(b) => {
-                    for (j, items) in ahead {
-                        b.offer(j, items, stream, &ambient)?;
-                    }
-                }
+                Some(_) => {}
                 None => {
                     let built = build_now(stream, &ambient, ahead.into_iter().flat_map(|(_, i)| i).collect())?;
                     if built > 0 {

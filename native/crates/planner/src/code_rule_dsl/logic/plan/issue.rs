@@ -93,7 +93,8 @@ struct Component<'a> {
 }
 
 /// Decision 0730: an index or a count table strata wait for (`Ahead`), built once: by a job of the stream, or (no
-/// stream jobs) at once.
+/// stream jobs) at once. Or a stratum's planning of those (`Board::plan`): a job of the stream too, off the loop's
+/// thread, whose items the stratum then needs as well.
 struct Item {
     state: ItemState,
     /// The components gated on it.
@@ -102,6 +103,8 @@ struct Item {
 
 enum ItemState {
     Building(Handle<std::result::Result<usize, String>>),
+    /// Stratum `.1`'s items being planned (`Board::plan`).
+    Planning(Handle<std::result::Result<Vec<crate::code_rule_dsl::logic::device::Ahead>, String>>, usize),
     Built,
 }
 
@@ -180,10 +183,10 @@ struct Trace {
     /// Why a stratum ran on the loop's thread, if it was looked at.
     why: std::cell::RefCell<Vec<&'static str>>,
     /// The loop thread's seconds by what it did (`SPENT`), for the trace's `loop` lines.
-    spent: std::cell::RefCell<[f64; 8]>,
+    spent: std::cell::RefCell<[f64; 11]>,
 }
 
-const SPENT: [&str; 8] = ["issue: pack", "issue: statistics", "issue: ahead items", "issue: submit", "collect", "help", "pause", "retire: wait or run"];
+const SPENT: [&str; 11] = ["issue: pack", "issue: statistics", "issue: offer", "issue: submit", "collect", "help", "pause", "retire: wait or run", "issue: seed specs", "issue: item plans", "issue: joins wave"];
 
 fn env_f(name: &str, or: f64) -> f64 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
@@ -477,8 +480,10 @@ impl<'a> Board<'a> {
                 let m = self.comps[c].members[k];
                 if !std::mem::replace(&mut waved[m], true) {
                     let specs = run.seed_specs(&sccs[m], &rules_of(m));
-                    let items = super::super::native::component::ahead_items(&run.db, &reads_of[m], &wants_of[m], &specs.iter().map(|s| &s.0).collect::<Vec<_>>(), super::ahead_device())?;
-                    self.offer(m, items, stream, ambient)?;
+                    t = self.spend(8, t);
+                    let mine: Vec<_> = specs.iter().map(|s| s.0.clone()).collect();
+                    self.plan(m, &run.db, reads_of[m].clone(), wants_of[m].clone(), mine, super::ahead_device(), stream, ambient)?;
+                    t = self.spend(9, t);
                     level_specs.extend(specs);
                 }
             }
@@ -488,12 +493,12 @@ impl<'a> Board<'a> {
             let _wave = super::super::profile::span(|| "device wave (joins, issued components)".into());
             super::super::native::component::prefetch_joins(&run.db, &specs)?;
         }
-        t = self.spend(2, t);
+        t = self.spend(10, t);
         if !self.parallel {
             return Ok(());
         }
         for c in issued {
-            let waiting: BTreeSet<usize> = self.comps[c].members.iter().flat_map(|&m| self.needs[m].iter().copied()).filter(|&i| matches!(self.items[i].state, ItemState::Building(_))).collect();
+            let waiting: BTreeSet<usize> = self.comps[c].members.iter().flat_map(|&m| self.needs[m].iter().copied()).filter(|&i| !matches!(self.items[i].state, ItemState::Built)).collect();
             self.comps[c].needs = waiting.len() as u32;
             for i in waiting {
                 self.items[i].waiters.push(c);
@@ -506,6 +511,32 @@ impl<'a> Board<'a> {
             self.submit(c, stream, ambient);
         }
         self.spend(3, t);
+        Ok(())
+    }
+
+    /// Decision 0730: what stratum `j` waits for, planned by a job of the stream (`ahead_items`, which reads the
+    /// connection's scope alone: no SQL), not on the loop's thread; its items are offered as it ends (`built`), and
+    /// the stratum waits for the planning and for them. Planned here where the components run on the loop's thread.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn plan<'s>(&mut self, j: usize, db: &crate::code_rule_dsl::facts::vtab::Db<'_>, reads: BTreeSet<String>, wants: BTreeSet<(String, Vector<usize>)>, specs: Vec<super::PlanJoin>, device: Option<bool>, stream: &Stream<'s, '_>, ambient: &'s Ambient) -> Result<()>
+    where
+        'a: 's,
+    {
+        let device = device.filter(|_| !specs.is_empty());
+        if !self.parallel {
+            let items = super::super::native::component::ahead_items(db, &reads, &wants, &specs.iter().collect::<Vec<_>>(), device)?;
+            return self.offer(j, items, stream, ambient);
+        }
+        let job = super::items_job(db, reads, wants, specs, device);
+        let rank = self.level.get(j).copied().unwrap_or(0.0);
+        let h = stream.submit_ranked(1e-4, rank, move || {
+            let _in = ambient.enter();
+            job()
+        });
+        let i = self.items.len();
+        self.needs[j].push(i);
+        self.items.push(Item { state: ItemState::Planning(h, j), waiters: rerail_blocks::vector::Vector::new() });
+        self.building.push(i);
         Ok(())
     }
 
@@ -554,14 +585,37 @@ impl<'a> Board<'a> {
         let mut k = 0;
         while k < self.building.len() {
             let i = self.building[k];
-            if !matches!(&self.items[i].state, ItemState::Building(h) if stream.done(h)) {
+            let ended = match &self.items[i].state {
+                ItemState::Building(h) => stream.done(h),
+                ItemState::Planning(h, _) => stream.done(h),
+                ItemState::Built => true,
+            };
+            if !ended {
                 k += 1;
                 continue;
             }
             self.building.swap_remove(k);
-            let ItemState::Building(h) = std::mem::replace(&mut self.items[i].state, ItemState::Built) else { unreachable!() };
-            stream.wait(h).map_err(Error::Plan)?.map_err(Error::Plan)?;
-            self.ahead.0 += 1;
+            match std::mem::replace(&mut self.items[i].state, ItemState::Built) {
+                ItemState::Building(h) => {
+                    stream.wait(h).map_err(Error::Plan)?.map_err(Error::Plan)?;
+                    self.ahead.0 += 1;
+                }
+                // Its stratum's items, offered: each component gated on the planning waits for those not built too.
+                ItemState::Planning(h, j) => {
+                    let items = stream.wait(h).map_err(Error::Plan)?.map_err(Error::Plan)?;
+                    self.offer(j, items, stream, ambient)?;
+                    for c in self.items[i].waiters.clone() {
+                        for n in 0..self.needs[j].len() {
+                            let x = self.needs[j][n];
+                            if !matches!(self.items[x].state, ItemState::Built) && !self.items[x].waiters.contains(&c) {
+                                self.items[x].waiters.push(c);
+                                self.comps[c].needs += 1;
+                            }
+                        }
+                    }
+                }
+                ItemState::Built => unreachable!(),
+            }
             for c in std::mem::take(&mut self.items[i].waiters) {
                 self.comps[c].needs -= 1;
                 if self.comps[c].needs == 0 {
@@ -574,10 +628,15 @@ impl<'a> Board<'a> {
 
     /// Waits for the items still building (decision 0730): the run's end. Their errors are the run's.
     pub(super) fn drain<'s>(&mut self, stream: &Stream<'s, '_>) -> Result<()> {
+        // A planning that ends here offers items no stratum is left to wait for: not built.
         for i in std::mem::take(&mut self.building) {
-            if let ItemState::Building(h) = std::mem::replace(&mut self.items[i].state, ItemState::Built) {
-                stream.wait(h).map_err(Error::Plan)?.map_err(Error::Plan)?;
-                self.ahead.0 += 1;
+            match std::mem::replace(&mut self.items[i].state, ItemState::Built) {
+                ItemState::Building(h) => {
+                    stream.wait(h).map_err(Error::Plan)?.map_err(Error::Plan)?;
+                    self.ahead.0 += 1;
+                }
+                ItemState::Planning(h, _) => drop(stream.wait(h).map_err(Error::Plan)?.map_err(Error::Plan)?),
+                ItemState::Built => {}
             }
         }
         Ok(())
