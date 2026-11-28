@@ -61,7 +61,7 @@ fn json_tier1_as_ukl_is_its_rust() {
             // chunks' (the device's may have one more, past a byte-order mark, empty).
             let rchunks = nw.div_ceil(blocks);
             let w = rerail_json_aot::SUM_W;
-            let pool: Vec<u32> = read(&lex.pool, 32 + w * (2 * lex.chunks + 64) + 2 * w * lex.chunks);
+            let pool: Vec<u32> = lex.pool_words(32 + w * (2 * lex.chunks + 64) + 2 * w * lex.chunks);
             let (om, op) = (pool[4] as usize, pool[5] as usize);
             let mut pre = vec![0; w];
             // SAFETY: `pre` has `SUM_W` words.
@@ -84,12 +84,12 @@ fn json_tier1_as_ukl_is_its_rust() {
                 continue;
             }
             assert_eq!(count, typed.lexed.count, "{}", at("the records"));
-            let starts: Vec<u32> = read(&lex.starts, count + 3);
+            let starts: Vec<u32> = lex.starts_words(count + 3);
             assert!(starts == typed.lexed.starts, "{}", at("the records' starts"));
-            let lists: Vec<u32> = read(&lex.types, typed_count);
+            let lists: Vec<u32> = lex.types_words(typed_count);
             assert!(lists == typed.types.concat(), "{}", at("each type's records"));
             let want = middle::tokens(&buf, &typed.lexed, &typed.types, &middle::in_order);
-            let got: Vec<u32> = read(&lex.tokens, count * 5);
+            let got: Vec<u32> = lex.tokens_words(count * 5);
             for (r, w) in want.iter().enumerate() {
                 assert_eq!(&got[r * 5..r * 5 + 5], &[w.end, w.kind, w.nodes, w.last, w.err], "{}", at(&format!("record {r}'s token")));
                 tokens_refused += usize::from(w.err != middle::NONE);
@@ -437,22 +437,15 @@ pub(crate) fn json_writer(lang: &rerail_tape_format::f16::Lang, f: &[u8]) -> rer
 #[allow(clippy::too_many_arguments)]
 fn batch(q: &mut crate::device::ComputeQueue, kept: &mut [Kept], p1: &crate::kernels::Program, p: &crate::kernels::Program, files: &[(Vec<u8>, usize)], size: usize, ms: &mut [rerail_tape_format::f16::Writer]) -> Vec<(Ph, Vec<u8>)> {
     q.set_concurrent(true);
-    let mut lexes: Vec<Lex> = files
-        .iter()
-        .zip(kept.iter_mut())
-        .map(|((buf, n), k)| {
-            Lex::upload(k, buf);
-            let records = k.records_room(*n);
-            Lex::lay(k, *n, LEX_BLOCKS, records)
-        })
-        .collect();
+    // Tier 1 of every file at once: one launch a phase, in buffers the first slot holds for the batch.
+    let specs: Vec<(&[u8], usize, usize)> = files.iter().zip(kept.iter()).map(|((buf, n), k)| (&buf[..], *n, k.records_room(*n))).collect();
+    let all = Lexes::lay(&mut kept[0], LEX_BATCH, &specs, LEX_BLOCKS);
     for phase in 0..LEX_PHASES {
-        for l in &lexes {
-            l.launch(q, p1, p, phase);
-        }
+        all.launch(q, p1, p, phase);
         q.barrier();
     }
     q.flush().await_().unwrap();
+    let mut lexes = all.files;
     for (i, k) in kept.iter_mut().enumerate() {
         if lexes[i].done(k).is_some() {
             lexes[i] = Lex::go(q, k, p1, p, &files[i].0, files[i].1, LEX_BLOCKS);
@@ -539,12 +532,22 @@ struct Lex {
     starts: crate::device::Buffer,
     types: crate::device::Buffer,
     tokens: crate::device::Buffer,
-    /// The trees' arrivals (`ukl_lex_meet`).
+    /// The tree's arrivals (`ukl_lex_meet`).
     meet: crate::device::Buffer,
+    /// Where its parts lie in those buffers, in bytes (a batch's files share them): its source, pool, records, types,
+    /// tokens and arrivals.
+    at: [u64; 6],
     n: usize,
     chunks: usize,
     /// The records' room.
     records: usize,
+}
+
+/// A batch's files' tier 1, in shared buffers (`Lexes::lay`): each file's parts where its row of `table` says
+/// (`json_t1_lex`'s `files`), launched as one grid of the widest file's chunks by the files.
+struct Lexes {
+    files: Vec<Lex>,
+    table: crate::device::Buffer,
 }
 
 /// Tier 1's chunks: `LEX_BLOCKS` blocks of 64 bytes (`lex_typed`'s 16).
@@ -649,84 +652,45 @@ impl Lex {
     /// them, since tier 2's room is sized by the records they find. Past its records' room it runs again with what
     /// it says it needs.
     fn go(q: &mut crate::device::ComputeQueue, kept: &mut Kept, p1: &crate::kernels::Program, p2: &crate::kernels::Program, buf: &[u8], n: usize, blocks: usize) -> Lex {
-        Lex::upload(kept, buf);
         let mut records = kept.records_room(n);
         loop {
-            let lex = Lex::lay(kept, n, blocks, records);
+            let mut lex = Lexes::lay(kept, LEX_ALONE, &[(buf, n, records)], blocks);
             for phase in 0..LEX_PHASES {
                 lex.launch(q, p1, p2, phase);
                 q.barrier();
             }
             q.flush().await_().unwrap();
-            match lex.done(kept) {
+            match lex.files[0].done(kept) {
                 Some(need) => records = need,
-                None => return lex,
+                None => return lex.files.pop().unwrap(),
             }
         }
     }
 
-    /// The source, uploaded into `kept` (the one thing the host sends).
-    fn upload(kept: &mut Kept, buf: &[u8]) {
-        let sb = kept.get("src", buf.len());
-        // SAFETY: the buffer holds `buf`'s bytes.
-        unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), sb.contents().cast::<u8>(), buf.len()) };
+    /// Its parts' words at byte `at` of `b`: `n` of them.
+    fn part(b: &crate::device::Buffer, at: u64, n: usize) -> Vec<u32> {
+        assert!(at as usize + 4 * n <= b.length() as usize);
+        // SAFETY: the buffer holds `n` words from `at`; no launch runs while the host reads them.
+        unsafe { std::slice::from_raw_parts(b.contents().cast::<u8>().add(at as usize).cast::<u32>(), n).to_vec() }
     }
 
-    /// A run of tier 1 and the token pass laid out in `kept`, with room for `records` records: its pool's layout and
-    /// header (the source uploaded first).
-    fn lay(kept: &mut Kept, n: usize, blocks: usize, records: usize) -> Lex {
-        let chunks = n.div_ceil(64).div_ceil(blocks).max(1);
-        let tn = 2 * chunks + 64;
-        // The sums' tree (`SUM_W` words a node), then each chunk's prefix and its walk's scratch.
-        let w = rerail_json_aot::SUM_W;
-        let (om, op) = (32, 32 + w * tn);
-        let words = op + 2 * w * chunks + 64;
-        let pb = kept.get("lex pool", 4 * words);
-        let epoch = kept.next_epoch();
-        {
-            // The layout, and the header's words the phases count into.
-            let pool = words_of(&pb, 32);
-            pool[..6].copy_from_slice(&[chunks as u32, n as u32, blocks as u32, 0, om as u32, op as u32]);
-            pool[6..32].fill(0);
-            (pool[21], pool[22]) = (epoch, records as u32);
-        }
-        let meet = kept.meet("lex meet", tn);
-        let src = kept.bufs["src"].clone();
-        let (starts, types, tokens) = (kept.get("starts", 4 * (records + 3)), kept.get("types", 4 * records), kept.get("tokens", 20 * records));
-        Lex { pool: pb, src, starts, types, tokens, meet, n, chunks, records }
+    /// Its pool's first `n` words, records', types' and tokens'.
+    fn pool_words(&self, n: usize) -> Vec<u32> {
+        Lex::part(&self.pool, self.at[1], n)
     }
-
-    /// Its phase `phase`: tier 1's two (`json_t1_lex`, a thread a chunk), then the token pass, a thread a typed
-    /// record (at most the room's), 64 a group.
-    fn launch(&self, q: &mut crate::device::ComputeQueue, p1: &crate::kernels::Program, p2: &crate::kernels::Program, phase: u32) {
-        if phase < 2 {
-            launch(q, p1.function("json_t1_lex").unwrap())
-                .value("args", &T1LArgs { n: self.n as u32, phase })
-                .buffer("src", &self.src)
-                .buffer("pool", &self.pool)
-                .buffer("starts", &self.starts)
-                .buffer("types", &self.types)
-                .buffer("tokens", &self.tokens)
-                .buffer("meet", &self.meet)
-                .run(&[self.chunks.div_ceil(64) as u64], &[64])
-                .unwrap();
-        } else {
-            let args = T2Args { n: self.records.next_multiple_of(64) as u32, count: self.records as u32 };
-            launch(q, p2.function("json_t2_tokens").unwrap())
-                .value("args", &args)
-                .buffer("src", &self.src)
-                .buffer("starts", &self.starts)
-                .buffer("list", &self.types)
-                .buffer("lexed", &self.pool)
-                .buffer("tokens", &self.tokens)
-                .run(&[self.records.div_ceil(64) as u64], &[64])
-                .unwrap();
-        }
+    fn starts_words(&self, n: usize) -> Vec<u32> {
+        Lex::part(&self.starts, self.at[2], n)
+    }
+    fn types_words(&self, n: usize) -> Vec<u32> {
+        Lex::part(&self.types, self.at[3], n)
+    }
+    fn tokens_words(&self, n: usize) -> Vec<u32> {
+        Lex::part(&self.tokens, self.at[4], n)
     }
 
     /// After its run: `None` where its records fit (the averages updated), else the room it says it needs.
     fn done(&self, kept: &mut Kept) -> Option<usize> {
-        let need = read::<u32>(&self.pool, 32)[23] as usize;
+        let need = self.pool_words(32)[23] as usize;
         if need != 0 {
             kept.bails.push(("tier 1's records", need));
             return Some(need);
@@ -738,13 +702,113 @@ impl Lex {
 
     /// What tier 1 said: whether it refused the file, its records, its typed records.
     fn said(&self) -> (bool, usize, usize) {
-        let h: Vec<u32> = read(&self.pool, 32);
+        let h = self.pool_words(32);
         (h[8] != 0, h[9] as usize, h[10] as usize)
     }
 
     /// The token pass's tokens' nodes, summed.
     fn token_nodes(&self) -> usize {
-        read::<u32>(&self.pool, 32)[20] as usize
+        self.pool_words(32)[20] as usize
+    }
+}
+
+/// The buffers' names in `Kept`: a file alone's, and a batch's (apart, so a file of the batch run again alone lays
+/// its own).
+const LEX_ALONE: [&str; 7] = ["src", "lex pool", "starts", "types", "tokens", "lex meet", "lex files"];
+const LEX_BATCH: [&str; 7] = ["batch src", "batch lex pool", "batch starts", "batch types", "batch tokens", "batch lex meet", "batch lex files"];
+
+impl Lexes {
+    /// Files `files` (each padded, its length, its records' room) laid out in `kept`'s buffers named `names`, each
+    /// part of each file at its own place (256-byte aligned): the sources uploaded (the one thing the host sends), each
+    /// pool's layout and header, the table of places.
+    fn lay(kept: &mut Kept, names: [&'static str; 7], files: &[(&[u8], usize, usize)], blocks: usize) -> Lexes {
+        let w = rerail_json_aot::SUM_W;
+        let up = |x: usize| x.next_multiple_of(256);
+        // Each file's chunks, tree nodes and parts' bytes.
+        let shapes: Vec<(usize, usize, [usize; 6])> = files
+            .iter()
+            .map(|&(buf, n, records)| {
+                let chunks = n.div_ceil(64).div_ceil(blocks).max(1);
+                let tn = 2 * chunks + 64;
+                // The sums' tree (`SUM_W` words a node), then each chunk's prefix and its walk's scratch.
+                let pool = 32 + w * tn + 2 * w * chunks + 64;
+                (chunks, tn, [buf.len(), 4 * pool, 4 * (records + 3), 4 * records, 20 * records, 4 * tn])
+            })
+            .collect();
+        let mut ends = [0usize; 6];
+        let at: Vec<[u64; 6]> = shapes
+            .iter()
+            .map(|(_, _, b)| {
+                core::array::from_fn(|k| {
+                    let a = ends[k];
+                    ends[k] = up(a + b[k]);
+                    a as u64
+                })
+            })
+            .collect();
+        let src = kept.get(names[0], ends[0]);
+        let pb = kept.get(names[1], ends[1]);
+        let (starts, types, tokens) = (kept.get(names[2], ends[2]), kept.get(names[3], ends[3]), kept.get(names[4], ends[4]));
+        let meet = kept.meet(names[5], ends[5] / 4);
+        let table = kept.get(names[6], 24 * files.len());
+        let epoch = kept.next_epoch();
+        let rows = words_of(&table, 6 * files.len());
+        let mut out = Vec::new();
+        for (f, (&(buf, n, records), &(chunks, _, _))) in files.iter().zip(&shapes).enumerate() {
+            let a = at[f];
+            // SAFETY: the buffer holds the file's padded bytes from its place; no launch runs while the host writes.
+            unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), src.contents().cast::<u8>().add(a[0] as usize), buf.len()) };
+            {
+                // The layout, and the header's words the phases count into.
+                // SAFETY: the pool holds the file's header at its place; no launch runs.
+                let pool = unsafe { std::slice::from_raw_parts_mut(pb.contents().cast::<u8>().add(a[1] as usize).cast::<u32>(), 32) };
+                let (om, op) = (32, 32 + w * (2 * chunks + 64));
+                pool[..6].copy_from_slice(&[chunks as u32, n as u32, blocks as u32, 0, om as u32, op as u32]);
+                pool[6..32].fill(0);
+                (pool[21], pool[22]) = (epoch, records as u32);
+            }
+            // Its row: the source's place in bytes, the rest in words.
+            rows[6 * f] = a[0] as u32;
+            for k in 1..6 {
+                rows[6 * f + k] = (a[k] / 4) as u32;
+            }
+            out.push(Lex { pool: pb.clone(), src: src.clone(), starts: starts.clone(), types: types.clone(), tokens: tokens.clone(), meet: meet.clone(), at: a, n, chunks, records });
+        }
+        Lexes { files: out, table }
+    }
+
+    /// Phase `phase`: tier 1's two (`json_t1_lex`), each one launch of every file (a thread a chunk, the grid the
+    /// widest file's chunks by the files); then the token pass of each file, a thread a typed record (at most the
+    /// room's), 64 a group.
+    fn launch(&self, q: &mut crate::device::ComputeQueue, p1: &crate::kernels::Program, p2: &crate::kernels::Program, phase: u32) {
+        if phase < 2 {
+            let l = &self.files[0];
+            let widest = self.files.iter().map(|f| f.chunks).max().unwrap_or(1);
+            launch(q, p1.function("json_t1_lex").unwrap())
+                .value("args", &T1LArgs { n: l.n as u32, phase })
+                .buffer("src", &l.src)
+                .buffer("pool", &l.pool)
+                .buffer("starts", &l.starts)
+                .buffer("types", &l.types)
+                .buffer("tokens", &l.tokens)
+                .buffer("meet", &l.meet)
+                .buffer("files", &self.table)
+                .run(&[widest.div_ceil(64) as u64, self.files.len() as u64], &[64, 1])
+                .unwrap();
+            return;
+        }
+        for l in &self.files {
+            let args = T2Args { n: l.records.next_multiple_of(64) as u32, count: l.records as u32 };
+            launch(q, p2.function("json_t2_tokens").unwrap())
+                .value("args", &args)
+                .buffer_at("src", &l.src, l.at[0])
+                .buffer_at("starts", &l.starts, l.at[2])
+                .buffer_at("list", &l.types, l.at[3])
+                .buffer_at("lexed", &l.pool, l.at[1])
+                .buffer_at("tokens", &l.tokens, l.at[4])
+                .run(&[l.records.div_ceil(64) as u64], &[64])
+                .unwrap();
+        }
     }
 }
 
@@ -901,7 +965,7 @@ impl Ph {
             // The sort's tiles: at most the program's 1,024 (`UKL_T2_SORT_TILES`), of 256 threads.
             launch(q, p.function("json_t2_sort").unwrap())
                 .value("args", &args)
-                .buffer("lexed", &lex.pool)
+                .buffer_at("lexed", &lex.pool, lex.at[1])
                 .buffer("pool", &self.pb)
                 .buffer("arrays", &self.ab)
                 .run(&[(groups() as u64).min(1024)], &[256])
@@ -909,9 +973,9 @@ impl Ph {
         } else if Ph::GROUP.contains(&phase) {
             launch(q, p.function("json_t2_zphases").unwrap())
                 .value("args", &args)
-                .buffer("src", &lex.src)
-                .buffer("starts", &lex.starts)
-                .buffer("lexed", &lex.pool)
+                .buffer_at("src", &lex.src, lex.at[0])
+                .buffer_at("starts", &lex.starts, lex.at[2])
+                .buffer_at("lexed", &lex.pool, lex.at[1])
                 .buffer("pool", &self.pb)
                 .buffer("meet", &self.meet)
                 .buffer("arrays", &self.ab)
@@ -922,13 +986,13 @@ impl Ph {
         } else {
             launch(q, p.function("json_t2_phases").unwrap())
                 .value("args", &args)
-                .buffer("src", &lex.src)
-                .buffer("starts", &lex.starts)
-                .buffer("lexed", &lex.pool)
+                .buffer_at("src", &lex.src, lex.at[0])
+                .buffer_at("starts", &lex.starts, lex.at[2])
+                .buffer_at("lexed", &lex.pool, lex.at[1])
                 .buffer("pool", &self.pb)
                 .buffer("meet", &self.meet)
                 .buffer("arrays", &self.ab)
-                .buffer("toks", &lex.tokens)
+                .buffer_at("toks", &lex.tokens, lex.at[4])
                 .buffer("rets", &self.rb)
                 .buffer("t", &self.tb)
                 .buffer("f2", &self.fb)

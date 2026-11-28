@@ -534,8 +534,11 @@ should carry the counts too, so tier 1 is two launches.
 - **Time** (M1 Max, the 2 MB file, load averages 18–22): tier 1 and the token pass 1.02 ms of GPU in three launches,
   against 1.58 ms in four (load 5–14).
 
-Open: one launch for a batch's files (a grid of the widest file's chunks by the files), where each file now launches
-its own.
+- **A batch is one launch a phase** (the user, 2026-11-28: "we should be launching a grid of widest file x num
+  files"): the grid is the widest file's chunks by the files. The files' parts share the batch's buffers, each at its
+  place, and the kernel finds file `f`'s from its row of a table (`files`: its source, pool, records, types, tokens,
+  arrivals). A file alone is a batch of one; a thread past its file's chunks does nothing. The token pass and tier 2
+  bind each file's parts at their places (`buffer_at`), a launch a file still.
 
 ## Tests
 

@@ -1402,10 +1402,11 @@ typedef struct {p}LArgs {{
 }} {p}LArgs;
 UKL_REFLECT_STRUCT({p}LArgs, n, phase)
 
-// Tier 1 from the bytes (`<ukl/lex_run.h>`), its phase `args.phase`: a thread a chunk, the grid the chunks. The pool's
-// header is the host's layout and what the phases say (the records, the refusal, the room they need past their room);
-// `starts` takes the records and their three words after, `types` each type's records' numbers, `tokens` each
-// record's token none; `meet` the tree's arrivals.
+// Tier 1 from the bytes (`<ukl/lex_run.h>`) of a batch's files, its phase `args.phase`: a thread a chunk, the grid
+// the widest file's chunks by the files. File `f`'s row of `files` is where its parts lie in the buffers: its source
+// (bytes), then its pool, records, types, tokens and arrivals (words). Its pool's header is the host's layout and what
+// the phases say (the records, the refusal, the room they need past their room); its records take their three words
+// after, its types each type's records' numbers, its tokens each record's token none; its arrivals the tree's.
 DEFINE_KERNEL2(tier1, {p}lex,
                ARGS,     {p}LArgs, args,   ,
                ROBUFFER, uint8_t,  src,    "[n + 64]",
@@ -1414,15 +1415,18 @@ DEFINE_KERNEL2(tier1, {p}lex,
                RWBUFFER, uint32_t, types,  "[room]",
                RWBUFFER, uint32_t, tokens, "[room * 5]",
                RWBUFFER, uint32_t, meet,   "[tn]",
-               GID0,     uint32_t, gid,    )
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, gid,    ,
+               GID1,     uint32_t, file,   )
 {{
+    UKL_GLOBAL const uint32_t* at = files + 6u * file;
     UklLex r;
-    r.src = src;
-    r.m = (UklLexPool)pool;
-    r.starts = starts;
-    r.types = types;
-    r.tokens = tokens;
-    r.meet = meet;
+    r.src = src + at[0];
+    r.m = (UklLexPool)(pool + at[1]);
+    r.starts = starts + at[2];
+    r.types = types + at[3];
+    r.tokens = tokens + at[4];
+    r.meet = meet + at[5];
     r.phase = args.phase;
     ukl_lex_thread(&r, gid);
 }}
