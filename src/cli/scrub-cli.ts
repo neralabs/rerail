@@ -44,7 +44,7 @@ interface DatabaseReport {
   audits: { scrubbed: number; read: number };
   auditPages: { scrubbed: number; read: number };
   /** Each audit or result page whose stored findings list is no JSON array of objects, with the list and why. */
-  unreadAudits: string[];
+  unreadAudits: UnreadAudit[];
   errors: number;
   /** False when another connection's read kept the WAL from being emptied (`eraseFreedPages`). */
   erased: boolean;
@@ -138,10 +138,23 @@ function scrubbedFindings(row: AuditRow): ScrubbedFindings {
   return { violations: violations.text, failures: failures.text, unread };
 }
 
-/** The line that names `row`'s findings list whose text holds no list, and what `rerail scrub` did with it. */
-function unreadLine(row: AuditRow, { list, why, left }: ScrubbedFindings["unread"][number]): string {
-  const done = left ? "left as they are, since Rerail's violation history reads each text written there, so a secret in them stays" : "scrubbed as text";
-  return `the stored ${list} of ${auditPlace(row)} are no JSON array of objects (${why}), which only a damaged file or a hand edit leaves; ${done}`;
+/**
+ * A findings list whose text holds no list: the line that names it and what `rerail scrub` did with it, and, where it
+ * left the list, the audit whose deletion finishes the scrub (`auditDeletion`).
+ */
+interface UnreadAudit {
+  readonly line: string;
+  readonly leftAudit?: string;
+}
+
+/** `row`'s findings list whose text holds no list, as `printUnreadAudits` names it. */
+function unreadAudit(row: AuditRow, { list, why, left }: ScrubbedFindings["unread"][number]): UnreadAudit {
+  const line = `the stored ${list} of ${auditPlace(row)} are no JSON array of objects (${why}), which only a damaged file or a hand edit leaves`;
+  if (!left) return { line: `${line}; scrubbed as text` };
+  return {
+    line: `${line}; left as they are, since Rerail's violation history reads every text written there as JSON, so a secret in them stays until that audit is deleted`,
+    leftAudit: row.auditId,
+  };
 }
 
 /**
@@ -231,10 +244,10 @@ type AuditRow = { auditId: string; pageIndex?: number; violations: string; failu
  * arrays it serialized or such a text with its secrets replaced.
  */
 function scrubAudits(database: RerailDatabase): Pick<DatabaseReport, "audits" | "auditPages" | "unreadAudits"> {
-  const unreadAudits: string[] = [];
+  const unreadAudits: UnreadAudit[] = [];
   const findings = (row: AuditRow): unknown[] | undefined => {
     const scrubbed = scrubbedFindings(row);
-    unreadAudits.push(...scrubbed.unread.map(unread => unreadLine(row, unread)));
+    unreadAudits.push(...scrubbed.unread.map(unread => unreadAudit(row, unread)));
     const changed = scrubbed.violations !== row.violations || scrubbed.failures !== row.failures;
     return changed ? [scrubbed.violations, scrubbed.failures] : undefined;
   };
@@ -626,6 +639,27 @@ function plural(count: number, noun: string): string {
   return `${count} ${count === 1 ? noun : `${noun}s`}`;
 }
 
+/**
+ * Prints the line of each findings list in `unread`, with the delete that finishes the scrub where it left one; false
+ * when it left one, since a secret in it stays.
+ */
+function printUnreadAudits(path: string, unread: readonly UnreadAudit[]): boolean {
+  for (const { line, leftAudit } of unread) {
+    process.stdout.write(`In ${path}, ${line}${leftAudit === undefined ? "" : `: ${auditDeletion(path, leftAudit)}`}.\n`);
+  }
+  return unread.every(({ leftAudit }) => leftAudit === undefined);
+}
+
+/**
+ * The delete, with SQLite's own shell, of the audit `auditId` from the database at `path`, and of its result pages with
+ * it (they cascade only where foreign keys are on). The history's delete triggers read no findings text, so a damaged
+ * one does not refuse it.
+ */
+function auditDeletion(path: string, auditId: string): string {
+  const id = auditId.replaceAll("'", "''");
+  return `delete it with sqlite3 "${path}" "PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = '${id}'", then run rerail scrub again`;
+}
+
 /** Prints what `scrubDatabase` did to the file at `path`; false when some of it is left for another run. */
 function printDatabaseReport(path: string, report: DatabaseReport): boolean {
   process.stdout.write(
@@ -634,7 +668,7 @@ function printDatabaseReport(path: string, report: DatabaseReport): boolean {
     + `${report.auditPages.scrubbed} of ${plural(report.auditPages.read, "audit result page")}, `
     + `${plural(report.errors, "error message")}.\n`,
   );
-  for (const unread of report.unreadAudits) process.stdout.write(`In ${path}, ${unread}.\n`);
+  const scrubbedAll = printUnreadAudits(path, report.unreadAudits);
   if (report.eraseFailure !== undefined) {
     process.stdout.write(
       `Could not rewrite ${path} to erase the replaced text (${report.eraseFailure}). The rows are redacted, but their `
@@ -647,7 +681,7 @@ function printDatabaseReport(path: string, report: DatabaseReport): boolean {
     process.stdout.write(`Another Rerail process was reading ${path}, so the replaced text may remain in ${path}-wal until it stops; run rerail scrub again then.\n`);
     return false;
   }
-  return true;
+  return scrubbedAll;
 }
 
 /** Scrubs the database at `path` as `scrubDatabase` does, then prints the report; false when something is left. */
@@ -693,7 +727,8 @@ function scrubRecordingDatabase(path: string): { complete: boolean; recorded: Re
  * and `daemon.log`. A running daemon and running sessions carry on: no line a session or the daemon appends to a
  * ledger or `daemon.log` while it runs is lost or written over (`rewriteAppendedFile`), and a hook never loses a steer
  * it holds (`scrubPending`). A step that fails is reported and the others still run; the exit code is 1 when anything
- * was left for another run. Running it again changes nothing.
+ * was left for another run, or an audit's findings it cannot rewrite (`printUnreadAudits`). Running it again changes
+ * nothing.
  */
 export async function runScrubCommand(args: readonly string[], usage: () => string): Promise<number> {
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown scrub option: ${argument}\n\n${usage()}`);

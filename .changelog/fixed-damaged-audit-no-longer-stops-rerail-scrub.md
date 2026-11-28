@@ -1,1 +1,1 @@
-`rerail scrub` now scrubs the audits around one whose stored findings are damaged, names that audit, and erases the replaced text.
+`rerail scrub` now scrubs the audits around one whose stored findings are damaged, scrubs a damaged list as text, and erases the replaced text. An audit's damaged violations list cannot be rewritten: the command names that audit and the delete that removes it, and exits 1 until it is deleted.
