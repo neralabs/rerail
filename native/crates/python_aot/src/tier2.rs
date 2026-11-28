@@ -3659,7 +3659,7 @@ impl<L: Layout> P<'_, L> {
 
     #[inline]
     fn h_m_stmt(&self) -> bool {
-        (!self.next_m_stmt_0_0_0(self.i, self.n) && ((self.pat_m_stmt_0_0(self.i, self.n))))
+        (!self.nx_0(self.i, self.n) && ((self.pat_m_stmt_0_0(self.i, self.n))))
     }
 
     /// Mark `m_stmt` taken: it and the marks before it passed at this token.
@@ -3834,15 +3834,15 @@ impl<L: Layout> P<'_, L> {
     }
 
     #[allow(unused_variables)]
-    fn next_m_stmt_0_0_0(&self, j: usize, prev: usize) -> bool {
+    fn nx_1(&self, j: usize, prev: usize) -> bool {
         let _ = prev;
-        self.word_at(j) == w::MATCH_84 && self.next_m_stmt_0_0_1(j + 1, j)
+        (self.word_at(j) == w::COLON_41 && true)
     }
 
     #[allow(unused_variables)]
-    fn next_m_stmt_0_0_1(&self, j: usize, prev: usize) -> bool {
+    fn nx_0(&self, j: usize, prev: usize) -> bool {
         let _ = prev;
-        self.word_at(j) == w::COLON_41 && true
+        (self.word_at(j) == w::MATCH_84 && self.nx_1(j + 1, j))
     }
 
     /// Past the token, to the next grammar token's record.

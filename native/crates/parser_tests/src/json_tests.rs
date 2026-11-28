@@ -1233,14 +1233,20 @@ fn json_rust() -> (String, String) {
 #[test]
 fn json_rust_is_current() {
     let (tier1, tier2) = json_rust();
-    for (file, rust) in [("tier1.rs", tier1), ("tier2.rs", tier2)] {
+    // Tier 1's passes as UKL, printed from its Rust (decision 0726).
+    let tier1_ukl = rerail_bitlex::bitlex_lex_rust::ukl::tier1(&tier1, "json_t1_").unwrap_or_else(|e| panic!("{e}"));
+    let tier2_ukl = rerail_bitlex::bitlex_lex_rust::ukl::tier2(&tier2, "json_t2_").unwrap_or_else(|e| panic!("{e}"));
+    for (file, rust) in [("tier1.rs", tier1), ("tier2.rs", tier2), ("tier1.uglykl", tier1_ukl), ("tier2.uglykl", tier2_ukl)] {
         let path = format!("{}/../json_aot/src/{file}", env!("CARGO_MANIFEST_DIR"));
         if std::env::var_os("RERAIL_BLESS").is_some() {
             std::fs::write(&path, &rust).expect("writes");
         }
         assert!(std::fs::read_to_string(&path).is_ok_and(|have| have == rust), "json_aot's {file} is not the compiler's: RERAIL_BLESS=1");
     }
-    let tier2 = json_rust().1;
+    let whole = json_rust().1;
+    assert!(whole.contains("pub unsafe fn run_range<D: Out>("), "tier 2 has its chunked form");
+    // The serial walk's text: before its chunked form (decision 0726), which walks the same loop from any place.
+    let tier2 = whole.split("\n// Parsing from the middle").next().expect("the tier").to_owned();
     // An empty object or array one leaf, at its call (decision 0553): at every call of each, a value's arm.
     for (opener, kind) in [("0x7b", "object"), ("0x5b", "array")] {
         // A call's arm: the depth's test, or first the root's closer's.
