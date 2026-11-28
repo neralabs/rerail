@@ -978,6 +978,14 @@ them.
    `texts_table` reads). Python's tier 1: 115.6 KB (120.5); Kotlin's 115.3 (116.7); rr's and JSON's as they were.
    The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
 
+83. **A string's flags are its prefix's letters, as the lean lexer's `string` reads its prefix** (the same message).
+   A reader with a prefix (`prefix pfx max 2 after word`, Python's) read each flag as its mask at the quote
+   (`raw_q`, …), which in the form that reads its blocks' bytes is the prefix's every shape tested at the quote's
+   bytes: one line of 7.2 KB. Now its flags are its letters, the token's bytes before its quote, each its class's
+   flag: `src[s..q].iter().fold(0u8, |f, &c| f | u8::from(matches!(c, b'r' | b'R')) | …)`. A reader with no prefix
+   reads its masks as before. Python's tier 1: 108.9 KB (115.6); Kotlin's, rr's and JSON's as they were. The
+   kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

@@ -361,7 +361,15 @@ impl Gen<'_> {
             let _ = write!(h, "{{\n                more = 0;\n                // Its quote: the first after its prefix's letters; its flags by its prefix (at its quote); a triple's.\n                let Some(q) = first_bit(&{qs}[..made], s) else {{\n                    if made < nw {{\n                        {PAUSE}\n                    }}\n                    refused = true;\n                    break 'tokens;\n                }};\n");
             h.push_str(&pause_at("q + 2"));
             let qi = if q_each.len() == 1 { "0u8".to_owned() } else { q_each.iter().enumerate().skip(1).fold("0u8".to_owned(), |acc, (i, m)| format!("if bit(&{m}, q) {{ {i}u8 }} else {{ {acc} }}")) };
-            let flags: Vec<String> = flag_masks.iter().enumerate().map(|(i, m)| format!("u8::from(bit(&{m}, q)) << {i}")).chain(std::iter::once(format!("u8::from({}) << 7", q3_each.iter().map(|m| format!("bit(&{m}, q)")).collect::<Vec<_>>().join(" || ")))).collect();
+            // With a prefix, its flags from its letters (the token's bytes before its quote), as the lean lexer's `string`
+            // reads its prefix; else each flag's mask at the quote.
+            let classes = super::bytes::Bytes::new(x.stmts, std::collections::HashMap::new(), std::collections::HashMap::new());
+            let by_letter: Option<Vec<String>> = rd.prefix.as_ref().and_then(|_| rd.flags.iter().enumerate().map(|(i, (_, c))| classes.class_test(c, "c").map(|t| if i == 0 { format!("u8::from({t})") } else { format!("u8::from({t}) << {i}") })).collect());
+            let triple = format!("u8::from({}) << 7", q3_each.iter().map(|m| format!("bit(&{m}, q)")).collect::<Vec<_>>().join(" || "));
+            let flags: Vec<String> = match by_letter {
+                Some(ls) => vec![format!("src[s..q].iter().fold(0u8, |f, &c| f | {})", ls.join(" | ")), triple],
+                None => flag_masks.iter().enumerate().map(|(i, m)| format!("u8::from(bit(&{m}, q)) << {i}")).chain(std::iter::once(triple)).collect(),
+            };
             let _ = write!(h, "                let qi = {qi};\n                let fl = {};\n                let seg = q;\n                let o = if fl & {TRIPLE} != 0 {{ q + 2 }} else {{ q }};\n                let o1 = o + 1;\n", flags.join(" | "));
             h.push_str(&at_place(RefuseAt::Open, "q", None));
             if !head_k[6].is_empty() {

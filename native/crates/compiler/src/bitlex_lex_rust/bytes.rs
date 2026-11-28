@@ -1045,6 +1045,11 @@ impl<'a> Bytes<'a> {
         self.at_raw(e, at, depth)
     }
 
+    /// Class `name`'s test of byte `b` (a `matches!` of its ranges), or `None` where `name` is no class.
+    pub(super) fn class_test(&self, name: &str, b: &str) -> Option<String> {
+        self.classes.get(name).map(|rs| pattern_test(b, rs))
+    }
+
     /// `e` at byte `at` where it is a set of two texts or more (`texts_of`): for each length, the bytes from `at` one of
     /// that length's texts.
     fn texts_at(&self, e: &Expr, at: &str) -> Option<String> {
