@@ -4335,7 +4335,7 @@ impl<'a> G<'a> {
         if !helpers.is_empty() {
             let _ = write!(out, "\n#[allow(clippy::all, dead_code)]\nimpl<L: Layout> P<'_, L> {{\n{}}}\n", helpers.trim_end_matches('\n').to_owned() + "\n");
         }
-        Self::condition_helpers(out)
+        Self::condition_helpers(empty_arms(out))
     }
 
     /// Tests their arms ask at two places or more as predicates of their own, as the lean parser's
@@ -4373,8 +4373,18 @@ impl<'a> G<'a> {
                 calls.push(call);
             }
             let one = calls.first().cloned().flatten().filter(|f| calls.iter().all(|x| x.as_deref() == Some(f.as_str())));
+            // A test of marks alone (`self.m_X()`, with their gates): `at_X_or_Y`, as the lean parser's `ended`.
+            let mark = |d: &str| -> Option<String> {
+                let d = d.strip_prefix("self.asks >> ").map_or(Some(d), |r| r.split_once(" & 1 != 0 && ").map(|x| x.1))?;
+                let d = d.strip_prefix("!self.marked && ").unwrap_or(d);
+                let m = d.strip_prefix("self.m_")?.strip_suffix("()")?;
+                m.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_').then(|| m.to_owned())
+            };
+            let marks: Vec<String> = disjuncts(body).into_iter().map_while(mark).collect();
+            let of_marks = (1..=2).contains(&marks.len()) && marks.len() == disjuncts(body).len();
             let mut name = match one {
                 Some(f) => format!("starts_{}", f.strip_prefix("r_").unwrap_or(&f)),
+                None if of_marks => format!("at_{}", marks.join("_or_")),
                 None => format!("ahead_{k}"),
             };
             if !names.insert(name.clone()) {
@@ -5894,7 +5904,9 @@ fn reads_local(c: &str) -> bool {
 /// top-level `||` parts, which read the tokens and the marks (`held`), so their order is no answer's. The helpers'
 /// bodies, in order.
 fn shared_tests(lines: &mut [String]) -> Vec<String> {
+    // A helper of one part: 100 bytes or more; of two or more (a level's end, of its marks): 60.
     const LONG: usize = 100;
+    const SET: usize = 60;
     let mut helpers: Vec<String> = Vec::new();
     loop {
         // The sources: the lines, then the helpers (a pseudo-line `if BODY {`).
@@ -5905,7 +5917,7 @@ fn shared_tests(lines: &mut [String]) -> Vec<String> {
         for l in &src {
             for (a, b) in test_slots(l) {
                 let c = &l[a..b];
-                if c.len() < LONG {
+                if c.len() < SET {
                     continue;
                 }
                 let ds: Vec<usize> = disjuncts(c).into_iter().map(|d| {
@@ -5938,7 +5950,7 @@ fn shared_tests(lines: &mut [String]) -> Vec<String> {
             for b in distinct[x..].iter() {
                 let h: Vec<usize> = a.iter().copied().filter(|d| b.contains(d) && !reads_local(text[*d])).collect();
                 let len: usize = h.iter().map(|&d| text[d].len() + 4).sum();
-                if h.is_empty() || len < LONG || !tried.insert(h.clone()) {
+                if h.is_empty() || len < if h.len() > 1 { SET } else { LONG } || !tried.insert(h.clone()) {
                     continue;
                 }
                 let mut all = vec![!0u64; words];
@@ -6003,6 +6015,71 @@ fn shared_tests(lines: &mut [String]) -> Vec<String> {
         }
     }
     helpers
+}
+
+/// The decisions' empty arms, as the lean parser writes none: `if A {} else if B { … }` (B's arm the last) as
+/// `if !A && B { … }`, `if A {} else { … }` as `if !A { … }`, both of A then B as before; a last `else if A {}` gone
+/// where A reads only the tokens and the marks (no pattern, which writes `keep_at`, nor a trial).
+fn empty_arms(out: String) -> String {
+    let mut lines: Vec<String> = out.lines().map(str::to_owned).collect();
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let cond = |l: &str| -> Option<(String, String)> {
+        let t = l.trim_start();
+        let (pre, rest) = if let Some(r) = t.strip_prefix("} else if ") { ("} else ", r) } else { ("", t.strip_prefix("if ")?) };
+        Some((pre.to_owned(), rest.strip_suffix(" {")?.to_owned()))
+    };
+    let pure = |c: &str| !["self.pat_", "self.nx_", "self.ahead_", "self.starts_", "self.reads_", "self.trial", "self.__h"].iter().any(|p| c.contains(p));
+    let paren = |c: &str| if disjuncts(c).len() > 1 { format!("({c})") } else { c.to_owned() };
+    // An empty `else`: nothing.
+    let mut k = 0;
+    while k + 1 < lines.len() {
+        if lines[k].trim() == "} else {" && lines[k + 1].trim() == "}" && indent(&lines[k]) == indent(&lines[k + 1]) {
+            lines.remove(k + 1);
+            lines[k] = format!("{}}}", " ".repeat(indent(&lines[k])));
+        } else {
+            k += 1;
+        }
+    }
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        let at = indent(&lines[i]);
+        let next = lines[i + 1].clone();
+        let Some((pre, a)) = cond(&lines[i]) else {
+            i += 1;
+            continue;
+        };
+        if indent(&next) != at {
+            i += 1;
+            continue;
+        }
+        let lead = " ".repeat(at);
+        let nt = next.trim_start();
+        if nt == "} else {" {
+            lines[i] = format!("{lead}{pre}if {} {{", negated(&a));
+            lines.remove(i + 1);
+            continue;
+        }
+        if let Some(b) = nt.strip_prefix("} else if ").and_then(|r| r.strip_suffix(" {")) {
+            // B's arm the last: its `}` at this indent, no `else` after it.
+            let end = (i + 2..lines.len()).find(|&k| indent(&lines[k]) == at && lines[k].trim_start().starts_with('}'));
+            if end.is_some_and(|k| lines[k].trim() == "}") {
+                lines[i] = format!("{lead}{pre}if {} && {} {{", negated(&a), paren(b));
+                lines.remove(i + 1);
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if nt == "}" && pre == "} else " && pure(&a) {
+            lines[i] = format!("{lead}}}");
+            lines.remove(i + 1);
+            continue;
+        }
+        i += 1;
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    text
 }
 
 /// `!c` as the lean parser writes it: `a != b` for one compare, `!f(…)` for one call, else `!(c)`.

@@ -908,6 +908,16 @@ them.
    Kotlin's tier 1: 130.0 KB (130.4); Python's 157.7 (157.9); rr's and JSON's as they were. The kotlin-parser
    library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
 
+75. **A level's end is one test, `at_semi_or_semi_close`, and a decision has no empty arm, as the lean parser's
+   `if !self.ended() && self.starts_expression()`** (the user, 2026-11-28, of tier 2 "still twice lean's size":
+   "address these"). The test of a level's end marks (`self.asks >> 3 & 1 != 0 && !self.marked && self.m_semi() ||
+   !self.marked && self.m_semi_close()`) was written 41 times, under the shared tests' 100 bytes: a set of two parts
+   or more is shared from 60 bytes, and one of marks alone (one or two) is named by them (`at_X_or_Y`, Python's
+   `at_newline_or_dedent`). `if A {} else if B { … }` (B's arm the last) is `if !A && B { … }`, `if A {} else { … }`
+   is `if !A { … }` (both test A, then B, as before), an empty `else` and a last `else if A {}` of tokens and marks
+   alone are none (`empty_arms`). Kotlin's tier 2: 252.9 KB (256.7); Python's 123.2 (124.1); rr's as it was. The
+   kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
