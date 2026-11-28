@@ -1468,6 +1468,20 @@ impl Index {
         Index { cols, runs: Vec::new(), rent: AtomicU64::new(0), printed: false }
     }
 
+    /// The order on every column (`0..k`, `k` of two or more, so tagged) of rows that lie strictly sorted on columns
+    /// 0, 1, … in turn (a kept entry's canonical order, `packed::prepare_rows`), from `ranges`: each value of column 0
+    /// with the range of rows that hold it (`(tag(v), v, lo, hi)`, in row order). Those rows are in the order on the
+    /// rest already, so only the ranges are sorted, by their value's tag and then the value, not the rows (`Rel::based`
+    /// sorted every kept recursive relation's rows in each process).
+    pub(super) fn of_lex(home: Option<&Home>, k: usize, mut ranges: Vec<(u16, i64, u32, u32)>) -> Index {
+        debug_assert!(k >= 2, "an order on {k} columns is not tagged");
+        ranges.sort_unstable_by_key(|&(t, v, _, _)| (t, v));
+        let ids = crate::code_rule_dsl::facts::rows::collect_in(home, ranges.iter().flat_map(|&(_, _, a, b)| a..b));
+        let tags = crate::code_rule_dsl::facts::rows::collect_in(home, ranges.iter().flat_map(|&(t, _, a, b)| (a..b).map(move |_| t)));
+        let run = Run { ids: Ids::List(ids), fences: crate::code_rule_dsl::facts::rows::vector_in(None, 0), tags, prints: crate::code_rule_dsl::facts::rows::vector_in(None, 0) };
+        Index { cols: (0..k).collect(), runs: vec![(Arc::new(run), 0)], rent: AtomicU64::new(0), printed: false }
+    }
+
     /// Its runs as one run, merged where they are several (decision 0478 step 5b: a frozen relation's order is one
     /// sorted order in its block), with its columns and whether it is printed; `None` with no runs.
     pub(super) fn into_one<D: RowData + ?Sized>(mut self, data: &D, k: usize) -> Option<(Vector<usize>, bool, Run)> {
@@ -1873,6 +1887,47 @@ mod index_spike;
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// Rows that lie strictly sorted on every column in turn (a kept entry's canonical order) give `Index::of_lex`,
+    /// made from column 0's ranges alone, the order on every column a sort of the rows gives: the same ids in the same
+    /// order, with the same tags. Column 0 holds node-like ids (a document in the high bits), a negative value, and
+    /// values many rows share.
+    #[test]
+    fn an_order_made_from_column_zeros_ranges_is_the_sorted_order() {
+        let k = 3;
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut rows: Vec<[i64; 3]> = (0..5000).map(|_| {
+            let r = next();
+            let lead = if r % 97 == 0 { -5 } else { ((r >> 8) % 40) as i64 * (1 << 32) + ((r >> 20) % 30) as i64 };
+            [lead, ((r >> 32) % 7) as i64, ((r >> 40) % 50) as i64]
+        }).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let data: Vec<i64> = rows.iter().flatten().copied().collect();
+        let n = rows.len() as u32;
+        let mut ranges: Vec<(u16, i64, u32, u32)> = Vec::new();
+        for (id, r) in rows.iter().enumerate() {
+            match ranges.last_mut() {
+                Some(g) if g.1 == r[0] => g.3 = id as u32 + 1,
+                _ => ranges.push((tag(r[0]), r[0], id as u32, id as u32 + 1)),
+            }
+        }
+        let lex = Index::of_lex(None, k, ranges);
+        let mut sorted = Index::new((0..k).collect());
+        sorted.add_run(&data[..], k, 0, n as usize, 0);
+        let (a, b) = (&lex.runs[0].0, &sorted.runs[0].0);
+        assert_eq!(a.ids.iter().collect::<Vec<_>>(), b.ids.iter().collect::<Vec<_>>(), "the ids in the sorted order");
+        assert_eq!(&a.tags[..], &b.tags[..], "the leading values' tags");
+        for r in rows.iter().step_by(13) {
+            assert!(super::super::find_row(std::slice::from_ref(&lex), &data[..], k, r, |_| false).is_some(), "{r:?} found by its order");
+        }
+    }
 
     /// Inside a build other jobs may wait for (`inline`, a lazy order's), sorts and merges stay on the thread, nested
     /// builds too, and leave it as they found it, a panic included; outside, a large one goes on the pool. The sort's

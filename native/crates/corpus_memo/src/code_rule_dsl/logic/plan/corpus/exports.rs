@@ -87,8 +87,7 @@ impl Held {
         }
         let id = self.len() as u32;
         self.rows.extend_from_slice(row);
-        let rows = &self.rows;
-        self.set.insert_unique(h, id, |&i| Held::hash((0..width).map(|c| rows.get(i, c))));
+        self.set.insert_unique(h, id);
         true
     }
 
@@ -105,7 +104,7 @@ impl Held {
             self.kill(id);
             return false;
         }
-        self.set.insert_unique(h, id, |&i| Held::hash((0..width).map(|c| rows.get(i, c))));
+        self.set.insert_unique(h, id);
         true
     }
 
@@ -114,8 +113,7 @@ impl Held {
         for [lo, hi] in std::mem::take(&mut self.unset) {
             for id in lo..hi {
                 let h = self.row_hash(id);
-                let (rows, width) = (&self.rows, self.width());
-                self.set.insert_unique(h, id, |&i| Held::hash((0..width).map(|c| rows.get(i, c))));
+                self.set.insert_unique(h, id);
             }
         }
         self.unset_docs.clear();

@@ -150,18 +150,12 @@ impl Entry {
         if types.len() != k || !readable(self, atoms) {
             return None;
         }
-        let Some(levels) = rows.levels() else {
+        if rows.levels().is_none() {
             return Some(InRel::over_source(Arc::new(KeptSource::new(Arc::clone(&self.bound), vec![self.rows()])), types));
-        };
-        // copy: load: the rows and their levels into the run's relation, which maintains a recursive stratum by them.
-        let n = rows.len();
-        let mut flat = Vector::with_capacity(n * k);
-        for i in 0..n {
-            flat.extend((0..k).map(|c| rows.get(i, c)));
         }
-        let mut level = Vector::with_capacity(n);
-        levels.for_each(|v| level.push(v as u32));
-        InRel::from_flat_levels(flat, n, types, level)
+        // copy: load: the rows and their levels into the run's relation, which maintains a recursive stratum by them
+        // (`InRel::kept_leveled`: one pass over the columns where they lie).
+        InRel::kept_leveled(rows, types)
     }
     /// Its rows, `each` called with a batch of them at a time (row-major), read where they lie: for the small
     /// entries a run reads values of (an input's documents, statistics' words), and for readers that take rows.

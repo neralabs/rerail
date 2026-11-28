@@ -612,6 +612,20 @@ impl Lat {
 }
 
 /// The id of a live row equal to `row` in the relation of `orders` (its first holds every column), not `skip`.
+/// Each column's sketch (`Sketch`) of rows `0..n` of `rows` (`k` columns), its live rows counted.
+fn sketches_of(rows: &Rows, k: usize, n: usize, dead: &[u64]) -> Vec<Sketch> {
+    let mut sketches = vec![Sketch::default(); k];
+    for id in (0..n as u32).filter(|&id| !is_dead(dead, id)) {
+        for (c, sk) in sketches.iter_mut().enumerate() {
+            sk.add(rows.value(id, k, c));
+        }
+    }
+    for (c, sk) in sketches.iter_mut().enumerate() {
+        sk.grow(|| (0..n as u32).map(|id| rows.value(id, k, c)));
+    }
+    sketches
+}
+
 fn find_row<D: RowData + ?Sized>(orders: &[Index], data: &D, k: usize, row: &[i64], skip: impl Fn(u32) -> bool) -> Option<u32> {
     let o = orders.first()?;
     let mut key = [0i64; MAX_KEY];
@@ -808,16 +822,7 @@ impl Rel {
         let made: Option<(Index, Vec<Sketch>)> = (!held).then(|| {
             let mut ix = Index::new((0..k).collect());
             ix.add_run_in(&old.rows, k, 0, old.n, 0, &old.sorted.within(&ix.cols, k, 0, old.n as u32));
-            let mut sketches = vec![Sketch::default(); k];
-            for id in (0..old.n as u32).filter(|&id| !is_dead(&old.dead, id)) {
-                for (c, sk) in sketches.iter_mut().enumerate() {
-                    sk.add(old.rows.value(id, k, c));
-                }
-            }
-            for (c, sk) in sketches.iter_mut().enumerate() {
-                sk.grow(|| (0..old.n as u32).map(|id| old.rows.value(id, k, c)));
-            }
-            (ix, sketches)
+            (ix, sketches_of(&old.rows, k, old.n, &old.dead))
         });
         let orders: Vec<Index> = match &made { Some((ix, _)) => vec![ix.clone()], None => old.chains.iter().zip(&whole).filter(|(_, w)| **w).map(|(o, _)| o.clone()).collect() };
         let data = &old.rows;
@@ -5677,15 +5682,76 @@ impl InRel {
         let k = types.len();
         Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, rows, n), view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
-    /// `from_flat`'s relation with each row's level (decision 0090), as a frame of its levels gives them: `None` when
-    /// they are not one per row.
-    pub fn from_flat_levels(rows: Vector<i64>, n: usize, types: Vec<u8>, level: Vector<u32>) -> Option<Arc<InRel>> {
-        if level.len() != n {
+    /// A kept recursive relation (`packed`, an entry that keeps its rows' levels) read in for a run that maintains it
+    /// (`Rel::based`), its types the engine's `types`: `None` when it keeps no levels or is not of `types`' width.
+    ///
+    /// copy: load: the rows and their levels into the run's relation, which maintains a recursive stratum by them.
+    /// One pass over its columns decoded where they lie, a chunk of rows at a time (`ColDec::fill`): each chunk's rows
+    /// written once into the relation's part, raw (`freeze_raw`). When its rows lie strictly sorted on every column in
+    /// turn (packed with its first columns as its order key, `KeptW::put_rows`), the same pass counts its columns'
+    /// sketches and finds column 0's ranges, its dedup order is made from them (`Index::of_lex`), and `based` starts
+    /// from both. Before, its values were each found through their column's parts (`Packed::get`), gathered, written,
+    /// sealed in new encodings (`Rows::frozen`), then read back one by one to be sorted and counted.
+    pub fn kept_leveled(packed: &rerail_blocks::packed::Packed, types: Vec<u8>) -> Option<Arc<InRel>> {
+        use rerail_blocks::packed::FILL;
+        let (k, n) = (types.len(), packed.len());
+        let levels = packed.levels()?;
+        if packed.arity as usize != k {
             return None;
         }
-        let mut rel = Arc::into_inner(Self::from_flat(rows, n, types)).expect("a new relation");
+        let key = &packed.okey[..packed.nokey as usize];
+        let lex = !key.is_empty() && key.iter().enumerate().all(|(i, &c)| c as usize == i);
+        let ordered = lex && k >= 2;
+        let cols: Vec<_> = (0..k).map(|c| packed.col(c).dec()).collect();
+        let mut rows = Rows::with_hint(k, n);
+        let mut sketches = vec![Sketch::default(); if ordered { k } else { 0 }];
+        let mut ranges: Vec<(u16, i64, u32, u32)> = Vec::new();
+        // copy: not block data: a chunk of decoded values, written into the relation and never kept.
+        let mut chunk: Vector<i64> = Vector::with_capacity(FILL * k);
+        let mut col = [0i64; FILL];
+        for at in (0..n).step_by(FILL) {
+            let m = (n - at).min(FILL);
+            // SAFETY: plain values, each of the `m * k` written below before anything reads it.
+            unsafe { chunk.set_len(m * k) };
+            for (c, d) in cols.iter().enumerate() {
+                d.fill(at, &mut col[..m]);
+                for (i, &v) in col[..m].iter().enumerate() {
+                    chunk[i * k + c] = v;
+                }
+                if let Some(sk) = sketches.get_mut(c) {
+                    col[..m].iter().for_each(|&v| sk.add(v));
+                }
+                if ordered && c == 0 {
+                    for (i, &v) in col[..m].iter().enumerate() {
+                        let id = (at + i) as u32;
+                        match ranges.last_mut() {
+                            Some(r) if r.1 == v => r.3 = id + 1,
+                            _ => ranges.push((runs::tag(v), v, id, id + 1)),
+                        }
+                    }
+                }
+            }
+            // copy: load: the chunk's rows written once into the relation's part.
+            rows.extend_from_slice(&chunk);
+        }
+        for (sk, d) in sketches.iter_mut().zip(&cols) {
+            sk.grow(|| (0..n).map(|i| d.get(i)));
+        }
+        let mut level = Vector::with_capacity(n);
+        levels.for_each(|v| level.push(v as u32));
+        let mut rel = Arc::into_inner(Self::from_flat(rerail_blocks::vector::Vector::new(), 0, types)).expect("a new relation");
+        rel.rows = rows.freeze_raw(n);
+        rel.n = n;
+        let home = rel.rows.home();
         // Each row's level, written once in its rows' block (decision 0478 R5).
-        rel.level = crate::code_rule_dsl::facts::rows::collect_in(rel.rows.home().as_ref(), level);
+        rel.level = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), level);
+        if lex && n > 0 {
+            rel.sorted = runs::Sorted::whole(n as u32, k, &(0..k).collect::<Vec<_>>());
+        }
+        if ordered && n > 0 {
+            rel.chains = vec![Index::of_lex(home.as_ref(), k, ranges)];
+            rel.sketches = sketches;
+        }
         Some(Arc::new(rel))
     }
     /// Its live rows' levels, in `live_rows`' order: `None` unless every row has one (`has_levels`).

@@ -2334,6 +2334,11 @@ impl Rows {
         Rows { k, ..Rows::default() }
     }
 
+    /// No rows yet, of `k` values each, with room for `n` rows in one part when the first are written.
+    pub fn with_hint(k: usize, n: usize) -> Rows {
+        Rows { k, hint: n, ..Rows::default() }
+    }
+
     /// No rows, of `k` values each, living `life` long.
     pub fn living(k: usize, life: Life) -> Rows {
         Rows { k, life, ..Rows::default() }
@@ -2495,13 +2500,25 @@ impl Rows {
     /// The tail is held as a prefix of its relation, its rows as they are now, and the relation's writer is free at
     /// them for a relation started from these rows to take (`shared`): that one goes on in the same relation, which a
     /// reader binds whole (decision 0384 step 2).
-    pub fn freeze(mut self, n: usize) -> Rows {
+    pub fn freeze(self, n: usize) -> Rows {
+        self.freeze_sealing(n, true)
+    }
+
+    /// `freeze`, its chunks left raw: rows a run reads as it maintains them and lets go at its end (a kept recursive
+    /// relation read in, `InRel::kept_leveled`), which sealing would encode again only to be read value by value.
+    pub fn freeze_raw(self, n: usize) -> Rows {
+        self.freeze_sealing(n, false)
+    }
+
+    fn freeze_sealing(mut self, n: usize, seal: bool) -> Rows {
         self.took = None;
         if let Some(tail) = self.tail.take().filter(|t| t.len() > 0) {
             self.segs.push((self.from, tail.prefix()));
         }
         self.from = n as u32;
-        self.seal_segments();
+        if seal {
+            self.seal_segments();
+        }
         // The last segment's writer, free for a relation started from these rows, at its rows: a prefix of its relation,
         // which a writer goes on past.
         if let Some((first, p)) = self.segs.last() && p.capped() && !p.is_range() && first + p.len() == self.from && p.rel().rows.len() == p.len() {
