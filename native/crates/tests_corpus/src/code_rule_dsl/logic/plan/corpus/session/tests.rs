@@ -156,7 +156,7 @@ fn a_session_keeps_its_cross_part_across_a_file_local_edit() {
     std::fs::write(src.join("b.py"), "from a import helper, other\n\ndef main():\n    assert True\n    helper(1)\n    other(2)\n").unwrap();
     // `at` is the cross-file part; `flagged`, file-local, is the rule edited.
     let program = |kind: &str| format!(
-        "#include \"core.rerail\"\n.decl called(c: node, x: symbol)\ncalled(c, x) :- kind(c, \"call\"), field(c, \"function\", f), text(f, x).\n.decl defined(d: node, x: symbol)\ndefined(d, x) :- kind(d, \"function_definition\"), field(d, \"name\", n), text(n, x).\n.decl call_col(x: symbol, k: number)\ncall_col(x, k) :- called(c, x), node_start_column(c, k).\n.decl def_name(x: symbol)\ndef_name(x) :- defined(_, x).\n.decl at(x: symbol, k: number) cross_file\nat(x, k) :- call_col(x, k), def_name(x).\n.decl flagged(n: node)\nflagged(n) :- kind(n, \"assert_statement\"), !kind(n, \"{kind}\").\n.decl flag_line(l: number)\nflag_line(l) :- flagged(n), node_line_number(n, l).\n.output at, flag_line\n"
+        "#include \"core.rerail\"\n.decl called(c: node, x: symbol)\ncalled(c, x) :- kind(c, \"call\"), field(c, \"function\", f), text(f, x).\n.decl defined(d: node, x: symbol)\ndefined(d, x) :- kind(d, \"function_definition\"), field(d, \"name\", n), text(n, x).\n.decl call_col(d: doc, x: symbol, k: number)\ncall_col(d, x, k) :- called(c, x), node_start_column(c, k), docof(c, d).\n.decl def_name(d: doc, x: symbol)\ndef_name(d, x) :- defined(n, x), docof(n, d).\n.decl at(x: symbol, k: number) cross_file\nat(x, k) :- call_col(_, x, k), def_name(_, x).\n.decl flagged(n: node)\nflagged(n) :- kind(n, \"assert_statement\"), !kind(n, \"{kind}\").\n.decl flag_line(l: number)\nflag_line(l) :- flagged(n), node_line_number(n, l).\n.output at, flag_line\n"
     );
     let program = |kind: &str| crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_version(&program(kind)).unwrap()).unwrap();
     let run = |text: &str| super::super::run(text, &src, None, &out, "program", Binding::Cpu, 1 << 18).unwrap();
@@ -255,16 +255,16 @@ fn recursive_cross_file_stratum() -> Ran {
 .scope include "**/*.py"
 #include "python/names.rerail"
 .decl dep(a: number, b: number) cross_file
-.decl dep_from(a: number, m: symbol)
+.decl dep_from(a: doc, m: symbol)
 dep_from(a, m) :- impmod(i, m), docof(i, a).
-.decl mod_doc(d: number, m: symbol)
+.decl mod_doc(d: doc, m: symbol)
 mod_doc(d, m) :- doc(d, _, m).
 dep(a, b) :- dep_from(a, m), mod_doc(b, m).
-.decl reach(a: number, b: number) no_reach
+.decl reach(a: number, b: number) no_reach cross_file
 reach(a, b) :- dep(a, b).
 reach(a, c) :- reach(a, b), dep(b, c).
 .violation CYC(at: node) code "CYC" "This import closes a cycle of imports."
-.decl closes(ma: symbol, m: symbol)
+.decl closes(ma: symbol, m: symbol) staged
 closes(ma, m) :- dep_from(a, m), mod_doc(a, ma), mod_doc(b, m), reach(b, a).
 CYC(i) :- impmod(i, m), docof(i, a), doc(a, _, ma), closes(ma, m).
 "#,
@@ -326,17 +326,17 @@ fn a_session_passes_on_a_quiet_stratum() {
 .scope include "**/*.py"
 #include "python/names.rerail"
 .decl dep(a: number, b: number) cross_file
-.decl dep_from(a: number, m: symbol)
+.decl dep_from(a: doc, m: symbol)
 dep_from(a, m) :- impmod(i, m), docof(i, a).
-.decl mod_doc(d: number, m: symbol)
+.decl mod_doc(d: doc, m: symbol)
 mod_doc(d, m) :- doc(d, _, m).
 dep(a, b) :- dep_from(a, m), mod_doc(b, m).
-.decl via_h(a: number)
+.decl via_h(a: number) cross_file
 via_h(a) :- dep(a, b), mod_doc(b, "h").
-.decl seen(a: number)
+.decl seen(a: number) cross_file
 seen(a) :- via_h(a).
 .violation IMP(at: node) code "IMP" "An import in a file that imports h."
-.decl seen_mod(ma: symbol)
+.decl seen_mod(ma: symbol) staged
 seen_mod(ma) :- seen(a), mod_doc(a, ma).
 IMP(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), seen_mod(ma).
 "#,
@@ -398,13 +398,13 @@ fn a_session_passes_on_a_stratum_its_changed_kinds_do_not_reach() {
 .scope include "**/*.py"
 .decl wh(n: number)
 wh(n) :- kind(n, "while_statement").
-.decl wh_in(d: number)
+.decl wh_in(d: doc)
 wh_in(d) :- wh(n), node(d, n, _, _, _).
 .decl pair(a: number, b: number) cross_file
 pair(a, b) :- wh_in(a), wh_in(b), a != b.
 .violation W(at: node) code "W" "A while loop in a file, where another file has one too."
-.decl paired(ma: symbol)
-.decl mod_doc(d: number, m: symbol)
+.decl paired(ma: symbol) staged
+.decl mod_doc(d: doc, m: symbol)
 mod_doc(d, m) :- doc(d, _, m).
 paired(ma) :- pair(a, _), mod_doc(a, ma).
 W(n) :- wh(n), node(a, n, _, _, _), doc(a, _, ma), paired(ma).
@@ -543,15 +543,15 @@ fn a_session_keeps_its_part_around_an_inlined_relation() {
 .scope include "**/*.py"
 #include "python/names.rerail"
 .decl dep(a: number, b: number) cross_file
-.decl dep_from(a: number, m: symbol)
+.decl dep_from(a: doc, m: symbol)
 dep_from(a, m) :- impmod(i, m), docof(i, a).
-.decl mod_doc(d: number, m: symbol)
+.decl mod_doc(d: doc, m: symbol)
 mod_doc(d, m) :- doc(d, _, m).
 dep(a, b) :- dep_from(a, m), mod_doc(b, m).
-.decl back(a: number, b: number) inline
+.decl back(a: number, b: number) inline cross_file
 back(a, b) :- dep(b, a).
 .violation BACK(at: node) code "BACK" "This import's module imports this one."
-.decl back_mod(ma: symbol, m: symbol)
+.decl back_mod(ma: symbol, m: symbol) staged
 back_mod(ma, m) :- back(a, b), mod_doc(a, ma), mod_doc(b, m).
 BACK(i) :- impmod(i, m), docof(i, a), doc(a, _, ma), back_mod(ma, m).
 "#,
@@ -605,16 +605,16 @@ fn a_session_inserts_only_rows_new_against_the_survivors() {
 .scope include "**/*.py"
 #include "python/names.rerail"
 .decl dep(a: number, b: number) cross_file
-.decl dep_from(a: number, m: symbol)
+.decl dep_from(a: doc, m: symbol)
 dep_from(a, m) :- impmod(i, m), docof(i, a).
-.decl mod_doc(d: number, m: symbol)
+.decl mod_doc(d: doc, m: symbol)
 mod_doc(d, m) :- doc(d, _, m).
 dep(a, b) :- dep_from(a, m), mod_doc(b, m).
-.decl reach(a: number, b: number) no_reach
+.decl reach(a: number, b: number) no_reach cross_file
 reach(a, b) :- dep(a, b).
 reach(a, c) :- reach(a, b), dep(b, c).
 .violation CYC(at: node) code "CYC" "This import closes a cycle of imports."
-.decl closes(ma: symbol, m: symbol)
+.decl closes(ma: symbol, m: symbol) staged
 closes(ma, m) :- dep_from(a, m), mod_doc(a, ma), mod_doc(b, m), reach(b, a).
 CYC(i) :- impmod(i, m), docof(i, a), doc(a, _, ma), closes(ma, m).
 "#,
@@ -713,7 +713,7 @@ fn wave0_session(tag: &str, rules: &str, files: &[(&str, &str)], edits: &[(&str,
     let (src, out) = (base.join("src"), base.join("out"));
     std::fs::create_dir_all(&src).unwrap();
     let rule = base.join("w0.rerail");
-    let head = ".policy \"test-wave0\" revision 1\n.description \"A maintained stratum's first wave.\"\n.language python\n.mode steer\n.scope include \"**/*.py\"\n#include \"python/names.rerail\"\n.decl dep(a: number, b: number) cross_file\n.decl dep_from(a: number, m: symbol)\ndep_from(a, m) :- impmod(i, m), docof(i, a).\n.decl mod_doc(d: number, m: symbol)\nmod_doc(d, m) :- doc(d, _, m).\ndep(a, b) :- dep_from(a, m), mod_doc(b, m).\n";
+    let head = ".policy \"test-wave0\" revision 1\n.description \"A maintained stratum's first wave.\"\n.language python\n.mode steer\n.scope include \"**/*.py\"\n#include \"python/names.rerail\"\n.decl dep(a: number, b: number) cross_file\n.decl dep_from(a: doc, m: symbol)\ndep_from(a, m) :- impmod(i, m), docof(i, a).\n.decl mod_doc(d: doc, m: symbol)\nmod_doc(d, m) :- doc(d, _, m).\ndep(a, b) :- dep_from(a, m), mod_doc(b, m).\n";
     std::fs::write(&rule, format!("{head}{rules}")).unwrap();
     for (path, text) in files {
         std::fs::write(src.join(path), text).unwrap();
@@ -821,21 +821,21 @@ fn cross_file_aggregate() -> Ran {
 .scope include "**/*.py"
 #include "python/names.rerail"
 .decl dep(a: number, b: number) cross_file
-.decl dep_from(a: number, m: symbol)
+.decl dep_from(a: doc, m: symbol)
 dep_from(a, m) :- impmod(i, m), docof(i, a).
-.decl mod_doc(d: number, m: symbol)
+.decl mod_doc(d: doc, m: symbol)
 mod_doc(d, m) :- doc(d, _, m).
 dep(a, b) :- dep_from(a, m), mod_doc(b, m).
-.decl fan(b: number, n: number)
+.decl fan(b: number, n: number) cross_file
 fan(b, n) :- mod_doc(b, _), n = count : { dep(_, b) }.
-.decl leaf(b: number)
+.decl leaf(b: number) cross_file
 leaf(b) :- mod_doc(b, _), count : { dep(b, _) } = 0.
 .violation HUB(at: node) code "HUB" "An import of a module two or more files import."
-.decl fan_mod(m: symbol, n: number)
+.decl fan_mod(m: symbol, n: number) staged
 fan_mod(m, n) :- fan(b, n), mod_doc(b, m).
 HUB(i) :- impmod(i, m), fan_mod(m, n), n >= 2.
 .violation LEAF(at: node) code "LEAF" "An import of a module that imports nothing."
-.decl leaf_mod(m: symbol)
+.decl leaf_mod(m: symbol) staged
 leaf_mod(m) :- leaf(b), mod_doc(b, m).
 LEAF(i) :- impmod(i, m), leaf_mod(m).
 "#,
@@ -896,13 +896,13 @@ fn a_session_keeps_a_negation_that_still_fails() {
 .scope include "**/*.py"
 #include "python/names.rerail"
 .decl dep(a: number, b: number) cross_file
-.decl dep_from(a: number, m: symbol)
+.decl dep_from(a: doc, m: symbol)
 dep_from(a, m) :- impmod(i, m), docof(i, a).
-.decl mod_doc(d: number, m: symbol)
+.decl mod_doc(d: doc, m: symbol)
 mod_doc(d, m) :- doc(d, _, m).
 dep(a, b) :- dep_from(a, m), mod_doc(b, m).
 .violation LONE(at: node) code "LONE" "An import of no file, in a file that imports none."
-.decl importer(ma: symbol)
+.decl importer(ma: symbol) staged
 importer(ma) :- dep(a, _), mod_doc(a, ma).
 LONE(i) :- impmod(i, m), docof(i, a), doc(a, _, ma), !importer(ma).
 "#,
@@ -957,22 +957,22 @@ fn session_costs() {
 .scope include "**/*.py"
 #include "python/names.rerail"
 .decl dep(a: number, b: number) cross_file
-.decl dep_from(a: number, m: symbol)
+.decl dep_from(a: doc, m: symbol)
 dep_from(a, m) :- impmod(i, m), docof(i, a).
-.decl mod_doc(d: number, m: symbol)
+.decl mod_doc(d: doc, m: symbol)
 mod_doc(d, m) :- doc(d, _, m).
 dep(a, b) :- dep_from(a, m), mod_doc(b, m).
-.decl reach(a: number, b: number)
+.decl reach(a: number, b: number) cross_file
 reach(a, b) :- dep(a, b).
 reach(a, c) :- reach(a, b), dep(b, c).
-.decl fan(b: number, n: number)
+.decl fan(b: number, n: number) cross_file
 fan(b, n) :- mod_doc(b, _), n = count : { dep(_, b) }.
 .violation CYC(at: node) code "CYC" "An import that closes a cycle."
-.decl closes(ma: symbol, m: symbol)
+.decl closes(ma: symbol, m: symbol) staged
 closes(ma, m) :- dep_from(a, m), mod_doc(a, ma), mod_doc(b, m), reach(b, a).
 CYC(i) :- impmod(i, m), docof(i, a), doc(a, _, ma), closes(ma, m).
 .violation HUB(at: node) code "HUB" "An import of a module four or more files import."
-.decl fan_mod(m: symbol, n: number)
+.decl fan_mod(m: symbol, n: number) staged
 fan_mod(m, n) :- fan(b, n), mod_doc(b, m).
 HUB(i) :- impmod(i, m), fan_mod(m, k), k >= 4.
 "#,
@@ -1214,24 +1214,24 @@ fn a_session_derives_nothing_again_that_no_change_reaches() {
 .scope include "**/*.py"
 #include "python/names.rerail"
 .decl dep(a: number, b: number) cross_file
-.decl dep_from(a: number, m: symbol)
+.decl dep_from(a: doc, m: symbol)
 dep_from(a, m) :- impmod(i, m), docof(i, a).
-.decl mod_doc(d: number, m: symbol)
+.decl mod_doc(d: doc, m: symbol)
 mod_doc(d, m) :- doc(d, _, m).
 dep(a, b) :- dep_from(a, m), mod_doc(b, m).
-.decl reach(a: number, b: number) no_reach
+.decl reach(a: number, b: number) no_reach cross_file
 reach(a, b) :- dep(a, b).
 reach(a, c) :- reach(a, b), dep(b, c).
 .violation CYC(at: node) code "CYC" "This import closes a cycle of imports."
-.decl closes(ma: symbol, m: symbol)
+.decl closes(ma: symbol, m: symbol) staged
 closes(ma, m) :- dep_from(a, m), mod_doc(a, ma), mod_doc(b, m), reach(b, a).
 CYC(i) :- impmod(i, m), docof(i, a), doc(a, _, ma), closes(ma, m).
-.decl defines(d: number)
+.decl defines(d: doc)
 defines(d) :- kind(n, "function_definition"), docof(n, d).
 .decl imports_definer(a: number, m: symbol) cross_file   // a imports m, a module that defines a function (decision 0677)
 imports_definer(a, m) :- dep_from(a, m), mod_doc(b, m), defines(b).
 .violation SHADOW(at: node) code "SHADOW" "A module that defines a function imports one that does too."
-.decl shadows(ma: symbol, m: symbol)
+.decl shadows(ma: symbol, m: symbol) staged
 shadows(ma, m) :- imports_definer(a, m), mod_doc(a, ma).
 SHADOW(i) :- impmod(i, m), docof(i, a), doc(a, _, ma), shadows(ma, m), defines(a).
 "#,

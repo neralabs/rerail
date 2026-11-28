@@ -53,10 +53,21 @@ callables require a column that names the file; RR303 guesses a document key fro
 
 ### 3. Checked by rules over the rule files
 
-`packs/rr/rr-document-columns.rerail` finds each break in a `.rerail` file without running it (RR320–RR324), as
-RR301 does for 0727. Tests run it over its own bad examples, every rule file of the repository and every program in
-the tests' sources; each must find nothing once the rewrite is done. The engine's load check is the same rules, and
-it refuses.
+`packs/rr/rr-document-columns.rerail` finds each break of rules 3 and 4 in a `.rerail` file without running it, as
+`rr-cross-part-reads-a-base-relation.rerail` (RR301) does for 0727's base relations:
+
+- RR320: a cross-file relation's rule reads a per-file relation that names no document (no `doc` column).
+- RR321: a cross-file relation declares a place column (`node`, `line`, `match`, `token`, `place`).
+- RR322: a per-file relation's rule reads a cross-file relation that is not `staged`.
+
+A rule is the cross part's when its head is declared `cross_file` and not `staged`. A `staged` relation is made by a
+stage before the program (0709), and its readers read it as an input: its rules that read a cross-file relation are
+the stage's cross part, checked as the cross part's are (RR320, RR301), and its others are a union of each
+document's rows. A file sees the declarations of what it `#include`s and of
+the programs that include it; a scratch tree (`tmp/`, `target/`) is no program. Rule 1 (what binds a `doc`
+variable) is a type check of the lowering, not a rule over the text. Tests run them over their own bad examples,
+every rule file of the repository and every program in the tests' sources; each must find nothing once the rewrite
+is done. The engine's load check is the same rules, and it refuses.
 
 ### 4. What it removes
 

@@ -144,7 +144,7 @@ fn a_program_reading_the_import_closure_has_its_rules() {
         r#"
 #include "core.rerail"
 .decl seen(p: symbol, q: symbol) cross_file
-.decl doc_path(d: number, p: symbol)
+.decl doc_path(d: doc, p: symbol)
 doc_path(d, p) :- doc(d, p, _).
 seen(p, q) :- rr_cx_reach(d, e), d != e, doc_path(d, p), doc_path(e, q).
 .output seen
@@ -339,9 +339,9 @@ fn the_cross_file_part_is_maintained_from_its_frames_in_a_new_process() {
     std::fs::write(
         &rule,
         ".policy \"test-import-cycle\" revision 1\n.description \"An import that closes a cycle of imports.\"\n.language python\n.mode steer\n\
-         .scope include \"**/*.py\"\n#include \"python/names.rerail\"\n.decl dep(a: number, b: number) cross_file\n.decl dep_from(a: number, m: symbol)\ndep_from(a, m) :- impmod(i, m), docof(i, a).\n.decl mod_doc(d: number, m: symbol)\nmod_doc(d, m) :- doc(d, _, m).\ndep(a, b) :- dep_from(a, m), mod_doc(b, m).\n\
-         .decl reach(a: number, b: number) no_reach\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c).\n\
-         .violation CYC(at: node) code \"CYC\" \"This import closes a cycle of imports.\"\n.decl closes(ma: symbol, m: symbol)\ncloses(ma, m) :- dep_from(a, m), mod_doc(a, ma), mod_doc(b, m), reach(b, a).\nCYC(i) :- impmod(i, m), docof(i, a), doc(a, _, ma), closes(ma, m).\n",
+         .scope include \"**/*.py\"\n#include \"python/names.rerail\"\n.decl dep(a: number, b: number) cross_file\n.decl dep_from(a: doc, m: symbol)\ndep_from(a, m) :- impmod(i, m), docof(i, a).\n.decl mod_doc(d: doc, m: symbol)\nmod_doc(d, m) :- doc(d, _, m).\ndep(a, b) :- dep_from(a, m), mod_doc(b, m).\n\
+         .decl reach(a: number, b: number) no_reach cross_file\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c).\n\
+         .violation CYC(at: node) code \"CYC\" \"This import closes a cycle of imports.\"\n.decl closes(ma: symbol, m: symbol) staged\ncloses(ma, m) :- dep_from(a, m), mod_doc(a, ma), mod_doc(b, m), reach(b, a).\nCYC(i) :- impmod(i, m), docof(i, a), doc(a, _, ma), closes(ma, m).\n",
     )
     .unwrap();
     let program = crate::code_rule_dsl::logic::settings::program_text(&rule).unwrap();
@@ -365,44 +365,44 @@ pub(super) const REACH_RULE: &str = r#".policy "test-reach-index" revision 1
 .scope include "**/*.py"
 #include "python/names.rerail"
 .decl dep(a: number, b: number) cross_file
-.decl dep_from(a: number, m: symbol)
+.decl dep_from(a: doc, m: symbol)
 dep_from(a, m) :- impmod(i, m), docof(i, a).
-.decl mod_doc(d: number, m: symbol)
+.decl mod_doc(d: doc, m: symbol)
 mod_doc(d, m) :- doc(d, _, m).
 dep(a, b) :- dep_from(a, m), mod_doc(b, m).
-.decl own(a: number)
+.decl own(a: doc)
 own(a) :- doc(a, _, _).
-.decl reach(a: number, b: number) reach
+.decl reach(a: number, b: number) reach cross_file
 reach(a, a) :- own(a).
 reach(a, c) :- reach(a, b), dep(b, c).
-.decl modof(e: number, q: symbol)
+.decl modof(e: doc, q: symbol)
 modof(e, q) :- doc(e, _, q).
-.decl sees(a: number, q: symbol) reach
+.decl sees(a: number, q: symbol) reach cross_file
 sees(a, q) :- reach(a, e), modof(e, q).
-.decl cyclic(a: number) no_inline
+.decl cyclic(a: number) no_inline cross_file
 cyclic(a) :- reach(a, b), reach(b, a), a != b.
-.decl reachesf(a: number) no_inline
+.decl reachesf(a: number) no_inline cross_file
 reachesf(a) :- reach(a, f), mod_doc(f, "f").
-.decl seese(a: number) no_inline
+.decl seese(a: number) no_inline cross_file
 seese(a) :- sees(a, "e").
 .violation CYC(at: node) code "CYC" "This import closes a cycle of imports."
-.decl closes(ma: symbol, m: symbol)
+.decl closes(ma: symbol, m: symbol) staged
 closes(ma, m) :- dep_from(a, m), mod_doc(a, ma), mod_doc(b, m), reach(b, a).
 CYC(i) :- impmod(i, m), docof(i, a), doc(a, _, ma), closes(ma, m).
 .violation INCYC(at: node) code "INCYC" "This import is in a document on a cycle."
-.decl cyclic_mod(ma: symbol)
+.decl cyclic_mod(ma: symbol) staged
 cyclic_mod(ma) :- cyclic(a), mod_doc(a, ma).
 INCYC(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), cyclic_mod(ma).
 .violation TOF(at: node) code "TOF" "This import is in a document that reaches f."
-.decl reachesf_mod(ma: symbol)
+.decl reachesf_mod(ma: symbol) staged
 reachesf_mod(ma) :- reachesf(a), mod_doc(a, ma).
 TOF(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), reachesf_mod(ma).
 .violation SEESE(at: node) code "SEESE" "This import is in a document that can see module e."
-.decl seese_mod(ma: symbol)
+.decl seese_mod(ma: symbol) staged
 seese_mod(ma) :- seese(a), mod_doc(a, ma).
 SEESE(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), seese_mod(ma).
 .violation DIRECT(at: node) code "DIRECT" "This import is in a document that reaches f and sees e."
-.decl direct_mod(ma: symbol)
+.decl direct_mod(ma: symbol) staged
 direct_mod(ma) :- reach(a, f), mod_doc(f, "f"), sees(a, "e"), mod_doc(a, ma).
 DIRECT(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), direct_mod(ma).
 "#;
@@ -523,13 +523,13 @@ fn cross_file_strata_are_kept_across_runs_in_the_tape_cache() {
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
 .decl imp(n: node, q: symbol)
 imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl def_at(d: number, q: symbol)
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
-.decl imp_at(d: number, q: symbol)
+.decl imp_at(d: doc, q: symbol)
 imp_at(d, q) :- imp(n, q), docof(n, d).
 .decl uses(a: number, q: symbol) cross_file
 uses(a, q) :- imp_at(a, q), def_at(_, q).
-.decl used(q: symbol)
+.decl used(q: symbol) staged
 used(q) :- uses(_, q).
 .decl unused(f: node)
 unused(f) :- def(f, q), !used(q).
@@ -940,13 +940,13 @@ fn a_new_process_maintains_the_cross_file_part_from_the_kept_rows() {
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
 .decl imp(n: node, q: symbol)
 imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl def_at(d: number, q: symbol)
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
-.decl imp_at(d: number, q: symbol)
+.decl imp_at(d: doc, q: symbol)
 imp_at(d, q) :- imp(n, q), docof(n, d).
 .decl uses(a: number, q: symbol) cross_file
 uses(a, q) :- imp_at(a, q), def_at(_, q).
-.decl used(q: symbol)
+.decl used(q: symbol) staged
 used(q) :- uses(_, q).
 .decl unused(f: node)
 unused(f) :- def(f, q), !used(q).
@@ -997,13 +997,13 @@ fn a_maintained_run_decodes_and_copies_no_tree() {
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
 .decl imp(n: node, q: symbol)
 imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl def_at(d: number, q: symbol)
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
-.decl imp_at(d: number, q: symbol)
+.decl imp_at(d: doc, q: symbol)
 imp_at(d, q) :- imp(n, q), docof(n, d).
 .decl uses(a: number, q: symbol) cross_file
 uses(a, q) :- imp_at(a, q), def_at(_, q).
-.decl used(q: symbol)
+.decl used(q: symbol) staged
 used(q) :- uses(_, q).
 .decl unused(f: node)
 unused(f) :- def(f, q), !used(q).
@@ -1047,13 +1047,13 @@ fn a_maintained_strata_pieces_run_as_one_component() {
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
 .decl imp(n: node, q: symbol)
 imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl def_at(d: number, q: symbol)
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
-.decl imp_at(d: number, q: symbol)
+.decl imp_at(d: doc, q: symbol)
 imp_at(d, q) :- imp(n, q), docof(n, d).
 .decl uses(a: number, q: symbol) cross_file
 uses(a, q) :- imp_at(a, q), def_at(_, q).
-.decl used(q: symbol)
+.decl used(q: symbol) staged
 used(q) :- uses(_, q).
 .decl unused(f: node)
 unused(f) :- def(f, q), !used(q).
@@ -1126,18 +1126,18 @@ fn a_cycle_closed_by_an_empty_relation_still_keeps_levels() {
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
 .decl imp(n: node, q: symbol)
 imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl def_at(d: number, q: symbol)
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
-.decl imp_at(d: number, q: symbol)
+.decl imp_at(d: doc, q: symbol)
 imp_at(d, q) :- imp(n, q), docof(n, d).
 .decl uses(a: number, q: symbol) cross_file
 uses(a, q) :- imp_at(a, q), def_at(_, q).
-.decl never(d: number)
+.decl never(d: doc)
 never(d) :- kind(n, "no_such_kind"), docof(n, d).
-.decl reach(a: number, b: number)
+.decl reach(a: number, b: number) cross_file
 reach(a, b) :- uses(a, q), def_at(b, q).
 reach(a, c) :- reach(a, b), uses(b, q), def_at(c, q).
-.decl side(a: number)
+.decl side(a: number) cross_file
 side(a) :- reach(a, _).
 reach(a, a) :- side(a), never(a).
 .output reach
@@ -1183,19 +1183,19 @@ fn the_maintain_mode_keeps_aggregates_by_their_groups_and_computed_heads() {
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
 .decl imp(n: node, q: symbol)
 imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl def_at(d: number, q: symbol)
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
-.decl imp_at(d: number, q: symbol)
+.decl imp_at(d: doc, q: symbol)
 imp_at(d, q) :- imp(n, q), docof(n, d).
 .decl uses(a: number, q: symbol) cross_file
 uses(a, q) :- imp_at(a, q), def_at(_, q).
-.decl fanout(q: symbol, n: number)
+.decl fanout(q: symbol, n: number) cross_file
 fanout(q, n) :- def_at(_, q), n = count : { uses(_, q) }.
-.decl most(m: number)
+.decl most(m: number) cross_file
 most(m) :- fanout(_, _), m = max x : { fanout(_, x) }.
 .decl named(n: node, q: symbol)
-.decl uses_mod(ma: symbol, q: symbol)
-.decl mod_doc(d: number, m: symbol)
+.decl uses_mod(ma: symbol, q: symbol) staged
+.decl mod_doc(d: doc, m: symbol)
 mod_doc(d, m) :- doc(d, _, m).
 uses_mod(ma, q) :- uses(a, q), mod_doc(a, ma).
 named(n, @dot(q, q)) :- imp(n, q), docof(n, a), doc(a, _, ma), uses_mod(ma, q).
@@ -1257,9 +1257,9 @@ fn a_relation_two_programs_share_is_kept_once_and_a_rule_edit_reaches_only_its_r
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
 .decl imp(n: node, q: symbol)
 imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl def_at(d: number, q: symbol)
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
-.decl imp_at(d: number, q: symbol)
+.decl imp_at(d: doc, q: symbol)
 imp_at(d, q) :- imp(n, q), docof(n, d).
 .decl uses(a: number, q: symbol) cross_file
 uses(a, q) :- imp_at(a, q), def_at(_, q).
@@ -1493,7 +1493,7 @@ fn an_answer_the_programs_demand_puts_across_files_is_eager_alone_as_in_a_pack()
     let same = ".language python\n#include \"python/compare.rerail\"\n.decl same(l: number)\nsame(l) :- branches(e, a, b), cmp_same(a, b), node_line_number(e, l).\n\
                 .decl branches(e: node, a: node, b: node)\nbranches(e, a, b) :- kind(e, \"conditional_expression\"), child(e, a, 0), child(e, b, 2).\n\
                 cmp_same_ask(a, b) :- branches(_, a, b).\n.output same\n";
-    let across = ".language python\n.decl int_in(v: symbol, d: number)\nint_in(v, d) :- kind(n, \"integer\"), docof(n, d), value(n, v).\n\
+    let across = ".language python\n.decl int_in(v: symbol, d: doc)\nint_in(v, d) :- kind(n, \"integer\"), docof(n, d), value(n, v).\n\
                   .decl twin(v: symbol) cross_file\ntwin(v) :- int_in(v, d), int_in(v, e), d != e.\n.output twin\n";
     let py = "x = 1 if f else 1\ny = 1 if f else 0\nz = 0x10 if f else 16\nw = (2) if f else 2.0\n";
     let (alone, together) = alone_and_together("demand-across-files", ("a.py", py), same, across, "same");
@@ -2182,13 +2182,13 @@ fn a_cross_file_text_test_is_maintained_as_a_filter() {
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
 .decl imp(n: node, q: symbol)
 imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl def_at(d: number, q: symbol)
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
-.decl imp_at(d: number, q: symbol)
+.decl imp_at(d: doc, q: symbol)
 imp_at(d, q) :- imp(n, q), docof(n, d).
 .decl uses(a: number, q: symbol) cross_file
 uses(a, q) :- imp_at(a, q), def_at(_, q).
-.decl used(q: symbol)
+.decl used(q: symbol) staged
 used(q) :- uses(_, q).
 .decl passes(f: node)
 passes(f) :- def(f, q), used(q), node_text(f, t), contains("pass", t).
@@ -2275,13 +2275,13 @@ fn a_cross_file_reader_finds_the_text_of_another_files_node() {
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
 .decl imp(n: node, q: symbol)
 imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl def_at(d: number, q: symbol)
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
-.decl imp_at(d: number, q: symbol)
+.decl imp_at(d: doc, q: symbol)
 imp_at(d, q) :- imp(n, q), docof(n, d).
 .decl uses(a: number, q: symbol) cross_file
 uses(a, q) :- imp_at(a, q), def_at(_, q).
-.decl used(q: symbol)
+.decl used(q: symbol) staged
 used(q) :- uses(_, q).
 .decl passes(f: node)
 passes(f) :- def(f, q), used(q), node_text(f, t), contains("pass", t).
@@ -2565,18 +2565,18 @@ const CROSS_FILE_VALUES: &str = r#"
 ann_node(m, x) :- string_annotation(n), parsed(n, "annotation", _), guest_of(m, n), kind(m, "identifier"), text(m, x).
 .decl cls(c: node, x: symbol)
 cls(c, x) :- kind(c, "class_definition"), field(c, "name", i), text(i, x).
-.decl ann_at(x: symbol, a: number)
+.decl ann_at(x: symbol, a: doc)
 ann_at(x, a) :- ann_node(m, x), docof(m, a).
-.decl cls_at(x: symbol, d: number)
+.decl cls_at(x: symbol, d: doc)
 cls_at(x, d) :- cls(c, x), docof(c, d).
 .decl refers(x: symbol, d: number) cross_file
 refers(x, d) :- ann_at(x, _), cls_at(x, d).
-.decl ann_line(x: symbol, l: number)
-ann_line(x, l) :- ann_node(m, x), guest_place(m, _, l, _).
-.decl doc_path(d: number, p: symbol)
+.decl ann_line(d: doc, x: symbol, l: number)
+ann_line(d, x, l) :- ann_node(m, x), guest_place(m, _, l, _), docof(m, d).
+.decl doc_path(d: doc, p: symbol)
 doc_path(d, p) :- doc(d, p, _).
-.decl shown(x: symbol, p: symbol, l: number)
-shown(x, p, l) :- ann_line(x, l), refers(x, d), doc_path(d, p).
+.decl shown(x: symbol, p: symbol, l: number) cross_file
+shown(x, p, l) :- ann_line(_, x, l), refers(x, d), doc_path(d, p).
 .output shown
 "#;
 
@@ -2635,10 +2635,10 @@ const RANK_OF_VALUES: &str = r#"
 field_of(v, k) :- format_call(c, v), brace_arg(c, k, "").
 .decl slot(v: symbol, k: number, r: number) cross_file
 slot(v, k, r) :- field_of(v, k), r = count : { field_of(v, k2), k2 < k }.
-.decl arg_text(v: symbol, r: number, x: symbol)
-arg_text(v, r, x) :- format_call(c, v), call_pos(c, r, e), text(e, x).
+.decl arg_text(d: doc, v: symbol, r: number, x: symbol)
+arg_text(d, v, r, x) :- format_call(c, v), call_pos(c, r, e), text(e, x), docof(c, d).
 .decl place(v: symbol, k: number, x: symbol) cross_file
-place(v, k, x) :- slot(v, k, r), arg_text(v, r, x).
+place(v, k, x) :- slot(v, k, r), arg_text(_, v, r, x).
 .output place
 "#;
 
@@ -2935,30 +2935,30 @@ fn a_flag_over_every_file_is_applied_last() {
     const PROGRAM: &str = r#"
 .decl def(n: node, x: symbol)
 def(n, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
-.decl def_path(p: symbol, x: symbol)
-def_path(p, x) :- def(n, x), docof(n, d), doc(d, p, _).
-.decl shared(p: symbol, x: symbol)
-shared(p, x) :- def_path(p, x), def_path(q, x), p != q.
-.decl cand(p: symbol)
+.decl def_path(d: doc, p: symbol, x: symbol)
+def_path(d, p, x) :- def(n, x), docof(n, d), doc(d, p, _).
+.decl shared(p: symbol, x: symbol) cross_file
+shared(p, x) :- def_path(_, p, x), def_path(_, q, x), p != q.
+.decl cand(p: symbol) cross_file
 cand(p) :- shared(p, _).
-.decl any()
+.decl any() cross_file
 any() :- cand(_).
-.decl file_path(p: symbol)
-file_path(p) :- doc(_, p, _).
-.decl docin(p: symbol)
+.decl file_path(d: doc, p: symbol)
+file_path(d, p) :- doc(d, p, _).
+.decl docin(p: symbol) staged
 docin(p) :- cand(p).
-docin(p) :- file_path(p), !any().
+docin(p) :- file_path(_, p), !any().
 .decl inrec(n: node)
 inrec(n) :- def(n, _), docof(n, d), doc(d, p, _), docin(p).
 .decl checked(n: node, p: symbol, x: symbol)
 checked(n, p, x) :- inrec(n), def(n, x), docof(n, d), doc(d, p, _).
 .decl unchecked(n: node, p: symbol, x: symbol)
 unchecked(n, p, x) :- def(n, x), !inrec(n), docof(n, d), doc(d, p, _).
-.decl named_in(x: symbol, d: number)
+.decl named_in(x: symbol, d: doc)
 named_in(x, d) :- inrec(n), def(n, x), docof(n, d).
 .decl named(x: symbol) cross_file
 named(x) :- named_in(x, _).
-.decl both(c: number, p: symbol, x: symbol)
+.decl both(c: number, p: symbol, x: symbol) cross_file
 both(0, p, x) :- named(x), shared(p, x).
 .output checked, unchecked, both
 "#;
@@ -3270,14 +3270,14 @@ lib(p, q, b) :- class_lib_anc(c, b), class_def(c, q), docof(c, d), doc(d, p, _).
 /// classes).
 const PY_CLASSES_OLD: &str = r#"
 .decl old_anc(p: symbol, q: symbol, b: symbol) cross_file
-.decl class_at(p: symbol, q: symbol)
-class_at(p, q) :- class_def(c, q), docof(c, d), doc(d, p, _).
+.decl class_at(d: doc, p: symbol, q: symbol)
+class_at(d, p, q) :- class_def(c, q), docof(c, d), doc(d, p, _).
 .decl class_name(q: symbol)
 class_name(q) :- class_def(_, q).
-old_anc(p, q, b) :- class_at(p, q), subclass(q, b).
+old_anc(p, q, b) :- class_at(_, p, q), subclass(q, b).
 .output old_anc
 .decl old_lib(p: symbol, q: symbol, b: symbol) cross_file
-old_lib(p, q, b) :- class_at(p, q), subclass(q, b), !class_name(b).
+old_lib(p, q, b) :- class_at(_, p, q), subclass(q, b), !class_name(b).
 .output old_lib
 "#;
 
@@ -3636,7 +3636,7 @@ fn a_python_files_entry_is_kept_under_its_own_classes_ancestry() {
 const OPTION_READ: &str = r#"
 .decl def(n: node, x: symbol)
 def(n, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
-.decl def_at(x: symbol, d: number)
+.decl def_at(x: symbol, d: doc)
 def_at(x, d) :- def(n, x), docof(n, d).
 // An option's item that names a definition of any file (by its name: no node crosses, decision 0677).
 .decl dec_named(o: symbol) cross_file
@@ -4994,16 +4994,16 @@ const REPRO_CYCLE: &str = r#".policy "repro-cycle" revision 1
 .scope include "**/*.py"
 .decl impmod(i: node, m: symbol)
 impmod(i, m) :- kind(i, "import_from_statement"), field(i, "module_name", n), text(n, m).
-.decl dep_from(a: number, m: symbol)
+.decl dep_from(a: doc, m: symbol)
 dep_from(a, m) :- impmod(i, m), docof(i, a).
-.decl mod_doc(d: number, m: symbol)
+.decl mod_doc(d: doc, m: symbol)
 mod_doc(d, m) :- doc(d, _, m).
 .decl dep(a: number, b: number) cross_file
 dep(a, b) :- dep_from(a, m), mod_doc(b, m).
-.decl reach(a: number, b: number) no_reach
+.decl reach(a: number, b: number) no_reach cross_file
 reach(a, b) :- dep(a, b).
 reach(a, c) :- reach(a, b), dep(b, c).
-.decl closes(ma: symbol, m: symbol)
+.decl closes(ma: symbol, m: symbol) staged
 closes(ma, m) :- dep_from(a, m), mod_doc(a, ma), mod_doc(b, m), reach(b, a).
 .violation CYC(at: node) code "CYC" "This import closes a cycle of imports."
 CYC(i) :- impmod(i, m), docof(i, a), mod_doc(a, ma), closes(ma, m).
@@ -5085,13 +5085,13 @@ fn repro_an_edit_closing_a_two_file_cycle_finds_both_imports() {
 .scope include "**/*.py"
 .decl impmod(i: node, m: symbol)
 impmod(i, m) :- kind(i, "import_from_statement"), field(i, "module_name", n), text(n, m).
-.decl dep_from(a: number, m: symbol)
+.decl dep_from(a: doc, m: symbol)
 dep_from(a, m) :- impmod(i, m), docof(i, a).
-.decl mod_doc(d: number, m: symbol)
+.decl mod_doc(d: doc, m: symbol)
 mod_doc(d, m) :- doc(d, _, m).
 .decl dep(a: number, b: number) cross_file
 dep(a, b) :- dep_from(a, m), mod_doc(b, m).
-.decl closes(ma: symbol, m: symbol)
+.decl closes(ma: symbol, m: symbol) staged
 closes(ma, m) :- dep_from(a, m), mod_doc(a, ma), mod_doc(b, m), dep(b, a).
 .violation CYC(at: node) code "CYC" "This import closes a cycle of imports."
 CYC(i) :- impmod(i, m), docof(i, a), mod_doc(a, ma), closes(ma, m).
@@ -5113,11 +5113,11 @@ fn repro_a_cross_file_count_is_maintained_by_its_group() {
 .scope include "**/*.py"
 .decl impmod(i: node, m: symbol)
 impmod(i, m) :- kind(i, "import_from_statement"), field(i, "module_name", n), text(n, m).
-.decl dep_from(a: number, m: symbol)
+.decl dep_from(a: doc, m: symbol)
 dep_from(a, m) :- impmod(i, m), docof(i, a).
 .decl fan(m: symbol, n: number) cross_file
 fan(m, n) :- dep_from(_, m), n = count : { dep_from(_, m) }.
-.decl hub(m: symbol)
+.decl hub(m: symbol) staged
 hub(m) :- fan(m, n), n >= 2.
 .violation HUB(at: node) code "HUB" "An import of a module two or more files import."
 HUB(i) :- impmod(i, m), hub(m).

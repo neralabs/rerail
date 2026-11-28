@@ -12,6 +12,9 @@
 //   RR321  a cross-file relation declares a place column (`node`, `line`, `match`, `token`, `place`)
 //   RR322  a per-file relation's rule reads a cross-file relation that is not `staged`
 //
+// A `staged` relation is made before the program, by a stage (decision 0709): its rules that read a cross-file
+// relation are the stage's cross part, checked as the cross part's are; the others are a union of each document's.
+//
 // RR301 (rr-cross-part-reads-a-base-relation) finds a cross-file rule reading a base relation.
 //
 //   .decl imp(d: doc, m: symbol)                     per file, names its document
@@ -125,6 +128,16 @@ dc_read(a, k, h, r) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relat
 .decl dc_has_var(a: node)
 dc_has_var(a) :- kind(a, "atom"), field(a, "arguments", al), child(al, v, _), kind(v, "variable").
 
+// dc_stage_cross(c): clause c derives a staged relation from a cross-file relation that is not staged. A staged
+// relation is made by a stage before the program (decision 0709), and its readers read it as a placeless input
+// (0729's rule 4); a clause of it that reads a cross-file relation is the stage's cross part, checked as one. A
+// clause that reads none is a union of each document's rows.
+.decl dc_stage_cross(c: node)
+dc_stage_cross(c) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, h), docof(c, d),
+    dc_key(d, k), dc_vis(k, h, oh), dc_qual(oh, h, "staged"), field(c, "body", b), kind(a, "atom"), within(a, b),
+    field(a, "relation", an), text(an, r), dc_vis(k, r, o), dc_qual(o, r, "cross_file"), !dc_qual(o, r, "staged"),
+    !dc_tested(c).
+
 // dc_defined(k, r): a clause of program k derives r (a rule or a fact).
 .decl dc_defined(k: symbol, r: symbol) staged
 dc_defined(k, r) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, r), docof(c, d),
@@ -187,9 +200,11 @@ dc_rows(o, r) :- dc_read(_, o, r, x), dc_vis(o, x, o2), dc_rows(o2, x), !dc_cros
 
 .violation per_file_read_names_no_document(at: node, h: symbol, r: symbol) code "RR320"
     "A cross-file relation's rule reads this per-file relation, whose rows name no document: declare a `doc` column on it and fill it from `docof` or `doc` (decision 0729)"
-// A rule's head is the cross part's when declared `cross_file` and not `staged`: a staged relation's rules run per
-// document, in a stage (decision 0729), and it is cross-file only to its readers.
+// A rule is the cross part's when its head is declared `cross_file` and not `staged`, or its head is staged and it
+// reads a cross-file relation that is not (`dc_stage_cross`).
 per_file_read_names_no_document(a, h, r) :- dc_read(a, k, h, r), dc_vis(k, h, oh), dc_qual(oh, h, "cross_file"), !dc_qual(oh, h, "staged"),
+    dc_vis(k, r, o), !dc_cross(o, r), dc_rows(o, r), !dc_has_doc(o, r).
+per_file_read_names_no_document(a, h, r) :- dc_read(a, k, h, r), dc_stage_cross(c), field(c, "body", b), within(a, b),
     dc_vis(k, r, o), !dc_cross(o, r), dc_rows(o, r), !dc_has_doc(o, r).
 
 .violation cross_file_holds_a_place(at: node, r: symbol, t: symbol) code "RR321"
@@ -198,8 +213,6 @@ cross_file_holds_a_place(x, r, t) :- dc_col(x, k, r, t), dc_place_type(t), dc_cr
 
 .violation per_file_reads_cross_file(at: node, h: symbol, r: symbol) code "RR322"
     "A per-file relation's rule reads a cross-file relation that is not staged: declare it `staged` (a relation of names, derived before the program) or this relation `cross_file` (decision 0729)"
-per_file_reads_cross_file(a, h, r) :- dc_read(a, k, h, r), dc_vis(k, h, oh), !dc_qual(oh, h, "cross_file"), dc_vis(k, r, o),
-    dc_cross(o, r), !dc_qual(o, r, "staged").
-
-per_file_reads_cross_file(a, h, r) :- dc_read(a, k, h, r), dc_vis(k, h, oh), dc_qual(oh, h, "staged"), dc_vis(k, r, o),
+// A staged head is no per-file relation: a stage makes it (`dc_stage_cross`).
+per_file_reads_cross_file(a, h, r) :- dc_read(a, k, h, r), dc_vis(k, h, oh), !dc_cross(oh, h), dc_vis(k, r, o),
     dc_cross(o, r), !dc_qual(o, r, "staged").

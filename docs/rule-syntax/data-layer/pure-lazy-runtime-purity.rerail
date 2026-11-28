@@ -243,9 +243,13 @@ plp_cand(d) :- pc_rec(f), def_name(f, x), docof(f, d), plp_name("global_state_fa
 plp_cand(d) :- plp_shared(k), pc_key(f, k), docof(f, d).
 .decl plp_anycand() cross_file
 plp_anycand() :- plp_cand(_).
+// Each document, as its own file's row: the clause below is the stage's cross part (it reads `plp_anycand`), which
+// reads no base relation (decisions 0727, 0729).
+.decl plp_file(d: doc)
+plp_file(d) :- doc(d, _, _).
 .decl plp_docin(d: doc) staged
 plp_docin(d) :- plp_cand(d).
-plp_docin(d) :- doc(d, _, _), !plp_anycand().
+plp_docin(d) :- plp_file(d), !plp_anycand().
 // The flag (plp_docin, over every file's candidates) is read only where a record is its key and its document, never
 // at a node: chosen last over each file's rows (decision 0686), a node-keyed relation under it would carry its nodes
 // into the cross-file part (decision 0677). plp_krec(k, d): record k is in file d, each file's own.

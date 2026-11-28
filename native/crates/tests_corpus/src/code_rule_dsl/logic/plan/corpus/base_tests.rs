@@ -324,10 +324,10 @@ fn base_relations_read_are_inputs() {
 hit(p) :- doc(d, p, _), syntax_error(d), document_source(d, sp), place_text(sp, s), contains("ServerPlan", s).
 .decl plain(p: symbol)
 plain(p) :- doc(d, p, _), !syntax_error(d), document_source(d, sp), place_text(sp, s), contains("x = 1", s).
-.decl source_text(p: symbol, s: symbol)
-source_text(p, s) :- doc(d, p, _), document_source(d, sp), place_text(sp, s).
+.decl source_text(d: doc, p: symbol, s: symbol)
+source_text(d, p, s) :- doc(d, p, _), document_source(d, sp), place_text(sp, s).
 .decl same(p: symbol, q: symbol) cross_file
-same(p, q) :- source_text(p, s), source_text(q, s).
+same(p, q) :- source_text(_, p, s), source_text(_, q, s).
 .output hit, plain, same
 "#;
     let got = run(&dir, program, &["hit", "plain", "same"]);
@@ -1118,10 +1118,10 @@ calls(n) :- later(n, _).
 #[test]
 fn a_stratum_whose_rules_join_nothing_keeps_its_facts() {
     let dir = corpus("facts-empty-joins", &[TREE]);
-    let program = ".decl s(x: number)\ns(n) :- node(_, _, k, n, _), k = \"no_such_kind\".\n\
-                   .decl e(x: number, y: number) cross_file\ne(x, y) :- s(x), s(y).\n\
-                   .decl d(x: number)\nd(7).\nd(y) :- d(x), e(x, y).\n\
-                   .decl out(x: number)\nout(x) :- d(x).\n.output out\n";
+    let program = ".decl s(d: doc, x: number)\ns(d, n) :- node(d, _, k, n, _), k = \"no_such_kind\".\n\
+                   .decl e(x: number, y: number) cross_file\ne(x, y) :- s(_, x), s(_, y).\n\
+                   .decl d(x: number) cross_file\nd(7).\nd(y) :- d(x), e(x, y).\n\
+                   .decl out(x: number) cross_file\nout(x) :- d(x).\n.output out\n";
     assert_eq!(run(&dir, program, &["out"]), [[["7"]]]);
     let _ = std::fs::remove_dir_all(&dir);
 }

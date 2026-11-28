@@ -20,7 +20,7 @@ use std::path::PathBuf;
 /// cross-file `finding` would be decoded off the run's own batch, but its stratum runs again on a warm run by design,
 /// `kept_strata::Part`: the hosted tests below read it.)
 const PROGRAM: &str = r#"
-.decl ident_in(t: symbol, d: number)
+.decl ident_in(t: symbol, d: doc)
 ident_in(t, d) :- kind(a, "identifier"), text(a, t), docof(a, d).
 .decl named(t: symbol) cross_file
 named(t) :- ident_in(t, d), ident_in(t, e), d < e, contains("o", t).

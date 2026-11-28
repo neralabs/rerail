@@ -850,7 +850,8 @@ fn cross_base_root(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
 /// A cross-file relation's rule reading `doc` is found; one reading what the files derive from it is not. What is
 /// cross-file is what is declared so (decision 0729): `closes`, declared `cross_file`, is, and its read of `doc` is
 /// found; `reach` is not, and its rules are per file; `named`, declared `staged`, is derived per document in a stage,
-/// and its read of `doc` is not found.
+/// and its read of `doc` is not found; `wide`, staged too, is derived from the cross-file `dep`, in the stage's cross
+/// part, and its read of `doc` is found.
 #[test]
 fn a_cross_part_read_of_a_base_relation_is_found() {
     let bad = r#".decl dep_from(a: number, m: symbol)
@@ -865,6 +866,8 @@ closes(ma, m) :- dep_from(a, m), doc(a, _, ma), reach(_, a).
 named(m) :- doc(_, _, m).
 .violation CYC(at: node) code "CYC" "x"
 CYC(i) :- impmod(i, m), docof(i, a), doc(a, _, ma), closes(ma, m).
+.decl wide(m: symbol) cross_file staged
+wide(m) :- dep(a, _), doc(a, _, m).
 "#;
     let good = r#".decl dep_from(a: number, m: symbol)
 dep_from(a, m) :- impmod(i, m), docof(i, a).
@@ -877,7 +880,7 @@ dep(a, b) :- dep_from(a, m), mod_doc(b, m).
     let found = cross_base_reads(&root, &root.with_extension("out"));
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(root.with_extension("out"));
-    assert_eq!(found, ["bad.rerail:4 dep reads doc", "bad.rerail:8 closes reads doc"]);
+    assert_eq!(found, ["bad.rerail:14 wide reads doc", "bad.rerail:4 dep reads doc", "bad.rerail:8 closes reads doc"]);
 }
 
 /// Decision 0729 checked with rules (`packs/rr/rr-document-columns.rerail`): the findings over `root`, each `file:line
@@ -905,8 +908,9 @@ fn document_findings(root: &std::path::Path, out: &std::path::Path) -> Vec<Strin
 
 /// Each break of 0729's rules is found, and none in the same program written to them: a cross-file relation reading a
 /// per-file one that names no document (RR320), one holding a node (RR321), a per-file rule reading a cross-file
-/// relation not staged (RR322). An input (`py_names__reads_at`, derived by no rule) and a run constant are read
-/// anywhere; a staged relation is a route into a file.
+/// relation not staged (RR322), a staged relation's rule that reads a cross-file one (the stage's cross part) reading
+/// a per-file one that names no document (RR320). An input (`py_names__reads_at`, derived by no rule) and a run
+/// constant are read anywhere; a staged relation, a stage's cross part's too, is a route into a file.
 #[test]
 fn a_relation_that_names_no_document_is_found() {
     let bad = r#".decl imp(m: symbol)
@@ -921,6 +925,8 @@ held(n, m) :- defs(n, m).
 defs(d, n, m) :- kind(n, "def"), text(n, m), docof(n, d).
 .decl late(m: symbol)
 late(m) :- dep(_, m).
+.decl wide(m: symbol) cross_file staged
+wide(m) :- dep(_, m), imp(m).
 "#;
     let good = r#".decl imp(d: doc, m: symbol)
 imp(d, m) :- kind(i, "import"), text(i, m), docof(i, d).
@@ -937,6 +943,10 @@ sides("left").
 seen(m) :- py_names__reads_at(_, m), sides(_), named(m).
 .violation UNUSED(at: node) code "U" "x"
 UNUSED(i) :- kind(i, "import"), text(i, m), !named(m), py_names__reads_at(_, m).
+.decl reached(m: symbol) cross_file staged
+reached(m) :- dep(a, _), mod_doc(a, m).
+.violation FAR(at: node) code "F" "x"
+FAR(i) :- kind(i, "import"), text(i, m), reached(m).
 "#;
     // A library file's relations as the program that includes it declares them (`py-names-handed` in `py_names`):
     // `res`, `cross_file staged`, is read per file; the library's cross-file `h_cls` reads the program's staged `cls`.
@@ -957,7 +967,7 @@ handed(q) :- res(_, q).
     let found = document_findings(&root, &root.with_extension("out"));
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(root.with_extension("out"));
-    assert_eq!(found, ["bad.rerail:12 RR322 late dep", "bad.rerail:4 RR320 dep imp", "bad.rerail:7 RR321 held node"]);
+    assert_eq!(found, ["bad.rerail:12 RR322 late dep", "bad.rerail:14 RR320 wide imp", "bad.rerail:4 RR320 dep imp", "bad.rerail:7 RR321 held node"]);
 }
 
 /// The rule files of the repository against 0729's rules: every finding, by rule, as the size of the rewrite. Each
@@ -981,6 +991,7 @@ fn no_rule_file_breaks_the_document_rules() {
 /// the root (the library, the packs, the engine's own programs).
 #[test]
 fn no_rule_file_reads_a_base_relation_in_its_cross_part() {
+    rerail_accel::budget::set_metal_mb(4096).unwrap();
     let root = crate::source_tree::native().join("..");
     let out = crate::code_rule_dsl::fixtures::temp().with_extension("rr-cross-base-shipped");
     // `packs/data-layer/upstream` is another repository's rule files, copied as it has them: not ours to rewrite.
@@ -995,6 +1006,7 @@ fn no_rule_file_reads_a_base_relation_in_its_cross_part() {
 /// refuses, and run no cross part: the engine's check is the run's (`corpus.rs`). Nor the programs of `NOT_RUN`.
 #[test]
 fn no_test_program_reads_a_base_relation_in_its_cross_part() {
+    rerail_accel::budget::set_metal_mb(4096).unwrap();
     let found = test_program_findings("rr-cross-base-tests", cross_base_reads, |f, h| f.contains(&format!(" {h} reads ")));
     assert!(found.is_empty(), "{} cross-file rules of the tests' programs read a base relation (decision 0727):\n{}", found.len(), found.join("\n"));
 }

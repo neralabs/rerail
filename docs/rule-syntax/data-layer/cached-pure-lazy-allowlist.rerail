@@ -545,8 +545,12 @@ cpl_clean() :- cpl_const("ALLOWLIST_SIGNATURE", _), count : { cpl_msg(_) } = 0, 
 cpl_sig(s) :- cpl_const("ALLOWLIST_SIGNATURE", n), plain_str(n, s).
 cpl_sig("UNSIGNED") :- cpl_const("ALLOWLIST_SIGNATURE", n), !plain_str(n, _).
 cpl_sign_msg("Cached pure-lazy policy requires a human signature") :- cpl_clean(), cpl_sig(s), unsigned_sig(s).
+// The allowlist's name and version, read in the policy module's own file (decision 0729: the clause below reads
+// `cpl_clean`, cross-file, so it is the stage's cross part, which reads no file's nodes).
+.decl cpl_ident(name: symbol, ver: symbol) staged
+cpl_ident(name, ver) :- cpl_const("ALLOWLIST_NAME", nn), plain_str(nn, name), cpl_const("ALLOWLIST_VERSION", vn), value(vn, ver).
 cpl_sign_msg(cat("Allowlist signature verification failed for ", name)) :- cpl_clean(), cpl_sig(s), !unsigned_sig(s),
-    cpl_const("ALLOWLIST_NAME", nn), plain_str(nn, name), cpl_const("ALLOWLIST_VERSION", vn), value(vn, ver),
+    cpl_ident(name, ver),
     body = join q by t sep "," : { cpl_signed_text(t), q = @json_str(t) },
     msg = cat("{\"allowlist\":[", body, "],\"linter\":", @json_str(name), ",\"version\":", ver, "}"),
     count : { nera_key(k), @ed25519_ok(k, msg, s) = 1 } = 0.
