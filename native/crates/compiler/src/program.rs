@@ -557,6 +557,18 @@ pub struct Recover {
 /// Whether the token marks of one order hold (`Words::token_marks` from `first`, the entries
 /// of `first`'s order): none of its `unless` ones, and one of the others where it has any.
 /// `holds` tests one entry.
+/// The marks the token marks' elements keep (`TokenElem::keeps`), by order, each once: a kept mark's place in a
+/// machine's state is its index here. A kept mark holds at the one record its keeper's element took (`kept_at`).
+pub fn kept(marks: &[TokenMark]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for k in marks.iter().flat_map(|m| m.elems.iter()).filter(|e| e.keeps != 0).map(|e| e.keeps - 1) {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
 pub fn patterns_hold(marks: &[TokenMark], first: usize, holds: &mut dyn FnMut(&TokenMark) -> bool) -> bool {
     let order = marks[first].order;
     let these = marks[first..].iter().take_while(|m| m.order == order);
@@ -630,6 +642,9 @@ pub struct TokenElem {
     /// elements after this one are tried from the record the rule stopped at, as after a run. Never at offset 0
     /// nor in a run.
     pub reads: u16,
+    /// `E keeps M` (0 none): mark `M`'s order plus one. Where the token mark is taken, `M` holds at the record this
+    /// element took and at no other, until a mark keeps it again (`Words::kept`): the lean parser's `kw_at`.
+    pub keeps: u8,
 }
 
 /// One side of a run's depth (`TokenElem::nests`): its counter (0 to 3), whether it opens, and

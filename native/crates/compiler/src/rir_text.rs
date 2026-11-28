@@ -159,6 +159,9 @@ fn elem_rows(out: &mut String, elems: &[crate::program::TokenElem]) {
             if e.reads != 0 {
                 let _ = write!(out, " reads{}", e.reads);
             }
+            if e.keeps != 0 {
+                let _ = write!(out, " keeps{}", e.keeps);
+            }
             if e.without != 0 {
                 let _ = write!(out, " w{:x}", e.without);
             }

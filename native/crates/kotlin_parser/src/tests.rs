@@ -1161,10 +1161,6 @@ fn what_the_grammar_does_not_read_is_refused() {
         "val a = 1\n// c\n;val b = 2\n",
         "val a = 1\n/* c */\n;val b = 2\n",
         "val a = 1\n/* c */ ;val b = 2\n",
-        // A blank, a comment or a `\r` after a type the lean parser may split: it refuses them too.
-        "fun f() {\n  val a = x as a.B<C> \n  foo()\n}\n",
-        "fun f() {\n  val a = x as a.B<C>// c\n  foo()\n}\n",
-        "fun f() {\n  val a = x as a.B<C>\r\n  foo()\n}\n",
         "/* open\n",
         "val x = 1d\n",
         "val x = 1.5L\n",
@@ -1567,11 +1563,14 @@ fn as_splits_are_the_lean_parsers() {
         "fun f() {\n    val d = x as java.util.List<Int>\n    a = b\n}\n",
         // A string first (decision 0634).
         "fun f() {\n    val d = x as java.util.List<Int>\n    \"s\".f()\n}\n",
-    ]);
-    refused(&[
+        // A blank, a comment or a `\r` after the `>`: the next line's token is still on a new line (`nl`), as the lean
+        // parser's `t.nl` (decision 0703 step 67).
         "fun f() {\n    val d = x as java.util.List<Int>  \n    g(d)\n}\n",
         "fun f() {\n    val d = x as java.util.List<Int> // c\n    g(d)\n}\n",
         "fun f() {\n    val d = x as java.util.List<Int>\r\n    g(d)\n}\n",
+        "fun f() {\n  val a = x as a.B<C> \n  foo()\n}\n",
+        "fun f() {\n  val a = x as a.B<C>// c\n  foo()\n}\n",
+        "fun f() {\n  val a = x as a.B<C>\r\n  foo()\n}\n",
     ]);
 }
 

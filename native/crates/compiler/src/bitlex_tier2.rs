@@ -155,7 +155,7 @@ enum Pre {
 /// counter, whether it opens, its kinds' names and its words (`program::Nest`), and a run's
 /// `ending`'s kinds and words, and the marks it holds with or without (`with M`, `without M`:
 /// each its name and whether with), and the depths it takes whole (bits of the counters).
-pub type TokenElemRow = (i8, Vec<String>, Vec<u16>, bool, bool, bool, Vec<NestRow>, Option<(Vec<String>, Vec<u16>)>, Vec<(String, bool)>, u8, u16);
+pub type TokenElemRow = (i8, Vec<String>, Vec<u16>, bool, bool, bool, Vec<NestRow>, Option<(Vec<String>, Vec<u16>)>, Vec<(String, bool)>, u8, u16, Option<String>);
 
 /// One side of a run's depth, as `TokenElemRow` holds it: counter, opens, kinds, words.
 pub type NestRow = (u8, bool, Vec<String>, Vec<u16>);
@@ -1603,7 +1603,7 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
             let mut elems = Vec::new();
             let at = std::iter::once((-1i8, before)).filter(|(_, b)| !b.is_empty()).chain(seq.iter().enumerate().map(|(i, x)| (i as i8, x)));
             for (offset, choices) in at {
-                let (mut kinds, mut words, mut end, mut without, mut reads) = (Vec::new(), Vec::new(), false, Vec::new(), 0u16);
+                let (mut kinds, mut words, mut end, mut without, mut reads, mut keeps) = (Vec::new(), Vec::new(), false, Vec::new(), 0u16, None);
                 let none_nest = Vec::new();
                 let none_ending = Vec::new();
                 let (not, run, choices, nests, ending): (bool, bool, Vec<::bitlex::syntax::TokenElem>, _, _) = match choices.as_slice() {
@@ -1654,6 +1654,7 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
                         ::bitlex::syntax::TokenElem::End => end = true,
                         ::bitlex::syntax::TokenElem::Without(m) => without.push((m.clone(), false)),
                         ::bitlex::syntax::TokenElem::With(m) => without.push((m.clone(), true)),
+                        ::bitlex::syntax::TokenElem::Keeps(m) => keeps = Some(m.clone()),
                         ::bitlex::syntax::TokenElem::Not(_) | ::bitlex::syntax::TokenElem::Many(..) => return Err("a `~` or a run inside a `~` or a run".into()),
                         ::bitlex::syntax::TokenElem::Starting(_) => return Err("`starting` in a mark's `drops` or `loses` only".into()),
                         // A trial read: its rule's level, one trial a rule (`Words::trials`), entered where a call of it
@@ -1682,7 +1683,11 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
 
                 // The token before, `~`: it holds with no token before too (`end` there).
                 let end = end || (offset == -1 && not);
-                elems.push((offset, kinds, words, not, end, run, nest_rows, ending_row, without, whole, reads));
+                // A kept mark (`keeps M`): a record the element took, never the mark's own nor a run's.
+                if keeps.is_some() && (offset <= 0 || run) {
+                    return Err("`keeps` at the mark's own token, before it, or in a run".into());
+                }
+                elems.push((offset, kinds, words, not, end, run, nest_rows, ending_row, without, whole, reads, keeps));
             }
             // A refusing one's word: its bit in the record is the word's alone (no state tests
             // it, so no `MARK` names the word).

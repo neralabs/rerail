@@ -631,6 +631,9 @@ pub fn word_row(parts: &mut Words, line: &mut Line<'_>, keyword: &str) -> Result
                 } else if let Some(t) = w.strip_prefix("reads") {
                     let t: u16 = t.parse().map_err(|_| format!("a bad trial read `{w}`"))?;
                     elems.last_mut().ok_or("a trial read before its element")?.reads = t;
+                } else if let Some(t) = w.strip_prefix("keeps") {
+                    let t: u8 = t.parse().map_err(|_| format!("a bad kept mark `{w}`"))?;
+                    elems.last_mut().ok_or("a kept mark before its element")?.keeps = t;
                 } else if let Some(h) = w.strip_prefix('r') {
                     // A kind of a shared first byte: its rows' start's mark bits (`TokenElem::rows`).
                     let bits = u32::from_str_radix(h, 16).map_err(|_| format!("a bad row mark set `{w}`"))?;

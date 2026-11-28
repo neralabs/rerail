@@ -2133,7 +2133,12 @@ impl<'a> G<'a> {
         }
         code.push_str("}\n");
         out.push_str(&code);
-        // The token marks' functions on a way to a trial read: `&mut self`, from those that read to those that call them.
+        Self::mutable_runs(out)
+    }
+
+    /// The token marks' functions on a way to a trial read or a kept mark's place (`keep_at`): `&mut self`, from those
+    /// that read or keep to those that call them; and so the marks' `h_` and `held`'s.
+    fn mutable_runs(mut out: String) -> Result<String, String> {
         let sig = |name: &str| format!("    fn {name}(&self, j: usize, prev: usize) -> bool {{\n");
         let mut bodies: Vec<(String, String)> = Vec::new();
         for (k, _) in out.match_indices("    fn ") {
@@ -2145,7 +2150,7 @@ impl<'a> G<'a> {
             let end = out[k..].find("\n    }\n").map_or(out.len(), |e| k + e);
             bodies.push((name.to_owned(), out[k..end].to_owned()));
         }
-        let mut mutable: std::collections::BTreeSet<String> = bodies.iter().filter(|(_, b)| b.contains("self.reads_")).map(|(n, _)| n.clone()).collect();
+        let mut mutable: std::collections::BTreeSet<String> = bodies.iter().filter(|(_, b)| b.contains("self.reads_") || b.contains("self.keep_at = ")).map(|(n, _)| n.clone()).collect();
         loop {
             let more: Vec<String> = bodies.iter().filter(|(n, b)| !mutable.contains(n) && mutable.iter().any(|m| b.contains(&format!("self.{m}(")))).map(|(n, _)| n.clone()).collect();
             if more.is_empty() {
@@ -2158,7 +2163,7 @@ impl<'a> G<'a> {
         }
         let held = "fn held(&mut self, order: u32, h: fn(&Self) -> bool) -> bool {";
         if out.matches(held).count() != 1 {
-            return Err("tier 2 as Rust: the trial reads: `held`".into());
+            return Err("tier 2 as Rust: the trial reads or kept marks: `held`".into());
         }
         out = out.replace(held, "fn held(&mut self, order: u32, h: fn(&mut Self) -> bool) -> bool {");
         let mut k = 0;
@@ -2270,8 +2275,8 @@ impl<'a> G<'a> {
                 TokenElem::With(m) => and.push(format!("self.bit_at({j}, {})", self.bit_of(m)?)),
                 TokenElem::Starting(bytes) => and.push(format!("({j} < self.n && matches!(self.src[self.recs[{j}].start as usize], {}))", bytes.iter().map(|b| format!("{b:#04x}")).collect::<Vec<_>>().join(" | "))),
                 TokenElem::Many(..) => return Err("a run inside an element".into()),
-                // Its trial read is the run's (`then_at`).
-                TokenElem::Reads(_) => {}
+                // Its trial read and the mark it keeps are the run's (`then_at`).
+                TokenElem::Reads(_) | TokenElem::Keeps(_) => {}
             }
         }
         // Words alone at one token: one `matches!`, as the lean parser's `matches!(k - P0, EQ | NE | …)`.
@@ -2391,7 +2396,7 @@ impl<'a> G<'a> {
     /// Whether a run's tokens are each one token at a place it knows (no repetition, no mark asked of a token): a peek
     /// tests it inline.
     fn fixed(seq: &[Vec<TokenElem>]) -> bool {
-        seq.iter().all(|e| e.iter().all(|x| !matches!(x, TokenElem::Many(..) | TokenElem::With(_) | TokenElem::Without(_) | TokenElem::Starting(_) | TokenElem::Reads(_))))
+        seq.iter().all(|e| e.iter().all(|x| !matches!(x, TokenElem::Many(..) | TokenElem::With(_) | TokenElem::Without(_) | TokenElem::Starting(_) | TokenElem::Reads(_) | TokenElem::Keeps(_))))
     }
 
     fn run_prev(seq: &[Vec<TokenElem>]) -> &'static str {
@@ -2474,7 +2479,17 @@ impl<'a> G<'a> {
     /// What follows a token element's test at `j`: the run's rest, `next` (none: it holds), from the next token, or
     /// from where its trial read (`E reads R`) stopped, none where the rule refused (the lean parser's
     /// `split_operand_reads`).
+    /// An element that keeps a mark (`E keeps M`) sets `keep_at` to its token first, the place its mark's take keeps
+    /// (`take_`), as the lean parser's `split_type` sets `kw_at`.
     fn then_at(&self, e: &[TokenElem], next: Option<&str>) -> String {
+        let rest = self.then_at_rest(e, next);
+        if e.iter().any(|x| matches!(x, TokenElem::Keeps(_))) {
+            return format!("{{ self.keep_at = j + 1; {rest} }}");
+        }
+        rest
+    }
+
+    fn then_at_rest(&self, e: &[TokenElem], next: Option<&str>) -> String {
         let reads = e.iter().find_map(|x| if let TokenElem::Reads(r) = x { Some(r) } else { None });
         match (reads, next) {
             (Some(r), next) => {
@@ -2544,7 +2559,7 @@ impl<'a> G<'a> {
                 TokenElem::With(m) => and.push(format!("self.rec_marks_hold(x, {j}, 1 << {})", self.bit_num(m)?)),
                 TokenElem::Without(m) => and.push(format!("!self.rec_marks_hold(x, {j}, 1 << {})", self.bit_num(m)?)),
                 TokenElem::Starting(bytes) => and.push(format!("matches!(self.src[self.record(x, {j}).start as usize], {})", bytes.iter().map(|b| format!("{b:#04x}")).collect::<Vec<_>>().join(" | "))),
-                TokenElem::End | TokenElem::Not(_) | TokenElem::Many(..) | TokenElem::Reads(_) => return Err(format!("a gap question's element {c:?}")),
+                TokenElem::End | TokenElem::Not(_) | TokenElem::Many(..) | TokenElem::Reads(_) | TokenElem::Keeps(_) => return Err(format!("a gap question's element {c:?}")),
             }
         }
         // No kinds or words: any record.
@@ -2554,6 +2569,12 @@ impl<'a> G<'a> {
             c = format!("{c} && {a}");
         }
         Ok((c, not))
+    }
+
+    /// Whether mark `m` is a kept one (`E keeps M` of some mark's pattern): it holds at the token its keeper kept.
+    fn kept_mark(&self, m: &str) -> bool {
+        let keeps = |e: &Vec<TokenElem>| e.iter().any(|x| matches!(x, TokenElem::Keeps(k) if k == m));
+        self.x.marks.iter().any(|d| d.tokens.is_some_and(|(_, s)| s.iter().any(keeps)) || d.next.iter().any(|(_, s)| s.iter().any(keeps)))
     }
 
     fn bit_num(&self, m: &str) -> Result<u32, String> {
@@ -2645,7 +2666,7 @@ impl<'a> G<'a> {
             }
             let defs: Vec<&Mark> = self.x.marks.iter().filter(|x| x.name == self.x.marks[o].name).collect();
             // A mark of tokens, or of a gap's bit (a line break before the token, as the lean parser's `on_line`).
-            let plain = defs.iter().all(|d| {
+            let plain = !self.kept_mark(&self.x.marks[o].name) && defs.iter().all(|d| {
                 d.next.is_empty()
                     && !d.ends
                     && !d.settles
@@ -3490,6 +3511,9 @@ impl<'a> G<'a> {
                         m.push(if negated { format!("{{ let p = self.prev_tok(self.i); p >= self.n || {p} }}") } else { format!("{{ let p = self.prev_tok(self.i); p < self.n && {p} }}") });
                     }
                     main = Some(m.join(" && "));
+                } else if self.kept_mark(&def.name) {
+                    // A kept mark (`keeps`): at the token its keeper's take kept, as the lean parser's `self.i == self.kw_at`.
+                    c.push(if def.end { "(self.i >= self.n || self.kept == self.i + 1)".to_owned() } else { "self.kept == self.i + 1".to_owned() });
                 } else if let Some(b) = def.bit {
                     self.read_bit(u32::from(b));
                     if def.word != 0 {
@@ -3548,7 +3572,7 @@ impl<'a> G<'a> {
                 [Some(::bitlex::syntax::Column::Shallower)] => " && self.column() < self.indent".to_owned(),
                 _ => return Err(format!("tier 2 as Rust: mark `{}`: its definitions ask different columns", m.name)),
             };
-            let pure = column.is_empty() && ["self.flags", "self.asks", "self.word ", "self.word)", "self.refusing", "self.taken", "self.marked"].iter().all(|s| !body.contains(s));
+            let pure = column.is_empty() && ["self.flags", "self.asks", "self.word ", "self.word)", "self.refusing", "self.taken", "self.marked", "self.kept", "self.keep_at"].iter().all(|s| !body.contains(s));
             direct.insert(n.clone(), pure.then_some(order));
             let guard = match firsts {
                 Some(mut ws) if !ws.is_empty() => {
@@ -3572,6 +3596,17 @@ impl<'a> G<'a> {
             {
                 self.read_bit(u32::from(b));
                 let _ = writeln!(take, "        self.settle({b});");
+            }
+            // A keeper (`E keeps M`): the token its pattern kept is its kept mark's, as the lean parser's `kw_at`. Each of
+            // its patterns keeps one, so the place is the one that held.
+            let keeping = |seq: &[Vec<TokenElem>]| seq.iter().any(|e| e.iter().any(|x| matches!(x, TokenElem::Keeps(_))));
+            let keeper = defs.iter().any(|(_, d)| d.tokens.is_some_and(|(_, s)| keeping(s)) || d.next.iter().any(|(_, s)| keeping(s)));
+            if keeper {
+                let all = defs.iter().all(|(_, d)| d.tokens.is_none_or(|(_, s)| keeping(s)) && d.next.iter().all(|(u, s)| *u || keeping(s)));
+                if !all {
+                    return Err(format!("tier 2 as Rust: mark `{}`: a pattern of it keeps no mark, another does", m.name));
+                }
+                take.push_str("        self.kept = self.keep_at;\n");
             }
             let drops = qs(|d| d.drops);
             if !drops.is_empty() {
@@ -4053,10 +4088,22 @@ impl<'a> G<'a> {
                 out = out.replace(a, b);
             }
         }
+        // A kept mark (`E keeps M`): the token a pattern kept, then the one its keeper's take kept, as the lean parser's
+        // `kw_at`. Before the trial reads, which save them and start from none.
+        if out.contains("self.keep_at = ") {
+            for (a, b) in [("    /// The last token's end.\n    last_end: u32,\n", "    /// The last token's end.\n    last_end: u32,\n    /// The token a mark's pattern kept, plus one (`keeps`), and the one its take kept: a kept mark holds there, as\n    /// the lean parser's `kw_at`.\n    keep_at: usize,\n    kept: usize,\n"), ("last_end: 0, ", "last_end: 0, keep_at: 0, kept: 0, ")] {
+                if out.matches(a).count() != 1 {
+                    return Err(format!("tier 2 as Rust: a kept mark's place in the runtime: {a:?}"));
+                }
+                out = out.replace(a, b);
+            }
+        }
         // The trial reads (`E reads R`): a parser of its own at the token, as the lean parser's `split_operand_reads`.
         let trials = self.trials.borrow();
         if !trials.is_empty() {
             out = Self::trial_reads(out, &trials)?;
+        } else if out.contains("self.keep_at = ") {
+            out = Self::mutable_runs(out)?;
         }
         // The helpers only some grammars' rules call, each written where it is called.
         // A leaf's refused marks (`leaf_refuses`): one set, the grammar's, else no check.

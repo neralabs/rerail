@@ -790,6 +790,41 @@ them.
    as the lean parser does. The token loop's product code: 47.6 KB, against 48.1; tier 1's: 249.8 KB, against
    250.4. The kotlin-parser library's tests pass (98, 13 ignored), and the product build compiles.
 
+67. **The place a split decided is kept by the mark that decided it, as the lean parser's `kw_at`** (the user,
+   2026-11-28, of the punctuation arm's `as` masks: "do these"; of the kept mark proposed for them: "I agree, please
+   go ahead"). Tier 1 found the type after `as` or `is` by masks over its bytes (`as_kw`, `as_end`, `as_run`,
+   `as_dot`, `as_lt`), so that `as_open` held at the next line's first token, which `cmp_op` and `generic_suffix`
+   take. The token loop's punctuation arm and a name's row kept them per token. The lean parser decides at `as`
+   (`as_split`) and keeps the place (`split_type`: `self.kw_at = at`), which its operator loop asks at the operand.
+   - Bitlex: a token mark's element `E keeps M`: where the mark is taken, mark `M` (`mark M = empty`) holds at the
+     token that element took, and at no other, until a mark keeps it again. Not at the mark's own token, before it,
+     or in a run (the syntax refuses them). The reference evaluator refuses a grammar with one, as it does trial
+     reads: the tree decides where its keeper is taken.
+   - Program: `TokenElem::keeps` (its mark's order plus one; rir `keepsN`); `program::kept`, the marks kept, one a
+     grammar (`Mem::Kept`, the record plus one). A grammar with one has no any-mark mask at `TOKEN`.
+   - Interpreter: the records the elements that held keep (`token_mark_holds`'s `kept`), written where the mark is
+     taken; the kept mark holds at its record. A trial's run starts with none.
+   - Cranelift: a variable a pattern defines where its keeping element holds, so its value where the pattern holds
+     is that path's (the last entry that held, as `patterns_hold`); written to `Mem::Kept` where the mark is taken.
+     The kept mark: its `Live` bit (live at every token) and `Mem::Kept == Next`. A trial starts it at 0.
+   - Tier 2 as Rust: the keeping element sets `keep_at` (`{ self.keep_at = j + 1; … }`), the keeper's `take_`
+     `self.kept = self.keep_at`, and the kept mark's test is `self.kept == self.i + 1`; each of a keeper's patterns
+     keeps (else the generator refuses it). The functions that set it take the parser `mut`; a trial saves both
+     fields and starts them at 0.
+   - The grammar: `as_split` and `is_split` ask lean's shape of the tokens: a dotted name with no line break before
+     its dots, `<`, names and dots, `>`, then the next line's token (`with nl`), which they keep (`keeps as_open`).
+     A run's marks are its every token's, so the head's run asks no line break before its names too: lean's reads
+     `a.\nB<C>` as a split and this does not. `as_open` is `mark as_open = empty`. The `as` masks, `kw_start`, their
+     assumptions and the escape of a blank, a comment or a `\r` after the `>` are gone: that escape sent the file to
+     the lean parser because a mask over the bytes could not read past them, and `nl` does, so the six texts the
+     tests refused for it are read as the lean parser reads them (`as_splits_are_the_lean_parsers`).
+
+   Stage 1's blocks of masks are now a test build's alone in the product (`stage1_live`): the product reads none of
+   them, so their columns' items (`Col`, `Stage1::col`, `S1_*`) are the test build's too. The token loop's product
+   code: 39.1 KB, against 47.6; tier 1's: 229.2 KB, against 249.8; tier 2's: 307.0 KB, against 297.6 (the patterns' fuller shape and the kept
+   mark). The kotlin-parser library's tests pass (98, 13 ignored), Python's, rr's and JSON's generated Rust is as it
+   was, and the product build compiles.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

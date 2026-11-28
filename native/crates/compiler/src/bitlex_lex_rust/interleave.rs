@@ -1041,6 +1041,18 @@ fn stage1_live_of(text: &str) -> Option<String> {
         if cfg_fns.contains(&k) {
             out.push(CFG.to_owned());
         }
+        // The blocks' masks none of which the product reads (`m` a test build's): their columns' items too (`Col`,
+        // `Stage1::col`, the `S1_*` constants).
+        let col_item = dead_s1.contains("m")
+            && (k == 0 || lines[k - 1].trim() != CFG)
+            && (l.starts_with("const S1_")
+                || (*l == "#[derive(Clone, Copy)]" && lines.get(k + 1) == Some(&"struct Col<'a> {"))
+                || *l == "impl core::ops::Index<usize> for Col<'_> {"
+                || *l == "impl Words for Col<'_> {"
+                || (*l == "impl Stage1 {" && lines[k + 1..lines.len().min(k + 4)].iter().any(|x| x.trim_start().starts_with("fn col(&self"))));
+        if col_item {
+            out.push(CFG.to_owned());
+        }
         if dead_lines.contains(&k) {
             out.push(format!("{ind}{CFG}"));
             // An attribute holds on a `let` or a block, not on an assignment.

@@ -274,9 +274,6 @@ escape "a name's letter past ASCII touching a number" when code & high & prev(nu
 escape "a name with a letter past ASCII before an `@`" when code & at_sign & prev(code & high)
 error "a byte no token takes" by tokens when code & ~ws & ~word_run & ~number & ~punct
 
-# A word ends here (no word byte after it) and starts here (none before it).
-mask kw_start   = w & ~prev(w)
-
 # --- The scanner's semicolon -----------------------------------------------------------------
 
 # A byte of code that is not blank, or a string's opener: where a token starts or goes on.
@@ -305,25 +302,6 @@ escape "a `;` after a line break and a comment" when code & semicolon & prev(fil
 # after a property's; not read yet.
 # A getter or setter on a line of its own: a mark a class body's member takes. Elsewhere (a
 # property's at the top level, a call to `get` starting a line in a function) it refuses.
-# The type after `as`, `as?` or `is`: its names, dots, angles and blanks on its line (`as_run`).
-# Where a `<` after a dot in it (`as_lt`) runs to a `>` that ends the line, the lean parser's
-# `split_type` reads `x as a.b.C<D>` as tree-sitter does: navigations over `x as a`, then a
-# call's type arguments where `(` or `{` starts the next line, or comparisons where an operand
-# does (`as_open`, `as_split`). A blank, a comment or a `\r` after that `>`, which the lean
-# parser reads past to the next line: not read. A number's first byte ends it, a digit or a `.`
-# before one after no word byte: the lean parser's `as_split` reads names, dots and angles, and
-# splits no type with a number in it.
-mask as_kw      = kw_start & (text("as") | text("is")) & ~next(w, 2)
-mask as_end     = prev(as_kw)
-mask as_run     = fill(prev(as_kw, 2), ~(code & (word | high | dot | text(" ") | text("?") | text("<") | text(">"))) | (digit | dot & next(digit)) & ~prev(word | high))
-mask as_dot     = fill(as_run & dot, ~as_run)
-# Names and dots alone between the angles, as the lean parser's `as_split` asks: the run from a
-# `<` stops at a `?`, at a `<` (which starts one again) and at a second `>` in a row, so after
-# `<Int?>` or `<Map<A>>` no `>` that ends the line is in it.
-mask as_lt      = fill(as_dot & text("<"), ~as_dot | text("?") | text("<") | gt & prev(gt))
-escape "a blank, a comment or a `\r` after a type the lean parser may split" when (text(" ") | slash | text("\r")) & prev(as_lt) & prev(gt)
-# The line after a type the lean parser may split is decided at `as`, by the token marks
-# (`as_split`, `as_open`, decision 0633): no mask reads it.
 
 # --- Tokens ------------------------------------------------------------------------------------
 
@@ -346,7 +324,6 @@ assume "a `0x` and a hex digit start a hex number at a start" at starts hex_at =
 assume "a `0b` and a binary digit start a binary number at a start" at starts bin_at = zero & next(b_letter) & next(bin_digit, 2) & ~prev(dot & ~prev(dot))
 assume "a `.` starts a real number before a digit, not after a word or a `.`" at starts dot_at = dot & next(digit) & ~prev(word | high) & ~prev(dot)
 assume "an operator starts at its first byte: a start is never a pair's second" at starts p_start = punct & ~(dot & next(digit) & ~prev(word) & ~prev(dot))
-assume "no token starts touching an `as` or `is` before it: the two would be one word" at starts as_end = empty
 # A token's bytes after its start are code: the regions open only at a token's start.
 assume "a name runs over its word's bytes" in simple_identifier name_more = word | high
 assume "a name's bytes are code" in simple_identifier code = ~empty
@@ -354,12 +331,6 @@ assume "a number's bytes are code" in integer_literal code = ~empty
 assume "a number's bytes are code" in real_literal code = ~empty
 assume "a number's bytes are code" in hex_literal code = ~empty
 assume "a number's bytes are code" in bin_literal code = ~empty
-# A number holds no byte of a type after `as` or `is`: the type's run stops at a number's first
-# byte (`as_run`), and nothing starts it again in a word.
-assume "a number is in no type after `as`" in integer_literal as_run = empty
-assume "a number is in no type after `as`" in real_literal as_run = empty
-assume "a number is in no type after `as`" in hex_literal as_run = empty
-assume "a number is in no type after `as`" in bin_literal as_run = empty
 # A byte is one token's: a number of one kind holds no other kind's number at its bytes, nor at the
 # byte after (a number's end tests read there, as the lean lexer reads one kind of number at a time).
 assume "a decimal number is no hex number" in integer_literal hx = empty
@@ -500,10 +471,10 @@ mark semi       = lf & code unless after ";", unless before ";" | "}" | "," | ".
 # None after a `;`, where the scanner inserts no semicolon: the statements end at the `;`, and the
 # comments after it are the block's (decision 0635).
 mark semi_close = close_at unless after ";", before "}", settles, ends
-# The next line's first token after a type the lean parser may split (`as_lt`): where the split's
-# rules take it (`as_split`, `is_split`), the line is the split's; elsewhere it is skipped, the
-# type whole and the line a statement, as the lean parser's `split_type` leaves it.
-mark as_open    = lf & code & prev(as_lt) & prev(gt)
+# The next line's first token after a type the lean parser splits: the token `as_split` or `is_split` kept where it
+# was taken (`keeps as_open`), as the lean parser's `split_type` keeps it (`kw_at`) for its operator loop, which reads
+# the comparison's operand from it (`split_operand`). No byte holds it.
+mark as_open    = empty
 # A token first on its line, with no comment before it there: where a line break after a comment
 # decides at it (`semi`'s `loses since`).
 mark own_line   = solid & prev(fill(lf & code, ~ws))
@@ -531,16 +502,18 @@ mark lab_lam    = tokens simple_identifier "@" without apart "{"
 # one leaf where the rule takes the mark (the lean parser's `adjacent(0)`).
 mark this_at    = tokens "this" "@" without apart
 mark jump_at    = tokens "return" | "break" | "continue" "@" without apart
-# `as` or `as?` (`is`: `is_split`) where the lean parser splits the type after it (`as_split`): a dotted name,
-# `<`, names and dots, `>` at the line's end, and the next line a call's `(` or `{`; or an
+# `as` or `as?` (`is`: `is_split`) where the lean parser splits the type after it (`as_split`): a dotted name (no
+# line break before its dots; here before its later names too, as a run asks each of its tokens), `<`, names and
+# dots, `>`, and the next line (`nl`) a call's `(` or `{`; or an
 # operand's first token (`T::Name` and the literals and prefixes) from which the split's operand
 # reads (`split_operand`, a trial read: the lean parser's `split_operand_reads`, its tree
 # dropped) to a `;`, a `}`, the file's end or a token on a line of its own (`nl`, the lean
-# parser's `t.nl`). Before `as_q`, which taking it would pass.
-mark as_split   = tokens "as" simple_identifier "." (simple_identifier | "." | "<" | ">")* ending (">") "(" | "{" with as_open, before "as" simple_identifier "." (simple_identifier | "." | "<" | ">")* ending (">") simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with as_open reads split_operand ";" | "}" | end, before "as" simple_identifier "." (simple_identifier | "." | "<" | ">")* ending (">") simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with as_open reads split_operand ~";" with nl
-mark is_split   = tokens "is" simple_identifier "." (simple_identifier | "." | "<" | ">")* ending (">") "(" | "{" with as_open, before "is" simple_identifier "." (simple_identifier | "." | "<" | ">")* ending (">") simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with as_open reads split_operand ";" | "}" | end, before "is" simple_identifier "." (simple_identifier | "." | "<" | ">")* ending (">") simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with as_open reads split_operand ~";" with nl
-mark is_split   = tokens "!" "is" simple_identifier "." (simple_identifier | "." | "<" | ">")* ending (">") "(" | "{" with as_open, before "!" "is" simple_identifier "." (simple_identifier | "." | "<" | ">")* ending (">") simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with as_open reads split_operand ";" | "}" | end, before "!" "is" simple_identifier "." (simple_identifier | "." | "<" | ">")* ending (">") simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with as_open reads split_operand ~";" with nl
-mark as_split   = tokens "as" "?" without apart simple_identifier "." (simple_identifier | "." | "<" | ">")* ending (">") "(" | "{" with as_open, before "as" "?" without apart simple_identifier "." (simple_identifier | "." | "<" | ">")* ending (">") simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with as_open reads split_operand ";" | "}" | end, before "as" "?" without apart simple_identifier "." (simple_identifier | "." | "<" | ">")* ending (">") simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with as_open reads split_operand ~";" with nl
+# parser's `t.nl`). The next line's token is kept (`as_open`), as the lean parser's `kw_at`. Before `as_q`, which
+# taking it would pass.
+mark as_split   = tokens "as" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" "(" | "{" with nl keeps as_open, before "as" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ";" | "}" | end, before "as" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ~";" with nl
+mark is_split   = tokens "is" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" "(" | "{" with nl keeps as_open, before "is" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ";" | "}" | end, before "is" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ~";" with nl
+mark is_split   = tokens "!" "is" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" "(" | "{" with nl keeps as_open, before "!" "is" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ";" | "}" | end, before "!" "is" simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ~";" with nl
+mark as_split   = tokens "as" "?" without apart simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" "(" | "{" with nl keeps as_open, before "as" "?" without apart simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ";" | "}" | end, before "as" "?" without apart simple_identifier "." without nl simple_identifier ("." | simple_identifier without nl)* ending (simple_identifier) "<" simple_identifier ("." | simple_identifier)* ending (simple_identifier) ">" simple_identifier | backtick_name | integer_literal | hex_literal | bin_literal | real_literal | kind '"' | kind "'" | "-" | "+" | "!" | "++" | "--" | "@" | "this" | "super" | "null" | "true" | "false" | "if" | "when" | "try" | "return" | "throw" | "break" | "continue" | "object" | "for" | "while" | "do" | "class" | "interface" | "typealias" | "package" with nl keeps as_open reads split_operand ~";" with nl
 mark as_q       = tokens "as" "?" without apart
 # A safe call's `?.`: lexed as its `?` and its `.`, as the lean parser reads a `?.` after a type
 # (`String?.f`, `x as T?.f`, `as?.`: `split_at`), and one leaf again where it is a safe call.

@@ -44,6 +44,10 @@ pub enum TokenElem {
     /// took; the elements after it are tried from the token `R` stopped at. Tier 2's alone: a lexer's evaluator
     /// reads no rule.
     Reads(String),
+    /// `E keeps M`: where the mark is taken, mark `M` (declared `mark M = empty`) holds at the token this element took
+    /// and at no other, until a mark keeps it again: the lean parser's `kw_at`, the place `split_type` decided at `as`,
+    /// which its operator loop asks at the comparison's operand. Tier 2's alone.
+    Keeps(String),
     /// `E starting "B"`, or `starting "B"` alone (any token): the element holds only at a
     /// token whose first byte is one of `B`'s, as the lean lexer's `asi` reads the byte after a
     /// comment. A gap pattern's only (`GapPattern`).
@@ -1672,8 +1676,8 @@ impl P {
             // `with M`, `without M`: each token of the run with or without mark `M`, as the lean parser's
             // `on_line` asks of each word it reads.
             let inner = self.marked(inner, true)?;
-            if inner.iter().any(|x| matches!(x, TokenElem::Reads(_))) {
-                return self.err("a run's tokens, not a trial read (`reads`)");
+            if inner.iter().any(|x| matches!(x, TokenElem::Reads(_) | TokenElem::Keeps(_))) {
+                return self.err("a run's tokens, not a trial read (`reads`) or a kept mark (`keeps`)");
             }
             self.want_p(")")?;
             self.want_p("*")?;
@@ -1772,8 +1776,17 @@ impl P {
 
     /// `with_marks`, where `on_not` also after a `~` (a run's: `(~(A | B) without M)*`, each other token without `M`).
     fn marked(&mut self, mut c: Vec<TokenElem>, on_not: bool) -> R<Vec<TokenElem>> {
-        let plain = |x: &TokenElem| matches!(x, TokenElem::Kind(_) | TokenElem::Word(_) | TokenElem::Without(_) | TokenElem::With(_));
+        let plain = |x: &TokenElem| matches!(x, TokenElem::Kind(_) | TokenElem::Word(_) | TokenElem::Without(_) | TokenElem::With(_) | TokenElem::Keeps(_));
         loop {
+            // `E keeps M`: after kinds and words and their marks, before a `reads`.
+            if self.eat_kw("keeps") {
+                if !c.iter().all(plain) || !c.iter().any(|x| matches!(x, TokenElem::Kind(_) | TokenElem::Word(_))) {
+                    return self.err("`keeps` after an element of kinds and words");
+                }
+                let m = self.ident()?;
+                c.push(TokenElem::Keeps(m));
+                continue;
+            }
             // `E reads R`: last, after kinds and words and their marks.
             if self.eat_kw("reads") {
                 if !c.iter().all(plain) || !c.iter().any(|x| matches!(x, TokenElem::Kind(_) | TokenElem::Word(_))) {
@@ -3754,9 +3767,9 @@ impl P {
                     // The mark's token is a token of the choices: no `~`, no `end`; an `end` only in
                     // the last element. The one before (`after`) has no `end`; a `~` there holds
                     // where no token comes before too (the file's first).
-                    let special = |c: &[TokenElem]| c.iter().any(|x| matches!(x, TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Reads(_)));
+                    let special = |c: &[TokenElem]| c.iter().any(|x| matches!(x, TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Reads(_) | TokenElem::Keeps(_)));
                     let ends = |c: &[TokenElem]| c.contains(&TokenElem::End);
-                    let special_reads = |c: &[TokenElem]| c.iter().any(|x| matches!(x, TokenElem::Reads(_)));
+                    let special_reads = |c: &[TokenElem]| c.iter().any(|x| matches!(x, TokenElem::Reads(_) | TokenElem::Keeps(_)));
                     if special(&seq[0]) || ends(&before) || special_reads(&before) || seq[..seq.len() - 1].iter().any(|c| ends(c)) {
                         return self.err("a mark's token of kinds and words, and `end` only last");
                     }

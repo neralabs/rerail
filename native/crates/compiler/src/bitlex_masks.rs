@@ -4997,7 +4997,7 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
                     // A token's bytes are the same with or without the mark: tier 2 tests it.
                     TokenElem::Without(_) | TokenElem::With(_) => {}
                     // Refused by the syntax in a mark's first element.
-                    TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Starting(_) | TokenElem::Reads(_) => return Err("a `~`, an `end`, a run, a `starting` or a trial read as a token mark's first token".into()),
+                    TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Starting(_) | TokenElem::Reads(_) | TokenElem::Keeps(_) => return Err("a `~`, an `end`, a run, a `starting`, a trial read or a kept mark as a token mark's first token".into()),
                 }
             }
             let word = match seq[0].as_slice() {
@@ -5249,9 +5249,14 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
     // Any mark at a token: the marks' masks joined, after them. Marks hold at few tokens (0.8%
     // of the tests of `.rerail`'s corpus), so `TOKEN` reads this once and the marks are live only
     // where it holds (`TOKEN m=1+k`).
+    // A kept mark (`TokenElem::keeps`) holds where its keeper was taken, at a token no mask names.
+    let keeps = |s: &[Vec<TokenElem>]| s.iter().flatten().any(|x| matches!(x, TokenElem::Keeps(_)));
+    let kept = low.token_marks.values().any(|(_, s)| keeps(s)) || low.mark_next.values().flatten().any(|(_, s)| keeps(s));
     let any_mark = match mark_masks.split_first() {
         // With the marks the records' (`looped`), tier 2 reads them from the codes.
         _ if looped => None,
+        // With a kept mark, every mark is live at every token.
+        _ if kept => None,
         Some((&first, rest)) => {
             let mut any = first;
             for &m in rest {
@@ -5828,7 +5833,7 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
         let mut tms = Vec::new();
         for (order, refuses, unless, elems) in &lowered.token_marks {
             let mut out = Vec::new();
-            for (offset, names, words, not, end, run, nest_rows, ending_row, without_names, whole, reads) in elems {
+            for (offset, names, words, not, end, run, nest_rows, ending_row, without_names, whole, reads, keeps) in elems {
                 let (set, except, by_rows) = kind_set(names)?;
                 token_read |= by_rows;
                 // `without M`, `with M`: mark `M`'s bit in the record's code, so a mark of a mask
@@ -5866,9 +5871,24 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
                     }
                     None => None,
                 };
-                out.push(crate::program::TokenElem { offset: *offset, kinds: set, words: words.clone(), except, not: *not, end: *end, run: *run, nests, whole: *whole, ending, without, with, first: [0; 4], since: false, rows: by_rows, reads: *reads });
+                // `keeps M`: a mark of no mask (`mark M = empty`) that no token mark is, tier 2's alone.
+                let keeps = match keeps {
+                    Some(m) => {
+                        let k = low.marks.iter().position(|x| &x.0 == m).ok_or_else(|| format!("`keeps {m}`: no such mark"))?;
+                        if low.token_marks.contains_key(&k) || !matches!(low.mark_exprs.get(k), Some(Expr::Empty)) || k >= 255 {
+                            return Err(format!("`keeps {m}`: a mark declared `= empty`"));
+                        }
+                        k as u8 + 1
+                    }
+                    None => 0,
+                };
+                out.push(crate::program::TokenElem { offset: *offset, kinds: set, words: words.clone(), except, not: *not, end: *end, run: *run, nests, whole: *whole, ending, without, with, first: [0; 4], since: false, rows: by_rows, reads: *reads, keeps });
             }
             tms.push(crate::program::TokenMark { order: *order, elems: out, refuses: *refuses, unless: *unless });
+        }
+        // One kept mark a grammar: the machines keep its record in one field (`Mem::Kept`).
+        if crate::program::kept(&tms).len() > 1 {
+            return Err("more than one mark kept (`keeps M`): one a grammar".into());
         }
         crate::rir_text::token_mark_rows(&mut lowered.text, &tms);
     }
