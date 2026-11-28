@@ -17,12 +17,12 @@
 # asks of the next token (`Lexer::asi`); the next tokens are a token mark's run, as the parser
 # peeks. No mask reads the bytes after it (no back fills, decision 0416).
 #
-# A string closes at its `"` or at a template's `$` (`or t_dollar`), a raw string at its `"""`
-# or at the `$` (its closer is three bytes, the `$` one). After the template's `}`, the string
-# goes on as the kind of string the template is in: a tail (`tail`) after a string, a raw tail
-# (`rtail`) after a raw string. A region kind's `after` says which: it opens only where the
-# last region closed at its `or` (the template's `$`) is one it names, as the lean lexer's
-# string reader goes back to its loop after the template's code. A string, a character or a
+# A string closes at its `"` or at a template's `${`, a raw string at its `"""` (its closer is
+# three bytes) or at the `${` (`read string`, below). After the template's `}`, the string goes
+# on as the kind of string the template is in: a tail (`td1`) after a string, a raw tail (`td3`)
+# after a raw string. The tail's kind resumes its string's: it opens only at the `}` that closes
+# a template of that kind, as the lean lexer's string reader goes back to its loop after the
+# template's code. A string, a character or a
 # comment in the code closes at its own closer and leaves it so. A raw tail is read as the raw
 # string's bytes are: a run of them that reaches a quote first is a part of its own.
 #
@@ -120,50 +120,42 @@ mask line_open  = slash & next(slash)
 mask block_open = slash & next(star)
 # Its `*/`, not over the opener's `*` (`/*/` is open): the lean lexer reads from two bytes past the `/*`.
 mask block_end  = slash & prev(star) & ~prev(block_open, 2)
-# A `$` the escape `\$` before it passes, and the backslashes that escape: the lean parser's
-# reader passes the byte after a `\$`, so a backslash there escapes nothing (decision 0636).
-mask esc0       = dollar & escaped(backslash)
-mask bs         = backslash & ~prev(esc0)
-mask esc_dollar = dollar & escaped(bs)
-# A string's closer: a `"` no backslash escapes.
-mask dq_close   = dq & ~escaped(bs)
+# A string, read as the lean parser's `string_literal` reads one (`read string`, decisions 0636,
+# 0699): its quote `"`, or `"""`, a raw string (no escape; its closer the last three quotes of a
+# run, the quotes before them `'""'` pieces); `$` or `$$` before the quote, the `$`s a template
+# takes (`sigil dollar max 2`): `${`, `$name`. A `\` passes the byte after it, and a `\$` passes
+# the byte after it too, so a backslash there escapes nothing; a line string's `\$` and quote end
+# it at that quote (`quote escape`: the lean parser writes no content of the piece before it). The
+# reader makes the walk's kinds of each (`d1`, `d3`, and with `$$` `d1_2`, `d3_2`; their tails
+# `td1` …) and their unions (`o_str`, `f_str`, `o_t`, `f_t`), its pieces' masks (`body`, `rbody`,
+# `s_dollar`, `id_name`, …), and its tokens (`token '"'`, below). A string is one record, its
+# templates' tails its own, as the lean lexer reads one token; its pieces are tier 2's.
 mask sq_close   = sq & ~escaped(backslash)
-# A template: `${`, where it closes a string's region, its `{` the region's last byte (a `${` in
-# a comment or a character is no template), then code to the first `}` outside the code's own
-# strings and characters:
-# the regions say which `}` (a tail opens at a `}` only while a template is open, and a tail
-# closed at its quote ends the string), as the lean lexer reads a template's code.
-mask t_dollar   = dollar & next(lbrace) & ~escaped(bs) & ~prev(esc_dollar)
-# In a string with the prefix `$$` (decision 0699): `$${`, its last two `$`s and the brace.
-mask t2_dollar  = dollar & next(dollar) & next(lbrace, 2) & ~escaped(bs) & ~prev(esc_dollar)
-# A `"` after `$$`: a string with that prefix, whose templates take two `$`s.
-mask q2         = prev(dollar) & prev(dollar, 2)
-mask t_close    = rbrace
-# A raw string: `"""`, then to the last three quotes of the next run of three or more past it
-# (`bytes 3`, as the lean lexer looks from the opener's end): the opener's run of four or five
-# quotes (`""""x"""`) is its `"""` and content, and the run of six its opener and its closer
-# (`""""""`). A closing run's quotes before its last three are the closer's (`r_lead`).
-mask dq3        = dq & next(dq) & next(dq, 2)
-mask rclose     = dq3 & ~next(dq, 3)
+mask name_first = alpha | high
+mask name_byte  = word | high
 # A template's code nests: its braces, and its strings' templates, as the lean lexer's
 # `interpolation_end` counts them (decision 0621). A tail opens at the `}` that closes its
 # template, not a brace's.
 regions hidden nests lbrace .. rbrace depth 4 else t_deep {
   line  = line_open .. lf outside
   block = block_open .. block_end nests 3 else c_deep
-  rstr  = dq3 & ~q2 bytes 3 .. rclose bytes 3 or t_dollar bytes 2
-  str   = dq & ~dq3 & ~q2 .. dq_close or t_dollar bytes 2
-  rstr2 = dq3 & q2 bytes 3 .. rclose bytes 3 or t2_dollar bytes 3
-  str2  = dq & ~dq3 & q2 .. dq_close or t2_dollar bytes 3
   chr   = sq .. sq_close
   tick  = bt .. bt
-  tail  = t_close .. dq_close or t_dollar bytes 2 resumes str
-  rtail = t_close .. rclose bytes 3 or t_dollar bytes 2 resumes rstr
-  tail2 = t_close .. dq_close or t2_dollar bytes 3 resumes str2
-  rtail2 = t_close .. rclose bytes 3 or t2_dollar bytes 3 resumes rstr2
+  read string {
+    quotes dq triple
+    escape backslash
+    sigil dollar max 2
+    start '""'
+    text string_content
+    close '"'
+    lead '""'
+    name interpolation_identifier_start = name_first .. interpolated_identifier = name_byte
+    quote escape esc_q else esc_qd
+    interpolation interpolation_expression_start = lbrace .. interpolation_expression_end = rbrace
+  }
 }
-# Where a token in a region starts: a string's, a character's or a backtick name's opener.
-mask opens      = o_str | o_chr | o_tick | o_tail | o_rstr | o_rtail | o_str2 | o_rstr2 | o_tail2 | o_rtail2
+# Where a token in a region starts: a string's, a tail's, a character's or a backtick name's opener.
+mask opens      = o_str | o_t | o_chr | o_tick
 mask region     = hidden | o_line | o_block | opens
 mask code       = ~region
 
@@ -172,7 +164,7 @@ mask code       = ~region
 # no code. A `$` in code is no template's.
 escape "a template's code nested past 4 levels" when t_deep
 # An empty `${}`: a tail opens right after the `{` (a brace's would close at that `}`).
-escape "an empty `${}`" when (o_tail | o_rtail | o_tail2 | o_rtail2) & prev(lbrace)
+escape "an empty `${}`" when o_t & prev(lbrace)
 # A string's prefix (`$` or `$$` before its `"`, decision 0699): a token of its own, which the tape
 # leaves out. Three or more are not read.
 mask pre_at     = dollar & next(dq) | dollar & next(dollar) & next(dq, 2)
@@ -180,7 +172,7 @@ escape "a `$` outside a string" when code & dollar & ~pre_at
 escape "a string's prefix of three `$`s or more" when code & dollar & next(dollar) & next(dollar, 2)
 
 error "a block comment open at the end of the file" by tokens when f_block & last_byte
-error "a string open at the end of the file" by tokens when (f_str | f_tail | f_rstr | f_rtail | f_str2 | f_tail2 | f_rstr2 | f_rtail2) & last_byte
+error "a string open at the end of the file" by tokens when f_str & last_byte
 error "a character open at the end of the file" by tokens when f_chr & last_byte
 error "a backtick name open at the end of the file" by tokens when f_tick & last_byte
 # A character or a backtick name over a line is not read (the lean lexer refuses them). A
@@ -189,58 +181,19 @@ escape "a character or a backtick name over a line" when (f_chr | f_tick) & lf
 
 # --- Strings -----------------------------------------------------------------------------------
 
-# A raw string's bytes after its `"""`, and a raw tail's after its `}`. No backslash escapes in it.
-mask rbody2     = f_rstr2 & ~o_rstr2 & ~prev(o_rstr2) & ~prev(o_rstr2, 2) | f_rtail2 & ~o_rtail2
-mask rbody      = f_rstr & ~o_rstr & ~prev(o_rstr) & ~prev(o_rstr, 2) | f_rtail & ~o_rtail | rbody2
-# A `\$` there is content, and the lean parser's reader passes the byte after it too: before a
-# quote it ends the string after that one quote, and a `$` after it starts no template. Those
+# A `\$` in a raw string is text, and the lean parser's reader passes the byte after it too: before
+# a quote it ends the string after that one quote, and a `$` after it starts no template. Those
 # are not read.
 escape "a `\$` before a quote or a `$` in a raw string" when rbody & dollar & escaped(backslash) & next(dq | dollar)
-mask body2      = f_str2 & ~o_str2 | f_tail2 & ~o_tail2 | rbody2
-mask body       = f_str & ~o_str | f_tail & ~o_tail | rbody | body2
 # A `$` where `esc0` and `esc_dollar` differ, before a backslash (`\$\\$\`): `bs` does not say
 # whether that backslash escapes. Not read.
 escape "a `\$` after a `\$` and backslashes" when body & ~rbody & (esc0 & ~esc_dollar | esc_dollar & ~esc0) & next(backslash)
-mask s_word     = body & (word | high)
-mask s_dollar   = body & dollar & ~escaped(bs) & ~prev(esc_dollar)
-# `$name`: the `$`, then the name to its last word byte. The lean parser starts a name at any
-# letter past ASCII, and its lexer refuses one it is not sure of: past ASCII, only `uni` is read,
-# so in a file read a name's byte past ASCII is a letter's (`high`, as in code).
-mask s1         = s_dollar & ~body2
-mask id_dollar  = s1 & next(alpha | high)
-mask id_last    = s_word & ~next(s_word)
+# The lean parser starts a template's name at any letter past ASCII, and its lexer refuses one it
+# is not sure of: past ASCII, only `uni` is read, so in a file read a name's byte past ASCII is a
+# letter's (`high`, as in code).
 escape "a template's name with a byte past ASCII, not a name's letter" when fill(id_dollar, ~s_word) & high & ~uni
-# A `$` before no name: a content token of its own, the content after it another.
-mask lone       = s1 & ~next(alpha | high)
-# A run of `$`s, as the lean parser's reader reads it: where a template starts after it, each `$`
-# before the template's a content token of its own; where none does, the run one token
-# (decision 0636). Runs of up to four are told apart; longer ones are not read.
-mask d_start    = alpha | high | lbrace
-mask t_run      = s1 & (next(d_start) | next(dollar) & next(d_start, 2) | next(dollar) & next(dollar, 2) & next(d_start, 3) | next(dollar) & next(dollar, 2) & next(dollar, 3) & next(d_start, 4))
+# Runs of up to four `$`s are told apart; longer ones are not read.
 escape "a run of five `$`s or more in a string" when s_dollar & next(dollar) & next(dollar, 2) & next(dollar, 3) & next(dollar, 4)
-mask d_run      = lone & ~next(lbrace) & ~t_run
-mask lone1      = lone & ~d_run
-mask d_first    = d_run & ~prev(d_run)
-mask d_last     = d_run & ~next(d_run)
-# In a string with the prefix `$$`, as the lean parser's reader counts a run against its prefix: a
-# run of at least two whose template starts after it is its extra `$`s, each a content token, and
-# the template's two (`id2`, or the closer `t2_dollar`); any other run, one content token. Runs
-# of up to four.
-mask s2         = s_dollar & body2
-mask id2        = s2 & next(dollar) & next(alpha | high, 2)
-mask id2l       = s2 & prev(s2) & next(alpha | high)
-mask extra2     = s2 & next(dollar) & next(dollar, 2) & (next(d_start, 3) | next(dollar, 3) & next(d_start, 4))
-mask d_run2     = s2 & ~extra2 & ~id2 & ~id2l & ~t2_dollar & ~prev(t2_dollar)
-mask d2_first   = d_run2 & ~prev(d_run2)
-mask d2_last    = d_run2 & ~next(d_run2)
-# A template name's `$` in either string, and the name after it.
-mask id_any     = id_dollar | id2l
-mask id_name    = fill(prev(id_any), prev(id_last))
-# A line string's `\$` before its quote: the lean parser's reader ends the string at that quote
-# and writes no content of the piece before it (decision 0636). Its backslash, a part's start:
-# `esc_qd` where a byte of content is before it (the piece's, a content token), else `esc_q`.
-mask esc_q_at   = body & ~rbody & next(esc_dollar & next(dq))
-mask gap_byte   = body & ~id_name & ~id_dollar & ~lone & ~s2
 
 # --- Characters --------------------------------------------------------------------------------
 
@@ -439,59 +392,9 @@ token integer_literal = start int_at run nb
 token real_literal = start dot_at run nb
 token hex_literal = start hex_at run prev(hex_at) | hx
 token bin_literal = start bin_at run prev(bin_at) | bx
-# A raw string's content runs through a run of quotes (the lean lexer's scanner ends its token
-# after the run it read, looking for `"""`), or to a template: each run is a part of its own, to
-# the first of a run of quotes' last quote and its own last byte (`r_end`).
-mask r_q        = rbody & dq & ~next(dq)
-mask r_id       = id_name
-mask r_dol      = id_dollar | lone | s2
-mask r_stop     = ~rbody | r_q | r_dol | r_id
-# The quotes of a closing run before its last three (three quotes after each, which only a
-# closing run has in a body): the closer's, as the lean lexer's closer takes the run.
-mask r_lead     = rbody & dq3 & next(dq, 3)
-mask r_x        = rbody & ~r_dol & ~r_id & ~r_lead
-mask r_start    = r_x & (~prev(r_x) | prev(r_q))
-mask r_end      = r_x & ~next(r_x)
-# A string: its opener, its parts, and its closer, a `"` or a template's `${`. After the
-# template, the tail: its `}`, its parts, and the same closers.
-# A string and a raw string: one reader at `"` (`read str | rstr`), each region's closer its
-# own. A raw string's `"""` is its opener's byte and a part, `'""'`, for the two after it; its
-# closer is three bytes, of the reader's kind.
-token '"'       = start o_str | o_rstr | o_str2 | o_rstr2 read str | rstr | str2 | rstr2 parts {
-                    '""' = prev(o_rstr | o_rstr2) bytes 2
-                    string_content = r_start last r_q | r_end
-                    '""' = r_lead bytes 1
-                    interpolation_identifier_start = id_dollar bytes 1
-                    interpolated_identifier = prev(id_any) last id_last
-                    string_content = lone1 bytes 1
-                    string_content = d_first last d_last
-                    esc_q = esc_q_at & ~prev(gap_byte) bytes 2
-                    esc_qd = esc_q_at & prev(gap_byte) bytes 2
-                    interpolation_identifier_start = id2 bytes 2
-                    string_content = extra2 bytes 1
-                    string_content = d2_first last d2_last
-                  } else string_content closes {
-                    interpolation_expression_start = t_dollar bytes 2
-                    interpolation_expression_start = t2_dollar bytes 3
-                  }
-token interpolation_expression_end = start o_tail | o_rtail | o_tail2 | o_rtail2 read tail | rtail | tail2 | rtail2 parts {
-                    string_content = r_start last r_q | r_end
-                    '""' = r_lead bytes 1
-                    interpolation_identifier_start = id_dollar bytes 1
-                    interpolated_identifier = prev(id_any) last id_last
-                    string_content = lone1 bytes 1
-                    string_content = d_first last d_last
-                    esc_q = esc_q_at & ~prev(gap_byte) bytes 2
-                    esc_qd = esc_q_at & prev(gap_byte) bytes 2
-                    interpolation_identifier_start = id2 bytes 2
-                    string_content = extra2 bytes 1
-                    string_content = d2_first last d2_last
-                  } else string_content closes {
-                    '"' = dq_close & prev(f_tail | f_tail2) bytes 1
-                    '"' = rclose & prev(f_rtail | f_rtail2) bytes 3
-                    interpolation_expression_start = t_dollar bytes 2
-                    interpolation_expression_start = t2_dollar bytes 3
-                  }
+# A string: its opener, its parts, and its closer, a `"` or a template's `${`; after the
+# template, the tail: its `}`, its parts, and the same closers (the reader's tokens).
+token '"'       = start o_str read string
 # `\uXXXX`: tree-sitter keeps its `\u` as a token under the escape's node, its digits none.
 # A string's prefix: its `$`s, one token (decision 0699).
 token string_prefix = start code & pre_at & ~prev(dollar) run dollar & next(dq)

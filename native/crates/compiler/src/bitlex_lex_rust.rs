@@ -779,12 +779,13 @@ fn is_last_byte(e: &Expr, defs: &HashMap<String, Expr>, pre: usize) -> bool {
 }
 
 /// The kinds of the grammar's string readers (`read R { … }`, decision 0698): tier 1 reads their tokens in pieces, as
-/// the lean lexer's `string` pushes them, and tier 2 reads the pieces as records.
+/// the lean lexer's `string` pushes them, and tier 2 reads the pieces as records. A sigil's reader's are not: its
+/// strings are regions as any other, one record each, their pieces tier 2's (as the lean parser's `string_literal`).
 pub fn string_reader_kinds(stmts: &[Stmt]) -> Vec<String> {
     stmts
         .iter()
         .filter_map(|s| match s {
-            Stmt::Rounds { regions: Some(rg), .. } => Some(rg.readers.iter().flat_map(|rd| rd.kinds.iter().cloned()).collect::<Vec<_>>()),
+            Stmt::Rounds { regions: Some(rg), .. } => Some(rg.readers.iter().filter(|rd| rd.sigil.is_none()).flat_map(|rd| rd.kinds.iter().cloned()).collect::<Vec<_>>()),
             _ => None,
         })
         .flatten()
@@ -6713,9 +6714,10 @@ impl Gen<'_> {
         let ks = &rg.kinds;
         self.kinds = ks.clone();
         self.forget_cubes();
-        self.readers = rg.readers.clone();
-        self.reader_level = if rg.readers.is_empty() { None } else { rg.level.clone() };
-        self.reader_kinds = rg.readers.iter().flat_map(|rd| rd.kinds.iter().cloned()).collect();
+        // A sigil's reader (Kotlin's) declares regions read as any other: no reader's arms (`reader.rs`).
+        self.readers = rg.readers.iter().filter(|rd| rd.sigil.is_none()).cloned().collect();
+        self.reader_level = if self.readers.is_empty() { None } else { rg.level.clone() };
+        self.reader_kinds = self.readers.iter().flat_map(|rd| rd.kinds.iter().cloned()).collect();
         self.hidden = rg.hidden.clone();
         let mut opens = Vec::new();
         let mut closers = Vec::new();
