@@ -2438,20 +2438,27 @@ impl<'a> G<'a> {
     /// At a node the runs whose next element is the same are one branch: a token's test, then the node of their
     /// rests from the next token; a run `(C)*`, its loop trying the node of their rests at each token. The
     /// function's name, `nx_K`.
-    fn runs(&self, seqs: &[&[Vec<TokenElem>]], trie: &mut HashMap<String, String>, fns: &mut String) -> Result<String, String> {
-        let mut key: Vec<String> = seqs.iter().map(|q| format!("{q:?}")).collect();
-        key.sort();
-        key.dedup();
-        let key = key.join("\n");
-        if let Some(f) = trie.get(&key) {
-            return Ok(f.clone());
+    fn runs(&self, seqs: &[&[Vec<TokenElem>]], trie: &mut Trie) -> String {
+        let key = node_key(seqs);
+        if let Some(f) = trie.names.get(&key) {
+            return f.clone();
         }
-        let name = format!("nx_{}", trie.len());
-        trie.insert(key, name.clone());
-        // A run done: the node holds.
-        let body = if seqs.iter().any(|q| q.is_empty()) {
-            "        let _ = (j, prev);\n        true\n".to_owned()
-        } else {
+        let name = format!("nx_{}", trie.names.len());
+        trie.names.insert(key, name.clone());
+        trie.todo.push((name.clone(), seqs.iter().map(|q| q.to_vec()).collect()));
+        name
+    }
+
+    /// The functions of the trees `runs` named, once every mark's are known: a rest two branches reach (of one mark's
+    /// tree or of two marks') its own function, called where it is reached, as the lean parser's lookaheads call one
+    /// another; every other rest written where it is reached (`trie_block`).
+    fn trie_fns(&self, trie: &mut Trie, fns: &mut String) -> Result<(), String> {
+        fn count(seqs: &[&[Vec<TokenElem>]], counts: &mut HashMap<String, usize>) {
+            let n = counts.entry(node_key(seqs)).or_default();
+            *n += 1;
+            if *n > 1 || seqs.iter().any(|q| q.is_empty()) {
+                return;
+            }
             let mut groups: Vec<(&Vec<TokenElem>, Vec<&[Vec<TokenElem>]>)> = Vec::new();
             for q in seqs {
                 match groups.iter_mut().find(|g| g.0 == &q[0]) {
@@ -2459,109 +2466,287 @@ impl<'a> G<'a> {
                     None => groups.push((&q[0], vec![&q[1..]])),
                 }
             }
-            let mut arms = Vec::new();
-            for (e, rests) in groups {
-                let done = rests.iter().any(|r| r.is_empty());
-                if let [TokenElem::Many(choices, nests, ending)] = e.as_slice() {
-                    // `(C)*`: the rests tried at each token from here, where every depth is 0 (and, with `ending`,
-                    // after one of its tokens); else one more of the run's. One function a loop and its rests.
-                    let mut lkey: Vec<String> = rests.iter().map(|q| format!("{q:?}")).collect();
-                    lkey.sort();
-                    lkey.dedup();
-                    let lkey = format!("@loop {e:?}\n{}", lkey.join("\n"));
-                    if let Some(f) = trie.get(&lkey) {
-                        arms.push(format!("self.{f}(j, prev)"));
-                        continue;
-                    }
-                    let lname = format!("nx_{}", trie.len());
-                    trie.insert(lkey, lname.clone());
-                    let after = if done { "true".to_owned() } else { format!("self.{}(j, prev)", self.runs(&rests, trie, fns)?) };
-                    let mut b = String::new();
-                    let _ = writeln!(b, "        let (mut j, mut prev) = (j, prev);\n        let mut depth = [0u32; {}];", nests.len().max(1));
-                    b.push_str("        loop {\n");
-                    let ok_end = if ending.is_empty() { "true".to_owned() } else { format!("prev < self.n && {}", self.elem(ending, "prev")?) };
-                    let _ = writeln!(b, "            if depth.iter().all(|&d| d == 0) && {ok_end} && {after} {{\n                return true;\n            }}");
-                    let c = self.elem(choices, "j")?;
-                    let inside: Vec<String> = nests.iter().enumerate().filter(|(_, n)| n.whole).map(|(d, _)| format!("depth[{d}] > 0")).collect();
-                    let c = if inside.is_empty() { c } else { format!("{} || {c}", inside.join(" || ")) };
-                    let _ = writeln!(b, "            if j >= self.n || !({c}) {{\n                return false;\n            }}");
-                    for (d, n) in nests.iter().enumerate() {
-                        let _ = writeln!(b, "            if {} {{\n                depth[{d}] += 1;\n            }} else if {} {{\n                if depth[{d}] == 0 {{\n                    return false;\n                }}\n                depth[{d}] -= 1;\n            }}", moves::bare(&self.elem(&n.open, "j")?), moves::bare(&self.elem(&n.close, "j")?));
-                    }
-                    b.push_str("            prev = j;\n            j += 1;\n        }\n");
-                    // A loop its own function, so a node of several branches calls it.
-                    let _ = write!(fns, "    #[allow(unused_variables)]\n    fn {lname}(&self, j: usize, prev: usize) -> bool {{\n{b}    }}\n\n");
-                    arms.push(format!("self.{lname}(j, prev)"));
+            for (_, rests) in groups {
+                if !rests.iter().any(|r| r.is_empty()) {
+                    count(&rests, counts);
+                }
+            }
+        }
+        let roots = std::mem::take(&mut trie.todo);
+        let mut counts = HashMap::new();
+        for (_, seqs) in &roots {
+            let seqs: Vec<&[Vec<TokenElem>]> = seqs.iter().map(Vec::as_slice).collect();
+            count(&seqs, &mut counts);
+        }
+        trie.shared = counts.into_iter().filter(|(_, n)| *n > 1).map(|(k, _)| k).collect();
+        trie.todo = roots;
+        let mut done = HashSet::new();
+        while let Some((name, seqs)) = trie.todo.pop() {
+            if !done.insert(name.clone()) {
+                continue;
+            }
+            let seqs: Vec<&[Vec<TokenElem>]> = seqs.iter().map(Vec::as_slice).collect();
+            let body = self.trie_block(&seqs, "        ", "return false", &mut 0, trie)?;
+            let _ = write!(fns, "    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens, unused_labels)]\n    fn {name}(&self, j: usize, prev: usize) -> bool {{\n{body}    }}\n\n");
+        }
+        Ok(())
+    }
+
+    /// The call of rest `rests`' own function where two branches reach it (`trie_fns`), else none.
+    fn shared_rest(rests: &[&[Vec<TokenElem>]], trie: &mut Trie) -> Option<String> {
+        let key = node_key(rests);
+        if !trie.shared.contains(&key) {
+            return None;
+        }
+        let n = trie.names.len();
+        let name = trie.names.entry(key).or_insert_with(|| format!("nx_{n}")).clone();
+        trie.todo.push((name.clone(), rests.iter().map(|q| q.to_vec()).collect()));
+        Some(name)
+    }
+
+    /// The code of `runs` from `seqs` at `ind`, its own `j` and `prev`: `return true` where one of them holds, else
+    /// `fail`. The runs whose next element is the same one branch: its token's test, then their rests from the next
+    /// token; a run `(C)*` its loop, trying their rests at each token. Each branch but the last in a block of its own
+    /// that it leaves where it fails (`break 'bK`), the next branch then tried from the same token.
+    fn trie_block(&self, seqs: &[&[Vec<TokenElem>]], ind: &str, fail: &str, labels: &mut usize, trie: &mut Trie) -> Result<String, String> {
+        let code = self.trie_code(seqs, ind, fail, labels, trie)?;
+        let mut pre = String::new();
+        if code.contains("j += 1;") || code.contains("j = s;") {
+            let _ = writeln!(pre, "{ind}let mut j = j;");
+        }
+        if code.contains("prev = ") {
+            let _ = writeln!(pre, "{ind}let mut prev = prev;");
+        }
+        Ok(pre + &code)
+    }
+
+    fn trie_code(&self, seqs: &[&[Vec<TokenElem>]], ind: &str, fail: &str, labels: &mut usize, trie: &mut Trie) -> Result<String, String> {
+        // A run done: the node holds.
+        if seqs.iter().any(|q| q.is_empty()) {
+            return Ok(format!("{ind}return true;\n"));
+        }
+        let mut groups: Vec<(&Vec<TokenElem>, Vec<&[Vec<TokenElem>]>)> = Vec::new();
+        for q in seqs {
+            match groups.iter_mut().find(|g| g.0 == &q[0]) {
+                Some(g) => g.1.push(&q[1..]),
+                None => groups.push((&q[0], vec![&q[1..]])),
+            }
+        }
+        // Whether a rest reads `prev` first: a run `(C)*` with an `ending`.
+        let reads_prev = |rests: &[&[Vec<TokenElem>]]| rests.iter().any(|r| matches!(r.first().map(Vec::as_slice), Some([TokenElem::Many(_, _, ending)]) if !ending.is_empty()));
+        let mut b = String::new();
+        let n = groups.len();
+        for (gi, (e, rests)) in groups.into_iter().enumerate() {
+            let last = gi + 1 == n;
+            let (gind, gfail, label) = if last {
+                (ind.to_owned(), fail.to_owned(), None)
+            } else {
+                *labels += 1;
+                let l = format!("'b{labels}");
+                (format!("{ind}    "), format!("break {l}"), Some(l))
+            };
+            let mut g = String::new();
+            if let [TokenElem::Many(choices, nests, ending)] = e.as_slice() {
+                let deeper = format!("{gind}    ");
+                let inner = format!("{deeper}    ");
+                let ok_end = if ending.is_empty() { String::new() } else { format!("prev < self.n && {}", self.elem(ending, "prev")?) };
+                let all = if nests.is_empty() { ok_end } else if ok_end.is_empty() { "depth.iter().all(|&d| d == 0)".to_owned() } else { format!("depth.iter().all(|&d| d == 0) && {ok_end}") };
+                if !nests.is_empty() {
+                    let _ = writeln!(g, "{gind}let mut depth = [0u32; {}];", nests.len());
+                }
+                let _ = writeln!(g, "{gind}loop {{");
+                let (open, close, at) = if all.is_empty() { (String::new(), String::new(), deeper.clone()) } else { (format!("{deeper}if {all} {{\n"), format!("{deeper}}}\n"), inner.clone()) };
+                if rests.iter().any(|r| r.is_empty()) {
+                    let _ = write!(g, "{open}{at}return true;\n{close}");
+                } else if let Some(f) = Self::shared_rest(&rests, trie) {
+                    let _ = write!(g, "{open}{at}if self.{f}(j, prev) {{\n{at}    return true;\n{at}}}\n{close}");
                 } else {
-                    let next = if done { None } else { Some(format!("self.{}", self.runs(&rests, trie, fns)?)) };
-                    arms.push(format!("({} && {})", self.elem(e, "j")?, self.then_at(e, next.as_deref())));
+                    *labels += 1;
+                    let l = format!("'r{labels}");
+                    let code = self.trie_block(&rests, &format!("{at}    "), &format!("break {l}"), labels, trie)?;
+                    let _ = write!(g, "{open}{at}{l}: {{\n{code}{at}}}\n{close}");
+                }
+                let c = self.elem(choices, "j")?;
+                let inside: Vec<String> = nests.iter().enumerate().filter(|(_, n)| n.whole).map(|(d, _)| format!("depth[{d}] > 0")).collect();
+                let c = if inside.is_empty() { c } else { format!("{} || {c}", inside.join(" || ")) };
+                let _ = writeln!(g, "{deeper}if j >= self.n || {} {{\n{inner}break;\n{deeper}}}", negated(moves::bare(&c)));
+                for (d, nn) in nests.iter().enumerate() {
+                    let _ = writeln!(g, "{deeper}if {} {{\n{inner}depth[{d}] += 1;\n{deeper}}} else if {} {{\n{inner}if depth[{d}] == 0 {{\n{inner}    break;\n{inner}}}\n{inner}depth[{d}] -= 1;\n{deeper}}}", moves::bare(&self.elem(&nn.open, "j")?), moves::bare(&self.elem(&nn.close, "j")?));
+                }
+                if !ending.is_empty() || reads_prev(&rests) {
+                    let _ = writeln!(g, "{deeper}prev = j;");
+                }
+                let _ = writeln!(g, "{deeper}j += 1;\n{gind}}}\n{gind}{gfail};");
+            } else {
+                // A branch of one test, or one test and a rest of its own function: one `if`, as the lean parser's
+                // lookaheads ask `is_p_at(j) && rest(j + 1)`.
+                let plain = !e.iter().any(|x| matches!(x, TokenElem::Keeps(_) | TokenElem::Reads(_)));
+                let done = rests.iter().any(|r| r.is_empty());
+                let shared = if plain && !done { Self::shared_rest(&rests, trie) } else { None };
+                if plain && (done || shared.is_some()) {
+                    let pos = moves::bare(&self.elem(e, "j")?).to_owned();
+                    let pos = if disjuncts(&pos).len() > 1 { format!("({pos})") } else { pos };
+                    let test = match shared {
+                        Some(f) => format!("{pos} && self.{f}(j + 1, j)"),
+                        None => pos,
+                    };
+                    if label.is_none() && fail == "return false" {
+                        let _ = writeln!(b, "{ind}return {test};");
+                    } else {
+                        let _ = writeln!(b, "{ind}if {test} {{\n{ind}    return true;\n{ind}}}");
+                        if label.is_none() {
+                            let _ = writeln!(b, "{ind}{fail};");
+                        }
+                    }
+                    continue;
+                }
+                let _ = writeln!(g, "{gind}if {} {{\n{gind}    {gfail};\n{gind}}}", negated(moves::bare(&self.elem(e, "j")?)));
+                if e.iter().any(|x| matches!(x, TokenElem::Keeps(_))) {
+                    let _ = writeln!(g, "{gind}self.keep_at = j + 1;");
+                }
+                match e.iter().find_map(|x| if let TokenElem::Reads(r) = x { Some(r) } else { None }) {
+                    Some(r) => {
+                        self.trials.borrow_mut().insert(r.clone());
+                        let _ = writeln!(g, "{gind}let Some(s) = self.reads_{}(j) else {{\n{gind}    {gfail};\n{gind}}};", rule_fn(r));
+                        if !done {
+                            if reads_prev(&rests) {
+                                let _ = writeln!(g, "{gind}prev = s - 1;");
+                            }
+                            let _ = writeln!(g, "{gind}j = s;");
+                        }
+                    }
+                    None if done => {}
+                    None => {
+                        if reads_prev(&rests) {
+                            let _ = writeln!(g, "{gind}prev = j;");
+                        }
+                        let _ = writeln!(g, "{gind}j += 1;");
+                    }
+                }
+                if !done {
+                    match Self::shared_rest(&rests, trie) {
+                        Some(f) if gfail == "return false" => {
+                            let _ = writeln!(g, "{gind}return self.{f}(j, prev);");
+                        }
+                        Some(f) => {
+                            let _ = writeln!(g, "{gind}if self.{f}(j, prev) {{\n{gind}    return true;\n{gind}}}\n{gind}{gfail};");
+                        }
+                        None => g.push_str(&self.trie_code(&rests, &gind, &gfail, labels, trie)?),
+                    }
+                } else {
+                    let _ = writeln!(g, "{gind}return true;");
                 }
             }
-            format!("        let _ = prev;\n        {}\n", arms.join(" || "))
-        };
-        let _ = write!(fns, "    #[allow(unused_variables)]\n    fn {name}(&self, j: usize, prev: usize) -> bool {{\n{body}    }}\n\n");
-        Ok(name)
-    }
-
-    /// What follows a token element's test at `j`: the run's rest, `next` (none: it holds), from the next token, or
-    /// from where its trial read (`E reads R`) stopped, none where the rule refused (the lean parser's
-    /// `split_operand_reads`).
-    /// An element that keeps a mark (`E keeps M`) sets `keep_at` to its token first, the place its mark's take keeps
-    /// (`take_`), as the lean parser's `split_type` sets `kw_at`.
-    fn then_at(&self, e: &[TokenElem], next: Option<&str>) -> String {
-        let rest = self.then_at_rest(e, next);
-        if e.iter().any(|x| matches!(x, TokenElem::Keeps(_))) {
-            return format!("{{ self.keep_at = j + 1; {rest} }}");
-        }
-        rest
-    }
-
-    fn then_at_rest(&self, e: &[TokenElem], next: Option<&str>) -> String {
-        let reads = e.iter().find_map(|x| if let TokenElem::Reads(r) = x { Some(r) } else { None });
-        match (reads, next) {
-            (Some(r), next) => {
-                self.trials.borrow_mut().insert(r.clone());
-                let f = rule_fn(r);
-                match next {
-                    Some(n) => format!("self.reads_{f}(j).is_some_and(|s| {n}(s, s - 1))"),
-                    None => format!("self.reads_{f}(j).is_some()"),
+            match label {
+                Some(l) => {
+                    // The branch's own `j` and `prev`, the next branch's from the same token.
+                    let mut pre = String::new();
+                    if g.contains("j += 1;") || g.contains("j = s;") {
+                        let _ = writeln!(pre, "{gind}let mut j = j;");
+                    }
+                    if g.contains("prev = ") {
+                        let _ = writeln!(pre, "{gind}let mut prev = prev;");
+                    }
+                    let _ = write!(b, "{ind}{l}: {{\n{pre}{g}{ind}}}\n");
                 }
+                None => b.push_str(&g),
             }
-            (None, Some(n)) => format!("{n}(j + 1, j)"),
-            (None, None) => "true".to_owned(),
         }
+        Ok(b)
     }
 
-    /// A run of token elements from `j` (the token before: `prev`), as a function's body: whether
-    /// they hold.
+    /// A run of token elements from `j` (the token before: `prev`), as one function, `name`: whether they hold, as
+    /// the lean parser's `as_split` reads its tokens in one function. A token's test an `if` whose block reads the
+    /// rest from the next token; a run `(C)*` a loop that tries the rest at each token, where every depth is 0 (and,
+    /// with `ending`, after one of its tokens), else takes one more of the run's: a rest that fails falls through to
+    /// the loop's next token.
     fn run(&self, seq: &[Vec<TokenElem>], name: &str, fns: &mut String) -> Result<(), String> {
+        let body = self.run_block(seq, "        ", "return false", &mut 0)?;
+        let _ = write!(fns, "    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens)]\n    fn {name}(&self, j: usize, prev: usize) -> bool {{\n{body}    }}\n\n");
+        Ok(())
+    }
+
+    /// The code of `run` from `seq` at `ind`, its own `j` and `prev`: `return true` where the run holds, else `fail`
+    /// (the function's `return false`, or a loop's rest's `break 'rK`, the loop then trying its next token). `prev`
+    /// kept only where a run's `ending` reads it.
+    fn run_block(&self, seq: &[Vec<TokenElem>], ind: &str, fail: &str, labels: &mut usize) -> Result<String, String> {
+        // Whether the run from element `k` reads `prev` before it sets it: a run `(C)*` with an `ending` first.
+        let reads_prev = |k: usize| matches!(seq.get(k).map(Vec::as_slice), Some([TokenElem::Many(_, _, ending)]) if !ending.is_empty());
+        let sets_prev = (0..seq.len()).any(|k| reads_prev(k + 1) || matches!(seq[k].as_slice(), [TokenElem::Many(_, _, ending)] if !ending.is_empty()));
+        let sets_j = seq.len() > 1 || seq.iter().flatten().any(|x| matches!(x, TokenElem::Many(..) | TokenElem::Reads(_)));
+        let mut b = String::new();
+        if sets_j {
+            let _ = writeln!(b, "{ind}let mut j = j;");
+        }
+        if sets_prev {
+            let _ = writeln!(b, "{ind}let mut prev = prev;");
+        }
         for (k, e) in seq.iter().enumerate() {
-            let body = if let [TokenElem::Many(choices, nests, ending)] = e.as_slice() {
-                // `(C)*`: the elements after it tried at each token from here, where every depth is
-                // 0 (and, with `ending`, after one of its tokens); else one more of the run's.
-                let after = if k + 1 == seq.len() { "true".to_owned() } else { format!("self.{name}_{}(j, prev)", k + 1) };
-                let mut b = String::new();
-                let _ = writeln!(b, "        let (mut j, mut prev) = (j, prev);\n        let mut depth = [0u32; {}];", nests.len().max(1));
-                b.push_str("        loop {\n");
-                let ok_end = if ending.is_empty() { "true".to_owned() } else { format!("prev < self.n && {}", self.elem(ending, "prev")?) };
-                let _ = writeln!(b, "            if depth.iter().all(|&d| d == 0) && {ok_end} && {after} {{\n                return true;\n            }}");
+            let rest = &seq[k + 1..];
+            if let [TokenElem::Many(choices, nests, ending)] = e.as_slice() {
+                let deeper = format!("{ind}    ");
+                let inner = format!("{deeper}    ");
+                let _ = writeln!(b, "{ind}let mut depth = [0u32; {}];\n{ind}loop {{", nests.len().max(1));
+                let ok_end = if ending.is_empty() { String::new() } else { format!(" && prev < self.n && {}", self.elem(ending, "prev")?) };
+                let all = if nests.is_empty() { "depth[0] == 0".to_owned() } else { "depth.iter().all(|&d| d == 0)".to_owned() };
+                let (all, ok_end) = if nests.is_empty() { (ok_end.strip_prefix(" && ").unwrap_or("").to_owned(), String::new()) } else { (all, ok_end) };
+                let open = if all.is_empty() { String::new() } else { format!("{deeper}if {all}{ok_end} {{\n") };
+                let (close, at) = if all.is_empty() { (String::new(), deeper.clone()) } else { (format!("{deeper}}}\n"), inner.clone()) };
+                if rest.is_empty() {
+                    let _ = write!(b, "{open}{at}return true;\n{close}");
+                } else {
+                    *labels += 1;
+                    let l = format!("'r{labels}");
+                    let code = self.run_block(rest, &format!("{at}    "), &format!("break {l}"), labels)?;
+                    let _ = write!(b, "{open}{at}{l}: {{\n{code}{at}}}\n{close}");
+                }
                 let c = self.elem(choices, "j")?;
                 // Inside a depth it takes whole (decision 0633): any token.
                 let inside: Vec<String> = nests.iter().enumerate().filter(|(_, n)| n.whole).map(|(d, _)| format!("depth[{d}] > 0")).collect();
                 let c = if inside.is_empty() { c } else { format!("{} || {c}", inside.join(" || ")) };
-                let _ = writeln!(b, "            if j >= self.n || !({c}) {{\n                return false;\n            }}");
+                let _ = writeln!(b, "{deeper}if j >= self.n || {} {{\n{inner}break;\n{deeper}}}", negated(moves::bare(&c)));
                 for (d, n) in nests.iter().enumerate() {
-                    let _ = writeln!(b, "            if {} {{\n                depth[{d}] += 1;\n            }} else if {} {{\n                if depth[{d}] == 0 {{\n                    return false;\n                }}\n                depth[{d}] -= 1;\n            }}", moves::bare(&self.elem(&n.open, "j")?), moves::bare(&self.elem(&n.close, "j")?));
+                    let _ = writeln!(b, "{deeper}if {} {{\n{inner}depth[{d}] += 1;\n{deeper}}} else if {} {{\n{inner}if depth[{d}] == 0 {{\n{inner}    break;\n{inner}}}\n{inner}depth[{d}] -= 1;\n{deeper}}}", moves::bare(&self.elem(&n.open, "j")?), moves::bare(&self.elem(&n.close, "j")?));
                 }
-                b.push_str("            prev = j;\n            j += 1;\n        }\n");
-                b
-            } else {
-                let next = (k + 1 < seq.len()).then(|| format!("self.{name}_{}", k + 1));
-                format!("        let _ = prev;\n        {} && {}\n", self.elem(e, "j")?, self.then_at(e, next.as_deref()))
-            };
-            let _ = write!(fns, "    #[allow(unused_variables)]\n    fn {name}_{k}(&self, j: usize, prev: usize) -> bool {{\n{body}    }}\n\n");
+                if !ending.is_empty() || reads_prev(k + 1) || matches!(rest.first().map(Vec::as_slice), Some([TokenElem::Many(_, _, x)]) if !x.is_empty()) {
+                    let _ = writeln!(b, "{deeper}prev = j;");
+                }
+                let _ = writeln!(b, "{deeper}j += 1;\n{ind}}}");
+                // No `depth` where no bracket is nested: the loop's test alone.
+                if nests.is_empty() {
+                    b = b.replace(&format!("{ind}let mut depth = [0u32; 1];\n{ind}loop {{"), &format!("{ind}loop {{"));
+                }
+                let _ = writeln!(b, "{ind}{fail};");
+                return Ok(b);
+            }
+            let _ = writeln!(b, "{ind}if {} {{\n{ind}    {fail};\n{ind}}}", negated(moves::bare(&self.elem(e, "j")?)));
+            // An element that keeps a mark (`E keeps M`) sets `keep_at` to its token first, the place its mark's take
+            // keeps (`take_`), as the lean parser's `split_type` sets `kw_at`.
+            if e.iter().any(|x| matches!(x, TokenElem::Keeps(_))) {
+                let _ = writeln!(b, "{ind}self.keep_at = j + 1;");
+            }
+            // From where its trial read (`E reads R`) stopped, none where the rule refused (the lean parser's
+            // `split_operand_reads`); else from the next token.
+            match e.iter().find_map(|x| if let TokenElem::Reads(r) = x { Some(r) } else { None }) {
+                Some(r) => {
+                    self.trials.borrow_mut().insert(r.clone());
+                    let _ = writeln!(b, "{ind}let Some(s) = self.reads_{}(j) else {{\n{ind}    {fail};\n{ind}}};", rule_fn(r));
+                    if reads_prev(k + 1) {
+                        let _ = writeln!(b, "{ind}prev = s - 1;");
+                    }
+                    let _ = writeln!(b, "{ind}j = s;");
+                }
+                None if rest.is_empty() => {}
+                None => {
+                    if reads_prev(k + 1) {
+                        let _ = writeln!(b, "{ind}prev = j;");
+                    }
+                    let _ = writeln!(b, "{ind}j += 1;");
+                }
+            }
         }
-        Ok(())
+        let _ = writeln!(b, "{ind}return true;");
+        Ok(b)
     }
 
     /// A gap question's element at a record (`GapPattern`, decision 0451): comment `j` where `x`, else token `j`;
@@ -2872,7 +3057,7 @@ impl<'a> G<'a> {
                 continue;
             }
             if !Self::fixed(seq) {
-                c.push(Cond::text(format!("self.pat_{}_{d}_0(self.i, {})", ident(name), Self::run_prev(seq))));
+                c.push(Cond::text(format!("self.pat_{}_{d}(self.i, {})", ident(name), Self::run_prev(seq))));
                 ors.push(all(c));
                 continue;
             }
@@ -3458,7 +3643,7 @@ impl<'a> G<'a> {
         let mut kinds_of: HashMap<String, Option<Vec<String>>> = HashMap::default();
         let peeks = self.peeks();
         // The runs' tree, every mark's: a node's function by the runs from it on (`runs`).
-        let mut trie: HashMap<String, String> = HashMap::default();
+        let mut trie = Trie::default();
         for (order, m) in self.x.marks.iter().enumerate() {
             if !done.insert(m.name.as_str()) {
                 continue;
@@ -3533,7 +3718,7 @@ impl<'a> G<'a> {
                 if let Some((before, seq)) = def.tokens {
                     let pat = format!("pat_{n}_{d}");
                     self.run(seq, &pat, &mut fns)?;
-                    let mut m = vec![format!("self.{pat}_0(self.i, {})", Self::run_prev(seq))];
+                    let mut m = vec![format!("self.{pat}(self.i, {})", Self::run_prev(seq))];
                     if !before.is_empty() {
                         let p = self.elem(before, "p")?;
                         let negated = matches!(before, [TokenElem::Not(_)]);
@@ -3575,7 +3760,7 @@ impl<'a> G<'a> {
                         }
                     }
                     for (p, seqs) in by_prev {
-                        let f = self.runs(&seqs, &mut trie, &mut fns)?;
+                        let f = self.runs(&seqs, &mut trie);
                         let call = format!("self.{f}(self.i, {p})");
                         if unless { no.push(call) } else { yes.push(call) }
                     }
@@ -3667,6 +3852,7 @@ impl<'a> G<'a> {
                 let _ = writeln!(out, "    /// Mark `{}`'s questions, where a decision tests it (`end`: where the level may end at it).\n    fn ask_{n}(&mut self, end: bool) -> R {{\n        if end && self.asks >> {order} & 1 == 0 {{\n            return Ok(());\n        }}\n{ask}        Ok(())\n    }}\n", m.name);
             }
         }
+        self.trie_fns(&mut trie, &mut fns)?;
         out.push_str(&fns);
         // The marks no rule may pass: where one holds at a token taken, the file is refused.
         // Asked by the token's word, as the lean parser's: a mark whose runs start with words only at those words; the
@@ -3944,6 +4130,11 @@ impl<'a> G<'a> {
             }
             res.push_str(rest);
             out = res;
+            // A helper's negation needs no parentheses: `!self.is_K_at(j)`.
+            for arg in ["j", "prev", "self.i + 1"] {
+                out = out.replace(&format!("!(self.{name}_at({arg}))"), &format!("!self.{name}_at({arg})"));
+            }
+            out = out.replace(&format!("!(self.{name}())"), &format!("!self.{name}()"));
             if used {
                 let at_j = at.replace('@', "j");
                 let _ = write!(helpers, "    /// Whether token `j` is a `{k}`: its kind, and no hard keyword.\n    #[inline(always)]\n    fn {name}_at(&self, j: usize) -> bool {{\n        {at_j}\n    }}\n\n    /// Whether the token is a `{k}` (`{name}_at`).\n    #[inline(always)]\n    fn {name}(&self) -> bool {{\n        {here}\n    }}\n\n");
@@ -5625,4 +5816,48 @@ fn shared_tests(lines: &mut [String]) -> Vec<String> {
         }
     }
     helpers
+}
+
+/// `!c` as the lean parser writes it: `a != b` for one compare, `!f(…)` for one call, else `!(c)`.
+fn negated(c: &str) -> String {
+    let top = |c: &str, op: &str| {
+        let (b, mut depth) = (c.as_bytes(), 0i32);
+        let mut at = Vec::new();
+        for i in 0..b.len() {
+            match b[i] {
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth -= 1,
+                _ if depth == 0 && c[i..].starts_with(op) => at.push(i),
+                _ => {}
+            }
+        }
+        at
+    };
+    let ops = ["&&", "||", "<", ">", "!=", "+", "-", "&", "|"];
+    let eq = top(c, " == ");
+    if eq.len() == 1 && ops.iter().all(|o| top(c, o).is_empty()) {
+        return format!("{} != {}", &c[..eq[0]], &c[eq[0] + 4..]);
+    }
+    let plain = eq.is_empty() && !c.contains(' ') || (moves::one_group(&c[c.find('(').unwrap_or(0)..]) && !c[..c.find('(').unwrap_or(0)].contains(' '));
+    if plain && !c.starts_with('!') {
+        return format!("!{c}");
+    }
+    format!("!({c})")
+}
+
+/// The trees of the token marks' runs (`G::runs`): each node's function by its runs' key, the nodes two branches
+/// reach (`shared`), and the functions still to write.
+#[derive(Default)]
+struct Trie {
+    names: HashMap<String, String>,
+    shared: HashSet<String>,
+    todo: Vec<(String, Vec<Vec<Vec<TokenElem>>>)>,
+}
+
+/// A node's key: its runs, in no order.
+fn node_key(seqs: &[&[Vec<TokenElem>]]) -> String {
+    let mut key: Vec<String> = seqs.iter().map(|q| format!("{q:?}")).collect();
+    key.sort();
+    key.dedup();
+    key.join("\n")
 }

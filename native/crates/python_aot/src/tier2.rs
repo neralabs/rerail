@@ -1112,7 +1112,7 @@ impl<L: Layout> P<'_, L> {
     /// `with_rest`.
     fn with_rest(&mut self) -> R {
         self.open(k::WITH_CLAUSE);
-        if self.i > 0 && self.word_at(self.i - 1) == w::WITH_32 && self.pat_w_paren_0_0(self.i, self.n) {
+        if self.i > 0 && self.word_at(self.i - 1) == w::WITH_32 && self.pat_w_paren_0(self.i, self.n) {
             self.list_0(Self::with_item)?;
         } else if self.ahead_1() {
             self.list_4(Self::with_item)?;
@@ -1790,7 +1790,7 @@ impl<L: Layout> P<'_, L> {
             self.rhs()?;
             self.field_made(f::RIGHT);
             self.close()?;
-        } else if self.pat_target_paren_0_0(self.i, self.n) {
+        } else if self.pat_target_paren_0(self.i, self.n) {
             self.target_item()?;
             self.slot_made(3);
             self.wrap(k::ASSIGNMENT, f::LEFT)?;
@@ -2891,7 +2891,7 @@ impl<L: Layout> P<'_, L> {
             } else {
                 self.part_2()?;
             }
-        } else if self.i > 0 && self.word_at(self.i - 1) == w::LBRACK_36 && self.pat_l_many_0_0(self.i, self.n) {
+        } else if self.i > 0 && self.word_at(self.i - 1) == w::LBRACK_36 && self.pat_l_many_0(self.i, self.n) {
             self.list_splat()?;
             self.p(w::COMMA_40)?;
             self.list_item()?;
@@ -3499,7 +3499,7 @@ impl<L: Layout> P<'_, L> {
 
     #[inline]
     fn h_m_stmt(&self) -> bool {
-        (!self.nx_0(self.i, self.n) && ((self.pat_m_stmt_0_0(self.i, self.n))))
+        (!self.nx_0(self.i, self.n) && ((self.pat_m_stmt_0(self.i, self.n))))
     }
 
     /// Mark `m_stmt` taken: it and the marks before it passed at this token.
@@ -3517,172 +3517,156 @@ impl<L: Layout> P<'_, L> {
         self.take_m_stmt()
     }
 
-    #[allow(unused_variables)]
-    fn pat_w_paren_0_0(&self, j: usize, prev: usize) -> bool {
-        let _ = prev;
-        self.word_at(j) == w::LPAREN_34 && self.pat_w_paren_0_1(j + 1, j)
-    }
-
-    #[allow(unused_variables)]
-    fn pat_w_paren_0_1(&self, j: usize, prev: usize) -> bool {
-        let (mut j, mut prev) = (j, prev);
+    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens)]
+    fn pat_w_paren_0(&self, j: usize, prev: usize) -> bool {
+        let mut j = j;
+        if self.word_at(j) != w::LPAREN_34 {
+            return false;
+        }
+        j += 1;
         let mut depth = [0u32; 1];
         loop {
-            if depth.iter().all(|&d| d == 0) && true && self.pat_w_paren_0_2(j, prev) {
-                return true;
+            if depth.iter().all(|&d| d == 0) {
+                'r1: {
+                    let mut j = j;
+                    if self.word_at(j) != w::COMMA_40 {
+                        break 'r1;
+                    }
+                    j += 1;
+                    if !(j < self.n && self.word_at(j) != w::RPAREN_35) {
+                        break 'r1;
+                    }
+                    return true;
+                }
             }
-            if j >= self.n || !((j < self.n && self.word_at(j) != w::DEF_10)) {
-                return false;
+            if j >= self.n || !(j < self.n && self.word_at(j) != w::DEF_10) {
+                break;
             }
             if matches!(self.word_at(j), w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38) {
                 depth[0] += 1;
             } else if matches!(self.word_at(j), w::RPAREN_35 | w::RBRACK_37 | w::RBRACE_39) {
                 if depth[0] == 0 {
-                    return false;
+                    break;
                 }
                 depth[0] -= 1;
             }
-            prev = j;
             j += 1;
         }
+        return false;
     }
 
-    #[allow(unused_variables)]
-    fn pat_w_paren_0_2(&self, j: usize, prev: usize) -> bool {
-        let _ = prev;
-        self.word_at(j) == w::COMMA_40 && self.pat_w_paren_0_3(j + 1, j)
-    }
-
-    #[allow(unused_variables)]
-    fn pat_w_paren_0_3(&self, j: usize, prev: usize) -> bool {
-        let _ = prev;
-        (j < self.n && self.word_at(j) != w::RPAREN_35) && true
-    }
-
-    #[allow(unused_variables)]
-    fn pat_target_paren_0_0(&self, j: usize, prev: usize) -> bool {
-        let _ = prev;
-        matches!(self.word_at(j), w::LPAREN_34 | w::LBRACK_36) && self.pat_target_paren_0_1(j + 1, j)
-    }
-
-    #[allow(unused_variables)]
-    fn pat_target_paren_0_1(&self, j: usize, prev: usize) -> bool {
-        let (mut j, mut prev) = (j, prev);
+    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens)]
+    fn pat_target_paren_0(&self, j: usize, prev: usize) -> bool {
+        let mut j = j;
+        if !matches!(self.word_at(j), w::LPAREN_34 | w::LBRACK_36) {
+            return false;
+        }
+        j += 1;
         let mut depth = [0u32; 1];
         loop {
-            if depth.iter().all(|&d| d == 0) && true && self.pat_target_paren_0_2(j, prev) {
-                return true;
+            if depth.iter().all(|&d| d == 0) {
+                'r1: {
+                    let mut j = j;
+                    if !matches!(self.word_at(j), w::RPAREN_35 | w::RBRACK_37) {
+                        break 'r1;
+                    }
+                    j += 1;
+                    if self.word_at(j) != w::EQ_44 {
+                        break 'r1;
+                    }
+                    return true;
+                }
             }
-            if j >= self.n || !((j < self.n && self.word_at(j) != w::DEF_10)) {
-                return false;
+            if j >= self.n || !(j < self.n && self.word_at(j) != w::DEF_10) {
+                break;
             }
             if matches!(self.word_at(j), w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38) {
                 depth[0] += 1;
             } else if matches!(self.word_at(j), w::RPAREN_35 | w::RBRACK_37 | w::RBRACE_39) {
                 if depth[0] == 0 {
-                    return false;
+                    break;
                 }
                 depth[0] -= 1;
             }
-            prev = j;
             j += 1;
         }
+        return false;
     }
 
-    #[allow(unused_variables)]
-    fn pat_target_paren_0_2(&self, j: usize, prev: usize) -> bool {
-        let _ = prev;
-        matches!(self.word_at(j), w::RPAREN_35 | w::RBRACK_37) && self.pat_target_paren_0_3(j + 1, j)
-    }
-
-    #[allow(unused_variables)]
-    fn pat_target_paren_0_3(&self, j: usize, prev: usize) -> bool {
-        let _ = prev;
-        self.word_at(j) == w::EQ_44 && true
-    }
-
-    #[allow(unused_variables)]
-    fn pat_l_many_0_0(&self, j: usize, prev: usize) -> bool {
-        let _ = prev;
-        self.word_at(j) == w::STAR_47 && self.pat_l_many_0_1(j + 1, j)
-    }
-
-    #[allow(unused_variables)]
-    fn pat_l_many_0_1(&self, j: usize, prev: usize) -> bool {
-        let (mut j, mut prev) = (j, prev);
+    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens)]
+    fn pat_l_many_0(&self, j: usize, prev: usize) -> bool {
+        let mut j = j;
+        if self.word_at(j) != w::STAR_47 {
+            return false;
+        }
+        j += 1;
         let mut depth = [0u32; 1];
         loop {
-            if depth.iter().all(|&d| d == 0) && true && self.pat_l_many_0_2(j, prev) {
-                return true;
+            if depth.iter().all(|&d| d == 0) {
+                'r1: {
+                    if self.word_at(j) != w::COMMA_40 {
+                        break 'r1;
+                    }
+                    return true;
+                }
             }
-            if j >= self.n || !((j < self.n && self.word_at(j) != w::DEF_10)) {
-                return false;
+            if j >= self.n || !(j < self.n && self.word_at(j) != w::DEF_10) {
+                break;
             }
             if matches!(self.word_at(j), w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38) {
                 depth[0] += 1;
             } else if matches!(self.word_at(j), w::RPAREN_35 | w::RBRACK_37 | w::RBRACE_39) {
                 if depth[0] == 0 {
-                    return false;
+                    break;
                 }
                 depth[0] -= 1;
             }
-            prev = j;
             j += 1;
         }
+        return false;
     }
 
-    #[allow(unused_variables)]
-    fn pat_l_many_0_2(&self, j: usize, prev: usize) -> bool {
-        let _ = prev;
-        self.word_at(j) == w::COMMA_40 && true
-    }
-
-    #[allow(unused_variables)]
-    fn pat_m_stmt_0_0(&self, j: usize, prev: usize) -> bool {
-        let _ = prev;
-        self.word_at(j) == w::MATCH_84 && self.pat_m_stmt_0_1(j + 1, j)
-    }
-
-    #[allow(unused_variables)]
-    fn pat_m_stmt_0_1(&self, j: usize, prev: usize) -> bool {
-        let (mut j, mut prev) = (j, prev);
+    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens)]
+    fn pat_m_stmt_0(&self, j: usize, prev: usize) -> bool {
+        let mut j = j;
+        if self.word_at(j) != w::MATCH_84 {
+            return false;
+        }
+        j += 1;
         let mut depth = [0u32; 1];
         loop {
-            if depth.iter().all(|&d| d == 0) && true && self.pat_m_stmt_0_2(j, prev) {
-                return true;
+            if depth.iter().all(|&d| d == 0) {
+                'r1: {
+                    if self.word_at(j) != w::COLON_41 {
+                        break 'r1;
+                    }
+                    return true;
+                }
             }
             if j >= self.n || !((j < self.n && self.word_at(j) != w::DEF_10) && !self.bit_at(j, 0)) {
-                return false;
+                break;
             }
             if matches!(self.word_at(j), w::LPAREN_34 | w::LBRACK_36 | w::LBRACE_38) {
                 depth[0] += 1;
             } else if matches!(self.word_at(j), w::RPAREN_35 | w::RBRACK_37 | w::RBRACE_39) {
                 if depth[0] == 0 {
-                    return false;
+                    break;
                 }
                 depth[0] -= 1;
             }
-            prev = j;
             j += 1;
         }
+        return false;
     }
 
-    #[allow(unused_variables)]
-    fn pat_m_stmt_0_2(&self, j: usize, prev: usize) -> bool {
-        let _ = prev;
-        self.word_at(j) == w::COLON_41 && true
-    }
-
-    #[allow(unused_variables)]
-    fn nx_1(&self, j: usize, prev: usize) -> bool {
-        let _ = prev;
-        (self.word_at(j) == w::COLON_41 && true)
-    }
-
-    #[allow(unused_variables)]
+    #[allow(unused_variables, unused_assignments, unused_mut, unused_parens, unused_labels)]
     fn nx_0(&self, j: usize, prev: usize) -> bool {
-        let _ = prev;
-        (self.word_at(j) == w::MATCH_84 && self.nx_1(j + 1, j))
+        let mut j = j;
+        if self.word_at(j) != w::MATCH_84 {
+            return false;
+        }
+        j += 1;
+        return self.word_at(j) == w::COLON_41;
     }
 
     /// Past the token, to the next grammar token's record.

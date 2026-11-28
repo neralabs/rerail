@@ -865,6 +865,20 @@ them.
    statement end are now written once, as the lean parser's. Kotlin's tier 2: 261.6 KB (262.6); Python's 124.7
    (124.9); rr's 67.4. The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
 
+71. **A token pattern is one function, as the lean parser's `as_split`** (the user, 2026-11-28: "do all of these",
+   the third item "Token patterns as single functions"). A mark's run was a function an element, each calling the
+   next (106 `pat_*`), and its `before`s' tree a function a node (61 `nx_*`, 51 of one caller). Now:
+   - A run is one function (`run_block`): a token's test returns where it fails (`if self.word_at(j) != w::AS_1
+     { return false; }`), `j += 1` after it; a run `(C)*` a loop that tries the rest at each token in a block of its
+     own that it leaves where the rest fails (`break 'rK`), the loop then taking one more token. `prev` is kept
+     only where an `ending` reads it.
+   - A tree is a function a root (`trie_block`): each branch but the last a block that it leaves where it fails,
+     the next branch tried from the same token; a branch of one test `if X { return true; }`. A rest two branches
+     reach (of one mark's tree or of two marks') is its own function (`trie_fns`, once every mark's tree is
+     known), called as `X && self.nx_K(j + 1, j)`.
+   Kotlin's 29 `pat_*` and 26 `nx_*`; tier 2 258.3 KB (261.6); Python's 124.1 (124.7); rr's as it was. The
+   kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

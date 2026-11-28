@@ -1910,7 +1910,7 @@ fn shared_test_as_match(b: &mut Block) {
 }
 
 /// Whether `c` is one parenthesised test.
-fn one_group(c: &str) -> bool {
+pub(crate) fn one_group(c: &str) -> bool {
     c.starts_with('(') && c.ends_with(')') && {
         let mut depth = 0i32;
         c.char_indices().all(|(i, ch)| {
