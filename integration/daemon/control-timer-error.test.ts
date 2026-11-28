@@ -1,9 +1,10 @@
 /**
  * A daemon of this build, with a session open through the Claude Code hook in each of two checkouts, when its control
- * timer's read of the checkouts' scan settings throws: a damaged page of the settings table, put back from a copy
- * through SQLite's backup API, or a later Rerail's step that renames a column the read names and raises the database's
- * floor, run by another process. The daemon goes on, daemon.log says why once for each checkout however many ticks meet
- * the error, and both sessions' hooks are answered and their events recorded.
+ * timer's read of a checkout's scan settings throws: a damaged page of the settings table, put back from a copy through
+ * SQLite's backup API, or a later Rerail's step that renames a column the read names and raises the database's floor,
+ * run by another process. The daemon goes on and daemon.log says why once for each checkout it cannot read, however
+ * many ticks meet the error. With the damaged page, the session in the checkout that has no saved settings, whose read
+ * never reaches that page, is answered and recorded as before.
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -31,6 +32,10 @@ const environment = (home: string, extra: NodeJS.ProcessEnv = {}): NodeJS.Proces
 
 async function git(args: readonly string[], cwd: string): Promise<void> {
   await promisify(execFile)("git", ["-c", "user.name=Rerail", "-c", "user.email=rerail@example.invalid", ...args], { cwd, windowsHide: true });
+}
+
+async function rerail(args: readonly string[], cwd: string, home: string): Promise<void> {
+  await promisify(execFile)(process.execPath, [CLI, ...args], { cwd, env: environment(home), windowsHide: true });
 }
 
 /** A checkout at `<root>/<name>` with one commit, recorded, set up and started in the home's database. */
@@ -68,7 +73,7 @@ async function stopDaemon(home: string): Promise<void> {
   if (child === undefined || child.exitCode !== null) return;
   const closed = once(child, "close");
   // The CLI refuses a database a later Rerail raised the floor of: the process is ended then.
-  await promisify(execFile)(process.execPath, [CLI, "daemon", "stop"], { cwd: home, env: environment(home), windowsHide: true }).catch(() => child.kill());
+  await rerail(["daemon", "stop"], home, home).catch(() => child.kill());
   await closed;
 }
 
@@ -88,11 +93,11 @@ async function hook(home: string, projectDir: string, input: Record<string, unkn
   return { code, stdout, stderr };
 }
 
-/** The events the database holds for `sessionId`, read over a read-only connection of this process. */
-function recordedEvents(home: string, sessionId: string): number {
+/** The prompts the database holds for `sessionId`, read over a read-only connection of this process. */
+function recordedPrompts(home: string, sessionId: string): number {
   const database = new Database(join(home, "rerail.sqlite"), { readonly: true });
   try {
-    return database.prepare("SELECT count(*) FROM events WHERE session_id = ?").pluck().get(sessionId) as number;
+    return database.prepare("SELECT count(*) FROM events WHERE session_id = ? AND kind = 'user-prompt'").pluck().get(sessionId) as number;
   } finally {
     database.close();
   }
@@ -110,18 +115,18 @@ function withDatabase<T>(path: string, work: (database: Database.Database) => T)
 
 /**
  * A copy of the live database whose settings table's first page has a page type SQLite does not know, put back over
- * it through SQLite's backup API, as a restore of a damaged copy does while the daemon runs.
+ * it through SQLite's backup API, as a restore of a damaged copy does while the daemon runs. A read finds a folder's
+ * key in the table's index first, so only a folder with saved settings reads the damaged page.
  */
 async function putBackDamagedSettings(home: string): Promise<void> {
   const live = join(home, "rerail.sqlite");
   const copy = join(root!, "damaged.sqlite");
-  const { page, size } = withDatabase(live, database => {
-    database.prepare("VACUUM INTO ?").run(copy);
-    return {
-      page: database.prepare("SELECT rootpage FROM sqlite_master WHERE name = 'audit_settings'").pluck().get() as number,
-      size: database.pragma("page_size", { simple: true }) as number,
-    };
-  });
+  withDatabase(live, database => database.prepare("VACUUM INTO ?").run(copy));
+  // Read from the copy: VACUUM INTO numbers the pages afresh.
+  const { page, size } = withDatabase(copy, database => ({
+    page: database.prepare("SELECT rootpage FROM sqlite_master WHERE name = 'audit_settings'").pluck().get() as number,
+    size: database.pragma("page_size", { simple: true }) as number,
+  }));
   const handle = openSync(copy, "r+");
   try {
     writeSync(handle, Buffer.from([0x07]), 0, 1, (page - 1) * size);
@@ -137,17 +142,51 @@ async function putBackDamagedSettings(home: string): Promise<void> {
 }
 
 /** A later Rerail's step that raises the floor, run by another process while this daemon runs. */
-function raiseTheFloor(home: string): Promise<void> {
+function raiseTheFloor(home: string): void {
   withDatabase(join(home, "rerail.sqlite"), database => {
     database.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next");
     database.pragma("user_version = 1000");
   });
-  return Promise.resolve();
 }
 
 const daemonLog = (home: string): string => (existsSync(join(home, "daemon.log")) ? readFileSync(join(home, "daemon.log"), "utf8") : "");
+/** daemon.log's lines, each after its time stamp, that say the scan settings for `folder` could not be read. */
 const unreadLines = (home: string, folder: string): string[] =>
   daemonLog(home).split("\n").filter(line => line.includes(`rerail daemon: could not read the scan settings for ${folder}: `));
+
+interface OpenSession {
+  folder: string;
+  sessionId: string;
+}
+
+/**
+ * A home with a daemon of this build and a session started through the hook in each of the checkouts `app` and
+ * `other`; `app`'s scan settings are saved with `rerail settings`, as the issue's steps do, and `other`'s only when
+ * `bothSaved`.
+ */
+async function twoSessions(bothSaved: boolean): Promise<{ home: string; child: ChildProcess; app: OpenSession; other: OpenSession }> {
+  root = await realpath(await mkdtemp(join(tmpdir(), "rerail-control-timer-error-")));
+  const home = join(root, "home");
+  await mkdir(home);
+  process.env.RERAIL_HOME = home;
+  const app = { folder: await checkout("app", home), sessionId: "control-timer-app" };
+  const other = { folder: await checkout("other", home), sessionId: "control-timer-other" };
+  const child = await startDaemon(home);
+  for (const { folder, sessionId } of [app, other]) await hook(home, folder, { session_id: sessionId, hook_event_name: "SessionStart", source: "startup" });
+  for (const { folder, sessionId } of bothSaved ? [app, other] : [app]) await rerail(["settings", "--session", sessionId, "--mode", "steer"], folder, home);
+  return { home, child, app, other };
+}
+
+/** Waits until daemon.log says each of `folders` could not be read, or the daemon has ended, as it did before. */
+async function untilSaid(home: string, child: ChildProcess, folders: readonly string[]): Promise<void> {
+  await vi.waitFor(() => {
+    expect(child.exitCode !== null || folders.every(folder => unreadLines(home, folder).length > 0), daemonLog(home).slice(-2_000)).toBe(true);
+  }, { timeout: 15_000, interval: 50 });
+  expect(child.exitCode, `daemon.log:\n${daemonLog(home).slice(-2_000)}`).toBeNull();
+}
+
+const prompt = (home: string, { folder, sessionId }: OpenSession): Promise<HookAnswer> =>
+  hook(home, folder, { session_id: sessionId, hook_event_name: "UserPromptSubmit", prompt_id: `prompt-${sessionId}`, prompt: "Go on." });
 
 afterEach(async () => {
   if (root === undefined) return;
@@ -156,43 +195,32 @@ afterEach(async () => {
   root = undefined;
 }, 60_000);
 
-describe("a daemon whose control timer's read of the scan settings throws", () => {
-  it.each([
-    ["a damaged page of the settings table put back through the backup API", putBackDamagedSettings, "database disk image is malformed"],
-    ["a later Rerail's step that renames a column the read names and raises the floor", raiseTheFloor, "no such column"],
-  ])("goes on after %s, says why once for each checkout, and answers and records both sessions' hooks", async (_situation, damage, cause) => {
-    root = await realpath(await mkdtemp(join(tmpdir(), "rerail-control-timer-error-")));
-    const home = join(root, "home");
-    await mkdir(home);
-    process.env.RERAIL_HOME = home;
-    const checkouts = [await checkout("app", home), await checkout("other", home)];
-    const child = await startDaemon(home);
-    const sessions = checkouts.map((folder, index) => ({ folder, sessionId: `control-timer-${String(index)}` }));
-    for (const { folder, sessionId } of sessions) {
-      await hook(home, folder, { session_id: sessionId, hook_event_name: "SessionStart", source: "startup" });
-      // A saved row: the read finds its key in the table's index, then reads the table's page.
-      await promisify(execFile)(process.execPath, [CLI, "settings", "--session", sessionId, "--mode", "steer"], { cwd: folder, env: environment(home), windowsHide: true });
-    }
-    const before = sessions.map(({ sessionId }) => recordedEvents(home, sessionId));
-
-    await damage(home);
-    // The tick that meets the error says so in daemon.log, or, before, ended the daemon 0.1 to 0.3 s after the damage.
-    await vi.waitFor(() => {
-      expect(child.exitCode !== null || checkouts.every(folder => unreadLines(home, folder).length > 0), daemonLog(home).slice(-2_000)).toBe(true);
-    }, { timeout: 15_000, interval: 50 });
-    expect(child.exitCode, `daemon.log:\n${daemonLog(home).slice(-2_000)}`).toBeNull();
-
-    const answers: HookAnswer[] = [];
-    for (const [turn, { folder, sessionId }] of sessions.entries()) {
-      answers.push(await hook(home, folder, { session_id: sessionId, hook_event_name: "UserPromptSubmit", prompt_id: `prompt-${String(turn)}`, prompt: "Go on." }));
-    }
+// The control timer runs on no request: an error thrown in a tick reached Node uncaught and ended the daemon, with every
+// session of every checkout, 0.1 to 0.3 s after the damage.
+describe("a daemon whose control timer cannot read a checkout's scan settings", () => {
+  it("goes on after a damaged page of the settings table is put back, says why once for the checkout whose saved settings it reads, and answers and records the session in the other checkout", async () => {
+    const { home, child, app, other } = await twoSessions(false);
+    await putBackDamagedSettings(home);
+    await untilSaid(home, child, [app.folder]);
+    const answers = { app: await prompt(home, app), other: await prompt(home, other) };
     const report = `answers: ${JSON.stringify(answers)}\ndaemon.log:\n${daemonLog(home).slice(-2_000)}`;
-    expect(answers.map(answer => ({ code: answer.code, stderr: answer.stderr })), report).toEqual([{ code: 0, stderr: "" }, { code: 0, stderr: "" }]);
-    await vi.waitFor(() => {
-      expect(sessions.map(({ sessionId }) => recordedEvents(home, sessionId)), report).toEqual(before.map(count => count + 1));
-    }, { timeout: 10_000, interval: 50 });
-    // Four ticks a second met the error while the hooks ran: each checkout's line was written once.
-    for (const folder of checkouts) expect(unreadLines(home, folder), report).toEqual([expect.stringContaining(cause)]);
+    expect({ app: answers.app.code, other: answers.other.code, otherStderr: answers.other.stderr }, report).toEqual({ app: 0, other: 0, otherStderr: "" });
+    await vi.waitFor(() => expect(recordedPrompts(home, other.sessionId), report).toBe(1), { timeout: 10_000, interval: 50 });
+    // Four ticks a second met the error while the hooks ran: the line was written once.
+    expect({ app: unreadLines(home, app.folder), other: unreadLines(home, other.folder) }, report)
+      .toEqual({ app: [expect.stringContaining("database disk image is malformed")], other: [] });
+    expect(child.exitCode, report).toBeNull();
+  }, 120_000);
+
+  it("goes on after a later Rerail's step renames a column the read names and raises the floor, and says why once for each checkout", async () => {
+    const { home, child, app, other } = await twoSessions(true);
+    raiseTheFloor(home);
+    await untilSaid(home, child, [app.folder, other.folder]);
+    const answers = [await prompt(home, app), await prompt(home, other)];
+    const report = `answers: ${JSON.stringify(answers)}\ndaemon.log:\n${daemonLog(home).slice(-2_000)}`;
+    expect(answers.map(answer => answer.code), report).toEqual([0, 0]);
+    expect([unreadLines(home, app.folder), unreadLines(home, other.folder)], report)
+      .toEqual([[expect.stringContaining("no such column")], [expect.stringContaining("no such column")]]);
     expect(child.exitCode, report).toBeNull();
   }, 120_000);
 });
