@@ -8592,6 +8592,12 @@ pub struct JoinRule {
     /// The rows the planner expects after each plan step, every row walked (`JoinSpec::est`); empty where it did not
     /// price the rule.
     pub est: Vector<f64>,
+    /// Nonzero once a device has run it (`setfix::device`'s counts): its steps are then walked as the device's
+    /// stages walk them (`in_stage`), not as the CPU's row programs fuse them.
+    pub on_device: Count,
+    /// Per step, nonzero where a device's stage runs it after the stage's first step: its rows enter no step of their
+    /// own (a call or filter the stage computes, `rowcode::fused_calling`).
+    pub in_stage: Vector<Count>,
 }
 
 impl std::ops::Deref for JoinRule {
@@ -8613,6 +8619,8 @@ impl JoinRule {
             shapes: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
             work_id: OnceLock::new(),
             est: Vector::new(),
+            on_device: Count::default(),
+            in_stage: (0..n).map(|_| Default::default()).collect(),
             plan,
         }
     }
@@ -8701,9 +8709,12 @@ impl JoinRule {
     /// step runs inside an earlier atom's row program (`fused_at`, `rowcode`), one pass over the atom's rows with it,
     /// or it made no step (a test of a relation proven empty, folded away: `nameref`'s `!kwpat_key($n), !pat_tail($n)`,
     /// charged 1,620 rows each it never read), its counts the rows it passes on (`plan_counts`), or its step is unused
-    /// (`Step::Unused`: a test true by construction, as after a last split; the walk passes its rows on).
+    /// (`Step::Unused`: a test true by construction, as after a last split; the walk passes its rows on). Run by a
+    /// device, its stages' fusion (`in_stage`) in the row programs' place.
     pub fn plan_unwalked(&self) -> Vec<bool> {
-        (0..self.plan_steps).map(|p| self.step_of(p).is_none_or(|i| matches!(self.steps[i], Step::Unused { .. }) || (0..i).any(|k| self.fused_at(k).is_some_and(|f| i <= k + f.steps)))).collect()
+        let device = self.on_device.get() > 0;
+        let fused = |i: usize| if device { self.in_stage.get(i).is_some_and(|c| c.get() > 0) } else { (0..i).any(|k| self.fused_at(k).is_some_and(|f| i <= k + f.steps)) };
+        (0..self.plan_steps).map(|p| self.step_of(p).is_none_or(|i| matches!(self.steps[i], Step::Unused { .. }) || fused(i))).collect()
     }
 }
 

@@ -163,7 +163,8 @@ UKL_SHARED int64_t rget(StageP s, RelB R, uint32_t r, uint32_t col) {
     return (int64_t)clif_rel_get((JSPACE const uint8_t*)R.p, s->r_at, r, col, R.far);
 }
 
-UKL_INLINE int64_t colval(StageP s, uint32_t k, Longs L, uint32_t t, RelB R, uint32_t r) {
+// A column a call reads (`arith`): a candidate's or a slot, never another call's (`device_call`).
+UKL_INLINE int64_t colval0(StageP s, uint32_t k, Longs L, uint32_t t, RelB R, uint32_t r) {
     int64_t v = s->col_kind[k] == 0 ? rget(s, R, r, s->col_idx[k]) : L[(uint64_t)s->col_idx[k] * s->cap_in + t];
     return s->col_doc[k] != 0 ? (v >> 32) : v;
 }
@@ -195,8 +196,8 @@ UKL_INLINE bool node_order(StageP s, int64_t v, UKL_PRIVATE int64_t* out) {
 // overflow, a zero divisor). Wrapping operations on uint64_t, then the overflow tested, so nothing is undefined.
 UKL_INLINE bool arith(StageP s, uint32_t j, Longs L, uint32_t t, RelB R, uint32_t r, UKL_PRIVATE int64_t* out) {
     JSPACE const uint32_t* a = s->arith[j];
-    int64_t x = (a[3] & 1u) != 0 ? parval(s, a[1], L, t) : colval(s, a[1], L, t, R, r);
-    int64_t y = (a[3] & 2u) != 0 ? parval(s, a[2], L, t) : colval(s, a[2], L, t, R, r);
+    int64_t x = (a[3] & 1u) != 0 ? parval(s, a[1], L, t) : colval0(s, a[1], L, t, R, r);
+    int64_t y = (a[3] & 2u) != 0 ? parval(s, a[2], L, t) : colval0(s, a[2], L, t, R, r);
     uint64_t ux = (uint64_t)x, uy = (uint64_t)y;
     bool min_by_neg = x == (int64_t)0x8000000000000000ul && y == -1;
     bool ok = true;
@@ -225,6 +226,17 @@ UKL_INLINE bool arith(StageP s, uint32_t j, Longs L, uint32_t t, RelB R, uint32_
     }
     *out = v;
     return ok;
+}
+
+// Program column k's value: a candidate's column, a slot, a fused call's (`CALL`, 2: arithmetic entry col_idx, 0
+// where it has none), or whether it has one (`CALLED`, 3: 1 or 0, `rowcode::Word::Has`).
+UKL_INLINE int64_t colval(StageP s, uint32_t k, Longs L, uint32_t t, RelB R, uint32_t r) {
+    if (s->col_kind[k] == 2u || s->col_kind[k] == 3u) {
+        int64_t v = 0;
+        bool ok = arith(s, s->col_idx[k], L, t, R, r, &v);
+        return s->col_kind[k] == 3u ? (ok ? 1 : 0) : (ok ? v : 0);
+    }
+    return colval0(s, k, L, t, R, r);
 }
 
 // Whether every arithmetic bind of the stage has a value for this row.

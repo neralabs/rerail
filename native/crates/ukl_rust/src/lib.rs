@@ -22,7 +22,7 @@ pub use sources::*;
 /// `join_chain`, written by hand (`join_program`), which read the views' format as the compiled reads do, so one Rust
 /// for each. Not `sources.rs`, which rerail-ukl-vec's tests write: device-metal's test (`join_rust`) holds these to
 /// the source.
-pub const JOIN_PROGRAM: [u64; 3] = [0x4fcd228bf69c3b2a, 0x80c816839f311b04, 0x17d5d04471fa5f59];
+pub const JOIN_PROGRAM: [u64; 3] = [0x0f9726c587e0a07e, 0x2b6f465511d3b2f0, 0x695e083b58c73187];
 
 /// A group's launch, as a kernel's Rust reads it: its group's position, its threads' (each dimension's), and the
 /// groups'.

@@ -404,15 +404,54 @@ fn fused_at(j: &JoinRule, i: usize) -> Option<std::borrow::Cow<'_, rowcode::Fuse
     rowcode::fused(binds, &j.steps[i + 1..], false, &[]).map(std::borrow::Cow::Owned)
 }
 
+/// A call the device computes in the stage that reads its arguments (`rowcode::Word::Call`, an arithmetic entry the
+/// stage's program reads, `mj::CALL`): integer arithmetic of two numbers, or a node's preorder key
+/// (`@rr_node_order`) through the run's one binding of the long-text nodes (`nodes`), in a stage that reads no view
+/// (its `v_dir` is then the node view's, `bind_node_texts`). Not one of another call's value (the executors read a
+/// call's arguments as columns, one level), of an arena text or a held cat.
+fn device_call(j: &JoinRule, s: &Step, over_view: bool, nodes: Option<&Arc<super::NodeTexts>>, deferred: &HashMap<usize, (Key, Key, u32)>) -> bool {
+    use crate::code_rule_dsl::logic::strings::functions::Kind as K;
+    let Step::Func { name, kinds, args, bind: true, texts, .. } = s else { return false };
+    let called = |x: usize| j.steps.iter().any(|t| matches!(t, Step::Func { out, bind: true, .. } if *out == x));
+    if args.iter().any(|a| matches!(*a, Key::Slot(x) if called(x) || is_arena(x) || deferred.contains_key(&x))) {
+        return false;
+    }
+    if name.as_str() == "rr_node_order" {
+        return !over_view && matches!(args[..], [Key::Slot(_)]) && texts.as_ref().is_some_and(|h| nodes.is_none_or(|b| same_nodes(b, j.bound(h))));
+    }
+    arith_op(name).is_some() && args.len() == 2 && kinds.iter().all(|k| *k == K::Number)
+}
+
+/// The binding of the long-text nodes the node-order calls of `f` read through (`device_call`), into `nodes`.
+fn call_nodes(j: &JoinRule, f: &rowcode::Fused, after: &[Step], nodes: &mut Option<Arc<super::NodeTexts>>) {
+    for c in &f.calls {
+        if let Step::Func { name, texts, .. } = &after[c.at]
+            && let Some(h) = texts.as_ref()
+            && name.as_str() == "rr_node_order"
+        {
+            *nodes = Some(j.bound(h).clone());
+        }
+    }
+}
+
 /// The program's columns, parameters, operations and outputs of a fused row program, into `d`; the source of a
-/// column (`Word::Col(c)`) is `kind` (a candidate's column, or the binding's slot `c`).
-fn program(d: &mut mj::Stage, f: &rowcode::Fused, kind: u32) -> Result<(), String> {
+/// column (`Word::Col(c)`) is `kind` (a candidate's column, or the binding's slot `c`). A call's (`Word::Call(k)`,
+/// `device_call`) is arithmetic entry `k` (`mj::CALL`), and whether it has a value its own column (`Word::Has(k)`,
+/// `mj::CALLED`); its step in `after` (the steps the program fused), its operands the program's columns and
+/// parameters (a constant one a parameter of its own).
+fn program(d: &mut mj::Stage, f: &rowcode::Fused, kind: u32, after: &[Step]) -> Result<(), String> {
     use rerail_compiler::block::{BlockOp, CmpOp, Rhs};
     if f.columns.len() > mj::MAX_COLS || f.params.len() > mj::MAX_PARAMS || f.program.ops().len() > mj::MAX_OPS || f.program.outputs().len() > mj::MAX_OUTPUTS || f.steps > mj::MAX_OUTPUTS || f.binds.len() > mj::MAX_BINDS {
         return Err("a row program larger than a stage holds".into());
     }
     for (k, w) in f.columns.iter().enumerate() {
-        let (c, doc) = match *w { rowcode::Word::Col(c) => (c, 0), rowcode::Word::Doc(c) => (c, 1), rowcode::Word::Held(_) | rowcode::Word::Look(..) | rowcode::Word::Bound { .. } | rowcode::Word::Call(_) => unreachable!("the device's fusion asks no input, calls nothing and spans no rows (`fused_at`)") };
+        let (c, doc, kind) = match *w {
+            rowcode::Word::Col(c) => (c, 0, kind),
+            rowcode::Word::Doc(c) => (c, 1, kind),
+            rowcode::Word::Call(c) => (c, 0, mj::CALL),
+            rowcode::Word::Has(c) => (c, 0, mj::CALLED),
+            rowcode::Word::Held(_) | rowcode::Word::Look(..) | rowcode::Word::Bound { .. } => unreachable!("the device's fusion asks no input and spans no rows (`fused_at`)"),
+        };
         d.col_kind[k] = kind;
         d.col_idx[k] = c as u32;
         d.col_doc[k] = doc;
@@ -426,6 +465,40 @@ fn program(d: &mut mj::Stage, f: &rowcode::Fused, kind: u32) -> Result<(), Strin
         d.par_doc[k] = u32::from(p.doc);
     }
     d.nparams = f.params.len() as u32;
+    if f.calls.len() > mj::MAX_ARITH {
+        return Err("more calls than a stage computes".into());
+    }
+    for (k, c) in f.calls.iter().enumerate() {
+        let Step::Func { name, args, .. } = &after[c.at] else { unreachable!("a call's step") };
+        let op = if name.as_str() == "rr_node_order" { mj::ARITH_NODE_ORDER } else { arith_op(name).ok_or_else(|| format!("the function {name} has no device form"))? };
+        let mut operands = [0u32; 2];
+        let mut sources = 0u32;
+        for (n, a) in args.iter().enumerate().take(2) {
+            match *a {
+                Key::Slot(x) => match c.args.iter().find(|&&(s, _)| s == x).map(|&(_, b)| b) {
+                    Some(rowcode::Bind::Column(col)) => operands[n] = col as u32,
+                    Some(rowcode::Bind::Param(p)) => {
+                        operands[n] = p as u32;
+                        sources |= 1 << n;
+                    }
+                    None => unreachable!("a call's slot argument is the program's"),
+                },
+                Key::Const(v) => {
+                    let p = d.nparams as usize;
+                    if p == mj::MAX_PARAMS {
+                        return Err("a row program larger than a stage holds".into());
+                    }
+                    d.par_kind[p] = mj::CONST;
+                    d.par_const[p] = v;
+                    d.par_doc[p] = 0;
+                    d.nparams += 1;
+                    operands[n] = p as u32;
+                    sources |= 1 << n;
+                }
+            }
+        }
+        d.arith[k] = [op, operands[0], operands[1], sources];
+    }
     for (x, op) in f.program.ops().iter().enumerate() {
         d.ops[x] = match *op {
             BlockOp::Cmp { col, op, rhs, width } => {
@@ -719,9 +792,16 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 d.ntests = tests.len() as u32;
                 let mut span = 1;
                 let mut npassed = 0;
-                match fused_at(j, i) {
+                // The calls after it computed in the stage (`device_call`), where the CPU's fusion takes the atom.
+                let over_view = matches!(src, Src::In(rel, _) if j.bound(rel).view.is_some());
+                let calling = match (j.fused_at(i), &j.steps[i]) {
+                    (Some(_), Step::Atom { binds, .. }) => rowcode::fused_calling(binds, &j.steps[i + 1..], &|s| device_call(j, s, over_view, nodes.as_ref(), &deferred)).filter(|f| !f.calls.is_empty()),
+                    _ => None,
+                };
+                match calling.map(std::borrow::Cow::Owned).or_else(|| fused_at(j, i)) {
                     Some(f) if d.mode == mj::JOIN && fused_ok => {
-                        program(&mut d, &f, mj::RIGHT)?;
+                        program(&mut d, &f, mj::RIGHT, &j.steps[i + 1..])?;
+                        call_nodes(j, &f, &j.steps[i + 1..], &mut nodes);
                         binds(&mut d, &f, false);
                         for &(s, _) in &f.binds { bound[s] = true; }
                         span += f.steps;
@@ -1061,17 +1141,23 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 stages.push(textop(i, mj::TEXT_EQ, matches!(step, Step::Eq { .. }), *a, *b, &deferred, &origin, &known)?);
                 i += 1;
             }
-            Step::Lt { .. } | Step::Eq { .. } | Step::Ne { .. } | Step::Doc { .. } | Step::DocOf { bind: false, .. } | Step::In { .. } => {
+            _ if matches!(step, Step::Lt { .. } | Step::Eq { .. } | Step::Ne { .. } | Step::Doc { .. } | Step::DocOf { bind: false, .. } | Step::In { .. })
+                || device_call(j, step, false, nodes.as_ref(), &deferred) =>
+            {
                 // The filters over the bindings: the row program `rowcode` makes for an atom's, with every slot
-                // bound so far a column of its own.
+                // bound so far a column of its own, and the calls among them (`device_call`). A stage that takes no
+                // program (a semi-join's) leaves its calls to one, which starts at the first (the arm below).
                 let slots: Vec<(usize, usize)> = (0..bound.len()).filter(|&s| bound[s] && !deferred.contains_key(&s)).map(|s| (s, s)).collect();
                 // Up to the first step that reads a held cat's text (its own stage).
                 let stop = (i..j.steps.len())
                     .find(|&k| deferred.keys().copied().chain(ARENA.with_borrow(Clone::clone)).any(|x| mentions(&j.steps[k], x)))
                     .unwrap_or(j.steps.len());
-                let Some(f) = rowcode::fused(&slots, &j.steps[i..stop], false, &[]) else { return Err(format!("{} has no device form", step_name(step))) };
+                // With the calls after them the stage computes (`device_call`): its rows are bindings, no view's.
+                let fused = rowcode::fused_calling(&slots, &j.steps[i..stop], &|s| device_call(j, s, false, nodes.as_ref(), &deferred));
+                let Some(f) = fused else { return Err(format!("{} has no device form", step_name(step))) };
                 let mut d = mj::Stage { mode: mj::FILTER, ..mj::Stage::default() };
-                program(&mut d, &f, mj::LEFT)?;
+                program(&mut d, &f, mj::LEFT, &j.steps[i..stop])?;
+                call_nodes(j, &f, &j.steps[i..stop], &mut nodes);
                 binds(&mut d, &f, true);
                 for &(s, _) in &f.binds { bound[s] = true; }
                 stages.push(PStage { first: i, span: f.steps, kind: Kind::Filter, desc: d, npassed: f.steps });
@@ -5011,6 +5097,15 @@ fn counted(r: &Run<'_>, plan: &Plan, j: &JoinRule, rep: &mut Report) -> Vec<(usi
     if plan.nsteps > 0 {
         let c = &j.counts[0][0];
         c.set(c.get() + 1);
+    }
+    // Walked as these stages walk it: a stage's steps after its first enter no step of their own (`plan_unwalked`).
+    j.on_device.set(1);
+    for s in &plan.stages {
+        for at in s.first + 1..s.first + s.span {
+            if let Some(c) = j.in_stage.get(at) {
+                c.set(1);
+            }
+        }
     }
     for (k, s) in plan.stages.iter().enumerate() {
         let (i, o) = r.io[k];

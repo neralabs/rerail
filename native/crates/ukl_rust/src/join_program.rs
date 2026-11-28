@@ -599,7 +599,19 @@ impl St<'_> {
         col(self.l, k, self.s.cap_in, t)
     }
 
+    /// Program column `k`'s value: a candidate's column, a slot, a fused call's (`CALL`, 2: arithmetic entry
+    /// `col_idx`, 0 where it has none), or whether it has one (`CALLED`, 3: 1 or 0, `rowcode::Word::Has`).
     unsafe fn colval(&self, k: u32, t: u32, r: u32) -> i64 {
+        let s = self.s;
+        match s.col_kind[k as usize] {
+            2 => self.arith(s.col_idx[k as usize], t, r).unwrap_or(0),
+            3 => i64::from(self.arith(s.col_idx[k as usize], t, r).is_some()),
+            _ => self.colval0(k, t, r),
+        }
+    }
+
+    /// A column a call reads (`arith`): a candidate's or a slot, never another call's (`device_call`).
+    unsafe fn colval0(&self, k: u32, t: u32, r: u32) -> i64 {
         let (s, k) = (self.s, k as usize);
         let v = if s.col_kind[k] == 0 { self.rget(r, s.col_idx[k]) } else { self.slot(s.col_idx[k], t) };
         if s.col_doc[k] != 0 { v >> 32 } else { v }
@@ -614,8 +626,8 @@ impl St<'_> {
     /// Arithmetic bind `j`'s value, as the CPU's checked arithmetic gives it: none on an overflow or a zero divisor.
     unsafe fn arith(&self, j: u32, t: u32, r: u32) -> Option<i64> {
         let a = &self.s.arith[j as usize];
-        let x = if a[3] & 1 != 0 { self.parval(a[1], t) } else { self.colval(a[1], t, r) };
-        let y = if a[3] & 2 != 0 { self.parval(a[2], t) } else { self.colval(a[2], t, r) };
+        let x = if a[3] & 1 != 0 { self.parval(a[1], t) } else { self.colval0(a[1], t, r) };
+        let y = if a[3] & 2 != 0 { self.parval(a[2], t) } else { self.colval0(a[2], t, r) };
         match a[0] {
             0 => x.checked_add(y),
             1 => x.checked_sub(y),
