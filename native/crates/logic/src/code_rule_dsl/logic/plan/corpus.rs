@@ -6088,14 +6088,15 @@ fn run_observed_within(
                     });
                     // Each accepted frame contains its own statistics. Do not also add a scaled chunk estimate:
                     // that counted the same warm files twice, and loaded statistics no consumer requested.
-                    // Each export's rows over the batch, as columns, in two parts: a hit's rows of its own document, which
-                    // no other file's entry holds, are appended to the export unchecked (`Exports::append_own`); the others
+                    // Each hit's rows of each export, read where the entry holds them (`Exports::add_rows`): a row of its
+                    // own document, which no other file's entry holds, is appended to the export unchecked; the others
                     // (a value document's, kept by each file that asked for it) are kept once, through the export's set.
                     // With the statistics kept by file failed, every row goes through the set and is measured.
                     let unchecked = keeper.borrow().as_ref().is_some_and(|k| !k.failed());
                     let exported: std::collections::HashSet<&str> = split.exports.iter().map(String::as_str).collect();
-                    let mut batch: BTreeMap<String, (usize, Option<usize>, Vec<Vector<i64>>, Vec<Vector<i64>>)> = BTreeMap::new();
-                    let mut own_docs: Vector<i64> = rerail_blocks::vector::Vector::new();
+                    // Measured, each export's rows over the batch as columns, its new rows counted: one measurement a
+                    // relation, as each value's rows per document are summed over every entry that holds them.
+                    let mut measured: BTreeMap<String, (usize, Vec<Vector<i64>>)> = BTreeMap::new();
                     for (path, mut entry, content, module) in hits {
                         // The statistics kept by file (decision 0096 §3): a content new to the keeper is counted in.
                         if let (Some(k), Some(memo)) = (keeper.borrow_mut().as_mut(), memo) {
@@ -6122,9 +6123,7 @@ fn run_observed_within(
                         if !stored.is_empty() {
                             corpus_hits.push(CorpusHit { key: entry.key, path: path.clone(), module: module.clone(), values });
                         }
-                        // Gathered by relation across the batch's hits: one statement per relation below, not one per row.
-                        let _gather = crate::code_rule_dsl::logic::profile::span(|| "export rows gathered".into());
-                        own_docs.push(entry.key);
+                        let _append = crate::code_rule_dsl::logic::profile::span(|| "exports appended".into());
                         // What a callable reads of the file, held for calls (`calls::Held`): its entry's rows, moved.
                         if !call_reads.is_empty() {
                             let rels: Vec<(String, (usize, Vector<i64>))> = call_reads.iter().filter_map(|r| entry.rows.remove(r).map(|rows| (r.clone(), rows))).collect();
@@ -6135,12 +6134,11 @@ fn run_observed_within(
                                 continue;
                             }
                             let at = split.locations.get(&rel).and_then(|l| l.first().copied()).filter(|a| *a < width && unchecked);
-                            let (_, _, own_cols, shared_cols) = batch.entry(rel).or_insert_with(|| (width, at, vec![rerail_blocks::vector::Vector::new(); width], vec![rerail_blocks::vector::Vector::new(); width]));
-                            for row in values.chunks_exact(width) {
-                                let cols = if at.is_some_and(|a| memo::document_of(row[a]) == entry.key) { &mut *own_cols } else { &mut *shared_cols };
-                                for (c, v) in row.iter().enumerate() {
-                                    cols[c].push(*v);
-                                }
+                            let inserted = exports.borrow_mut().add_rows(&rel, width, &values, at.map(|a| (a, entry.key)));
+                            if unchecked {
+                                hits_unmeasured = true;
+                            } else {
+                                gather_measured(&mut measured, &rel, width, &values, inserted);
                             }
                         }
                         for (rel, (columns, rows)) in entry.outputs.into_iter() {
@@ -6148,24 +6146,10 @@ fn run_observed_within(
                             node_columns.insert(rel, columns);
                         }
                     }
-                    let _append = crate::code_rule_dsl::logic::profile::span(|| "exports appended".into());
-                    for (rel, (width, at, own_cols, cols)) in batch {
-                        if let Some(at) = at {
-                            exports.borrow_mut().append_own(&rel, width, at, own_cols, own_docs.iter().copied());
-                        }
-                        if cols.first().is_none_or(|v| v.is_empty()) {
-                            hits_unmeasured |= unchecked;
-                            continue;
-                        }
+                    for (rel, (inserted, cols)) in measured {
                         let types: Vec<&str> = pf.types(&rel);
-                        let names: Vec<String> = (0..width).map(|c| format!("c{c}")).collect();
-                        let rows = crate::code_rule_dsl::logic::native::component::columns_source(names.clone(), cols.into_iter().map(Some).collect());
-                        let inserted = exports.borrow_mut().add(&rel, width, rows.as_ref());
-                        if unchecked {
-                            hits_unmeasured = true;
-                        } else {
-                            totals.add_rows(&rel, inserted, rows.as_ref(), &types);
-                        }
+                        let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..cols.len()).map(|c| format!("c{c}")).collect(), cols.into_iter().map(Some).collect());
+                        totals.add_rows(&rel, inserted, rows.as_ref(), &types);
                     }
                 }
                 // A chunk of memo hits alone builds no document: its sources are a projection of nothing, and its local program
@@ -6541,38 +6525,29 @@ fn run_observed_within(
                 let types: Vec<&str> = pf.types(rel);
                 let width = types.len();
                 let at = split.locations.get(rel).and_then(|l| l.first().copied()).filter(|a| *a < width && unchecked);
-                let (mut own_cols, mut shared_cols): (Vec<Vector<i64>>, Vec<Vector<i64>>) = (vec![rerail_blocks::vector::Vector::new(); width], vec![rerail_blocks::vector::Vector::new(); width]);
                 // Moved out of the old entry into the new one: only the cone's relations are read of the old entry
-                // after this (`standing`).
+                // after this (`standing`). Each entry's rows read where it holds them (`Exports::add_rows`).
+                let mut measured: BTreeMap<String, (usize, Vec<Vector<i64>>)> = BTreeMap::new();
                 for d in &docs {
                     let Some((w, values)) = chunk_partials.get_mut(d).and_then(|e| e.rows.remove(rel)) else { continue };
-                    let w = &w;
-                    if *w != width {
+                    if w != width {
                         return Err(Error::Plan(format!("{rel}: a memo entry's rows are {w} wide, its declaration {width}")));
                     }
-                    for row in values.chunks_exact(width.max(1)) {
-                        let cols = if at.is_some_and(|a| memo::document_of(row[a]) == *d) { &mut own_cols } else { &mut shared_cols };
-                        for (c, v) in row.iter().enumerate() {
-                            cols[c].push(*v);
+                    if !values.is_empty() {
+                        let inserted = exports.borrow_mut().add_rows(rel, width, &values, at.map(|a| (a, *d)));
+                        if unchecked {
+                            hits_unmeasured = true;
+                        } else {
+                            gather_measured(&mut measured, rel, width, &values, inserted);
                         }
                     }
                     if let Some(entry) = entries.get_mut(d) {
                         entry.rows.insert(rel.clone(), (width, values));
                     }
                 }
-                let names: Vec<String> = (0..width).map(|c| format!("c{c}")).collect();
-                if let Some(at) = at {
-                    exports.borrow_mut().append_own(rel, width, at, own_cols, docs.iter().copied());
-                }
-                if shared_cols.first().is_none_or(|v| v.is_empty()) {
-                    hits_unmeasured |= unchecked;
-                    continue;
-                }
-                let rows = crate::code_rule_dsl::logic::native::component::columns_source(names, shared_cols.into_iter().map(Some).collect());
-                let inserted = exports.borrow_mut().add(rel, width, rows.as_ref());
-                if unchecked {
-                    hits_unmeasured = true;
-                } else {
+                // Measured once over the chunk's partial hits, as a full hit's rows are over its batch.
+                for (inserted, cols) in measured.into_values() {
+                    let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), cols.into_iter().map(Some).collect());
                     totals.add_rows(rel, inserted, rows.as_ref(), &types);
                 }
             }
@@ -12628,4 +12603,18 @@ fn row_hash(s: &dyn crate::code_rule_dsl::facts::vtab::Source, r: u32, width: us
         h.write_i64(s.value(r as usize, c));
     }
     h.finish()
+}
+
+/// A memo entry's rows of export `rel` (`values`, row-major, `width` each, `inserted` of them new to the export)
+/// added to `measured`'s columns of it, for its statistics to be measured once over a batch (`Totals::add_rows`):
+/// scratch on the path that measures, dropped once measured.
+fn gather_measured(measured: &mut BTreeMap<String, (usize, Vec<Vector<i64>>)>, rel: &str, width: usize, values: &[i64], inserted: usize) {
+    let (n, cols) = measured.entry(rel.to_owned()).or_insert_with(|| (0, (0..width).map(|_| Vector::new()).collect()));
+    *n += inserted;
+    for row in values.chunks_exact(width.max(1)) {
+        // copy: not block data: a measurement's scratch columns, dropped once measured.
+        for (c, v) in row.iter().enumerate() {
+            cols[c].push(*v);
+        }
+    }
 }

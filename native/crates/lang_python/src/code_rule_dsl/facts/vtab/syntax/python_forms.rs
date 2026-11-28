@@ -66,7 +66,7 @@ impl Form for Term {
                 out.push(&[g.value(r, at), t]);
             }
         }
-        let mut push = |out: &mut FormRows, n: i64, s: i64, sb: u32, [b, e]: [u32; 2], same: i64| {
+        let push = |out: &mut FormRows, n: i64, s: i64, sb: u32, [b, e]: [u32; 2], same: i64| {
             let Some(rows) = terms.get(&s) else { return };
             for &r in rows {
                 let t = out.text(format!("{}@{}+{}^{}", texts[r], i64::from(b) - i64::from(sb), e - b, same));

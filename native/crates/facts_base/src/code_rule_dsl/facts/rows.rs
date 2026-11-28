@@ -1773,6 +1773,13 @@ impl Part {
         self.cols[c].get(self.skip + i)
     }
 
+    /// Column `c`'s values of its rows `i..i + out.len()` into `out`, read where they lie a chunk's run at a time
+    /// (`ColRead::fill`): for a reader of a window of consecutive rows.
+    #[inline]
+    pub fn fill(&self, c: usize, i: u32, out: &mut [i64]) {
+        self.cols[c].fill(self.skip + i, out)
+    }
+
     /// An empty relation of `k` columns in a run's block, with room for `rows` rows that a writer other than the
     /// host fills (decision 0325 step 4: the device writes a head's rows in place, through the reads written once,
     /// `rows_at`), then says how many it wrote (`written`).

@@ -210,6 +210,43 @@ impl ColRead {
         // SAFETY: the directory is its relation's, which outlives the reader; row `i` was claimed and reserved.
         unsafe { (*self.dir).get(self.min_log, i) }
     }
+
+    /// Rows `first..first + out.len()`'s values into `out`, in order, as `get` gives them: each chunk found once for
+    /// its run of the rows, not once a row; a raw chunk's values read as one slice, a sealed one's decoded where it
+    /// lies (`Dec::fill`, decision 0622). For a reader of many consecutive rows into a window of its own.
+    pub fn fill(&self, first: u32, out: &mut [i64]) {
+        // SAFETY: the directory is its relation's, which outlives the reader; the rows were claimed and reserved.
+        let d = unsafe { &*self.dir };
+        let (mut i, mut o) = (first, 0usize);
+        while o < out.len() {
+            let (chunk, place) = chunk_of(i, self.min_log);
+            let len = (chunk_rows(chunk, self.min_log) as usize - place).min(out.len() - o);
+            let dst = &mut out[o..o + len];
+            if let Some(sealed) = d.sealed(chunk) {
+                sealed.dec().fill(place, dst);
+            } else {
+                let p = d.at(self.min_log, i);
+                // SAFETY: `len` values of the chunk from row `i`'s place, at the column's width, all reserved.
+                unsafe {
+                    if self.width == 4 {
+                        let s = std::slice::from_raw_parts(p.cast::<u32>(), len);
+                        if d.has_runs() {
+                            for (j, (v, &low)) in dst.iter_mut().zip(s).enumerate() {
+                                *v = i64::from(d.high(i + j as u32)) << 32 | i64::from(low);
+                            }
+                        } else {
+                            dst.iter_mut().zip(s).for_each(|(v, &low)| *v = i64::from(low));
+                        }
+                    } else {
+                        // copy: not block data: a window of the reader's own, read where the chunk lies.
+                        dst.copy_from_slice(std::slice::from_raw_parts(p.cast::<i64>(), len));
+                    }
+                }
+            }
+            i += len as u32;
+            o += len;
+        }
+    }
 }
 
 impl Rows {

@@ -12,9 +12,7 @@ use rerail_blocks::vector::Vector;
 use crate::code_rule_dsl::facts::rows::{Life, Rows};
 use crate::code_rule_dsl::facts::vtab::Source;
 use rerail_blocks::maps::IdTable as HashTable;
-use rustc_hash::FxHasher;
 use std::collections::BTreeMap;
-use std::hash::Hasher;
 use std::sync::Arc;
 
 /// One export's rows: each chunk's relation's parts, gathered where they lie as segments (`Rows::append_segment`, in
@@ -91,13 +89,8 @@ impl Held {
         true
     }
 
-    /// Row `id` kept unless the set holds its like: then it is marked dead. Whether it was kept.
-    fn keep_once(&mut self, id: u32) -> bool {
-        let h = self.row_hash(id);
-        self.keep_once_hashed(id, h)
-    }
-
-    /// `keep_once`, the row's hash `h` taken where the row was read (its part), not by reading it again here.
+    /// Row `id` kept unless the set holds its like: then it is marked dead. Whether it was kept. Its hash `h` taken
+    /// where the row was read (its part's window), not by reading it again here.
     fn keep_once_hashed(&mut self, id: u32, h: u64) -> bool {
         let (rows, width) = (&self.rows, self.width());
         if self.set.find(h, |&i| (0..width).all(|c| rows.get(i, c) == rows.get(id, c))).is_some() {
@@ -134,12 +127,42 @@ impl Held {
         (0..self.len() as u32).filter(|&id| !self.is_dead(id))
     }
 
+    /// A row's hash: Fx's step (`mix`) over its values in turn, with no final rotation (the set mixes the hash again
+    /// for its tag, `IdTable::tag`). One definition, so a row hashed from a window of its column (`mix` a column at a
+    /// time) is the row hashed from its slice.
     fn hash(row: impl Iterator<Item = i64>) -> u64 {
-        let mut h = FxHasher::default();
-        for v in row {
-            h.write_i64(v);
+        row.fold(0, Held::mix)
+    }
+
+    /// `h` with value `v` taken in: Fx's step, an add and a multiply.
+    #[inline(always)]
+    fn mix(h: u64, v: i64) -> u64 {
+        const K: u64 = 0xf135_7aea_2e62_a9c5;
+        h.wrapping_add(v as u64).wrapping_mul(K)
+    }
+}
+
+/// Rows an export reads from a part at once, column by column (`Exports::add_owned`): each column's window, the rows'
+/// hashes and their documents, 2 KB each (`Window`).
+const WINDOW: usize = 256;
+
+/// The windows a part's rows are read through (`Exports::add_owned`): one column's values, the rows' hashes and their
+/// documents, `WINDOW` each, 6 KB in all, made once for the run and reused. Every value is written before it is read
+/// (a hash from its row's first column), so nothing is cleared between windows or calls.
+#[derive(Default)]
+struct Window {
+    col: Vec<i64>,
+    hashes: Vec<u64>,
+    docs: Vec<i64>,
+}
+
+impl Window {
+    /// The windows, made at their first use.
+    fn get(&mut self) -> (&mut [i64], &mut [u64], &mut [i64]) {
+        if self.col.is_empty() {
+            (self.col, self.hashes, self.docs) = (vec![0; WINDOW], vec![0; WINDOW], vec![0; WINDOW]);
         }
-        h.finish()
+        (&mut self.col, &mut self.hashes, &mut self.docs)
     }
 }
 
@@ -147,6 +170,7 @@ impl Held {
 #[derive(Default)]
 pub struct Exports {
     rels: BTreeMap<String, Held>,
+    window: Window,
 }
 
 impl Exports {
@@ -182,52 +206,71 @@ impl Exports {
                     {
                         held.set_all();
                     }
-                    // Each row's hash and its document's column, read once in its part as the parts are walked: a
-                    // read of the export's row `id` searches its hundreds of segments (one a memo entry) each time
-                    // (the replay's `exports appended`: 82 of `keep_once`'s 97 samples in that read).
+                    // Each part's rows read where they lie a window at a time, column by column (`Part::fill`: its
+                    // chunk found once a run, not once a value): each row's hash built across the columns, and its
+                    // document's column kept, in the window's own few kilobytes. Read by id, a row of the export
+                    // searched its hundreds of segments (one a memo entry) each time (the replay's `exports
+                    // appended`: 82 of `keep_once`'s 97 samples in that read).
                     let doc_col = own.map(|(at, _)| at).or(held.at);
-                    let mut read: Vector<[u64; 2]> = Vector::with_capacity(n);
-                    r.each_run(0, n as u32, |p, lo, hi, _| {
-                        for i in lo..hi {
-                            read.push([Held::hash((0..width).map(|c| p.get(i, c))), doc_col.map_or(0, |c| p.get(i, c)) as u64]);
-                        }
-                    });
-                    let doc_at = |held: &Held, id: u32, i: usize, at: usize| if Some(at) == doc_col { read[i][1] as i64 } else { held.get(id, at) };
+                    let (col, hashes, docs) = self.window.get();
                     // The own documents' rows, unchecked: runs of ids, and the documents they are of.
                     let mut unchecked: Option<[u32; 2]> = None;
                     let mut added = 0;
-                    for i in 0..n {
-                        let id = start + i as u32;
-                        if dead.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 == 1) {
-                            held.kill(id);
-                            continue;
-                        }
-                        if let Some((at, mine)) = own {
-                            let d = super::memo::document_of(doc_at(held, id, i, at));
-                            if mine(d) {
-                                held.at = Some(at);
-                                held.unset_docs.put(d);
-                                match &mut unchecked {
-                                    Some(run) if run[1] == id => run[1] = id + 1,
-                                    _ => {
-                                        if let Some(run) = unchecked.replace([id, id + 1]) {
-                                            held.unset.push(run);
+                    r.each_run(0, n as u32, |p, lo, hi, first| {
+                        let mut at = lo;
+                        while at < hi {
+                            let m = ((hi - at) as usize).min(WINDOW);
+                            if width == 0 {
+                                hashes[..m].fill(Held::hash(std::iter::empty()));
+                            }
+                            for c in 0..width {
+                                p.fill(c, at, &mut col[..m]);
+                                if c == 0 {
+                                    hashes[..m].iter_mut().zip(&col[..m]).for_each(|(h, &v)| *h = Held::mix(0, v));
+                                } else {
+                                    hashes[..m].iter_mut().zip(&col[..m]).for_each(|(h, &v)| *h = Held::mix(*h, v));
+                                }
+                                if Some(c) == doc_col {
+                                    // copy: not block data: the window's document column, kept for its rows' checks.
+                                    docs[..m].copy_from_slice(&col[..m]);
+                                }
+                            }
+                            for j in 0..m {
+                                let i = (first + at - lo) as usize + j;
+                                let id = start + i as u32;
+                                if dead.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 == 1) {
+                                    held.kill(id);
+                                    continue;
+                                }
+                                if let Some((_, mine)) = own {
+                                    let d = super::memo::document_of(docs[j]);
+                                    if mine(d) {
+                                        held.at = doc_col;
+                                        held.unset_docs.put(d);
+                                        match &mut unchecked {
+                                            Some(run) if run[1] == id => run[1] = id + 1,
+                                            _ => {
+                                                if let Some(run) = unchecked.replace([id, id + 1]) {
+                                                    held.unset.push(run);
+                                                }
+                                            }
                                         }
+                                        added += 1;
+                                        continue;
                                     }
                                 }
-                                added += 1;
-                                continue;
+                                // A row of a document whose own rows were appended unchecked may be one of them: they
+                                // are set first.
+                                if !held.unset.is_empty() && held.at.is_none_or(|_| held.unset_docs.contains_key(&super::memo::document_of(docs[j]))) {
+                                    held.set_all();
+                                }
+                                if held.keep_once_hashed(id, hashes[j]) {
+                                    added += 1;
+                                }
                             }
+                            at += m as u32;
                         }
-                        // A row of a document whose own rows were appended unchecked may be one of them: they are set
-                        // first.
-                        if !held.unset.is_empty() && held.at.is_none_or(|at| held.unset_docs.contains_key(&super::memo::document_of(doc_at(held, id, i, at)))) {
-                            held.set_all();
-                        }
-                        if held.keep_once_hashed(id, read[i][0]) {
-                            added += 1;
-                        }
-                    }
+                    });
                     if let Some(run) = unchecked {
                         held.unset.push(run);
                     }
@@ -284,36 +327,62 @@ impl Exports {
         }
     }
 
-    /// Appends rows (`columns`, `width` of them) to export `rel` without looking for them among those it holds, as
-    /// `add` does: each row's column `at` names one of `documents`, whose own rows these are (a memo entry's rows of
-    /// its own file), which no other file's rows hold, and no row is given twice. Rows that may be another file's
-    /// too (a value document's, kept by each file that asked for it) go through `add`. A later `add` of a row of one
-    /// of `documents` puts these in the set first, so a document that comes again is still kept once.
-    pub fn append_own(&mut self, rel: &str, width: usize, at: usize, columns: Vec<Vector<i64>>, documents: impl IntoIterator<Item = i64>) -> usize {
+    /// One memo entry's rows of export `rel` (`values`, row-major, `width` each), read where they lie: a row of the
+    /// entry's own document (`own`: the location column and the document) is appended unchecked, as `append_own`'s,
+    /// since no other file's rows hold it and the entry holds it once; every other row is looked up in the set by its
+    /// values and written when new (`insert`), hashed from its slice. How many rows it added.
+    ///
+    /// This replaces gathering a batch's entries into a column vector each (8 bytes a value, twice: own rows and
+    /// shared) that the export then read back a value at a time through a source and wrote row-major again.
+    pub fn add_rows(&mut self, rel: &str, width: usize, values: &[i64], own: Option<(usize, i64)>) -> usize {
         let held = self.rels.entry(rel.to_owned()).or_insert_with(|| Held::new(width));
         debug_assert!(held.source.is_none(), "export {rel} added to after the cross-file part read it");
-        let n = columns.first().map_or(0, |v| v.len());
-        if n == 0 {
+        if width == 0 || values.is_empty() {
             return 0;
         }
-        if held.at.is_some_and(|a| a != at) {
+        let own = own.filter(|(at, _)| *at < width);
+        if let Some((at, _)) = own
+            && held.at.is_some_and(|a| a != at)
+        {
             held.set_all();
         }
-        held.at = Some(at);
-        let start = held.len() as u32;
-        held.rows.reserve(n * width);
-        let mut row = rerail_blocks::vector![0i64; width];
-        for r in 0..n {
-            for (v, column) in row.iter_mut().zip(&columns) {
-                *v = column[r];
+        held.rows.reserve(values.len());
+        let mut run: Option<[u32; 2]> = None;
+        let mut added = 0;
+        for row in values.chunks_exact(width) {
+            if let Some((at, d)) = own
+                && super::memo::document_of(row[at]) == d
+            {
+                if held.at.is_none() || run.is_none() {
+                    held.at = Some(at);
+                    held.unset_docs.put(d);
+                }
+                let id = held.len() as u32;
+                // copy: load: the entry's row written once into the export's tail.
+                held.rows.extend_from_slice(row);
+                added += 1;
+                match &mut run {
+                    Some(r) if r[1] == id => r[1] = id + 1,
+                    _ => {
+                        if let Some(r) = run.replace([id, id + 1]) {
+                            held.unset.push(r);
+                        }
+                    }
+                }
+                continue;
             }
-            held.rows.extend_from_slice(&row);
+            // A row of a document whose own rows were appended unchecked may be one of them: they are set first.
+            if !held.unset.is_empty() && held.at.is_none_or(|at| held.unset_docs.contains_key(&super::memo::document_of(row[at]))) {
+                held.set_all();
+            }
+            if held.insert(row) {
+                added += 1;
+            }
         }
-        held.unset.push([start, start + n as u32]);
-        for d in documents {
-            held.unset_docs.put(d);
+        if let Some(r) = run {
+            held.unset.push(r);
         }
-        n
+        added
     }
 
     /// How many rows export `rel` holds.
@@ -520,17 +589,20 @@ pub mod tests {
         };
         let node = |doc: i64, i: i64| (doc << 32) | i;
         let mut exports = Exports::default();
-        // Document 1's own rows, then document 2's, appended unchecked.
-        assert_eq!(exports.append_own("e", 2, 0, vec![rerail_blocks::vector![node(1, 0), node(1, 1)], rerail_blocks::vector![7, 8]], [1]), 2);
-        assert_eq!(exports.append_own("e", 2, 0, vec![rerail_blocks::vector![node(2, 0)], rerail_blocks::vector![9]], [2]), 1);
+        // Document 1's entry, then document 2's: their own rows appended unchecked, read where the entries hold them.
+        assert_eq!(exports.add_rows("e", 2, &[node(1, 0), 7, node(1, 1), 8], Some((0, 1))), 2);
+        assert_eq!(exports.add_rows("e", 2, &[node(2, 0), 9], Some((0, 2))), 1);
         // Another document's rows are checked against the set alone; a shared row is kept once.
         assert_eq!(exports.add("e", 2, chunk(rerail_blocks::vector![[node(3, 0), 1], [node(3, 0), 1]]).as_ref()), 1);
         // A row of document 1 again: the unchecked rows are set first, so it is found.
         assert_eq!(exports.add("e", 2, chunk(rerail_blocks::vector![[node(1, 1), 8], [node(1, 2), 8]]).as_ref()), 1);
+        // Document 4's entry, holding a row of document 1 (a value document's, which it asked for) and its own: the
+        // first is found, the second appended.
+        assert_eq!(exports.add_rows("e", 2, &[node(1, 1), 8, node(4, 0), 3], Some((0, 4))), 1);
         let s = exports.source("e", 2);
         let mut rows: Vec<(i64, i64)> = (0..s.len()).map(|r| (s.value(r, 0), s.value(r, 1))).collect();
         rows.sort();
-        assert_eq!(rows, vec![(node(1, 0), 7), (node(1, 1), 8), (node(1, 2), 8), (node(2, 0), 9), (node(3, 0), 1)]);
+        assert_eq!(rows, vec![(node(1, 0), 7), (node(1, 1), 8), (node(1, 2), 8), (node(2, 0), 9), (node(3, 0), 1), (node(4, 0), 3)]);
     }
 
     #[test]
