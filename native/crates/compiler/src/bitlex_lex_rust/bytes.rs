@@ -1045,6 +1045,31 @@ impl<'a> Bytes<'a> {
         self.at_raw(e, at, depth)
     }
 
+    /// `e` at byte `at` where it is a set of two texts or more (`texts_of`): for each length, the bytes from `at` one of
+    /// that length's texts.
+    fn texts_at(&self, e: &Expr, at: &str) -> Option<String> {
+        let byte = |c: &str| self.classes.get(c).and_then(|rs| match rs {
+            [(lo, hi)] if lo == hi => u8::try_from(*lo).ok(),
+            _ => None,
+        });
+        let ts = texts_of(e, &byte)?;
+        if ts.len() < 2 {
+            return None;
+        }
+        let mut lens: Vec<usize> = ts.iter().map(Vec::len).collect();
+        lens.sort_unstable();
+        lens.dedup();
+        let lit = |t: &[u8]| format!("b\"{}\"", t.iter().map(|&c| if c.is_ascii_graphic() && c != b'"' && c != b'\\' { (c as char).to_string() } else { format!("\\x{c:02x}") }).collect::<String>());
+        let tests: Vec<String> = lens
+            .iter()
+            .map(|&len| {
+                let of: Vec<String> = ts.iter().filter(|t| t.len() == len).map(|t| lit(t)).collect();
+                format!("({at} + {len} <= n && matches!(&src[{at}..{at} + {len}], {}))", of.join(" | "))
+            })
+            .collect();
+        Some(if tests.len() == 1 { tests[0].clone() } else { format!("({})", tests.join(" || ")) })
+    }
+
     fn at_raw(&self, e: &Expr, at: &str, depth: usize) -> Result<String, String> {
         if depth > 64 {
             return Err("a mask's definition reads itself".into());
@@ -1120,6 +1145,8 @@ impl<'a> Bytes<'a> {
             Expr::Not(a) => format!("({at} < n && !{})", self.at(a, at, depth + 1)?),
             Expr::And(a, b) if self.none(a) || self.none(b) => "false".to_owned(),
             Expr::And(a, b) => format!("({} && {})", self.at(a, at, depth + 1)?, self.at(b, at, depth + 1)?),
+            // A set of texts: the bytes from here one of them, a `matches!` of each length's, as the lean lexer's.
+            Expr::Or(..) if let Some(t) = self.texts_at(e, at) => t,
             Expr::Or(a, b) => format!("({} || {})", self.at(a, at, depth + 1)?, self.at(b, at, depth + 1)?),
             Expr::Xor(a, b) => format!("({} != {})", self.at(a, at, depth + 1)?, self.at(b, at, depth + 1)?),
             // An escaped byte: after an odd run of the escaping bytes (`partial_windows`).
@@ -3555,11 +3582,9 @@ const LIVE: &str = "\u{0}live";
 
 /// `e` with the range's bits (`LIVE`) ANDed into the first test of each side: down an `And`'s first operand, into both
 /// of an `Or`'s. Every early exit (`win`'s `And`) then asks only of them.
-/// The tests of a set of texts (a `pairs` mask: `text("->") | text("==") | …`) as the lean lexer's pair tables: for
-/// each length, a table a byte position, each byte's bits the texts with it there (`FIRST[c] & FOLLOW[d]`), so a text
-/// holds where every position's bits meet. With the tables (statics) before the test, by the test's name `f`. `None`
-/// where `d` is no set of four texts or more, of at most 64 of a length.
-fn texts_table(f: &str, d: &Expr, byte: &dyn Fn(&str) -> Option<u8>) -> Option<String> {
+/// The texts of a set of texts (`text(T) | …`, or a pair's bytes `pair_byte_2d & next(pair_byte_3e)`: classes of one
+/// byte, one at each offset from 0), or `None` where `d` is no such set.
+fn texts_of(d: &Expr, byte: &dyn Fn(&str) -> Option<u8>) -> Option<Vec<Vec<u8>>> {
     // A text: `text(T)`, or a pair's bytes (`pair_byte_2d & next(pair_byte_3e)`, classes of one byte, one at each offset).
     fn texts(e: &Expr, out: &mut Vec<Vec<u8>>, byte: &dyn Fn(&str) -> Option<u8>) -> Option<()> {
         match e {
@@ -3610,6 +3635,15 @@ fn texts_table(f: &str, d: &Expr, byte: &dyn Fn(&str) -> Option<u8>) -> Option<S
     }
     let mut ts = Vec::new();
     texts(d, &mut ts, byte)?;
+    Some(ts)
+}
+
+/// The tests of a set of texts (a `pairs` mask: `text("->") | text("==") | …`) as the lean lexer's pair tables: for
+/// each length, a table a byte position, each byte's bits the texts with it there (`FIRST[c] & FOLLOW[d]`), so a text
+/// holds where every position's bits meet. With the tables (statics) before the test, by the test's name `f`. `None`
+/// where `d` is no set of four texts or more, of at most 64 of a length.
+fn texts_table(f: &str, d: &Expr, byte: &dyn Fn(&str) -> Option<u8>) -> Option<String> {
+    let ts = texts_of(d, byte)?;
     if ts.len() < 4 {
         return None;
     }

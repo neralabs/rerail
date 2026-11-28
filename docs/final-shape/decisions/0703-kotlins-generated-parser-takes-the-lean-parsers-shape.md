@@ -970,6 +970,14 @@ them.
    14.3); Kotlin's as it was. The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62);
    the product builds compile.
 
+82. **A set of texts tested at a byte is a `matches!` of the bytes there, as the lean lexer's operator match** (the
+   same message). A mask that is a set of texts (`pairs two_start = "**" "//" …`, a `text(T) | …` or the pair bytes
+   `pair_byte_2a & next(pair_byte_2a)`) tested at one byte was each text's bytes compared one at a time, joined by
+   `||`: Python's refusal "a triple's last byte starts a pair" was one test of 5.8 KB. Now it is, for each length,
+   `(s + 3 <= n && matches!(&src[s..s + 3], b"**=" | b"//=" | …))` (`texts_at`, `texts_of` the set
+   `texts_table` reads). Python's tier 1: 115.6 KB (120.5); Kotlin's 115.3 (116.7); rr's and JSON's as they were.
+   The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
