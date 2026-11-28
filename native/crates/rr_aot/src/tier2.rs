@@ -1196,13 +1196,12 @@ impl<L: Layout> P<'_, L> {
             self.implied()?;
             self.id(f::FUNCTION)?;
             self.close()?;
-            self.field_made(f::VALUE);
         } else if self.ahead_3() || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && self.past_lparen(self.i + 1).is_some_and(|e| self.word_at(e) == w::COLON_7) || self.flags & FLAG_NO_NAMED == 0 && self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::COLON_7 {
             self.term()?;
-            self.field_made(f::VALUE);
         } else {
             return self.refuse();
         }
+        self.field_made(f::VALUE);
         self.close()?;
         Ok(())
     }

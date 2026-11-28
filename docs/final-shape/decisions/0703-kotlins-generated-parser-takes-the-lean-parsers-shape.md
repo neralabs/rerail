@@ -859,6 +859,12 @@ them.
    The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the four AOT crates' product
    builds compile.
 
+70. **The moves every way that goes on ends with, once after the decision** (the same item: "plus suffix factoring").
+   `common_tails`: an `if` chain's or a `match`'s arms that do not refuse, break or return, each keeping a move of
+   its own, lose the moves they all end with, written once after the decision; `when_entry`'s `->`, body and
+   statement end are now written once, as the lean parser's. Kotlin's tier 2: 261.6 KB (262.6); Python's 124.7
+   (124.9); rr's 67.4. The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

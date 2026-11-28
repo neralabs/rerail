@@ -1551,7 +1551,6 @@ impl<L: Layout> P<'_, L> {
             self.r_expression()?;
             self.slot_made(1);
             self.field_made(f::VALUE);
-            self.close()?;
         } else {
             self.wrap(k::TYPED_PARAMETER, 0)?;
             self.p(w::COLON_41)?;
@@ -1565,8 +1564,8 @@ impl<L: Layout> P<'_, L> {
                 self.slot_made(1);
                 self.field_made(f::VALUE);
             }
-            self.close()?;
         }
+        self.close()?;
         Ok(())
     }
 
@@ -1822,15 +1821,14 @@ impl<L: Layout> P<'_, L> {
                                 self.field_made(f::RIGHT);
                             }
                         }
-                        self.close()?;
                     } else {
                         self.wrap(k::AUGMENTED_ASSIGNMENT, f::LEFT)?;
                         self.slot_moved(3)?;
                         self.tk_as(AUG_OP[self.word() as usize] != 0, AUG_OP[self.word() as usize], f::OPERATOR)?;
                         self.rhs()?;
                         self.field_made(f::RIGHT);
-                        self.close()?;
                     }
+                    self.close()?;
                 }
                 w::COMMA_40 if !(!self.marked && self.m_newline()) => {
                     self.target_list()?;
@@ -2031,11 +2029,10 @@ impl<L: Layout> P<'_, L> {
     fn list_part(&mut self) -> R {
         if self.ahead_1() {
             self.r_expression()?;
-            self.slot_made(1);
         } else {
             self.star_item()?;
-            self.slot_made(1);
         }
+        self.slot_made(1);
         Ok(())
     }
 
@@ -2637,14 +2634,12 @@ impl<L: Layout> P<'_, L> {
                 self.slot_moved(2)?;
                 self.implied()?;
                 self.tk_as(self.is_identifier(), k::IDENTIFIER, f::ATTRIBUTE)?;
-                self.close()?;
             }
             w::LPAREN_34 => {
                 self.wrap(k::CALL, f::FUNCTION)?;
                 self.slot_moved(2)?;
                 self.argument_list()?;
                 self.field_made(f::ARGUMENTS);
-                self.close()?;
             }
             _ => {
                 self.wrap(k::SUBSCRIPT, f::VALUE)?;
@@ -2653,9 +2648,9 @@ impl<L: Layout> P<'_, L> {
                 self.sub_item()?;
                 self.field_made(f::SUBSCRIPT);
                 self.subscripts()?;
-                self.close()?;
             }
         }
+        self.close()?;
         Ok(())
     }
 
@@ -2775,7 +2770,6 @@ impl<L: Layout> P<'_, L> {
                         self.slot_moved(2)?;
                         self.implied()?;
                         self.tk_as(self.is_identifier(), k::IDENTIFIER, f::ATTRIBUTE)?;
-                        self.close()?;
                     } else {
                         self.wrap(k::SUBSCRIPT, f::VALUE)?;
                         self.slot_moved(2)?;
@@ -2783,8 +2777,8 @@ impl<L: Layout> P<'_, L> {
                         self.sub_item()?;
                         self.field_made(f::SUBSCRIPT);
                         self.subscripts()?;
-                        self.close()?;
                     }
+                    self.close()?;
                 }
             }
             _ => {

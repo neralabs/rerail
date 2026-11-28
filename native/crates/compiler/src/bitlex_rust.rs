@@ -3353,6 +3353,7 @@ impl<'a> G<'a> {
             moves::known_takes(b);
             moves::joined(b);
             moves::into_default(b, &holds, &apart);
+            moves::common_tails(b);
         });
         // A method those made short and of one caller: written there, and its caller's arms joined again.
         let methods = self.methods.borrow().clone();
@@ -3366,6 +3367,7 @@ impl<'a> G<'a> {
                 moves::known_takes(b);
                 moves::joined(b);
                 moves::into_default(b, &holds, &apart);
+                moves::common_tails(b);
             });
         }
         let names = self.names.get_or_init(|| moves::Names::of(&mut bs));
