@@ -1542,6 +1542,9 @@ struct Gen<'a> {
     skipped: [bool; 256],
     /// The bytes a token's start is known to be one of (`dispatch`'s group); none: any not skipped.
     start_in: Option<[bool; 256]>,
+    /// In the rows' pick by group (`start_in` the group's bytes): a start's parts its group decides, decided
+    /// (`fold_start`).
+    fold_pick: bool,
     /// The region a token's start opens, where it is known (a region token's row): `at_start` reads
     /// the regions' openers there as known.
     start_open: Option<usize>,
@@ -2959,6 +2962,58 @@ impl Gen<'_> {
     /// there (`opens`): the loop is never inside one, so the hidden bytes are none, and a region's
     /// opener and its fill hold at `s` where it opens there (`open`); a mask made of them, its
     /// expression there. `None`: `e` reads a region's mask elsewhere than at `s`.
+    /// `e` with each part that holds at none of the start's bytes `u` none (`Empty`), and each that holds at all of
+    /// them every byte (`~Empty`); a name stays a name, as the assumption writes it.
+    fn fold_start(&mut self, e: &Expr, u: &[bool; 256]) -> Expr {
+        let all = || Expr::Not(Box::new(Expr::Empty));
+        let is_all = |x: &Expr| matches!(x, Expr::Not(y) if **y == Expr::Empty);
+        match e {
+            Expr::And(a, b) => {
+                let (fa, fb) = (self.fold_start(a, u), self.fold_start(b, u));
+                if fa == Expr::Empty || fb == Expr::Empty {
+                    Expr::Empty
+                } else if is_all(&fa) {
+                    fb
+                } else if is_all(&fb) {
+                    fa
+                } else {
+                    Expr::And(Box::new(fa), Box::new(fb))
+                }
+            }
+            Expr::Or(a, b) => {
+                let (fa, fb) = (self.fold_start(a, u), self.fold_start(b, u));
+                if is_all(&fa) || is_all(&fb) {
+                    all()
+                } else if fa == Expr::Empty {
+                    fb
+                } else if fb == Expr::Empty {
+                    fa
+                } else {
+                    Expr::Or(Box::new(fa), Box::new(fb))
+                }
+            }
+            Expr::Not(a) if **a != Expr::Empty => match self.fold_start(a, u) {
+                Expr::Empty => all(),
+                x if is_all(&x) => Expr::Empty,
+                x => Expr::Not(Box::new(x)),
+            },
+            Expr::Empty => Expr::Empty,
+            _ if is_all(e) => e.clone(),
+            _ => {
+                let at = self.bytes_at(e, 0, &mut HashMap::new());
+                if (0..256).all(|i| !u[i] || !at[i]) {
+                    return Expr::Empty;
+                }
+                if let Some(x) = self.exact_bytes(e)
+                    && (0..256).all(|i| !u[i] || x[i])
+                {
+                    return all();
+                }
+                e.clone()
+            }
+        }
+    }
+
     fn at_start(&mut self, e: &Expr) -> Result<Option<String>, String> {
         if !self.regional(e) {
             // A start is never a skipped byte, and is one of `start_in` where that is known: a
@@ -2982,6 +3037,14 @@ impl Gen<'_> {
         {
             if self.regional(a) {
                 return Err(format!("tier 1 as Rust: `assume … {n} = …` reads a region's mask"));
+            }
+            // In the rows' pick, its parts the group's bytes decide, decided (`punct` at a group of punctuation), as
+            // the lean lexer's `match` on the first byte decides them; what is left read at the start.
+            if self.fold_pick
+                && let Some(u) = self.start_in
+            {
+                let f = self.fold_start(a, &u);
+                return self.at_start(&f);
             }
             return self.at_start(a);
         }
@@ -5232,6 +5295,7 @@ impl Gen<'_> {
                 let _ = write!(picks.open, "            // `{shown}`\n            {pats} => {},\n", if_chain(&chain, "usize::MAX", "            "));
             }
             self.start_in = Some(*b);
+            self.fold_pick = true;
             let mut chain: Vec<(String, String)> = Vec::new();
             let mut left = may_open.clone();
             let mut reads: Vec<Option<String>> = Vec::new();
@@ -5249,6 +5313,7 @@ impl Gen<'_> {
                 };
                 order.push((i, st));
             }
+            self.fold_pick = false;
             let (mut order, code): (Vec<(usize, String)>, Vec<(usize, String)>) = order.into_iter().partition(|(_, st)| uses(st, "open"));
             order.extend(code);
             for (i, st) in order {
@@ -11448,7 +11513,7 @@ fn toggle(x: &[u64]) -> Vec<u64> {
 /// Tier 1's Rust, written from the lexer's statements.
 pub fn tier1(x: &Input<'_>) -> Result<String, String> {
     let chunk_reader = std::cell::RefCell::new(None);
-    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, types: Vec::new(), outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, scan_templates: Vec::new(), level: None, deep: None, passes: Vec::new(), open_pass: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fills: Vec::new(), field_writes: Vec::new(), t2_spans: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), in_lane: false, lane_passes: HashSet::new(), walk_writes: false, region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, gap_escapes: Vec::new(), sigil_ends: HashMap::new(), sigil_bytes: None, chunk_reader: &chunk_reader }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))), chunk_reader.borrow().as_ref())).map(|t| interleave::unread_fns_for_tests(&interleave::stage1_for_tests(&interleave::stage1_live(&unread_windows_dropped(&t))))).map(|t| sigil_arms::sigil_arms_merged(&t))
+    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, types: Vec::new(), outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, scan_templates: Vec::new(), level: None, deep: None, passes: Vec::new(), open_pass: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fold_pick: false, fills: Vec::new(), field_writes: Vec::new(), t2_spans: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), in_lane: false, lane_passes: HashSet::new(), walk_writes: false, region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, gap_escapes: Vec::new(), sigil_ends: HashMap::new(), sigil_bytes: None, chunk_reader: &chunk_reader }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))), chunk_reader.borrow().as_ref())).map(|t| interleave::unread_fns_for_tests(&interleave::stage1_for_tests(&interleave::stage1_live(&unread_windows_dropped(&t))))).map(|t| sigil_arms::sigil_arms_merged(&t))
 }
 
 /// `text` without the window functions (`w_`, `l_`, `wf_`, `af_`) nothing names: a test the token loop decides

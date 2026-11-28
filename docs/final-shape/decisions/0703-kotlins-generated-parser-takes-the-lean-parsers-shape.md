@@ -879,6 +879,16 @@ them.
    Kotlin's 29 `pat_*` and 26 `nx_*`; tier 2 258.3 KB (261.6); Python's 124.1 (124.7); rr's as it was. The
    kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
 
+72. **The rows' pick decides an assumed start's parts by the group's bytes, as the lean lexer's `match` on the first
+   byte** (the same message, the fourth item "The token loop's row pick and number reading"). An assumed start
+   (`assume … at starts p_start = punct & ~(…)`) was written whole at each group that may take it, its byte's class
+   tested again inside a group of that class's bytes alone (Kotlin's ten groups of punctuation). In the pick, the
+   assumption's parts that hold at none of the group's bytes are none, those that hold at all of them every byte
+   (`fold_start`); a name stays a name, as the assumption writes it (a region opener's name expanded changes the
+   arms' shapes the passes after read). Kotlin's tier 1: 205.3 KB (207.8); Python's 157.9 (163.2); rr's and
+   JSON's as they were. The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the
+   product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
