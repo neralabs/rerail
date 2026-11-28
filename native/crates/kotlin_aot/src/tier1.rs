@@ -104,7 +104,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t6(src, n, p, esc) })?;
-            Some(Span { k, s, c, last: if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } })
+            Some(Span { k, s, c, last: if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } } })
         }
         2 => {
             // `rstr`
@@ -112,7 +112,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = wfirst_bit(n, s + 3, |p: isize, esc: &mut u64| unsafe { w_t4(src, n, p, esc) })?;
-            Some(Span { k, s, c, last: if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 0 } else { c + 2 } } })
+            Some(Span { k, s, c, last: if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } } })
         }
         5 => {
             // `str2`
@@ -120,7 +120,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t10(src, n, p, esc) })?;
-            Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 1 } else { c + 0 } } })
+            Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } } })
         }
         4 => {
             // `rstr2`
@@ -128,7 +128,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = wfirst_bit(n, s + 3, |p: isize, esc: &mut u64| unsafe { w_t8(src, n, p, esc) })?;
-            Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 1 } else { c + 2 } } })
+            Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 } })
         }
         8 => {
             // `tail`
@@ -136,7 +136,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t6(src, n, p, esc) })?;
-            Some(Span { k, s, c, last: if ((c < n && (src[c] == b'"'))) { c + 0 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } })
+            Some(Span { k, s, c, last: if ((c < n && (src[c] == b'"'))) { c + 0 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } } })
         }
         9 => {
             // `rtail`
@@ -144,7 +144,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t4(src, n, p, esc) })?;
-            Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 0 } else { c + 2 } } })
+            Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } } })
         }
         10 => {
             // `tail2`
@@ -152,7 +152,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t10(src, n, p, esc) })?;
-            Some(Span { k, s, c, last: if ((c < n && (src[c] == b'"'))) { c + 0 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 1 } else { c + 0 } } })
+            Some(Span { k, s, c, last: if ((c < n && (src[c] == b'"'))) { c + 0 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } } })
         }
         11 => {
             // `rtail2`
@@ -160,7 +160,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = wfirst_bit(n, s + 1, |p: isize, esc: &mut u64| unsafe { w_t8(src, n, p, esc) })?;
-            Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 1 } else { c + 2 } } })
+            Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 } })
         }
         6 => {
             // `chr`
@@ -253,6 +253,7 @@ unsafe fn field_on(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {
                 3 => {
                     win_put(&mut fwin, p, s, s, |p: isize, esc: &mut u64| unsafe { w_m_dq_close(src, n, p, esc) });
                     win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t6(src, n, p, esc) });
+                    win_clear(&mut fwin, p, c + 1, (c + 1).min(last));
                 }
                 4 => {
                     win_put(&mut fwin, p, s, s, |p: isize, esc: &mut u64| unsafe { w_m_rclose(src, n, p, esc) });
@@ -272,6 +273,7 @@ unsafe fn field_on(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {
                 5 => {
                     win_put(&mut fwin, p, s, s, |p: isize, esc: &mut u64| unsafe { w_m_dq_close(src, n, p, esc) });
                     win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_t10(src, n, p, esc) });
+                    win_clear(&mut fwin, p, c + 2, (c + 2).min(last));
                 }
                 6 => {
                     win_clear(&mut fwin, p, s, s);
@@ -964,7 +966,7 @@ unsafe fn field_on(f: u8, src: &[u8], sp: Span, p: usize) -> u64 {
             match k {
                 9 => {
                     win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_m_rclose(src, n, p, esc) });
-                    win_put(&mut fwin, p, c, last, |p: isize, esc: &mut u64| unsafe { w_m_rclose(src, n, p, esc) });
+                    win_put(&mut fwin, p, c, c, |p: isize, esc: &mut u64| unsafe { w_m_rclose(src, n, p, esc) });
                 }
                 11 => {
                     win_put(&mut fwin, p, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { w_m_rclose(src, n, p, esc) });
@@ -1076,7 +1078,7 @@ fn win_clear(v: &mut u64, p: usize, a: usize, b: usize) {
 // The end of tier 2's reads of the region tokens.
 
 /// Each byte's record kind, as a token's first byte.
-const KINDS: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 19, 20, 21, 22, 2, 13, 3, 4, 6, 17, 18, 5, 7, 1, 9, 10, 8, 0, 0, 14, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 0, 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 16, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16];
+const KINDS: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 24, 20, 21, 22, 23, 2, 13, 3, 4, 6, 17, 18, 5, 7, 1, 9, 10, 8, 0, 0, 14, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 0, 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 16, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16];
 
 /// `punct`'s last byte from its first, `s`: its next where the two are a pair, and the one after where the three are a triple, as the lean lexer reads an operator.
 fn pair_155(src: &[u8], s: usize) -> usize {
@@ -1198,8 +1200,6 @@ struct Stage1 {
     m_t_dollar: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     m_t2_dollar: Vec<u64>,
-    #[cfg(feature = "test-hooks")]
-    m_t_lex: Vec<u64>,
     #[cfg(feature = "test-hooks")]
     m_dq3: Vec<u64>,
     #[cfg(feature = "test-hooks")]
@@ -1676,7 +1676,6 @@ struct Stage1Run {
     r_m_esc_dollar: [u64; RING_1],
     v_m_dq_close: u64,
     p_m_dq_close: u64,
-    v_m_t_dollar: u64,
     v_m_t2_dollar: u64,
     p_m_t2_dollar: u64,
     r_m_t2_dollar: [u64; RING_1],
@@ -1875,14 +1874,14 @@ struct Stage1Run {
 
 impl Stage1Run {
     fn new() -> Self {
-        Stage1Run { t: 0, done: false, v_m_slash: 0u64, p_m_slash: 0u64, v_m_star: 0u64, p_m_star: 0u64, r_m_star: [0u64; RING_1], v_m_word: 0u64, p_m_word: 0u64, r_m_word: [0u64; RING_1], v_m_alpha: 0u64, p_m_alpha: 0u64, v_m_digit: 0u64, p_m_digit: 0u64, r_m_digit: [0u64; RING_1], v_m_dot: 0u64, p_m_dot: 0u64, r_m_dot: [0u64; RING_1], v_m_gt: 0u64, v_m_dq: 0u64, p_m_dq: 0u64, r_m_dq: [0u64; RING_1], v_m_u_letter: 0u64, p_m_u_letter: 0u64, v_m_zero: 0u64, p_m_zero: 0u64, v_m_x_letter: 0u64, p_m_x_letter: 0u64, v_m_b_letter: 0u64, p_m_b_letter: 0u64, v_m_e_letter: 0u64, p_m_e_letter: 0u64, r_m_e_letter: [0u64; RING_1], v_m_f_letter: 0u64, p_m_f_letter: 0u64, r_m_f_letter: [0u64; RING_1], v_m_sign: 0u64, p_m_sign: 0u64, r_m_sign: [0u64; RING_1], r_m_underscore: [0u64; RING_1], v_m_hexd: 0u64, p_m_hexd: 0u64, v_m_hex_digit: 0u64, p_m_hex_digit: 0u64, v_m_bind: 0u64, p_m_bind: 0u64, v_m_bin_digit: 0u64, p_m_bin_digit: 0u64, v_m_backslash: 0u64, p_m_backslash: 0u64, v_m_dollar: 0u64, p_m_dollar: 0u64, r_m_dollar: [0u64; RING_1], v_m_lbrace: 0u64, p_m_lbrace: 0u64, r_m_lbrace: [0u64; RING_1], v_m_high: 0u64, p_m_high: 0u64, v_m_cont: 0u64, p_m_cont: 0u64, v_m_u_c3: 0u64, p_m_u_c3: 0u64, v_m_u_c4: 0u64, p_m_u_c4: 0u64, v_m_u_c9: 0u64, p_m_u_c9: 0u64, v_m_u_cd: 0u64, p_m_u_cd: 0u64, v_m_u_ce: 0u64, p_m_u_ce: 0u64, v_m_u_cf: 0u64, p_m_u_cf: 0u64, v_m_u_d2: 0u64, p_m_u_d2: 0u64, v_m_u2_c3: 0u64, p_m_u2_c3: 0u64, v_m_u2_c9: 0u64, p_m_u2_c9: 0u64, v_m_u2_cd: 0u64, p_m_u2_cd: 0u64, v_m_u2_ce: 0u64, p_m_u2_ce: 0u64, v_m_u2_cf: 0u64, p_m_u2_cf: 0u64, v_m_u2_d2: 0u64, p_m_u2_d2: 0u64, v_m_u_e3: 0u64, p_m_u_e3: 0u64, v_m_u_e4: 0u64, p_m_u_e4: 0u64, v_m_u_e5: 0u64, p_m_u_e5: 0u64, v_m_u_ea: 0u64, p_m_u_ea: 0u64, v_m_u_ed: 0u64, p_m_u_ed: 0u64, v_m_u2_81: 0u64, p_m_u2_81: 0u64, v_m_u2_82: 0u64, p_m_u2_82: 0u64, v_m_u2_83: 0u64, p_m_u2_83: 0u64, v_m_u2_b8: 0u64, p_m_u2_b8: 0u64, v_m_u2_b0: 0u64, p_m_u2_b0: 0u64, v_m_u2_ed: 0u64, p_m_u2_ed: 0u64, v_m_u2_9e: 0u64, p_m_u2_9e: 0u64, v_m_u3_81: 0u64, p_m_u3_81: 0u64, v_m_u3_82: 0u64, p_m_u3_82: 0u64, v_m_u3_83: 0u64, p_m_u3_83: 0u64, v_m_u3_9e: 0u64, p_m_u3_9e: 0u64, v_m_punct: 0u64, p_m_punct: 0u64, r_m_punct: [0u64; RING_1], v_m_pair_byte_2d: 0u64, p_m_pair_byte_2d: 0u64, v_m_pair_byte_3e: 0u64, p_m_pair_byte_3e: 0u64, v_m_pair_byte_3d: 0u64, p_m_pair_byte_3d: 0u64, v_m_pair_byte_21: 0u64, p_m_pair_byte_21: 0u64, v_m_pair_byte_3c: 0u64, p_m_pair_byte_3c: 0u64, v_m_pair_byte_26: 0u64, p_m_pair_byte_26: 0u64, v_m_pair_byte_7c: 0u64, p_m_pair_byte_7c: 0u64, v_m_pair_byte_2b: 0u64, p_m_pair_byte_2b: 0u64, v_m_pair_byte_2a: 0u64, p_m_pair_byte_2a: 0u64, v_m_pair_byte_2f: 0u64, p_m_pair_byte_2f: 0u64, v_m_pair_byte_25: 0u64, p_m_pair_byte_25: 0u64, v_m_pair_byte_3a: 0u64, p_m_pair_byte_3a: 0u64, v_m_pair_byte_3f: 0u64, p_m_pair_byte_3f: 0u64, v_m_pair_byte_2e: 0u64, p_m_pair_byte_2e: 0u64, v_m_u_lead2: 0u64, v_m_u_lead3: 0u64, v_m_block_open: 0u64, v_t1: 0u64, p_t1: 0u64, c_t1: 0u64, v_m_esc0: 0u64, p_m_esc0: 0u64, v_t2: 0u64, p_t2: 0u64, r_t2: [0u64; RING_1], c_t2: 0u64, v_m_esc_dollar: 0u64, p_m_esc_dollar: 0u64, r_m_esc_dollar: [0u64; RING_1], v_m_dq_close: 0u64, p_m_dq_close: 0u64, v_m_t_dollar: 0u64, v_m_t2_dollar: 0u64, p_m_t2_dollar: 0u64, r_m_t2_dollar: [0u64; RING_1], v_m_q2: 0u64, p_m_q2: 0u64, v_m_dq3: 0u64, p_m_dq3: 0u64, v_t12: 0u64, p_t12: 0u64, r_t12: [0u64; RING_1], v_m_d_start: 0u64, p_m_d_start: 0u64, r_m_d_start: [0u64; RING_1], v_t15: 0u64, p_t15: 0u64, v_t19: 0u64, p_t19: 0u64, r_t19: [0u64; RING_1], v_t20: 0u64, p_t20: 0u64, c_m_word_span: 0u64, v_t21: 0u64, p_t21: 0u64, r_t21: [0u64; RING_1], v_t25: 0u64, p_t25: 0u64, v_t27: 0u64, p_t27: 0u64, v_t29: 0u64, p_t29: 0u64, v_b_61: 0u64, p_b_61: 0u64, v_b_73: 0u64, p_b_73: 0u64, v_b_69: 0u64, p_b_69: 0u64, v_t47: 0u64, p_t47: 0u64, v_t48: 0u64, p_t48: 0u64, v_t49: 0u64, p_t49: 0u64, v_t50: 0u64, p_t50: 0u64, v_t56: 0u64, p_t56: 0u64, c_t55: 0u64, v_m_two_start: 0u64, p_m_two_start: 0u64, r_m_two_start: [0u64; RING_1], v_m_two_start_three: 0u64, p_m_two_start_three: 0u64, r_m_two_start_three: [0u64; RING_1], v_t66: 0u64, v_t65: 0u64, v_t63: 0u64, p_t63: 0u64, r_t63: [0u64; RING_1], c_t63: 0u64, v_t69: 0u64, v_t67: 0u64, p_t67: 0u64, c_t67: 0u64, v_t62: 0u64, p_t62: 0u64, r_t62: [0u64; RING_1], v_t61: 0u64, p_t61: 0u64, r_t61: [0u64; RING_1], v_t73: 0u64, v_t77: 0u64, p_t77: 0u64, c_t77: 0u64, v_t80: 0u64, p_t80: 0u64, r_t80: [0u64; RING_1], v_t79: 0u64, p_t79: 0u64, v_t83: 0u64, v_t81: 0u64, p_t81: 0u64, c_t81: 0u64, v_t86: 0u64, v_t84: 0u64, p_t84: 0u64, c_t84: 0u64, v_t76: 0u64, c_t90: 0u64, v_t99: 0u64, v_t98: 0u64, v_t108: 0u64, p_t108: 0u64, v_t112: 0u64, c_t111: 0u64, v_t115: 0u64, v_t118: 0u64, v_t129: 0u64, p_t129: 0u64, v_t130: 0u64, p_t130: 0u64, v_t131: 0u64, p_t131: 0u64, v_t132: 0u64, p_t132: 0u64, v_t133: 0u64, p_t133: 0u64, v_t134: 0u64, p_t134: 0u64, v_t135: 0u64, p_t135: 0u64, v_t136: 0u64, p_t136: 0u64, v_t137: 0u64, p_t137: 0u64, v_t138: 0u64, p_t138: 0u64, v_t139: 0u64, p_t139: 0u64, v_t140: 0u64, p_t140: 0u64, v_t141: 0u64, p_t141: 0u64, v_t142: 0u64, p_t142: 0u64, v_b_77: 0u64, p_b_77: 0u64, v_b_68: 0u64, p_b_68: 0u64, v_b_65: 0u64, p_b_65: 0u64, v_b_72: 0u64, p_b_72: 0u64, v_b_63: 0u64, p_b_63: 0u64, v_b_74: 0u64, p_b_74: 0u64, v_b_66: 0u64, p_b_66: 0u64, v_b_6e: 0u64, p_b_6e: 0u64, v_b_6c: 0u64, p_b_6c: 0u64, v_b_79: 0u64, p_b_79: 0u64, v_t154: 0u64, v_t151: 0u64, p_t151: 0u64, c_t151: 0u64, v_t150: 0u64, p_t150: 0u64, v_t156: 0u64, v_t161: 0u64, p_t161: 0u64, r_t161: [0u64; RING_1], v_t160: 0u64, v_t158: 0u64, p_t158: 0u64, c_t158: 0u64, v_t157: 0u64, p_t157: 0u64, v_t170: 0u64, p_t170: 0u64, v_t174: 0u64, p_t174: 0u64, r_t174: [0u64; RING_1], v_t176: 0u64, p_t176: 0u64, r_t176: [0u64; RING_1], v_t182: 0u64, p_t182: 0u64, v_t194: 0u64, v_t193: 0u64, p_t193: 0u64, r_t193: [0u64; RING_1], v_t191: 0u64, c_t191: 0u64, v_t197: 0u64, c_t195: 0u64, v_t198: 0u64, v_t199: 0u64, v_t202: 0u64, c_t200: 0u64, v_t203: 0u64, v_t206: 0u64, v_t213: 0u64, v_t212: 0u64, v_t211: 0u64, c_t214: 0u64, v_t218: 0u64, v_t222: 0u64, c_t223: 0u64, v_t227: 0u64, lv_1: 0u64, refused: false }
+        Stage1Run { t: 0, done: false, v_m_slash: 0u64, p_m_slash: 0u64, v_m_star: 0u64, p_m_star: 0u64, r_m_star: [0u64; RING_1], v_m_word: 0u64, p_m_word: 0u64, r_m_word: [0u64; RING_1], v_m_alpha: 0u64, p_m_alpha: 0u64, v_m_digit: 0u64, p_m_digit: 0u64, r_m_digit: [0u64; RING_1], v_m_dot: 0u64, p_m_dot: 0u64, r_m_dot: [0u64; RING_1], v_m_gt: 0u64, v_m_dq: 0u64, p_m_dq: 0u64, r_m_dq: [0u64; RING_1], v_m_u_letter: 0u64, p_m_u_letter: 0u64, v_m_zero: 0u64, p_m_zero: 0u64, v_m_x_letter: 0u64, p_m_x_letter: 0u64, v_m_b_letter: 0u64, p_m_b_letter: 0u64, v_m_e_letter: 0u64, p_m_e_letter: 0u64, r_m_e_letter: [0u64; RING_1], v_m_f_letter: 0u64, p_m_f_letter: 0u64, r_m_f_letter: [0u64; RING_1], v_m_sign: 0u64, p_m_sign: 0u64, r_m_sign: [0u64; RING_1], r_m_underscore: [0u64; RING_1], v_m_hexd: 0u64, p_m_hexd: 0u64, v_m_hex_digit: 0u64, p_m_hex_digit: 0u64, v_m_bind: 0u64, p_m_bind: 0u64, v_m_bin_digit: 0u64, p_m_bin_digit: 0u64, v_m_backslash: 0u64, p_m_backslash: 0u64, v_m_dollar: 0u64, p_m_dollar: 0u64, r_m_dollar: [0u64; RING_1], v_m_lbrace: 0u64, p_m_lbrace: 0u64, r_m_lbrace: [0u64; RING_1], v_m_high: 0u64, p_m_high: 0u64, v_m_cont: 0u64, p_m_cont: 0u64, v_m_u_c3: 0u64, p_m_u_c3: 0u64, v_m_u_c4: 0u64, p_m_u_c4: 0u64, v_m_u_c9: 0u64, p_m_u_c9: 0u64, v_m_u_cd: 0u64, p_m_u_cd: 0u64, v_m_u_ce: 0u64, p_m_u_ce: 0u64, v_m_u_cf: 0u64, p_m_u_cf: 0u64, v_m_u_d2: 0u64, p_m_u_d2: 0u64, v_m_u2_c3: 0u64, p_m_u2_c3: 0u64, v_m_u2_c9: 0u64, p_m_u2_c9: 0u64, v_m_u2_cd: 0u64, p_m_u2_cd: 0u64, v_m_u2_ce: 0u64, p_m_u2_ce: 0u64, v_m_u2_cf: 0u64, p_m_u2_cf: 0u64, v_m_u2_d2: 0u64, p_m_u2_d2: 0u64, v_m_u_e3: 0u64, p_m_u_e3: 0u64, v_m_u_e4: 0u64, p_m_u_e4: 0u64, v_m_u_e5: 0u64, p_m_u_e5: 0u64, v_m_u_ea: 0u64, p_m_u_ea: 0u64, v_m_u_ed: 0u64, p_m_u_ed: 0u64, v_m_u2_81: 0u64, p_m_u2_81: 0u64, v_m_u2_82: 0u64, p_m_u2_82: 0u64, v_m_u2_83: 0u64, p_m_u2_83: 0u64, v_m_u2_b8: 0u64, p_m_u2_b8: 0u64, v_m_u2_b0: 0u64, p_m_u2_b0: 0u64, v_m_u2_ed: 0u64, p_m_u2_ed: 0u64, v_m_u2_9e: 0u64, p_m_u2_9e: 0u64, v_m_u3_81: 0u64, p_m_u3_81: 0u64, v_m_u3_82: 0u64, p_m_u3_82: 0u64, v_m_u3_83: 0u64, p_m_u3_83: 0u64, v_m_u3_9e: 0u64, p_m_u3_9e: 0u64, v_m_punct: 0u64, p_m_punct: 0u64, r_m_punct: [0u64; RING_1], v_m_pair_byte_2d: 0u64, p_m_pair_byte_2d: 0u64, v_m_pair_byte_3e: 0u64, p_m_pair_byte_3e: 0u64, v_m_pair_byte_3d: 0u64, p_m_pair_byte_3d: 0u64, v_m_pair_byte_21: 0u64, p_m_pair_byte_21: 0u64, v_m_pair_byte_3c: 0u64, p_m_pair_byte_3c: 0u64, v_m_pair_byte_26: 0u64, p_m_pair_byte_26: 0u64, v_m_pair_byte_7c: 0u64, p_m_pair_byte_7c: 0u64, v_m_pair_byte_2b: 0u64, p_m_pair_byte_2b: 0u64, v_m_pair_byte_2a: 0u64, p_m_pair_byte_2a: 0u64, v_m_pair_byte_2f: 0u64, p_m_pair_byte_2f: 0u64, v_m_pair_byte_25: 0u64, p_m_pair_byte_25: 0u64, v_m_pair_byte_3a: 0u64, p_m_pair_byte_3a: 0u64, v_m_pair_byte_3f: 0u64, p_m_pair_byte_3f: 0u64, v_m_pair_byte_2e: 0u64, p_m_pair_byte_2e: 0u64, v_m_u_lead2: 0u64, v_m_u_lead3: 0u64, v_m_block_open: 0u64, v_t1: 0u64, p_t1: 0u64, c_t1: 0u64, v_m_esc0: 0u64, p_m_esc0: 0u64, v_t2: 0u64, p_t2: 0u64, r_t2: [0u64; RING_1], c_t2: 0u64, v_m_esc_dollar: 0u64, p_m_esc_dollar: 0u64, r_m_esc_dollar: [0u64; RING_1], v_m_dq_close: 0u64, p_m_dq_close: 0u64, v_m_t2_dollar: 0u64, p_m_t2_dollar: 0u64, r_m_t2_dollar: [0u64; RING_1], v_m_q2: 0u64, p_m_q2: 0u64, v_m_dq3: 0u64, p_m_dq3: 0u64, v_t12: 0u64, p_t12: 0u64, r_t12: [0u64; RING_1], v_m_d_start: 0u64, p_m_d_start: 0u64, r_m_d_start: [0u64; RING_1], v_t15: 0u64, p_t15: 0u64, v_t19: 0u64, p_t19: 0u64, r_t19: [0u64; RING_1], v_t20: 0u64, p_t20: 0u64, c_m_word_span: 0u64, v_t21: 0u64, p_t21: 0u64, r_t21: [0u64; RING_1], v_t25: 0u64, p_t25: 0u64, v_t27: 0u64, p_t27: 0u64, v_t29: 0u64, p_t29: 0u64, v_b_61: 0u64, p_b_61: 0u64, v_b_73: 0u64, p_b_73: 0u64, v_b_69: 0u64, p_b_69: 0u64, v_t47: 0u64, p_t47: 0u64, v_t48: 0u64, p_t48: 0u64, v_t49: 0u64, p_t49: 0u64, v_t50: 0u64, p_t50: 0u64, v_t56: 0u64, p_t56: 0u64, c_t55: 0u64, v_m_two_start: 0u64, p_m_two_start: 0u64, r_m_two_start: [0u64; RING_1], v_m_two_start_three: 0u64, p_m_two_start_three: 0u64, r_m_two_start_three: [0u64; RING_1], v_t66: 0u64, v_t65: 0u64, v_t63: 0u64, p_t63: 0u64, r_t63: [0u64; RING_1], c_t63: 0u64, v_t69: 0u64, v_t67: 0u64, p_t67: 0u64, c_t67: 0u64, v_t62: 0u64, p_t62: 0u64, r_t62: [0u64; RING_1], v_t61: 0u64, p_t61: 0u64, r_t61: [0u64; RING_1], v_t73: 0u64, v_t77: 0u64, p_t77: 0u64, c_t77: 0u64, v_t80: 0u64, p_t80: 0u64, r_t80: [0u64; RING_1], v_t79: 0u64, p_t79: 0u64, v_t83: 0u64, v_t81: 0u64, p_t81: 0u64, c_t81: 0u64, v_t86: 0u64, v_t84: 0u64, p_t84: 0u64, c_t84: 0u64, v_t76: 0u64, c_t90: 0u64, v_t99: 0u64, v_t98: 0u64, v_t108: 0u64, p_t108: 0u64, v_t112: 0u64, c_t111: 0u64, v_t115: 0u64, v_t118: 0u64, v_t129: 0u64, p_t129: 0u64, v_t130: 0u64, p_t130: 0u64, v_t131: 0u64, p_t131: 0u64, v_t132: 0u64, p_t132: 0u64, v_t133: 0u64, p_t133: 0u64, v_t134: 0u64, p_t134: 0u64, v_t135: 0u64, p_t135: 0u64, v_t136: 0u64, p_t136: 0u64, v_t137: 0u64, p_t137: 0u64, v_t138: 0u64, p_t138: 0u64, v_t139: 0u64, p_t139: 0u64, v_t140: 0u64, p_t140: 0u64, v_t141: 0u64, p_t141: 0u64, v_t142: 0u64, p_t142: 0u64, v_b_77: 0u64, p_b_77: 0u64, v_b_68: 0u64, p_b_68: 0u64, v_b_65: 0u64, p_b_65: 0u64, v_b_72: 0u64, p_b_72: 0u64, v_b_63: 0u64, p_b_63: 0u64, v_b_74: 0u64, p_b_74: 0u64, v_b_66: 0u64, p_b_66: 0u64, v_b_6e: 0u64, p_b_6e: 0u64, v_b_6c: 0u64, p_b_6c: 0u64, v_b_79: 0u64, p_b_79: 0u64, v_t154: 0u64, v_t151: 0u64, p_t151: 0u64, c_t151: 0u64, v_t150: 0u64, p_t150: 0u64, v_t156: 0u64, v_t161: 0u64, p_t161: 0u64, r_t161: [0u64; RING_1], v_t160: 0u64, v_t158: 0u64, p_t158: 0u64, c_t158: 0u64, v_t157: 0u64, p_t157: 0u64, v_t170: 0u64, p_t170: 0u64, v_t174: 0u64, p_t174: 0u64, r_t174: [0u64; RING_1], v_t176: 0u64, p_t176: 0u64, r_t176: [0u64; RING_1], v_t182: 0u64, p_t182: 0u64, v_t194: 0u64, v_t193: 0u64, p_t193: 0u64, r_t193: [0u64; RING_1], v_t191: 0u64, c_t191: 0u64, v_t197: 0u64, c_t195: 0u64, v_t198: 0u64, v_t199: 0u64, v_t202: 0u64, c_t200: 0u64, v_t203: 0u64, v_t206: 0u64, v_t213: 0u64, v_t212: 0u64, v_t211: 0u64, c_t214: 0u64, v_t218: 0u64, v_t222: 0u64, c_t223: 0u64, v_t227: 0u64, lv_1: 0u64, refused: false }
     }
 }
 
 impl Stage1 {
     /// The masks, no block made yet.
     fn new(nw: usize) -> Self {
-        Stage1 { m: vec![[0u64; 4]; nw], #[cfg(feature = "test-hooks")] m_ws: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_lf: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_slash: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_word: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_alpha: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_digit: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dot: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_at_sign: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_semicolon: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_rbrace: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_gt: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_sq: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_bt: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_u_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_zero: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_x_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_b_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_e_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_f_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_sign: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_hexd: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_hex_digit: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_bind: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_bin_digit: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_backslash: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dollar: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_lbrace: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_high: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_punct: vec![0u64; nw], #[cfg(feature = "test-hooks")] t0: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_line_open: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_block_open: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_block_end: vec![0u64; nw], #[cfg(feature = "test-hooks")] t1: vec![0u64; nw], #[cfg(feature = "test-hooks")] t2: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_esc_dollar: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq_close: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_sq_close: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_t_dollar: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_t2_dollar: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_t_lex: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq3: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_rclose: vec![0u64; nw], #[cfg(feature = "test-hooks")] t3: vec![0u64; nw], #[cfg(feature = "test-hooks")] t4: vec![0u64; nw], #[cfg(feature = "test-hooks")] t5: vec![0u64; nw], #[cfg(feature = "test-hooks")] t6: vec![0u64; nw], #[cfg(feature = "test-hooks")] t7: vec![0u64; nw], #[cfg(feature = "test-hooks")] t8: vec![0u64; nw], #[cfg(feature = "test-hooks")] t9: vec![0u64; nw], #[cfg(feature = "test-hooks")] t10: vec![0u64; nw], #[cfg(feature = "test-hooks")] t11: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_pre_at: vec![0u64; nw], #[cfg(feature = "test-hooks")] t12: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_d_start: vec![0u64; nw], #[cfg(feature = "test-hooks")] t15: vec![0u64; nw], #[cfg(feature = "test-hooks")] t20: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_word_span: vec![0u64; nw], #[cfg(feature = "test-hooks")] t21: vec![0u64; nw], #[cfg(feature = "test-hooks")] t25: vec![0u64; nw], #[cfg(feature = "test-hooks")] t27: vec![0u64; nw], #[cfg(feature = "test-hooks")] t29: vec![0u64; nw], #[cfg(feature = "test-hooks")] t43: vec![0u64; nw], #[cfg(feature = "test-hooks")] t44: vec![0u64; nw], #[cfg(feature = "test-hooks")] t47: vec![0u64; nw], #[cfg(feature = "test-hooks")] t48: vec![0u64; nw], #[cfg(feature = "test-hooks")] t49: vec![0u64; nw], #[cfg(feature = "test-hooks")] t50: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_two_start: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_two_start_three: vec![0u64; nw], #[cfg(feature = "test-hooks")] t61: vec![0u64; nw], #[cfg(feature = "test-hooks")] t72: vec![0u64; nw], #[cfg(feature = "test-hooks")] t73: vec![0u64; nw], #[cfg(feature = "test-hooks")] t76: vec![0u64; nw], #[cfg(feature = "test-hooks")] t91: vec![0u64; nw], #[cfg(feature = "test-hooks")] t92: vec![0u64; nw], #[cfg(feature = "test-hooks")] t89: vec![0u64; nw], #[cfg(feature = "test-hooks")] t95: vec![0u64; nw], #[cfg(feature = "test-hooks")] t96: vec![0u64; nw], #[cfg(feature = "test-hooks")] t97: vec![0u64; nw], #[cfg(feature = "test-hooks")] t98: vec![0u64; nw], #[cfg(feature = "test-hooks")] t100: vec![0u64; nw], #[cfg(feature = "test-hooks")] t102: vec![0u64; nw], #[cfg(feature = "test-hooks")] t103: vec![0u64; nw], #[cfg(feature = "test-hooks")] t104: vec![0u64; nw], #[cfg(feature = "test-hooks")] t105: vec![0u64; nw], #[cfg(feature = "test-hooks")] t106: vec![0u64; nw], #[cfg(feature = "test-hooks")] t107: vec![0u64; nw], #[cfg(feature = "test-hooks")] t109: vec![0u64; nw], #[cfg(feature = "test-hooks")] t112: vec![0u64; nw], #[cfg(feature = "test-hooks")] t110: vec![0u64; nw], #[cfg(feature = "test-hooks")] t113: vec![0u64; nw], #[cfg(feature = "test-hooks")] t115: vec![0u64; nw], #[cfg(feature = "test-hooks")] t114: vec![0u64; nw], #[cfg(feature = "test-hooks")] t116: vec![0u64; nw], #[cfg(feature = "test-hooks")] t117: vec![0u64; nw], #[cfg(feature = "test-hooks")] t120: vec![0u64; nw], #[cfg(feature = "test-hooks")] t123: vec![0u64; nw], #[cfg(feature = "test-hooks")] t124: vec![0u64; nw], #[cfg(feature = "test-hooks")] t126: vec![0u64; nw], #[cfg(feature = "test-hooks")] t127: vec![0u64; nw], #[cfg(feature = "test-hooks")] t128: vec![0u64; nw], #[cfg(feature = "test-hooks")] t148: vec![0u64; nw], #[cfg(feature = "test-hooks")] t149: vec![0u64; nw], #[cfg(feature = "test-hooks")] t152: vec![0u64; nw], #[cfg(feature = "test-hooks")] t154: vec![0u64; nw], #[cfg(feature = "test-hooks")] t150: vec![0u64; nw], #[cfg(feature = "test-hooks")] t155: vec![0u64; nw], #[cfg(feature = "test-hooks")] t159: vec![0u64; nw], #[cfg(feature = "test-hooks")] t157: vec![0u64; nw], #[cfg(feature = "test-hooks")] t162: vec![0u64; nw], #[cfg(feature = "test-hooks")] t163: vec![0u64; nw], #[cfg(feature = "test-hooks")] t164: vec![0u64; nw], #[cfg(feature = "test-hooks")] t165: vec![0u64; nw], #[cfg(feature = "test-hooks")] t166: vec![0u64; nw], #[cfg(feature = "test-hooks")] t167: vec![0u64; nw], #[cfg(feature = "test-hooks")] t168: vec![0u64; nw], #[cfg(feature = "test-hooks")] t170: vec![0u64; nw], #[cfg(feature = "test-hooks")] t169: vec![0u64; nw], #[cfg(feature = "test-hooks")] t171: vec![0u64; nw], #[cfg(feature = "test-hooks")] t172: vec![0u64; nw], #[cfg(feature = "test-hooks")] t173: vec![0u64; nw], #[cfg(feature = "test-hooks")] t175: vec![0u64; nw], #[cfg(feature = "test-hooks")] t177: vec![0u64; nw], #[cfg(feature = "test-hooks")] t178: vec![0u64; nw], #[cfg(feature = "test-hooks")] t179: vec![0u64; nw], #[cfg(feature = "test-hooks")] t180: vec![0u64; nw], #[cfg(feature = "test-hooks")] t182: vec![0u64; nw], #[cfg(feature = "test-hooks")] t181: vec![0u64; nw], #[cfg(feature = "test-hooks")] t183: vec![0u64; nw], #[cfg(feature = "test-hooks")] t184: vec![0u64; nw], #[cfg(feature = "test-hooks")] t185: vec![0u64; nw], #[cfg(feature = "test-hooks")] t186: vec![0u64; nw], #[cfg(feature = "test-hooks")] t187: vec![0u64; nw], #[cfg(feature = "test-hooks")] t188: vec![0u64; nw], #[cfg(feature = "test-hooks")] t189: vec![0u64; nw], #[cfg(feature = "test-hooks")] t190: vec![0u64; nw], #[cfg(feature = "test-hooks")] t205: vec![0u64; nw], #[cfg(feature = "test-hooks")] t207: vec![0u64; nw], #[cfg(feature = "test-hooks")] t208: vec![0u64; nw], #[cfg(feature = "test-hooks")] t209: vec![0u64; nw], #[cfg(feature = "test-hooks")] t210: vec![0u64; nw], #[cfg(feature = "test-hooks")] t217: vec![0u64; nw], #[cfg(feature = "test-hooks")] t219: vec![0u64; nw], #[cfg(feature = "test-hooks")] t220: vec![0u64; nw], #[cfg(feature = "test-hooks")] t221: vec![0u64; nw], #[cfg(feature = "test-hooks")] t226: vec![0u64; nw], #[cfg(feature = "test-hooks")] t228: vec![0u64; nw], #[cfg(feature = "test-hooks")] t229: vec![0u64; nw], #[cfg(feature = "test-hooks")] t230: vec![0u64; nw], #[cfg(feature = "test-hooks")] t231: vec![0u64; nw], #[cfg(feature = "test-hooks")] t232: vec![0u64; nw], refused: Default::default() }
+        Stage1 { m: vec![[0u64; 4]; nw], #[cfg(feature = "test-hooks")] m_ws: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_lf: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_slash: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_word: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_alpha: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_digit: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dot: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_at_sign: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_semicolon: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_rbrace: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_gt: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_sq: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_bt: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_u_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_zero: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_x_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_b_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_e_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_f_letter: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_sign: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_hexd: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_hex_digit: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_bind: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_bin_digit: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_backslash: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dollar: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_lbrace: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_high: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_punct: vec![0u64; nw], #[cfg(feature = "test-hooks")] t0: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_line_open: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_block_open: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_block_end: vec![0u64; nw], #[cfg(feature = "test-hooks")] t1: vec![0u64; nw], #[cfg(feature = "test-hooks")] t2: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_esc_dollar: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq_close: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_sq_close: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_t_dollar: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_t2_dollar: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_dq3: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_rclose: vec![0u64; nw], #[cfg(feature = "test-hooks")] t3: vec![0u64; nw], #[cfg(feature = "test-hooks")] t4: vec![0u64; nw], #[cfg(feature = "test-hooks")] t5: vec![0u64; nw], #[cfg(feature = "test-hooks")] t6: vec![0u64; nw], #[cfg(feature = "test-hooks")] t7: vec![0u64; nw], #[cfg(feature = "test-hooks")] t8: vec![0u64; nw], #[cfg(feature = "test-hooks")] t9: vec![0u64; nw], #[cfg(feature = "test-hooks")] t10: vec![0u64; nw], #[cfg(feature = "test-hooks")] t11: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_pre_at: vec![0u64; nw], #[cfg(feature = "test-hooks")] t12: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_d_start: vec![0u64; nw], #[cfg(feature = "test-hooks")] t15: vec![0u64; nw], #[cfg(feature = "test-hooks")] t20: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_word_span: vec![0u64; nw], #[cfg(feature = "test-hooks")] t21: vec![0u64; nw], #[cfg(feature = "test-hooks")] t25: vec![0u64; nw], #[cfg(feature = "test-hooks")] t27: vec![0u64; nw], #[cfg(feature = "test-hooks")] t29: vec![0u64; nw], #[cfg(feature = "test-hooks")] t43: vec![0u64; nw], #[cfg(feature = "test-hooks")] t44: vec![0u64; nw], #[cfg(feature = "test-hooks")] t47: vec![0u64; nw], #[cfg(feature = "test-hooks")] t48: vec![0u64; nw], #[cfg(feature = "test-hooks")] t49: vec![0u64; nw], #[cfg(feature = "test-hooks")] t50: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_two_start: vec![0u64; nw], #[cfg(feature = "test-hooks")] m_two_start_three: vec![0u64; nw], #[cfg(feature = "test-hooks")] t61: vec![0u64; nw], #[cfg(feature = "test-hooks")] t72: vec![0u64; nw], #[cfg(feature = "test-hooks")] t73: vec![0u64; nw], #[cfg(feature = "test-hooks")] t76: vec![0u64; nw], #[cfg(feature = "test-hooks")] t91: vec![0u64; nw], #[cfg(feature = "test-hooks")] t92: vec![0u64; nw], #[cfg(feature = "test-hooks")] t89: vec![0u64; nw], #[cfg(feature = "test-hooks")] t95: vec![0u64; nw], #[cfg(feature = "test-hooks")] t96: vec![0u64; nw], #[cfg(feature = "test-hooks")] t97: vec![0u64; nw], #[cfg(feature = "test-hooks")] t98: vec![0u64; nw], #[cfg(feature = "test-hooks")] t100: vec![0u64; nw], #[cfg(feature = "test-hooks")] t102: vec![0u64; nw], #[cfg(feature = "test-hooks")] t103: vec![0u64; nw], #[cfg(feature = "test-hooks")] t104: vec![0u64; nw], #[cfg(feature = "test-hooks")] t105: vec![0u64; nw], #[cfg(feature = "test-hooks")] t106: vec![0u64; nw], #[cfg(feature = "test-hooks")] t107: vec![0u64; nw], #[cfg(feature = "test-hooks")] t109: vec![0u64; nw], #[cfg(feature = "test-hooks")] t112: vec![0u64; nw], #[cfg(feature = "test-hooks")] t110: vec![0u64; nw], #[cfg(feature = "test-hooks")] t113: vec![0u64; nw], #[cfg(feature = "test-hooks")] t115: vec![0u64; nw], #[cfg(feature = "test-hooks")] t114: vec![0u64; nw], #[cfg(feature = "test-hooks")] t116: vec![0u64; nw], #[cfg(feature = "test-hooks")] t117: vec![0u64; nw], #[cfg(feature = "test-hooks")] t120: vec![0u64; nw], #[cfg(feature = "test-hooks")] t123: vec![0u64; nw], #[cfg(feature = "test-hooks")] t124: vec![0u64; nw], #[cfg(feature = "test-hooks")] t126: vec![0u64; nw], #[cfg(feature = "test-hooks")] t127: vec![0u64; nw], #[cfg(feature = "test-hooks")] t128: vec![0u64; nw], #[cfg(feature = "test-hooks")] t148: vec![0u64; nw], #[cfg(feature = "test-hooks")] t149: vec![0u64; nw], #[cfg(feature = "test-hooks")] t152: vec![0u64; nw], #[cfg(feature = "test-hooks")] t154: vec![0u64; nw], #[cfg(feature = "test-hooks")] t150: vec![0u64; nw], #[cfg(feature = "test-hooks")] t155: vec![0u64; nw], #[cfg(feature = "test-hooks")] t159: vec![0u64; nw], #[cfg(feature = "test-hooks")] t157: vec![0u64; nw], #[cfg(feature = "test-hooks")] t162: vec![0u64; nw], #[cfg(feature = "test-hooks")] t163: vec![0u64; nw], #[cfg(feature = "test-hooks")] t164: vec![0u64; nw], #[cfg(feature = "test-hooks")] t165: vec![0u64; nw], #[cfg(feature = "test-hooks")] t166: vec![0u64; nw], #[cfg(feature = "test-hooks")] t167: vec![0u64; nw], #[cfg(feature = "test-hooks")] t168: vec![0u64; nw], #[cfg(feature = "test-hooks")] t170: vec![0u64; nw], #[cfg(feature = "test-hooks")] t169: vec![0u64; nw], #[cfg(feature = "test-hooks")] t171: vec![0u64; nw], #[cfg(feature = "test-hooks")] t172: vec![0u64; nw], #[cfg(feature = "test-hooks")] t173: vec![0u64; nw], #[cfg(feature = "test-hooks")] t175: vec![0u64; nw], #[cfg(feature = "test-hooks")] t177: vec![0u64; nw], #[cfg(feature = "test-hooks")] t178: vec![0u64; nw], #[cfg(feature = "test-hooks")] t179: vec![0u64; nw], #[cfg(feature = "test-hooks")] t180: vec![0u64; nw], #[cfg(feature = "test-hooks")] t182: vec![0u64; nw], #[cfg(feature = "test-hooks")] t181: vec![0u64; nw], #[cfg(feature = "test-hooks")] t183: vec![0u64; nw], #[cfg(feature = "test-hooks")] t184: vec![0u64; nw], #[cfg(feature = "test-hooks")] t185: vec![0u64; nw], #[cfg(feature = "test-hooks")] t186: vec![0u64; nw], #[cfg(feature = "test-hooks")] t187: vec![0u64; nw], #[cfg(feature = "test-hooks")] t188: vec![0u64; nw], #[cfg(feature = "test-hooks")] t189: vec![0u64; nw], #[cfg(feature = "test-hooks")] t190: vec![0u64; nw], #[cfg(feature = "test-hooks")] t205: vec![0u64; nw], #[cfg(feature = "test-hooks")] t207: vec![0u64; nw], #[cfg(feature = "test-hooks")] t208: vec![0u64; nw], #[cfg(feature = "test-hooks")] t209: vec![0u64; nw], #[cfg(feature = "test-hooks")] t210: vec![0u64; nw], #[cfg(feature = "test-hooks")] t217: vec![0u64; nw], #[cfg(feature = "test-hooks")] t219: vec![0u64; nw], #[cfg(feature = "test-hooks")] t220: vec![0u64; nw], #[cfg(feature = "test-hooks")] t221: vec![0u64; nw], #[cfg(feature = "test-hooks")] t226: vec![0u64; nw], #[cfg(feature = "test-hooks")] t228: vec![0u64; nw], #[cfg(feature = "test-hooks")] t229: vec![0u64; nw], #[cfg(feature = "test-hooks")] t230: vec![0u64; nw], #[cfg(feature = "test-hooks")] t231: vec![0u64; nw], #[cfg(feature = "test-hooks")] t232: vec![0u64; nw], refused: Default::default() }
     }
 }
 
@@ -2656,12 +2655,11 @@ unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1, upto: usize) {
             if q < nw {
                 o.m_block_end[q] = v_m_block_end;
             }
-            let p_m_t_dollar = st.v_m_t_dollar;
             // mask t_dollar = ((dollar & next(lbrace)) & ~escaped(bs)) & ~prev(esc_dollar)
-            st.v_m_t_dollar = st.p_m_dollar & (st.p_m_lbrace >> 1 | st.v_m_lbrace << 63) & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv);
+            let v_m_t_dollar = st.p_m_dollar & (st.p_m_lbrace >> 1 | st.v_m_lbrace << 63) & (!st.p_t2 & lv) & (!(st.p_m_esc_dollar << 1 | st.r_m_esc_dollar[(q + RING - 1) % RING] >> 63) & lv);
             #[cfg(feature = "test-hooks")]
             if q < nw {
-                o.m_t_dollar[q] = st.v_m_t_dollar;
+                o.m_t_dollar[q] = v_m_t_dollar;
             }
             st.p_m_t2_dollar = st.v_m_t2_dollar;
             // mask t2_dollar = (((dollar & next(dollar)) & next(lbrace, 2)) & ~escaped(bs)) & ~prev(esc_dollar)
@@ -2670,12 +2668,6 @@ unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1, upto: usize) {
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.m_t2_dollar[q] = st.v_m_t2_dollar;
-            }
-            // mask t_lex = prev(t_dollar) | prev(t2_dollar, 2)
-            let v_m_t_lex = ((st.v_m_t_dollar << 1 | p_m_t_dollar >> 63) & lv | (st.v_m_t2_dollar << 2 | st.p_m_t2_dollar >> 62) & lv);
-            #[cfg(feature = "test-hooks")]
-            if q < nw {
-                o.m_t_lex[q] = v_m_t_lex;
             }
             st.p_m_dq3 = st.v_m_dq3;
             // mask dq3 = (dq & next(dq)) & next(dq, 2)
@@ -2697,7 +2689,7 @@ unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1, upto: usize) {
                 o.t3[q] = v_t3;
             }
             // rclose | t_dollar
-            let v_t4 = (v_m_rclose | st.v_m_t_dollar);
+            let v_t4 = (v_m_rclose | v_m_t_dollar);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t4[q] = v_t4;
@@ -2709,7 +2701,7 @@ unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1, upto: usize) {
                 o.t5[q] = v_t5;
             }
             // dq_close | t_dollar
-            let v_t6 = (st.p_m_dq_close | st.v_m_t_dollar);
+            let v_t6 = (st.p_m_dq_close | v_m_t_dollar);
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t6[q] = v_t6;
@@ -3051,13 +3043,13 @@ unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1, upto: usize) {
                 o.t128[q] = v_t128;
             }
             // ((dq_close | t_dollar) | (dq_close | t2_dollar)) | (rclose | t2_dollar)
-            let v_t148 = (((st.p_m_dq_close | st.v_m_t_dollar) | (st.p_m_dq_close | st.v_m_t2_dollar)) | (v_m_rclose | st.v_m_t2_dollar));
+            let v_t148 = (((st.p_m_dq_close | v_m_t_dollar) | (st.p_m_dq_close | st.v_m_t2_dollar)) | (v_m_rclose | st.v_m_t2_dollar));
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t148[q] = v_t148;
             }
             // ((dq_close | t_dollar) | (rclose | t_dollar)) | (dq_close | t2_dollar)
-            let v_t149 = (((st.p_m_dq_close | st.v_m_t_dollar) | (v_m_rclose | st.v_m_t_dollar)) | (st.p_m_dq_close | st.v_m_t2_dollar));
+            let v_t149 = (((st.p_m_dq_close | v_m_t_dollar) | (v_m_rclose | v_m_t_dollar)) | (st.p_m_dq_close | st.v_m_t2_dollar));
             #[cfg(feature = "test-hooks")]
             if q < nw {
                 o.t149[q] = v_t149;
@@ -3600,7 +3592,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
         w
     };
     #[cfg(feature = "test-hooks")]
-    let (m_hidden, m_o_line, m_f_line, m_o_block, m_f_block, m_o_rstr, m_f_rstr, m_o_str, m_f_str, m_o_rstr2, m_f_rstr2, m_o_str2, m_f_str2, m_o_chr, m_f_chr, m_o_tick, m_f_tick, m_o_tail, m_f_tail, m_o_rtail, m_f_rtail, m_o_tail2, m_f_tail2, m_o_rtail2, m_f_rtail2, m_t_brace, m_code, m_nb, t35, m_number, m_name_more, m_p_start, t101, t122, t216, t225) = {
+    let (m_hidden, m_o_line, m_f_line, m_o_block, m_f_block, m_o_rstr, m_f_rstr, m_o_str, m_f_str, m_o_rstr2, m_f_rstr2, m_o_str2, m_f_str2, m_o_chr, m_f_chr, m_o_tick, m_f_tick, m_o_tail, m_f_tail, m_o_rtail, m_f_rtail, m_o_tail2, m_f_tail2, m_o_rtail2, m_f_rtail2, m_code, m_nb, t35, m_number, m_name_more, m_p_start, t101, t122, t216, t225) = {
         // regions hidden { … }: the first opener not hidden opens its region, to its closer.
         let mut m_hidden = vec![0u64; nw];
         let mut m_o_line = vec![0u64; nw];
@@ -3825,15 +3817,15 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_t_dollar, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 1, c + 2);
+                                            set(&mut m_t_deep, c + 2, c + 3);
                                         } else {
                                             nest[depth] = 2;
                                             depth += 1;
                                         }
-                                        tb = c + 1;
+                                        tb = c + 2;
                                         template = 2;
                                     }
-                                    if bit(&s1w.m_t_dollar, c) { c + 0 } else { c + 2 }
+                                    if bit(&s1w.m_t_dollar, c) { c + 1 } else { c + 2 }
                                 };
                                 set(&mut m_f_rstr, p, c);
                                 set(&mut m_hidden, p + 1, last + 1);
@@ -3854,15 +3846,15 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_t_dollar, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 1, c + 2);
+                                            set(&mut m_t_deep, c + 2, c + 3);
                                         } else {
                                             nest[depth] = 3;
                                             depth += 1;
                                         }
-                                        tb = c + 1;
+                                        tb = c + 2;
                                         template = 3;
                                     }
-                                    c + 0
+                                    if bit(&s1w.m_t_dollar, c) { c + 1 } else { c + 0 }
                                 };
                                 set(&mut m_f_str, p, c);
                                 set(&mut m_hidden, p + 1, last + 1);
@@ -3883,15 +3875,15 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_t2_dollar, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 2, c + 3);
+                                            set(&mut m_t_deep, c + 3, c + 4);
                                         } else {
                                             nest[depth] = 4;
                                             depth += 1;
                                         }
-                                        tb = c + 2;
+                                        tb = c + 3;
                                         template = 4;
                                     }
-                                    if bit(&s1w.m_t2_dollar, c) { c + 1 } else { c + 2 }
+                                    c + 2
                                 };
                                 set(&mut m_f_rstr2, p, c);
                                 set(&mut m_hidden, p + 1, last + 1);
@@ -3912,15 +3904,15 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_t2_dollar, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 2, c + 3);
+                                            set(&mut m_t_deep, c + 3, c + 4);
                                         } else {
                                             nest[depth] = 5;
                                             depth += 1;
                                         }
-                                        tb = c + 2;
+                                        tb = c + 3;
                                         template = 5;
                                     }
-                                    if bit(&s1w.m_t2_dollar, c) { c + 1 } else { c + 0 }
+                                    if bit(&s1w.m_t2_dollar, c) { c + 2 } else { c + 0 }
                                 };
                                 set(&mut m_f_str2, p, c);
                                 set(&mut m_hidden, p + 1, last + 1);
@@ -3977,15 +3969,15 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_t_dollar, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 1, c + 2);
+                                            set(&mut m_t_deep, c + 2, c + 3);
                                         } else {
                                             nest[depth] = 3;
                                             depth += 1;
                                         }
-                                        tb = c + 1;
+                                        tb = c + 2;
                                         template = 3;
                                     }
-                                    c + 0
+                                    if bit(&s1w.m_t_dollar, c) { c + 1 } else { c + 0 }
                                 };
                                 set(&mut m_f_tail, p, c);
                                 set(&mut m_hidden, p + 1, last + 1);
@@ -4008,15 +4000,15 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_t_dollar, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 1, c + 2);
+                                            set(&mut m_t_deep, c + 2, c + 3);
                                         } else {
                                             nest[depth] = 2;
                                             depth += 1;
                                         }
-                                        tb = c + 1;
+                                        tb = c + 2;
                                         template = 2;
                                     }
-                                    if bit(&s1w.m_t_dollar, c) { c + 0 } else { c + 2 }
+                                    if bit(&s1w.m_t_dollar, c) { c + 1 } else { c + 2 }
                                 };
                                 set(&mut m_f_rtail, p, c);
                                 set(&mut m_hidden, p + 1, last + 1);
@@ -4039,15 +4031,15 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_t2_dollar, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 2, c + 3);
+                                            set(&mut m_t_deep, c + 3, c + 4);
                                         } else {
                                             nest[depth] = 5;
                                             depth += 1;
                                         }
-                                        tb = c + 2;
+                                        tb = c + 3;
                                         template = 5;
                                     }
-                                    if bit(&s1w.m_t2_dollar, c) { c + 1 } else { c + 0 }
+                                    if bit(&s1w.m_t2_dollar, c) { c + 2 } else { c + 0 }
                                 };
                                 set(&mut m_f_tail2, p, c);
                                 set(&mut m_hidden, p + 1, last + 1);
@@ -4070,15 +4062,15 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                                 let last = {
                                     if bit(&s1w.m_t2_dollar, c) {
                                         if depth == 4 {
-                                            set(&mut m_t_deep, c + 2, c + 3);
+                                            set(&mut m_t_deep, c + 3, c + 4);
                                         } else {
                                             nest[depth] = 4;
                                             depth += 1;
                                         }
-                                        tb = c + 2;
+                                        tb = c + 3;
                                         template = 4;
                                     }
-                                    if bit(&s1w.m_t2_dollar, c) { c + 1 } else { c + 2 }
+                                    c + 2
                                 };
                                 set(&mut m_f_rtail2, p, c);
                                 set(&mut m_hidden, p + 1, last + 1);
@@ -4095,9 +4087,8 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                 }
             }
         }
-        // A pass over the file's words: the masks below, each word a local of its step, kept for what reads them later (m_opens, m_t_brace, m_code, m_rbody, m_body2, m_body, m_s_word, m_s_dollar, m_s1, m_id_dollar).
+        // A pass over the file's words: the masks below, each word a local of its step, kept for what reads them later (m_opens, m_code, m_rbody, m_body2, m_body, m_s_word, m_s_dollar, m_s1, m_id_dollar).
     let mut m_opens = vec![0u64; nw];
-    let mut m_t_brace = vec![0u64; nw];
     let mut m_code = vec![0u64; nw];
     let mut m_rbody = vec![0u64; nw];
     let mut m_body2 = vec![0u64; nw];
@@ -4113,11 +4104,8 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
             m_opens[i] = w_m_opens;
             // mask region = ((hidden | o_line) | o_block) | opens
             let w_m_region = (((m_hidden[i] | m_o_line[i]) | m_o_block[i]) | w_m_opens);
-            // mask t_brace = (t_lex & prev(hidden)) & ~hidden
-            let w_m_t_brace = s1w.m_t_lex[i] & prev(&m_hidden, i, 1) & (!m_hidden[i] & lv[i]);
-            m_t_brace[i] = w_m_t_brace;
-            // mask code = ~region & ~t_brace
-            let w_m_code = (!w_m_region & lv[i]) & (!w_m_t_brace & lv[i]);
+            // mask code = ~region
+            let w_m_code = !w_m_region & lv[i];
             m_code[i] = w_m_code;
             // mask rbody2 = (((f_rstr2 & ~o_rstr2) & ~prev(o_rstr2)) & ~prev(o_rstr2, 2)) | (f_rtail2 & ~o_rtail2)
             let w_m_rbody2 = (m_f_rstr2[i] & (!m_o_rstr2[i] & lv[i]) & (!prev(&m_o_rstr2, i, 1) & lv[i]) & (!prev(&m_o_rstr2, i, 2) & lv[i]) | m_f_rtail2[i] & (!m_o_rtail2[i] & lv[i]));
@@ -4456,7 +4444,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
             t225[i] = w_t225;
         }
     }
-        (m_hidden, m_o_line, m_f_line, m_o_block, m_f_block, m_o_rstr, m_f_rstr, m_o_str, m_f_str, m_o_rstr2, m_f_rstr2, m_o_str2, m_f_str2, m_o_chr, m_f_chr, m_o_tick, m_f_tick, m_o_tail, m_f_tail, m_o_rtail, m_f_rtail, m_o_tail2, m_f_tail2, m_o_rtail2, m_f_rtail2, m_t_brace, m_code, m_nb, t35, m_number, m_name_more, m_p_start, t101, t122, t216, t225)
+        (m_hidden, m_o_line, m_f_line, m_o_block, m_f_block, m_o_rstr, m_f_rstr, m_o_str, m_f_str, m_o_rstr2, m_f_rstr2, m_o_str2, m_f_str2, m_o_chr, m_f_chr, m_o_tick, m_f_tick, m_o_tail, m_f_tail, m_o_rtail, m_f_rtail, m_o_tail2, m_f_tail2, m_o_rtail2, m_f_rtail2, m_code, m_nb, t35, m_number, m_name_more, m_p_start, t101, t122, t216, t225)
     };
     // The tokens: from the first byte `skip` does not hold, the token whose start holds there, to its last byte by its rule.
     // Room for a record a byte, as the lean lexer's: each token's first byte is after the last's, so the writes need no check.
@@ -4783,9 +4771,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         last
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l - 1), "assume t_brace at ends, by byte {l}");
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -4852,9 +4837,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l - 1), "assume t_brace at ends, by byte {l}");
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -4890,9 +4872,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     #[cfg(feature = "test-hooks")]
                     assert_eq!(run_last(&m_name_more, s), l, "assume in simple_identifier at byte {s}");
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in simple_identifier: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = fs_7; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in simple_identifier: `number` at the token's last byte {l}"); x };
                     fill_7 = { let f = fs_7; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in simple_identifier: `fill(num_from, ~num_byte)` at the token's last byte {l}"); f };
@@ -4981,9 +4960,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     if { let x = end_last & 0b11111010 != 0; #[cfg(feature = "test-hooks")] assert_eq!(x, count_in(&Col { m: &s1.m, k: S1_T204 }, s, l) >= 1, "a union of the run's terms over its bytes, at byte {s}"); x } {
                         hits |= 1 << 9;
                     }
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in integer_literal: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in integer_literal: `number` at the token's last byte {l}"); x };
                     fill_7 = { let f = true; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in integer_literal: `fill(num_from, ~num_byte)` at the token's last byte {l}"); f };
@@ -5063,9 +5039,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     #[cfg(feature = "test-hooks")]
                     assert_eq!(run_last(&m_nb, s), l, "assume in real_literal at byte {s}");
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in real_literal: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in real_literal: `number` at the token's last byte {l}"); x };
                     fill_7 = { let f = fs_7; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in real_literal: `fill(num_from, ~num_byte)` at the token's last byte {l}"); f };
@@ -5123,9 +5096,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     #[cfg(feature = "test-hooks")]
                     assert_eq!(run_last(&t216, s), l, "assume in hex_literal at byte {s}");
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in hex_literal: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in hex_literal: `number` at the token's last byte {l}"); x };
                     fill_7 = { let f = true; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in hex_literal: `fill(num_from, ~num_byte)` at the token's last byte {l}"); f };
@@ -5178,9 +5148,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     #[cfg(feature = "test-hooks")]
                     assert_eq!(run_last(&t225, s), l, "assume in bin_literal at byte {s}");
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in bin_literal: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in bin_literal: `number` at the token's last byte {l}"); x };
                     fill_7 = { let f = true; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in bin_literal: `fill(num_from, ~num_byte)` at the token's last byte {l}"); f };
@@ -5239,7 +5206,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                                 opened += 1;
                             }
                             {
-                            let last = if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 };
+                            let last = if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } };
                             // a `$` after a `$` and backslashes
                             if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t109(src, n, p, esc, upto(p, c - 1)) })).is_some() {
                                 refused = true;
@@ -5263,7 +5230,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_str, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (c + 0) + 1);
+                            set(&mut lw_hidden, s + 1, (if (((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{'))) && (c < n && !af_1(src, n, c))) && (c < n && !(c >= 1 && at_esc_dollar(src, n, (c - 1)))))) { c + 1 } else { c + 0 }) + 1);
                             last
                         },
                         None => {
@@ -5272,9 +5239,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l - 1), "assume t_brace at ends, by byte {l}");
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -5314,7 +5278,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                                 opened += 1;
                             }
                             {
-                            let last = if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 0 } else { c + 2 } };
+                            let last = if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } };
                             // a `$` before a quote or a `$` in a raw string
                             if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t107(src, n, p, esc, upto(p, c - 1)) })).is_some() {
                                 refused = true;
@@ -5338,7 +5302,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_rstr, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (if (((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{'))) && (c < n && !af_1(src, n, c))) && (c < n && !(c >= 1 && at_esc_dollar(src, n, (c - 1)))))) { c + 0 } else { c + 2 }) + 1);
+                            set(&mut lw_hidden, s + 1, (if (((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{'))) && (c < n && !af_1(src, n, c))) && (c < n && !(c >= 1 && at_esc_dollar(src, n, (c - 1)))))) { c + 1 } else { c + 2 }) + 1);
                             last
                         },
                         None => {
@@ -5347,9 +5311,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l - 1), "assume t_brace at ends, by byte {l}");
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -5389,7 +5350,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                                 opened += 1;
                             }
                             {
-                            let last = if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 1 } else { c + 0 } };
+                            let last = if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } };
                             // a `$` after a `$` and backslashes
                             if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t109(src, n, p, esc, upto(p, c - 1)) })).is_some() {
                                 refused = true;
@@ -5408,7 +5369,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_str2, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (if ((((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{'))) && (c < n && !af_1(src, n, c))) && (c < n && !(c >= 1 && at_esc_dollar(src, n, (c - 1)))))) { c + 1 } else { c + 0 }) + 1);
+                            set(&mut lw_hidden, s + 1, (if ((((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{'))) && (c < n && !af_1(src, n, c))) && (c < n && !(c >= 1 && at_esc_dollar(src, n, (c - 1)))))) { c + 2 } else { c + 0 }) + 1);
                             last
                         },
                         None => {
@@ -5417,9 +5378,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l - 1), "assume t_brace at ends, by byte {l}");
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -5459,7 +5417,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                                 opened += 1;
                             }
                             {
-                            let last = if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 1 } else { c + 2 } };
+                            let last = if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 };
                             // a `$` before a quote or a `$` in a raw string
                             if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t107(src, n, p, esc, upto(p, c - 1)) })).is_some() {
                                 refused = true;
@@ -5478,7 +5436,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_rstr2, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (if ((((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{'))) && (c < n && !af_1(src, n, c))) && (c < n && !(c >= 1 && at_esc_dollar(src, n, (c - 1)))))) { c + 1 } else { c + 2 }) + 1);
+                            set(&mut lw_hidden, s + 1, (c + 2) + 1);
                             last
                         },
                         None => {
@@ -5487,9 +5445,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l - 1), "assume t_brace at ends, by byte {l}");
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -5514,7 +5469,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         Some(c) => {
                             close = c;
                             let last = {
-                            let last = if ((c < n && (src[c] == b'"'))) { c + 0 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 };
+                            let last = if ((c < n && (src[c] == b'"'))) { c + 0 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } };
                             // an empty `${}`
                             if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
                                 refused = true;
@@ -5542,7 +5497,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_tail, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (c + 0) + 1);
+                            set(&mut lw_hidden, s + 1, (if (((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{'))) && (c < n && !af_1(src, n, c))) && (c < n && !(c >= 1 && at_esc_dollar(src, n, (c - 1)))))) { c + 1 } else { c + 0 }) + 1);
                             last
                         },
                         None => {
@@ -5551,9 +5506,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l - 1), "assume t_brace at ends, by byte {l}");
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -5606,7 +5558,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         Some(c) => {
                             close = c;
                             let last = {
-                            let last = if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 0 } else { c + 2 } };
+                            let last = if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } };
                             // an empty `${}`
                             if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
                                 refused = true;
@@ -5634,7 +5586,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_rtail, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (if (((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{'))) && (c < n && !af_1(src, n, c))) && (c < n && !(c >= 1 && at_esc_dollar(src, n, (c - 1)))))) { c + 0 } else { c + 2 }) + 1);
+                            set(&mut lw_hidden, s + 1, (if (((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{'))) && (c < n && !af_1(src, n, c))) && (c < n && !(c >= 1 && at_esc_dollar(src, n, (c - 1)))))) { c + 1 } else { c + 2 }) + 1);
                             last
                         },
                         None => {
@@ -5643,9 +5595,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l - 1), "assume t_brace at ends, by byte {l}");
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -5698,7 +5647,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         Some(c) => {
                             close = c;
                             let last = {
-                            let last = if ((c < n && (src[c] == b'"'))) { c + 0 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 1 } else { c + 0 } };
+                            let last = if ((c < n && (src[c] == b'"'))) { c + 0 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } };
                             // an empty `${}`
                             if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
                                 refused = true;
@@ -5721,7 +5670,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_tail2, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (if ((((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{'))) && (c < n && !af_1(src, n, c))) && (c < n && !(c >= 1 && at_esc_dollar(src, n, (c - 1)))))) { c + 1 } else { c + 0 }) + 1);
+                            set(&mut lw_hidden, s + 1, (if ((((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{'))) && (c < n && !af_1(src, n, c))) && (c < n && !(c >= 1 && at_esc_dollar(src, n, (c - 1)))))) { c + 2 } else { c + 0 }) + 1);
                             last
                         },
                         None => {
@@ -5730,9 +5679,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l - 1), "assume t_brace at ends, by byte {l}");
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -5775,7 +5721,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         Some(c) => {
                             close = c;
                             let last = {
-                            let last = if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 1 } else { c + 2 } };
+                            let last = if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 };
                             // an empty `${}`
                             if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
                                 refused = true;
@@ -5798,7 +5744,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_rtail2, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (if ((((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{'))) && (c < n && !af_1(src, n, c))) && (c < n && !(c >= 1 && at_esc_dollar(src, n, (c - 1)))))) { c + 1 } else { c + 2 }) + 1);
+                            set(&mut lw_hidden, s + 1, (c + 2) + 1);
                             last
                         },
                         None => {
@@ -5807,9 +5753,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l - 1), "assume t_brace at ends, by byte {l}");
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -5851,9 +5794,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     let fs_13 = fill_13 && fs_12;
                     let l = s1_past(src, &mut st1, &mut s1, brun_last(n, base, k_t230, s, |p: isize, esc: &mut u64| unsafe { w_t230(src, n, p, esc) }));
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = true;
                     xl_5 = false;
                     fill_7 = false;
@@ -5914,9 +5854,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l - 1), "assume t_brace at ends, by byte {l}");
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -5962,9 +5899,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l - 1), "assume t_brace at ends, by byte {l}");
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -5995,9 +5929,6 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
                     }
                     let l = pair_155(src, s);
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    #[cfg(feature = "test-hooks")]
-                    assert!(!any_in(&m_t_brace, at, l), "assume t_brace at ends, by byte {l}");
                     xl_3 = { let x = true; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_code, l), "assume in punct: `code` at the token's last byte {l}"); x };
                     xl_5 = { let x = false; #[cfg(feature = "test-hooks")] assert_eq!(x, bit(&m_number, l), "assume in punct: `number` at the token's last byte {l}"); x };
                     fill_7 = { let f = false; #[cfg(feature = "test-hooks")] assert_eq!(f, bit(&t35, l), "assume in punct: `fill(num_from, ~num_byte)` at the token's last byte {l}"); f };
@@ -8802,8 +8733,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         last
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -8867,8 +8796,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -8903,8 +8830,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     // Not proved: a test build checks it against the rule over the file.
                     
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = { let x = true;  x };
                     xl_5 = { let x = fs_7;  x };
                     fill_7 = { let f = fs_7;  f };
@@ -8988,8 +8913,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     if { let x = end_last & 0b11111010 != 0;  x } {
                         hits |= 1 << 9;
                     }
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = { let x = true;  x };
                     xl_5 = { let x = true;  x };
                     fill_7 = { let f = true;  f };
@@ -9065,8 +8988,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     // Not proved: a test build checks it against the rule over the file.
                     
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = { let x = true;  x };
                     xl_5 = { let x = true;  x };
                     fill_7 = { let f = fs_7;  f };
@@ -9120,8 +9041,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     // Not proved: a test build checks it against the rule over the file.
                     
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = { let x = true;  x };
                     xl_5 = { let x = true;  x };
                     fill_7 = { let f = true;  f };
@@ -9170,8 +9089,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     // Not proved: a test build checks it against the rule over the file.
                     
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = { let x = true;  x };
                     xl_5 = { let x = true;  x };
                     fill_7 = { let f = true;  f };
@@ -9228,7 +9145,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                                 opened += 1;
                             }
                             {
-                            let last = if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 };
+                            let last = if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } };
                             // a `$` after a `$` and backslashes
                             if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t109(src, n, p, esc, upto(p, c - 1)) })).is_some() {
                                 refused = true;
@@ -9258,8 +9175,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -9300,7 +9215,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                                 opened += 1;
                             }
                             {
-                            let last = if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 0 } else { c + 2 } };
+                            let last = if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } };
                             // a `$` before a quote or a `$` in a raw string
                             if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t107(src, n, p, esc, upto(p, c - 1)) })).is_some() {
                                 refused = true;
@@ -9330,8 +9245,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -9372,7 +9285,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                                 opened += 1;
                             }
                             {
-                            let last = if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 1 } else { c + 0 } };
+                            let last = if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } };
                             // a `$` after a `$` and backslashes
                             if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t109(src, n, p, esc, upto(p, c - 1)) })).is_some() {
                                 refused = true;
@@ -9397,8 +9310,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -9439,7 +9350,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                                 opened += 1;
                             }
                             {
-                            let last = if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 1 } else { c + 2 } };
+                            let last = if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 };
                             // a `$` before a quote or a `$` in a raw string
                             if s1_past(src, &mut st1, &mut s1, wfirst_in(n, s + 1, c - 1, |p: isize, esc: &mut u64| unsafe { l_t107(src, n, p, esc, upto(p, c - 1)) })).is_some() {
                                 refused = true;
@@ -9464,8 +9375,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -9490,7 +9399,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         Some(c) => {
                             close = c;
                             let last = {
-                            let last = if ((c < n && (src[c] == b'"'))) { c + 0 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 };
+                            let last = if ((c < n && (src[c] == b'"'))) { c + 0 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } };
                             // an empty `${}`
                             if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
                                 refused = true;
@@ -9524,8 +9433,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -9581,7 +9488,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         Some(c) => {
                             close = c;
                             let last = {
-                            let last = if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 0 } else { c + 2 } };
+                            let last = if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } };
                             // an empty `${}`
                             if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
                                 refused = true;
@@ -9615,8 +9522,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -9672,7 +9577,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         Some(c) => {
                             close = c;
                             let last = {
-                            let last = if ((c < n && (src[c] == b'"'))) { c + 0 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 1 } else { c + 0 } };
+                            let last = if ((c < n && (src[c] == b'"'))) { c + 0 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } };
                             // an empty `${}`
                             if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
                                 refused = true;
@@ -9701,8 +9606,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -9747,7 +9650,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         Some(c) => {
                             close = c;
                             let last = {
-                            let last = if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 1 } else { c + 2 } };
+                            let last = if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 };
                             // an empty `${}`
                             if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
                                 refused = true;
@@ -9776,8 +9679,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -9821,8 +9722,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     let fs_13 = fill_13 && fs_12;
                     let l = s1_past(src, &mut st1, &mut s1, brun_last(n, base, k_t230, s, |p: isize, esc: &mut u64| unsafe { w_t230(src, n, p, esc) }));
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = true;
                     xl_5 = false;
                     fill_7 = false;
@@ -9880,8 +9779,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -9924,8 +9821,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                         }
                     };
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = false;
                     xl_5 = false;
                     fill_7 = false;
@@ -9956,8 +9851,6 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entr
                     }
                     let l = pair_155(src, s);
                     let l = l.max(s);
-                    // `assume … at ends t_brace`, not proved: a test build checks it.
-                    
                     xl_3 = { let x = true;  x };
                     xl_5 = { let x = false;  x };
                     fill_7 = { let f = false;  f };

@@ -567,6 +567,19 @@ them.
 
    The generated tier 1's product code is as at step 50 (426.5 KB against 426.4 KB), with 1 KB more checks.
 
+53. **A string's region closes over its template's `{`, so no token's end is assumed**: a string's or a tail's region
+   closed at its template's `$` (`or t_dollar`), and the `{` after it was outside every region. The nest would have
+   counted it as a brace of the template's code, so the grammar took it out of `code` (`t_brace`) and assumed it the
+   last byte of the string's token (`assume … at ends t_brace`). An assumption at a token's end keeps the token loop
+   from the one pass (`fused`), as Python's string reader's is.
+   - The region now closes over the `{` (`or t_dollar bytes 2`, `or t2_dollar bytes 3`), as Python's reader closes
+     at its interpolation's `{` (`or i_open`). The `{` is hidden, so the nest does not count it, and `code` is
+     `~region`. `t_brace`, `t_lex` and the assumption are gone.
+   - The records are the same: the `{` was the last byte of the string's token already, and the closer's piece
+     (`interpolation_expression_start`, 2 or 3 bytes) is as it was.
+
+   The generated tier 1's product code is 425.9 KB against 426.5 KB, with 5 KB fewer checks.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
