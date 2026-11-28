@@ -702,6 +702,21 @@ them.
    against 268.5 at step 60: the walk's tests are each a few bytes' tests, where the windows were whole-mask
    functions shared with other reads. The answers are the same, and both builds compile.
 
+62. **A mark's runs are one tree, each rest one function, as the lean parser's `as_split` reads the names and angles
+   once**: tier 2 compiled each `before` run of a token mark (decision 0633) as a chain of its own, a function an
+   element, so the four definitions of `as_split` and `is_split` (`as`, `as?`, `is`, `!is`), 18 runs each, re-read
+   the same prefix (`as` name `.` … `>`) and the same trial-read patterns after it in 1,798 functions: 970 KB of
+   tier 2's 1,417. `runs` now compiles a mark's runs of a kind (`before`, `unless before`) as one tree:
+   - At a node, the runs whose next element is the same are one branch: a token's test, then the node of their
+     rests from the next token; a run `(C)*`, its loop trying the node of their rests at each token where every
+     depth is 0. Any run's holding is the node's (a loop's ends do not hang on what follows it, so trying the rests
+     together at each token is trying each run).
+   - A node's function (`nx_K`) is keyed by the runs from it on, over every mark: the same rest after `as` and
+     after `!is` is one function.
+
+   The marks' runs are 78 KB in 164 functions. Tier 2's product code: 351.4 KB, against 1,416.8 at step 61. The
+   answers are the same, and both builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
