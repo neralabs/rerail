@@ -3577,48 +3577,6 @@ module(p, m) :- doc(d, p, _), ts_module(d, m).
     }
 }
 
-/// A unit test (decision 0130): `.given r` drops r's rules, so r holds the test's facts alone, and the test reads
-/// no file. A file of rules with no `.violation` (a library's) is tested so too. `.expect only` names every row.
-#[test]
-fn a_unit_test_gives_a_relation_its_rows_and_reads_no_file() {
-    let library = r#"
-.decl seed(x: symbol)
-seed("from the rule").
-.decl edge(a: symbol, b: symbol)
-edge(x, "end") :- seed(x).
-.decl reach(a: symbol, b: symbol)
-reach(a, b) :- edge(a, b).
-reach(a, c) :- reach(a, b), edge(b, c).
-.test given_edges uses chain
-    .expect only reach("a", "b")
-    .expect only reach("b", "c")
-    .expect only reach("a", "c")
-    .expect no reach(_, "end")
-.end
-.fixtures chain
-    .given edge
-    edge("a", "b").
-    edge("b", "c").
-.end
-.test only_names_every_row
-    .given edge
-    edge("a", "b").
-    edge("b", "c").
-    .expect only reach("a", "b")
-.end
-.test the_rules_left_alone
-    .expect only reach("from the rule", "end")
-    .expect count reach = 1
-.end
-"#;
-    let got = run_tests_of("rr-unit", library);
-    assert_eq!(got, [
-        ("given_edges".to_owned(), Ok(vec![])),
-        ("only_names_every_row".to_owned(), Ok(vec!["line 24: .expect only reach: also 2: (a, c), (b, c)".to_owned()])),
-        ("the_rules_left_alone".to_owned(), Ok(vec![])),
-    ]);
-}
-
 /// TypeScript's project reader (decision 0710) reaches `tsx/names.rerail` through the phase `tsx_names`: a tsconfig's
 /// `paths`, over an `extends` chain and read with comments and trailing commas, resolve `@/…` and exact aliases to the
 /// workspace's documents, and each document's module is its path without its extension (`ts_module`), so `sym_of`
@@ -3694,6 +3652,48 @@ UsesHelper(f) :- kind(c, "call_expression"), field(c, "function", f), sym_of(f, 
 .end
 "##;
     assert_eq!(run_tests_of("rr-tsconfig-paths", policy), [("aliases_resolve_across_files".to_owned(), Ok(vec![]))]);
+}
+
+/// A unit test (decision 0130): `.given r` drops r's rules, so r holds the test's facts alone, and the test reads
+/// no file. A file of rules with no `.violation` (a library's) is tested so too. `.expect only` names every row.
+#[test]
+fn a_unit_test_gives_a_relation_its_rows_and_reads_no_file() {
+    let library = r#"
+.decl seed(x: symbol)
+seed("from the rule").
+.decl edge(a: symbol, b: symbol)
+edge(x, "end") :- seed(x).
+.decl reach(a: symbol, b: symbol)
+reach(a, b) :- edge(a, b).
+reach(a, c) :- reach(a, b), edge(b, c).
+.test given_edges uses chain
+    .expect only reach("a", "b")
+    .expect only reach("b", "c")
+    .expect only reach("a", "c")
+    .expect no reach(_, "end")
+.end
+.fixtures chain
+    .given edge
+    edge("a", "b").
+    edge("b", "c").
+.end
+.test only_names_every_row
+    .given edge
+    edge("a", "b").
+    edge("b", "c").
+    .expect only reach("a", "b")
+.end
+.test the_rules_left_alone
+    .expect only reach("from the rule", "end")
+    .expect count reach = 1
+.end
+"#;
+    let got = run_tests_of("rr-unit", library);
+    assert_eq!(got, [
+        ("given_edges".to_owned(), Ok(vec![])),
+        ("only_names_every_row".to_owned(), Ok(vec!["line 24: .expect only reach: also 2: (a, c), (b, c)".to_owned()])),
+        ("the_rules_left_alone".to_owned(), Ok(vec![])),
+    ]);
 }
 
 /// A tool call is a test's input (`.tool_call`, `docs/rule-syntax/tool-calls.md`): the run is given the test's calls,
