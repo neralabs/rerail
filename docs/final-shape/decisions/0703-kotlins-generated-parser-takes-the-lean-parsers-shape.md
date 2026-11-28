@@ -1036,6 +1036,21 @@ them.
    what comes before the `get` or `set`. The kotlin-parser library's tests pass (98, 13 ignored), each against the
    lean parser's trees; Python's (32) and rr's (62); the product builds compile. Kotlin's tier 2: 221.9 KB (225.9).
 
+90. **A run that nothing it takes follows is a scan to its end, as the lean parser's lookaheads read** (the same
+   message). A held mark's run `(C)*` was a loop that tried what follows it at each of its tokens. Where no token
+   `C` takes is one the next element takes (`disjoint`: its words are none of `C`'s, punctuation where `C` is a
+   kind, or all among a `~(…)`'s), what follows can start only where the run stops: the run's tree writes a
+   `while` to there, its depths counted (a closer whose depth is 0 is one the run takes, so it fails there), asks
+   the `ending` of its last token once, then what follows. `as_split`'s path `a.b.C<D>` reads as the lean parser's
+   `as_split` (`while . name`); `head_ctor`'s annotations before `constructor` as its
+   `annotation_then_constructor`. `ann_expr`'s run stays a search: a name it takes may start what follows it.
+91. **An accessor alone where its line ends is asked of any token after the line break, as the lean parser's
+   `accessor_ahead` asks `next.nl`.** `acc`'s, and `ann_expr`'s `unless` of an annotated accessor, listed the 40
+   tokens that may start a statement after the line break; the line break that ends the statement (`with semi`)
+   already says the token goes on no line before it: `~";" with semi` (a `;` is the first test's). The
+   kotlin-parser library's tests pass (98, 13 ignored), each against the lean parser's trees; Python's (32) and
+   rr's (62); the product builds compile. Kotlin's tier 2: 218.9 KB (221.9).
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

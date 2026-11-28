@@ -2555,7 +2555,44 @@ impl<'a> G<'a> {
                 (format!("{ind}    "), format!("break {l}"), Some(l))
             };
             let mut g = String::new();
-            if let [TokenElem::Many(choices, nests, ending)] = e.as_slice() {
+            // A run of no depths none of whose tokens starts what follows it (`disjoint`): what follows can start
+            // only where the run stops. A scan to there, the `ending` asked of the run's last token, then the rest,
+            // as the lean parser's `while self.kind_at(j + 1) == T::Dot && … { j += 2 }`.
+            if let [TokenElem::Many(choices, nests, ending)] = e.as_slice()
+                && rests.iter().all(|r| r.first().is_some_and(|f| disjoint(choices, f)))
+            {
+                // With depths, the run stops where every depth is 0 at a token it does not take; a closer whose depth
+                // is 0 is one it takes, where what follows does not start, so the run fails there.
+                let track = !ending.is_empty() || reads_prev(&rests);
+                let step = if track { format!("{gind}    prev = j;\n") } else { String::new() };
+                let c = self.elem(choices, "j")?;
+                if nests.is_empty() {
+                    let _ = writeln!(g, "{gind}while j < self.n && {c} {{\n{step}{gind}    j += 1;\n{gind}}}");
+                } else {
+                    let inside: Vec<String> = nests.iter().enumerate().filter(|(_, n)| n.whole).map(|(d, _)| format!("depth[{d}] > 0")).collect();
+                    let c = if inside.is_empty() { c } else { format!("({} || {c})", inside.join(" || ")) };
+                    let _ = writeln!(g, "{gind}let mut depth = [0u32; {}];\n{gind}while j < self.n && {c} {{", nests.len());
+                    for (d, nn) in nests.iter().enumerate() {
+                        let _ = writeln!(g, "{gind}    if {} {{\n{gind}        depth[{d}] += 1;\n{gind}    }} else if {} {{\n{gind}        if depth[{d}] == 0 {{\n{gind}            {gfail};\n{gind}        }}\n{gind}        depth[{d}] -= 1;\n{gind}    }}", moves::bare(&self.elem(&nn.open, "j")?), moves::bare(&self.elem(&nn.close, "j")?));
+                    }
+                    let _ = writeln!(g, "{step}{gind}    j += 1;\n{gind}}}");
+                }
+                let all = if nests.is_empty() { String::new() } else { "depth.iter().all(|&d| d == 0)".to_owned() };
+                let end = if ending.is_empty() { String::new() } else { format!("prev < self.n && {}", self.elem(ending, "prev")?) };
+                let ok = [all, end].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" && ");
+                if !ok.is_empty() {
+                    let _ = writeln!(g, "{gind}if !({ok}) {{\n{gind}    {gfail};\n{gind}}}");
+                }
+                match Self::shared_rest(&rests, trie) {
+                    Some(f) if gfail == "return false" => {
+                        let _ = writeln!(g, "{gind}return self.{f}(j, prev);");
+                    }
+                    Some(f) => {
+                        let _ = writeln!(g, "{gind}if self.{f}(j, prev) {{\n{gind}    return true;\n{gind}}}\n{gind}{gfail};");
+                    }
+                    None => g.push_str(&self.trie_code(&rests, &gind, &gfail, labels, trie)?),
+                }
+            } else if let [TokenElem::Many(choices, nests, ending)] = e.as_slice() {
                 let deeper = format!("{gind}    ");
                 let inner = format!("{deeper}    ");
                 let ok_end = if ending.is_empty() { String::new() } else { format!("prev < self.n && {}", self.elem(ending, "prev")?) };
@@ -6372,6 +6409,35 @@ fn negated(c: &str) -> String {
 
 /// The trees of the token marks' runs (`G::runs`): each node's function by its runs' key, the nodes two branches
 /// reach (`shared`), and the functions still to write.
+/// Whether no token run choices `choices` take is one element `f` takes (its first test): `f` takes only words no
+/// choice takes, and words of punctuation where a choice is a kind (a kind's token is never one of them), or it takes
+/// the file's end; a `~(…)` of the choices excludes every word `f` takes.
+fn disjoint(choices: &[TokenElem], f: &[TokenElem]) -> bool {
+    let mut words: Vec<&[u8]> = Vec::new();
+    for x in f {
+        match x {
+            TokenElem::Word(w) => words.push(w),
+            TokenElem::End | TokenElem::With(_) | TokenElem::Without(_) | TokenElem::Reads(_) | TokenElem::Keeps(_) => {}
+            _ => return false,
+        }
+    }
+    let punct = |w: &[u8]| w.iter().all(|b| !b.is_ascii_alphanumeric() && *b != b'_' && *b != b'"' && *b != b'\'' && *b != b'`');
+    let mut taken: Vec<&[u8]> = Vec::new();
+    let mut kinds = false;
+    for x in choices {
+        match x {
+            TokenElem::Word(w) => taken.push(w),
+            TokenElem::Kind(_) => kinds = true,
+            TokenElem::Not(inner) if choices.len() == 1 => {
+                return words.iter().all(|w| inner.iter().any(|i| matches!(i, TokenElem::Word(x) if x == w)));
+            }
+            TokenElem::With(_) | TokenElem::Without(_) => {}
+            _ => return false,
+        }
+    }
+    words.iter().all(|w| !taken.contains(w) && (!kinds || punct(w)))
+}
+
 #[derive(Default)]
 struct Trie {
     names: HashMap<String, String>,
