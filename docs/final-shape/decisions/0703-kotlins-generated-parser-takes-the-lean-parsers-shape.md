@@ -777,6 +777,19 @@ them.
    against 270.8 (the figure of step 63 counted only part of the file). The kotlin-parser library's tests pass (97, 13
    ignored), Python's, rr's and JSON's generated Rust is as it was, and the product build compiles.
 
+66. **A token's start is never a pair's second, as the lean lexer reads from the token before's end** (the user,
+   2026-11-28, of the row pick's test of `p_start`: "do these"). The token loop picked an operator's row by the
+   `assume` of `p_start` at a start, whose right side still asked whether the byte is a pair's second
+   (`prev(two_start) | prev(two_start_three, 2)`), in each of the six byte groups that may start one. At a start of
+   the loop it never is: the token before read its pair whole, as the assumption's own words say. The right side is
+   now `punct` but a real number's `.`. One start was a pair's second by the masks and not by the interpreter or
+   the lean lexer: a `=` right after a block comment's `*/`, where the pairs read `/=` over the comment's last
+   byte, so the Rust refused `a /* c */= 1`, which the interpreter and the lean parser read. `second` no longer
+   counts a pair whose first byte is a block comment's last (`block_end`), so the assumption holds there too, and
+   the test build's check of it holds. The test `a_start_after_a_pairs_first_byte` reads `-->`, `*/=` and `*/==`
+   as the lean parser does. The token loop's product code: 47.6 KB, against 48.1; tier 1's: 249.8 KB, against
+   250.4. The kotlin-parser library's tests pass (98, 13 ignored), and the product build compiles.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

@@ -2748,3 +2748,10 @@ fn marks_asked_of_the_gaps_are_the_lean_parsers() {
         "fun f() {\n    a\n    // c\n    b()\n}\n",
     ]);
 }
+
+/// A token that starts right after a pair's first byte: `-->` is `--` and `>`, and `*/=` a comment's end and `=`, as
+/// the lean lexer reads them from the token before's end (a start is never a pair's second).
+#[test]
+fn a_start_after_a_pairs_first_byte() {
+    same(&["fun f() {\n    a-->b\n}\n", "fun f() {\n    a /* c */= 1\n}\n", "fun f() {\n    a /* c */== 1\n}\n"]);
+}

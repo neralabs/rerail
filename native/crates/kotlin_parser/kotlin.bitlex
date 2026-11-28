@@ -345,7 +345,7 @@ assume "a number starts at a digit not after one `.`: a start is never in a word
 assume "a `0x` and a hex digit start a hex number at a start" at starts hex_at = zero & next(x_letter) & next(hex_digit, 2) & ~prev(dot & ~prev(dot))
 assume "a `0b` and a binary digit start a binary number at a start" at starts bin_at = zero & next(b_letter) & next(bin_digit, 2) & ~prev(dot & ~prev(dot))
 assume "a `.` starts a real number before a digit, not after a word or a `.`" at starts dot_at = dot & next(digit) & ~prev(word | high) & ~prev(dot)
-assume "an operator starts at its first byte: a start is never a pair's second" at starts p_start = punct & ~(prev(two_start) | prev(two_start_three, 2)) & ~(dot & next(digit) & ~prev(word) & ~prev(dot))
+assume "an operator starts at its first byte: a start is never a pair's second" at starts p_start = punct & ~(dot & next(digit) & ~prev(word) & ~prev(dot))
 assume "no token starts touching an `as` or `is` before it: the two would be one word" at starts as_end = empty
 # A token's bytes after its start are code: the regions open only at a token's start.
 assume "a name runs over its word's bytes" in simple_identifier name_more = word | high
@@ -407,7 +407,8 @@ token backtick_name = start o_tick read tick
 # An operator: one byte, a pair, or a pair and the byte after (`===`, `!==`, `..<`), as the
 # lean lexer reads its first byte, then the next two.
 pairs two_start = "->" "==" "!=" "<=" "&&" "||" "++" "--" "+=" "-=" "*=" "/=" "%=" "::" "?:" ".." "!!" "===" "!==" "..<"
-mask second     = (prev(two_start) | prev(two_start_three, 2)) & code
+# A pair's second byte: after a pair's first, which a block comment's last (`*/=`) is not.
+mask second     = (prev(two_start & ~block_end) | prev(two_start_three, 2)) & code
 mask p_start    = code & punct & ~second & ~nb & ~pre_at
 token punct     = start p_start pair two_start
 
