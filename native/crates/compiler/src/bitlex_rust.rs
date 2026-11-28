@@ -3865,6 +3865,66 @@ impl<'a> G<'a> {
         hard.chain(soft).filter_map(|w| self.word_of(&String::from_utf8_lossy(w))).map(|w| format!("w::{}", self.word_const(w))).collect()
     }
 
+    /// The tests of a kind with hard keywords (`kind_test`: its kind, and its word none of them) as one helper each,
+    /// `is_K_at(j)` and `is_K()`, as the lean parser's `is_ident_at`: written last, so the passes before read the test.
+    fn kind_helpers(&self, mut out: String) -> String {
+        let mut names: Vec<String> = self.x.tokens.iter().map(|(_, n)| n.strip_suffix("_close").unwrap_or(n).to_owned()).collect();
+        names.sort();
+        names.dedup();
+        let mut helpers = String::new();
+        for k in &names {
+            let at = self.kind_test(k, "self.kind_at(@)", "self.word_at(@)");
+            if !at.contains(" && ") || at.matches('@').count() != 2 {
+                continue;
+            }
+            let name = format!("is_{}", ident(k).to_ascii_lowercase());
+            // `self.kind() == …`: the token's.
+            let here = self.kind_test(k, "self.kind()", "self.word()");
+            let mut used = out.contains(&here);
+            out = out.replace(&here, &format!("self.{name}()"));
+            // `self.kind_at(J) == …`: token `J`'s, `J` any balanced argument.
+            let parts: Vec<&str> = at.split('@').collect();
+            let mut res = String::with_capacity(out.len());
+            let mut rest = out.as_str();
+            while let Some(i) = rest.find(parts[0]) {
+                let after = &rest[i + parts[0].len()..];
+                let mut depth = 0i32;
+                let close = after.char_indices().find(|&(_, c)| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' if depth == 0 => return true,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    false
+                });
+                let whole = close.map(|(e, _)| (&after[..e], format!("{}{}{}", parts[1], &after[..e], parts[2])));
+                match whole {
+                    Some((arg, tail)) if after[arg.len()..].starts_with(&tail) => {
+                        res.push_str(&rest[..i]);
+                        res.push_str(&format!("self.{name}_at({arg})"));
+                        rest = &after[arg.len() + tail.len()..];
+                        used = true;
+                    }
+                    _ => {
+                        res.push_str(&rest[..i + parts[0].len()]);
+                        rest = after;
+                    }
+                }
+            }
+            res.push_str(rest);
+            out = res;
+            if used {
+                let at_j = at.replace('@', "j");
+                let _ = write!(helpers, "    /// Whether token `j` is a `{k}`: its kind, and no hard keyword.\n    #[inline(always)]\n    fn {name}_at(&self, j: usize) -> bool {{\n        {at_j}\n    }}\n\n    /// Whether the token is a `{k}` (`{name}_at`).\n    #[inline(always)]\n    fn {name}(&self) -> bool {{\n        {here}\n    }}\n\n");
+            }
+        }
+        if !helpers.is_empty() {
+            let _ = write!(out, "\n#[allow(clippy::all, dead_code)]\nimpl<L: Layout> P<'_, L> {{\n{}}}\n", helpers.trim_end_matches('\n').to_owned() + "\n");
+        }
+        out
+    }
+
     fn kind_test(&self, k: &str, kind: &str, word: &str) -> String {
         let kinds: Vec<String> = self.x.tokens.iter().filter(|(_, n)| *n == k || n.strip_suffix("_close") == Some(k)).map(|(_, n)| format!("t::{}", upper(n))).collect();
         // A row of keywords only (`required`) names them all: its kind holds at each, as the interpreter's `kind_set`.
@@ -5237,7 +5297,9 @@ pub fn tier2(x: &Input<'_>) -> Result<String, String> {
     if x.tree.iter().any(|s| matches!(s, Stmt::Indented(_))) {
         return Err("an `indented` level: not yet in Rust (decision 0698)".into());
     }
-    G::new(x).source()
+    let g = G::new(x);
+    let out = g.source()?;
+    Ok(g.kind_helpers(out))
 }
 
 /// Tier 2's reads of a region token's fields (decision 0703 step 16): of the bytes at the token, a word of 64 at a time,

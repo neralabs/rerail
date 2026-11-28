@@ -896,7 +896,7 @@ impl<L: Layout> P<'_, L> {
                 if !(self.i >= self.n || self.bit_at(self.i, 1)) {
                     return self.refuse();
                 }
-            } else if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER {
+            } else if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.is_hash_word() || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER {
                 self.raw_line()?;
                 self.field_made(f::DEFINITION);
             } else {
@@ -946,7 +946,7 @@ impl<L: Layout> P<'_, L> {
             while !((self.i >= self.n || self.bit_at(self.i, 2)) && { let p = self.prev_tok(self.i); p >= self.n || self.word_at(p) != w::COMMA_4 }) {
                 if PUNCTUATION[self.word() as usize] != 0 {
                     self.bump_as(PUNCTUATION[self.word() as usize])?;
-                } else if self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 {
+                } else if self.is_hash_word() {
                     self.bump_as(k::IDENTIFIER)?;
                 } else if self.past_lbrace(self.i).is_some() {
                     self.json()?;
@@ -1117,13 +1117,13 @@ impl<L: Layout> P<'_, L> {
     /// `raw_line`.
     fn raw_line(&mut self) -> R {
         self.leaf_open();
-        if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER {
+        if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.is_hash_word() || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER {
             self.pass_as(true)?;
         } else {
             return self.refuse();
         }
         loop {
-            if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) && !(self.i >= self.n || self.bit_at(self.i, 1)) || (self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER) && !(self.i >= self.n || self.bit_at(self.i, 1)) {
+            if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) && !(self.i >= self.n || self.bit_at(self.i, 1)) || (self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.is_hash_word() || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER) && !(self.i >= self.n || self.bit_at(self.i, 1)) {
                 self.pass_as(true)?;
             } else {
                 break;
@@ -1679,7 +1679,7 @@ impl<L: Layout> P<'_, L> {
                     self.pass_as(true)?;
                     self.raw_text_x_0()?;
                 }
-                _ if self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER => {
+                _ if self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.is_hash_word() || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER => {
                     self.pass_as(true)?;
                 }
                 _ => {
@@ -1703,7 +1703,7 @@ impl<L: Layout> P<'_, L> {
                     self.pass_as(true)?;
                     self.io_inner()?;
                 }
-                _ if self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER => {
+                _ if self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.is_hash_word() || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER => {
                     self.pass_as(true)?;
                 }
                 _ => {
@@ -1719,7 +1719,7 @@ impl<L: Layout> P<'_, L> {
         while !(self.i >= self.n || self.bit_at(self.i, 1)) {
             if PUNCTUATION[self.word() as usize] != 0 {
                 self.bump_as(PUNCTUATION[self.word() as usize])?;
-            } else if self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 {
+            } else if self.is_hash_word() {
                 self.bump_as(k::IDENTIFIER)?;
             } else if self.word() == w::LBRACE_24 {
                 self.bump_as(k::LBRACE)?;
@@ -1769,7 +1769,7 @@ impl<L: Layout> P<'_, L> {
             if depth.iter().all(|&d| d == 0) && self.word_at(j) == w::RBRACE_25 && !self.bit_at(j, 1) {
                 return Some(j + 1);
             }
-            if j >= self.n || !((self.kind_at(j) == t::STRING || self.kind_at(j) == t::CODE_LITERAL || self.kind_at(j) == t::HASH_WORD && self.word_at(j) != w::HASH_INCLUDE_1 || self.kind_at(j) == t::IDENTIFIER || self.kind_at(j) == t::NUMBER || self.kind_at(j) == t::PUNCT || self.kind_at(j) == t::BAD || self.kind_at(j) == t::BAD_CHAR) && !self.bit_at(j, 1)) {
+            if j >= self.n || !((self.kind_at(j) == t::STRING || self.kind_at(j) == t::CODE_LITERAL || self.is_hash_word_at(j) || self.kind_at(j) == t::IDENTIFIER || self.kind_at(j) == t::NUMBER || self.kind_at(j) == t::PUNCT || self.kind_at(j) == t::BAD || self.kind_at(j) == t::BAD_CHAR) && !self.bit_at(j, 1)) {
                 return None;
             }
             if self.word_at(j) == w::LBRACE_24 {
@@ -1796,7 +1796,7 @@ impl<L: Layout> P<'_, L> {
             if depth.iter().all(|&d| d == 0) && self.word_at(j) == w::RPAREN_3 {
                 return Some(j + 1);
             }
-            if j >= self.n || !((self.kind_at(j) == t::STRING || self.kind_at(j) == t::CODE_LITERAL || self.kind_at(j) == t::HASH_WORD && self.word_at(j) != w::HASH_INCLUDE_1 || self.kind_at(j) == t::IDENTIFIER || self.kind_at(j) == t::NUMBER || self.kind_at(j) == t::PUNCT || self.kind_at(j) == t::BAD || self.kind_at(j) == t::BAD_CHAR)) {
+            if j >= self.n || !((self.kind_at(j) == t::STRING || self.kind_at(j) == t::CODE_LITERAL || self.is_hash_word_at(j) || self.kind_at(j) == t::IDENTIFIER || self.kind_at(j) == t::NUMBER || self.kind_at(j) == t::PUNCT || self.kind_at(j) == t::BAD || self.kind_at(j) == t::BAD_CHAR)) {
                 return None;
             }
             if self.word_at(j) == w::LPAREN_2 {
@@ -1877,7 +1877,7 @@ impl<L: Layout> P<'_, L> {
         self.reset(m);
         let mut k = first + 1;
         while k < self.n {
-            if (self.kind_at(k) == t::HASH_WORD && self.word_at(k) != w::HASH_INCLUDE_1 || self.word_at(k) == w::HASH_INCLUDE_1) || self.first_on_line(k) && self.word_at(k) == w::DOT_5 && self.kind_at(k + 1) == t::IDENTIFIER {
+            if (self.is_hash_word_at(k) || self.word_at(k) == w::HASH_INCLUDE_1) || self.first_on_line(k) && self.word_at(k) == w::DOT_5 && self.kind_at(k + 1) == t::IDENTIFIER {
                 break;
             }
             if self.word_at(k) == w::DOT_5 {
@@ -2036,4 +2036,19 @@ fn parse_at<L: Layout, F: rerail_tape_format::Finish>(src: &[u8], lx: &crate::ti
     let mut p = P::new(src, lx, layout, finish.target())?;
     p.source_file()?;
     Ok(finish.finish(p.w))
+}
+
+#[allow(clippy::all, dead_code)]
+impl<L: Layout> P<'_, L> {
+    /// Whether token `j` is a `hash_word`: its kind, and no hard keyword.
+    #[inline(always)]
+    fn is_hash_word_at(&self, j: usize) -> bool {
+        self.kind_at(j) == t::HASH_WORD && self.word_at(j) != w::HASH_INCLUDE_1
+    }
+
+    /// Whether the token is a `hash_word` (`is_hash_word_at`).
+    #[inline(always)]
+    fn is_hash_word(&self) -> bool {
+        self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1
+    }
 }

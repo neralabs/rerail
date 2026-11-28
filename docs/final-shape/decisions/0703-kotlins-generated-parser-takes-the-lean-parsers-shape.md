@@ -825,6 +825,21 @@ them.
    mark). The kotlin-parser library's tests pass (98, 13 ignored), Python's, rr's and JSON's generated Rust is as it
    was, and the product build compiles.
 
+68. **A kind's test with its hard keywords is one helper, as the lean parser's `is_ident_at`** (the user, 2026-11-28,
+   of the comparison of the generated Rust with the lean code: "do all of these", the fifth item "The name-test
+   helper and the smaller repeats"). Tier 2 wrote `self.kind_at(j) == t::SIMPLE_IDENTIFIER &&
+   !(w::AS_1..=w::DO_26).contains(&self.word_at(j))` at each of its 159 tests of a name. A last pass over tier 2's
+   text (`kind_helpers`, after the passes that read a test's text) writes each such test as `self.is_K_at(j)` or
+   `self.is_K()`, and the two helpers once. Kotlin's tier 2: 299.6 KB, against 307.0; Python's 3.9 KB smaller; rr's
+   one helper (46 bytes more); JSON's as it was.
+
+   The figures of tier 1 from step 63 on counted the test build's fields that a struct's making names on one line
+   (`#[cfg(feature = "test-hooks")] f: 0,`, 22 KB in `Stage1::new` and `Stage1Run::new`): tier 1's product code after
+   step 67 is 207.8 KB, not 229.2. The token loop's figures did not count them.
+
+   The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the four AOT crates' product
+   builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
