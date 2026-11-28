@@ -152,18 +152,18 @@ fn instrument(body: &str) -> Result<String, String> {
             let a = inner.strip_prefix("if ").and_then(|r| r.strip_suffix(" {")).ok_or_else(|| format!("no `if A {{` after `if depth > 0`: {inner}"))?;
             let ipad = &lines[i + 1][..lines[i + 1].len() - inner.len()];
             let b = lines[i + 2..].iter().find_map(|m| m.strip_prefix(ipad).and_then(|r| r.strip_prefix("} else if ")).and_then(|r| r.strip_suffix(" {"))).ok_or("no `} else if B {`")?;
-            let _ = writeln!(out, "{pad}if depth == 0 && ({a} || {b}) {{\n{pad}    reads.bottom = true;\n{pad}}}");
+            let _ = writeln!(out, "{pad}if NOTE && depth == 0 && ({a} || {b}) {{\n{pad}    reads.bottom = true;\n{pad}}}");
         }
         if t == "match opened {" {
-            let _ = writeln!(out, "{pad}match opened_read(reads, &nest, depth, opened) {{");
+            let _ = writeln!(out, "{pad}match if NOTE {{ opened_read(reads, &nest, depth, opened) }} else {{ opened }} {{");
             continue;
         }
-        let l = l.replace("(template == ", "(at_bottom(reads, depth, template) && template == ");
+        let l = l.replace("(template == ", "((!NOTE || at_bottom(reads, depth, template)) && template == ");
         let _ = writeln!(out, "{l}");
         if t == "depth += 1;" {
-            let _ = writeln!(out, "{pad}reads.high = reads.high.max(depth);");
+            let _ = writeln!(out, "{pad}if NOTE {{\n{pad}    reads.high = reads.high.max(depth);\n{pad}}}");
         } else if t == "depth -= 1;" {
-            let _ = writeln!(out, "{pad}reads.low = reads.low.min(depth);");
+            let _ = writeln!(out, "{pad}if NOTE {{\n{pad}    reads.low = reads.low.min(depth);\n{pad}}}");
         }
     }
     // Every write of a record is one pass 2 alone makes.
@@ -254,7 +254,7 @@ unsafe fn lex_on(src: &[u8]) -> Lexed {
     let (mut e, mut refused, mut len) = (Entry::START, false, 0usize);
     let mut reads = Reads { bottom: false, kind_of: None, low: 0, high: 0 };
     // SAFETY: room for a record a byte of the file (`n + 1`), each after the last.
-    unsafe { lex_range::<true, false>(src, &mut e, &mut st1, &mut s1, usize::MAX, &mut refused, recs.as_mut_ptr(), &mut len, &mut extras, &mut reads, None) };
+    unsafe { lex_range::<true, false, false>(src, &mut e, &mut st1, &mut s1, usize::MAX, &mut refused, recs.as_mut_ptr(), &mut len, &mut extras, &mut reads, None) };
     // SAFETY: `len` records written.
     unsafe { recs.set_len(len) };
     if !refused {
@@ -809,10 +809,11 @@ struct Force {
 
 /// The token loop (`lex_on`'s, the product's) from `e` to block `to`: `e` where the next token starts after it, its
 /// records written where `WRITE` (pass 2) from `*len_io`, counted where not (pass 1), and its reads of the nest below
-/// its entry in `reads`. Its first token `force` where given; only that one where `ONE`.
+/// its entry in `reads` where `NOTE` (a lane's: the serial run and pass 2 note none). Its first token `force` where
+/// given; only that one where `ONE`.
 #[inline(always)]
 #[allow(unused_variables, unused_assignments, unused_mut, unused_labels, clippy::all)]
-unsafe fn lex_range<const WRITE: bool, const ONE: bool>(src: &[u8], e: &mut Entry, mut st1: &mut Stage1Run, mut s1: &mut Stage1, to: usize, refused_io: &mut bool, out: *mut Rec, len_io: &mut usize, extras: &mut Vec<Rec>, reads: &mut Reads, force: Option<Force>) {
+unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &[u8], e: &mut Entry, mut st1: &mut Stage1Run, mut s1: &mut Stage1, to: usize, refused_io: &mut bool, out: *mut Rec, len_io: &mut usize, extras: &mut Vec<Rec>, reads: &mut Reads, force: Option<Force>) {
     let mut force = force;
     let n = src.len();
     let nw = n.div_ceil(64);
@@ -911,7 +912,7 @@ fn lanes_from(src: &[u8], s1: &mut Stage1, st1: &mut Stage1Run, starts: &[Entry]
         let mut reads = Reads { bottom: false, kind_of: None, low: kd, high: kd };
         let (mut refused, mut len) = (false, 0usize);
         // SAFETY: no record written (`WRITE` false).
-        unsafe { lex_range::<false, false>(src, &mut e, st1, s1, to, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
+        unsafe { lex_range::<false, false, true>(src, &mut e, st1, s1, to, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
         // It read the kind of a level it entered with none: one lane for each kind, not this one.
         if let Some(d) = reads.kind_of {
             for &kind in &LEVEL_KINDS {
@@ -985,7 +986,7 @@ fn chunk_ends(src: &[u8], s1: &mut Stage1, from: usize, to: usize) -> Summary {
             while x.at < start && !refused {
                 let was = x.at;
                 // SAFETY: no record written (`WRITE` false).
-                unsafe { lex_range::<false, true>(src, &mut x, &mut st0, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
+                unsafe { lex_range::<false, true, true>(src, &mut x, &mut st0, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
                 if x.at == was {
                     refused = true;
                 }
@@ -1020,7 +1021,7 @@ fn chunk_ends(src: &[u8], s1: &mut Stage1, from: usize, to: usize) -> Summary {
             let mut first = Entry::START;
             first.at = p;
             // SAFETY: no record written (`WRITE` false).
-            unsafe { lex_range::<false, true>(src, &mut first, &mut st1, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
+            unsafe { lex_range::<false, true, true>(src, &mut first, &mut st1, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
             if !refused && first.at > start && first.at <= end && !ends.contains(&first.at) {
                 ends.push(first.at);
                 if !starts.iter().any(|x| x.at == first.at) {
@@ -1044,7 +1045,7 @@ fn chunk_ends(src: &[u8], s1: &mut Stage1, from: usize, to: usize) -> Summary {
         let mut reads = Reads { bottom: false, kind_of: None, low: 0, high: 0 };
         let mut extras = Vec::new();
         // SAFETY: no record written (`WRITE` false).
-        unsafe { lex_range::<false, true>(src, &mut e, &mut st1, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, Some(Force { s, open, row, lv })) };
+        unsafe { lex_range::<false, true, true>(src, &mut e, &mut st1, s1, usize::MAX, &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, Some(Force { s, open, row, lv })) };
         if refused || seen.contains(&e.at) {
             continue;
         }
@@ -1077,7 +1078,7 @@ pub fn serial_entries(src: &[u8], blocks: usize) -> Vec<(Entry, usize)> {
             let at = (e, len);
             let mut reads = Reads { bottom: false, kind_of: None, low: 0, high: 0 };
             // SAFETY: no record written (`WRITE` false).
-            unsafe { lex_range::<false, false>(src, &mut e, &mut st1, &mut s1, q + blocks.max(1), &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
+            unsafe { lex_range::<false, false, false>(src, &mut e, &mut st1, &mut s1, q + blocks.max(1), &mut refused, core::ptr::null_mut(), &mut len, &mut extras, &mut reads, None) };
             out.push(());
             at
         })
@@ -1106,7 +1107,7 @@ pub fn lex_chunked(src: &[u8], blocks: usize) -> (Lexed, usize) {
         let mut len = recs.len();
         let mut reads = Reads { bottom: false, kind_of: None, low: 0, high: 0 };
         // SAFETY: room for a record a byte of the file (`n + 1`), each after the last.
-        unsafe { lex_range::<true, false>(src, &mut e, &mut st1, &mut s1, q + blocks, &mut refused, recs.as_mut_ptr(), &mut len, &mut extras, &mut reads, None) };
+        unsafe { lex_range::<true, false, false>(src, &mut e, &mut st1, &mut s1, q + blocks, &mut refused, recs.as_mut_ptr(), &mut len, &mut extras, &mut reads, None) };
         // SAFETY: `len` records written.
         unsafe { recs.set_len(len) };
         if refused {

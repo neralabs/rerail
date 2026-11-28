@@ -614,8 +614,8 @@ them.
    the middle runs.
    - A test build keeps the loop with its checks of the regions' walk (`lex_walked`, the old `lex_on`), and asserts
      that it writes the loop's records, extras and refusal.
-   - The serial run keeps the lanes' notes of the nest (`reads`): they are written only where a template or a brace
-     opens or closes.
+   - The serial run kept the lanes' notes of the nest (`reads`), written only where a template or a brace opens or
+     closes; step 56 takes them out.
    - Step 54's commit brought back tier 1 without tier 2 (`tier2.rs`, which names tier 1's fields and regions), so
      `kotlin_aot` did not compile at it. Tier 2 is here, the fields and regions renamed and the character's pieces'
      kinds renumbered (its region is now before the strings').
@@ -625,6 +625,11 @@ them.
    fewer, against 11.7). By a measure that reads Rust's strings, characters and labels: 499.6 KB at step 52, 499.2 at
    53, 487.7 at 54. With one loop, 421.1 KB: the loop is in the product once (`lex_range`, 86 KB), and the walked
    loop (154 KB) is a test build's.
+
+56. **The lanes' notes of the nest are a const parameter**: `lex_range` takes `NOTE`, and its notes of what it read
+   of the nest below its entry (`reads`: the bottom, a level's kind, the lowest and highest depth) are written only
+   where it is set. The lanes set it (`chunk_ends`, `lanes_from`, the forced first token); the serial run, the entries
+   (`serial_entries`) and pass 2 of `lex_chunked` do not, so the serial loop writes none (step 55 kept them).
 
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
