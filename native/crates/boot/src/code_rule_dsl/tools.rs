@@ -2856,9 +2856,9 @@ mod pack_split_tests {
     /// The W benchmark's `def_property_at(id, s)` over `inventory`'s nodes, reduced from its program: a relation of
     /// names each of whose rows is one file's, with no document column. Its rules read `ast()` patterns' nodes, which
     /// the split counted cross-file before staging lowered them (decision 0709 §1a): nothing above them was staged,
-    /// the deferred join's pass rewrote `def_property_at` in the cross part, and option C (decision 0727) named it for
-    /// its author. With the patterns placed by their documents, `property`'s chain is staged and the program runs as
-    /// written: no refusal, `def_property_at` with no document column.
+    /// the deferred join's pass rewrote `def_property_at` in the cross part, and the split refused what it made there.
+    /// With the patterns placed by their documents, `property`'s chain is staged and the program runs as written: no
+    /// refusal, `def_property_at` with no document column.
     #[test]
     fn a_relation_of_names_over_ast_patterns_runs_with_no_document_column() {
         let program = r#".decl dl_doc(d: number, path: symbol)
