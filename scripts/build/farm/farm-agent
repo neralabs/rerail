@@ -572,8 +572,12 @@ def over_tcp(header):
             sock.setsockopt(socket.SOL_SOCKET, opt, 8 << 20)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         # A dead link is noticed in about 10 s, not macOS's default 2 hours.
-        # (TCP_KEEPALIVE, the idle time, is 0x10 on macOS; Python names it only on some builds.)
-        for opt, v in ((getattr(socket, "TCP_KEEPALIVE", 0x10), 4), (socket.TCP_KEEPINTVL, 2), (socket.TCP_KEEPCNT, 3)):
+        # The idle time is TCP_KEEPIDLE on Linux and Windows; on macOS it is TCP_KEEPALIVE, 0x10,
+        # which Python names only on some builds. 0x10 on Linux is another option, which takes
+        # only 0 or 1: every Linux and Windows host's stream stayed on ssh, "OSError(22, 'Invalid
+        # argument')" (until farm 63).
+        idle = socket.TCP_KEEPIDLE if hasattr(socket, "TCP_KEEPIDLE") and sys.platform != "darwin" else getattr(socket, "TCP_KEEPALIVE", 0x10)
+        for opt, v in ((idle, 4), (socket.TCP_KEEPINTVL, 2), (socket.TCP_KEEPCNT, 3)):
             sock.setsockopt(socket.IPPROTO_TCP, opt, v)
         sock.sendall(header["token"].encode() + b"\n")
     except (OSError, KeyError) as e:
