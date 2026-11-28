@@ -685,6 +685,23 @@ them.
    Product code: 268.5 KB, against 303.5 at step 59 (`field_on` 10.6 KB and `field_at` 19.2, against `field_on`'s
    35.0; the windows 41.4 KB, against 72.7). The answers are the same, and both builds compile.
 
+61. **A sigil's string's escapes are read in one walk from stop to stop, as the lean parser's `string_literal`**: the
+   token loop tested each escape over a string's body (`a \`\$\` after a \`\$\` and backslashes`, `a template's name
+   with a byte past ASCII`, `a run of five \`$\`s`; in a raw string, `a \`\$\` before a quote or a \`$\``) with a
+   window scan of its own over `s + 1 .. c` (`l_t105`, `l_t107`, `l_t108`, `l_t112`). Where the string is a sigil's
+   (`sclose`), `region_tests` now joins the whole-body escapes into one walk over the body's stop bytes (`sany`,
+   from `sstop` to `sstop`):
+   - An escape that holds only at a stop byte (its bytes at its own byte, of `bytes_at`, among `"`, `\`, `$`) is its
+     test at the stop.
+   - An escape that is a fill's bytes and a test (`fill(A, E) & X`), `A` holding only at stop bytes and `X` at none
+     of `A`'s bytes, is a read of the fill at a stop where `A` holds: its bytes to before `E`, `X` tested at each.
+     The template's name is that: from its `$` through its name's bytes, as the lean lexer's `name_end` reads it,
+     a byte past ASCII not a letter's refusing.
+
+   The four window functions and the name's fill window (`wf_14`) are no product code. Product code: 267.5 KB,
+   against 268.5 at step 60: the walk's tests are each a few bytes' tests, where the windows were whole-mask
+   functions shared with other reads. The answers are the same, and both builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

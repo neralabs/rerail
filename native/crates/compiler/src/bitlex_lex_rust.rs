@@ -1195,8 +1195,10 @@ struct FieldPart {
 struct RegionCheck {
     why: String,
     at: Option<String>,
-    body: Vec<(i64, Option<i64>, String)>,
+    body: Vec<(i64, Option<i64>, String, Expr)>,
     closer: Option<String>,
+    /// A body's mask that is a fill's bytes and a test (`fill(A, E) & X`): `A`'s, `E`'s and `X`'s names, and `A` and `X`.
+    run: Option<(String, String, String, Expr, Expr)>,
 }
 
 /// The bytes a mask is read at and those about it (`in_region_of`): offset `o` from it, -4 to 4,
@@ -6411,10 +6413,24 @@ impl Gen<'_> {
                 }
             }
             let mut b = Vec::new();
+            let mut run = None;
             for (lo, hi, x) in body {
-                b.push((lo, hi, self.val(&x)?));
+                // `fill(A, E) & X`: the run from `A` to before `E` (`fill`), `X` at one of its bytes.
+                if lo == 1 && hi.is_none() {
+                    let cs = conjuncts(&x);
+                    let fills: Vec<usize> = (0..cs.len()).filter(|&i| matches!(&cs[i], Expr::Call(f, a) if f == "fill" && a.len() == 2)).collect();
+                    if let [i] = fills.as_slice()
+                        && let Expr::Call(_, a) = &cs[*i]
+                        && let [::bitlex::syntax::Arg::E(sa), ::bitlex::syntax::Arg::E(ea)] = a.as_slice()
+                        && cs.len() > 1
+                    {
+                        let xs = cs.iter().enumerate().filter(|(j, _)| j != i).map(|(_, c)| c.clone()).reduce(|p, q| Expr::And(Box::new(p), Box::new(q))).expect("a test");
+                        run = Some((self.val(sa)?, self.val(ea)?, self.val(&xs)?, sa.clone(), xs));
+                    }
+                }
+                b.push((lo, hi, self.val(&x)?, x));
             }
-            self.region_checks[k].push(RegionCheck { why: why.to_owned(), at: v[0].clone(), body: b, closer: v[1].clone() });
+            self.region_checks[k].push(RegionCheck { why: why.to_owned(), at: v[0].clone(), body: b, closer: v[1].clone(), run });
         }
         if let Some(v) = outside {
             let name = self.val(&v)?;
@@ -6429,16 +6445,46 @@ impl Gen<'_> {
     fn region_tests(&self, kind: &str) -> String {
         let Some(k) = self.opens.as_ref().and_then(|o| o.iter().position(|(q, _, _)| q == kind)) else { return String::new() };
         let mut out = String::new();
-        for RegionCheck { why, at, body, closer } in self.region_checks.get(k).map(Vec::as_slice).unwrap_or(&[]) {
+        // A sigil's string (`sclose`): an escape over its whole body that holds only at a stop byte (`sstop`) is a test
+        // at each stop, all of them in one walk from stop to stop, as the lean parser's `string_literal` tells each at
+        // its byte.
+        let stop = match (self.sigil_bytes, self.sigil_ends.contains_key(kind) && self.deep.is_none()) {
+            (Some([q, e, d, _]), true) => Some(Bytes::of(&std::array::from_fn(|i| i == usize::from(q) || i == usize::from(e) || i == usize::from(d)))),
+            _ => None,
+        };
+        let at_stops = |x: &Expr| stop.as_ref().is_some_and(|st| {
+            let b = self.bytes_at(x, 0, &mut HashMap::new());
+            (0..256).all(|i| !b.has(i) || st.has(i))
+        });
+        let mut walk: Vec<(String, String)> = Vec::new();
+        for RegionCheck { why, at, body, closer, run } in self.region_checks.get(k).map(Vec::as_slice).unwrap_or(&[]) {
+            if let (None, [(1, None, m, x)], None) = (at, body.as_slice(), closer)
+                && at_stops(x)
+            {
+                walk.push((why.clone(), format!("bit(&{m}, q)")));
+                continue;
+            }
+            // A fill from a stop: at the stop its start holds at, its bytes to before its end, as the lean lexer's
+            // `name_end` reads a template's name; `X` holds at none of the start's bytes.
+            if let (None, [(1, None, _, _)], None, Some((a, e, t, ax, tx))) = (at, body.as_slice(), closer, run)
+                && at_stops(ax)
+                && {
+                    let (b, c) = (self.bytes_at(ax, 0, &mut HashMap::new()), self.bytes_at(tx, 0, &mut HashMap::new()));
+                    (0..256).all(|i| !(b.has(i) && c.has(i)))
+                }
+            {
+                walk.push((why.clone(), format!("(bit(&{a}, q) && (q + 1..c).take_while(|&r| !bit(&{e}, r)).any(|r| bit(&{t}, r)))")));
+                continue;
+            }
             let mut tests = Vec::new();
             match (at, body.as_slice()) {
                 // The same mask at the start and after it: one range.
-                (Some(a), [(1, None, i)]) if a == i => tests.push(format!("any_in(&{a}, s, c - 1)")),
+                (Some(a), [(1, None, i, _)]) if a == i => tests.push(format!("any_in(&{a}, s, c - 1)")),
                 _ => {
                     if let Some(m) = at {
                         tests.push(format!("bit(&{m}, s)"));
                     }
-                    for (lo, hi, m) in body {
+                    for (lo, hi, m, _) in body {
                         tests.push(match hi {
                             None => format!("any_in(&{m}, s + {lo}, c - 1)"),
                             Some(h) if h == lo => format!("(s + {lo} < c && bit(&{m}, s + {lo}))"),
@@ -6451,6 +6497,11 @@ impl Gen<'_> {
                 tests.push(format!("any_in(&{m}, c, last)"));
             }
             let _ = write!(out, "// {why}\nif {} {{\n    refused = true;\n    break;\n}}\n", tests.join(" || "));
+        }
+        if !walk.is_empty() {
+            let whys = walk.iter().map(|(w, _)| format!("// {w}\n")).collect::<String>();
+            let tests = walk.iter().map(|(_, m)| m.clone()).collect::<Vec<_>>().join(" || ");
+            let _ = write!(out, "{whys}if sany(n, src, s + 1, c, |q: usize| {tests}) {{\n    refused = true;\n    break;\n}}\n");
         }
         out
     }
@@ -9449,6 +9500,24 @@ impl Gen<'_> {
         out.push_str(&pair_fns);
         if let Some([q, e, d, o]) = self.sigil_bytes {
             let _ = write!(out, r#"
+/// Whether `test` holds at a stop byte (`sstop`) from `from` to before `to`: a sigil's string's escapes that hold only
+/// at its stops, read from stop to stop as the lean parser's `string_literal` reads the string.
+#[inline(always)]
+#[allow(dead_code)]
+fn sany(n: usize, src: &[u8], from: usize, to: usize, test: impl Fn(usize) -> bool) -> bool {{
+    let mut q = from;
+    while let Some(x) = sstop(n, src, q) {{
+        if x >= to {{
+            return false;
+        }}
+        if test(x) {{
+            return true;
+        }}
+        q = x + 1;
+    }}
+    false
+}}
+
 /// The first byte from `at` a sigil's string stops at (`{qc}`, `{ec}` or `{dc}`), as the lean lexer's `string_stop`: the
 /// stop bytes' bits a window of 64 at a time.
 #[inline(always)]
