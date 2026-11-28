@@ -113,7 +113,7 @@ pub(super) struct ClsCarry {
 #[inline(always)]
 pub(super) fn cls_first<const S: bool>(r: &Win<'_, S>) -> ClsCarry {
     let at = 64 * r.bi;
-    ClsCarry { lo: classes(r, at.saturating_sub(64)), mid: classes(r, at), s: sclasses(r, at) }
+    ClsCarry { lo: classes(r, at.saturating_sub(64)), mid: classes(r, at), s: sclasses(r, at, &r.b) }
 }
 
 /// Block `r.bi`'s `Cls` from the carry `k` into it, its classes of the block after it read (each byte classified
@@ -126,7 +126,7 @@ pub(super) fn cls_next<const S: bool>(r: &Win<'_, S>, k: &mut ClsCarry) -> Cls {
         let f = cls_first(r);
         assert!((f.lo, f.mid, f.s) == (k.lo, k.mid, k.s), "block {}'s classes carried are not its own", r.bi);
     }
-    let (up, s_up) = (classes(r, at + 64), sclasses(r, at + 64));
+    let (up, s_up) = (classes(r, at + 64), sclasses(r, at + 64, &r.b1));
     let c = Cls { b: [k.lo, k.mid, up], s: [k.s, s_up] };
     *k = ClsCarry { lo: k.mid, mid: up, s: s_up };
     c
@@ -742,38 +742,40 @@ impl SBytes {
     }
 }
 
+/// The strings' classes of the 64 bytes from `at` (a block's start), whose stratum 1 masks are `m`: the quotes, line
+/// ends and braces are `m`'s, each other class one compare, a union of them a compare each and one mask.
 #[inline(always)]
-fn sclasses<const S: bool>(r: &Win<'_, S>, at: usize) -> SBytes {
+fn sclasses<const S: bool>(r: &Win<'_, S>, at: usize, m: &B) -> SBytes {
     let v = r.bytes(at);
     let s = V::splat;
-    let eq = |x: u8| v.simd_eq(s(x)).to_bitmask();
+    let is = |x: u8| v.simd_eq(s(x));
     let low = v | s(0x20);
-    let leq = |x: u8| low.simd_eq(s(x)).to_bitmask();
-    let mut simple = 0;
-    for c in *b"\n'\"abfrntv\\" {
-        simple |= eq(c);
-    }
+    let lis = |x: u8| low.simd_eq(s(x));
+    let (lr, lb, lf, lt) = (lis(b'r'), lis(b'b'), lis(b'f'), lis(b't'));
+    let digit = (v - s(b'0')).simd_lt(s(10));
+    // `simple`'s bytes, `\n'"abfrntv\\`: the quotes, `\n` and `\\` in stratum 1's masks.
+    let simple = (is(b'a') | is(b'b') | is(b'f') | is(b'r') | is(b'n') | is(b't') | is(b'v')).to_bitmask() | m.lf | m.sq | m.dq | m.bs;
     SBytes {
-        r: leq(b'r'),
-        b: leq(b'b'),
-        f: leq(b'f') | leq(b't'),
-        pfx: leq(b'r') | leq(b'b') | leq(b'f') | leq(b't') | leq(b'u'),
-        sq: eq(b'\''),
-        dq: eq(b'"'),
-        u: eq(b'u'),
-        big_u: eq(b'U'),
-        x: eq(b'x'),
-        big_n: eq(b'N'),
-        digit: (v - s(b'0')).simd_lt(s(10)).to_bitmask(),
-        hex: (v - s(b'0')).simd_lt(s(10)).to_bitmask() | (low - s(b'a')).simd_lt(s(6)).to_bitmask(),
-        cr: eq(b'\r'),
-        lf: eq(b'\n'),
-        lbrace: eq(b'{'),
-        rbrace: eq(b'}'),
+        r: lr.to_bitmask(),
+        b: lb.to_bitmask(),
+        f: (lf | lt).to_bitmask(),
+        pfx: (lr | lb | lf | lt | lis(b'u')).to_bitmask(),
+        sq: m.sq,
+        dq: m.dq,
+        u: is(b'u').to_bitmask(),
+        big_u: is(b'U').to_bitmask(),
+        x: is(b'x').to_bitmask(),
+        big_n: is(b'N').to_bitmask(),
+        digit: digit.to_bitmask(),
+        hex: (digit | (low - s(b'a')).simd_lt(s(6))).to_bitmask(),
+        cr: m.eol & !m.lf,
+        lf: m.lf,
+        lbrace: m.lb,
+        rbrace: m.rb,
         simple,
-        colon: eq(b':'),
-        bang: eq(b'!'),
-        eq: eq(b'='),
+        colon: is(b':').to_bitmask(),
+        bang: is(b'!').to_bitmask(),
+        eq: is(b'=').to_bitmask(),
         lower: (v - s(b'a')).simd_lt(s(26)).to_bitmask(),
     }
 }

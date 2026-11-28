@@ -1407,3 +1407,19 @@ statements and blocks end.
       | The walk's summaries, instructions | 16042M, 15790M | 13736M, 13497M |
       | The walk's summaries, cycles | 3052M, 3031M | 2674M, 2568M |
       | All of `lex_middle`, cycles | 8540M, 8393M | 8088M, 8034M |
+128. **The walk's strings' classes take stratum 1's masks; a union of classes one mask** (as built:
+    `starts::sclasses`).
+    - **Why:** six of the strings' classes are bytes stratum 1 already made each block's mask of, which the walk
+      reads in its window: the quotes (`sq`, `dq`), `\n` (`lf`), `\r` (`eol` less `lf`) and the braces (`lb`,
+      `rb`); and of `simple`'s bytes, those and `\`. The other unions (`simple`, `pfx`, `f`, `hex`) made a mask of
+      each byte and joined the masks.
+    - **As built:** `sclasses` takes the block's `B` (the block's, or the next one's for the carry) and reads those
+      classes from it. Each other union is a compare of each byte, joined in the vector, and one mask.
+    - **As tested:** the 30 tests pass on AArch64 and x86-64 (the tests' builds check the carried classes against
+      the block's classes made afresh). `check_strata_branch_free.sh`: 0 conditional branches and 0 calls on both;
+      `walk_block::<false, false>` 4352 instructions on AArch64 (4432 before) and 5561 on x86-64 (5657). On the
+      corpus, with the tests' asserts, `lex_middle`'s check gives the serial lexer's records in 1644 of 1644 files,
+      0 wrong, at 1, 2, 3 and 16 blocks a chunk.
+    - **As measured:** 80 instructions a block on AArch64, under the noise of the stage runs (the walk's summaries
+      13562M and 13759M instructions, 13736M and 13497M before, the M1 Max at load 27 to 37). Of `walk_block`'s
+      4352 instructions now: the layout 1361, the starts in code 1018, the byte classes 991, in strings 486.
