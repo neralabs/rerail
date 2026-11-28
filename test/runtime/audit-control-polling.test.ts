@@ -231,11 +231,17 @@ describe("The runtime's audit control polling", () => {
         await close();
       } });
     } });
-    const closed = vi.spyOn(SqliteSessionStore.prototype, "closeSession");
+    // Settles as the record of session `a` is closed: `b`'s close, held above, comes after it.
+    const closedFirst = Promise.withResolvers<void>();
+    const closeSession = SqliteSessionStore.prototype.closeSession;
+    vi.spyOn(SqliteSessionStore.prototype, "closeSession").mockImplementation(function (this: SqliteSessionStore, sessionId, endedAt) {
+      closeSession.call(this, sessionId, endedAt);
+      if (sessionId === "a") closedFirst.resolve();
+    });
     const versions = vi.spyOn(SqliteAuditControlStore.prototype, "dataVersion");
     const disposing = runtime.dispose();
     try {
-      await vi.waitFor(() => expect(closed.mock.calls.map(([sessionId]) => sessionId)).toContain("a"));
+      await closedFirst.promise;
       versions.mockClear();
       vi.advanceTimersByTime(1_000);
       expect(versions).not.toHaveBeenCalled();
