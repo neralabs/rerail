@@ -69,7 +69,7 @@ deep_kind("union_type"). deep_kind("intersection_type"). deep_kind("conditional_
 deep_kind("parenthesized_type"). deep_kind("generic_type"). deep_kind("type_arguments"). deep_kind("type_annotation").
 // type_decl(f, x, d): document f declares type x at d. ESLint finds it through the file's scopes: a type of
 // another file's is no declaration here (decision 0677).
-.decl type_decl(f: number, x: symbol, d: node)
+.decl type_decl(f: doc, x: symbol, d: node)
 type_decl(f, x, d) :- (kind(d, "type_alias_declaration") ; kind(d, "interface_declaration")), field(d, "name", i),
     text(i, x), docof(d, f).
 .decl deep(r: node, x: symbol)

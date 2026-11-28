@@ -50,18 +50,18 @@
 //   react-native or next.
 .decl react_doc(d: number)
 react_doc(d) :- doc(d, _, _), !other_jsx(d).
-.decl other_jsx(d: number)
+.decl other_jsx(d: doc)
 other_jsx(d) :- import_source_names(d, "other").
 other_jsx(d) :- !import_source_names(d, _), factory_import(d).
 other_jsx(d) :- !import_source_names(d, _), !factory_import(d), !jsx_pragma_react(d), doc(d, p, _),
     package_for(p, dir), deps_on(dir, "other"), !deps_on(dir, "react").
 // import_source_names(d, r): d's first @jsxImportSource comment names a library of runtime r.
-.decl import_source_names(d: number, r: symbol)
+.decl import_source_names(d: doc, r: symbol)
 import_source_names(d, r) :- jsx_source(d, src), jsx_source_runtime(src, r).
-.decl jsx_source(d: number, src: symbol)  // the first comment's @jsxImportSource
+.decl jsx_source(d: doc, src: symbol)  // the first comment's @jsxImportSource
 jsx_source(d, src) :- first_source_comment(d, c), comment(c, t), match(".*@jsxImportSource\\s+(?<x>\\S+).*", t),
     src = x.
-.decl first_source_comment(d: number, c: node)
+.decl first_source_comment(d: doc, c: node)
 first_source_comment(d, c) :- docof(c, d), i = min j : { kind(n, "comment"), docof(n, d), comment(n, t),
     contains("@jsxImportSource", t), visit_index(n, j) }, kind(c, "comment"), visit_index(c, i), docof(c, d).
 .decl jsx_source_runtime(src: symbol, r: symbol)
@@ -73,19 +73,19 @@ jsx_library("preact", "other"). jsx_library("solid-js", "other"). jsx_library("v
 jsx_library("@stencil/core", "other"). jsx_library("hono", "other"). jsx_library("@builder.io/qwik", "other").
 jsx_library("inferno", "other"). jsx_library("mithril", "other"). jsx_library("hyperapp", "other").
 // jsx_pragma_react(d): a `@jsx React.createElement` comment says React.
-.decl jsx_pragma_react(d: number)
+.decl jsx_pragma_react(d: doc)
 jsx_pragma_react(d) :- pragma_comment(d, f), (f = "React" ; prefix("React.", f)).
 // factory_import(d): import { h } from "@stencil/core", at the top level.
-.decl factory_import(d: number)
+.decl factory_import(d: doc)
 factory_import(d) :- kind(p, "program"), docof(p, d), child(p, i, _), kind(i, "import_statement"), field(i, "source", s), str(s, m),
     factory_source(m), has(i, sp, "import_specifier"), field(sp, "name", n), (text(n, "h") ; text(n, "createElement")).
 .decl factory_source(m: symbol)
 factory_source("@stencil/core"). factory_source("preact"). factory_source("vue"). factory_source("solid-js").
 factory_source("solid-js/h"). factory_source("hyperapp"). factory_source("mithril").
 // deps_on(dir, r): the package.json in dir lists a package of runtime r among any kind of dependency.
-.decl deps_on(dir: symbol, r: symbol)
+.decl deps_on(dir: symbol, r: symbol) staged
 deps_on(dir, r) :- package_dep(dir, _, m), dep_package(m, r).
-.decl package_dep(dir: symbol, l: symbol, m: symbol)  // "dependencies/react": a key of the list l
+.decl package_dep(dir: symbol, l: symbol, m: symbol) staged // "dependencies/react": a key of the list l
 package_dep(dir, l, m) :- dep_list(l), dep_package(m, _), package_field(dir, cat(l, "/", @replace_all(m, "/", "~1")), _).
 .decl dep_list(l: symbol)
 dep_list("dependencies"). dep_list("devDependencies"). dep_list("peerDependencies"). dep_list("optionalDependencies").
@@ -97,11 +97,11 @@ dep_package("solid-js", "other"). dep_package("@builder.io/qwik", "other"). dep_
 dep_package("mithril", "other").
 
 // pragma(d, p): eslint-plugin-react's getFromContext. The first comment with `@jsx X.y` gives X.
-.decl pragma(d: number, p: symbol)
+.decl pragma(d: doc, p: symbol)
 pragma(d, p) :- pragma_comment(d, f), match("(?<x>[_$a-zA-Z][_$a-zA-Z0-9]*)(\\..*)?", f), p = x.
 pragma(d, "React") :- doc(d, _, _), !pragma_comment(d, _).
 pragma(d, "React") :- pragma_comment(d, f), !match("[_$a-zA-Z][_$a-zA-Z0-9]*(\\..*)?", f).
-.decl pragma_comment(d: number, f: symbol)  // the first comment with @jsx (not @jsxImportSource, @jsxFrag…)
+.decl pragma_comment(d: doc, f: symbol)  // the first comment with @jsx (not @jsxImportSource, @jsxFrag…)
 pragma_comment(d, f) :- i = min j : { kind(n, "comment"), docof(n, d), comment(n, t),
     match(".*@jsx\\s+\\S+.*", t), visit_index(n, j) }, kind(c, "comment"), visit_index(c, i), docof(c, d),
     comment(c, t), match(".*@jsx\\s+(?<x>\\S+).*", t), f = x.

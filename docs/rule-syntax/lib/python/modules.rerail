@@ -41,20 +41,20 @@ py_from_import(i, m, x) :- kind(i, "import_from_statement"), py_import(i, m), py
 // The module names asked about. (Every relation a rule reads per document is made per document first, so the
 // cross-file part reads no base relation and a file's rows stay memoised.)
 // What a file imports, by its document d: the cross-file part reads these, and no node id crosses (decision 0677).
-.decl py_imported(d: number, q: symbol)
+.decl py_imported(d: doc, q: symbol)
 py_imported(d, q) :- py_import(i, q), docof(i, d).
-.decl py_from_imported(d: number, m: symbol, x: symbol)
+.decl py_from_imported(d: doc, m: symbol, x: symbol)
 py_from_imported(d, m, x) :- py_from_import(i, m, x), docof(i, d).
-.decl py_want(q: symbol) cross_file   // every file's imports, as one set (decision 0652)
+.decl py_want(q: symbol) cross_file staged // every file's imports, as one set (decision 0652)
 py_want(q) :- py_imported(_, q).
 py_want(@dot(m, x)) :- py_from_imported(_, m, x).
 py_want(m) :- py_want(q), m = @pkg_up(q, 1), m != "".
 py_want("builtins").
 
 // The corpus's own modules: a document that was not loaded, or one the program says is its own.
-.decl py_docmod(d: number, p: symbol, q: symbol)
+.decl py_docmod(d: doc, p: symbol, q: symbol)
 py_docmod(d, p, q) :- doc(d, p, q), q != "".
-.decl py_workspace(q: symbol) cross_file   // the corpus's modules (decision 0652)
+.decl py_workspace(q: symbol) cross_file staged // the corpus's modules (decision 0652)
 py_workspace(q) :- py_docmod(_, p, q), !loaded(p, _, _).
 // A module of the run's own tree that was loaded (phase 1 loads every source file, `sources.rerail`): said by py_own.
 .decl py_own(q: symbol) extensible
@@ -81,14 +81,14 @@ py_admitted(q) :- py_anc(q, m), py_vrange(m, a, b, c, e), !py_listed_above(q, m)
 
 // q's parts as paths: `a.b.c` has the top package `a`, the rest `/b/c` (py_qrest), and the parent's rest `/b` with
 // the last name `c` (py_qlast). Paths are built from q, never split again (a computed path is no text a test reads).
-.decl py_qrest(q: symbol, h: symbol, t: symbol)
+.decl py_qrest(q: symbol, h: symbol, t: symbol) staged
 py_qrest(q, h, t) :- py_want(q), h = @head(q), r = substr(q, strlen(h), strlen(q) - strlen(h)), t = @replace_all(r, "\\.", "/").
-.decl py_qlast(q: symbol, pt: symbol, x: symbol)
+.decl py_qlast(q: symbol, pt: symbol, x: symbol) staged
 py_qlast(q, pt, x) :- py_want(q), split_dot(q, m, x), h = @head(q), r = substr(m, strlen(h), strlen(m) - strlen(h)),
     pt = @replace_all(r, "\\.", "/").
 
 // py_want_top(q, h, x): an outside module q wanted, its top package h and that package's stub file name x.
-.decl py_want_top(q: symbol, h: symbol, x: symbol)
+.decl py_want_top(q: symbol, h: symbol, x: symbol) staged
 py_want_top(q, h, x) :- py_want(q), !py_workspace(q), h = @head(q), x = cat(h, ".pyi").
 // py_stub_dir(b): a distribution's directory in typeshed's third-party stubs.
 .decl py_stub_dir(b: symbol)
@@ -96,7 +96,7 @@ py_stub_dir(b) :- py_stubs(r), dir_entry(r, w, 1), b = cat(r, "/", w).
 
 // py_try(q, layer, b, top): in that layer, q's top package is the directory or file `top` in directory b (`top` is
 // `a-stubs` for a stub package of `a`).
-.decl py_try(q: symbol, layer: symbol, b: symbol, top: symbol)
+.decl py_try(q: symbol, layer: symbol, b: symbol, top: symbol) staged
 py_try(q, "declarations", d, h) :- py_want(q), !py_workspace(q), env("python.declarations", d), h = @head(q).
 py_try(q, "stub package", s, n) :- py_want(q), !py_workspace(q), py_site(s), h = @head(q), n = cat(h, "-stubs"), dir_entry(s, n, 1).
 py_try(q, "typed package", s, h) :- py_want(q), !py_workspace(q), py_site(s), h = @head(q), dir_entry(s, h, 1), d = cat(s, "/", h),
@@ -114,7 +114,7 @@ py_source_layer("typed package"). py_source_layer("untyped").
 
 // py_file_at(q, layer, d, n): q's file may be `d/n` plus an extension: `<pkg>/__init__`, `<parent>/<last>`, or a
 // top-level module `<b>/<top>`.
-.decl py_file_at(q: symbol, layer: symbol, d: symbol, n: symbol)
+.decl py_file_at(q: symbol, layer: symbol, d: symbol, n: symbol) staged
 py_file_at(q, l, d, "__init__") :- py_try(q, l, b, top), py_qrest(q, _, t), d = cat(b, "/", top, t).
 py_file_at(q, l, d, x) :- py_try(q, l, b, top), py_qlast(q, pt, x), d = cat(b, "/", top, pt).
 py_file_at(q, l, b, top) :- py_try(q, l, b, top), !contains(".", q).
@@ -125,11 +125,11 @@ py_file_at(q, l, b, top) :- py_try(q, l, b, top), !contains(".", q).
 py_listed(d) :- py_file_at(_, _, d, _), dir_entry(d, _, _).
 
 // py_at(q, f, layer): a file of q in that layer.
-.decl py_stub_at(q: symbol, f: symbol, layer: symbol)
+.decl py_stub_at(q: symbol, f: symbol, layer: symbol) cross_file
 py_stub_at(q, f, l) :- py_file_at(q, l, d, n), x = cat(n, ".pyi"), dir_entry(d, x, 0), f = cat(d, "/", x).
-.decl py_has_stub(q: symbol, layer: symbol)
+.decl py_has_stub(q: symbol, layer: symbol) cross_file
 py_has_stub(q, l) :- py_stub_at(q, _, l).
-.decl py_at(q: symbol, f: symbol, layer: symbol)
+.decl py_at(q: symbol, f: symbol, layer: symbol) cross_file
 py_at(q, f, l) :- py_stub_at(q, f, l).
 py_at(q, f, l) :- py_file_at(q, l, d, n), py_source_layer(l), !py_has_stub(q, l), x = cat(n, ".py"), dir_entry(d, x, 0), f = cat(d, "/", x).
 
@@ -137,9 +137,9 @@ py_at(q, f, l) :- py_file_at(q, l, d, n), py_source_layer(l), !py_has_stub(q, l)
 .decl py_layer(l: symbol, rank: number)
 py_layer("declarations", 1). py_layer("stub package", 2). py_layer("typed package", 3). py_layer("stdlib", 4).
 py_layer("stubs", 5). py_layer("untyped", 6).
-.decl py_before(q: symbol, rank: number)
+.decl py_before(q: symbol, rank: number) cross_file
 py_before(q, n) :- py_at(q, _, l), py_layer(l, m), py_layer(_, n), m < n.
-.decl py_resolves(q: symbol, f: symbol, layer: symbol)
+.decl py_resolves(q: symbol, f: symbol, layer: symbol) cross_file
 py_resolves(q, f, l) :- py_at(q, f, l), py_layer(l, n), !py_before(q, n).
 
 load(f, q, "python") :- py_resolves(q, f, _).

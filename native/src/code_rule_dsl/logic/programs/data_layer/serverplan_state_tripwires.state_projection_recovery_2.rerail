@@ -44,7 +44,7 @@ excluded_kind("escape_sequence"). excluded_kind("line_continuation").
 nodes(n) :- syntax_gate(d), node(d, n, k, _, _), !excluded_kind(k).
 
 // ---- projection_scopes (rows: __path, __start, __end) ----
-.decl projection_scopes(d: number, s: number, e: number)
+.decl projection_scopes(d: doc, s: number, e: number)
 projection_scopes(d, s, e) :- nodes(n), kind(n, "function_definition"), field(n, "name", x), text(x, t),
     @rx_matches(t, "alias|extract|project|projected|projection|tuple") = 1, node(d, n, _, s, e).
 projection_scopes(d, s, e) :- nodes(n), kind(n, "class_definition"), field(n, "name", x), text(x, t),
@@ -90,10 +90,10 @@ raw_strings(s, v) :- raw_strings_0(s, v).
 raw_strings(s, v) :- raw_strings_1(s, v).
 raw_strings(s, v) :- raw_strings_2(s, v).
 // module_strings: a module-level `name = "<raw string>"`, the string matched on the assignment's right span.
-.decl module_strings(d: number, name: symbol, value: symbol)
+.decl module_strings(d: doc, name: symbol, value: symbol)
 module_strings(d, name, v) :- assignments(a, _, "identifier", name), child(stmt, a, _), nodes(stmt), child(root, stmt, _), nodes(root),
     kind(root, "module"), field(a, "right", r), node(d, r, _, rs, re), raw_strings(s, v), node(d, s, _, rs, re).
-.decl string_values(d: number, s: number, e: number, value: symbol)
+.decl string_values(d: doc, s: number, e: number, value: symbol)
 string_values(d, s, e, v) :- raw_strings(x, v), node(d, x, _, s, e).
 string_values(d, s, e, v) :- nodes(n), kind(n, "identifier"), text(n, name), node(d, n, _, s, e), module_strings(d, name, v).
 
@@ -115,7 +115,7 @@ signed_exceptions("SPT-027::_usearch_scoped_persist_post_op::impl/common/l2070_s
 signed_exceptions("SPT-027::runtime_materialize_embedding_projection_rows_compiled_step::impl/common/l2070_server_plan/steps/intent_embedding_runtime_projection.py").
 
 // ---- the clause's query: SPT-029, an if/elif in a projection scope that tests rows/keys and recovers by re-execution ----
-.decl branch(n: node, d: number)
+.decl branch(n: node, d: doc)
 branch(n, d) :- nodes(n), kind(n, "if_statement"), docof(n, d), doc(d, p), @rx_matches(p, "/tests/") = 0, @rx_matches(p, "auto_api|lazy_orm|query_builder") = 1.
 branch(n, d) :- nodes(n), kind(n, "elif_clause"), docof(n, d), doc(d, p), @rx_matches(p, "/tests/") = 0, @rx_matches(p, "auto_api|lazy_orm|query_builder") = 1.
 // scope.__start < n.__start AND scope.__end >= n.__end
@@ -134,7 +134,7 @@ tests_membership(n) :- branch(n, _), field(n, "condition", c), descendants(c, t)
 tests_membership(n) :- branch(n, _), field(n, "condition", c), descendants(c, t), calls(t, _, "isinstance").
 .decl recovery_callee(c: symbol)
 recovery_callee("evaluate"). recovery_callee("execute"). recovery_callee("execute_async"). recovery_callee("resolve"). recovery_callee("resolve_async").
-.decl recovery(r: node, d: number, s: number, e: number)
+.decl recovery(r: node, d: doc, s: number, e: number)
 recovery(r, d, s, e) :- calls(r, _, c), recovery_callee(c), node(d, r, _, s, e).
 // A recovery call in an elif/else child of n, or in a statement of n's function body on a later line than n.
 .decl recovers(n: node)

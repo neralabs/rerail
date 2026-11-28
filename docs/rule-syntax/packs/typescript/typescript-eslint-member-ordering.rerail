@@ -128,23 +128,23 @@ config(c, "default_order") :- body_kind(c), !user(c), !user("default").
 body_kind("classes"). body_kind("classExpressions"). body_kind("interfaces"). body_kind("typeLiterals").
 .decl user(k: symbol)
 user(k) :- (option(x, _) ; option_item(x, _, _)), (body_kind(k) ; k = "default"), (x = k ; prefix(cat(k, "/"), x)).
-.decl never(k: symbol)
+.decl never(k: symbol) staged
 never(k) :- option(k, "never"), !option_item(k, _, _).
 // entry(k, i, v): the order's entries. A list entry comes as its text, `['a', 'b']`. An object without
 // memberTypes under default keeps the built-in order (ESLint merges it into the defaults).
-.decl entry(k: symbol, i: number, v: symbol)
+.decl entry(k: symbol, i: number, v: symbol) staged
 entry(k, i, v) :- config(_, k), option_item(k, i, v).
 entry(k, i, v) :- config(_, k), option_item(cat(k, "/memberTypes"), i, v).
 entry("default_order", i, v) :- default_order(i, v).
 entry("default", i, v) :- config(_, "default"), !option_item("default", _, _), !option("default", "never"),
     !option("default/memberTypes", _), default_order(i, v).
-.decl typed_order(k: symbol)
+.decl typed_order(k: symbol) staged
 typed_order(k) :- entry(k, _, _).
 .decl named(k: symbol, i: number, g: symbol)
 named(k, i, g) :- entry(k, i, g), !prefix("[", g).
 named(k, i, g) :- entry(k, i, v), prefix("[", v), group(_, _, g), contains(cat("'", cat(g, "'")), v).
 // shown(k, i, s): an entry as the message names it, `public-static-field` as "public static field".
-.decl shown(k: symbol, i: number, s: symbol)
+.decl shown(k: symbol, i: number, s: symbol) staged
 shown(k, i, @replace_all(@replace_all(v, "[\\[\\]']", ""), "-", " ")) :- entry(k, i, v).
 .decl sorting(k: symbol, o: symbol)
 sorting(k, o) :- config(_, k), option(cat(k, "/order"), o), o != "as-written".
@@ -185,7 +185,7 @@ out_of_optionality(m, w) :- first_switch(b, s), ordered_body(b, k, _), option(ca
 .decl start_wrong(b: node)
 start_wrong(b) :- first_switch(b, _), ordered_body(b, k, _), option(cat(k, "/optionalityOrder"), o), mem(b, m, 0),
     (o = "optional-first", !optional(m) ; o = "required-first", optional(m)).
-.decl wording(o: symbol, w: symbol)
+.decl wording(o: symbol, w: symbol) staged
 wording("optional-first", "optional"). wording("required-first", "required").
 // part(m, h): which half m is in (0 when the body is not split).
 .decl part(m: node, h: number)

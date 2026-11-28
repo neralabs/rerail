@@ -22,13 +22,13 @@ rai_class("_SqlVisibleAncestorsDefinition"). rai_class("_SqlCopyVisibleSparseAnc
 rai_class("_SparseRowVisibleAtRevisionCondition").
 
 // rai_text(d, sp): the whole file, when the plugin's source triggers let it run.
-.decl rai_text(d: number, sp: line)
+.decl rai_text(d: doc, sp: line)
 rai_text(d, sp) :- document_source(d, sp), line_text(sp, s), match("(?s).*(revision|ancestry).*", s).
 
 // rai_class_at(d, x, k): `class x` starts line k. rai_chain_at(d, k): stmt_ancestry_chain occurs on line k.
-.decl rai_class_at(d: number, x: symbol, k: number)
+.decl rai_class_at(d: doc, x: symbol, k: number)
 rai_class_at(d, x, k) :- rai_text(d, sp), match_all("(?m)^class\\s+(?<c>\\w+)\\b", sp), text(c, x), rai_class(x), node_line_number(c, k).
-.decl rai_chain_at(d: number, k: number)
+.decl rai_chain_at(d: doc, k: number)
 rai_chain_at(d, k) :- rai_text(d, sp), match_all("(?<m>stmt_ancestry_chain)", sp), node_line_number(m, k).
 
 // Both are reported once, at the first occurrence (re.search, str.find).

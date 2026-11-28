@@ -71,7 +71,7 @@ in_family_arm(n) :- kind_use(n), inside(n, a, "match_arm"), field(a, "pattern", 
 
 // A family's own module: a path part naming a family, alone or with a prefix or suffix (python.rs, php_view/,
 // ecma_doc.rs, phpdoc.rs, arguments_sql.rs).
-.decl family_module(d: number)
+.decl family_module(d: doc)
 family_module(d) :- doc(d, p, _),
     match("(?s:.*)(?:^|/)(?:[a-z0-9_]+_)?(?:python|ecma|php|blade|vue|rust|sql|javascript|typescript|tsx)(?:_[a-z0-9_]+|doc)?(?:\\.rs$|/)(?s:.*)", p).
 // The shared files that dispatch to a family first, and their functions that run after the dispatch.

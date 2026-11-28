@@ -37,13 +37,13 @@
 // ---- the run's own files ---------------------------------------------------------------------------------------
 // The key.
 source_language_request(p) :- observer__source_file(p, _, _, _).
-.decl doc_key(p: symbol, c: symbol, g: symbol, parser: symbol, format: number, v: symbol)
+.decl doc_key(p: symbol, c: symbol, g: symbol, parser: symbol, format: number, v: symbol) cross_file
 doc_key(p, c, g, parser, format, "tape-2") :-
     observer__source_file(p, _, g, c), source_language(p, g), source_tape_version(parser, format).
 
 // Each file's module, as the observer names it. (Derived, so that a document's own rules join it, not the observer's
 // rows: those rows are the run's inputs, and each file's memo entry would be taken under all of them.)
-.decl doc_module(p: symbol, m: symbol)
+.decl doc_module(p: symbol, m: symbol) staged
 doc_module(p, m) :- observer__source_file(p, m, _, _).
 
 // Each key's file, asked for as a document named by its module: `loaded` gives it by its canonical path.
@@ -52,33 +52,38 @@ load(p, m, g) :- doc_key(p, _, g, _, _, _), doc_module(p, m).
 // A loaded file of the run's own tree is the workspace's module: an import of it loads nothing.
 py_own(m) :- doc_module(_, m).
 
+// Each document's tape, by its path and module: read in the document's own rules, which alone read its base
+// relations (decision 0727). The loads' results below join it by those names.
+.decl tape_at(f: symbol, m: symbol, t: tape) staged
+tape_at(f, m, t) :- doc(d, f, m), tape_of(d, t).
+
 // The result: the loaded document's tape.
-.decl doc_tape(p: symbol, t: tape)
+.decl doc_tape(p: symbol, t: tape) cross_file
 doc_tape(p, t) :-
     doc_key(p, _, g, _, _, _), doc_module(p, m), observer__source_path(p, f),
-    loaded(f, m, g), doc(d, f, m), tape_of(d, t).
+    loaded(f, m, g), tape_at(f, m, t).
 .cache doc_tape by doc_key
 
 // What a later phase takes: each source file that is a document, with its grammar and content.
-.decl document(p: symbol, g: symbol, c: symbol)
+.decl document(p: symbol, g: symbol, c: symbol) cross_file
 document(p, g, c) :- doc_key(p, c, g, _, _, _), doc_tape(p, _).
 
 // ---- the libraries the imports reach ---------------------------------------------------------------------------
 // The key: the file module q resolves to, by its content.
-.decl library_key(q: symbol, f: symbol, c: symbol, parser: symbol, format: number, v: symbol)
+.decl library_key(q: symbol, f: symbol, c: symbol, parser: symbol, format: number, v: symbol) cross_file
 library_key(q, f, c, parser, format, "tape-2") :-
     py_resolves(q, f, _), file_digest(f, c), source_tape_version(parser, format).
 
 // The result: the tape of the document its load gave (python/modules.rerail asks for it: `load(f, q, "python")`).
 // `loaded` names that document by its canonical path, not by `f` as the resolution reached it (a setting's
 // directory, `../ts`, is relative to the root): it is joined by its module.
-.decl library_tape(q: symbol, f: symbol, t: tape)
-library_tape(q, f, t) :- library_key(q, f, _, _, _, _), loaded(l, q, "python"), doc(d, l, q), tape_of(d, t).
+.decl library_tape(q: symbol, f: symbol, t: tape) cross_file
+library_tape(q, f, t) :- library_key(q, f, _, _, _, _), loaded(l, q, "python"), tape_at(l, q, t).
 .cache library_tape by library_key
 
 // What a later phase that reads the libraries takes as its documents: each library document, by its canonical path,
 // with its module, grammar and content.
-.decl library(p: symbol, m: symbol, g: symbol, c: symbol)
+.decl library(p: symbol, m: symbol, g: symbol, c: symbol) cross_file
 library(l, q, "python", c) :- library_key(q, f, c, _, _, _), library_tape(q, f, _), loaded(l, q, "python").
 
 // The library documents read from their source, a package's own `.py` files (python/modules.rerail's `untyped` layer,
@@ -86,7 +91,7 @@ library(l, q, "python", c) :- library_key(q, f, c, _, _, _), library_tape(q, f, 
 // return, so a later phase that types bodies (`points_to`, P3) reads theirs as it reads the workspace's. A phase that
 // reads this export (`sources__source_library`) takes these documents as its own, and only these of the libraries;
 // one that reads `sources__library` takes every library document.
-.decl source_library(p: symbol)
+.decl source_library(p: symbol) cross_file
 source_library(l) :- library_key(q, f, _, _, _, _), py_resolves(q, f, "untyped"), library_tape(q, f, _), loaded(l, q, "python").
 
 // ---- C's and C++'s headers (decision 0327) ---------------------------------------------------------------------
@@ -98,24 +103,24 @@ source_library(l) :- library_key(q, f, _, _, _, _), py_resolves(q, f, "untyped")
 // The units and their configurations: a build's record where the run names one (`c.compile_commands`,
 // c/compile-commands.rerail), else each source file that is no header, under one configuration ("default") of the
 // run's language, GNU's 17, with a compiler profile's macros and search path where `c.profile.<lang>` names one.
-.decl c_run_grammar(g: symbol)
+.decl c_run_grammar(g: symbol) staged
 c_run_grammar(g) :- observer__source_file(_, _, g, _), (g = "c" ; g = "cpp").
-.decl c_default(g: symbol)
+.decl c_default(g: symbol) staged
 c_default(g) :- c_run_grammar(g), !c_cc(_).
-.decl c_header_file(p: symbol)
+.decl c_header_file(p: symbol) staged
 c_header_file(p) :- observer__source_file(p, _, _, _), match(".*\\.(?:h|hh|hpp|hxx|h\\+\\+|inc|inl|ipp|tcc)", p).
 c_tu(p, "default") :- observer__source_file(p, _, g, _), c_default(g), !c_header_file(p).
 c_lang("default", "c", "gnu17") :- c_default("c").
 c_lang("default", "c++", "gnu++17") :- c_default("cpp").
 
 // The key: a reached file that is none of the run's own, by its content, in the run's grammar.
-.decl header_key(f: symbol, c: symbol, g: symbol, v: symbol)
+.decl header_key(f: symbol, c: symbol, g: symbol, v: symbol) cross_file
 header_key(f, c, g, "tape-1") :- c_reach(_, f), !doc_module(f, _), c_run_grammar(g), file_digest(f, c).
 // Asked for as a document named by its path.
 load(f, f, g) :- header_key(f, _, g, _).
 // The result: the loaded document's tape.
-.decl header_tape(f: symbol, t: tape)
-header_tape(f, t) :- header_key(f, _, g, _), loaded(x, f, g), doc(d, x, f), tape_of(d, t).
+.decl header_tape(f: symbol, t: tape) cross_file
+header_tape(f, t) :- header_key(f, _, g, _), loaded(x, f, g), tape_at(x, f, t).
 .cache header_tape by header_key
 // Handed on as a library document is: by its canonical path, its module its path as reached.
 library(x, f, g, c) :- header_key(f, c, g, _), header_tape(f, _), loaded(x, f, g).

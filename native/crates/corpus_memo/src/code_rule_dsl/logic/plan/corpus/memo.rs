@@ -793,23 +793,40 @@ pub struct Entry {
     pub outputs: BTreeMap<String, (Vector<usize>, crate::code_rule_dsl::logic::plan::output::Rows)>,
 }
 
-/// Each path's document key: from its hash, in `1..2^30`, the next free one on a collision. A key is in each entry,
-/// so a key a collision moved only misses the memo. Guests (decision 0055) take `2^30..2^31`, so every key's
-/// `key << 32` stays positive.
+/// Each path's document key, in `1..2^30` (decision 0729 step 5, "keep probing, sorted"): its path's hash, whatever
+/// other paths the run has or the order it lists them. Of paths sharing a hash, the least keeps it, and the others
+/// take, in path order, the next key free and no path's hash: a key changes only when a path of the same hash comes
+/// or goes. A key is in each entry, so a key a collision moved only misses the memo. Guests (decision 0055) take
+/// `2^30..2^31`, so every key's `key << 32` stays positive.
 pub fn doc_keys(paths: &[String]) -> Vector<i64> {
     const SPAN: u64 = (1 << 30) - 1;
-    let mut taken = HashSet::with_capacity(paths.len());
-    paths
+    let hashed: Vec<u64> = paths
         .iter()
         .map(|path| {
             let hash: [u8; 32] = Sha256::digest(path.as_bytes()).into();
-            let mut key = u64::from_le_bytes(hash[..8].try_into().expect("8 bytes")) % SPAN + 1;
-            while !taken.insert(key) {
-                key = key % SPAN + 1;
-            }
-            key as i64
+            u64::from_le_bytes(hash[..8].try_into().expect("8 bytes")) % SPAN + 1
         })
-        .collect()
+        .collect();
+    let mut order: Vec<usize> = (0..paths.len()).collect();
+    order.sort_by(|&a, &b| paths[a].cmp(&paths[b]));
+    let hashes: HashSet<u64> = hashed.iter().copied().collect();
+    let mut taken: HashSet<u64> = HashSet::with_capacity(paths.len());
+    let mut keys = vec![0i64; paths.len()];
+    let mut moved = Vec::new();
+    for &i in &order {
+        match taken.insert(hashed[i]) {
+            true => keys[i] = hashed[i] as i64,
+            false => moved.push(i),
+        }
+    }
+    for i in moved {
+        let mut key = hashed[i] % SPAN + 1;
+        while hashes.contains(&key) || !taken.insert(key) {
+            key = key % SPAN + 1;
+        }
+        keys[i] = key as i64;
+    }
+    keys.into_iter().collect()
 }
 
 /// The memo's frames' program part (decision 0225 §2): the phase that runs, and the names of the file-local part's

@@ -607,10 +607,11 @@ impl<'v> Program<'v> {
         for r in 0..n as u32 {
             let rel = self.name(r);
             let i = r as usize;
-            // A relation of names: what a stage could take, but for the reasons below.
+            // A relation of names: what a stage could take, but for the reasons below. One declared `staged` may hold
+            // document keys (decision 0729 rule 4): each file reads its rows as an input, joined with its own document.
             let names = rels.is_derived(r)
                 && !rels.rules[i].is_empty()
-                && whole.placing(rel).is_empty()
+                && (whole.placing(rel).is_empty() || self.f.qualified(rel, super::STAGED))
                 && !whole.nullable.contains_key(rel)
                 && !whole.covered.contains(rel)
                 && !whole.constants.contains(rel)
@@ -619,7 +620,9 @@ impl<'v> Program<'v> {
             if !names {
                 continue;
             }
-            let reason = if rels.output[i] || rels.test[i] || rels.functional[i] || !rels.candidate[i] || moved(rel) {
+            // Declared `cross_file staged` (decision 0729 rule 4): cross-file in its stage, an input to each file.
+            let declared = self.f.qualified(rel, super::STAGED) && self.f.qualified(rel, super::CROSS_FILE);
+            let reason = if rels.output[i] || rels.test[i] || rels.functional[i] || !rels.candidate[i] || (moved(rel) && !declared) {
                 Some("an output, a test, a function, native or lattice, or declared cross-file")
             } else if positional[i] && self.f.columns(rel).is_some_and(|c| c.iter().any(|(_, t)| !matches!(*t, "sym" | "symbol" | "node_path"))) {
                 // A name found through positions (`qn`: a name's binding by where it is, in its own file) changes only
@@ -779,6 +782,11 @@ impl<'v> Program<'v> {
         let mut h = hasher();
         self.f.columns(self.name(r)).hash(&mut h);
         self.rels.output[r as usize].hash(&mut h);
+        // Its qualifiers, which place it as its rules do (`cross_file`, a move of `locate_all`'s, `read_located`): an
+        // edit of a qualifier alone (`MoveCrossFile`) is a change of the relation, its readers in the cone.
+        let mut words = self.f.qualifiers_of(self.name(r));
+        words.sort_unstable();
+        words.hash(&mut h);
         for &k in &self.rels.rules[r as usize] {
             h.write_u64(self.rules[k].hash());
         }
@@ -1238,6 +1246,10 @@ impl<'v> Program<'v> {
                 }
             };
             let mut also: Vector<usize> = Vector::new();
+            // The rules reading a view that left the file-local part here (below), asked in the next round as a
+            // relation's that leaves by `failing` are: a covered reader skips its check this round, and is asked again
+            // only through them.
+            let mut left_here: Vector<usize> = Vector::new();
             let mut asked = asked;
             let anchoring = Anchoring { candidate: &cover_candidate, memo: Default::default() };
             let keyed = self.keyed(&local_now, &family_values, &placeless, &locs);
@@ -1265,6 +1277,7 @@ impl<'v> Program<'v> {
                         let whole: Vec<bool> = (0..n).map(|x| local_now[x] && !covered_now[x]).collect();
                         if rels.rules[r as usize].iter().any(|&k| !forms.get(k).one_document(r, rels, &placeless, &local_now, &filtering, &skip, &locs, &nulls, &whole, &keyed, &|root, x| self.root_held(self.rules[k], root, x, &placeless, &locs))) {
                             local_now[r as usize] = false;
+                            left_here.extend(rels.reading(r).iter().copied());
                             let filters_now: BTreeSet<String> = filters.iter().cloned().chain((0..n as u32).filter(|&x| skip[x as usize]).map(|x| self.name(x).to_owned())).collect();
                             let why = rels.rules[r as usize].iter().find_map(|&k| self.why_not_local(k, &local_now, &constants, &filters_now, &placing, &nullable, &whole, &keyed, &placeless, &locs));
                             causes.entry(self.name(r).to_owned()).or_insert_with(|| why.unwrap_or_else(|| "places more than one document".to_owned()));
@@ -1317,8 +1330,8 @@ impl<'v> Program<'v> {
                     rules.into_iter().filter(|&k| local_now[rels.head[k] as usize]).filter_map(check).collect()
                 }
             };
-            let mut next: Vector<usize> = Vector::new();
-            let mut left = false;
+            let mut left = !left_here.is_empty();
+            let mut next: Vector<usize> = left_here;
             for (r, why) in failing {
                 if std::mem::replace(&mut local_now[r as usize], false) {
                     next.extend(rels.reading(r));
@@ -3097,11 +3110,15 @@ pub(super) struct Crossing {
 /// Whether rule `r` reads a node's text or value by a function (`syntax::NODE_READS`, `t = @rr_node_text_any(v)`), in
 /// its body or its head (`len(n, @text_len(n)) :- …`): a read of the long-text nodes' binding
 /// (`syntax::LONG_TEXT_NODES`), which holds the batch the node is read from. Read in the head alone, the binding was
-/// never made and the read answered nothing.
+/// never made and the read answered nothing. A read of a node path's base text alone (`vtab::PATH_ATOM_READS`,
+/// `@path_file(p)`) reads no node: a function of the path's atom.
 pub fn reads_a_node(v: &Version, r: RuleRef<'_>) -> bool {
     fn calls(v: &Version, t: TermRef<'_>) -> bool {
         match t {
-            TermRef::Call(f, mut args) => crate::code_rule_dsl::facts::vtab::syntax::NODE_READS.contains(&v.text(f)) || args.any(|a| calls(v, a)),
+            TermRef::Call(f, mut args) => {
+                let f = v.text(f);
+                (crate::code_rule_dsl::facts::vtab::syntax::NODE_READS.contains(&f) && !crate::code_rule_dsl::facts::vtab::syntax::PATH_ATOM_READS.contains(&f)) || args.any(|a| calls(v, a))
+            }
             _ => false,
         }
     }
@@ -3128,26 +3145,6 @@ pub(super) fn crossing(v: &Version, f: Fields<'_>, local: &BTreeSet<String>, vie
         names
     };
     let cross_reads = read(&|h| !is_local(h));
-    // What the cone of requests reads (decision 0065 §2a): its rows of a file are a load's answer, so a file-local
-    // relation it reads is exported, never derived again from a stored input, whose rows a load does not answer (a
-    // callable's router over each file's module table, `.callable R PATTERN by H`).
-    let cone_reads: BTreeSet<&str> = {
-        let mut cone: BTreeSet<&str> = f.answers().iter().map(|&(req, _)| v.rel_name(req)).filter(|r| !is_local(r)).collect();
-        let mut work: Vec<&str> = cone.iter().copied().collect();
-        let mut reads = BTreeSet::new();
-        while let Some(rel) = work.pop() {
-            for r in v.rules().filter(|r| head(r) == rel) {
-                for a in r.reads() {
-                    let read = v.rel_name(a.rel());
-                    reads.insert(read);
-                    if !is_local(read) && cone.insert(read) {
-                        work.push(read);
-                    }
-                }
-            }
-        }
-        reads
-    };
     let projection = |rel: &str| {
         let Some(id) = v.rel(rel) else { return false };
         let mut rules = v.heads(id).peekable();
@@ -3155,17 +3152,14 @@ pub(super) fn crossing(v: &Version, f: Fields<'_>, local: &BTreeSet<String>, vie
             && !f.lattice(rel)
             && rules.all(|r| {
                 let mut body = r.body();
-                // Not over a matcher's relation (`rr_ast_<k>`): its rows are made by a wave over each document's tape,
-                // which the chunks run already; read in the cross part, the corpus batch ran the wave again over every
-                // file and made every document's rows for it (`raw_all_name` on t50's product run, 24 s of CPU).
-                // Its projection is exported instead.
+                // Only a run constant's (an option, a setting, an earlier phase's export): a projection of a
+                // document's facts (`mod_doc(d, m) :- doc(d, _, m)`, a matcher's `rr_ast_<k>`) derived again there read
+                // the corpus batch, every file's rows (decision 0727: the cross part reads no base relation). It is
+                // exported from its files instead, as a load answers the cone of requests' reads (decision 0065 §2a).
                 match (body.next().map(|l| l.view()), body.next()) {
                     (Some(L::Atom(a)), None) => {
                         let input = v.rel_name(a.rel());
-                        !a.neg()
-                            && f.is_input(input)
-                            && !input.starts_with(crate::code_rule_dsl::facts::core::ast_matches::PREFIX)
-                            && (!cone_reads.contains(rel) || super::run_constant(v, input))
+                        !a.neg() && f.is_input(input) && super::run_constant(v, input)
                     }
                     _ => false,
                 }
@@ -3197,11 +3191,14 @@ pub(super) fn crossing(v: &Version, f: Fields<'_>, local: &BTreeSet<String>, vie
         let reads = native_reads(rel);
         f.native(rel).is_some_and(|n| matches!(n.spec, ArchivedNativeSpec::MatchAll { .. } | ArchivedNativeSpec::Rank { .. })) && !reads.is_empty() && reads.iter().all(|r| views.contains(r))
     };
-    // Not one whose rules read a node (`pt_aclosed_l_0` over `kind`, `field`): derived in the cross part, it read every
-    // file's nodes there (decision 0727: no node reaches the cross part). Its rows are its files', handed on as an
-    // export, through its located form.
+    // Not one whose rules read a node (`pt_aclosed_l_0` over `kind`, `field`) or a base relation (`mod_doc(d, m) :-
+    // doc(d, _, m)`): derived in the cross part, it read every file's nodes or facts there (decision 0727: no node
+    // reaches the cross part, and the cross part reads no base relation). Its rows are its files', handed on as an
+    // export, through its located form. A run constant (an option, a setting, an earlier phase's export) is no file's.
     let holds_node = |rel: &str| f.columns(rel).is_some_and(|c| c.iter().any(|(_, t)| super::node_crossings::NODE_TYPES.contains(t)));
-    let reads_nodes = |rel: &str| v.rel(rel).is_some_and(|id| v.heads(id).any(|r| r.reads().any(|a| holds_node(v.rel_name(a.rel())))));
+    let inputs: BTreeSet<&str> = f.inputs().collect();
+    let base = |rel: &str| inputs.contains(rel) && !(super::option_input(rel) || super::setting_input(rel) || crate::code_rule_dsl::logic::plan::phased::is_phased(rel));
+    let reads_nodes = |rel: &str| v.rel(rel).is_some_and(|id| v.heads(id).any(|r| r.reads().any(|a| holds_node(v.rel_name(a.rel())) || base(v.rel_name(a.rel())))));
     let view = |rel: &str| is_local(rel) && (views.contains(rel) || at_values(rel)) && !reads_nodes(rel);
     let mut work: Vec<String> = cross_reads.iter().filter(|r| view(r)).cloned().collect();
     while let Some(x) = work.pop() {

@@ -37,17 +37,17 @@
 .violation BEI(at: node, c: symbol, why: symbol) code {c} "{why}"
 
 // ---- files -------------------------------------------------------------------------------------------------------
-.decl bei_engine(d: number)
+.decl bei_engine(d: doc)
 bei_engine(d) :- doc(d, p, _), (p = "l3200_metadata/bootstrap_state.py" ; p = "l3200_metadata/bootstrap_coordinator.py").
 bei_engine(d) :- (option_item("bootstrapPaths", _, p) ; option_item("enginePaths", _, p)), doc(d, p, _).
-.decl bei_doc(d: number)  // the file is scanned
+.decl bei_doc(d: doc)  // the file is scanned
 bei_doc(d) :- bei_engine(d).
 bei_doc(d) :- file_name(d, n), (n = "schema_transaction.py" ; n = "sql_connection.py" ; n = "bootstrap_interrogation.py").
 bei_doc(d) :- file_name(d, n), contains("bootstrap", n).
 bei_doc(d) :- document_source(d, sp), (contains("Bootstrap", sp) ; contains("bootstrap", sp) ; contains("schema_transaction", sp) ;
     contains("materialized_pipeline", sp) ; contains("physical_table", sp) ; contains("reconciliation", sp)).
 // bei_node(n, d): node n of scanned document d. bei_fn(f, file, x): def f, named x, in a scanned file so named.
-.decl bei_node(n: node, d: number)
+.decl bei_node(n: node, d: doc)
 bei_node(n, d) :- docof(n, d), bei_doc(d).
 .decl bei_fn(f: node, file: symbol, x: symbol)
 bei_fn(f, file, x) :- kind(f, "function_definition"), bei_node(f, d), file_name(d, file), def_name(f, x).
@@ -101,7 +101,7 @@ bei_del(f, s, x) :- kind(s, "delete_statement"), def_walk(s, f), child(s, l, _),
     child(l, t, _), kind(t, "identifier"), text(t, x).
 
 // ---- 1. deleted surfaces, by text ----------------------------------------------------------------------------------
-.decl bei_first(d: number, s: symbol, l: number)  // surface s first occurs on line l
+.decl bei_first(d: doc, s: symbol, l: number)  // surface s first occurs on line l
 bei_first(d, s, l) :- bei_doc(d), bei_text_surface(s), l = min k : { document_line(d, sp), line_number(sp, k), contains(s, sp) }.
 .decl bei_text_surface(s: symbol)
 bei_text_surface(s) :- bei_set("DELETED_COLD_BOOTSTRAP_SURFACES", s).
@@ -125,7 +125,7 @@ BEI(n, "BEI047", cat("deleted bootstrap callback/fallback surface: ", x)) :- bei
     bei_set("DELETED_BOOTSTRAP_CALLBACK_SURFACES", x).
 // Sync and async bootstrap entry points next to (or instead of) the lazy one, in production bootstrap files: an
 // async def or a …_async def with "bootstrap" in its name, or any such def whose …_lazy counterpart exists.
-.decl bei_feature_file(d: number)
+.decl bei_feature_file(d: doc)
 bei_feature_file(d) :- bei_doc(d), !path_part(d, "tests"), !path_part(d, "data_layer_testing"),
     (bei_engine(d) ; file_name(d, n), contains("bootstrap", n)).
 BEI(f, "BEI047", cat("bootstrap surface must be lazy-only: ", x)) :- bei_fn(f, _, x), docof(f, d), bei_feature_file(d),
@@ -141,7 +141,7 @@ BEI(n, "BEI018", "schema generation planning must consume BootstrapObservation f
 BEI(m, "BEI018", "schema generation/version counters must be explicit, not inferred with 'or'") :- bool_operand(_, "or", v),
     unparen(v, m), attr_of(m, _, a), (a = "schema_generation" ; a = "schema_version"), bei_node(m, _).
 // BEI021: the test bootstrap helpers (data_layer_testing/helpers/bootstrap*) probe or cache proofs themselves.
-.decl bei_helper_file(d: number)
+.decl bei_helper_file(d: doc)
 bei_helper_file(d) :- bei_doc(d), doc(d, p, _), glob("data_layer_testing/helpers/bootstrap*", p).
 BEI(c, "BEI021", "test bootstrap helpers must use the lazy bootstrap coordinator path") :- callee_name(c, x),
     bei_set("HELPER_BOOTSTRAP_PROBE_NAMES", x), docof(c, d), bei_helper_file(d).
@@ -168,7 +168,7 @@ BEI(n, "BEI042", cat("deleted lazy-result scaffolding: ", x)) :- bei_ref(n, x), 
     docof(n, d), bei_doc(d), (file_name(d, "bootstrap_application_plan.py") ; file_name(d, "bootstrap_coordinator.py")).
 
 // Engine files only.
-.decl bei_enode(n: node, d: number)
+.decl bei_enode(n: node, d: doc)
 bei_enode(n, d) :- docof(n, d), bei_engine(d).
 // BEI003: `x.resolve()`, except directly in run / run_async.
 BEI(c, "BEI003", ".resolve() is forbidden in bootstrap engine files") :- kind(c, "call"), field(c, "function", g),
@@ -408,10 +408,10 @@ BEI(@place("l3200_metadata/bootstrap_coordinator.py", 1), "BEI038", cat("no lazy
     bei_kind_member(x), doc(_, "l3200_metadata/bootstrap_coordinator.py", _), !bei_installed(x).
 // bei_installed(x): an install function of the coordinator names BootstrapDataPrimitiveKind.x. Found in that file,
 // by the member's name; the cross-file part joins the names (decision 0677).
-.decl bei_installed(x: symbol)
+.decl bei_installed(x: symbol) staged
 bei_installed(x) :- doc(dc, "l3200_metadata/bootstrap_coordinator.py", _), bei_install_fn(f), docof(f, dc), def_walk(n, f),
     bei_kind_ref(n, "BootstrapDataPrimitiveKind", x).
-.decl bei_kind_member(x: symbol)  // a member of the enum: `X = …` or `X: T …` directly in its body
+.decl bei_kind_member(x: symbol) staged  // a member of the enum: `X = …` or `X: T …` directly in its body
 bei_kind_member(x) :- doc(d, "l3200_metadata/bootstrap_data_plan.py", _), kind(k, "class_definition"), docof(k, d),
     def_name(k, "BootstrapDataPrimitiveKind"), field(k, "body", b), body_stmt(b, s, _), child(s, a, 0),
     assign_target(a, t), kind(t, "identifier"), text(t, x).

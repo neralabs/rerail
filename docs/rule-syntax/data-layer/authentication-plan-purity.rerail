@@ -30,7 +30,7 @@ app_step_base("ServerPlanStep"). app_step_base("NonPublishingStep"). app_step_ba
 app_step_base("SqlRelationPublisherStep"). app_step_base("SqlScalarPublisherStep").
 // app_semantic(d, x): x names a semantic class of file d. Every class of that name in the file is one (the linter
 // matches by name, in the file).
-.decl app_semantic(d: number, x: symbol)
+.decl app_semantic(d: doc, x: symbol)
 app_semantic(d, x) :- kind(c, "class_definition"), def_name(c, x), suffix("PlanStep", x), docof(c, d).
 app_semantic(d, x) :- kind(c, "class_definition"), def_name(c, x), field(c, "superclasses", al), child(al, e, _),
     short_name(e, b), docof(c, d),

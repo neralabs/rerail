@@ -23,16 +23,16 @@
 // gis_doc(d): the file's text holds one of the collector's triggers.
 .decl gis_trigger(t: symbol)
 gis_trigger("Index("). gis_trigger("_generated_index"). gis_trigger("IndexSource").
-.decl gis_doc(d: number)
+.decl gis_doc(d: doc)
 gis_doc(d) :- document_source(d, sp), line_text(sp, t), gis_trigger(g), contains(g, t).
 
 // gis_index_name(x, i): x names Index from import i on; i is unset for the built-in "Index".
 // gis_module_name(x, i): x names the schema_def module, the same way.
-.decl gis_index_name(d: number, x: symbol, i: node)
+.decl gis_index_name(d: doc, x: symbol, i: node)
 gis_index_name(d, "Index", u) :- gis_doc(d), unset(u).
 gis_index_name(d, x, i) :- from_module_raw(i, "l1000_schema.schema_def"), docof(i, d), field(i, "name", a),
     gis_alias(a, "Index", x).
-.decl gis_module_name(d: number, x: symbol, i: node)
+.decl gis_module_name(d: doc, x: symbol, i: node)
 gis_module_name(d, "schema_def", u) :- gis_doc(d), unset(u).
 // `import l1000_schema.schema_def` binds its last segment, as the linter's rpartition has it (Python binds the head).
 gis_module_name(d, x, i) :- kind(i, "import_statement"), docof(i, d), field(i, "name", a), kind(a, "aliased_import"),

@@ -154,23 +154,23 @@ const KINDS: &str = r#"
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
 .decl imp(n: node, q: symbol)
 imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl def_at(d: number, q: symbol)
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
-.decl imp_at(d: number, q: symbol)
+.decl imp_at(d: doc, q: symbol)
 imp_at(d, q) :- imp(n, q), docof(n, d).
-.decl def_child(q: symbol, i: number)
-def_child(q, i) :- def(f, q), child(f, _, i).
+.decl def_child(d: doc, q: symbol, i: number)
+def_child(d, q, i) :- def(f, q), child(f, _, i), docof(f, d).
 .decl uses(a: number, q: symbol) cross_file
 uses(a, q) :- imp_at(a, q), def_at(_, q).
-.decl used(q: symbol)
+.decl used(q: symbol) cross_file
 used(q) :- uses(_, q).
-.decl unused(q: symbol)
+.decl unused(q: symbol) cross_file
 unused(q) :- def_at(_, q), !used(q).
-.decl fanout(q: symbol, n: number)
+.decl fanout(q: symbol, n: number) cross_file
 fanout(q, n) :- def_at(_, q), n = count : { uses(_, q) }.
-.decl width(q: symbol, n: number)
-width(q, n) :- used(q), n = count : { def_child(q, _) }.
-.decl named(q: symbol, r: symbol)
+.decl width(q: symbol, n: number) cross_file
+width(q, n) :- used(q), n = count : { def_child(_, q, _) }.
+.decl named(q: symbol, r: symbol) cross_file
 named(q, @dot(q, q)) :- imp_at(_, q), used(q).
 .decl edge(a: symbol, b: symbol)
 edge(a, b) :- kind(n, "import_statement"), field(n, "name", t), text(t, b), docof(n, d), doc(d, _, a).
@@ -397,18 +397,18 @@ fn r4_a_changed_read_s_delta_leads_its_line() {
 const AGAIN_THEN_MAINTAINED: &str = r#"
 .decl def(n: node, q: symbol)
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
-.decl edge(a: symbol, b: symbol)
-edge(a, b) :- kind(n, "import_statement"), field(n, "name", t), text(t, b), docof(n, d), doc(d, _, a).
-.decl def_at(d: number, q: symbol)
+.decl edge(d: doc, a: symbol, b: symbol)
+edge(d, a, b) :- kind(n, "import_statement"), field(n, "name", t), text(t, b), docof(n, d), doc(d, _, a).
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
 // `a`, the cross part's stratum the test is about: each imported module's `f0`, a definition joined with any file's
 // import (cross-file, decision 0652), by its file's key (0677).
 .decl a(d: number, q: symbol) cross_file
-a(d, q) :- def_at(d, q), edge(_, b), q = @dot(b, "f0").
+a(d, q) :- def_at(d, q), edge(_, _, b), q = @dot(b, "f0").
 // `b`, its maintained reader: each of `a`'s names with every importing module, any file's (cross-file).
 .decl b(q: symbol, m: symbol) cross_file
-b(q, m) :- a(_, q), edge(m, _).
-.decl c(m: symbol)
+b(q, m) :- a(_, q), edge(_, m, _).
+.decl c(m: symbol) cross_file
 c(m) :- b(_, m).
 .decl first(d: number) cross_file
 first(d) :- a(_, _), d = min d2 : { a(d2, _) }.
@@ -484,18 +484,18 @@ fn r6_a_component_that_cannot_cycle_keeps_no_levels() {
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
 .decl imp(n: node, q: symbol)
 imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl def_at(d: number, q: symbol)
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
-.decl imp_at(d: number, q: symbol)
+.decl imp_at(d: doc, q: symbol)
 imp_at(d, q) :- imp(n, q), docof(n, d).
-.decl size(q: symbol, k: number)
-size(q, k) :- def(f, q), node_line_number(f, a), node_end_line_number(f, b), k = b - a.
+.decl size(d: doc, q: symbol, k: number)
+size(d, q, k) :- def(f, q), node_line_number(f, a), node_end_line_number(f, b), docof(f, d), k = b - a.
 .decl used(q: symbol) cross_file
 used(q) :- imp_at(_, q), def_at(_, q).
-.decl below(q: symbol, i: number)
+.decl below(q: symbol, i: number) cross_file
 below(q, 0) :- used(q).
-below(q, @add(i, 1)) :- below(q, i), size(q, k), i < k.
-.decl depth(q: symbol, n: number)
+below(q, @add(i, 1)) :- below(q, i), size(_, q, k), i < k.
+.decl depth(q: symbol, n: number) cross_file
 depth(q, n) :- used(q), n = count : { below(q, _) }.
 .output depth
 "#;

@@ -76,13 +76,13 @@ forbid_exclude("inventory-fts_searcher.py", "impl/sqlite/fts/fts_searcher.py").
 forbid_include("inventory-legacy_wrappers.py", "**/*").
 forbid_exclude("inventory-legacy_wrappers.py", "l2050_transaction/legacy_wrappers.py").
 // regex.paths: a file the clause reads (removed-read-leaves has no `paths`: every file).
-.decl forbid_excluded(clause: symbol, d: number)
+.decl forbid_excluded(clause: symbol, d: doc)
 forbid_excluded(c, d) :- forbid_exclude(c, g), doc(d, p), glob(g, p).
-.decl forbid_file(clause: symbol, d: number)
+.decl forbid_file(clause: symbol, d: doc)
 forbid_file(c, d) :- forbid_include(c, g), doc(d, p), glob(g, p), !forbid_excluded(c, d).
 forbid_file("removed-read-leaves", d) :- doc(d, _).
 // The witness node: the document's module (its text is file.content past leading white space).
-.decl root(d: number, n: node)
+.decl root(d: doc, n: node)
 root(d, n) :- node(d, n, "module", _, _).
 // file.content, entryPoint "all".
 violation("data-layer-legacy-execution-surfaces", "post-fetch-filter_query_results", D, N) :- forbid_file("post-fetch-filter_query_results", D),
@@ -193,7 +193,7 @@ argument_before(a, b) :- arguments(c, a), arguments(c, b), start(a, sa), start(b
 argument_second(c, a) :- arguments(c, a), k = count : { argument_before(a, _) }, k = 1.
 .decl two_arguments(call: node)
 two_arguments(c) :- arguments(c, a), arguments(c, b), a != b.
-.decl paths(d: number, path: symbol)
+.decl paths(d: doc, path: symbol)
 paths(d, q) :- nodes(n), docof(n, d), doc(d, p), @substr(p, 1, 4) = "api/", q = @substr(p, 5).
 paths(d, p) :- nodes(n), docof(n, d), doc(d, p), @substr(p, 1, 4) != "api/".
 
@@ -235,9 +235,9 @@ function_symbols(f, name, symbol) :- functions(f, name), symbol = @concat(@class
 .decl function_legacy(f: node)
 function_legacy(f) :- function_symbols(f, _, _), decorators(f, _, m), legacy_marker(m).
 // row_number() OVER (PARTITION BY __path, symbol ORDER BY __start DESC) = 1: the last definition of a symbol.
-.decl symbol_start(d: number, symbol: symbol, s: number)
+.decl symbol_start(d: doc, symbol: symbol, s: number)
 symbol_start(d, sym, s) :- function_symbols(f, _, sym), docof(f, d), start(f, s).
-.decl symbol_last(d: number, symbol: symbol, s: number)
+.decl symbol_last(d: doc, symbol: symbol, s: number)
 symbol_last(d, sym, s) :- symbol_start(d, sym, _), s = max t : { symbol_start(d, sym, t) }.
 .decl active_functions(f: node, name: symbol, symbol: symbol)
 active_functions(f, name, sym) :- function_symbols(f, name, sym), docof(f, d), start(f, s), symbol_last(d, sym, s).
@@ -245,7 +245,7 @@ active_functions(f, name, sym) :- function_symbols(f, name, sym), docof(f, d), s
 // ---- valid_boundary ----
 .decl boundary_runner(name: symbol)
 boundary_runner("run_in_legacy_execution_boundary"). boundary_runner("run_in_legacy_execution_boundary_async").
-.decl valid_boundary(d: number)
+.decl valid_boundary(d: doc)
 valid_boundary(d) :- functions(f, _), decorators(f, _, m), boundary_marker(m), docof(f, d).
 // lazy.name = CASE WHEN substr(f.name, -6) = '_async' THEN substr(f.name, 1, length(f.name) - 6) || '_lazy' ELSE f.name || '_lazy' END
 valid_boundary(d) :- functions(f, n), ownership_fn(c, f), calls(c, _, "identifier", _, q), boundary_runner(q), docof(f, d),
@@ -323,7 +323,7 @@ anchor_last_end(b, f, e) :- anchor_end(b, f, _), e = max t : { anchor_end(b, f, 
 eager_anchors(f, a) :- anchor_candidate(b, f, a), anchor_first_start(b, f, s), anchor_last_end(b, f, e), node(_, a, _, s, e).
 
 // ---- the clause's query: (issue, identity) per node ----
-.decl allowed(issue: symbol, key: symbol)
+.decl allowed(issue: symbol, key: symbol) staged
 allowed("LEG-021", "impl/common/l7245_versioned_backends/generic_sparse.py"). allowed("LEG-021", "l2050_transaction/transaction.py").
 allowed("LEG-021", "l7200_versioned_transactions/versioned_transactions.py").
 allowed("LEG-020", "impl/common/l7245_versioned_backends/generic_sparse.py"). allowed("LEG-020", "l2050_transaction/legacy_wrappers.py").
@@ -356,11 +356,11 @@ leg_dir_excluded("LEG-050", "impl/mariadb/fts", "impl/mariadb/fts/fts_manager.py
 leg_dir_excluded("LEG-050", "impl/postgres/fts", "impl/postgres/fts/fts_manager.py").
 leg_dir_excluded("LEG-050", "impl/sqlite/fts", "impl/sqlite/fts/fts_manager.py").
 leg_dir_excluded("LEG-060", "impl/common/l9700_sql_graph_query", "impl/common/l9700_sql_graph_query/sql_graph_query.py").
-.decl in_leg_dir(issue: symbol, dir: symbol, d: number)
+.decl in_leg_dir(issue: symbol, dir: symbol, d: doc)
 in_leg_dir(i, r, d) :- leg_dir(i, r, _, _), paths(d, r), !leg_dir_excluded(i, r, r).
 in_leg_dir(i, r, d) :- leg_dir(i, r, x, l), paths(d, p), @substr(p, 1, l) = x, !leg_dir_excluded(i, r, p).
 // The LEG-08x files: implementation code outside tests and the boundary's own modules.
-.decl leg08_scope(d: number)
+.decl leg08_scope(d: doc)
 leg08_scope(d) :- paths(d, p), @rx_matches(p, "^(?:impl/|data_layer/|l[0-9])") = 1, @rx_matches(p, "(?:^|/)tests/") = 0,
     p != "l2050_transaction/execution_boundary.py", p != "l2050_transaction/legacy_wrappers.py".
 .decl callee_in(list: symbol, name: symbol)
@@ -425,7 +425,7 @@ wrappers_module("api.l2050_transaction.legacy_wrappers"). wrappers_module("l2050
 .decl wrappers_import(i: node)
 wrappers_import(i) :- from_imports(i, _, m, _), wrappers_module(m).
 wrappers_import(i) :- from_imports(i, _, "l2050_transaction", "legacy_wrappers").
-.decl wrappers_user(d: number)
+.decl wrappers_user(d: doc)
 wrappers_user(d) :- from_imports(i, _, m, name), wrappers_module(m), name != "validate_legacy_delegates", docof(i, d).
 finding("LEG-010", id, n) :- nodes(n), kind(n, "import_from_statement"), wrappers_import(n), docof(n, d), paths(d, p), !allowed("LEG-010", p),
     !valid_boundary(d), @rx_matches(p, "(?:^|/)tests/") = 0, node_id(n, id).
