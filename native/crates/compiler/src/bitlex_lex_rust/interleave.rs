@@ -1171,3 +1171,53 @@ fn top_fns(lines: &[&str]) -> Vec<(String, usize, usize)> {
     }
     out
 }
+
+/// Each private function no product line calls a test build's (decision 0703 step 59), through the functions only
+/// such functions call: the windows only the test build's walk reads (`lex_walked`) are no product code. A `pub`
+/// function, one a macro names and `main` stay.
+pub(super) fn unread_fns_for_tests(text: &str) -> String {
+    const CFG: &str = "#[cfg(feature = \"test-hooks\")]";
+    let lines: Vec<&str> = text.split('\n').collect();
+    let product = product_lines(&lines);
+    let fns: Vec<(String, usize, usize)> = top_fns(&lines).into_iter().filter(|(n, a, _)| n != "main" && !lines[*a].starts_with("pub") && !product[*a].is_empty()).collect();
+    let word_at = |l: &str, name: &str| l.match_indices(name).any(|(p, _)| !l[..p].ends_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_') && !l[p + name.len()..].starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_'));
+    // Each line's function, of those.
+    let mut owner: Vec<Option<usize>> = vec![None; lines.len()];
+    for (i, (_, a, b)) in fns.iter().enumerate() {
+        for o in &mut owner[*a..=*b] {
+            *o = Some(i);
+        }
+    }
+    // Each function's lines that name it, outside its own.
+    let named: Vec<Vec<usize>> = fns.iter().enumerate().map(|(i, (name, _, _))| (0..lines.len()).filter(|&k| owner[k] != Some(i) && word_at(&product[k], name)).collect()).collect();
+    let mut dead: HashSet<usize> = HashSet::new();
+    loop {
+        let mut more = false;
+        for i in 0..fns.len() {
+            if dead.contains(&i) {
+                continue;
+            }
+            let called = named[i].iter().any(|&k| owner[k].is_none_or(|o| !dead.contains(&o)));
+            if !called {
+                dead.insert(i);
+                more = true;
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    if dead.is_empty() {
+        return text.to_owned();
+    }
+    // The attribute before the function's own attributes and doc, after its doc.
+    let firsts: HashSet<usize> = dead.iter().map(|&i| fns[i].1).collect();
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len() + firsts.len());
+    for (k, l) in lines.iter().enumerate() {
+        if firsts.contains(&k) {
+            out.push(CFG);
+        }
+        out.push(l);
+    }
+    out.join("\n")
+}

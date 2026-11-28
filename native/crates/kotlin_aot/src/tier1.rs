@@ -4510,6 +4510,7 @@ fn s1_past<T: Copy + Into<Option<usize>>>(src: &[u8], st: &mut Stage1Run, s1: &m
 
 /// `first_bit` of a mask of stage 1's, its blocks made as the scan comes to them (decision 0703).
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn s1_first_bit(src: &[u8], st: &mut Stage1Run, s1: &mut Stage1, k: usize, from: usize) -> Option<usize> {
     let nw = src.len().div_ceil(64);
     loop {
@@ -7354,18 +7355,21 @@ fn block(src: &[u8], q: usize) -> [u8; 64] {
 
 /// `prev(x, k)`'s word `i`: each byte's bit from `k` bytes before.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn prev<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0, i: usize, k: u32) -> u64 {
     x[i] << k | if i > 0 { x[i - 1] >> (64 - k) } else { 0 }
 }
 
 /// `next(x, k)`'s word `i`: each byte's bit from `k` bytes after.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn next<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0, i: usize, k: u32) -> u64 {
     x[i] >> k | x.get(i + 1).map_or(0, |w| w << (64 - k))
 }
 
 /// `fill(s, e)`: from each byte of `s` up to, not including, the next of `e`; one add a word,
 /// its carry the next word's.
+#[cfg(feature = "test-hooks")]
 fn fill<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized, W1: Words + core::ops::Index<usize, Output = u64> + ?Sized>(s: &W0, e: &W1) -> Vec<u64> {
     let mut cin = 0u64;
     s.iter()
@@ -7407,12 +7411,14 @@ fn any<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0) -> bo
 
 /// Whether `x` holds at byte `i`.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn bit<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0, i: usize) -> bool {
     x.get(i / 64).is_some_and(|w| w >> (i % 64) & 1 == 1)
 }
 
 /// `x`'s first bit at or after byte `from`, a word at a time.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn first_bit<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0, from: usize) -> Option<usize> {
     let mut q = from / 64;
     let mut w = x.get(q)? & (!0u64 << (from % 64));
@@ -7425,6 +7431,7 @@ fn first_bit<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0,
 
 /// The first byte at or after `from` that `x` does not hold, before `n`.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn first_clear<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0, from: usize, n: usize) -> Option<usize> {
     let mut q = from / 64;
     if from >= n {
@@ -7445,6 +7452,7 @@ fn first_clear<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W
 /// The last byte of the run of `r`'s bits after byte `s` with one bit of `d` in it at most: the second ends the
 /// run before it, as a lexer reads a number's one `.` and stops at the next.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn run_once_last<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized, W1: Words + core::ops::Index<usize, Output = u64> + ?Sized>(r: &W0, d: &W1, s: usize) -> usize {
     let l = run_last(r, s);
     match first_in(d, s + 1, l).and_then(|p| first_in(d, p + 1, l)) {
@@ -7470,11 +7478,13 @@ fn run_last<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(r: &W0, 
 
 /// Whether `x` holds anywhere in bytes `a..=b` (none where `a > b`), its words to `b`'s alone read.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn any_in<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0, a: usize, b: usize) -> bool {
     first_in(x, a, b).is_some()
 }
 
 /// The first byte in `a..=b` that `x` holds, a word at a time.
+#[cfg(feature = "test-hooks")]
 fn first_in<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0, a: usize, b: usize) -> Option<usize> {
     if a > b {
         return None;
@@ -7497,6 +7507,7 @@ fn first_in<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0, 
 }
 
 /// The last byte in `a..=b` that `x` holds, a word at a time.
+#[cfg(feature = "test-hooks")]
 fn last_in<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0, a: usize, b: usize) -> Option<usize> {
     if a > b {
         return None;
@@ -7524,11 +7535,13 @@ fn last_in<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0, a
 /// Whether `x` holds at a byte of `a..=b`, a union of terms `_terms` of the run over them (`run_terms`).
 #[inline(always)]
 #[allow(dead_code)]
+#[cfg(feature = "test-hooks")]
 fn ever_in<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0, a: usize, b: usize, _terms: u32) -> bool {
     count_in(x, a, b) >= 1
 }
 
 /// `x`'s bits in bytes `a..=b`, a word at a time.
+#[cfg(feature = "test-hooks")]
 fn count_in<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0, a: usize, b: usize) -> u32 {
     let mut n = 0;
     for q in a / 64..=b / 64 {
@@ -7546,6 +7559,7 @@ fn count_in<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(x: &W0, 
 
 /// `v`'s bits at bytes `a..=b` made `m`'s.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn put<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(v: &mut [u64], m: &W0, a: usize, b: usize) {
     let mut i = a;
     while i <= b {
@@ -7559,6 +7573,7 @@ fn put<W0: Words + core::ops::Index<usize, Output = u64> + ?Sized>(v: &mut [u64]
 
 /// `v`'s bits at bytes `a..=b` cleared.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn clear(v: &mut [u64], a: usize, b: usize) {
     let mut i = a;
     while i <= b {
@@ -7585,6 +7600,7 @@ fn set(v: &mut [u64], a: usize, b: usize) {
 /// The last byte of a run after byte `s`: from block `base`'s word `k` where the run's next byte is in the block (the
 /// lean lexer's `micro::run`), then the bytes past it, `w` each one's test (its `word_end`).
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn word_last(n: usize, base: usize, k: u64, s: usize, w: impl Fn(usize) -> bool) -> usize {
     let q = s + 1 - base;
     let mut l = s;
@@ -7659,6 +7675,7 @@ fn esc_back(p: isize, t: impl Fn(usize) -> bool) -> u64 {
 
 /// `esc_back` of a run that starts no earlier than byte `lo`.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn esc_from(p: isize, lo: isize, t: impl Fn(usize) -> bool) -> u64 {
     let mut c = 0;
     let mut q = p;
@@ -7671,6 +7688,7 @@ fn esc_from(p: isize, lo: isize, t: impl Fn(usize) -> bool) -> u64 {
 
 /// The bits of the window from `p` at byte `lo` and after.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn from_bit(p: isize, lo: isize) -> u64 {
     if lo <= p { !0 } else if lo - p >= 64 { 0 } else { !0u64 << (lo - p) }
 }
@@ -7723,6 +7741,7 @@ fn wlast_in(a: usize, b: usize, mut w: impl FnMut(isize, &mut u64) -> u64) -> Op
 
 /// `v`'s bits at bytes `a..=b` made those of the windows `w` gives (`put`'s).
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn wput(v: &mut [u64], a: usize, b: usize, mut w: impl FnMut(isize, &mut u64) -> u64) {
     let mut i = a;
     let mut esc = 0;
@@ -7754,6 +7773,7 @@ fn escaped_step(bs: u64, carry: &mut u64) -> u64 {
 /// A region's end and its tests in one window loop from its opener `a` (`fuse_read`): the first byte after `a` the end
 /// holds, and whether each test holds in `a..=` that byte. `w` gives a window's end and tests, its escapes found once.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn wfirst_any<const K: usize>(n: usize, a: usize, mut w: impl FnMut(isize, &mut u64) -> (u64, [u64; K])) -> Option<(usize, [bool; K])> {
     let mut esc = 0u64;
     let mut any = [0u64; K];
@@ -7824,6 +7844,7 @@ fn wfirst_in(n: usize, a: usize, b: usize, mut w: impl FnMut(isize, &mut u64) ->
 
 /// A mask's bits in bytes `a..=b`, its windows `w` from `a` on.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn wcount_in(n: usize, a: usize, b: usize, mut w: impl FnMut(isize, &mut u64) -> u64) -> u32 {
     let mut esc = 0u64;
     let mut c = 0;
@@ -7843,6 +7864,7 @@ fn wcount_in(n: usize, a: usize, b: usize, mut w: impl FnMut(isize, &mut u64) ->
 /// Whether each of `K` masks has a bit in bytes `a..=b`, their windows `w` from `a` on: one loop, so each window's
 /// bytes are loaded and classified once for them all (each mask its own escape carry).
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn wany_in<const K: usize>(n: usize, a: usize, b: usize, mut w: impl FnMut(isize, &mut [u64; K]) -> [u64; K]) -> [bool; K] {
     let mut esc = [0u64; K];
     let mut any = [0u64; K];
@@ -7937,6 +7959,7 @@ fn bfirst_in(n: usize, base: usize, k: u64, a: usize, b: usize, w: impl FnMut(is
 
 /// `wcount_in` from block `base`'s word `k` where `a` is in the block, then windows past it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn bcount_in(n: usize, base: usize, k: u64, a: usize, b: usize, w: impl FnMut(isize, &mut u64) -> u64) -> u32 {
     if a > b {
         return 0;
@@ -7950,6 +7973,7 @@ fn bcount_in(n: usize, base: usize, k: u64, a: usize, b: usize, w: impl FnMut(is
 
 /// `wfirst_clear` from block `base`'s word `k` where `from` is in the block, then windows past it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn bfirst_clear(n: usize, base: usize, k: u64, from: usize, to: usize, w: impl FnMut(isize, &mut u64) -> u64) -> Option<usize> {
     if from >= to {
         return None;
@@ -7982,6 +8006,7 @@ fn brun_last(n: usize, base: usize, k: u64, s: usize, w: impl FnMut(isize, &mut 
 
 /// `wrun_once_last` from block `base`'s words `kr` and `kd`, then windows past it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn brun_once_last(n: usize, base: usize, kr: u64, kd: u64, s: usize, r: impl FnMut(isize, &mut u64) -> u64, mut d: impl FnMut(isize, &mut u64) -> u64) -> usize {
     let l = brun_last(n, base, kr, s, r);
     match bfirst_in(n, base, kd, s + 1, l, &mut d).and_then(|p| bfirst_in(n, base, kd, p + 1, l, &mut d)) {
@@ -7993,6 +8018,7 @@ fn brun_once_last(n: usize, base: usize, kr: u64, kd: u64, s: usize, r: impl FnM
 /// The last byte of the run of `r` after byte `s` with one bit of `d` in it at most: the second ends the run before
 /// it, as a lexer reads a number's one `.` and stops at the next.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 fn wrun_once_last(n: usize, s: usize, r: impl FnMut(isize, &mut u64) -> u64, mut d: impl FnMut(isize, &mut u64) -> u64) -> usize {
     let l = wrun_last(n, s, r);
     match wfirst_in(n, s + 1, l, &mut d).and_then(|p| wfirst_in(n, p + 1, l, &mut d)) {
@@ -8092,6 +8118,7 @@ fn at_two_start_three(src: &[u8], n: usize, q: usize) -> bool {
 /// Whether mask `word_span` holds at byte `q`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 fn at_word_span(src: &[u8], n: usize, q: usize) -> bool {
     af_3(src, n, q)
 }
@@ -8099,6 +8126,7 @@ fn at_word_span(src: &[u8], n: usize, q: usize) -> bool {
 /// Whether a fill or an escape holds at byte `q`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 fn af_3(src: &[u8], n: usize, q: usize) -> bool {
     (fill_back((q) as isize + 1, |q: usize| ((((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q < n && matches!(src[q], 0x80..=0xff))) && (((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'_')) || (q < n && matches!(src[q], 0x80..=0xff))) || (((q < n && (src[q] == b'0')) && (q + 1 < n && matches!(src[q + 1], b'x' | b'X'))) && (q + 2 < n && matches!(src[q + 2], b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'))))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q - 1 < n && matches!(src[q - 1], 0x80..=0xff)))))), |q: usize| (q < n && !((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q < n && matches!(src[q], 0x80..=0xff))))) == 1)
 }
@@ -8106,6 +8134,7 @@ fn af_3(src: &[u8], n: usize, q: usize) -> bool {
 /// Whether a fill or an escape holds at byte `q`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 fn af_4(src: &[u8], n: usize, q: usize) -> bool {
     (fill_back((q) as isize + 1, |q: usize| (((((((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (q < n && matches!(src[q], b'0'..=b'9'))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q - 1 < n && matches!(src[q - 1], 0x80..=0xff)))))) && (q < n && !(q >= 1 && ((q - 1 < n && (src[q - 1] == b'.')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && (src[((q - 1) - 1)] == b'.')))))))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'+' | b'-')) && ((q - 1) >= 1 && (((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'e' | b'E'))) && (((q - 1) - 1) < n && !at_word_span(src, n, ((q - 1) - 1))))))))) && (q < n && !((((((((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (q < n && matches!(src[q], b'0'..=b'9'))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q - 1 < n && matches!(src[q - 1], 0x80..=0xff)))))) && (q < n && !(q >= 1 && ((q - 1 < n && (src[q - 1] == b'.')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && (src[((q - 1) - 1)] == b'.')))))))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'+' | b'-')) && ((q - 1) >= 1 && (((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'e' | b'E'))) && (((q - 1) - 1) < n && !at_word_span(src, n, ((q - 1) - 1))))))))) && (q < n && (src[q] == b'0'))) && (q + 1 < n && matches!(src[q + 1], b'x' | b'X'))) && (q + 2 < n && matches!(src[q + 2], b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'))))) && (q < n && !((((((((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (q < n && matches!(src[q], b'0'..=b'9'))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q - 1 < n && matches!(src[q - 1], 0x80..=0xff)))))) && (q < n && !(q >= 1 && ((q - 1 < n && (src[q - 1] == b'.')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && (src[((q - 1) - 1)] == b'.')))))))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'+' | b'-')) && ((q - 1) >= 1 && (((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'e' | b'E'))) && (((q - 1) - 1) < n && !at_word_span(src, n, ((q - 1) - 1))))))))) && (q < n && (src[q] == b'0'))) && (q + 1 < n && matches!(src[q + 1], b'b' | b'B'))) && (q + 2 < n && matches!(src[q + 2], b'0' | b'1'))))), |q: usize| (q < n && !(q < n && matches!(src[q], b'0'..=b'9' | b'_')))) == 1)
 }
@@ -8113,6 +8142,7 @@ fn af_4(src: &[u8], n: usize, q: usize) -> bool {
 /// Whether a fill or an escape holds at byte `q`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 fn af_5(src: &[u8], n: usize, q: usize) -> bool {
     (fill_back((q) as isize + 1, |q: usize| (q >= 1 && ((((q - 1 < n && (src[q - 1] == b'.')) && ((q - 1) >= 1 && af_4(src, n, ((q - 1) - 1)))) && (((q - 1) + 1) < n && matches!(src[((q - 1) + 1)], b'0'..=b'9'))) || ((((q - 1 < n && (src[q - 1] == b'.')) && (((q - 1) + 1) < n && matches!(src[((q - 1) + 1)], b'0'..=b'9'))) && ((q - 1) < n && !((q - 1) >= 1 && ((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], 0x80..=0xff)))))) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && (src[((q - 1) - 1)] == b'.'))))))), |q: usize| (q < n && !(q < n && matches!(src[q], b'0'..=b'9' | b'_')))) == 1)
 }
@@ -8122,6 +8152,7 @@ fn af_5(src: &[u8], n: usize, q: usize) -> bool {
 /// Whether mask `pre_at` holds at byte `q`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 fn at_pre_at(src: &[u8], n: usize, q: usize) -> bool {
     (((q < n && (src[q] == b'$')) && (q + 1 < n && (src[q + 1] == b'"'))) || (((q < n && (src[q] == b'$')) && (q + 1 < n && (src[q + 1] == b'$'))) && (q + 2 < n && (src[q + 2] == b'"'))))
 }
@@ -8999,6 +9030,7 @@ unsafe fn l_t115(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u6
 
 /// Class `sign`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_sign(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x2b) | s::eq_mask(v, 0x2d);
@@ -9007,6 +9039,7 @@ unsafe fn cls_sign(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `e_letter`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_e_letter(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x65) | s::eq_mask(v, 0x45);
@@ -9015,6 +9048,7 @@ unsafe fn cls_e_letter(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `zero`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_zero(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x30);
@@ -9023,6 +9057,7 @@ unsafe fn cls_zero(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `x_letter`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_x_letter(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x78) | s::eq_mask(v, 0x58);
@@ -9040,6 +9075,7 @@ unsafe fn cls_hex_digit(src: &[u8], n: usize, p: isize) -> u64 {
 /// A fill's or an escape's bits in the 64 bytes from `p`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 unsafe fn wf_4(src: &[u8], n: usize, p: isize) -> u64 {
     { let (fs, fe) = (({ let a = (unsafe { cls_word(src, n, p) } | unsafe { cls_high(src, n, p) }); if a == 0 { 0 } else { a & ((unsafe { cls_alpha(src, n, p) } | unsafe { cls_high(src, n, p) }) | ((unsafe { cls_zero(src, n, p) } & (unsafe { cls_x_letter(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x78 | 0x58)) << 63)) & (unsafe { cls_hex_digit(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39 | 0x61..=0x66 | 0x41..=0x46)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x30..=0x39 | 0x61..=0x66 | 0x41..=0x46)) << 63))) } } & (!((unsafe { cls_word(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f))) | (unsafe { cls_high(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x80..=0xff)))) & valid(n, p))), (!(unsafe { cls_word(src, n, p) } | unsafe { cls_high(src, n, p) }) & valid(n, p))); let c = fill_back(p, |q: usize| ((((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q < n && matches!(src[q], 0x80..=0xff))) && (((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'_')) || (q < n && matches!(src[q], 0x80..=0xff))) || (((q < n && (src[q] == b'0')) && (q + 1 < n && matches!(src[q + 1], b'x' | b'X'))) && (q + 2 < n && matches!(src[q + 2], b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'))))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q - 1 < n && matches!(src[q - 1], 0x80..=0xff)))))), |q: usize| (q < n && !((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q < n && matches!(src[q], 0x80..=0xff))))); let b = !fe | fs; let into = fs.wrapping_add(b).wrapping_add(c) ^ fs ^ b; (fs | (!fe & into)) & valid(n, p) }
 }
@@ -9047,12 +9083,14 @@ unsafe fn wf_4(src: &[u8], n: usize, p: isize) -> u64 {
 /// Mask `word_span`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 unsafe fn d_word_span(src: &[u8], n: usize, p: isize) -> u64 {
     unsafe { wf_4(src, n, p) }
 }
 
 /// Class `b_letter`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_b_letter(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x62) | s::eq_mask(v, 0x42);
@@ -9061,6 +9099,7 @@ unsafe fn cls_b_letter(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `bin_digit`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_bin_digit(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x30) | s::eq_mask(v, 0x31);
@@ -9078,6 +9117,7 @@ unsafe fn cls_decd(src: &[u8], n: usize, p: isize) -> u64 {
 /// A fill's or an escape's bits in the 64 bytes from `p`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 unsafe fn wf_5(src: &[u8], n: usize, p: isize) -> u64 {
     { let (fs, fe) = ({ let a = { let a = { let a = (((unsafe { cls_word(src, n, p) } & unsafe { cls_digit(src, n, p) }) & (!((unsafe { cls_word(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f))) | (unsafe { cls_high(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x80..=0xff)))) & valid(n, p))) & (!((unsafe { cls_dot(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2e))) & (!(unsafe { cls_dot(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x2e)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2e)) << 1) & valid(n, (p - 1)))) & valid(n, p))); if a == 0 { 0 } else { a & (!{ let a = (unsafe { cls_sign(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2b | 0x2d))); if a == 0 { 0 } else { a & { let a = ((unsafe { cls_word(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f)) << 1) & (unsafe { cls_e_letter(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x65 | 0x45)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x65 | 0x45)) << 1)); if a == 0 { 0 } else { a & (!unsafe { d_word_span(src, n, (p - 2)) } & valid(n, (p - 2))) } } } } & valid(n, p)) } }; if a == 0 { 0 } else { a & (!((({ let a = (((unsafe { cls_word(src, n, p) } & unsafe { cls_digit(src, n, p) }) & (!((unsafe { cls_word(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f))) | (unsafe { cls_high(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x80..=0xff)))) & valid(n, p))) & (!((unsafe { cls_dot(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2e))) & (!(unsafe { cls_dot(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x2e)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2e)) << 1) & valid(n, (p - 1)))) & valid(n, p))); if a == 0 { 0 } else { a & (!{ let a = (unsafe { cls_sign(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2b | 0x2d))); if a == 0 { 0 } else { a & { let a = ((unsafe { cls_word(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f)) << 1) & (unsafe { cls_e_letter(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x65 | 0x45)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x65 | 0x45)) << 1)); if a == 0 { 0 } else { a & (!unsafe { d_word_span(src, n, (p - 2)) } & valid(n, (p - 2))) } } } } & valid(n, p)) } } & unsafe { cls_zero(src, n, p) }) & (unsafe { cls_x_letter(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x78 | 0x58)) << 63)) & (unsafe { cls_hex_digit(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39 | 0x61..=0x66 | 0x41..=0x46)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x30..=0x39 | 0x61..=0x66 | 0x41..=0x46)) << 63)) & valid(n, p)) } }; if a == 0 { 0 } else { a & (!((({ let a = (((unsafe { cls_word(src, n, p) } & unsafe { cls_digit(src, n, p) }) & (!((unsafe { cls_word(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f))) | (unsafe { cls_high(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x80..=0xff)))) & valid(n, p))) & (!((unsafe { cls_dot(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2e))) & (!(unsafe { cls_dot(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x2e)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2e)) << 1) & valid(n, (p - 1)))) & valid(n, p))); if a == 0 { 0 } else { a & (!{ let a = (unsafe { cls_sign(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2b | 0x2d))); if a == 0 { 0 } else { a & { let a = ((unsafe { cls_word(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f)) << 1) & (unsafe { cls_e_letter(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x65 | 0x45)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x65 | 0x45)) << 1)); if a == 0 { 0 } else { a & (!unsafe { d_word_span(src, n, (p - 2)) } & valid(n, (p - 2))) } } } } & valid(n, p)) } } & unsafe { cls_zero(src, n, p) }) & (unsafe { cls_b_letter(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x62 | 0x42)) << 63)) & (unsafe { cls_bin_digit(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30 | 0x31)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x30 | 0x31)) << 63)) & valid(n, p)) } }, (!unsafe { cls_decd(src, n, p) } & valid(n, p))); let c = fill_back(p, |q: usize| (((((((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (q < n && matches!(src[q], b'0'..=b'9'))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q - 1 < n && matches!(src[q - 1], 0x80..=0xff)))))) && (q < n && !(q >= 1 && ((q - 1 < n && (src[q - 1] == b'.')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && (src[((q - 1) - 1)] == b'.')))))))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'+' | b'-')) && ((q - 1) >= 1 && (((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'e' | b'E'))) && (((q - 1) - 1) < n && !at_word_span(src, n, ((q - 1) - 1))))))))) && (q < n && !((((((((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (q < n && matches!(src[q], b'0'..=b'9'))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q - 1 < n && matches!(src[q - 1], 0x80..=0xff)))))) && (q < n && !(q >= 1 && ((q - 1 < n && (src[q - 1] == b'.')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && (src[((q - 1) - 1)] == b'.')))))))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'+' | b'-')) && ((q - 1) >= 1 && (((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'e' | b'E'))) && (((q - 1) - 1) < n && !at_word_span(src, n, ((q - 1) - 1))))))))) && (q < n && (src[q] == b'0'))) && (q + 1 < n && matches!(src[q + 1], b'x' | b'X'))) && (q + 2 < n && matches!(src[q + 2], b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'))))) && (q < n && !((((((((q < n && matches!(src[q], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (q < n && matches!(src[q], b'0'..=b'9'))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (q - 1 < n && matches!(src[q - 1], 0x80..=0xff)))))) && (q < n && !(q >= 1 && ((q - 1 < n && (src[q - 1] == b'.')) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && (src[((q - 1) - 1)] == b'.')))))))) && (q < n && !(q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'+' | b'-')) && ((q - 1) >= 1 && (((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) && (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'e' | b'E'))) && (((q - 1) - 1) < n && !at_word_span(src, n, ((q - 1) - 1))))))))) && (q < n && (src[q] == b'0'))) && (q + 1 < n && matches!(src[q + 1], b'b' | b'B'))) && (q + 2 < n && matches!(src[q + 2], b'0' | b'1'))))), |q: usize| (q < n && !(q < n && matches!(src[q], b'0'..=b'9' | b'_')))); let b = !fe | fs; let into = fs.wrapping_add(b).wrapping_add(c) ^ fs ^ b; (fs | (!fe & into)) & valid(n, p) }
 }
@@ -9085,6 +9125,7 @@ unsafe fn wf_5(src: &[u8], n: usize, p: isize) -> u64 {
 /// A fill's or an escape's bits in the 64 bytes from `p`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 unsafe fn wf_6(src: &[u8], n: usize, p: isize) -> u64 {
     { let (fs, fe) = ((({ let a = (unsafe { cls_dot(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2e))); if a == 0 { 0 } else { a & unsafe { wf_5(src, n, (p - 2)) } } } & unsafe { cls_digit(src, n, p) }) | ((((unsafe { cls_dot(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2e))) & unsafe { cls_digit(src, n, p) }) & (!((unsafe { cls_word(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f)) << 1) | (unsafe { cls_high(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x80..=0xff)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x80..=0xff)) << 1)) & valid(n, (p - 1)))) & (!(unsafe { cls_dot(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x2e)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2e)) << 1) & valid(n, (p - 1))))), (!unsafe { cls_decd(src, n, p) } & valid(n, p))); let c = fill_back(p, |q: usize| (q >= 1 && ((((q - 1 < n && (src[q - 1] == b'.')) && ((q - 1) >= 1 && af_4(src, n, ((q - 1) - 1)))) && (((q - 1) + 1) < n && matches!(src[((q - 1) + 1)], b'0'..=b'9'))) || ((((q - 1 < n && (src[q - 1] == b'.')) && (((q - 1) + 1) < n && matches!(src[((q - 1) + 1)], b'0'..=b'9'))) && ((q - 1) < n && !((q - 1) >= 1 && ((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')) || (((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], 0x80..=0xff)))))) && ((q - 1) < n && !((q - 1) >= 1 && (((q - 1) - 1) < n && (src[((q - 1) - 1)] == b'.'))))))), |q: usize| (q < n && !(q < n && matches!(src[q], b'0'..=b'9' | b'_')))); let b = !fe | fs; let into = fs.wrapping_add(b).wrapping_add(c) ^ fs ^ b; (fs | (!fe & into)) & valid(n, p) }
 }
@@ -9092,12 +9133,14 @@ unsafe fn wf_6(src: &[u8], n: usize, p: isize) -> u64 {
 /// A fill's or an escape's bits in the 64 bytes from `p`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 unsafe fn wf_7(src: &[u8], n: usize, p: isize) -> u64 {
     { let (fs, fe) = ((({ let a = { let a = (unsafe { cls_e_letter(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x65 | 0x45))); if a == 0 { 0 } else { a & (unsafe { wf_5(src, n, (p - 2)) } | unsafe { wf_6(src, n, (p - 2)) }) } }; if a == 0 { 0 } else { a & (unsafe { cls_digit(src, n, p) } | (unsafe { cls_sign(src, n, p) } & (unsafe { cls_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 63))) } } & unsafe { cls_digit(src, n, p) }) | { let a = (unsafe { cls_sign(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2b | 0x2d))); if a == 0 { 0 } else { a & { let a = { let a = (unsafe { cls_e_letter(src, n, p) } << 2 | u64::from(p >= 2 && matches!(unsafe { *src.get_unchecked((p - 2) as usize) }, 0x65 | 0x45)) | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x65 | 0x45)) << 1); if a == 0 { 0 } else { a & (unsafe { wf_5(src, n, (p - 3)) } | unsafe { wf_6(src, n, (p - 3)) }) } }; if a == 0 { 0 } else { a & ((unsafe { cls_digit(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x30..=0x39))) | ((unsafe { cls_sign(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2b | 0x2d))) & unsafe { cls_digit(src, n, p) })) } } } }), (!unsafe { cls_decd(src, n, p) } & valid(n, p))); let c = fill_back(p, |q: usize| (((q >= 1 && (((q - 1 < n && matches!(src[q - 1], b'e' | b'E')) && ((q - 1) >= 1 && (af_4(src, n, ((q - 1) - 1)) || af_5(src, n, ((q - 1) - 1))))) && ((((q - 1) + 1) < n && matches!(src[((q - 1) + 1)], b'0'..=b'9')) || ((((q - 1) + 1) < n && matches!(src[((q - 1) + 1)], b'+' | b'-')) && (((q - 1) + 2) < n && matches!(src[((q - 1) + 2)], b'0'..=b'9')))))) && (q < n && matches!(src[q], b'0'..=b'9'))) || (q >= 1 && ((q - 1 < n && matches!(src[q - 1], b'+' | b'-')) && ((q - 1) >= 1 && (((((q - 1) - 1) < n && matches!(src[((q - 1) - 1)], b'e' | b'E')) && (((q - 1) - 1) >= 1 && (af_4(src, n, (((q - 1) - 1) - 1)) || af_5(src, n, (((q - 1) - 1) - 1))))) && (((((q - 1) - 1) + 1) < n && matches!(src[(((q - 1) - 1) + 1)], b'0'..=b'9')) || (((((q - 1) - 1) + 1) < n && matches!(src[(((q - 1) - 1) + 1)], b'+' | b'-')) && ((((q - 1) - 1) + 2) < n && matches!(src[(((q - 1) - 1) + 2)], b'0'..=b'9'))))))))), |q: usize| (q < n && !(q < n && matches!(src[q], b'0'..=b'9' | b'_')))); let b = !fe | fs; let into = fs.wrapping_add(b).wrapping_add(c) ^ fs ^ b; (fs | (!fe & into)) & valid(n, p) }
 }
 
 /// Class `f_letter`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_f_letter(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x66) | s::eq_mask(v, 0x46);
@@ -9108,6 +9151,7 @@ unsafe fn cls_f_letter(src: &[u8], n: usize, p: isize) -> u64 {
 /// `t119`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
 #[inline(always)]
 #[allow(unused_variables)]
+#[cfg(feature = "test-hooks")]
 unsafe fn l_t119(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
     ({ let a = { let a = ((((((({ let a = live; if a == 0 { 0 } else { a & unsafe { wf_5(src, n, p) } } } | ({ let a = (live & unsafe { cls_dot(src, n, p) }); if a == 0 { 0 } else { a & unsafe { wf_5(src, n, (p - 1)) } } } & (unsafe { cls_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 63))) | ((((live & unsafe { cls_dot(src, n, p) }) & (unsafe { cls_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 63)) & (!((unsafe { cls_word(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f))) | (unsafe { cls_high(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x80..=0xff)))) & valid(n, p))) & (!(unsafe { cls_dot(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2e))) & valid(n, p)))) | { let a = live; if a == 0 { 0 } else { a & unsafe { wf_6(src, n, p) } } }) | { let a = { let a = (live & unsafe { cls_e_letter(src, n, p) }); if a == 0 { 0 } else { a & (unsafe { wf_5(src, n, (p - 1)) } | unsafe { wf_6(src, n, (p - 1)) }) } }; if a == 0 { 0 } else { a & ((unsafe { cls_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 63) | ((unsafe { cls_sign(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2b | 0x2d)) << 63) & (unsafe { cls_digit(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x30..=0x39)) << 63))) } }) | { let a = (live & unsafe { cls_sign(src, n, p) }); if a == 0 { 0 } else { a & { let a = { let a = (unsafe { cls_e_letter(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x65 | 0x45))); if a == 0 { 0 } else { a & (unsafe { wf_5(src, n, (p - 2)) } | unsafe { wf_6(src, n, (p - 2)) }) } }; if a == 0 { 0 } else { a & (unsafe { cls_digit(src, n, p) } | (unsafe { cls_sign(src, n, p) } & (unsafe { cls_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 63))) } } } }) | { let a = live; if a == 0 { 0 } else { a & unsafe { wf_7(src, n, p) } } }) | { let a = (live & unsafe { cls_f_letter(src, n, p) }); if a == 0 { 0 } else { a & ((unsafe { wf_5(src, n, (p - 1)) } | unsafe { wf_6(src, n, (p - 1)) }) | unsafe { wf_7(src, n, (p - 1)) }) } }); if a == 0 { 0 } else { a & (!(((((((unsafe { wf_5(src, n, (p + 1)) } | ({ let a = (unsafe { cls_dot(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2e)) << 63); if a == 0 { 0 } else { a & unsafe { wf_5(src, n, p) } } } & (unsafe { cls_digit(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x30..=0x39)) << 63))) | ((((unsafe { cls_dot(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2e)) << 63) & (unsafe { cls_digit(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x30..=0x39)) << 63)) & (!(unsafe { cls_word(src, n, p) } | unsafe { cls_high(src, n, p) }) & valid(n, (p + 1)))) & (!unsafe { cls_dot(src, n, p) } & valid(n, (p + 1))))) | unsafe { wf_6(src, n, (p + 1)) }) | { let a = { let a = (unsafe { cls_e_letter(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x65 | 0x45)) << 63); if a == 0 { 0 } else { a & (unsafe { wf_5(src, n, p) } | unsafe { wf_6(src, n, p) }) } }; if a == 0 { 0 } else { a & ((unsafe { cls_digit(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x30..=0x39)) << 63) | ((unsafe { cls_sign(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2b | 0x2d)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x2b | 0x2d)) << 63) & (unsafe { cls_digit(src, n, p) } >> 3 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 61 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x30..=0x39)) << 62 | u64::from(p + 66 < n as isize && matches!(unsafe { *src.get_unchecked((p + 66) as usize) }, 0x30..=0x39)) << 63))) } }) | { let a = (unsafe { cls_sign(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2b | 0x2d)) << 63); if a == 0 { 0 } else { a & { let a = { let a = unsafe { cls_e_letter(src, n, p) }; if a == 0 { 0 } else { a & (unsafe { wf_5(src, n, (p - 1)) } | unsafe { wf_6(src, n, (p - 1)) }) } }; if a == 0 { 0 } else { a & ((unsafe { cls_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 63) | ((unsafe { cls_sign(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2b | 0x2d)) << 63) & (unsafe { cls_digit(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x30..=0x39)) << 63))) } } } }) | unsafe { wf_7(src, n, (p + 1)) }) | { let a = (unsafe { cls_f_letter(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x66 | 0x46)) << 63); if a == 0 { 0 } else { a & ((unsafe { wf_5(src, n, p) } | unsafe { wf_6(src, n, p) }) | unsafe { wf_7(src, n, p) }) } }) & valid(n, p)) } }; if a == 0 { 0 } else { a & (!unsafe { wf_5(src, n, p) } & valid(n, p)) } } & ((unsafe { cls_word(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f)) << 63) | (unsafe { cls_high(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x80..=0xff)) << 63)))
 }
@@ -9118,6 +9162,7 @@ unsafe fn l_t119(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u6
 
 /// Class `punct`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_punct(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x2e) | s::eq_mask(v, 0x2a) | s::eq_mask(v, 0x2f) | s::eq_mask(v, 0x3b) | s::eq_mask(v, 0x2c) | s::eq_mask(v, 0x3a) | s::eq_mask(v, 0x28) | s::eq_mask(v, 0x29) | s::eq_mask(v, 0x7b) | s::eq_mask(v, 0x7d) | s::eq_mask(v, 0x5b) | s::eq_mask(v, 0x5d) | s::eq_mask(v, 0x3c) | s::eq_mask(v, 0x3e) | s::eq_mask(v, 0x3d) | s::eq_mask(v, 0x2b) | s::eq_mask(v, 0x2d) | s::eq_mask(v, 0x21) | s::eq_mask(v, 0x3f) | s::eq_mask(v, 0x26) | s::eq_mask(v, 0x7c) | s::eq_mask(v, 0x25) | s::eq_mask(v, 0x5e) | s::eq_mask(v, 0x7e) | s::eq_mask(v, 0x40) | s::eq_mask(v, 0x23) | s::eq_mask(v, 0x24) | s::eq_mask(v, 0x5c);
@@ -9126,6 +9171,7 @@ unsafe fn cls_punct(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_2d`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_2d(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x2d);
@@ -9134,6 +9180,7 @@ unsafe fn cls_pair_byte_2d(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_3e`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_3e(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x3e);
@@ -9142,6 +9189,7 @@ unsafe fn cls_pair_byte_3e(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_3d`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_3d(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x3d);
@@ -9150,6 +9198,7 @@ unsafe fn cls_pair_byte_3d(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_21`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_21(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x21);
@@ -9158,6 +9207,7 @@ unsafe fn cls_pair_byte_21(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_3c`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_3c(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x3c);
@@ -9166,6 +9216,7 @@ unsafe fn cls_pair_byte_3c(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_26`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_26(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x26);
@@ -9174,6 +9225,7 @@ unsafe fn cls_pair_byte_26(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_7c`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_7c(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x7c);
@@ -9182,6 +9234,7 @@ unsafe fn cls_pair_byte_7c(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_2b`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_2b(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x2b);
@@ -9190,6 +9243,7 @@ unsafe fn cls_pair_byte_2b(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_2a`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_2a(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x2a);
@@ -9198,6 +9252,7 @@ unsafe fn cls_pair_byte_2a(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_2f`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_2f(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x2f);
@@ -9206,6 +9261,7 @@ unsafe fn cls_pair_byte_2f(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_25`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_25(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x25);
@@ -9214,6 +9270,7 @@ unsafe fn cls_pair_byte_25(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_3a`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_3a(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x3a);
@@ -9222,6 +9279,7 @@ unsafe fn cls_pair_byte_3a(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_3f`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_3f(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x3f);
@@ -9230,6 +9288,7 @@ unsafe fn cls_pair_byte_3f(src: &[u8], n: usize, p: isize) -> u64 {
 
 /// Class `pair_byte_2e`'s bits in the 64 bytes from `p`: none past the file or before it.
 #[inline(always)]
+#[cfg(feature = "test-hooks")]
 unsafe fn cls_pair_byte_2e(src: &[u8], n: usize, p: isize) -> u64 {
     let Some((v, q)) = (unsafe { window(src, n, p) }) else { return 0 };
     let b = s::eq_mask(v, 0x2e);
@@ -9239,6 +9298,7 @@ unsafe fn cls_pair_byte_2e(src: &[u8], n: usize, p: isize) -> u64 {
 /// A fill's or an escape's bits in the 64 bytes from `p`, from the bytes.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 unsafe fn wf_11(src: &[u8], n: usize, p: isize) -> u64 {
     { let mut c = esc_back(p, |q: usize| ((((((((((((((((((q < n && (src[q] == b'-')) && (q + 1 < n && (src[q + 1] == b'>'))) || ((q < n && (src[q] == b'=')) && (q + 1 < n && (src[q + 1] == b'=')))) || ((q < n && (src[q] == b'!')) && (q + 1 < n && (src[q + 1] == b'=')))) || ((q < n && (src[q] == b'<')) && (q + 1 < n && (src[q + 1] == b'=')))) || ((q < n && (src[q] == b'&')) && (q + 1 < n && (src[q + 1] == b'&')))) || ((q < n && (src[q] == b'|')) && (q + 1 < n && (src[q + 1] == b'|')))) || ((q < n && (src[q] == b'+')) && (q + 1 < n && (src[q + 1] == b'+')))) || ((q < n && (src[q] == b'-')) && (q + 1 < n && (src[q + 1] == b'-')))) || ((q < n && (src[q] == b'+')) && (q + 1 < n && (src[q + 1] == b'=')))) || ((q < n && (src[q] == b'-')) && (q + 1 < n && (src[q + 1] == b'=')))) || ((q < n && (src[q] == b'*')) && (q + 1 < n && (src[q + 1] == b'=')))) || ((q < n && (src[q] == b'/')) && (q + 1 < n && (src[q + 1] == b'=')))) || ((q < n && (src[q] == b'%')) && (q + 1 < n && (src[q + 1] == b'=')))) || ((q < n && (src[q] == b':')) && (q + 1 < n && (src[q + 1] == b':')))) || ((q < n && (src[q] == b'?')) && (q + 1 < n && (src[q + 1] == b':')))) || ((q < n && (src[q] == b'.')) && (q + 1 < n && (src[q + 1] == b'.')))) || ((q < n && (src[q] == b'!')) && (q + 1 < n && (src[q + 1] == b'!'))))); escaped_step((((((((((((((((((unsafe { cls_pair_byte_2d(src, n, p) } & (unsafe { cls_pair_byte_3e(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3e)) << 63)) | (unsafe { cls_pair_byte_3d(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_21(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_3c(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_26(src, n, p) } & (unsafe { cls_pair_byte_26(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x26)) << 63))) | (unsafe { cls_pair_byte_7c(src, n, p) } & (unsafe { cls_pair_byte_7c(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x7c)) << 63))) | (unsafe { cls_pair_byte_2b(src, n, p) } & (unsafe { cls_pair_byte_2b(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2b)) << 63))) | (unsafe { cls_pair_byte_2d(src, n, p) } & (unsafe { cls_pair_byte_2d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2d)) << 63))) | (unsafe { cls_pair_byte_2b(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_2d(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_2a(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_2f(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_25(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_3a(src, n, p) } & (unsafe { cls_pair_byte_3a(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3a)) << 63))) | (unsafe { cls_pair_byte_3f(src, n, p) } & (unsafe { cls_pair_byte_3a(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3a)) << 63))) | (unsafe { cls_pair_byte_2e(src, n, p) } & (unsafe { cls_pair_byte_2e(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2e)) << 63))) | (unsafe { cls_pair_byte_21(src, n, p) } & (unsafe { cls_pair_byte_21(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x21)) << 63))), &mut c) }
 }
@@ -9246,6 +9306,7 @@ unsafe fn wf_11(src: &[u8], n: usize, p: isize) -> u64 {
 /// Mask `two_start`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 unsafe fn d_two_start(src: &[u8], n: usize, p: isize) -> u64 {
     { let a = (((((((((((((((((unsafe { cls_pair_byte_2d(src, n, p) } & (unsafe { cls_pair_byte_3e(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3e)) << 63)) | (unsafe { cls_pair_byte_3d(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_21(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_3c(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_26(src, n, p) } & (unsafe { cls_pair_byte_26(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x26)) << 63))) | (unsafe { cls_pair_byte_7c(src, n, p) } & (unsafe { cls_pair_byte_7c(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x7c)) << 63))) | (unsafe { cls_pair_byte_2b(src, n, p) } & (unsafe { cls_pair_byte_2b(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2b)) << 63))) | (unsafe { cls_pair_byte_2d(src, n, p) } & (unsafe { cls_pair_byte_2d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2d)) << 63))) | (unsafe { cls_pair_byte_2b(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_2d(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_2a(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_2f(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_25(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_3a(src, n, p) } & (unsafe { cls_pair_byte_3a(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3a)) << 63))) | (unsafe { cls_pair_byte_3f(src, n, p) } & (unsafe { cls_pair_byte_3a(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3a)) << 63))) | (unsafe { cls_pair_byte_2e(src, n, p) } & (unsafe { cls_pair_byte_2e(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2e)) << 63))) | (unsafe { cls_pair_byte_21(src, n, p) } & (unsafe { cls_pair_byte_21(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x21)) << 63))); if a == 0 { 0 } else { a & (!unsafe { wf_11(src, n, p) } & valid(n, p)) } }
 }
@@ -9253,6 +9314,7 @@ unsafe fn d_two_start(src: &[u8], n: usize, p: isize) -> u64 {
 /// Mask `two_start_three`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 unsafe fn d_two_start_three(src: &[u8], n: usize, p: isize) -> u64 {
     { let a = ((((unsafe { cls_pair_byte_3d(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63)) & (unsafe { cls_pair_byte_3d(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3d)) << 63)) | ((unsafe { cls_pair_byte_21(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63)) & (unsafe { cls_pair_byte_3d(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3d)) << 63))) | ((unsafe { cls_pair_byte_2e(src, n, p) } & (unsafe { cls_pair_byte_2e(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2e)) << 63)) & (unsafe { cls_pair_byte_3c(src, n, p) } >> 2 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3c)) << 62 | u64::from(p + 65 < n as isize && matches!(unsafe { *src.get_unchecked((p + 65) as usize) }, 0x3c)) << 63))); if a == 0 { 0 } else { a & unsafe { d_two_start(src, n, p) } } }
 }
@@ -9260,6 +9322,7 @@ unsafe fn d_two_start_three(src: &[u8], n: usize, p: isize) -> u64 {
 /// Mask `two_start_two`'s bits in the 64 bytes from `p`, from the bytes: none past the file or before it.
 #[inline]
 #[allow(unused_variables, dead_code)]
+#[cfg(feature = "test-hooks")]
 unsafe fn d_two_start_two(src: &[u8], n: usize, p: isize) -> u64 {
     (((((((((((((((((unsafe { cls_pair_byte_2d(src, n, p) } & (unsafe { cls_pair_byte_3e(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3e)) << 63)) | (unsafe { cls_pair_byte_3d(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_21(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_3c(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_26(src, n, p) } & (unsafe { cls_pair_byte_26(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x26)) << 63))) | (unsafe { cls_pair_byte_7c(src, n, p) } & (unsafe { cls_pair_byte_7c(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x7c)) << 63))) | (unsafe { cls_pair_byte_2b(src, n, p) } & (unsafe { cls_pair_byte_2b(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2b)) << 63))) | (unsafe { cls_pair_byte_2d(src, n, p) } & (unsafe { cls_pair_byte_2d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2d)) << 63))) | (unsafe { cls_pair_byte_2b(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_2d(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_2a(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_2f(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_25(src, n, p) } & (unsafe { cls_pair_byte_3d(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3d)) << 63))) | (unsafe { cls_pair_byte_3a(src, n, p) } & (unsafe { cls_pair_byte_3a(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3a)) << 63))) | (unsafe { cls_pair_byte_3f(src, n, p) } & (unsafe { cls_pair_byte_3a(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x3a)) << 63))) | (unsafe { cls_pair_byte_2e(src, n, p) } & (unsafe { cls_pair_byte_2e(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x2e)) << 63))) | (unsafe { cls_pair_byte_21(src, n, p) } & (unsafe { cls_pair_byte_21(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x21)) << 63)))
 }
@@ -9268,6 +9331,7 @@ unsafe fn d_two_start_two(src: &[u8], n: usize, p: isize) -> u64 {
 /// `t125`'s bits in the 64 bytes from `p` that `live` holds, from the bytes.
 #[inline(always)]
 #[allow(unused_variables)]
+#[cfg(feature = "test-hooks")]
 unsafe fn l_t125(src: &[u8], n: usize, p: isize, esc: &mut u64, live: u64) -> u64 {
     { let a = { let a = { let a = { let a = (live & unsafe { cls_punct(src, n, p) }); if a == 0 { 0 } else { a & (!(unsafe { d_two_start(src, n, (p - 1)) } | unsafe { d_two_start_three(src, n, (p - 2)) }) & valid(n, p)) } }; if a == 0 { 0 } else { a & (!(({ let a = unsafe { cls_dot(src, n, p) }; if a == 0 { 0 } else { a & unsafe { wf_5(src, n, (p - 1)) } } } & (unsafe { cls_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 63)) | (((unsafe { cls_dot(src, n, p) } & (unsafe { cls_digit(src, n, p) } >> 1 | u64::from(p + 64 < n as isize && matches!(unsafe { *src.get_unchecked((p + 64) as usize) }, 0x30..=0x39)) << 63)) & (!((unsafe { cls_word(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x61..=0x7a | 0x41..=0x5a | 0x30..=0x39 | 0x5f))) | (unsafe { cls_high(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x80..=0xff)))) & valid(n, p))) & (!(unsafe { cls_dot(src, n, p) } << 1 | u64::from(p >= 1 && matches!(unsafe { *src.get_unchecked((p - 1) as usize) }, 0x2e))) & valid(n, p)))) & valid(n, p)) } }; if a == 0 { 0 } else { a & unsafe { d_two_start_three(src, n, p) } } }; if a == 0 { 0 } else { a & unsafe { d_two_start_two(src, n, (p + 2)) } } }
 }

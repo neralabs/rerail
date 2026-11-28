@@ -663,6 +663,12 @@ them.
    lexer's `word_end` reads `word`): 1.6 KB, against 66.7 KB. Product code: 360.5 KB, against 421.7 at step 57. Both
    builds compile (the bless's test build, and a check of `rerail-kotlin-aot` without `test-hooks`).
 
+59. **A function no product code calls is a test build's**: `interleave::unread_fns_for_tests` marks each private
+   function no product line names (outside test builds' statements and comments) a test build's, to a fixed point
+   through the functions only such functions call. `pub` functions, those a macro names and `main` stay. The windows
+   only the walked loop (`lex_walked`) and the test build's checks read are no product code now: 303.5 KB, against
+   360.5 at step 58. Both builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
