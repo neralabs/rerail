@@ -960,6 +960,16 @@ them.
    whole form). Kotlin's tier 2: 230.7 KB (231.7); Python's 122.4 (123.2); rr's 66.9 (67.2). The kotlin-parser
    library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
 
+81. **Python's and rr's serial lexers are their token loop from the middle run from the first byte, as the lean
+   lexers have one loop** ("um python and rr have lean parsers too...": each grammar's tiers against its own lean
+   parser, `python_lean`'s `lex.rs` and `parse.rs`, `rr_syntax`'s `lean.rs`). Kotlin's `lex_on` was already
+   `lex_range` from byte 0 (`one_loop`); Python's and rr's wrote the loop twice. Python's `lex_on(src, n)`, the
+   form that reads its blocks' bytes, is now `lex_range` from byte 0 as Kotlin's, its old loop a test build's
+   `lex_walked` checked against it. rr's `lex_on` calls `lex_range` (`lex_block` a block at a time) from block 0
+   (`lean_one_loop`). Python's tier 1: 120.5 KB (157.7; lean `lex.rs` 28.4); rr's: 44.5 (51.9; `lean.rs`'s lexer
+   14.3); Kotlin's as it was. The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62);
+   the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

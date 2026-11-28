@@ -10394,6 +10394,9 @@ fn template_at(src: &[u8], n: usize, c: usize, two: bool) -> bool {{
             && let Some(t) = chunked::chunked_lean(&out, enters, opens)
         {
             out.push_str(&t);
+            // The serial lexer the token loop from the middle (`lex_range`) run from the first block, as the lean lexer
+            // has one loop.
+            out = chunked::lean_one_loop(&out).unwrap_or(out);
         }
         // The lean lexer's micro-lexers, where a read is one (decision 0655 step 7).
         if out.lines().any(|l| !l.trim_start().starts_with("//") && l.contains("micro::"))
