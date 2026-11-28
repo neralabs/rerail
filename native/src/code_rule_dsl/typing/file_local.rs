@@ -1283,7 +1283,13 @@ fn carry_equal(from: crate::code_rule_dsl::logic::program_image::TermRef<'_>, to
 /// hands on a node's line (`pos(n, l) :- line(n, l)`) carries it into the cross part as the position itself does.
 fn position_columns(v: &crate::code_rule_dsl::logic::program_image::Version) -> Columns {
     let mut columns = Columns::new();
-    while v.rules().fold(false, |changed, r| head_positions(v, r, &mut columns) || changed) {}
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for r in v.rules() {
+            changed |= head_positions(v, r, &mut columns);
+        }
+    }
     columns
 }
 
@@ -1404,7 +1410,7 @@ fn place_only<'v>(v: &'v crate::code_rule_dsl::logic::program_image::Version, fi
     let readers = position_readers(v, columns);
     let mut only: std::collections::BTreeSet<&str> = v.rules().map(|r| v.rel_name(r.head().rel())).collect();
     loop {
-        let fails = |rel: &&str| readers.get(rel).is_none_or(|rs| rs.iter().any(|&(h, carried)| !findings.contains(h) && !(carried && only.contains(h))));
+        let fails = |rel: &&str| readers.get(rel).is_none_or(|rs| rs.iter().any(|&(h, carried)| !(findings.contains(h) || (carried && only.contains(h)))));
         let failing: Vec<&str> = only.iter().copied().filter(fails).collect();
         if failing.is_empty() {
             return only;
