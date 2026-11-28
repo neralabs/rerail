@@ -758,6 +758,25 @@ them.
    against 296.3 at step 63. The kotlin-parser library's tests pass (97, 13 ignored), and the product build
    compiles.
 
+65. **A string is read in one arm, as the lean lexer's `string_end` reads one** (the user, 2026-11-28: "go ahead", of
+   making one arm of the token loop's string rows). The walk's string kinds stay one for each of a string's quotes
+   (one or three) and its sigils (one or two: `d1`, `d3`, `d1_2`, `d3_2`, and their tails), as decision 0699 made them,
+   and the token loop kept a row for each, with an arm for each: eight arms that differ only in those, the template a
+   close at a sigil opens, the closer's last byte, and which escapes hold. They are now two arms, the strings' and the
+   tails', `7 | 8 | 9 | 10`, which read the string's `triple`, `two` and template kind (`tk`) from its row, as
+   `sclose` reads them from its arguments:
+   - The closer's last byte is told by `sclose`'s contract, as `string_end` tells it: at its stop a template's sigil
+     (`template_at`, its `{` one or two bytes on) or the quote (a triple's last three): `c + 1 + two`, else `c + 2`
+     in a triple, else `c`. A template's test is `template_at` too, in the arm and where a tail resumes.
+   - The escapes at the string's stops are one walk (`sany`), each test once, those of only some kinds behind
+     `triple`, `!triple` or `!two`, as `string_literal` tells each at its byte.
+
+   The merge is the last pass (`sigil_arms`): the passes before it read each row's arm by its row (the middle's
+   entries) and each `sclose`'s flags (its stops' closers). The test build's walk (`lex_walked`) keeps its arms, which
+   write each kind's masks. The token loop's product code (`lex_range`): 48.1 KB, against 67.3; tier 1's: 250.4 KB,
+   against 270.8 (the figure of step 63 counted only part of the file). The kotlin-parser library's tests pass (97, 13
+   ignored), Python's, rr's and JSON's generated Rust is as it was, and the product build compiles.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

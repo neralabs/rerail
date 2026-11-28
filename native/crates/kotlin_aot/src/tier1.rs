@@ -104,7 +104,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = sclose(n, src, s + 1, false, false)?;
-            Some(Span { k, s, c, last: if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } } })
+            Some(Span { k, s, c, last: if template_at(src, n, c, false) { c + 1 } else { c + 0 } })
         }
         4 => {
             // `d3`
@@ -112,7 +112,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = sclose(n, src, s + 3, true, false)?;
-            Some(Span { k, s, c, last: if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } } })
+            Some(Span { k, s, c, last: if template_at(src, n, c, false) { c + 1 } else { c + 2 } })
         }
         7 => {
             // `d1_2`
@@ -120,7 +120,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = sclose(n, src, s + 1, false, true)?;
-            Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } } })
+            Some(Span { k, s, c, last: if template_at(src, n, c, true) { c + 2 } else { c + 0 } })
         }
         6 => {
             // `d3_2`
@@ -128,7 +128,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = sclose(n, src, s + 3, true, true)?;
-            Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 } })
+            Some(Span { k, s, c, last: if template_at(src, n, c, true) { c + 2 } else { c + 2 } })
         }
         8 => {
             // `td1`
@@ -136,7 +136,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = sclose(n, src, s + 1, false, false)?;
-            Some(Span { k, s, c, last: if ((c < n && (src[c] == b'"'))) { c + 0 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } } })
+            Some(Span { k, s, c, last: if template_at(src, n, c, false) { c + 1 } else { c + 0 } })
         }
         9 => {
             // `td3`
@@ -144,7 +144,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = sclose(n, src, s + 1, true, false)?;
-            Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } } })
+            Some(Span { k, s, c, last: if template_at(src, n, c, false) { c + 1 } else { c + 2 } })
         }
         10 => {
             // `td1_2`
@@ -152,7 +152,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = sclose(n, src, s + 1, false, true)?;
-            Some(Span { k, s, c, last: if ((c < n && (src[c] == b'"'))) { c + 0 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } } })
+            Some(Span { k, s, c, last: if template_at(src, n, c, true) { c + 2 } else { c + 0 } })
         }
         11 => {
             // `td3_2`
@@ -160,7 +160,7 @@ unsafe fn span_on(src: &[u8], k: u8, s: usize) -> Option<Span> {
                 return None;
             }
             let c = sclose(n, src, s + 1, true, true)?;
-            Some(Span { k, s, c, last: if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 } })
+            Some(Span { k, s, c, last: if template_at(src, n, c, true) { c + 2 } else { c + 2 } })
         }
         2 => {
             // `chr`
@@ -776,6 +776,13 @@ fn sclose(n: usize, src: &[u8], from: usize, triple: bool, two: bool) -> Option<
         }
         at = i + 1;
     }
+}
+
+/// Whether a sigil's string's template opens at `c`, where its closer stopped (`sclose`): `${`, or `$${`
+/// where `two`, as the lean lexer's `string_end` tells a `$` before an `{`.
+#[inline(always)]
+fn template_at(src: &[u8], n: usize, c: usize, two: bool) -> bool {
+    if two { c + 2 < n && src[c] == 0x24 && src[c + 1] == 0x24 && src[c + 2] == 0x7b } else { c + 1 < n && src[c] == 0x24 && src[c + 1] == 0x7b }
 }
 /// The classes' nibble tables, pair 0 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit `b`'s high and low nibbles.
 static LO_0: [u8; 16] = [0x36, 0x3c, 0xbc, 0x3c, 0x3c, 0x3c, 0x3c, 0x3c, 0x7c, 0x3d, 0x39, 0x08, 0x09, 0x09, 0x08, 0x18];
@@ -5546,7 +5553,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, false)) {
                         Some(c) => {
                             let last = {
-                            if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) {
+                            if template_at(src, n, c, false) {
                                 template = 5;
                                 if depth == 4 {
                                     refused = true;
@@ -5562,7 +5569,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 opened += 1;
                             }
                             {
-                            let last = if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } };
+                            let last = if template_at(src, n, c, false) { c + 1 } else { c + 0 };
                             // a `$` after a `$` and backslashes
                             // a template's name with a byte past ASCII, not a name's letter
                             // a run of five `$`s or more in a string
@@ -5578,7 +5585,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_d1, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 }) + 1);
+                            set(&mut lw_hidden, s + 1, last + 1);
                             last
                         },
                         None => {
@@ -5610,7 +5617,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 3, true, false)) {
                         Some(c) => {
                             let last = {
-                            if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) {
+                            if template_at(src, n, c, false) {
                                 template = 4;
                                 if depth == 4 {
                                     refused = true;
@@ -5626,7 +5633,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 opened += 1;
                             }
                             {
-                            let last = if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } };
+                            let last = if template_at(src, n, c, false) { c + 1 } else { c + 2 };
                             // a `$` before a quote or a `$` in a raw string
                             // a template's name with a byte past ASCII, not a name's letter
                             // a run of five `$`s or more in a string
@@ -5642,7 +5649,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_d3, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 }) + 1);
+                            set(&mut lw_hidden, s + 1, last + 1);
                             last
                         },
                         None => {
@@ -5674,7 +5681,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, true)) {
                         Some(c) => {
                             let last = {
-                            if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) {
+                            if template_at(src, n, c, true) {
                                 template = 7;
                                 if depth == 4 {
                                     refused = true;
@@ -5690,7 +5697,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 opened += 1;
                             }
                             {
-                            let last = if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } };
+                            let last = if template_at(src, n, c, true) { c + 2 } else { c + 0 };
                             // a `$` after a `$` and backslashes
                             // a run of five `$`s or more in a string
                             if sany(n, src, s + 1, c, |q: usize| ((((at_esc0(src, n, q) && (q < n && !at_esc_dollar(src, n, q))) || (at_esc_dollar(src, n, q) && (q < n && !at_esc0(src, n, q)))) && (q + 1 < n && (src[q + 1] == b'\\')))) || ((((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && (q + 1 < n && (src[q + 1] == b'$'))) && (q + 2 < n && (src[q + 2] == b'$'))) && (q + 3 < n && (src[q + 3] == b'$'))) && (q + 4 < n && (src[q + 4] == b'$'))))) {
@@ -5705,7 +5712,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_d1_2, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 }) + 1);
+                            set(&mut lw_hidden, s + 1, last + 1);
                             last
                         },
                         None => {
@@ -5737,7 +5744,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 3, true, true)) {
                         Some(c) => {
                             let last = {
-                            if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) {
+                            if template_at(src, n, c, true) {
                                 template = 6;
                                 if depth == 4 {
                                     refused = true;
@@ -5753,7 +5760,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                                 opened += 1;
                             }
                             {
-                            let last = if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 };
+                            let last = if template_at(src, n, c, true) { c + 2 } else { c + 2 };
                             // a `$` before a quote or a `$` in a raw string
                             // a run of five `$`s or more in a string
                             if sany(n, src, s + 1, c, |q: usize| ((((q < n && (src[q] == b'$')) && af_0(src, n, q)) && ((q + 1 < n && (src[q + 1] == b'"')) || (q + 1 < n && (src[q + 1] == b'$'))))) || ((((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && (q + 1 < n && (src[q + 1] == b'$'))) && (q + 2 < n && (src[q + 2] == b'$'))) && (q + 3 < n && (src[q + 3] == b'$'))) && (q + 4 < n && (src[q + 4] == b'$'))))) {
@@ -5768,7 +5775,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_d3_2, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (c + 2) + 1);
+                            set(&mut lw_hidden, s + 1, last + 1);
                             last
                         },
                         None => {
@@ -5801,7 +5808,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                         Some(c) => {
                             close = c;
                             let last = {
-                            let last = if ((c < n && (src[c] == b'"'))) { c + 0 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } };
+                            let last = if template_at(src, n, c, false) { c + 1 } else { c + 0 };
                             // an empty `${}`
                             if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
                                 refused = true;
@@ -5821,7 +5828,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_td1, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 }) + 1);
+                            set(&mut lw_hidden, s + 1, last + 1);
                             last
                         },
                         None => {
@@ -5848,7 +5855,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                         _ => {
                             // SAFETY: record `held[opened - 1]` is written (`< len`).
                             unsafe { (*out.add(held[opened - 1])).last = l as u32 };
-                            if (((close < n && (src[close] == b'$')) && (close + 1 < n && (src[close + 1] == b'{')))) {
+                            if template_at(src, n, close, false) {
                                 if depth == 4 {
                                     refused = true;
                                     break 'tokens;
@@ -5882,7 +5889,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                         Some(c) => {
                             close = c;
                             let last = {
-                            let last = if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } };
+                            let last = if template_at(src, n, c, false) { c + 1 } else { c + 2 };
                             // an empty `${}`
                             if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
                                 refused = true;
@@ -5902,7 +5909,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_td3, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 }) + 1);
+                            set(&mut lw_hidden, s + 1, last + 1);
                             last
                         },
                         None => {
@@ -5929,7 +5936,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                         _ => {
                             // SAFETY: record `held[opened - 1]` is written (`< len`).
                             unsafe { (*out.add(held[opened - 1])).last = l as u32 };
-                            if (((close < n && (src[close] == b'$')) && (close + 1 < n && (src[close + 1] == b'{')))) {
+                            if template_at(src, n, close, false) {
                                 if depth == 4 {
                                     refused = true;
                                     break 'tokens;
@@ -5963,7 +5970,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                         Some(c) => {
                             close = c;
                             let last = {
-                            let last = if ((c < n && (src[c] == b'"'))) { c + 0 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } };
+                            let last = if template_at(src, n, c, true) { c + 2 } else { c + 0 };
                             // an empty `${}`
                             if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
                                 refused = true;
@@ -5982,7 +5989,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_td1_2, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 }) + 1);
+                            set(&mut lw_hidden, s + 1, last + 1);
                             last
                         },
                         None => {
@@ -6009,7 +6016,17 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                         _ => {
                             // SAFETY: record `held[opened - 1]` is written (`< len`).
                             unsafe { (*out.add(held[opened - 1])).last = l as u32 };
-                            opened -= 1;
+                            if template_at(src, n, close, true) {
+                                if depth == 4 {
+                                    refused = true;
+                                    break 'tokens;
+                                }
+                                nest[depth] = 7;
+                                depth += 1;
+                                template = 7;
+                            } else {
+                                opened -= 1;
+                            }
                         }
                     }
                     at = l + 1;
@@ -6033,7 +6050,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                         Some(c) => {
                             close = c;
                             let last = {
-                            let last = if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 };
+                            let last = if template_at(src, n, c, true) { c + 2 } else { c + 2 };
                             // an empty `${}`
                             if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
                                 refused = true;
@@ -6052,7 +6069,7 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                             #[cfg(feature = "test-hooks")]
                             set(&mut lw_f_td3_2, s, c);
                             #[cfg(feature = "test-hooks")]
-                            set(&mut lw_hidden, s + 1, (c + 2) + 1);
+                            set(&mut lw_hidden, s + 1, last + 1);
                             last
                         },
                         None => {
@@ -6079,7 +6096,17 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                         _ => {
                             // SAFETY: record `held[opened - 1]` is written (`< len`).
                             unsafe { (*out.add(held[opened - 1])).last = l as u32 };
-                            opened -= 1;
+                            if template_at(src, n, close, true) {
+                                if depth == 4 {
+                                    refused = true;
+                                    break 'tokens;
+                                }
+                                nest[depth] = 6;
+                                depth += 1;
+                                template = 6;
+                            } else {
+                                opened -= 1;
+                            }
                         }
                     }
                     at = l + 1;
@@ -9392,24 +9419,31 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     (l, 9, false, 0x0, 0)
                 }
 ,
-                7 => {
-                    // `"`: read d1 parts, to its closer
+                7 | 8 | 9 | 10 => {
+                    // `"`: read a string's parts (d1, d3, d1_2, d3_2), to its closer: its quotes (`triple`), its sigils (`two`) and the template its sigil opens (`tk`), by its row.
+                    let (triple, two, tk) = match row {
+                        7 => (false, false, 5),
+                        8 => (true, false, 4),
+                        9 => (false, true, 7),
+                        10 => (true, true, 6),
+                        _ => unreachable!(),
+                    };
                     // `code` at the byte before the token.
                     let xs_3 = s > at || xl_3;
                     // `fill(lf & code, (code & ~ws) | r_first)`: at the byte before the token.
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, false)) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + if triple { 3 } else { 1 }, triple, two)) {
                         Some(c) => {
                             let last = {
-                            if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) {
-                                template = 5;
+                            if template_at(src, n, c, two) {
+                                template = tk;
                                 if depth == 4 {
                                     refused = true;
                                     break 'tokens;
                                 }
-                                nest[depth] = 5;
+                                nest[depth] = tk;
                                 depth += 1;
                                 if NOTE {
                                     reads.high = reads.high.max(depth);
@@ -9422,11 +9456,12 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                                 opened += 1;
                             }
                             {
-                            let last = if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } };
-                            // a `$` after a `$` and backslashes
-                            // a template's name with a byte past ASCII, not a name's letter
+                            let last = if template_at(src, n, c, two) { c + 1 + usize::from(two) } else if triple { c + 2 } else { c };
+                            // a `$` after a `$` and backslashes (`!triple`)
+                            // a `$` before a quote or a `$` in a raw string (`triple`)
+                            // a template's name with a byte past ASCII, not a name's letter (`!two`)
                             // a run of five `$`s or more in a string
-                            if sany(n, src, s + 1, c, |q: usize| ((((at_esc0(src, n, q) && (q < n && !at_esc_dollar(src, n, q))) || (at_esc_dollar(src, n, q) && (q < n && !at_esc0(src, n, q)))) && (q + 1 < n && (src[q + 1] == b'\\')))) || ((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && at_name_first(src, n, (q + 1)))) && (q + 1..c).take_while(|&r| !((r < n && !at_name_byte(src, n, r)))).any(|r| (((r < n && matches!(src[r], 0x80..=0xff)) && (r < n && !at_uni(src, n, r)))))) || ((((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && (q + 1 < n && (src[q + 1] == b'$'))) && (q + 2 < n && (src[q + 2] == b'$'))) && (q + 3 < n && (src[q + 3] == b'$'))) && (q + 4 < n && (src[q + 4] == b'$'))))) {
+                            if sany(n, src, s + 1, c, |q: usize| (!triple && ((((at_esc0(src, n, q) && (q < n && !at_esc_dollar(src, n, q))) || (at_esc_dollar(src, n, q) && (q < n && !at_esc0(src, n, q)))) && (q + 1 < n && (src[q + 1] == b'\\'))))) || (triple && ((((q < n && (src[q] == b'$')) && af_0(src, n, q)) && ((q + 1 < n && (src[q + 1] == b'"')) || (q + 1 < n && (src[q + 1] == b'$')))))) || (!two && ((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && at_name_first(src, n, (q + 1)))) && (q + 1..c).take_while(|&r| !((r < n && !at_name_byte(src, n, r)))).any(|r| (((r < n && matches!(src[r], 0x80..=0xff)) && (r < n && !at_uni(src, n, r))))))) || ((((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && (q + 1 < n && (src[q + 1] == b'$'))) && (q + 2 < n && (src[q + 2] == b'$'))) && (q + 3 < n && (src[q + 3] == b'$'))) && (q + 4 < n && (src[q + 4] == b'$'))))) {
                                 refused = true;
                                 break 'tokens;
                             }
@@ -9456,218 +9491,36 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     (l, u32::from(KINDS[usize::from(src[s])]), false, 0x0, 0)
                 }
 ,
-                8 => {
-                    // `"`: read d3 parts, to its closer
-                    // `code` at the byte before the token.
-                    let xs_3 = s > at || xl_3;
-                    // `fill(lf & code, (code & ~ws) | r_first)`: at the byte before the token.
-                    let fs_10 = fill_10 || (gap_m_lf);
-                    // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
-                    let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 3, true, false)) {
-                        Some(c) => {
-                            let last = {
-                            if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) {
-                                template = 4;
-                                if depth == 4 {
-                                    refused = true;
-                                    break 'tokens;
-                                }
-                                nest[depth] = 4;
-                                depth += 1;
-                                if NOTE {
-                                    reads.high = reads.high.max(depth);
-                                }
-                                if opened == held.len() {
-                                    refused = true;
-                                    break 'tokens;
-                                }
-                                held[opened] = len;
-                                opened += 1;
-                            }
-                            {
-                            let last = if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } };
-                            // a `$` before a quote or a `$` in a raw string
-                            // a template's name with a byte past ASCII, not a name's letter
-                            // a run of five `$`s or more in a string
-                            if sany(n, src, s + 1, c, |q: usize| ((((q < n && (src[q] == b'$')) && af_0(src, n, q)) && ((q + 1 < n && (src[q + 1] == b'"')) || (q + 1 < n && (src[q + 1] == b'$'))))) || ((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && at_name_first(src, n, (q + 1)))) && (q + 1..c).take_while(|&r| !((r < n && !at_name_byte(src, n, r)))).any(|r| (((r < n && matches!(src[r], 0x80..=0xff)) && (r < n && !at_uni(src, n, r)))))) || ((((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && (q + 1 < n && (src[q + 1] == b'$'))) && (q + 2 < n && (src[q + 2] == b'$'))) && (q + 3 < n && (src[q + 3] == b'$'))) && (q + 4 < n && (src[q + 4] == b'$'))))) {
-                                refused = true;
-                                break 'tokens;
-                            }
-                            last
-                        }
-                        };
-                            
-                            
-                            
-                            last
-                        },
-                        None => {
-                            refused = true;
-                            break 'tokens;
-                        }
+                11 | 12 | 13 | 14 => {
+                    // `interpolation_expression_end`: read a string's parts (td1, td3, td1_2, td3_2), to its closer: its quotes (`triple`), its sigils (`two`) and the template its sigil opens (`tk`), by its row.
+                    let (triple, two, tk) = match row {
+                        11 => (false, false, 5),
+                        12 => (true, false, 4),
+                        13 => (false, true, 7),
+                        14 => (true, true, 6),
+                        _ => unreachable!(),
                     };
-                    let l = l.max(s);
-                    xl_3 = false;
-                    xl_5 = false;
-                    fill_7 = false;
-                    fill_10 = (!xs_3 && fs_10);
-                    fill_11 = false;
-                    xl_11 = false;
-                    fill_12 = false;
-                    fill_13 = false;
-                    fill_14 = (!xs_3 && fs_14);
-                    (l, u32::from(KINDS[usize::from(src[s])]), false, 0x0, 0)
-                }
-,
-                9 => {
-                    // `"`: read d1_2 parts, to its closer
                     // `code` at the byte before the token.
                     let xs_3 = s > at || xl_3;
                     // `fill(lf & code, (code & ~ws) | r_first)`: at the byte before the token.
                     let fs_10 = fill_10 || (gap_m_lf);
                     // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
                     let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, true)) {
-                        Some(c) => {
-                            let last = {
-                            if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) {
-                                template = 7;
-                                if depth == 4 {
-                                    refused = true;
-                                    break 'tokens;
-                                }
-                                nest[depth] = 7;
-                                depth += 1;
-                                if NOTE {
-                                    reads.high = reads.high.max(depth);
-                                }
-                                if opened == held.len() {
-                                    refused = true;
-                                    break 'tokens;
-                                }
-                                held[opened] = len;
-                                opened += 1;
-                            }
-                            {
-                            let last = if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } };
-                            // a `$` after a `$` and backslashes
-                            // a run of five `$`s or more in a string
-                            if sany(n, src, s + 1, c, |q: usize| ((((at_esc0(src, n, q) && (q < n && !at_esc_dollar(src, n, q))) || (at_esc_dollar(src, n, q) && (q < n && !at_esc0(src, n, q)))) && (q + 1 < n && (src[q + 1] == b'\\')))) || ((((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && (q + 1 < n && (src[q + 1] == b'$'))) && (q + 2 < n && (src[q + 2] == b'$'))) && (q + 3 < n && (src[q + 3] == b'$'))) && (q + 4 < n && (src[q + 4] == b'$'))))) {
-                                refused = true;
-                                break 'tokens;
-                            }
-                            last
-                        }
-                        };
-                            
-                            
-                            
-                            last
-                        },
-                        None => {
-                            refused = true;
-                            break 'tokens;
-                        }
-                    };
-                    let l = l.max(s);
-                    xl_3 = false;
-                    xl_5 = false;
-                    fill_7 = false;
-                    fill_10 = (!xs_3 && fs_10);
-                    fill_11 = false;
-                    xl_11 = false;
-                    fill_12 = false;
-                    fill_13 = false;
-                    fill_14 = (!xs_3 && fs_14);
-                    (l, u32::from(KINDS[usize::from(src[s])]), false, 0x0, 0)
-                }
-,
-                10 => {
-                    // `"`: read d3_2 parts, to its closer
-                    // `code` at the byte before the token.
-                    let xs_3 = s > at || xl_3;
-                    // `fill(lf & code, (code & ~ws) | r_first)`: at the byte before the token.
-                    let fs_10 = fill_10 || (gap_m_lf);
-                    // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
-                    let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 3, true, true)) {
-                        Some(c) => {
-                            let last = {
-                            if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) {
-                                template = 6;
-                                if depth == 4 {
-                                    refused = true;
-                                    break 'tokens;
-                                }
-                                nest[depth] = 6;
-                                depth += 1;
-                                if NOTE {
-                                    reads.high = reads.high.max(depth);
-                                }
-                                if opened == held.len() {
-                                    refused = true;
-                                    break 'tokens;
-                                }
-                                held[opened] = len;
-                                opened += 1;
-                            }
-                            {
-                            let last = if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 };
-                            // a `$` before a quote or a `$` in a raw string
-                            // a run of five `$`s or more in a string
-                            if sany(n, src, s + 1, c, |q: usize| ((((q < n && (src[q] == b'$')) && af_0(src, n, q)) && ((q + 1 < n && (src[q + 1] == b'"')) || (q + 1 < n && (src[q + 1] == b'$'))))) || ((((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && (q + 1 < n && (src[q + 1] == b'$'))) && (q + 2 < n && (src[q + 2] == b'$'))) && (q + 3 < n && (src[q + 3] == b'$'))) && (q + 4 < n && (src[q + 4] == b'$'))))) {
-                                refused = true;
-                                break 'tokens;
-                            }
-                            last
-                        }
-                        };
-                            
-                            
-                            
-                            last
-                        },
-                        None => {
-                            refused = true;
-                            break 'tokens;
-                        }
-                    };
-                    let l = l.max(s);
-                    xl_3 = false;
-                    xl_5 = false;
-                    fill_7 = false;
-                    fill_10 = (!xs_3 && fs_10);
-                    fill_11 = false;
-                    xl_11 = false;
-                    fill_12 = false;
-                    fill_13 = false;
-                    fill_14 = (!xs_3 && fs_14);
-                    (l, u32::from(KINDS[usize::from(src[s])]), false, 0x0, 0)
-                }
-,
-                11 => {
-                    // `interpolation_expression_end`: read td1 parts, to its closer
-                    // `code` at the byte before the token.
-                    let xs_3 = s > at || xl_3;
-                    // `fill(lf & code, (code & ~ws) | r_first)`: at the byte before the token.
-                    let fs_10 = fill_10 || (gap_m_lf);
-                    // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
-                    let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, false)) {
+                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, triple, two)) {
                         Some(c) => {
                             close = c;
                             let last = {
-                            let last = if ((c < n && (src[c] == b'"'))) { c + 0 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 0 } };
+                            let last = if template_at(src, n, c, two) { c + 1 + usize::from(two) } else if triple { c + 2 } else { c };
                             // an empty `${}`
                             if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
                                 refused = true;
                                 break 'tokens;
                             }
-                            // a `$` after a `$` and backslashes
-                            // a template's name with a byte past ASCII, not a name's letter
+                            // a `$` after a `$` and backslashes (`!triple`)
+                            // a `$` before a quote or a `$` in a raw string (`triple`)
+                            // a template's name with a byte past ASCII, not a name's letter (`!two`)
                             // a run of five `$`s or more in a string
-                            if sany(n, src, s + 1, c, |q: usize| ((((at_esc0(src, n, q) && (q < n && !at_esc_dollar(src, n, q))) || (at_esc_dollar(src, n, q) && (q < n && !at_esc0(src, n, q)))) && (q + 1 < n && (src[q + 1] == b'\\')))) || ((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && at_name_first(src, n, (q + 1)))) && (q + 1..c).take_while(|&r| !((r < n && !at_name_byte(src, n, r)))).any(|r| (((r < n && matches!(src[r], 0x80..=0xff)) && (r < n && !at_uni(src, n, r)))))) || ((((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && (q + 1 < n && (src[q + 1] == b'$'))) && (q + 2 < n && (src[q + 2] == b'$'))) && (q + 3 < n && (src[q + 3] == b'$'))) && (q + 4 < n && (src[q + 4] == b'$'))))) {
+                            if sany(n, src, s + 1, c, |q: usize| (!triple && ((((at_esc0(src, n, q) && (q < n && !at_esc_dollar(src, n, q))) || (at_esc_dollar(src, n, q) && (q < n && !at_esc0(src, n, q)))) && (q + 1 < n && (src[q + 1] == b'\\'))))) || (triple && ((((q < n && (src[q] == b'$')) && af_0(src, n, q)) && ((q + 1 < n && (src[q + 1] == b'"')) || (q + 1 < n && (src[q + 1] == b'$')))))) || (!two && ((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && at_name_first(src, n, (q + 1)))) && (q + 1..c).take_while(|&r| !((r < n && !at_name_byte(src, n, r)))).any(|r| (((r < n && matches!(src[r], 0x80..=0xff)) && (r < n && !at_uni(src, n, r))))))) || ((((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && (q + 1 < n && (src[q + 1] == b'$'))) && (q + 2 < n && (src[q + 2] == b'$'))) && (q + 3 < n && (src[q + 3] == b'$'))) && (q + 4 < n && (src[q + 4] == b'$'))))) {
                                 refused = true;
                                 break 'tokens;
                             }
@@ -9704,241 +9557,20 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                             if WRITE {
                                 unsafe { (*out.add(held[opened - 1])).last = l as u32 };
                             }
-                            if (((close < n && (src[close] == b'$')) && (close + 1 < n && (src[close + 1] == b'{')))) {
+                            if template_at(src, n, close, two) {
                                 if depth == 4 {
                                     refused = true;
                                     break 'tokens;
                                 }
-                                nest[depth] = 5;
+                                nest[depth] = tk;
                                 depth += 1;
                                 if NOTE {
                                     reads.high = reads.high.max(depth);
                                 }
-                                template = 5;
+                                template = tk;
                             } else {
                                 opened -= 1;
                             }
-                        }
-                    }
-                    at = l + 1;
-                    if at >= base + 64 {
-                        b = at / 64;
-                        continue 'tokens;
-                    }
-                    firsts &= !0u64 << (at - base);
-                    continue;
-                }
-,
-                12 => {
-                    // `interpolation_expression_end`: read td3 parts, to its closer
-                    // `code` at the byte before the token.
-                    let xs_3 = s > at || xl_3;
-                    // `fill(lf & code, (code & ~ws) | r_first)`: at the byte before the token.
-                    let fs_10 = fill_10 || (gap_m_lf);
-                    // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
-                    let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, true, false)) {
-                        Some(c) => {
-                            close = c;
-                            let last = {
-                            let last = if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { if (((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'{')))) { c + 1 } else { c + 2 } };
-                            // an empty `${}`
-                            if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
-                                refused = true;
-                                break 'tokens;
-                            }
-                            // a `$` before a quote or a `$` in a raw string
-                            // a template's name with a byte past ASCII, not a name's letter
-                            // a run of five `$`s or more in a string
-                            if sany(n, src, s + 1, c, |q: usize| ((((q < n && (src[q] == b'$')) && af_0(src, n, q)) && ((q + 1 < n && (src[q + 1] == b'"')) || (q + 1 < n && (src[q + 1] == b'$'))))) || ((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && at_name_first(src, n, (q + 1)))) && (q + 1..c).take_while(|&r| !((r < n && !at_name_byte(src, n, r)))).any(|r| (((r < n && matches!(src[r], 0x80..=0xff)) && (r < n && !at_uni(src, n, r)))))) || ((((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && (q + 1 < n && (src[q + 1] == b'$'))) && (q + 2 < n && (src[q + 2] == b'$'))) && (q + 3 < n && (src[q + 3] == b'$'))) && (q + 4 < n && (src[q + 4] == b'$'))))) {
-                                refused = true;
-                                break 'tokens;
-                            }
-                            last
-                        };
-                            
-                            
-                            
-                            last
-                        },
-                        None => {
-                            refused = true;
-                            break 'tokens;
-                        }
-                    };
-                    let l = l.max(s);
-                    xl_3 = false;
-                    xl_5 = false;
-                    fill_7 = false;
-                    fill_10 = (!xs_3 && fs_10);
-                    fill_11 = false;
-                    xl_11 = false;
-                    fill_12 = false;
-                    fill_13 = false;
-                    fill_14 = (!xs_3 && fs_14);
-                    // Resumes the open string's record: no record of its own.
-                    match if NOTE { opened_read(reads, &nest, depth, opened) } else { opened } {
-                        0 => {
-                            refused = true;
-                            break 'tokens;
-                        }
-                        _ => {
-                            // SAFETY: record `held[opened - 1]` is written (`< len`).
-                            if WRITE {
-                                unsafe { (*out.add(held[opened - 1])).last = l as u32 };
-                            }
-                            if (((close < n && (src[close] == b'$')) && (close + 1 < n && (src[close + 1] == b'{')))) {
-                                if depth == 4 {
-                                    refused = true;
-                                    break 'tokens;
-                                }
-                                nest[depth] = 4;
-                                depth += 1;
-                                if NOTE {
-                                    reads.high = reads.high.max(depth);
-                                }
-                                template = 4;
-                            } else {
-                                opened -= 1;
-                            }
-                        }
-                    }
-                    at = l + 1;
-                    if at >= base + 64 {
-                        b = at / 64;
-                        continue 'tokens;
-                    }
-                    firsts &= !0u64 << (at - base);
-                    continue;
-                }
-,
-                13 => {
-                    // `interpolation_expression_end`: read td1_2 parts, to its closer
-                    // `code` at the byte before the token.
-                    let xs_3 = s > at || xl_3;
-                    // `fill(lf & code, (code & ~ws) | r_first)`: at the byte before the token.
-                    let fs_10 = fill_10 || (gap_m_lf);
-                    // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
-                    let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, false, true)) {
-                        Some(c) => {
-                            close = c;
-                            let last = {
-                            let last = if ((c < n && (src[c] == b'"'))) { c + 0 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 0 } };
-                            // an empty `${}`
-                            if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
-                                refused = true;
-                                break 'tokens;
-                            }
-                            // a `$` after a `$` and backslashes
-                            // a run of five `$`s or more in a string
-                            if sany(n, src, s + 1, c, |q: usize| ((((at_esc0(src, n, q) && (q < n && !at_esc_dollar(src, n, q))) || (at_esc_dollar(src, n, q) && (q < n && !at_esc0(src, n, q)))) && (q + 1 < n && (src[q + 1] == b'\\')))) || ((((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && (q + 1 < n && (src[q + 1] == b'$'))) && (q + 2 < n && (src[q + 2] == b'$'))) && (q + 3 < n && (src[q + 3] == b'$'))) && (q + 4 < n && (src[q + 4] == b'$'))))) {
-                                refused = true;
-                                break 'tokens;
-                            }
-                            last
-                        };
-                            
-                            
-                            
-                            last
-                        },
-                        None => {
-                            refused = true;
-                            break 'tokens;
-                        }
-                    };
-                    let l = l.max(s);
-                    xl_3 = false;
-                    xl_5 = false;
-                    fill_7 = false;
-                    fill_10 = (!xs_3 && fs_10);
-                    fill_11 = false;
-                    xl_11 = false;
-                    fill_12 = false;
-                    fill_13 = false;
-                    fill_14 = (!xs_3 && fs_14);
-                    // Resumes the open string's record: no record of its own.
-                    match if NOTE { opened_read(reads, &nest, depth, opened) } else { opened } {
-                        0 => {
-                            refused = true;
-                            break 'tokens;
-                        }
-                        _ => {
-                            // SAFETY: record `held[opened - 1]` is written (`< len`).
-                            if WRITE {
-                                unsafe { (*out.add(held[opened - 1])).last = l as u32 };
-                            }
-                            opened -= 1;
-                        }
-                    }
-                    at = l + 1;
-                    if at >= base + 64 {
-                        b = at / 64;
-                        continue 'tokens;
-                    }
-                    firsts &= !0u64 << (at - base);
-                    continue;
-                }
-,
-                14 => {
-                    // `interpolation_expression_end`: read td3_2 parts, to its closer
-                    // `code` at the byte before the token.
-                    let xs_3 = s > at || xl_3;
-                    // `fill(lf & code, (code & ~ws) | r_first)`: at the byte before the token.
-                    let fs_10 = fill_10 || (gap_m_lf);
-                    // `fill(cmt_on_lf, (code & ~ws) | (r_first & ~slash))`: at the byte before the token.
-                    let fs_14 = fill_14;
-                    let l = match s1_past(src, &mut st1, &mut s1, sclose(n, src, s + 1, true, true)) {
-                        Some(c) => {
-                            close = c;
-                            let last = {
-                            let last = if ((((c < n && (src[c] == b'"')) && (c + 1 < n && (src[c + 1] == b'"'))) && (c + 2 < n && (src[c + 2] == b'"')))) { c + 2 } else if ((((c < n && (src[c] == b'$')) && (c + 1 < n && (src[c + 1] == b'$'))) && (c + 2 < n && (src[c + 2] == b'{')))) { c + 2 } else { c + 2 };
-                            // an empty `${}`
-                            if ((s >= 1 && (s - 1 < n && (src[s - 1] == b'{')))) {
-                                refused = true;
-                                break 'tokens;
-                            }
-                            // a `$` before a quote or a `$` in a raw string
-                            // a run of five `$`s or more in a string
-                            if sany(n, src, s + 1, c, |q: usize| ((((q < n && (src[q] == b'$')) && af_0(src, n, q)) && ((q + 1 < n && (src[q + 1] == b'"')) || (q + 1 < n && (src[q + 1] == b'$'))))) || ((((((((q < n && (src[q] == b'$')) && (q < n && !af_1(src, n, q))) && (q < n && !(q >= 1 && at_esc_dollar(src, n, (q - 1))))) && (q + 1 < n && (src[q + 1] == b'$'))) && (q + 2 < n && (src[q + 2] == b'$'))) && (q + 3 < n && (src[q + 3] == b'$'))) && (q + 4 < n && (src[q + 4] == b'$'))))) {
-                                refused = true;
-                                break 'tokens;
-                            }
-                            last
-                        };
-                            
-                            
-                            
-                            last
-                        },
-                        None => {
-                            refused = true;
-                            break 'tokens;
-                        }
-                    };
-                    let l = l.max(s);
-                    xl_3 = false;
-                    xl_5 = false;
-                    fill_7 = false;
-                    fill_10 = (!xs_3 && fs_10);
-                    fill_11 = false;
-                    xl_11 = false;
-                    fill_12 = false;
-                    fill_13 = false;
-                    fill_14 = (!xs_3 && fs_14);
-                    // Resumes the open string's record: no record of its own.
-                    match if NOTE { opened_read(reads, &nest, depth, opened) } else { opened } {
-                        0 => {
-                            refused = true;
-                            break 'tokens;
-                        }
-                        _ => {
-                            // SAFETY: record `held[opened - 1]` is written (`< len`).
-                            if WRITE {
-                                unsafe { (*out.add(held[opened - 1])).last = l as u32 };
-                            }
-                            opened -= 1;
                         }
                     }
                     at = l + 1;

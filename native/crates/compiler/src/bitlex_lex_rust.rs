@@ -34,6 +34,8 @@ mod reader;
 pub mod middle;
 #[path = "bitlex_lex_rust/chunked.rs"]
 mod chunked;
+#[path = "bitlex_lex_rust/sigil_arms.rs"]
+mod sigil_arms;
 // Tier 1's passes as UKL (decision 0726).
 #[path = "bitlex_lex_rust/ukl.rs"]
 pub mod ukl;
@@ -7233,6 +7235,11 @@ impl Gen<'_> {
         let named = self.kinds.iter().any(|q| q.after.iter().any(|a| a == kind));
         let Some((c2, _)) = self.kinds[k].or.clone().filter(|_| named && self.kinds[k].after.is_empty()) else { return Ok(found) };
         let c2 = self.val(&c2)?;
+        // A sigil's string's template: at its closer's stop (`template_at`).
+        let at_template = match self.sigil_ends.get(kind) {
+            Some(&(_, two)) => format!("template_at(src, n, c, {two})"),
+            None => format!("bit(&{c2}, c)"),
+        };
         // Resumed (decision 0600): this token's record, the next pushed, stays open, over any
         // open already (a template in a template's code, decision 0621) as deep as the nest.
         let resumed = self.kinds.iter().any(|q| q.resumes && q.after.iter().any(|a| a == kind));
@@ -7260,10 +7267,15 @@ impl Gen<'_> {
                 }
             }
         }
-        Ok(format!("{{\n                    if bit(&{c2}, c) {{{wait}\n                        template = {k};{push}{open}{counts}\n                    }}\n                    {}\n                }}", found.trim_start_matches(' ')))
+        Ok(format!("{{\n                    if {at_template} {{{wait}\n                        template = {k};{push}{open}{counts}\n                    }}\n                    {}\n                }}", found.trim_start_matches(' ')))
     }
 
     fn closer_last(&mut self, r: &Region, closes: &[(String, Expr, u8)]) -> Result<String, String> {
+        // A sigil's string's closer (`sclose`) stops only at its quote (a triple's last three) or at a template's
+        // sigil: its last byte the quote's, or the template's `{`.
+        if let Some(&(triple, two)) = self.sigil_ends.get(&r.kind) {
+            return Ok(format!("if template_at(src, n, c, {two}) {{ c + {} }} else {{ c + {} }}", 1 + usize::from(two), 2 * usize::from(triple)));
+        }
         let mut out = String::new();
         let k = self.kinds.iter().position(|q| q.kind == r.kind);
         for (_, e, n) in closes {
@@ -8734,7 +8746,10 @@ impl Gen<'_> {
                         Some((c2, _)) => match (self.nest.clone(), Self::row_region(start, rs).and_then(|r| r.after.first()).and_then(|a| self.kinds.iter().position(|q| q.kind == *a))) {
                             // With a nest the `}` closed its template's level (before the row); a
                             // close at its `$` opens its string's next.
-                            (Some((_, _, d, _)), Some(q)) => format!("if bit(&{}, close) {{\n                        if depth == {d} {{\n                            refused = true;\n                            break 'tokens;\n                        }}\n                        nest[depth] = {q};\n                        depth += 1;\n                        template = {q};\n                    }} else {{\n                        opened -= 1;\n                    }}", self.val(&c2)?),
+                            (Some((_, _, d, _)), Some(q)) => format!("if {} {{\n                        if depth == {d} {{\n                            refused = true;\n                            break 'tokens;\n                        }}\n                        nest[depth] = {q};\n                        depth += 1;\n                        template = {q};\n                    }} else {{\n                        opened -= 1;\n                    }}", match Self::row_region(start, rs).and_then(|r| self.sigil_ends.get(&r.kind)) {
+                                Some(&(_, two)) => format!("template_at(src, n, close, {two})"),
+                                None => format!("bit(&{}, close)", self.val(&c2)?),
+                            }),
                             _ => format!("if !bit(&{}, close) {{\n                        opened -= 1;\n                        template = usize::MAX;\n                    }}", self.val(&c2)?),
                         },
                         None => "opened -= 1;".to_owned(),
@@ -9650,6 +9665,13 @@ fn sclose(n: usize, src: &[u8], from: usize, triple: bool, two: bool) -> Option<
         }}
         at = i + 1;
     }}
+}}
+
+/// Whether a sigil's string's template opens at `c`, where its closer stopped (`sclose`): `{dc}{oc}`, or `{dc}{dc}{oc}`
+/// where `two`, as the lean lexer's `string_end` tells a `{dc}` before an `{oc}`.
+#[inline(always)]
+fn template_at(src: &[u8], n: usize, c: usize, two: bool) -> bool {{
+    if two {{ c + 2 < n && src[c] == {d:#04x} && src[c + 1] == {d:#04x} && src[c + 2] == {o:#04x} }} else {{ c + 1 < n && src[c] == {d:#04x} && src[c + 1] == {o:#04x} }}
 }}
 "#, qc = char::from(q), ec = char::from(e), dc = char::from(d), oc = char::from(o));
         }
@@ -11426,7 +11448,7 @@ fn toggle(x: &[u64]) -> Vec<u64> {
 /// Tier 1's Rust, written from the lexer's statements.
 pub fn tier1(x: &Input<'_>) -> Result<String, String> {
     let chunk_reader = std::cell::RefCell::new(None);
-    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, types: Vec::new(), outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, scan_templates: Vec::new(), level: None, deep: None, passes: Vec::new(), open_pass: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fills: Vec::new(), field_writes: Vec::new(), t2_spans: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), in_lane: false, lane_passes: HashSet::new(), walk_writes: false, region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, gap_escapes: Vec::new(), sigil_ends: HashMap::new(), sigil_bytes: None, chunk_reader: &chunk_reader }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))), chunk_reader.borrow().as_ref())).map(|t| interleave::unread_fns_for_tests(&interleave::stage1_for_tests(&interleave::stage1_live(&unread_windows_dropped(&t)))))
+    Gen { x, rare: None, body: String::new(), names: HashMap::new(), temps: HashMap::new(), next: 0, nodes: Vec::new(), node_of: HashMap::new(), regional: Default::default(), pairs: Vec::new(), sinks: Vec::new(), end_sinks: Vec::new(), opens: None, defs: HashMap::new(), region_checks: Vec::new(), prefix: None, index: None, types: Vec::new(), outputs: Vec::new(), toggles: HashMap::new(), lookup: None, code_checks: Vec::new(), class_bytes: HashMap::new(), kinds: Vec::new(), hidden: String::new(), nest: None, scan_templates: Vec::new(), level: None, deep: None, passes: Vec::new(), open_pass: None, spans: Vec::new(), skipped: [false; 256], start_in: None, fills: Vec::new(), field_writes: Vec::new(), t2_spans: Vec::new(), ends: None, fill_proofs: Default::default(), region_values: Default::default(), opener_at: [Bytes::ALL; 4], start_checks: Vec::new(), stretch_checks: Vec::new(), tail_checks: Vec::new(), code_after: String::new(), end_checks: Vec::new(), shapes: Default::default(), regional_ids: Default::default(), opener_ids: Default::default(), def_ids: Default::default(), end_names: Default::default(), shape_ids: Default::default(), name_strs: Default::default(), name_ids: Default::default(), kept: Default::default(), cube_tangled: Default::default(), opener_cache: Default::default(), cube_open: Default::default(), tangles: Default::default(), cube_read: Default::default(), in_lane: false, lane_passes: HashSet::new(), walk_writes: false, region_counts: false, reader_kinds: Vec::new(), readers: Vec::new(), reader_level: None, start_open: None, gap_escapes: Vec::new(), sigil_ends: HashMap::new(), sigil_bytes: None, chunk_reader: &chunk_reader }.source().map(|t| chunked::with_chunks(interleave::lv_for_tests(interleave::stage1_for_tests(&interleave::generic_lex(&interleave::code_pass_in_loop(&interleave::interleave(&t).unwrap_or(t))))), chunk_reader.borrow().as_ref())).map(|t| interleave::unread_fns_for_tests(&interleave::stage1_for_tests(&interleave::stage1_live(&unread_windows_dropped(&t))))).map(|t| sigil_arms::sigil_arms_merged(&t))
 }
 
 /// `text` without the window functions (`w_`, `l_`, `wf_`, `af_`) nothing names: a test the token loop decides
