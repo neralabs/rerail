@@ -499,9 +499,10 @@ function quietAuditor(): CodeRuleAuditor {
  * An evaluator that checks nothing and records every batch of edits it is given (`batches`) and the paths a walk asked
  * it about (`looked`); `lookedAt(path)` settles once a walk has asked about `path` since `looked` was last cleared, at
  * once if one already has. Its scans (`scans`) complete with no finding once `auditing` settles, each recorded in the
- * audit store as a real scan is; `scanBegun` settles as the first begins. Every evaluator after the first opens once
- * `reopening` settles, as one compiling its rules does, and `reopened` settles as the second begins to. The first
- * evaluator to close does so once `closing` settles, and fails to with `closeFails`; `closeBegun` settles as it begins to.
+ * audit store as a real scan is; `scanBegun` settles as the first begins, `scanEnded` as the first returns. Every
+ * evaluator after the first opens once `reopening` settles, as one compiling its rules does, and `reopened` settles as
+ * the second begins to. The first evaluator to close does so once `closing` settles, and fails to with `closeFails`;
+ * `closeBegun` settles as it begins to.
  */
 function recordingAuditor(options: { reopening?: Promise<void>; closing?: Promise<void>; closeFails?: boolean; auditing?: Promise<void> } = {}) {
   const batches: CodeRuleEditBatch[] = [];
@@ -516,6 +517,7 @@ function recordingAuditor(options: { reopening?: Promise<void>; closing?: Promis
     return wait.promise;
   };
   const scanBegun = Promise.withResolvers<void>();
+  const scanEnded = Promise.withResolvers<void>();
   const reopened = Promise.withResolvers<void>();
   const closeBegun = Promise.withResolvers<void>();
   let opened = 0;
@@ -545,6 +547,7 @@ function recordingAuditor(options: { reopening?: Promise<void>; closing?: Promis
         sessionId, workspaceRoot, scope: input.scope, mode: input.mode, revision: 0, catalogRevision: "test", ruleRevisions: [], paths: [],
       });
       audits.finish(auditId, { status: "completed", violations: [], failures: [] });
+      scanEnded.resolve();
       return [auditId];
     },
     close: async () => {
@@ -555,7 +558,7 @@ function recordingAuditor(options: { reopening?: Promise<void>; closing?: Promis
       if (options.closeFails === true) throw new Error("close failed");
     },
   });
-  return { create, batches, scans, looked, lookedAt, scanBegun: scanBegun.promise, reopened: reopened.promise, closeBegun: closeBegun.promise };
+  return { create, batches, scans, looked, lookedAt, scanBegun: scanBegun.promise, scanEnded: scanEnded.promise, reopened: reopened.promise, closeBegun: closeBegun.promise };
 }
 
 /** Each audited edit of `path`: the text it left, and the text it was measured from, or why there was none. */
@@ -1772,7 +1775,7 @@ describe("the engine service's idle close", () => {
   it("lets a quiet session's checkout audit finish before it suspends the session", async () => {
     vi.stubEnv("RERAIL_EXPERIMENTAL_FIRST_REPOSITORY_AUDIT", "1");
     const auditing = Promise.withResolvers<void>();
-    const { create, scans, scanBegun } = recordingAuditor({ auditing: auditing.promise });
+    const { create, scans, scanBegun, scanEnded } = recordingAuditor({ auditing: auditing.promise });
     const { clock, service, start } = await idleService({ createAuditor: create });
     await start("a");
     await scanBegun;
@@ -1783,11 +1786,12 @@ describe("the engine service's idle close", () => {
     auditing.resolve();
     await sweeping;
     expect(service.openRuntimes()).toBe(1);
-    // Once the audit has finished, the next sweep suspends the session.
-    await vi.waitFor(async () => {
-      await service.closeIdleSessions();
-      expect(service.openRuntimes()).toBe(0);
-    });
+    // Once the audit has finished, the next sweep suspends the session. The runtime's steps after the evaluator's scan
+    // returns are promise steps alone, so they have all run by the next turn of the event loop.
+    await scanEnded;
+    await new Promise(resolve => setImmediate(resolve));
+    await service.closeIdleSessions();
+    expect(service.openRuntimes()).toBe(0);
   });
 
   it("suspends a session that waits on a tool call once it has been quiet a day, so an agent killed at a permission prompt does not keep its memory forever", async () => {
