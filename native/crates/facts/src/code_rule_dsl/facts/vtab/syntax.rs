@@ -5994,6 +5994,28 @@ impl Source for Viewed {
         }
         self.lookup_docs(column, values, None)
     }
+    fn looks_up_columns(&self) -> bool {
+        matches!(self.view, View::Loc(Place::Docof | Place::TokenDocof))
+    }
+    /// `docof(n, d)` with both bound (a join's membership step): a node's id names its document (its key, the high
+    /// half), so a node of another document than `d` has no row and none is made. Probed by `n` alone and checked for
+    /// `d`, it made `n`'s document, 295 of the data layer's 518 at an edit's derive of one stratum (t43 step 21).
+    fn lookup_columns(&self, columns: &[usize], values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+        if !self.looks_up_columns() || values.len() != 2 {
+            return None;
+        }
+        let (n, d) = match columns {
+            [0, 1] => (values[0], values[1]),
+            [1, 0] => (values[1], values[0]),
+            _ => return None,
+        };
+        let docs = &self.batch.docs;
+        match docs.position(rerail_blocks::located::Located(n).key()) {
+            Some(i) if i64::from(docs.file(i)) == d => {}
+            _ => return Some(rerail_blocks::vector::Vector::new()),
+        }
+        Some(self.lookup(0, &[n])?.into_iter().filter(|&r| self.value(r, 1) == d).collect())
+    }
     fn build_value_index(&self, column: usize) -> Option<usize> {
         if !matches!(self.view, View::Field) || column != 1 {
             return None;

@@ -4096,26 +4096,33 @@ fn a_probe_by_a_node_and_another_document_makes_no_document() {
         (1..=4).map(|k| document(k, &format!("m{k}.py"), "python", &format!("def f{k}(x, y={k}):\n    return g(x)\n\nclass C{k}:\n    pass\n"))).collect()
     };
     let reads = ["node", "child", "docof", "src_line", "doc"];
-    // T's shape: `docof` made as rows of the batch's documents, a document's when first read (decision 0494). In
-    // core.rerail's it is the `Loc` view, a line's place its own (decision 0724 step 3), and no row is made.
-    let projection = Projection { shape: Shape::T, reads: Some(reads.iter().map(|r| (*r).to_owned()).collect()), ..Projection::core() };
-    let eager = Batch::new(&store, docs(), &projection, &[], &[], false, None, &HashMap::new()).unwrap();
-    let counts: HashMap<u32, made::ViewCounts> = eager.view_counts().into_iter().collect();
-    let totals: HashMap<String, usize> = made_sources(&eager).into_iter().map(|(n, _, s)| (n.to_owned(), s.len())).collect();
-    let lazy = Batch::new(&store, docs(), &projection, &[], &[], false, None, &counts).unwrap();
-    lazy.give_totals(&totals);
-    let of = |b: &Arc<Batch>| Arc::clone(&made_sources(b).into_iter().find(|(n, _, _)| *n == "docof").expect("docof made as rows").2);
-    let (want, got) = (of(&eager), of(&lazy));
-    let (home, other) = (i64::from(lazy.docs.key(1)), i64::from(lazy.docs.key(2)));
-    let node = want.lookup(1, &[home]).unwrap().into_iter().map(|r| want.value(r, 0)).min().expect("a node of the document");
-    let rows = |s: &Arc<dyn Source>, found: Vector<usize>| -> BTreeSet<(i64, i64)> { found.into_iter().map(|r| (s.value(r, 0), s.value(r, 1))).collect() };
-    let probe = |n: i64, d: i64| got.lookup_columns(&[0, 1], &[n, d]).expect("a probe the batch keeps to its documents");
-    let none = probe(node, other);
-    assert!(none.is_empty(), "a node of another document: no row");
-    assert_eq!(lazy.docs.made_count(), 0, "and no document made");
-    let found = rows(&got, probe(node, home));
-    assert_eq!(lazy.docs.made_count(), 1, "its own document's probe made that document alone");
-    assert_eq!(found, BTreeSet::from([(node, home)]), "its row");
+    // core.rerail's shape: `docof` the `Loc` view, joined as `places::join` binds it (a line's place is its own,
+    // decision 0724 step 3). T's: made as rows of the batch's documents, a document's when first read (decision 0494).
+    for shape in [Shape::Core, Shape::T] {
+        let projection = Projection { shape, reads: Some(reads.iter().map(|r| (*r).to_owned()).collect()), ..Projection::core() };
+        let eager = Batch::new(&store, docs(), &projection, &[], &[], false, None, &HashMap::new()).unwrap();
+        let counts: HashMap<u32, made::ViewCounts> = eager.view_counts().into_iter().collect();
+        let totals: HashMap<String, usize> = made_sources(&eager).into_iter().map(|(n, _, s)| (n.to_owned(), s.len())).collect();
+        let lazy = Batch::new(&store, docs(), &projection, &[], &[], false, None, &counts).unwrap();
+        lazy.give_totals(&totals);
+        let of = |b: &Arc<Batch>| {
+            let mut made: Vec<(&'static str, Arc<dyn Source>)> = made_sources(b).into_iter().filter_map(|(_, name, source)| Some((name?, source))).collect();
+            made.extend(views(b));
+            places::join(&mut made, b);
+            Arc::clone(&made.iter().find(|(n, _)| *n == "docof").expect("docof bound").1)
+        };
+        let (want, got) = (of(&eager), of(&lazy));
+        let (home, other) = (i64::from(lazy.docs.key(1)), i64::from(lazy.docs.key(2)));
+        let node = want.lookup(1, &[home]).unwrap().into_iter().map(|r| want.value(r, 0)).min().expect("a node of the document");
+        let rows = |s: &Arc<dyn Source>, found: Vector<usize>| -> BTreeSet<(i64, i64)> { found.into_iter().map(|r| (s.value(r, 0), s.value(r, 1))).collect() };
+        let probe = |n: i64, d: i64| got.lookup_columns(&[0, 1], &[n, d]).unwrap_or_else(|| panic!("{shape:?}: a probe kept to its documents"));
+        let none = probe(node, other);
+        assert!(none.is_empty(), "{shape:?}: a node of another document: no row");
+        assert_eq!(lazy.docs.made_count(), 0, "{shape:?}: and no document made");
+        let found = rows(&got, probe(node, home));
+        assert_eq!(lazy.docs.made_count(), 1, "{shape:?}: its own document's probe made that document alone");
+        assert_eq!(found, BTreeSet::from([(node, home)]), "{shape:?}: its row");
+    }
 }
 
 /// A relation of another's runs reads their rows where they lie (decision 0616, R3): it shares the other's part, its
