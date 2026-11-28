@@ -7469,6 +7469,34 @@ pub fn with_matchers(
     Grower::default().sources_of(store, inputs(documents), Some(matchers), tests, binding, projection, given, false).map(|(out, batch)| finish(out, &batch, sets, projection, binding))
 }
 
+/// A chunk's units (decision 0724 §9): each file with its programs, as a batch of its own that shares the chunk's made
+/// documents (`Earlier::chunks`, decision 0683), so none is projected twice. Each unit's sources, in the chunk's file
+/// order: the documents one evaluation has active.
+#[allow(clippy::too_many_arguments)]
+pub fn unit_sources(
+    store: &dyn FactStore,
+    chunk: &Batch,
+    sets: &[(String, Vector<i64>)],
+    matchers: &Matchers,
+    tests: &Arc<crate::code_rule_dsl::logic::strings::Vocabulary>,
+    binding: crate::code_rule_dsl::facts::nearest::Binding,
+    projection: &Projection,
+) -> StoreResult<Vec<Vec<(String, Arc<dyn Source>)>>> {
+    let mut by_file: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
+    for i in 0..chunk.docs.len() {
+        by_file.entry(chunk.docs.file(i)).or_default().push(i);
+    }
+    let made = chunk.projections();
+    by_file
+        .into_values()
+        .map(|docs| {
+            let inputs: Vec<Input> = docs.iter().map(|&i| chunk.docs.given_input(i)).collect();
+            let earlier = Earlier { held: None, session: false, chunks: vec![made.clone()] };
+            with_matchers_from(store, inputs, sets, matchers, tests, binding, projection, &HashMap::new(), earlier)
+        })
+        .collect()
+}
+
 /// What a run's corpus batch takes from the batches made before it.
 #[derive(Default)]
 pub struct Earlier {

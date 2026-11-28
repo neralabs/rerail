@@ -636,6 +636,38 @@ fn external_inputs(prog: &mut Edit<'_>, shape: &shape::Shape, root: &Path) -> Re
 /// (extensions) holding a tenth of its source bytes or more, in order, and its files' size, as the power of 4 of its mean
 /// bytes per file. Per-document relations (`doc`, `path_part`) grow with files, not nodes, so a chunk of many small
 /// files is not a chunk of a few large ones scaled. Documents are `(path, source bytes)`, independent of the tape representation.
+/// A chunk's units (decision 0724 §9), each its sources by table (`syntax::unit_sources`).
+struct UnitSet {
+    units: Vec<Vec<(String, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>)>>,
+    names: BTreeSet<String>,
+}
+
+impl crate::code_rule_dsl::facts::vtab::UnitSources for UnitSet {
+    fn count(&self) -> usize {
+        self.units.len()
+    }
+    fn source(&self, unit: usize, name: &str) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
+        self.units.get(unit)?.iter().find(|(n, _)| n == name).map(|(_, s)| Arc::clone(s))
+    }
+    fn per_unit(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+}
+
+/// The chunk's units unbound from its connection as its evaluation ends.
+struct Unbound<'a>(&'a Connection);
+
+impl Drop for Unbound<'_> {
+    fn drop(&mut self) {
+        crate::code_rule_dsl::facts::vtab::bind_units(self.0, None);
+    }
+}
+
+/// Whether a chunk's per-file program runs a unit at a time (decision 0724 §9): `RERAIL_UNITS=off` runs it whole.
+fn units_wanted() -> bool {
+    crate::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_UNITS").map_or(true, |v| v != "off"))
+}
+
 fn chunk_mix<'a>(docs: impl Iterator<Item = (&'a str, usize)>) -> String {
     let mut by: BTreeMap<&str, usize> = BTreeMap::new();
     let mut files = 0;
@@ -5804,6 +5836,23 @@ fn run_observed_within(
                 (rel, layered)
             }).collect(),
             None => sources,
+        };
+        // The chunk's units (decision 0724 §9): each file with its programs a batch of its own over the chunk's made
+        // documents, which the per-file program is evaluated over one at a time. Not where the fixpoint admits tape
+        // values (`values`), nor for a chunk of partial hits (its cone's projection).
+        let _units = {
+            let batch = sources.iter().find_map(|(_, s)| s.python_batch());
+            let units = match batch {
+                Some(batch) if values.is_none() && cone.is_none() && units_wanted() => {
+                    let _u = crate::code_rule_dsl::logic::profile::span(|| "the chunk's units".into());
+                    let units = syntax::unit_sources(store, &batch, sets, &chunk_matchers, &vocabulary, binding, &projection).map_err(|e| Error::Plan(e.to_string()))?;
+                    let names: BTreeSet<String> = units.iter().flatten().map(|(n, _)| n.clone()).collect();
+                    Some(Arc::new(UnitSet { units, names }) as Arc<dyn crate::code_rule_dsl::facts::vtab::UnitSources>)
+                }
+                _ => None,
+            };
+            crate::code_rule_dsl::facts::vtab::bind_units(db, units);
+            Unbound(db)
         };
         let mut totals_add: Vec<(String, usize, Vec<(String, i64, i64, i64, i64)>)> = Vec::new();
         let mut bound: BTreeSet<String> = BTreeSet::new();
