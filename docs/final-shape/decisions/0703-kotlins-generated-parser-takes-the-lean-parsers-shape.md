@@ -902,6 +902,12 @@ them.
    and JSON's as they were. The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62);
    the product builds compile.
 
+74. **A pick whose test is true after a test build's checks is its row** (the same message, the fourth item). An
+   assumed start not proved left its pick `if { checks; true } { 18 } else { usize::MAX }`; now the checks are
+   statements in the arm and its value the row, `{ checks; 18 }`, as lean's `match` arm is its token (`if_chain`).
+   Kotlin's tier 1: 130.0 KB (130.4); Python's 157.7 (157.9); rr's and JSON's as they were. The kotlin-parser
+   library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

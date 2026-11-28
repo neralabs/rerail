@@ -456,10 +456,8 @@ unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {
                     usize::MAX
                 },
                 // `:`
-                17 => if true {
+                17 => {
                     3
-                } else {
-                    usize::MAX
                 },
                 // `ACDEGHIJKLMNOPQSVWXYZ_acdeghijklmnopqsvwxyz`
                 18 | 19 | 20 => 0,
@@ -472,10 +470,8 @@ unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {
                     usize::MAX
                 },
                 // `}`
-                23 => if true {
+                23 => {
                     3
-                } else {
-                    usize::MAX
                 },
                 _ => usize::MAX,
             } };
@@ -2304,10 +2300,8 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     usize::MAX
                 },
                 // `:`
-                17 => if true {
+                17 => {
                     3
-                } else {
-                    usize::MAX
                 },
                 // `ACDEGHIJKLMNOPQSVWXYZ_acdeghijklmnopqsvwxyz`
                 18 | 19 | 20 => 0,
@@ -2320,10 +2314,8 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     usize::MAX
                 },
                 // `}`
-                23 => if true {
+                23 => {
                     3
-                } else {
-                    usize::MAX
                 },
                 _ => usize::MAX,
             } };

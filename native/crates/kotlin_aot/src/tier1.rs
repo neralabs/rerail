@@ -4455,15 +4455,11 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
             // The row: the first whose start holds, of those whose start may be the byte's.
             let row = match group {
                 // `!#%&()*+,-:;<=>?@[\]^{|~`
-                0 | 1 | 2 | 3 | 4 => if {
-                // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
-                #[cfg(feature = "test-hooks")]
-                assert_eq!(bit(&m_p_start, s), ((matches!(src[s], b'.' | b'*' | b'/' | b';' | b',' | b':' | b'(' | b')' | b'{' | b'}' | b'[' | b']' | b'<' | b'>' | b'=' | b'+' | b'-' | b'!' | b'?' | b'&' | b'|' | b'%' | b'^' | b'~' | b'@' | b'#' | b'$' | b'\\') && !((((src[s] == b'.') && (s + 1 < n && matches!(src[s + 1], b'0'..=b'9'))) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))))), "assume p_start at byte {s}");
-                true
-            } {
+                0 | 1 | 2 | 3 | 4 => {
+                    // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
+                    #[cfg(feature = "test-hooks")]
+                    assert_eq!(bit(&m_p_start, s), ((matches!(src[s], b'.' | b'*' | b'/' | b';' | b',' | b':' | b'(' | b')' | b'{' | b'}' | b'[' | b']' | b'<' | b'>' | b'=' | b'+' | b'-' | b'!' | b'?' | b'&' | b'|' | b'%' | b'^' | b'~' | b'@' | b'#' | b'$' | b'\\') && !((((src[s] == b'.') && (s + 1 < n && matches!(src[s + 1], b'0'..=b'9'))) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))))), "assume p_start at byte {s}");
                     18
-                } else {
-                    usize::MAX
                 },
                 // `"`
                 5 => if open == 5 {
@@ -4480,15 +4476,11 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                 // `$`
                 6 => if ((open == usize::MAX && ((((src[s] == b'$') && (s + 1 < n && (src[s + 1] == b'"'))) || (((src[s] == b'$') && (s + 1 < n && (src[s + 1] == b'$'))) && (s + 2 < n && (src[s + 2] == b'"')))))) && (!(s >= 1 && (s - 1 < n && (src[s - 1] == b'$'))))) {
                     15
-                } else if {
-                // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
-                #[cfg(feature = "test-hooks")]
-                assert_eq!(bit(&m_p_start, s), ((matches!(src[s], b'.' | b'*' | b'/' | b';' | b',' | b':' | b'(' | b')' | b'{' | b'}' | b'[' | b']' | b'<' | b'>' | b'=' | b'+' | b'-' | b'!' | b'?' | b'&' | b'|' | b'%' | b'^' | b'~' | b'@' | b'#' | b'$' | b'\\') && !((((src[s] == b'.') && (s + 1 < n && matches!(src[s + 1], b'0'..=b'9'))) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))))), "assume p_start at byte {s}");
-                true
-            } {
-                    18
                 } else {
-                    usize::MAX
+                    // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
+                    #[cfg(feature = "test-hooks")]
+                    assert_eq!(bit(&m_p_start, s), ((matches!(src[s], b'.' | b'*' | b'/' | b';' | b',' | b':' | b'(' | b')' | b'{' | b'}' | b'[' | b']' | b'<' | b'>' | b'=' | b'+' | b'-' | b'!' | b'?' | b'&' | b'|' | b'%' | b'^' | b'~' | b'@' | b'#' | b'$' | b'\\') && !((((src[s] == b'.') && (s + 1 < n && matches!(src[s + 1], b'0'..=b'9'))) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))))), "assume p_start at byte {s}");
+                    18
                 },
                 // `'`
                 7 => 16,
@@ -4510,15 +4502,11 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     0
                 } else if open == 1 {
                     1
-                } else if {
-                // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
-                #[cfg(feature = "test-hooks")]
-                assert_eq!(bit(&m_p_start, s), ((matches!(src[s], b'.' | b'*' | b'/' | b';' | b',' | b':' | b'(' | b')' | b'{' | b'}' | b'[' | b']' | b'<' | b'>' | b'=' | b'+' | b'-' | b'!' | b'?' | b'&' | b'|' | b'%' | b'^' | b'~' | b'@' | b'#' | b'$' | b'\\') && !((((src[s] == b'.') && (s + 1 < n && matches!(src[s + 1], b'0'..=b'9'))) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))))), "assume p_start at byte {s}");
-                true
-            } {
-                    18
                 } else {
-                    usize::MAX
+                    // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
+                    #[cfg(feature = "test-hooks")]
+                    assert_eq!(bit(&m_p_start, s), ((matches!(src[s], b'.' | b'*' | b'/' | b';' | b',' | b':' | b'(' | b')' | b'{' | b'}' | b'[' | b']' | b'<' | b'>' | b'=' | b'+' | b'-' | b'!' | b'?' | b'&' | b'|' | b'%' | b'^' | b'~' | b'@' | b'#' | b'$' | b'\\') && !((((src[s] == b'.') && (s + 1 < n && matches!(src[s + 1], b'0'..=b'9'))) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))))), "assume p_start at byte {s}");
+                    18
                 },
                 // `0`
                 10 => if ((!(((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) && (s + 2 < n && matches!(src[s + 2], b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'))) || ((s + 1 < n && matches!(src[s + 1], b'b' | b'B')) && (s + 2 < n && matches!(src[s + 2], b'0' | b'1')))) && !(s >= 1 && ((s - 1 < n && (src[s - 1] == b'.')) && ((s - 1) < n && !((s - 1) >= 1 && (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'.')))))))) {
@@ -4549,15 +4537,11 @@ unsafe fn lex_walked(src: &[u8]) -> Lexed {
                     13
                 } else if open == 11 {
                     14
-                } else if {
-                // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
-                #[cfg(feature = "test-hooks")]
-                assert_eq!(bit(&m_p_start, s), ((matches!(src[s], b'.' | b'*' | b'/' | b';' | b',' | b':' | b'(' | b')' | b'{' | b'}' | b'[' | b']' | b'<' | b'>' | b'=' | b'+' | b'-' | b'!' | b'?' | b'&' | b'|' | b'%' | b'^' | b'~' | b'@' | b'#' | b'$' | b'\\') && !((((src[s] == b'.') && (s + 1 < n && matches!(src[s + 1], b'0'..=b'9'))) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))))), "assume p_start at byte {s}");
-                true
-            } {
-                    18
                 } else {
-                    usize::MAX
+                    // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
+                    #[cfg(feature = "test-hooks")]
+                    assert_eq!(bit(&m_p_start, s), ((matches!(src[s], b'.' | b'*' | b'/' | b';' | b',' | b':' | b'(' | b')' | b'{' | b'}' | b'[' | b']' | b'<' | b'>' | b'=' | b'+' | b'-' | b'!' | b'?' | b'&' | b'|' | b'%' | b'^' | b'~' | b'@' | b'#' | b'$' | b'\\') && !((((src[s] == b'.') && (s + 1 < n && matches!(src[s + 1], b'0'..=b'9'))) && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && !(s >= 1 && (s - 1 < n && (src[s - 1] == b'.')))))), "assume p_start at byte {s}");
+                    18
                 },
                 _ => usize::MAX,
             };
@@ -7918,14 +7902,10 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
             // The row: the first whose start holds, of those whose start may be the byte's.
             let row = if let Some(f) = force { f.row } else { match group {
                 // `!#%&()*+,-:;<=>?@[\]^{|~`
-                0 | 1 | 2 | 3 | 4 => if {
-                // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
-                
-                true
-            } {
+                0 | 1 | 2 | 3 | 4 => {
+                    // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
+                    
                     18
-                } else {
-                    usize::MAX
                 },
                 // `"`
                 5 => if open == 5 {
@@ -7942,14 +7922,10 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                 // `$`
                 6 => if ((open == usize::MAX && ((((src[s] == b'$') && (s + 1 < n && (src[s + 1] == b'"'))) || (((src[s] == b'$') && (s + 1 < n && (src[s + 1] == b'$'))) && (s + 2 < n && (src[s + 2] == b'"')))))) && (!(s >= 1 && (s - 1 < n && (src[s - 1] == b'$'))))) {
                     15
-                } else if {
-                // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
-                
-                true
-            } {
-                    18
                 } else {
-                    usize::MAX
+                    // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
+                    
+                    18
                 },
                 // `'`
                 7 => 16,
@@ -7970,14 +7946,10 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     0
                 } else if open == 1 {
                     1
-                } else if {
-                // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
-                
-                true
-            } {
-                    18
                 } else {
-                    usize::MAX
+                    // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
+                    
+                    18
                 },
                 // `0`
                 10 => if ((!(((s + 1 < n && matches!(src[s + 1], b'x' | b'X')) && (s + 2 < n && matches!(src[s + 2], b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'))) || ((s + 1 < n && matches!(src[s + 1], b'b' | b'B')) && (s + 2 < n && matches!(src[s + 2], b'0' | b'1')))) && !(s >= 1 && ((s - 1 < n && (src[s - 1] == b'.')) && ((s - 1) < n && !((s - 1) >= 1 && (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'.')))))))) {
@@ -8008,14 +7980,10 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     13
                 } else if open == 11 {
                     14
-                } else if {
-                // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
-                
-                true
-            } {
-                    18
                 } else {
-                    usize::MAX
+                    // `assume … at starts p_start = punct & ~(((dot & next(digit)) & ~prev(word)) & ~prev(dot))`, not proved: a test build checks it.
+                    
+                    18
                 },
                 _ => usize::MAX,
             } };

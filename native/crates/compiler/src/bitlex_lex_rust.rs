@@ -11166,11 +11166,21 @@ fn absorb(a: &str, b: &str) -> String {
 fn if_chain(chain: &[(String, String)], none: &str, at: &str) -> String {
     let mut out = String::new();
     for (i, (c, v)) in chain.iter().enumerate() {
-        if c == "true" {
-            if i == 0 {
+        // `true` after a test build's checks: the checks, then the value.
+        let checks = c.strip_prefix('{').and_then(|b| b.trim_end().strip_suffix('}')).and_then(|b| b.trim_end().strip_suffix("true")).filter(|b| {
+            let mut test = false;
+            b.lines().map(str::trim).filter(|l| !l.is_empty()).all(|l| {
+                let ok = l.starts_with("//") || l == "#[cfg(feature = \"test-hooks\")]" || (test && l.starts_with("assert"));
+                test = l == "#[cfg(feature = \"test-hooks\")]";
+                ok
+            })
+        });
+        if c == "true" || checks.is_some() {
+            let lines: String = checks.iter().flat_map(|b| b.lines()).map(str::trim).filter(|l| !l.is_empty()).map(|l| format!("{at}    {l}\n")).collect();
+            if i == 0 && lines.is_empty() {
                 return v.clone();
             }
-            let _ = write!(out, "else {{\n{at}    {v}\n{at}}}");
+            let _ = write!(out, "{}{{\n{lines}{at}    {v}\n{at}}}", if i == 0 { "" } else { "else " });
             return out;
         }
         let _ = write!(out, "{}if {c} {{\n{at}    {v}\n{at}}} ", if i == 0 { "" } else { "else " });
