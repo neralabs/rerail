@@ -4997,7 +4997,7 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
                     // A token's bytes are the same with or without the mark: tier 2 tests it.
                     TokenElem::Without(_) | TokenElem::With(_) => {}
                     // Refused by the syntax in a mark's first element.
-                    TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Starting(_) => return Err("a `~`, an `end`, a run or a `starting` as a token mark's first token".into()),
+                    TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Starting(_) | TokenElem::Reads(_) => return Err("a `~`, an `end`, a run, a `starting` or a trial read as a token mark's first token".into()),
                 }
             }
             let word = match seq[0].as_slice() {
@@ -5603,13 +5603,13 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
     let padded = low.tree.iter().find_map(|s| if let Stmt::Node { padded, .. } = s { Some(*padded) } else { None }).unwrap_or(false);
     // `recover`'s patterns (decision 0650): the root's statements recover.
     let recover: &[::bitlex::syntax::RecoverClause] = low.tree.iter().find_map(|s| if let Stmt::Recover { clauses, .. } = s { Some(clauses.as_slice()) } else { None }).unwrap_or(&[]);
-    let tested = bitlex_tier2::lower(&states, &arms, &rows, &marks, any_mark, &meets, empties, (whole, padded), true, by_rules, token_extras, &counts, &check_kinds, recover)?.tested;
+    let tested = bitlex_tier2::lower(&states, &arms, &rows, &marks, any_mark, &meets, empties, (whole, padded), true, by_rules, token_extras, &counts, &check_kinds, recover, &|n: &str| id(n).ok())?.tested;
     for (j, &r) in tested.iter().enumerate() {
         rows[r].mask = Some(row_masks + j as u16);
         mark_masks.push(token_rows[r].1);
     }
     // The words, once the fallback's totals are known: each must be zero.
-    let mut lowered = bitlex_tier2::lower(&states, &arms, &rows, &marks, any_mark, &meets, empties, (whole, padded), false, by_rules, token_extras, &counts, &check_kinds, recover)?;
+    let mut lowered = bitlex_tier2::lower(&states, &arms, &rows, &marks, any_mark, &meets, empties, (whole, padded), false, by_rules, token_extras, &counts, &check_kinds, recover, &|n: &str| id(n).ok())?;
     crate::rir_text::count_rows(&mut lowered.text, &count_most);
     crate::rir_text::super_class_rows(&mut lowered.text, &super_classes);
     // The extras' kinds: the node table flags their nodes (comments).
@@ -5828,7 +5828,7 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
         let mut tms = Vec::new();
         for (order, refuses, unless, elems) in &lowered.token_marks {
             let mut out = Vec::new();
-            for (offset, names, words, not, end, run, nest_rows, ending_row, without_names, whole) in elems {
+            for (offset, names, words, not, end, run, nest_rows, ending_row, without_names, whole, reads) in elems {
                 let (set, except, by_rows) = kind_set(names)?;
                 token_read |= by_rows;
                 // `without M`, `with M`: mark `M`'s bit in the record's code, so a mark of a mask
@@ -5866,7 +5866,7 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
                     }
                     None => None,
                 };
-                out.push(crate::program::TokenElem { offset: *offset, kinds: set, words: words.clone(), except, not: *not, end: *end, run: *run, nests, whole: *whole, ending, without, with, first: [0; 4], since: false, rows: by_rows });
+                out.push(crate::program::TokenElem { offset: *offset, kinds: set, words: words.clone(), except, not: *not, end: *end, run: *run, nests, whole: *whole, ending, without, with, first: [0; 4], since: false, rows: by_rows, reads: *reads });
             }
             tms.push(crate::program::TokenMark { order: *order, elems: out, refuses: *refuses, unless: *unless });
         }

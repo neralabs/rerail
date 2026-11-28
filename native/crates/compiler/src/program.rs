@@ -345,6 +345,10 @@ pub struct Words {
     /// patterns tested at each record after its first, the extras skipped, as a token mark's elements. Empty: no
     /// statement recovers.
     pub recover: Vec<Recover>,
+    /// The trial reads a token mark's elements make (`TokenElem::reads`; `trial P`): each its rule's start, the
+    /// place a call of the rule goes in at, where a fresh run of the machine reads the rule from a token and returns
+    /// to no caller, its tree dropped (the lean parser's `split_operand_reads`, a trial read rewound).
+    pub trials: Vec<u16>,
     /// The counts of tokens (`COUNT`; `tokencount N max M`): each one's most.
     pub counts: Vec<u16>,
     /// Checks of a few bytes at each bit of a sparse mask (`localcheck`): tier 1's escape or
@@ -621,6 +625,11 @@ pub struct TokenElem {
     /// code, read as tier 2's `ROW` reads a row's start, and `kinds` holds only the classes of
     /// the bytes no other token starts.
     pub rows: u32,
+    /// A trial read (`E reads R`, 0 none): its trial's number plus one in `Words::trials`. The record is one of the
+    /// kinds and words, and from it the trial's rule reads to its return, refusing nothing (`stream::trial`); the
+    /// elements after this one are tried from the record the rule stopped at, as after a run. Never at offset 0
+    /// nor in a run.
+    pub reads: u16,
 }
 
 /// One side of a run's depth (`TokenElem::nests`): its counter (0 to 3), whether it opens, and

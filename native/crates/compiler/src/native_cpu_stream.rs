@@ -1372,7 +1372,7 @@ fn refusal_tests(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, c: Value, marks: 
         f.ins().brif(bit, set, &[], next, &[]);
         f.switch_to_block(set);
         f.set_cold_block(set);
-        let holds = token_pattern(f, e, m, extra_bit, lazy, Some(c), heads);
+        let holds = token_pattern(f, e, m, extra_bit, lazy, Some(c), None, heads);
         f.ins().brif(holds, refused, &[], next, &[]);
         f.switch_to_block(next);
     }
@@ -1486,7 +1486,13 @@ struct Pat<'a, 'b> {
     starts: Value,
     extra_bit: Option<u8>,
     lazy: Option<&'a Lazy<'b>>,
+    /// A trial read (`TokenElem::reads`, `Words::trials`): its number plus one and the record of its first token, to
+    /// the record it stopped at, or `u64::MAX` where it refused. None where no element reads.
+    reads: Option<&'a Reads<'a>>,
 }
+
+/// A trial read's code (`Pat::reads`).
+type Reads<'a> = dyn Fn(&mut FunctionBuilder<'_>, u16, Value) -> Value + 'a;
 
 /// The code of record `j`.
 fn pat_code(f: &mut FunctionBuilder<'_>, p: &Pat<'_, '_>, j: Value) -> Value {
@@ -1566,6 +1572,18 @@ fn pat_follow(f: &mut FunctionBuilder<'_>, p: &Pat<'_, '_>, els: &[&crate::progr
             f.switch_to_block(past);
             f.ins().jump(if el.end { yes } else { fail }, &[]);
             f.switch_to_block(tested);
+            // Its rule read from the token as a trial (`reads`): the rest from the record it stopped at.
+            let j = if el.reads != 0 {
+                let read = p.reads.expect("a mark that reads is compiled with its trial reads (`compile_cut`)");
+                let stop = read(f, el.reads, j);
+                let refused = f.ins().icmp_imm(IntCC::Equal, stop, -1);
+                let on = f.create_block();
+                f.ins().brif(refused, fail, &[], on, &[]);
+                f.switch_to_block(on);
+                f.ins().iadd_imm(stop, -1)
+            } else {
+                j
+            };
             at = j;
             continue;
         }
@@ -1655,7 +1673,7 @@ fn pat_follow(f: &mut FunctionBuilder<'_>, p: &Pat<'_, '_>, els: &[&crate::progr
 
 /// `code`: the token's code where the caller holds it (`Mem::Taken`, where `TOKEN` keeps it there): the element at
 /// offset 0 is tested on it first, before any record is read, as the lean parser asks the token's kind before it peeks.
-fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::program::TokenMark, extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, heads: &mut Vec<(Block, Step)>) -> Value {
+fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::program::TokenMark, extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, reads: Option<&Reads<'_>>, heads: &mut Vec<(Block, Step)>) -> Value {
     let flags = MemFlags::trusted();
     let (no, yes) = (f.create_block(), f.create_block());
     // The token's own element on the code held, where it reads no lazy mark: a token of another kind fails here.
@@ -1683,7 +1701,7 @@ fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::progra
         None => f.ins().iconst(types::I64, 0),
     };
     let starts = (e.ctx)(f, STARTS);
-    let p = Pat { e, codes, n, stride, starts, extra_bit, lazy };
+    let p = Pat { e, codes, n, stride, starts, extra_bit, lazy, reads };
     for el in m.elems.iter().filter(|e| e.offset < 0) {
         // The record before, past the extras. No record before: an `end` element (`after ~E`)
         // holds there, any other fails.
@@ -1736,11 +1754,11 @@ fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::progra
 /// Whether the token marks of one order hold (`program::patterns_hold`), from the first of
 /// `marks` (the program's from that order's first entry): each entry's `token_pattern`, none of
 /// the `unless` ones and, where there are others, one of them. 1 or 0.
-fn token_patterns(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, marks: &[crate::program::TokenMark], extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, heads: &mut Vec<(Block, Step)>) -> Value {
+fn token_patterns(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, marks: &[crate::program::TokenMark], extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, reads: Option<&Reads<'_>>, heads: &mut Vec<(Block, Step)>) -> Value {
     let order = marks[0].order;
     let (mut none_of, mut one_of): (Option<Value>, Option<Value>) = (None, None);
     for m in marks.iter().take_while(|m| m.order == order) {
-        let v = token_pattern(f, e, m, extra_bit, lazy, code, heads);
+        let v = token_pattern(f, e, m, extra_bit, lazy, code, reads, heads);
         if m.unless {
             none_of = Some(none_of.map_or(v, |a| f.ins().bor(a, v)));
         } else {
@@ -3506,7 +3524,7 @@ fn recover_statement(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, ctx: Value, t
     for past in [false, true] {
         for p in r.recover.iter().filter(|p| p.past == past) {
             let m = crate::program::TokenMark { order: 0, elems: p.elems.clone(), refuses: false, unless: false };
-            let mut holds = token_pattern(f, &at_k, &m, r.extra_bit, None, None, heads);
+            let mut holds = token_pattern(f, &at_k, &m, r.extra_bit, None, None, None, heads);
             if p.first {
                 // First on its line: the record's the file's first, or a line end since the record before.
                 let (lines, other) = (f.create_block(), f.create_block());
@@ -4123,6 +4141,11 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
     };
 
     let clustered = cut.count > 1 || cut.calls;
+    // A trial read (`TokenElem::reads`) is a call of its rule's function from a mark: rules' functions, and no mark that
+    // refuses (a `TOKEN`'s refusals and a statement's recovery test those, with no call to make).
+    if !native.trials.is_empty() && (!cut.calls || native.token_marks.iter().any(|m| m.unless && m.elems.iter().any(|e| e.reads != 0))) {
+        return Err(Error::UnsupportedFeature("a trial read (`reads`) but in a rule's own function, from a mark that holds"));
+    }
     // `Cut::speed`: Cranelift's optimizer (`opt_level = speed`: value numbering, dead code,
     // redundant loads, invariants out of loops); by default it is off (`none`).
     let mut flags: Vec<(&str, &str)> = Vec::new();
@@ -4383,6 +4406,14 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                 return Err(Error::UnsupportedFeature("statements that recover, the root's head in a shared run"));
             }
             incoming[cut.of[restart] as usize].insert(restart);
+        }
+        // A trial read's entry (`Words::trials`): an entry of its rule's function, which the mark that reads calls.
+        for &t in &native.trials {
+            let t = usize::from(t);
+            if !cut.calls || t >= n_words || shared_all.skipped[t] {
+                return Err(Error::UnsupportedFeature("a trial read (`reads`) but in a rule's own function"));
+            }
+            incoming[cut.of[t] as usize].insert(t);
         }
         // A call's callee: an entry of its function, wherever it is called from.
         for pc in (0..n_words).filter(|&pc| cut.calls && matches!(words[pc].operation, Op::Push { .. })) {
@@ -5807,7 +5838,10 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                             let marks = native.token_marks.clone();
                             let first = usize::from(i);
                             let bit = native.extras.first().map(|e| e.0);
-                            let r = if outlined {
+                            // A mark one of whose elements reads a rule as a trial (`TokenElem::reads`): in the rule's
+                            // function, which calls the rule's.
+                            let reading = marks[first..].iter().take_while(|m| m.order == marks[first].order).any(|m| m.elems.iter().any(|e| e.reads != 0));
+                            let r = if outlined && !reading {
                                 let key = WordFn::TokenMark { index: i };
                                 if !word_fns.contains_key(&key) {
                                     let name = format!("tempo_word_{}", word_fns.len());
@@ -5820,7 +5854,7 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                                         let env = WordEnv { get: &get, set: &set, ctx: &at, guard: &guard };
                                         let lazy = native.block_programs.first().and_then(Lazy::of);
                                         let code = taken_code.then(|| (env.get)(g, Mem::Taken));
-                                        let v = token_patterns(g, &env, &marks[first..], bit, lazy.as_ref(), code, hs);
+                                        let v = token_patterns(g, &env, &marks[first..], bit, lazy.as_ref(), code, None, hs);
                                         g.ins().return_(&[v]);
                                     })?;
                                     word_fns.insert(key, made);
@@ -5831,7 +5865,97 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                             } else {
                                 let lazy = native.block_programs.first().and_then(Lazy::of);
                                 let code = taken_code.then(|| mget(&mut f, Mem::Taken));
-                                token_patterns(&mut f, &env, &marks[first..], bit, lazy.as_ref(), code, &mut heads)
+                                // A trial read, as the lean parser's `split_operand_reads`: the state saved, the trial's
+                                // rule's function called at its entry (`Words::trials`) as a call is, at token `j` as a
+                                // trial run starts (`stream::Trial`: the token's, its end before it, no extra pending,
+                                // no node made at its level, no statement's mark), then the state back as it was (its
+                                // nodes past the table's end, taken back). Held where the rule returned: the record it
+                                // stopped at, the token it returned at (`RETURN m=1`, or a token taken and not spanned)
+                                // or the one after.
+                                let trial = |f: &mut FunctionBuilder<'_>, reads: u16, j: Value| -> Value {
+                                    let t = usize::from(native.trials[usize::from(reads - 1)]);
+                                    let p = pinned(f);
+                                    let saved: Vec<Value> = Mem::ALL.iter().map(|&k| mget(f, k)).collect();
+                                    let marked: Vec<Value> = if recovers { (0..MARK_WORDS as i32).map(|w| f.ins().load(types::I64, MemFlags::trusted(), p, MARK + 8 * w)).collect() } else { Vec::new() };
+                                    let zero = f.ins().iconst(types::I64, 0);
+                                    if recovers {
+                                        f.ins().store(MemFlags::trusted(), zero, p, MARK);
+                                        f.ins().store(MemFlags::trusted(), zero, p, MARK_HELD);
+                                    }
+                                    let one = f.ins().iconst(types::I64, 1);
+                                    let lasts = f.ins().load(types::I64, MemFlags::trusted(), p, LASTS);
+                                    let stride = f.ins().load(types::I64, MemFlags::trusted(), p, RECORD_STRIDE);
+                                    let before = f.ins().iadd_imm(j, -1);
+                                    let off = f.ins().imul(before, stride);
+                                    let a = f.ins().iadd(lasts, off);
+                                    let last = f.ins().uload32(MemFlags::trusted(), a, 0);
+                                    let limit = f.ins().iadd_imm(last, 1);
+                                    for (k, x) in [(Mem::Next, j), (Mem::Limit, limit), (Mem::Need, one), (Mem::Pending, zero), (Mem::Keep, zero), (Mem::LastMade, zero), (Mem::Live, zero), (Mem::Moved, zero), (Mem::Lost, zero), (Mem::Sel, zero), (Mem::Shift, zero)] {
+                                        mset(f, k, x);
+                                    }
+                                    if !on_stack {
+                                        let ret = mget(f, Mem::Ret);
+                                        let ret = f.ins().iadd_imm(ret, 1);
+                                        mset(f, Mem::Ret, ret);
+                                    }
+                                    for (k, v) in vars.iter().enumerate() {
+                                        if let Some(v) = v.filter(|_| !cut.pass.contains(&(k as u32))) {
+                                            let x = f.use_var(v);
+                                            let p = pinned(f);
+                                            f.ins().store(MemFlags::trusted(), x, p, STATE + 8 * k as i32);
+                                        }
+                                    }
+                                    let d = cut.of[t] as usize;
+                                    use cranelift_codegen::ir::{ExtFuncData, ExternalName, UserExternalName};
+                                    let name = f.func.declare_imported_user_function(UserExternalName::new(0, cids[d].as_u32()));
+                                    let signature = f.import_signature(csig.clone());
+                                    let fref = f.import_function(ExtFuncData { name: ExternalName::user(name), signature, colocated: true });
+                                    let iv = f.ins().iconst(types::I64, index[d][&t] as i64);
+                                    let passed: Vec<Value> = cut.pass.iter().map(|&k| f.use_var(vars[k as usize].expect("a passed field is held"))).collect();
+                                    let args: Vec<Value> = (!pinned_ctx).then_some(p).into_iter().chain([iv]).chain(passed).collect();
+                                    let call = f.ins().call(fref, &args);
+                                    let back = f.inst_results(call).to_vec();
+                                    let v = back[0];
+                                    let after = |f: &mut FunctionBuilder<'_>, k: Mem| match cut.pass.iter().position(|&q| q == k as u32) {
+                                        Some(i) => back[1 + i],
+                                        None => {
+                                            let p = pinned(f);
+                                            f.ins().load(types::I64, MemFlags::trusted(), p, STATE + 8 * k as i32)
+                                        }
+                                    };
+                                    let next = after(f, Mem::Next);
+                                    let again = f.ins().icmp_imm(IntCC::Equal, v, RETURNED as i64 + 1);
+                                    let returned = f.ins().icmp_imm(IntCC::Equal, v, RETURNED as i64);
+                                    let held = f.ins().bor(again, returned);
+                                    let back_one = f.ins().iadd_imm(next, -1);
+                                    // Where the callee takes its caller's token (`callee_takes`), every return is at the
+                                    // token taken; else `m=0` is past the token spanned (by the flag, where it has both).
+                                    let stop = if callee_takes {
+                                        back_one
+                                    } else {
+                                        let not_again = f.ins().bxor_imm(again, 1);
+                                        let after_it = if flagged {
+                                            let need = after(f, Mem::Need);
+                                            let spanned = f.ins().icmp_imm(IntCC::NotEqual, need, 0);
+                                            f.ins().band(spanned, not_again)
+                                        } else {
+                                            not_again
+                                        };
+                                        f.ins().select(after_it, next, back_one)
+                                    };
+                                    let refused = f.ins().iconst(types::I64, -1);
+                                    let stop = f.ins().select(held, stop, refused);
+                                    for (&k, &x) in Mem::ALL.iter().zip(&saved) {
+                                        mset(f, k, x);
+                                    }
+                                    let p = pinned(f);
+                                    for (w, &x) in marked.iter().enumerate() {
+                                        f.ins().store(MemFlags::trusted(), x, p, MARK + 8 * w as i32);
+                                    }
+                                    stop
+                                };
+                                let reads: Option<&Reads<'_>> = reading.then_some(&trial);
+                                token_patterns(&mut f, &env, &marks[first..], bit, lazy.as_ref(), code, reads, &mut heads)
                             };
                             f.ins().brif(r, follows, &[], skip, &[]);
                             f.switch_to_block(follows);

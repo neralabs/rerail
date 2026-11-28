@@ -146,6 +146,8 @@ struct G<'a> {
     mark_words: std::cell::OnceCell<Option<(HashSet<String>, HashSet<String>)>>,
     /// Whether a decision reads `marked` (`!self.marked`, `after_mark`): where none does, nothing writes it.
     marked_read: std::cell::Cell<bool>,
+    /// The rules a mark's trial read reads (`E reads R`), each its `reads_R` (`trial_at`).
+    trials: std::cell::RefCell<std::collections::BTreeSet<String>>,
     /// The takes of the rules' code (`moves::Names`), once every rule is made (`printed`): the helpers it calls, and
     /// the tests they ask (`take_helpers`).
     names: std::cell::OnceCell<moves::Names>,
@@ -360,7 +362,7 @@ impl<'a> G<'a> {
                 refusing.clear();
             }
         }
-        G { x, rules, order, flags, readings, remember, recover, refusing, endings, reads: std::cell::Cell::new(reads), own_fields: Default::default(), most_field: Default::default(), firsts: Default::default(), busy: Default::default(), kinds: Default::default(), fields: Default::default(), follows: Default::default(), follows_taken: Default::default(), mark_words: Default::default(), call_saves: Default::default(), peek_marks: Default::default(), anon: Default::default(), recognizers, leaf_refuses, leaf_call: Default::default(), cuts: Default::default(), scans: Default::default(), marked_read: Default::default(), names: Default::default(), inline: Default::default(), methods: Default::default(), ladder_of: Default::default() }
+        G { x, rules, order, flags, readings, remember, recover, refusing, endings, reads: std::cell::Cell::new(reads), own_fields: Default::default(), most_field: Default::default(), firsts: Default::default(), busy: Default::default(), kinds: Default::default(), fields: Default::default(), follows: Default::default(), follows_taken: Default::default(), mark_words: Default::default(), call_saves: Default::default(), peek_marks: Default::default(), anon: Default::default(), recognizers, leaf_refuses, leaf_call: Default::default(), cuts: Default::default(), scans: Default::default(), marked_read: Default::default(), trials: Default::default(), names: Default::default(), inline: Default::default(), methods: Default::default(), ladder_of: Default::default() }
     }
 
     fn mark_of(&self, name: &str) -> Option<usize> {
@@ -2060,6 +2062,52 @@ impl<'a> G<'a> {
         ))
     }
 
+    /// The trial reads, added to `out`: `trial_at`, a parser at a token, of the caller's flags and depth, its tree its
+    /// own (dropped with it), made as `P::new` makes the parser; and each rule's `reads_R`, where `R` read from the
+    /// token stopped, none where it refused. The lean parser's `split_operand_reads` reads and rewinds.
+    fn trial_reads(mut out: String, rules: &std::collections::BTreeSet<String>) -> Result<String, String> {
+        let at = out.find("        let mut p = P { ").ok_or("tier 2 as Rust: the trial reads: no `P::new`")?;
+        let line = &out[at..at + out[at..].find('\n').ok_or("tier 2 as Rust: the trial reads: `P::new`'s line")?];
+        let fields = line.trim().strip_prefix("let mut p = P { ").and_then(|l| l.strip_suffix(" };")).ok_or("tier 2 as Rust: the trial reads: `P::new`'s fields")?;
+        let mut made = Vec::new();
+        // The fields, split at the commas outside brackets.
+        let (mut parts, mut depth, mut from) = (Vec::new(), 0i32, 0usize);
+        for (k, c) in fields.char_indices() {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    parts.push(fields[from..k].to_owned());
+                    from = k + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(fields[from..].to_owned());
+        for f in parts {
+            let name = f.split(':').next().unwrap_or(&f).trim().to_owned();
+            made.push(match name.as_str() {
+                "src" | "recs" | "xs" | "n" | "flags" | "depth" | "string_k" | "strings" | "asks" => format!("{name}: self.{name}"),
+                "i" | "leaf_from" => format!("{name}: j"),
+                "pend" => "pend: xi".to_owned(),
+                "xi" => "xi".to_owned(),
+                "next_x" => "next_x: self.xs.get(xi).map_or(u32::MAX, |x| x.start)".to_owned(),
+                "last_end" => "last_end: self.recs[j - 1].last + 1".to_owned(),
+                "w" => "w: Writer::new(self.w.layout(), 64)".to_owned(),
+                "levels" => "levels: Vec::new()".to_owned(),
+                _ => f.trim().to_owned(),
+            });
+        }
+        let mut code = format!("\n#[allow(clippy::all, dead_code)]\nimpl<L: Layout> P<'_, L> {{\n    /// A parser at token `j` (after the first), of this one's flags and depth, its tree its own: a trial read's, dropped\n    /// with it (the lean parser's `split_operand_reads`, which reads and rewinds).\n    fn trial_at(&self, j: usize) -> Self {{\n        let xi = self.xs.partition_point(|x| x.start < self.recs[j].start);\n        P {{ {} }}\n    }}\n", made.join(", "));
+        for r in rules {
+            let f = rule_fn(r);
+            let _ = write!(code, "\n    /// Where `{r}` read from token `j` stops: none where it refused (a trial read, its tree dropped).\n    fn reads_{f}(&self, j: usize) -> Option<usize> {{\n        let mut t = self.trial_at(j);\n        t.arrive().ok()?;\n        t.{f}().ok()?;\n        Some(t.i)\n    }}\n");
+        }
+        code.push_str("}\n");
+        out.push_str(&code);
+        Ok(out)
+    }
+
     /// `recover`'s runtime (decision 0650), added to `out`: the statement's `Mark` (what a statement changes of the
     /// parser's state, as the lean parser's), `mark` and `reset`, `recover` (the ERROR leaf to the resume point), and `limited` (a limit refuses the file).
     fn recovery(&self, mut out: String, clauses: &[::bitlex::syntax::RecoverClause]) -> Result<String, String> {
@@ -2159,6 +2207,8 @@ impl<'a> G<'a> {
                 TokenElem::With(m) => and.push(format!("self.bit_at({j}, {})", self.bit_of(m)?)),
                 TokenElem::Starting(bytes) => and.push(format!("({j} < self.n && matches!(self.src[self.recs[{j}].start as usize], {}))", bytes.iter().map(|b| format!("{b:#04x}")).collect::<Vec<_>>().join(" | "))),
                 TokenElem::Many(..) => return Err("a run inside an element".into()),
+                // Its trial read is the run's (`then_at`).
+                TokenElem::Reads(_) => {}
             }
         }
         // Words alone at one token: one `matches!`, as the lean parser's `matches!(k - P0, EQ | NE | …)`.
@@ -2278,7 +2328,7 @@ impl<'a> G<'a> {
     /// Whether a run's tokens are each one token at a place it knows (no repetition, no mark asked of a token): a peek
     /// tests it inline.
     fn fixed(seq: &[Vec<TokenElem>]) -> bool {
-        seq.iter().all(|e| e.iter().all(|x| !matches!(x, TokenElem::Many(..) | TokenElem::With(_) | TokenElem::Without(_) | TokenElem::Starting(_))))
+        seq.iter().all(|e| e.iter().all(|x| !matches!(x, TokenElem::Many(..) | TokenElem::With(_) | TokenElem::Without(_) | TokenElem::Starting(_) | TokenElem::Reads(_))))
     }
 
     fn run_prev(seq: &[Vec<TokenElem>]) -> &'static str {
@@ -2348,8 +2398,8 @@ impl<'a> G<'a> {
                     let _ = write!(fns, "    #[allow(unused_variables)]\n    fn {lname}(&self, j: usize, prev: usize) -> bool {{\n{b}    }}\n\n");
                     arms.push(format!("self.{lname}(j, prev)"));
                 } else {
-                    let next = if done { "true".to_owned() } else { format!("self.{}(j + 1, j)", self.runs(&rests, trie, fns)?) };
-                    arms.push(format!("({} && {next})", self.elem(e, "j")?));
+                    let next = if done { None } else { Some(format!("self.{}", self.runs(&rests, trie, fns)?)) };
+                    arms.push(format!("({} && {})", self.elem(e, "j")?, self.then_at(e, next.as_deref())));
                 }
             }
             format!("        let _ = prev;\n        {}\n", arms.join(" || "))
@@ -2358,11 +2408,29 @@ impl<'a> G<'a> {
         Ok(name)
     }
 
+    /// What follows a token element's test at `j`: the run's rest, `next` (none: it holds), from the next token, or
+    /// from where its trial read (`E reads R`) stopped, none where the rule refused (the lean parser's
+    /// `split_operand_reads`).
+    fn then_at(&self, e: &[TokenElem], next: Option<&str>) -> String {
+        let reads = e.iter().find_map(|x| if let TokenElem::Reads(r) = x { Some(r) } else { None });
+        match (reads, next) {
+            (Some(r), next) => {
+                self.trials.borrow_mut().insert(r.clone());
+                let f = rule_fn(r);
+                match next {
+                    Some(n) => format!("self.reads_{f}(j).is_some_and(|s| {n}(s, s - 1))"),
+                    None => format!("self.reads_{f}(j).is_some()"),
+                }
+            }
+            (None, Some(n)) => format!("{n}(j + 1, j)"),
+            (None, None) => "true".to_owned(),
+        }
+    }
+
     /// A run of token elements from `j` (the token before: `prev`), as a function's body: whether
     /// they hold.
     fn run(&self, seq: &[Vec<TokenElem>], name: &str, fns: &mut String) -> Result<(), String> {
         for (k, e) in seq.iter().enumerate() {
-            let next = if k + 1 == seq.len() { "true".to_owned() } else { format!("self.{name}_{}(j + 1, j)", k + 1) };
             let body = if let [TokenElem::Many(choices, nests, ending)] = e.as_slice() {
                 // `(C)*`: the elements after it tried at each token from here, where every depth is
                 // 0 (and, with `ending`, after one of its tokens); else one more of the run's.
@@ -2383,7 +2451,8 @@ impl<'a> G<'a> {
                 b.push_str("            prev = j;\n            j += 1;\n        }\n");
                 b
             } else {
-                format!("        let _ = prev;\n        {} && {next}\n", self.elem(e, "j")?)
+                let next = (k + 1 < seq.len()).then(|| format!("self.{name}_{}", k + 1));
+                format!("        let _ = prev;\n        {} && {}\n", self.elem(e, "j")?, self.then_at(e, next.as_deref()))
             };
             let _ = write!(fns, "    #[allow(unused_variables)]\n    fn {name}_{k}(&self, j: usize, prev: usize) -> bool {{\n{body}    }}\n\n");
         }
@@ -2412,7 +2481,7 @@ impl<'a> G<'a> {
                 TokenElem::With(m) => and.push(format!("self.rec_marks_hold(x, {j}, 1 << {})", self.bit_num(m)?)),
                 TokenElem::Without(m) => and.push(format!("!self.rec_marks_hold(x, {j}, 1 << {})", self.bit_num(m)?)),
                 TokenElem::Starting(bytes) => and.push(format!("matches!(self.src[self.record(x, {j}).start as usize], {})", bytes.iter().map(|b| format!("{b:#04x}")).collect::<Vec<_>>().join(" | "))),
-                TokenElem::End | TokenElem::Not(_) | TokenElem::Many(..) => return Err(format!("a gap question's element {c:?}")),
+                TokenElem::End | TokenElem::Not(_) | TokenElem::Many(..) | TokenElem::Reads(_) => return Err(format!("a gap question's element {c:?}")),
             }
         }
         // No kinds or words: any record.
@@ -3920,6 +3989,11 @@ impl<'a> G<'a> {
                 }
                 out = out.replace(a, b);
             }
+        }
+        // The trial reads (`E reads R`): a parser of its own at the token, as the lean parser's `split_operand_reads`.
+        let trials = self.trials.borrow();
+        if !trials.is_empty() {
+            out = Self::trial_reads(out, &trials)?;
         }
         // The helpers only some grammars' rules call, each written where it is called.
         // A leaf's refused marks (`leaf_refuses`): one set, the grammar's, else no check.

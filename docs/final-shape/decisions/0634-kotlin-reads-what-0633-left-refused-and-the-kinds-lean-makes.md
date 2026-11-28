@@ -4,6 +4,10 @@ Status: built, not a decision of the user. Claude wrote this record and chose it
 under the user's session goal "get the Rust code in phase 1 and phase 2 AS FUNCTIONALLY IDENTICAL AS POSSIBLE to the
 lean rust code" (a Stop hook). It extends 0633's token patterns, Claude's choice, not the user's. Follows 0633.
 
+Replaced by decision 0703 step 63 (2026-11-28): the split is decided by the trial read itself, as the lean
+parser's `split_operand_reads`, at the user's request; the split's token patterns are gone from
+the grammar. Its runs that take a bracket's contents whole (`nest (O to C whole)`) stay, for other marks.
+
 ## Intro
 
 **The problem.** After 0633, the grammar refused some lines after a split `as` type. It also had no

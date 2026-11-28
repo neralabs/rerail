@@ -410,6 +410,8 @@ pub struct Structure {
     pub extras: Vec<(u8, u16)>,
     /// The token marks (`Words::token_marks`).
     pub token_marks: Vec<crate::program::TokenMark>,
+    /// The trial reads' entries (`Words::trials`): each a `TOKEN`'s place.
+    pub trials: Vec<u16>,
     /// Where a statement that fails resumes (`Words::recover`, decision 0650): empty where none recovers.
     pub recover: Vec<crate::program::Recover>,
     /// The marks done where each mark is taken (`Words::taken`), by order: 64 at most.
@@ -608,6 +610,7 @@ pub fn lower(program: &Words, value_functions: u16, capture_functions: u16) -> R
         word_kinds: program.word_kinds.clone(),
         extras: program.extras.clone(),
         token_marks: program.token_marks.clone(),
+        trials: program.trials.clone(),
         recover: program.recover.clone(),
         taken: (0..64u8).map(|k| program.taken(k)).collect(),
         gap_patterns: program.gap_patterns.clone(),

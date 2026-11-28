@@ -717,6 +717,36 @@ them.
    The marks' runs are 78 KB in 164 functions. Tier 2's product code: 351.4 KB, against 1,416.8 at step 61. The
    answers are the same, and both builds compile.
 
+63. **A split's next line is read by the trial read itself, as the lean parser's `split_operand_reads`** (the user,
+   2026-11-28: "implement the correct shape", in place of 0633's token patterns; how each executor reads the trial
+   is Claude's approach, not the user's choice). 0633 and 0634 decided a split `as` or `is` type by token patterns
+   that approximate the lean parser's trial read: masks over the next line (`as_kwn`, `as_kwi`, `nl_end`), keyword
+   escapes, and refusals where a pattern could not tell. The grammar now says what the lean parser does:
+   - A token mark's element `C reads R`: its token one of `C`'s, and from it rule `R` read as a trial, its tree
+     dropped; a refusal in it is the element's failure, and the run goes on at the token `R` stopped at. The split's
+     definitions (`as`, `as?`, `is`, `!is`) are each a call run (`(` or `{`) and two trial runs: `reads
+     split_operand` then `;`, `}` or the end, or a token on a new line (`nl`, a mask mark: `lf & code`).
+   - `split_operand` is the lean parser's `expr(prec::COMPARISON)` after a split: an operand, or a keyword taken as a
+     name (`kw_name`), then the operators above comparison. `cmp_op`'s `>` takes it where the split holds
+     (`as_open`, now a plain mask mark).
+   - The program (`Words::trials`) names each trial's entry: a `TOKEN` of its own in the rule's words, then on past
+     the rule's start's `TOKEN`. `merge_words` and `lay_out` keep it as a root and renumber it; the phases start
+     there as at the program's start.
+
+   Each executor reads the trial in its own run of its own machine:
+   - The interpreter (`stream::run_in` from a `Trial`): a fresh run from the entry at the token, with the caller's
+     flags, indent and depth; held where the rule returns at depth 0.
+   - Tier 2 as Rust (`bitlex_rust`'s `trial_reads`): `reads_R(j)`, a fresh `P` at record `j` with a scratch writer
+     and the caller's flags, depth, strings and `asks` (the lean parser's `stmt`); the stop is its `i`.
+   - Tier 2 in Cranelift: the mark's code calls the rule's function at the trial's entry (an entry of that
+     function), the state saved and given back after it, the statement's mark cleared for the trial. Its nodes lie
+     past the table's end and are taken back with the state.
+   - The Bitlex reference evaluator refuses a grammar with a trial read: it reads no rule.
+
+   Tier 2's product code: 296.3 KB, against 351.4 at step 62 (141 pattern functions, against 252). Tier 1's: 263.5 KB,
+   against 267.5 (three token marks fewer). The kotlin-parser library's tests pass (97, 13 ignored), each text read by
+   the interpreter, Cranelift and the Rust the same as the lean parser reads it, and the product build compiles.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

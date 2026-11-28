@@ -38,6 +38,12 @@ pub enum TokenElem {
     /// `E with M`: the element holds only at a token with mark `M`'s bit, as the lean parser
     /// asks `peek_at(j).nl`.
     With(String),
+    /// `E reads R`, last among an element's choices: the element's first token is one of `E`'s, and from it the
+    /// grammar's rule `R` reads, as a trial whose tree is dropped (the lean parser's `split_operand_reads`, a trial
+    /// read rewound): the element holds where `R`'s read returns, refusing nothing, and its tokens are the ones `R`
+    /// took; the elements after it are tried from the token `R` stopped at. Tier 2's alone: a lexer's evaluator
+    /// reads no rule.
+    Reads(String),
     /// `E starting "B"`, or `starting "B"` alone (any token): the element holds only at a
     /// token whose first byte is one of `B`'s, as the lean lexer's `asi` reads the byte after a
     /// comment. A gap pattern's only (`GapPattern`).
@@ -1666,6 +1672,9 @@ impl P {
             // `with M`, `without M`: each token of the run with or without mark `M`, as the lean parser's
             // `on_line` asks of each word it reads.
             let inner = self.marked(inner, true)?;
+            if inner.iter().any(|x| matches!(x, TokenElem::Reads(_))) {
+                return self.err("a run's tokens, not a trial read (`reads`)");
+            }
             self.want_p(")")?;
             self.want_p("*")?;
             // Kinds and words, or one `~` of them: a run of any other tokens; then its marks.
@@ -1755,15 +1764,25 @@ impl P {
             }
         }
     }
-    /// An element's `with M` and `without M`, after its choices of kinds and words.
+    /// An element's `with M` and `without M`, after its choices of kinds and words, or after a `~` of them (a token
+    /// none of them, with or without the mark: `~";" with nl`, the lean parser's `t.nl`); its `reads R`.
     fn with_marks(&mut self, c: Vec<TokenElem>) -> R<Vec<TokenElem>> {
-        self.marked(c, false)
+        self.marked(c, true)
     }
 
     /// `with_marks`, where `on_not` also after a `~` (a run's: `(~(A | B) without M)*`, each other token without `M`).
     fn marked(&mut self, mut c: Vec<TokenElem>, on_not: bool) -> R<Vec<TokenElem>> {
         let plain = |x: &TokenElem| matches!(x, TokenElem::Kind(_) | TokenElem::Word(_) | TokenElem::Without(_) | TokenElem::With(_));
         loop {
+            // `E reads R`: last, after kinds and words and their marks.
+            if self.eat_kw("reads") {
+                if !c.iter().all(plain) || !c.iter().any(|x| matches!(x, TokenElem::Kind(_) | TokenElem::Word(_))) {
+                    return self.err("`reads` after an element of kinds and words");
+                }
+                let r = self.ident()?;
+                c.push(TokenElem::Reads(r));
+                return Ok(c);
+            }
             let with = if self.eat_kw("without") {
                 false
             } else if self.eat_kw("with") {
@@ -3735,9 +3754,10 @@ impl P {
                     // The mark's token is a token of the choices: no `~`, no `end`; an `end` only in
                     // the last element. The one before (`after`) has no `end`; a `~` there holds
                     // where no token comes before too (the file's first).
-                    let special = |c: &[TokenElem]| c.iter().any(|x| matches!(x, TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..)));
+                    let special = |c: &[TokenElem]| c.iter().any(|x| matches!(x, TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Reads(_)));
                     let ends = |c: &[TokenElem]| c.contains(&TokenElem::End);
-                    if special(&seq[0]) || ends(&before) || seq[..seq.len() - 1].iter().any(|c| ends(c)) {
+                    let special_reads = |c: &[TokenElem]| c.iter().any(|x| matches!(x, TokenElem::Reads(_)));
+                    if special(&seq[0]) || ends(&before) || special_reads(&before) || seq[..seq.len() - 1].iter().any(|c| ends(c)) {
                         return self.err("a mark's token of kinds and words, and `end` only last");
                     }
                     let mut next = Vec::new();

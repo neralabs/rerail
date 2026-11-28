@@ -45,12 +45,14 @@ pub fn marks_of(words: &[crate::native_ir::StructuralBlock]) -> u64 {
 
 /// Each word's phases (`stream::phases`), over the lowered words: `TAKEN` after a `SPAN`,
 /// `UNTAKEN` after a `TOKEN`; a return lands on its caller's `TOKEN` with the token taken
-/// (`RETURN m=0`) or past it (`m=1`). The verifier checked them on the program.
+/// (`RETURN m=0`) or past it (`m=1`); a trial read's entry (`Structure::trials`) starts as the program does. The
+/// verifier checked them on the program.
 pub fn phases(native: &Structure, pushes: &[u16]) -> Vec<u8> {
     use crate::stream::{TAKEN, UNTAKEN};
     let n = native.structural.len();
     let mut phase = vec![0u8; n];
     let mut work = vec![(0usize, TAKEN)];
+    work.extend(native.trials.iter().map(|&t| (usize::from(t), TAKEN)));
     while let Some((pc, ph)) = work.pop() {
         if pc >= n || phase[pc] & ph != 0 {
             continue;

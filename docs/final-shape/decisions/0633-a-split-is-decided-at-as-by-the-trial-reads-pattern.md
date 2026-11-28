@@ -7,6 +7,10 @@ not asked. A trial read, which is what the lean parser does (`split_operand_read
 The patterns are not lean's shape: they approximate its trial read, conservatively, and refuse the rest. Follows
 0630, 0632.
 
+Replaced by decision 0703 step 63 (2026-11-28): the split is decided by the trial read itself, as the lean
+parser's `split_operand_reads`, at the user's request; the split's token patterns are gone from
+the grammar. Its runs that take a bracket's contents whole (`nest (O to C whole)`) stay, for other marks.
+
 ## Intro
 
 **The problem.** After `x as a.B<C>` at a line's end, the lean parser splits the type only where its trial
