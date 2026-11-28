@@ -986,6 +986,16 @@ them.
    reads its masks as before. Python's tier 1: 108.9 KB (115.6); Kotlin's, rr's and JSON's as they were. The
    kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
 
+84. **A long test of the bytes is a function of the byte, named by its mask, as the lean lexer names a test it asks
+   in more than one place** ("address Python's long token loop"). The token loop's tests of a byte are of each mask
+   in place, down to its classes, so a mask asked at several rows was written out at each: Python's prefix shapes
+   (`p1`, `p2`: one or two prefix letters not after a word, then a quote) at both quotes' rows, the letters' rows
+   and a refusal. Now a test of 240 bytes or more is written once (`is_M(src, n, q)` where it is mask `M`'s
+   definition, else `at_eK`) and called where it is read: `is_pw`, `is_p2`, `is_two_start_three`, `is_eq_end`, ….
+   Not where the loop's rows are picked by their guards' bytes as text (`one_pick`, a grammar with no string reader:
+   rr's). Python's tier 1: 106.6 KB (108.9); Kotlin's, rr's and JSON's as they were. The kotlin-parser library's
+   tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

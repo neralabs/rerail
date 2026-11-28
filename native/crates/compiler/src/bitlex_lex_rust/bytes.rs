@@ -109,6 +109,10 @@ pub(super) struct Bytes<'a> {
     kind_assumed: HashMap<String, Vec<(String, Expr)>>,
     /// The row whose arm the loop's rewrite is in (`rewrite`), by a row's comment.
     run_row: Option<String>,
+    /// Each long test of the bytes at a byte written once (`at_raw`): its function's name, by the test.
+    smemo: std::cell::RefCell<HashMap<Expr, String>>,
+    /// Whether long tests are written once (`at_raw`): where the helpers are written with the code (`code`).
+    pub(super) share: bool,
 }
 
 /// The calls of the loop that read a mask: their name, and how many of their first arguments are masks.
@@ -145,7 +149,7 @@ impl<'a> Bytes<'a> {
                 _ => {}
             }
         }
-        Bytes { sigil_found, classes, defs, locals, written: Vec::new(), cls: Vec::new(), code: String::new(), block: Vec::new(), class_code, in_region: false, pairs: Vec::new(), escapes: HashMap::new(), escape_bytes: HashMap::new(), rare: None, lean: false, fence: false, named: Default::default(), scalar: Default::default(), row_firsts: HashMap::new(), row: None, row_start: HashMap::new(), kind_assumed, run_row: None, partial: false, failed: Default::default(), wmemo: HashMap::new(), amemo: Default::default(), code_fn: false, tag: "", fwd: None, fwd_stops: Vec::new(), found: None, found_close: None, fwd_used: false, fwd_seen: Vec::new(), fwd_fills: Vec::new(), fwd_fill_sets: Vec::new(), fwd_terms: Vec::new(), fwd_graph: Vec::new(), fwd_id: None, fwd_jumps: Vec::new() }
+        Bytes { sigil_found, classes, defs, locals, written: Vec::new(), cls: Vec::new(), code: String::new(), block: Vec::new(), class_code, in_region: false, pairs: Vec::new(), escapes: HashMap::new(), escape_bytes: HashMap::new(), rare: None, lean: false, fence: false, named: Default::default(), scalar: Default::default(), row_firsts: HashMap::new(), row: None, row_start: HashMap::new(), kind_assumed, run_row: None, partial: false, failed: Default::default(), wmemo: HashMap::new(), amemo: Default::default(), code_fn: false, tag: "", fwd: None, fwd_stops: Vec::new(), found: None, found_close: None, fwd_used: false, fwd_seen: Vec::new(), fwd_fills: Vec::new(), fwd_fill_sets: Vec::new(), fwd_terms: Vec::new(), fwd_graph: Vec::new(), fwd_id: None, fwd_jumps: Vec::new(), smemo: Default::default(), share: false }
     }
 
     /// `code` with each read of the masks it has (`locals`) in the windows' form, no block's words (decision 0703): a
@@ -1075,7 +1079,63 @@ impl<'a> Bytes<'a> {
         Some(if tests.len() == 1 { tests[0].clone() } else { format!("({})", tests.join(" || ")) })
     }
 
+    /// `e` at byte `at`, a long test (`&&`, `||`, `!` of `SHARED` bytes or more at `q`) written once as a function of the
+    /// byte and called where it is read, as the lean lexer names a test it asks in more than one place: by the mask's
+    /// name whose definition it is, else by its number.
     fn at_raw(&self, e: &Expr, at: &str, depth: usize) -> Result<String, String> {
+        const SHARED: usize = 240;
+        if !self.share || self.code_fn || !matches!(e, Expr::And(..) | Expr::Or(..) | Expr::Not(..)) {
+            return self.at_node(e, at, depth);
+        }
+        if let Some(f) = self.smemo.borrow().get(e) {
+            return Ok(format!("{f}(src, n, {at})"));
+        }
+        let t = self.at_node(e, at, depth)?;
+        if t.len() < SHARED {
+            return Ok(t);
+        }
+        let body = self.at_node(e, "q", depth)?;
+        // Only of the bytes: none of the loop's locals.
+        if ["last >>", "end_last", "code(", "esc"].iter().any(|x| body.contains(x)) {
+            return Ok(t);
+        }
+        let def = self.def_named(e);
+        let name = def.as_ref().map_or_else(|| format!("{}at_e{}", self.tag, self.smemo.borrow().len()), |d| format!("{}is_{}", self.tag, ident(d)));
+        if self.named.borrow().iter().any(|x| x.0 == name) {
+            return Ok(t);
+        }
+        let code = format!("/// Whether {} holds at byte `q`, from the bytes.\n#[inline]\n#[allow(unused_variables, dead_code)]\nfn {name}(src: &[u8], n: usize, q: usize) -> bool {{\n    {body}\n}}\n\n", def.as_ref().map_or_else(|| "the test".to_owned(), |d| format!("mask `{d}`")));
+        self.named.borrow_mut().push((name.clone(), code));
+        self.smemo.borrow_mut().insert(e.clone(), name.clone());
+        Ok(format!("{name}(src, n, {at})"))
+    }
+
+    /// The grammar's mask whose definition, its masks' names in place down to the classes, is `e`.
+    fn def_named(&self, e: &Expr) -> Option<String> {
+        fn inline(e: &Expr, defs: &HashMap<String, Expr>, depth: usize) -> Expr {
+            if depth > 32 {
+                return e.clone();
+            }
+            match e {
+                Expr::Name(n) => defs.get(n).map_or_else(|| e.clone(), |d| inline(d, defs, depth + 1)),
+                Expr::Not(a) => Expr::Not(Box::new(inline(a, defs, depth + 1))),
+                Expr::And(a, b) => Expr::And(Box::new(inline(a, defs, depth + 1)), Box::new(inline(b, defs, depth + 1))),
+                Expr::Or(a, b) => Expr::Or(Box::new(inline(a, defs, depth + 1)), Box::new(inline(b, defs, depth + 1))),
+                Expr::Xor(a, b) => Expr::Xor(Box::new(inline(a, defs, depth + 1)), Box::new(inline(b, defs, depth + 1))),
+                Expr::Call(f, args) => Expr::Call(f.clone(), args.iter().map(|a| match a {
+                    Arg::E(x) => Arg::E(inline(x, defs, depth + 1)),
+                    a => a.clone(),
+                }).collect()),
+                _ => e.clone(),
+            }
+        }
+        let mut names: Vec<&String> = self.defs.keys().collect();
+        names.sort();
+        let target = inline(e, &self.defs, 0);
+        names.into_iter().find(|n| inline(&self.defs[*n], &self.defs, 0) == target).cloned()
+    }
+
+    fn at_node(&self, e: &Expr, at: &str, depth: usize) -> Result<String, String> {
         if depth > 64 {
             return Err("a mask's definition reads itself".into());
         }

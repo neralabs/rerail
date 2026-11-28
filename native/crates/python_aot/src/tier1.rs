@@ -449,7 +449,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                     usize::MAX
                 },
                 // `"`
-                11 => if ((!(s >= 1 && (((s - 1 < n && matches!(src[s - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 1) < n && !((s - 1) >= 1 && (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && ((((s - 2 < n && matches!(src[s - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 2) < n && !((s - 2) >= 1 && (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((s - 2) + 1) < n && matches!(src[((s - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'\'')) || (((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'"'))))))) {
+                11 => if ((!(s >= 1 && (is_pw(src, n, (s - 1)) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && is_p2(src, n, (s - 2))))) {
                     6
                 } else {
                     usize::MAX
@@ -457,7 +457,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                 // `#`
                 12 => 5,
                 // `'`
-                13 => if ((!(s >= 1 && (((s - 1 < n && matches!(src[s - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 1) < n && !((s - 1) >= 1 && (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && ((((s - 2 < n && matches!(src[s - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 2) < n && !((s - 2) >= 1 && (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((s - 2) + 1) < n && matches!(src[((s - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'\'')) || (((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'"'))))))) {
+                13 => if ((!(s >= 1 && (is_pw(src, n, (s - 1)) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && is_p2(src, n, (s - 2))))) {
                     6
                 } else {
                     usize::MAX
@@ -493,9 +493,9 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                 // `ACDEGHIJKLMNOPQSVWXYZ_acdeghijklmnopqsvwxyz`
                 18 | 19 | 20 => 0,
                 // `BFRTUbfrtu`
-                21 | 22 => if ((!((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) && !(((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 2 < n && (src[s + 2] == b'\'')) || (s + 2 < n && (src[s + 2] == b'"')))))) {
+                21 | 22 => if ((!(is_pw(src, n, s) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) && !is_p2(src, n, s))) {
                     0
-                } else if ((((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) || (((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 2 < n && (src[s + 2] == b'\'')) || (s + 2 < n && (src[s + 2] == b'"')))))) {
+                } else if (((is_pw(src, n, s) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) || is_p2(src, n, s))) {
                     6
                 } else {
                     usize::MAX
@@ -512,7 +512,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                     let l = brun_last(n, base, k_m_word, s, |p: isize, esc: &mut u64| unsafe { w_m_word(src, n, p, esc) });
                     let l = l.max(s);
                     // a string prefix of three letters or more
-                    if (((((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (s + 2 < n && matches!(src[s + 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 3 < n && matches!(src[s + 3], b'\'' | b'"')) || ((s + 3 < n && matches!(src[s + 3], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (s + 4 < n && matches!(src[s + 4], b'\'' | b'"')))))) {
+                    if (at_e3(src, n, s)) {
                         refused = true;
                         break 'tokens;
                     }
@@ -595,7 +595,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                         }
                     }
                     // punct: a triple's last byte starts a pair: at the token's first byte
-                    if ((((s + 3 <= n && matches!(&src[s..s + 3], b"**=" | b"//=" | b"<<=" | b">>=")) && ((s + 2 <= n && matches!(&src[s..s + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")) && !{ let mut k6 = s; let mut odd = false; while k6 > 0 && ((k6 - 1) + 2 <= n && matches!(&src[(k6 - 1)..(k6 - 1) + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")) { odd = !odd; k6 -= 1; } odd })) && ((s + 2) + 2 <= n && matches!(&src[(s + 2)..(s + 2) + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")))) {
+                    if (at_e6(src, n, s)) {
                         refused = true;
                         break 'tokens;
                     }
@@ -695,7 +695,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                         more = 0;
                         // Its `}`, then the string's text as the template's string reads it.
                         let (qi, fl, seg, o1) = (rd_q, rd_fl, s, s + 1);
-                        if (((s >= 1 && ((s - 1 < n && (src[s - 1] == b'=')) && ((s - 1) < n && !((s - 1) >= 1 && (((((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'=')) || (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'!'))) || (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'<' | b'>'))))))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && ((s - 2 < n && (src[s - 2] == b'=')) && ((s - 2) < n && !((s - 2) >= 1 && (((((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'=')) || (((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'!'))) || (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'<' | b'>')))))))))) {
+                        if (((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2)))))) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
@@ -749,7 +749,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                     // `spec_text`: `colon`, a format spec, at its template's level 0
                     let l = {
                         more = 0;
-                        if (((s >= 1 && ((s - 1 < n && (src[s - 1] == b'=')) && ((s - 1) < n && !((s - 1) >= 1 && (((((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'=')) || (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'!'))) || (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'<' | b'>'))))))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && ((s - 2 < n && (src[s - 2] == b'=')) && ((s - 2) < n && !((s - 2) >= 1 && (((((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'=')) || (((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'!'))) || (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'<' | b'>')))))))))) {
+                        if (((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2)))))) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
@@ -791,7 +791,7 @@ unsafe fn lex_walked(src: &[u8], n: usize) -> Lexed {
                     // `type_conversion`: a conversion, at its template's level 0
                     let l = {
                         more = 0;
-                        if (((s >= 1 && ((s - 1 < n && (src[s - 1] == b'=')) && ((s - 1) < n && !((s - 1) >= 1 && (((((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'=')) || (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'!'))) || (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'<' | b'>'))))))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && ((s - 2 < n && (src[s - 2] == b'=')) && ((s - 2) < n && !((s - 2) >= 1 && (((((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'=')) || (((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'!'))) || (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'<' | b'>')))))))))) {
+                        if (((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2)))))) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
@@ -1122,6 +1122,69 @@ fn brun_last(n: usize, base: usize, k: u64, s: usize, w: impl FnMut(isize, &mut 
         return s + ones;
     }
     wrun_last(n, base + 63, w)
+}
+
+/// Whether mask `pw` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn is_pw(src: &[u8], n: usize, q: usize) -> bool {
+    ((q < n && matches!(src[q], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (q < n && !(q >= 1 && (q - 1 < n && matches!(src[q - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))))
+}
+
+/// Whether mask `p2` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn is_p2(src: &[u8], n: usize, q: usize) -> bool {
+    ((is_pw(src, n, q) && (q + 1 < n && matches!(src[q + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((q + 2 < n && (src[q + 2] == b'\'')) || (q + 2 < n && (src[q + 2] == b'"'))))
+}
+
+/// Whether the test holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn at_e3(src: &[u8], n: usize, q: usize) -> bool {
+    (((is_pw(src, n, q) && (q + 1 < n && matches!(src[q + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (q + 2 < n && matches!(src[q + 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((q + 3 < n && matches!(src[q + 3], b'\'' | b'"')) || ((q + 3 < n && matches!(src[q + 3], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (q + 4 < n && matches!(src[q + 4], b'\'' | b'"')))))
+}
+
+/// Whether the test holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn at_e4(src: &[u8], n: usize, q: usize) -> bool {
+    (q < n && !{ let mut k6 = q; let mut odd = false; while k6 > 0 && ((k6 - 1) + 2 <= n && matches!(&src[(k6 - 1)..(k6 - 1) + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")) { odd = !odd; k6 -= 1; } odd })
+}
+
+/// Whether mask `two_start_three` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn is_two_start_three(src: &[u8], n: usize, q: usize) -> bool {
+    ((q + 3 <= n && matches!(&src[q..q + 3], b"**=" | b"//=" | b"<<=" | b">>=")) && ((q + 2 <= n && matches!(&src[q..q + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")) && at_e4(src, n, q)))
+}
+
+/// Whether the test holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn at_e6(src: &[u8], n: usize, q: usize) -> bool {
+    (is_two_start_three(src, n, q) && ((q + 2) + 2 <= n && matches!(&src[(q + 2)..(q + 2) + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")))
+}
+
+/// Whether mask `eq_end` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn is_eq_end(src: &[u8], n: usize, q: usize) -> bool {
+    ((q < n && (src[q] == b'=')) && (q < n && !(q >= 1 && (((q - 1 < n && (src[q - 1] == b'=')) || (q - 1 < n && (src[q - 1] == b'!'))) || (q - 1 < n && matches!(src[q - 1], b'<' | b'>'))))))
+}
+
+/// Whether mask `sq3_c` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn is_sq3_c(src: &[u8], n: usize, q: usize) -> bool {
+    (((((q < n && (src[q] == b'\'')) && (q + 1 < n && (src[q + 1] == b'\''))) && (q + 2 < n && (src[q + 2] == b'\''))) && (q < n && !(q + 3 < n && (src[q + 3] == b'\'')))) && (q < n && !{ let mut k2 = q; let mut odd = false; while k2 > 0 && (k2 - 1 < n && (src[k2 - 1] == b'\\')) { odd = !odd; k2 -= 1; } odd }))
+}
+
+/// Whether mask `dq3_c` holds at byte `q`, from the bytes.
+#[inline]
+#[allow(unused_variables, dead_code)]
+fn is_dq3_c(src: &[u8], n: usize, q: usize) -> bool {
+    (((((q < n && (src[q] == b'"')) && (q + 1 < n && (src[q + 1] == b'"'))) && (q + 2 < n && (src[q + 2] == b'"'))) && (q < n && !(q + 3 < n && (src[q + 3] == b'"')))) && (q < n && !{ let mut k2 = q; let mut odd = false; while k2 > 0 && (k2 - 1 < n && (src[k2 - 1] == b'\\')) { odd = !odd; k2 -= 1; } odd }))
 }
 
 /// Class `lf`'s bits in the 64 bytes from `p`: none past the file or before it.
@@ -1587,7 +1650,7 @@ unsafe fn string_text<const WRITE: bool>(src: &[u8], n: usize, out: *mut Rec, le
             at = p + 1;
             continue;
         }
-        if fl & 0x80 != 0 && !(match qi { 0 => ((((((p < n && (src[p] == b'\'')) && (p + 1 < n && (src[p + 1] == b'\''))) && (p + 2 < n && (src[p + 2] == b'\''))) && (p < n && !(p + 3 < n && (src[p + 3] == b'\'')))) && (p < n && !{ let mut k2 = p; let mut odd = false; while k2 > 0 && (k2 - 1 < n && (src[k2 - 1] == b'\\')) { odd = !odd; k2 -= 1; } odd }))), _ => ((((((p < n && (src[p] == b'"')) && (p + 1 < n && (src[p + 1] == b'"'))) && (p + 2 < n && (src[p + 2] == b'"'))) && (p < n && !(p + 3 < n && (src[p + 3] == b'"')))) && (p < n && !{ let mut k2 = p; let mut odd = false; while k2 > 0 && (k2 - 1 < n && (src[k2 - 1] == b'\\')) { odd = !odd; k2 -= 1; } odd }))) }) {
+        if fl & 0x80 != 0 && !(match qi { 0 => (is_sq3_c(src, n, p)), _ => (is_dq3_c(src, n, p)) }) {
             at = p + 1;
             continue;
         }
@@ -2293,7 +2356,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     usize::MAX
                 },
                 // `"`
-                11 => if ((!(s >= 1 && (((s - 1 < n && matches!(src[s - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 1) < n && !((s - 1) >= 1 && (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && ((((s - 2 < n && matches!(src[s - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 2) < n && !((s - 2) >= 1 && (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((s - 2) + 1) < n && matches!(src[((s - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'\'')) || (((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'"'))))))) {
+                11 => if ((!(s >= 1 && (is_pw(src, n, (s - 1)) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && is_p2(src, n, (s - 2))))) {
                     6
                 } else {
                     usize::MAX
@@ -2301,7 +2364,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                 // `#`
                 12 => 5,
                 // `'`
-                13 => if ((!(s >= 1 && (((s - 1 < n && matches!(src[s - 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 1) < n && !((s - 1) >= 1 && (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && ((((s - 2 < n && matches!(src[s - 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && ((s - 2) < n && !((s - 2) >= 1 && (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_'))))) && (((s - 2) + 1) < n && matches!(src[((s - 2) + 1)], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'\'')) || (((s - 2) + 2) < n && (src[((s - 2) + 2)] == b'"'))))))) {
+                13 => if ((!(s >= 1 && (is_pw(src, n, (s - 1)) && ((((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'\'')) || (((s - 1) + 1) < n && (src[((s - 1) + 1)] == b'"')))))) && (!(s >= 2 && is_p2(src, n, (s - 2))))) {
                     6
                 } else {
                     usize::MAX
@@ -2337,9 +2400,9 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                 // `ACDEGHIJKLMNOPQSVWXYZ_acdeghijklmnopqsvwxyz`
                 18 | 19 | 20 => 0,
                 // `BFRTUbfrtu`
-                21 | 22 => if ((!((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) && !(((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 2 < n && (src[s + 2] == b'\'')) || (s + 2 < n && (src[s + 2] == b'"')))))) {
+                21 | 22 => if ((!(is_pw(src, n, s) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) && !is_p2(src, n, s))) {
                     0
-                } else if ((((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) || (((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 2 < n && (src[s + 2] == b'\'')) || (s + 2 < n && (src[s + 2] == b'"')))))) {
+                } else if (((is_pw(src, n, s) && ((s + 1 < n && (src[s + 1] == b'\'')) || (s + 1 < n && (src[s + 1] == b'"')))) || is_p2(src, n, s))) {
                     6
                 } else {
                     usize::MAX
@@ -2358,7 +2421,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     let l = brun_last(n, base, k_m_word, s, |p: isize, esc: &mut u64| unsafe { w_m_word(src, n, p, esc) });
                     let l = l.max(s);
                     // a string prefix of three letters or more
-                    if (((((matches!(src[s], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U') && !(s >= 1 && (s - 1 < n && matches!(src[s - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_')))) && (s + 1 < n && matches!(src[s + 1], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && (s + 2 < n && matches!(src[s + 2], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U'))) && ((s + 3 < n && matches!(src[s + 3], b'\'' | b'"')) || ((s + 3 < n && matches!(src[s + 3], b'r' | b'R' | b'b' | b'B' | b'f' | b'F' | b't' | b'T' | b'u' | b'U')) && (s + 4 < n && matches!(src[s + 4], b'\'' | b'"')))))) {
+                    if (at_e3(src, n, s)) {
                         refused = true;
                         break 'tokens;
                     }
@@ -2443,7 +2506,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         }
                     }
                     // punct: a triple's last byte starts a pair: at the token's first byte
-                    if ((((s + 3 <= n && matches!(&src[s..s + 3], b"**=" | b"//=" | b"<<=" | b">>=")) && ((s + 2 <= n && matches!(&src[s..s + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")) && !{ let mut k6 = s; let mut odd = false; while k6 > 0 && ((k6 - 1) + 2 <= n && matches!(&src[(k6 - 1)..(k6 - 1) + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")) { odd = !odd; k6 -= 1; } odd })) && ((s + 2) + 2 <= n && matches!(&src[(s + 2)..(s + 2) + 2], b"**" | b"//" | b"==" | b"!=" | b"<=" | b">=" | b"<<" | b">>" | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"@=" | b":=" | b"<>")))) {
+                    if (at_e6(src, n, s)) {
                         refused = true;
                         break 'tokens;
                     }
@@ -2551,7 +2614,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                         // Its `}`, then the string's text as the template's string reads it.
                         rd_frame(reads);
                         let (qi, fl, seg, o1) = (rd_q, rd_fl, s, s + 1);
-                        if !forced && ((((s >= 1 && ((s - 1 < n && (src[s - 1] == b'=')) && ((s - 1) < n && !((s - 1) >= 1 && (((((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'=')) || (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'!'))) || (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'<' | b'>'))))))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && ((s - 2 < n && (src[s - 2] == b'=')) && ((s - 2) < n && !((s - 2) >= 1 && (((((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'=')) || (((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'!'))) || (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'<' | b'>'))))))))))) {
+                        if !forced && ((((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2))))))) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
@@ -2612,7 +2675,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     // `spec_text`: `colon`, a format spec, at its template's level 0
                     let l = {
                         more = 0;
-                        if !forced && ((((s >= 1 && ((s - 1 < n && (src[s - 1] == b'=')) && ((s - 1) < n && !((s - 1) >= 1 && (((((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'=')) || (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'!'))) || (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'<' | b'>'))))))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && ((s - 2 < n && (src[s - 2] == b'=')) && ((s - 2) < n && !((s - 2) >= 1 && (((((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'=')) || (((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'!'))) || (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'<' | b'>'))))))))))) {
+                        if !forced && ((((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2))))))) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
@@ -2656,7 +2719,7 @@ unsafe fn lex_range<const WRITE: bool, const ONE: bool, const NOTE: bool>(src: &
                     // `type_conversion`: a conversion, at its template's level 0
                     let l = {
                         more = 0;
-                        if !forced && ((((s >= 1 && ((s - 1 < n && (src[s - 1] == b'=')) && ((s - 1) < n && !((s - 1) >= 1 && (((((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'=')) || (((s - 1) - 1) < n && (src[((s - 1) - 1)] == b'!'))) || (((s - 1) - 1) < n && matches!(src[((s - 1) - 1)], b'<' | b'>'))))))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && ((s - 2 < n && (src[s - 2] == b'=')) && ((s - 2) < n && !((s - 2) >= 1 && (((((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'=')) || (((s - 2) - 1) < n && (src[((s - 2) - 1)] == b'!'))) || (((s - 2) - 1) < n && matches!(src[((s - 2) - 1)], b'<' | b'>'))))))))))) {
+                        if !forced && ((((s >= 1 && is_eq_end(src, n, (s - 1))) || ((s >= 1 && (s - 1 < n && matches!(src[s - 1], b' ' | 0x09 | 0x0c | 0x0d))) && (s >= 2 && is_eq_end(src, n, (s - 2))))))) {
                             // an interpolation's `=`
                             refused = true;
                             break 'tokens;
