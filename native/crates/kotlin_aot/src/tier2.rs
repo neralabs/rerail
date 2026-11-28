@@ -284,11 +284,12 @@ pub mod t {
     pub const SIMPLE_IDENTIFIER: u32 = 16;
     pub const ESC_QD: u32 = 17;
     pub const ESC_Q: u32 = 18;
-    pub const UNI_DIGITS: u32 = 19;
-    pub const CHARACTER_ESCAPE_SEQ: u32 = 20;
-    pub const CHAR_CONTENT: u32 = 21;
-    pub const BACKSLASH_U: u32 = 22;
-    pub const TICK__CLOSE: u32 = 23;
+    pub const INTERPOLATION_EXPRESSION_END_CLOSE: u32 = 19;
+    pub const UNI_DIGITS: u32 = 20;
+    pub const CHARACTER_ESCAPE_SEQ: u32 = 21;
+    pub const CHAR_CONTENT: u32 = 22;
+    pub const BACKSLASH_U: u32 = 23;
+    pub const TICK__CLOSE: u32 = 24;
 }
 
 /// The words, as a record's code names them.
@@ -619,7 +620,7 @@ fn word_in(kind: u32, b: &[u8]) -> u32 {
 }
 
 /// Each byte's record kind, as a token's first byte (`Records::kinds`).
-const KINDS: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 19, 20, 21, 22, 2, 13, 3, 4, 6, 17, 18, 5, 7, 1, 9, 10, 8, 0, 0, 14, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 0, 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 16, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16];
+const KINDS: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 24, 20, 21, 22, 23, 2, 13, 3, 4, 6, 17, 18, 5, 7, 1, 9, 10, 8, 0, 0, 14, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 0, 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 16, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16];
 
 /// An extra's node kind: a later extra kind's by its bit, else the first's.
 fn extra_kind(code: u32) -> u16 {
@@ -3990,7 +3991,7 @@ impl<L: Layout> P<'_, L> {
                 self.r_expression()?;
                 self.asks = asks;
                 self.close()?;
-                self.tk_as(self.kind() == t::INTERPOLATION_EXPRESSION_END, k::INTERPOLATION_EXPRESSION_END, 0)?;
+                self.tk_as(matches!(self.kind(), t::INTERPOLATION_EXPRESSION_END | t::INTERPOLATION_EXPRESSION_END_CLOSE), k::INTERPOLATION_EXPRESSION_END, 0)?;
             } else {
                 break;
             }
@@ -29796,7 +29797,7 @@ impl<L: Layout> P<'_, L> {
         self.reread(root, Self::reading_assignable, Self::reading_field_assignable)
     }
 
-    /// `"`'s region (`read str | rstr | str2 | rstr2 parts`), record `j`: its opener's byte, each part, each run of the bytes between, its closer.
+    /// `"`'s region (`read d1 | d3 | d1_2 | d3_2 parts`), record `j`: its opener's byte, each part, each run of the bytes between, its closer.
     fn split_0(&mut self, j: usize, sp: crate::tier1::Span) -> R {
         let s = self.recs[j].start as usize;
         self.sub.clear();
@@ -29918,25 +29919,25 @@ impl<L: Layout> P<'_, L> {
                     at = l + 1;
                 }
                 None => {
-                    let (l, kind) = if self.fbit(crate::tier1::fields::t_dollar, sp, c) {
+                    let (l, kind) = if self.fbit(crate::tier1::fields::i_open, sp, c) {
                         (c + 1, 2)
-                    } else if self.fbit(crate::tier1::fields::t2_dollar, sp, c) {
+                    } else if self.fbit(crate::tier1::fields::i_open2, sp, c) {
                         (c + 2, 2)
-                    } else if sp.k == crate::tier1::regions::k_str {
-                        // `str`
-                        (if self.fbit(crate::tier1::fields::t_dollar, sp, c) { c + 0 } else { c + 0 }, 13)
-                    } else if sp.k == crate::tier1::regions::k_rstr {
-                        // `rstr`
-                        (if self.fbit(crate::tier1::fields::t_dollar, sp, c) { c + 0 } else { c + 2 }, 13)
-                    } else if sp.k == crate::tier1::regions::k_str2 {
-                        // `str2`
-                        (if self.fbit(crate::tier1::fields::t2_dollar, sp, c) { c + 1 } else { c + 0 }, 13)
+                    } else if sp.k == crate::tier1::regions::k_d1 {
+                        // `d1`
+                        (if self.fbit(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 0 }, 13)
+                    } else if sp.k == crate::tier1::regions::k_d3 {
+                        // `d3`
+                        (if self.fbit(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 2 }, 13)
+                    } else if sp.k == crate::tier1::regions::k_d1_2 {
+                        // `d1_2`
+                        (if self.fbit(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 0 }, 13)
                     } else {
-                        // `rstr2`
-                        (if self.fbit(crate::tier1::fields::t2_dollar, sp, c) { c + 1 } else { c + 2 }, 13)
+                        // `d3_2`
+                        (if self.fbit(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 2 }, 13)
                     };
                     self.piece(c, l, kind);
-                    if self.fbit(crate::tier1::fields::t_dollar, sp, c) || self.fbit(crate::tier1::fields::t2_dollar, sp, c) {
+                    if self.fbit(crate::tier1::fields::i_open, sp, c) || self.fbit(crate::tier1::fields::i_open2, sp, c) {
                         if self.strings < self.string_k.len() {
                             self.string_k[self.strings] = sp.k;
                         }
@@ -29948,9 +29949,9 @@ impl<L: Layout> P<'_, L> {
         }
     }
 
-    /// `interpolation_expression_end`'s region (`read tail | rtail | tail2 | rtail2 parts`), at byte `s`, no record of its own: the string's parts after its template's `}`: its opener's byte, each part, each run of the bytes between, its closer.
+    /// `interpolation_expression_end`'s region (`read td1 | td3 | td1_2 | td3_2 parts`), at byte `s`, no record of its own: the string's parts after its template's `}`: its opener's byte, each part, each run of the bytes between, its closer.
     fn resume_1(&mut self, s: usize) -> R {
-        let Some(sp) = crate::tier1::span(self.src, match self.string_k[(self.strings - 1).min(self.string_k.len() - 1)] { crate::tier1::regions::k_str => crate::tier1::regions::k_tail, crate::tier1::regions::k_rstr => crate::tier1::regions::k_rtail, crate::tier1::regions::k_str2 => crate::tier1::regions::k_tail2, crate::tier1::regions::k_rstr2 => crate::tier1::regions::k_rtail2, _ => u8::MAX }, s) else {
+        let Some(sp) = crate::tier1::span(self.src, match self.string_k[(self.strings - 1).min(self.string_k.len() - 1)] { crate::tier1::regions::k_d1 => crate::tier1::regions::k_td1, crate::tier1::regions::k_d3 => crate::tier1::regions::k_td3, crate::tier1::regions::k_d1_2 => crate::tier1::regions::k_td1_2, crate::tier1::regions::k_d3_2 => crate::tier1::regions::k_td3_2, _ => u8::MAX }, s) else {
             return self.refuse();
         };
         self.sub.clear();
@@ -30069,25 +30070,25 @@ impl<L: Layout> P<'_, L> {
                         (c + 0, 13)
                     } else if self.fbit(crate::tier1::fields::rd1_closes1, sp, c) {
                         (c + 2, 13)
-                    } else if self.fbit(crate::tier1::fields::t_dollar, sp, c) {
+                    } else if self.fbit(crate::tier1::fields::i_open, sp, c) {
                         (c + 1, 2)
-                    } else if self.fbit(crate::tier1::fields::t2_dollar, sp, c) {
+                    } else if self.fbit(crate::tier1::fields::i_open2, sp, c) {
                         (c + 2, 2)
-                    } else if sp.k == crate::tier1::regions::k_tail {
-                        // `tail`
-                        (if self.fbit(crate::tier1::fields::t_dollar, sp, c) { c + 0 } else { c + 0 }, u32::from(KINDS[usize::from(self.src[c])]))
-                    } else if sp.k == crate::tier1::regions::k_rtail {
-                        // `rtail`
-                        (if self.fbit(crate::tier1::fields::t_dollar, sp, c) { c + 0 } else { c + 2 }, u32::from(KINDS[usize::from(self.src[c])]))
-                    } else if sp.k == crate::tier1::regions::k_tail2 {
-                        // `tail2`
-                        (if self.fbit(crate::tier1::fields::t2_dollar, sp, c) { c + 1 } else { c + 0 }, u32::from(KINDS[usize::from(self.src[c])]))
+                    } else if sp.k == crate::tier1::regions::k_td1 {
+                        // `td1`
+                        (if self.fbit(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 0 }, 19)
+                    } else if sp.k == crate::tier1::regions::k_td3 {
+                        // `td3`
+                        (if self.fbit(crate::tier1::fields::i_open, sp, c) { c + 1 } else { c + 2 }, 19)
+                    } else if sp.k == crate::tier1::regions::k_td1_2 {
+                        // `td1_2`
+                        (if self.fbit(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 0 }, 19)
                     } else {
-                        // `rtail2`
-                        (if self.fbit(crate::tier1::fields::t2_dollar, sp, c) { c + 1 } else { c + 2 }, u32::from(KINDS[usize::from(self.src[c])]))
+                        // `td3_2`
+                        (if self.fbit(crate::tier1::fields::i_open2, sp, c) { c + 2 } else { c + 2 }, 19)
                     };
                     self.piece(c, l, kind);
-                    if !(self.fbit(crate::tier1::fields::t_dollar, sp, c) || self.fbit(crate::tier1::fields::t2_dollar, sp, c)) {
+                    if !(self.fbit(crate::tier1::fields::i_open, sp, c) || self.fbit(crate::tier1::fields::i_open2, sp, c)) {
                         self.strings = self.strings.saturating_sub(1);
                     }
                     return Ok(());
@@ -30129,14 +30130,14 @@ impl<L: Layout> P<'_, L> {
             }
             let to = part.map_or(c, |q| q.0);
             if to > at {
-                self.piece(at, to - 1, 21);
+                self.piece(at, to - 1, 22);
             }
             match part {
                 Some((e, _, i)) => {
                     let (l, kind) = match i {
-                        0 => (e + 1, 22),
-                        1 => (e + 3, 19),
-                        2 => (e + 1, 20),
+                        0 => (e + 1, 23),
+                        1 => (e + 3, 20),
+                        2 => (e + 1, 21),
                         _ => unreachable!(),
                     };
                     self.piece(e, l, kind);
@@ -30144,7 +30145,7 @@ impl<L: Layout> P<'_, L> {
                 }
                 None => {
                     let (l, kind) = {
-                        (c + 0, 23)
+                        (c + 0, 24)
                     };
                     self.piece(c, l, kind);
                     return Ok(());
@@ -30197,7 +30198,7 @@ impl<L: Layout> P<'_, L> {
     /// Past the token, to the next grammar token's record, or the string's parts a template's `}` resumes, at the record before the next (decision 0600).
     #[inline(always)]
     fn advance(&mut self, from: usize) -> R {
-        if self.strings > 0 && let Some(p) = self.tail_at(from, match self.string_k[(self.strings - 1).min(self.string_k.len() - 1)] { crate::tier1::regions::k_str => crate::tier1::regions::k_tail, crate::tier1::regions::k_rstr => crate::tier1::regions::k_rtail, crate::tier1::regions::k_str2 => crate::tier1::regions::k_tail2, crate::tier1::regions::k_rstr2 => crate::tier1::regions::k_rtail2, _ => u8::MAX }) {
+        if self.strings > 0 && let Some(p) = self.tail_at(from, match self.string_k[(self.strings - 1).min(self.string_k.len() - 1)] { crate::tier1::regions::k_d1 => crate::tier1::regions::k_td1, crate::tier1::regions::k_d3 => crate::tier1::regions::k_td3, crate::tier1::regions::k_d1_2 => crate::tier1::regions::k_td1_2, crate::tier1::regions::k_d3_2 => crate::tier1::regions::k_td3_2, _ => u8::MAX }) {
             while (self.next_x as usize) < p {
                 self.xi += 1;
                 self.next_x = self.xs.get(self.xi).map_or(u32::MAX, |x| x.start);

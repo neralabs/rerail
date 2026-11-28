@@ -230,9 +230,57 @@ fn region_entries(body: &str) -> Result<Vec<(usize, usize, usize, usize)>, Strin
 /// stage 1 made as it comes to its blocks (`Stage1Run`): `out` with it appended, else `out`.
 pub(super) fn with_chunks(out: String) -> String {
     match chunked_nest(&out) {
-        Ok(t) => out + &t,
+        Ok(t) => one_loop(&out).unwrap_or(out) + &t,
         Err(_) => out,
     }
+}
+
+/// `out` with its serial lexer (`lex_on`) the token loop from the middle (`lex_range`) run from the file's first byte
+/// to its end, as the lean lexer has one loop: the loop is written once. A test build keeps the loop with its checks of
+/// the regions' walk (`lex_walked`), and checks that the two write the same records.
+fn one_loop(out: &str) -> Option<String> {
+    let head = "/// `src`'s records.\nunsafe fn lex_on(src: &[u8]) -> Lexed {\n";
+    if out.matches(head).count() != 1 {
+        return None;
+    }
+    let serial = r#"/// `src`'s records, as the lean lexer's: the token loop (`lex_range`) from the file's first byte to its end.
+#[inline(always)]
+unsafe fn lex_on(src: &[u8]) -> Lexed {
+    let n = src.len();
+    let mut s1 = Stage1::new(n.div_ceil(64));
+    let mut st1 = stage1_at(src, &mut s1, 0);
+    let mut recs: Vec<Rec> = Vec::with_capacity(n + 1);
+    let mut extras: Vec<Rec> = Vec::new();
+    let (mut e, mut refused, mut len) = (Entry::START, false, 0usize);
+    let mut reads = Reads { bottom: false, kind_of: None, low: 0, high: 0 };
+    // SAFETY: room for a record a byte of the file (`n + 1`), each after the last.
+    unsafe { lex_range::<true, false>(src, &mut e, &mut st1, &mut s1, usize::MAX, &mut refused, recs.as_mut_ptr(), &mut len, &mut extras, &mut reads, None) };
+    // SAFETY: `len` records written.
+    unsafe { recs.set_len(len) };
+    if !refused {
+        finish(src, &e, &mut refused);
+    }
+    let lx = Lexed { recs, extras, refused };
+    // The loop with its checks of the regions' walk writes the same records.
+    #[cfg(feature = "test-hooks")]
+    {
+        let w = unsafe { lex_walked(src) };
+        assert_eq!(w.refused, lx.refused, "the walked loop refuses as the loop does");
+        if !w.refused {
+            let same = |a: &[Rec], b: &[Rec]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x.start, x.last, x.code) == (y.start, y.last, y.code));
+            assert!(same(&w.recs, &lx.recs), "the walked loop's records are the loop's");
+            assert!(same(&w.extras, &lx.extras), "the walked loop's extras are the loop's");
+        }
+    }
+    lx
+}
+
+/// `src`'s records by the token loop with its checks of the regions' walk: a test build's.
+#[cfg(feature = "test-hooks")]
+#[allow(dead_code)]
+unsafe fn lex_walked(src: &[u8]) -> Lexed {
+"#;
+    Some(out.replacen(head, serial, 1))
 }
 
 fn chunked_nest(out: &str) -> Result<String, String> {
