@@ -86,3 +86,14 @@ column; staging and probes stay; the node and base-relation checks stay, as chec
 4. The split reads placement from the declarations; the inference and the repairs of §4 are deleted.
 5. The document key made a function of the path alone (today `memo::doc_keys` probes on a collision, so a key
    depends on the run's other paths), and a guest's key of its host's path and node path.
+
+## Built
+
+- Step 1: the `doc` type and the lints (RR320–RR322 in `rr-document-columns`, RR301 in
+  `rr-cross-part-reads-a-base-relation`), with their own tests' bad examples.
+- Step 2: the repository's rule files and every program in the tests' sources keep the rules: the four tree tests
+  (`no_rule_file_*`, `no_test_program_*`) pass. `packs/data-layer/upstream` (another repository's rule files) is left
+  as it is.
+- Step 3, rule 4 in the engine: a relation declared `staged` is a stage's, whatever document columns it holds
+  (`later(d: doc, t)`), and one declared `cross_file staged` too (cross-file in its stage); a staged flag is not
+  applied last (0686). 0494's R4–R7, rewritten to these rules, pass with no base relation read in the cross part.

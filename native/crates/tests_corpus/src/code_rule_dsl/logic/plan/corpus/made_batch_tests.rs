@@ -18,7 +18,7 @@ const PROGRAM: &str = r#"
 ident(a, t) :- kind(a, "identifier"), text(a, t).
 .decl ident_in(d: doc, t: symbol)
 ident_in(d, t) :- ident(a, t), docof(a, d).
-.decl later(d: doc, t: symbol) staged
+.decl later(d: doc, t: symbol) cross_file staged
 later(d, t) :- ident_in(d, t), ident_in(e, t), d < e.
 .decl shared(a: node)
 shared(a) :- ident(a, t), docof(a, d), later(d, t).
@@ -165,7 +165,7 @@ const SHAPES: &str = r#"
 named_in(f, t) :- kind(f, "function_definition"), field(f, "name", c), text(c, t).
 .decl name_in(d: doc, t: symbol)
 name_in(d, t) :- named_in(f, t), docof(f, d).
-.decl pair(d: doc, e: doc, t: symbol) staged
+.decl pair(d: doc, e: doc, t: symbol) cross_file staged
 pair(d, e, t) :- name_in(d, t), name_in(e, t), d < e.
 .decl twins(t: symbol, b: node)
 twins(t, b) :- named_in(f, t), docof(f, d), pair(d, _, t), child(f, b, _).
@@ -284,7 +284,7 @@ fn a_removal_join_computes_docof_from_the_node() {
 lead(d) :- kind(i, "future_import_statement"), docof(i, d).
 .decl defined(f: node, t: symbol)
 defined(f, t) :- kind(f, "function_definition"), field(f, "name", x), text(x, t).
-.decl defined_name(t: symbol) staged
+.decl defined_name(t: symbol) cross_file staged
 defined_name(t) :- defined(_, t).
 .decl called(n: node)
 called(n) :- kind(c, "call"), field(c, "function", n), text(n, t), defined_name(t).

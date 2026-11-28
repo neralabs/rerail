@@ -543,6 +543,10 @@ const FACTOR_COPIES: usize = 8;
 /// `locate_all` to a relation whose rows name no document (decision 0290). The split holds it cross-file.
 pub const CROSS_FILE: &str = "cross_file";
 
+/// The qualifier declaring a relation a stage's (decision 0729 rule 4): made before the program, and read by each file
+/// as a placeless input. Its rows may name documents (`later(d: doc, t)`), which its readers join with their own.
+pub const STAGED: &str = "staged";
+
 /// The qualifier `locate_all` gives a relation it moved, beside `CROSS_FILE`: a move, not a declaration (0652).
 pub const MOVED_CROSS_FILE: &str = "moved_cross_file";
 

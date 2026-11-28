@@ -607,10 +607,11 @@ impl<'v> Program<'v> {
         for r in 0..n as u32 {
             let rel = self.name(r);
             let i = r as usize;
-            // A relation of names: what a stage could take, but for the reasons below.
+            // A relation of names: what a stage could take, but for the reasons below. One declared `staged` may hold
+            // document keys (decision 0729 rule 4): each file reads its rows as an input, joined with its own document.
             let names = rels.is_derived(r)
                 && !rels.rules[i].is_empty()
-                && whole.placing(rel).is_empty()
+                && (whole.placing(rel).is_empty() || self.f.qualified(rel, super::STAGED))
                 && !whole.nullable.contains_key(rel)
                 && !whole.covered.contains(rel)
                 && !whole.constants.contains(rel)
@@ -619,7 +620,9 @@ impl<'v> Program<'v> {
             if !names {
                 continue;
             }
-            let reason = if rels.output[i] || rels.test[i] || rels.functional[i] || !rels.candidate[i] || moved(rel) {
+            // Declared `cross_file staged` (decision 0729 rule 4): cross-file in its stage, an input to each file.
+            let declared = self.f.qualified(rel, super::STAGED) && self.f.qualified(rel, super::CROSS_FILE);
+            let reason = if rels.output[i] || rels.test[i] || rels.functional[i] || !rels.candidate[i] || (moved(rel) && !declared) {
                 Some("an output, a test, a function, native or lattice, or declared cross-file")
             } else if positional[i] && self.f.columns(rel).is_some_and(|c| c.iter().any(|(_, t)| !matches!(*t, "sym" | "symbol" | "node_path"))) {
                 // A name found through positions (`qn`: a name's binding by where it is, in its own file) changes only

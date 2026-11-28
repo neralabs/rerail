@@ -2945,7 +2945,7 @@ cand(p) :- shared(p, _).
 any() :- cand(_).
 .decl file_path(d: doc, p: symbol)
 file_path(d, p) :- doc(d, p, _).
-.decl docin(p: symbol) staged
+.decl docin(p: symbol) cross_file staged
 docin(p) :- cand(p).
 docin(p) :- file_path(_, p), !any().
 .decl inrec(n: node)
