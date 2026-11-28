@@ -828,10 +828,10 @@ impl<L: Layout> P<'_, L> {
 
     /// `raw_line`.
     fn raw_line(&mut self) -> R {
-        if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER {
+        if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER {
             self.bump_as(k::RAW_TEXT)?;
         } else {
-            return self.refuse();
+            self.tk_as(self.kind() == t::NUMBER, k::RAW_TEXT, 0)?;
         }
         loop {
             if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) && !(self.i >= self.n || self.bit_at(self.i, 1)) || (self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER) && !(self.i >= self.n || self.bit_at(self.i, 1)) {
@@ -1017,16 +1017,14 @@ impl<L: Layout> P<'_, L> {
                         self.include()?;
                         st = 3;
                         continue 'run;
-                    } else if self.word() == w::DOT_5 {
-                        stack.push(3);
-                        st = 12;
-                        continue 'run;
                     } else if matches!(self.word(), w::MUST_52 | w::MAY_53) && self.kind_at(self.i + 1) == t::IDENTIFIER || self.kind() == t::IDENTIFIER {
                         stack.push(3);
                         st = 144;
                         continue 'run;
                     } else {
-                        return self.refuse();
+                        stack.push(3);
+                        st = 12;
+                        continue 'run;
                     }
                 }
                 12 => {
@@ -1163,13 +1161,15 @@ impl<L: Layout> P<'_, L> {
                             st = 20;
                             continue 'run;
                         }
-                        _ if self.kind() == t::STRING || self.kind() == t::NUMBER => {
+                        _ if self.kind() == t::STRING => {
                             self.pass_as(true)?;
                             st = 3;
                             continue 'run;
                         }
                         _ => {
-                            return self.refuse();
+                            self.pass_as(self.kind() == t::NUMBER)?;
+                            st = 3;
+                            continue 'run;
                         }
                     }
                 }
@@ -1645,26 +1645,21 @@ impl<L: Layout> P<'_, L> {
                 68 => {
                     self.open(k::IO_DIRECTIVE);
                     self.p_stored(w::DOT_5, k::DOT)?;
-                    match self.word() {
-                        w::INPUT_44 => {
-                            self.merge_as(true, k::DOT_INPUT)?;
-                        }
-                        w::OUTPUT_45 => {
-                            self.merge_as(true, k::DOT_OUTPUT)?;
-                        }
-                        _ => {
-                            return self.refuse();
-                        }
+                    if self.word() == w::INPUT_44 {
+                        self.merge_as(true, k::DOT_INPUT)?;
+                    } else {
+                        self.merge_as(self.word() == w::OUTPUT_45, k::DOT_OUTPUT)?;
                     }
-                    if self.word() == w::DOT_5 {
-                        st = 5;
-                        continue 'run;
-                    } else if self.kind() == t::IDENTIFIER {
+                    if self.kind() == t::IDENTIFIER {
                         stack.push(70);
                         st = 71;
                         continue 'run;
                     } else {
-                        return self.refuse();
+                        if !(self.word() == w::DOT_5) {
+                            return self.refuse();
+                        }
+                        st = 5;
+                        continue 'run;
                     }
                 }
                 69 => {
@@ -1722,13 +1717,15 @@ impl<L: Layout> P<'_, L> {
                             st = 75;
                             continue 'run;
                         }
-                        _ if self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER => {
+                        _ if self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1 || self.kind() == t::IDENTIFIER => {
                             self.pass_as(true)?;
                             st = 74;
                             continue 'run;
                         }
                         _ => {
-                            return self.refuse();
+                            self.pass_as(self.kind() == t::NUMBER)?;
+                            st = 74;
+                            continue 'run;
                         }
                     }
                 }
@@ -2092,25 +2089,19 @@ impl<L: Layout> P<'_, L> {
                 }
                 102 => {
                     self.open(k::AGGREGATE);
-                    match self.word() {
-                        w::COUNT_54 => {
-                            self.implied()?;
-                            self.p_stored(w::COLON_7, k::COLON)?;
-                            self.p(w::LBRACE_24)?;
-                            st = 128;
-                            continue 'run;
-                        }
-                        w::MIN_55..=w::JOIN_60 => {
-                            self.tk_as((w::MIN_55..=w::JOIN_60).contains(&self.word()), ANON[self.word() as usize], f::OPERATOR)?;
-                            stack.push(u64::from(self.flags));
-                            self.flags = self.flags | FLAG_NO_NAMED;
-                            stack.push(134);
-                            st = 84;
-                            continue 'run;
-                        }
-                        _ => {
-                            return self.refuse();
-                        }
+                    if self.word() == w::COUNT_54 {
+                        self.implied()?;
+                        self.p_stored(w::COLON_7, k::COLON)?;
+                        self.p(w::LBRACE_24)?;
+                        st = 128;
+                        continue 'run;
+                    } else {
+                        self.tk_as((w::MIN_55..=w::JOIN_60).contains(&self.word()), ANON[self.word() as usize], f::OPERATOR)?;
+                        stack.push(u64::from(self.flags));
+                        self.flags = self.flags | FLAG_NO_NAMED;
+                        stack.push(134);
+                        st = 84;
+                        continue 'run;
                     }
                 }
                 103 => {
@@ -2229,20 +2220,14 @@ impl<L: Layout> P<'_, L> {
                 }
                 116 => {
                     self.relabel_field(0)?;
-                    match self.word() {
-                        _ if COMPARISON_OPERATOR[self.word() as usize] != 0 => {
-                            stack.push(3);
-                            st = 117;
-                            continue 'run;
-                        }
-                        w::TILDE_21 => {
-                            self.pattern_tail()?;
-                            st = 3;
-                            continue 'run;
-                        }
-                        _ => {
-                            return self.refuse();
-                        }
+                    if self.word() == w::TILDE_21 {
+                        self.pattern_tail()?;
+                        st = 3;
+                        continue 'run;
+                    } else {
+                        stack.push(3);
+                        st = 117;
+                        continue 'run;
                     }
                 }
                 117 => {
@@ -2343,20 +2328,14 @@ impl<L: Layout> P<'_, L> {
                 }
                 129 => {
                     self.p_stored(w::RPAREN_3, k::RPAREN)?;
-                    match self.word() {
-                        w::SEP_63 => {
-                            self.bump_as(k::SEP)?;
-                            self.tk_as(self.kind() == t::STRING, k::STRING, f::SEPARATOR)?;
-                            self.p_stored(w::COLON_7, k::COLON)?;
-                            self.p(w::LBRACE_24)?;
-                        }
-                        w::COLON_7 => {
-                            self.bump_as(k::COLON)?;
-                            self.p_stored(w::LBRACE_24, k::LBRACE)?;
-                        }
-                        _ => {
-                            return self.refuse();
-                        }
+                    if self.word() == w::SEP_63 {
+                        self.bump_as(k::SEP)?;
+                        self.tk_as(self.kind() == t::STRING, k::STRING, f::SEPARATOR)?;
+                        self.p_stored(w::COLON_7, k::COLON)?;
+                        self.p(w::LBRACE_24)?;
+                    } else {
+                        self.p_stored(w::COLON_7, k::COLON)?;
+                        self.p_stored(w::LBRACE_24, k::LBRACE)?;
                     }
                     st = 128;
                     continue 'run;

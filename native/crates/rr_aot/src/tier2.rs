@@ -624,6 +624,22 @@ impl<'a, L: Layout> P<'a, L> {
         Ok(())
     }
 
+    /// The token, which must pass `ok`, joined to the leaf made last: one leaf of `kind`.
+    fn merge_as(&mut self, ok: bool, kind: u16) -> R {
+        let at = self.top.1;
+        if !ok || at == NONE || at as usize + 1 != self.w.len() {
+            return self.refuse();
+        }
+        let (s, key) = (self.w.plain_start(at as usize), self.w.plain_key(at as usize));
+        // The comments between are its text.
+        self.pend = self.xi;
+        let (_, e) = self.take()?;
+        self.w.plain_truncate(at as usize);
+        let at = self.w.plain_leaf(key & !0x3ff | u32::from(kind), s, e);
+        self.set_made(at as u32);
+        Ok(())
+    }
+
     /// The token, which must be word `w`: read into a `leaf`, no leaf of its own.
     #[inline(always)]
     fn word_pass_as(&mut self, w: u32) -> R {
@@ -896,7 +912,7 @@ impl<L: Layout> P<'_, L> {
                 if !(self.i >= self.n || self.bit_at(self.i, 1)) {
                     return self.refuse();
                 }
-            } else if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.is_hash_word() || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER {
+            } else if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) || self.starts_word() || self.is_hash_word() {
                 self.raw_line()?;
                 self.field_made(f::DEFINITION);
             } else {
@@ -904,7 +920,19 @@ impl<L: Layout> P<'_, L> {
             }
             self.close()?;
         } else if self.word() == w::DOT_5 && matches!(self.word_at(self.i + 1), w::INPUT_44 | w::OUTPUT_45) {
-            self.io_directive()?;
+            self.open(k::IO_DIRECTIVE);
+            self.bump_as(k::DOT)?;
+            if self.word() == w::INPUT_44 {
+                self.merge_as(true, k::DOT_INPUT)?;
+            } else {
+                self.merge_as(self.word() == w::OUTPUT_45, k::DOT_OUTPUT)?;
+            }
+            if self.kind() == t::IDENTIFIER {
+                self.list(f::RELATION, Self::io_relation)?;
+            } else if !(self.word() == w::DOT_5) {
+                return self.refuse();
+            }
+            self.close()?;
         } else if self.word() == w::DOT_5 && self.word_at(self.i + 1) == w::LATTICE_46 {
             self.open(k::LATTICE_DECLARATION);
             self.implied()?;
@@ -951,7 +979,7 @@ impl<L: Layout> P<'_, L> {
                 } else if self.past_lbrace(self.i).is_some() {
                     self.json()?;
                     self.field_made(f::ARGUMENT);
-                } else if self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL {
+                } else if self.starts_word() {
                     self.r_word()?;
                     self.field_made(f::ARGUMENT);
                 } else {
@@ -1009,28 +1037,6 @@ impl<L: Layout> P<'_, L> {
         } else {
             return self.refuse();
         }
-        Ok(())
-    }
-
-    /// `io_directive`.
-    fn io_directive(&mut self) -> R {
-        self.open(k::IO_DIRECTIVE);
-        self.leaf_open();
-        self.word_pass_as(w::DOT_5)?;
-        let kind = match self.word() {
-            w::INPUT_44 => k::DOT_INPUT,
-            w::OUTPUT_45 => k::DOT_OUTPUT,
-            _ => return self.refuse(),
-        };
-        self.pass_as(true)?;
-        self.leaf_close(kind)?;
-        if self.word() == w::DOT_5 {
-        } else if self.kind() == t::IDENTIFIER {
-            self.list(f::RELATION, Self::io_relation)?;
-        } else {
-            return self.refuse();
-        }
-        self.close()?;
         Ok(())
     }
 
@@ -1117,13 +1123,13 @@ impl<L: Layout> P<'_, L> {
     /// `raw_line`.
     fn raw_line(&mut self) -> R {
         self.leaf_open();
-        if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.is_hash_word() || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER {
+        if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.is_hash_word() || self.kind() == t::IDENTIFIER {
             self.pass_as(true)?;
         } else {
-            return self.refuse();
+            self.pass_as(self.kind() == t::NUMBER)?;
         }
         loop {
-            if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) && !(self.i >= self.n || self.bit_at(self.i, 1)) || (self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.is_hash_word() || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER) && !(self.i >= self.n || self.bit_at(self.i, 1)) {
+            if (w::HASH_INCLUDE_1..=w::MINUS_GT_32).contains(&self.word()) && !(self.i >= self.n || self.bit_at(self.i, 1)) || (self.starts_word() || self.is_hash_word()) && !(self.i >= self.n || self.bit_at(self.i, 1)) {
                 self.pass_as(true)?;
             } else {
                 break;
@@ -1146,10 +1152,22 @@ impl<L: Layout> P<'_, L> {
         } else if self.word() == w::LPAREN_2 {
             self.implied()?;
             self.leaf_open();
-            self.io_inners()?;
-            if self.i == self.leaf_from {
-                return self.refuse();
+            match self.word() {
+                w::HASH_INCLUDE_1 | w::COMMA_4..=w::MINUS_GT_32 => {
+                    self.pass_as(true)?;
+                }
+                w::LPAREN_2 => {
+                    self.pass_as(true)?;
+                    self.io_inner()?;
+                }
+                _ if self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.is_hash_word() || self.kind() == t::IDENTIFIER => {
+                    self.pass_as(true)?;
+                }
+                _ => {
+                    self.pass_as(self.kind() == t::NUMBER)?;
+                }
             }
+            self.io_inners()?;
             self.leaf_close(k::RAW_TEXT)?;
             self.field_made(f::PARAMETERS);
             self.p(w::RPAREN_3)?;
@@ -1179,7 +1197,7 @@ impl<L: Layout> P<'_, L> {
             self.id(f::FUNCTION)?;
             self.close()?;
             self.field_made(f::VALUE);
-        } else if self.word() == w::COUNT_54 && self.word_at(self.i + 1) == w::COLON_7 || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && self.past_lparen(self.i + 1).is_some_and(|e| self.word_at(e) == w::COLON_7) || self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::LPAREN_2 || self.flags & FLAG_NO_NAMED == 0 && self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::COLON_7 || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && (self.kind_at(self.i + 1) == t::NUMBER || self.kind_at(self.i + 1) == t::STRING || self.kind_at(self.i + 1) == t::CODE_LITERAL || self.kind_at(self.i + 1) == t::IDENTIFIER || self.word_at(self.i + 1) == w::LBRACE_24 || self.word_at(self.i + 1) == w::AT_13) || matches!(self.word(), w::MINUS_17 | w::AT_13 | w::LBRACE_24 | w::X_51 | w::LPAREN_2) || self.kind() == t::NUMBER || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::IDENTIFIER {
+        } else if self.ahead_3() || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && self.past_lparen(self.i + 1).is_some_and(|e| self.word_at(e) == w::COLON_7) || self.flags & FLAG_NO_NAMED == 0 && self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::COLON_7 {
             self.term()?;
             self.field_made(f::VALUE);
         } else {
@@ -1325,7 +1343,7 @@ impl<L: Layout> P<'_, L> {
         self.deeper()?;
         self.open(k::ARGUMENT_LIST);
         self.p(w::LPAREN_2)?;
-        if self.word() == w::COUNT_54 && self.word_at(self.i + 1) == w::COLON_7 || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && self.past_lparen(self.i + 1).is_some_and(|e| self.word_at(e) == w::COLON_7) || self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::LPAREN_2 || self.flags & FLAG_NO_NAMED == 0 && self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::COLON_7 || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && (self.kind_at(self.i + 1) == t::NUMBER || self.kind_at(self.i + 1) == t::STRING || self.kind_at(self.i + 1) == t::CODE_LITERAL || self.kind_at(self.i + 1) == t::IDENTIFIER || self.word_at(self.i + 1) == w::LBRACE_24 || self.word_at(self.i + 1) == w::AT_13) || matches!(self.word(), w::MINUS_17 | w::AT_13 | w::LBRACE_24 | w::X_51 | w::LPAREN_2) || self.kind() == t::NUMBER || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::IDENTIFIER {
+        if self.ahead_3() || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && self.past_lparen(self.i + 1).is_some_and(|e| self.word_at(e) == w::COLON_7) || self.flags & FLAG_NO_NAMED == 0 && self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::COLON_7 {
             self.list(f::ARGUMENT, Self::term)?;
         }
         self.p(w::RPAREN_3)?;
@@ -1369,7 +1387,7 @@ impl<L: Layout> P<'_, L> {
         if past_lparen.is_some_and(|e| self.word_at(e) == w::TILDE_21) {
             self.paren_subject()?;
             self.pattern_tail()?;
-        } else if past_lparen.is_some_and(|e| matches!(self.word_at(e), w::EQ_8..=w::GT_10 | w::STAR_14 | w::MINUS_17..=w::PERCENT_20 | w::BANG_EQ_28..=w::GT_EQ_30)) || self.word() == w::COUNT_54 && self.word_at(self.i + 1) == w::COLON_7 || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && self.past_lparen(self.i + 1).is_some_and(|e| self.word_at(e) == w::COLON_7) || self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::LPAREN_2 || self.flags & FLAG_NO_NAMED == 0 && self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::COLON_7 || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && (self.kind_at(self.i + 1) == t::NUMBER || self.kind_at(self.i + 1) == t::STRING || self.kind_at(self.i + 1) == t::CODE_LITERAL || self.kind_at(self.i + 1) == t::IDENTIFIER || self.word_at(self.i + 1) == w::LBRACE_24 || self.word_at(self.i + 1) == w::AT_13) || matches!(self.word(), w::MINUS_17 | w::AT_13 | w::LBRACE_24 | w::X_51) || self.kind() == t::NUMBER || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::IDENTIFIER {
+        } else if past_lparen.is_some_and(|e| matches!(self.word_at(e), w::EQ_8..=w::GT_10 | w::STAR_14 | w::MINUS_17..=w::PERCENT_20 | w::BANG_EQ_28..=w::GT_EQ_30)) || self.ahead_0() || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && self.past_lparen(self.i + 1).is_some_and(|e| self.word_at(e) == w::COLON_7) || self.flags & FLAG_NO_NAMED == 0 && self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::COLON_7 || matches!(self.word(), w::MINUS_17 | w::AT_13 | w::LBRACE_24 | w::X_51) {
             self.term()?;
             if COMPARISON_OPERATOR[self.word() as usize] != 0 || self.word() == w::TILDE_21 {
                 self.relabel_field(0)?;
@@ -1422,7 +1440,7 @@ impl<L: Layout> P<'_, L> {
         self.p(w::LPAREN_2)?;
         if self.past_lparen(self.i).is_some_and(|e| self.word_at(e) == w::RPAREN_3) {
             self.paren_subject()?;
-        } else if self.word() == w::COUNT_54 && self.word_at(self.i + 1) == w::COLON_7 || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && self.past_lparen(self.i + 1).is_some_and(|e| self.word_at(e) == w::COLON_7) || self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::LPAREN_2 || self.flags & FLAG_NO_NAMED == 0 && self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::COLON_7 || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && (self.kind_at(self.i + 1) == t::NUMBER || self.kind_at(self.i + 1) == t::STRING || self.kind_at(self.i + 1) == t::CODE_LITERAL || self.kind_at(self.i + 1) == t::IDENTIFIER || self.word_at(self.i + 1) == w::LBRACE_24 || self.word_at(self.i + 1) == w::AT_13) || matches!(self.word(), w::MINUS_17 | w::AT_13 | w::LBRACE_24 | w::X_51 | w::LPAREN_2) || self.kind() == t::NUMBER || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::IDENTIFIER {
+        } else if self.ahead_3() || (w::MIN_55..=w::JOIN_60).contains(&self.word()) && self.past_lparen(self.i + 1).is_some_and(|e| self.word_at(e) == w::COLON_7) || self.flags & FLAG_NO_NAMED == 0 && self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::COLON_7 {
             self.term()?;
         } else {
             return self.refuse();
@@ -1583,7 +1601,7 @@ impl<L: Layout> P<'_, L> {
                     return self.refuse();
                 }
             }
-        } else if (w::MIN_55..=w::JOIN_60).contains(&self.word()) && (self.kind_at(self.i + 1) == t::NUMBER || self.kind_at(self.i + 1) == t::STRING || self.kind_at(self.i + 1) == t::CODE_LITERAL || self.kind_at(self.i + 1) == t::IDENTIFIER || self.word_at(self.i + 1) == w::LBRACE_24 || self.word_at(self.i + 1) == w::AT_13) {
+        } else if self.starts_aggregate() {
             self.aggregate()?;
         } else {
             match self.word() {
@@ -1604,59 +1622,47 @@ impl<L: Layout> P<'_, L> {
     /// `aggregate`.
     fn aggregate(&mut self) -> R {
         self.open(k::AGGREGATE);
-        match self.word() {
-            w::COUNT_54 => {
-                self.implied()?;
-                self.p_stored(w::COLON_7, k::COLON)?;
-                self.p(w::LBRACE_24)?;
-            }
-            w::MIN_55..=w::JOIN_60 => {
-                self.tk_as((w::MIN_55..=w::JOIN_60).contains(&self.word()), ANON[self.word() as usize], f::OPERATOR)?;
-                let flags = self.flags;
-                self.flags = self.flags | FLAG_NO_NAMED;
-                self.term()?;
-                self.flags = flags;
-                self.field_made(f::VALUE);
-                if self.word() == w::BY_61 && self.word_at(self.i + 1) == w::LPAREN_2 {
-                    self.bump_as(k::BY)?;
-                    self.bump_as(k::LPAREN)?;
-                    self.list(f::KEY, Self::term)?;
-                    self.p_stored(w::RPAREN_3, k::RPAREN)?;
-                    match self.word() {
-                        w::SEP_63 => {
-                            self.bump_as(k::SEP)?;
-                            self.tk_as(self.kind() == t::STRING, k::STRING, f::SEPARATOR)?;
-                            self.p_stored(w::COLON_7, k::COLON)?;
-                            self.p(w::LBRACE_24)?;
-                        }
-                        w::COLON_7 => {
-                            self.bump_as(k::COLON)?;
-                            self.p_stored(w::LBRACE_24, k::LBRACE)?;
-                        }
-                        _ => {
-                            return self.refuse();
-                        }
-                    }
-                } else if matches!(self.word(), w::BY_61 | w::SEP_63 | w::COLON_7) {
-                    if self.word() == w::BY_61 {
-                        self.bump_as(k::BY)?;
-                        let flags = self.flags;
-                        self.flags = self.flags | FLAG_NO_NAMED;
-                        self.term()?;
-                        self.flags = flags;
-                        self.field_made(f::KEY);
-                    }
-                    if self.word() == w::SEP_63 {
-                        self.bump_as(k::SEP)?;
-                        self.tk_as(self.kind() == t::STRING, k::STRING, f::SEPARATOR)?;
-                    }
+        if self.word() == w::COUNT_54 {
+            self.implied()?;
+            self.p_stored(w::COLON_7, k::COLON)?;
+            self.p(w::LBRACE_24)?;
+        } else {
+            self.tk_as((w::MIN_55..=w::JOIN_60).contains(&self.word()), ANON[self.word() as usize], f::OPERATOR)?;
+            let flags = self.flags;
+            self.flags = self.flags | FLAG_NO_NAMED;
+            self.term()?;
+            self.flags = flags;
+            self.field_made(f::VALUE);
+            if self.word() == w::BY_61 && self.word_at(self.i + 1) == w::LPAREN_2 {
+                self.bump_as(k::BY)?;
+                self.bump_as(k::LPAREN)?;
+                self.list(f::KEY, Self::term)?;
+                self.p_stored(w::RPAREN_3, k::RPAREN)?;
+                if self.word() == w::SEP_63 {
+                    self.bump_as(k::SEP)?;
+                    self.tk_as(self.kind() == t::STRING, k::STRING, f::SEPARATOR)?;
                     self.p_stored(w::COLON_7, k::COLON)?;
                     self.p(w::LBRACE_24)?;
                 } else {
-                    return self.refuse();
+                    self.p_stored(w::COLON_7, k::COLON)?;
+                    self.p_stored(w::LBRACE_24, k::LBRACE)?;
                 }
-            }
-            _ => {
+            } else if matches!(self.word(), w::BY_61 | w::SEP_63 | w::COLON_7) {
+                if self.word() == w::BY_61 {
+                    self.bump_as(k::BY)?;
+                    let flags = self.flags;
+                    self.flags = self.flags | FLAG_NO_NAMED;
+                    self.term()?;
+                    self.flags = flags;
+                    self.field_made(f::KEY);
+                }
+                if self.word() == w::SEP_63 {
+                    self.bump_as(k::SEP)?;
+                    self.tk_as(self.kind() == t::STRING, k::STRING, f::SEPARATOR)?;
+                }
+                self.p_stored(w::COLON_7, k::COLON)?;
+                self.p(w::LBRACE_24)?;
+            } else {
                 return self.refuse();
             }
         }
@@ -1723,7 +1729,7 @@ impl<L: Layout> P<'_, L> {
                 self.bump_as(k::IDENTIFIER)?;
             } else if self.word() == w::LBRACE_24 {
                 self.bump_as(k::LBRACE)?;
-            } else if self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER || self.kind() == t::STRING || self.kind() == t::CODE_LITERAL {
+            } else if self.starts_word() {
                 self.r_word()?;
                 self.field_made(f::MODIFIER);
             } else {
@@ -2050,5 +2056,28 @@ impl<L: Layout> P<'_, L> {
     #[inline(always)]
     fn is_hash_word(&self) -> bool {
         self.kind() == t::HASH_WORD && self.word() != w::HASH_INCLUDE_1
+    }
+}
+
+#[allow(clippy::all, dead_code)]
+impl<L: Layout> P<'_, L> {
+    /// Whether the token starts what the code that asks this goes on to read: the test, written once.
+    fn ahead_0(&mut self) -> bool {
+        self.word() == w::COUNT_54 && self.word_at(self.i + 1) == w::COLON_7 || self.kind_at(self.i) == t::IDENTIFIER && self.word_at(self.i + 1) == w::LPAREN_2 || self.starts_aggregate() || self.starts_word()
+    }
+
+    /// Whether the token starts what the code that asks this goes on to read: the test, written once.
+    fn starts_word(&mut self) -> bool {
+        self.kind() == t::STRING || self.kind() == t::CODE_LITERAL || self.kind() == t::IDENTIFIER || self.kind() == t::NUMBER
+    }
+
+    /// Whether the token starts what the code that asks this goes on to read: the test, written once.
+    fn starts_aggregate(&mut self) -> bool {
+        (w::MIN_55..=w::JOIN_60).contains(&self.word()) && (self.kind_at(self.i + 1) == t::NUMBER || self.kind_at(self.i + 1) == t::STRING || self.kind_at(self.i + 1) == t::CODE_LITERAL || self.kind_at(self.i + 1) == t::IDENTIFIER || self.word_at(self.i + 1) == w::LBRACE_24 || self.word_at(self.i + 1) == w::AT_13)
+    }
+
+    /// Whether the token starts what the code that asks this goes on to read: the test, written once.
+    fn ahead_3(&mut self) -> bool {
+        self.ahead_0() || matches!(self.word(), w::MINUS_17 | w::AT_13 | w::LBRACE_24 | w::X_51 | w::LPAREN_2)
     }
 }

@@ -840,6 +840,25 @@ them.
    The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the four AOT crates' product
    builds compile.
 
+69. **A decision's widest way is its `else`, and a test asked at two places is one predicate, as the lean parser's
+   `starts_expression()`** (the user, 2026-11-28: "do all of these", the second item "Decisions that test only what
+   tells ways apart, plus suffix factoring"). Two parts:
+   - Where no way passing refuses (a choice with no empty way), the way of the most tests (words, kinds, and marks
+     that are peeks, not questions) is the `else`, untested: its code refuses where its first tokens are not. Only
+     where no other way's test may hold at its tokens (`apart`): there the test after it took the token before. A
+     token every test refused before now goes in, and its code refuses it.
+   - Tier 2's tests, each its top-level `||` parts: the set of parts that tests (and parenthesized tests inside them)
+     share that saves the most bytes is one helper, in the place of its first part; again until none saves
+     (`shared_tests`). A mark's test is held (`held`), so the parts' order is no answer's. A helper is named
+     `starts_R` where each test that is it alone goes on to call rule `R`, else `ahead_N`. A test that reads a
+     local stays.
+
+   Kotlin's tier 2: 262.6 KB of product code, against 299.6; Python's 124.9 (139.0); rr's 67.4 (69.3). The
+   expression's first test, 761 bytes written 11 times, is now a few calls.
+
+   The kotlin-parser library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the four AOT crates' product
+   builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).

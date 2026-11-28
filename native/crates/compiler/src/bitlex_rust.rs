@@ -640,6 +640,33 @@ impl<'a> G<'a> {
                 }
             }
         }
+        // Where none passing refuses, the arm of the most tests of words and kinds alone the `else`, untested: its code
+        // refuses where its first tokens are not, as the lean parser's `else { self.expression()? }` leaves the test
+        // to the call. Every test before it still decides the tokens it holds at; only a token none passes, refused
+        // here before, goes in.
+        let default_body;
+        let mut none = none;
+        if matches!(none.as_slice(), [Op::Refuse]) {
+            // Its marks peeks only (`peeks`, tests of the tokens ahead), none a question: what they decided its code decides.
+            let peeks = self.peeks();
+            let plain = |t: usize| arms[t].0.iter().all(|(x, f)| f.is_none() && match x {
+                Test::Word(_) | Test::Kind(_) => true,
+                Test::Mark(m) => peeks >> *m & 1 == 1 && !self.asks(*m),
+            });
+            let owned = |t: usize| words.iter().filter(|x| x.2 == t).count() + 2 * kinds.iter().filter(|x| x.2 == t).count() + 3 * marks.iter().filter(|x| x.2 == t).count();
+            // No other arm's test may hold where its own do: there the test after it took the token before.
+            let alone = |t: usize| {
+                let mine: Vec<Holds> = arms[t].0.iter().map(|(x, _)| self.first_holds(x)).collect();
+                arms.iter().enumerate().filter(|&(o, _)| o != t).all(|(_, (fs, _))| fs.iter().all(|(x, _)| mine.iter().all(|m| self.apart(m, &self.first_holds(x)))))
+            };
+            if let Some(t) = (0..n).filter(|&t| plain(t) && owned(t) > 0 && alone(t)).max_by_key(|&t| (owned(t), t)) {
+                words.retain(|x| x.2 != t);
+                kinds.retain(|x| x.2 != t);
+                marks.retain(|x| x.2 != t);
+                default_body = arms[t].1.clone();
+                none = &default_body;
+            }
+        }
         // A mark that holds only at one kind's tokens, where the kind goes to the same arm: no test of its own, as the
         // lean parser's one arm for a kind (`NUM | FLOAT`).
         marks.retain(|(m, f, t)| !self.implied_kind(*m).is_some_and(|k| kinds.iter().any(|x| x.0 == k && x.1 == *f && x.2 == *t)));
@@ -3878,10 +3905,11 @@ impl<'a> G<'a> {
                 continue;
             }
             let name = format!("is_{}", ident(k).to_ascii_lowercase());
-            // `self.kind() == …`: the token's.
+            // `self.kind() == …`: the token's (also as a fact's mix, `self.kind_at(self.i)` and `self.word()`).
             let here = self.kind_test(k, "self.kind()", "self.word()");
-            let mut used = out.contains(&here);
-            out = out.replace(&here, &format!("self.{name}()"));
+            let mixed = self.kind_test(k, "self.kind_at(self.i)", "self.word()");
+            let mut used = out.contains(&here) || out.contains(&mixed);
+            out = out.replace(&here, &format!("self.{name}()")).replace(&mixed, &format!("self.{name}()"));
             // `self.kind_at(J) == …`: token `J`'s, `J` any balanced argument.
             let parts: Vec<&str> = at.split('@').collect();
             let mut res = String::with_capacity(out.len());
@@ -3922,7 +3950,61 @@ impl<'a> G<'a> {
         if !helpers.is_empty() {
             let _ = write!(out, "\n#[allow(clippy::all, dead_code)]\nimpl<L: Layout> P<'_, L> {{\n{}}}\n", helpers.trim_end_matches('\n').to_owned() + "\n");
         }
-        out
+        Self::condition_helpers(out)
+    }
+
+    /// Tests their arms ask at two places or more as predicates of their own, as the lean parser's
+    /// `starts_expression()` (`shared_tests`): named for the rule the code after them calls first where it is one
+    /// (`starts_R`), else numbered (`ahead_N`). Written last, as `kind_helpers`.
+    fn condition_helpers(out: String) -> String {
+        let mut lines: Vec<String> = out.lines().map(str::to_owned).collect();
+        let found = shared_tests(&mut lines);
+        if found.is_empty() {
+            return out;
+        }
+        let mut text = lines.join("\n");
+        text.push('\n');
+        // Each helper's name: the rule the code after a test that is the helper alone calls, where every such test's
+        // code calls one.
+        let mut helpers = String::new();
+        let mut names = std::collections::BTreeSet::new();
+        let tlines: Vec<&str> = text.lines().collect();
+        let mut renames = Vec::new();
+        for (k, body) in found.iter().enumerate() {
+            let at = format!("self.__h{k}()");
+            let mut calls = Vec::new();
+            for (i, l) in tlines.iter().enumerate() {
+                let t = l.trim_start();
+                let c = t.strip_prefix("} else if ").or_else(|| t.strip_prefix("if ")).or_else(|| t.strip_prefix("while ")).and_then(|r| r.strip_suffix(" {"));
+                if c != Some(at.as_str()) {
+                    continue;
+                }
+                let call = tlines.get(i + 1).map(|n| n.trim()).and_then(|n| {
+                    let r = n.strip_prefix("self.")?;
+                    let r = r.strip_prefix("list_1(Self::").unwrap_or(r);
+                    let f: String = r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                    (!f.is_empty() && !["p", "p_stored", "bump_as", "implied", "tk_as", "id", "retag", "open", "wrap", "mark_semi", "flush"].contains(&f.as_str())).then_some(f)
+                });
+                calls.push(call);
+            }
+            let one = calls.first().cloned().flatten().filter(|f| calls.iter().all(|x| x.as_deref() == Some(f.as_str())));
+            let mut name = match one {
+                Some(f) => format!("starts_{}", f.strip_prefix("r_").unwrap_or(&f)),
+                None => format!("ahead_{k}"),
+            };
+            if !names.insert(name.clone()) {
+                name = format!("{name}_{k}");
+                names.insert(name.clone());
+            }
+            renames.push((format!("__h{k}("), format!("{name}(")));
+            let _ = write!(helpers, "    /// Whether the token starts what the code that asks this goes on to read: the test, written once.\n    fn __h{k}(&mut self) -> bool {{\n        {body}\n    }}\n\n");
+        }
+        let _ = write!(text, "\n#[allow(clippy::all, dead_code)]\nimpl<L: Layout> P<'_, L> {{\n{}}}\n", helpers.trim_end_matches('\n').to_owned() + "\n");
+        // Longest placeholder first, so `__h1(` is not renamed inside `__h12(`: each ends at its `(`.
+        for (from, to) in renames {
+            text = text.replace(&format!(".{from}"), &format!(".{to}")).replace(&format!("fn {from}"), &format!("fn {to}"));
+        }
+        text
     }
 
     fn kind_test(&self, k: &str, kind: &str, word: &str) -> String {
@@ -5351,3 +5433,194 @@ const SPAN_READS: &str = r#"    /// Field `f`'s first byte at or after `from` in
     }
 
 "#;
+
+/// The tests inside a line: each `if C {`, `else if C {` or `while C {` line's `C`, and each parenthesized test inside
+/// one (after `!`, `(`, or a space: no call's arguments, no macro's), as byte ranges of the line.
+fn test_slots(l: &str) -> Vec<(usize, usize)> {
+    let t = l.trim_start();
+    let lead = l.len() - t.len();
+    let Some((pre, rest)) = ["} else if ", "if ", "while "].iter().find_map(|p| t.strip_prefix(p).map(|r| (p.len(), r))) else { return Vec::new() };
+    let Some(c) = rest.strip_suffix(" {") else { return Vec::new() };
+    let s = lead + pre;
+    let mut out = vec![(s, s + c.len())];
+    let b = c.as_bytes();
+    let mut stack = Vec::new();
+    for (i, &x) in b.iter().enumerate() {
+        match x {
+            b'(' => {
+                let before = if i > 0 { b[i - 1] } else { b' ' };
+                let before2 = if i > 1 { b[i - 2] } else { b' ' };
+                let expr = before == b' ' || before == b'(' || (before == b'!' && !(before2.is_ascii_alphanumeric() || before2 == b'_'));
+                stack.push((i, expr));
+            }
+            b')' => {
+                if let Some((o, true)) = stack.pop() {
+                    out.push((s + o + 1, s + i));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `c`'s top-level `||` parts.
+fn disjuncts(c: &str) -> Vec<&str> {
+    let b = c.as_bytes();
+    let (mut depth, mut start, mut out) = (0i32, 0, Vec::new());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'|' if depth == 0 && i + 1 < b.len() && b[i + 1] == b'|' => {
+                out.push(c[start..i].trim());
+                start = i + 2;
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(c[start..].trim());
+    out
+}
+
+/// Whether test `c` reads a local (a held scan, a pattern's `j`): a name not after `.` or `::`, no path, macro or
+/// literal.
+fn reads_local(c: &str) -> bool {
+    let b = c.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_alphabetic() || b[i] == b'_' {
+            let s = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            let qualified = s > 0 && (b[s - 1] == b'.' || b[s - 1] == b':' || b[s - 1].is_ascii_digit());
+            if !qualified && !c[i..].starts_with("::") && !c[i..].starts_with('!') && !["self", "true", "false", "as", "usize", "u8", "u16", "u32", "u64"].contains(&&c[s..i]) {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// The sets of a test's parts that tests ask at two places or more, each as one helper (`self.__hK()`), in `lines`:
+/// the set that saves the most bytes first, its parts gone from every test that has them all, the helper in the place
+/// of its first; then again, over the tests and helpers as they are, until none saves. A test's parts are its
+/// top-level `||` parts, which read the tokens and the marks (`held`), so their order is no answer's. The helpers'
+/// bodies, in order.
+fn shared_tests(lines: &mut [String]) -> Vec<String> {
+    const LONG: usize = 100;
+    let mut helpers: Vec<String> = Vec::new();
+    loop {
+        // The sources: the lines, then the helpers (a pseudo-line `if BODY {`).
+        let mut src: Vec<String> = lines.iter().cloned().collect();
+        src.extend(helpers.iter().map(|h| format!("if {h} {{")));
+        let mut ids: HashMap<String, usize> = HashMap::new();
+        let mut slots: Vec<Vec<usize>> = Vec::new();
+        for l in &src {
+            for (a, b) in test_slots(l) {
+                let c = &l[a..b];
+                if c.len() < LONG {
+                    continue;
+                }
+                let ds: Vec<usize> = disjuncts(c).into_iter().map(|d| {
+                    let n = ids.len();
+                    *ids.entry(d.to_owned()).or_insert(n)
+                }).collect();
+                slots.push(ds);
+            }
+        }
+        if slots.len() < 2 {
+            break;
+        }
+        let mut text: Vec<&str> = vec![""; ids.len()];
+        for (d, &i) in &ids {
+            text[i] = d.as_str();
+        }
+        let words = slots.len().div_ceil(64);
+        let mut has = vec![vec![0u64; words]; ids.len()];
+        for (k, s) in slots.iter().enumerate() {
+            for &d in s {
+                has[d][k / 64] |= 1 << (k % 64);
+            }
+        }
+        let mut distinct: Vec<&Vec<usize>> = slots.iter().collect();
+        distinct.sort();
+        distinct.dedup();
+        let mut best: Option<(usize, Vec<usize>)> = None;
+        let mut tried = HashSet::new();
+        for (x, a) in distinct.iter().enumerate() {
+            for b in distinct[x..].iter() {
+                let h: Vec<usize> = a.iter().copied().filter(|d| b.contains(d) && !reads_local(text[*d])).collect();
+                let len: usize = h.iter().map(|&d| text[d].len() + 4).sum();
+                if h.is_empty() || len < LONG || !tried.insert(h.clone()) {
+                    continue;
+                }
+                let mut all = vec![!0u64; words];
+                for &d in &h {
+                    all.iter_mut().zip(&has[d]).for_each(|(x, y)| *x &= y);
+                }
+                let n: usize = all.iter().map(|w| w.count_ones() as usize).sum();
+                let saves = (n.saturating_sub(1) * len).saturating_sub(n * 12 + 120);
+                if saves > 0 && best.as_ref().is_none_or(|(s, _)| saves > *s) {
+                    best = Some((saves, h));
+                }
+            }
+        }
+        let Some((_, h)) = best else { break };
+        let k = helpers.len();
+        let set: HashSet<&str> = h.iter().map(|&d| text[d]).collect();
+        let body = h.iter().map(|&d| text[d]).collect::<Vec<_>>().join(" || ");
+        let call = format!("self.__h{k}()");
+        let rewrite = |l: &mut String| loop {
+            let mut done = true;
+            for (a, b) in test_slots(l) {
+                let ds = disjuncts(&l[a..b]);
+                if !set.iter().all(|x| ds.contains(x)) {
+                    continue;
+                }
+                let mut parts: Vec<String> = Vec::new();
+                for d in ds {
+                    if set.contains(d) {
+                        if !parts.contains(&call) {
+                            parts.push(call.clone());
+                        }
+                    } else {
+                        parts.push(d.to_owned());
+                    }
+                }
+                l.replace_range(a..b, &parts.join(" || "));
+                done = false;
+                break;
+            }
+            if done {
+                break;
+            }
+        };
+        for l in lines.iter_mut() {
+            rewrite(l);
+        }
+        for hb in helpers.iter_mut() {
+            let mut l = format!("if {hb} {{");
+            rewrite(&mut l);
+            *hb = l["if ".len()..l.len() - 2].to_owned();
+        }
+        helpers.push(body);
+        // A helper alone in parentheses: none.
+        let paren = format!("({call})");
+        for l in lines.iter_mut() {
+            while l.contains(&paren) {
+                *l = l.replace(&paren, &call);
+            }
+        }
+        for hb in helpers.iter_mut() {
+            *hb = hb.replace(&paren, &call);
+        }
+    }
+    helpers
+}
