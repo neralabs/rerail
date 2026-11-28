@@ -505,12 +505,23 @@ impl<'a> Doc<'a> {
     pub fn visit(&self, l: u32, col: u32) -> i64 {
         if col == 0 { self.node_id(l) } else { i64::from(self.items(&self.entry.visits)[l as usize]) }
     }
-    /// `view_text(i, col)`: `text`'s row `i`'s id (its local id's, `loc_id`), its text's atom (`ViewDoc::texts`).
+    /// `view_text(i, col)`: `text`'s row `i`'s id (`loc_id` of its local id, as `Projected::text_local` finds it),
+    /// its text's atom (`ViewDoc::texts`).
     #[inline]
     pub fn text_row(&self, i: u32, col: u32) -> i64 {
-        // SAFETY: the entry's run of `[u32; 2]`s, set where it was made, in its block.
-        let [l, atom] = unsafe { self.entry.texts.as_slice::<[u32; 2]>() }[i as usize];
-        if col == 0 { self.loc_id(l) } else { i64::from(atom) }
+        if col != 0 {
+            return i64::from(self.items(&self.entry.texts)[i as usize]);
+        }
+        let e = self.entry;
+        let l = if i < e.text_nodes {
+            // SAFETY: as `tape_node`.
+            let x = unsafe { self.numbering().select(crate::ids::TEXT_ITEM, i) };
+            self.rank(x)
+        } else {
+            let k = i - e.text_nodes;
+            if k < e.text_tokens { e.nodes + k } else { e.nodes + e.tokens + (k - e.text_tokens) + (1 - e.text_source) }
+        };
+        self.loc_id(l)
     }
     /// The numbered node of the `next_sibling` view's row `i` (a node after a numbered sibling), and its tape node.
     #[inline]

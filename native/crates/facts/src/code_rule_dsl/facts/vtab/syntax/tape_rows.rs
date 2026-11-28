@@ -39,9 +39,8 @@ pub struct Derived {
     visits: OnceLock<Cells<u32>>,
     /// Each node's `tree_digest` hash, its 32 bytes, by local id.
     digests: OnceLock<Cells<[u8; 32]>>,
-    /// `text`'s rows as `view_text` reads them: each row's local id and its text's atom, by row (`texts`); `None`
-    /// where a text could not be interned.
-    texts: OnceLock<Option<Cells<[u32; 2]>>>,
+    /// `text`'s rows' atoms as `view_text` reads them, by row (`texts`); `None` where a text could not be interned.
+    texts: OnceLock<Option<Cells<u32>>>,
     /// `doc`'s row of a file: its path's and module's atoms (`DocRow::doc`'s), for its entry (`ViewDoc::doc_path`).
     doc: OnceLock<[u32; 2]>,
 }
@@ -62,12 +61,12 @@ impl Derived {
     }
 }
 
-/// Document `doc`'s `text` rows as the views' reads read them (`view_text`, decision 0656 step 4): each row's local id
-/// (`Projected::text_local`: its nodes with text, then its positions with text) and its text's atom, interned as the
-/// host's reads intern them (`text_atoms`, which fills the term table they read after), made once where its program
-/// reads `text` (`derive`) and its entry's run pointed at them. `None` where a text could not be interned: the
-/// device is refused the view (`Viewed::device_view`).
-pub(super) fn texts(batch: &Batch, doc: usize) -> Option<&Cells<[u32; 2]>> {
+/// Document `doc`'s `text` rows' atoms as the views' reads read them (`view_text`, decision 0656 step 4), 4 bytes a
+/// row: each row's text interned as the host's reads intern it (`text_atoms`, which fills the term table they read
+/// after), made once where its program reads `text` (`derive`) and its entry's run pointed at them. A row's node or
+/// position is read (`Projected::text_local`'s, by the counts the entry is given with them: `ViewDoc::text_nodes`),
+/// not held. `None` where a text could not be interned: the device is refused the view (`Viewed::device_view`).
+pub(super) fn texts(batch: &Batch, doc: usize) -> Option<&Cells<u32>> {
     let p = &batch.docs[doc];
     p.derived
         .texts
@@ -76,18 +75,26 @@ pub(super) fn texts(batch: &Batch, doc: usize) -> Option<&Cells<[u32; 2]>> {
             let atoms = p.text_atoms(&*batch.atoms, &rows);
             let atoms: Vec<u32> = atoms.iter().map(|&a| u32::try_from(a).ok()).collect::<Option<_>>()?;
             let n = rows.len();
+            // What it holds: 8 bytes a row in the block, and the texts it interned (each atom's bytes in the store's
+            // atoms, where no read interned it before).
+            crate::code_rule_dsl::prof::count("views.texts.rows", n);
+            crate::code_rule_dsl::prof::count("views.texts.text_bytes", rows.iter().map(|&(l, x)| p.text_str(l, x).len()).sum());
             // copy: derived (each text row's interned text: the tape holds the bytes, not their atoms)
-            let cells = Cells::build(p.block(), n.max(1), |out: &mut [[u32; 2]]| {
-                out[0] = [NONE, NONE];
-                for (o, (&(l, _), &a)) in out.iter_mut().zip(rows.iter().zip(&atoms)) {
-                    *o = [l, a];
-                }
+            let cells = Cells::build(p.block(), n.max(1), |out: &mut [u32]| {
+                out[0] = NONE;
+                out[..n].copy_from_slice(&atoms);
                 n.max(1)
             })
             .expect("a projection's block holds a view's texts");
-            // SAFETY: the entry lies in the projection's block from its making; its `texts` is written by this alone,
-            // inside the `OnceLock`, and read by a view's read only once the `OnceLock` holds it (`texts_held`).
-            unsafe { rerail_clif::ids::Run::set(&raw mut (*p.entry().0.as_ptr()).texts, cells.as_ptr(), n) };
+            let [text_nodes, text_tokens, text_source] = p.text_counts();
+            // SAFETY: the entry lies in the projection's block from its making; its `texts` and its rows' counts are
+            // written by this alone, inside the `OnceLock`, and read by a view's read only once the `OnceLock` holds
+            // them (`texts_held`).
+            unsafe {
+                let e = p.entry().0.as_ptr();
+                rerail_clif::ids::Run::set(&raw mut (*e).texts, cells.as_ptr(), n);
+                ((*e).text_nodes, (*e).text_tokens, (*e).text_source) = (text_nodes, text_tokens, text_source);
+            }
             Some(cells)
         })
         .as_ref()

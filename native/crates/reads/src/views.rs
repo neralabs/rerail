@@ -49,8 +49,8 @@ pub struct ViewDoc {
     pub named: Run,
     pub visits: Run,
     pub digests: Run,
-    /// `text`'s rows as `view_text` reads them (`[u32; 2]`s, by row: the row's local id, its text's atom), interned
-    /// once where its program reads `text` (`tape_rows::texts`); empty before.
+    /// `text`'s rows' atoms as `view_text` reads them (u32s, by row), interned once where its program reads `text`
+    /// (`tape_rows::texts`); empty before. A row's node or position is read, not held (`text_nodes`).
     pub texts: Run,
     /// By the tape's code (`tape_number`), the atom of its kind's name (u32s): the `op` view's `s` of an anonymous
     /// child of that code (`view_op`), the host's and the kernels' one table. Interned once where a batch reads `op`;
@@ -70,6 +70,12 @@ pub struct ViewDoc {
     /// children are its numbered tape children, walked as any parent's (`child_first`, `child_next`); 0 where a
     /// numbered node's parent is left out, its `child` parent the root.
     pub parented: u32,
+    /// `text`'s rows (`Projected::text_local`), written with `texts`: its nodes with text (`Item::Text`, the first
+    /// rows), then its tokens with text (`text_tokens`: every token or none), then its source where it has a row
+    /// (`text_source` 1), then its lines.
+    pub text_nodes: u32,
+    pub text_tokens: u32,
+    pub text_source: u32,
     /// SPIKE (shared strata work, A): by local id, the numbered node's tape node and its id's low bits (`[u32; 2]`s),
     /// derived once at the entry's making in its block; empty: read by the numbering (`num_select`, `num_low_of`).
     pub node_table: Run,
@@ -78,7 +84,7 @@ pub struct ViewDoc {
     /// numbering's slot entry and then one load, not a search of the granule's children. Empty where `node_table` is.
     pub node_by_id: Run,
 }
-const _: () = assert!(std::mem::size_of::<ViewDoc>() == 16 + 16 * 2 + 16 + 24 + 16 * 8 + 16 + 16 + 16);
+const _: () = assert!(std::mem::size_of::<ViewDoc>() == 16 + 16 * 2 + 16 + 24 + 16 * 8 + 16 + 16 + 16 + 16);
 
 /// A language's place in the codes' directory (decision 0697, `rerail_tape_format::codes_dir`, in the binary): by
 /// tape tag, the offsets from the directory's first byte of its codes' kind atoms and field atoms (u32s, by the tape's
@@ -591,6 +597,9 @@ pub mod at {
     pub const NAMES: i32 = offset_of!(ViewDoc, names) as i32;
     pub const VISITS: i32 = offset_of!(ViewDoc, visits) as i32;
     pub const TEXTS: i32 = offset_of!(ViewDoc, texts) as i32;
+    pub const TEXT_NODES: i32 = offset_of!(ViewDoc, text_nodes) as i32;
+    pub const TEXT_TOKENS: i32 = offset_of!(ViewDoc, text_tokens) as i32;
+    pub const TEXT_SOURCE: i32 = offset_of!(ViewDoc, text_source) as i32;
     pub const SEGMENTS: i32 = offset_of!(ViewDoc, segments) as i32;
     pub const PLACE: i32 = offset_of!(ViewDoc, place) as i32;
     pub const DOC_PATH: i32 = offset_of!(ViewDoc, doc_path) as i32;

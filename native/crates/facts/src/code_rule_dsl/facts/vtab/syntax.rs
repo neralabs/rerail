@@ -2432,6 +2432,14 @@ impl Projected {
         let (t, own) = (self.text_spans, x.own_text);
         self.ranks.count(Item::Text) + if t.tokens { x.tokens } else { 0 } + u32::from(t.source && own) + if t.lines && own { x.lines.count() as u32 } else { 0 }
     }
+    /// `text`'s rows' counts as the views' reads take them (`ViewDoc::text_nodes`): its nodes with text, its tokens
+    /// with text (every token or none), and 1 where its source has a row; its lines after (`text_local`).
+    pub fn text_counts(&self) -> [u32; 3] {
+        let nodes = self.ranks.count(Item::Text);
+        let Some(x) = self.extra.as_ref() else { return [nodes, 0, 0] };
+        let t = self.text_spans;
+        [nodes, if t.tokens { x.tokens } else { 0 }, u32::from(t.source)]
+    }
     /// `text`'s row `i`: its local id, and a node's tape node (`NONE` for a position).
     pub fn text_local(&self, i: u32) -> (u32, u32) {
         let nodes = self.ranks.count(Item::Text);

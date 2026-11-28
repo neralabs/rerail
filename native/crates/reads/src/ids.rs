@@ -20,6 +20,8 @@
 pub const ITEMS: u32 = 13;
 /// `op`'s item (the engine's `ranks::Item::Op`): a numbered node's anonymous children, which `view_op` selects.
 pub const OP_ITEM: u32 = 9;
+/// `text`'s item (`ranks::Item::Text`): a numbered node with text, `text`'s first rows, which `view_text` selects.
+pub const TEXT_ITEM: u32 = 12;
 /// A group's words: one of bits an item, then the counts before it, two to a word.
 pub const WORDS: u32 = ITEMS + ITEMS.div_ceil(2);
 /// Items a select sample stands for: 16, so a select's sample is nearly always its item's group or the one before

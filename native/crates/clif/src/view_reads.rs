@@ -23,7 +23,7 @@ use cranelift_codegen::ir::{
 #[cfg(feature = "ir")]
 pub fn ukl() -> String {
     use std::mem::offset_of;
-    let fields: [(&str, &str, usize); 28] = [
+    let fields: [(&str, &str, usize); 31] = [
         ("uint32_t", "key", offset_of!(ViewDoc, key)),
         ("uint32_t", "tag", offset_of!(ViewDoc, tag)),
         ("uint32_t", "preorder", offset_of!(ViewDoc, preorder)),
@@ -50,6 +50,9 @@ pub fn ukl() -> String {
         ("uint32_t", "doc_path", offset_of!(ViewDoc, doc_path)),
         ("uint32_t", "doc_module", offset_of!(ViewDoc, doc_module)),
         ("uint32_t", "parented", offset_of!(ViewDoc, parented)),
+        ("uint32_t", "text_nodes", offset_of!(ViewDoc, text_nodes)),
+        ("uint32_t", "text_tokens", offset_of!(ViewDoc, text_tokens)),
+        ("uint32_t", "text_source", offset_of!(ViewDoc, text_source)),
         ("Run", "node_table", offset_of!(ViewDoc, node_table)),
         ("Run", "node_by_id", offset_of!(ViewDoc, node_by_id)),
     ];
@@ -1281,25 +1284,42 @@ pub fn visit(b: &mut B<'_, '_>) -> Value {
     b.either(I64, c, |b| b.node_id(l), |b| b.entry_item(at::VISITS, l))
 }
 
-/// `view_text(i, col)`: column `col` of `text`'s row `i`: its node's or position's id (`loc_id` of its local id), its
-/// text's atom (`ViewDoc::texts`, `[local, atom]` by row: interned where its program reads `text`, `tape_rows::texts`).
+/// `view_text(i, col)`: column `col` of `text`'s row `i`: its node's or position's id (`loc_id` of its local id, as
+/// `Projected::text_local` finds it: the `i`-th node with text by the numbering, else a position past the nodes), its
+/// text's atom (`ViewDoc::texts`, by row: interned where its program reads `text`, `tape_rows::texts`).
 #[cfg(feature = "ir")]
 pub fn text(b: &mut B<'_, '_>) -> Value {
     let (i, col) = (b.arg(0), b.arg(1));
-    let row = |b: &mut B<'_, '_>| {
-        let items = b.follow(b.tape, at::TEXTS);
-        b.item(items, i, 8)
-    };
     let c = b.f.ins().icmp_imm(IntCC::Equal, col, 0);
     b.either(I64, c, |b| {
-        let p = row(b);
-        let l = b.word_at(I32, p, 0);
+        let nodes = b.word_at(I32, b.tape, at::TEXT_NODES);
+        let node = b.f.ins().icmp(IntCC::UnsignedLessThan, i, nodes);
+        let l = b.either(I32, node, |b| {
+            let numbering = b.follow(b.tape, at::NUMBERING);
+            let text = b.c32(i64::from(crate::ids::TEXT_ITEM));
+            let x = b.call_at("num_select", numbering, &[text, i]);
+            let node = b.c32(0);
+            b.call_at("num_rank", numbering, &[node, x])
+        }, |b| {
+            // A position: a token (`text_tokens` of them), else the source (where it has a row) or a line, past the
+            // numbered nodes and the tokens (`Locs`).
+            let k = b.f.ins().isub(i, nodes);
+            let len = b.word_at(I32, b.tape, at::NODES);
+            let tokens = b.word_at(I32, b.tape, at::TEXT_TOKENS);
+            let token = b.f.ins().icmp(IntCC::UnsignedLessThan, k, tokens);
+            b.either(I32, token, |b| b.f.ins().iadd(len, k), |b| {
+                let all = b.word_at(I32, b.tape, at::TOKENS);
+                let source = b.word_at(I32, b.tape, at::TEXT_SOURCE);
+                let k = b.f.ins().isub(k, tokens);
+                let one = b.c32(1);
+                let missing = b.f.ins().isub(one, source);
+                let line = b.f.ins().iadd(k, missing);
+                let past = b.f.ins().iadd(len, all);
+                b.f.ins().iadd(past, line)
+            })
+        });
         b.loc_id(l)
-    }, |b| {
-        let p = row(b);
-        let a = b.word_at(I32, p, 4);
-        b.f.ins().uextend(I64, a)
-    })
+    }, |b| b.entry_item(at::TEXTS, i))
 }
 
 #[cfg(all(test, feature = "ir"))]
