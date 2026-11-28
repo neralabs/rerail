@@ -1895,7 +1895,7 @@ fn a_field_the_grammar_calls_single_is_never_held_twice() {
     let dir = corpus("fields-twice", &[("f.py", FORMS)]);
     let program = r#"
 .decl twice(f: symbol)
-twice(f) :- field(p, f, a), field(p, f, b), a != b.
+twice(f) :- field(p, f, a), field(p, f, b), a < b.
 .decl held(f: symbol)
 held(f) :- field(_, f, _).
 .output twice, held
@@ -1910,6 +1910,27 @@ held(f) :- field(_, f, _).
         assert_eq!(repeats(f), Some(true), "{f} is held twice by a node: the grammar must call it repeated");
     }
     assert!(held.iter().any(|f| repeats(f) == Some(false)), "some field held is single: {held:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A node comparison in a cross-file rule (`twice(f)`, a head of no node: its rows are no file's) reads each node's key
+/// in the cross-file part (`lowering_tail::OrderNodes`' `@rr_node_order`), through the binding of the batch the rows
+/// came from (`InputsRead` declares it for any node read): it makes the rows the per-file rule does (`both(p, f)`,
+/// projected). It made none: no pass declared the binding, so no key was read.
+#[test]
+fn a_cross_file_rule_orders_the_nodes_it_reads() {
+    let dir = corpus("cross-order", &[("f.py", FORMS)]);
+    let program = r#"
+.decl twice(f: symbol)
+twice(f) :- field(p, f, a), field(p, f, b), a < b.
+.decl both(p: node, f: symbol)
+both(p, f) :- field(p, f, a), field(p, f, b), a < b.
+.output twice, both
+"#;
+    let got = run(&dir, program, &["twice", "both"]);
+    let twice = sorted(got[0].iter().cloned());
+    let both = sorted(got[1].iter().map(|r| vec![r[1].clone()]));
+    assert!(!twice.is_empty() && twice == both, "twice {twice:?}, both projected {both:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
