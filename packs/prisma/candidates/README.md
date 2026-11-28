@@ -1,13 +1,15 @@
 # Rerail rule pack: Prisma, candidates
 
 The rules here were written for the pack, pass their cases, and do not ship: `pack.json` does not list them. This file
-is not published; the pack's [README](../README.md) covers its five shipped rules, and
+is not published; the pack's [README](../README.md) covers its three shipped rules, and
 [NOTES-prisma.md](../NOTES-prisma.md) records aggregate measurement evidence.
 
 Promotion requires more than 90% real findings on unseen apps, with at least five judged matches across two apps.
 Rules below that threshold or without enough evidence remain candidates. The latest sets contain 37 and 41 apps;
 global-client-in-transaction has 3 of 3 real findings in one app, read-modify-write 2 of 2 in one app,
 sensitive-fields-to-client 4 of 7, bulk-write-without-where 0 of 1, and dev-migration-in-deploy 0 of 2.
+query-in-loop (48 of 67 judged, 72%) and raw-unsafe-interpolation (0 of 3) shipped off until 2026-11-30, when the pack
+stopped shipping a rule under the bar at all; their numbers per set are in their details below.
 
 Each rule file keeps its `.test` blocks; their case paths (`../cases/<id>/…`) resolve to `candidates/cases/<id>/`, and
 their `#include`s are the engine's own `tsx/` libraries. Run one with `rerail rules test candidates/rules/<id>.rerail`.
@@ -149,8 +151,8 @@ The message names the model and the shape; for the empty filter it says to put t
 `where` and, when emptying the table is the intent, to keep it with a `rerail-ignore` comment; for the undefined value
 it says to check the value first or enable `strictUndefinedChecks`, and to leave it when the value is always set.
 
-It leaves alone: a receiver that is not a Prisma client (the pack's Prisma client gate, under query-in-loop in the
-[README](../README.md#prisma-practice-query-in-loop)); a
+It leaves alone: a receiver that is not a Prisma client (the pack's
+[client gate](../README.md#the-prisma-client-gate)); a
 `where` with a value that is always set (`session.user.id`, `{ expiresAt: { lt: now } }`); a filter not written in the
 call (`deleteMany(args)`, `deleteMany({ where })`, `deleteMany({ ...args })`); `deleteMany` on anything that is not a
 schema model (MongoDB's `db.collection("x").deleteMany({})`, `this.items.deleteMany({})`), and a `data` that is a list
@@ -192,8 +194,8 @@ without `_`, contains `password`, or ends in `salt`, `secret`, `secretkey`, `tok
 snake_case boundary (`display`, `masked`, `partial`, `hint`, `last4`, `prefix`, `redacted`: `displaySecretKey`,
 `keyPrefix`, but not `prefixedSecret` or `previewToken`), nor a column with a literal string default (`token String
 @default("usdt")` is a currency name: a credential is not one value shared by rows). A query is
-`<receiver>.<accessor>.<op>(...)`, the receiver a Prisma client (the pack's gate, under query-in-loop in the
-[README](../README.md#prisma-practice-query-in-loop)), where
+`<receiver>.<accessor>.<op>(...)`, the receiver a Prisma client (the pack's
+[client gate](../README.md#the-prisma-client-gate)), where
 the accessor is a schema model's name with its first letter lowercased and op
 returns rows: `findUnique`, `findFirst`, `findMany` (and the `OrThrow` forms), `create`, `update`, `upsert`, `delete`,
 `createManyAndReturn`, `updateManyAndReturn`. It reports the query (at its first line) when it returns a whole row of a
@@ -308,8 +310,8 @@ the `<x>.<model>.<op>({ data })` shape with these op names is Prisma's (Drizzle 
 operator fix, the conditional-write fix (`where: { id, f: row.f }` or a version field, with the retry), and when to
 leave it.
 
-It leaves alone: a receiver that is not a Prisma client (the pack's gate, under query-in-loop in the
-[README](../README.md#prisma-practice-query-in-loop)); atomic operators
+It leaves alone: a receiver that is not a Prisma client (the pack's
+[client gate](../README.md#the-prisma-client-gate)); atomic operators
 (`{ decrement: qty }`); a write whose `where` also tests the field itself (`{ id, stock: { gte: qty } }`,
 `{ id, sold: product.sold }`), a version, revision, `updatedAt` or etag column (the name alone or ending a camelCase
 or snake_case name: `rowVersion`, `lock_version`), or a claim column (a column that some write of the model in the
@@ -372,3 +374,144 @@ its check on the key, not the value ([ENGINE-GAPS.md](../ENGINE-GAPS.md), gap 16
   `ORDER BY` is not given, the rows are returned in whatever order the system finds fastest to produce."
 - prisma-engines `query_arguments.rs` on `take`/`skip`/`cursor`: "We simply take the primary identifier as a default
   order-by" ([prisma/prisma#21032](https://github.com/prisma/prisma/issues/21032)).
+
+### `prisma-practice-raw-unsafe-interpolation`
+
+**Left the pack on 2026-11-30**, where it had shipped off: 0 of 3 matches real on test set #2 (in one app), the only
+set it matched after its fix (test set #1: 0 of 1 real before the fix; test set #3 and the held-out apps: 0 matches;
+corpus, tuning: 72 matches).
+
+Rerail's own rule, not a port. It matches, outside test, story and generated files, an expression pasted into the
+SQL text of `<any>.$queryRawUnsafe(sql, …)`, `<any>.$executeRawUnsafe(sql, …)` or `Prisma.raw(sql)` where the SQL
+around it reads a value: inside a `'…'` string literal (an odd number of `'` before it in the template's fixed text,
+an apostrophe on a `-- …` comment line not counted), or right after `=`, `<>`, `<`, `>`, `||`, `LIKE`, `ILIKE`,
+`IN (`, `ANY (`, `VALUES (`, `LIMIT` or `OFFSET`. The SQL text is the first argument as written, a local variable
+passed there (its initialiser and every `=`/`+=` to it), the pieces of a `+` chain, templates nested in a `${…}` or a
+ternary's branches, and the callback of `list.map((x) => `'${x}'`).join(",")`. It reports at the pasted expression;
+the message names the API and its parameter fix (`$1` with an extra argument, or the tagged `$queryRaw`/`$executeRaw`;
+for `Prisma.raw`, `Prisma.sql` and `Prisma.join` for IN lists), and says to keep a table or column name pasted only
+from a fixed list.
+
+Two more shapes, each with its own fix in the message:
+
+- a sort or group key from a `string` parameter its function never checks (no `.includes(x)`, `.has(x)`, `.test(x)`,
+  `.parse(x)`, `switch (x)`, `x === "…"`, `x in o`): pasted after `ORDER BY`/`GROUP BY` (or as the direction after
+  the first column) into Unsafe or `Prisma.raw` text, given to `Prisma.raw(sort)` that a tagged template pastes after
+  `ORDER BY`, or given to `Prisma.raw` under a sort-key name (`sortBy`, `orderBy`, `dir`, `direction`). A name cannot
+  be a parameter, so the fix is a fixed map of literals or a check against a list;
+- a value quoted in `'…'` inside a `SET`, which Postgres takes no parameters in (`SET LOCAL app.tenant =
+  '${tenant}'`, the usual row-level-security tenant switch): `SELECT set_config('app.tenant', $1, true)` takes the
+  value as a parameter. Other statements without parameters stay alone even quoted (on the corpus, partition bounds
+  computed from dates in `CREATE TABLE … FOR VALUES FROM ('${lo}')`).
+
+It leaves alone: placeholders (`WHERE id = $1`, extra arguments); the tagged `$queryRaw\`…${v}\`` and
+`Prisma.sql\`…${v}\``; other identifiers pasted where SQL names something (`SET search_path TO "${schema}"`,
+`FROM ${table}`, `"${alias}"."${col}"`, `${Prisma.raw(alias)}."userId"`), and a sort key typed as a union of
+literals or checked first; values in statements Postgres takes no bind parameters in, by their first word (`SET`
+unless the value is quoted, `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `SAVEPOINT`, `RELEASE`, `ROLLBACK`, `COMMENT`,
+`GRANT`, `LOCK`, `DO`, …);
+constants: a literal, a variable this file binds to one, a SCREAMING_CASE name or a member of one, an enum member (a
+SCREAMING_CASE property of a capitalised object: `Reason.CSAM`, not `req.body.ID`), a setting from the environment
+(`process.env.X`, `import.meta.env.X`, `env.X`), a callback parameter over a SCREAMING_CASE array or
+`Object.values/keys(…)`, a parameter typed as a union of string literals (`key: 'a' | 'b'`); coerced or escaped values:
+`Number()`, `parseInt()`, `parseFloat()`, `Math.*`, `BigInt()`, `.toFixed()`, `.toISOString()`, `.length`, a variable
+initialised to one of these, calls named `escape…`/`quote…` or `…Escape…`/`…Quote…` at a camelCase boundary
+(`escapeLiteral`, `pgEscape`; not `unescapeHtml`), and `s.replace(/'/g, "''")`; placeholder text, recognised by what
+it is rather than what it is called, in Postgres `$n` and MySQL/SQLite `?` form: a template that is only `$` and one
+`${…}` (`$${i + 1}`), a string or template that is only `?`, a list of them joined
+(`ids.map((_, i) => `$${i + 1}`).join(",")`, `ids.map(() => "?").join(", ")`, `Array(n).fill("?").join(",")`), `?`
+marks repeated (`"?, ".repeat(n)`, also sliced or trimmed), a variable holding any of these, or a call of a function of
+the same file that returns a mark (`const bind = (v) => `$${values.push(v)}``); booleans and arithmetic (`${a === b}`, `${n * 2}`);
+test files. A ternary or a `+`, `??`, `||`, `&&` pasted whole is looked into: `${q + "%"}` and `${cond ? q : ""}`
+report `q`. `Prisma.raw` counts only when `Prisma` is an import, and not one from another ORM's package;
+`$queryRawUnsafe`/`$executeRawUnsafe` are Prisma's own names.
+
+**Sources:**
+- Prisma docs, [Raw queries](https://www.prisma.io/docs/orm/v7/prisma-client/using-raw-sql/raw-queries): "The methods with "Unsafe" in the name are a lot more flexible but are at **significant risk of making your code vulnerable to SQL injection**."
+- Same page, SQL injection prevention: "Another way to make these methods vulnerable is misuse of the `Prisma.raw` function. The following examples are all vulnerable ❌ to SQL Injection:" and, on `"SELECT id, name, email FROM User WHERE name = " + inputString` passed to `$queryRawUnsafe`: "Prisma Client ❌ **cannot** escape `inputString` in this example, which makes it vulnerable to SQL injection".
+- Same page, Parameterized queries: "`$queryRawUnsafe` supports standard parameterized queries where each variable is represented by a symbol (`?` for MySQL, `$1`, `$2`, and so on for PostgreSQL)" … "As with tagged templates, Prisma Client escapes all variables when they are provided in this way." and "**Note**: You cannot pass a table or column name as a variable into a parameterized query." (Why identifiers are left alone.)
+- Prisma ORM 8 docs, [Raw queries reference](https://www.prisma.io/docs/orm/reference/raw-queries): "An interpolated value is sent as a query parameter, never pasted into the SQL. A column or table name cannot be interpolated as a string, because a string becomes a parameter."
+
+### `prisma-practice-query-in-loop`
+
+**Left the pack on 2026-11-30**, where it had shipped off: 48 of its 67 judged matches on sets it was not fixed against
+were real (72%): test set #2 13 of 19 judged (56 more unjudged), test set #3 35 of 48 judged (1 more unjudged). Test set
+#1 (13 of 17 real before fixes) is tuning data since; the held-out apps gave 39 matches and the corpus 537 after fixes.
+
+Rerail's own rule, not a port. A Prisma query per item of a list is the n+1 problem: N round trips per request, and
+under `Promise.all(xs.map(…))` N queries at once, which queue for the connection pool and fail with P2024 once the list
+outgrows it. A query is `<r>.<model>.<op>(…)` (findUnique … groupBy, their OrThrow and AndReturn forms) whose receiver
+is a Prisma client by the pack's [client gate](../README.md#the-prisma-client-gate). It reports such a query when it
+runs once per item of a list and its arguments read the item:
+
+- in the body of `for (const x of xs)` / `for (const k in o)`, not in a function nested in it;
+- in the callback of `xs.map/forEach/flatMap/reduce/filter/some/every/find(…)`, not in a function nested in it;
+- the innermost loop only, once per query.
+
+The message gives the one-query fix for the operation: reads, one `findMany` with an `in` filter before the loop, or
+`include`/`select` of the relation (`_count`/`groupBy` for counts); `create`, `createMany`/`createManyAndReturn` or a
+nested `create: [...]`; update, upsert and delete, `updateMany`/`deleteMany` with `where: { id: { in: ids } }` when
+every item gets the same change, otherwise one `$transaction(items.map(...))` batch.
+
+It leaves alone:
+
+- `findUnique`/`findUniqueOrThrow` in an iteration callback: Prisma's dataloader batches those made in one tick;
+- `createMany` per item (a batch per chunk), and a query that filters `in` on the item (`where: { id: { in: chunk } }`,
+  `{ in: ids }` per group of a Map): each iteration already is one query for a group of rows;
+- a list written in the code: an array literal (`["a", "b"] as const`, not `[...spread]`), a const bound to a
+  non-empty one that is never pushed to (`REGIONS.map(…)`), or the values of an enum-like object
+  (`Object.values(Provider)`, capitalised);
+- a query whose arguments do not read the item (one query per iteration, but no n+1 to batch);
+- a top-N or newest-row query per item, `findMany({ take })` or `findFirst({ orderBy })`: no single `in` query
+  expresses a limit or an order per key;
+- a for loop that stops early by `return` or its own `break` (a search for the first match);
+- a query inside a `try` statement (block or catch) in the loop body: each item may fail on its own, and a batch would
+  make it all-or-nothing;
+- an unsent query pushed to an array (`ops.push(prisma.x.update(…))`) for a later `$transaction(ops)`, and
+  `<client>.$transaction(xs.map((x) => <client>.y.update(…)))`: both build the batch the fix asks for;
+- `while`, `do` and `for (;;)` loops (cursor pagination and batch drains);
+- a query in a function nested in the loop body (`setTimeout(() => prisma.x.create(…))`);
+- other SDKs with the same shape (`stripe.customers.create(…)`, `openai.chat.completions.create(…)`) and other ORMs
+  (a Drizzle or Sequelize `db`): the receiver is not a Prisma client;
+- a file that exports nothing and calls a function of its own at its top level (`main()`, `main().catch(…)`, an IIFE):
+  a script run on its own; a module that exports a function `up` (the migration API of knex, Kysely, umzug, TypeORM
+  and MikroORM): a data migration that runs once per database;
+- seed files (`seed.*`, `seed-*`, `*-seed.*`, `seed/`, `seeds/`, `seeders/`), scripts (`scripts/`) and migrations
+  (`migrations/`), by path, and a module that only they, or the script and `up` files above, import (a backfill
+  exported from `prisma/migration.ts` and run from `prisma/seed.ts` on every deploy). The rule reads those files to
+  see what they import, and follows one import level by path (relative, `@/`, `~/`, `#/`, `@scope/pkg/…`); a module
+  an app file also imports is reported;
+- a compare-and-set write: an `update`/`updateMany` whose `where` picks the item's row by a value read from the item
+  (`id: row.id`, `id` destructured from it) and beside it compares another field with a value read from the item
+  (`version: row.version`, `dataId: previousDataId`, `localized: { equals: row.localized }`), and whose `data` (either
+  branch of a `cond ? {…} : {…}`) writes that field. Each row's write holds only if the row is unchanged since it was
+  read (an optimistic lock, or a claim on the state read); one write for all the rows would drop that check. A
+  `where` that compares a field the `data` leaves alone, or whose only item value is the compared field (a lookup by
+  the old value, `{ envelopeId, dataId: oldId }`), is still reported;
+- writes in a transaction (inside a `$transaction` callback, or on a client typed `TransactionClient`) over a list
+  the code sorts first (`xs.sort(…)` before the loop, `const ys = xs.toSorted(…)`, `for (… of xs.sort(…))`): every
+  transaction takes the row locks in one order so that two cannot deadlock;
+- an `update`/`upsert` in a transaction (as above) whose data reads the item, after a `throw` on its own path in the
+  loop body (`if (bad) throw …;` then the write, in the same block; a throw in another `if` branch or rethrown from a
+  `catch` does not count): each item is checked, the whole transaction abandoned on a bad one, and its own value
+  written once checked; no `updateMany` writes per-row values, and the message's `$transaction([...])` batch is not
+  open inside an interactive transaction. A create or delete there, or a write before the first `throw`, is reported
+  (`createMany`/`deleteMany` after the loop fits);
+- tests and stories.
+
+**Gaps:** a client under another name that does not resolve (`client` from a context, `this.repo`) or passed in as a
+parameter of another name; a query in a helper the loop calls; `while`/classic `for` loops over a list; the item read
+only through a variable derived from it in the loop body. Reported though not an n+1 to fix: a list small by business
+rule but read from data (an input keyed by a fixed set of categories), a one-off data migration reached from a
+script through more than one module or run from a script outside `scripts/` that exports something, per-row guarded
+claims with a constant state (`updateMany({ where: { id, status: "PENDING" } })`, which one `updateMany` with `in`
+does batch), and a write after a per-item external call. Left alone though it may be an n+1: a module the seed
+imports and the app imports only through a tsconfig alias other than `@/`, `~/`, `#/` (the alias is not read); a
+per-row write in a transaction over a list sorted for another reason, or a per-row update after a per-item check that
+throws.
+`Object.values(X)` counts as a fixed list when X is capitalised, whatever X is. Prisma 8's
+`tx.orm.<schema>.<Model>.<op>(…)` delegates are not matched yet.
+
+**Sources:**
+- Prisma docs, [Query optimization](https://www.prisma.io/docs/orm/v7/prisma-client/queries/advanced/query-optimization-performance): "The n+1 problem occurs when looping through query results and performing one additional query per result." and "Prisma's dataloader automatically batches `findUnique()` queries in the same tick."
+- Prisma error reference, [P2024](https://www.prisma.io/docs/orm/v7/reference/error-reference#p2024): "Timed out fetching a new connection from the connection pool."

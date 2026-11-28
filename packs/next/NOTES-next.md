@@ -33,8 +33,8 @@ Reuse the engine's existing libraries. Cross-file facts must carry stable docume
 |---|---:|---|
 | redirect-in-try | 8/8, two apps | on |
 | revalidate-unknown-target | 19/19, two apps | on |
-| server-action-without-auth | 8/13 after fixes | off |
-| middleware-not-applied | 1/2 | off |
+| server-action-without-auth | 8/13 after fixes | candidate (shipped off until 2026-11-30) |
+| middleware-not-applied | 1/2 | candidate (shipped off until 2026-11-30) |
 | revalidate-unknown-tag | 25/31 | candidate |
 | public-env-secret | 0/2 | candidate |
 | server-action-unvalidated-input | 1/1 after fixes | candidate, sparse |

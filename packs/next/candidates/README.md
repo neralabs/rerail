@@ -1,8 +1,9 @@
 # Rerail rule pack: Next.js, candidates
 
-Rules of Rerail's own for the App Router that left the pack on 2026-11-26 and have not passed the bar since, and the
-Next fact model's probes. Nothing here is published or listed in `pack.json`; the pack's [README](../README.md) covers
-the rules it ships, and [NOTES-next.md](../NOTES-next.md) every match read for every rule, candidates included.
+Rules of Rerail's own for the App Router that left the pack on 2026-11-26 or 2026-11-30 and have not passed the bar
+since, and the Next fact model's probes. Nothing here is published or listed in `pack.json`; the pack's
+[README](../README.md) covers the rules it ships, and [NOTES-next.md](../NOTES-next.md) every match read for every
+rule, candidates included.
 
 | Path | What |
 |---|---|
@@ -20,8 +21,9 @@ midday-ai/midday) and then run on three test sets of frozen apps nobody used to 
 ([How the rules were measured](../README.md#how-the-rules-were-measured)). Test set #2 counts only for the rules not
 fixed against its findings; unvalidated-input and unstable-cache-closure-key were. After test set #3, redirect-in-try
 and revalidate-unknown-target met the bar and moved to the pack; the rules below have not: too few unseen matches,
-or too many false. Each keeps the mode its rule file sets; its `pack.json` entry (title, `on`, examples) is in git
-history and goes back with it.
+or too many false. server-action-without-auth and middleware-not-applied shipped off below the bar until 2026-11-30,
+when the pack stopped shipping a rule under the bar at all. Each keeps the mode its rule file sets; its `pack.json`
+entry (title, `on`, examples) is in git history and goes back with it.
 
 | Rule | Mode | Catches | Corpus, 33 apps (tuning) | Held-out, 8 apps | Test set #1, 20 apps | Test set #2, 37 apps | Test set #3, 41 apps |
 |---|---|---|---|---|---|---|---|
@@ -33,6 +35,8 @@ history and goes back with it.
 | `next-practice-non-serializable-client-prop` | Log | a function or class instance passed from a Server Component to a Client Component (Next.js's `Link` and `Image` included) or a DOM element | 0 | 0 | 0 (before the generalization pass: 98, none real) | 0 | 0 |
 | `next-practice-edge-imports-node-only` | Log | an Edge middleware or edge route that loads a Prisma client, a native addon, a Node built-in or a TCP client | 0 | 0 | 0 | 0 | 0 |
 | `next-practice-client-reaches-server-module` | Log, off | a database client, Node-only package or `server-only` module imported by code a 'use client' file loads | 0 (2 real in a script estimate with `.ts` and `.tsx` joined) | 0 | not run (off) | 0 | 0 |
+| `next-practice-server-action-without-auth` | Steer | a Server Action that writes to the database and reaches no auth or session check | 3 (1), 3 of 3 real | 1, not real (an action gated by a token it looks up) | 9 of 9 real (1 app) | 34, 30 real (88%); tuning data since its fixes | 13, 8 real (62%; 5 apps) |
+| `next-practice-middleware-not-applied` | Steer | a middleware.ts or proxy.ts where Next.js never loads it, or a proxy.ts before Next.js 16 | 0 | 0 | 1 of 1 real | 0 | 1, not real: 1 of 2 unseen (50%) |
 
 Matches are the engine's findings, with the number of apps in parentheses; every one read, with its verdict, is in
 [NOTES-next.md](../NOTES-next.md#matches-read), the held-out run in
@@ -52,6 +56,9 @@ Matches are the engine's findings, with the number of apps in parentheses; every
   is invisible until the engine joins the two, and what it can see already fails `next build`.
 - unvalidated-input has 1 unseen match since its fixes, real, under the floor; unstable-cache-closure-key,
   request-api-in-cache-scope and edge-imports-node-only have never matched a real app.
+- server-action-without-auth's false matches are deliberate anonymous writes, public registration and actions
+  authorized by a bearer token they look up ([NOTES-next.md](../NOTES-next.md#open-fixes)); middleware-not-applied's
+  one false match is a legacy middleware beside a correctly placed replacement proxy.
 
 ## Rule details
 
@@ -415,3 +422,80 @@ in client modules are not checked; packages are judged by name.
 `.ts` and `.tsx`, and what it can see today (a `.tsx` → `.tsx` chain to a Node.js built-in) already fails `next build`
 with "Module not found"; so it would spend its run time for close to nothing. Turn it on, in log, once the engine
 joins the lanes, and re-measure the two cases below.
+
+### `next-practice-server-action-without-auth`
+
+**Left the pack on 2026-11-30:** on test set #3, the only set it was neither tuned on nor fixed against, 8 of its 13
+matches were real (62%, in 5 apps), below the 90% bar.
+
+Rerail's own rule, not a port. Next.js makes every function a `'use server'` file exports, and every function whose
+body starts with `'use server'`, an endpoint anyone can call with a direct POST request. The page's or layout's auth
+check does not run for that request, and a middleware (proxy) matcher can leave the action's path out. An action that
+writes rows must find out who is calling inside itself.
+
+It matches, outside test code, a Server Action that writes to the database and reaches no auth or session check:
+- a function a top-level `'use server'` file exports (`export async function f`, `export const f = async () =>`,
+  `export { f }`), or an inline action (`async function save(fd) { 'use server'; … }` in a Server Component);
+- an action built by an action client or wrapper (`export const f = actionClient.schema(s).action(async …)`,
+  `export const f = action(schema, async …)`) whose client resolves to a workspace declaration whose own code checks
+  no session either (code `ServerActionWithoutAuthWrapped`).
+
+It writes when it, or a workspace function or declaration it calls (by name, through relative imports, tsconfig `paths`
+aliases and barrels, at any depth), makes a Prisma write (`<client>.<model>.create|createMany|createManyAndReturn|
+update|updateMany|updateManyAndReturn|upsert|delete|deleteMany` with an object argument holding `where`, `data`,
+`create` or `update`; `$executeRaw`, `$executeRawUnsafe`) or a Drizzle write (`db.insert(t).values(…)`,
+`db.update(t).set(…)`, `db.delete(t).where(…)`). One finding per action, at its name, naming one write and, when the
+write is in another function, that function (code `ServerActionWithoutAuthVia`).
+
+**Sources:**
+- Next.js docs, [Data Security](https://nextjs.org/docs/app/guides/data-security): "By default, when a Server Action is created and exported, it is reachable via a direct POST request, not just through your application's UI." / "A page-level authentication check does not extend to the Server Actions defined within it. Always re-verify inside the action" / "you should still treat Server Actions as reachable via direct POST requests and verify authentication and authorization inside each one."
+- React, [`'use server'`](https://react.dev/reference/rsc/use-server): "Arguments to Server Functions are fully client-controlled. … In any Server Function, make sure to validate that the logged-in user is allowed to perform that action."
+- Next.js docs, [proxy.js](https://nextjs.org/docs/app/api-reference/file-conventions/proxy): "a Proxy matcher that excludes a path will also skip Server Function calls on that path. … Always verify authentication and authorization inside each Server Function rather than relying on Proxy alone."
+- Next.js blog, [CVE-2025-29927](https://nextjs.org/blog/cve-2025-29927): "We do not recommend Middleware to be the sole method of protecting routes in your application."
+- Next.js blog, [How to Think About Security in Next.js](https://nextjs.org/blog/security-nextjs-server-components-actions): '"use server" files. Are the Action arguments validated in the action or inside the Data Access Layer? Is the user re-authorized inside the action?'
+
+### `next-practice-middleware-not-applied`
+
+**Left the pack on 2026-11-30:** of its 2 matches on apps it was not tuned on, 1 was real (test set #1 1 of 1, test set
+#3 0 of 1: 50%), below the 90% bar and under the 5-match floor.
+
+Rerail's own rule, not a port. Next.js runs one middleware file per app (`middleware.ts`, renamed `proxy.ts` in
+Next.js 16), and only from one folder: the parent of the `app`/`pages` directory it found, which is the project folder
+when `app/` or `pages/` sits there and its `src/` otherwise (Next.js's `findDir` prefers `./app` and `./pages` over
+`./src/app` and `./src/pages`; its build scans only that folder for `middleware.<ext>`/`proxy.<ext>`). A file anywhere
+else is an ordinary module, and a `proxy.ts` on Next.js before 16 is not a convention file at all; in both cases there
+is no error and no warning, and every redirect, auth check, rewrite or security header in it is missing.
+
+A Next.js project is a folder holding `next.config.{js,mjs,cjs,ts,mts}`, or a package.json with `next` in
+`dependencies`/`devDependencies`; its `app`/`pages` directories are read from the file tree. A file counts as meant for
+Next.js when it is named `middleware.{ts,tsx,js,jsx}` or `proxy.{ts,tsx,js,jsx}`, exports a default or a binding of
+its own name (`export function middleware`, `export const proxy =`, `export { auth as middleware } from "./auth"`),
+exports `config` or imports `next/server`, `next-auth*`, `@auth/*`, `next-intl/middleware` or `@clerk/nextjs*`, and no
+other file of the run imports it. The rule reports it, at that export:
+- in the project folder when the app lives in `src/app` or `src/pages` (Next.js reads only `src/middleware.ts`);
+- in `src/` when the app lives in `./app` or `./pages` (Next.js reads only `./middleware.ts`);
+- anywhere inside the app directory (`app/middleware.ts`, `src/app/(dashboard)/middleware.ts`);
+- a correctly placed `proxy.ts` whose project's package.json pins `next` to a range entirely below 16 (`^15.5.2`,
+  `14.2.3`; a node-semver subset of `<16.0.0-0`; 15.6.0 canaries are left alone, since `proxy` landed there).
+
+It leaves alone: a correctly placed file (either name on Next.js 16, which still loads the deprecated
+`middleware.ts`); Pages Router apps with a root `middleware.ts`; helpers that another file imports (relative imports
+resolved by path, aliases such as `@/app/middleware` by the end of the path); files that export neither a default nor
+their own name (`proxy.ts` exporting `proxyToApi`); files in folders Next.js never scans (`lib/middleware.ts`,
+`docker/proxy.ts` that a Dockerfile copies into place, `packages/*/src/middleware.ts`); projects whose next.config sets
+`pageExtensions`; a `proxy.ts` whose `next` version is not a semver range (`catalog:`, `workspace:*`, `latest`).
+
+**Gaps:** a non-literal `config.matcher` is not reported: Next.js 15 and later throw in dev and fail the production
+build on it, so it is not silent. Custom `pageExtensions` (`middleware.page.ts`): the project is skipped, and the check
+reads the next.config document, so it sees a `next.config.ts` only from a `.ts` middleware's run (beside a
+`next.config.mjs` such a project could be reported); likewise a `.tsx` file importing `middleware.ts` is not seen as
+an import. A project with neither next.config.* nor a package.json naming next; aliases that do not start with `@`,
+`~` or `#`; dynamic `import()` of the file; a `next` version set only by a workspace catalog.
+
+**Sources:**
+- Next.js docs, [proxy.js](https://nextjs.org/docs/app/api-reference/file-conventions/proxy): "Create a proxy.ts (or .js) file in the project root, or inside src if applicable, so that it is located at the same level as pages or app." / "If you've customized pageExtensions, for example to .page.ts or .page.js, name your file proxy.page.ts or proxy.page.js accordingly." / Version history: "v16.0.0 Middleware is deprecated and renamed to Proxy."
+- Next.js source, [`lib/find-pages-dir.ts`](https://github.com/vercel/next.js/blob/canary/packages/next/src/lib/find-pages-dir.ts): "// prioritize ./${name} over ./src/${name}"; and [`build/index.ts`](https://github.com/vercel/next.js/blob/canary/packages/next/src/build/index.ts): `const rootDir = path.join((pagesDir || appDir)!, '..')` … `const isAtConventionLevel = normalizedFileDir === '/' || normalizedFileDir === '/src'`.
+- Next.js source, [v15.5.0 `lib/constants.ts`](https://github.com/vercel/next.js/blob/v15.5.0/packages/next/src/lib/constants.ts) defines only `MIDDLEWARE_FILENAME = 'middleware'`; `PROXY_FILENAME = 'proxy'` first appears in the 15.6.0 canaries and 16.0.0.
+
+**Held-out and test set #1.** No match on the 8 held-out apps. On test set #1, 1 match, real: steven-tey/precedent
+`app/middleware.ts`, inside the app directory, where Next.js never loads it.

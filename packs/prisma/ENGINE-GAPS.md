@@ -6,8 +6,8 @@ around it. The engine these packs need (Rerail 0.2.3) closes some of them; the l
 (decision 0337: a dialect's run reads the other dialects' files of its language as text documents, path and lines with
 no syntax tree) and engine-tsconfig (TypeScript's project reader makes `tsconfig`, `tsconfig_for` and `tsconfig_path`,
 the repository walk makes `package_export`, and a document's module is its path, `ts_module`).
-Only raw-unsafe-interpolation and query-in-loop ship; the other rules named here are candidates
-(`candidates/rules/`).
+one-client, request-body-as-data and side-effect-in-transaction ship; the other rules named here, raw-unsafe-interpolation
+and query-in-loop among them, are candidates (`candidates/rules/`).
 
 | # | Gap | Rules affected | Closed by |
 |---|---|---|---|

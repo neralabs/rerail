@@ -3,7 +3,7 @@
   "id": "prisma",
   "name": "Prisma",
   "category": "framework",
-  "covers": "Rerail's own Prisma rules, from the Prisma docs: one PrismaClient per process, request bodies parsed before they reach a write, and mail, payments and requests kept out of interactive transactions, on by default; queries run once per item of a list and raw SQL built from values, off by default.",
+  "covers": "Rerail's own Prisma rules, from the Prisma docs: one PrismaClient per process, request bodies parsed before they reach a write, and mail, payments and requests kept out of interactive transactions.",
   "reason": "matches Prisma",
   "match": {
     "any": [
@@ -25,42 +25,6 @@
     ]
   },
   "rules": [
-    {
-      "id": "prisma-practice-raw-unsafe-interpolation",
-      "document": "rules/prisma-practice-raw-unsafe-interpolation.rerail",
-      "title": "Prisma practice: pass values to $queryRawUnsafe, $executeRawUnsafe and Prisma.raw as query parameters, never pasted into the SQL text",
-      "group": "Prisma practice",
-      "on": false,
-      "dimensions": { "risk": "security", "layer": "data-access", "severity": "critical", "hazard": "orm.raw-sql-interpolation" },
-      "examples": {
-        "caught": {
-          "path": "app/api/search/route.ts",
-          "text": "import { NextRequest, NextResponse } from \"next/server\";\nimport { prisma } from \"@/lib/db\";\n\nexport async function GET(req: NextRequest) {\n  const q = req.nextUrl.searchParams.get(\"q\") ?? \"\";\n  const rows = await prisma.$queryRawUnsafe(`SELECT id, name FROM \"Product\" WHERE name ILIKE '%${q}%'`);\n  return NextResponse.json(rows);\n}\n"
-        },
-        "passes": {
-          "path": "app/api/search/route.ts",
-          "text": "import { NextRequest, NextResponse } from \"next/server\";\nimport { prisma } from \"@/lib/db\";\n\nexport async function GET(req: NextRequest) {\n  const q = req.nextUrl.searchParams.get(\"q\") ?? \"\";\n  const rows = await prisma.$queryRawUnsafe('SELECT id, name FROM \"Product\" WHERE name ILIKE $1', `%${q}%`);\n  return NextResponse.json(rows);\n}\n"
-        }
-      }
-    },
-    {
-      "id": "prisma-practice-query-in-loop",
-      "document": "rules/prisma-practice-query-in-loop.rerail",
-      "title": "Prisma practice: load or write a list's rows in one query (an `in` filter, include, createMany, updateMany or a $transaction batch), not one query per item",
-      "group": "Prisma practice",
-      "on": false,
-      "dimensions": { "risk": "performance", "layer": "data-access", "severity": "medium", "hazard": "orm.query-in-loop" },
-      "examples": {
-        "caught": {
-          "path": "app/orders/queries.ts",
-          "text": "import { prisma } from \"@/lib/prisma\";\n\nexport async function ordersWithItems(userId: string) {\n  const orders = await prisma.order.findMany({ where: { userId } });\n  for (const o of orders) {\n    o.items = await prisma.orderItem.findMany({ where: { orderId: o.id } });\n  }\n  return orders;\n}\n"
-        },
-        "passes": {
-          "path": "app/orders/queries.ts",
-          "text": "import { prisma } from \"@/lib/prisma\";\n\nexport async function ordersWithItems(userId: string) {\n  return prisma.order.findMany({ where: { userId }, include: { items: true } });\n}\n\nexport async function ownersOf(ids: string[]) {\n  return Promise.all(ids.map((id) => prisma.user.findUnique({ where: { id } })));\n}\n"
-        }
-      }
-    },
     {
       "id": "prisma-practice-one-client",
       "document": "rules/prisma-practice-one-client.rerail",

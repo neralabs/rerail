@@ -8,8 +8,8 @@ labelled lines of real-code samples ([docs/upstream.md](../../docs/upstream.md#s
 production workspace path, by the conformance check ([conformance/README.md](../../conformance/README.md#the-gate)); no
 disagreement is declared today, so the pack has no `divergences.json`.
 
-The pack also ships 4 rules of Rerail's own for the App Router, `next-practice-*`, written in `.rerail`, 2 of them on
-and 2 off; they are no ports and nothing scores them against a tool
+The pack also ships 2 rules of Rerail's own for the App Router, `next-practice-*`, written in `.rerail`, both on;
+they are no ports and nothing scores them against a tool
 ([Rerail's own App Router rules](#rerails-own-app-router-rules)).
 
 The pack follows the [pack structure and validation contract](../../docs/pack-format.md): it is checked by
@@ -54,7 +54,7 @@ node --import tsx conformance/languages/cli.ts --pack next --rule next-no-img-el
 
 ## Rerail's own App Router rules
 
-The 4 `next-practice-*` rules are Rerail's own; none is a port of a linter rule. Each is advice for the App Router
+The 2 `next-practice-*` rules are Rerail's own; none is a port of a linter rule. Each is advice for the App Router
 that the Next.js docs give and that no linter checks. A rule was written when at least two sources state the advice or
 the failure, one of them the Next.js or React docs (the others are the Next.js source, its issues and blog); when
 breaking it causes an outage or a security hole; and when no existing lint rule makes the same check. The tools
@@ -64,39 +64,30 @@ Next.js's own build errors; ideas that a build error or the type checker already
 ([NOTES-next.md](NOTES-next.md#dropped-candidates)).
 
 Each fires only in a package that uses Next.js: the nearest package.json above the file lists `next` (dependencies,
-devDependencies or peerDependencies); server-action-without-auth also takes a file that imports `next` or a `next/…`
-module (`next/cache`, `next/headers`) as Next.js code. A folder named `app/` is no proof (React Router 7, Remix and
-Vite apps have one), and `'use server'` is React's; each rule's cases hold a React Router 7 app with the same shapes,
-left alone. A shared package whose package.json does not list next is not read, unless the file imports Next.js
-itself.
+devDependencies or peerDependencies). A folder named `app/` is no proof (React Router 7, Remix and Vite apps have
+one), and `'use server'` is React's; each rule's cases hold a React Router 7 app with the same shapes, left alone. A
+shared package whose package.json does not list next is not read.
 
 Each rule reads the repository's TypeScript and JavaScript files and follows the repository:
 redirect-in-try from a call inside a `try` into the top-level workspace function it calls, to a `redirect()` or
-`notFound()` there; revalidate-unknown-target reads the route folders on disk (every `app/` and `pages/` beside a
-package.json or in its `src/`); server-action-without-auth from an action into the functions it calls, to a database
-write and to an auth check; middleware-not-applied reads the file tree (where `app/` and `pages/` are) and
-package.json. redirect-in-try and server-action-without-auth resolve imports through the engine's TypeScript
-resolution (relative specifiers, the tsconfig's `paths`; without-auth also barrels); middleware-not-applied asks
-whether another file imports the middleware file by a relative path or an alias whose rest ends its path. Each
-dialect's run (`.ts`, `.tsx`, `.js`) reads the others' files as text, so a join that needs another dialect's syntax
-tree is missed ([ENGINE-GAPS.md](ENGINE-GAPS.md)); each rule's details below say what it misses.
+`notFound()` there, resolving imports through the engine's TypeScript resolution (relative specifiers, the tsconfig's
+`paths`); revalidate-unknown-target reads the route folders on disk (every `app/` and `pages/` beside a package.json
+or in its `src/`). Each dialect's run (`.ts`, `.tsx`, `.js`) reads the others' files as text, so a join that needs
+another dialect's syntax tree is missed ([ENGINE-GAPS.md](ENGINE-GAPS.md)); each rule's details below say what it
+misses.
 
 | Rule | Starts | Mode | Catches | Test set #3: 41 apps | Test set #2: 37 apps | Test set #1: 20 apps | Tuning: matches (repos) on the 33 corpus apps | Held-out: 8 apps |
 |---|---|---|---|---|---|---|---|---|
 | `next-practice-redirect-in-try` | on | Steer | `redirect()`, `notFound()` and the like inside a `try` whose `catch` swallows them, or a `.then()` whose `.catch()` does | 6 of 6 real (1 app) | 2 of 2 real (1 app) | 0 | 4 (2), 4 of 4 real | 0 |
 | `next-practice-revalidate-unknown-target` | on | Steer | `revalidatePath` of a route the app does not have or of an untyped pattern | 19 of 19 real (2 apps) | 0 | 0 | 28 (3), 28 of 28 real | 1, unclear (a locale-less path under an i18n rewrite) |
-| `next-practice-server-action-without-auth` | off | Steer | a Server Action that writes to the database and reaches no auth or session check | 13, 8 real (62%; 5 apps) | 34, 30 real (88%); tuning data since its fixes | 9 of 9 real (1 app) | 3 (1), 3 of 3 real | 1, not real (an action gated by a token it looks up) |
-| `next-practice-middleware-not-applied` | off | Steer | a middleware.ts or proxy.ts where Next.js never loads it, or a proxy.ts before Next.js 16 | 1, not real | 0 | 1 of 1 real | 0 | 0 |
 
 Matches are observed findings, not proof of exploitability. [Measurement notes](NOTES-next.md) retain aggregate
 decisions and generic false-match shapes. App identities, commits and source locations are kept privately for
 coordinated disclosure.
 
 redirect-in-try and revalidate-unknown-target start on and steer: every match on apps they were not tuned on was real
-(8 of 8 in 2 apps; 19 of 19 in 2 apps). server-action-without-auth and middleware-not-applied ship off, below the bar
-on apps they were not tuned or fixed on: 8 of 13 real (62%) and 1 of 2 (50%). Each rule's details say which shapes
-were false. To change a rule's mode or turn it on or off, use its switch in the Next.js pack's page in the dashboard,
-or `repository_settings_set` ([rule scoping](../../docs/rule-scoping.md#management-surfaces)).
+(8 of 8 in 2 apps; 19 of 19 in 2 apps). To change a rule's mode or turn it on or off, use its switch in the Next.js
+pack's page in the dashboard, or `repository_settings_set` ([rule scoping](../../docs/rule-scoping.md#management-surfaces)).
 
 ### How the rules were measured
 
@@ -105,11 +96,12 @@ Five sets were kept apart: a 33-app tuning corpus, 8 held-out generalization app
 
 The bar: a rule ships on only when more than 90% of its matches on apps it was never tuned or fixed on are real. Per
 rule, test set #1 counts when the rule was not tuned on it, test set #2 when it was not fixed against its findings,
-and test set #3 always. A rule below the bar ships off, its precision and false shapes stated. Promoting a candidate,
-or keeping a rule on, takes at least 5 judged matches in at least 2 apps; a candidate under that floor with no false
-match stays a candidate. After test set #3, redirect-in-try and revalidate-unknown-target moved from `candidates/` and
-start on, server-action-without-auth and middleware-not-applied fell below the bar and ship off, and the other 8 App
-Router rules wait in `candidates/` ([candidates/README.md](candidates/README.md#candidates)).
+and test set #3 always. A rule below the bar does not ship: it waits in `candidates/`, its precision and false shapes
+stated. Promoting a candidate, or keeping a rule on, takes at least 5 judged matches in at least 2 apps; a candidate
+under that floor with no false match stays a candidate. After test set #3, redirect-in-try and revalidate-unknown-target
+moved from `candidates/` and start on; server-action-without-auth (8 of 13 real, 62%) and middleware-not-applied (1 of
+2, 50%) fell below the bar and moved back to `candidates/`, where the other 8 App Router rules wait
+([candidates/README.md](candidates/README.md#candidates)).
 
 Not run: lobehub/lobe-chat on test set #1, where the run stopped at the engine's content-store hard limit after 933 s
 ([ENGINE-GAPS.md](ENGINE-GAPS.md#17-a-large-app-fills-the-content-store)); chatbotxio/chatbotx on test set #2 and
@@ -120,7 +112,7 @@ for its other apps.
 
 What each rule matches beyond its one-line description: exact matching, edge cases, upstream settings and known divergences.
 
-The 21 sections that follow first are ports of `@next/eslint-plugin-next` 16.3.8 (rule `@next/next/<name>`). Note: the rule documents are generated by `scripts/generate/packs/next-policies.mjs`, which prefixes each description with the upstream version and rule code (line ~140); re-running it overwrites the rewritten descriptions unless the generator is updated too. The 4 `next-practice-*` sections after them are Rerail's own rules.
+The 21 sections that follow first are ports of `@next/eslint-plugin-next` 16.3.8 (rule `@next/next/<name>`). Note: the rule documents are generated by `scripts/generate/packs/next-policies.mjs`, which prefixes each description with the upstream version and rule code (line ~140); re-running it overwrites the rewritten descriptions unless the generator is updated too. The 2 `next-practice-*` sections after them are Rerail's own rules.
 
 ### `next-google-font-display`
 
@@ -205,83 +197,6 @@ Matches an exported function or variable whose name is one edit away from `getSt
 ### `next-no-unwanted-polyfillio`
 
 Matches a `<script>` (or the first local name an import from `next/script` binds) with a plain string `src` on a polyfill.io host whose first `features` parameter lists a feature Next.js already polyfills.
-
-### `next-practice-server-action-without-auth`
-
-**Ships off:** on test set #3, the only set it was neither tuned on nor fixed against, 8 of its 13 matches were real
-(62%, in 5 apps), below the 90% bar.
-
-Rerail's own rule, not a port. Next.js makes every function a `'use server'` file exports, and every function whose
-body starts with `'use server'`, an endpoint anyone can call with a direct POST request. The page's or layout's auth
-check does not run for that request, and a middleware (proxy) matcher can leave the action's path out. An action that
-writes rows must find out who is calling inside itself.
-
-It matches, outside test code, a Server Action that writes to the database and reaches no auth or session check:
-- a function a top-level `'use server'` file exports (`export async function f`, `export const f = async () =>`,
-  `export { f }`), or an inline action (`async function save(fd) { 'use server'; … }` in a Server Component);
-- an action built by an action client or wrapper (`export const f = actionClient.schema(s).action(async …)`,
-  `export const f = action(schema, async …)`) whose client resolves to a workspace declaration whose own code checks
-  no session either (code `ServerActionWithoutAuthWrapped`).
-
-It writes when it, or a workspace function or declaration it calls (by name, through relative imports, tsconfig `paths`
-aliases and barrels, at any depth), makes a Prisma write (`<client>.<model>.create|createMany|createManyAndReturn|
-update|updateMany|updateManyAndReturn|upsert|delete|deleteMany` with an object argument holding `where`, `data`,
-`create` or `update`; `$executeRaw`, `$executeRawUnsafe`) or a Drizzle write (`db.insert(t).values(…)`,
-`db.update(t).set(…)`, `db.delete(t).where(…)`). One finding per action, at its name, naming one write and, when the
-write is in another function, that function (code `ServerActionWithoutAuthVia`).
-
-**Sources:**
-- Next.js docs, [Data Security](https://nextjs.org/docs/app/guides/data-security): "By default, when a Server Action is created and exported, it is reachable via a direct POST request, not just through your application's UI." / "A page-level authentication check does not extend to the Server Actions defined within it. Always re-verify inside the action" / "you should still treat Server Actions as reachable via direct POST requests and verify authentication and authorization inside each one."
-- React, [`'use server'`](https://react.dev/reference/rsc/use-server): "Arguments to Server Functions are fully client-controlled. … In any Server Function, make sure to validate that the logged-in user is allowed to perform that action."
-- Next.js docs, [proxy.js](https://nextjs.org/docs/app/api-reference/file-conventions/proxy): "a Proxy matcher that excludes a path will also skip Server Function calls on that path. … Always verify authentication and authorization inside each Server Function rather than relying on Proxy alone."
-- Next.js blog, [CVE-2025-29927](https://nextjs.org/blog/cve-2025-29927): "We do not recommend Middleware to be the sole method of protecting routes in your application."
-- Next.js blog, [How to Think About Security in Next.js](https://nextjs.org/blog/security-nextjs-server-components-actions): '"use server" files. Are the Action arguments validated in the action or inside the Data Access Layer? Is the user re-authorized inside the action?'
-
-### `next-practice-middleware-not-applied`
-
-**Ships off:** of its 2 matches on apps it was not tuned on, 1 was real (test set #1 1 of 1, test set #3 0 of 1:
-50%), below the 90% bar and under the 5-match floor.
-
-Rerail's own rule, not a port. Next.js runs one middleware file per app (`middleware.ts`, renamed `proxy.ts` in
-Next.js 16), and only from one folder: the parent of the `app`/`pages` directory it found, which is the project folder
-when `app/` or `pages/` sits there and its `src/` otherwise (Next.js's `findDir` prefers `./app` and `./pages` over
-`./src/app` and `./src/pages`; its build scans only that folder for `middleware.<ext>`/`proxy.<ext>`). A file anywhere
-else is an ordinary module, and a `proxy.ts` on Next.js before 16 is not a convention file at all; in both cases there
-is no error and no warning, and every redirect, auth check, rewrite or security header in it is missing.
-
-A Next.js project is a folder holding `next.config.{js,mjs,cjs,ts,mts}`, or a package.json with `next` in
-`dependencies`/`devDependencies`; its `app`/`pages` directories are read from the file tree. A file counts as meant for
-Next.js when it is named `middleware.{ts,tsx,js,jsx}` or `proxy.{ts,tsx,js,jsx}`, exports a default or a binding of
-its own name (`export function middleware`, `export const proxy =`, `export { auth as middleware } from "./auth"`),
-exports `config` or imports `next/server`, `next-auth*`, `@auth/*`, `next-intl/middleware` or `@clerk/nextjs*`, and no
-other file of the run imports it. The rule reports it, at that export:
-- in the project folder when the app lives in `src/app` or `src/pages` (Next.js reads only `src/middleware.ts`);
-- in `src/` when the app lives in `./app` or `./pages` (Next.js reads only `./middleware.ts`);
-- anywhere inside the app directory (`app/middleware.ts`, `src/app/(dashboard)/middleware.ts`);
-- a correctly placed `proxy.ts` whose project's package.json pins `next` to a range entirely below 16 (`^15.5.2`,
-  `14.2.3`; a node-semver subset of `<16.0.0-0`; 15.6.0 canaries are left alone, since `proxy` landed there).
-
-It leaves alone: a correctly placed file (either name on Next.js 16, which still loads the deprecated
-`middleware.ts`); Pages Router apps with a root `middleware.ts`; helpers that another file imports (relative imports
-resolved by path, aliases such as `@/app/middleware` by the end of the path); files that export neither a default nor
-their own name (`proxy.ts` exporting `proxyToApi`); files in folders Next.js never scans (`lib/middleware.ts`,
-`docker/proxy.ts` that a Dockerfile copies into place, `packages/*/src/middleware.ts`); projects whose next.config sets
-`pageExtensions`; a `proxy.ts` whose `next` version is not a semver range (`catalog:`, `workspace:*`, `latest`).
-
-**Gaps:** a non-literal `config.matcher` is not reported: Next.js 15 and later throw in dev and fail the production
-build on it, so it is not silent. Custom `pageExtensions` (`middleware.page.ts`): the project is skipped, and the check
-reads the next.config document, so it sees a `next.config.ts` only from a `.ts` middleware's run (beside a
-`next.config.mjs` such a project could be reported); likewise a `.tsx` file importing `middleware.ts` is not seen as
-an import. A project with neither next.config.* nor a package.json naming next; aliases that do not start with `@`,
-`~` or `#`; dynamic `import()` of the file; a `next` version set only by a workspace catalog.
-
-**Sources:**
-- Next.js docs, [proxy.js](https://nextjs.org/docs/app/api-reference/file-conventions/proxy): "Create a proxy.ts (or .js) file in the project root, or inside src if applicable, so that it is located at the same level as pages or app." / "If you've customized pageExtensions, for example to .page.ts or .page.js, name your file proxy.page.ts or proxy.page.js accordingly." / Version history: "v16.0.0 Middleware is deprecated and renamed to Proxy."
-- Next.js source, [`lib/find-pages-dir.ts`](https://github.com/vercel/next.js/blob/canary/packages/next/src/lib/find-pages-dir.ts): "// prioritize ./${name} over ./src/${name}"; and [`build/index.ts`](https://github.com/vercel/next.js/blob/canary/packages/next/src/build/index.ts): `const rootDir = path.join((pagesDir || appDir)!, '..')` … `const isAtConventionLevel = normalizedFileDir === '/' || normalizedFileDir === '/src'`.
-- Next.js source, [v15.5.0 `lib/constants.ts`](https://github.com/vercel/next.js/blob/v15.5.0/packages/next/src/lib/constants.ts) defines only `MIDDLEWARE_FILENAME = 'middleware'`; `PROXY_FILENAME = 'proxy'` first appears in the 15.6.0 canaries and 16.0.0.
-
-**Held-out and test set #1.** No match on the 8 held-out apps. On test set #1, 1 match, real: steven-tey/precedent
-`app/middleware.ts`, inside the app directory, where Next.js never loads it.
 
 ### `next-practice-redirect-in-try`
 

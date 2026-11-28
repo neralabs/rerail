@@ -3,7 +3,7 @@
   "id": "next",
   "name": "Next.js",
   "category": "framework",
-  "covers": "Linter-equivalent to @next/eslint-plugin-next 16.3.8, for pages, images, fonts and scripts. Also Rerail's own App Router checks for redirect() and notFound() swallowed by a catch, revalidatePath targets the app does not have, Server Action auth and middleware placement.",
+  "covers": "Linter-equivalent to @next/eslint-plugin-next 16.3.8, for pages, images, fonts and scripts. Also Rerail's own App Router checks for redirect() and notFound() swallowed by a catch, and revalidatePath targets the app does not have.",
   "reason": "matches Next.js",
   "match": {
     "any": [
@@ -218,62 +218,6 @@
       "title": "No location assign relative destination",
       "group": "Next.js",
       "mode": "log"
-    },
-    {
-      "id": "next-practice-server-action-without-auth",
-      "document": "rules/next-practice-server-action-without-auth.rerail",
-      "title": "Next.js practice: A Server Action that writes to the database checks the session inside the action",
-      "group": "Next.js practice",
-      "on": false,
-      "dimensions": { "risk": "security", "layer": "server", "severity": "critical", "hazard": "auth.mutation-without-auth" },
-      "examples": {
-        "caught": {
-          "path": "src/app/admin/actions.ts",
-          "text": "\"use server\";\n\nimport { revalidatePath } from \"next/cache\";\nimport { prisma } from \"@/lib/db\";\n\nexport async function deleteProject(id: string) {\n  await prisma.project.delete({ where: { id } });\n  revalidatePath(\"/projects\");\n}\n"
-        },
-        "passes": {
-          "path": "src/app/admin/actions.ts",
-          "text": "\"use server\";\n\nimport { revalidatePath } from \"next/cache\";\nimport { auth } from \"@/auth\";\nimport { prisma } from \"@/lib/db\";\n\nexport async function deleteProject(id: string) {\n  const session = await auth();\n  if (!session?.user) throw new Error(\"Unauthorized\");\n  await prisma.project.delete({ where: { id, ownerId: session.user.id } });\n  revalidatePath(\"/projects\");\n}\n"
-        }
-      }
-    },
-    {
-      "id": "next-practice-middleware-not-applied",
-      "document": "rules/next-practice-middleware-not-applied.rerail",
-      "title": "Next.js practice: Put middleware.ts or proxy.ts beside the app's app/ or pages/ directory, and use proxy.ts only on Next.js 16",
-      "group": "Next.js practice",
-      "on": false,
-      "dimensions": { "risk": "security", "layer": "server", "severity": "high" },
-      "examples": {
-        "caught": {
-          "path": "middleware.ts",
-          "text": "import { NextResponse, type NextRequest } from \"next/server\";\n\nexport function middleware(request: NextRequest) {\n  if (!request.cookies.has(\"session\")) {\n    return NextResponse.redirect(new URL(\"/login\", request.url));\n  }\n  return NextResponse.next();\n}\n\nexport const config = { matcher: [\"/dashboard/:path*\"] };\n",
-          "with": [
-            {
-              "path": "package.json",
-              "text": "{\n  \"name\": \"web\",\n  \"private\": true,\n  \"dependencies\": { \"next\": \"^15.5.2\", \"react\": \"^19.0.0\" }\n}\n"
-            },
-            {
-              "path": "src/app/page.tsx",
-              "text": "export default function Home() {\n  return <main>Welcome</main>;\n}\n"
-            }
-          ]
-        },
-        "passes": {
-          "path": "src/middleware.ts",
-          "text": "import { NextResponse, type NextRequest } from \"next/server\";\n\nexport function middleware(request: NextRequest) {\n  if (!request.cookies.has(\"session\")) {\n    return NextResponse.redirect(new URL(\"/login\", request.url));\n  }\n  return NextResponse.next();\n}\n\nexport const config = { matcher: [\"/dashboard/:path*\"] };\n",
-          "with": [
-            {
-              "path": "package.json",
-              "text": "{\n  \"name\": \"web\",\n  \"private\": true,\n  \"dependencies\": { \"next\": \"^15.5.2\", \"react\": \"^19.0.0\" }\n}\n"
-            },
-            {
-              "path": "src/app/page.tsx",
-              "text": "export default function Home() {\n  return <main>Welcome</main>;\n}\n"
-            }
-          ]
-        }
-      }
     },
     {
       "id": "next-practice-redirect-in-try",

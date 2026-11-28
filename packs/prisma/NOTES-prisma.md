@@ -34,8 +34,8 @@ Reuse the engine's existing libraries. Cross-file facts must carry stable docume
 | one-client | 30/31, five apps; 26 in one app | on, log |
 | request-body-as-data | 8/8, four apps | on, log |
 | side-effect-in-transaction | 5/5, two apps | on, log |
-| query-in-loop | 48/67 judged; 57 additional findings unjudged | off, log |
-| raw-unsafe-interpolation | 0/3 after fixes | off, log |
+| query-in-loop | 48/67 judged; 57 additional findings unjudged | candidate (shipped off, log, until 2026-11-30) |
+| raw-unsafe-interpolation | 0/3 after fixes | candidate (shipped off, log, until 2026-11-30) |
 | global-client-in-transaction | 3/3, one app | candidate, sparse |
 | read-modify-write | 2/2, one app | candidate, sparse |
 | sensitive-fields-to-client | 4/7 judged; two additional findings unjudged | candidate |
