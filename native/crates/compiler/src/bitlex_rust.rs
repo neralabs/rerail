@@ -4387,7 +4387,7 @@ impl<'a> G<'a> {
         if !helpers.is_empty() {
             let _ = write!(out, "\n#[allow(clippy::all, dead_code)]\nimpl<L: Layout> P<'_, L> {{\n{}}}\n", helpers.trim_end_matches('\n').to_owned() + "\n");
         }
-        Self::condition_helpers(word_sets(empty_arms(out)))
+        asks_values(Self::condition_helpers(word_sets(empty_arms(out))))
     }
 
     /// Tests their arms ask at two places or more as predicates of their own, as the lean parser's
@@ -5914,8 +5914,16 @@ const SPAN_READS: &str = r#"    /// Field `f`'s first byte at or after `from` in
 fn test_slots(l: &str) -> Vec<(usize, usize)> {
     let t = l.trim_start();
     let lead = l.len() - t.len();
-    let Some((pre, rest)) = ["} else if ", "if ", "while ", "return "].iter().find_map(|p| t.strip_prefix(p).map(|r| (p.len(), r))) else { return Vec::new() };
-    let Some(c) = rest.strip_suffix(" {").or_else(|| t.starts_with("return ").then(|| rest.strip_suffix(';')).flatten()) else { return Vec::new() };
+    let Some((pre, rest)) = ["} else if ", "if ", "while ", "return ", "_ if "].iter().find_map(|p| t.strip_prefix(p).map(|r| (p.len(), r))) else { return Vec::new() };
+    // A match arm's guard (`_ if C => {`), a `return`'s value, an `if`'s or a `while`'s test.
+    let c = if t.starts_with("_ if ") {
+        rest.strip_suffix(" => {")
+    } else if t.starts_with("return ") {
+        rest.strip_suffix(';')
+    } else {
+        rest.strip_suffix(" {")
+    };
+    let Some(c) = c else { return Vec::new() };
     let s = lead + pre;
     let mut out = vec![(s, s + c.len())];
     let b = c.as_bytes();
@@ -6106,6 +6114,35 @@ fn shared_tests(lines: &mut [String]) -> Vec<String> {
         }
     }
     helpers
+}
+
+/// The questions' settings (`self.asks = asks & keep | set`, as the passes read them) as the lean parser writes a
+/// value: `set` where none is kept, `asks & keep` where none is set.
+fn asks_values(out: String) -> String {
+    let mut text = String::with_capacity(out.len());
+    for l in out.lines() {
+        let t = l.trim_start();
+        let lead = &l[..l.len() - t.len()];
+        let value = ["self.asks = asks & ", "self.asks = level_asks & "].iter().find_map(|p| {
+            let r = t.strip_prefix(p)?.strip_suffix(';')?;
+            let (k, s) = r.split_once(" | ")?;
+            let v = if p.contains("level") { "level_asks" } else { "asks" };
+            Some(match (k, s) {
+                ("0x0", s) => s.to_owned(),
+                (k, "0x0") => format!("{v} & {k}"),
+                _ => return None,
+            })
+        });
+        match value {
+            Some(v) => {
+                text.push_str(lead);
+                text.push_str(&format!("self.asks = {v};"));
+            }
+            None => text.push_str(l),
+        }
+        text.push('\n');
+    }
+    text
 }
 
 /// The decisions' empty arms, as the lean parser writes none: `if A {} else if B { … }` (B's arm the last) as

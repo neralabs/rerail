@@ -953,6 +953,13 @@ them.
    1: 116.7 KB (130.0); Python's, rr's and JSON's as they were. The kotlin-parser library's tests pass (98, 13
    ignored); the product builds compile.
 
+80. **A match arm's guard is a test the passes read, and a level's questions are set as a value** (the same
+   message). A guard (`_ if self.kind() == A || self.kind() == B => {`) is now a test slot, its parts of one kind one
+   `matches!` and a shared test where one fits it. A level's questions that keep none of the caller's or set none,
+   `self.asks = asks & 0x0 | 0x8;`, are written last as `self.asks = 0x8;` (`asks_values`; the passes before read the
+   whole form). Kotlin's tier 2: 230.7 KB (231.7); Python's 122.4 (123.2); rr's 66.9 (67.2). The kotlin-parser
+   library's tests pass (98, 13 ignored), Python's (32) and rr's (62); the product builds compile.
+
 What stays: tier 1 computes two marks into the token's code, as the lean lexer does: `head_ctor`'s line break (its
 `nl`) and `real` (its real literal's kind, told by the term the run ended in since step 48). The lookahead of `as_split` and `is_split`
 stays a function a state (`next_*`).
