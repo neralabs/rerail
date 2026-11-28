@@ -1,9 +1,10 @@
 //! A `Facts` block: a phase's relations (or a run's outputs: the same form), in stratum order. Each stratum's
-//! structures are one range of the block, because they are all written while that stratum runs. A range moves
-//! whole by `memcpy`.
+//! structures are one range of the block, because they are all written while that stratum runs.
 //!
 //! A `Facts` block is full, or a delta of a full one (its `base`). A delta is cumulative: the next run carries
-//! it forward into a new delta of the same base, and a roll-up writes a new full block.
+//! it forward into a new delta of the same base. It has no roll-up of its own: the roll-up is the trace's
+//! (decision 0686 O5, *Delta-first engine primitives* §13: "its own full/cumulative-delta roll-up goes"), geometric,
+//! merging layers as they fill and reading the rest where they lie.
 
 use crate::relation::RelationW;
 use crate::block::{Block, Frozen, kind};
@@ -49,8 +50,8 @@ structure! {
         pub strata: RelSpan<Range>,
         /// A chunk's documents (empty in a phase's facts).
         pub docs: RelSpan<crate::chunk::Doc>,
-        /// A chunk's memo entries copied in, `nhits` of them used.
-        pub hits: RelSpan<Rel<crate::chunk::MemoEntry>>,
+        /// A chunk's memo hits, each its entry where it lies in a journal; `nhits` of them used.
+        pub hits: RelSpan<crate::chunk::Far>,
         pub nhits: AtomicU32,
         pub pad: u32,
     }
@@ -165,22 +166,6 @@ impl Facts {
         relation::freeze(&self.block, self.rel(r).expect("made"), &self.schema.rels[r].spec, self.base_rel(r))
     }
 
-    /// Copies stratum `s` of `src` in whole: one `memcpy`, every reference inside it still valid. `src` is this
-    /// block's base, or a delta of the same base (a stratum this run leaves as it was).
-    pub fn copy_stratum(&self, src: &FrozenFacts, s: usize) -> usize {
-        let range = &root_of(&src.block).strata.as_slice()[s];
-        let (start, end) = range.get();
-        let dst = self.block.copy_in(src.block.bytes(start, end), start);
-        for r in self.schema.in_stratum(s) {
-            let off = src.block.offset_of(src.rel(r));
-            let rel: *const Relation = self.block.ptr(dst + off - start);
-            unsafe { self.block.rel(&self.root().rels.as_slice()[r], rel) };
-        }
-        self.strata()[s].set(dst, dst + end - start);
-        self.add_cost(end - start);
-        end - start
-    }
-
     /// Makes relation `r` by carrying `old`'s (a delta of the same base) forward, open for this run's changes:
     /// its rows pushed again in id order and its kills repeated, so every id stays what it was.
     pub fn carry(&self, old: &FrozenFacts, r: usize) -> usize {
@@ -201,18 +186,7 @@ impl Facts {
                 w.kill(id);
             }
         }
-        let bytes = o.rows.value_bytes() + o.dead.len() * 8;
-        self.add_cost(bytes);
-        bytes
-    }
-
-    fn add_cost(&self, bytes: usize) {
-        self.block.header().cost.fetch_add(bytes as u64, Relaxed);
-    }
-
-    /// Readers' extra work because this is a delta, in bytes, for the roll-up rule.
-    pub fn charge(&self, bytes: usize) {
-        self.add_cost(bytes)
+        o.rows.value_bytes() + o.dead.len() * 8
     }
 
     pub fn freeze(self) -> FrozenFacts {
@@ -244,41 +218,5 @@ impl FrozenFacts {
             let rel = self.rel(r);
             !rel.rows.is_empty() || !rel.killed.is_empty()
         })
-    }
-
-    /// What carrying this delta has cost so far (bytes), against what a roll-up costs: the base's bytes.
-    pub fn cost(&self) -> (u64, u64) {
-        (self.block.header().cost.load(Relaxed), self.base.as_ref().map_or(0, |b| b.block.used() as u64))
-    }
-
-    /// Writes a new full block from this delta and its base: unchanged strata copied whole, changed ones written
-    /// in canonical order (so the new block's physical order is its canonical order).
-    pub fn rollup(&self, reserve: usize) -> FrozenFacts {
-        let base = self.base.as_ref().expect("roll up a delta");
-        let root = root_of(&self.block);
-        let out = Facts::open(self.block.header().kind, root.phase, self.schema.clone(), reserve, None);
-        for s in 0..self.schema.nstrata {
-            if !self.changed(s) {
-                out.copy_stratum(base, s);
-                continue;
-            }
-            out.begin(s);
-            for r in self.schema.in_stratum(s) {
-                out.create(r);
-                let v = self.view(r);
-                let w = out.w(r);
-                let mut flat = Vec::with_capacity(v.arity() * v.live_len());
-                for id in v.ordered() {
-                    for c in 0..v.arity() {
-                        flat.push(v.get(id, c));
-                    }
-                }
-                w.extend(&flat);
-                out.freeze_rel(r);
-            }
-            out.end(s);
-        }
-        out.block.header().cost.store(0, Relaxed);
-        out.freeze()
     }
 }

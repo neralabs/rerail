@@ -555,8 +555,6 @@ fn cold(sc: &Arc<Schema>, prog: &[Rule], docs: &[Doc], stats: &mut Stats) -> Fro
 }
 
 fn seal(f: Facts) -> FrozenFacts {
-    let bytes: usize = (0..f.schema.rels.len()).filter_map(|r| f.rel(r)).map(|r| r.bytes()).sum();
-    f.charge(bytes);
     f.freeze()
 }
 
@@ -1411,14 +1409,7 @@ fn main() {
         kept = next.unwrap();
         let m = |i: usize| out[i] as f64 / 1e6;
         println!("{e:>4} {:>5} {:>10.2} {:>10.2} {:>10.2} {:>10.2} {:>10.2}  {}, {}, {}, {}; {}, {}; {}, {}", d, m(0), m(1), m(2), m(3), m(4), shown.candidates, shown.rechecks, shown.kills, shown.adds, dred_shown.candidates, dred_shown.rechecks, lv_shown.candidates, lv_shown.level_writes);
-        // The roll-up rule (0266 §6).
-        let (cost, base) = kept.cost();
-        if cost >= base {
-            let rolled = kept.rollup(reserve());
-            assert_eq!(digests(&rolled), digests(&kept), "a roll-up reads the same");
-            kept = rolled;
-            println!("     rolled up");
-        }
+        // Never rolled up here: the roll-up is the trace's (decision 0686 O5).
     }
     for (k, (insn, n)) in &sum {
         println!("{k:>11}: mean {:.2} M insn an edit's derived strata", *insn as f64 / 1e6 / *n as f64);

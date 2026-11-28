@@ -1373,10 +1373,9 @@ mod tests {
         };
         assert_eq!(live(), before + class(SLAB_MIN), "a deferrable lease counts in the budget while open");
         journal::init(d.block(), 8);
-        let src = rerail_blocks::Block::anon(kind::SCRATCH, 1 << 20);
-        let start = src.alloc(4096, 64);
-        unsafe { std::ptr::write_bytes(src.ptr::<u8>(start), 0x5a, 4096) };
-        journal::add(d.block(), &src, start, start + 4096, start, 7, 0xfeed);
+        // An entry written where it is kept, by its maker.
+        let at = journal::place(d.block(), 4096, 64, 7, 0xfeed).expect("room for the entry");
+        unsafe { std::ptr::write_bytes(d.block().ptr::<u8>(at), 0x5a, 4096) };
         let slab_len = d.slab_len();
         let sealed = d.seal();
         assert_eq!(live(), before, "the seal takes it out of the budget");

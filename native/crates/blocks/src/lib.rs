@@ -13,7 +13,7 @@
 //! - **Relations** (`relation`): rows, kills, dead bits, a canonical order, hash indexes and statistics, all in
 //!   one descriptor. `freeze` builds what reads need, so that they come in a fixed order. `View` reads a full
 //!   relation, or a base and its delta, as one.
-//! - **Blocks of the engine:** `facts`, `chunk`, `program` and `journal`. `gpu` holds the join's UKL
+//! - **Blocks of the engine:** `facts`, `chunk` and `journal`. `gpu` holds the join's UKL
 //!   kernels, which read and write the same structures through generated UKL, on every backend.
 //!
 //! Descriptors are never `Copy`: a reference is only meaningful at its own address, so a descriptor is only ever
@@ -67,7 +67,6 @@ pub mod mem;
 pub mod node_keyed;
 pub mod packed;
 pub mod ranged;
-pub mod program;
 pub mod region;
 pub mod order;
 pub mod relation;

@@ -39,21 +39,24 @@ never excuses a `write_bytes` or `fill`.
 
 ## What the Log rule names today
 
-- **Unmarked copies (6, of 41 on 2026-11-28).** 34 were not copies and carry their kind's mark: a key built in a stack
+- **Unmarked copies (1, of 41 on 2026-11-28).** 34 were not copies and carry their kind's mark: a key built in a stack
   array, a sort's or an encoder's scratch, a fact written once where it is computed (a twin's counts, a column's
   encoding, an interned text), a block or a vector that outgrew its room. Two are the memory hierarchy, a kind 0353's
   rule 3 names and the marks lacked (`copy: memory hierarchy`, and `copy: index` beside it): `blocks/src/region.rs`'s
   `m.upload(…)` makes a domain's image of a region current before its command (rule 3's "a driver that holds a
   device's image of a buffer and makes it current", rule 6's "the backend moves the bytes as that device needs"), not
   a home of its own; `delta_core/src/order.rs`'s eight prints read into a register. `BlockArray::copied`, which no one
-  called, is gone. The six left are copies of block data into another block, each a read in place to make:
-  - `block.rs`'s `Block::copy_in`, through its callers: a memo hit copied from the journal into a chunk
-    (`chunk::add_hit`), an entry into the journal (`journal::add`), a facts delta's and a program's roll-up
-    (`Facts::rollup`'s unchanged strata, `Program::rollup`'s modules);
-  - `chunk.rs`'s `chunk::open`: each document's `kind`, `parent` and `name` columns, a tape's, into the chunk (three
-    calls);
-  - `journal.rs`'s `journal::put`: an entry's bytes into a journal block of their own (`SegmentBytes::of`);
-  - `kept.rs`'s `KeptW::copy`: a merged kept file's rows into the merge's file.
+  called, is gone. Of the six copies of block data into another block, five are gone, each now a read in place:
+  - a chunk's documents and memo hits are references of two parts (a block's row in the table its readers bind, and
+    an offset there; *Block References Across Blocks*): a tape's columns and a journal's entry are read where they
+    lie, and `Block::copy_in` is gone;
+  - a memo entry is written where it is kept, in the journal (`Journal::add_entry`; `place` and the maker's own
+    writes, as `SegmentBytes::made` and a segment's writer do): `journal::add` and `journal::put` are gone;
+  - `Facts`' and `Program`'s own roll-ups are gone, and `blocks::program` with them (*Delta-first engine primitives*
+    §13: "its own full/cumulative-delta roll-up goes", the program a trace): the roll-up is the trace's, geometric
+    (0686 O5).
+
+  The one left: `kept.rs`'s `KeptW::copy`, a merged kept file's rows into the merge's file.
 
 ## What the rules do not see
 

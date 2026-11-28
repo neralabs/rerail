@@ -750,15 +750,6 @@ impl Block {
         self.alloc(0, align)
     }
 
-    /// Copies a range of another block in. It keeps the range's place within a page, so page-aligned chunks stay
-    /// page-aligned, and every self-relative reference inside it stays valid. Returns the copy's start.
-    pub fn copy_in(&self, src: &[u8], src_start: usize) -> usize {
-        let room = self.alloc(src.len() + PAGE, PAGE);
-        let dst = room + src_start % PAGE;
-        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), self.base.add(dst), src.len()) };
-        dst
-    }
-
     /// Freezes: the length, then the state, written last. A file block is truncated to its length. An anonymous
     /// block is made read-only, so a write after freeze faults instead of changing what readers see.
     pub fn freeze(mut self) -> Frozen {
