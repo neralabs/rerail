@@ -20,8 +20,8 @@ comment's mark on a line or the line above.
 
 | Rule | The requirement | Mode | Findings |
 |---|---|---|---|
-| `engine-block-copies-marked` | Decision 0353: a call that copies values into another structure says which allowed kind it is (`// copy: load \| growth \| derived \| not block data`, `// copy (0353 step N)`) | Log | 41 |
-| `engine-copy-mark-kinds` | 0353: a copy's mark names one of those five kinds, nothing else | Steer | 0 |
+| `engine-block-copies-marked` | Decision 0353: a call that copies values into another structure says which allowed kind it is (`// copy: load \| growth \| derived \| not block data \| index \| memory hierarchy`, `// copy (0353 step N)`) | Log | 6 |
+| `engine-copy-mark-kinds` | 0353: a copy's mark names one of those seven kinds, nothing else | Steer | 0 |
 | `engine-no-zeroing-on-hand-out` | The user, 2026-11-26: no allocator, room, chunk or region zeroes what it hands out; no "a region reads zero" contract | Steer | 0 |
 | `engine-host-never-sorts` | The user, 2026-11-24: "the host should not be sorting ANYTHING" (the executor's crates) | Steer | 0 |
 | `engine-no-global-state` | Decision 0442, the twins' B1: no mutable static, cell, lock, atomic, `Once` or thread-local in the delta crates | Steer | 0 |
@@ -39,10 +39,21 @@ never excuses a `write_bytes` or `fill`.
 
 ## What the Log rule names today
 
-- **Unmarked copies (41).** Mostly in `blocks` (`kept.rs`, `chunk.rs`, `col.rs`, `relation.rs`, `sort.rs`, `block.rs`) and
-  in `delta_twins` and `delta_core`, which `check_no_block_copies.py`'s directory list leaves out: a twin's output written
-  into its block, a key built in a stack array, a block grown. Each takes its kind's mark, or is a read in place.
-  `blocks/src/region.rs`'s `m.upload(…)` is a device upload, a kind 0353 names as a copy.
+- **Unmarked copies (6, of 41 on 2026-11-28).** 34 were not copies and carry their kind's mark: a key built in a stack
+  array, a sort's or an encoder's scratch, a fact written once where it is computed (a twin's counts, a column's
+  encoding, an interned text), a block or a vector that outgrew its room. Two are the memory hierarchy, a kind 0353's
+  rule 3 names and the marks lacked (`copy: memory hierarchy`, and `copy: index` beside it): `blocks/src/region.rs`'s
+  `m.upload(…)` makes a domain's image of a region current before its command (rule 3's "a driver that holds a
+  device's image of a buffer and makes it current", rule 6's "the backend moves the bytes as that device needs"), not
+  a home of its own; `delta_core/src/order.rs`'s eight prints read into a register. `BlockArray::copied`, which no one
+  called, is gone. The six left are copies of block data into another block, each a read in place to make:
+  - `block.rs`'s `Block::copy_in`, through its callers: a memo hit copied from the journal into a chunk
+    (`chunk::add_hit`), an entry into the journal (`journal::add`), a facts delta's and a program's roll-up
+    (`Facts::rollup`'s unchanged strata, `Program::rollup`'s modules);
+  - `chunk.rs`'s `chunk::open`: each document's `kind`, `parent` and `name` columns, a tape's, into the chunk (three
+    calls);
+  - `journal.rs`'s `journal::put`: an entry's bytes into a journal block of their own (`SegmentBytes::of`);
+  - `kept.rs`'s `KeptW::copy`: a merged kept file's rows into the merge's file.
 
 ## What the rules do not see
 

@@ -79,6 +79,7 @@ fn write_module(b: &Block, i: usize, m: &ModuleIn) {
         for (j, r) in m.rules.iter().enumerate() {
             *rp.add(j) = Rule { head: r[0], nbody: r[1], body: [r[2], r[3], r[4], r[5]] };
         }
+        // copy: load: the module's text as given, into the bytes its readers read.
         std::ptr::copy_nonoverlapping(m.text.as_ptr(), tp, m.text.len());
         (*mp).id = m.id;
         (*mp).nrules = m.rules.len() as u32;

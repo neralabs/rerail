@@ -456,6 +456,7 @@ impl Block {
         let used = self.used();
         assert!(backing.len() >= used, "a backing of {} bytes for a block of {used}", backing.len());
         let base = backing.base();
+        // copy: growth: an open block that outgrew its room, moved whole once (`grow_block`).
         unsafe { std::ptr::copy_nonoverlapping(self.base, base, used) };
         let b = Block::make(base, backing.len(), used, None, true, Some(backing));
         unsafe { b.header_mut().reserved = b.reserved as u64 };
@@ -1046,15 +1047,6 @@ impl<T: crate::Pod> Cells<T> {
         assert!(len <= capacity, "cells filled past their capacity");
         m.truncate(len);
         Some(Cells(m.freeze()))
-    }
-
-    /// `src` copied into `block`.
-    pub fn copied(block: &Arc<Block>, src: &[T]) -> Option<Self> {
-        Self::build(block, src.len(), |cells| {
-            // SAFETY: `cells` holds `src.len()` `T`s, apart from `src`.
-            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), cells.as_mut_ptr(), src.len()) };
-            src.len()
-        })
     }
 
     /// The block it is in.

@@ -11,6 +11,8 @@
 //   // copy: growth            a block that outgrew its space, moved once
 //   // copy: derived           a fact written once where it is computed
 //   // copy: not block data    keys, plan state, text being built: nothing a reader reads instead of a block
+//   // copy: index             an index, in the block of the relation it indexes, built from the relation
+//   // copy: memory hierarchy  registers, caches, a GPU's own memory, a device's image of a buffer kept current
 //   // copy (0353 step N)      an existing copy, listed in 0353, that step N removes
 // scripts/check/check_no_block_copies.py checks the lines a commit adds; this rule reads the whole tree, so a copy
 // that came in unmarked (a merge, a file moved) is seen too. Test code is left out.
@@ -20,8 +22,8 @@
 //   core::ptr::copy_nonoverlapping(a, b, n)                not reported
 //   let r = t.row(i).to_vec();                             UNMARKED_COPY (a row read into a Vec)
 
-.violation UNMARKED_COPY(at: node) code "UNMARKED_COPY" "This copies values into another structure: read the block in place (0353), or mark the line with the kind of copy 0353 allows (// copy: load | growth | derived | not block data, or // copy (0353 step N))."
-engine_mark("//[/!]?(?s:.*)\\bcopy(?:: (?:load|growth|derived|not block data)| \\(0353 step [0-9]+\\))(?s:.*)").
+.violation UNMARKED_COPY(at: node) code "UNMARKED_COPY" "This copies values into another structure: read the block in place (0353), or mark the line with the kind of copy 0353 allows (// copy: load | growth | derived | not block data | index | memory hierarchy, or // copy (0353 step N))."
+engine_mark("//[/!]?(?s:.*)\\bcopy(?:: (?:load|growth|derived|not block data|index|memory hierarchy)| \\(0353 step [0-9]+\\))(?s:.*)").
 .decl copy_name(x: symbol)
 copy_name("copy_nonoverlapping"). copy_name("copy_from_slice"). copy_name("extend_from_slice"). copy_name("upload").
 copy_name("copy_rows"). copy_name("expand_view"). copy_name("put_pairs").
@@ -49,6 +51,7 @@ UNMARKED_COPY(at) :- copy_at(at), docof(at, d), !engine_test_doc(d), !in_engine_
             let r = t.row(3).to_vec();
             let q = t.row(3).read().to_vec();
             let k = keys.to_vec(); // not a row: a vector of keys
+            w.copy_from_slice(&b[..8]); // copy: memory hierarchy (eight bytes into a register)
         }
         #[cfg(test)]
         mod tests {

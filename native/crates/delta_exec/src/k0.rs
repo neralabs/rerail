@@ -394,6 +394,7 @@ pub fn k0_pass(ops: &Runner, dir: &mut Directory, atoms: BlockId, docs: &DocsIn,
         let lang = crate::intern::language(dir).map_err(fail)?;
         let mut slots = [control; twin::LANG + 1];
         (slots[twin::DOCS], slots[twin::ATOMS], slots[twin::GONE]) = (docs.first, atoms, gone.id());
+        // copy: not block data: block ids, into the launch's slots.
         slots[twin::RUNS..twin::CACHE].copy_from_slice(runs);
         slots[twin::CACHE] = cache.or(own_cache).expect("a cache");
         slots[twin::LANG] = lang;

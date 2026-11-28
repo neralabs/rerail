@@ -349,6 +349,7 @@ impl HashBytes {
         let mut h = self.h;
         if self.n > 0 {
             let mut w = [0u8; 8];
+            // copy: not block data: the hash's last partial word.
             w[..self.n].copy_from_slice(&self.word[..self.n]);
             h = crate::mix(h, i64::from_le_bytes(w));
         }

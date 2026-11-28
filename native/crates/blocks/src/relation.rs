@@ -533,6 +533,7 @@ impl RelationW for Relation {
         let w: *mut u64 = block.ptr(at);
         // SAFETY: `w` holds `words.len()` words, just allocated in `block`, as `rel` is.
         unsafe {
+            // copy: derived: the kills the caller computed (setfix's dead bits), written once into the delta's block.
             std::ptr::copy_nonoverlapping(words.as_ptr(), w, words.len());
             block.span(&rel.dead, w, words.len());
         }
@@ -594,6 +595,7 @@ impl RelationW for Relation {
         unsafe {
             for (i, &(lo, hi, cols)) in ranges.iter().enumerate() {
                 let mut c = [0u16; MAX_KEY];
+                // copy: not block data: a range's key columns, into its descriptor.
                 c[..cols.len()].copy_from_slice(cols);
                 p.add(i).write(Known { lo, hi, ncols: cols.len() as u32, cols: c });
             }
@@ -652,6 +654,7 @@ impl RelationW for Relation {
             (*ix).from = 0;
             (*ix).state = 0;
             let mut key = [0u16; MAX_KEY];
+            // copy: not block data: the index's key columns, into its descriptor.
             key[..cols.len()].copy_from_slice(cols);
             (*ix).key = key;
             fn clear<T>(dst: *mut RelSpan<T>) {
@@ -866,6 +869,7 @@ impl RelationW for Relation {
             (*ix).from = 0;
             (*ix).state = 0;
             let mut key = [0u16; MAX_KEY];
+            // copy: not block data: the index's key columns, into its descriptor.
             key[..cols.len()].copy_from_slice(cols);
             (*ix).key = key;
             (*ix).ordered = FILTER;
@@ -968,6 +972,7 @@ impl RelationW for Relation {
             (*ix).held = [0; 4];
             (*ix).state = 0;
             let mut key = [0u16; MAX_KEY];
+            // copy: not block data: the index's key columns, into its descriptor.
             key[..cols.len()].copy_from_slice(cols);
             (*ix).key = key;
             (*ix).mask = (cap - 1) as u64;
@@ -1580,6 +1585,7 @@ pub fn freeze_in(block: &Block, rel: &Relation, spec: &Spec, base: Option<&Relat
                 dead[base_words - 1] &= (1u64 << tail) - 1;
             }
             let words: *mut u64 = block.alloc_t(base_words);
+            // copy: derived: the dead bits computed above, written once into the frozen relation's block.
             std::ptr::copy_nonoverlapping(dead.as_ptr(), words, base_words);
             block.span(&rel.dead, words, base_words);
         }

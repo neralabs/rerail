@@ -680,6 +680,7 @@ impl KeptW {
         let mut name = |s: &str, strings: &mut Vec<u8>| {
             *names.entry(s.to_owned()).or_insert_with(|| {
                 let at = strings.len() as u32;
+                // copy: not block data: the relations' names, a string table being built.
                 strings.extend_from_slice(s.as_bytes());
                 (at, s.len() as u32)
             })
@@ -694,6 +695,7 @@ impl KeptW {
                 reads.push((at, len, *d));
             }
             let types_at = strings.len() as u32;
+            // copy: not block data: the entry's types, the same table.
             strings.extend_from_slice(&p.types);
             entries.push((rel_at, rel_len, reads_at, types_at));
         }
@@ -703,6 +705,7 @@ impl KeptW {
         let root: *mut KeptRoot = self.block.ptr(self.root);
         // SAFETY: the arrays were just allocated in this open block, sized as written; the root is its own.
         unsafe {
+            // copy: not block data: the string table built above, into the file it describes.
             std::ptr::copy_nonoverlapping(strings.as_ptr(), ss, strings.len());
             for (i, &(at, len, d)) in reads.iter().enumerate() {
                 let r = &mut *rs.add(i);

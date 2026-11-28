@@ -480,6 +480,7 @@ impl Region {
                 }
                 // The domain's copy is behind: the transfer runs first on the same command buffer.
                 // SAFETY: no CPU write is live (checked above); the bytes are the region's.
+                // copy: memory hierarchy: the domain's image of the region, made current before its command.
                 m.upload(unsafe { std::slice::from_raw_parts(top.bytes(), top.len) }, fence);
                 a.set_in(domain, latest);
             }
