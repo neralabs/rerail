@@ -3828,7 +3828,10 @@ fn run_observed_within(
     // A session's base relations' statistics, kept by file across its runs (decision 0096 §3): each with every column
     // `input_columns` names. `RERAIL_STATS_KEEP=off` measures them as before.
     // Without a session, the tape cache's memo keeps them: read from the blob the last run of this plan wrote.
-    let keeping = memoised && !stored.is_empty() && std::env::var("RERAIL_STATS_KEEP").map_or(true, |v| v != "off");
+    // A run whose cross part reads exports alone (an asked phase's, `points_to`'s) keeps them too: their statistics
+    // and holders are what its kept route patches (decision 0117 step 2). `RERAIL_KEEP_EXPORTS_ALONE=off`: not.
+    let exports_alone = stored.is_empty() && !split.exports.is_empty() && std::env::var("RERAIL_KEEP_EXPORTS_ALONE").map_or(true, |v| v != "off");
+    let keeping = memoised && (!stored.is_empty() || exports_alone) && std::env::var("RERAIL_STATS_KEEP").map_or(true, |v| v != "off");
     // The space's last program (`memo::last_program`) is this run's already: "none" is marked only before the run's
     // first entry is written, and the program again at its end only then. A run that writes no entry writes neither
     // (decision 0250; the run after a cold one wrote both).
@@ -3881,9 +3884,13 @@ fn run_observed_within(
             durable.is_some(), loading.is_some(), keeper.is_some()
         );
     }
+    // A run that answers requests in its waves takes it too (`RERAIL_KEPT_LOADING=off`: not): its cone reads each
+    // export's kept rows beside this run's from before the first wave (`Exports::set_base`), as the waves' end patches
+    // them.
+    let kept_loading = loading.is_some() && std::env::var("RERAIL_KEPT_LOADING").map_or(true, |v| v != "off");
     let kept_route = durable.is_some()
         && memoised
-        && loading.is_none()
+        && (loading.is_none() || kept_loading)
         && keeper.is_some()
         && crate::code_rule_dsl::logic::profile::var("RERAIL_CROSS_K4").map_or(true, |v| v != "off")
         && std::env::var("RERAIL_KEPT_INPUTS").map_or(true, |v| v != "off");
@@ -4294,6 +4301,138 @@ fn run_observed_within(
         }
         _ => HashMap::new(),
     };
+    // Decision 0117 on a run that answers requests in its waves: its cone reads the exports as the waves fill them, and an
+    // unchanged file's rows are the kept inputs', not added in the waves. So each export's kept rows are read beside the
+    // run's from the start (`Exports::set_base`): an owner some row of this run's names is this run's, as the waves'
+    // end patches it (`patch_owners`); a real document a changed file's old rows name, or one changed, is this run's
+    // alone; a value document the changed files held stands while another file holds it (the keeper's holders, less
+    // those files). The kept inputs are read here once, and patched at the waves' end from the same.
+    let mut kept_early: Option<HashMap<String, retain::KeptInput>> = None;
+    // The documents the cone loaded and took back (decision 0145), which the kept inputs lose at the waves' end.
+    let mut withdrawn: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    // Per export: the owners rebuilt before the waves from the entries that hold them (below). At the waves' end each
+    // one's rows are this run's of it, nothing kept.
+    let mut rebuilt: HashMap<String, rustc_hash::FxHashSet<i64>> = HashMap::new();
+    // (Not while the keeper counts a relation from scratch: every hit is then decoded whole, `counted_now`.)
+    if kept_route && loading.is_some() && !counted_now.is_empty() {
+        let _s = crate::code_rule_dsl::logic::profile::span(|| "the kept inputs, before the waves (a run that answers requests)".into());
+        type Early = (HashMap<String, retain::KeptInput>, Vec<(String, usize, exports::Base, Vec<i64>, rustc_hash::FxHashSet<i64>)>);
+        let got: std::result::Result<Early, String> = (|| {
+            let maintained = early_maintained.as_ref().ok_or_else(|| "no maintained cross program".to_owned())?;
+            let (_, binds) = retain::keys(&prepared_key, maintained.digest().map_err(|e| e.to_string())?);
+            let placed = maintained.placed().map_err(|e| e.to_string())?;
+            let rels: Vec<String> = split.exports.clone();
+            let kept = retain::kept_inputs(store, kept_strata::space(root), binds, &placed, &rels, &semijoin).map_err(|e| e.to_string())?.map_err(|why| format!("no kept inputs of this cross part: {why}"))?;
+            let fields = placed.fields().map_err(|e| e.to_string())?;
+            // The changed files' old entries, and their documents.
+            let mut old_entries: Vec<memo::Entry> = Vec::new();
+            let mut changed_docs: rustc_hash::FxHashSet<i64> = rustc_hash::FxHashSet::default();
+            for (path, found) in &counted_before {
+                let Some((_, key)) = counted_now.get(path) else { continue };
+                changed_docs.insert(*key);
+                let entry = found.as_ref().ok_or_else(|| format!("{path}: its counted entry is not in the memo"))?.entry(*key).map_err(|e| e.to_string())?.ok_or_else(|| format!("{path}: its counted entry is another document's"))?;
+                changed_docs.insert(entry.key);
+                old_entries.push(entry);
+            }
+            let k = keeper.borrow();
+            // Per export: its width, owner column, owners not read from the kept rows, and owners rebuilt.
+            let mut plan: Vec<(String, usize, usize, rustc_hash::FxHashSet<i64>, rustc_hash::FxHashSet<i64>)> = Vec::new();
+            // The unchanged files whose entries the rebuilt owners' rows are read from.
+            let mut needed: BTreeSet<i64> = BTreeSet::new();
+            for rel in &rels {
+                let input = &kept[rel];
+                let width = fields.width(rel);
+                if input.source.columns().len() != width {
+                    return Err(format!("{rel}: the kept input has {} columns, the run binds {width}", input.source.columns().len()));
+                }
+                let g = retain::group_col(&placed, &split.locations, rel);
+                if width > 0 && split.locations.get(rel).and_then(|l| l.first()) != Some(&g) {
+                    return Err(format!("{rel}: its rows are kept by column {g}, the memo attributes them by {:?}", split.locations.get(rel)));
+                }
+                let held_by = k.as_ref().and_then(|k| k.held_by(rel));
+                // A string's rows (`memo::Owner::Text`): held once by each file whose text holds it, as patched.
+                let text = matches!(memo::owner(rel), memo::Owner::Text(_));
+                // Each document the changed files' old rows name that is not their own (a value document's too: a
+                // guest text's rows name each holder's nodes), which is rebuilt.
+                let mut rebuild: rustc_hash::FxHashSet<i64> = rustc_hash::FxHashSet::default();
+                for e in old_entries.iter().filter(|_| !text) {
+                    if let Some((w, flat)) = e.rows.get(rel) && *w == width && width > 0 {
+                        rebuild.extend(flat.chunks_exact(width).map(|r| retain::owner_of(r, g)).filter(|o| *o != e.key));
+                    }
+                }
+                // And a changed document an unchanged file holds rows of: those rows stand with this run's.
+                if let Some(by) = held_by.filter(|_| !text) {
+                    rebuild.extend(changed_docs.iter().copied().filter(|d| by.get(d).is_some_and(|f| f.iter().any(|h| !changed_docs.contains(h)))));
+                }
+                for o in &rebuild {
+                    needed.extend(std::iter::once(*o).chain(held_by.and_then(|b| b.get(o)).into_iter().flatten().copied()).filter(|h| !changed_docs.contains(h)));
+                }
+                let mut gone: rustc_hash::FxHashSet<i64> = changed_docs.clone();
+                gone.extend(rebuild.iter().copied());
+                plan.push((rel.clone(), width, g, gone, rebuild));
+            }
+            // Those entries, each read once for the exports alone.
+            let path_of: HashMap<i64, &String> = docs.iter().map(|(d, p)| (*d, p)).collect();
+            let found: Vec<(i64, memo::Found)> = {
+                let now = before.lock();
+                needed.iter().filter_map(|d| path_of.get(d).and_then(|p| now.get(*p)).and_then(|b| b.found.clone()).map(|f| (*d, f))).collect()
+            };
+            let exported: BTreeSet<&str> = rels.iter().map(String::as_str).collect();
+            let mut entries: HashMap<i64, memo::Entry> = HashMap::new();
+            for (d, f) in found {
+                if let Some(e) = f.projected(d, &|r| exported.contains(r)).map_err(|e| e.to_string())? {
+                    entries.insert(d, e);
+                }
+            }
+            let mut bases = Vec::new();
+            for (rel, width, g, gone, rebuild) in plan {
+                let held_by = k.as_ref().and_then(|k| k.held_by(&rel));
+                // Each rebuilt owner's rows: its own file's entry's and each unchanged holder's, the owner's alone.
+                let mut flat: Vec<i64> = Vec::new();
+                for &o in &rebuild {
+                    for h in std::iter::once(o).chain(held_by.and_then(|b| b.get(&o)).into_iter().flatten().copied()).filter(|h| !changed_docs.contains(h)) {
+                        let Some(e) = entries.get(&h) else {
+                            // A holder the keeper counted has its entry; an owner with none is no file of the run (a
+                            // value document, a document loaded from outside the files).
+                            if h != o {
+                                let files: Vec<String> = k.as_ref().map(|k| k.counted_files().into_iter().filter(|(_, _, key)| *key == h).map(|(p, ..)| p).take(3).collect()).unwrap_or_default();
+                                return Err(format!("{rel}: document {o}'s holder {h} has no entry in the memo (counted as {files:?}; a document of the run: {})", path_of.contains_key(&h)));
+                            }
+                            continue;
+                        };
+                        if let Some((w, rows)) = e.rows.get(&rel) && *w == width {
+                            // copy: not block data (an entry's few rows of a document not its own, gathered to add).
+                            flat.extend(rows.chunks_exact(width).filter(|r| retain::owner_of(r, g) == o).flatten());
+                        }
+                    }
+                }
+                let input = &kept[&rel];
+                bases.push((rel, width, exports::Base { rows: Arc::clone(&input.source), ranges: Arc::clone(input.ranges()?), at: g, gone }, flat, rebuild));
+            }
+            drop(k);
+            Ok((kept, bases))
+        })();
+        match got {
+            Ok((kept, bases)) => {
+                let mut ex = exports.borrow_mut();
+                let n: usize = bases.iter().map(|b| b.4.len()).sum();
+                let rows: usize = bases.iter().map(|b| b.3.len() / b.1.max(1)).sum();
+                for (rel, width, base, flat, rebuild) in bases {
+                    ex.set_base(&rel, width, base);
+                    if !flat.is_empty() {
+                        ex.add_rows(&rel, width, &flat, None);
+                    }
+                    if !rebuild.is_empty() {
+                        rebuilt.insert(rel, rebuild);
+                    }
+                }
+                drop(ex);
+                crate::code_rule_dsl::logic::profile::decision("the kept inputs, before the waves (decision 0117 step 2)", || format!("{n} owners rebuilt from the entries that hold them ({rows} rows)"));
+                kept_early = Some(kept);
+            }
+            Err(why) => return Err(Error::Plan(format!("the kept inputs of a run that answers requests: {why} (RERAIL_KEPT_LOADING=off takes the old route)"))),
+        }
+    }
     // Decision 0458: the files the kept part's base relations were read off, as the run that kept it had them (its
     // documents' table), and for each one changed or gone since, its old source, tape and entry (its guests' requests):
     // all read here, before the first wave (decision 0104). The changed files' old and new documents are then a base
@@ -4307,7 +4446,9 @@ fn run_observed_within(
         /// Its old entry, for the tape values it kept (`memo::VALUES`), where the fixpoint parses strings.
         entry: Option<memo::Entry>,
     }
-    let base_binds: Option<[u8; 32]> = if durable.is_some() && memoised && !stored.is_empty() {
+    // And for a cross part of exports alone (`exports_alone`): its documents' table, which its kept route is checked by
+    // (the memo plan its kept inputs were written under), is written as any cross part's is.
+    let base_binds: Option<[u8; 32]> = if durable.is_some() && memoised && (!stored.is_empty() || exports_alone) {
         let maintained = maintained_cross_of(shared_maintained, &cross)?;
         Some(retain::keys(&prepared_key, maintained.digest()?).1)
     } else {
@@ -4695,7 +4836,9 @@ fn run_observed_within(
                 // An unchanged file on the kept route: its outputs, its rows the kept inputs' (decision 0117 step 1).
                 if let (true, true, Some(found), Some(content)) = (memoised, b.outputs, b.found.as_ref(), b.content) {
                     let _decode = crate::code_rule_dsl::logic::profile::span(|| "memo decode: the outputs".into());
-                    if let Some(entry) = found.projected(*d, &memo::outputs_alone).map_err(|e| Error::Plan(e.to_string()))?.filter(|e| missing_of(e, path).is_empty()) {
+                    // And what a callable reads of the file (`calls::Held`): an entry's rows, not the kept inputs'.
+                    let keep = |r: &str| memo::outputs_alone(r) || call_reads.contains(r);
+                    if let Some(entry) = found.projected(*d, &keep).map_err(|e| Error::Plan(e.to_string()))?.filter(|e| missing_of(e, path).is_empty()) {
                         kept_hits.lock().insert(path.clone(), (content, *d, found.clone()));
                         return Ok(Some((b.content, Ok(entry))));
                     }
@@ -6086,6 +6229,19 @@ fn run_observed_within(
                         let values: usize = hits.iter().map(|(_, e, ..)| e.rows.values().map(|(_, v)| v.len()).sum::<usize>()).sum();
                         format!("{} entries replayed, {:.1} MB of values", hits.len(), values as f64 * 8.0 / 1e6)
                     });
+                    // What the replay's values are: each relation's share, and whether the cross part reads it as an
+                    // export, a callable reads it, or the asked phase holds it.
+                    crate::code_rule_dsl::logic::profile::decision("memo replay: the biggest relations (MB; export, call, held)", || {
+                        let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+                        for (_, e, ..) in &hits {
+                            for (r, (_, v)) in &e.rows {
+                                *by.entry(r.as_str()).or_default() += v.len();
+                            }
+                        }
+                        let mut v: Vec<(&str, usize)> = by.into_iter().collect();
+                        v.sort_by(|a, b| b.1.cmp(&a.1));
+                        v.iter().take(8).map(|(r, n)| format!("{r} {:.1} {}{}{}", *n as f64 * 8.0 / 1e6, if split.exports.iter().any(|x| x == r) { "e" } else { "" }, if call_reads.contains(*r) { "c" } else { "" }, if asked_held_rels.contains(*r) { "h" } else { "" })).collect::<Vec<_>>().join(", ")
+                    });
                     // Each accepted frame contains its own statistics. Do not also add a scaled chunk estimate:
                     // that counted the same warm files twice, and loaded statistics no consumer requested.
                     // Each hit's rows of each export, read where the entry holds them (`Exports::add_rows`): a row of its
@@ -6151,6 +6307,15 @@ fn run_observed_within(
                         let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..cols.len()).map(|c| format!("c{c}")).collect(), cols.into_iter().map(Some).collect());
                         totals.add_rows(&rel, inserted, rows.as_ref(), &types);
                     }
+                    // Of the hits' export rows: their own document's, another's, and of those another entry gave already
+                    // (what a count kept with each row would hold beyond one).
+                    let tally = exports.borrow_mut().take_tally();
+                    crate::code_rule_dsl::logic::profile::decision("memo replay: export rows own, other, other given already", || {
+                        let sum = tally.values().fold([0u64; 3], |a, t| [a[0] + t[0], a[1] + t[1], a[2] + t[2]]);
+                        let mut v: Vec<(&String, &[u64; 3])> = tally.iter().filter(|(_, t)| t[2] > 0).collect();
+                        v.sort_by(|a, b| b.1[2].cmp(&a.1[2]));
+                        format!("all: {sum:?}; most given already: {}", v.iter().take(6).map(|(r, t)| format!("{r} {t:?}")).collect::<Vec<_>>().join(", "))
+                    });
                 }
                 // A chunk of memo hits alone builds no document: its sources are a projection of nothing, and its local program
                 // run over them derives nothing a hit does not already hold (`RERAIL_WARM` found it planned and run, its tree
@@ -7540,9 +7705,14 @@ fn run_observed_within(
         gone.extend(loaded_docs.iter().filter(|(_, p)| taken.contains(p)).map(|(d, _)| *d));
         if !gone.is_empty() {
             loaded_docs.retain(|(d, _)| !gone.contains(d));
+            withdrawn.extend(gone.iter().copied());
             for rel in &per_file {
                 let width = load_f.arity(rel).expect("a declared relation");
                 let at = split.locations.get(rel).and_then(|l| l.first().copied()).unwrap_or(0);
+                // Kept rows beside the run's (`Base`): the documents are gone from both, and patched out at the waves' end.
+                if exports.borrow_mut().withdraw(rel, at, &gone) {
+                    continue;
+                }
                 let held = exports.borrow().snapshot(rel, width);
                 let mut row = rerail_blocks::vector![0i64; width];
                 let all: Vector<usize> = (0..width).collect();
@@ -8155,7 +8325,10 @@ fn run_observed_within(
                 let fields = prog.fields().map_err(|e| e.to_string())?;
                 // The exports alone: the base relations are read off the corpus batch (decision 0458, below).
                 let rels: Vec<String> = split.exports.clone();
-                let kept = retain::kept_inputs(store, kept_strata::space(root), binds, prog, &rels, &semijoin).map_err(|e| e.to_string())?.map_err(|why| format!("no kept inputs of this cross part: {why}"))?;
+                let kept = match kept_early.take() {
+                    Some(kept) => kept,
+                    None => retain::kept_inputs(store, kept_strata::space(root), binds, prog, &rels, &semijoin).map_err(|e| e.to_string())?.map_err(|why| format!("no kept inputs of this cross part: {why}"))?,
+                };
                 let _s1 = crate::code_rule_dsl::logic::profile::span(|| "the changed files' old and new rows".into());
                 // The changed files' entries as the kept inputs hold them: the keeper's, found before the first wave.
                 let mut old_entries = Vec::new();
@@ -8195,7 +8368,7 @@ fn run_observed_within(
                     }
                     // This run's rows of the changed files: the sum of their new entries.
                     let new: Vec<Vector<i64>> = {
-                        let s = exports.borrow().snapshot(rel, width);
+                        let s = exports.borrow().snapshot_own(rel, width);
                         let all: Vector<usize> = (0..width).collect();
                         let mut row = rerail_blocks::vector![0i64; width];
                         (0..s.len()).map(|r| { s.row_at(r, &all, &mut row); row.clone() }).collect()
@@ -8214,7 +8387,11 @@ fn run_observed_within(
                 for (_, g, old, new) in staged.iter().filter(|(rel, ..)| matches!(memo::owner(rel), memo::Owner::Node(_))) {
                     owners.extend(old.iter().flatten().chain(new.iter()).map(|r| retain::owner_of(r, *g)).filter(|o| *o < values));
                 }
+                // And the documents the cone loaded and took back (decision 0145): their kept rows go.
+                owners.extend(withdrawn.iter().copied());
                 let evaluated: BTreeSet<i64> = owners.into_iter().collect();
+                // The memo hits' documents: not evaluated, their rows the kept ones (`patch_owners`).
+                let hit_keys: rustc_hash::FxHashSet<i64> = kept_hits.values().map(|(_, key, _)| *key).collect();
                 // `RERAIL_STATS_KEEP_TRACE`: what the patches read, by input.
                 let mut read_trace: Option<Vec<(usize, usize, usize, String)>> = std::env::var_os("RERAIL_STATS_KEEP_TRACE").is_some().then(Vec::new);
                 for (rel, g, old, new) in staged {
@@ -8225,7 +8402,7 @@ fn run_observed_within(
                     let trace_rows = std::env::var_os("RERAIL_KEPT_INPUTS_TRACE").is_some().then(|| (old.clone(), new.clone()));
                     let atoms = store.atoms_handle();
                     let cells = retain::cells_of(&atoms, prog, &maintained.domains, rel, width);
-                    let mut patch = patch_owners(rel, k, g, holders, &evaluated, &old, new, &cells)?;
+                    let mut patch = patch_owners(rel, k, g, holders, &evaluated, &old, new, &cells, rebuilt.get(rel), &|d| hit_keys.contains(&d))?;
                     if let Some(t) = read_trace.as_mut() {
                         t.push((patch.read.1, patch.read.0, patch.read.2, rel.clone()));
                     }
@@ -8301,7 +8478,8 @@ fn run_observed_within(
                     }
                     let memo = memo.ok_or_else(|| Error::Plan("kept hits without a memo".to_owned()))?;
                     let memo::Memo::Stored(memo_store) = memo;
-                    for (path, (_, key, found)) in &kept_hits {
+                    exports.borrow_mut().clear_bases();
+                    for (path, (_, key, found)) in kept_hits.iter().filter(|(_, (_, key, _))| !withdrawn.contains(key)) {
                         let entry = found
                             .whole(memo_store, &memo_plan)
                             .map_err(|e| Error::Plan(e.to_string()))?
@@ -11961,17 +12139,52 @@ pub mod tests {
         let cells = super::super::Cells::plain(2);
         let other = kept_of(rerail_blocks::vector![9, 9]);
         let holders = rustc_hash::FxHashMap::default();
-        let patch = patch_owners("defs", &other, 0, &holders, &evaluated, &[], rows.clone(), &cells).unwrap();
+        let patch = patch_owners("defs", &other, 0, &holders, &evaluated, &[], rows.clone(), &cells, None, &|_| false).unwrap();
         assert!(patch.changed.is_empty() && patch.docs.is_none(), "its rows are its kept digest's: {:?}", patch.changed);
         // Held once: this run's rows, a row twice among them, are its kept set.
         let twice = vec![rerail_blocks::vector![doc, 2], rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 2]];
-        let patch = patch_owners("defs", &other, 0, &holders, &evaluated, &[], twice, &cells).unwrap();
+        let patch = patch_owners("defs", &other, 0, &holders, &evaluated, &[], twice, &cells, None, &|_| false).unwrap();
         assert!(patch.changed.is_empty() && patch.docs.is_none(), "an export's rows are its kept set: {:?}", patch.changed);
         let kept = kept_of(rerail_blocks::vector![1, 2]);
-        let patch = patch_owners("defs", &kept, 0, &holders, &evaluated, &[], vec![rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 3]], &cells).unwrap();
+        let patch = patch_owners("defs", &kept, 0, &holders, &evaluated, &[], vec![rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 3]], &cells, None, &|_| false).unwrap();
         assert_eq!(patch.changed, vec![(doc, vec![rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 3]])]);
         // Named by place: the second of the appended rows, the second kept one.
         assert_eq!((patch.plus, patch.minus), (rerail_blocks::vector![1], rerail_blocks::vector![1]));
+    }
+
+    /// Decision 0117 step 2 on a loading run: a document's kept rows are the union of the entries that hold them (its
+    /// own file's, and each file that loaded it). Rebuilt before the waves from the unchanged holders, its rows at
+    /// the waves' end are this run's whole; a memo hit's document that only a changed file's new rows name keeps its
+    /// kept rows beside them.
+    #[test]
+    fn a_documents_rows_held_by_several_files_are_patched_as_their_union() {
+        use super::*;
+        let doc = 7i64;
+        let kept_rows = vec![rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 2], rerail_blocks::vector![doc, 3]];
+        let sum = kept_rows.iter().map(|r| super::super::row_digest(r)).fold(0u64, u64::wrapping_add);
+        let docs: retain::DocDigests = [(doc, (sum, 3))].into_iter().collect();
+        let ranges: retain::Ranges = [(doc, (0u32, 3u32))].into_iter().collect();
+        let kept = retain::KeptInput::laid(crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rerail_blocks::vector![doc; 3]), Some(rerail_blocks::vector![1, 2, 3])]), docs, ranges);
+        let evaluated: BTreeSet<i64> = [doc].into_iter().collect();
+        let cells = super::super::Cells::plain(2);
+        let holders = rustc_hash::FxHashMap::default();
+        // The changed file held (7, 3) and now (7, 4); the unchanged holders' rows (7, 1) and (7, 2) were added before
+        // the waves. Its kept rows are not the changed file's, and are not asked for.
+        let rebuilt: rustc_hash::FxHashSet<i64> = [doc].into_iter().collect();
+        let old = vec![vec![rerail_blocks::vector![doc, 3]]];
+        let new = vec![rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 4], rerail_blocks::vector![doc, 2]];
+        let patch = patch_owners("defs", &kept, 0, &holders, &evaluated, &old, new, &cells, Some(&rebuilt), &|_| true).unwrap();
+        assert_eq!(patch.changed, vec![(doc, vec![rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 2], rerail_blocks::vector![doc, 4]])]);
+        // Not rebuilt: the old rows of one holder are not the owner's rows, which is the kept inputs given up.
+        let new = vec![rerail_blocks::vector![doc, 4]];
+        assert!(patch_owners("defs", &kept, 0, &holders, &evaluated, &old, new, &cells, None, &|_| true).is_err());
+        // A memo hit's document a changed file's new rows name (and no old ones): its kept rows and the new.
+        let new = vec![rerail_blocks::vector![doc, 5]];
+        let patch = patch_owners("defs", &kept, 0, &holders, &evaluated, &[], new.clone(), &cells, None, &|d| d == doc).unwrap();
+        assert_eq!(patch.changed, vec![(doc, vec![rerail_blocks::vector![doc, 1], rerail_blocks::vector![doc, 2], rerail_blocks::vector![doc, 3], rerail_blocks::vector![doc, 5]])]);
+        // An evaluated document's rows are this run's alone.
+        let patch = patch_owners("defs", &kept, 0, &holders, &evaluated, &[], new, &cells, None, &|_| false).unwrap();
+        assert_eq!(patch.changed, vec![(doc, vec![rerail_blocks::vector![doc, 5]])]);
     }
 
     #[test]
@@ -12389,7 +12602,12 @@ struct OwnerPatch {
 /// else its kept rows while another file holds it (a value document: the keeper's `holders`), else none. A value
 /// document's rows are the same in every file that holds it, which is checked.
 /// `Err` when the kept rows do not hold what the old entries say (the run then decodes its hits whole).
-fn patch_owners(rel: &str, kept: &retain::KeptInput, g: usize, holders: &rustc_hash::FxHashMap<i64, i64>, evaluated: &BTreeSet<i64>, old: &[Vec<Vector<i64>>], new: Vec<Vector<i64>>, cells: &super::Cells) -> std::result::Result<OwnerPatch, String> {
+/// `rebuilt`: the owners whose rows this run holds whole (rebuilt before the waves from the entries that hold them):
+/// their rows are this run's. `hit`: whether a document is a memo hit's, not evaluated: a hit's document, or a value
+/// document, that this run's rows name and no changed file's old ones keeps its kept rows with this run's (another
+/// file's rows of it).
+#[allow(clippy::too_many_arguments)]
+fn patch_owners(rel: &str, kept: &retain::KeptInput, g: usize, holders: &rustc_hash::FxHashMap<i64, i64>, evaluated: &BTreeSet<i64>, old: &[Vec<Vector<i64>>], new: Vec<Vector<i64>>, cells: &super::Cells, rebuilt: Option<&rustc_hash::FxHashSet<i64>>, hit: &dyn Fn(i64) -> bool) -> std::result::Result<OwnerPatch, String> {
     use rustc_hash::FxHashMap;
     let width = kept.source.columns().len();
     let values = crate::code_rule_dsl::facts::vtab::syntax::HIDDEN_KEYS as i64;
@@ -12417,7 +12635,7 @@ fn patch_owners(rel: &str, kept: &retain::KeptInput, g: usize, holders: &rustc_h
     // Every owner a changed file's old rows or this run's name, and every evaluated document the kept rows hold: an
     // evaluated file that has no rows of this input now has its kept ones removed.
     // The evaluated documents the kept rows hold: from the smaller side (an input keeps a few owners, or many).
-    let mut touched: BTreeSet<i64> = by_old.keys().chain(by_new.keys()).copied().collect();
+    let mut touched: BTreeSet<i64> = by_old.keys().chain(by_new.keys()).chain(rebuilt.into_iter().flatten()).copied().collect();
     // The kept layout is read only where an owner may be touched: a rule edit evaluates none (Q91).
     if !evaluated.is_empty() {
         let ranges = kept.ranges()?;
@@ -12477,10 +12695,21 @@ fn patch_owners(rel: &str, kept: &retain::KeptInput, g: usize, holders: &rustc_h
         };
         let old_rows = by_old.remove(&o).unwrap_or_default();
         let new_rows = by_new.remove(&o);
-        let now: Vec<Vector<i64>> = {
+        let now: Vec<Vector<i64>> = if rebuilt.is_some_and(|r| r.contains(&o)) {
+            new_rows.map(|rows| set(&rows).into_iter().collect()).unwrap_or_default()
+        } else if !text && old_rows.is_empty() && (o >= values || hit(o)) {
+            // Another file's rows of a document no file changed: with its kept ones.
+            let mut all = set(&was);
+            all.extend(new_rows.into_iter().flatten());
+            all.into_iter().collect()
+        } else {
             let kept_set = set(&was);
-            if old_rows.iter().any(|rows| set(rows) != kept_set) {
-                return Err(format!("{rel}: owner {o}'s kept rows are not a changed file's old ones"));
+            if let Some(rows) = old_rows.iter().find(|rows| set(rows) != kept_set) {
+                let old = set(rows);
+                return Err(format!(
+                    "{rel}: owner {o}'s kept rows are not a changed file's old ones ({} kept, {} old; kept alone {:?}, old alone {:?})",
+                    kept_set.len(), old.len(), kept_set.difference(&old).next(), old.difference(&kept_set).next()
+                ));
             }
             let held = if o >= values { holders.get(&o).copied().unwrap_or(0) } else { i64::from(new_rows.is_some()) };
             match (held > 0, new_rows) {

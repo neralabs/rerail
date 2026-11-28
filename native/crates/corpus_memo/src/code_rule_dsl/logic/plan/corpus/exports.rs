@@ -43,11 +43,38 @@ struct Held {
     /// Once read (`source`): its parts' relations, its rows and its dead rows, which another export holding the same
     /// is read as (decision 0611: a chunk's filter read as its relation gives two exports one chunk's parts).
     shape: Option<(Vector<usize>, usize, Vector<u64>)>,
+    /// The rows the store kept for it (decision 0117 on a run that answers requests in its waves): read by owner, in
+    /// place, beside this run's rows, until the kept inputs are patched at the waves' end (`install`).
+    base: Option<Base>,
+}
+
+impl Base {
+    /// Owner `o`'s kept rows, each read where it lies (`Source::row_at`).
+    fn each_row_of(&self, o: i64, width: usize, f: &mut dyn FnMut(&[i64])) {
+        let Some(&(first, n)) = self.ranges.get(&o) else { return };
+        let all: Vector<usize> = (0..width).collect();
+        let mut row = vec![0i64; width];
+        for r in first..first + n {
+            self.rows.row_at(r as usize, &all, &mut row);
+            f(&row);
+        }
+    }
+}
+
+/// An export's kept rows as a run that answers requests reads them in its waves: the stored input (`rows`), each
+/// owner's range in it (`ranges`, owner by column `at`), and the owners whose kept rows are not read (`gone`: a
+/// changed document, one rebuilt from the entries that hold it, a value document no file holds any more). Every other
+/// owner's kept rows are read with this run's rows of it, each row once.
+pub struct Base {
+    pub rows: Arc<dyn Source>,
+    pub ranges: Arc<rustc_hash::FxHashMap<i64, (u32, u32)>>,
+    pub at: usize,
+    pub gone: rustc_hash::FxHashSet<i64>,
 }
 
 impl Held {
     fn new(width: usize) -> Self {
-        Held { rows: Rows::living(width, Life::Kept), dead: rerail_blocks::vector::Vector::new(), set: HashTable::new(), types: None, source: None, unset: Vector::new(), at: None, unset_docs: Default::default(), released: false, shape: None }
+        Held { rows: Rows::living(width, Life::Kept), dead: rerail_blocks::vector::Vector::new(), set: HashTable::new(), types: None, source: None, unset: Vector::new(), at: None, unset_docs: Default::default(), released: false, shape: None, base: None }
     }
 
     fn width(&self) -> usize {
@@ -89,6 +116,13 @@ impl Held {
         true
     }
 
+    /// Whether a live row is `row`: in the set, or among the rows appended unchecked (`unset`).
+    fn holds(&self, row: &[i64]) -> bool {
+        let (rows, width) = (&self.rows, self.width());
+        let same = |i: u32| (0..width).all(|c| rows.get(i, c) == row[c]);
+        self.set.find(Held::hash(row.iter().copied()), |&i| same(i)).is_some() || self.unset.iter().any(|&[lo, hi]| (lo..hi).any(|i| !self.is_dead(i) && same(i)))
+    }
+
     /// Row `id` kept unless the set holds its like: then it is marked dead. Whether it was kept. Its hash `h` taken
     /// where the row was read (its part's window), not by reading it again here.
     fn keep_once_hashed(&mut self, id: u32, h: u64) -> bool {
@@ -110,6 +144,17 @@ impl Held {
             }
         }
         self.unset_docs.clear();
+    }
+
+    /// The owners (column `at`'s documents) of its live rows: this run's, which its kept ones (`Base`) give way to.
+    fn owners(&self, at: usize) -> rustc_hash::FxHashSet<i64> {
+        let mut out = rustc_hash::FxHashSet::default();
+        if at < self.width() {
+            for id in self.live_ids() {
+                out.insert(super::memo::document_of(self.get(id, at)));
+            }
+        }
+        out
     }
 
     /// Rows held, dead ones too: the next row's id.
@@ -171,6 +216,9 @@ impl Window {
 pub struct Exports {
     rels: BTreeMap<String, Held>,
     window: Window,
+    /// Per export, of the memo entries' rows added (`add_rows`): the entry's own document's, another's, and of those
+    /// another entry gave already. A profile's.
+    tally: BTreeMap<String, [u64; 3]>,
 }
 
 impl Exports {
@@ -334,6 +382,11 @@ impl Exports {
     ///
     /// This replaces gathering a batch's entries into a column vector each (8 bytes a value, twice: own rows and
     /// shared) that the export then read back a value at a time through a source and wrote row-major again.
+    /// `tally`, taken.
+    pub fn take_tally(&mut self) -> BTreeMap<String, [u64; 3]> {
+        std::mem::take(&mut self.tally)
+    }
+
     pub fn add_rows(&mut self, rel: &str, width: usize, values: &[i64], own: Option<(usize, i64)>) -> usize {
         let held = self.rels.entry(rel.to_owned()).or_insert_with(|| Held::new(width));
         debug_assert!(held.source.is_none(), "export {rel} added to after the cross-file part read it");
@@ -361,6 +414,7 @@ impl Exports {
                 // copy: load: the entry's row written once into the export's tail.
                 held.rows.extend_from_slice(row);
                 added += 1;
+                self.tally.entry(rel.to_owned()).or_default()[0] += 1;
                 match &mut run {
                     Some(r) if r[1] == id => r[1] = id + 1,
                     _ => {
@@ -375,8 +429,12 @@ impl Exports {
             if !held.unset.is_empty() && held.at.is_none_or(|at| held.unset_docs.contains_key(&super::memo::document_of(row[at]))) {
                 held.set_all();
             }
+            let t = self.tally.entry(rel.to_owned()).or_default();
+            t[1] += 1;
             if held.insert(row) {
                 added += 1;
+            } else {
+                t[2] += 1;
             }
         }
         if let Some(r) = run {
@@ -393,6 +451,16 @@ impl Exports {
     /// Export `rel`'s rows so far, copied, as a source of columns `c0…`: for a reader that starts while chunks may
     /// still add (the cone of requests, decision 0065 §2a, whose loads go through the chunk path).
     pub fn snapshot(&self, rel: &str, width: usize) -> Arc<dyn Source> {
+        self.snapshot_with(rel, width, true)
+    }
+
+    /// `snapshot` of this run's rows alone, without its kept ones (`Base`): the rows the changed files gave, which
+    /// patch the kept input at the waves' end.
+    pub fn snapshot_own(&self, rel: &str, width: usize) -> Arc<dyn Source> {
+        self.snapshot_with(rel, width, false)
+    }
+
+    fn snapshot_with(&self, rel: &str, width: usize, kept: bool) -> Arc<dyn Source> {
         let names = (0..width).map(|c| format!("c{c}")).collect();
         let values = match self.rels.get(rel) {
             Some(Held { source: Some(s), .. }) => return Arc::clone(s),
@@ -403,11 +471,55 @@ impl Exports {
                         col.push(held.get(id, c));
                     }
                 }
+                if let (true, Some(base)) = (kept, &held.base) {
+                    let own = held.owners(base.at);
+                    let mut owners: Vec<i64> = base.ranges.keys().copied().filter(|o| !base.gone.contains(o)).collect();
+                    // In the kept rows' order, as an earlier run's rows were.
+                    owners.sort_unstable_by_key(|o| base.ranges[o].0);
+                    for o in owners {
+                        let check = own.contains(&o);
+                        base.each_row_of(o, width, &mut |row| {
+                            if check && held.holds(row) {
+                                return;
+                            }
+                            for (c, col) in cols.iter_mut().enumerate() {
+                                col.push(row[c]);
+                            }
+                        });
+                    }
+                }
                 cols.into_iter().map(Some).collect()
             }
             _ => vec![Some(Vector::new()); width],
         };
         crate::code_rule_dsl::logic::native::component::columns_source(names, values)
+    }
+
+    /// Export `rel`'s kept rows, read beside this run's until the kept inputs are patched (`Base`).
+    pub fn set_base(&mut self, rel: &str, width: usize, base: Base) {
+        let held = self.rels.entry(rel.to_owned()).or_insert_with(|| Held::new(width));
+        held.base = Some(base);
+    }
+
+    /// Documents `docs` (by column `at`) taken back from export `rel`, where it reads kept rows beside this run's
+    /// (`Base`): gone from the kept rows, and this run's rows of them dead. False, and nothing done, where it has none.
+    pub fn withdraw(&mut self, rel: &str, at: usize, docs: &std::collections::HashSet<i64>) -> bool {
+        let Some(held) = self.rels.get_mut(rel).filter(|h| h.source.is_none() && h.base.as_ref().is_some_and(|b| b.at == at)) else { return false };
+        held.base.as_mut().expect("a base").gone.extend(docs.iter().copied());
+        if at < held.width() {
+            let dead: Vec<u32> = held.live_ids().filter(|&id| docs.contains(&super::memo::document_of(held.get(id, at)))).collect();
+            for id in dead {
+                held.kill(id);
+            }
+        }
+        true
+    }
+
+    /// Every export's kept rows let go: the kept inputs were not taken, and the run adds every hit's rows.
+    pub fn clear_bases(&mut self) {
+        for held in self.rels.values_mut() {
+            held.base = None;
+        }
     }
 
     /// Each of export `rel`'s rows held so far, read where it is held (`width` columns).
@@ -425,6 +537,22 @@ impl Exports {
                     out.push(Vector::from(row));
                 }
             });
+            // The documents' kept rows (`Base`), read by their ranges: each that a row of this run's is not.
+            if let Some(held) = self.rels.get(rel).filter(|h| h.source.is_none())
+                && let Some(base) = held.base.as_ref().filter(|b| b.at == at)
+            {
+                let own = held.owners(at);
+                let mut docs: Vec<i64> = documents.iter().copied().filter(|d| !base.gone.contains(d) && base.ranges.contains_key(d)).collect();
+                docs.sort_unstable_by_key(|d| base.ranges[d].0);
+                for d in docs {
+                    let check = own.contains(&d);
+                    base.each_row_of(d, width, &mut |row| {
+                        if !(check && held.holds(row)) {
+                            out.push(Vector::from(row));
+                        }
+                    });
+                }
+            }
         }
         out
     }
@@ -522,6 +650,7 @@ impl Exports {
         held.rows = Rows::living(width, Life::Kept);
         held.dead.clear();
         held.set = HashTable::new();
+        held.base = None;
         held.source = Some(source);
     }
 }
