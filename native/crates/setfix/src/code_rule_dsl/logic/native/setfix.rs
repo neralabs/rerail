@@ -8836,6 +8836,12 @@ pub fn with_join_classes<R>(class: bool, f: impl FnOnce() -> R) -> R {
     class_site::with_mode(if class { class_site::Mode::On } else { class_site::Mode::Off }, f)
 }
 
+/// The parts setfix maps `j`'s shape to (`class_site::shape_parts`): its class's chain as its walk offers its rows,
+/// built or not. The device's plan of `j` maps to the same (the shape-mapping test).
+pub fn join_shape_parts(j: &JoinRule) -> std::result::Result<Vec<&'static str>, &'static str> {
+    class_site::shape_parts(j)
+}
+
 /// Runs `f` with each rule whose shape has a join class walked and run by its class beside the walk, the two's rows,
 /// rows made and counts asserted equal (`class_site::Mode::Check`): the setfix equivalence test's.
 pub fn checking_join_classes<R>(f: impl FnOnce() -> R) -> R {

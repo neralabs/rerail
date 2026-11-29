@@ -482,6 +482,35 @@ fn binds_of(step: &Step) -> Vec<usize> {
 /// step, a semi-join (one witness, as the walk's `cut_from` takes); its head slots and constants; and the chain of
 /// parts built (`classes::BUILT`). `None`: it walks.
 pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
+    let (kinds, cut, before) = chain(j)?;
+    let steps = &j.steps;
+    let built = |kinds: Vec<Kind>| {
+        let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
+        let built = rerail_join_classes::class::built(&names);
+        if !built && crate::code_rule_dsl::prof::on() {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: chain not built: {}", names.join(",")), 1);
+        }
+        built.then_some(kinds)
+    };
+    // From a level's pairs, the walk's first two steps' (each an input's rows, no view): a scan of the pairs, and
+    // the steps after them.
+    let pairs = steps.len() >= 2 && match (&steps[0], &steps[1]) {
+        (Step::Atom { src: Src::In(r0, _), neg: false, .. }, Step::Atom { src: Src::In(r1, _), neg: false, .. }) => j.bound(r0).view.is_none() && j.bound(r1).view.is_none(),
+        _ => false,
+    };
+    let paired = |k: &[Kind]| pairs.then(|| [&[Kind::Scan][..], &k[2..]].concat()).and_then(built);
+    let (pcut, pall) = (cut.as_deref().and_then(paired), paired(&kinds));
+    let (cut, all) = (cut.and_then(built), built(kinds));
+    if cut.is_none() && all.is_none() && pcut.is_none() && pall.is_none() {
+        return Err("no class of its parts built");
+    }
+    Ok(Plan { cut, all, pcut, pall, before })
+}
+
+/// The parts of `j`'s steps, built or not: every step's (`all`), and an offering walk's past its tail (`cut`: one
+/// witness, its last step a semi-join there; none where more steps lie past it), and the slots bound before each
+/// step. Why it has none: a step no part is of.
+fn chain(j: &JoinRule) -> Result<(Vec<Kind>, Option<Vec<Kind>>, Vec<Vec<usize>>), &'static str> {
     let steps = &j.steps;
     if steps.is_empty() || j.nslots > SLOTS || steps.len() + 1 > STEPS_MOST {
         return Err("its size");
@@ -532,14 +561,6 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
         before.push(bound.clone());
         bound.extend(binds_of(step));
     }
-    let built = |kinds: Vec<Kind>| {
-        let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
-        let built = rerail_join_classes::class::built(&names);
-        if !built && crate::code_rule_dsl::prof::on() {
-            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: chain not built: {}", names.join(",")), 1);
-        }
-        built.then_some(kinds)
-    };
     // Past the tail one witness: a last step there a semi-join; more steps past it, or a first, walk.
     let cut = match cut {
         c if c >= steps.len() => Some(kinds.clone()),
@@ -552,19 +573,15 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
         }
         _ => None,
     };
-    // From a level's pairs, the walk's first two steps' (each an input's rows, no view): a scan of the pairs, and
-    // the steps after them.
-    let pairs = steps.len() >= 2 && match (&steps[0], &steps[1]) {
-        (Step::Atom { src: Src::In(r0, _), neg: false, .. }, Step::Atom { src: Src::In(r1, _), neg: false, .. }) => j.bound(r0).view.is_none() && j.bound(r1).view.is_none(),
-        _ => false,
-    };
-    let paired = |k: &[Kind]| pairs.then(|| [&[Kind::Scan][..], &k[2..]].concat()).and_then(built);
-    let (pcut, pall) = (cut.as_deref().and_then(paired), paired(&kinds));
-    let (cut, all) = (cut.and_then(built), built(kinds));
-    if cut.is_none() && all.is_none() && pcut.is_none() && pall.is_none() {
-        return Err("no class of its parts built");
-    }
-    Ok(Plan { cut, all, pcut, pall, before })
+    Ok((kinds, cut, before))
+}
+
+/// The parts of `j`'s class as its walk offers its rows (`chain`'s `cut`), built or not: the name it maps its shape
+/// to, the one the device's plan of `j` maps to (the shape-mapping test). Why none: a step no part is of, or steps
+/// past its tail.
+pub fn shape_parts(j: &JoinRule) -> Result<Vec<&'static str>, &'static str> {
+    let (_, cut, _) = chain(j)?;
+    Ok(cut.ok_or("more than its last step past its tail")?.iter().map(|k| k.name()).collect())
 }
 
 impl Plan {

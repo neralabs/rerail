@@ -3444,6 +3444,10 @@ pub struct Report {
     pub class_text_tests: u32,
     /// The first run whose stages no built class fits, and why (`class::fits`'s error).
     pub class_unfit: Option<String>,
+    /// Runs whose rule's shape setfix maps to the parts the device's plan maps it to (`setfix::join_shape_parts`
+    /// against `class::form_names`), and the first whose two differ: the shape-mapping test's.
+    pub shapes_mapped: u32,
+    pub shape_differs: Option<String>,
     /// Runs again from an overflowing stage.
     pub reruns: u32,
     pub gpu_seconds: f64,

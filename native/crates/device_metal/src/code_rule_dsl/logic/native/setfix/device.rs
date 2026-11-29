@@ -2425,6 +2425,24 @@ impl<'p> Run<'p> {
         Ok(())
     }
 
+    /// Its rule's shape as setfix maps it (`setfix::join_shape_parts`, from `j`'s steps) against the parts its plan
+    /// maps it to (`class::form_names`): the two counted where they agree, the first that differs kept (the
+    /// shape-mapping test's, the design "Drop-in Join Classes").
+    fn map_shape(&self, j: &JoinRule, rep: &mut Report) {
+        if !classes_on() {
+            return;
+        }
+        let setfix = crate::code_rule_dsl::logic::native::setfix::join_shape_parts(j).map(|p| p.join(","));
+        let device = rerail_join_classes::class::form_names(&self.descs()).map(|p| p.join(","));
+        match (setfix, device) {
+            (Ok(a), Ok(b)) if a == b => rep.shapes_mapped += 1,
+            (Err(_), Err(_)) => {}
+            (a, b) => {
+                rep.shape_differs.get_or_insert_with(|| format!("setfix {a:?}, the device {b:?}"));
+            }
+        }
+    }
+
     /// Whether its shape's class runs it, as its class job in its program (`class_job`): on the CPU device, its stages
     /// each a part of a built class (`class::fits`). Its stages' relations are made resident first, as its stages make
     /// them (`bind_stage`, their indexes built in `batch`), and its records bound from them: a run no class fits is then
@@ -3171,10 +3189,11 @@ fn encode_runs_bounded(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batc
         r.key = bounds.get(h).and_then(|b| run_key(plan, &r.uniq_cols, &store.rels[*h], b));
     }
     // A run its shape's class runs: only the indexes its stages probe built in the batch (`Run::class_inputs`).
-    for r in &mut runs {
+    for (r, (_, j, _)) in runs.iter_mut().zip(rules) {
         if r.class_inputs(batch, rep, names, None)? {
             crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "runs by their shapes' classes", 1);
         }
+        r.map_shape(j, rep);
     }
     // On a refusal the runs go, with the stages encoded: the passes that reach their buffers hold them until their
     // work completes (decision 0491 step 2).
@@ -4099,6 +4118,7 @@ fn round_runs<'p>(rules: &[(&'p Plan, &JoinRule, usize)], own: &mut Own, names: 
         if r.class_inputs(batch, rep, names, Some(own))? {
             crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "round rules by their shapes' class items", 1);
         }
+        r.map_shape(j, rep);
         runs.push(Some(r));
     }
     // The round's rules level-major, their stages at each depth launched together (decision 0601).
