@@ -509,12 +509,14 @@ impl At {
 }
 
 /// Chunk `at..stop`'s nodes written from its state `at`, through a cursor from the middle on the writer's state
-/// `state` (its blocks made: `Writer::make_blocks`). Where it stops: at the next chunk's first record, or the file's end.
+/// `state` (its blocks made: `Writer::make_blocks`), its side-list entries marked and kept in `kept` (decision 0726's
+/// Part 2b: `Cursor::resume`). Where it stops: at the next chunk's first record, or the file's end.
 ///
 /// # Safety
-/// `state` is a writer's state, its room reserved and its blocks made for the tape the chunks write; `at` is the
-/// chunk's state (the phases'); no other chunk writes this one's nodes.
-pub unsafe fn write_range(src: &[u8], lx: &crate::tier1::Lexed, state: *mut u8, at: &At, stop: usize, count: bool) -> Stop {
+/// `state` is a writer's state, its room reserved and its blocks made for the tape the chunks write; `kept` has room
+/// for every block's rows (`writer16::kept_at`); `at` is the chunk's state (the phases'); no other chunk writes this
+/// one's nodes.
+pub unsafe fn write_range(src: &[u8], lx: &crate::tier1::Lexed, state: *mut u8, at: &At, stop: usize, kept: *mut u64) -> Stop {
     let mut ret = std::boxed::Box::new([0u8; DEPTH]);
     // The levels it holds, at their depths.
     let base = at.entry.depth - at.ret.len();
@@ -524,7 +526,7 @@ pub unsafe fn write_range(src: &[u8], lx: &crate::tier1::Lexed, state: *mut u8, 
     let frames: Vec<(u32, u32, u32, u64)> = at.frames.iter().map(|f| (f.node, f.kids, f.last, f.start)).collect();
     // SAFETY: the caller's; the frames' room is `buf`'s.
     unsafe {
-        let mut d = Cursor::<Cells, true>::resume(state, buf.as_mut_ptr(), at.nodes, at.prev_start, &frames, count);
+        let mut d = Cursor::<Cells, true>::resume(state, buf.as_mut_ptr(), at.nodes, at.prev_start, &frames, kept);
         run_range(src, lx, &mut d, at.entry, &mut *ret, 0, stop)
     }
 }

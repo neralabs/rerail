@@ -36,6 +36,15 @@ pub const KIND_MASK: u32 = FAULT - 1;
 pub const SIDE_AREA: u64 = 16 + 4 * SIDE_LIST + 4 * (Z as u64 / 8);
 /// An area's masks: each list's rows (`Z` bits), for the writers from the middle (decision 0726: `State::mid_entry`).
 pub const SIDE_MASKS: u64 = 16 + 4 * SIDE_LIST;
+/// The kept entries of the writers from the middle (decision 0726's Part 2b): a value a row of each of a block's side
+/// lists, `KEPT_LISTS * Z` u64s a block, until Part 2c places them (`State::mid_place`).
+pub const KEPT_LISTS: usize = 4;
+
+/// Row `j`'s entry of list `q` of block `b` in the kept entries: its u64's index.
+#[inline(always)]
+pub const fn kept_at(b: u32, q: usize, j: u32) -> usize {
+    (b as usize * KEPT_LISTS + q) * Z as usize + j as usize
+}
 /// 16z: a piece's entry, its kinds, the smallest piece a repeat names and LZ4 is tried on.
 pub const PIECE: u64 = 32;
 pub const RAW: u32 = 0;
@@ -647,37 +656,63 @@ impl State {
         Ok(())
     }
 
-    /// Row `j`'s entry `v` in side list `q` of `block`, from a cursor from the middle: counting, its bit set in the
-    /// list's mask (an atomic or: chunks count at once); writing, at its rank among the mask's rows, so each entry has
-    /// its place whatever order the chunks write in. `end_middle` sets the lists' counts.
+    /// Row `j`'s entry `v` in side list `q` of block `b` (`block`), from a cursor from the middle (decision 0726's
+    /// Part 2b): its bit set in the list's mask (an atomic or: chunks write at once), and the entry kept at its row in
+    /// `kept` (`KEPT_LISTS` lists of `Z` values a block). Part 2c places each kept entry at its rank among its mask's
+    /// rows (`mid_place`), so each has its place whatever order the chunks write in; `end_middle` sets the counts.
     #[inline(always)]
-    unsafe fn mid_entry(&self, block: Block, q: usize, j: u32, v: u64, count: bool) {
+    unsafe fn mid_entry(&self, block: Block, b: u32, q: usize, j: u32, v: u64, kept: usize) {
         let masks = block.area + SIDE_MASKS as usize + q * (Z as usize / 8);
-        // SAFETY: the caller's: `block` is made, `j` a row of it; the masks are its area's.
+        // SAFETY: the caller's: `block` is made, `j` a row of it; the masks are its area's; `kept` has room for every
+        // block's rows.
         unsafe {
             let word = masks + 8 * (j / 64) as usize;
-            if count {
-                core::sync::atomic::AtomicU64::from_ptr(word as *mut u64).fetch_or(1u64 << (j % 64), core::sync::atomic::Ordering::Relaxed);
-                return;
+            core::sync::atomic::AtomicU64::from_ptr(word as *mut u64).fetch_or(1u64 << (j % 64), core::sync::atomic::Ordering::Relaxed);
+            st64(kept + 8 * kept_at(b, q, j), v);
+        }
+    }
+
+    /// Part 2c: the kept entries of nodes `from..to` (`mid_entry`'s) each at its rank among its list's mask's rows.
+    ///
+    /// # Safety
+    /// Every chunk's entries are kept (Part 2b is done); no other caller places these nodes' entries.
+    pub(crate) unsafe fn mid_place(&self, kept: usize, from: u32, to: u32) {
+        let mut i = from;
+        while i < to {
+            let (b, j0) = (i / Z, i % Z);
+            let end = to.min((b + 1) * Z) - b * Z;
+            // SAFETY: the caller's: block `b` is made, its masks set.
+            unsafe {
+                let area = self.block(b).area;
+                for q in 0..KEPT_LISTS {
+                    let masks = area + SIDE_MASKS as usize + q * (Z as usize / 8);
+                    let list = List::of(area, q);
+                    // The rank of row `j0` in the mask, then each row's past it.
+                    let mut k = (ld64(masks + 8 * (j0 / 64) as usize) & ((1u64 << (j0 % 64)) - 1)).count_ones();
+                    for w in 0..j0 / 64 {
+                        k += ld64(masks + 8 * w as usize).count_ones();
+                    }
+                    for j in j0..end {
+                        if ld64(masks + 8 * (j / 64) as usize) >> (j % 64) & 1 != 0 {
+                            st16(list.js + 2 * k as usize, j);
+                            st64(list.vs + 8 * k as usize, ld64(kept + 8 * kept_at(b, q, j)));
+                            k += 1;
+                        }
+                    }
+                }
             }
-            let mut k = (ld64(word) & ((1u64 << (j % 64)) - 1)).count_ones();
-            for w in 0..j / 64 {
-                k += ld64(masks + 8 * w as usize).count_ones();
-            }
-            let list = List::of(block.area, q);
-            st16(list.js + 2 * k as usize, j);
-            st64(list.vs + 8 * k as usize, v);
+            i = b * Z + end;
         }
     }
 
     /// `put_at_x` from a cursor from the middle: the cell, and past its escape the side list's entry (`mid_entry`).
     #[inline(always)]
-    unsafe fn mid_put_x<X: CellWidths>(&self, a: usize, j: u32, v: u64, block: Block, count: bool) {
+    unsafe fn mid_put_x<X: CellWidths>(&self, a: usize, b: u32, j: u32, v: u64, block: Block, kept: usize) {
         let esc = X::esc(self, a);
         // SAFETY: the caller's.
         unsafe {
             if v >= esc {
-                self.mid_entry(block, a + 1, j, v, count);
+                self.mid_entry(block, b, a + 1, j, v, kept);
             }
             X::put(self, a, block.room + X::at(self, a + 1) as usize + j as usize * X::w(self, a) as usize, esc, v.min(esc));
         }
@@ -685,7 +720,7 @@ impl State {
 
     /// `put_code_at` from a cursor from the middle.
     #[inline(always)]
-    unsafe fn mid_code_at(&self, j: u32, number: u32, block: Block, count: bool) {
+    unsafe fn mid_code_at(&self, b: u32, j: u32, number: u32, block: Block, kept: usize) {
         let cut = self.cut;
         // SAFETY: as `mid_entry`'s.
         unsafe {
@@ -695,7 +730,7 @@ impl State {
             }
             let t = number - cut;
             st8(block.room + j as usize, cut + t / self.per);
-            self.mid_entry(block, 0, j, u64::from(t % self.per), count);
+            self.mid_entry(block, b, 0, j, u64::from(t % self.per), kept);
         }
     }
 
@@ -709,7 +744,7 @@ impl State {
         }
         for b in 0..n.div_ceil(Z).max(1) {
             // SAFETY: the parts' room is the caller's (`reserve_run`); the masks are the area's, written before the
-            // chunks count into them.
+            // chunks mark them.
             unsafe {
                 self.new_block(b)?;
                 let masks = self.block(b).area + SIDE_MASKS as usize;
@@ -730,7 +765,7 @@ impl State {
         self.frontier = n;
         // Each side list's count: its mask's rows.
         for b in 0..self.blocks {
-            // SAFETY: each block is made, its masks counted.
+            // SAFETY: each block is made, its masks set.
             unsafe {
                 let area = self.block(b).area;
                 for q in 0..4usize {
@@ -2187,6 +2222,17 @@ pub unsafe fn w_make_blocks(desc: *const u8, n: u32) -> u32 {
     unsafe { code(state(desc).make_blocks(n)) }
 }
 
+/// Part 2c (decision 0726): the kept entries of nodes `from..to` each at its rank among its list's mask's rows
+/// (`State::mid_place`).
+///
+/// # Safety
+/// `desc` is a writer's state whose cursors from the middle kept their entries in `kept` (`Cursor::resume`), every
+/// chunk written; no other caller places these nodes' entries.
+pub unsafe fn w_mid_place(desc: *const u8, kept: *const u64, from: u32, to: u32) {
+    // SAFETY: the caller's.
+    unsafe { state(desc).mid_place(kept as usize, from, to) }
+}
+
 /// The state once cursors from the middle wrote every chunk (`State::end_middle`).
 ///
 /// # Safety
@@ -2236,8 +2282,9 @@ pub struct Cursor<X: CellWidths, const MID: bool = false> {
     source_len: u64,
     opens: usize,
     open_len: u32,
-    /// A cursor from the middle's run: counting its side-list entries, or writing them (`State::mid_entry`).
-    count: bool,
+    /// A cursor from the middle's held block's number, and the kept entries' room (`State::mid_entry`).
+    hb: u32,
+    kept: usize,
     x: core::marker::PhantomData<X>,
 }
 
@@ -2251,14 +2298,15 @@ impl<X: CellWidths> Cursor<X, true> {
     /// room for every frame the chunk holds open at once (`OPEN` bytes each); no other cursor writes this chunk's
     /// nodes, and the frames are the nodes open at node `n` of the tape the chunks write.
     ///
-    /// The chunks run twice: counting (`count`), each marking its side-list entries' rows; then, every chunk counted,
-    /// writing, each entry at its rank.
-    pub unsafe fn resume(desc: *mut u8, buf: *mut u8, n: u32, prev_start: u64, frames: &[(u32, u32, u32, u64)], count: bool) -> Self {
+    /// Each side-list entry's row is marked in its list's mask and the entry kept in `kept` (room for every block's
+    /// rows: `kept_at`); once every chunk is written, `w_mid_place` places each at its rank.
+    pub unsafe fn resume(desc: *mut u8, buf: *mut u8, n: u32, prev_start: u64, frames: &[(u32, u32, u32, u64)], kept: *mut u64) -> Self {
         // SAFETY: the caller's.
         unsafe {
             let s: *mut State = state(desc);
             let st = &*s;
-            let block = st.block(if n == 0 { 0 } else { (n - 1) / Z });
+            let hb = if n == 0 { 0 } else { (n - 1) / Z };
+            let block = st.block(hb);
             let opens = buf as usize;
             for (k, &(i, idx, last, start)) in frames.iter().enumerate() {
                 let t = opens + k * OPEN as usize;
@@ -2267,7 +2315,7 @@ impl<X: CellWidths> Cursor<X, true> {
                 st32(t + 8, last);
                 st64(t + 16, start);
             }
-            Cursor { s, room: block.room, area: block.area, n, prev_start, source_len: st.source_len, opens, open_len: frames.len() as u32, count, x: core::marker::PhantomData }
+            Cursor { s, room: block.room, area: block.area, n, prev_start, source_len: st.source_len, opens, open_len: frames.len() as u32, hb, kept: kept as usize, x: core::marker::PhantomData }
         }
     }
 
@@ -2303,7 +2351,7 @@ impl<X: CellWidths> Cursor<X> {
                 let b = st.block((st.n - 1) / Z);
                 (b.room, b.area)
             };
-            Cursor { s, room, area, n: st.n, prev_start: st.prev_start, source_len: st.source_len, opens: st.part(part::OPEN), open_len: st.open_len, count: false, x: core::marker::PhantomData }
+            Cursor { s, room, area, n: st.n, prev_start: st.prev_start, source_len: st.source_len, opens: st.part(part::OPEN), open_len: st.open_len, hb: 0, kept: 0, x: core::marker::PhantomData }
         }
     }
 }
@@ -2314,7 +2362,7 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
     unsafe fn hold_block(&mut self) {
         // SAFETY: `resume`'s: every block is made.
         let block = unsafe { (*self.s).block(self.n / Z) };
-        (self.room, self.area) = (block.room, block.area);
+        (self.room, self.area, self.hb) = (block.room, block.area, self.n / Z);
     }
 
     /// The file's first node, from the middle (`open_node_x`'s at node 0): its code, gap and checkpoint, its frame
@@ -2379,7 +2427,7 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
         // SAFETY: the held block is made, `j` a row of it.
         unsafe {
             if MID {
-                (*self.s).mid_code_at(j, number, block, self.count);
+                (*self.s).mid_code_at(self.hb, j, number, block, self.kept);
             } else {
                 (*self.s).put_code_at(j, number, block);
             }
@@ -2393,7 +2441,7 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
         // SAFETY: the held block is made, `j` a row of it.
         unsafe {
             if MID {
-                (*self.s).mid_put_x::<X>(a, j, v, block, self.count);
+                (*self.s).mid_put_x::<X>(a, self.hb, j, v, block, self.kept);
             } else {
                 (*self.s).put_at_x::<X>(a, j, v, block);
             }
@@ -2448,7 +2496,7 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
                         // The node before is the block before's last.
                         if MID {
                             let b = (*self.s).block((i - 1) / Z);
-                            (*self.s).mid_put_x::<X>(0, (i - 1) % Z, v, b, self.count);
+                            (*self.s).mid_put_x::<X>(0, (i - 1) / Z, (i - 1) % Z, v, b, self.kept);
                         } else {
                             let r = (*self.s).put_x::<X>(0, i - 1, v);
                             debug_assert!(r.is_ok());
@@ -2634,9 +2682,9 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
             let block = st.block(b);
             let size = self.n - i;
             if MID {
-                st.mid_put_x::<X>(2, j, end - start, block, self.count);
+                st.mid_put_x::<X>(2, b, j, end - start, block, self.kept);
                 if size > 1 {
-                    st.mid_put_x::<X>(0, j, u64::from(size) << 1, block, self.count);
+                    st.mid_put_x::<X>(0, b, j, u64::from(size) << 1, block, self.kept);
                 }
             } else {
                 st.put_at_x::<X>(2, j, end - start, block);

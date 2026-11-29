@@ -613,6 +613,30 @@ associative. On the M1 Max (`json_tier2_phases_are_the_cpus`), Part 1's tree, ea
 are the CPU's word for word, the frame walk on the device gives 96,827 frames the CPU walk's, and every tape is still
 the serial one.
 
+### 18. Version 4, step 3: the rows once, the side entries placed; P1–P8 and the sorts removed (2026-11-28)
+
+Part 2b writes each chunk's rows once, from its place, its levels B's and its frames by the frame walk (`f_find`).
+A row that escapes into a side list (the slot, length or code lists) sets its bit in its block's list's mask, as
+before, and its value is kept at its row: `kept[kept_at(b, q, j)]`, a u64 a row of each of a block's four lists
+(`writer16::kept_at`; on the device two words, `ukl_wmid_kept_at`). Part 2c places a chunk's nodes' kept entries:
+each at its rank in its list, the popcount of the mask below its row (`mid_place`, `ukl_wmid_place`). A row is one
+chunk's, so each kept word is written once, and no count pass or sort is needed. The kept array is the blocks'
+`KEPT_WORDS` (8,192 words a block), scratch of the parse, read only by Part 2c, so not a 0353 copy.
+
+The other forms considered: a dense scratch a chunk needs a bound on each chunk's entries, which is the count step 2
+showed Part 1 cannot make; compacting each list in place races between chunks writing one block.
+
+Removed, on the CPU and the device: P1, P1W, P3, P5, P7, P8 and their operators (`Depth`, `Item`, `Last` as a
+struct, `Kids`, `Event`, `Shape`, `Walk`), `chunk_frames`, `known_rets`, `walk_depth_at`, the level and frame sorts
+and P6's count pass (the writer's `count` mode). The device program is 29 phases (B, BW, Part 1, Part 2a, MAKE, Part
+2b, Part 2c, END, FIN, TAIL, the pieces and 16z's), against 63; its only sort is 16z's ZS, which step 4 removes.
+
+Tests: `tier2_by_phases_is_the_serial_tape` (720 tapes, the serial tape byte for byte; 9,120 refusals at the serial
+byte); `part1_gives_each_chunk_its_state` now against the serial walk itself, with the writer's frames mirrored (410
+files: 31,180 chunks' place, first node, frame depth, last start and last token's end, and 45,240 frames). On the M1
+Max, `json_tier2_phases_are_the_cpus`: B's and Part 1's trees and the frames pushed the CPU's, 24 tapes finished on
+the device the serial walk's (754,320 bytes) and their 16z the CPU phases'; `json_batch_gives_each_files_tape`.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

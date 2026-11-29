@@ -7,36 +7,25 @@
 //   and the host sizes the buffers by. So nothing can need more room than the host laid out.
 //   B    each chunk's bracket word's counts (`b_run`), a leaf of B's tree (`b_merge`); BW its anti-opens' and opens'
 //        kinds pushed at the places its sum gives (`b_write`), read later by a walk on the tree (`b_find`).
-//   P1   each chunk's depth summary (`p1_run`), a leaf of P1's tree (`p1_merge`).
-//   P1W  each chunk's sum walked down, its records' depths and items written from it (`p1_write`); item 0 says the
-//        items (P1's root), and the level sort's chunks (its trees' leaves).
-//   P2   the level sort: the items sorted by level, stable, by the library's sort of rows (`<ukl/stages.h>`, a stage a
-//        launch of `json_t2_sort`), in place in `items`.
-//   P3   over the items in level order, each chunk's segmented last-value of the heads (`p3_run`, `last_merge`); P3W
-//        each record's container and each head's place written from its sum (`p3_write`).
 //   Part 1   each chunk walked from every place (`ukl_t2_part1`), its levels B's (`b_depth`, `b_rets`): its lanes,
 //        a leaf of Part 1's tree (`part1_merge`); Part 2a each chunk's sum on the tree (`part1_sum`), the first chunk
 //        refused at its place (a min), and its frames pushed from its place (`ukl_t2_part2a`, `frame_push`), read later
 //        by a walk on the tree (`f_find`).
-//   P5   each chunk from its place: its shape (`ukl_t2_walk`'s events folded), a leaf of P5's tree (`shape_merge`);
-//        P5W each chunk's sum written, and its walk again writing each event at its number, with its items; item 0
-//        says the events, their items and the nodes (P5's root).
-//   P7   the events' items sorted by frame depth, as P2.
-//   P8   over the events' items in frame order: P8a each item's frame, the segmented last-value of the heads (`p3_run`,
-//        `last_merge`, `p8a_write`); P8b each item's frame's children so far and the last one's node (`p8b_run`,
-//        `kids_merge`, `p8b_write`).
-//   P6   the tape's rows: MAKE each of its blocks (`make_blocks`, from P5's nodes); P6C and P6W each chunk from its
-//        state (its place, its levels, its frames by `chunk_frames`, its sum's nodes and last start) on the cursor
-//        from the middle on the writer's region `t` (`write_step`), counting its side lists' entries, then writing.
+//   MAKE each of the tape's blocks (`make_blocks`, from Part 1's nodes); Part 2b each chunk from its state (its
+//        place, B's levels, its frames by the frame walk, its sum's nodes and last start) on the cursor from the
+//        middle on the writer's region `t` (`ukl_t2_write`, `write_step`), its rows once, each side-list entry's row
+//        marked in its list's mask and the entry kept; Part 2c each chunk's nodes' kept entries at their ranks
+//        (`ukl_wmid_place`).
 //   F    END each block's side lists counted, the last block ending the middle (`end_middle`); FIN each block final,
 //        its laid bytes and faults a leaf of B (an add); TAIL the tail from B's root; PIECES each block's lists laid
 //        from its sum, and the newline index, where they go.
 //   Z    16z by phases (`Writer::finish_by_phases_with` and the device's encoder, `lz4_greedy`), from the finished
 //        tape: ZP1 each piece's bytes where they lie, their hash and their LZ4 block's length (a group a piece, its
-//        table the group's); ZS the pieces sorted by their hash's low 16 bits (as P2); ZH each sorted piece's
-//        run of like hashes from its head (a Last scan) and ZF its first piece of the same bytes in it (a group a piece, its lanes comparing); ZP3
-//        each piece's stored bytes (a repeat's 4, its LZ4 block's, or its own) and their prefix sum; ZP3W each one's
-//        place; ZP4 each piece at its place (a group a piece: its LZ4 block made again, written), the head, the piece
+//        table the group's); ZS the pieces sorted by their hash's low 16 bits (the library's sort of rows,
+//        `<ukl/stages.h>`, a stage a launch of `json_t2_sort`); ZH each sorted piece's run of like hashes from its
+//        head (a Last scan) and ZF its first piece of the same bytes in it (a group a piece, its lanes comparing);
+//        ZP3 each piece's stored bytes (a repeat's 4, its LZ4 block's, or its own) and their prefix sum; ZP3W each
+//        one's place; ZP4 each piece at its place (a group a piece: its LZ4 block made again, written), the head, the piece
 //        index and the tail's runs.
 
 #pragma once
@@ -54,14 +43,10 @@
 #define UKL_T2_SIZE (UKL_PH_H + 0u)
 // The host's: the records' room (the layout's, `ukl_t2_at`).
 #define UKL_T2_RECS (UKL_PH_H + 3u)
-#define UKL_T2_ITEMS (UKL_PH_H + 7u)
-#define UKL_T2_ICHUNKS (UKL_PH_H + 9u)
-// The first chunk refused at its place (`NONE`: none), the events, their items, the nodes.
+// The first chunk refused at its place (`NONE`: none), the last node's start, the nodes, the tape's blocks.
 #define UKL_T2_REFUSED_AT (UKL_PH_H + 18u)
-#define UKL_T2_EVENTS (UKL_PH_H + 19u)
-#define UKL_T2_EITEMS (UKL_PH_H + 20u)
+#define UKL_T2_LAST_START (UKL_PH_H + 19u)
 #define UKL_T2_NODES (UKL_PH_H + 21u)
-#define UKL_T2_ECHUNKS (UKL_PH_H + 23u)
 #define UKL_T2_NB (UKL_PH_H + 27u)
 // The host's: the blocks its region has room for.
 #define UKL_T2_MOST (UKL_PH_H + 28u)
@@ -93,65 +78,46 @@
 #define UKL_T2_STOPPED (UKL_PH_H + 68u)
 #define UKL_T2_H (UKL_PH_H + 80u)
 // The arrays, each `ukl_t2_at`'s index (in the order the layout lays them).
-#define UKL_T2_O_DEPTH 0u
-#define UKL_T2_O_ITEMS 1u
-#define UKL_T2_O_CONTAINER 2u
-#define UKL_T2_O_HEAD_AT 3u
-#define UKL_T2_O_AT 4u
-#define UKL_T2_O_SHAPE_AT 5u
-#define UKL_T2_O_EVENTS 6u
-#define UKL_T2_O_EITEMS 7u
-#define UKL_T2_O_FRAME_OF 8u
-#define UKL_T2_O_KIDS 9u
-#define UKL_T2_O_ZR 10u
-#define UKL_T2_O_ZL 11u
-#define UKL_T2_O_ZITEMS 12u
-#define UKL_T2_O_SK1 13u
-#define UKL_T2_O_SK2 14u
-#define UKL_T2_O_SV1 15u
-#define UKL_T2_O_SV2 16u
-#define UKL_T2_O_SHIST 17u
-#define UKL_T2_O_SSUMS 18u
-#define UKL_T2_O_ZREP 19u
-#define UKL_T2_O_ZSTORED 20u
-#define UKL_T2_O_ZSTART 21u
-#define UKL_T2_O_ZKIND 22u
-#define UKL_T2_O_ANTI 23u
-#define UKL_T2_O_OPENS 24u
-#define UKL_T2_O_FRAMES 25u
+#define UKL_T2_O_AT 0u
+#define UKL_T2_O_ANTI 1u
+#define UKL_T2_O_OPENS 2u
+#define UKL_T2_O_FRAMES 3u
+#define UKL_T2_O_KEPT 4u
+#define UKL_T2_O_ZR 5u
+#define UKL_T2_O_ZL 6u
+#define UKL_T2_O_ZITEMS 7u
+#define UKL_T2_O_SK1 8u
+#define UKL_T2_O_SK2 9u
+#define UKL_T2_O_SV1 10u
+#define UKL_T2_O_SV2 11u
+#define UKL_T2_O_SHIST 12u
+#define UKL_T2_O_SSUMS 13u
+#define UKL_T2_O_ZREP 14u
+#define UKL_T2_O_ZSTORED 15u
+#define UKL_T2_O_ZSTART 16u
+#define UKL_T2_O_ZKIND 17u
 #define UKL_T2_LINE_BYTES 512u
 
 // B, the brackets (decision 0726's four functions, version 4): each chunk's bracket word's counts, a leaf of its tree
 // (`b_run`, `b_merge`); BW each chunk's anti-opens' and opens' kinds pushed from its sum (`b_write`).
 #define UKL_T2_PH_B 0u
 #define UKL_T2_PH_BW 1u
-#define UKL_T2_PH_P1 2u
-#define UKL_T2_PH_P1W 3u
-// The level sort: `UKL_T2_SORT` stages of the library's sort of rows (`json_t2_sort`'s launches).
+// Part 1 and Part 2a (above).
+#define UKL_T2_PH_PART1 2u
+#define UKL_T2_PH_PART2A 3u
+// The tape's blocks made; Part 2b, the rows; Part 2c, the side lists' entries placed.
+#define UKL_T2_PH_MAKE 4u
+#define UKL_T2_PH_PART2B 5u
+#define UKL_T2_PH_PART2C 6u
+#define UKL_T2_PH_END 7u
+#define UKL_T2_PH_FIN 8u
+#define UKL_T2_PH_TAIL 9u
+#define UKL_T2_PH_PIECES 10u
+#define UKL_T2_PH_ZP1 11u
+// 16z's sort of the pieces by their hash: `UKL_T2_SORT` stages of the library's sort of rows (`json_t2_sort`'s
+// launches).
 #define UKL_T2_SORT UKL_SORT_ROWS_STAGES(16u)
-#define UKL_T2_PH_P2 4u
-#define UKL_T2_PH_P3 (UKL_T2_PH_P2 + UKL_T2_SORT)
-#define UKL_T2_PH_P3W (UKL_T2_PH_P3 + 1u)
-#define UKL_T2_PH_PART1 (UKL_T2_PH_P3 + 2u)
-#define UKL_T2_PH_PART2A (UKL_T2_PH_P3 + 3u)
-#define UKL_T2_PH_P5 (UKL_T2_PH_P3 + 4u)
-#define UKL_T2_PH_P5W (UKL_T2_PH_P3 + 5u)
-// The frame sort, as the level sort.
-#define UKL_T2_PH_P7 (UKL_T2_PH_P3 + 6u)
-#define UKL_T2_PH_P8A (UKL_T2_PH_P7 + UKL_T2_SORT)
-#define UKL_T2_PH_P8AW (UKL_T2_PH_P8A + 1u)
-#define UKL_T2_PH_P8B (UKL_T2_PH_P8A + 2u)
-#define UKL_T2_PH_P8BW (UKL_T2_PH_P8A + 3u)
-#define UKL_T2_PH_MAKE (UKL_T2_PH_P8A + 4u)
-#define UKL_T2_PH_P6C (UKL_T2_PH_P8A + 5u)
-#define UKL_T2_PH_P6W (UKL_T2_PH_P8A + 6u)
-#define UKL_T2_PH_END (UKL_T2_PH_P8A + 7u)
-#define UKL_T2_PH_FIN (UKL_T2_PH_P8A + 8u)
-#define UKL_T2_PH_TAIL (UKL_T2_PH_P8A + 9u)
-#define UKL_T2_PH_PIECES (UKL_T2_PH_P8A + 10u)
-#define UKL_T2_PH_ZP1 (UKL_T2_PH_P8A + 11u)
-// 16z's sort of the pieces by their hash, as the level sort.
-#define UKL_T2_PH_ZS (UKL_T2_PH_ZP1 + 1u)
+#define UKL_T2_PH_ZS 12u
 #define UKL_T2_PH_ZH (UKL_T2_PH_ZS + UKL_T2_SORT)
 #define UKL_T2_PH_ZF (UKL_T2_PH_ZH + 1u)
 #define UKL_T2_PH_ZP3 (UKL_T2_PH_ZH + 2u)
@@ -164,45 +130,26 @@
 #define UKL_T2_ZLZ4 1u
 #define UKL_T2_ZREPEAT 2u
 
-#define UKL_T2_TP1 0u
-#define UKL_T2_TP3 1u
-#define UKL_T2_TPART1 2u
-#define UKL_T2_TP5 3u
-#define UKL_T2_TP8A 4u
-#define UKL_T2_TP8B 5u
-#define UKL_T2_TB 6u
+#define UKL_T2_TPART1 0u
+#define UKL_T2_TB 1u
 // 16z's: the heads' (Last), the stored bytes'.
-#define UKL_T2_TZH 7u
-#define UKL_T2_TZ3 8u
+#define UKL_T2_TZH 2u
+#define UKL_T2_TZ3 3u
 // B's (the brackets').
-#define UKL_T2_TBR 9u
-#define UKL_T2_OP_P1 0u
+#define UKL_T2_TBR 4u
 #define UKL_T2_OP_LAST 3u
 #define UKL_T2_OP_PART1 4u
-#define UKL_T2_OP_SHAPE 5u
-#define UKL_T2_OP_KIDS 6u
 #define UKL_T2_OP_B 7u
-// A shape's words.
-#define UKL_T2_W_SHAPE 10u
 #define UKL_T2_NONE 4294967295u
-#define UKL_T2_W_P1 3u
 // The sorts' tiles at most (`json_t2_sort`'s threadgroups).
 #define UKL_T2_SORT_TILES 1024u
 
 // The grammar's block operators (the printer's).
-UKL_INLINE void ukl_t2_p1_run(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out);
-UKL_INLINE void ukl_t2_p3_run(UKL_GLOBAL const uint32_t* items, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out);
-UKL_INLINE void ukl_t2_p3_write(UKL_GLOBAL const uint32_t* items, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_GLOBAL uint32_t* container,
-                                UKL_GLOBAL uint32_t* head_at);
-UKL_INLINE void ukl_t2_p8a_write(UKL_GLOBAL const uint32_t* items, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_GLOBAL uint32_t* frame_of);
-UKL_INLINE void ukl_t2_p8b_run(UKL_GLOBAL const uint32_t* items, UKL_GLOBAL const uint32_t* events, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out);
-UKL_INLINE void ukl_t2_p8b_write(UKL_GLOBAL const uint32_t* items, UKL_GLOBAL const uint32_t* events, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum,
-                                 UKL_GLOBAL uint32_t* kids);
 UKL_INLINE uint32_t ukl_t2_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t len, UKL_GLOBAL const uint8_t* t,
-                                 UKL_GLOBAL const uint32_t* depth, UKL_GLOBAL const uint32_t* container, uint32_t low, uint32_t a, uint32_t b, uint32_t pl,
-                                 UKL_GLOBAL uint8_t* ret, UKL_GLOBAL const uint32_t* eitems, uint32_t ne, UKL_GLOBAL const uint32_t* frame_of,
-                                 UKL_GLOBAL const uint32_t* kids, UKL_GLOBAL const uint32_t* events, UKL_GLOBAL const uint32_t* at, uint32_t slow,
-                                 UKL_GLOBAL uint32_t* room, bool count);
+                                 uint32_t c, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* bsum, UKL_COHERENT const uint32_t* bown,
+                                 UKL_GLOBAL const uint32_t* bnodes, uint32_t leaves, UKL_GLOBAL const uint32_t* opens, UKL_GLOBAL uint8_t* ret,
+                                 UKL_GLOBAL const uint32_t* nodes, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL const uint32_t* frames,
+                                 UKL_COHERENT const uint32_t* own, UKL_GLOBAL uint32_t* room, UKL_GLOBAL uint32_t* kept);
 UKL_INLINE uint32_t ukl_t2_places(void);
 UKL_INLINE void ukl_t2_part1(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t len, UKL_GLOBAL const uint32_t* toks,
                              uint32_t c, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* bsum, UKL_COHERENT const uint32_t* bown,
@@ -213,6 +160,10 @@ UKL_INLINE bool ukl_t2_part2a(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const ui
                               UKL_GLOBAL const uint32_t* bnodes, uint32_t leaves, UKL_GLOBAL const uint32_t* opens, UKL_GLOBAL uint8_t* ret,
                               UKL_GLOBAL const uint32_t* nodes, UKL_GLOBAL uint32_t* at, UKL_GLOBAL uint32_t* frames);
 UKL_INLINE uint32_t ukl_t2_place(UKL_GLOBAL const uint32_t* at, uint32_t c);
+// Chunk `c`'s first node (its sum's); the file's nodes and its last node's start (Part 1's root's lane from the first
+// place, `root`).
+UKL_INLINE uint32_t ukl_t2_first_node(UKL_GLOBAL const uint32_t* at, uint32_t c);
+UKL_INLINE void ukl_t2_file(UKL_COHERENT const uint32_t* root, UKL_PRIVATE uint32_t* nodes, UKL_PRIVATE uint32_t* last_start);
 // The layout (`t2_layout`): word `k` from the records a chunk, the records' room and the blocks' room; where its
 // trees', arrays' and widths' words begin.
 UKL_INLINE uint32_t ukl_t2_layout(uint32_t size, uint32_t recs, uint32_t most, uint32_t k);
@@ -220,14 +171,9 @@ UKL_INLINE uint32_t ukl_t2_lay_tree(void);
 UKL_INLINE uint32_t ukl_t2_lay_arrays(void);
 UKL_INLINE uint32_t ukl_t2_lay_widths(void);
 UKL_INLINE uint32_t ukl_t2_depth(void);
-UKL_INLINE uint32_t ukl_t2_walk(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t len, UKL_GLOBAL const uint32_t* toks,
-                                UKL_GLOBAL const uint32_t* depth, UKL_GLOBAL const uint32_t* container, uint32_t low, uint32_t a, uint32_t b, uint32_t pl,
-                                UKL_GLOBAL uint8_t* ret, UKL_PRIVATE uint32_t* s, bool write, UKL_GLOBAL uint32_t* ev, UKL_GLOBAL uint32_t* items, UKL_COHERENT const uint32_t* at);
 UKL_INLINE void ukl_t2_b_run(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out);
 UKL_INLINE void ukl_t2_b_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum,
                                UKL_COHERENT const uint32_t* own, UKL_GLOBAL uint32_t* anti, UKL_GLOBAL uint32_t* opens);
-UKL_INLINE void ukl_t2_p1_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum,
-                                UKL_GLOBAL uint32_t* depth, UKL_GLOBAL uint32_t* items, UKL_GLOBAL uint32_t* head_at);
 
 // The layout (the printer's `t2_layout`, the host's too): a function of the host's words (the records a chunk, the
 // records' room, the blocks' room), computed where it is read. Array `x`'s offset in `arrays`.
@@ -237,8 +183,7 @@ UKL_INLINE uint32_t ukl_t2_at(UklPhPool m, uint32_t x) { return ukl_t2_lay_at(m,
 UKL_INLINE uint32_t ukl_t2_chunks(UKL_PRIVATE UklPh* r) { uint32_t size = r->m[UKL_T2_SIZE]; return (r->n + 1u + size - 1u) / size; }
 
 // The runner's trees (`<ukl/phases_run.h>`): tree `t`'s offsets and width the layout's, its op its phase's, its leaves
-// the file's chunks (P1, Part 1, P5, B's) or what the phase before it counted (P1W the items', P5W the events' items', the
-// blocks, 16z's pieces').
+// the file's chunks (Part 1's, B's) or what the phase before it counted (the blocks, 16z's pieces').
 UKL_INLINE uint32_t ukl_ph_tree(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t k)
 {
     UklPhPool m = r->m;
@@ -247,24 +192,14 @@ UKL_INLINE uint32_t ukl_ph_tree(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t k)
     if (k == 2u)
         return ukl_t2_lay_at(m, ukl_t2_lay_widths() + t);
     if (k == 4u) {
-        if (t == UKL_T2_TP1)
-            return UKL_T2_OP_P1;
         if (t == UKL_T2_TPART1)
             return UKL_T2_OP_PART1;
-        if (t == UKL_T2_TP5)
-            return UKL_T2_OP_SHAPE;
-        if (t == UKL_T2_TP8B)
-            return UKL_T2_OP_KIDS;
         if (t == UKL_T2_TBR)
             return UKL_T2_OP_B;
         if (t == UKL_T2_TB || t == UKL_T2_TZ3)
             return UKL_PH_OP_ADD;
         return UKL_T2_OP_LAST;
     }
-    if (t == UKL_T2_TP3)
-        return m[UKL_T2_ICHUNKS];
-    if (t == UKL_T2_TP8A || t == UKL_T2_TP8B)
-        return m[UKL_T2_ECHUNKS];
     if (t == UKL_T2_TB)
         return m[UKL_T2_NB];
     if (t == UKL_T2_TZH || t == UKL_T2_TZ3)
@@ -272,38 +207,17 @@ UKL_INLINE uint32_t ukl_ph_tree(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t k)
     return ukl_t2_chunks(r);
 }
 
-// The sorts (P2 the records' items by level, P7 the events' items by frame depth, ZS 16z's pieces by their hash's low
-// 16 bits): each `UKL_T2_SORT` stages of the library's stable sort of rows (`<ukl/stages.h>`'s `ukl_sort_rows_stage`),
-// a launch each of `json_t2_sort` over `UKL_T2_SORT_TILES` tiles at most, the rows in place where they were written.
-UKL_INLINE bool ukl_t2_sorting(uint32_t ph)
-{
-    return (ph >= UKL_T2_PH_P2 && ph < UKL_T2_PH_P3) || (ph >= UKL_T2_PH_P7 && ph < UKL_T2_PH_P8A) || (ph >= UKL_T2_PH_ZS && ph < UKL_T2_PH_ZH);
-}
+// The sort (ZS, 16z's pieces by their hash's low 16 bits): `UKL_T2_SORT` stages of the library's stable sort of rows
+// (`<ukl/stages.h>`'s `ukl_sort_rows_stage`), a launch each of `json_t2_sort` over `UKL_T2_SORT_TILES` tiles at most,
+// the rows in place where they were written.
+UKL_INLINE bool ukl_t2_sorting(uint32_t ph) { return ph >= UKL_T2_PH_ZS && ph < UKL_T2_PH_ZH; }
 
 #if UKL_SIMD_WIDTH >= 8
-// Sort phase `ph`'s stage on its tiles; nothing where the run stopped before it (its rows not written).
+// The sort's stage `ph` on its tiles; nothing where the run stopped before it (its rows not written).
 UKL_INLINE void ukl_t2_sort_stage(UklPhPool m, bool refused, UKL_GLOBAL uint32_t* arrays, uint32_t ph, UklTiles t, UklSortLocal l, UKL_LOCAL uint32_t* scratch __UKL_PARAMS)
 {
-    if (refused)
+    if (refused || ukl_atomic_poll(&m[UKL_PH_FAIL]) != 0u || ukl_atomic_poll(&m[UKL_T2_DONE]) != 1u)
         return;
-    uint32_t stage, count, rows;
-    if (ph < UKL_T2_PH_P3) {
-        stage = ph - UKL_T2_PH_P2;
-        count = UKL_T2_ITEMS;
-        rows = ukl_t2_at(m, UKL_T2_O_ITEMS);
-    } else if (ph < UKL_T2_PH_P8A) {
-        if (ukl_atomic_poll(&m[UKL_T2_REFUSED_AT]) != UKL_T2_NONE)
-            return;
-        stage = ph - UKL_T2_PH_P7;
-        count = UKL_T2_EITEMS;
-        rows = ukl_t2_at(m, UKL_T2_O_EITEMS);
-    } else {
-        if (ukl_atomic_poll(&m[UKL_PH_FAIL]) != 0u || ukl_atomic_poll(&m[UKL_T2_DONE]) != 1u)
-            return;
-        stage = ph - UKL_T2_PH_ZS;
-        count = UKL_T2_NP;
-        rows = ukl_t2_at(m, UKL_T2_O_ZITEMS);
-    }
     UklSortRows b;
     b.keys = (UKL_COHERENT uint64_t*)(arrays + ukl_t2_at(m, UKL_T2_O_SK1));
     b.keys2 = (UKL_COHERENT uint64_t*)(arrays + ukl_t2_at(m, UKL_T2_O_SK2));
@@ -311,7 +225,7 @@ UKL_INLINE void ukl_t2_sort_stage(UklPhPool m, bool refused, UKL_GLOBAL uint32_t
     b.values2 = (UKL_COHERENT uint32_t*)(arrays + ukl_t2_at(m, UKL_T2_O_SV2));
     b.hist = (UKL_COHERENT uint32_t*)(arrays + ukl_t2_at(m, UKL_T2_O_SHIST));
     b.sums = (UKL_COHERENT uint32_t*)(arrays + ukl_t2_at(m, UKL_T2_O_SSUMS));
-    ukl_sort_rows_stage(t, stage, m + count, 16u, (UKL_COHERENT uint32_t*)(arrays + rows), b, l, scratch __UKL_ARGS);
+    ukl_sort_rows_stage(t, ph - UKL_T2_PH_ZS, m + UKL_T2_NP, 16u, (UKL_COHERENT uint32_t*)(arrays + ukl_t2_at(m, UKL_T2_O_ZITEMS)), b, l, scratch __UKL_ARGS);
 }
 #endif
 
@@ -634,9 +548,8 @@ UKL_ONCE void ukl_t2f_ended(UKL_PRIVATE UklPh* r)
 {
     UKL_GLOBAL const uint8_t* t = r->t;
     UklPhPool m = r->m;
-    UklPhPool end = ukl_ph_total(r, UKL_T2_TP5);
     uint32_t n = m[UKL_T2_NODES];
-    ukl_wmid_ended(t, 0u, n, end[7] != 0u ? (uint64_t)end[5] | ((uint64_t)end[6] << 32) : 0u);
+    ukl_wmid_ended(t, 0u, n, m[UKL_T2_LAST_START]);
     if (ukl_w_get32(t, 0u, CLIF_W_AT_BAD) != 0u || ukl_w_get32(t, 0u, CLIF_W_AT_OPEN_LEN) != 0u || ukl_w_is_z(t, 0u)) {
         ukl_t2f_fail(r, 6u);
         return;
@@ -656,7 +569,7 @@ UKL_ONCE void ukl_t2f_ended(UKL_PRIVATE UklPh* r)
 }
 
 
-// P6 and F's items: phase `ph`'s item `c` (a block, or a chunk for P6C and P6W).
+// The rows' and F's items: phase `ph`'s item `c` (a block, or a chunk for Part 2b and Part 2c).
 UKL_INLINE void ukl_t2_finish_item(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c)
 {
     UklPhPool m = r->m;
@@ -667,23 +580,28 @@ UKL_INLINE void ukl_t2_finish_item(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c
             ukl_t2f_fail(r, 9u);
         if (c == 0u && ukl_wmid_made(t, 0u, nb) != 0u)
             ukl_t2f_fail(r, 10u);
-    } else if (ph == UKL_T2_PH_P6C || ph == UKL_T2_PH_P6W) {
+    } else if (ph == UKL_T2_PH_PART2B) {
         uint32_t n = r->n, size = m[UKL_T2_SIZE], a = c * size, b = a + size < n + 1u ? a + size : n + 1u, chunks = ukl_t2_chunks(r);
         UKL_GLOBAL const uint32_t* at = r->arrays + ukl_t2_at(m, UKL_T2_O_AT);
-        uint32_t places = ukl_t2_places(), pl = ukl_t2_place(at, c);
-        if (pl >= places)
+        uint32_t places = ukl_t2_places();
+        if (ukl_t2_place(at, c) >= places)
             return;
         UKL_GLOBAL uint32_t* room = r->f2 + UKL_WMID_FRAME * 5u * (a + c);
-        uint32_t x = ukl_t2_write(r->src, r->starts, n, r->len, t, r->arrays + ukl_t2_at(m, UKL_T2_O_DEPTH), r->arrays + ukl_t2_at(m, UKL_T2_O_CONTAINER), ukl_ph_leaf(r, UKL_T2_TP1, c)[1],
-                                  a, b, pl, r->rets + c * ukl_t2_depth(), r->arrays + ukl_t2_at(m, UKL_T2_O_EITEMS), m[UKL_T2_EITEMS], r->arrays + ukl_t2_at(m, UKL_T2_O_FRAME_OF),
-                                  r->arrays + ukl_t2_at(m, UKL_T2_O_KIDS), r->arrays + ukl_t2_at(m, UKL_T2_O_EVENTS), r->arrays + ukl_t2_at(m, UKL_T2_O_SHAPE_AT) + UKL_T2_W_SHAPE * c,
-                                  ukl_ph_leaf(r, UKL_T2_TP5, c)[4], room, ph == UKL_T2_PH_P6C);
+        uint32_t x = ukl_t2_write(r->src, r->starts, n, r->len, t, c, a, b, ukl_ph_sum(r, UKL_T2_TBR, c), ukl_ph_leaf(r, UKL_T2_TBR, c),
+                                  (UKL_GLOBAL const uint32_t*)ukl_ph_node(r, UKL_T2_TBR, 0u), chunks, r->arrays + ukl_t2_at(m, UKL_T2_O_OPENS),
+                                  r->rets + c * ukl_t2_depth(), (UKL_GLOBAL const uint32_t*)ukl_ph_node(r, UKL_T2_TPART1, 0u), at,
+                                  r->arrays + ukl_t2_at(m, UKL_T2_O_FRAMES), ukl_ph_leaf(r, UKL_T2_TPART1, c), room, r->arrays + ukl_t2_at(m, UKL_T2_O_KEPT));
         // At its end; the file's end only in the last chunk the walk reaches.
         bool fine = x == 0u || (x == 1u && (c + 1u == chunks || ukl_t2_place(at, c + 1u) >= places));
         if (!fine) {
             ukl_atomic_min(&m[UKL_T2_STOPPED], c);
             ukl_t2f_fail(r, 20u + x);
         }
+    } else if (ph == UKL_T2_PH_PART2C) {
+        // Its nodes: from its first to the next chunk's.
+        UKL_GLOBAL const uint32_t* at = r->arrays + ukl_t2_at(m, UKL_T2_O_AT);
+        uint32_t n = m[UKL_T2_NODES], from = ukl_t2_first_node(at, c), to = c + 1u < ukl_t2_chunks(r) ? ukl_t2_first_node(at, c + 1u) : n;
+        ukl_wmid_place(t, 0u, r->arrays + ukl_t2_at(m, UKL_T2_O_KEPT), from < n ? from : n, to < n ? to : n);
     } else if (ph == UKL_T2_PH_END) {
         ukl_wmid_end_block(t, 0u, c);
         if (ukl_t2f_arrive(r, UKL_T2_G_END, nb))
@@ -956,9 +874,7 @@ UKL_INLINE uint32_t ukl_ph_items(UKL_PRIVATE UklPh* r, uint32_t ph)
         return 0u;
     if (ukl_t2_sorting(ph))
         return 0u;
-    if (ph == UKL_T2_PH_P3 || ph == UKL_T2_PH_P3W)
-        return r->m[UKL_T2_ICHUNKS];
-    if (ph >= UKL_T2_PH_P5 && ukl_atomic_poll(&r->m[UKL_T2_REFUSED_AT]) != UKL_T2_NONE)
+    if (ph >= UKL_T2_PH_MAKE && ukl_atomic_poll(&r->m[UKL_T2_REFUSED_AT]) != UKL_T2_NONE)
         return 0u;
     if (ph >= UKL_T2_PH_MAKE && ukl_atomic_poll(&r->m[UKL_PH_FAIL]) != 0u)
         return 0u;
@@ -966,16 +882,12 @@ UKL_INLINE uint32_t ukl_ph_items(UKL_PRIVATE UklPh* r, uint32_t ph)
         return ukl_t2z_items(r, ph);
     if (ph == UKL_T2_PH_MAKE || ph == UKL_T2_PH_END)
         return r->m[UKL_T2_NB];
-    if (ph == UKL_T2_PH_P6C || ph == UKL_T2_PH_P6W)
-        return ukl_t2_chunks(r);
     if (ph == UKL_T2_PH_FIN)
         return ukl_atomic_poll(&r->m[UKL_T2_ENDED]) == 1u ? r->m[UKL_T2_NB] : 0u;
     if (ph == UKL_T2_PH_TAIL)
         return ukl_atomic_poll(&r->m[UKL_T2_ENDED]) == 1u ? 1u : 0u;
     if (ph == UKL_T2_PH_PIECES)
         return ukl_atomic_poll(&r->m[UKL_T2_TAILED]) == 1u ? r->m[UKL_T2_NB] + r->m[UKL_T2_NLINES] : 0u;
-    if (ph >= UKL_T2_PH_P8A)
-        return r->m[UKL_T2_ECHUNKS];
     return ukl_t2_chunks(r);
 }
 
@@ -989,17 +901,6 @@ UKL_INLINE void ukl_ph_item(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c)
     } else if (ph == UKL_T2_PH_BW) {
         ukl_t2_b_write(r->src, r->starts, n, a, b, ukl_ph_sum(r, UKL_T2_TBR, c), ukl_ph_leaf(r, UKL_T2_TBR, c), r->arrays + ukl_t2_at(m, UKL_T2_O_ANTI),
                        r->arrays + ukl_t2_at(m, UKL_T2_O_OPENS));
-    } else if (ph == UKL_T2_PH_P1) {
-        ukl_t2_p1_run(r->src, r->starts, n, a, b, ukl_ph_leaf(r, UKL_T2_TP1, c));
-        ukl_ph_up(r, UKL_T2_TP1, c);
-    } else if (ph == UKL_T2_PH_P1W) {
-        UklPhPool s = ukl_ph_sum(r, UKL_T2_TP1, c);
-        ukl_t2_p1_write(r->src, r->starts, n, a, b, s, r->arrays + ukl_t2_at(m, UKL_T2_O_DEPTH), r->arrays + ukl_t2_at(m, UKL_T2_O_ITEMS), r->arrays + ukl_t2_at(m, UKL_T2_O_HEAD_AT));
-        if (c == 0u) {
-            uint32_t ni = ukl_ph_total(r, UKL_T2_TP1)[2], ic = (ni + size - 1u) / size;
-            m[UKL_T2_ITEMS] = ni;
-            m[UKL_T2_ICHUNKS] = ic;
-        }
     } else if (ph == UKL_T2_PH_PART1 || ph == UKL_T2_PH_PART2A) {
         // Its levels B's: its sum, its own record, B's tree and its opens' kinds.
         UklPhPool bsum = ukl_ph_sum(r, UKL_T2_TBR, c), bown = ukl_ph_leaf(r, UKL_T2_TBR, c);
@@ -1011,81 +912,29 @@ UKL_INLINE void ukl_ph_item(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c)
         if (ph == UKL_T2_PH_PART1) {
             ukl_t2_part1(r->src, r->starts, n, r->len, r->toks, c, a, b, bsum, bown, bnodes, leaves, opens, ret, frames, ukl_ph_leaf(r, UKL_T2_TPART1, c));
             ukl_ph_up(r, UKL_T2_TPART1, c);
-        } else if (ukl_t2_part2a(r->src, r->starts, n, r->len, r->toks, c, a, b, bsum, bown, bnodes, leaves, opens, ret,
-                                 (UKL_GLOBAL const uint32_t*)ukl_ph_node(r, UKL_T2_TPART1, 0u), r->arrays + ukl_t2_at(m, UKL_T2_O_AT), frames)) {
+            return;
+        }
+        if (ukl_t2_part2a(r->src, r->starts, n, r->len, r->toks, c, a, b, bsum, bown, bnodes, leaves, opens, ret,
+                          (UKL_GLOBAL const uint32_t*)ukl_ph_node(r, UKL_T2_TPART1, 0u), r->arrays + ukl_t2_at(m, UKL_T2_O_AT), frames)) {
             ukl_atomic_min(&m[UKL_T2_REFUSED_AT], c);
         }
-    } else if (ph == UKL_T2_PH_P5 || ph == UKL_T2_PH_P5W) {
-        UKL_GLOBAL const uint32_t* depth = r->arrays + ukl_t2_at(m, UKL_T2_O_DEPTH);
-        UKL_GLOBAL const uint32_t* container = r->arrays + ukl_t2_at(m, UKL_T2_O_CONTAINER);
-        UKL_GLOBAL uint8_t* ret = r->rets + c * ukl_t2_depth();
-        uint32_t pl = ukl_t2_place(r->arrays + ukl_t2_at(m, UKL_T2_O_AT), c);
-        uint32_t low = ukl_ph_leaf(r, UKL_T2_TP1, c)[1], places = ukl_t2_places(), s[UKL_T2_W_SHAPE];
-        if (ph == UKL_T2_PH_P5) {
-            UklPhPool leaf = ukl_ph_leaf(r, UKL_T2_TP5, c);
-            if (pl < places) {
-                ukl_t2_walk(r->src, r->starts, n, r->len, r->toks, depth, container, low, a, b, pl, ret, s, false, r->arrays, r->arrays, leaf);
-                for (uint32_t k = 0u; k < UKL_T2_W_SHAPE; k++)
-                    leaf[k] = s[k];
-            } else {
-                ukl_ph_unit(UKL_T2_OP_SHAPE, leaf);
-            }
-            ukl_ph_up(r, UKL_T2_TP5, c);
-        } else {
-            UklPhPool at = ukl_ph_sum(r, UKL_T2_TP5, c);
-            UKL_GLOBAL uint32_t* shape_at = r->arrays + ukl_t2_at(m, UKL_T2_O_SHAPE_AT) + UKL_T2_W_SHAPE * c;
-            for (uint32_t k = 0u; k < UKL_T2_W_SHAPE; k++)
-                shape_at[k] = at[k];
-            if (pl < places)
-                ukl_t2_walk(r->src, r->starts, n, r->len, r->toks, depth, container, low, a, b, pl, ret, s, true, r->arrays + ukl_t2_at(m, UKL_T2_O_EVENTS),
-                            r->arrays + ukl_t2_at(m, UKL_T2_O_EITEMS), at);
-            if (c == 0u) {
-                UklPhPool total = ukl_ph_total(r, UKL_T2_TP5);
-                m[UKL_T2_NODES] = total[0];
-                m[UKL_T2_EVENTS] = total[1];
-                m[UKL_T2_EITEMS] = total[2];
-                uint32_t ec = (total[2] + size - 1u) / size;
-                m[UKL_T2_ECHUNKS] = ec;
-                // The tape's blocks.
-                uint32_t nb = ukl_t2f_nodes_blocks(total[0]);
-                m[UKL_T2_NB] = nb;
-                // 16z's pieces, four a block.
-                uint32_t zc = (4u * nb + size - 1u) / size;
-                m[UKL_T2_NP] = 4u * nb;
-                m[UKL_T2_ZCHUNKS] = zc;
-                if (nb > m[UKL_T2_MOST])
-                    ukl_t2f_fail(r, 8u);
-            }
-        }
-    } else if (ph == UKL_T2_PH_P3 || ph == UKL_T2_PH_P3W) {
-        // Over the items in level order (the sort's last digit's, in `items`).
-        uint32_t ni = m[UKL_T2_ITEMS], ia = c * size, ib = ia + size < ni ? ia + size : ni;
-        UKL_GLOBAL uint32_t* items = r->arrays + ukl_t2_at(m, UKL_T2_O_ITEMS);
-        if (ph == UKL_T2_PH_P3) {
-            ukl_t2_p3_run(items, ia, ib, ukl_ph_leaf(r, UKL_T2_TP3, c));
-            ukl_ph_up(r, UKL_T2_TP3, c);
-        } else {
-            ukl_t2_p3_write(items, ia, ib, ukl_ph_sum(r, UKL_T2_TP3, c), r->arrays + ukl_t2_at(m, UKL_T2_O_CONTAINER), r->arrays + ukl_t2_at(m, UKL_T2_O_HEAD_AT));
+        if (c == 0u) {
+            // The file's nodes and its last node's start (Part 1's root), the tape's blocks, 16z's pieces (four a
+            // block) and their chunks.
+            uint32_t nodes = 0u, last_start = 0u;
+            ukl_t2_file(ukl_ph_total(r, UKL_T2_TPART1), &nodes, &last_start);
+            m[UKL_T2_NODES] = nodes;
+            m[UKL_T2_LAST_START] = last_start;
+            uint32_t nb = ukl_t2f_nodes_blocks(nodes);
+            m[UKL_T2_NB] = nb;
+            m[UKL_T2_NP] = 4u * nb;
+            m[UKL_T2_ZCHUNKS] = (4u * nb + size - 1u) / size;
+            if (nb > m[UKL_T2_MOST])
+                ukl_t2f_fail(r, 8u);
         }
     } else if (ph >= UKL_T2_PH_ZP1) {
         ukl_t2z_item(r, ph, c);
     } else if (ph >= UKL_T2_PH_MAKE) {
         ukl_t2_finish_item(r, ph, c);
-    } else if (ph >= UKL_T2_PH_P8A) {
-        // Over the events' items in frame order (P7's last digit's, in `eitems`).
-        uint32_t ni = m[UKL_T2_EITEMS], ia = c * size, ib = ia + size < ni ? ia + size : ni;
-        UKL_GLOBAL uint32_t* items = r->arrays + ukl_t2_at(m, UKL_T2_O_EITEMS);
-        UKL_GLOBAL uint32_t* events = r->arrays + ukl_t2_at(m, UKL_T2_O_EVENTS);
-        if (ph == UKL_T2_PH_P8A) {
-            ukl_t2_p3_run(items, ia, ib, ukl_ph_leaf(r, UKL_T2_TP8A, c));
-            ukl_ph_up(r, UKL_T2_TP8A, c);
-        } else if (ph == UKL_T2_PH_P8AW) {
-            ukl_t2_p8a_write(items, ia, ib, ukl_ph_sum(r, UKL_T2_TP8A, c), r->arrays + ukl_t2_at(m, UKL_T2_O_FRAME_OF));
-        } else if (ph == UKL_T2_PH_P8B) {
-            ukl_t2_p8b_run(items, events, ia, ib, ukl_ph_leaf(r, UKL_T2_TP8B, c));
-            ukl_ph_up(r, UKL_T2_TP8B, c);
-        } else {
-            ukl_t2_p8b_write(items, events, ia, ib, ukl_ph_sum(r, UKL_T2_TP8B, c), r->arrays + ukl_t2_at(m, UKL_T2_O_KIDS));
-        }
     }
 }

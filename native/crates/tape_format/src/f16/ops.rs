@@ -401,7 +401,8 @@ impl Writer {
     }
 
     /// Every block of a tape of `n` nodes made (`reserve_run` first), for cursors from the middle
-    /// (`writer16::Cursor::resume`, decision 0726), each writing a chunk of its nodes; then `end_middle`, then `finish`.
+    /// (`writer16::Cursor::resume`, decision 0726), each writing a chunk of its nodes; then `place_kept`, `end_middle`
+    /// and `finish`.
     pub fn make_blocks(&mut self, n: usize) -> Result<(), String> {
         let desc = self.desc();
         // SAFETY: the parts' room is `reserve_run`'s; the state is the writer's own.
@@ -409,6 +410,18 @@ impl Writer {
             0 => Ok(()),
             c => Err(format!("the blocks from the middle: failure {c}")),
         }
+    }
+
+    /// Part 2c (decision 0726): nodes `from..to`'s kept side-list entries (`kept`, the cursors' from the middle) each
+    /// at its rank among its list's rows.
+    ///
+    /// # Safety
+    /// The cursors from the middle kept their entries in `kept` (`Cursor::resume`), every chunk written; no other call
+    /// places these nodes'.
+    pub unsafe fn place_kept(&mut self, kept: *const u64, from: usize, to: usize) {
+        let desc = self.desc();
+        // SAFETY: the caller's.
+        unsafe { ops::w_mid_place(desc, kept, from as u32, to as u32) };
     }
 
     /// The tape's `n` nodes written by cursors from the middle, the last one starting at `prev_start`: the state's.

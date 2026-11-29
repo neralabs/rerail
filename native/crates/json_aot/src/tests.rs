@@ -390,11 +390,69 @@ fn tier2_by_phases_is_the_serial_tape() {
     eprintln!("{tapes} tapes by phases, each the serial tape byte for byte; {refused} refusals, each at the serial byte; {places} chunks' places, each the serial walk's");
 }
 
+/// The serial walk with the writer's frames: each node's frame while it is open (its node, its children so far, its
+/// last child, its start), as the writer's cursor keeps them; the nodes and the last node's start.
+#[derive(Default)]
+struct Mirror {
+    n: u32,
+    last_start: Option<u64>,
+    frames: Vec<crate::middle::Frame>,
+}
+
+impl Mirror {
+    /// A node of the innermost frame: its child.
+    fn child(&mut self) {
+        let n = self.n;
+        if let Some(f) = self.frames.last_mut() {
+            f.kids += 1;
+            f.last = n;
+        }
+    }
+}
+
+impl crate::middle::Out for Mirror {
+    unsafe fn open(&mut self, _: u32, start: u64) {
+        self.child();
+        self.frames.push(crate::middle::Frame { node: self.n, kids: 0, last: crate::middle::NONE, start });
+        self.n += 1;
+        self.last_start = Some(start);
+    }
+    unsafe fn leaf(&mut self, _: u32, start: u64, _: u64) {
+        self.child();
+        self.n += 1;
+        self.last_start = Some(start);
+    }
+    unsafe fn leaf_in(&mut self, _: u32, _: u32, _: u64, cs: u64, _: u64, _: u64) {
+        self.child();
+        self.n += 2;
+        self.last_start = Some(cs);
+    }
+    unsafe fn close(&mut self, _: u64) {
+        self.frames.pop();
+    }
+}
+
+/// The serial walk's state at each record, up to its end or refusal: its place, the last token's end, the nodes, the
+/// last node's start and the writer's frames open there.
+fn serial_states(buf: &[u8], lx: &crate::tier1::Lexed) -> Vec<(u8, usize, u32, Option<u64>, Vec<crate::middle::Frame>)> {
+    let mut ret = [0u8; crate::middle::STEP_DEPTH];
+    let mut en = crate::middle::Entry::default();
+    let mut d = Mirror::default();
+    let mut out = Vec::new();
+    loop {
+        out.push((en.st, en.e, d.n, d.last_start, d.frames.clone()));
+        // SAFETY: the walk holds its levels from the root.
+        match unsafe { crate::middle::run_step(buf, lx, &mut d, en, &mut ret, 0, en.i + 1) } {
+            crate::middle::Stop::At(x) => en = x,
+            _ => return out,
+        }
+    }
+}
+
 /// Part 1 and Part 2a (decision 0726's four functions, version 4, step 2): at chunks of 1, 2, 3 and 16 records, in
-/// order and at random, each chunk's sum on Part 1's tree (its first node, its frame depth, its last node's start,
-/// its last token's end) and its frames by the frame walk on Part 2a's pushes (`f_find`) are those P5's shapes and
-/// P8's frames give it (`Phases::at`, which `tier2_by_phases_is_the_serial_tape` holds to the serial tape), and the
-/// refusals are theirs.
+/// order and at random, each live chunk's sum on Part 1's tree (its place, its first node, its frame depth, its last
+/// node's start, its last token's end) and its frames by the frame walk on Part 2a's pushes (`f_find`) are the serial
+/// walk's at its first record, and a chunk is refused only where the serial walk stops in it or before.
 #[test]
 fn part1_gives_each_chunk_its_state() {
     use crate::middle::phases::{LANE_W, L_E, L_NET, L_NODES, L_START};
@@ -407,32 +465,31 @@ fn part1_gives_each_chunk_its_state() {
             continue;
         }
         let types = crate::lex_typed(&buf, f.len(), 16).types;
-        let serial = serial_places(&buf, &lx);
+        let serial = serial_states(&buf, &lx);
         for size in [1, 2, 3, 16] {
             for seed in [0u64, 1] {
                 let random = shuffled((k * 13 + size) as u64 * 5 + seed);
                 let order: crate::middle::Order<'_> = if seed == 0 { &crate::middle::in_order } else { &random };
                 let toks = crate::middle::tokens(&buf, &lx, &types, order);
                 let ph = crate::middle::Phases::run(&buf, &lx, &toks, size, order);
-                let n = (lx.count + 1).div_ceil(size);
-                // The serial walk's refusal: in the chunk of the record it stops at, if it stops before the end.
                 if let Some(c) = ph.refused {
                     assert!(c * size < serial.len(), "file {k}, chunks of {size}: chunk {c} refused past the serial walk's end");
                     refusals += 1;
                     continue;
                 }
-                for c in 0..n {
+                for c in 0..ph.chunks() {
                     if ph.place(c) >= crate::middle::STEP_PLACES {
                         continue;
                     }
-                    let at = &ph.at[LANE_W * c..LANE_W * (c + 1)];
-                    let s = ph.shape_at[c];
                     let what = |w: &str| format!("file {k}, chunks of {size}, order {seed}: chunk {c}'s {w}");
-                    assert_eq!(at[L_NODES], s.nodes, "{}", what("first node"));
-                    assert_eq!(i64::from(at[L_NET]) - (1i64 << 30), s.net, "{}", what("frame depth"));
-                    assert_eq!((at[L_START] != u32::MAX).then_some(u64::from(at[L_START])), s.last_start, "{}", what("last node's start"));
-                    assert_eq!((at[L_E] != u32::MAX).then_some(at[L_E] as usize), s.e, "{}", what("last token's end"));
-                    let want = ph.at(&buf, &lx, c).frames;
+                    let (st, e, n, last_start, open) = serial.get(c * size).unwrap_or_else(|| panic!("{}", what("record past the serial walk's end")));
+                    let at = &ph.at[LANE_W * c..LANE_W * (c + 1)];
+                    assert_eq!(ph.place(c), usize::from(*st), "{}", what("place"));
+                    assert_eq!(at[L_NODES], *n, "{}", what("first node"));
+                    assert_eq!((at[L_NET] - (1 << 30)) as usize, open.len(), "{}", what("frame depth"));
+                    assert_eq!((at[L_START] != u32::MAX).then_some(u64::from(at[L_START])), *last_start, "{}", what("last node's start"));
+                    assert_eq!(if at[L_E] != u32::MAX { at[L_E] as usize } else { 0 }, *e, "{}", what("last token's end"));
+                    let want: Vec<_> = ph.frame_levels(c).map(|l| open[l as usize - 1]).collect();
                     assert_eq!(ph.frames_at(c), want, "{}", what("frames"));
                     frames += want.len();
                     chunks += 1;
@@ -440,7 +497,7 @@ fn part1_gives_each_chunk_its_state() {
             }
         }
     }
-    eprintln!("{} files, chunks of 1, 2, 3 and 16 records, in order and at random: {chunks} chunks' first node, frame depth, last start, last token's end and {frames} frames by Part 1 and Part 2a those of P5 and P8; {refusals} refusals", all.len());
+    eprintln!("{} files, chunks of 1, 2, 3 and 16 records, in order and at random: {chunks} chunks' place, first node, frame depth, last start, last token's end and {frames} frames by Part 1 and Part 2a the serial walk's; {refusals} refusals", all.len());
 }
 
 /// The device program's trees and arrays (`<ukl/t2_phases.h>`'s `UKL_T2_T*` and `UKL_T2_O_*`) are the layout's
@@ -452,15 +509,14 @@ fn the_device_programs_numbers_are_the_layouts() {
     let defined = |name: &str| -> Option<u32> {
         header.lines().find_map(|l| l.strip_prefix(&format!("#define {name} "))).map(|v| v.trim().trim_end_matches('u').parse().expect("a number"))
     };
-    let trees = [("P1", T_P1), ("P3", T_P3), ("PART1", T_PART1), ("P5", T_P5), ("P8A", T_P8A), ("P8B", T_P8B), ("B", T_B), ("ZH", T_ZH), ("Z3", T_Z3), ("BR", T_BR)];
+    let trees = [("PART1", T_PART1), ("B", T_B), ("ZH", T_ZH), ("Z3", T_Z3), ("BR", T_BR)];
     assert_eq!(trees.len() as u32, LAY_NT);
     for (n, t) in trees {
         assert_eq!(defined(&format!("UKL_T2_T{n}")), Some(t), "tree {n}");
     }
     let arrays = [
-        ("DEPTH", O_DEPTH), ("ITEMS", O_ITEMS), ("CONTAINER", O_CONTAINER), ("HEAD_AT", O_HEAD_AT), ("AT", O_AT), ("SHAPE_AT", O_SHAPE_AT), ("EVENTS", O_EVENTS), ("EITEMS", O_EITEMS),
-        ("FRAME_OF", O_FRAME_OF), ("KIDS", O_KIDS), ("ZR", O_ZR), ("ZL", O_ZL), ("ZITEMS", O_ZITEMS), ("SK1", O_SK1), ("SK2", O_SK2), ("SV1", O_SV1), ("SV2", O_SV2),
-        ("SHIST", O_SHIST), ("SSUMS", O_SSUMS), ("ZREP", O_ZREP), ("ZSTORED", O_ZSTORED), ("ZSTART", O_ZSTART), ("ZKIND", O_ZKIND), ("ANTI", O_ANTI), ("OPENS", O_OPENS), ("FRAMES", O_FRAMES),
+        ("AT", O_AT), ("ANTI", O_ANTI), ("OPENS", O_OPENS), ("FRAMES", O_FRAMES), ("KEPT", O_KEPT), ("ZR", O_ZR), ("ZL", O_ZL), ("ZITEMS", O_ZITEMS), ("SK1", O_SK1),
+        ("SK2", O_SK2), ("SV1", O_SV1), ("SV2", O_SV2), ("SHIST", O_SHIST), ("SSUMS", O_SSUMS), ("ZREP", O_ZREP), ("ZSTORED", O_ZSTORED), ("ZSTART", O_ZSTART), ("ZKIND", O_ZKIND),
     ];
     assert_eq!(arrays.len() as u32, LAY_NA);
     for (n, x) in arrays {
@@ -471,14 +527,17 @@ fn the_device_programs_numbers_are_the_layouts() {
         let at = |k: u32| t2_layout(size, recs, most, k);
         assert!((LAY_TREES..LAY_ROOM).all(|k| at(k) < at(k + 1)), "the trees in order");
         assert!((LAY_ARRAYS..LAY_AROOM).all(|k| at(k) <= at(k + 1)), "the arrays in order");
-        assert_eq!(at(LAY_ARRAYS + O_SK1) % 2, 0, "the sorts' keys at even words");
+        assert_eq!(at(LAY_ARRAYS + O_SK1) % 2, 0, "the sort's keys at even words");
+        assert_eq!(at(LAY_ARRAYS + O_KEPT) % 2, 0, "the kept entries at even words");
     }
+    // A block's kept entries: a u64 a row of each side list (the writer's `kept_at`).
+    assert_eq!(KEPT_WORDS as usize, 2 * rerail_tape_format::writer16::KEPT_LISTS * rerail_tape_format::writer16::Z as usize);
 }
 
 /// Every phase's merge is associative, on random triples (and its unit an identity).
 #[test]
 fn tier2_phase_merges_are_associative() {
-    use crate::middle::phases::{Depth, Kids, LANE_W, L_END, L_E, L_FO, L_LAST, L_LOW, L_N, L_NET, L_NODES, L_START, Last, Shape, lane_cat, lane_unit, part1_merge, part1_unit, STEP_ENDS, STEP_REFUSED};
+    use crate::middle::phases::{LANE_W, L_END, L_E, L_FO, L_LAST, L_LOW, L_N, L_NET, L_NODES, L_START, lane_cat, lane_unit, last_merge, last_unit, part1_merge, part1_unit, STEP_ENDS, STEP_REFUSED};
     use crate::middle::STEP_PLACES;
     const D0: u32 = 1 << 30;
     let mut x = 0x9e37_79b9_7f4a_7c15u64;
@@ -489,23 +548,19 @@ fn tier2_phase_merges_are_associative() {
         x % m
     };
     for _ in 0..10_000 {
-        let d: Vec<Depth> = (0..3).map(|_| {
-            let dd = next(7) as i64 - 3;
-            Depth { d: dd, m: dd.min(0) - next(3) as i64, items: next(9) as u32 }
-        }).collect();
-        assert_eq!(Depth::merge(&Depth::merge(&d[0], &d[1]), &d[2]), Depth::merge(&d[0], &Depth::merge(&d[1], &d[2])));
-        let l: Vec<Last> = (0..3).map(|_| Last { reset: next(3) == 0, v: if next(2) == 0 { u32::MAX } else { next(100) as u32 } }).collect();
-        assert_eq!(Last::merge(&Last::merge(&l[0], &l[1]), &l[2]), Last::merge(&l[0], &Last::merge(&l[1], &l[2])));
-        assert_eq!(Last::merge(&Last::UNIT, &l[0]), l[0]);
-        let kd: Vec<Kids> = (0..3).map(|_| Kids { reset: next(3) == 0, count: next(5) as u32, last: if next(2) == 0 { u32::MAX } else { next(100) as u32 } }).collect();
-        assert_eq!(Kids::merge(&Kids::merge(&kd[0], &kd[1]), &kd[2]), Kids::merge(&kd[0], &Kids::merge(&kd[1], &kd[2])));
-        let s: Vec<Shape> = (0..3)
-            .map(|_| {
-                let net = next(7) as i64 - 3;
-                Shape { nodes: next(9) as u32, events: next(9) as u32, items: next(9) as u32, net, low: net.min(0) - next(3) as i64, last_start: (next(2) == 0).then(|| next(100)), e: (next(2) == 0).then(|| next(100) as usize) }
-            })
-            .collect();
-        assert_eq!(Shape::merge(&Shape::merge(&s[0], &s[1]), &s[2]), Shape::merge(&s[0], &Shape::merge(&s[1], &s[2])));
+        // 16z's segmented last-value (its heads' scan): a reset and a value, `NONE` none.
+        let l: Vec<[u32; 2]> = (0..3).map(|_| [u32::from(next(3) == 0), if next(2) == 0 { u32::MAX } else { next(100) as u32 }]).collect();
+        let last = |a: &[u32; 2], b: &[u32; 2]| {
+            let mut o = [0u32; 2];
+            // SAFETY: two words each.
+            unsafe { last_merge(a, b, o.as_mut_ptr()) };
+            o
+        };
+        let mut lu = [0u32; 2];
+        // SAFETY: two words.
+        unsafe { last_unit(lu.as_mut_ptr()) };
+        assert_eq!(last(&last(&l[0], &l[1]), &l[2]), last(&l[0], &last(&l[1], &l[2])));
+        assert_eq!(last(&lu, &l[0]), l[0]);
         // Part 1's lanes and its record of a lane a place: each lane's end refused, past the file's end or a place.
         let mut lane = || {
             let mut l = [0u32; LANE_W];

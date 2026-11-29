@@ -1508,7 +1508,7 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
     };
     let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
     let _ = writeln!(out, "UKL_INLINE {cret} {name}({plist})\n{{");
-    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ev") || out_c.ends_with("Ln"), out: out_c.to_string() };
+    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ln"), out: out_c.to_string() };
     body(&mut fx, item(lines, at)?, kind, out).map_err(|e| format!("`{f}`: {e}"))?;
     // Past the walk's loop, which every way out of returns from.
     if kind == "stop" {
@@ -1623,64 +1623,8 @@ UKL_INLINE void {p}Tok_leaf_in(UKL_PRIVATE {p}Tok* d, uint32_t number, uint32_t 
 }}
 UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
 
-// The phases' walk's `Out` (`Walk`, P5): each writer event folded into the chunk's shape `s` (`SHAPE_W` words,
-// as `shape_merge` takes them: nodes, events, items, the frames' change and lowest, biased; the last node's start and
-// whether), and where `write` (P5b) each event (8 words: what, frame depth, node, nodes, start, last) written at its
-// number, with its items (level, event, head), from the chunk's sum `at`. It reads the token pass's answers.
+// The bias of a depth held in a u32 (`D0`).
 #define {p}D0 1073741824u
-typedef struct {p}Ev {{
-    UKL_GLOBAL const uint32_t* toks;
-    uint32_t ntoks;
-    UKL_PRIVATE uint32_t* s;
-    UKL_GLOBAL uint32_t* ev;
-    UKL_GLOBAL uint32_t* items;
-    UKL_COHERENT const uint32_t* at;
-    bool write;
-}} {p}Ev;
-UKL_INLINE void {p}Ev_event(UKL_PRIVATE {p}Ev* d, uint32_t what, uint32_t nodes, uint64_t start, uint64_t last)
-{{
-    UKL_PRIVATE uint32_t* s = d->s;
-    if (d->write) {{
-        uint32_t g = d->at[1] + s[1], f = d->at[3] + s[3] - 2u * {p}D0, k = d->at[2] + s[2];
-        UKL_GLOBAL uint32_t* e = d->ev + 8u * g;
-        e[0] = what;
-        e[1] = f;
-        e[2] = d->at[0] + s[0];
-        e[3] = nodes;
-        e[4] = (uint32_t)start;
-        e[5] = (uint32_t)(start >> 32);
-        e[6] = (uint32_t)last;
-        e[7] = (uint32_t)(last >> 32);
-        if (what != 3u) {{
-            d->items[3u * k] = f;
-            d->items[3u * k + 1u] = g;
-            d->items[3u * k + 2u] = 0u;
-        }}
-        if (what == 1u) {{
-            d->items[3u * k + 3u] = f + 1u;
-            d->items[3u * k + 4u] = g;
-            d->items[3u * k + 5u] = 1u;
-        }}
-    }}
-    s[1] += 1u;
-    if (what == 3u) {{
-        s[3] -= 1u;
-        if (s[3] < s[4])
-            s[4] = s[3];
-        return;
-    }}
-    s[0] += nodes;
-    s[2] += what == 1u ? 2u : 1u;
-    if (what == 1u)
-        s[3] += 1u;
-    s[5] = (uint32_t)last;
-    s[6] = (uint32_t)(last >> 32);
-    s[7] = 1u;
-}}
-UKL_INLINE void {p}Ev_open(UKL_PRIVATE {p}Ev* d, uint32_t number, uint64_t start) {{ {p}Ev_event(d, 1u, 1u, start, start); }}
-UKL_INLINE void {p}Ev_leaf(UKL_PRIVATE {p}Ev* d, uint32_t number, uint64_t start, uint64_t end) {{ {p}Ev_event(d, 2u, 1u, start, start); }}
-UKL_INLINE void {p}Ev_leaf_in(UKL_PRIVATE {p}Ev* d, uint32_t number, uint32_t child, uint64_t start, uint64_t cs, uint64_t ce, uint64_t end) {{ {p}Ev_event(d, 2u, 2u, start, cs); }}
-UKL_INLINE void {p}Ev_close(UKL_PRIVATE {p}Ev* d, uint64_t end) {{ {p}Ev_event(d, 3u, 0u, 0ull, 0ull); }}
 // Part 1's and Part 2a's walk's `Out` (`Lanes`): each writer event folded into the lane `s` (`lane_event`), and where
 // `push` (Part 2a) its frames pushed first (`frame_push`, its words `w`: the chunk's lowest frame depth and pushes,
 // its sum's nodes and pushes; the pushes at `frames`). It reads the token pass's answers.
@@ -1707,9 +1651,7 @@ UKL_INLINE void {p}Ln_close(UKL_PRIVATE {p}Ln* d, uint64_t end) {{ {p}Ln_event(d
 "#
     );
     // The token pass's answer for each walk that reads it (`known`, then `skip`).
-    for o in ["Ev", "Ln"] {
-        known_of(&mut out, p, o);
-    }
+    known_of(&mut out, p, "Ln");
     let _ = write!(
         out,
         r#"
@@ -1783,14 +1725,6 @@ UKL_INLINE {p}Stop {p}stop_err(uint32_t x) {{ return {p}stop_of(3u, 0u, 0u, 0u, 
     }
     for f in walk.iter().chain(&["run_step"]) {
         print_fn(&lines, f, &format!("{p}{f}_Mid"), "UklWMid", p, &mid, &returns, &mut out)?;
-    }
-    // The phases' walk (P5): the walk helpers and the walk from a place, on the phases' events.
-    let mut evn = names.clone();
-    for f in walk.iter().chain(&["run_step"]) {
-        evn.insert((*f).into(), format!("{p}{f}_Ev"));
-    }
-    for f in walk.iter().chain(&["run_step"]) {
-        print_fn(&lines, f, &format!("{p}{f}_Ev"), &format!("{p}Ev"), p, &evn, &returns, &mut out)?;
     }
     // Part 1's and Part 2a's walk: the walk helpers and the walk from a place, on the lanes.
     let mut lnn = names.clone();
@@ -1901,17 +1835,17 @@ DEFINE_KERNEL2(tier2, {p}tokens,
     ph.insert("NONE".into(), format!("{p}NONE"));
     ph.insert("D0".into(), format!("{p}D0"));
     ph.insert("step_cont_t".into(), format!("{p}step_cont_t"));
-    for c in ["STEP_PLACES", "STEP_DEPTH", "STEP_REFUSED", "STEP_ENDS", "SHAPE_W", "ROOT", "FRAME_W"] {
+    for c in ["STEP_PLACES", "STEP_DEPTH", "STEP_REFUSED", "STEP_ENDS", "ROOT", "FRAME_W"] {
         ph.insert(c.into(), format!("{p}{c}"));
     }
     for f in PHASE_FNS {
         ph.insert((*f).into(), format!("{p}{f}"));
     }
     // The phases' named words: the layout's (`LAY_*`), its trees and arrays (`T_*`, `O_*`), B's record's and Part 1's
-    // lanes' (`B_W`, `L_*`, `LANE_W`), each a number.
+    // lanes' (`B_W`, `L_*`, `LANE_W`), a block's kept entries' (`KEPT_WORDS`), each a number.
     for l in lines.iter() {
         let Some((n, v)) = l.strip_prefix("pub const ").and_then(|r| r.strip_suffix(';')).and_then(|r| r.split_once(": ")).and_then(|(n, r)| r.split_once(" = ").map(|(_, v)| (n, v))) else { continue };
-        if ["LAY_", "T_", "O_", "L_"].iter().any(|x| n.starts_with(x)) || ["B_W", "LANE_W"].contains(&n) {
+        if ["LAY_", "T_", "O_", "L_"].iter().any(|x| n.starts_with(x)) || ["B_W", "LANE_W", "KEPT_WORDS"].contains(&n) {
             if !v.chars().all(|ch| ch.is_ascii_digit()) {
                 return Err(format!("as UKL: `{n}` is not a number"));
             }
@@ -1923,7 +1857,7 @@ DEFINE_KERNEL2(tier2, {p}tokens,
         .iter()
         .find_map(|l| l.strip_prefix("pub const STEP_PLACES: usize = ").and_then(|r| r.strip_suffix(';')))
         .ok_or("as UKL: no STEP_PLACES")?;
-    let _ = writeln!(out, "#define {p}STEP_PLACES {places}u\n#define {p}STEP_DEPTH {p}DEPTH\n#define {p}STEP_REFUSED 255u\n#define {p}STEP_ENDS 254u\n#define {p}SHAPE_W 10u\n#define {p}FRAME_W UKL_WMID_FRAME");
+    let _ = writeln!(out, "#define {p}STEP_PLACES {places}u\n#define {p}STEP_DEPTH {p}DEPTH\n#define {p}STEP_REFUSED 255u\n#define {p}STEP_ENDS 254u\n#define {p}FRAME_W UKL_WMID_FRAME");
     for f in PHASE_FNS {
         print_fn(&lines, f, &format!("{p}{f}"), "", p, &ph, &returns, &mut out)?;
     }
@@ -1932,126 +1866,79 @@ DEFINE_KERNEL2(tier2, {p}tokens,
         out,
         r#"UKL_INLINE void ukl_ph_merge(uint32_t op, UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out)
 {{
-    if (op == UKL_T2_OP_P1)
-        {p}p1_merge(a, b, out);
-    else if (op == UKL_T2_OP_LAST)
+    if (op == UKL_T2_OP_LAST)
         {p}last_merge(a, b, out);
     else if (op == UKL_T2_OP_PART1)
         {p}part1_merge(a, b, out);
-    else if (op == UKL_T2_OP_SHAPE)
-        {p}shape_merge(a, b, out);
-    else if (op == UKL_T2_OP_KIDS)
-        {p}kids_merge(a, b, out);
     else if (op == UKL_T2_OP_B)
         {p}b_merge(a, b, out);
 }}
 UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_COHERENT uint32_t* out)
 {{
-    if (op == UKL_T2_OP_P1)
-        {p}p1_unit(out);
-    else if (op == UKL_T2_OP_LAST)
+    if (op == UKL_T2_OP_LAST)
         {p}last_unit(out);
     else if (op == UKL_T2_OP_PART1)
         {p}part1_unit(out);
-    else if (op == UKL_T2_OP_SHAPE)
-        {p}shape_unit(out);
-    else if (op == UKL_T2_OP_KIDS)
-        {p}kids_unit(out);
     else if (op == UKL_T2_OP_B)
         {p}b_unit(out);
 }}
 UKL_INLINE void ukl_t2_b_run(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out) {{ {p}b_run(src, starts, n, a, b, out); }}
 UKL_INLINE void ukl_t2_b_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_COHERENT const uint32_t* own, UKL_GLOBAL uint32_t* anti, UKL_GLOBAL uint32_t* opens) {{ {p}b_write(src, starts, n, a, b, sum, own, anti, opens); }}
-UKL_INLINE void ukl_t2_p1_run(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out) {{ {p}p1_run(src, starts, n, a, b, out); }}
-UKL_INLINE void ukl_t2_p3_run(UKL_GLOBAL const uint32_t* items, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out) {{ {p}p3_run(items, a, b, out); }}
-UKL_INLINE void ukl_t2_p3_write(UKL_GLOBAL const uint32_t* items, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_GLOBAL uint32_t* container, UKL_GLOBAL uint32_t* head_at) {{ {p}p3_write(items, a, b, sum, container, head_at); }}
-UKL_INLINE void ukl_t2_p8a_write(UKL_GLOBAL const uint32_t* items, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_GLOBAL uint32_t* frame_of) {{ {p}p8a_write(items, a, b, sum, frame_of); }}
-UKL_INLINE void ukl_t2_p8b_run(UKL_GLOBAL const uint32_t* items, UKL_GLOBAL const uint32_t* events, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out) {{ {p}p8b_run(items, events, a, b, out); }}
-UKL_INLINE void ukl_t2_p8b_write(UKL_GLOBAL const uint32_t* items, UKL_GLOBAL const uint32_t* events, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_GLOBAL uint32_t* kids) {{ {p}p8b_write(items, events, a, b, sum, kids); }}
-// P6 (`write_step`): chunk `a..b` from its state on the cursor from the middle, on the writer's region `t`: counting
-// its side lists' entries (`count`), or writing them. Its frames (`chunk_frames`, from its sum `at` and its own
-// shape's lowest frame depth `slow`) into its room, its levels (`known_rets`) in its row `ret`. Its stop: 0 at its
-// end, 1 the file's end, 2 deeper than the walk goes, else 2 and its stop's kind.
+// Part 2b (`write_step`): chunk `c` (records `a..b`) from its state on the cursor from the middle, on the writer's
+// region `t`, its side-list entries marked and kept in `kept` (`<ukl/writer_mid.h>`). Its state: its place and its
+// sum `at` (Part 1's, `LANE_W` words), its levels B's (`b_depth`, `b_rets`, from its sum `bsum`, its own record `bown`,
+// B's tree `bnodes` of `leaves` leaves and its opens) in its row `ret`, its frames by the frame walk on Part 1's tree
+// `nodes` (`f_find`, from the lowest frame depth of its own lanes `own` at its place) into its room. Its stop: 0 at its
+// end, 1 the file's end, 2 deeper than the walk goes, 7 past its frames' room, 8 a frame not found, else 2 and its
+// stop's kind.
 UKL_INLINE uint32_t ukl_t2_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t len, UKL_GLOBAL const uint8_t* t,
-                                 UKL_GLOBAL const uint32_t* depth, UKL_GLOBAL const uint32_t* container, uint32_t low, uint32_t a, uint32_t b, uint32_t pl,
-                                 UKL_GLOBAL uint8_t* ret, UKL_GLOBAL const uint32_t* eitems, uint32_t ne, UKL_GLOBAL const uint32_t* frame_of,
-                                 UKL_GLOBAL const uint32_t* kids, UKL_GLOBAL const uint32_t* events, UKL_GLOBAL const uint32_t* at, uint32_t slow,
-                                 UKL_GLOBAL uint32_t* room, bool count)
+                                 uint32_t c, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* bsum, UKL_COHERENT const uint32_t* bown,
+                                 UKL_GLOBAL const uint32_t* bnodes, uint32_t leaves, UKL_GLOBAL const uint32_t* opens, UKL_GLOBAL uint8_t* ret,
+                                 UKL_GLOBAL const uint32_t* nodes, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL const uint32_t* frames,
+                                 UKL_COHERENT const uint32_t* own, UKL_GLOBAL uint32_t* room, UKL_GLOBAL uint32_t* kept)
 {{
-    uint32_t wd = {p}walk_depth_at(src, starts, n, depth, a);
+    uint32_t wd = {p}b_depth(src, starts, n, a, bsum);
     if (wd > {p}STEP_DEPTH)
         return 2u;
-    {p}known_rets(src, starts, n, depth, container, low, a, ret);
-    uint32_t nf = {p}chunk_frames(eitems, ne, frame_of, kids, events, at, slow, room);
+    uint32_t rlow = {p}b_rets(src, starts, n, a, bsum, bown, bnodes, leaves, c, opens, wd, ret);
+    UKL_GLOBAL const uint32_t* s = at + {p}LANE_W * c;
+    // Its frames: from its lowest frame depth's level to its start's (`Phases::frame_levels`), outermost first.
+    uint32_t low = own[{p}LANE_W * s[{p}L_END] + {p}L_LOW];
+    uint32_t fd = s[{p}L_NET] - {p}D0, up = {p}D0 + 1u - low, need = up < fd ? up : fd;
     // Its room: the frames open at its entry, and as many as its records open (`5 * (span + 1)` frames).
-    if (nf + 3u * (b - a) + 4u > 5u * (b - a + 1u))
+    if (need + 3u * (b - a) + 4u > 5u * (b - a + 1u))
         return 7u;
+    for (uint32_t k = 0u; k < need; k++)
+        if ({p}f_find(nodes, leaves, at, frames, c, fd - need + 1u + k, room + {p}FRAME_W * k) != 0u)
+            return 8u;
     {p}Lx lx;
     lx.starts = starts;
     lx.count = n;
     lx.len = len;
     {p}Entry en;
     en.i = a;
-    en.e = at[9] != 0u ? at[8] : 0u;
+    en.e = s[{p}L_E] != {p}NONE ? s[{p}L_E] : 0u;
     en.depth = wd;
-    en.st = pl;
-    uint64_t prev = at[7] != 0u ? (uint64_t)at[5] | ((uint64_t)at[6] << 32) : 0u;
-    UklWMid d = ukl_wmid_resume(t, 0u, at[0], prev, room, nf, count);
-    {p}Stop x = {p}run_step_Mid(src, lx, &d, en, ret, 0u, b);
+    en.st = s[{p}L_END];
+    uint64_t prev = s[{p}L_START] != {p}NONE ? (uint64_t)s[{p}L_START] : 0u;
+    UklWMid d = ukl_wmid_resume(t, 0u, s[{p}L_NODES], prev, room, need, kept);
+    {p}Stop x = {p}run_step_Mid(src, lx, &d, en, ret, rlow, b);
     if (x.kind == 0u && x.en.i == b)
         return 0u;
     return x.kind == 2u ? 1u : 2u + x.kind;
 }}
 UKL_INLINE uint32_t ukl_t2_places(void) {{ return {p}STEP_PLACES; }}
+UKL_INLINE uint32_t ukl_t2_first_node(UKL_GLOBAL const uint32_t* at, uint32_t c) {{ return at[{p}LANE_W * c + {p}L_NODES]; }}
+UKL_INLINE void ukl_t2_file(UKL_COHERENT const uint32_t* root, UKL_PRIVATE uint32_t* nodes, UKL_PRIVATE uint32_t* last_start)
+{{
+    *nodes = root[{p}L_NODES];
+    *last_start = root[{p}L_START] != {p}NONE ? root[{p}L_START] : 0u;
+}}
 UKL_INLINE uint32_t ukl_t2_layout(uint32_t size, uint32_t recs, uint32_t most, uint32_t k) {{ return {p}t2_layout(size, recs, most, k); }}
 UKL_INLINE uint32_t ukl_t2_lay_tree(void) {{ return {p}LAY_TREES; }}
 UKL_INLINE uint32_t ukl_t2_lay_arrays(void) {{ return {p}LAY_ARRAYS; }}
 UKL_INLINE uint32_t ukl_t2_lay_widths(void) {{ return {p}LAY_WIDTHS; }}
 UKL_INLINE uint32_t ukl_t2_depth(void) {{ return {p}DEPTH; }}
-// P5: chunk `a..b` walked from place `pl` (`Phases::walk`), its known levels (`known_rets`, P1's lowest depth
-// `low`, P3's containers) in its row of levels `ret`, each event folded into its shape `s` (`SHAPE_W` words) and where
-// `write` written from its sum `at` (`<{p}Ev>`): its place past it, `STEP_REFUSED` or `STEP_ENDS`; the last token's
-// end in its shape where it stops at a place.
-UKL_INLINE uint32_t ukl_t2_walk(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t len, UKL_GLOBAL const uint32_t* toks,
-                                UKL_GLOBAL const uint32_t* depth, UKL_GLOBAL const uint32_t* container, uint32_t low, uint32_t a, uint32_t b, uint32_t pl,
-                                UKL_GLOBAL uint8_t* ret, UKL_PRIVATE uint32_t* s, bool write, UKL_GLOBAL uint32_t* ev, UKL_GLOBAL uint32_t* items, UKL_COHERENT const uint32_t* at)
-{{
-    for (uint32_t k = 0u; k < {p}SHAPE_W; k++)
-        s[k] = 0u;
-    s[3] = {p}D0;
-    s[4] = {p}D0;
-    uint32_t wd = {p}walk_depth_at(src, starts, n, depth, a);
-    if (wd > {p}STEP_DEPTH)
-        return {p}STEP_REFUSED;
-    uint32_t known = {p}known_rets(src, starts, n, depth, container, low, a, ret);
-    {p}Lx lx;
-    lx.starts = starts;
-    lx.count = n;
-    lx.len = len;
-    {p}Ev d;
-    d.toks = toks;
-    d.ntoks = n;
-    d.s = s;
-    d.ev = ev;
-    d.items = items;
-    d.at = at;
-    d.write = write;
-    {p}Entry en;
-    en.i = a;
-    en.e = {p}NONE;
-    en.depth = wd;
-    en.st = pl;
-    {p}Stop x = {p}run_step_Ev(src, lx, &d, en, ret, wd - known, b);
-    if (x.kind == 0u && x.en.i >= b) {{
-        if (x.en.e != {p}NONE) {{
-            s[8] = x.en.e;
-            s[9] = 1u;
-        }}
-        return x.en.st;
-    }}
-    return x.kind == 2u ? {p}STEP_ENDS : {p}STEP_REFUSED;
-}}
-UKL_INLINE void ukl_t2_p1_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_GLOBAL uint32_t* depth, UKL_GLOBAL uint32_t* items, UKL_GLOBAL uint32_t* head_at) {{ {p}p1_write(src, starts, n, a, b, sum, depth, items, head_at); }}
 // Part 1 and Part 2a: chunk `c` (records `a..b`) walked from place `pl` (`Phases::lane`), its levels B's (`b_depth`,
 // `b_rets` from its sum `bsum`, its own record `bown`, B's tree `bnodes` of `leaves` leaves and its opens) in its row
 // of levels `ret`, each event folded into its lane `s` (`LANE_W` words) and where `push` its frames pushed (`<{p}Ln>`,
@@ -2171,7 +2058,7 @@ UKL_INLINE bool {p}{o}_known(UKL_PRIVATE {p}{o}* d, UKL_GLOBAL const uint32_t* s
 }
 
 /// The phases' block operators the printer prints, in order (each after the ones it calls).
-const PHASE_FNS: &[&str] = &["bracket_code", "empty_close_at", "p1_unit", "p1_run", "p1_merge", "p1_write", "starts_level", "last_unit", "last_merge", "p3_run", "p3_write", "step_cont", "walk_depth_at", "known_rets", "shape_unit", "shape_merge", "p8a_write", "kids_unit", "kids_merge", "p8b_run", "p8b_write", "chunk_frames", "lay_count", "lay_leaves", "lay_width", "lay_array", "t2_layout", "b_unit", "b_merge", "b_kind", "b_meets", "b_run", "b_write", "tree_level", "b_find", "b_check", "b_depth", "b_rets", "lane_unit", "lane_cat", "lane_event", "frame_push", "part1_unit", "part1_merge", "part1_lane", "part1_sum", "f_find"];
+const PHASE_FNS: &[&str] = &["bracket_code", "empty_close_at", "last_unit", "last_merge", "step_cont", "lay_count", "lay_leaves", "lay_width", "lay_array", "t2_layout", "b_unit", "b_merge", "b_kind", "b_meets", "b_run", "b_write", "tree_level", "b_find", "b_check", "b_depth", "b_rets", "lane_unit", "lane_cat", "lane_event", "frame_push", "part1_unit", "part1_merge", "part1_lane", "part1_sum", "f_find"];
 
 /// Tier 2 as phases as UKL kernels (decision 0726), launched a phase at a time in order: `{p}phases` the program's
 /// phases, each lane its item, and `{p}zphases` those of group items (16z's).
@@ -2220,7 +2107,7 @@ DEFINE_KERNEL2(tier2, {p}phases,
     ukl_ph_worker(&r, lane __UKL_ARGS);
 }}
 
-// The program's phases of group items (16z's ZP1 and ZP4): SIMD groups, a group a threadgroup, each its LZ4 table in
+// The program's phases of group items (16z's ZP1, ZF and ZP4): SIMD groups, a group a threadgroup, each its LZ4 table in
 // threadgroup memory, taking an item at a time by ticket; 16z's tape at `z`.
 DEFINE_KERNEL2(tier2, {p}zphases,
                ARGS,     {p}PArgs, args,    ,
@@ -2255,8 +2142,8 @@ DEFINE_KERNEL2(tier2, {p}zphases,
 }}
 
 #if UKL_SIMD_WIDTH >= 8
-// The program's sorts (P2, P7, 16z's ZS): a stage of the library's sort of rows, the phase `args.phase` saying which
-// sort and stage, its tiles the launch's threadgroups of `UKL_RADIX_THREADS` threads.
+// The program's sort (16z's ZS): a stage of the library's sort of rows, the phase `args.phase` saying which stage,
+// its tiles the launch's threadgroups of `UKL_RADIX_THREADS` threads.
 DEFINE_KERNEL2(tier2, {p}sort,
                ARGS,     {p}PArgs, args,    ,
                ROBUFFER, uint32_t, lexed,   "[32]",
