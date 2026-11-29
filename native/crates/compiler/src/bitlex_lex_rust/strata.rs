@@ -142,6 +142,9 @@ fn strata(stmts: &[Stmt]) -> Option<String> {
     if let Err(e) = stratum2(&mut out, &mut ms, r) {
         panic!("the strata's stratum 2: {e}");
     }
+    if let Err(e) = stratum2b(&mut out, &mut ms, r) {
+        panic!("the strata's stratum 2, variant B: {e}");
+    }
     if let Err(e) = stratum3(&mut out, &mut ms, stmts) {
         panic!("the strata's stratum 3: {e}");
     }
@@ -213,12 +216,22 @@ fn stratum1(out: &mut String, s1: &[&(&str, [bool; 256])], esc: &[&str]) {
         let c = ident(c);
         let _ = writeln!(out, "        let esc_{c} = super::escaped_step({c}, &mut k.{c});");
     }
+    let at: Vec<String> = esc.iter().map(|c| format!("{}: odd(|c| matches!(c, {}))", ident(c), pattern(&s1.iter().find(|(d, _)| d == c).expect("a class of stratum 1").1))).collect();
     let fields: Vec<String> = s1.iter().map(|(c, _)| ident(c)).chain(esc.iter().map(|c| format!("esc_{}", ident(c)))).collect();
     let _ = writeln!(out, "        B {{ {} }}\n    }}\n", fields.join(", "));
     let _ = writeln!(
         out,
-        "    /// Blocks `from..from + out.len()`'s stratum 1 written in `out`, from the carries `c` into block `from` (left as\n    /// those out of its last): a text's blocks each written once, in place.\n    pub fn classes_into(src: &[u8], n: usize, from: usize, c: &mut S1, out: &mut [B]) {{\n        for (j, b) in out.iter_mut().enumerate() {{\n            *b = class_block(src, n, 64 * (from + j), c);\n        }}\n    }}\n\n    /// Stratum 1 of `buf[..n]` (padded, as `lex` reads it), a block each, made once for the text in one pass (one\n    /// reservation, a write a block).\n    pub fn classes(buf: &[u8], n: usize) -> Vec<B> {{\n        let mut c = S1::default();\n        (0..n.div_ceil(64)).map(|q| class_block(buf, n, 64 * q, &mut c)).collect()\n    }}\n"
+        "    /// Blocks `from..from + out.len()`'s stratum 1 written in `out`, from the carries `c` into block `from` (left as\n    /// those out of its last): a text's blocks each written once, in place.\n    pub fn classes_into(src: &[u8], n: usize, from: usize, c: &mut S1, out: &mut [B]) {{\n        for (j, b) in out.iter_mut().enumerate() {{\n            *b = class_block(src, n, 64 * (from + j), c);\n        }}\n    }}\n\n    /// Stratum 1's carries into block `q`, read from the bytes below it (item 98): of each `escaped`, whether the run of
+    /// its class just below the block is odd.
+    pub fn s1_at(buf: &[u8], q: usize) -> S1 {{
+        let at = 64 * q;
+        let odd = |is: fn(u8) -> bool| u64::from(buf[..at].iter().rev().take_while(|&&c| is(c)).count() % 2 == 1);
+        S1 {{ @S1AT@ }}
+    }}
+
+    /// Stratum 1 of `buf[..n]` (padded, as `lex` reads it), a block each, made once for the text in one pass (one\n    /// reservation, a write a block).\n    pub fn classes(buf: &[u8], n: usize) -> Vec<B> {{\n        let mut c = S1::default();\n        (0..n.div_ceil(64)).map(|q| class_block(buf, n, 64 * q, &mut c)).collect()\n    }}\n"
     );
+    *out = out.replace("@S1AT@", &at.join(", "));
     // The test build's check: each bit against its byte's class, each escape against the run of the class before it.
     let _ = writeln!(out, "    /// Where stratum 1 of `buf[..n]` is not its bytes' classes and escapes, byte by byte (a test build's check).\n    #[cfg(feature = \"test-hooks\")]\n    pub fn classes_differ(buf: &[u8], n: usize) -> Option<String> {{\n        let bs = classes(buf, n);\n        for i in 0..n {{\n            let (b, bit) = (&bs[i / 64], i % 64);\n            let c = buf[i];");
     for (c, set) in s1 {
@@ -456,12 +469,20 @@ fn stratum2(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), Str
         }}
     }}
 
-    /// Stratum 2 of the text whose stratum 1 is `b`: the regions walked left to right.
+    /// Stratum 2 of the text whose stratum 1 is `b`: the regions walked left to right (variant A).
     pub fn regions(n: usize, b: &[B]) -> Vec<R> {{
         let m = M {{ n, b, r: &[], c: &[] }};
         let e: Vec<Ends> = (0..b.len()).map(|q| ends(&m, q)).collect();
         let mut r = vec![R::default(); b.len()];
-        let (mut resume, mut last, mut lv) = (0usize, None::<usize>, 0u8);
+        walk(&e, &mut r, n, 0, usize::MAX);
+        r
+    }}
+
+    /// The regions walked from byte `from`, where none is open (no template, no bracket of one), their bits written in
+    /// `r`: up to the first byte at or past `until` where a region has closed and none is open again (returned), else to
+    /// the text's end (`n`).
+    fn walk(e: &[Ends], r: &mut [R], n: usize, from: usize, until: usize) -> usize {{
+        let (mut resume, mut last, mut lv) = (from, None::<usize>, 0u8);
         let mut around: Vec<(Option<usize>, u8)> = Vec::with_capacity(NEST);
         // The frames open in templates' code, the templates' and the brackets': `MAX` bounds them.
         let mut total = 0u8;
@@ -483,14 +504,14 @@ fn stratum2(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), Str
                 if let Some(at) = o.into_iter().chain(c).min() {{
                     if o == Some(at) {{
                         if total == MAX {{
-                            set(&mut r, at, at + 1, |x| &mut x.deep);
+                            set(r, at, at + 1, |x| &mut x.deep);
                         }} else {{
                             lv += 1;
                             total += 1;
                         }}
                     }} else if lv == 0 {{
                         // A close with a template's frame on top.
-                        set(&mut r, at, at + 1, |x| &mut x.deep);
+                        set(r, at, at + 1, |x| &mut x.deep);
                     }} else {{
                         lv -= 1;
                         total -= 1;
@@ -501,22 +522,22 @@ fn stratum2(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), Str
             }}
             let Some((t, k)) = best else {{ break }};
             let closer = first(t + 1, n, |q| e[q].all[k]);
-            set(&mut r, t, t + 1, |x| &mut x.o[k]);
+            set(r, t, t + 1, |x| &mut x.o[k]);
             if NEST > 1 {{
                 let depth = if RESUMES[k] {{ around.len() }} else if last.is_some() {{ around.len() + 1 }} else {{ 0 }};
                 if depth & 1 != 0 {{
-                    set(&mut r, t, t + 1, |x| &mut x.d0);
+                    set(r, t, t + 1, |x| &mut x.d0);
                 }}
                 if depth & 2 != 0 {{
-                    set(&mut r, t, t + 1, |x| &mut x.d1);
+                    set(r, t, t + 1, |x| &mut x.d1);
                 }}
             }}
             let Some(c) = closer else {{
-                set(&mut r, t, n, |x| &mut x.f[k]);
-                set(&mut r, t + 1, n, |x| &mut x.hidden);
+                set(r, t, n, |x| &mut x.f[k]);
+                set(r, t + 1, n, |x| &mut x.hidden);
                 break;
             }};
-            set(&mut r, t, c, |x| &mut x.f[k]);
+            set(r, t, c, |x| &mut x.f[k]);
             let wide = (OR_BYTES[k] != 0 && e[c / 64].second[k] >> (c % 64) & 1 == 1).then_some(OR_BYTES[k]);
             if AFTER[k].is_empty() && wide.is_some() {{
                 // A template opens at its second closer.
@@ -524,11 +545,11 @@ fn stratum2(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), Str
                     if around.len() + 1 < NEST {{
                         around.push((last, lv));
                     }} else {{
-                        set(&mut r, c, c + 1, |x| &mut x.deep);
+                        set(r, c, c + 1, |x| &mut x.deep);
                     }}
                 }}
                 if total == MAX {{
-                    set(&mut r, c, c + 1, |x| &mut x.deep);
+                    set(r, c, c + 1, |x| &mut x.deep);
                 }} else {{
                     total += 1;
                 }}
@@ -540,10 +561,13 @@ fn stratum2(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), Str
                 total = total.saturating_sub(1);
             }}
             let to = if OUTSIDE[k] {{ c }} else {{ c + wide.unwrap_or(BYTES[k]) }};
-            set(&mut r, t + 1, to.min(n), |x| &mut x.hidden);
+            set(r, t + 1, to.min(n), |x| &mut x.hidden);
             resume = to.max(t + 1);
+            if last.is_none() && total == 0 && resume >= until {{
+                return resume;
+            }}
         }}
-        r
+        n
     }}
 
     /// Stratum 2's mask of a name the regions make (`o_K`, `f_K`, the hidden bytes, the level's), a block each.
@@ -667,6 +691,63 @@ fn stratum3(out: &mut String, ms: &mut Masks<'_>, stmts: &[Stmt]) -> Result<(), 
     }
 "#,
     );
+    out.push_str(
+        r#"
+    /// A count's run over a range of bytes (item 98), from the count `x` before it: `max(x, lo) + add` after it, and its
+    /// highest `max(x + p, q)` in it (past the bound: refused). Runs compose (`then`), so a chunk's is its blocks'.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Run {
+        pub lo: i32,
+        pub add: i32,
+        pub p: i32,
+        pub q: i32,
+    }
+
+    impl Run {
+        /// No bytes.
+        pub const NONE: Run = Run { lo: 0, add: 0, p: i32::MIN / 2, q: i32::MIN / 2 };
+
+        /// This run, then `b`.
+        #[inline(always)]
+        pub fn then(self, b: Run) -> Run {
+            Run { lo: self.lo.max(b.lo - self.add), add: self.add + b.add, p: self.p.max(b.p + self.add), q: self.q.max(b.p + self.lo + self.add).max(b.q) }
+        }
+
+        /// The count after the run from `x`, and its highest in it.
+        #[inline(always)]
+        pub fn apply(self, x: i32) -> (i32, i32) {
+            (x.max(self.lo) + self.add, (x + self.p).max(self.q))
+        }
+    }
+
+    /// A block's run of a count (`up` adds one, else `down` takes one away, none below 0), from the prefix sums of its
+    /// lanes: the sum, its lowest (`lo` = minus it, at least 0), its highest, and the highest from a count of 0.
+    #[inline(always)]
+    pub fn count_run(up: u64, down: u64) -> Run {
+        if up | down == 0 {
+            return Run::NONE;
+        }
+        let (u, d) = (lanes(up), lanes(down & !up));
+        let mut s = [D::splat(0); 4];
+        let mut c = D::splat(0);
+        for k in 0..4 {
+            s[k] = prefix_sum(d[k] - u[k]) + c;
+            c = D::splat(s[k][15]);
+        }
+        let sum = i32::from(s[3][15]);
+        let (mut low, mut high, mut from0) = (0i32, i32::MIN / 2, i32::MIN / 2);
+        let mut m = D::splat(0);
+        for x in &s {
+            let pm = prefix_min(*x).simd_min(m);
+            m = D::splat(pm[15]);
+            low = low.min(i32::from(pm[15]));
+            high = high.max(i32::from(x.reduce_max()));
+            from0 = from0.max(i32::from((*x - pm).reduce_max()));
+        }
+        Run { lo: -low, add: sum, p: high, q: from0 }
+    }
+"#,
+    );
     let mut ups = Vec::new();
     for (_, up, down, _) in &counts {
         ups.push((ms.val(up, "q")?, ms.val(down, "q")?));
@@ -682,5 +763,300 @@ fn stratum3(out: &mut String, ms: &mut Masks<'_>, stmts: &[Stmt]) -> Result<(), 
     }
     let fields: Vec<String> = counts.iter().map(|(name, ..)| format!("{k}0: z_{k} & m.lv(q)", k = ident(name))).collect();
     let _ = writeln!(out, "                C {{ {} }}\n            }})\n            .collect();\n        (c, over)\n    }}", fields.join(", "));
+    let _ = writeln!(out, "\n    /// The counts, in the grammar's order: {}.\n    pub const COUNTS: usize = {};\n\n    /// Each block's run of each count (`Run`), from strata 1 and 2.\n    pub fn runs(n: usize, b: &[B], r: &[R]) -> Vec<[Run; COUNTS]> {{\n        let m = &M {{ n, b, r, c: &[] }};\n        (0..b.len()).map(|q| [{}]).collect()\n    }}", counts.iter().map(|c| format!("`{}`", c.0)).collect::<Vec<_>>().join(", "), counts.len(), ups.iter().map(|(u, d)| format!("count_run({u}, {d})")).collect::<Vec<_>>().join(", "));
+    Ok(())
+}
+
+/// Stratum 2, variant B (item 95): a block's regions from a fixed sequence of bit operations, no step inside it, in
+/// three layers, each a machine carried from block to block:
+///
+/// 1. triples: the runs of exactly three of a quote no escape escapes, a machine of three states (none, and a triple of
+///    each quote) whose bytes' functions are composed by Kogge–Stone;
+/// 2. one-line strings: each quote outside the triples swaps none and its string (by the prefix XOR of each quote where
+///    no quote of one lies in a string of the other, else the machine), a line end no escape escapes ends one;
+/// 3. comments: from each opener in none outside them to its closer, by one addition's carries.
+///
+/// Each layer reads the ones below it as if the ones above were not there; where that would be wrong a mask says so
+/// (a run of four quotes, a triple's opener in a string or a comment, a string open at a line end that ends no comment,
+/// an escaped quote outside the regions), and so does a string of the interpolation's flag that holds an interpolation's
+/// opener: there the regions are walked by variant A, from the last byte B knows none is open, to the first byte past
+/// it where none is again, and B goes on from there. Written for a reader of two quotes with triples and one comment's
+/// kind (a closer of one class `outside`); for another, B is A alone.
+fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), String> {
+    let rd = &r.readers[0];
+    let comments: Vec<(usize, &::bitlex::syntax::Region)> = r.kinds.iter().enumerate().filter(|(_, k)| k.outside).collect();
+    let fit = rd.quotes.len() == 2 && rd.triple && comments.len() == 1 && rd.interpolation.is_some();
+    let names = |e: &Expr| matches!(e, Expr::Name(_));
+    if !fit || !names(&comments[0].1.opener) || !names(&comments[0].1.closer) {
+        let _ = writeln!(out, "\n    /// Stratum 2 of the text whose stratum 1 is `b` (variant B: none written for this grammar, so variant A).\n    pub fn regions_b(n: usize, b: &[B]) -> (Vec<R>, usize) {{\n        (regions(n, b), 0)\n    }}");
+        return Ok(());
+    }
+    let kind = |name: String| r.kinds.iter().position(|k| k.kind == name).ok_or(format!("no kind `{name}`"));
+    let x = |q: &str| q.chars().next().unwrap_or('q').to_string();
+    let (qx, qy) = (&rd.quotes[0], &rd.quotes[1]);
+    let (x1, y1, x3, y3) = (kind(format!("{}1", x(qx)))?, kind(format!("{}1", x(qy)))?, kind(format!("{}3", x(qx)))?, kind(format!("{}3", x(qy)))?);
+    let (fx1, fy1, fx3, fy3) = (kind(format!("f{}1", x(qx)))?, kind(format!("f{}1", x(qy)))?, kind(format!("f{}3", x(qx)))?, kind(format!("f{}3", x(qy)))?);
+    let ck = comments[0].0;
+    let flag = format!("{}_q", rd.interpolation.as_ref().expect("checked").flag);
+    let (vqx, vqy) = (ms.val(&Expr::Name(qx.clone()), "q")?, ms.val(&Expr::Name(qy.clone()), "q")?);
+    let (nqx, nqy) = (ms.val(&Expr::Name(qx.clone()), "q + 1")?, ms.val(&Expr::Name(qy.clone()), "q + 1")?);
+    let (pqx, pqy) = (ms.val(&Expr::Name(qx.clone()), "q.wrapping_sub(1)")?, ms.val(&Expr::Name(qy.clone()), "q.wrapping_sub(1)")?);
+    let esc = format!("esc_{}", ident(&rd.escape));
+    let vesc = |q: &str| format!("m.b.get({q}).map_or(0, |b| b.{esc})");
+    let (open, close) = (ms.val(&comments[0].1.opener, "q")?, ms.val(&comments[0].1.closer, "q")?);
+    let fq = ms.val(&Expr::Name(flag.clone()), "q")?;
+    let iopen = ms.val(&Expr::Name("i_open".into()), "q")?;
+    let _ = write!(
+        out,
+        r#"
+    /// A machine of three states over a block's 64 bytes, none (0), X (1) and Y (2): at a bit of `ex` none and X swap,
+    /// at one of `ey` none and Y, at one of `r` X and Y become none. Each byte's function is two bit planes a start state
+    /// (the state's code after the byte, low bit and high bit), and the functions of the bytes are composed by
+    /// Kogge–Stone: six rounds, in each every byte's function after the function of the bytes `d` below it, by masks.
+    /// Out comes each start state's planes of the state after each byte.
+    #[inline(always)]
+    fn machine(ex: u64, ey: u64, r: u64) -> [[u64; 2]; 3] {{
+        let mut f = [[ex, ey], [!(ex | r), 0], [0, !(ey | r)]];
+        macro_rules! round {{
+            ($d:expr) => {{{{
+                let low = !(!0u64 << $d);
+                let mut g = [[0u64; 2]; 3];
+                for (s, gs) in g.iter_mut().enumerate() {{
+                    // The state after the bytes `d` below, from start state `s` (`s` itself below the block's start).
+                    let wl = (f[s][0] << $d) | if s == 1 {{ low }} else {{ 0 }};
+                    let wh = (f[s][1] << $d) | if s == 2 {{ low }} else {{ 0 }};
+                    let wc = !(wl | wh);
+                    for k in 0..2 {{
+                        gs[k] = (wc & f[0][k]) | (wl & f[1][k]) | (wh & f[2][k]);
+                    }}
+                }}
+                f = g;
+            }}}};
+        }}
+        round!(1);
+        round!(2);
+        round!(4);
+        round!(8);
+        round!(16);
+        round!(32);
+        f
+    }}
+
+    /// The planes of the state after each byte from start state `s`, and the state after the block's last byte.
+    #[inline(always)]
+    fn run_from(f: &[[u64; 2]; 3], s: u8) -> (u64, u64, u8) {{
+        let [lo, hi] = f[usize::from(s)];
+        (lo, hi, ((lo >> 63) | ((hi >> 63) << 1)) as u8)
+    }}
+
+    /// Bit `i` the parity of `x`'s bits `0..=i`: six shifted XORs.
+    #[inline(always)]
+    fn prefix_xor(x: u64) -> u64 {{
+        let x = x ^ (x << 1);
+        let x = x ^ (x << 2);
+        let x = x ^ (x << 4);
+        let x = x ^ (x << 8);
+        let x = x ^ (x << 16);
+        x ^ (x << 32)
+    }}
+
+    /// The one-line strings' machine's shortcut: each quote's strings by a prefix XOR of its quotes (simdjson's), where
+    /// no quote of one lies in a string of the other and no string is open at an `r`; else none.
+    #[inline(always)]
+    fn by_parity(ex: u64, ey: u64, r: u64, s: u8) -> Option<(u64, u64, u8)> {{
+        let lo = prefix_xor(ex) ^ if s == 1 {{ !0 }} else {{ 0 }};
+        let hi = prefix_xor(ey) ^ if s == 2 {{ !0 }} else {{ 0 }};
+        let (lb, hb) = (lo << 1 | u64::from(s == 1), hi << 1 | u64::from(s == 2));
+        if (ex & hb) | (ey & lb) | (r & (lo | hi)) != 0 {{
+            return None;
+        }}
+        Some((lo, hi, ((lo >> 63) | ((hi >> 63) << 1)) as u8))
+    }}
+
+    /// The planes of a state that holds from `s` until the first bit of `r` (where it becomes none), with no other
+    /// events.
+    #[inline(always)]
+    fn hold(s: u8, r: u64) -> (u64, u64, u8) {{
+        let until = if r == 0 {{ !0 }} else {{ !(!0u64 << r.trailing_zeros()) }};
+        let (lo, hi) = (if s == 1 {{ until }} else {{ 0 }}, if s == 2 {{ until }} else {{ 0 }});
+        (lo, hi, ((lo >> 63) | ((hi >> 63) << 1)) as u8)
+    }}
+
+    /// The bits of run `run` from each bit of `s` on (`fill(s, ~run)`), `cin` the fill's carry from the block before (left
+    /// as the one out of this block).
+    #[inline(always)]
+    fn run_fill(s: u64, run: u64, cin: &mut u64) -> u64 {{
+        let (a, b) = (s, run | s);
+        let c = a.wrapping_add(b).wrapping_add(*cin) ^ a ^ b;
+        let f = s | (run & c);
+        *cin = f >> 63;
+        f
+    }}
+
+    /// Variant B's carries into a block: the triples' and the one-line strings' machines' states, whether the open one
+    /// is of the interpolation's flag (a fill's carry each), the comments' carry, and the bytes a triple's closer from the
+    /// block before takes (bits 0 and 1). None open: all 0.
+    #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+    pub struct RB {{
+        pub t0: u8,
+        pub tf: u64,
+        pub s0: u8,
+        pub sf: u64,
+        pub cc: u64,
+        pub taken: u64,
+    }}
+
+    /// Variant B over block `q`'s bytes `live` (those from where none is open on), from the carries `k` into it (left as
+    /// those out of it): its regions' bits ORed into `r`. False where B's reading is wrong (nothing written).
+    #[inline(always)]
+    fn b_block(m: &M, q: usize, live: u64, k: &mut RB, r: &mut R) -> bool {{
+        let whole = live == !0;
+        // The quotes no escape escapes, and the block's and its neighbours' (none below `live`).
+        let (qx, qy) = (({vqx}) & !({esc_q}) & live, ({vqy}) & !({esc_q}) & live);
+        let (nx, ny) = (({nqx}) & !({esc_n}), ({nqy}) & !({esc_n}));
+        let (px, py) = if whole {{ (({pqx}) & !({esc_p}), ({pqy}) & !({esc_p})) }} else {{ (0, 0) }};
+        let runs = |q: u64, nq: u64, pq: u64| {{
+            let (q1, q2, q3) = (q >> 1 | nq << 63, q >> 2 | nq << 62, q >> 3 | nq << 61);
+            (q & q1 & q2 & !(q << 1 | pq >> 63) & !q3, q & q1 & q2 & q3)
+        }};
+        let (r3x, r4x) = runs(qx, nx, px);
+        let (r3y, r4y) = runs(qy, ny, py);
+        if r4x | r4y != 0 {{
+            return false;
+        }}
+        // 1. Triples.
+        let r3 = r3x | r3y;
+        let (tl, th, t1) = if r3 == 0 {{ hold(k.t0, 0) }} else {{ run_from(&machine(r3x, r3y, 0), k.t0) }};
+        let ta = tl | th;
+        let tb = ta << 1 | u64::from(k.t0 != 0);
+        let t_close = r3 & tb & !ta;
+        let t_open = r3 & !tb;
+        let tr = tb | ta | t_close << 1 | t_close << 2 | k.taken;
+        // 2. One-line strings, outside the triples; a line end no escape escapes ends one.
+        let close = ({close}) & live;
+        let rr = close & !({esc_q});
+        let (ex, ey) = (qx & !tr, qy & !tr);
+        let (sl, sh, s1) = if ex | ey == 0 {{ hold(k.s0, rr) }} else {{ by_parity(ex, ey, rr, k.s0).unwrap_or_else(|| run_from(&machine(ex, ey, rr), k.s0)) }};
+        let sa = sl | sh;
+        let sb = sa << 1 | u64::from(k.s0 != 0);
+        // 3. Comments: an opener in none outside the strings generates, every byte but a closer propagates.
+        let g = ({open}) & live & !tr & !sb;
+        let a = !close | g;
+        let (x, o1) = a.overflowing_add(g);
+        let (x, o2) = x.overflowing_add(k.cc);
+        let cin = k.cc;
+        let comment = g | (a & (x ^ a ^ g));
+        let cstart = g & !(comment << 1 | cin);
+        let lend = comment << 1 | cin;
+        // The layers' guesses, checked.
+        let wrong = (t_open & (sb | comment)) | (rr & sb & !tr & !lend) | (close & ({esc_q}) & sb & lend) | ((({vqx}) | ({vqy})) & ({esc_q}) & live & !tr & !sb & !comment);
+        if wrong != 0 {{
+            return false;
+        }}
+        // Each region's kind, at its opener: of the flag or not, filled over its run.
+        let fq = {fq};
+        let (mut tf, mut sf) = (k.tf, k.sf);
+        let ft = run_fill(t_open & fq, ta, &mut tf);
+        let s_open = (ex | ey) & !sb & !comment;
+        let in1 = sa & !comment;
+        let fs = run_fill(s_open & fq, in1, &mut sf);
+        let (sl, sh) = (sl & !comment, sh & !comment);
+        // A string of the flag that holds an interpolation's opener: variant A's.
+        if ({iopen}) & live & ((ft & ta & !t_open) | (fs & in1 & !s_open)) != 0 {{
+            return false;
+        }}
+        let s_close = (ex | ey) & sb & !sa & !comment;
+        r.o[{x3}] |= t_open & r3x & !fq;
+        r.o[{fx3}] |= t_open & r3x & fq;
+        r.o[{y3}] |= t_open & r3y & !fq;
+        r.o[{fy3}] |= t_open & r3y & fq;
+        r.f[{x3}] |= tl & !ft;
+        r.f[{fx3}] |= tl & ft;
+        r.f[{y3}] |= th & !ft;
+        r.f[{fy3}] |= th & ft;
+        r.o[{x1}] |= s_open & ex & !fq;
+        r.o[{fx1}] |= s_open & ex & fq;
+        r.o[{y1}] |= s_open & ey & !fq;
+        r.o[{fy1}] |= s_open & ey & fq;
+        r.f[{x1}] |= sl & !fs;
+        r.f[{fx1}] |= sl & fs;
+        r.f[{y1}] |= sh & !fs;
+        r.f[{fy1}] |= sh & fs;
+        r.o[{ck}] |= cstart;
+        r.f[{ck}] |= comment;
+        r.hidden |= (ta & !t_open) | t_close | t_close << 1 | t_close << 2 | k.taken | (in1 & !s_open) | s_close | (comment & !cstart);
+        *k = RB {{ t0: t1, tf, s0: s1, sf, cc: u64::from(o1 | o2), taken: t_close >> 62 | t_close >> 63 }};
+        true
+    }}
+
+    /// Variant B over blocks `from..to` written in `r` (block `from` its first), from the carries `k` into block `from`
+    /// (left as those out of block `to - 1`): each stratum run over a range of blocks from its carries (item 97). False
+    /// where B's reading is wrong.
+    pub fn regions_b_in(n: usize, b: &[B], from: usize, to: usize, k: &mut RB, r: &mut [R]) -> bool {{
+        let m = M {{ n, b, r: &[], c: &[] }};
+        for q in from..to {{
+            let mut x = R::default();
+            if !b_block(&m, q, !0, k, &mut x) {{
+                return false;
+            }}
+            r[q - from] = x;
+        }}
+        true
+    }}
+
+    /// Bits `from..` of blocks `from / 64..` cleared, of every field.
+    fn clear_from(r: &mut [R], from: usize) {{
+        let (q0, o) = (from / 64, from % 64);
+        if q0 >= r.len() {{
+            return;
+        }}
+        let keep = !(!0u64 << o);
+        let x = &mut r[q0];
+        for v in x.o.iter_mut().chain(x.f.iter_mut()).chain([&mut x.hidden, &mut x.deep, &mut x.d0, &mut x.d1]) {{
+            *v &= keep;
+        }}
+        for x in &mut r[q0 + 1..] {{
+            *x = R::default();
+        }}
+    }}
+
+    /// Stratum 2 of the text whose stratum 1 is `b`, by variant B where it reads the regions and variant A where it does
+    /// not: the blocks, and how many B read.
+    pub fn regions_b(n: usize, b: &[B]) -> (Vec<R>, usize) {{
+        let m = M {{ n, b, r: &[], c: &[] }};
+        let nb = b.len();
+        let mut r = vec![R::default(); nb];
+        let mut e: Vec<Ends> = Vec::new();
+        let (mut k, mut q, mut live_from, mut safe, mut by_b) = (RB::default(), 0usize, 0usize, 0usize, 0usize);
+        while q < nb {{
+            if k == RB::default() {{
+                safe = (64 * q).max(live_from);
+            }}
+            let live = if live_from > 64 * q {{ !0u64 << (live_from - 64 * q) }} else {{ !0 }};
+            let mut x = r[q];
+            if b_block(&m, q, live, &mut k, &mut x) && (q + 1 < nb || k == RB::default()) {{
+                r[q] = x;
+                by_b += 1;
+                q += 1;
+                continue;
+            }}
+            // Variant A from `safe`, past this block.
+            if e.is_empty() {{
+                e = (0..nb).map(|q| ends(&m, q)).collect();
+            }}
+            clear_from(&mut r, safe);
+            let to = walk(&e, &mut r, n, safe, 64 * q + 64);
+            if to >= n {{
+                break;
+            }}
+            (k, q, live_from) = (RB::default(), to / 64, to);
+        }}
+        (r, by_b)
+    }}
+"#,
+        esc_q = vesc("q"),
+        esc_n = vesc("q + 1"),
+        esc_p = vesc("q.wrapping_sub(1)"),
+    );
     Ok(())
 }

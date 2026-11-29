@@ -109,3 +109,18 @@ tests' cases and the corpus.
    minimum where the sum goes below it (one test skips it), past `N` a refusal; a block with neither `U` nor `D` one
    test. Out comes `C.eq(0)` (`C`'s `depth0`). Checked against the evaluator's count: the cases (with a text past the
    bound, closes with none open, a run of brackets) and the corpus agree.
+5. **Stratum 2, variant B** (items 95, 97): a block's regions from a fixed sequence of bit operations in three layers,
+   each a machine carried from block to block (`RB`): the triples (runs of exactly three of a quote no escape
+   escapes, a machine of three states composed by Kogge–Stone), the one-line strings (each quote outside the triples
+   swaps none and its string, by the prefix XOR where it holds, else the machine; a line end no escape escapes ends
+   one), the comments (one addition's carries). Each region's kind, plain or of the interpolation's flag, a fill of
+   its run from its opener, one carry bit a layer. Each layer's guess is checked by masks; where it fails, or a string
+   of the flag holds an interpolation's opener, the regions are walked by variant A (`walk`) from the last byte B knew
+   none open to the first byte past the block where none is again, and B goes on. Written from the reader's two
+   quotes, its escape, the comment's kind and the flag; another grammar gets A alone. On the corpus, B reads 220601
+   of its 230843 blocks; A and B both agree with the evaluator on every mask.
+6. **Each stratum from its carries** (items 97, 98): stratum 1's carries read from the bytes below a block
+   (`s1_at`); B over a range of blocks from its carries (`regions_b_in`); a count's run over a range (`Run`: after
+   it `max(x, lo) + add`, its highest `max(x + p, q)`), one a block by the lanes' prefix sums (`count_run`), runs
+   composed (`then`). `the_strata_run_from_their_carries` checks each against the serial strata: `s1_at` at every
+   block, the runs composed at every block, B split at every block.

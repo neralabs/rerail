@@ -29,7 +29,23 @@ fn regions_differ(stmts: &[::bitlex::syntax::Stmt], text: &str) -> Option<String
     let ev = ::bitlex::eval::Ev::run(stmts, text.as_bytes(), &tables).ok()?;
     let buf = padded(text.as_bytes());
     let b = strata::classes(&buf, text.len());
-    let r = strata::regions(text.len(), &b);
+    let (ra, (rb, by_b)) = (strata::regions(text.len(), &b), strata::regions_b(text.len(), &b));
+    B_BLOCKS.fetch_add(by_b, std::sync::atomic::Ordering::Relaxed);
+    ALL_BLOCKS.fetch_add(b.len(), std::sync::atomic::Ordering::Relaxed);
+    for (variant, r) in [("A", &ra), ("B", &rb)] {
+        if let Some(w) = masks_differ(&ev, text, r) {
+            return Some(format!("variant {variant}: {w}"));
+        }
+    }
+    None
+}
+
+/// The blocks variant B read, of all.
+static B_BLOCKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static ALL_BLOCKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The first of stratum 2's masks `r` that is not the evaluator's `ev`, and its byte.
+fn masks_differ(ev: &::bitlex::eval::Output, text: &str, r: &[strata::R]) -> Option<String> {
     let mut names: Vec<String> = strata::KIND_NAMES.iter().flat_map(|k| [format!("o_{k}"), format!("f_{k}")]).collect();
     names.extend(["hidden", "i_deep", "i_d0", "i_d1"].map(String::from));
     for name in &names {
@@ -43,7 +59,7 @@ fn regions_differ(stmts: &[::bitlex::syntax::Stmt], text: &str) -> Option<String
         for (q, (&h, &w)) in have.iter().zip(&want.w).enumerate() {
             if h != w {
                 let i = 64 * q + (h ^ w).trailing_zeros() as usize;
-                return Some(format!("`{name}` at byte {i} ({:?}): stratum 2 {}, the evaluator {}", &text[i.saturating_sub(10)..(i + 10).min(text.len())], h >> (i % 64) & 1, w >> (i % 64) & 1));
+                return Some(format!("`{name}` at byte {i} ({:?}): stratum 2 {}, the evaluator {}", String::from_utf8_lossy(&text.as_bytes()[i.saturating_sub(10)..(i + 10).min(text.len())]), h >> (i % 64) & 1, w >> (i % 64) & 1));
             }
         }
     }
@@ -57,7 +73,9 @@ fn all_regions_differ(texts: &[String]) -> Vec<String> {
     let read = texts.iter().filter(|t| ::bitlex::eval::Ev::run(&stmts, t.as_bytes(), &tables).is_ok()).count();
     eprintln!("the evaluator reads {read} of {} texts", texts.len());
     assert!(2 * read > texts.len(), "the evaluator reads {read} of {} texts", texts.len());
-    texts.iter().enumerate().filter_map(|(i, t)| regions_differ(&stmts, t).map(|w| format!("text {i}: {w}"))).collect()
+    let bad = texts.iter().enumerate().filter_map(|(i, t)| regions_differ(&stmts, t).map(|w| format!("text {i}: {w}"))).collect();
+    eprintln!("variant B read {} of {} blocks", B_BLOCKS.load(std::sync::atomic::Ordering::Relaxed), ALL_BLOCKS.load(std::sync::atomic::Ordering::Relaxed));
+    bad
 }
 
 #[test]
@@ -92,7 +110,7 @@ fn counts_differ(stmts: &[::bitlex::syntax::Stmt], text: &str) -> Option<String>
     }
     for (i, &d) in depth.iter().enumerate() {
         if (c[i / 64].depth0 >> (i % 64) & 1 == 1) != (d == 0) {
-            return Some(format!("`depth.eq(0)` at byte {i} ({:?}): the evaluator's depth {d}", &text[i.saturating_sub(10)..(i + 10).min(text.len())]));
+            return Some(format!("`depth.eq(0)` at byte {i} ({:?}): the evaluator's depth {d}", String::from_utf8_lossy(&text.as_bytes()[i.saturating_sub(10)..(i + 10).min(text.len())])));
         }
     }
     None
@@ -120,4 +138,84 @@ fn stratum_3_is_the_evaluators_counts() {
 fn corpus_stratum_3_is_the_evaluators_counts() {
     let bad = all_counts_differ(&corpus());
     assert!(bad.is_empty(), "{} files differ:\n{}", bad.len(), bad[..bad.len().min(20)].join("\n"));
+}
+
+/// Where a text's strata from carries are not the serial strata's: stratum 1 from each block's carries read from the
+/// bytes below it (`s1_at`), variant B over each range of blocks from the serial carries into its first, and each
+/// count's runs composed over each range applied to the serial count before it.
+fn carries_differ(text: &str) -> Option<String> {
+    let (buf, n) = (padded(text.as_bytes()), text.len());
+    let b = strata::classes(&buf, n);
+    let nb = b.len();
+    // Stratum 1's carries, at every block.
+    let mut c = strata::S1::default();
+    for q in 0..nb {
+        if strata::s1_at(&buf, q) != c {
+            return Some(format!("s1_at({q})"));
+        }
+        let mut one = [strata::B::default()];
+        strata::classes_into(&buf, n, q, &mut c, &mut one);
+    }
+    // The counts' runs: each prefix of blocks composed, applied from 0, is the count after it.
+    let r = strata::regions(n, &b);
+    let (cs, over) = strata::counts(n, &b, &r);
+    let runs = strata::runs(n, &b, &r);
+    if over {
+        return None;
+    }
+    RUN_TEXTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut acc = strata::Run::NONE;
+    for q in 0..nb {
+        acc = acc.then(runs[q][0]);
+        let (after, _) = acc.apply(0);
+        let last = (64 * q + 63).min(n - 1);
+        let zero = cs[q].depth0 >> (last % 64) & 1 == 1;
+        if (after == 0) != zero {
+            return Some(format!("the count's runs after block {q}: {after}, the serial count's zero {zero}"));
+        }
+    }
+    // Variant B: where it reads the whole text in one range, it is variant A; split in two at each block, the second
+    // range from the carries out of the first, it is the one range.
+    let mut k = strata::RB::default();
+    let mut whole = vec![strata::R::default(); nb];
+    if !strata::regions_b_in(n, &b, 0, nb, &mut k, &mut whole) {
+        return None;
+    }
+    SPLIT_TEXTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let same = |x: &[strata::R], y: &[strata::R]| x.iter().zip(y).all(|(p, q)| p.o == q.o && p.f == q.f && p.hidden == q.hidden && p.deep == q.deep);
+    if k == strata::RB::default() && !same(&whole, &r) {
+        return Some("variant B in one range is not variant A".into());
+    }
+    for s in 1..nb {
+        let mut k = strata::RB::default();
+        let mut two = vec![strata::R::default(); nb];
+        let (lo, hi) = two.split_at_mut(s);
+        if !strata::regions_b_in(n, &b, 0, s, &mut k, lo) || !strata::regions_b_in(n, &b, s, nb, &mut k, hi) || !same(&two, &whole) {
+            return Some(format!("variant B split at block {s}"));
+        }
+    }
+    None
+}
+
+/// The texts whose counts' runs, and whose variant B in ranges, were checked.
+static RUN_TEXTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static SPLIT_TEXTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[test]
+fn the_strata_run_from_their_carries() {
+    let mut texts = files();
+    texts.push(format!("x = {}{}\n", "(".repeat(31), ")".repeat(31)));
+    texts.push(")) x = (1)\n] y = [2]\n".to_owned());
+    texts.push(format!("a = '{}\\\\\\\\\\\\\\'b'\n", "\\\\".repeat(40)));
+    // Texts B reads whole, of several blocks: plain strings, a triple over lines, a comment with a quote, an empty
+    // f-string, cut at every offset.
+    for at in 0..140 {
+        let pad = " ".repeat(at);
+        texts.push(format!("a = 'x{pad}' + \"y\" # c '{pad}\nb = \"\"\"t{pad}\n'''\"\"\" + f'{pad}'\n"));
+    }
+    let bad: Vec<String> = texts.iter().enumerate().filter_map(|(i, t)| carries_differ(t).map(|w| format!("text {i}: {w}"))).collect();
+    let (runs, splits) = (RUN_TEXTS.load(std::sync::atomic::Ordering::Relaxed), SPLIT_TEXTS.load(std::sync::atomic::Ordering::Relaxed));
+    eprintln!("{} texts: the counts' runs of {runs}, variant B in ranges of {splits}", texts.len());
+    assert!(2 * runs > texts.len() && splits >= 140, "too few texts checked: runs {runs}, B in ranges {splits}");
+    assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
 }
