@@ -352,3 +352,31 @@ before its includes, and its code is as before.
   `cpu_jit_and_metal_anchor_scan_match_anchored_interpreter`, `production_corpus_executes_all_files_in_one_packed_grid`,
   `sqlite_virtual_table_drives_batched_matching_and_relational_composition`).
 - The kernels' run time with the calls is not measured.
+
+**The join program makes calls on Metal too** (the user, 2026-11-29: "why does the metal join phase need to stay
+call-free?", then "do that / also, could it be the 255 return code limit we've seen elsewhere? / and why do we need to
+do an indirect dispatch? We need to support a fallback to direct dispatch anyway for openCL devices").
+
+0641's hang did not come back. On the M3 the join program with calls, dispatched indirectly, ran 0641's test
+(`a_strata_seeds_on_the_device_are_the_cpus_rows_and_counts`) at Metal's default call depth and at 16, its library
+whole (`RERAIL_METAL_UNITS=off`) and split (decision 0571, which sets the depth itself). It also passed the join
+program's 16 tests on the M3 and the M1 Max. Its cause was not found. A split library's calls past Metal's default
+depth of 1 page-fault (0571), and in 0641's form its library may not have been split; but whole at depth 1 it runs now.
+Not the G13's exit numbers (0672): those are the M1's back end, and the M3 hung with every thread returning at its
+first statement, while a direct dispatch of the same binary ran.
+
+The indirect dispatch stays. A phase's groups are its grid's, which the device writes (`join_grid`); the backends
+without an indirect launch (CUDA, OpenCL) start the bound (`PHASE_GROUPS`, 4,096) and the groups past the grid return.
+On the M3, the program's GPU time (`measure_one_program_against_a_launch_a_level`, 3 runs):
+
+| | Call-free, indirect | Calls, indirect | Calls, direct at the bound |
+|---|---|---|---|
+| seeds ×10 | 92.1 ms | 71.2 ms | 73.5 ms |
+| closure | 54.2 ms | 38.0 ms | 604.1 ms |
+| leveled reach | 27.8 ms | 26.1 ms | 274.7 ms |
+| leveled dist (min) | 21.2 ms | 20.2 ms | 147.7 ms |
+
+- `program_source` is the one text on every device; `join_phase` compiles in 4.6 s cold on the M3 (7.8 s inlined).
+- The six `setfix::device` tests red on the M3 (the three `parity_*`, `a_views_index_is_in_its_block_for_every_thread`,
+  `text_functions_on_the_device_are_the_cpus`, `text_tests_on_the_device_are_the_cpus`) fail with the calls and
+  without them.

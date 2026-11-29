@@ -425,28 +425,20 @@ pub(in crate::code_rule_dsl) fn run_view_format() -> u32 {
 /// views, each compiled for the tape format of the views it reads (decision 0576): on an Arc 140V `stage_count`
 /// compiled in 36 s over every format and 16 s over format 16's.
 ///
-/// On Metal both are call-free: their rare and once-only bodies (`UKL_COLD`, `UKL_ONCE`) inlined, not called. On the
-/// M3, an indirect dispatch of a pipeline that makes calls (a call stack) hung the GPU at its second group, even when
-/// every thread returned first (decision 0641). Inlined, the phase runs indirectly, as on every backend.
+/// On Metal they make calls as every kernel does (decision 0731). Decision 0641 made them call-free: on the M3 an
+/// indirect dispatch of a pipeline that made calls hung the GPU at its second group. On 2026-11-29 it did not, at
+/// Metal's default call depth and with the library whole or split, and the calls ran the program in at most the GPU
+/// time the inlined bodies took.
 fn program_pipes(format: u32) -> Result<[Arc<rerail_accel_gpu::gpu::join::Pipe>; 2], String> {
-    // Metal's text where its kernels are made for Metal: on the host (`on_host`, the CPU device's on a Mac), the one
-    // `join_program` was written from, as `pipeline` makes the host's kernels apart (its key's "host").
-    let metal = rerail_device::device::is_metal() && !rerail_accel::gpu::shared::is_on_host();
-    let source = || program_source(metal, format);
+    let source = || program_source(format);
     let name = format!("joinprog{format}");
     Ok([pipeline(&name, "join_grid", source)?, pipeline(&name, "join_phase", source)?])
 }
 
-/// The program's text for views of `format`, on Metal (`metal`: call-free, decision 0641) or another device: what
-/// `program_pipes` compiles, and on the CPU what `rerail_ukl_rust::join_program` must be written from (its digest).
-fn program_source(metal: bool, format: u32) -> String {
-    // Every function inlined, by the hint the compiler took before Metal's own choice (decision 0731).
-    let inline = if metal {
-        "#define UKL_INLINE static inline\n#define UKL_SHARED static inline\n#define UKL_COLD static inline\n#define UKL_ONCE static inline\n"
-    } else {
-        ""
-    };
-    format!("{inline}#define JOIN_PROGRAM 1\n{}", view_source(format))
+/// The program's text for views of `format`: what `program_pipes` compiles, and on the CPU what
+/// `rerail_ukl_rust::join_program` must be written from (its digest).
+fn program_source(format: u32) -> String {
+    format!("#define JOIN_PROGRAM 1\n{}", view_source(format))
 }
 
 /// The tape format of the views `rels` read (`ViewInPlace::format`), one for them all: a relation reads none, and with
@@ -6973,7 +6965,7 @@ mod join_rust {
     fn the_join_programs_rust_is_of_this_source() {
         let digests: Vec<u64> = [0, 16, rerail_clif::view::F16Z_FORMAT]
             .iter()
-            .map(|&f| rerail_ukl_rust::digest(&super::program_source(false, f), &[]))
+            .map(|&f| rerail_ukl_rust::digest(&super::program_source(f), &[]))
             .collect();
         assert_eq!(digests, rerail_ukl_rust::JOIN_PROGRAM, "join_stages.uglykl changed: bring rerail_ukl_rust::join_program to it, then its digests ({digests:#018x?})");
     }

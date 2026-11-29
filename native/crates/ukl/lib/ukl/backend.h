@@ -37,8 +37,8 @@ typedef uint32_t ukl_mask_t;
 //
 // On Metal the compiler decides what it inlines (the user, 2026-11-29, decision 0731): a small function is `static`,
 // no hint (`unused`: a header's functions a kernel does not call are not warned of). Only a rare case (`UKL_COLD`) and a
-// body compiled once (`UKL_ONCE`, and with it `UKL_LARGE`) are calls by force. A kernel that must make no call (the
-// join program, decision 0641) defines `UKL_INLINE`, `UKL_SHARED`, `UKL_COLD` and `UKL_ONCE` before its includes.
+// body compiled once (`UKL_ONCE`, and with it `UKL_LARGE`) are calls by force. A kernel may define `UKL_INLINE`,
+// `UKL_SHARED`, `UKL_COLD` and `UKL_ONCE` before its includes.
 #ifndef UKL_INLINE
 #define UKL_INLINE static __attribute__((unused))
 #endif
