@@ -508,6 +508,39 @@ impl ProgramPass for Locate {
         const D: &str = "__located_d";
         // A node a located rule left unnamed (`Doc::Wild`).
         const N: &str = "__located_n";
+        // A relayed target's rows, as one relation of the cross part's own (`<target>_of_at`), projected from its
+        // located form: what a read that counts rows needs (an aggregate's, a native rank's), where a located form's
+        // rows, one a document, would count a row of two files twice.
+        let mut of_at: HashMap<String, String> = HashMap::new();
+        let mut project = |b: &mut Builder<'_>, names: &mut HashSet<String>, read: &str| -> Result<String, String> {
+            if let Some(p) = of_at.get(read) {
+                return Ok(p.clone());
+            }
+            let at = relayed.get(read).ok_or_else(|| format!("{read}: not a relayed target"))?;
+            let mut p = format!("{read}_of_at");
+            while names.contains(&p) {
+                p.push('_');
+            }
+            names.insert(p.clone());
+            let cols = f.columns(read).ok_or_else(|| format!("{read}: a relayed target's columns"))?;
+            b.fields().declare(&p, &cols);
+            let vars: Vec<String> = (0..cols.len()).map(|i| format!("__c{i}")).collect();
+            let vars: Vec<T<'_>> = vars.iter().map(|c| T::Var(c.as_str())).collect();
+            let mut args = vec![T::Wild];
+            args.extend(vars.iter().cloned());
+            b.rule().head(p.as_str(), &vars).atom(at.as_str(), &args).finish()?;
+            // It stays in the cross part, as a target read back from its located form does (decision 0665).
+            b.fields().add_qualifiers(&[(p.as_str(), super::READ_LOCATED)]);
+            of_at.insert(read.to_owned(), p.clone());
+            Ok(p)
+        };
+        /// An aggregate's atom renamed to its relation's projection.
+        struct Counted<'a>(&'a HashMap<String, String>, &'a Version);
+        impl crate::code_rule_dsl::logic::program_image::build::Rewrite for Counted<'_> {
+            fn atom_as(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>) -> Option<(String, bool, bool)> {
+                self.0.get(self.1.rel_name(a.rel())).map(|p| (p.clone(), a.neg(), a.gated()))
+            }
+        }
         for item in items {
             match item {
                 Item::Keep(r) if (!local.contains(head(&r)) || (projected.contains(head(&r)) && !view_targets.contains(head(&r)))) && r.body().filter_map(|l| l.atom()).any(|a| relayed.contains_key(v.rel_name(a.rel()))) => {
@@ -515,6 +548,18 @@ impl ProgramPass for Locate {
                     // part derives its own of (decision 0708, `crossing`'s `projected`), and a chunk's located form holds
                     // the target's rows, each with its document. A view only the chunks derive, or one relayed itself
                     // (`view_targets`), reads the target in its own chunk.
+                    // An aggregate over one counts its rows: it reads the target's projection (`project`), not the
+                    // located form (decision 0727's `rf_global_class`, `count { rf_named_class(x, _, _) }`). Left
+                    // naming the target, it kept the target an export with no location column, and the memo off.
+                    let mut counted: HashMap<String, String> = HashMap::new();
+                    for l in r.body() {
+                        if let L::Agg { atom: a, .. } = l.view()
+                            && relayed.contains_key(v.rel_name(a.rel()))
+                        {
+                            let read = v.rel_name(a.rel());
+                            counted.insert(read.to_owned(), project(b, &mut names, read)?);
+                        }
+                    }
                     let args: Vec<T<'_>> = r.head().args().map(|t| t_of(&input, r, t)).collect();
                     let mut rb = b.rule().source(r.id()).head(head(&r), &args);
                     for l in r.body() {
@@ -524,6 +569,7 @@ impl ProgramPass for Locate {
                                 args.extend(a.args().map(|t| t_of(&input, r, t)));
                                 rb.atom_with(relayed[v.rel_name(a.rel())].as_str(), &args, a.neg(), a.gated())
                             }
+                            L::Agg { atom: a, .. } if counted.contains_key(v.rel_name(a.rel())) => rb.lit_with(&input, r, l, &mut Counted(&counted, v)),
                             _ => rb.lit(&input, r, l),
                         };
                     }
@@ -595,7 +641,6 @@ impl ProgramPass for Locate {
         // kept it an export without a location column, and the run's memo was off: p297's `rr_rankq29` on the
         // 300-file bench, a relation of the format strings' values (`brace_arg(v, k, "")`, `v` a symbol).
         let ranks = b.about_rows("native_rank");
-        let mut projected: HashMap<String, String> = HashMap::new();
         let mut out = crate::code_rule_dsl::logic::program_image::Rows::new();
         let mut changed = false;
         for row in ranks.as_ref().iter() {
@@ -607,28 +652,10 @@ impl ProgramPass for Locate {
             for c in [2, 3].into_iter().filter(|_| !rank_local) {
                 let Some(Cell::Str(a)) = row.get(c) else { continue };
                 let read = b.text(*a).to_owned();
-                let Some(at) = relayed.get(&read).cloned() else { continue };
-                let through = match projected.get(&read) {
-                    Some(p) => p.clone(),
-                    None => {
-                        let mut p = format!("{read}_of_at");
-                        while names.contains(&p) {
-                            p.push('_');
-                        }
-                        names.insert(p.clone());
-                        let cols = f.columns(&read).ok_or_else(|| format!("{read}: a relayed target's columns"))?;
-                        b.fields().declare(&p, &cols);
-                        let vars: Vec<String> = (0..cols.len()).map(|i| format!("__c{i}")).collect();
-                        let vars: Vec<T<'_>> = vars.iter().map(|c| T::Var(c.as_str())).collect();
-                        let mut args = vec![T::Wild];
-                        args.extend(vars.iter().cloned());
-                        b.rule().head(p.as_str(), &vars).atom(at.as_str(), &args).finish()?;
-                        // It stays in the cross part, as a target read back from its located form does (decision 0665).
-                        b.fields().add_qualifiers(&[(p.as_str(), super::READ_LOCATED)]);
-                        projected.insert(read.clone(), p.clone());
-                        p
-                    }
-                };
+                if !relayed.contains_key(&read) {
+                    continue;
+                }
+                let through = project(b, &mut names, &read)?;
                 row[c] = Cell::Str(b.atom(&through));
                 changed = true;
             }

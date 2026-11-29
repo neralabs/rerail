@@ -2579,6 +2579,57 @@ fn a_file_read_from_the_memo_has_its_tape_values_for_a_cross_file_rule() {
     let _ = std::fs::remove_dir_all(&fresh);
 }
 
+/// A stage's relation of symbols counted by its cross part (`named`, as `rf_named_class` is for `rf_global_class`, decision
+/// 0727) is located, its twin `named_at`, and the count reads its rows through a projection of the cross part's own
+/// (`named_of_at`). Left naming `named`, the count kept it an export with no location column: the stage's memo was off,
+/// and an edit of one file derived the stage of every file again. `a.py` and `d.py` both define `A`, so only `B` is
+/// one class.
+#[test]
+fn a_count_of_a_relation_of_symbols_reads_its_rows_and_keeps_the_memo() {
+    // `p`, the file's path, places `named`; `known(x) :- named(x, _), …` reads it through a relation of names
+    // (`phases::existence_reads`, `rr_any_named_0`), and the stage takes `known`, which a file's rule reads.
+    const PROGRAM: &str = r#"
+.decl def(f: node, x: symbol)
+def(f, x) :- kind(f, "class_definition"), field(f, "name", i), text(i, x).
+.decl named(x: symbol, p: symbol)
+named(x, p) :- def(f, x), docof(f, d), doc(d, p, _).
+.decl known(x: symbol)
+known(x) :- named(x, _), n = count : { named(x, _) }, n = 1.
+.decl known_at(i: node, x: symbol)
+known_at(i, x) :- def(f, x), field(f, "name", i), known(x).
+.output known_at
+"#;
+    crate::install_store_functions();
+    let run = |dir: &std::path::Path| {
+        let rule = dir.join("program.rerail");
+        std::fs::write(&rule, PROGRAM).unwrap();
+        let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+        super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+        let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+        let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("known_at").map(|r| r.shown().into_iter().map(|r| r[1..].to_vec()).collect()).unwrap_or_default();
+        rows.sort();
+        (report, rows)
+    };
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("placed-export");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("ws")).unwrap();
+    for (path, text) in [("a.py", "class A:\n    pass\n"), ("b.py", "class B:\n    pass\n"), ("c.py", "x = 1\n"), ("d.py", "class A:\n    pass\n")] {
+        std::fs::write(dir.join("ws").join(path), text).unwrap();
+    }
+    let (_, first) = run(&dir);
+    assert_eq!(first, [["B"]].map(|r| r.map(str::to_owned).to_vec()).to_vec(), "a full run's rows");
+    std::fs::write(dir.join("ws/c.py"), "x = 2\n").unwrap();
+    let (edited, rows) = run(&dir);
+    assert_eq!(edited.memo.0, edited.files - 1, "every file but the edited one is read from the memo: {:?} of {}", edited.memo, edited.files);
+    let staged: Vec<_> = edited.phase_runs.iter().filter(|r| r.name.starts_with("staged_")).collect();
+    assert!(!staged.is_empty(), "the count is staged: {:?}", edited.phase_runs.iter().map(|r| &r.name).collect::<Vec<_>>());
+    for r in staged {
+        assert_eq!(r.report.memo.0, r.report.files - 1, "the stage {} reads every file but the edited one from its memo: {:?} of {}", r.name, r.report.memo, r.report.files);
+    }
+    assert_eq!(rows, first, "the rows of a run of memo hits are a full run's");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A count below a bound over a relation of values (decision 0680): p297's `refers` (UP032), a format string's `{}`
 /// field takes the positional argument of its place among the string's `{}` fields. `field_of` is a relation of the
 /// strings' values, so its rank (`rr_rank`, `rank_form`) is the cross part's, `slot`. Since decision 0677 no node
