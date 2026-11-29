@@ -8721,6 +8721,17 @@ impl JoinRule {
         self.plan.fused.get(i)?.as_ref().map(|h| &**self.plan.bound(h))
     }
 
+    /// Step `i`'s fusion as a class's part and the device's stage run it (the shape's one form): the filters after
+    /// its atom, not the tests of an input the walk asks in the chunk (`rowcode::Test`).
+    pub fn device_fused_at(&self, i: usize) -> Option<std::borrow::Cow<'_, rowcode::Fused>> {
+        let f = self.fused_at(i)?;
+        if f.tests.is_empty() {
+            return Some(std::borrow::Cow::Borrowed(f));
+        }
+        let Step::Atom { binds, .. } = &self.steps[i] else { return None };
+        rowcode::fused(binds, &self.steps[i + 1..], false, &[]).map(std::borrow::Cow::Owned)
+    }
+
     /// Step `i`'s spanning fusion (`rowcode::spanning`), where it is a fused probe: its keyed batch's chunk form.
     pub fn span_at(&self, i: usize) -> Option<&rowcode::Fused> {
         self.plan.spans.get(i)?.as_ref().map(|h| &**self.plan.bound(h))

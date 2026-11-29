@@ -136,52 +136,6 @@ impl<const S: usize, D: Site> Source<S> for Scan<D> {
     }
 }
 
-/// A comparison's operator (a test's).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Op {
-    Eq,
-    Ne,
-    Lt,
-    Le,
-}
-
-/// A test of `a` against `b`, each a slot or a constant, at its comparison point: rows it fails are no longer live.
-pub struct Cmp;
-pub struct CmpSetup {
-    pub op: Op,
-    pub a: Result<usize, i64>,
-    pub b: Result<usize, i64>,
-}
-
-impl<const S: usize> Step<S> for Cmp {
-    type Setup<'a> = CmpSetup;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &CmpSetup, c: &mut Chunk<S>, next: &mut N) {
-        let words = c.n.div_ceil(64);
-        // A word of verdicts at a time, ANDed into the live mask; the loop over a word's 64 rows has no branch.
-        for k in 0..words {
-            let mut keep = 0u64;
-            for i in 0..64 {
-                let r = k * 64 + i;
-                let side = |x: Result<usize, i64>| match x {
-                    Ok(a) => c.cols[a][r],
-                    Err(v) => v,
-                };
-                let (x, y) = (side(s.a), side(s.b));
-                let t = match s.op {
-                    Op::Eq => x == y,
-                    Op::Ne => x != y,
-                    Op::Lt => x < y,
-                    Op::Le => x <= y,
-                };
-                keep |= (t as u64) << i;
-            }
-            c.live[k] &= keep;
-        }
-        next(c);
-    }
-}
-
 /// A filter's row program over a chunk's live rows (the program's `FILTER` stage: its one candidate each binding,
 /// its columns the binding's slots): its operations' last bit, its arithmetic made, its binds into their slots.
 pub struct Filter;
@@ -1283,7 +1237,7 @@ mod tests {
         rel
     }
 
-    /// `Scan`, `Cmp` and `Emit` over more than a chunk: the rows a filter keeps, as the rows themselves say.
+    /// `Scan`, `Filter` and `Emit` over more than a chunk: the rows a filter keeps, as the rows themselves say.
     #[test]
     fn a_scan_and_its_tests_emit_the_rows_that_pass() {
         let block = Block::anon(kind::FACTS, 16 << 20);
@@ -1291,15 +1245,26 @@ mod tests {
         let r = rel(&block, n);
         let out = Out::new(2, 16);
         let scan = ScanSetup::binding(r, &[(0, 0), (1, 1), (2, 2)]);
-        let eq = CmpSetup { op: Op::Eq, a: Ok(1), b: Err(3) };
-        let lt = CmpSetup { op: Op::Lt, a: Ok(2), b: Ok(1) };
+        // Slot 1 equal to 3, and slot 2 less than slot 1: two compares and their and.
+        let read = |src| crate::rowprog::Read { src, doc: false };
+        let prog = RowProg {
+            cols: vec![read(Src::Slot(1)), read(Src::Slot(2))],
+            pars: vec![read(Src::Const(3))],
+            ops: vec![[0, 0, 0x8000_0000, 64 << 8], [0, 1, 0, 2 | 64 << 8], [3, 0, 1, 0]],
+            last: Some(2),
+            passed: vec![Some(0), Some(2)],
+            ..RowProg::default()
+        };
+        let filter = FilterSetup::new(prog);
         let emit = EmitSetup { slots: vec![0, 2], out: &out };
-        Join::<(Scan, Cmp, Cmp, Emit)>::run::<3>(&scan, &eq, &lt, &emit);
+        Join::<(Scan, Filter, Emit)>::run::<3>(&scan, &filter, &emit);
         drop(emit);
         let out = rows(&out);
         let want: Vec<i64> = (0..n).filter(|i| i % 7 == 3 && i % 5 < i % 7).flat_map(|i| [i, i % 5]).collect();
         assert_eq!((out.len(), out[..8.min(out.len())].to_vec()), (want.len(), want[..8].to_vec()));
         assert!(out == want);
+        let eq = (0..n).filter(|i| i % 7 == 3).count() as u64;
+        assert_eq!(*filter.passed.borrow(), vec![n as u64, eq, want.len() as u64 / 2]);
     }
 
     /// A relation of `rows`, its hashed index on its column 0 built (`node_keyed`'s tests').

@@ -9,7 +9,7 @@
 use std::cell::{Cell, RefCell};
 
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::parts::{At, CmpSetup, EmitSetup, MapSetup, Op, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
+use rerail_join_classes::parts::{At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
 use rerail_join_classes::{CHUNK, Chunk};
 
@@ -437,9 +437,10 @@ enum Kind {
     Probe,
     Anti,
     Semi,
-    /// A comparison of two keys (`Eq`, `Ne`, `Lt`).
-    Cmp,
-    /// A slot set to a key (`Let`).
+    /// A run of filters over the bindings (`Lt`, `Eq`, `Ne`, `Doc`, `DocOf` that tests, `In`): one row program, as
+    /// the device's `FILTER` stage runs them.
+    Filter,
+    /// A run of slots set (`Let`, `DocOf` that binds): one map, as the device's.
     Map,
 }
 
@@ -450,7 +451,7 @@ impl Kind {
             Kind::Probe => "Probe",
             Kind::Anti => "Anti",
             Kind::Semi => "Semi",
-            Kind::Cmp => "Cmp",
+            Kind::Filter => "Filter",
             Kind::Map => "Map",
         }
     }
@@ -465,7 +466,11 @@ pub(super) struct Plan {
     /// The forms of a walk from a level's pairs (`level::Paired`): the pairs a scan in place of the first two steps.
     pcut: Option<Vec<Kind>>,
     pall: Option<Vec<Kind>>,
+    /// Each part's: the slots bound before it, its steps (the first, how many), and its fused row program (an
+    /// atom's, `JoinRule::device_fused_at`; a filter's).
     before: Vec<Vec<usize>>,
+    steps: Vec<(usize, usize)>,
+    fused: Vec<Option<rowcode::Fused>>,
 }
 
 /// The slots `step` binds.
@@ -473,8 +478,60 @@ fn binds_of(step: &Step) -> Vec<usize> {
     match step {
         Step::Atom { binds, .. } => binds.iter().map(|&(_, s)| s).collect(),
         Step::Let { a, .. } => vec![*a],
+        Step::DocOf { out, bind: true, .. } => vec![*out],
         _ => Vec::new(),
     }
+}
+
+/// A record's most columns, parameters, binds and outputs, and operations (`metal_join::Stage`'s, which a part's
+/// row program is read from: `rerail_join_classes::class::row_prog`).
+const RECORD_MOST: usize = 16;
+const RECORD_OPS: usize = 64;
+
+/// Fused program `f` as a part's row program, into `prog`, as the device's record holds it (its `program` and
+/// `binds`) and the class reads it back (`row_prog`): its columns read by `col` (an atom's row's column, or a
+/// binding's slot), its parameters by `par`. `filter`: a filter's, whose binds of a slot to itself are left out. Why
+/// none: a program larger than a record holds, an operation none holds, or a parameter `par` cannot read.
+fn record_prog(f: &rowcode::Fused, col: &mut dyn FnMut(usize) -> Col, par: &mut dyn FnMut(Key) -> Result<Col, &'static str>, filter: bool, prog: &mut RowProg) -> Result<(), &'static str> {
+    use rerail_compiler::block::{BlockOp, CmpOp, Rhs};
+    let (ops, outputs) = (f.program.ops(), f.program.outputs());
+    if f.columns.len() > RECORD_MOST || f.params.len() > RECORD_MOST || ops.len() > RECORD_OPS || outputs.len() > RECORD_MOST || f.steps > RECORD_MOST || f.binds.len() > RECORD_MOST {
+        return Err("a row program larger than a record holds");
+    }
+    let cols = f.columns.iter().map(|w| match *w {
+        rowcode::Word::Col(c) => Ok(Read { src: col(c), doc: false }),
+        rowcode::Word::Doc(c) => Ok(Read { src: col(c), doc: true }),
+        _ => Err("a fused test of an input"),
+    }).collect::<Result<Vec<Read>, &'static str>>()?;
+    let pars = f.params.iter().map(|p| Ok(Read { src: par(p.key)?, doc: p.doc })).collect::<Result<Vec<Read>, &'static str>>()?;
+    prog.ops = ops.iter().map(|op| Ok(match *op {
+        BlockOp::Cmp { col, op, rhs, width } => {
+            let b = match rhs { Rhs::Col(c) => u32::from(c), Rhs::Param(p) => 0x8000_0000 | u32::from(p) };
+            let o = match op { CmpOp::Eq => 0, CmpOp::Ne => 1, CmpOp::Lt => 2, CmpOp::Le => 3 };
+            [0, u32::from(col), b, o | (u32::from(width) << 8)]
+        }
+        BlockOp::Const(0) => [1, 0, 0, 0],
+        BlockOp::Const(u64::MAX) => [1, 1, 0, 0],
+        BlockOp::Not(a) => [2, u32::from(a), 0, 0],
+        BlockOp::And(a, b) => [3, u32::from(a), u32::from(b), 0],
+        BlockOp::Or(a, b) => [4, u32::from(a), u32::from(b), 0],
+        BlockOp::Xor(a, b) => [5, u32::from(a), u32::from(b), 0],
+        BlockOp::AndNot(a, b) => [6, u32::from(a), u32::from(b), 0],
+        _ => return Err("a row program's operation no record holds"),
+    })).collect::<Result<Vec<[u32; 4]>, &'static str>>()?;
+    prog.last = Some(u32::from(outputs[f.last]));
+    prog.passed = f.passed.iter().map(|q| q.map(|k| u32::from(outputs[k]))).collect();
+    for &(slot, b) in &f.binds {
+        let read = match b {
+            rowcode::Bind::Column(k) if filter && f.columns[k] == rowcode::Word::Col(slot) => continue,
+            rowcode::Bind::Column(k) => cols[k],
+            rowcode::Bind::Param(k) => pars[k],
+        };
+        prog.binds.push((Bind::Read(read), slot));
+    }
+    prog.cols = cols;
+    prog.pars = pars;
+    Ok(())
 }
 
 /// The class of `j`, where its shape has one: every step an atom of a component relation or of an input held as
@@ -482,7 +539,7 @@ fn binds_of(step: &Step) -> Vec<usize> {
 /// step, a semi-join (one witness, as the walk's `cut_from` takes); its head slots and constants; and the chain of
 /// parts built (`classes::BUILT`). `None`: it walks.
 pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
-    let (kinds, cut, before) = chain(j)?;
+    let Chain { kinds, cut, before, steps: spans, fused } = chain(j)?;
     let steps = &j.steps;
     let built = |kinds: Vec<Kind>| {
         let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
@@ -492,9 +549,9 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
         }
         built.then_some(kinds)
     };
-    // From a level's pairs, the walk's first two steps' (each an input's rows, no view): a scan of the pairs, and
-    // the steps after them.
-    let pairs = steps.len() >= 2 && match (&steps[0], &steps[1]) {
+    // From a level's pairs, the walk's first two steps' (each an input's rows, no view, each its own part): a scan of
+    // the pairs (the second's fused steps its program's), and the parts after them.
+    let pairs = steps.len() >= 2 && spans.len() >= 2 && spans[0] == (0, 1) && spans[1].0 == 1 && match (&steps[0], &steps[1]) {
         (Step::Atom { src: Src::In(r0, _), neg: false, .. }, Step::Atom { src: Src::In(r1, _), neg: false, .. }) => j.bound(r0).view.is_none() && j.bound(r1).view.is_none(),
         _ => false,
     };
@@ -504,13 +561,24 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     if cut.is_none() && all.is_none() && pcut.is_none() && pall.is_none() {
         return Err("no class of its parts built");
     }
-    Ok(Plan { cut, all, pcut, pall, before })
+    Ok(Plan { cut, all, pcut, pall, before, steps: spans, fused })
 }
 
-/// The parts of `j`'s steps, built or not: every step's (`all`), and an offering walk's past its tail (`cut`: one
-/// witness, its last step a semi-join there; none where more steps lie past it), and the slots bound before each
-/// step. Why it has none: a step no part is of.
-fn chain(j: &JoinRule) -> Result<(Vec<Kind>, Option<Vec<Kind>>, Vec<Vec<usize>>), &'static str> {
+/// A rule's chain of parts (`chain`): each part's kind (every step's, `kinds`; an offering walk's, `cut`), the slots
+/// bound before it, its steps (the first, how many), and its fused row program.
+struct Chain {
+    kinds: Vec<Kind>,
+    cut: Option<Vec<Kind>>,
+    before: Vec<Vec<usize>>,
+    steps: Vec<(usize, usize)>,
+    fused: Vec<Option<rowcode::Fused>>,
+}
+
+/// The parts of `j`'s steps, built or not, as the device's plan of them stages them (the shape's one form): an atom
+/// with the filters after it fused (`JoinRule::device_fused_at`), a run of filters one, a run of slots set one. Every
+/// step's (`kinds`), and an offering walk's past its tail (`cut`: one witness, its last step a semi-join there; none
+/// where more steps lie past it). Why it has none: a step no part is of.
+fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     let steps = &j.steps;
     if steps.is_empty() || j.nslots > SLOTS || steps.len() + 1 > STEPS_MOST {
         return Err("its size");
@@ -519,68 +587,94 @@ fn chain(j: &JoinRule) -> Result<(Vec<Kind>, Option<Vec<Kind>>, Vec<Vec<usize>>)
         return Err("a joined head");
     }
     let cut = tail(j);
-    let mut kinds = Vec::with_capacity(steps.len());
-    let mut before = Vec::with_capacity(steps.len());
+    let mut c = Chain { kinds: Vec::new(), cut: None, before: Vec::new(), steps: Vec::new(), fused: Vec::new() };
     let mut bound: Vec<usize> = Vec::new();
-    for (i, step) in steps.iter().enumerate() {
-        let (src, neg, keys) = match step {
-            Step::Atom { src, neg, keys, .. } => (src, neg, keys),
-            Step::Eq { .. } | Step::Ne { .. } | Step::Lt { .. } if i > 0 => {
-                kinds.push(Kind::Cmp);
-                before.push(bound.clone());
-                continue;
+    // A fused program's fit to a record, its reads aside.
+    let fits = |f: &rowcode::Fused, filter: bool| record_prog(f, &mut |x| Col::Col(x), &mut |_| Ok(Col::Const(0)), filter, &mut RowProg::default());
+    let mut i = 0;
+    while i < steps.len() {
+        let step = &steps[i];
+        c.before.push(bound.clone());
+        let (kind, span, fused) = match step {
+            Step::Atom { src, neg, keys, binds, .. } => {
+                match src {
+                    Src::Delta(_) | Src::Full(_) => {}
+                    Src::In(rel, ix) => {
+                        let (rel, ix) = j.src_in(rel, ix);
+                        if rel.view.is_some() && rel.ndead > 0 {
+                            return Err("a view with dead rows");
+                        }
+                        if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && rel.len() > 0 {
+                            return Err("an input's probe by another index");
+                        }
+                    }
+                    Src::FullMulti(..) => return Err("a probe by several orders"),
+                }
+                let kind = match (i, *neg) {
+                    // A first step's key is the walk's preset slots' or constants: its rows found by the probe
+                    // (`run_into`).
+                    (0, false) => Kind::Scan,
+                    (0, true) => return Err("a negated first step"),
+                    (_, true) => Kind::Anti,
+                    // An atom that binds nothing is a test: the rest runs once if a row matches (the walk's `exists`).
+                    _ if binds.is_empty() => Kind::Semi,
+                    _ => Kind::Probe,
+                };
+                let fused = match kind {
+                    Kind::Scan | Kind::Probe => j.device_fused_at(i).map(std::borrow::Cow::into_owned),
+                    _ => None,
+                };
+                if let Some(f) = &fused {
+                    fits(f, false)?;
+                }
+                (kind, 1 + fused.as_ref().map_or(0, |f| f.steps), fused)
             }
-            Step::Let { .. } if i > 0 => {
-                kinds.push(Kind::Map);
-                before.push(bound.clone());
-                bound.extend(binds_of(step));
-                continue;
+            Step::Lt { .. } | Step::Eq { .. } | Step::Ne { .. } | Step::Doc { .. } | Step::DocOf { bind: false, .. } | Step::In { .. } if i > 0 => {
+                // The filters over the bindings, every slot bound so far a column of its own (the device's).
+                let mut slots = bound.clone();
+                slots.sort_unstable();
+                slots.dedup();
+                let slots: Vec<(usize, usize)> = slots.into_iter().map(|s| (s, s)).collect();
+                let f = rowcode::fused(&slots, &steps[i..], false, &[]).filter(|f| f.steps > 0).ok_or("a filter with no row program")?;
+                fits(&f, true)?;
+                (Kind::Filter, f.steps, Some(f))
             }
-            _ => return Err("a step other than an atom"),
+            Step::Let { .. } | Step::DocOf { bind: true, .. } if i > 0 => {
+                // Consecutive binds of slots: one map, as many as a record binds.
+                let n = steps[i..].iter().take(RECORD_MOST).take_while(|s| matches!(s, Step::Let { .. } | Step::DocOf { bind: true, .. })).count();
+                (Kind::Map, n, None)
+            }
+            _ => return Err("a step other than an atom, a filter or a bind"),
         };
-        match src {
-            Src::Delta(_) | Src::Full(_) => {}
-            Src::In(rel, ix) => {
-                let (rel, ix) = j.src_in(rel, ix);
-                if rel.view.is_some() && rel.ndead > 0 {
-                    return Err("a view with dead rows");
-                }
-                if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && rel.len() > 0 {
-                    return Err("an input's probe by another index");
-                }
-            }
-            Src::FullMulti(..) => return Err("a probe by several orders"),
+        for s in &steps[i..i + span] {
+            bound.extend(binds_of(s));
         }
-        kinds.push(match (i, *neg) {
-            // A first step's key is the walk's preset slots' or constants: its rows found by the probe (`run_into`).
-            (0, false) => Kind::Scan,
-            (0, true) => return Err("a negated first step"),
-            (_, true) => Kind::Anti,
-            _ => Kind::Probe,
-        });
-        before.push(bound.clone());
-        bound.extend(binds_of(step));
+        c.kinds.push(kind);
+        c.steps.push((i, span));
+        c.fused.push(fused);
+        i += span;
     }
-    // Past the tail one witness: a last step there a semi-join; more steps past it, or a first, walk.
-    let cut = match cut {
-        c if c >= steps.len() => Some(kinds.clone()),
-        c if c + 1 == steps.len() && c > 0 => {
-            let mut k = kinds.clone();
-            if k[c] == Kind::Probe {
-                k[c] = Kind::Semi;
+    // Past the tail one witness: a last step there its own part, a semi-join; more steps past it, or a first, walk.
+    let last = c.steps.len() - 1;
+    c.cut = match cut {
+        x if x >= steps.len() => Some(c.kinds.clone()),
+        x if x + 1 == steps.len() && x > 0 => {
+            let mut k = c.kinds.clone();
+            if k[last] == Kind::Probe && c.steps[last] == (x, 1) {
+                k[last] = Kind::Semi;
             }
             Some(k)
         }
         _ => None,
     };
-    Ok((kinds, cut, before))
+    Ok(c)
 }
 
 /// The parts of `j`'s class as its walk offers its rows (`chain`'s `cut`), built or not: the name it maps its shape
 /// to, the one the device's plan of `j` maps to (the shape-mapping test). Why none: a step no part is of, or steps
 /// past its tail.
 pub fn shape_parts(j: &JoinRule) -> Result<Vec<&'static str>, &'static str> {
-    let (_, cut, _) = chain(j)?;
+    let Chain { cut, .. } = chain(j)?;
     Ok(cut.ok_or("more than its last step past its tail")?.iter().map(|k| k.name()).collect())
 }
 
@@ -616,6 +710,27 @@ fn prog_of(keys: &[(usize, Key)], binds: &[(usize, usize)], tests: &[(usize, usi
         prog.tests.push((pa, pb));
     }
     (cols, prog)
+}
+
+/// An atom's part's fused program (`record_prog`) into its columns `cols` and program `prog` (`prog_of`'s, with no
+/// binds: the program's are the atom's too): a column of its row `c` the part's column `at(c)`; a parameter the
+/// walk's preset value (`val`), a slot its own row binds where the part is a scan (`scanned`: the row's column; a
+/// scan's program reads no slot), or else its binding's slot.
+fn fuse_into(cols: &mut Vec<usize>, prog: &mut RowProg, f: &rowcode::Fused, at: &dyn Fn(usize) -> usize, val: &dyn Fn(Key) -> Val, scanned: Option<&dyn Fn(usize) -> Option<usize>>) {
+    let cols = RefCell::new(cols);
+    let place = |c: usize| {
+        let cols = &mut **cols.borrow_mut();
+        Col::Col(cols.iter().position(|&x| x == c).unwrap_or_else(|| {
+            cols.push(c);
+            cols.len() - 1
+        }))
+    };
+    let made = record_prog(f, &mut |c| place(at(c)), &mut |k| Ok(match (val(k), scanned) {
+        (Val::Const(v), _) => Col::Const(v),
+        (Val::Slot(s), Some(row)) => place(row(s).expect("a scan's parameter preset or its row's")),
+        (Val::Slot(s), None) => Col::Slot(s),
+    }), false, prog);
+    made.expect("a planned part's program fits its record (`chain`)");
 }
 
 /// What a run of a rule's class reads of the walk's arguments.
@@ -713,14 +828,15 @@ fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
     Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), range }
 }
 
-/// A profiled walk's step clock as a class's (`Clock`): a part's place is its step's, `shift` steps on where the
-/// class's source stands for more than the first (a level's pairs, the first two).
-struct Ticking(RefCell<Box<StepClock>>, usize);
+/// A profiled walk's step clock as a class's (`Clock`): a part's place is its first step's (`.1`, a place a part and
+/// the sink's last: the head's).
+struct Ticking(RefCell<Box<StepClock>>, Vec<usize>);
 
 impl rerail_join_classes::parts::Clock for Ticking {
     #[inline(always)]
     fn to(&self, at: usize) -> usize {
-        self.0.borrow_mut().to(at + self.1).saturating_sub(self.1)
+        let was = self.0.borrow_mut().to(self.1[at.min(self.1.len() - 1)]);
+        self.1.iter().position(|&s| s >= was).unwrap_or(self.1.len() - 1)
     }
 }
 
@@ -801,7 +917,7 @@ impl First<'_, '_> {
 /// (`run_join_in_each_unframed`): each pair's right row checked by its step's keys and tests, its left row's
 /// slots and the preset ones read, and not dead; each pair that passes a place, its left row's columns and its
 /// right row's binding their steps' slots. Also the left rows the walk enters (`lefts`: a run of pairs a row).
-fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val) -> (ScanSetup<'a, SetfixSite>, u64) {
+fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, fused: Option<&rowcode::Fused>) -> (ScanSetup<'a, SetfixSite>, u64) {
     let (Step::Atom { src: Src::In(r0, _), binds: b0, .. }, Step::Atom { src: Src::In(r1, _), keys: k1, binds: b1, tests: t1, .. }) = (&j.steps[0], &j.steps[1]) else {
         unreachable!("a level's pairs are of two inputs' atoms")
     };
@@ -831,8 +947,13 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val) 
         lids.push(id0);
         rids.push(rid);
     }
-    let binds: Vec<(usize, usize)> = b0.iter().copied().chain(b1.iter().map(|&(c, s)| (RIGHT + c, s))).collect();
-    let (cols, prog) = prog_of(&[], &binds, &[]);
+    // The second step's fused steps (`fuse_into`): its columns the right row's, a slot the left row binds its column.
+    let binds: Vec<(usize, usize)> = b0.iter().copied().chain(b1.iter().filter(|_| fused.is_none()).map(|&(c, s)| (RIGHT + c, s))).collect();
+    let (mut cols, mut prog) = prog_of(&[], &binds, &[]);
+    if let Some(f) = fused {
+        let left = |s: usize| b0.iter().find(|&&(_, x)| x == s).map(|&(c, _)| c);
+        fuse_into(&mut cols, &mut prog, f, &|c| RIGHT + c, val, Some(&left));
+    }
     let n = lids.len() as u32;
     let rows = Scanned {
         data: Data::Rows(left), cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo: 0, hi: n, ids: None, from: Cell::new(0), to: Cell::new(0),
@@ -862,38 +983,50 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     };
     let mut first: Option<First<'_, '_>> = None;
     let mut lefts = 0u64;
+    // Each part's steps (the first, how many): from a level's pairs, the pairs' scan the second step's part's.
+    let spans = &plan.steps[shift..];
     if let Some(p) = paired {
-        let (scan, l) = pairs_scan(j, p, &val);
+        let (scan, l) = pairs_scan(j, p, &val, plan.fused[1].as_ref());
         parts.push(Part::Scan(scan));
         lefts = l;
     }
-    for (i, step) in j.steps.iter().enumerate().skip(2 * shift) {
-        let (kind, before) = (kinds[i - shift], &plan.before[i]);
-        let (src, keys, binds, tests) = match step {
-            Step::Atom { src, keys, binds, tests, .. } => (src, keys, binds, tests),
-            &Step::Eq { a, b } => {
-                parts.push(Part::Cmp(CmpSetup { op: Op::Eq, a: side(a), b: side(b) }));
+    for (q, &(i, span)) in spans.iter().enumerate().skip(shift) {
+        let (kind, before, fused) = (kinds[q], &plan.before[q + shift], plan.fused[q + shift].as_ref());
+        let step = &j.steps[i];
+        match kind {
+            Kind::Filter => {
+                // Its columns the bindings' slots (the device's `LEFT`), its parameters the preset values or slots.
+                let mut prog = RowProg::default();
+                let f = fused.expect("a filter's program");
+                let made = record_prog(f, &mut Col::Slot, &mut |k| Ok(match val(k) {
+                    Val::Const(v) => Col::Const(v),
+                    Val::Slot(s) => Col::Slot(s),
+                }), true, &mut prog);
+                made.expect("a planned filter's program fits its record (`chain`)");
+                parts.push(Part::Filter(FilterSetup::new(prog)));
                 continue;
             }
-            &Step::Ne { a, b } => {
-                parts.push(Part::Cmp(CmpSetup { op: Op::Ne, a: side(a), b: side(b) }));
+            Kind::Map => {
+                let binds = j.steps[i..i + span].iter().map(|s| {
+                    let (a, b, doc) = match *s {
+                        Step::Let { a, b } => (a, b, false),
+                        Step::DocOf { out, n, bind: true } => (out, n, true),
+                        _ => unreachable!("a map's steps bind slots"),
+                    };
+                    let src = match side(b) {
+                        Ok(s) => Col::Slot(s),
+                        Err(v) => Col::Const(v),
+                    };
+                    (Read { src, doc }, a)
+                });
+                parts.push(Part::Map(MapSetup { binds: binds.collect() }));
                 continue;
             }
-            &Step::Lt { a, b, or_eq } => {
-                parts.push(Part::Cmp(CmpSetup { op: if or_eq { Op::Le } else { Op::Lt }, a: side(a), b: side(b) }));
-                continue;
-            }
-            &Step::Let { a, b } => {
-                let src = match side(b) {
-                    Ok(s) => Col::Slot(s),
-                    Err(v) => Col::Const(v),
-                };
-                parts.push(Part::Map(MapSetup { binds: vec![(Read { src, doc: false }, a)] }));
-                continue;
-            }
-            _ => unreachable!("a class's steps are atoms, comparisons and lets"),
-        };
-        let (mut cols, mut prog) = prog_of(keys, binds, tests);
+            Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi => {}
+        }
+        let Step::Atom { src, keys, binds, tests, .. } = step else { unreachable!("an atom's part is of an atom") };
+        // A fused atom's binds are its program's (`fuse_into`).
+        let (mut cols, mut prog) = prog_of(keys, if fused.is_some() { &[] } else { binds }, tests);
         let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
         // A later comparison's range of a column it binds (`Ranged`), its ends handed after the keys.
         let mut ends = Vec::new();
@@ -908,6 +1041,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             doc: r.doc,
         });
         if kind == Kind::Scan {
+            if let Some(f) = fused {
+                // A slot a scan's program reads is a binding's (`BIND + k`).
+                let bound = |s: usize| ys.iter().position(|&y| y == s).map(|k| BIND + k);
+                fuse_into(&mut cols, &mut prog, f, &|c| c, &val, Some(&bound));
+            }
             let (data, _, lo, hi, dead, _, _) = rows_of(j, store, src);
             // A run going on from a cut reads the rows it left (decision 0206), in their order where it has one.
             let only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && o.1.of == RowsOf::of(j, src)).map(|o| &o.1);
@@ -924,8 +1062,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             };
             // A binding's slots, bound by the scan from its values (`BIND + k`).
             for (k, &y) in ys.iter().enumerate() {
-                cols.push(BIND + k);
-                prog.binds.push((Bind::Read(Read { src: Col::Col(cols.len() - 1), doc: false }), y));
+                let p = cols.iter().position(|&x| x == BIND + k).unwrap_or_else(|| {
+                    cols.push(BIND + k);
+                    cols.len() - 1
+                });
+                prog.binds.push((Bind::Read(Read { src: Col::Col(p), doc: false }), y));
             }
             let rows = Scanned {
                 data, cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo, hi, ids, from: Cell::new(0), to: Cell::new(0), dead, some_dead: dead.any(),
@@ -933,6 +1074,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             };
             parts.push(Part::Scan(ScanSetup::over(rows, cols, prog)));
             continue;
+        }
+        if let Some(f) = fused {
+            fuse_into(&mut cols, &mut prog, f, &|c| c, &val, None);
         }
         let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(i, &(_, k))| (val(k), i)).collect();
         let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, range), kv, prog).bounded(ends);
@@ -942,7 +1086,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             Kind::Probe => Part::Probe(probe.carrying(carry)),
             Kind::Anti => Part::Anti(probe),
             Kind::Semi => Part::Semi(probe),
-            Kind::Scan | Kind::Cmp | Kind::Map => unreachable!("an atom's part"),
+            Kind::Scan | Kind::Filter | Kind::Map => unreachable!("an atom's part"),
         });
     }
     let terms = j.out.iter().map(|t| match *t {
@@ -963,7 +1107,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // Profiled, each part's own time to its step's place (`StepClock`, as the walk's: the source and each part a
     // step, the sink the head's rows made), added to the join's `step_ns`; not for a run aside (the check's walk
     // adds its own).
-    let clock = (!aside).then(|| StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table))).flatten().map(|c| Ticking(RefCell::new(c), shift));
+    let clock = (!aside).then(|| StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table))).flatten().map(|c| Ticking(RefCell::new(c), spans.iter().map(|&(i, _)| i).chain([steps]).collect()));
     let (mut at, mut total, mut cut, mut runs) = (0u32, 0u32, false, 0u64);
     let mut vals = vec![0i64; ys.len()];
     let mut ends = Vec::new();
@@ -1041,18 +1185,31 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // The walk's counts (`arrive_at`): its first step entered once a binding, each step's rows out the next one's
     // in, and the last step's the head's. From a level's pairs, the first step's rows out are the left rows it
     // entered, and the class's source's are the second step's.
+    // A part over several steps counts each one's rows out by its program's passed counts (`RowProg::filter`: an
+    // atom's its matches, then each fused step's; a filter's its rows in, then each step's), a map's each its rows.
     let mut out = vec![[0u64; 2]; steps];
     out[0][0] = runs;
     if shift == 1 {
         out[0][1] = lefts;
-        out[1][0] = lefts;
     }
-    for p in 0..steps - shift {
-        let s = p + shift;
-        out[s][1] = counts[p].get();
-        if s + 1 < steps {
-            out[s + 1][0] = counts[p].get();
+    for (p, &(i, span)) in spans.iter().enumerate() {
+        let passed = match &parts[p] {
+            Part::Scan(s) => s.passed.borrow().clone(),
+            Part::Probe(s) => s.passed.borrow().clone(),
+            Part::Filter(s) => s.passed.borrow().clone(),
+            _ => Vec::new(),
+        };
+        for q in 0..span {
+            out[i + q][1] = match kinds[p] {
+                Kind::Filter => passed[1 + q],
+                Kind::Map => counts[p].get(),
+                _ if q + 1 < span => passed[q],
+                _ => counts[p].get(),
+            };
         }
+    }
+    for s in 1..steps {
+        out[s][0] = out[s - 1][1];
     }
     let st = &mut *heads.st.borrow_mut();
     match st.error.take() {
