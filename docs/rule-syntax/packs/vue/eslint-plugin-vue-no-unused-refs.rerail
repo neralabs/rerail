@@ -41,11 +41,11 @@ refs(r) :- tfree(r, "$refs", _).
 refs(m) :- vin_script(i), kind(i, "property_identifier"), text(i, "$refs"), field(m, "property", i).
 refs(i) :- vin_script(i), kind(i, "identifier"), text(i, "$refs").
 // used(d, x): document d reads ref x.
-.decl used(d: number, x: symbol)
+.decl used(d: doc, x: symbol)
 used(d, x) :- refs(n), estree_parent(n, m), static_prop(m, o, x), deparen(o, n), docof(n, d).
 used(d, x) :- refs(n), destructured(n, l), child(l, p, _), vprop_key_pattern(p, x), docof(n, d).
 // The script's own: useTemplateRef("name"), setup()'s returns, <script setup>'s bindings.
-.decl script_used(d: number, x: symbol)
+.decl script_used(d: doc, x: symbol)
 script_used(d, x) :- kind(c, "call_expression"), vin_script(c), field(c, "function", f), kind(f, "identifier"),
     text(f, "useTemplateRef"), call_arg(c, s, 0), (kind(s, "string") ; kind(s, "template_string")), value(s, x),
     docof(c, d).
@@ -62,7 +62,7 @@ vprop_key_pattern(p, x) :- kind(p, "shorthand_property_identifier_pattern"), tex
 vprop_key_pattern(p, x) :- kind(p, "pair_pattern"), field(p, "key", k), key_static(k, x).
 vprop_key_pattern(p, x) :- kind(p, "object_assignment_pattern"), field(p, "left", k), text(k, x).
 // unknown(d): $refs escapes, and the plugin stops checking the file.
-.decl unknown(d: number)
+.decl unknown(d: doc)
 unknown(d) :- refs(n), docof(n, d), escapes(n).
 .decl escapes(n: node)
 escapes(n) :- refs(n), estree_parent(n, m), (kind(m, "member_expression") ; kind(m, "subscript_expression")),

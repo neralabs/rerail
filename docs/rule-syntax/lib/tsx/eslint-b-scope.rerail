@@ -45,7 +45,7 @@
 .decl builtin_ref(r: node, x: symbol)
 builtin_ref(r, x) :- free_ref(r, x), docof(r, d), global_var(d, x), !global_off(d, x).
 // global_off(d, x): `/* global Boolean:off */` (or `globals`) removes the global variable x from document d.
-.decl global_off(d: number, x: symbol)
+.decl global_off(d: doc, x: symbol)
 global_off(d, x) :- global_item(c, x, "off", _), docof(c, d).
 
 // ---- calls ---------------------------------------------------------------------------------------------------------

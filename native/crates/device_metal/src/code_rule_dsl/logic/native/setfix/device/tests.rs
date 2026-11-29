@@ -2128,8 +2128,9 @@ use rerail_blocks::vector::Vector;
         if !mj::available() {
             return;
         }
-        // Tapes held in vectors of their own, not where the device reads them (a parse's, which is placed, held apart
-        // by its bytes): the batch's views are not read in place (decision 0353 step 4d).
+        // Tapes held in vectors of their own, not where the device reads them: the batch's views are not read in place
+        // (decision 0353 step 4d). A parser writes its tape in a slab's room wherever a device reads tapes (0353 row 17,
+        // aecc907b1c), so each is a stored tape read from bytes in hand (`from_bytes`), which no room holds.
         let lang = crate::code_rule_dsl::language::dialect_by_label("python").unwrap();
         let grammar = Arc::new(crate::code_rule_dsl::tape::Grammar::new(lang).unwrap());
         let docs: Vec<Document> = ["import os\nx = f(1, y=2)\n", "class C(B):\n    def m(self, a):\n        return a\n"].iter().enumerate().map(|(at, source)| {
@@ -2137,7 +2138,7 @@ use rerail_blocks::vector::Vector;
             let source = Arc::new(crate::code_rule_dsl::tape::Text::from(*source));
             let parsed = crate::code_rule_dsl::tape::TapeImage::parse(&grammar, &source, &|| false).unwrap().unwrap().primary;
             let image = crate::code_rule_dsl::tape::TapeImage::from_bytes(&parsed.to_bytes().unwrap(), &grammar).unwrap();
-            assert!(!image.placed(), "a tape held apart");
+            assert!(!image.placed(), "a stored tape in no room");
             let lines = Arc::new(crate::code_rule_dsl::lines::LineTable::new(&source, crate::code_rule_dsl::lines::terminators(lang)));
             let facts = Arc::new(core::from_image(source, &grammar, image, lines).unwrap());
             Document { key: (5 + 2 * at) as u32, core: format!("/w#core:{path}"), digest: core::digest(&facts), path, facts, tape: None, guest: None, module: None, unpackaged: false }
@@ -2415,9 +2416,9 @@ use rerail_blocks::vector::Vector;
                     }
                 }
             }
-            // Where the program reads spans (Q216, `places::Places`): each place relation is the view's rows, then the
-            // spans' (`source`, `src_line`), read in place as one relation: the view through the views' reads, the
-            // spans' rows where they lie in their block. Copied out and indexed by id on the device, as a stage reads it.
+            // Where the program reads spans (Q216, `places::Places`): each place relation is the view's rows alone, a
+            // line's place its own (`line_number`, decision 0724 step 3), read in place through the views' reads. Copied
+            // out and indexed by id on the device, as a stage reads it.
             let projection = |reads: &[&str]| Projection { shape: crate::code_rule_dsl::facts::vtab::syntax::Shape::Core, reads: Some(reads.iter().map(|r| (*r).to_owned()).collect()), ..Projection::core() };
             let span_views = shaped(&store, make(), &projection(&["node", "line", "end_line", "col", "docof", "source", "src_line"])).unwrap();
             let loc_views = shaped(&store, make(), &projection(&["node", "line", "end_line", "col", "docof"])).unwrap();
@@ -2425,12 +2426,12 @@ use rerail_blocks::vector::Vector;
                 let src = &span_views.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name}")).1;
                 let views = loc_views.iter().find(|(n, _)| *n == name).unwrap().1.len();
                 let n = src.len();
-                assert!(n > views, "{name}: the spans' rows ({n}) past the view's ({views})");
+                assert_eq!(n, views, "{name}: the view's rows alone, no line's");
                 let Some(d) = src.device_view() else {
                     assert!(!device.has_addresses(), "{name}: read in place where buffers have addresses");
                     continue;
                 };
-                assert_eq!(d.rows, n, "{name}: the view's rows and the spans'");
+                assert_eq!(d.rows, n, "{name}: the view's rows");
                 let (v, home) = (d.in_place.clone(), d.home.clone());
                 let placed = mj::DevRel::view_in(home, 2, n, v).unwrap();
                 let out = mj::DevRel::empty(2, n).unwrap();
@@ -2439,10 +2440,10 @@ use rerail_blocks::vector::Vector;
                 batch.copy_rows(mj::Rows::Rel(&placed), n, &[mj::Col::From(0), mj::Col::From(1)], mj::Rows::Rel(&out), 0).unwrap();
                 let index = batch.index(&placed, &[0]).unwrap();
                 batch.finish().unwrap();
-                assert!(index.built, "{name}: an index by id, built over the view's rows and the spans'");
+                assert!(index.built, "{name}: an index by id, built over the view's rows");
                 for c in 0..2 {
                     let host: Vec<i64> = (0..n).map(|r| src.value(r, c)).collect();
-                    assert_eq!(out.column(c), &host[..], "{name}: column {c}, the view's rows then the spans', read in place");
+                    assert_eq!(out.column(c), &host[..], "{name}: column {c}, the view's rows, read in place");
                 }
             }
         }

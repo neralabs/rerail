@@ -37,7 +37,7 @@ vsuffix("_sparse"). vsuffix("_tip"). vsuffix("_staged"). vsuffix("_log"). vsuffi
 
 // ---- scope (_is_owner, _is_in_tree_source) ------------------------------------------------------------------------
 // broad_repo_scope without tests: the whole repository, minus test, tests and conform parts.
-.decl checked(d: number)
+.decl checked(d: doc)
 checked(d) :- doc(d, p, _), !path_part(d, "conform"),
     !match(".*(?:^|/)(?:l1000_schema/table_utils|l7000_versioned_schema/versioned_table_info)\\.py", p),
     !glob("{**/,}{docs,impl/doltdb,impl/mongodb,impl/neo4j}/**", p).

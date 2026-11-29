@@ -141,7 +141,7 @@ dj_model_named(e, mq) :- dj_model_ref(e, mq, _), docof(e, d), dj_model_at(d, mq)
 // applies to each class of the run (dj_model_class): what a rule asks of a class it knows by name alone (a proven
 // type, a view's `model =`). Read by the phase's verdict, not its classes: a file names no class it asks this of, so
 // none can be asked for it (decision 0705).
-.decl dj_model_at(d: number, mq: symbol)
+.decl dj_model_at(d: doc, mq: symbol)
 dj_model_at(d, mq) :- doc(d, p, _), py_names__reads_at(p, m), py_names__dj_model_class(m, mq).
 // dj_model_field(e, x, t): the model e names has field x of field class t, declared in its body or an ancestor's of
 // the run. dj_model_field_kw(e, x, k, v): a declaration of it passes keyword argument k, of text v.
@@ -360,7 +360,7 @@ dj_task_ref(t) :- attr_of(t, o, _), unparen(o, u), dj_task_ref(u).
 dj_task_ref(t) :- kind(t, "call"), field(t, "function", f), attr_of(f, o, _), unparen(o, u), dj_task_ref(u).
 // dj_plain_at(d, q): q, a symbol one of document d's asks denotes, is a def with no decorator (the phase py_names'
 // plain_def).
-.decl dj_plain_at(d: number, q: symbol)
+.decl dj_plain_at(d: doc, q: symbol)
 dj_plain_at(d, q) :- doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q), py_names__plain_def(q, _).
 // dj_task_waits_for_commit(c): c is `t.delay(...)`/`t.apply_async(...)` on a task t of the run whose decorator names
 // a task class `base=X`, where X's own (or inherited) apply_async or delay calls transaction.on_commit (pretix's
@@ -385,7 +385,7 @@ dj_task_waits_for_commit(c) :- kind(c, "call"), field(c, "function", f), attr_of
     py_names__denotes(k, q), py_names__dj_deferred_task(q, _).
 dj_task_waits_for_commit(c) :- kind(c, "call"), field(c, "function", f), attr_of(f, _, m),
     (m = "delay" ; m = "apply_async"), docof(c, d), dj_app_defers(d).
-.decl dj_app_defers(d: number)
+.decl dj_app_defers(d: doc)
 dj_app_defers(d) :- doc(d, _, _), py_names__dj_app_defers(_).
 // dj_dispatch_in_failing_handler(c): side effect c sits in an except handler that always re-raises
 // (py_reraising_handler): the transaction rolls back, so an on_commit callback would never run (a failure mail or
@@ -417,7 +417,7 @@ dj_lib_view(c, b) :- class_lib_anc(c, b), !suffix("Mixin", b), (prefix("django.v
     prefix("rest_framework.generics.", b) ; prefix("rest_framework.viewsets.", b)).
 
 // ---- files and settings ------------------------------------------------------------------------------------------
-.decl dj_migration_doc(d: number)
+.decl dj_migration_doc(d: doc)
 dj_migration_doc(d) :- class_def(c, _), def_name(c, "Migration"), class_base(c, "django.db.migrations.Migration"),
     docof(c, d).
 // dj_django_doc(d): document d imports Django or Django REST framework (an `import` or `from … import`, a star import
@@ -427,7 +427,7 @@ dj_migration_doc(d) :- class_def(c, _), def_name(c, "Migration"), class_base(c, 
 //   from django.db import models                    dj_django_doc
 //   import rest_framework.views                     dj_django_doc
 //   from starlette.requests import Request          not dj_django_doc (alone)
-.decl dj_django_doc(d: number)
+.decl dj_django_doc(d: doc)
 dj_django_doc(d) :- dj_import_module(i, m), (m = "django" ; prefix("django.", m) ; m = "rest_framework" ;
     prefix("rest_framework.", m)), docof(i, d).
 // dj_import_module(i, m): import statement i names module m (`import m`, `from m import x`, `from m import *`).

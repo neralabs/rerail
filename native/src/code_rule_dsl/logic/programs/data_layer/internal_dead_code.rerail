@@ -80,7 +80,7 @@ raw_module(d, m) :- ast(d, x, {"language": "python", "syntax": "valid", "rule": 
 raw_dynamic_import(e) :- ast(d, x, {"language": "python", "syntax": "valid", "rule": {"all": [{"kind": "module"}, {"regex": "(?P<ENTRY>(?:\\bimport_module|\\bload_python_module|\\bimportlib\\.import_module)\\(\\s*['\\\"](?P<module>[^'\\\"]+)['\\\"]\\s*\\)\\.(?P<attr>[A-Za-z_][A-Za-z0-9_]*))"}]}}, ENTRY: e).
 
 // ---- inventory, declarations ----
-.decl inventory(id: symbol, x: node, d: number, name: symbol, kind: symbol, module: symbol, fqname: symbol)
+.decl inventory(id: symbol, x: node, d: doc, name: symbol, kind: symbol, module: symbol, fqname: symbol)
 inventory(id, f, d, name, "function", m, fq) :- raw_function(f, name), !raw_function_class(f, _), docof(f, d), path_module(d, m),
     id = @concat(m, "::", name), fq = @dot(m, name).
 inventory(id, f, d, name, "method", m, fq) :- raw_function(f, name), raw_function_class(f, c), docof(f, d), path_module(d, m),
@@ -88,14 +88,14 @@ inventory(id, f, d, name, "method", m, fq) :- raw_function(f, name), raw_functio
 inventory(id, c, d, name, "class", m, fq) :- raw_class(c, name), docof(c, d), path_module(d, m),
     id = @concat(m, "::", name), fq = @dot(m, name).
 // Each definition handed on by its node path and its start (per file).
-.decl inv(id: symbol, p: node_path, s: number, d: number, name: symbol, kind: symbol, module: symbol, fqname: symbol)
+.decl inv(id: symbol, p: node_path, s: number, d: doc, name: symbol, kind: symbol, module: symbol, fqname: symbol)
 inv(id, p, s, d, n, k, m, fq) :- inventory(id, x, d, n, k, m, fq), start(x, s), p = @node_path(x).
 // row_number() OVER (PARTITION BY id ORDER BY __start DESC) = 1: the last definition of each id.
 .decl inventory_start(id: symbol, s: number)
 inventory_start(id, s) :- inv(id, _, s, _, _, _, _, _).
 .decl last_start(id: symbol, s: number)
 last_start(id, s) :- inventory_start(id, _), s = max t : { inventory_start(id, t) }.
-.decl declarations(id: symbol, p: node_path, d: number, name: symbol, kind: symbol, module: symbol, fqname: symbol)
+.decl declarations(id: symbol, p: node_path, d: doc, name: symbol, kind: symbol, module: symbol, fqname: symbol)
 declarations(id, p, d, n, k, m, fq) :- inv(id, p, s, d, n, k, m, fq), last_start(id, s).
 // A method's class, by the function's node path (per file).
 .decl function_class_at(p: node_path, class: symbol)
@@ -150,7 +150,7 @@ import_candidate(i, m, o, t, "symbol") :- import_item(i, x, o), raw_import_base(
     !import_alias(x, _).
 // Each import handed on by its statement's node path, its start and its document (per file), and whether it is a
 // child of the module.
-.decl import_at(p: node_path, s: number, d: number, module: symbol, name: symbol, target: symbol, kind: symbol)
+.decl import_at(p: node_path, s: number, d: doc, module: symbol, name: symbol, target: symbol, kind: symbol)
 import_at(p, s, d, m, n, t, k) :- import_candidate(i, m, n, t, k), start(i, s), docof(i, d), p = @node_path(i).
 .decl import_top_at(p: node_path)
 import_top_at(p) :- raw_import_top(i), p = @node_path(i).
@@ -244,16 +244,16 @@ later_all(a) :- raw_all(a), docof(a, d), start(a, s), raw_all(b), docof(b, d), s
 .decl first_all(a: node)
 first_all(a) :- raw_all(a), !later_all(a).
 // The names a file's first __all__ lists, where it is a list or tuple (per file).
-.decl all_name(d: number, name: symbol)
+.decl all_name(d: doc, name: symbol)
 // With its negation in the body: a join of the file's nodes made in the file, not deferred to its cross-file
 // reader's requests (decision 0488's pairs, whose factor held the list's node in the cross part, 0677).
 all_name(d, n) :- raw_all(a), !later_all(a), raw_all_array(a), raw_all_name(a, n), docof(a, d).
-.decl has_all(d: number)
+.decl has_all(d: doc)
 has_all(d) :- first_all(a), docof(a, d).
 // A module directly under data_layer/ (per file).
-.decl top_module_file(d: number)
+.decl top_module_file(d: doc)
 top_module_file(d) :- doc(d, p), @rx_matches(p, "^data_layer/[^/]+\\.py$") = 1.
-.decl export_names(d: number, module: symbol, name: symbol, target: symbol)
+.decl export_names(d: doc, module: symbol, name: symbol, target: symbol)
 export_names(d, m, n, t) :- imports(p, m, n, t, "symbol"), import_top_at(p), import_at(p, _, d, m, n, t, "symbol"), top_module_file(d).
 export_names(d, m, n, fq) :- declarations(id, _, d, n, k, m, fq), k != "method", top_module_file(d).
 .decl exported_roots(symbol: symbol)
@@ -261,7 +261,7 @@ exported_roots(id) :- export_names(d, _, n, t), resolved_names(t, id), @substr(n
 exported_roots(id) :- export_names(d, _, n, t), resolved_names(t, id), @substr(n, 0, 1) != "_", all_name(d, n).
 
 // ---- dead_traits ----
-.decl dead_traits(id: symbol, p: node_path, d: number, name: symbol, kind: symbol, module: symbol, base_name: symbol)
+.decl dead_traits(id: symbol, p: node_path, d: doc, name: symbol, kind: symbol, module: symbol, base_name: symbol)
 dead_traits(id, p, d, n, k, m, b) :- declarations(id, p, d, n, k, m, _), b = @rx_replace(n, "_(?:async|lazy)$", "").
 .decl class_id(id: symbol, class_id: symbol)
 class_id(id, cid) :- decl_class(id, c), declarations(id, _, _, _, _, m, _), cid = @concat(m, "::", c).
@@ -402,7 +402,7 @@ kept(id) :- dead_traits(id, _, _, n, k, _, _), k != "class", @rx_matches(n, "^_c
 kept(id) :- dead_traits(id, _, _, _, k, _, _), k != "class", class_protocol(id).
 kept(id) :- dead_traits(id, _, _, _, k, _, _), k != "class", overrides_abstract(id).
 kept(id) :- reachable_abstract_base(id).
-.decl high_confidence(id: symbol, p: node_path, d: number, name: symbol, kind: symbol)
+.decl high_confidence(id: symbol, p: node_path, d: doc, name: symbol, kind: symbol)
 high_confidence(id, p, d, n, k) :- dead_traits(id, p, d, n, k, _, _), !kept(id).
 
 // ---- the clause's query: a category per finding, none under impl/browser/ ----
@@ -410,13 +410,13 @@ high_confidence(id, p, d, n, k) :- dead_traits(id, p, d, n, k, _, _), !kept(id).
 intent(id) :- high_confidence(id, _, _, n, "class"), @rx_matches(n, "Intent$") = 1.
 intent(id) :- high_confidence(id, p, _, _, "class"), base_at(p, b, _), @instr(b, "ServerPlanStep") > 0.
 // A file under l2100_sql_grammar/, and one outside impl/browser/ (per file).
-.decl grammar_file(d: number)
+.decl grammar_file(d: doc)
 grammar_file(d) :- doc(d, p), @instr(p, "/l2100_sql_grammar/") > 0.
 .decl grammar_class(id: symbol)
 grammar_class(id) :- high_confidence(id, _, d, _, "class"), !protocol(id), grammar_file(d).
 grammar_class(id) :- high_confidence(id, _, _, n, "class"), !protocol(id), @rx_matches(n, "Grammar$|^Sql") = 1.
 grammar_class(id) :- high_confidence(id, p, _, _, "class"), !protocol(id), base_at(p, b, _), @rx_matches(b, "Sql|Grammar") = 1.
-.decl outside_browser(d: number)
+.decl outside_browser(d: doc)
 outside_browser(d) :- doc(d, p), @instr(p, "impl/browser/") != 1.
 // Each category's dead symbols (the cross part's answer).
 .decl dead_function(symbol: symbol)

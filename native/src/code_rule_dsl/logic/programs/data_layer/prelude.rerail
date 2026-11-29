@@ -2,16 +2,18 @@
 //
 // The tape, in T's relations (`typing/programs/calls.rdl`): one row per node. `text` is a node's source text, any
 // node's (a builtin over the tape's source; decision 0026 stores no per-node rows). `doc` holds the document's path.
-.decl doc(d: number, path: symbol)
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+// A document is a `doc` (core.rerail's type, decision 0729).
+.type doc <: number
+.decl doc(d: doc, path: symbol)
+.decl node(d: doc, n: node, kind: symbol, start: number, end: number)
 .decl child(p: node, c: node, i: number)
 .decl field(p: node, f: symbol, c: node)
 .decl text(n: node, s: symbol)
-.decl source(d: number, sp: node)
+.decl source(d: doc, sp: node)
 .input doc, node, child, field, text, source
 .decl kind(n: node, k: symbol)
 kind(n, k) :- node(_, n, k, _, _).
-.decl docof(n: node, d: number)
+.decl docof(n: node, d: doc)
 docof(n, d) :- node(d, n, _, _, _).
 .decl start(n: node, s: number)
 start(n, s) :- node(_, n, _, s, _).

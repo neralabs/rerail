@@ -211,6 +211,12 @@ pub const READS: &[Read] = &[
     // A numbered node's field atom (`nearest(n, a, S, c)`'s `f`, Plan A step 2: the device's solve carries the last
     // hop). Last, so no other read's number moves.
     Read { family: Family::View, name: "view_label", params: &[I32], ret: I64, hot: false, body: crate::view_reads::label },
+    // A token's `Loc` views (decision 0724 §3): its document's tokens alone, which a node's leave out. Last, so no other
+    // read's number moves.
+    Read { family: Family::View, name: "view_tok_line", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tok_line },
+    Read { family: Family::View, name: "view_tok_end", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tok_end },
+    Read { family: Family::View, name: "view_tok_col", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tok_col },
+    Read { family: Family::View, name: "view_tok_docof", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tok_docof },
 ];
 
 /// The reads of format 16 alone: a side list's value, and a node's slot (16z's parent steps read it block by

@@ -138,7 +138,7 @@ sig_type(f, x) :- annotation(n), within(n, f), field(f, "body", b), !within(n, b
 // tk_at(q, f): function f is named q.
 .decl tk_at(q: symbol, f: node)
 tk_at(q, f) :- kind(f, "function_definition"), qualname(f, q).
-.decl tk_name(q: symbol, n: symbol)
+.decl tk_name(q: symbol, n: symbol) staged
 tk_name(q, n) :- tk_at(q, f), def_name(f, n).
 // tk_path(q, p): the path of q's file. tk_file(f, p): of f's, for the rules that test a node too: tk_path is placed
 // by its path, and read in the cross part.
@@ -147,21 +147,21 @@ tk_file(f, p) :- tk_at(_, f), docof(f, d), doc(d, p, _).
 .decl tk_path(q: symbol, p: symbol)
 tk_path(q, p) :- tk_at(q, f), tk_file(f, p).
 // tk_fn_root(q): a module-level function, public (no leading _), not defined under _internal/.
-.decl tk_fn_root(q: symbol)
+.decl tk_fn_root(q: symbol) staged
 tk_fn_root(q) :- tk_at(q, f), !nearest(f, _, nonmod), def_name(f, n), !prefix("_", n),
     count : { docof(f, d), doc(d, p, _), prefix("_internal/", p) } = 0.
 // tk_class(cq), tk_class_ok(cq): a class; one whose public methods are roots. Skipped as in the Python linter:
 // private classes, Protocol classes (by name or by a base), classes named Async….
-.decl tk_class(cq: symbol)
+.decl tk_class(cq: symbol) staged
 tk_class(cq) :- class_def(_, cq).
-.decl tk_class_ok(cq: symbol)
+.decl tk_class_ok(cq: symbol) staged
 tk_class_ok(cq) :- class_def(c, cq), def_name(c, x), !private(c), !match(".*(?:Protocol$|^Async).*", x),
     count : { class_base(c, b), contains("Protocol", b) } = 0.
 // tk_method(cq, n, q): class cq defines method n, named q. tk_pub(q): a public method (no leading _, not a
 // method_skip name) and no property.
-.decl tk_method(cq: symbol, n: symbol, q: symbol)
+.decl tk_method(cq: symbol, n: symbol, q: symbol) staged
 tk_method(cq, n, q) :- method(cq, n, f), qualname(f, q).
-.decl tk_pub(q: symbol)
+.decl tk_pub(q: symbol) staged
 tk_pub(q) :- method(_, n, f), !prefix("_", n), !method_skip(n), !is_property(f), qualname(f, q).
 // is_property(f): a decorator ending in property, .setter or .deleter (the linter's SymbolInfo.is_property).
 .decl is_property(f: node)
@@ -171,23 +171,23 @@ is_property(f) :- deco(f, q), glob("**{property,.setter,.deleter}", q).
 .decl mixed(f: node)
 mixed(f) :- def_name(f, n), icontains("lazy", n), icontains("sync", n).
 // The decorator flags, by name.
-.decl tk_private(q: symbol)
+.decl tk_private(q: symbol) staged
 tk_private(q) :- tk_at(q, f), private(f).
-.decl tk_legacy(q: symbol, k: symbol)
+.decl tk_legacy(q: symbol, k: symbol) staged
 tk_legacy(q, k) :- tk_at(q, f), legacy(f, k).
-.decl tk_lazy_decorated(q: symbol)
+.decl tk_lazy_decorated(q: symbol) staged
 tk_lazy_decorated(q) :- tk_at(q, f), lazy_decorated(f).
-.decl tk_mixed(q: symbol)
+.decl tk_mixed(q: symbol) staged
 tk_mixed(q) :- tk_at(q, f), mixed(f).
-.decl tk_params(q: symbol, x: symbol, i: number)
+.decl tk_params(q: symbol, x: symbol, i: number) staged
 tk_params(q, x, i) :- tk_at(q, f), params(f, x, i).
 // tk_lazy_sig(q): its signature mentions LazyResult / LazySeq / ServerPlan (part of _is_true_lazy_surface).
-.decl tk_lazy_sig(q: symbol)
+.decl tk_lazy_sig(q: symbol) staged
 tk_lazy_sig(q) :- tk_at(q, f), sig_type(f, x), iglob("{lazyresult,lazyseq,serverplan}", x).
 // tk_hint(q): the Python linter's contextual_hint, any one of: the file path names a transaction or graph-query
 // module; the defining class's name mentions connection/query/transaction/versioned; or a signature type is one of
 // the connection, transaction or lazy types.
-.decl tk_hint(q: symbol)
+.decl tk_hint(q: symbol) staged
 tk_hint(q) :- tk_at(q, f), tk_file(f, p), glob("**/{graph_query,schema_transaction,transaction,versioned_transactions}**", p).
 tk_hint(q) :- tk_at(q, f), nearest(f, c, cdef), def_name(c, x),
     iglob("**{connection,query,schematransaction,transaction,versioned}**", x).
@@ -196,7 +196,7 @@ tk_hint(q) :- tk_at(q, f), sig_type(f, x),
 // tk_not_surface(q): the Python linter's early `return False` cases: abstract methods, private members, runtime context
 // classes, and chainable builders. tk_builder(q): a lazy primitive builder (module-level lazy_* in the primitive
 // files), not a surface when it is a true lazy one (not_surface).
-.decl tk_not_surface(q: symbol)
+.decl tk_not_surface(q: symbol) staged
 tk_not_surface(q) :- tk_at(q, f), deco(f, x), suffix("abstractmethod", x).
 tk_not_surface(q) :- tk_private(q).
 tk_not_surface(q) :- tk_at(q, f), tk_file(f, p), ctx_path(p), nearest(f, c, cdef), def_name(c, x), ctx_class(x).
@@ -204,7 +204,7 @@ tk_not_surface(q) :- tk_at(q, f), tk_file(f, p), ctx_path(p), nearest(f, c, cdef
 // optionally subscripted (`-> "Query[T]"`). The regex captures the bare name; it must equal the class name x.
 tk_not_surface(q) :- tk_at(q, f), field(f, "return_type", r), text(r, t), nearest(f, c, cdef), def_name(c, x),
     match("['\"]?(?<x>[A-Za-z_][A-Za-z0-9_]*)(?:\\[.*\\])?['\"]?", t).
-.decl tk_builder(q: symbol)
+.decl tk_builder(q: symbol) staged
 tk_builder(q) :- tk_at(q, f), tk_file(f, p), primitive_path(p), !nearest(f, _, cdef), def_name(f, n),
     prefix("lazy_", n).
 // Used only by direct_wrapper_bypasses_lazy_owner, to read the names of calls inside a wrapper's body.
@@ -213,17 +213,17 @@ cname(c, x) :- callee(c, n), kind(n, "identifier"), text(n, x).
 cname(c, x) :- callee(c, n), kind(n, "attribute"), field(n, "attribute", a), text(a, x).
 // tk_direct(q): decorated @direct_legacy…, and calls a grammar *_lazy helper directly. The Python linter accepts any
 // call name ending _lazy or starting lazy_; this lists the grammar helpers by name.
-.decl tk_direct(q: symbol)
+.decl tk_direct(q: symbol) staged
 tk_direct(q) :- tk_at(q, f), deco(f, x), match(".*(^|\\.)direct_legacy[^.]*", x), within(c, f), cname(c, y),
     glob("{grammar_effect_lazy,grammar_rows_lazy,grammar_row_lazy,{execute_grammar,grammar_fetch}**_lazy}", y).
 
 // ---- the roots, and their slots, over names ----------------------------------------------------------------------
 // data_layer_module(m): a module file directly in data_layer/, the public package whose exports are the roots.
-.decl data_layer_module(m: symbol)
+.decl data_layer_module(m: symbol) staged
 data_layer_module(m) :- module_path(m, p), match("data_layer/[^/]+\\.py", p).
 // root(o, q): q is a root under owner o. Functions: o is the exporting data_layer module (Python linter
 // _scan_exported_module_functions). Methods: o is the exported class's qualified name (_scan_exported_class_methods).
-.decl root(o: symbol, q: symbol)
+.decl root(o: symbol, q: symbol) staged
 root(m, q) :- data_layer_module(m), exports(m, x, q), public_name(m, x), tk_fn_root(q).
 // A public method of an exported class, own or inherited (pub_member follows the bases, across files). Skipped as in
 // the Python linter: the classes tk_class_ok leaves out, _-prefixed methods, the method_skip names, private-decorated
@@ -234,7 +234,7 @@ root(cq, q) :- data_layer_module(m), exports(m, y, cq), public_name(m, y), tk_cl
 // that is public (no leading _, not a method_skip name) and no property. A skipped member does not hide a base's:
 // when Child overrides Base.read_lazy with a property, Child's read_lazy is Base's (the recording reports
 // Base.read_lazy). Bases are taken as mro_method takes them (any ancestor), less any with a nearer counterpart.
-.decl pub_member(cq: symbol, n: symbol, q: symbol)
+.decl pub_member(cq: symbol, n: symbol, q: symbol) staged
 pub_member(cq, n, q) :- tk_method(cq, n, q), tk_pub(q).
 pub_member(cq, n, q) :- tk_class(cq), subclass(cq, b), tk_method(b, n, q), tk_pub(q),
     count : { tk_method(cq, n, g), tk_pub(g) } = 0,
@@ -244,7 +244,7 @@ pub_member(cq, n, q) :- tk_class(cq), subclass(cq, b), tk_method(b, n, q), tk_pu
 // _group_base_name, except that an unsuffixed (or _sync) def with @legacy_async is the async member, as in the Python linter.
 // The suffix tests come before the decorator test (each rule requires the earlier ones to fail), so foo_lazy
 // with @legacy_async stays lazy.
-.decl member(o: symbol, b: symbol, slot: symbol, q: symbol)
+.decl member(o: symbol, b: symbol, slot: symbol, q: symbol) staged
 member(o, b, "lazy", q)  :- grouped(o, b, q, n), suffix("_lazy", n).
 member(o, b, "async", q) :- grouped(o, b, q, n), !suffix("_lazy", n), suffix("_async", n).
 member(o, b, "async", q) :- grouped(o, b, q, n), !suffix("_lazy", n), !suffix("_async", n),
@@ -252,14 +252,14 @@ member(o, b, "async", q) :- grouped(o, b, q, n), !suffix("_lazy", n), !suffix("_
 member(o, b, "sync", q)  :- grouped(o, b, q, n), !suffix("_lazy", n), !suffix("_async", n),
     !tk_legacy(q, "async").
 // grouped(o, b, q, n): root q, named n, belongs to group (o, b).
-.decl grouped(o: symbol, b: symbol, q: symbol, n: symbol)
+.decl grouped(o: symbol, b: symbol, q: symbol, n: symbol) staged
 grouped(o, b, q, n) :- root(o, q), !tk_mixed(q), tk_name(q, n), match("(?<b>.*?)(?:_lazy|_async|_sync)?", n).
 // The Python linter takes next(iter(slots.values())), the first member it happened to insert. The least name is a stable
 // stand-in for that: it decides which member a missing_* finding is anchored at, and the path-based exemptions.
-.decl exemplar(o: symbol, b: symbol, q: symbol)  // the member with the least name: the Python linter's first slot filled
+.decl exemplar(o: symbol, b: symbol, q: symbol) staged  // the member with the least name: the Python linter's first slot filled
 exemplar(o, b, q) :- member(o, b, _, q), tk_name(q, n), count : { member(o, b, _, g), tk_name(g, m), m < n } = 0.
 // lazy_only(o, b): the group has a lazy member and nothing else. A bare foo_lazy is allowed (no missing slots).
-.decl lazy_only(o: symbol, b: symbol)
+.decl lazy_only(o: symbol, b: symbol) staged
 lazy_only(o, b) :- member(o, b, "lazy", _), count : { member(o, b, s, _), s != "lazy" } = 0.
 
 // exempt(o, b): one rule per Python linter early return in _validate_groups: _is_non_triple_lifecycle_surface,
@@ -280,9 +280,9 @@ bootstrap_base("check_ddl_lockdown"). bootstrap_base("column_exists").
 bootstrap_base("physical_table_exists_many").
 bootstrap_base("seal_table_exists_cache").
 // Computed once per group so each exempt rule can reuse it.
-.decl owner_name(o: symbol, b: symbol, x: symbol)  // x: the owner's last dotted segment
+.decl owner_name(o: symbol, b: symbol, x: symbol) staged  // x: the owner's last dotted segment
 owner_name(o, b, x) :- member(o, b, _, _), match("(?:.*\\.)?(?<x>[^.]+)", o).
-.decl exempt(o: symbol, b: symbol)
+.decl exempt(o: symbol, b: symbol) staged
 // Lifecycle methods (commit/rollback on caches and migrations, execute_ddl on schema transactions).
 exempt(o, b) :- owner_name(o, b, x), lifecycle(x, b).
 // table_exists on any …Connection.
@@ -303,50 +303,50 @@ exempt(o, b) :- lazy_only(o, b), owner_name(o, b, x), icontains("bootstrap", x).
 
 // Python linter _looks_execution_surface. A group is enforced only if some member is a surface (see live below).
 // true_lazy(q): named …_lazy, or its signature mentions LazyResult / LazySeq / ServerPlan (_is_true_lazy_surface).
-.decl true_lazy(q: symbol)
+.decl true_lazy(q: symbol) staged
 true_lazy(q) :- member(_, _, "lazy", q).
 true_lazy(q) :- tk_lazy_sig(q).
 // not_surface(q): tk_not_surface, and a lazy primitive builder that is a true lazy one.
-.decl not_surface(q: symbol)
+.decl not_surface(q: symbol) staged
 not_surface(q) :- tk_not_surface(q).
 not_surface(q) :- tk_builder(q), true_lazy(q).
 // surface(q): an execution base name with a hint, or a true lazy member, or a legacy-decorated member.
-.decl surface(q: symbol)
+.decl surface(q: symbol) staged
 surface(q) :- member(_, b, _, q), !not_surface(q), exec_base(b), tk_hint(q).
 surface(q) :- member(_, _, _, q), !not_surface(q), true_lazy(q).
 surface(q) :- member(_, _, _, q), !not_surface(q), tk_legacy(q, _).
 
 // live(o, b): a group that is not exempt and has at least one surface member.
 // checked(o, b): the group is reported; an identical slot set already seen under a lesser owner is not.
-.decl live(o: symbol, b: symbol)
+.decl live(o: symbol, b: symbol) staged
 live(o, b) :- member(o, b, _, q), surface(q), !exempt(o, b).
 // The Python linter walks groups in sorted (owner, base) order and skips a group whose (base, slot → definition) set it has
 // already seen, which happens when two exported classes inherit the same methods. Here: no live group with the same
 // base and a smaller owner name has exactly the same members (the two inner !some blocks test set equality:
 // nothing in o's group is missing from p's, and nothing in p's is missing from o's).
-.decl checked(o: symbol, b: symbol)
+.decl checked(o: symbol, b: symbol) staged
 checked(o, b) :- live(o, b), count : { live(p, b), p < o,
     count : { member(o, b, s, f), !member(p, b, s, f) } = 0, count : { member(p, b, s, f), !member(o, b, s, f) } = 0 } = 0.
 // same_params(q, l): q and the lazy member l of its group take the same parameters, by name and position.
 // Python linter _legacy_decorator_applicable compares the full param_names tuples; this ignores self and cls.
-.decl same_params(q: symbol, l: symbol)
+.decl same_params(q: symbol, l: symbol) staged
 same_params(q, l) :- lazy_pair(q, l), !params_differ(q, l).
-.decl lazy_pair(q: symbol, l: symbol)
+.decl lazy_pair(q: symbol, l: symbol) staged
 lazy_pair(q, l) :- member(o, b, _, q), member(o, b, "lazy", l).
 // params_differ(q, l): one of the two has a parameter (other than self and cls) at a position the other lacks.
-.decl params_differ(q: symbol, l: symbol)
+.decl params_differ(q: symbol, l: symbol) staged
 params_differ(q, l) :- lazy_pair(q, l), tk_params(q, x, i), x != "self", x != "cls", !tk_params(l, x, i).
 params_differ(q, l) :- lazy_pair(q, l), tk_params(l, x, i), x != "self", x != "cls", !tk_params(q, x, i).
 
 // missing(o, b, s, e): checked group (o, b) has no member in slot s. Lazy-only groups need no other slot, as in
 // the Python linter's required_slots. The finding is anchored at the exemplar e, as the Python linter reports exemplar.path/line.
-.decl missing(o: symbol, b: symbol, s: symbol, e: symbol)
+.decl missing(o: symbol, b: symbol, s: symbol, e: symbol) staged
 missing(o, b, s, e) :- checked(o, b), !lazy_only(o, b), slot_name(s), !member(o, b, s, _), exemplar(o, b, e).
 // flagged(q, c): a member's own finding, by name. The legacy decorators are required only when the sync/async member
 // mirrors the lazy member's parameters. Every lazy member of a checked group must be lazy-decorated, lazy-only groups
 // included. A sync/async member of a group that has a lazy member must not be a direct wrapper (tk_direct): the
 // Python linter reports one per group (the first by path and line).
-.decl flagged(q: symbol, c: symbol)
+.decl flagged(q: symbol, c: symbol) staged
 flagged(q, "legacy_sync") :- checked(o, b), member(o, b, "sync", q), member(o, b, "lazy", l), same_params(q, l),
     !tk_legacy(q, "sync").
 flagged(q, "legacy_async") :- checked(o, b), member(o, b, "async", q), member(o, b, "lazy", l), same_params(q, l),
@@ -355,7 +355,7 @@ flagged(l, "lazy_decorator") :- checked(o, b), member(o, b, "lazy", l), !tk_lazy
 flagged(q, "direct") :- checked(o, b), member(o, b, "lazy", _), member(o, b, s, q), s != "lazy", tk_direct(q).
 // mixed_root(q, o): every mixed-name root, checked or not: the Python linter reports these before any exemption or
 // surface test.
-.decl mixed_root(q: symbol, o: symbol)
+.decl mixed_root(q: symbol, o: symbol) staged
 mixed_root(q, o) :- root(o, q), tk_mixed(q).
 
 // The findings, each at its def's own node. One violation per missing slot, so each Python linter issue code is its

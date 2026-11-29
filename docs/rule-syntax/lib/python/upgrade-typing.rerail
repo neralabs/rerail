@@ -28,7 +28,7 @@
 .decl rewritable(n: node, m: number)
 rewritable(n, m) :- (typing_ref(n, _) ; up_typing_sub(n, _)), want(m), docof(n, d),
     (stub_file(d) ; targets(m) ; targets(7), typing_only(n), future_annotations(d)).
-.decl want(m: number)  // the versions the rules ask about
+.decl want(m: number) staged // the versions the rules ask about
 want(9). want(10). want(13).
 
 .decl pep585(x: symbol, b: symbol)

@@ -56,7 +56,7 @@ regex_text(c, re, s) :- kind(c, "clause"), field(c, "body", b), kind(a, "atom"),
 // ---- what each column holds ------------------------------------------------------------------------------------
 
 // declared(rel, i, t): a `.decl` or `.violation` gives rel's column i the type t.
-.decl declared(rel: symbol, i: number, t: symbol)
+.decl declared(rel: symbol, i: number, t: symbol) staged
 declared(rel, i, t) :- (kind(d, "declaration") ; kind(d, "violation_declaration")), field(d, "name", n), text(n, rel),
     field(d, "columns", cl), child(cl, col, i), field(col, "type", ty), field(ty, "name", tn), text(tn, t).
 
@@ -74,7 +74,7 @@ made("match_group", 2, "match").
 made("match_group", 4, "match").
 
 // holds(rel, i, k): rel's column i holds a k: a node, or a line, token, end point or match.
-.decl holds(rel: symbol, i: number, k: symbol)
+.decl holds(rel: symbol, i: number, k: symbol) staged
 holds(rel, i, "node") :- declared(rel, i, "node").
 holds(rel, i, k) :- made(rel, i, k).
 holds(rel, i, k) :- head_arg(c, rel, i, x, _), var_holds(c, x, k).
@@ -87,7 +87,7 @@ var_holds(c, x, k) :- same(c, x, y), var_holds(c, y, k).
 
 // loc_reader(rel, i): a column typed `loc` reads whatever it is given (text, line, col, unset …): it says nothing
 // about what its variable holds.
-.decl loc_reader(rel: symbol, i: number)
+.decl loc_reader(rel: symbol, i: number) staged
 loc_reader(rel, i) :- declared(rel, i, "loc"), !made(rel, i, _).
 
 .decl span_kind(k: symbol)

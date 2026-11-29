@@ -57,7 +57,7 @@ struct PlacedDir {
 
 /// The kernels' `VIEW_PLACED`: a kind's bit for a placed relation, whose directory is a `PlacedDir`.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub const VIEW_PLACED: u32 = 16;
+pub const VIEW_PLACED: u32 = 64;
 
 /// A placed relation on the device: its `PlacedDir` (a buffer of its own: addresses, no rows), the buffer its reads
 /// reach past the view's (the spans' block), the spans' relation held while it is read, and its relation of no
@@ -248,6 +248,16 @@ impl Source for Places {
     }
     fn len(&self) -> usize {
         self.view.len() + self.spans.len()
+    }
+    /// With no spans, the view's probe of several columns (`docof(n, d)`: none made for a node of another document).
+    fn looks_up_columns(&self) -> bool {
+        self.spans.len() == 0 && self.view.looks_up_columns()
+    }
+    fn lookup_columns(&self, columns: &[usize], values: &[i64]) -> Option<Vector<usize>> {
+        if self.spans.len() != 0 {
+            return None;
+        }
+        self.view.lookup_columns(columns, values)
     }
     fn estimated_len(&self) -> usize {
         self.view.estimated_len() + self.spans.estimated_len()

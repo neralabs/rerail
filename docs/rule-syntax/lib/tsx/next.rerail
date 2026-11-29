@@ -81,21 +81,21 @@ superclass(c, x) :- child(c, h, _), kind(h, "class_heritage"), child(h, e, _), k
 
 // ---- imports -------------------------------------------------------------------------------------------------------
 // imported(d, "next/script", "Script", "default"): `import Script from "next/script"`.
-.decl imported(d: number, m: symbol, x: symbol, y: symbol)
+.decl imported(d: doc, m: symbol, x: symbol, y: symbol)
 imported(d, m, x, y) :- import_binding(s, x, m, y), docof(s, d).
 // The plugin's rules remember the import they saw last; a file has one import of next/script, so "last" only
 // matters for odd files. specifiers[0] is the first name in the clause: `import S, { a } from …` gives S.
-.decl first_import(d: number, m: symbol, x: symbol)
+.decl first_import(d: doc, m: symbol, x: symbol)
 first_import(d, m, x) :- import_stmt(i, d, m), !later_import(i, m), child(i, c, 0), kind(c, "import_clause"),
     child(c, f, 0), clause_local(f, x).
 .decl clause_local(f: node, x: symbol)  // the local name of an import clause's first part
 clause_local(f, x) :- kind(f, "identifier"), text(f, x).
 clause_local(f, x) :- kind(f, "namespace_import"), child(f, n, 0), text(n, x).
 clause_local(f, x) :- kind(f, "named_imports"), child(f, s, 0), local_of(s, x).
-.decl default_import(d: number, m: symbol, x: symbol)
+.decl default_import(d: doc, m: symbol, x: symbol)
 default_import(d, m, x) :- import_stmt(i, d, m), !later_default(i, m), child(i, c, 0), kind(c, "import_clause"),
     child(c, f, 0), kind(f, "identifier"), text(f, x).
-.decl import_stmt(i: node, d: number, m: symbol)  // i imports module m, in document d
+.decl import_stmt(i: node, d: doc, m: symbol)  // i imports module m, in document d
 import_stmt(i, d, m) :- kind(i, "import_statement"), field(i, "source", s), str(s, m), docof(i, d).
 .decl later_import(i: node, m: symbol)
 later_import(i, m) :- import_stmt(i, d, m), import_stmt(j, d, m), earlier(i, j), child(j, c, 0), kind(c, "import_clause").
@@ -107,22 +107,22 @@ later_default(i, m) :- import_stmt(i, d, m), import_stmt(j, d, m), earlier(i, j)
 // The plugin splits the file name on the substring "pages", not on a directory: "mypages/x.js" splits too.
 // pages_rest: `filename.split('pages', 2)[1]`, the text after the first "pages" and before a second one.
 //   "src/pages/_document.tsx" gives "/_document.tsx";  "pages/a/pages/b.js" gives "/a/".
-.decl pages_rest(d: number, r: symbol)
+.decl pages_rest(d: doc, r: symbol)
 pages_rest(d, @replace_all(@slice(p, strlen(pre) + 5, strlen(p)), "pages.*", "")) :- doc(d, p, _),
     contains("pages", p), pre = @replace_all(p, "pages.*", "").
 // pages_last: `filename.split('pages').pop()`, after the last "pages". A path with no "pages" gives itself.
-.decl pages_last(d: number, r: symbol)
+.decl pages_last(d: doc, r: symbol)
 pages_last(d, r) :- doc(d, p, _), match(".*pages(?<r>.*)", p).
 pages_last(d, p) :- doc(d, p, _), !contains("pages", p).
 // document_file(d): path.parse(rest) has a name starting with _document, or is /_document/index.*:
 //   pages/_document.js, pages/_document.page.tsx, pages/_document/index.tsx.
-.decl document_file(d: number)
+.decl document_file(d: doc)
 document_file(d) :- pages_rest(d, r), document_name(r).
 document_file(d) :- pages_rest(d, r), match("/_document/index(\\.[^.]*)?", r).
 // document_name(r): the last part of path r starts with _document (path.parse(r).name.startsWith("_document")).
 .decl document_name(r: symbol)
 document_name(r) :- pages_rest(_, r), glob("{_document*,**/_document*}", r).
-.decl in_app_dir(d: number)
+.decl in_app_dir(d: doc)
 in_app_dir(d) :- doc(d, p, _), contains("app/", p).
 
 // Examples, one per rule that uses this library (packs/next):

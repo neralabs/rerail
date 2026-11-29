@@ -115,15 +115,15 @@ dep(n, e, q) :- lookup(n, x, s), assigns(s, x, r), dep(r, e, q).
 dep(n, e, q) :- kind(n, "parenthesized_expression"), child(n, c, 0), dep(c, e, q).
 // fret(d, q, t), fdep(d, q, e, p): module-level function q of document d returns type t, or what a call of p gives
 // (e as dep's).
-.decl fret(d: number, q: symbol, t: symbol)
+.decl fret(d: number, q: symbol, t: symbol) staged
 fret(d, q, t) :- defines_fn(_, _, f, q), docof(f, d), kind(r, "return_statement"), nearest(r, f, scope), child(r, x, 0),
     lt(x, t).
-.decl fdep(d: number, q: symbol, e: number, p: symbol)
+.decl fdep(d: number, q: symbol, e: number, p: symbol) staged
 fdep(d, q, e, p) :- defines_fn(_, _, f, q), docof(f, d), kind(r, "return_statement"), nearest(r, f, scope), child(r, x, 0),
     dep(x, e, p).
 // returns(d, q, t): module-level function q of document d returns type t. Cross-file: to the fixed point over every
 // file's dependencies (decision 0652).
-.decl returns(d: number, q: symbol, t: symbol) cross_file
+.decl returns(d: number, q: symbol, t: symbol) cross_file staged
 returns(d, q, t) :- fret(d, q, t).
 returns(d, q, t) :- fdep(d, q, e, p), gives(e, p, t).
 // gives(e, p, t): a call of p, as dep names it, has type t: document e's function p returns it; or, by name, p is a
@@ -132,7 +132,7 @@ returns(d, q, t) :- fdep(d, q, e, p), gives(e, p, t).
 // runner adds a `declared_ret(q, t)` fact per member name of each declared return. They fill gaps only: a call to a
 // name the corpus defines keeps the corpus's types.
 .decl declared_ret(q: symbol, t: symbol)
-.decl gives(e: number, p: symbol, t: symbol)
+.decl gives(e: number, p: symbol, t: symbol) staged
 gives(e, p, t) :- returns(e, p, t).
 gives(-1, p, p) :- class_q(p).
 gives(-1, p, t) :- fn_at(e, p), returns(e, p, t).

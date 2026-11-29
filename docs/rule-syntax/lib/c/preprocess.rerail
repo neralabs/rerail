@@ -57,7 +57,7 @@
 // `at` is a directive's `#` (mode (a)'s `c_directive` start) or a macro call's name, in the bytes
 // of its file. The predefined macros are the file `<built-in>`.
 #include "c/env.rerail"
-.decl c_pp_tu_req(tu: symbol, spec: symbol)
+.decl c_pp_tu_req(tu: symbol, spec: symbol) cross_file
 c_pp_tu_req(tu, s) :- c_tu(tu, c), c_cfg_spec(c, s).
 .decl c_pp_read(tu: symbol, spec: symbol, path: symbol)
 // `from`'s directive at `at` entered `to`, `depth` files deep (the unit is 0).

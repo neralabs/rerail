@@ -558,13 +558,13 @@ fn a_corpus_runs_memoised_rows_bind_by_name_from_their_frames() {
     std::fs::write(dir.join("b.py"), format!("{marker}def f():\n    pass\ndef g():\n    pass\n")).unwrap();
     let rule = dir.join("dup.rerail");
     std::fs::write(&rule, r#"
-.decl def(n: node, x: symbol)
-def(n, x) :- kind(n, "function_definition"), field(n, "name", c), text(c, x).
+.decl def(d: doc, n: node, x: symbol)
+def(d, n, x) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d).
 .decl dup(x: symbol) cross_file
-dup(x) :- def(a, x), def(b, x), a != b.
+dup(x) :- def(e, _, x), def(f, _, x), e != f.
 .output dup
 .decl named(n: node, x: symbol)
-named(n, x) :- def(n, x), x = "g".
+named(n, x) :- def(_, n, x), x = "g".
 .output named
 "#).unwrap();
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
