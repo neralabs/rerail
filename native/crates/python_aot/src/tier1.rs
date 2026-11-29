@@ -5394,6 +5394,41 @@ pub mod strata {
         }
     }
 
+    /// The layout's masks: each a distinct mask of the marks the records hold a bit of.
+    pub const LAYOUT: usize = 1;
+
+    /// The grammar tokens' starts at block `q` (no extra's).
+    #[inline(always)]
+    fn grammar_starts(m: &M, q: usize) -> u64 {
+        let st = starts(m, q);
+        (0..TOKENS).filter(|&k| EXTRA[k] == 0).fold(0, |a, k| a | st[k])
+    }
+
+    /// The layout at block `q`: of each mask, the grammar tokens' starts it holds a bit since the grammar token before
+    /// of, from the carries `k` into the block (a bit of it since the last grammar token's start; left as those out of
+    /// it).
+    #[inline(always)]
+    pub fn layout_word(m: &M, q: usize, k: &mut [u64; LAYOUT]) -> [u64; LAYOUT] {
+        let g = grammar_starts(m, q);
+        let _ = (&g, &k);
+        [
+            // The mask of marks [0, 1, 2].
+            {
+                let a = ((m.b.get(q).map_or(0, |b| b.lf) & m_code(m, q)) & m.c.get(q).map_or(0, |c| c.depth0));
+                let c0 = k[0];
+                let f = fill_step(a & !g, g, &mut k[0]);
+                g & (a | f << 1 | c0)
+            },
+        ]
+    }
+
+    /// The layout of blocks `from..to` after `out`'s, from the carries `k` (left as those after them).
+    pub fn layout_in(m: &M, from: usize, to: usize, k: &mut [u64; LAYOUT], out: &mut Vec<[u64; LAYOUT]>) {
+        for q in from..to {
+            out.push(layout_word(m, q, k));
+        }
+    }
+
     /// A token: its statement, its kind (before a keyword names it), its first byte and the byte past its last.
     #[derive(Clone, Copy, Debug)]
     pub struct Tok {
@@ -5432,7 +5467,9 @@ pub mod strata {
     pub fn records(src: &[u8], m: &M, ts: &[Tok], over: bool) -> super::Lexed {
         let mut out = super::Lexed { recs: Vec::with_capacity(ts.len()), extras: Vec::new(), refused: over || refused_in(m, 0, m.b.len()) };
         let mut w = Walk::default();
-        records_in(src, m, ts, &mut w, &mut out);
+        let mut lay = Vec::with_capacity(m.b.len());
+        layout_in(m, 0, m.b.len(), &mut [0; LAYOUT], &mut lay);
+        records_in(src, m, &lay, ts, &mut w, &mut out);
         records_end(m, &w, &mut out);
         out
     }
@@ -5465,12 +5502,11 @@ pub mod strata {
         })
     }
 
-    /// What the records' writer carries from a token to the next: the byte past the tokens before, past the grammar
-    /// token before's first, past the token before, and the token tests' bits for the next grammar token.
+    /// What the records' writer carries from a token to the next: the byte past the tokens before, past the token
+    /// before, and the token tests' bits for the next grammar token.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct Walk {
         pub past: usize,
-        pub lo: usize,
         pub gap: usize,
         pub pending: u32,
     }
@@ -5482,9 +5518,10 @@ pub mod strata {
         }
     }
 
-    /// The records of the tokens `ts` after `out`'s, from the writer's state `w` (left as it is after them).
-    pub fn records_in(src: &[u8], m: &M, ts: &[Tok], w: &mut Walk, out: &mut super::Lexed) {
-        let Walk { mut past, mut lo, mut gap, mut pending } = *w;
+    /// The records of the tokens `ts` after `out`'s (the layout `lay`, a block each), from the writer's state `w` (left
+    /// as it is after them).
+    pub fn records_in(src: &[u8], m: &M, lay: &[[u64; LAYOUT]], ts: &[Tok], w: &mut Walk, out: &mut super::Lexed) {
+        let Walk { mut past, mut gap, mut pending } = *w;
         let mut refused = false;
         for t in ts {
             let (mut marks, mut hits) = (0u32, 0u32);
@@ -5500,18 +5537,12 @@ pub mod strata {
                 }
                 pending |= hits;
             } else {
-                if first(lo, t.start + 1, |q| ((m.b.get(q).map_or(0, |b| b.lf) & m_code(m, q)) & m.c.get(q).map_or(0, |c| c.depth0))).is_some() {
-                    marks |= 1 << 0;
-                }
-                if first(lo, t.start + 1, |q| ((m.b.get(q).map_or(0, |b| b.lf) & m_code(m, q)) & m.c.get(q).map_or(0, |c| c.depth0))).is_some() {
-                    marks |= 1 << 1;
-                }
-                if first(lo, t.start + 1, |q| ((m.b.get(q).map_or(0, |b| b.lf) & m_code(m, q)) & m.c.get(q).map_or(0, |c| c.depth0))).is_some() {
-                    marks |= 1 << 2;
+                let lw = lay[t.start / 64];
+                if lw[0] >> (t.start % 64) & 1 == 1 {
+                    marks |= 0x7;
                 }
                 marks |= pending | hits;
                 pending = 0;
-                lo = t.start + 1;
             }
             gap = t.end;
             let kind = match KIND_OF[t.k] {
@@ -5545,7 +5576,7 @@ pub mod strata {
             }
         }
         out.refused |= refused;
-        *w = Walk { past, lo, gap, pending };
+        *w = Walk { past, gap, pending };
     }
 
     /// Tier 1's records of `src[..n]` (padded) by chunks of `blocks` blocks, and how many chunks stratum 2's maps read.
@@ -5605,12 +5636,32 @@ pub mod strata {
         // Stratum 5: each chunk's tokens (a start is a token whatever is before it), its refusals' masks, its records
         // from the writer's state the chunk before leaves.
         let m = M { n, b: &b, r: &r, c: &c, f: &fw };
+        // The layout: each chunk's carries out from either carry in, of every mask at once (pass 1), the carries into
+        // each by look-back (pass 3), each chunk's words from them (pass 2).
+        let outs: Vec<[[u64; LAYOUT]; 2]> = chunks
+            .iter()
+            .map(|&(f, t)| {
+                core::array::from_fn(|c0| {
+                    let mut k = [c0 as u64; LAYOUT];
+                    for q in f..t {
+                        layout_word(&m, q, &mut k);
+                    }
+                    k
+                })
+            })
+            .collect();
+        let (mut lay, mut k) = (Vec::with_capacity(nb), [0u64; LAYOUT]);
+        for (&(f, t), o) in chunks.iter().zip(&outs) {
+            let after: [u64; LAYOUT] = core::array::from_fn(|i| o[k[i] as usize][i]);
+            layout_in(&m, f, t, &mut k, &mut lay);
+            debug_assert_eq!(k, after, "a chunk's layout carries out of its lanes");
+        }
         let mut out = super::Lexed { recs: Vec::new(), extras: Vec::new(), refused: over };
         let (mut w, mut ts) = (Walk::default(), Vec::new());
         for &(f, t) in &chunks {
             ts.clear();
             out.refused |= tokens_in(&m, f, t, &mut ts) || refused_in(&m, f, t);
-            records_in(src, &m, &ts, &mut w, &mut out);
+            records_in(src, &m, &lay, &ts, &mut w, &mut out);
         }
         records_end(&m, &w, &mut out);
         (out, by_chunks)

@@ -165,6 +165,11 @@ tests' cases and the corpus.
     tracks: here each lane is run in turn), the look-back in waves (`IN_FLIGHT`, items 118 and 125: here in order), the
     measuring stages (item 113).
 
-    The spike's walk state (items 99, 107, 109–112, 117, 119–123, 126, 127: the indents' stack, the layout's events
-    and lanes) has no counterpart here: the walk generated from the grammar crosses a chunk's start with no layout
-    state, as tier 1's records hold only the gap's mark bits (the indents are tier 2's, `DERIVED`).
+12. **The layout by masks** (items 107, 109, 117, 121, 123, 127): the layout's marks a block at a time, one carry bit
+    a mask, as stratum 4's: each distinct mask `A` of the marks the records hold a bit of (`newline` and `indent`
+    share one), its bits at the grammar tokens' starts `G` where it holds since the grammar token before,
+    `G & (A | prev(fill(A & !G, G)))` (`layout_word`); by chunks each chunk's carries out from either carry in, the
+    carries into each by look-back, its words from them. The records read their token's bit (`records_in`): the
+    writer carries no layout from a token to the next, only the byte past the tokens before and the token tests'
+    bits. Tier 1's records hold only these bits: the indents' levels, the spike's stack (`Sym`), are tier 2's
+    (`DERIVED`). Equal to the loop on the cases and the corpus, serially and by chunks.
