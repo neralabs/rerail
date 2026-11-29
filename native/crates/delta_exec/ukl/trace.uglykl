@@ -720,13 +720,14 @@ UKL_INLINE void phase_sketch(Src s, Blk out, Blk scratch_blk, uint32_t c, uint32
     if (lid == 0u) span_set(out, span_at(out, rows + REL_SKETCHES_AT, 1u) + 8u * c, at, len, 1u);
 }
 
-// The newest layers due to merge after one of `size` rows and kills over `below` (`trace::due_to_merge`).
-UKL_INLINE uint64_t due_to_merge(CBlk t, uint32_t below, uint64_t size) {
-    uint64_t acc = size, k = 1u;
+// The newest layers due to merge after one of `size` rows and kills over `below` (`trace::due_to_merge`). Counts of
+// a relation's rows, whose ids are 32 bits: `2 * acc <= n` asked as `acc <= n / 2`, which cannot pass 32 bits.
+UKL_INLINE uint32_t due_to_merge(CBlk t, uint32_t below, uint32_t size) {
+    uint32_t acc = size, k = 1u;
     for (uint32_t id = below; id != NONE;) {
         CBlk b = blk(t, id);
-        uint64_t n = (uint64_t)U32(b, LAYER_ADDED_AT) + U32(b, LAYER_NGONE_AT);
-        if (2u * acc <= n) break;
+        uint32_t n = U32(b, LAYER_ADDED_AT) + U32(b, LAYER_NGONE_AT);
+        if (acc <= n / 2u) break;
         acc += n;
         k++;
         id = layer_of(t, id).below;
@@ -765,7 +766,7 @@ UKL_INLINE void phase_seal(Src s, Work w, Blk out, Blk ctl) {
     U64(ctl, BODY_AT + 16u) = n_out(w);
     U64(ctl, BODY_AT + 24u) = added;
     U64(ctl, BODY_AT + 32u) = gone;
-    U64(ctl, BODY_AT + 40u) = why == 0u ? due_to_merge(s.t, s.below, (uint64_t)added + gone) : 0u;
+    U64(ctl, BODY_AT + 40u) = why == 0u ? due_to_merge(s.t, s.below, added + gone) : 0u;
 }
 
 // ---- the kernels, of each operation ---------------------------------------------------------------------------------

@@ -40,6 +40,24 @@ UKL_INLINE uint32_t ukl_tg_sum(uint32_t v, uint32_t lid, uint32_t lsz, UKL_LOCAL
     return t;
 }
 
+// The group's least `v` (unsigned), in every thread: a thread with none passes `UINT32_MAX`.
+UKL_INLINE uint32_t ukl_tg_min(uint32_t v, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS)
+{
+    uint32_t lane = lid % UKL_SIMD_WIDTH, sg = lid / UKL_SIMD_WIDTH, groups = lsz / UKL_SIMD_WIDTH;
+    if (groups <= 1u)
+        return ukl_sg_min(v __UKL_ARGS);
+    uint32_t s = ukl_sg_min(v __UKL_ARGS);
+    if (lane == 0u)
+        scratch[sg] = s;
+    ukl_tg_barrier();
+    uint32_t acc = 0xFFFFFFFFu;
+    for (uint32_t i = lane; i < groups; i += UKL_SIMD_WIDTH)
+        acc = scratch[i] < acc ? scratch[i] : acc;
+    uint32_t t = ukl_sg_min(acc __UKL_ARGS);
+    ukl_tg_barrier();
+    return t;
+}
+
 // The group's bitwise OR (`and_`: AND) of `v`, in every thread: a butterfly in each SIMD group, then the SIMD
 // groups' partials.
 UKL_INLINE uint32_t ukl_tg_bits(uint32_t v, bool and_, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS)

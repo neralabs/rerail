@@ -155,14 +155,17 @@ UKL_INLINE uint32_t delta_first(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t 
     UKL_INLINE bool name##_more(DELTA_KPARAMS)
 
 // A phase of lanes: each thread an item of its instance; `DELTA_ITEM(k)` names it, the arguments moved to its
-// instance's, or returns past the phase's items.
-#define DELTA_LANES(name) DELTA_ARGS(name, GID0, uint32_t, i, )
+// instance's, or returns past the phase's items. Its groups are `DELTA_TG` threads (every phase's, the host's
+// launch), so a thread's place is its group's `lg_` and its own in it, `ll_`: its instance is its group's, one value
+// of the group, which the global id divided by `DELTA_TG` was not to the vector code (each lane's instance, its
+// arguments each lane's, every pointer read from them each lane's 64 bits).
+#define DELTA_LANES(name) DELTA_ARGS(name, TGID0, uint32_t, lg_, , LID0, uint32_t, ll_, )
 #define DELTA_ITEM(k)                                                                                               \
-    uint32_t k##_of = delta_instance(meter, ph, i / DELTA_TG);                                                      \
+    uint32_t k##_of = delta_instance(meter, ph, lg_);                                                               \
     if (k##_of == NONE) return;                                                                                     \
     uint32_t k##_first = delta_first(meter, ph, k##_of);                                                            \
     DELTA_MOVE_TO(k##_of);                                                                                          \
-    uint32_t k = i - k##_first * DELTA_TG;                                                                          \
+    uint32_t k = (lg_ - k##_first) * DELTA_TG + ll_;                                                                \
     if (k >= DELTA_N || DELTA_STOPPED) return
 
 // A phase of threadgroups: each group an item of its instance, thread `lid` of `lsz` (`DELTA_TG`), its group memory

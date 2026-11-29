@@ -127,12 +127,44 @@ trace program's `keys_of`, `sw_of` and `ix_of` were three such structures. Now:
 
 **Counts.** The block reads and the one-copy structures took the count from 701 to 549.
 
+**The counts declared 64-bit, and a lane phase's item (549 to 480).**
+
+- k0's counts are `uint32_t`, as the rows they count are: `named_blocks`' `missing` and `nodes`, `room_of`'s
+  `need[]` and `nodes`, `k0_pass_scan`'s `least`, and the walk's argument and atom counters (`int32_t`). Their group
+  operations are 32-bit: a sum (`ukl_tg_sum`), and a new minimum (`ukl_tg_min`, `ukl/group.h`).
+- A blob's offset and length (`Blob`, `ukl/delta/docs.h`) are a place in one block: `uint32_t`.
+- k0's `PUT` passes a row's values as arguments, not a thread array (`row_[]`), and `docs_of` writes a document's
+  words where they go. An array is each lane's in memory, its place a 64-bit address of each lane.
+- The trace program's `due_to_merge` counts rows of a relation, so its counts are `uint32_t`. `2 * acc <= n` is asked
+  as `acc <= n / 2`, which cannot pass 32 bits.
+- A phase of lanes (`DELTA_LANES`, `ukl/delta/op.h`) takes its group's id and its thread's in it, not the global id.
+  Its instance is then its group's: one value of the group. Divided out of the global id, it was each lane's to the
+  vector code, and so were the instance's arguments and every pointer read from them (`phase_ranges`' `Sw` and
+  `Stats`, for one).
+
 What is left is mostly 64 bits by type:
 - a row's values (`int64_t`);
 - the sketch's varints (`sk_decode_in`, its stored format's);
 - the digests and hashes;
 - the tape's reads of 64-bit words;
-- the atoms' and caches' addresses.
+- the atoms' and caches' addresses;
+- the addresses each lane has its own of: a layer, a text or a document a lane (`layer_of`, `text_unicode`, `rr_of`).
+  Of the 65 pointer loads left, 7 are `k0_put`'s `runs[]`, one-valued fields of a `Put` whose `at[]` is each lane's.
+
+## 6. The effect, sampled (2026-11-29)
+
+The CPU device's cold boot run of l0 (rerail-delta-device's `the_boot_run_on_the_device_repeated`, 900 runs in one
+process at 8 lanes), sampled by macOS's `sample` for 10 s from 3 s in, on an M1 Max farm host. The old side is
+c0ae8fecd5, where the warning was built (1557 operations), built from its own tree. The new side is this round's
+(480). The counts are top-of-stack samples, waits left out, one sample each:
+
+| | A boot run | Working samples | In the delta kernels (`rerail_ukl_rust::delta`) | Elsewhere |
+|---|---|---|---|---|
+| Before (1557) | 26.9 ms | 5166 | 2246 (43%) | 2920 |
+| After (480) | 24.3 ms | 4066 | 879 (22%) | 3187 |
+
+The delta kernels' samples fell by 1367, 61%. The rest of the run (the host's executor, SQLite, the file system)
+is what it was, within one sample's spread.
 
 ## Prior work
 

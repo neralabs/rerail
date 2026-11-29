@@ -15,10 +15,9 @@ UKL_INLINE void docs_seal(Blk d, uint32_t n) {
     U64(d, DOCS_N_AT) = n;
 }
 
-// A blob's place: its block, and where it lies there.
+// A blob's place: its block, and where it lies there (an offset and a length in a block, of at most 4 GiB).
 typedef struct Blob {
-    uint32_t block;
-    uint64_t at, len;
+    uint32_t block, at, len;
 } Blob;
 
 // The blob named `w` (four words) by the blobs' rows at `blobs`: false when no live row names it. Found by a probe of
@@ -30,8 +29,8 @@ UKL_INLINE bool blob_find(CBlk t, uint32_t blobs, UKL_PRIVATE const int64_t* w, 
         for (uint32_t c = 1u; c < 4u && same; c++) same = state_get(t, blobs, id, c) == w[c];
         if (!same) continue;
         b->block = (uint32_t)state_get(t, blobs, id, 4u);
-        b->at = (uint64_t)state_get(t, blobs, id, 5u);
-        b->len = (uint64_t)state_get(t, blobs, id, 6u);
+        b->at = (uint32_t)state_get(t, blobs, id, 5u);
+        b->len = (uint32_t)state_get(t, blobs, id, 6u);
         return true;
     }
     return false;

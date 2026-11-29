@@ -144,9 +144,9 @@ pub const PROGRAMS: [u64; 8] = [
     0x69caa6b228698c7b, // cache
     0x40f60af91ac2e2d6, // drop
     0x6c1fad0885d7c164, // semi
-    0xa281d34a1a17b672, // k0
+    0x66f7edb8e4bfa9d5, // k0
     0x837f0370c33d7d4d, // intern
-    0x8da277e4da3015ea, // trace
+    0x4fff25389d2ee51c, // trace
     0xb5939d485ae2f787, // square
     0xc31d389c8518741b, // cube
 ];
@@ -183,7 +183,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("replace_rows_replace_items", semi_replace_rows_replace_items::replace_rows_replace_items_w8 as Kernel),
             ("replace_rows_replace", semi_replace_rows_replace::replace_rows_replace_w8 as Kernel),
         ],
-        0xa281d34a1a17b672 => vec![
+        0x66f7edb8e4bfa9d5 => vec![
             ("docs_of_docs_of_items", k0_docs_of_docs_of_items::docs_of_docs_of_items_w8 as Kernel),
             ("docs_of_docs_of", k0_docs_of_docs_of::docs_of_docs_of_w8 as Kernel),
             ("room_of_room_of_items", k0_room_of_room_of_items::room_of_room_of_items_w8 as Kernel),
@@ -209,7 +209,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("intern_scan_items", intern_intern_scan_items::intern_scan_items_w8 as Kernel),
             ("intern_scan", intern_intern_scan::intern_scan_w8 as Kernel),
         ],
-        0x8da277e4da3015ea => vec![
+        0x4fff25389d2ee51c => vec![
             ("consolidate_sort_items", trace_consolidate_sort_items::consolidate_sort_items_w8 as Kernel),
             ("consolidate_sort", trace_consolidate_sort::consolidate_sort_w8 as Kernel),
             ("consolidate_passes_items", trace_consolidate_passes_items::consolidate_passes_items_w8 as Kernel),
