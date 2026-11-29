@@ -31,8 +31,13 @@ fn descs(chain: &Chain, upto: usize) -> Vec<Desc<'_>> {
         .map(|r| {
             let s = stage(r);
             // A view's stage, or a row text's that reads nodes' texts through its node view (`v_dir`).
-            let view = (s.r_view != 0 || s.v_has != 0 || (s.mode == 10 && !s.v_dir.is_null())).then_some(rerail_join_classes::view::ViewIn { stage: s, r: r.r, rf: r.rf });
-            rerail_join_classes::desc!(s, rel(r), s.r_index, rerail_join_classes::class::Form::Stage, view)
+            // A witness reads its first atom and its probes through the program's readers, a relation or a view alike.
+            let witness = s.mode == 11;
+            let view = (witness || s.r_view != 0 || s.v_has != 0 || (s.mode == 10 && !s.v_dir.is_null())).then_some(rerail_join_classes::view::BoundStage { stage: s, r: r.r, rf: r.rf });
+            let mut d = rerail_join_classes::desc!(s, rel(r), s.r_index, rerail_join_classes::class::Form::Stage, view);
+            // SAFETY: a probe's record, in the launch's buffers, which its `Loaded` holds.
+            d.witness = r.witness.iter().map(|&(b, w, wf)| rerail_join_classes::view::BoundStage { stage: unsafe { &*b }, r: w, rf: wf }).collect();
+            d
         })
         .collect()
 }

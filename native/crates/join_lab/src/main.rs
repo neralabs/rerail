@@ -303,11 +303,16 @@ fn main() {
                     }
                     // The program's launch up to the first dispatch after which stage K's table holds its rows (the
                     // class's work, none of the stages after), as its thread's CPU, the best of as many runs.
+                    let jobs: Vec<u32> = c.records.iter().map(|r| r.job).collect();
                     let rows_after = |k: usize| -> Option<Vec<i64>> {
                         let mut l = w.load().ok()?;
                         l.upto(k);
                         l.run();
-                        let c = l.chains().into_iter().nth(i)?;
+                        // The chain's records by their jobs (a table's address is placed as the launch runs: the
+                        // first dispatches alone may leave a later stage's unset, so its chains are not regrouped).
+                        let mut all = l.records();
+                        let records: Vec<_> = jobs.iter().filter_map(|&j| all.iter().position(|r| r.job == j).map(|n| all.swap_remove(n))).collect();
+                        let c = rerail_join_lab::chain::Chain { records };
                         let (width, rows) = c.rows_of(upto - 1);
                         Some(rows.chunks(width.max(1)).flat_map(|r| slots.iter().map(move |&k| r[k])).collect())
                     };
@@ -389,6 +394,15 @@ fn main() {
                     println!("chain {i}: {} records{} -> {} rows of {width}", c.records.len(), label.map_or(String::new(), |l| format!(" ({} {}, label's {})", l.shape, l.rule, l.records)), rows.len() / width.max(1));
                     for r in &c.records {
                         println!("  {}", rerail_join_lab::chain::line(r));
+                        // A semi's probe through the program's own reader, of its in table's first row's key.
+                        let s = unsafe { &*r.stage };
+                        if s.mode == 1 && s.nkeys == 1 && s.key_kind[0] == 1 {
+                            let mut kv = [0i64; 8];
+                            kv[0] = unsafe { *r.l.add(s.key_slot[0] as usize * s.cap_in as usize) };
+                            let mut n = 0;
+                            unsafe { rerail_ukl_rust::join_program::StageReader::new(s, r.r, r.rf).each(&kv, |_| { n += 1; true }) };
+                            println!("    reader: key {} -> {n} matches", kv[0]);
+                        }
                     }
                 }
             }

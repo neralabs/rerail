@@ -1167,7 +1167,7 @@ fn bind_right(stage: &mut Stage, rel: &DevRel, index: Option<&DevIndex>) {
 
 /// Stage record `stage` over `rel` (read by keys through `index`) as `Batch::stage` binds it (`bind_right`), and the
 /// addresses of the block its relation lies in and of its far base's (0: its own): what a class's view part reads the
-/// view through on the CPU device (`rerail_join_classes::view::ViewIn`), as the program's job reads it. Its screen
+/// view through on the CPU device (`rerail_join_classes::view::BoundStage`), as the program's job reads it. Its screen
 /// is not bound (a class reads every candidate).
 pub(in crate::code_rule_dsl) fn bound_right(mut stage: Stage, rel: &DevRel, index: Option<&DevIndex>) -> Result<(Stage, u64, u64), Error> {
     let rel = index.map_or(rel, |ix| ix.of(rel));

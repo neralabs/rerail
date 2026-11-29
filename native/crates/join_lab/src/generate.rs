@@ -17,6 +17,7 @@ fn mode(name: &str) -> Option<u32> {
         "textop" => 7,
         "textfn" => 9,
         "rowtext" => 10,
+        "witness" => 11,
         _ => return None,
     })
 }
@@ -34,7 +35,7 @@ fn desc(s: &Stage) -> Result<Desc<'static>, String> {
     if form == Form::Stage && !matches!(input, "derived" | "none" | "view") {
         return Err(format!("a {} stage over {input}", s.kind));
     }
-    if matches!(s.kind.as_str(), "witness" | "own" | "verdict") {
+    if matches!(s.kind.as_str(), "own" | "verdict") {
         return Err(format!("a {} stage", s.kind));
     }
     let m = mode(&s.mode).ok_or_else(|| format!("a stage of mode {}", s.mode))?;
@@ -45,6 +46,7 @@ fn desc(s: &Stage) -> Result<Desc<'static>, String> {
         index: 0,
         viewed: input == "view",
         view: None,
+        witness: Vec::new(),
         nkeys: 0,
         key_kind: [0; 8],
         key_slot: [0; 8],

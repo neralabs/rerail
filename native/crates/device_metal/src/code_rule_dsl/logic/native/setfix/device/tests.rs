@@ -2439,9 +2439,18 @@ use rerail_blocks::vector::Vector;
             // h0(d) :- dm(d), a(d, n), !b(n, _): a negated atom.
             format!("pos {dm} v0\npos {a} v0 v1\nneg {b} v1 _\nhead v0"),
         ];
+        // Each on the CPU, then on the device by its class (`on`, its witness the class's `Witness` part, on the CPU
+        // device), beside the program (`check`) and by the program alone (`off`).
+        let cpu_device = rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu());
         for (case, rule) in rules.iter().enumerate() {
             let mut got = Vec::new();
-            for device in [false, true] {
+            for (device, classes) in [(false, None), (true, Some("on")), (true, Some("check")), (true, Some("off"))] {
+                let _switch = classes.filter(|&c| c != "on").map(|c| {
+                    use crate::code_rule_dsl::logic::profile;
+                    let mut now = (*profile::bound::<profile::Switches>().0).clone();
+                    now.push(("RERAIL_JOIN_CLASSES".to_owned(), c.to_owned()));
+                    profile::bind(profile::Switches(std::sync::Arc::new(now)))
+                });
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0);").unwrap();
                 let mut spec = vec!["name dev_wit".to_owned()];
                 if device {
@@ -2457,14 +2466,23 @@ use rerail_blocks::vector::Vector;
                     assert!(r.refused.is_none(), "{case}: {r:?}");
                     // The documents scanned and those with a witness: never a binding per node (8,000 nodes).
                     assert!(r.bindings <= 400, "{case}: {} bindings, a witness per document", r.bindings);
+                    if cpu_device {
+                        assert_eq!(r.classed > 0, classes == Some("on"), "{case} classes {classes:?}: the run by its class: {r:?}");
+                        assert_eq!(r.class_checked > 0, classes == Some("check"), "{case} classes {classes:?}: the class held to the program: {r:?}");
+                    }
                 }
+                let counts = super::super::step_counts(&db, "dev_wit").unwrap();
                 super::super::close(&db, "dev_wit").unwrap();
                 let mut rows: Vector<i64> = db.prepare("SELECT c0 FROM temp.h0").unwrap().query_map([], |r| r.get::<_, i64>(0)).unwrap().map(Result::unwrap).collect();
                 rows.sort_unstable();
-                got.push(rows);
+                got.push((rows, counts));
             }
-            assert!(!got[0].is_empty(), "{case}: rows");
-            assert_eq!(got[0], got[1], "{case}: the device's rows are the CPU's");
+            assert!(!got[0].0.is_empty(), "{case}: rows");
+            for (who, g) in [("by its class", &got[1]), ("beside the program", &got[2]), ("by the program", &got[3])] {
+                assert_eq!(got[0].0, g.0, "{case}: the device's rows {who} are the CPU's");
+            }
+            assert_eq!(got[1].1, got[3].1, "{case}: the class's counts per step are the program's");
+            assert_eq!(got[2].1, got[3].1, "{case}: the check's counts per step are the program's");
         }
     }
 

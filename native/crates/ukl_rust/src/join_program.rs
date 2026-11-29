@@ -2156,15 +2156,15 @@ impl St<'_> {
     }
 }
 
-/// A stage's view (or `has` axis) read as the program reads it (`St`): its candidates by keys, each kept that has the
-/// keys and passes the stage's tests (`St::matches`), and their columns (`St::rget`). What a class's view part reads
-/// through, so its matches are the program's by construction. Its binding's slots are not its to read: keys come as
-/// values.
-pub struct ViewReader<'a> {
+/// A stage's relation, view or `has` axis read as the program reads it (`St`): its candidates by keys, each kept that
+/// has the keys and passes the stage's tests (`St::matches`), and their columns (`St::rget`). What a class's view and
+/// witness parts read through, so their matches are the program's by construction. Its binding's slots are not its to
+/// read: keys come as values.
+pub struct StageReader<'a> {
     st: St<'a>,
 }
 
-impl<'a> ViewReader<'a> {
+impl<'a> StageReader<'a> {
     /// Stage `s` (a record as the device bound it: its `v_dir`, `r_view`, `v_parent`, `v_has`, `r_at`, `r_index`) over
     /// its relation's block `r` (the view's indexes' relation), whose far base lies in `rf` (null: its own).
     ///
@@ -2172,7 +2172,7 @@ impl<'a> ViewReader<'a> {
     ///
     /// `s`'s view directory, its set, and the blocks `r` and `rf` are live while it is.
     pub unsafe fn new(s: &'a Stage, r: *const u8, rf: *const u8) -> Self {
-        ViewReader { st: St::new(s, core::ptr::null(), r as *const i64, rf) }
+        StageReader { st: St::new(s, core::ptr::null(), r as *const i64, rf) }
     }
 
     /// A join's matches of keys `kv` (`St::probe`, `each`, `matches`): each one's row to `f`, until it returns false.
@@ -2208,6 +2208,20 @@ impl<'a> ViewReader<'a> {
                 return;
             }
         }
+    }
+
+    /// Whether keys `kv` have a match (`witness_probe`'s: its first ends the walk).
+    ///
+    /// # Safety
+    ///
+    /// As `new`'s.
+    pub unsafe fn exists(&self, kv: &[i64; 8]) -> bool {
+        let mut found = false;
+        self.each(kv, |_| {
+            found = true;
+            false
+        });
+        found
     }
 
     /// Column `col` of row `r` (`St::rget`: a `has` walk's, the row's id).
@@ -4600,6 +4614,9 @@ pub struct Record {
     pub d: *const u8,
     pub a: *const u32,
     pub f: *const u8,
+    /// A witness's probes (`Stage::agg[0]` of them): each one's record and the blocks its relation and far base lie
+    /// in (`Job::bs`, `w`, `wf`).
+    pub witness: Vec<(*const Stage, *const u8, *const u8)>,
 }
 
 /// The stage records of the launch whose buffers `argv` holds (`join_run`'s), each once, in its jobs' order: the jobs
@@ -4625,7 +4642,8 @@ pub unsafe fn records(argv: *const *const u8, items: usize) -> Vec<Record> {
             let j = &*jobs.add(x as usize);
             let jw = |k: usize| core::ptr::addr_of!(j.at).cast::<u32>().add(k).read_volatile();
             let pick = |at: u32, own: *mut i64| if at != 0 { arena.add(at as usize - 1) } else { own };
-            Record { kind, job: x, stage: j.s, l: pick(jw(4), j.l as *mut i64), o: pick(jw(5), j.o), r: j.r as *const u8, rf: j.rf, totals: j.totals, d: j.d, a: j.a, f: j.f }
+            let witness = if kind == PK_WITNESS_COUNT { (0..(*j.s).agg[0].min(3) as usize).map(|k| (j.bs.add(k), j.w[k] as *const u8, j.wf[k])).collect() } else { Vec::new() };
+            Record { kind, job: x, stage: j.s, l: pick(jw(4), j.l as *mut i64), o: pick(jw(5), j.o), r: j.r as *const u8, rf: j.rf, totals: j.totals, d: j.d, a: j.a, f: j.f, witness }
         })
         .collect()
 }

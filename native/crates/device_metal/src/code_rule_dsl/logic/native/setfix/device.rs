@@ -1770,6 +1770,8 @@ struct Run<'p> {
     /// Its class's run, once made (`run_classes`): its made texts (`Made::text`), which its head's texts are read
     /// from in place of the arena's; its rows taken.
     made: Option<rerail_join_classes::class::Made>,
+    /// Per witness stage, its probes' records as `Batch::witness` binds them and their blocks' addresses (as `views`).
+    witness: Vec<Vec<(Box<mj::Stage>, u64, u64)>>,
     /// The head's distinct rows (a column per slot of `uniq_cols`), made on the device after the last stage; their
     /// count is `totals`' last word.
     uniq: Option<mj::Table>,
@@ -2117,7 +2119,7 @@ impl<'p> Run<'p> {
         if uniq_cols.len() > 16 {
             return Err("a head of more than 16 slots".into());
         }
-        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], made: None, probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false })
+        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], made: None, witness: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false })
     }
 
     /// The space for stage `k`'s rows out, from its input's space.
@@ -2153,7 +2155,8 @@ impl<'p> Run<'p> {
     /// `own`'s.
     fn encode_stage(&mut self, k: usize, batch: &mut mj::Batch, rep: &mut Report, own: &mut Own, names: &Interner) -> Result<(), String> {
         {
-            let s = &self.plan.stages[k];
+            let plan = Rc::clone(&self.plan);
+            let s = &plan.stages[k];
             let (i, o) = self.io[k];
             match &s.kind {
                 Kind::Pass => {}
@@ -2170,30 +2173,7 @@ impl<'p> Run<'p> {
                             self.places[k] = Some(place);
                             self.consts[k] = consts;
                         }
-                        (Kind::Witness { rel, cols, rest }, None) => {
-                            // The first atom's columns its stage reads and those the probes key on.
-                            let mut need = right_cols(&s.desc);
-                            for (_, _, b) in rest {
-                                need.extend((0..b.nkeys as usize).filter(|&q| b.key_kind[q] == mj::ACOL).map(|q| b.key_slot[q] as usize));
-                            }
-                            let (dev, ix, place, consts) = resident(rel, &need, cols, s.desc.mode, batch, rep)?;
-                            self.screens[k] = screen_of(rel, &s.desc)?;
-                            let mut probes = Vec::new();
-                            for (r, bcols, b) in rest {
-                                let (bdev, bix, bplace, bconsts) = resident(r, &right_cols(b), bcols, b.mode, batch, rep)?;
-                                let mut b = with_consts(narrowed(*b, &bplace), &bconsts);
-                                for q in 0..b.nkeys as usize {
-                                    if b.key_kind[q] == mj::ACOL {
-                                        b.key_slot[q] = place[b.key_slot[q] as usize];
-                                    }
-                                }
-                                probes.push((bdev, bix, b));
-                            }
-                            self.rels[k] = Some((dev, ix));
-                            self.places[k] = Some(place);
-                            self.consts[k] = consts;
-                            self.probes[k] = Some(probes);
-                        }
+                        (Kind::Witness { .. }, None) => self.witness_resident(k, batch, rep)?,
                         (Kind::Own { rel, delta, cols }, None) => {
                             self.rels[k] = Some(own.get(*rel, *delta, cols, batch, rep)?.ok_or("an own relation with no rows")?);
                         }
@@ -2307,14 +2287,50 @@ impl<'p> Run<'p> {
                 };
                 // SAFETY: the program's record and the device's are one layout (asserted below); the view's blocks are
                 // held by its relation, which the run holds.
-                let view = self.views[k].as_ref().map(|(st, r, rf)| rerail_join_classes::view::ViewIn {
+                let view = self.views[k].as_ref().map(|(st, r, rf)| rerail_join_classes::view::BoundStage {
                     stage: unsafe { &*(&**st as *const mj::Stage).cast::<rerail_ukl_rust::join_program::Stage>() },
                     r: *r as *const u8,
                     rf: *rf as *const u8,
                 });
-                rerail_join_classes::desc!(&d, whole.map(|w| w.0), whole.map_or(0, |w| w.1), form, view)
+                let mut desc = rerail_join_classes::desc!(&d, whole.map(|w| w.0), whole.map_or(0, |w| w.1), form, view);
+                // SAFETY: as its view's.
+                desc.witness = self.witness[k]
+                    .iter()
+                    .map(|(st, r, rf)| rerail_join_classes::view::BoundStage { stage: unsafe { &*(&**st as *const mj::Stage).cast::<rerail_ukl_rust::join_program::Stage>() }, r: *r as *const u8, rf: *rf as *const u8 })
+                    .collect();
+                desc
             })
             .collect()
+    }
+
+    /// Witness stage `k`'s relations made resident (`resident`): its first atom's, with the columns its stage reads and
+    /// those its probes key on, and each probe's, its keys of the first atom's columns at their places there.
+    fn witness_resident(&mut self, k: usize, batch: &mut mj::Batch, rep: &mut Report) -> Result<(), String> {
+        let plan = Rc::clone(&self.plan);
+        let s = &plan.stages[k];
+        let Kind::Witness { rel, cols, rest } = &s.kind else { return Ok(()) };
+        let mut need = right_cols(&s.desc);
+        for (_, _, b) in rest {
+            need.extend((0..b.nkeys as usize).filter(|&q| b.key_kind[q] == mj::ACOL).map(|q| b.key_slot[q] as usize));
+        }
+        let (dev, ix, place, consts) = resident(rel, &need, cols, s.desc.mode, batch, rep)?;
+        self.screens[k] = screen_of(rel, &s.desc)?;
+        let mut probes = Vec::new();
+        for (r, bcols, b) in rest {
+            let (bdev, bix, bplace, bconsts) = resident(r, &right_cols(b), bcols, b.mode, batch, rep)?;
+            let mut b = with_consts(narrowed(*b, &bplace), &bconsts);
+            for q in 0..b.nkeys as usize {
+                if b.key_kind[q] == mj::ACOL {
+                    b.key_slot[q] = place[b.key_slot[q] as usize];
+                }
+            }
+            probes.push((bdev, bix, b));
+        }
+        self.rels[k] = Some((dev, ix));
+        self.places[k] = Some(place);
+        self.consts[k] = consts;
+        self.probes[k] = Some(probes);
+        Ok(())
     }
 
     /// Whether its shape's class runs it (`class`): on the CPU device, its stages each a part of a built class
@@ -2325,7 +2341,7 @@ impl<'p> Run<'p> {
         if self.raw || !classes_on() {
             return Ok(false);
         }
-        if !self.plan.stages.iter().all(|s| matches!(&s.kind, Kind::Atom { .. } | Kind::Names | Kind::RowText { .. } | Kind::Pass | Kind::Map | Kind::Filter)) {
+        if !self.plan.stages.iter().all(|s| matches!(&s.kind, Kind::Atom { .. } | Kind::Names | Kind::RowText { .. } | Kind::Pass | Kind::Map | Kind::Filter | Kind::Witness { .. })) {
             return Ok(false);
         }
         for k in 0..self.plan.stages.len() {
@@ -2338,6 +2354,23 @@ impl<'p> Run<'p> {
                 self.places[k] = Some(place);
                 self.consts[k] = consts;
             }
+            // A witness: its first atom's and its probes' relations, each record bound as `Batch::witness` binds it.
+            if matches!(s.kind, Kind::Witness { .. }) && self.rels[k].is_none() {
+                self.witness_resident(k, batch, rep)?;
+                let s = &self.plan.stages[k];
+                let (dev, ix) = self.rels[k].as_ref().expect("its first atom");
+                let d = with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k]);
+                let (st, r, rf) = mj::bound_right(d, dev, ix.as_deref()).map_err(|e| format!("{e:?}: a witness's record bound"))?;
+                self.views[k] = Some((Box::new(st), r, rf));
+                let mut bound = Vec::new();
+                for (bdev, bix, b) in self.probes[k].iter().flatten() {
+                    let (st, r, rf) = mj::bound_right(*b, bdev, bix.as_deref()).map_err(|e| format!("{e:?}: a witness's probe bound"))?;
+                    bound.push((Box::new(st), r, rf));
+                }
+                self.witness[k] = bound;
+                continue;
+            }
+            let s = &self.plan.stages[k];
             // A node's text, read through its batch's `node` view in place (as `encode_stage` binds it).
             if let (Kind::RowText { nodes: Some(nodes), .. }, None) = (&s.kind, &self.rels[k]) {
                 let Some((n, view)) = nodes.node_view() else { return Ok(false) };

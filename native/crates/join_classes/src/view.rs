@@ -1,5 +1,5 @@
 //! A view's parts (`node`, `child`, `field` and the rest, read in place, and the `has` axis): a view's rows lie in its
-//! batch's documents, so its matches are found through the program's own reads (`ViewReader`: its index, a parent's
+//! batch's documents, so its matches are found through the program's own reads (`StageReader`: its index, a parent's
 //! children, a node's own row, a walk of the tape) and its tests are the reader's. What a part adds is the chunked
 //! work after: each match's columns read once into a table, its row program a batch at a time, its rows out a column
 //! at a time (`parts::kept`, `parts::give`).
@@ -7,11 +7,12 @@
 use crate::chunk::{CHUNK, Chunk, WORDS};
 use crate::parts::{Source, Step, Val, give, kept};
 use crate::rowprog::{BATCH, Bind, Read, RowProg, Src};
-use rerail_ukl_rust::join_program::{Stage, ViewReader};
+use rerail_ukl_rust::join_program::{Stage, StageReader};
 
-/// A stage's view as the device bound it: its record (its `v_*` fields set) and its indexes' relation's blocks.
+/// A stage as the device bound it to what it reads: its record (its relation's descriptor, its `v_*` fields set) and
+/// the blocks its relation lies in.
 #[derive(Clone, Copy)]
-pub struct ViewIn<'a> {
+pub struct BoundStage<'a> {
     pub stage: &'a Stage,
     pub r: *const u8,
     pub rf: *const u8,
@@ -20,7 +21,7 @@ pub struct ViewIn<'a> {
 /// A view part's setup: its reader, its keys (their values a binding's), the view's columns its table holds (its row
 /// program's columns their places), and its program (no tests: the reader's).
 pub struct ViewSetup<'a, const S: usize> {
-    reader: ViewReader<'a>,
+    reader: StageReader<'a>,
     keys: Vec<Val>,
     cols: Vec<u32>,
     prog: RowProg,
@@ -40,8 +41,8 @@ impl<'a, const S: usize> ViewSetup<'a, S> {
     ///
     /// # Safety
     ///
-    /// `v`'s view and blocks are live while it is (`ViewReader::new`).
-    pub unsafe fn new(v: ViewIn<'a>, keys: Vec<Val>, cols: Vec<usize>, mut prog: RowProg, carry: Vec<usize>) -> Self {
+    /// `v`'s view and blocks are live while it is (`StageReader::new`).
+    pub unsafe fn new(v: BoundStage<'a>, keys: Vec<Val>, cols: Vec<usize>, mut prog: RowProg, carry: Vec<usize>) -> Self {
         prog.tests.clear();
         let plain = prog.is_plain().then(|| prog.binds.iter().map(|&(b, slot)| match b {
             Bind::Read(Read { src: Src::Col(c), .. }) => (c, slot),
@@ -52,7 +53,7 @@ impl<'a, const S: usize> ViewSetup<'a, S> {
         let passed = vec![0; 1 + prog.passed.len()];
         ViewSetup {
             // SAFETY: as this function's.
-            reader: unsafe { ViewReader::new(v.stage, v.r, v.rf) },
+            reader: unsafe { StageReader::new(v.stage, v.r, v.rf) },
             keys,
             cols: cols.into_iter().map(|c| c as u32).collect(),
             prog,
@@ -256,7 +257,7 @@ pub const TEXT_PART_SHIFT: u32 = 40;
 
 impl<'a> NodeTextSetup<'a> {
     /// A node's text of slot `from` into `to`, through view `v`'s record, part `part` of its chain.
-    pub fn new(v: ViewIn<'a>, from: usize, to: usize, part: usize) -> Self {
+    pub fn new(v: BoundStage<'a>, from: usize, to: usize, part: usize) -> Self {
         NodeTextSetup { stage: v.stage, from, to, part: (part as i64) << TEXT_PART_SHIFT, texts: Default::default(), by_text: Default::default(), by_node: Default::default(), unheld: Default::default() }
     }
 
@@ -269,7 +270,7 @@ impl<'a> NodeTextSetup<'a> {
         if let Some(&v) = self.by_node.borrow().get(&node) {
             return Some(v);
         }
-        // SAFETY: the stage's node view is live while its run is (`ViewIn`).
+        // SAFETY: the stage's node view is live while its run is (`BoundStage`).
         let b: &'a [u8] = unsafe { rerail_ukl_rust::join_program::node_text(self.stage, node) }?;
         let mut texts = self.texts.borrow_mut();
         let v = *self.by_text.borrow_mut().entry(b).or_insert_with(|| {
@@ -295,6 +296,83 @@ impl<const S: usize> Step<S> for NodeText {
                     s.unheld.set(s.unheld.get() + 1);
                     c.live[r / 64] &= !(1 << (r % 64));
                 }
+            }
+        }
+        next(c);
+    }
+}
+
+/// A witness's key (`witness_probe`'s): a slot of the binding, a column of the first atom's match, a constant.
+#[derive(Clone, Copy, Debug)]
+pub enum WKey {
+    Slot(usize),
+    Col(u32),
+    Const(i64),
+}
+
+/// A witness (`witness_count_one`, decision 0277): each live row kept where its first atom has a match whose every
+/// probe after holds (a row of its keys, an anti-join's none), as the CPU's walk takes them; its rows otherwise as
+/// they came (no bind). Read through the program's readers, so its witnesses are the program's.
+pub struct Witness;
+pub struct WitnessSetup<'a> {
+    main: StageReader<'a>,
+    keys: Vec<Val>,
+    probes: Vec<(StageReader<'a>, Vec<WKey>, bool)>,
+}
+
+impl<'a> WitnessSetup<'a> {
+    /// A witness of `main` by `keys`, its probes each `(stage, keys, anti)`.
+    ///
+    /// # Safety
+    ///
+    /// Their records' relations and views are live while it is (`StageReader::new`).
+    pub unsafe fn new(main: BoundStage<'a>, keys: Vec<Val>, probes: Vec<(BoundStage<'a>, Vec<WKey>, bool)>) -> Self {
+        // SAFETY: as this function's.
+        unsafe {
+            WitnessSetup {
+                main: StageReader::new(main.stage, main.r, main.rf),
+                keys,
+                probes: probes.into_iter().map(|(b, k, anti)| (StageReader::new(b.stage, b.r, b.rf), k, anti)).collect(),
+            }
+        }
+    }
+}
+
+impl<const S: usize> Step<S> for Witness {
+    type Setup<'a> = WitnessSetup<'a>;
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &WitnessSetup<'_>, c: &mut Chunk<S>, next: &mut N) {
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        for &r in &at[..n] {
+            let r = r as usize;
+            let mut kv = [0i64; 8];
+            for (x, k) in kv.iter_mut().zip(&s.keys) {
+                *x = match *k {
+                    Val::Slot(q) => c.cols[q][r],
+                    Val::Const(v) => v,
+                };
+            }
+            let mut found = false;
+            // SAFETY: the readers' relations are live (`new`); `row` is one the first atom's gave.
+            unsafe {
+                s.main.each(&kv, |row| {
+                    let all = s.probes.iter().all(|(p, keys, anti)| {
+                        let mut pk = [0i64; 8];
+                        for (x, k) in pk.iter_mut().zip(keys) {
+                            *x = match *k {
+                                WKey::Slot(q) => c.cols[q][r],
+                                WKey::Col(col) => s.main.get(row, col),
+                                WKey::Const(v) => v,
+                            };
+                        }
+                        p.exists(&pk) != *anti
+                    });
+                    found |= all;
+                    !all
+                });
+            }
+            if !found {
+                c.live[r / 64] &= !(1 << (r % 64));
             }
         }
         next(c);

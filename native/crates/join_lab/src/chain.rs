@@ -56,22 +56,22 @@ pub fn width(s: &Stage) -> usize {
     (s.nslots as usize).max(binds)
 }
 
-/// `records`' chains: each begun at a record no other's `out_slot` feeds, followed by `in_slot`.
-pub fn chains(records: Vec<Record>) -> Vec<Chain> {
-    let st = |r: &Record| unsafe { &*r.stage };
-    let outs: std::collections::HashSet<u32> = records.iter().map(|r| st(r).out_slot).collect();
+/// `records`' chains. Slots are numbered within a run (two runs' stages share slot numbers, each its own tables), so a
+/// record's rows in are those of the latest record before it (in job order) whose table out is its table in; a chain
+/// begins at a record none feeds and follows each one to the first record it feeds.
+pub fn chains(mut records: Vec<Record>) -> Vec<Chain> {
+    records.sort_by_key(|r| r.job);
+    let feeder: Vec<Option<usize>> = (0..records.len()).map(|i| (0..i).rev().find(|&j| records[j].o == records[i].l)).collect();
     let mut left: Vec<Option<Record>> = records.into_iter().map(Some).collect();
     let mut out = Vec::new();
     for i in 0..left.len() {
-        let Some(first) = left[i].as_ref() else { continue };
-        if outs.contains(&st(first).in_slot) {
+        if feeder[i].is_some() || left[i].is_none() {
             continue;
         }
-        let mut c = vec![left[i].take().expect("taken once")];
-        loop {
-            let slot = st(c.last().expect("one")).out_slot;
-            let Some(n) = left.iter().position(|r| r.as_ref().is_some_and(|r| st(r).in_slot == slot)) else { break };
+        let (mut c, mut at) = (vec![left[i].take().expect("taken once")], i);
+        while let Some(n) = (at + 1..left.len()).find(|&n| feeder[n] == Some(at) && left[n].is_some()) {
             c.push(left[n].take().expect("taken once"));
+            at = n;
         }
         out.push(Chain { records: c });
     }
@@ -101,7 +101,15 @@ pub fn line(r: &Record) -> String {
         } else {
             // SAFETY: its descriptor, at `r_at` in its block (`rel_get`'s).
             let rel = unsafe { &*(r.r.add(s.r_at as usize) as *const rerail_blocks::relation::Relation) };
-            format!(" rel own {} all {} continues {} far {} dead {}", rel.rows.len(), rel.len_all(), rel.continues(), rel.far_base(), s.r_dead != 0)
+            // A small relation's rows, and its indexes' shapes: what a difference on a few rows is read from.
+            let small = if rel.len_all() <= 4 && !rel.continues() {
+                let rows: Vec<Vec<i64>> = (0..rel.rows.len()).map(|id| (0..rel.arity as usize).map(|c| rel.get(id, c)).collect()).collect();
+                let ixs: Vec<String> = rel.indexes.as_slice().iter().filter(|ix| ix.ncols > 0).map(|ix| format!("key {:?} ordered {} buckets {:?} rows {:?} marks {:x?} mask {} from {} state {}", &ix.key[..ix.ncols.min(8) as usize], ix.ordered, ix.offs.as_slice(), ix.rows.as_slice(), ix.marks.as_slice(), ix.mask, ix.from, ix.state)).collect();
+                format!(" rows {rows:?} indexes [{}]", ixs.join("; "))
+            } else {
+                String::new()
+            };
+            format!(" rel own {} all {} continues {} far {} dead {}{small}", rel.rows.len(), rel.len_all(), rel.continues(), rel.far_base(), s.r_dead != 0)
         }
     } else {
         String::new()

@@ -6,7 +6,7 @@ use crate::parts::{EmitSetup, ProbeSetup, STEPS_MOST, ScanSetup, TextLenSetup, V
 use crate::parts::{AggSetup, FilterSetup, MapSetup};
 use crate::rowprog::{Bind, Read, RowProg, Src};
 use crate::text::{SubTextSetup, TextIsSetup};
-use crate::view::{NodeTextSetup, TEXT_PART_SHIFT, ViewIn, ViewSetup};
+use crate::view::{BoundStage, NodeTextSetup, TEXT_PART_SHIFT, ViewSetup, WKey, WitnessSetup};
 use rerail_blocks::relation::Relation;
 
 /// The slots a class's chunks hold (`Chunk`'s columns): a run whose stages reach a slot past them has no class.
@@ -21,6 +21,7 @@ const AGG: u32 = 4;
 const STRCMP: u32 = 6;
 const TEXTOP: u32 = 7;
 const ROWTEXT: u32 = 10;
+const WITNESS: u32 = 11;
 /// A key's kind: a slot's value (else a constant's).
 const KEY_SLOT: u32 = 1;
 const NONE: u32 = u32::MAX;
@@ -35,10 +36,13 @@ pub struct Desc<'a> {
     /// a stage of no relation, or one read otherwise (no class has it).
     pub rel: Option<&'a Relation>,
     pub index: usize,
-    /// Whether it reads a view (or the `has` axis) in place, and the view as the device bound it (`ViewIn`); a
+    /// Whether it reads a view (or the `has` axis) in place, and the view as the device bound it (`BoundStage`); a
     /// catalogue's stage has none to read (`form_names`).
     pub viewed: bool,
-    pub view: Option<ViewIn<'a>>,
+    pub view: Option<BoundStage<'a>>,
+    /// A witness's probes after its first atom, each its record as the device bound it (`WitnessSetup`); a
+    /// catalogue's stage has none to read.
+    pub witness: Vec<BoundStage<'a>>,
     pub nkeys: u32,
     pub key_kind: [u32; 8],
     pub key_slot: [u32; 8],
@@ -93,7 +97,7 @@ macro_rules! desc {
     };
     ($s:expr, $rel:expr, $index:expr, $form:expr, $view:expr) => {{
         let s = $s;
-        let view: Option<$crate::view::ViewIn<'_>> = $view;
+        let view: Option<$crate::view::BoundStage<'_>> = $view;
         $crate::class::Desc {
             form: $form,
             mode: s.mode,
@@ -101,6 +105,7 @@ macro_rules! desc {
             index: $index as usize,
             viewed: view.is_some(),
             view,
+            witness: Vec::new(),
             nkeys: s.nkeys,
             key_kind: s.key_kind,
             key_slot: s.key_slot,
@@ -152,6 +157,7 @@ pub enum Part<'a> {
     ViewSemi(ViewSetup<'a, SLOTS>),
     ViewAnti(ViewSetup<'a, SLOTS>),
     NodeText(NodeTextSetup<'a>),
+    Witness(WitnessSetup<'a>),
 }
 
 impl Part<'_> {
@@ -173,6 +179,7 @@ impl Part<'_> {
             Part::ViewSemi(_) => "ViewSemi",
             Part::ViewAnti(_) => "ViewAnti",
             Part::NodeText(_) => "NodeText",
+            Part::Witness(_) => "Witness",
         }
     }
 
@@ -303,6 +310,7 @@ enum Spec {
     /// A view's part (`view`): its keys' values, the view's columns its program reads, its program; a join's carry.
     View { mode: u32, first: bool, keys: Vec<Val>, cols: Vec<usize>, prog: RowProg, carry: Vec<usize> },
     NodeText { from: usize, to: usize },
+    Witness { keys: Vec<Val>, probes: Vec<(Vec<WKey>, bool)> },
 }
 
 impl Spec {
@@ -324,6 +332,7 @@ impl Spec {
             Spec::View { mode: SEMI, .. } => "ViewSemi",
             Spec::View { .. } => "ViewAnti",
             Spec::NodeText { .. } => "NodeText",
+            Spec::Witness { .. } => "Witness",
         }
     }
 }
@@ -405,9 +414,42 @@ fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
                     return Err(at("a view's probe of no keys".into()));
                 }
                 // Its tests are the reader's: its program reads no column for them.
-                let untested = Desc { ntests: 0, view: s.view, ..*s };
+                let untested = Desc { ntests: 0, view: s.view, witness: Vec::new(), ..*s };
                 let (cols, prog) = row_prog(&untested, &[]).map_err(at)?;
                 Spec::View { mode: m, first, keys, cols, prog, carry: bound(d, k) }
+            }
+            // A witness (`witness_count_one`): its first atom by its keys, its probes' after it, read through the
+            // program's readers (a relation, a view or the axis alike), its bindings out as they came.
+            (_, WITNESS) => {
+                if k == 0 || s.nkeys == 0 || s.nbinds > 0 {
+                    return Err(at("a witness first, of no keys, or of binds".into()));
+                }
+                // Its probes are its bound records' (`Desc::witness`; the plan's record counts none, `Batch::witness`
+                // sets its count).
+                if !forms && s.view.is_none() {
+                    return Err(at("a witness not bound".into()));
+                }
+                let keys = (0..s.nkeys.min(8) as usize).map(|i| key(s, i)).collect::<Result<Vec<_>, String>>().map_err(at)?;
+                let probes = s
+                    .witness
+                    .iter()
+                    .map(|b| {
+                        let st = b.stage;
+                        let keys = (0..st.nkeys.min(8) as usize)
+                            .map(|i| match st.key_kind[i] {
+                                KEY_SLOT => slot(st.key_slot[i]).map(WKey::Slot),
+                                2 => Ok(WKey::Col(st.key_slot[i])),
+                                _ => Ok(WKey::Const(st.key_const[i])),
+                            })
+                            .collect::<Result<Vec<_>, String>>()?;
+                        if st.nkeys == 0 || !matches!(st.mode, SEMI | ANTI | JOIN) {
+                            return Err(format!("a witness's probe of mode {} or of no keys", st.mode));
+                        }
+                        Ok((keys, st.mode == ANTI))
+                    })
+                    .collect::<Result<Vec<_>, String>>()
+                    .map_err(at)?;
+                Spec::Witness { keys, probes }
             }
             (_, m) => match m {
             JOIN | SEMI | ANTI if s.rel.is_none() && !forms => return Err(at("no relation read where it lies".into())),
@@ -518,6 +560,11 @@ pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, out: &[usize]) -> Result<Vec<
                 }
                 Spec::SubText { f, from, n0, n1, to } => Part::SubText(SubTextSetup { atoms, f, from, n0, n1, to, unheld: Default::default() }),
                 Spec::TextIs { src, range, y, op, keep } => Part::TextIs(TextIsSetup::new(atoms, src, range, y, op, keep)),
+                Spec::Witness { keys, probes } => {
+                    // SAFETY: the relations a witness's records bind are live while its run is (the caller's buffers).
+                    let probes = probes.into_iter().zip(&s.witness).map(|((k, anti), b)| (*b, k, anti)).collect();
+                    Part::Witness(unsafe { WitnessSetup::new(s.view.expect("a bound witness"), keys, probes) })
+                }
                 Spec::NodeText { from, to } => Part::NodeText(NodeTextSetup::new(s.view.expect("a bound node view"), from, to, k)),
                 Spec::View { mode, first, keys, cols, prog, carry } => {
                     // SAFETY: the view a stage's record binds is live while its run is (the caller's buffers).
