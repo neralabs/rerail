@@ -3229,6 +3229,11 @@ use rerail_blocks::vector::Vector;
                 if device {
                     let r = report.as_ref().expect("a device run");
                     assert!(r.refused.is_none(), "{f}: read on the device: {r:?}");
+                    // The head's text of any length made by the join's stage itself (`mj::ARITH_NODE_TEXT`); the
+                    // long-text twin's, and one an atom's key reads (its atom found), by a stage of its own.
+                    if !negated {
+                        assert_eq!(r.stages, if f == "rr_node_text_any" { 1 } else { 2 }, "{f}: its text made in the join's stage or its own: {r:?}");
+                    }
                 }
                 let counts = super::super::step_counts(&db, "node_text").unwrap();
                 super::super::close(&db, "node_text").unwrap();
@@ -3246,6 +3251,47 @@ use rerail_blocks::vector::Vector;
             assert_eq!(got[1].0, got[0].0, "{f} (negated: {negated}): the device's rows are the CPU's");
             assert_eq!(got[1].1, got[0].1, "{f} (negated: {negated}): the device's counts per step are the CPU's");
             }
+        }
+        // A stage that reads a view makes its head's node text too, reading the nodes through the node view (`n_dir`):
+        // h1(t, n) :- q(p), child(p, n, i), t = rr_node_text_any(n). And a node of no document of the batch's (another
+        // batch's): its rows the CPU's, never one dropped (a bind finding its text unheld refuses the stratum).
+        let child = Arc::clone(&all.iter().find(|(n, s)| *n == "child" && s.python_batch().is_some()).expect("the batch's child view").1);
+        super::super::hold_source(&db, "child_t", Arc::clone(&child), b"iii".to_vec());
+        let c = format!("r:{}", hex("child_t"));
+        let by_view = format!("pos {q} v0\npos {c} v0 v1 v2\nfunc rr_node_text_any v3 v1\nhead v3 v1");
+        let by_q = format!("pos {q} v0\nfunc rr_node_text_any v1 v0\nhead v1 v0");
+        let stranger = 999i64 << 32 | 1;
+        for (what, rule, extra) in [("over a view", &by_view, None), ("a node of no document of the batch's", &by_q, Some(stranger))] {
+            if let Some(id) = extra {
+                db.execute("INSERT INTO q VALUES (?1)", [id]).unwrap();
+            }
+            let mut got = Vec::new();
+            for device in [false, true] {
+                db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+                let mut spec = vec!["name node_text".to_owned()];
+                if device {
+                    spec.push("device".into());
+                }
+                spec.push("rel h0 si empty".into());
+                spec.push(format!("seed 0 {}", hex(rule)));
+                super::super::open(&db, &spec.join("\n")).unwrap();
+                super::super::run(&db, "node_text", 0).unwrap();
+                let report = super::take_report();
+                super::super::close(&db, "node_text").unwrap();
+                if device {
+                    let r = report.as_ref().expect("a device run");
+                    // A stranger's run is read on the device or refused, never a row dropped (the rows below).
+                    if extra.is_none() {
+                        assert!(r.refused.is_none(), "{what}: read on the device: {r:?}");
+                        assert_eq!(r.stages, 2, "{what}: the text made in the view's stage: {r:?}");
+                    }
+                }
+                let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                rows.sort_unstable();
+                got.push(rows);
+            }
+            assert!(got[0].len() > 20, "{what}: {} rows", got[0].len());
+            assert_eq!(got[1], got[0], "{what}: the device's rows are the CPU's");
         }
     }
 

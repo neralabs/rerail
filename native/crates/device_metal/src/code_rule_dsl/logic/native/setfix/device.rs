@@ -143,6 +143,12 @@ fn makes_text(mode: u32) -> bool {
     mode == mj::ROWTEXT
 }
 
+/// Whether stage `d` makes texts into the batch's arena: a text function's (`makes_text`), or a join's row program
+/// making a node's text by its bind (`mj::makes_texts`). Its run's texts are its batch's arena's.
+fn arena_texts(d: &mj::Stage) -> bool {
+    makes_text(d.mode) || mj::makes_texts(d)
+}
+
 /// Whether a stage of `mode` reads symbols' texts (through the batch's atoms directory, decision 0478 step 2e): a made
 /// text, a text op, `str_cmp`. Each has a counter word for what it finds the host's.
 fn reads_names(mode: u32) -> bool {
@@ -403,7 +409,13 @@ fn fused_at(j: &JoinRule, i: usize) -> Option<std::borrow::Cow<'_, rowcode::Fuse
 /// (`@rr_node_order`) through the run's one binding of the long-text nodes (`nodes`), in a stage that reads no view
 /// (its `v_dir` is then the node view's, `bind_node_texts`). Not one of another call's value (the executors read a
 /// call's arguments as columns, one level), of an arena text or a held cat.
-fn device_call(j: &JoinRule, s: &Step, over_view: bool, nodes: Option<&Arc<super::NodeTexts>>, deferred: &HashMap<usize, (Key, Key, u32)>) -> bool {
+///
+/// With `made` (a join's stage, of a component whose rounds make no texts one value a content), a node's text
+/// (`@rr_node_text_any`) the head reads alone, made into the batch's arena by the head's bind (`mj::ARITH_NODE_TEXT`),
+/// not a copy stage of its own: through the same binding of the long-text nodes, read in place (`node_view`; a stage
+/// that reads another view reads them through its `n_dir`), never an atom's key (its atom found, `ROW_FIND`) or a text
+/// another step reads.
+fn device_call(j: &JoinRule, s: &Step, over_view: bool, nodes: Option<&Arc<super::NodeTexts>>, deferred: &HashMap<usize, (Key, Key, u32)>, made: bool) -> bool {
     use crate::code_rule_dsl::logic::strings::functions::Kind as K;
     let Step::Func { name, kinds, args, bind: true, texts, .. } = s else { return false };
     let called = |x: usize| j.steps.iter().any(|t| matches!(t, Step::Func { out, bind: true, .. } if *out == x));
@@ -413,6 +425,19 @@ fn device_call(j: &JoinRule, s: &Step, over_view: bool, nodes: Option<&Arc<super
     if name.as_str() == "rr_node_order" {
         return !over_view && matches!(args[..], [Key::Slot(_)]) && texts.as_ref().is_some_and(|h| nodes.is_none_or(|b| same_nodes(b, j.bound(h))));
     }
+    if name.as_str() == "rr_node_text_any" {
+        let (true, Some(h), [Key::Slot(_)]) = (made, texts.as_ref(), &args[..]) else { return false };
+        let Step::Func { out, .. } = s else { return false };
+        let h = j.bound(h);
+        let Some(at) = j.steps.iter().position(|t| std::ptr::eq(t, s)) else { return false };
+        let finds = j.probes.get(at).is_some_and(|p| p & super::PROBE_OUT != 0);
+        let read = j.steps[at + 1..].iter().any(|t| mentions(t, *out)) || j.out.iter().any(|t| matches!(*t, Term::Cat(x, y) if x == *out || y == *out));
+        let in_head = j.out.iter().any(|t| matches!(*t, Term::Slot(x) if x == *out));
+        if finds || read || !in_head || nodes.is_some_and(|b| !same_nodes(b, h)) {
+            return false;
+        }
+        return node_view(h).is_some();
+    }
     arith_op(name).is_some() && args.len() == 2 && kinds.iter().all(|k| *k == K::Number)
 }
 
@@ -421,9 +446,15 @@ fn call_nodes(j: &JoinRule, f: &rowcode::Fused, after: &[Step], nodes: &mut Opti
     for c in &f.calls {
         if let Step::Func { name, texts, .. } = &after[c.at]
             && let Some(h) = texts.as_ref()
-            && name.as_str() == "rr_node_order"
+            && matches!(name.as_str(), "rr_node_order" | "rr_node_text_any")
         {
             *nodes = Some(j.bound(h).clone());
+        }
+        // A node's text made by the head's bind: an arena text, which the head's decode makes a symbol.
+        if let Step::Func { name, out, .. } = &after[c.at]
+            && name.as_str() == "rr_node_text_any"
+        {
+            ARENA.with_borrow_mut(|a| a.push(*out));
         }
     }
 }
@@ -467,7 +498,11 @@ fn program(d: &mut mj::Stage, f: &rowcode::Fused, kind: u32, after: &[Step]) -> 
     }
     for (k, c) in f.calls.iter().enumerate() {
         let Step::Func { name, args, .. } = &after[c.at] else { unreachable!("a call's step") };
-        let op = if name.as_str() == "rr_node_order" { mj::ARITH_NODE_ORDER } else { arith_op(name).ok_or_else(|| format!("the function {name} has no device form"))? };
+        let op = match name.as_str() {
+            "rr_node_order" => mj::ARITH_NODE_ORDER,
+            "rr_node_text_any" => mj::ARITH_NODE_TEXT,
+            _ => arith_op(name).ok_or_else(|| format!("the function {name} has no device form"))?,
+        };
         let mut operands = [0u32; 2];
         let mut sources = 0u32;
         for (n, a) in args.iter().enumerate().take(2) {
@@ -877,7 +912,10 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 let over_view = matches!(src, Src::In(rel, _) if j.bound(rel).view.is_some());
                 // And its one-row lookups and tests found in the stage (`look_blocks`), as the CPU's fusion finds them.
                 let after = &j.steps[i + 1..];
-                let calls = |s: &Step| device_call(j, s, over_view, nodes.as_ref(), &deferred);
+                // A node's text its head reads, made in the stage where no round of the component makes texts one
+                // value a content (decision 0659's canonical arena, a copy stage's).
+                let made = own_texts.is_empty() && own.is_none();
+                let calls = |s: &Step| device_call(j, s, over_view, nodes.as_ref(), &deferred, made);
                 let calling = match (j.fused_at(i), &j.steps[i]) {
                     (Some(_), Step::Atom { binds, .. }) => {
                         let looking = rowcode::fused_looking(binds, after, j.lookups.get(i + 1..).unwrap_or(&[]), &calls, mj::WITNESS_PROBES)
@@ -1249,7 +1287,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 i += 1;
             }
             _ if matches!(step, Step::Lt { .. } | Step::Eq { .. } | Step::Ne { .. } | Step::Doc { .. } | Step::DocOf { bind: false, .. } | Step::In { .. })
-                || device_call(j, step, false, nodes.as_ref(), &deferred) =>
+                || device_call(j, step, false, nodes.as_ref(), &deferred, false) =>
             {
                 // The filters over the bindings: the row program `rowcode` makes for an atom's, with every slot
                 // bound so far a column of its own, and the calls among them (`device_call`). A stage that takes no
@@ -1260,7 +1298,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                     .find(|&k| deferred.keys().copied().chain(ARENA.with_borrow(Clone::clone)).any(|x| mentions(&j.steps[k], x)))
                     .unwrap_or(j.steps.len());
                 // With the calls after them the stage computes (`device_call`): its rows are bindings, no view's.
-                let fused = rowcode::fused_calling(&slots, &j.steps[i..stop], &|s| device_call(j, s, false, nodes.as_ref(), &deferred));
+                let fused = rowcode::fused_calling(&slots, &j.steps[i..stop], &|s| device_call(j, s, false, nodes.as_ref(), &deferred, false));
                 let Some(f) = fused else { return Err(format!("{} has no device form", step_name(step))) };
                 let mut d = mj::Stage { mode: mj::FILTER, ..mj::Stage::default() };
                 program(&mut d, &f, mj::LEFT, &j.steps[i..stop])?;
@@ -2358,9 +2396,10 @@ impl<'p> Run<'p> {
                 // symbol's text is the host's (`TEXTFN_*`).
                 counter.push(Some(ncounters));
                 ncounters += 1;
-            } else if s.npassed > 0 {
+            } else if s.npassed > 0 || mj::makes_texts(&s.desc) {
+                // Its rows matched and each step's passed; one making nodes' texts, a word past them (`unheld_word`).
                 counter.push(Some(ncounters));
-                ncounters += 1 + s.npassed;
+                ncounters += 1 + s.npassed + usize::from(mj::makes_texts(&s.desc));
             } else {
                 counter.push(None);
             }
@@ -2534,11 +2573,11 @@ impl<'p> Run<'p> {
                     // level counts; `cap` its rows as guessed.
                     let out = batch.table(self.plan.nslots, cap).map_err(|e| format!("{e:?}: a binding table of {cap} rows, {} slots", self.plan.nslots))?;
                     if let Some(c) = self.counter[k] {
-                        for w in c..c + 1 + if s.desc.mode == mj::AGG || reads_names(s.desc.mode) { 0 } else { s.npassed } {
+                        for w in c..c + 1 + if s.desc.mode == mj::AGG || reads_names(s.desc.mode) { 0 } else { s.npassed + usize::from(mj::makes_texts(&s.desc)) } {
                             self.counters.set(w, 0);
                         }
                     }
-                    if makes_text(s.desc.mode) && k == self.first_textfn().unwrap_or(usize::MAX) {
+                    if arena_texts(&s.desc) && k == self.first_textfn().unwrap_or(usize::MAX) {
                         // Its texts, and those of the text functions after it, go into this batch's arena.
                         self.arena = Some(batch.arena().map_err(|e| format!("{e:?}"))?);
                     }
@@ -2633,12 +2672,12 @@ impl<'p> Run<'p> {
     /// Its first text function's stage: a run that runs again in a new batch runs again from it (or before), its
     /// texts all in the new batch's arena.
     fn first_textfn(&self) -> Option<usize> {
-        self.plan.stages.iter().position(|s| makes_text(s.desc.mode))
+        self.plan.stages.iter().position(|s| arena_texts(&s.desc))
     }
 
     /// Whether its texts found the arena full and it could not grow (`mj::Arena::grow`): its jobs wanted past its room.
     fn arena_full(&self) -> bool {
-        self.plan.stages.iter().any(|s| makes_text(s.desc.mode)) && self.arena.as_ref().is_some_and(|a| a.wanted() > a.cap())
+        self.plan.stages.iter().any(|s| arena_texts(&s.desc)) && self.arena.as_ref().is_some_and(|a| a.wanted() > a.cap())
     }
 
     /// Why its rows are not the CPU's, once it ran: an aggregate's sum past 64 bits (the CPU's fold holds 128).
@@ -2655,6 +2694,10 @@ impl<'p> Run<'p> {
             return Some(format!("its texts past the device's text arena of {} bytes", arena_max()));
         }
         let bit = |b: u32| self.plan.stages.iter().zip(&self.counter).any(|(s, c)| reads_names(s.desc.mode) && c.is_some_and(|c| self.counters.get(c) & b != 0));
+        // A join's node text (`mj::ARITH_NODE_TEXT`) of a node the node view does not hold: its word past its counts.
+        if self.plan.stages.iter().zip(&self.counter).any(|(s, c)| !reads_names(s.desc.mode) && mj::makes_texts(&s.desc) && c.is_some_and(|c| self.counters.get(c + 1 + s.npassed) & mj::TEXTFN_UNHELD != 0)) {
+            return Some("a node's text no read of its batch's tape finds (a comment no node is, or a node of no document of the batch's)".to_owned());
+        }
         if bit(mj::TEXTFN_UNHELD) {
             // A node's text no tape read finds sets the same bit (`OPND_NODE`): a comment no node is, or a node of
             // no document of the batch's.
@@ -4145,7 +4188,7 @@ fn fixpoint_here(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRul
     let text_cols = |h: usize| -> Vec<usize> { if text_head(h) { vec![store.rels[h].k - 1] } else { set_texts.get(&h).cloned().unwrap_or_default() } };
     for &(plan, _, h) in seeds.iter().chain(deltas) {
         let cols = text_cols(h);
-        let makes = plan.stages.iter().any(|s| makes_text(s.desc.mode)) || plan.arena.iter().any(|&a| a);
+        let makes = plan.stages.iter().any(|s| arena_texts(&s.desc)) || plan.arena.iter().any(|&a| a);
         if makes && store.rels[h].device_lattice().is_some() && !(text_head(h) && plan.arena.iter().enumerate().all(|(c, &a)| !a || cols.contains(&c))) {
             return Err("a made text in a recursive component's lattice outside a shortlex_min value (its rounds would fold texts by their arena values)".into());
         }

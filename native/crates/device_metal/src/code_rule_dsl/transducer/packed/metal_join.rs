@@ -190,12 +190,18 @@ pub(in crate::code_rule_dsl) fn reads_node_texts(stage: &Stage) -> bool {
     text || reads_node_orders(stage)
 }
 
-/// Whether `stage` reads a node's preorder key (`ARITH_NODE_ORDER`) through its `v_dir`: a filter's bind, or a call
-/// its row program reads (`CALL`, a stage of any mode).
+/// Whether `stage` reads a node's preorder key or its text (`ARITH_NODE_ORDER`, `ARITH_NODE_TEXT`) through its
+/// `v_dir`: a filter's bind, or a call its row program reads (`CALL`, a stage of any mode).
 pub(in crate::code_rule_dsl) fn reads_node_orders(stage: &Stage) -> bool {
-    let order = |j: u32| stage.arith.get(j as usize).is_some_and(|a| a[0] == ARITH_NODE_ORDER);
+    let order = |j: u32| stage.arith.get(j as usize).is_some_and(|a| matches!(a[0], ARITH_NODE_ORDER | ARITH_NODE_TEXT));
     let bound = stage.mode == FILTER && (0..(stage.nbinds as usize).min(stage.bind_kind.len())).any(|b| stage.bind_kind[b] == BIND_ARITH && order(stage.bind_idx[b]));
     bound || (0..(stage.ncols as usize).min(stage.col_kind.len())).any(|k| matches!(stage.col_kind[k], CALL | CALLED) && order(stage.col_idx[k]))
+}
+
+/// Whether `stage`'s row program makes a node's text into the batch's arena: a call column (`CALL`) of
+/// `ARITH_NODE_TEXT`, which its bind writes (`join_stages`' `text_made`).
+pub(in crate::code_rule_dsl) fn makes_texts(stage: &Stage) -> bool {
+    (0..(stage.ncols as usize).min(stage.col_kind.len())).any(|k| stage.col_kind[k] == CALL && stage.arith.get(stage.col_idx[k] as usize).is_some_and(|a| a[0] == ARITH_NODE_TEXT))
 }
 
 /// A held text's form (`setfix::device`'s `deferred`, beside `CAT_DOT` and `CAT_PLAIN`): a node's text (`OPND_NODE`).
@@ -238,6 +244,13 @@ pub(in crate::code_rule_dsl) const ARITH_MIN: u32 = 6;
 /// the stage's node view (`v_dir`), its numbered node's order there. A node the view does not number has none, as the
 /// host's read (`LongTexts::order_any`, through the same chunk and values) has none.
 pub(in crate::code_rule_dsl) const ARITH_NODE_ORDER: u32 = 7;
+/// A node's text (`@rr_node_text_any`) of its id, the first operand, read where its document's source lies through the
+/// stage's node view (`v_dir`, `node_txt`): as a test reads it, whether the node has one (none: a node the view does not
+/// hold, or a line's span the long-text twin reads); as the head's bind of the call (`BIND_COLUMN` of its `CALL`
+/// column), its bytes made into the batch's text arena there, its value the arena text's (`ARENA_TEXT`), and where the
+/// arena is full the program's flag 64 (`ctl[6]`): the phase parks and runs again once the host maps the arena further.
+/// A stage of the CPU's fusion makes it, not a copy stage of its own (`setfix::device`'s `device_call`).
+pub(in crate::code_rule_dsl) const ARITH_NODE_TEXT: u32 = 8;
 /// A key's or a parameter's source: a slot of the binding, or a constant.
 pub(in crate::code_rule_dsl) const SLOT: u32 = 1;
 pub(in crate::code_rule_dsl) const CONST: u32 = 0;
@@ -355,9 +368,12 @@ pub(in crate::code_rule_dsl) struct Stage {
     /// keys name one row of their relation, at most `WITNESS_PROBES`, each a probe block of the job's.
     pub(in crate::code_rule_dsl) nlooks: u32,
     pub(in crate::code_rule_dsl) rng_pad: u32,
+    /// The node view a stage that reads another view reads nodes' texts through (`bind_node_texts`; 0: its `v_dir`).
+    pub(in crate::code_rule_dsl) n_dir: u64,
+    pub(in crate::code_rule_dsl) n_pad: u64,
 }
 
-const _: () = assert!(std::mem::size_of::<Stage>() == 2368 && std::mem::size_of::<Stage>().is_multiple_of(16));
+const _: () = assert!(std::mem::size_of::<Stage>() == 2384 && std::mem::size_of::<Stage>().is_multiple_of(16));
 
 /// `Stage::rng`'s bits.
 pub(in crate::code_rule_dsl) const RNG_LO: u32 = 1;
@@ -1954,8 +1970,13 @@ impl Batch {
             return Ok(());
         }
         let Some(dir) = self.node_texts.as_ref().and_then(|v| v.view.as_ref()).map(|v| v.dir) else { return Err(Error::BackendCapacity) };
-        stage.v_dir = dir;
-        stage.r_view = 0;
+        // A stage that reads a view (`r_view`) reads it through its own directory and the nodes through the node
+        // view's (`n_dir`); another reads the node view's as its own.
+        if stage.r_view != 0 {
+            stage.n_dir = dir;
+        } else {
+            stage.v_dir = dir;
+        }
         self.open()?;
         if let (Some(pass), Some(nodes)) = (self.pass.as_ref(), self.node_texts.as_ref()) {
             nodes.resident_in(pass);
@@ -2743,7 +2764,12 @@ impl Batch {
         // From one binding: a thread per candidate row (`scan_count`), its rows in the relation's order. Not a `has`
         // walk's: its candidates are the walk's, not every row with its keys tested (`matches` takes them as found).
         let from_one = left.room() == 1 && !left.placed() && stage.mode == JOIN && right.is_some() && stage.v_has == 0;
-        let arena: Buffer = if matches!(stage.mode, STRCMP | TEXTOP) && (stage.agg[1] & 15 == OPND_ARENA || stage.agg[1] >> 4 == OPND_ARENA) {
+        // A stage that makes nodes' texts (`makes_texts`) writes them into the batch's arena, never a canonical one
+        // (a recursive component's made texts, one value a content: `setfix::device`'s `device_call` fuses none there).
+        if makes_texts(&stage) && self.arena()?.canon.is_some() {
+            return Err(Error::BackendCapacity);
+        }
+        let arena: Buffer = if makes_texts(&stage) || matches!(stage.mode, STRCMP | TEXTOP) && (stage.agg[1] & 15 == OPND_ARENA || stage.agg[1] >> 4 == OPND_ARENA) {
             self.arena()?.buffer()
         } else {
             self.dummy.buffer.clone()

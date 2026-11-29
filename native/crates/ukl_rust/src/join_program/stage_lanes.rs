@@ -455,6 +455,13 @@ impl Lanes<'_> {
             4 => each(i64::checked_rem),
             5 => (x.simd_max(y), Mask::splat(true)),
             6 => (x.simd_min(y), Mask::splat(true)),
+            // A node's text, as a test reads it: the lanes whose node has one (the head's bind makes it, `write_rows`).
+            8 => {
+                let xs = x.to_array();
+                // SAFETY: the stage's node view, bound for it (`Batch::bind_node_texts`), held for the launch.
+                let r: [bool; N] = core::array::from_fn(|i| unsafe { super::node_txt(self.st.s, xs[i], true).is_ok() });
+                (si(0), Mask::from_array(r))
+            }
             // A node's preorder key (`ARITH_NODE_ORDER`): each lane's node read off its tape through the stage's
             // node view; the lanes' rows are mostly one document's, found once and tried first for the next.
             _ => {
@@ -660,9 +667,31 @@ impl Lanes<'_> {
         }
     }
 
-    /// Each lane's row's slots and binds, each column's values given to `out` with the column.
+    /// The lanes `m`'s nodes whose text a bind of the stage makes and the node view does not hold, noted in the
+    /// stage's `unheld` (`St::texts_unheld`, its counter's word past its counts).
     #[inline(always)]
-    unsafe fn write_rows<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, mut out: impl FnMut(I<N>, u32))
+    unsafe fn texts_unheld<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, m: W<N>)
+    where
+        LaneCount<N>: SupportedLaneCount,
+    {
+        let s = self.st.s;
+        for k in 0..s.nbinds.min(16) as usize {
+            let i = s.bind_idx[k];
+            if s.bind_kind[k] != 0 || !self.st.makes_text(i) {
+                continue;
+            }
+            let a = &s.arith[(s.col_idx[i as usize] & 7) as usize];
+            let xs = if a[3] & 1 != 0 { self.parval(b, a[1]) } else { self.colval0(b, row, a[1]) }.to_array();
+            if (0..N).any(|j| m.test(j) && super::node_txt(s, xs[j], true).is_err()) {
+                self.st.unheld.set(true);
+            }
+        }
+    }
+
+    /// Each lane's row's slots and binds, each column's values given to `out` with the column. A node's text a bind
+    /// makes (`St::makes_text`) is made for the lanes written (`w`) alone, each into the arena.
+    #[inline(always)]
+    unsafe fn write_rows<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, w: W<N>, mut out: impl FnMut(I<N>, u32))
     where
         LaneCount<N>: SupportedLaneCount,
     {
@@ -673,6 +702,11 @@ impl Lanes<'_> {
         for k in 0..s.nbinds.min(16) as usize {
             let i = s.bind_idx[k];
             let v = match s.bind_kind[k] {
+                0 if self.st.makes_text(i) => {
+                    let a = &s.arith[(s.col_idx[i as usize] & 7) as usize];
+                    let xs = if a[3] & 1 != 0 { self.parval(b, a[1]) } else { self.colval0(b, row, a[1]) }.to_array();
+                    Simd::from_array(core::array::from_fn(|j| if w.test(j) { self.st.made_of(xs[j]) } else { 0 }))
+                }
                 3 => {
                     let (v, ok) = self.arith(b, row, i);
                     ok.select(v, si(0))
@@ -738,6 +772,7 @@ where
         } else {
             self.p0 += ones(m);
             let ok = m & l.defined(b, row);
+            l.texts_unheld(b, row, m);
             let v = if s.nops > 0 { l.eval(b, row) } else { U::splat(0) };
             for (q, &bit) in self.q.iter_mut().zip(&s.passed).take(s.npassed.min(16) as usize) {
                 *q += ones(if bit == NONE { ok } else { ok & l.out_bit(v, bit) });
@@ -923,11 +958,11 @@ impl Scatter {
             // Room for all 8 in this range: each column's lanes packed to the front and stored, 8 places at once.
             let ix = Simd::<u8, 64>::from_array(PACK64[bits as usize]);
             let at = self.run as usize;
-            l.write_rows(b, row, |v, c| pack8(v, ix, o.add(c as usize * cap + at)));
+            l.write_rows(b, row, w, |v, c| pack8(v, ix, o.add(c as usize * cap + at)));
         } else {
             let a = sr::<N>(self.run) + ranks::<N>(bits);
             let on = (w & a.simd_lt(sr(l.st.s.cap_out)).cast::<i64>()).to_bitmask();
-            l.write_rows(b, row, |v, c| ln::scatter64_ix(v.cast::<u64>(), o.add(c as usize * cap).cast::<u8>(), a, 3, on));
+            l.write_rows(b, row, w, |v, c| ln::scatter64_ix(v.cast::<u64>(), o.add(c as usize * cap).cast::<u8>(), a, 3, on));
         }
         self.run += bits.count_ones();
     }

@@ -142,8 +142,11 @@ struct Stage {
     // A join's or a scan's lookups (`Looks`), at most 3.
     nlooks: u32,
     rng_pad: u32,
+    // The node view a stage that reads another view reads nodes' texts through (`node_dir`; null: its `v_dir`).
+    n_dir: *const ViewDir,
+    n_pad: u64,
 }
-const _: () = assert!(size_of::<Stage>() == 2368 && core::mem::offset_of!(Stage, ops) == 208);
+const _: () = assert!(size_of::<Stage>() == 2384 && core::mem::offset_of!(Stage, ops) == 208);
 const _: () = assert!(core::mem::offset_of!(Stage, arith) == 2176 && core::mem::offset_of!(Stage, v_dir) == 2304);
 
 use rerail_reads::views::{KindSeg, KindTable, NO_ROW, ViewDir, ViewRow};
@@ -612,6 +615,13 @@ struct St<'a> {
     /// none). None where the stage has none (`looking`).
     looks: Looks,
     look_rows: core::cell::Cell<[u32; 3]>,
+    /// The batch's text arena and the program's control words, where its binds make nodes' texts (`text_made`,
+    /// `making`); null for a stage made otherwise.
+    arena: *mut u32,
+    ctl: *mut u32,
+    /// Whether a node's text a bind makes was of a node the node view does not hold (`texts_unheld`), in the range
+    /// counted: its counter's word past its counts takes `TEXTFN_UNHELD` (`unheld_out`).
+    unheld: core::cell::Cell<bool>,
 }
 
 /// A stage's lookups (`join_stages`' `Looks`): the steps after its atom whose keys name one row of their relation.
@@ -633,12 +643,19 @@ impl<'a> St<'a> {
     /// Stage `s` over the left rows `l` and the relation `r`, whose chain's far base lies in `rf` (none: its own).
     fn new(s: &'a Stage, l: *const i64, r: *const i64, rf: *const u8) -> Self {
         let looks = Looks { b: core::ptr::null(), r: [core::ptr::null(); 3], rf: [core::ptr::null(); 3], n: 0 };
-        St { s, l, r, far: far_block(r as *const u8, rf), last: core::cell::Cell::new((NONE, None)), found: core::cell::RefCell::new(Found::new()), known: core::cell::Cell::new(NONE), looks, look_rows: core::cell::Cell::new([NONE; 3]) }
+        St { s, l, r, far: far_block(r as *const u8, rf), last: core::cell::Cell::new((NONE, None)), found: core::cell::RefCell::new(Found::new()), known: core::cell::Cell::new(NONE), looks, look_rows: core::cell::Cell::new([NONE; 3]), arena: core::ptr::null_mut(), ctl: core::ptr::null_mut(), unheld: core::cell::Cell::new(false) }
     }
 
     /// With job `j`'s lookups (`Stage::nlooks` of them, its probe blocks and relations).
     fn looking(mut self, j: &Job) -> Self {
         self.looks = Looks { b: j.bs, r: j.w, rf: j.wf, n: self.s.nlooks.min(3) };
+        self
+    }
+
+    /// With the batch's text arena `arena` its binds make nodes' texts into, and the program's control words `ctl`
+    /// (`text_made`).
+    fn making(mut self, arena: *mut u32, ctl: *mut u32) -> Self {
+        (self.arena, self.ctl) = (arena, ctl);
         self
     }
 }
@@ -784,8 +801,71 @@ impl St<'_> {
             4 => x.checked_rem(y),
             5 => Some(x.max(y)),
             6 => Some(x.min(y)),
+            // A node's text, as a test reads it: whether it has one (the head's bind makes it, `text_made`).
+            8 => node_txt(self.s, x, true).ok().map(|_| 0),
             _ => node_order(self.s.v_dir, x, &mut { NONE }),
         }
+    }
+
+    /// Whether program column `k` is a node's text its bind makes (`text_made`): a call (`CALL`) of `ARITH_NODE_TEXT`.
+    fn makes_text(&self, k: u32) -> bool {
+        let s = self.s;
+        s.col_kind[k as usize] == 2 && s.arith[(s.col_idx[k as usize] & 7) as usize][0] == 8
+    }
+
+    /// Program column `k`'s node text (`join_stages`' `text_made`): its bytes where its document's source lies
+    /// (`node_txt`), copied into the text arena at a bump of its offset; its value the arena text's. Past the arena's
+    /// room: the program's flag 64, -1, and the phase runs again once the host maps the arena further. A node with none
+    /// is a row the count kept none of.
+    unsafe fn text_made(&self, k: u32, t: u32, r: u32) -> i64 {
+        let s = self.s;
+        let a = &s.arith[(s.col_idx[k as usize] & 7) as usize];
+        let x = if a[3] & 1 != 0 { self.parval(a[1], t) } else { self.colval0(a[1], t, r) };
+        self.made_of(x)
+    }
+
+    /// Whether a node's text a bind of the stage makes (`makes_text`) is of a node its node view does not hold, for
+    /// binding `t`'s row `r` (`join_stages`' `texts_unheld`): noted in `unheld`.
+    unsafe fn texts_unheld(&self, t: u32, r: u32) {
+        let s = self.s;
+        for b in 0..s.nbinds.min(16) as usize {
+            if s.bind_kind[b] != 0 || !self.makes_text(s.bind_idx[b]) {
+                continue;
+            }
+            let a = &s.arith[(s.col_idx[s.bind_idx[b] as usize] & 7) as usize];
+            let x = if a[3] & 1 != 0 { self.parval(a[1], t) } else { self.colval0(a[1], t, r) };
+            if node_txt(s, x, true).is_err() {
+                self.unheld.set(true);
+            }
+        }
+    }
+
+    /// Whether any bind of the stage makes a node's text (`makes_text`).
+    fn makes_texts(&self) -> bool {
+        let s = self.s;
+        (0..s.nbinds.min(16) as usize).any(|b| s.bind_kind[b] == 0 && self.makes_text(s.bind_idx[b]))
+    }
+
+    /// The range's unheld node texts (`texts_unheld`) into the stage's counter's word past its counts.
+    unsafe fn unheld_out(&self, counters: *mut u32) {
+        let s = self.s;
+        if self.unheld.get() && s.counter != NONE {
+            at(counters.add((s.counter + 1 + s.npassed) as usize)).fetch_or(4, SeqCst);
+        }
+    }
+
+    /// Node `x`'s text made into the text arena (`text_made`'s, of the node it reads).
+    unsafe fn made_of(&self, x: i64) -> i64 {
+        let s = self.s;
+        let Ok(y) = node_txt(s, x, true) else { return 0 };
+        let len = y.len();
+        let (off, full) = arena_claim(self.arena, len, false);
+        if full {
+            at(self.ctl.add(6)).fetch_or(64, SeqCst);
+            return -1;
+        }
+        core::ptr::copy_nonoverlapping(y.a, (self.arena as *mut u8).add(16 + off as usize), len as usize);
+        arena_value(off, len)
     }
 
     unsafe fn defined(&self, t: u32, r: u32) -> bool {
@@ -1448,6 +1528,7 @@ impl St<'_> {
             let i = s.bind_idx[b];
             let v = match s.bind_kind[b] {
                 3 => self.arith(i, t, r).unwrap_or(0),
+                0 if self.makes_text(i) => self.text_made(i, t, r),
                 0 => self.colval(i, t, r),
                 1 => self.parval(i, t),
                 _ => self.rget(r, i),
@@ -1792,6 +1873,12 @@ pub(super) unsafe fn node_order(d: *const ViewDir, v: i64, memo: &mut u32) -> Op
     reads::node_order(d, m, v as u32).map(|k| k as i64)
 }
 
+/// The node view stage `s` reads nodes' texts through (`join_stages`' `node_dir`): its own where it reads another
+/// view, else its `v_dir`.
+fn node_dir(s: &Stage) -> *const ViewDir {
+    if s.n_dir.is_null() { s.v_dir } else { s.n_dir }
+}
+
 /// Why a node's text is none (`node_txt`).
 enum NoText {
     /// A node the directory does not hold (another batch's, a comment span, a match's span, no node): the stratum runs
@@ -1807,7 +1894,7 @@ enum NoText {
 /// `lines` (`rr_node_text_any`'s), a document's `source` span or a `src_line` span (decision 0353 row 7) is its line's
 /// bytes there (`line_span`), less its terminator where it has one (`line_terminated`, `lines::length_ending_at`).
 unsafe fn node_txt(s: &Stage, key: i64, lines: bool) -> Result<Txt, NoText> {
-    let d = s.v_dir;
+    let d = node_dir(s);
     if key < 0 || d.is_null() || (*d).ndocs == 0 {
         return Err(NoText::Unheld);
     }
@@ -2373,6 +2460,7 @@ unsafe fn stage_count_one(st: &St, j: &Job, b: &Bufs, t: u32, acc: &mut [u32; 17
     let (mut first, mut over) = (NONE, false);
     let mut finds = 0u32;
     let (mut walked, mut matched) = (0u64, 0u64);
+    let texts = st.makes_texts();
     st.each(w, &kv, |r, q, key| {
         walked += 1;
         if if s.mode == 3 { !st.row_live(r) } else { !st.matches(r, &kv, key) } {
@@ -2388,6 +2476,9 @@ unsafe fn stage_count_one(st: &St, j: &Job, b: &Bufs, t: u32, acc: &mut [u32; 17
             st.looks_find(t, r);
         }
         let ok = st.defined(t, r);
+        if texts {
+            st.texts_unheld(t, r);
+        }
         let v = if s.nops > 0 { st.eval(t, r) } else { 0 };
         for (q, &bit) in q_counts.iter_mut().zip(&s.passed).take(passed) {
             *q += (ok && (bit == NONE || st.out_bit(v, bit))) as u32;
@@ -2771,6 +2862,9 @@ unsafe fn scan_count_one(st: &St, b: &Bufs, kv: &[i64; 8], cands: &ScanCands, r:
             st.looks_find(0, id);
         }
         let v = if s.nops > 0 { st.eval(0, id) } else { 0 };
+        if s.counter != NONE && st.makes_texts() {
+            st.texts_unheld(0, id);
+        }
         if s.counter != NONE {
             acc[0] += 1;
             for m in 0..s.npassed.min(16) as usize {
@@ -3350,6 +3444,7 @@ unsafe fn stage_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
             at(j.counters.add(s.counter as usize + m)).fetch_add(a, SeqCst);
         }
     }
+    st.unheld_out(j.counters);
 }
 
 unsafe fn witness_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
@@ -3391,6 +3486,7 @@ unsafe fn scan_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
             at(j.counters.add(s.counter as usize + m)).fetch_add(a, SeqCst);
         }
     }
+    st.unheld_out(j.counters);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4872,7 +4968,7 @@ impl Prog {
 
     /// Threads [t0, t1) of job `j`, of kind `kind`: a range's vector work, or each thread's own.
     unsafe fn range(&self, kind: u32, j: &Job, b: &Bufs, t0: u32, t1: u32) {
-        let stage = |s: *const Stage| St::new(&*s, b.l, j.r, j.rf).looking(j);
+        let stage = |s: *const Stage| St::new(&*s, b.l, j.r, j.rf).looking(j).making(j.a, self.ctl);
         let lat = || &*(j.p as *const LatP);
         match kind {
             PK_COPY => rows_copy_range(b.l as *const u8, j.rf, b.o as *mut u8, j.totals, &*(j.p as *const Copy), t0, t1),
