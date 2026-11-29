@@ -390,6 +390,11 @@ template<> struct ukl_type_code<long long> { static constexpr unsigned long long
 #undef UKL_KERNEL_ATTR
 #define UKL_BOUNDS(group, resident) __launch_bounds__((group), (resident) / (group))
 #define UKL_KERNEL_ATTR
+// A kernel's spills into shared memory, where `UKL_KERNEL_PROLOGUE` is `UKL_SMEM_SPILL` (ptxas's, with the bounds).
+#undef UKL_SMEM_SPILL
+#undef UKL_KERNEL_PROLOGUE
+#define UKL_SMEM_SPILL asm volatile(".pragma \"enable_smem_spilling\";");
+#define UKL_KERNEL_PROLOGUE
 #define DEFINE_KERNEL2(Library, Name, ...) __UKL_DEFINE_KERNEL2(Library, Name, __VA_ARGS__)
 #define __UKL_DEFINE_KERNEL2(Library, Name, ...) \
     extern "C" __device__ const char Name ## __ukl_params[] = #__VA_ARGS__; \
@@ -398,6 +403,7 @@ template<> struct ukl_type_code<long long> { static constexpr unsigned long long
     __device__ __forceinline__ void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) ); \
     extern "C" __global__ void UKL_KERNEL_ATTR Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint32_t, __ukl_groups, ) ) \
     { \
+        UKL_KERNEL_PROLOGUE \
         if (__ukl_groups && (blockIdx.x >= __ukl_groups[0] || blockIdx.y >= __ukl_groups[1] || blockIdx.z >= __ukl_groups[2])) \
             return; \
         extern __shared__ __align__(16) unsigned char __ukl_shared[]; \

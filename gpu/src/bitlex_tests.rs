@@ -244,11 +244,17 @@ const PHASE_GROUPS: [(&str, usize, usize); 9] = [("B", 0, 2), ("Part 1", 2, 3), 
 /// `UKL_LANE_BITS`; 16 where unset).
 fn tier1_program() -> Result<&'static crate::kernels::Program, String> {
     let bits = std::env::var("RERAIL_T1_BITS").unwrap_or_else(|_| "16".into());
-    // The kernels' occupancy hint (`RERAIL_T1_RESIDENT`: the threads resident on a core), none by default.
-    match std::env::var("RERAIL_T1_RESIDENT") {
-        Ok(r) => crate::kernels::program_with("json_tier1.uglykl", rerail_json_aot::TIER1_UKL, &[("UKL_LANE_BITS", &bits), ("UKL_T1_RESIDENT", &r)]),
-        Err(_) => crate::kernels::program_with("json_tier1.uglykl", rerail_json_aot::TIER1_UKL, &[("UKL_LANE_BITS", &bits)]),
+    // The kernels' occupancy hint (`RERAIL_T1_RESIDENT`: the threads resident on a core) and their spills into shared
+    // memory (`RERAIL_T1_SMEM_SPILL`, CUDA's), none by default.
+    let resident = std::env::var("RERAIL_T1_RESIDENT").ok();
+    let mut defines = vec![("UKL_LANE_BITS", bits.as_str())];
+    if let Some(r) = &resident {
+        defines.push(("UKL_T1_RESIDENT", r));
     }
+    if std::env::var_os("RERAIL_T1_SMEM_SPILL").is_some() {
+        defines.push(("UKL_T1_SMEM_SPILL", "1"));
+    }
+    crate::kernels::program_with("json_tier1.uglykl", rerail_json_aot::TIER1_UKL, &defines)
 }
 
 /// Tier 1's warp passes (`stage1_sum_w`, `stage1_from_w`) at each lane's width (`w16`, `w32`, `w64`) with the CPU's

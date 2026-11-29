@@ -1163,6 +1163,11 @@ UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32
 #undef UKL_KERNEL_ATTR
 #define UKL_KERNEL_ATTR UKL_BOUNDS(UKL_LEX_GROUP, UKL_T1_RESIDENT)
 #endif
+// Their spills into shared memory where `UKL_T1_SMEM_SPILL` is set (CUDA's, with the bounds); none by default.
+#ifdef UKL_T1_SMEM_SPILL
+#undef UKL_KERNEL_PROLOGUE
+#define UKL_KERNEL_PROLOGUE UKL_SMEM_SPILL
+#endif
 
 typedef struct json_t1_LArgs {
     uint32_t n;

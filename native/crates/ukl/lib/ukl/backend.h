@@ -16,6 +16,11 @@
 #define UKL_BOUNDS(group, resident)
 #define UKL_KERNEL_ATTR
 #endif
+// A kernel's spills into shared memory (`UKL_KERNEL_PROLOGUE` set to `UKL_SMEM_SPILL`): CUDA's, none elsewhere.
+#ifndef UKL_SMEM_SPILL
+#define UKL_SMEM_SPILL
+#define UKL_KERNEL_PROLOGUE
+#endif
 
 #include <ukl>
 
