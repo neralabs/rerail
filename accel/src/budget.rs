@@ -180,7 +180,7 @@ impl Count {
     fn written(&self) -> Written {
         let heap = self.heap.get().map_or(0, |f| f());
         let host_blocks = {
-            let (used, free) = crate::blocks::host_held();
+            let (used, free, _) = crate::blocks::host_held();
             used.saturating_sub(free)
         };
         #[cfg(gpu_lane)]

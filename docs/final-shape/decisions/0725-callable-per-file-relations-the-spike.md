@@ -382,3 +382,16 @@ files. Cold runs vary by about 20 G here, so no gain or cost can be seen. The tw
 with `each_routed_callable_has_its_own_router`, `a_request_reads_only_what_binds_its_key`,
 `a_pattern_whose_request_is_a_cross_product_is_refused` and `a_callable_keeps_a_column_no_reader_reads`), the
 callable tests with the cone asking (13), `rerail-logic`'s calls and answers tests (14), `rerail-planner`'s (6).
+
+**Where a cold run's cost with the call goes** (2026-11-29). Callreal (PostHog's 291 files, get-handler-writes), cold
+in fresh stores, with the three declared callables and with them commented out of the library (`RERAIL_SOURCE_ROOT` at
+a copy of it), two runs each, alternating: 485.3 and 485.3 G instructions with the call, 483.0 and 480.5 G without
+(+0.9%, 3.6 G); the same 5 findings in each. The span CPU cannot place it: under the machine's load the runs with
+the call showed 14.0 s of spans' own CPU against 16.1 s without. The deterministic counts do. With the call the run has
+1,063 strata and 3,052 stratum runs, against 1,029 and 3,008: 37 heads of its own (the routers' tables,
+`pt_tm_file__by_*`, `pt_tm_file_up__by_*`, `pt_tm_file_mod`; the requests, `*__call` and `*__ask__by_*`; their answers),
+each of a few thousand units of work at most (`pt_tm_file_up__by_pt_vopen_l_8` 8,938, the largest). The joins' work is
+36,269,949 units with the call (both runs) and 36,174,562 and 36,230,122 without: at most 0.3% more. The call's own
+steps are small: the held relations written into their files' entries 0.027 s, the callables asked 0.018 s, the
+memo's program 0.005 s. No step is a hot spot: the cost is the fixed cost of the 34 strata and 44 runs the call adds
+(each planned, opened, measured and indexed), and up to 0.3% more join work.

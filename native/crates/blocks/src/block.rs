@@ -88,12 +88,14 @@ unsafe fn zero(p: *mut u8, len: usize) {
     rerail_context::with_local::<Zeroed, _>(|z| z.0.fetch_add(len as u64, Relaxed));
 }
 
-/// What a block has used, and holds free (its free list's bytes): shared with a ledger that counts live blocks
-/// (`meter`), which reads it while the block lives.
+/// What a block has used, and holds free (its free list's bytes), and the bytes of its pages given back to the OS
+/// (`mem::give_back`, not taken again since): shared with a ledger that counts live blocks (`meter`), which reads it
+/// while the block lives. A free list's bytes are address space; the given ones are not resident.
 #[derive(Default)]
 pub struct Extent {
     pub top: AtomicUsize,
     pub free: AtomicUsize,
+    pub given: AtomicUsize,
 }
 
 pub struct Block {
@@ -200,7 +202,7 @@ impl Block {
 
     fn make(base: *mut u8, reserved: usize, top: usize, file: Option<File>, writable: bool, backing: Option<Box<dyn Backing>>) -> Block {
         let dirty = backing.is_some();
-        let ext = Arc::new(Extent { top: AtomicUsize::new(top), free: AtomicUsize::new(0) });
+        let ext = Arc::new(Extent { top: AtomicUsize::new(top), ..Extent::default() });
         // Only an anonymous block's pages go to the OS: a slab's are the device buffer's, and a file's are written back.
         let ledger = crate::ledger::Ledger::new(base, reserved, file.is_none() && backing.is_none(), ext.clone());
         Block {
