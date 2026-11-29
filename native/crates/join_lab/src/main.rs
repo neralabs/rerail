@@ -229,11 +229,26 @@ fn main() {
                         best = best.min(rerail_join_lab::thread_cpu() - t);
                         made = Some(m);
                     }
-                    // The program's launch, as its thread's CPU, the best of as many runs.
+                    // The program's launch up to the first dispatch after which stage K's table holds its rows (the
+                    // class's work, none of the stages after), as its thread's CPU, the best of as many runs.
+                    let rows_after = |k: usize| -> Option<Vec<i64>> {
+                        let mut l = w.load().ok()?;
+                        l.upto(k);
+                        l.run();
+                        let c = l.chains().into_iter().nth(i)?;
+                        let (width, rows) = c.rows_of(upto - 1);
+                        Some(rows.chunks(width.max(1)).flat_map(|r| slots.iter().map(move |&k| r[k])).collect())
+                    };
+                    let (mut lo, mut hi) = (0, w.offsets.len());
+                    while lo < hi {
+                        let mid = (lo + hi) / 2;
+                        if rows_after(mid).as_ref() == Some(&want) { hi = mid } else { lo = mid + 1 }
+                    }
                     let mut program = f64::INFINITY;
                     for _ in 0..repeat {
                         let mut again = w.load().map_err(|e| e.to_string());
                         if let Ok(l) = again.as_mut() {
+                            l.upto(lo);
                             let t = rerail_join_lab::thread_cpu();
                             l.run();
                             program = program.min(rerail_join_lab::thread_cpu() - t);
@@ -247,10 +262,10 @@ fn main() {
                             let m = rerail_join_lab::class::Rows { rows: m.0, unheld: m.1 };
                             let first = m.rows.chunks(n).zip(want.chunks(n)).position(|(a, b)| a != b);
                             println!(
-                                "{} chain {i}: {:?} slots {slots:?}: class {} rows, program {} rows{}; unheld {}; class {:.3} ms CPU, program's launch {:.3} ms CPU",
+                                "{} chain {i}: {:?} slots {slots:?}: class {} rows, program {} rows{}; unheld {}; class {:.3} ms CPU, the program's first {lo} of {} dispatches {:.3} ms CPU",
                                 w.name(), rerail_join_lab::class::parts(c, upto), m.rows.len() / n, want.len() / n,
                                 if m.rows == want { ", the same".to_owned() } else { format!(", DIFFERENT from row {first:?}: class {:?} program {:?}", first.map(|f| &m.rows[f * n..(f + 1) * n]), first.map(|f| &want[f * n..(f + 1) * n])) },
-                                m.unheld, best * 1e3, program * 1e3
+                                m.unheld, best * 1e3, w.offsets.len(), program * 1e3
                             );
                         }
                     }
