@@ -21,6 +21,8 @@ pub mod blocks;
 pub mod micro;
 pub mod portable;
 pub mod swar;
+pub mod lane;
+pub use lane::{lane16, lane32, lane64};
 pub mod warp;
 pub mod words;
 
