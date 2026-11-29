@@ -454,6 +454,28 @@ impl Docs {
     pub fn tag(&self, i: usize) -> u8 {
         self.slots[i].input.tag()
     }
+    /// The document of node cell `n` (decision 0724 §9: its document's base in the growth, `base`, and its tape
+    /// position) and its position: its page's document (`ViewDir::doc_of_id`), where its page is taken and its
+    /// document is the batch's.
+    pub fn of_cell(&self, n: u32) -> Option<(usize, u32)> {
+        let dir = self.dir();
+        // SAFETY: the directory's page table, the growth's, in the batch's block; a page read only once taken.
+        unsafe {
+            if !rerail_clif::view_reads::IdPages::taken(rerail_clif::view_reads::ViewDir::table_of(dir), n) {
+                return None;
+            }
+            let row = rerail_clif::view_reads::ViewDir::doc_of_id(dir, n);
+            if row == rerail_clif::view_reads::NO_DOC {
+                return None;
+            }
+            Some((self.of_row(row)?, rerail_clif::view_reads::ViewDir::local_of_id(dir, n)))
+        }
+    }
+    /// The cell of tape position `x` of document `i` (`of_cell`'s inverse): its base and `x`. `None` where its ids
+    /// could not be taken (the batch fails).
+    pub fn node_cell(&self, i: usize, x: u32) -> Option<i64> {
+        self.base(i).map(|b| i64::from(b + x))
+    }
     /// The index of the document of key `key`.
     pub fn position(&self, key: u32) -> Option<usize> {
         self.position_from(key, rerail_clif::view_reads::NO_DOC)
@@ -594,8 +616,10 @@ impl Docs {
     pub fn base(&self, i: usize) -> Option<u32> {
         let d = &self.numbered[i];
         let base = self.context.ids.base(d, || {
+            // Its local ids, and its tape's positions (a node's cell, decision 0724 §9, is its base and its tape
+            // position): as many ids as the more of them.
             let p = &self.made_alone(i).p;
-            p.locs() + p.f().lines.count() as u32 + 1
+            (p.locs() + p.f().lines.count() as u32 + 1).max(p.f().len() as u32)
         });
         if base.is_none() {
             self.fail(format!("{}: its ids pass its role's region of the chunk's ids (plan \"Chunk node numbers\")", self.slots[i].input.path()));

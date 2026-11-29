@@ -298,6 +298,19 @@ impl IdPages {
         // SAFETY: the caller's.
         unsafe { Self::page_at(this, id >> PAGE_BITS).read() }
     }
+    /// Whether id `id` is in a page taken (`take_pages`): its role's pages from the region's first to its count taken.
+    /// A value that is no id handed out reads no page.
+    ///
+    /// # Safety
+    /// As `page_at`, its header's counts written through atomics alone.
+    pub unsafe fn taken(this: *const Self, id: u32) -> bool {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let p = id >> PAGE_BITS;
+        let role = if p < ROLE_PAGES[1] { 0 } else if p < ROLE_PAGES[2] { 1 } else { 2 };
+        // SAFETY: the caller's.
+        let top = unsafe { AtomicU32::from_ptr(std::ptr::addr_of!((*this).tops[role]).cast_mut()) }.load(Ordering::Acquire);
+        p - ROLE_PAGES[role] < top
+    }
     /// Takes the pages that hold `ids` ids of the document of number `number`, local ids `local..local + ids`, in
     /// role `role`'s region, after the pages taken before (making order): its first id, or `None` where the region
     /// has no room for them. Many threads may take pages at once.

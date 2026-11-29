@@ -4889,6 +4889,39 @@ fn an_ids_document_and_local_id_come_back_in_every_role_and_round() {
     assert!(tried > 5000, "{tried} ids");
 }
 
+/// Decision 0724 §9: a node's cell is its document's base in the growth and its tape position, 32 bits. Every tape
+/// position of every document (two files and a code guest, each in its role's region) comes back as its document
+/// and position from its cell (`Docs::of_cell`, the cell's page), and a value in no page taken is no cell.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[test]
+fn a_node_cell_is_its_documents_base_and_tape_position() {
+    use crate::code_rule_dsl::facts::nearest::Binding;
+    let store = ContentStore::open(&temp("node-cells")).unwrap();
+    let tests = Arc::new(crate::code_rule_dsl::logic::strings::Vocabulary::default());
+    let projection = Projection::core();
+    let file = |k: u32, p: &str| document(k, p, "python", &format!("def f(x):\n    return g(x, {k})\n\nclass C:\n    pass\n"));
+    let (_, grower) = Grower::start(&store, vec![file(3, "a.py"), file(9, "b.py"), file(GUEST_KEYS + 2, "g.py")], &[], &Matchers::default(), &tests, Binding::Cpu, &projection, &HashMap::new()).unwrap();
+    let batch = grower.batch().expect("a batch");
+    let mut cells = BTreeSet::new();
+    for i in 0..batch.docs.len() {
+        let n = batch.docs[i].f().len() as u32;
+        assert!(n > 0, "document {i} has a tape");
+        for x in 0..n {
+            let c = batch.docs.node_cell(i, x).expect("its ids taken");
+            assert!((0..1i64 << 32).contains(&c), "a cell is 32 bits: {c:#x}");
+            assert_eq!(batch.docs.of_cell(c as u32), Some((i, x)), "document {i}, position {x}, cell {c:#x}");
+            assert!(cells.insert(c), "cell {c:#x} is one node's");
+        }
+    }
+    // The guest's cells are in the guests' region, the files' below it.
+    let guest = batch.docs.position(GUEST_KEYS + 2).expect("the guest");
+    assert!(batch.docs.node_cell(guest, 0).unwrap() >= 1 << 30);
+    assert!(batch.docs.node_cell(0, 0).unwrap() < 1 << 30);
+    for v in [(1u32 << 30) - 1, (1 << 30) + (1 << 28), u32::MAX] {
+        assert_eq!(batch.docs.of_cell(v), None, "{v:#x} is in no page taken");
+    }
+}
+
 /// Decision 0353, step 3 on the CPU (step 2): the directory's searches in the kernels (`clif_dir_doc_of_row`,
 /// `clif_dir_doc_of_key`, the UKL of their CLIF), over the directory where it lies in its batch's block, answer what
 /// the host's answer: every row of every view, every key and keys of none, with each memo. The kernel is UKL, on the

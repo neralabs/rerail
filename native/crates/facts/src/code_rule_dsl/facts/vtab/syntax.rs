@@ -609,7 +609,7 @@ impl LongTexts {
         let (doc, low) = self.batch.cell_at(n, &mut 0)?;
         let p = &self.batch.docs[doc];
         let local = p.local_of(low).filter(|&l| l < p.len())?;
-        Some(self.batch.cell(doc, p.order(local)))
+        Some(rerail_blocks::located::Located::new(self.batch.docs.key(doc), p.order(local)).0)
     }
 
     /// Node `n`'s string literal's content, as the batch's shape states `str(n, s)`: `core.rerail`'s literal reading
@@ -1871,6 +1871,13 @@ struct DefIds {
 
 use granules::INDEX_BITS;
 pub use ranks::Item;
+
+/// Whether a node's cell is its document's base in the growth and its tape position, 32 bits (decision 0724 §9),
+/// not its document's key above its position: `RERAIL_CELLS=base`, while the makers of cells are moved to it. A
+/// cell of the key's form (`1 << 32` or more) reads as before either way.
+pub fn cells_based() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| crate::code_rule_dsl::logic::profile::var("RERAIL_CELLS").as_deref() == Ok("base"))
+}
 
 /// Whether this process numbers nodes per definition (`RERAIL_NODE_IDS=definition`); by default ids are tape positions
 /// (`NodeIds::Tape`), and `RERAIL_NODE_IDS=preorder` numbers them in preorder, to compare.
@@ -5310,6 +5317,9 @@ impl Batch {
         if n < 0 {
             return None;
         }
+        if cells_based() && n < 1 << 32 {
+            return self.docs.of_cell(n as u32);
+        }
         let doc = self.doc(rerail_blocks::located::Located::key_wide(n), memo)?;
         Some((doc, rerail_blocks::located::Located(n).low()))
     }
@@ -5317,6 +5327,9 @@ impl Batch {
     fn cell_near(&self, n: i64, hint: &mut u32) -> Option<(usize, u32)> {
         if n < 0 {
             return None;
+        }
+        if cells_based() && n < 1 << 32 {
+            return self.docs.of_cell(n as u32);
         }
         let doc = self.doc_near(rerail_blocks::located::Located::key_wide(n), hint)?;
         Some((doc, rerail_blocks::located::Located(n).low()))
