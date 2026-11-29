@@ -1520,10 +1520,14 @@ UKL_INLINE void witness_count_one(Longs L, Longs R_rows, JSPACE const uint8_t* R
     for (uint32_t q = lo; q < hi; q = cand_next(s, how, q, kv)) {
         uint32_t r = cand_row(s, R, how, q);
         if (!cand_matches(s, R, how, q, r, kv, &wk)) continue;
+        // Its probes in one loop, one `witness_probe` (as the Rust's `(0..nb).all`): on the M3, where the program is
+        // call-free (decision 0641), a second inlined copy of it found no row, every binding of two probes or more
+        // dropped (past_the_bound_head_the_device_keeps_one_witness, 0 of 200), while one probe was right.
         bool all = true;
-        if (nb > 0) all = witness_probe(&bs[0], L, t, s->cap_in, s, R, r, R0);
-        if (all && nb > 1) all = witness_probe(&bs[1], L, t, s->cap_in, s, R, r, R1);
-        if (all && nb > 2) all = witness_probe(&bs[2], L, t, s->cap_in, s, R, r, R2);
+        for (uint32_t i = 0u; i < nb && all; i++) {
+            RelB Ri = i == 0u ? R0 : (i == 1u ? R1 : R2);
+            all = witness_probe(&bs[i], L, t, s->cap_in, s, R, r, Ri);
+        }
         if (all) { found = 1; break; }
     }
     counts[t] = found;

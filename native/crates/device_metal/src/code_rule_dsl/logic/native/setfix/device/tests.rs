@@ -2275,7 +2275,14 @@ use rerail_blocks::vector::Vector;
             format!("pos {dm} v0\npos {a} v0 v1\npos {c} v1 i:2\nhead v0"),
             // h0(d) :- dm(d), a(d, n), !b(n, _): a negated atom.
             format!("pos {dm} v0\npos {a} v0 v1\nneg {b} v1 _\nhead v0"),
+            // h0(d) :- dm(d), a(d, n), b(n, _): one probe.
+            format!("pos {dm} v0\npos {a} v0 v1\npos {b} v1 v2\nhead v0"),
+            // h0(d) :- dm(d), a(d, n), c(n, _), b(n, _): two probes, the other order.
+            format!("pos {dm} v0\npos {a} v0 v1\npos {c} v1 v3\npos {b} v1 v2\nhead v0"),
+            // h0(d) :- dm(d), a(d, n), b(n, _), c(n, _), c(n, 2): three probes.
+            format!("pos {dm} v0\npos {a} v0 v1\npos {b} v1 v2\npos {c} v1 v3\npos {c} v1 i:2\nhead v0"),
         ];
+        let mut wrong = Vec::new();
         for (case, rule) in rules.iter().enumerate() {
             let mut got = Vec::new();
             for device in [false, true] {
@@ -2301,8 +2308,11 @@ use rerail_blocks::vector::Vector;
                 got.push(rows);
             }
             assert!(!got[0].is_empty(), "{case}: rows");
-            assert_eq!(got[0], got[1], "{case}: the device's rows are the CPU's");
+            if got[0] != got[1] {
+                wrong.push(format!("{case}: the device's rows are not the CPU's ({} of {}: {:?})", got[1].len(), got[0].len(), &got[1][..got[1].len().min(8)]));
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// Decision 0353 steps 4 and 6: a view whose tapes the device does not read is neither made on the device (no view
