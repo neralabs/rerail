@@ -963,11 +963,13 @@ impl<'a> Board<'a> {
                     self.flush_group(c, run, stream, ambient)?;
                     break;
                 }
-                // Not yet ended, queued or running: the loop's thread retires whatever ends first meanwhile (`collect`)
-                // and runs one of the stream's jobs only while no worker serves it (`loop_help`). Taking the queued
-                // job here ran it whole on the loop's thread, none of the others' ends retired meanwhile (3.6 s of
-                // `all`'s critical paths).
-                State::Job(h) if !stream.done(h) => {}
+                // Not yet ended, and running or a worker serves the stream that will claim it: the loop's thread
+                // retires whatever ends first meanwhile (`collect`). Taking the queued job here while workers served
+                // ran it whole on the loop's thread, none of the others' ends retired meanwhile (3.6 s of `all`'s
+                // critical paths). With no worker serving (its starts held for the cores or the floor), the loop's
+                // thread runs it (`finish`): no one else would, and `loop_help` claims nothing on a thread inside a
+                // stream's job (a run that is one), so the run waited for ever.
+                State::Job(h) if !stream.done(h) && !(stream.queued(h) && stream.serving() == 0) => {}
                 _ => {
                     let t = Instant::now();
                     self.flying.retain(|&x| x != c);

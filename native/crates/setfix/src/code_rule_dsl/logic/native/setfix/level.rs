@@ -196,10 +196,12 @@ pub fn prefetch(conn: impl crate::code_rule_dsl::facts::vtab::Scoped, specs: &[J
     let n = launches.len();
     run_counts().sent.fetch_add(n as u64, Ordering::Relaxed);
     let ex = crate::code_rule_dsl::logic::lanes::executor();
-    let running = ex.begin_as("level joins", Batch(launches)).map_err(err)?;
-    // The values, while the lanes commit and schedule: then the gate opens, and the device starts (decision 0100
-    // §10). An error or a panic here opens it too (the opener's drop), so no lane waits for ever.
-    ex.phase(rerail_accel::Lane::Cpu, "level joins: fill (after begin)", || {
+    // The values, then the gate opens, then the batch begins (decision 0100 §10). Begun first, the cores' launches
+    // (spawned on the pool by `begin_as`) block at the gate (`Gate::wait`, which runs no other job) on the pool's
+    // threads while this one fills; and sent by a job of the stream (decision 0730), on a pool thread whose waits run
+    // the pool's jobs, the fill could run one of them beneath itself, waiting for the gate the fill opens. An error or
+    // a panic here opens it too (the opener's drop), so no lane waits for ever.
+    ex.phase(rerail_accel::Lane::Cpu, "level joins: fill", || {
         for f in &mut fills {
             let v = f.w.values();
             match &f.ids {
@@ -210,6 +212,7 @@ pub fn prefetch(conn: impl crate::code_rule_dsl::facts::vtab::Scoped, specs: &[J
     });
     drop(fills);
     opener.open();
+    let running = ex.begin_as("level joins", Batch(launches)).map_err(err)?;
     let batch = Arc::new(LevelBatch { each: Some(running.each()) });
     let all = pendings();
     let mut all = all.0.lock().unwrap();

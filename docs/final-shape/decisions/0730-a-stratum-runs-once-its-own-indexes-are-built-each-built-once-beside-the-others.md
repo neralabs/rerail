@@ -92,7 +92,9 @@ So:
    between a component's issue and its submission (2.3 s of `all`'s critical paths).
 8. **The loop retires whatever ends first.** Waiting for a stratum's component, the loop's thread no longer takes
    that component's queued job and runs it whole (3.6 s of the paths, no other end retired meanwhile): it collects
-   what ends and runs the stream's jobs only while no worker serves it.
+   what ends and runs the stream's jobs only while no worker serves it. With no worker serving (its starts held), it
+   runs the awaited job itself: no one else would, and on a thread inside a stream's job (a run that is one) its
+   help claims nothing. Without that, a run over `all` waited for ever, the pool's threads idle (seen by lldb).
 9. **A job started inside a stream's job takes no thread of its own** (`score::Unit::nested`): the stream counted
    it among others' jobs on the cores, and held its workers to about half of them.
 
