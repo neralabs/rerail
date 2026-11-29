@@ -15,7 +15,8 @@ pub(crate) fn bind(l: &crate::Loaded) -> Result<Vec<usize>, String> {
     // SAFETY: the program's buffers' addresses where the lab placed them, its items region `items` long.
     let jobs = unsafe { class_jobs(argv.as_ptr(), items) };
     let mut at = Vec::with_capacity(jobs.len());
-    for (job, _, p) in jobs {
+    for c in jobs {
+        let (job, p) = (c.job, c.p);
         // SAFETY: its parameters, where the lab placed them, their addresses bound again.
         if unsafe { records(p) }.is_none() {
             return Err(format!("job {job}: a class job with no records (a capture of an older engine's class item)"));

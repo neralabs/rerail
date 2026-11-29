@@ -14,6 +14,9 @@
 //!   again once: a launch's CPU, instructions and cycles its strata's runs'.
 //! - `join-lab rerun <capture> <out> [--sample] -- <args>`: the scalar engine's run of the engine's command (its own
 //!   process, which `run` and `profile` start).
+//! - `join-lab same <stages> <classes> [--only <text>]`: two captures of the same launches, their runs by their stages
+//!   and by their class jobs (`RERAIL_JOIN_CLASSES=off` and `on`): each launch replayed on the program's engine and
+//!   held to its after-image, then each run's rows, rows out and counters held to the other's (`outputs::same`).
 //! - `join-lab diverge <capture> --engine a,b [--only <text>]`: where two engines' replays of each launch first part:
 //!   the first dispatch after which their regions differ, the phase it ran and its items' kinds.
 //! - `join-lab script <capture> --engine e [--upto K] [--only <text>]`: each launch's size script as the engine's
@@ -25,7 +28,7 @@ use rerail_join_lab::{Engine, Wave};
 use std::path::Path;
 
 fn usage() -> ! {
-    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine program,scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine program,scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] [--keep classes.rs] [--unfit prof.log [--unfit-min N]] -o classes.rs\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
+    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine program,scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine program,scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab same <stages> <classes> [--only <text>]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] [--keep classes.rs] [--unfit prof.log [--unfit-min N]] -o classes.rs\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
     std::process::exit(2);
 }
 
@@ -175,6 +178,14 @@ fn main() {
                 }
             }
             std::process::exit(i32::from(failed > 0));
+        }
+        "same" => {
+            let Some(other) = args.get(2) else { usage() };
+            let (ok, lines) = rerail_join_lab::outputs::same(&waves(target, only), &waves(other, only));
+            for l in lines {
+                println!("{l}");
+            }
+            std::process::exit(i32::from(!ok));
         }
         "diverge" => {
             // Where two engines' replays first part: the first dispatch after which their regions differ.

@@ -5500,6 +5500,8 @@ pub struct Record {
     pub rf: *const u8,
     /// The launch's tables' row counts, by slot.
     pub totals: *const u32,
+    /// Its run's counters (`Stage::counter` its first word there).
+    pub counters: *const u32,
     /// Its texts' symbols, arena and atoms (`Job::d`, `a`, `f`).
     pub d: *const u8,
     pub a: *const u32,
@@ -5515,14 +5517,27 @@ pub struct Record {
     pub kept: Option<(*const u8, u32)>,
 }
 
-/// The class jobs of the launch whose buffers `argv` holds, each once, in its jobs' order: its job, its kind (a
-/// count's, `PK_CLASS_COUNT`, or a grow's) and its parameters (`Job::p`: its `ClassP`, then its records). Of the first
+/// A class job of a launch (`class_jobs`): its job, its kind (a count's, `PK_CLASS_COUNT`, or a grow's), its
+/// parameters (`Job::p`: its `ClassP`, then its records), its record (its table's room and count slot), its rows' table
+/// where its count placed it, its run's totals and counters, and the batch's text arena (null: it makes no texts).
+pub struct ClassJob {
+    pub job: u32,
+    pub kind: u32,
+    pub p: *mut u8,
+    pub stage: *const Stage,
+    pub o: *const i64,
+    pub totals: *const u32,
+    pub counters: *const u32,
+    pub a: *const u32,
+}
+
+/// The class jobs of the launch whose buffers `argv` holds, each once, in its jobs' order (`ClassJob`). Of the first
 /// `items` items.
 ///
 /// # Safety
 ///
 /// As `records`'.
-pub unsafe fn class_jobs(argv: *const *const u8, items: usize) -> Vec<(u32, u32, *mut u8)> {
+pub unsafe fn class_jobs(argv: *const *const u8, items: usize) -> Vec<ClassJob> {
     let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
     let (jobs, its) = (buf(0) as *const Job, buf(1) as *const Item);
     let mut seen = std::collections::BTreeMap::new();
@@ -5533,7 +5548,15 @@ pub unsafe fn class_jobs(argv: *const *const u8, items: usize) -> Vec<(u32, u32,
             seen.entry(x).or_insert(kind);
         }
     }
-    seen.into_iter().map(|(x, kind)| (x, kind, (*jobs.add(x as usize)).p as *mut u8)).collect()
+    let arena = buf(8) as *mut i64;
+    seen.into_iter()
+        .map(|(x, kind)| {
+            let j = &*jobs.add(x as usize);
+            let o_at = core::ptr::addr_of!(j.at).cast::<u32>().add(5).read_volatile();
+            let o = if o_at != 0 { arena.add(o_at as usize - 1) } else { j.o };
+            ClassJob { job: x, kind, p: j.p as *mut u8, stage: j.s, o, totals: j.totals, counters: j.counters, a: j.a }
+        })
+        .collect()
 }
 
 /// The stage records of the launch whose buffers `argv` holds (`join_run`'s), each once, in its jobs' order: the jobs
@@ -5562,7 +5585,7 @@ pub unsafe fn records(argv: *const *const u8, items: usize) -> Vec<Record> {
             let witness = if kind == PK_WITNESS_COUNT { (0..(*j.s).agg[0].min(3) as usize).map(|k| (j.bs.add(k), j.w[k] as *const u8, j.wf[k])).collect() } else { Vec::new() };
             let auto = (kind == PK_ROW_TEXT && !j.g.is_null() && !j.p.is_null()).then(|| (j.g as *const u8, [1, 2, 3, 4].map(|k| *j.p.add(k))));
             let kept = (kind == PK_ROW_TEXT && !j.vc.is_null() && !j.p.is_null()).then(|| (j.vc as *const u8, *j.p.add(5)));
-            Record { kind, job: x, stage: j.s, l: pick(jw(4), j.l as *mut i64), o: pick(jw(5), j.o), r: j.r as *const u8, rf: j.rf, totals: j.totals, d: j.d, a: j.a, f: j.f, witness, auto, kept }
+            Record { kind, job: x, stage: j.s, l: pick(jw(4), j.l as *mut i64), o: pick(jw(5), j.o), r: j.r as *const u8, rf: j.rf, totals: j.totals, counters: j.counters, d: j.d, a: j.a, f: j.f, witness, auto, kept }
         })
         .collect()
 }

@@ -14,6 +14,7 @@ pub mod generate;
 mod items;
 #[cfg(feature = "metal")]
 pub mod metal;
+pub mod outputs;
 pub mod page;
 pub mod sample;
 pub mod sealed;

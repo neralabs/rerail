@@ -37,6 +37,11 @@ impl Chain {
     }
 }
 
+/// A record's job's kind's name (`item_kind_name`'s).
+pub fn item_kind(r: &Record) -> &'static str {
+    item_kind_name(r.kind as usize)
+}
+
 /// A stage's rows' width: its slots, and its binds' slots past them.
 pub fn width(s: &Stage) -> usize {
     let binds = s.bind_slot[..s.nbinds.min(16) as usize].iter().map(|&b| b as usize + 1).max().unwrap_or(0);
@@ -44,11 +49,13 @@ pub fn width(s: &Stage) -> usize {
 }
 
 /// `records`' chains. Slots are numbered within a run (two runs' stages share slot numbers, each its own tables), so a
-/// record's rows in are those of the latest record before it (in job order) whose table out is its table in; a chain
-/// begins at a record none feeds and follows each one to the first record it feeds.
+/// record's rows in are those of the latest record before it (in job order) whose table out is its table in, a map's
+/// (a `Let`, its table written in place) the latest whose table out is the one it writes; a chain begins at a record
+/// none feeds and follows each one to the first record it feeds.
 pub fn chains(mut records: Vec<Record>) -> Vec<Chain> {
     records.sort_by_key(|r| r.job);
-    let feeder: Vec<Option<usize>> = (0..records.len()).map(|i| (0..i).rev().find(|&j| records[j].o == records[i].l)).collect();
+    let feeds = |j: &Record, i: &Record| j.o == i.l || (item_kind_name(i.kind as usize) == "map" && j.o == i.o);
+    let feeder: Vec<Option<usize>> = (0..records.len()).map(|i| (0..i).rev().find(|&j| feeds(&records[j], &records[i]))).collect();
     let mut left: Vec<Option<Record>> = records.into_iter().map(Some).collect();
     let mut out = Vec::new();
     for i in 0..left.len() {
