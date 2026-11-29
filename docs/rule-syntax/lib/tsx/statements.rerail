@@ -143,8 +143,8 @@ value_body(k) :- field(f, "body", k), kind(f, fk),
 // no space, `do{x()}while(c)` or `else{x()}`, the `{` becomes a space, or `dox()` would be one identifier. The
 // braces are the block's first and last characters (the tape keeps no token for them).
 .edit unbrace(b: node)
-unbrace(b) :- match("(?s)(?<o>\\{).*(?<c>\\})", b), !glued(b) => replace(o, ``), replace(c, ``).
-unbrace(b) :- match("(?s)(?<o>\\{).*(?<c>\\})", b), glued(b) => replace(o, ` `), replace(c, ``).
+unbrace(b) :- match("(?s)(?<o>\\{).*(?<c>\\})", b), !glued(b) => replace(o, ""), replace(c, "").
+unbrace(b) :- match("(?s)(?<o>\\{).*(?<c>\\})", b), glued(b) => replace(o, ` `), replace(c, "").
 // glued(b): a word (`do`, `else`) ends where b starts, and b's statement starts with a word character.
 .decl glued(b: node)
 glued(b) :- braced(b), structural_before(b, w), match("(?s).*[A-Za-z0-9_$]", w), match("(?s)\\{\\s*[A-Za-z0-9_$\\\\].*", b).
