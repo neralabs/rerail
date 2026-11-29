@@ -138,7 +138,7 @@ impl Interner {
 
     /// `runs` as a directory for the host.
     pub fn dir(&self) -> rerail_blocks::atoms::AtomsDir {
-        rerail_blocks::atoms::AtomsDir::host(&self.runs().into_iter().map(|(r, _)| r).collect::<Vec<_>>())
+        rerail_blocks::atoms::AtomsDir::new(&self.runs().into_iter().map(|(r, _)| r).collect::<Vec<_>>())
     }
 
     /// The string of `s`, if this process holds it: the store's (mapped), or pending.

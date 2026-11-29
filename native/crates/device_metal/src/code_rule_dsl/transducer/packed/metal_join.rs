@@ -988,9 +988,10 @@ impl DevRel {
     }
 }
 
-/// An atoms directory for the device (decision 0478 step 2b): its spans device addresses, the atoms blocks they reach
-/// (each its device buffer, made resident where a kernel reads through it), and the atoms it holds, below `end`. Kept
-/// with the blocks until its batch's work completes. A device whose buffers have no addresses (OpenCL) has none.
+/// An atoms directory for the device (decision 0478 step 2b): its runs named by reference (decision 0740), the
+/// same bytes the host reads, its block's device buffer; the atoms blocks its runs are in (each its device buffer,
+/// made resident where a kernel reads through it, its descriptor's word in the launch's table), and the atoms it
+/// holds, below `end`. Kept with the blocks until its batch's work completes.
 pub(in crate::code_rule_dsl) struct DevAtoms {
     dir: (Buffer, u64),
     reads: Vec<Buffer>,
@@ -999,7 +1000,7 @@ pub(in crate::code_rule_dsl) struct DevAtoms {
 }
 
 impl DevAtoms {
-    /// The directory of `runs` (`Atoms::runs`), for the device's addresses.
+    /// The directory of `runs` (`Atoms::runs`), with the device's buffers of their blocks.
     pub(in crate::code_rule_dsl) fn new(runs: Vec<(rerail_blocks::atoms::Run, std::sync::Arc<rerail_blocks::block::Block>)>) -> Result<DevAtoms, Error> {
         let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
         let mut blocks: Vec<std::sync::Arc<rerail_blocks::block::Block>> = Vec::new();
@@ -1009,26 +1010,9 @@ impl DevAtoms {
             }
         }
         let reads: Vec<Buffer> = blocks.iter().map(|b| b.device_buffer(device)).collect::<Result<_, _>>().map_err(|_| Error::BackendCapacity)?;
-        let addresses: Vector<u64> = reads.iter().map(Buffer::device_address).collect::<Option<_>>().ok_or(Error::BackendCapacity)?;
-        // A host address in a block, as the device's: its buffer's device address plus its offset.
-        let at = |p: *const u8| {
-            let k = blocks.iter().position(|b| (b.base_ptr() as usize..b.base_ptr() as usize + b.reserved()).contains(&(p as usize))).expect("an address in an atoms block");
-            addresses[k] + (p as u64 - blocks[k].base_ptr() as u64)
-        };
         let only: Vec<rerail_blocks::atoms::Run> = runs.iter().map(|(r, _)| *r).collect();
         let end = only.iter().map(|r| r.end).max().unwrap_or(0);
-        // The directory's own block's address, once it is made (its spans are offsets from it).
-        let own = std::cell::Cell::new(true);
-        let dir = rerail_blocks::atoms::AtomsDir::new(&only, &at, &|b| match b.device_buffer(device).ok().and_then(|x| x.device_address()) {
-            Some(a) => a,
-            None => {
-                own.set(false);
-                0
-            }
-        });
-        if !own.get() {
-            return Err(Error::BackendCapacity);
-        }
+        let dir = rerail_blocks::atoms::AtomsDir::new(&only);
         let dir_buf = dir.block().device_buffer(device).map_err(|_| Error::BackendCapacity)?;
         let dir_at = dir.root_at() as u64;
         Ok(DevAtoms { dir: (dir_buf, dir_at), reads, end, keep: std::sync::Arc::new((dir, blocks)) })
@@ -1037,6 +1021,15 @@ impl DevAtoms {
     /// The atoms below which it holds every one.
     pub(in crate::code_rule_dsl) fn end(&self) -> u32 {
         self.end
+    }
+
+    /// The directory's address for `job`, which reaches it and its runs' blocks: the references its entries hold
+    /// (decision 0740) resolve through the launch's table, which binds what its jobs use.
+    fn reach(&self, job: &mut Job) -> Result<u64, Error> {
+        for b in &self.reads {
+            job.reach(b, 0, false)?;
+        }
+        job.reach(&self.dir.0, self.dir.1, false)
     }
 
     /// The atoms blocks made resident for `pass`'s dispatches after it.
@@ -2940,7 +2933,7 @@ impl Batch {
             Some(a) => {
                 self.program.resident.extend(a.resident_buffers());
                 a.resident_in(self.open()?);
-                job.reach(&a.dir.0, a.dir.1, false)?
+                a.reach(&mut job)?
             }
             None => job.reach(&self.dummy.buffer, 0, false)?,
         };
@@ -3108,7 +3101,7 @@ impl Batch {
         job.desc.v = job.reach(&values.buffer, 0, true)?;
         job.desc.g = job.reach(&g, g_at, false)?;
         job.desc.s = job.reach(&work.buffer, 0, true)?;
-        job.desc.d = job.reach(&atoms.dir.0, atoms.dir.1, false)?;
+        job.desc.d = atoms.reach(&mut job)?;
         job.desc.vc = job.reach(&cache.cache.0, cache.cache.1, true)?;
         job.desc.r = job.reach(&rbuf, 0, false)?;
         job.desc.f = job.reach(&fbuf, 0, false)?;

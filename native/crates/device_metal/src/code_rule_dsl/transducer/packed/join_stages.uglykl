@@ -96,10 +96,34 @@ UKL_INLINE RelB rel_b(Longs r, JSPACE const uint8_t* far) {
     return b;
 }
 
+// A place relation where a program reads spans (Q216, `places::Places`): the `Loc` view's rows, then the places of
+// the spans the batch made, a relation in its block (`tail` its block's base, `at` its descriptor's offset there).
+// `rows`: the view's. The directory and the block are references (decision 0740), resolved through the table.
+typedef struct {
+    uint64_t dir;
+    uint64_t tail;
+    uint64_t at;
+    uint32_t rows;
+    uint32_t pad;
+} PlacedDir;
+UKL_STATIC_ASSERT(sizeof(PlacedDir) == 32, "PlacedDir: size");
+// A kind with this bit is a placed relation's: `d` is its `PlacedDir`, the rest of the kind its view's.
+#define VIEW_PLACED 256u
+
 // A view's row `r`'s value in column `col` (decision 0353 step 4d): the document whose rows hold it (the
 // directory's search written once, `clif_dir_doc_of_row`, the caller's `memo` tried first and set to it), then the
 // view's read written once, over the document's entry, tape and view where they lie. `kind`: 1 + `device_chunk::VIEW_*`.
 UKL_COLD int64_t vread_dir(Bases JB, uint32_t kind, UKL_GLOBAL const ViewDir* d, uint32_t r, uint32_t col, UKL_PRIVATE uint32_t* memo) {
+    // A placed relation's (`VIEW_PLACED`): its view's rows, then its spans' relation. Resolved here, once, not at each
+    // read's site: `vread` is inlined at a dozen, and with the two references resolved in each the M3 hung its GPU on
+    // the kernel's shape (decision 0740, item 8).
+    if ((kind & VIEW_PLACED) != 0u) {
+        UKL_GLOBAL const PlacedDir* p = (UKL_GLOBAL const PlacedDir*)d;
+        // The tail, one relation in its own block: no far base.
+        if (r >= p->rows) return (int64_t)clif_rel_get(REF(JSPACE const uint8_t*, p->tail), p->at, r - p->rows, col, 0ul);
+        d = REF(UKL_GLOBAL const ViewDir*, p->dir);
+        kind &= ~VIEW_PLACED;
+    }
     UKL_GLOBAL const ViewRow* rows = view_rows(d);
     uint32_t k = kind - 1u;
     uint32_t lo = clif_dir_doc_of_row(view_block(d), d->at, k, r, *memo);
@@ -134,26 +158,9 @@ UKL_COLD int64_t vread_dir(Bases JB, uint32_t kind, UKL_GLOBAL const ViewDir* d,
     }
 }
 
-// A place relation where a program reads spans (Q216, `places::Places`): the `Loc` view's rows, then the places of
-// the spans the batch made, a relation in its block (`tail` its base, `at` its descriptor). `rows`: the view's.
-typedef struct {
-    UKL_GLOBAL const ViewDir* dir;
-    JSPACE const uint8_t* tail;
-    uint64_t at;
-    uint32_t rows;
-    uint32_t pad;
-} PlacedDir;
-UKL_STATIC_ASSERT(sizeof(PlacedDir) == 32, "PlacedDir: size");
-// A kind with this bit is a placed relation's: `d` is its `PlacedDir`, the rest of the kind its view's.
-#define VIEW_PLACED 256u
-
-// `kind`'s row `r` in column `col`: the view's read, or a placed relation's row, the view's or a span's where it lies.
+// `kind`'s row `r` in column `col`: the view's read, or a placed relation's row (`vread_dir`'s).
 UKL_COLD int64_t vread(Bases JB, uint32_t kind, UKL_GLOBAL const ViewDir* d, uint32_t r, uint32_t col, UKL_PRIVATE uint32_t* memo) {
-    if ((kind & VIEW_PLACED) == 0u) return vread_dir(JB, kind, d, r, col, memo);
-    UKL_GLOBAL const PlacedDir* p = (UKL_GLOBAL const PlacedDir*)d;
-    if (r < p->rows) return vread_dir(JB, kind & ~VIEW_PLACED, p->dir, r, col, memo);
-    // The tail, one relation in its own block: no far base.
-    return (int64_t)clif_rel_get(p->tail, p->at, r - p->rows, col, 0ul);
+    return vread_dir(JB, kind, d, r, col, memo);
 }
 
 // A key's hash, one value at a time: `rerail_blocks::key_hash`, the read written once (`clif_rel_key_mix`, decision
@@ -898,11 +905,33 @@ UKL_INLINE uint64_t store_hash(JSPACE const uint8_t* v, uint32_t len) {
     return fold_mul(fold_mul(0xfful ^ acc, S0), 0x243f6a8885a308d3ul);
 }
 
+// Atom `id`'s string through the atoms directory D: its run's reference (`clif_atoms_run`) resolved through the
+// table (decision 0740), its length and bytes read at the run's root. Length NONE (and D) for an id no run holds;
+// id 0 is the empty string.
+typedef struct {
+    JSPACE const uint8_t* at;
+    uint32_t len;
+} AtomStr;
+
+UKL_INLINE AtomStr atom_str(Bases JB, JSPACE const uint8_t* D, uint32_t id) {
+    AtomStr a;
+    a.at = D;
+    a.len = 0xffffffffu;
+    if (id == 0u) { a.len = 0u; return a; }
+    uint64_t r = clif_atoms_run(D, 0ul, id);
+    if (r == 0ul) return a;
+    JSPACE const uint8_t* run = ref_p(JB, r);
+    a.len = clif_atoms_len(run, 0ul, id);
+    a.at = run + clif_atoms_at(run, 0ul, id);
+    return a;
+}
+
 // The atom whose string is the made text at `off` in the arena, `len` bytes written by the SIMD group's lanes: its id,
-// found by the store's hash in the tables of atoms directory D's runs (`clif_atoms_find`, decision 0666), each
-// candidate's bytes compared by the group; -1 where no atom is (the directory lists every atom held, the store's and
-// those pending: no row of the batch's relations names one it misses). Every lane calls it.
-UKL_INLINE int64_t atom_of_text(JSPACE uint32_t* A, uint32_t off, uint32_t len, JSPACE const uint8_t* D, uint32_t lane __UKL_PARAMS)
+// found by the store's hash in the tables of atoms directory D's runs (`clif_atoms_find`, decision 0666), each run's
+// root resolved through the table (decision 0740), each candidate's bytes compared by the group; -1 where no atom is
+// (the directory lists every atom held, the store's and those pending: no row of the batch's relations names one it
+// misses). Every lane calls it.
+UKL_INLINE int64_t atom_of_text(Bases JB, JSPACE uint32_t* A, uint32_t off, uint32_t len, JSPACE const uint8_t* D, uint32_t lane __UKL_PARAMS)
 {
     if (len == 0u) return 0;
     JSPACE const uint8_t* mine = arena_bytes(A) + off;
@@ -910,16 +939,22 @@ UKL_INLINE int64_t atom_of_text(JSPACE uint32_t* A, uint32_t off, uint32_t len, 
     uint64_t h = 0;
     if (lane == 0) h = store_hash(mine, len);
     h = (uint64_t)sg_shuffle64((int64_t)h, 0u __UKL_ARGS);
-    for (uint32_t k = 0;; k++) {
-        uint32_t id = 0;
-        if (lane == 0) id = clif_atoms_find(D, 0ul, h, len, k);
-        id = ukl_sg_shuffle(id, 0u __UKL_ARGS);
-        if (id == 0xffffffffu) return -1;
-        JSPACE const uint8_t* theirs = D + clif_atoms_at(D, 0ul, id);
-        bool diff = false;
-        for (uint32_t i = lane; i < len; i += SGW) diff = diff || theirs[i] != mine[i];
-        if (ukl_sg_ballot(diff __UKL_ARGS) == 0u) return (int64_t)id;
+    uint32_t runs = clif_atoms_runs(D, 0ul);
+    for (uint32_t r = 0; r < runs; r++) {
+        JSPACE const uint8_t* run = ref_p(JB, clif_atoms_run_at(D, 0ul, r));
+        uint64_t ids = clif_atoms_run_ids(D, 0ul, r);
+        for (uint32_t k = 0;; k++) {
+            uint32_t id = 0;
+            if (lane == 0) id = clif_atoms_find(run, 0ul, h, len, k, ids);
+            id = ukl_sg_shuffle(id, 0u __UKL_ARGS);
+            if (id == 0xffffffffu) break;
+            JSPACE const uint8_t* theirs = run + clif_atoms_at(run, 0ul, id);
+            bool diff = false;
+            for (uint32_t i = lane; i < len; i += SGW) diff = diff || theirs[i] != mine[i];
+            if (ukl_sg_ballot(diff __UKL_ARGS) == 0u) return (int64_t)id;
+        }
     }
+    return -1;
 }
 
 // A text's room in the arena: its bytes, and in a canonical one (`canon`) its length before them.
@@ -963,11 +998,14 @@ UKL_SHARED bool txt_same(Txt x, uint32_t xs, Txt y, uint32_t ys, uint32_t n) {
 // Symbol v's bytes where the atoms blocks hold them, through the atoms directory D (decision 0478 step 2e): a value
 // no atom of D's is (no symbol, or one interned after D was made) reads as empty and sets `unheld` (the stratum then
 // runs on the host).
-UKL_INLINE JSPACE const uint8_t* sym_text(JSPACE const uint8_t* D, int64_t v, UKL_PRIVATE uint32_t* len, UKL_PRIVATE bool* unheld) {
-    uint32_t n = v >= 0 && v <= (int64_t)0xffffffffu ? clif_atoms_len(D, 0ul, (uint32_t)v) : 0xffffffffu;
-    if (n == 0xffffffffu) { *unheld = true; *len = 0; return D; }
-    *len = n;
-    return D + clif_atoms_at(D, 0ul, (uint32_t)v);
+UKL_INLINE JSPACE const uint8_t* sym_text(Bases JB, JSPACE const uint8_t* D, int64_t v, UKL_PRIVATE uint32_t* len, UKL_PRIVATE bool* unheld) {
+    AtomStr a;
+    a.at = D;
+    a.len = 0xffffffffu;
+    if (v >= 0 && v <= (int64_t)0xffffffffu) a = atom_str(JB, D, (uint32_t)v);
+    if (a.len == 0xffffffffu) { *unheld = true; *len = 0; return D; }
+    *len = a.len;
+    return a.at;
 }
 
 // Node `key`'s text, read where its document's source lies (decision 0287 §2): its document by the directory's search
@@ -1040,9 +1078,9 @@ UKL_INLINE Txt txt_of(Bases JB, StageP s, Longs L, uint32_t t, JSPACE const uint
         x.al = ok ? len : 0;
         return x;
     }
-    x.a = sym_text(D, v, &x.al, unheld);
+    x.a = sym_text(JB, D, v, &x.al, unheld);
     if (kind != 0) {
-        x.b = sym_text(D, key_value(s, L, t, k + 1), &x.bl, unheld);
+        x.b = sym_text(JB, D, key_value(s, L, t, k + 1), &x.bl, unheld);
         x.dot = (kind == 1 && x.al > 0) ? 1 : 0;
     }
     return x;
@@ -1606,8 +1644,8 @@ UKL_INLINE int strjoin_cmp(Bases JB, StageP s, RelB R, JSPACE const uint8_t* D, 
         if (va == vb) continue;
         if (((s->agg[1] >> c) & 1u) == 0u) return va < vb ? -1 : 1;
         uint32_t la = 0, lb = 0;
-        JSPACE const uint8_t* ta = sym_text(D, va, &la, unheld);
-        JSPACE const uint8_t* tb = sym_text(D, vb, &lb, unheld);
+        JSPACE const uint8_t* ta = sym_text(JB, D, va, &la, unheld);
+        JSPACE const uint8_t* tb = sym_text(JB, D, vb, &lb, unheld);
         uint32_t m = ukl_min(la, lb);
         for (uint32_t j = 0; j < m; j++) {
             if (ta[j] != tb[j]) return ta[j] < tb[j] ? -1 : 1;
@@ -1635,7 +1673,7 @@ UKL_INLINE void row_strjoin(Bases JB, Longs L, Longs R_rows, JSPACE const uint8_
     if (sg >= groups) return;
     bool unheld = false;
     uint32_t lsep = 0;
-    JSPACE const uint8_t* sep = sym_text(D, s->par_const[0], &lsep, &unheld);
+    JSPACE const uint8_t* sep = sym_text(JB, D, s->par_const[0], &lsep, &unheld);
     for (uint32_t row = sg; row < n; row += groups) {
         int64_t kv[8];
         uint32_t lo, hi, how;
@@ -1675,7 +1713,7 @@ UKL_INLINE void row_strjoin(Bases JB, Longs L, Longs R_rows, JSPACE const uint8_
         bool held = !cu;
         if (in && !dup) {
             bool u = false;
-            xt = sym_text(D, rget(JB, s, R, mine, s->col_idx[0]), &len, &u);
+            xt = sym_text(JB, D, rget(JB, s, R, mine, s->col_idx[0]), &len, &u);
             held = held && !u;
         }
         if (ukl_sg_ballot(over || !held || unheld __UKL_ARGS) != 0u) {
@@ -1867,9 +1905,9 @@ UKL_INLINE void row_text_one(Bases JB, Longs L, JSPACE uint32_t* A, JSPACE const
                 miss &= miss - 1u;
                 // A missed symbol is an atom's id (below 2^32): shuffled as a word.
                 uint32_t id = ukl_sg_shuffle((uint32_t)v, l __UKL_ARGS);
-                uint32_t len = clif_atoms_len(D, 0ul, id);
-                bool held = len != 0xffffffffu;
-                Txt x = txt_raw(D + (held ? clif_atoms_at(D, 0ul, id) : 0ul), held ? len : 0u);
+                AtomStr a = atom_str(JB, D, id);
+                bool held = a.len != 0xffffffffu;
+                Txt x = txt_raw(a.at, held ? a.len : 0u);
                 bool ok = held && txt_verdict(G, P[2], x, fs, lane __UKL_ARGS);
                 if (lane == 0 && held) clif_verdict_put(VC, 0ul, test, id, ok ? 2u : 1u);
                 if (lane == l) got = held ? (ok ? 2u : 1u) : 3u;
@@ -1941,7 +1979,7 @@ UKL_INLINE void row_text_one(Bases JB, Longs L, JSPACE uint32_t* A, JSPACE const
                     JSPACE uint8_t* o = (JSPACE uint8_t*)A + 16 + off;
                     for (uint32_t i = lane; i < len; i += SGW) o[i] = e[16 + i];
                 }
-                int64_t value = full ? -1 : finds ? atom_of_text(A, off, len, D, lane __UKL_ARGS) : -1;
+                int64_t value = full ? -1 : finds ? atom_of_text(JB, A, off, len, D, lane __UKL_ARGS) : -1;
                 if (!full && (!finds || (or_text && value < 0))) value = canon ? canon_text(A, T, off, len, ctl, lane __UKL_ARGS) : arena_value(off, len);
                 if (lane == 0) {
                     if (full) ukl_atomic_or(&ctl[6], 64u);
@@ -2134,7 +2172,7 @@ UKL_INLINE void row_text_one(Bases JB, Longs L, JSPACE uint32_t* A, JSPACE const
                 if (lane == 0) clif_cache_done(VC, 0ul, r & ~3ul);
             }
         }
-        int64_t value = full ? -1 : finds ? atom_of_text(A, off, len, D, lane __UKL_ARGS) : -1;
+        int64_t value = full ? -1 : finds ? atom_of_text(JB, A, off, len, D, lane __UKL_ARGS) : -1;
         if (!full && (!finds || (or_text && value < 0))) value = canon ? canon_text(A, T, off, len, ctl, lane __UKL_ARGS) : arena_value(off, len);
         if (lane == 0) {
             if (full) ukl_atomic_or(&ctl[6], 64u);

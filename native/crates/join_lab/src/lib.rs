@@ -240,32 +240,15 @@ impl Wave {
             mems[i].base() as u64
         };
         let mut bound = 0;
-        // The words a relocation binds, by place: a view's home whose device word none binds is the CPU device's
-        // (none: its kernels read the host's word), given the device's address of what its host word names.
-        let placed: std::collections::HashSet<(usize, usize)> = relocs.chunks_exact(32).map(|q| (u64::from_le_bytes(q[..8].try_into().expect("8 bytes")) as usize, u64::from_le_bytes(q[8..16].try_into().expect("8 bytes")) as usize)).collect();
+        // Each word an address of what the lab placed, as the kernels reach it (the table of bases' words among
+        // them: every reference resolves through those, decision 0740).
         for q in relocs.chunks_exact(32) {
             let v = |i: usize| u64::from_le_bytes(q[8 * i..8 * i + 8].try_into().expect("8 bytes"));
-            // The target's host bit (a view's home's host word): on the program's Rust, the host's address is the
-            // device's.
-            let (i, o, t, off) = (v(0) as usize, v(1) as usize, (v(2) & !(HOST | RELATIVE)) as usize, v(3) as usize);
-            let host = mems.get(t).ok_or_else(|| bad(format!("a relocation into region {t} of {}", mems.len())))?.base() + off;
+            let (i, o, t, off) = (v(0) as usize, v(1) as usize, v(2) as usize, v(3) as usize);
+            mems.get(t).ok_or_else(|| bad(format!("a relocation into region {t} of {}", mems.len())))?;
             let m = mems.get(i).ok_or_else(|| bad(format!("a relocation in region {i}")))?;
-            let to = dev(t) + off as u64;
-            // A relative word (an atoms directory's span): the target's address less the word's own, both as the
-            // kernels reach them.
-            let value = if v(2) & HOST != 0 {
-                host as u64
-            } else if v(2) & RELATIVE != 0 {
-                to.wrapping_sub(dev(i) + o as u64)
-            } else {
-                to
-            };
-            m.write(o, &value.to_ne_bytes());
+            m.write(o, &(dev(t) + off as u64).to_ne_bytes());
             bound += 1;
-            if v(2) & HOST != 0 && e == Engine::Metal && !placed.contains(&(i, o + 8)) {
-                m.write(o + 8, &to.to_ne_bytes());
-                bound += 1;
-            }
         }
         let cd = rerail_tape_format::codes_dir::bytes();
         for (region, at, digest) in &self.codes {
@@ -332,12 +315,6 @@ mod made_text_tests {
 /// places in the arena, its holds and its texts in the order they come), held to another engine's by what they make
 /// (the launch's relations, its texts by value) and not by their bytes.
 const ORDERED: &[&str] = &["counts", "hold", "text"];
-
-/// `relocs.zst`'s host bit on a target (`join_capture::HOST`).
-const HOST: u64 = 1 << 63;
-
-/// `relocs.zst`'s relative bit on a target (`join_capture::RELATIVE`).
-const RELATIVE: u64 = 1 << 62;
 
 /// `join_capture`'s digest of bytes (FxHash, and the length).
 fn capture_digest(bytes: &[u8]) -> u64 {
@@ -681,8 +658,8 @@ impl Loaded {
         Ok(out)
     }
 
-    /// Its relocations (`relocs.zst`), each its word's region and offset, its target's region (the host bit's
-    /// `host`), its offset there, and the word as bound (`join-lab words`).
+    /// Its relocations (`relocs.zst`), each its word's region and offset, its target's region, its offset there, and
+    /// the word as bound (`join-lab words`).
     pub fn relocations(&self) -> io::Result<Vec<String>> {
         let relocs = zstd::stream::decode_all(open_named(&self.wave.dir.join("relocs.zst"))?)?;
         Ok(relocs.chunks_exact(32).map(|q| {
@@ -690,7 +667,7 @@ impl Loaded {
             let (i, o, t, off) = (v(0) as usize, v(1) as usize, v(2), v(3));
             let now = u64::from_ne_bytes(self.mems[i].bytes(o, 8).try_into().expect("8 bytes"));
             let name = |r: usize| self.wave.regions.get(r).map_or("?", |r| r.name.as_str());
-            format!("{} {o} -> {}{}{} {off} = {now:#x}", name(i), name((t & !(HOST | RELATIVE)) as usize), if t & HOST != 0 { " host" } else { "" }, if t & RELATIVE != 0 { " relative" } else { "" })
+            format!("{} {o} -> {} {off} = {now:#x}", name(i), name(t as usize))
         }).collect())
     }
 
@@ -700,6 +677,11 @@ impl Loaded {
         use rerail_ukl_rust::join_program::reads::{atoms_len, atoms_str};
         let inside = |a: usize, n: usize| self.mems.iter().any(|m| m.base() <= a && a + n <= m.base() + m.len());
         let mut out = Vec::new();
+        // The table of bases its runs' references resolve through (decision 0740).
+        let Some(bases) = self.wave.regions.iter().position(|r| r.role == "bases") else {
+            return self.wave.atoms.iter().map(|(region, at)| format!("atoms at {region} {at}: no table of bases")).collect();
+        };
+        let table = self.mems[bases].base() as *const *mut u8;
         for (region, at) in &self.wave.atoms {
             let Some(i) = self.wave.regions.iter().position(|r| &r.name == region) else { continue };
             let dir = (self.mems[i].base() + at) as *const u8;
@@ -707,11 +689,11 @@ impl Loaded {
             let eo = (*at as i64 + 8 + i64::from_ne_bytes(self.mems[i].bytes(at + 8, 8).try_into().expect("8 bytes"))) as usize;
             let mut found = Vec::new();
             for k in 0..n as usize {
-                let e = self.mems[i].bytes(eo + 64 * k, 8);
+                let e = self.mems[i].bytes(eo + std::mem::size_of::<rerail_blocks::atoms::DirEntry>() * k, 8);
                 let (first, end) = (u32::from_ne_bytes(e[..4].try_into().expect("4")), u32::from_ne_bytes(e[4..8].try_into().expect("4")));
                 for id in [first.max(1), first.max(1) / 2 + end / 2, end.saturating_sub(1)].into_iter().filter(|&id| id >= first && id < end) {
                     // SAFETY: the directory as bound; its reads stay in its runs (checked below, after each).
-                    let (len, at) = unsafe { (atoms_len(dir, id), atoms_str(dir, id) as usize) };
+                    let (len, at) = unsafe { (atoms_len(table, dir, id), atoms_str(table, dir, id) as usize) };
                     let ok = len != u32::MAX && inside(at, len as usize);
                     if !ok || found.len() < 2 {
                         found.push(format!("id {id}: {} at {at:#x}{}", if len == u32::MAX { "none".into() } else { format!("{len} bytes") }, if ok { "" } else { " IN NO REGION" }));
@@ -729,16 +711,12 @@ impl Loaded {
         self.wave.regions.iter().zip(&self.mems).map(|(r, m)| (r.name.clone(), m.base(), m.len())).collect()
     }
 
-    /// The words the lab bound again (`relocs.zst`, and each view's home's device word), as (region, offset): where
-    /// an after-image holds the engine's address and the replay the lab's.
+    /// The words the lab bound again (`relocs.zst`), as (region, offset): where an after-image holds the engine's
+    /// address and the replay the lab's.
     pub fn relocated(&self) -> io::Result<Vec<(usize, usize)>> {
         let relocs = zstd::stream::decode_all(open_named(&self.wave.dir.join("relocs.zst"))?)?;
         let w = |q: &[u8], k: usize| u64::from_le_bytes(q[8 * k..8 * k + 8].try_into().expect("8"));
-        // And each view's home's device word beside its host word (`load_on` binds it on a device where none does).
-        Ok(relocs.chunks_exact(32).flat_map(|q| {
-            let at = (w(q, 0) as usize, w(q, 1) as usize);
-            std::iter::once(at).chain((w(q, 2) & HOST != 0).then_some((at.0, at.1 + 8)))
-        }).collect())
+        Ok(relocs.chunks_exact(32).map(|q| (w(q, 0) as usize, w(q, 1) as usize)).collect())
     }
 }
 

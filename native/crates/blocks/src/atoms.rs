@@ -62,6 +62,8 @@ pub trait AtomRead {
 /// A block's regions as addresses, resolved once from its root.
 #[derive(Clone, Copy)]
 struct Raw {
+    /// Its root (`AtomsRoot`), which a directory's entry names by reference.
+    root: *const u8,
     first: u32,
     cap: u32,
     bytes_cap: u64,
@@ -86,6 +88,7 @@ impl Raw {
     fn of(b: &Block) -> Raw {
         let r: &AtomsRoot = b.root();
         Raw {
+            root: std::ptr::from_ref(r).cast(),
             first: r.first as u32,
             cap: r.cap as u32,
             bytes_cap: r.bytes_cap,
@@ -488,6 +491,8 @@ impl AtomRead for AtomsV {
 /// in it; its atom `id`'s string ends at `ends[id - from]`, and begins where the one before ends (`0` for `from`'s).
 #[derive(Clone, Copy, Debug)]
 pub struct Run {
+    /// Its block's root (`AtomsRoot`), at the host's address: a directory names it by its reference (decision 0740).
+    pub root: *const u8,
     pub first: u32,
     pub end: u32,
     /// The block's first id, which its `ends` count from.
@@ -505,7 +510,7 @@ pub struct Run {
 
 impl Raw {
     fn run(&self, first: u32, end: u32) -> Run {
-        Run { first, end, from: self.first, ends: self.ends, strings: self.strings, cap: self.cap, bytes_cap: self.bytes_cap, table: self.table.cast(), slots: self.mask + 1 }
+        Run { root: self.root, first, end, from: self.first, ends: self.ends, strings: self.strings, cap: self.cap, bytes_cap: self.bytes_cap, table: self.table.cast(), slots: self.mask + 1 }
     }
 }
 
@@ -532,33 +537,30 @@ impl AtomsV {
 }
 
 structure! {
-    /// A directory's entry (decision 0478 step 2b): a run of atoms, `first..end`, its block's first id (`from`), and
-    /// spans to the block's `ends` and `strings` whose offsets are in the reader's address space: the host's, or the
-    /// device's (its buffers' GPU addresses).
+    /// A directory's entry (decision 0478 step 2b): a run of atoms, `first..end`, and its block's root (`AtomsRoot`)
+    /// as a reference (decision 0740: its descriptor and its offset from the block's base), the same for every
+    /// reader. A reader resolves it through its own table of bases; the root's spans to its `ends`, `hashes`, `table`
+    /// and `strings` are within its block.
     pub struct DirEntry {
         pub first: u32,
         pub end: u32,
-        pub from: u32,
-        pub pad: u32,
-        pub ends: Span<u64>,
-        pub strings: Span<u8>,
-        /// The block's table from hash to id: a slot is the hash's high half, then the id plus one (`0` empty).
-        pub table: Span<u64>,
+        pub run: u64,
     }
 }
 
 structure! {
     /// A directory of runs of atoms (decision 0478 step 2b), sorted by first id and not overlapping: the store's chain
-    /// below the process's pending atoms, then theirs. The atoms reads (`atoms_at`, `atoms_len`, in CLIF) take its
-    /// address and find an id's run by a binary search.
+    /// below the process's pending atoms, then theirs. The atoms reads (in CLIF) take its address: the directory's
+    /// (`atoms_run`, `atoms_runs`, `atoms_run_at`, `atoms_run_ids`) find a run's reference, and the run's
+    /// (`atoms_len`, `atoms_at`, `atoms_find`) read at its root, which the caller resolves.
     pub struct AtomsDirRoot {
         pub n: u64,
         pub entries: Span<DirEntry>,
     }
 }
 
-/// A directory of runs of atoms in a block of its own (decision 0478 step 2b), its spans written for one address
-/// space.
+/// A directory of runs of atoms in a block of its own (decision 0478 step 2b): references, no address, so the host
+/// and every device read the same bytes.
 pub struct AtomsDir {
     block: Block,
 }
@@ -568,41 +570,25 @@ unsafe impl Send for AtomsDir {}
 unsafe impl Sync for AtomsDir {}
 
 impl AtomsDir {
-    /// `runs` (sorted by first id, not overlapping) as a directory, for the host. Its spans' offsets are host
-    /// addresses' differences.
-    pub fn host(runs: &[Run]) -> AtomsDir {
-        AtomsDir::new(runs, &|p| p as u64, &|b| b.base_ptr() as u64)
-    }
-
-    /// `runs` (sorted by first id, not overlapping) as a directory. `at` gives a run's host address's value in the
-    /// reader's address space: the identity for the host, its block's GPU address plus the offset for the device.
-    /// `own` gives the directory's block's first byte's, once the block is made.
-    pub fn new(runs: &[Run], at: &dyn Fn(*const u8) -> u64, own: &dyn Fn(&Block) -> u64) -> AtomsDir {
+    /// `runs` (sorted by first id, not overlapping) as a directory. Panics where a run's root is in no live block (a
+    /// run is always its block's, which its caller holds).
+    pub fn new(runs: &[Run]) -> AtomsDir {
         assert!(runs.windows(2).all(|w| w[0].end <= w[1].first), "a directory's runs sorted and apart");
-        let block = Block::anon(kind::ATOMS, 4 * PAGE + std::mem::size_of_val(runs) * 2 + 256);
+        let block = Block::anon(kind::ATOMS, 4 * PAGE + std::mem::size_of_val(runs) + 256);
         let root: *mut AtomsDirRoot = block.alloc_t(1);
         let entries: *mut DirEntry = block.alloc_t(runs.len().max(1));
-        let (base, base_at) = (block.base_ptr() as u64, own(&block));
-        let here = |p: *const u8| (p as u64).wrapping_sub(base).wrapping_add(base_at);
-        // A span's offset: from the span's own address to its target's, both in the reader's space.
-        let set = |span: *const u8, off: &AtomicI64Ref, len: &AtomicU64Ref, target: u64, n: u64| {
-            off.store((target as i64).wrapping_sub(here(span) as i64), Relaxed);
-            len.store(n, Relaxed);
-        };
         // SAFETY: the pointers are into this block, which no reader has yet.
         unsafe {
             let r = &mut *root;
             r.n = runs.len() as u64;
-            set(std::ptr::from_ref(&r.entries).cast(), &r.entries.off, &r.entries.len, here(entries.cast()), runs.len() as u64);
+            let span: *const u8 = std::ptr::from_ref(&r.entries).cast();
+            r.entries.off.store((entries as i64).wrapping_sub(span as i64), Relaxed);
+            r.entries.len.store(runs.len() as u64, Relaxed);
             for (k, run) in runs.iter().enumerate() {
                 let e = &mut *entries.add(k);
                 e.first = run.first;
                 e.end = run.end;
-                e.from = run.from;
-                e.pad = 0;
-                set(std::ptr::from_ref(&e.ends).cast(), &e.ends.off, &e.ends.len, at(run.ends.cast()), u64::from(run.cap));
-                set(std::ptr::from_ref(&e.strings).cast(), &e.strings.off, &e.strings.len, at(run.strings), run.bytes_cap);
-                set(std::ptr::from_ref(&e.table).cast(), &e.table.off, &e.table.len, at(run.table.cast()), run.slots);
+                e.run = crate::descriptor::of_address(run.root as usize).expect("a run's root in its block, which has a descriptor (decision 0740)");
             }
         }
         block.set_root(root);
@@ -625,16 +611,38 @@ impl AtomsDir {
     }
 }
 
-type AtomicI64Ref = std::sync::atomic::AtomicI64;
-type AtomicU64Ref = std::sync::atomic::AtomicU64;
-
-/// The string of `id` in the directory at `dir` (host addresses), as the CLIF's `atoms_len` and `atoms_at` read it
-/// (the kernels' and the JIT's): the last run whose first id is at most `id`, if `id` is below its end; its string
-/// ends at `ends[id - from]` and begins where the one before ends (`0` for the run's first). Id 0 is the empty
-/// string; `None` for an id none of its runs holds.
+/// Entry `e`'s run's root, resolved through the host's table of bases.
 ///
 /// # Safety
-/// `dir` is a directory made for the host (`AtomsDir::new` with host addresses), whose blocks are mapped.
+/// `e` is a live directory's entry, whose run's block lives.
+unsafe fn run_root<'a>(e: &DirEntry) -> &'a AtomsRoot {
+    let (d, off) = crate::descriptor::split(e.run);
+    // SAFETY: the caller's: the run's block lives, so its descriptor's word is its base.
+    unsafe { &*((crate::descriptor::host_base(d) + u64::from(off)) as *const AtomsRoot) }
+}
+
+/// Atom `id`'s string in run root `r` (one of its ids).
+///
+/// # Safety
+/// `id` is one of the run's, below what its block holds.
+unsafe fn str_of<'a>(r: &AtomsRoot, id: u32) -> &'a [u8] {
+    let i = (id - r.first as u32) as usize;
+    // SAFETY: the caller's: atom `i` is written.
+    unsafe {
+        let ends = r.ends.as_ptr();
+        let end = *ends.add(i) as usize;
+        let start = if i == 0 { 0 } else { *ends.add(i - 1) as usize };
+        std::slice::from_raw_parts(r.strings.as_ptr().add(start), end - start)
+    }
+}
+
+/// The string of `id` in the directory at `dir`, its runs resolved through the host's table, as the CLIF's atoms
+/// reads read it (the kernels' and the JIT's): the last run whose first id is at most `id`, if `id` is below its end
+/// (`atoms_run`); its string ends at `ends[id - from]` and begins where the one before ends (`0` for the run's first:
+/// `atoms_len`, `atoms_at`). Id 0 is the empty string; `None` for an id none of its runs holds.
+///
+/// # Safety
+/// `dir` is a live directory (`AtomsDir::new`), whose runs' blocks are mapped.
 pub unsafe fn str_in<'a>(dir: *const u8, id: u32) -> Option<&'a [u8]> {
     if id == 0 {
         return Some(&[]);
@@ -648,15 +656,12 @@ pub unsafe fn str_in<'a>(dir: *const u8, id: u32) -> Option<&'a [u8]> {
         if id >= e.end {
             return None;
         }
-        let i = (id - e.from) as usize;
-        let ends = e.ends.as_ptr();
-        let end = *ends.add(i) as usize;
-        let start = if i == 0 { 0 } else { *ends.add(i - 1) as usize };
-        Some(std::slice::from_raw_parts(e.strings.as_ptr().add(start), end - start))
+        Some(str_of(run_root(e), id))
     }
 }
 
-/// The id of string `s`, whose hash (the store's, `hash_str`) is `h`, in the directory at `dir` (host addresses), as
+/// The id of string `s`, whose hash (the store's, `hash_str`) is `h`, in the directory at `dir` (its runs resolved
+/// through the host's table), as
 /// the CLIF's `atoms_find` finds it with its caller's compare (the kernels'): each run's table probed from `h`, a slot
 /// of `h`'s high half naming an atom of the run's own ids (`first..end`: one its block holds below them is another
 /// run's) whose string is `s`. Id 0 is the empty string; `None` where no run holds `s`.
@@ -673,26 +678,19 @@ pub unsafe fn find_in(dir: *const u8, s: &[u8], h: u64) -> Option<u32> {
         let entries = std::slice::from_raw_parts(root.entries.as_ptr(), root.n as usize);
         let tag = h & 0xFFFF_FFFF_0000_0000;
         for e in entries {
-            let (table, slots) = (e.table.as_ptr(), e.table.len.load(Relaxed));
-            if slots == 0 {
-                continue;
-            }
-            let mut i = h & (slots - 1);
+            let r = run_root(e);
+            let (table, slots) = (r.table.as_ptr(), r.mask + 1);
+            let mut i = h & r.mask;
             for _ in 0..slots {
-                let v = *table.add(i as usize);
+                let v = (*table.add(i as usize)).load(Acquire);
                 if v == 0 {
                     break;
                 }
                 let id = (v as u32).wrapping_sub(1);
-                if v & 0xFFFF_FFFF_0000_0000 == tag && id >= e.first && id < e.end {
-                    let k = (id - e.from) as usize;
-                    let ends = e.ends.as_ptr();
-                    let (start, end) = (if k == 0 { 0 } else { *ends.add(k - 1) as usize }, *ends.add(k) as usize);
-                    if std::slice::from_raw_parts(e.strings.as_ptr().add(start), end - start) == s {
-                        return Some(id);
-                    }
+                if v & 0xFFFF_FFFF_0000_0000 == tag && id >= e.first && id < e.end && str_of(r, id) == s {
+                    return Some(id);
                 }
-                i = (i + 1) & (slots - 1);
+                i = (i + 1) & r.mask;
             }
         }
         None
@@ -719,7 +717,7 @@ mod tests {
         }
         // The second block's first three atoms stored since: its run begins at 12, the store's run covers them.
         let runs = [a.run_from(1), b.run_from(12)];
-        let dir = AtomsDir::host(&runs);
+        let dir = AtomsDir::new(&runs);
         for id in 1..=20u32 {
             // SAFETY: a host directory over blocks that live here.
             let got = unsafe { str_in(dir.root(), id) };

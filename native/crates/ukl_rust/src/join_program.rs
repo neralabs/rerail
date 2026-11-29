@@ -195,10 +195,12 @@ impl<T> Ref<T> {
         self.p()
     }
 }
+/// A placed relation's directory (`places::PlacedDir`): the view's directory and the spans' block as references
+/// (decision 0740), the spans' relation's offset there, the view's rows.
 #[repr(C)]
 struct PlacedDir {
-    dir: *const ViewDir,
-    tail: *const u8,
+    dir: Ref<ViewDir>,
+    tail: Ref<u8>,
     at: u64,
     rows: u32,
     pad: u32,
@@ -550,18 +552,16 @@ fn bloom_hash(key: u64) -> u64 {
 unsafe fn bloom_may(t: *const u8, a0: u64, h: u64) -> u32 {
     u32::from(ln::one::bloom_may(at_(t, a0), h))
 }
+/// Atom `v`'s string's length in atoms directory `d`, its run resolved through the running program's table (decision
+/// 0740); `NONE` for an id no run holds (0 for id 0): the kernels' `atom_str`.
 #[inline(always)]
-unsafe fn atoms_len(t: *const u8, a0: u64, v: u32) -> u32 {
-    reads::atoms_len(at_(t, a0), v)
+unsafe fn atoms_len(d: *const u8, v: u32) -> u32 {
+    reads::atoms_len(BASES.with(|b| b.get()), d, v)
 }
+/// Its first byte's address (`d`'s own for an id no run holds).
 #[inline(always)]
-unsafe fn atoms_at(t: *const u8, a0: u64, v: u32) -> u64 {
-    reads::atoms_str(at_(t, a0), v) as u64
-}
-/// The `k`th atom whose slot has hash `h`'s high half and whose string is `len` bytes (decision 0666), else NONE.
-#[inline(always)]
-unsafe fn atoms_find(t: *const u8, a0: u64, h: u64, len: u32, k: u32) -> u32 {
-    reads::atoms_find(at_(t, a0), h, len, k)
+unsafe fn atoms_at(d: *const u8, v: u32) -> *const u8 {
+    reads::atoms_str(BASES.with(|b| b.get()), d, v)
 }
 #[inline(always)]
 unsafe fn verdict_get(t: *const u8, a0: u64, test: u32, v: u32) -> u32 {
@@ -667,10 +667,11 @@ unsafe fn vrow(kind: u32, d: *const ViewDir, r: u32, f: &Found<'_>) -> Row {
     }
     let p = d as *const PlacedDir;
     if r < (*p).rows {
-        return vrow_dir(kind & !VIEW_PLACED, (*p).dir, r, f);
+        return vrow_dir(kind & !VIEW_PLACED, (*p).dir.c(), r, f);
     }
     // The tail, one relation in its own block: no far base.
-    Row::Rel((*p).tail, (*p).at, r - (*p).rows, (*p).tail)
+    let tail = (*p).tail.c();
+    Row::Rel(tail, (*p).at, r - (*p).rows, tail)
 }
 
 // ---- A stage's values (decision 0095). ----
@@ -1796,12 +1797,12 @@ fn arena_value(off: u32, len: u32) -> i64 {
 
 /// Symbol `v`'s bytes through the atoms directory `d`; a value no atom of it is reads as empty, `unheld` set.
 unsafe fn sym_text(d: *const u8, v: i64, unheld: &mut bool) -> (*const u8, u32) {
-    let n = if (0..=u32::MAX as i64).contains(&v) { atoms_len(d, 0, v as u32) } else { NONE };
+    let n = if (0..=u32::MAX as i64).contains(&v) { atoms_len(d, v as u32) } else { NONE };
     if n == NONE {
         *unheld = true;
         return (d, 0);
     }
-    (atoms_at(d, 0, v as u32) as *const u8, n)
+    (atoms_at(d, v as u32), n)
 }
 
 /// Node `v`'s preorder key (`@rr_node_order`, `ARITH_NODE_ORDER`): its document by key in the stage's node view `d`
@@ -2116,14 +2117,19 @@ unsafe fn atom_of_text(a: *const u32, off: u32, len: u32, d: *const u8) -> i64 {
     }
     let mine = (a as *const u8).add(16 + off as usize);
     let h = store_hash(mine, len);
-    for k in 0.. {
-        let id = atoms_find(d, 0, h, len, k);
-        if id == NONE {
-            return -1;
-        }
-        let theirs = atoms_at(d, 0, id) as *const u8;
-        if core::slice::from_raw_parts(theirs, len as usize) == core::slice::from_raw_parts(mine, len as usize) {
-            return id as i64;
+    let b = BASES.with(|b| b.get());
+    // Each run's candidates in turn (its reference resolved through the program's table, decision 0740).
+    for r in 0..reads::atoms_runs(d) {
+        let (run, ids) = (reads::resolve(b, reads::atoms_run_at(d, r)), reads::atoms_run_ids(d, r));
+        for k in 0.. {
+            let id = reads::atoms_find(run, h, len, k, ids);
+            if id == NONE {
+                break;
+            }
+            let theirs = reads::atoms_at_in(run, id);
+            if core::slice::from_raw_parts(theirs, len as usize) == core::slice::from_raw_parts(mine, len as usize) {
+                return id as i64;
+            }
         }
     }
     -1
@@ -4175,11 +4181,11 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                     got = verdict_get(vc, 0, test, v as u32);
                     if got == 0 {
                         let id = v as u32;
-                        let len = atoms_len(d, 0, id);
+                        let len = atoms_len(d, id);
                         got = if len == NONE {
                             3
                         } else {
-                            let x = Txt::raw(atoms_at(d, 0, id) as *const u8, len);
+                            let x = Txt::raw(atoms_at(d, id), len);
                             let verdict = if dfa.as_ref().is_some_and(|a| a.verdict(&x)) { 2 } else { 1 };
                             verdict_put(vc, 0, test, id, verdict);
                             verdict

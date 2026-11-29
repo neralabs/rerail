@@ -866,7 +866,7 @@ impl Layered {
                 match held.as_ref() {
                     Some((n, over)) if *n == rows => Arc::clone(over),
                     _ => {
-                        let over = Arc::new(p.over(v.dir, rows - p.spans_len())?);
+                        let over = Arc::new(p.over(v.dir_ref()?, rows - p.spans_len())?);
                         *held = Some((rows, Arc::clone(&over)));
                         over
                     }

@@ -255,18 +255,9 @@ fn write_run(cfg: &Config) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// A relocation's target bit (`relocs.zst`'s third word): the word holds the target's host address (a view's home's
-/// `host`), not the device's.
-const HOST: u64 = 1 << 63;
-
-/// A relocation's relative bit: the word holds the target's address less its own (an atoms directory's span into
-/// a run's block, `rerail_blocks::atoms::DirEntry`), in the reader's address space.
-const RELATIVE: u64 = 1 << 62;
-
-/// An atoms directory's entry's bytes, and its spans' offsets in it with their targets' element sizes: `ends`,
-/// `strings`, `table` (`rerail_blocks::atoms::DirEntry`, each span an `off: i64` then a `len: u64`).
-const DIR_ENTRY: usize = 64;
-const DIR_SPANS: [(usize, usize); 3] = [(16, 8), (32, 1), (48, 8)];
+/// An atoms directory's entry's bytes, and its run's reference's offset in it (`rerail_blocks::atoms::DirEntry`).
+const DIR_ENTRY: usize = std::mem::size_of::<rerail_blocks::atoms::DirEntry>();
+const DIR_RUN: usize = std::mem::offset_of!(rerail_blocks::atoms::DirEntry, run);
 
 /// The block or lease `p` holds (its device address `dev`) as region `r<n>`: a lease's written pages as its own runs,
 /// a block mapped from a file by its path, any other block's used bytes as a block file (counted in `written`).
@@ -369,8 +360,8 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     // The views' directories its words reach (each self-describing: its own offset in its block, its homes there),
     // and their homes: each tape's, lines' and source's memory, the 16z cache's (which the reads write), each placed
     // where it lies; the binary's codes' directory, named (`codes`), which a replay binds to its own.
-    let mut homes: Vec<(usize, usize, bool)> = Vec::new();
-    // An atoms directory's spans whose targets no region holds, or past it.
+    let mut homes: Vec<(usize, usize)> = Vec::new();
+    // An atoms directory's runs whose blocks no region holds.
     let mut unresolved_atoms = 0u64;
     let mut codes: Vec<(usize, usize)> = Vec::new();
     let mut dirs = std::collections::HashSet::new();
@@ -412,15 +403,14 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
                 let r = place(cfg, &p, p.start, cache, regions.len(), &mut written)?;
                 regions.push(r);
             }
-            if !homes.iter().any(|&(i, o, _)| (i, o) == (bases, 8 * d)) && !refs.contains(&(bases, 8 * d)) {
-                homes.push((bases, 8 * d, false));
+            if !homes.contains(&(bases, 8 * d)) && !refs.contains(&(bases, 8 * d)) {
+                homes.push((bases, 8 * d));
             }
         }
     }
     // The atoms directories its words reach (each found by its structure: a root in an atoms block whose entries'
-    // span is in its own block, as many as its count, their runs in order): each entry's spans into its run's block
-    // bound again as relative words; the spans within the directory's block move with it.
-    let mut relative: Vec<(usize, usize, usize, usize)> = Vec::new();
+    // span is in its own block, as many as its count, their runs in order): each entry's run is a reference (decision
+    // 0740), its block's descriptor's word of the table of bases bound again, as a view's home's.
     let mut roots = std::collections::HashSet::new();
     // Each directory found: its region, its root's offset, its runs.
     let mut atoms_dirs: Vec<(usize, usize, u64)> = Vec::new();
@@ -442,27 +432,26 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
             continue;
         }
         atoms_dirs.push((i, ro, n as u64));
+        let Some(bases) = regions.iter().position(|r| r.role == "bases") else { continue };
         for k in 0..n {
-            for (at, size) in DIR_SPANS {
-                let so = eo + k * DIR_ENTRY + at;
-                let (off, len) = (word(&regions[i], so) as i64, word(&regions[i], so + 8));
-                let target = (regions[i].dev as i64 + so as i64).wrapping_add(off) as usize;
-                let t = match at_dev(&regions, target) {
-                    Some(t) => Some(t),
-                    None if identity => match rerail_blocks::ledger::placed_at(target) {
-                        Some(p) => {
-                            let r = place(cfg, &p, p.start, false, regions.len(), &mut written)?;
-                            regions.push(r);
-                            Some(regions.len() - 1)
-                        }
-                        None => None,
-                    },
-                    None => None,
-                };
-                match t.filter(|&t| target - regions[t].dev + len * size <= regions[t].len) {
-                    Some(t) => relative.push((i, so, t, target - regions[t].dev)),
+            let r = word(&regions[i], eo + k * DIR_ENTRY + DIR_RUN) as u64;
+            let d = (r >> 32) as usize;
+            if r == 0 || 8 * d + 8 > regions[bases].len {
+                unresolved_atoms += 1;
+                continue;
+            }
+            let base = word(&regions[bases], 8 * d);
+            if !regions.iter().any(|r| r.dev <= base && base < r.dev + r.len) {
+                match rerail_blocks::ledger::placed_at(base).filter(|_| identity) {
+                    Some(p) => {
+                        let r = place(cfg, &p, p.start, false, regions.len(), &mut written)?;
+                        regions.push(r);
+                    }
                     None => unresolved_atoms += 1,
                 }
+            }
+            if !homes.contains(&(bases, 8 * d)) && !refs.contains(&(bases, 8 * d)) {
+                homes.push((bases, 8 * d));
             }
         }
     }
@@ -475,25 +464,16 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     let mut relocs: Vec<u8> = Vec::new();
     // Address words no region holds: memory no ledger knew (a replay that reads one fails there).
     let mut unresolved = unresolved_atoms;
-    for &(i, o, t, off) in &relative {
-        for v in [i as u64, o as u64, t as u64 | RELATIVE, off as u64] {
-            // copy: not block data (a capture's relocation list, for the lab alone)
-            relocs.extend_from_slice(&v.to_le_bytes());
-        }
-    }
     let mut unresolved_in: Vec<(usize, u64, Vec<(usize, usize)>)> = Vec::new();
-    for &(i, o, host) in refs.iter().map(|&(i, o)| (i, o, false)).chain(homes.iter().copied()).collect::<Vec<_>>().iter() {
+    for &(i, o) in refs.iter().chain(homes.iter()).copied().collect::<Vec<_>>().iter() {
         let a = word(&regions[i], o);
         // A word of the program's a launch never reads (a descriptor's address of a buffer it has none of: 0).
         if a < 1 << 32 {
             continue;
         }
-        // A home's host word points at its host address (its region's `base`), every other word at the device's.
-        let found = if host { regions.iter().position(|t| t.base <= a && a < t.base + t.len) } else { at_dev(&regions, a) };
-        match found {
+        match at_dev(&regions, a) {
             Some(t) => {
-                let (t64, off) = if host { (t as u64 | HOST, (a - regions[t].base) as u64) } else { (t as u64, (a - regions[t].dev) as u64) };
-                for v in [i as u64, o as u64, t64, off] {
+                for v in [i as u64, o as u64, t as u64, (a - regions[t].dev) as u64] {
                     // copy: not block data (a capture's relocation list, for the lab alone)
                     relocs.extend_from_slice(&v.to_le_bytes());
                 }

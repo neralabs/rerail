@@ -207,7 +207,7 @@ where
     let (mut kind, mut d, mut lim) = (p.kind as u32, pdir, t1);
     if kind & VIEW_PLACED != 0 {
         let pd = d as *const PlacedDir;
-        (kind, d, lim) = (kind & !VIEW_PLACED, (*pd).dir, t1.min((*pd).rows));
+        (kind, d, lim) = (kind & !VIEW_PLACED, (*pd).dir.c(), t1.min((*pd).rows));
     }
     let (k, nk) = (kind - 1, (p.ncols & !IX_LIVE).min(8) as usize);
     let rows = view_rows(d);
