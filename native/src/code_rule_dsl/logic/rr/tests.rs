@@ -704,6 +704,7 @@ fn a_suppress_line_naming_a_bad_rule_or_a_linter_its_language_lacks_is_refused()
     assert!(foreign.to_string().contains(".violation V: suppress eslint: eslint: eslint-disable comments are ESLint's; a python policy has none"), "{foreign}");
     parse(&program("python", "suppress ruff \"T201\"")).expect("a Ruff code, in a Python policy");
     parse(&program("typescript", "suppress eslint \"x\"")).expect("an ESLint rule, in a TypeScript policy");
+    parse(&program("vue", "suppress eslint \"x\"")).expect("an ESLint rule, in a Vue policy: its scripts carry eslint-disable comments");
 }
 
 /// Soufflé's built-ins run: `cat` of any arity, `max` and `min` of two, `to_number`, `%`, floats (`to_float`,
