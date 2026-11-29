@@ -88,15 +88,15 @@ describe("a browser without the dashboard's access capability", () => {
     expect(console.warn).not.toHaveBeenCalled();
   });
 
-  it("takes a refused Merge Assist read as a refused browser, not as Merge Assist failing", async () => {
+  it("shows the access page when health is refused without requesting Merge Assist", async () => {
     admitted = true;
-    refused = new Set(["/api/merge-assist"]);
+    refused = new Set(["/healthz"]);
     data.repository = REPOSITORY;
     ui.view = "merge";
 
     await refresh();
 
-    expect(requested).toContain("/api/merge-assist");
+    expect(requested).not.toContain("/api/merge-assist");
     expect(data.accessRequired).toBe(true);
     expect(data.mergeAssistError).toBeNull();
     expect(pageKey()).toBe("access");
