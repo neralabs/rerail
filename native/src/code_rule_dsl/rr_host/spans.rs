@@ -7,14 +7,62 @@
 //! run itself. Where that cannot name the place exactly (a `@place`, a comment or match span, a guest's node, a file
 //! whose tree has errors and whose positions a run may have withheld), the span is the finding's line's text; a
 //! node whose start is not on the finding's line is not taken either.
+//!
+//! The suppressions stage reads a file this way too, during the run (`suppressions`). While a `Shared` lives, it keeps
+//! the spans of the findings in each file it reads (`FileSpans::share`), and the findings take theirs from there
+//! (`shared`): a file is parsed once for both.
 
 use crate::code_rule_dsl::facts::core::{self, Built, Facts, Source};
 use crate::code_rule_dsl::facts::vtab::syntax::core_rr::Lines;
 use crate::code_rule_dsl::facts::vtab::syntax::{Dialect, Projected, Shape};
 use crate::code_rule_dsl::lines::Span;
 use crate::code_rule_dsl::tape::TapeDoc;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+
+/// The spans of findings a request's run read, by file (its path), then the dialect it was read as (`None`: as text),
+/// the finding's `at` (a node of the file's, as `span` takes it) and its line.
+type Known = HashMap<String, HashMap<(Option<&'static str>, Option<i64>, i64), Option<Span>>>;
+
+thread_local! {
+    static SHARED: RefCell<Option<Known>> = const { RefCell::new(None) };
+}
+
+/// While it lives, the spans of the findings in each file the suppressions stage reads are kept, and the findings take
+/// theirs from them: one request's run and its findings (`run::run`). Its spans go with it. Entered within another,
+/// the outer one keeps them.
+pub struct Shared {
+    outer: bool,
+}
+
+impl Shared {
+    pub fn enter() -> Shared {
+        SHARED.with(|shared| {
+            let mut shared = shared.borrow_mut();
+            let outer = shared.is_none();
+            if outer {
+                *shared = Some(Known::new());
+            }
+            Shared { outer }
+        })
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        if self.outer {
+            SHARED.with(|shared| *shared.borrow_mut() = None);
+        }
+    }
+}
+
+/// The span `FileSpans::share` kept of the finding at `node` and `line` of the file at `path`, read as `label`; `None`
+/// where none was kept (no `Shared`, or a file or finding the suppressions stage did not read).
+pub fn shared(path: &str, label: Option<&'static str>, node: Option<i64>, line: i64) -> Option<Option<Span>> {
+    SHARED.with(|shared| shared.borrow().as_ref()?.get(path)?.get(&(label, node, line)).copied())
+}
 
 /// A file's tree as a run projects it, with its lines as the run counts them (the projection's own).
 pub struct FileSpans {
@@ -63,6 +111,19 @@ impl FileSpans {
     /// position `node` (`doc << 32 | low`), or no node of the file.
     pub fn span(&self, node: Option<i64>, line: i64) -> Option<Span> {
         node.and_then(|value| self.at((value & 0xffff_ffff) as u32, line)).or_else(|| self.line(line))
+    }
+
+    /// Keeps the span of each finding at `places` (its `at` and line, as `span` takes them) of this file, the one at
+    /// `path` read as `label`, for the findings to take (`shared`) while a `Shared` lives; nothing without one.
+    pub fn share(&self, path: &str, label: Option<&'static str>, places: &[(Option<i64>, i64)]) {
+        SHARED.with(|shared| {
+            let mut shared = shared.borrow_mut();
+            let Some(known) = shared.as_mut() else { return };
+            let file = known.entry(path.to_owned()).or_default();
+            for &(node, line) in places {
+                file.entry((label, node, line)).or_insert_with(|| self.span(node, line));
+            }
+        });
     }
 
     /// The span of the file's node or position `node` (`doc << 32 | low`), wherever it starts; `None` where the

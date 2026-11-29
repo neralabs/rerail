@@ -1,7 +1,7 @@
 //! A run's findings as `runRr` hands them: each of `run_policies`' diagnostics, with its span (`spans`) and its
 //! parameters as texts.
 
-use super::spans::FileSpans;
+use super::spans::{FileSpans, shared};
 use crate::code_rule_dsl::language::{CodeRuleLanguage, label, label_named, label_of_path};
 use crate::code_rule_dsl::logic::plan::output::{self, Node, Outputs};
 use crate::code_rule_dsl::logic::rr;
@@ -32,15 +32,22 @@ impl Located<'_> {
         })
     }
 
-    /// The finding's span; `null` for a finding in no file (a tool call's), or in a file that no longer reads.
+    /// The finding's span; `null` for a finding in no file (a tool call's), or in a file that no longer reads. The
+    /// suppressions stage's, where it read the file (`spans::shared`): the file is not parsed again.
     fn span(&mut self, d: &Value) -> Value {
         let Some(path) = d["path"].as_str().filter(|path| !path.is_empty()) else { return Value::Null };
         let language = d["policy"].as_str().and_then(|policy| self.languages.get(policy)).cloned().flatten();
         let label = parsed_as(language.as_deref(), path);
         let node = d["at"].as_i64().filter(|&at| self.nodes.contains(&(path.to_owned(), at)));
-        let root = self.root;
-        let file = self.files.entry((path.to_owned(), label)).or_insert_with(|| FileSpans::read(root, path, label));
-        let span = file.as_ref().and_then(|file| file.span(node, d["line"].as_i64().unwrap_or(0)));
+        let line = d["line"].as_i64().unwrap_or(0);
+        let span = match shared(path, label, node, line) {
+            Some(span) => span,
+            None => {
+                let root = self.root;
+                let file = self.files.entry((path.to_owned(), label)).or_insert_with(|| FileSpans::read(root, path, label));
+                file.as_ref().and_then(|file| file.span(node, line))
+            }
+        };
         span.map_or(Value::Null, |span| json!(span))
     }
 }

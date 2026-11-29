@@ -26,6 +26,8 @@ pub fn run(request: &str) -> Result<String, String> {
     // The runner's child process ends with its run, as a command of the CLI does (decision 0272): its run's end serves
     // the join searches it leaves waiting.
     crate::code_rule_dsl::logic::plan::joins::drain_at_end(true);
+    // The spans the run's suppressions stage reads are the findings' too: a file is parsed once for both.
+    let _shared = super::spans::Shared::enter();
     let ran = run_each(&request);
     // The cost samples the run made are written, as the CLI's commands write theirs (decision 0100 §14).
     crate::code_rule_dsl::logic::costs::flush();
