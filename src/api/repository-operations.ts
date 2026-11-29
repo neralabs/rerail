@@ -602,7 +602,7 @@ export const repositoryOperations: readonly Operation[] = [
           folder: target.folder,
           // As the runtime reads it: the row at its path decides, even one another repository recorded there.
           state: stateOf(effectiveStatus(stores.database(), target.checkout)),
-          idRefused: target.checkout.idRefused === undefined ? null : idRefusedNotice(target.checkout.idRefused),
+          ...(target.checkout.idRefused === undefined ? {} : { idRefused: idRefusedNotice(target.checkout.idRefused) }),
         },
       };
     },

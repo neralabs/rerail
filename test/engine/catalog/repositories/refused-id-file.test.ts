@@ -190,18 +190,25 @@ describe("a clone id file Rerail refuses", () => {
     }
   });
 
-  it("gives the dashboard the checkout recorded at the path, its rules, and why its id file is refused", async () => {
+  it("gives the dashboard the checkout recorded at the path, its rules, and why its id file is refused, and no reason while it reads", async () => {
     const clone = await startedClone();
-    writeFileSync(clone.identityPath, "");
     const stores = new DatabaseApiStores(clone.databasePath, {
       health: () => ({ pid: process.pid, database: { path: clone.databasePath, exists: true }, native: { ok: true } }),
       origin: () => "http://127.0.0.1:4737",
     });
     cleanups.push(async () => stores.close());
     const app = createRerailApi(stores, operations, { version: "0.0.0-test" });
-    const page = await app.request(`/api/repository?${new URLSearchParams({ checkout: clone.clone })}`);
+    const read = async (): Promise<{ status: number; body: unknown }> => {
+      const response = await app.request(`/api/repository?${new URLSearchParams({ checkout: clone.clone })}`);
+      return { status: response.status, body: await response.json() };
+    };
+    const reading = await read();
+    expect(reading.status).toBe(200);
+    expect((reading.body as { checkout: object }).checkout).not.toHaveProperty("idRefused");
+    writeFileSync(clone.identityPath, "");
+    const page = await read();
     expect(page.status).toBe(200);
-    expect(await page.json()).toMatchObject({
+    expect(page.body).toMatchObject({
       repository: { repositoryKey: clone.repositoryKey },
       checkout: { checkoutPath: clone.clone, idRefused: idRefusedNotice(`malformed Rerail repository identity at ${clone.identityPath}`) },
     });
