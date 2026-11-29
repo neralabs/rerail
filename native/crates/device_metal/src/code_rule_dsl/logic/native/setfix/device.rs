@@ -2189,28 +2189,8 @@ impl<'p> Run<'p> {
                     batch.map(s.desc, t, i, &self.totals).map_err(|e| format!("{e:?}"))?;
                 }
                 Kind::Filter | Kind::Atom { .. } | Kind::Own { .. } | Kind::Verdict { .. } | Kind::Names | Kind::RowText { .. } | Kind::Witness { .. } => {
-                    match (&s.kind, &self.rels[k]) {
-                        (Kind::Atom { rel, cols }, None) => {
-                            let (dev, ix, place, consts) = resident(rel, &right_cols(&s.desc), cols, s.desc.mode, batch, rep)?;
-                            self.screens[k] = screen_of(rel, &s.desc)?;
-                            self.rels[k] = Some((dev, ix));
-                            self.places[k] = Some(place);
-                            self.consts[k] = consts;
-                        }
-                        (Kind::Witness { .. }, None) => self.witness_resident(k, batch, rep)?,
-                        (Kind::Own { rel, delta, cols }, None) => {
-                            self.rels[k] = Some(own.get(*rel, *delta, cols, batch, rep)?.ok_or("an own relation with no rows")?);
-                        }
-                        (Kind::RowText { nodes: Some(nodes), .. }, None) => {
-                            // A node's text is read through its batch's `node` view in place (decision 0287 §2): the
-                            // stage's probed relation, which binds the directory and makes its slabs, the sources'
-                            // among them, resident. Where the device does not read every source, the host does.
-                            let (n, view) = nodes.node_view().ok_or("a node's text where the device does not read its batch's sources")?;
-                            let dev = mj::DevRel::view(5, n, view).map_err(|e| format!("{e:?}: the node view a node's text is read through"))?;
-                            rep.in_place += 1;
-                            self.rels[k] = Some((Rc::new(dev), None));
-                        }
-                        _ => {}
+                    if let Err(why) = self.bind_stage(k, batch, rep, Some(own))? {
+                        return Err(why.into());
                     }
                     let right = self.rels[k].as_ref().map(|(r, ix)| (&**r, ix.as_deref()));
                     let cap_in = self.caps[i];
@@ -2376,6 +2356,45 @@ impl<'p> Run<'p> {
         Ok((head, recs))
     }
 
+    /// Stage `k`'s relations made resident, once, as its stage reads them: an atom's where it lies (or a view read in
+    /// place, `resident`), a witness's (`witness_resident`), a round's own relation's delta (`Own::get`, `own` a
+    /// round's), a node's text's node view (decision 0287 §2). Its class job's records are bound from them, as its
+    /// stage's are (`records`). Why it cannot be: no rows of its own relation, or a node view the device does not read.
+    fn bind_stage(&mut self, k: usize, batch: &mut mj::Batch, rep: &mut Report, own: Option<&mut Own>) -> Result<Result<(), &'static str>, String> {
+        let plan = Rc::clone(&self.plan);
+        let s = &plan.stages[k];
+        match (&s.kind, &self.rels[k]) {
+            (Kind::Atom { rel, cols }, None) => {
+                let (dev, ix, place, consts) = resident(rel, &right_cols(&s.desc), cols, s.desc.mode, batch, rep)?;
+                self.screens[k] = screen_of(rel, &s.desc)?;
+                self.rels[k] = Some((dev, ix));
+                self.places[k] = Some(place);
+                self.consts[k] = consts;
+            }
+            (Kind::Witness { .. }, None) => self.witness_resident(k, batch, rep)?,
+            (Kind::Own { rel, delta, cols }, None) => {
+                let Some(d) = (match own {
+                    Some(own) => own.get(*rel, *delta, cols, batch, rep)?,
+                    None => None,
+                }) else {
+                    return Ok(Err("an own relation with no rows"));
+                };
+                self.rels[k] = Some(d);
+            }
+            (Kind::RowText { nodes: Some(nodes), .. }, None) => {
+                // A node's text is read through its batch's `node` view in place (decision 0287 §2): the stage's probed
+                // relation, which binds the directory and makes its slabs, the sources' among them, resident. Where
+                // the device does not read every source, the host does.
+                let Some((n, view)) = nodes.node_view() else { return Ok(Err("a node's text where the device does not read its batch's sources")) };
+                let dev = mj::DevRel::view(5, n, view).map_err(|e| format!("{e:?}: the node view a node's text is read through"))?;
+                rep.in_place += 1;
+                self.rels[k] = Some((Rc::new(dev), None));
+            }
+            _ => {}
+        }
+        Ok(Ok(()))
+    }
+
     /// Witness stage `k`'s relations made resident (`resident`): its first atom's, with the columns its stage reads and
     /// those its probes key on, and each probe's, its keys of the first atom's columns at their places there.
     fn witness_resident(&mut self, k: usize, batch: &mut mj::Batch, rep: &mut Report) -> Result<(), String> {
@@ -2406,10 +2425,11 @@ impl<'p> Run<'p> {
         Ok(())
     }
 
-    /// Whether its shape's class runs it (`class`): on the CPU device, its stages each a part of a built class
-    /// (`class::fits`): its head's made texts a class's (`NodeText`'s, read from it, `Run::made`). Its stages'
-    /// relations are made resident first, as its stages would make them (their indexes built in `batch`): a run no
-    /// class fits is then encoded as before.
+    /// Whether its shape's class runs it, as its class job in its program (`class_job`): on the CPU device, its stages
+    /// each a part of a built class (`class::fits`). Its stages' relations are made resident first, as its stages make
+    /// them (`bind_stage`, their indexes built in `batch`), and its records bound from them: a run no class fits is then
+    /// encoded by its stages, as bound. Checked (`RERAIL_JOIN_CLASSES=check`), its stages run it and its class runs
+    /// beside them (`check_classes`).
     ///
     /// `own`: a round's (a program of rounds', `round_runs`): the run's first stage its own relation's delta, scanned,
     /// and no other of its own; its class then runs inside the program, as its item (`class_item`), its rows its last
@@ -2430,11 +2450,13 @@ impl<'p> Run<'p> {
             return Ok(false);
         }
         for k in 0..self.plan.stages.len() {
+            // Its relations made resident as its stage's are (`bind_stage`): its own relation's delta as the round
+            // binds it (`Own::delta`: its rows the round's when it runs).
+            if self.bind_stage(k, batch, rep, own.as_deref_mut())?.is_err() {
+                return Ok(false);
+            }
             let s = &self.plan.stages[k];
-            // Its own relation's delta, as the round binds it (`Own::delta`: its rows the round's when it runs).
-            if let (Kind::Own { rel, delta, cols }, None, Some(own)) = (&s.kind, &self.rels[k], own.as_deref_mut()) {
-                let Some(d) = own.get(*rel, *delta, cols, batch, rep)? else { return Ok(false) };
-                self.rels[k] = Some(d);
+            if matches!(s.kind, Kind::Own { .. }) {
                 continue;
             }
             // A row text's automaton, where the automata block holds it, with `row_automaton`'s numbers: a test's
@@ -2451,17 +2473,8 @@ impl<'p> Run<'p> {
                 _ => None,
             };
             self.autos[k] = auto;
-            if let (Kind::Atom { rel, cols }, None) = (&s.kind, &self.rels[k]) {
-                // Its relation as its stage would make it resident: where it lies, or a view read in place.
-                let (dev, ix, place, consts) = resident(rel, &right_cols(&s.desc), cols, s.desc.mode, batch, rep)?;
-                self.screens[k] = screen_of(rel, &s.desc)?;
-                self.rels[k] = Some((dev, ix));
-                self.places[k] = Some(place);
-                self.consts[k] = consts;
-            }
             // A witness: its first atom's and its probes' relations, each record bound as `Batch::witness` binds it.
-            if matches!(s.kind, Kind::Witness { .. }) && self.rels[k].is_none() {
-                self.witness_resident(k, batch, rep)?;
+            if matches!(s.kind, Kind::Witness { .. }) {
                 let s = &self.plan.stages[k];
                 let (dev, ix) = self.rels[k].as_ref().expect("its first atom");
                 let d = with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k]);
@@ -2476,13 +2489,6 @@ impl<'p> Run<'p> {
                 continue;
             }
             let s = &self.plan.stages[k];
-            // A node's text, read through its batch's `node` view in place (as `encode_stage` binds it).
-            if let (Kind::RowText { nodes: Some(nodes), .. }, None) = (&s.kind, &self.rels[k]) {
-                let Some((n, view)) = nodes.node_view() else { return Ok(false) };
-                let dev = mj::DevRel::view(5, n, view).map_err(|e| format!("{e:?}: the node view a node's text is read through"))?;
-                rep.in_place += 1;
-                self.rels[k] = Some((Rc::new(dev), None));
-            }
             // A text stage of a node's text among its operands: the batch's node view bound as its `v_dir`, as
             // `Batch::node_texts` binds it (its directory held by the plan's node source).
             if mj::reads_node_texts(&s.desc) && self.rels[k].is_none() {
