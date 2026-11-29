@@ -7499,6 +7499,14 @@ impl crate::code_rule_dsl::facts::vtab::Cells for Batch {
         let (doc, _) = self.cell_at(cell, &mut 0)?;
         Some(i64::from(self.docs.key(doc)))
     }
+    fn range(&self, doc: i64) -> Option<[i64; 2]> {
+        if !cells_based() {
+            return Some([rerail_blocks::located::Located::of(doc, 0).0, rerail_blocks::located::Located::of(doc + 1, 0).0]);
+        }
+        let i = self.docs.position(u32::try_from(doc).ok()?)?;
+        let first = self.docs.node_cell(i, 0)?;
+        Some([first, first + self.docs[i].f().len() as i64])
+    }
     fn directory(&self) -> *const u8 {
         self.docs.dir().cast()
     }

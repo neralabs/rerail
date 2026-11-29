@@ -916,6 +916,9 @@ pub trait Cells: Send + Sync {
     /// The key of the document of cell `cell`: a based cell's from its page, a keyed one's its key; `None` for a
     /// negative value or a based one in no page of the chunk's.
     fn document(&self, cell: i64) -> Option<i64>;
+    /// The cells of the nodes of the document of key `doc`, as the batch makes them: `[first, past)`. `None` for a
+    /// document not the chunk's.
+    fn range(&self, doc: i64) -> Option<[i64; 2]>;
     /// The chunk batch's directory (a `ViewDir`), in its block, for the device's reads of a cell's document.
     fn directory(&self) -> *const u8;
 }
