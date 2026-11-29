@@ -5768,6 +5768,13 @@ impl Source for Viewed {
     }
     /// The `node` view's rows by kind (`Batch::kind_table`), where the view is read in place.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn has_value(&self, column: usize, value: i64) -> Option<bool> {
+        if column == self.own() {
+            return None;
+        }
+        let (mut memo, mut any) = (crate::code_rule_dsl::facts::vtab::NO_MEMO, false);
+        self.lookup_runs(column, value, None, &mut memo, &mut |r| any |= !r.is_empty()).then_some(any)
+    }
     fn kind_table(&self) -> Option<crate::code_rule_dsl::facts::vtab::KindTableAt> {
         let v = device_chunk::views_in_place(&self.batch).filter(|_| matches!(self.view, View::Node))?;
         Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at: self.batch.kind_table(), dirs: [v.host.dir, v.dir.unwrap_or(0)], dir_at: v.at as u64 })

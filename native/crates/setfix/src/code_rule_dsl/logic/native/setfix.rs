@@ -2252,16 +2252,20 @@ struct UnitLoop {
     /// The planner's new bodies of its probes (`reprobe_spec`), in order: each unit's instance takes them, those
     /// opened later as they open.
     reprobes: Vec<(usize, Reprobe)>,
+    /// What its rows come from by unit (`SeedNeeds`): a unit none of them has rows in is not opened.
+    needs: Option<SeedNeeds>,
 }
 
 impl UnitLoop {
     fn new(spec: Spec, units: usize, deps: Vec<UnitDep>, together: bool, templates: Templates) -> UnitLoop {
-        UnitLoop { spec, units, at: 0, done: (0..units).map(|_| None).collect(), deps, held: Default::default(), together, submitted: false, templates, reprobes: Vec::new() }
+        UnitLoop { spec, units, at: 0, done: (0..units).map(|_| None).collect(), deps, held: Default::default(), together, submitted: false, templates, reprobes: Vec::new(), needs: None }
     }
 
     /// Whether unit `u` has none of the rows its component reads by unit: it derives nothing, and is not opened.
     fn empty(&self, us: Option<&dyn crate::code_rule_dsl::facts::vtab::UnitSources>, u: usize) -> bool {
-        us.is_some_and(|us| self.deps.iter().all(|d| d.empty(us, u)))
+        // Its seeds' inputs and starting relations, where they are all its rows come from (63% of the units opened
+        // derived nothing, 200 Rust files, 2026-11-28); else everything it reads by unit.
+        us.is_some_and(|us| self.deps.iter().all(|d| d.empty(us, u)) || self.needs.as_ref().is_some_and(|n| n.empty(us, u)))
     }
 }
 
@@ -2922,6 +2926,7 @@ fn open_spec_within(conn: impl Scoped, section: &Spec) -> Result<String> {
                 // encode and one run of every unit's stages, not one a unit.
                 let together = comp.device.is_some();
                 let mut units = UnitLoop::new(section.clone(), n, deps, together, templates);
+                units.needs = SEED_NEEDS.take();
                 if together {
                     let sources = crate::code_rule_dsl::facts::vtab::units_of(conn);
                     for u in 1..n {
@@ -2981,6 +2986,8 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
     let name = spec.name.to_string();
     let mut write = true;
     let (mut requests, mut produced) = (Vec::new(), Vector::new());
+    // What its rows come from by unit (`SeedNeeds`), while nothing else is found to make them.
+    let mut needs = Some(SeedNeeds::default());
     let mut maint = MaintMode::default();
     let joins = |j: &ArchivedJoinSpec, syms: &mut Interner| -> Result<JoinRule> {
         let _j = crate::code_rule_dsl::logic::profile::span(|| "open: joins".into());
@@ -3027,7 +3034,16 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
                     Start::Base { old, gone, seeded } => {
                         let (o, g) = { let on = on(conn); let d = on.derived.lock(); (d.get(old.as_str()).cloned(), if gone == "-" { None } else { d.get(gone.as_str()).cloned() }) };
                         // A unit's (decision 0724 §9): the survivors of its own rows of both, never another unit's.
-                        let (o, g) = (o.map(unit_rel), g.map(unit_rel));
+                        let deps_at = UNIT_DEPS.with_borrow(Vec::len);
+                        let o = o.map(unit_rel);
+                        if let Some(n) = &mut needs {
+                            n.starts.extend(UNIT_DEPS.with_borrow(|d| d[deps_at..].to_vec()));
+                            // A kept relation read whole: it starts with rows in every unit.
+                            if UNIT_DEPS.with_borrow(Vec::len) == deps_at && o.as_ref().is_some_and(|o| o.len() > 0) {
+                                needs = None;
+                            }
+                        }
+                        let g = g.map(unit_rel);
                         // `-`: no rows gone (a copy of the kept relation, its levels with it).
                         let o = o.ok_or_else(|| err(format!("rel: no native relation {old}")))?;
                         // The rows gone, from the stratum that made them: a native relation, or a table where a SQL
@@ -3097,7 +3113,12 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
             Line::Atoms { rel, cols } => atom_cols.extend(cols.iter().map(|&c| (*rel as usize, c as usize))),
             Line::Seed { head, join, est } => {
                 let join = bound(join);
+                RULE_NEEDS.set(None);
                 let mut j = { let _j = crate::code_rule_dsl::logic::profile::span(|| "open: joins".into()); join_rule_with(conn, &join, &mut syms, !device_wanted)? };
+                match (&mut needs, RULE_NEEDS.take()) {
+                    (Some(n), Some(seed)) => n.seeds.push(seed),
+                    _ => needs = None,
+                }
                 j.est = est.0.iter().copied().collect();
                 if device_wanted { seed_specs.push((probes.len(), join)); }
                 probes.push(ProbeRule { head: *head as usize, delta: SEED, body: Body::Join(Box::new(j)), whole: None, wkey: None, budget: Default::default(), full: Default::default() });
@@ -3398,6 +3419,14 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
             comp.device = None;
         }
     }
+    // Rows made otherwise: a SQL or unplanned seed, a maintained stratum's, a request's, a gate's, an edge's, or a
+    // relation's starting rows read whole.
+    let seeds_sql = comp.probes.iter().any(|p| p.delta == SEED && !matches!(p.body, Body::Join(_)));
+    let m = &comp.maint;
+    if seeds_sql || !comp.requests.is_empty() || !comp.gates.is_empty() || !comp.edges.is_empty() || !m.removes.is_empty() || !m.adds.is_empty() || !m.rechecks.is_empty() || !m.drivers.is_empty() {
+        needs = None;
+    }
+    SEED_NEEDS.set(needs);
     Ok((name, comp))
 }
 
@@ -5679,6 +5708,13 @@ thread_local! {
     static TEMPLATES: std::cell::RefCell<Option<Templates>> = const { std::cell::RefCell::new(None) };
     /// The inputs bound by unit while a template is made (`TRACK`): each relation's spec, to bind it for a unit.
     static TRACKED: std::cell::RefCell<Vec<(usize, spec::InputKey)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// What the positive atoms of the rule made last read by unit (`join_rule_whole`, a template's `bound_for`): a unit
+    /// with none of the rows of one of them has no row of the rule. Taken where a component's seeds are made, for
+    /// `SeedNeeds`.
+    static RULE_NEEDS: std::cell::RefCell<Option<Vec<UnitDep>>> = const { std::cell::RefCell::new(None) };
+    /// The seeds' needs and starting relations' unit inputs of the component built last (`build_component`), or none
+    /// where something else makes its rows (`SeedNeeds`).
+    static SEED_NEEDS: std::cell::RefCell<Option<SeedNeeds>> = const { std::cell::RefCell::new(None) };
     /// The indexes a template wants of inputs read by unit (`tracked_index`), as it is made.
     static WANTED: std::cell::RefCell<Vec<Arc<Csr>>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The units of the connection a unit's instance is opened over (`InUnit::enter`), for `unit_rel`.
@@ -5699,6 +5735,27 @@ fn mixed_by(what: impl FnOnce() -> String) {
 enum UnitDep {
     Derived(Arc<UnitStarts>),
     Table(String),
+    /// A table's unit source, read for rows whose column is a value (a seed's `kind(n, k)`, `RULE_NEEDS`): a unit
+    /// whose source has none (`Source::has_value`) has none of the rule's rows.
+    Value(String, usize, i64),
+}
+
+/// What a component's rows come from by unit (decision 0724 §9): each seed rule's positive atoms' unit inputs
+/// (`RULE_NEEDS`), and what its relations start from. A unit where every seed reads an input with none of its rows,
+/// and every starting relation has none, derives nothing: it is not opened. Made only for a component whose rows
+/// come from those alone (no SQL or unplanned seed, request, gate or maintained rows); else `None`, and a unit is
+/// skipped only when it has none of the rows of anything the component reads by unit.
+#[derive(Clone, Default)]
+struct SeedNeeds {
+    seeds: Vec<Vec<UnitDep>>,
+    starts: Vec<UnitDep>,
+}
+
+impl SeedNeeds {
+    /// Whether unit `u` derives nothing.
+    fn empty(&self, units: &dyn crate::code_rule_dsl::facts::vtab::UnitSources, u: usize) -> bool {
+        self.starts.iter().all(|d| d.empty(units, u)) && self.seeds.iter().all(|needs| needs.iter().any(|d| d.empty(units, u)))
+    }
 }
 
 impl UnitDep {
@@ -5707,6 +5764,7 @@ impl UnitDep {
         match self {
             UnitDep::Derived(s) => s.starts[u] == s.starts[u + 1],
             UnitDep::Table(name) => units.source(u, name).is_none_or(|s| s.len() == 0),
+            UnitDep::Value(name, c, v) => units.source(u, name).is_none_or(|s| s.len() == 0 || s.has_value(*c, *v) == Some(false)),
         }
     }
 }
@@ -5745,6 +5803,8 @@ struct Template {
     /// The indexes it asked of inputs read by unit, not made over the chunk's rows (`tracked_index`): each unit's
     /// rule has the unit's of them.
     wanted: Vec<Arc<Csr>>,
+    /// What its positive atoms read by unit (`RULE_NEEDS`).
+    needs: Option<Vec<UnitDep>>,
 }
 
 impl Template {
@@ -5759,6 +5819,7 @@ impl Template {
             UNIT_READ.set(true);
         }
         UNIT_DEPS.with_borrow_mut(|d| d.extend(self.deps.iter().cloned()));
+        RULE_NEEDS.set(self.needs.clone());
         let mut plan = steps::Plan::decoded(&self.plan);
         for st in &mut plan.steps {
             let (steps::Step::Atom { src: steps::Src::In(rel, ix), .. } | steps::Step::Scalar { src: steps::Src::In(rel, ix), .. } | steps::Step::StrJoin { src: steps::Src::In(rel, ix), .. }) = st else { continue };
@@ -7173,7 +7234,7 @@ impl InRel {
         debug_assert!(self.view.is_none(), "a view's unit is its unit's source, not a slice");
         let k = self.k;
         let life = self.rows.parts().next().map_or(crate::code_rule_dsl::facts::rows::Life::Run, |p| p.life());
-        let rows = Rows::of_parts(k, life, self.rows.runs(lo, hi));
+        let rows = Rows::of_parts(k, life, self.rows.runs_whole(lo, hi));
         let n = (hi - lo) as usize;
         // Its dead rows' bits from `lo`: a word a 64 rows, made for the slice where any row of it is dead.
         let (dead, ndead) = if self.ndead == 0 {
@@ -7212,7 +7273,7 @@ impl InRel {
         for u in &units {
             starts.push(n as u32);
             let Some(u) = u else { continue };
-            parts.extend(u.rows.runs(0, u.n as u32));
+            parts.extend(u.rows.runs_whole(0, u.n as u32));
             if leveled { level.extend(u.level.iter().copied()); }
             if u.ndead > 0 {
                 dead_at.extend((0..u.n as u32).filter(|&id| is_dead(&u.dead, id)).map(|id| n as u32 + id));
@@ -10024,6 +10085,7 @@ fn join_rule_bound(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                     deps: UNIT_DEPS.with_borrow_mut(|d| d.split_off(deps_at)),
                     inputs: TRACKED.with_borrow_mut(std::mem::take),
                     wanted: WANTED.with_borrow_mut(std::mem::take),
+                    needs: RULE_NEEDS.take(),
                 });
                 UNIT_MIXED.set(mixed);
                 UNIT_READ.set(read);
@@ -10071,6 +10133,8 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     // Whether a positive atom of the rule reads its unit's rows (decision 0724 §9): one with none, opened for a unit,
     // would make its rows in every unit, so its component runs whole.
     let mut rule_local = false;
+    // What its positive atoms read by unit (`RULE_NEEDS`): a unit with none of one's rows has no row of the rule.
+    let mut needs: Vec<UnitDep> = Vec::new();
     for (at, item) in spec.items.iter().enumerate() {
         // `skip`: an item read as if it were not in the spec (its slots bound before the first step).
         if Some(at) == skip {
@@ -10120,6 +10184,7 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                 // relations, or over an input or derived relation by unit (`UNIT_READ`).
                 let positive = matches!(item, JoinItem::Atom { neg: false, .. });
                 let read_before = UNIT_READ.replace(false);
+                let deps_at = UNIT_DEPS.with_borrow(Vec::len);
                 if positive && matches!(src, Source::Delta(_) | Source::Full(_)) {
                     rule_local = true;
                 }
@@ -10175,6 +10240,19 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                     rule_local = true;
                 }
                 UNIT_READ.set(read_before || UNIT_READ.get());
+                if positive {
+                    // A view's table, read for a constant: the unit's need is a row of that value.
+                    let consts: Vec<(usize, i64)> = match &src {
+                        Src::In(rel, _) => rel.0.view.as_ref().map_or_else(Vec::new, |v| {
+                            keys.iter().filter_map(|&(c, k)| match k { Key::Const(x) => v.cols.get(c).map(|&sc| (sc, x)), Key::Slot(_) => None }).chain(v.eqs.iter().copied()).collect()
+                        }),
+                        _ => Vec::new(),
+                    };
+                    needs.extend(UNIT_DEPS.with_borrow(|d| d[deps_at..].to_vec()).into_iter().flat_map(|d| match d {
+                        UnitDep::Table(t) if !consts.is_empty() => consts.iter().map(|&(c, x)| UnitDep::Value(t.clone(), c, x)).collect(),
+                        d => vec![d],
+                    }));
+                }
                 // An input's index is kept by its set of key columns (`InRel::index`), in the column order of the join
                 // that asked for it first. A probe reads its key in that order (the index's lead, its table, the
                 // order's columns, `candidates`): the step's keys go in it. In the step's own order, a second join on
@@ -10338,6 +10416,7 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     if UNIT.get().is_some() && !rule_local {
         mixed_by(|| "a rule that reads no unit's rows".to_owned());
     }
+    RULE_NEEDS.set(Some(needs));
     let plan = steps::Plan { steps, out, nslots: bound.len(), multi, probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: level::digest(spec), from, plan_steps, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
     Ok(JoinRule::encoded(analysed(plan, !env_set!("RERAIL_NO_ROW_PROGRAMS"), |c| syms.name(c) == ".")))
 }

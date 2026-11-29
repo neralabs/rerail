@@ -2745,6 +2745,20 @@ impl Rows {
         out
     }
 
+    /// `runs`, where a run from its relation's first row is that relation's prefix (`Part::prefix`), not a range: rows
+    /// of it alone are then bound alone, in their block, with the indexes kept there (`in_one_block`), as a range's
+    /// never are. A chunk's relation made a unit at a time (decision 0724 §9) holds each unit's relation so, and a unit
+    /// reads its own as one relation: as ranges each unit's derived inputs had a sorted order of their own made at its
+    /// first probe (4,338 on 200 Rust files), not their block's index.
+    pub fn runs_whole(&self, lo: u32, hi: u32) -> Vec<Part> {
+        let mut out = Vec::new();
+        self.each_run(lo, hi, |p, from, to, _| {
+            let r = p.range(from, to);
+            out.push(if r.skip == 0 { Part { held: r.held, cap: r.end, skip: 0, end: u32::MAX } } else { r });
+        });
+        out
+    }
+
     /// Rows of `k` values made of `parts`, in order, ids from 0, each part's rows where they lie: the relation a
     /// session's next batch starts from (decision 0616). Frozen: the rows pushed after them open a relation of their own.
     pub fn of_parts(k: usize, life: Life, parts: Vec<Part>) -> Rows {
