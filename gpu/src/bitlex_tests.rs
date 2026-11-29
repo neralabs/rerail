@@ -41,7 +41,7 @@ fn json_tier1_as_ukl_is_its_rust() {
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
     // The device's buffers, kept from file to file.
     let mut kept = Kept::default();
-    let p1 = program("json_tier1.uglykl", rerail_json_aot::TIER1_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+    let p1 = tier1_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let p2 = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let mut all = files();
     all.push(b"[1, -0, 0.5, 1e9, -12.75E-3, 01, 1., -, 1e, true, false, null, tru, nul, \"\\ud83d\\ude00\", \"\\ud83d\", \"\\ude00\", \"\\u12\", \"\\x\", \"\"]".to_vec());
@@ -117,7 +117,7 @@ fn json_tier2_timings() {
     // The device's buffers, kept from file to file.
     let mut kept = Kept::default();
     let p = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap();
-    let p1 = program("json_tier1.uglykl", rerail_json_aot::TIER1_UKL).unwrap();
+    let p1 = tier1_program().unwrap();
     let lang = json_lang();
     let f = json_of(2 << 20, 0);
     let n = f.len();
@@ -259,6 +259,13 @@ fn json_tier2_timings() {
 /// The program's phases (`<ukl/t2_phases.h>`'s numbers) by the page's names: each name's first and past-last phase.
 const PHASE_GROUPS: [(&str, usize, usize); 9] = [("B", 0, 2), ("Part 1", 2, 3), ("Part 2a", 3, 4), ("Part 2b", 4, 5), ("Part 2c", 5, 6), ("F1", 6, 7), ("F2 + Z1", 7, 8), ("Z2", 8, 9), ("16z", 9, 12)];
 
+/// Tier 1's program at the lane's width `RERAIL_T1_BITS` (16, 32 or 64 bytes a lane, `<ukl/lane.h>`'s
+/// `UKL_LANE_BITS`; 64 where unset).
+fn tier1_program() -> Result<&'static crate::kernels::Program, String> {
+    let bits = std::env::var("RERAIL_T1_BITS").unwrap_or_else(|_| "64".into());
+    crate::kernels::program_with("json_tier1.uglykl", rerail_json_aot::TIER1_UKL, &[("UKL_LANE_BITS", &bits)])
+}
+
 /// Tier 1's warp passes (`stage1_sum_w`, `stage1_from_w`) at each lane's width (`w16`, `w32`, `w64`) with the CPU's
 /// warp of one lane are its passes: each chunk's ends and counts, and its records, types, verdict and end,
 /// `stage1_sum`'s and `stage1_from`'s. The files cross the lanes' blocks with escapes, strings and UTF-8 sequences (one
@@ -323,7 +330,7 @@ fn json_tier1_warp_of_one_lane_is_its_passes() {
 fn json_tier1_batch_timings() {
     let Some(shared) = crate::shared::get() else { return };
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
-    let p1 = program("json_tier1.uglykl", rerail_json_aot::TIER1_UKL).unwrap();
+    let p1 = tier1_program().unwrap();
     let count: usize = std::env::var("RERAIL_T1_FILES").ok().and_then(|v| v.parse().ok()).unwrap_or(128);
     let fs: Vec<Vec<u8>> = (0..count).map(|k| json_of(2 << 20, 1000 * k)).collect();
     let inputs: Vec<Vec<u8>> = fs.iter().map(|f| rerail_json_aot::padded(f)).collect();
@@ -442,7 +449,7 @@ fn json_batch_timings() {
     let Some(shared) = crate::shared::get() else { return };
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
     let p = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap();
-    let p1 = program("json_tier1.uglykl", rerail_json_aot::TIER1_UKL).unwrap();
+    let p1 = tier1_program().unwrap();
     let lang = json_lang();
     let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
     eprintln!("{}, {} groups; the CPU's {cores} threads", crate::device::backend(), groups());
@@ -659,7 +666,7 @@ fn json_batch_gives_each_files_tape() {
     };
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
     let p = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
-    let p1 = program("json_tier1.uglykl", rerail_json_aot::TIER1_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+    let p1 = tier1_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let lang = json_lang();
     let mut all: Vec<Vec<u8>> = files();
     all.extend(nested());
@@ -708,7 +715,7 @@ fn json_launches_are_fixed() {
     };
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
     let p = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
-    let p1 = program("json_tier1.uglykl", rerail_json_aot::TIER1_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+    let p1 = tier1_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let lang = json_lang();
     let (small, large) = (b"[]".to_vec(), json_of(2 << 20, 0));
     let want: Vec<(Vec<u8>, Vec<u8>)> = [&small, &large]
@@ -1479,7 +1486,7 @@ fn json_tier2_phases_are_the_cpus() {
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
     // Its averages far too small: tier 1 runs past its room, and again with what it says it needs.
     let mut kept = Kept::tight();
-    let p1 = program("json_tier1.uglykl", rerail_json_aot::TIER1_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+    let p1 = tier1_program().unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let p2 = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let (mut runs, mut refusals, mut tapes, mut bytes, mut zbytes, mut repeats) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut brackets, mut frames) = (0usize, 0usize);
