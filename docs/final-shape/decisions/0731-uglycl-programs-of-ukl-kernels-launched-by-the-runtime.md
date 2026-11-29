@@ -512,3 +512,32 @@ They were red on the CPU device too, so none was a backend's. Two causes, both f
 
 58 of 58 `setfix::device` tests pass on CUDA (GB10) and on the CPU device; on the M3 those, the join tests and the join
 program's digest test, 74 of 74; the join tests on CUDA, 16 of 16.
+
+### CUDA's gap to the M3, profiled (2026-11-29)
+
+An `nsys` trace of decision 0603's measure (`measure_one_program_against_a_launch_a_level`) on the GB10.
+
+- **`leveled dist`: 160 ms on the device, against the M3's ~20.** One `join_phase` dispatch a run took 135-150 ms of
+  it: 32,768 groups emptying the lattice head's key map (`lat_hclear_one`), 8.4 M places, 96 MB, for 81 rows. Where a
+  mapped page is no real memory (`map_commits` false: CUDA's pageable memory, committed as touched), a head's rows are
+  mapped to its bound, and its map was made for its bound too; its first phase writes every slot, so each run faulted
+  96 MB of fresh pages in from the GPU. Touched from the host first (a test), the stratum took 19.6 ms. Now a lattice
+  head's map, its rows mapped to its bound, is made for its rows and twice what a round adds, as a set head's is, and
+  its gate grows it at half full (`lat_grows`, `map_growth`, the set map's growth made common); where its rows are
+  mapped as reached (Metal) it grows with its rooms, as before. Mapping every room as reached on CUDA
+  (`RERAIL_ROOMS_MAPPED=0`) gave the map the same, but cost `closure` 85 -> 103 ms and `leveled reach` 20.6 -> 27.4 ms
+  in relaunches: the rows' rooms cost nothing at their bound there, only the map did.
+
+  | GB10, device ms (median of 5) | before | after |
+  |---|---|---|
+  | leveled dist (min) | 172.0 | 18.6 |
+  | leveled reach | 20.6 | 19.6 |
+  | closure | 85.3 | 86.9 |
+  | seeds ×10 | 321.7 | 318.3 |
+
+- **`closure`: ~85 ms against the M3's ~38.** Its tail-launched dispatches are not in CUPTI's trace (gaps after each
+  `join_grid`); with the re-dispatcher every launch is the host's and shows. 13 phase dispatches a run hold 58 of its
+  70 ms of phases: each round's radix scatter, sorted dedup's keys, copies and stage scatters, 1-1.5 ms each.
+  `join_phase` takes 238 registers (one group of 256 a multiprocessor); capped at 96 (`--maxrregcount`, two groups),
+  `closure` took 87.0 ms, at 128 80.7, uncapped 79.7: occupancy does not bound them. The GB10 gives no GPU counters, so
+  what does is not measured yet.
