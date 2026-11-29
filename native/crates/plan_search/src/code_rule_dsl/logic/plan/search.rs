@@ -1109,6 +1109,13 @@ const SEARCH_FIXED_ROWS: f64 = 400.0;
 const START_CANDIDATES: f64 = 3.0;
 /// Decision 0123 §9: a probe with no kept plan is planned when its delta first has rows. `RERAIL_LAZY_PROBES=off`
 /// plans every probe when its stratum opens, as before (a measurement aid).
+/// Whether a stratum's whole plans are planned when their wave comes (`RERAIL_LAZY_WHOLES=off`: when the stratum is
+/// specified, as before): a whole plan runs over its delta's rows from its relation's first, which an edit's strata
+/// seeded with kept rows never read so.
+pub fn lazy_wholes() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_LAZY_WHOLES").map_or(true, |v| v != "off"))
+}
+
 pub fn lazy_probes() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_LAZY_PROBES").map_or(true, |v| v != "off"))
 }

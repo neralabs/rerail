@@ -500,3 +500,63 @@ fn a_closures_seed_is_cut_at_its_budget_and_goes_on_from_its_rows_left() {
     assert!(done && cuts > 1, "to the fixpoint, the seed cut on the way: {cuts} cuts, last {last}");
     assert_eq!(rows(&db), whole, "the fixpoint is the unlimited run's");
 }
+
+/// Decision 0122: a probe's whole plan made when its wave comes (`wholes_due`). The run returns for it (`done 4`)
+/// before the wave whose delta is all its relation's rows, names it (`wholes_pending`), and goes on with it once it is
+/// given; its steps are counted apart from the probe's own (`whole_step_counts`), and the fixpoint is the one with the
+/// whole plan given at open. A seed has no whole plan to mark.
+#[test]
+fn a_whole_plan_due_is_asked_for_before_its_wave_and_its_work_counted() {
+    closure::semi_naive_here(true);
+    let edges: Vec<String> = (0..60).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 60)]).collect();
+    let setup = |db: &Connection| {
+        db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
+    };
+    let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
+    let node = format!("t:b:{}:{}:i", hex("node"), hex("c0"));
+    let delta = format!("pos d0 v0 v1\npos {input} v1 v2\npos {node} v2\nhead v0 v2");
+    let whole = format!("pos c0 v0 v1\npos {input} v1 v2\npos {node} v2\nhead v0 v2");
+    let rows = |db: &Connection| -> Vec<(i64, i64)> { pairs(db, "SELECT DISTINCT c0, c1 FROM path ORDER BY c0, c1") };
+    let given = {
+        let db = connection();
+        setup(&db);
+        open(&db, &format!("name wgiven\nrel path ii\njoin 0 0 {} {}", hex(&delta), hex(&whole))).unwrap();
+        assert_eq!(run(&db, "wgiven", 0).unwrap().split_whitespace().last(), Some("1"));
+        close(&db, "wgiven").unwrap();
+        rows(&db)
+    };
+    let db = connection();
+    setup(&db);
+    open(&db, &format!("name wdue\nrel path ii\njoin 0 0 {}", hex(&delta))).unwrap();
+    assert!(wholes_pending(&db, "wdue").unwrap().is_empty(), "none wanted yet");
+    wholes_due(&db, "wdue", &[0], true).unwrap();
+    let report = run(&db, "wdue", 0).unwrap();
+    assert_eq!(report.split_whitespace().last(), Some("4"), "returned for its whole plan: {report}");
+    assert_eq!(wholes_pending(&db, "wdue").unwrap(), vec![0]);
+    assert!(step_counts(&db, "wdue").unwrap()[0].iter().all(|&(a, _)| a == 0), "no wave ran before it");
+    reprobe_spec(&db, "wdue", 0, &Reprobe::Whole(JoinSpec::parse(&whole).unwrap().encode())).unwrap();
+    assert!(wholes_pending(&db, "wdue").unwrap().is_empty(), "given, it is due no more");
+    assert_eq!(run(&db, "wdue", 0).unwrap().split_whitespace().last(), Some("1"));
+    let counted = whole_step_counts(&db, "wdue").unwrap();
+    assert!(counted[0].first().is_some_and(|&(a, _)| a > 0), "its whole plan's steps are counted: {counted:?}");
+    assert!(whole_step_counts(&db, "wdue").unwrap()[0].iter().all(|&(a, b)| a == 0 && b == 0), "and restart");
+    close(&db, "wdue").unwrap();
+    assert_eq!(rows(&db), given, "the fixpoint is the one with its whole plan given at open");
+    // Marked and then not wanted (its plan leads with its delta): the run goes on with its probe's own join.
+    let db = connection();
+    setup(&db);
+    open(&db, &format!("name wnone\nrel path ii\njoin 0 0 {}", hex(&delta))).unwrap();
+    wholes_due(&db, "wnone", &[0], true).unwrap();
+    assert_eq!(run(&db, "wnone", 0).unwrap().split_whitespace().last(), Some("4"));
+    wholes_due(&db, "wnone", &[0], false).unwrap();
+    assert_eq!(run(&db, "wnone", 0).unwrap().split_whitespace().last(), Some("1"));
+    close(&db, "wnone").unwrap();
+    assert_eq!(rows(&db), given);
+    // A seed has no whole plan.
+    let db = connection();
+    setup(&db);
+    open(&db, &format!("name wseed\nrel path ii\nseed 0 {}\njoin 0 0 {}", hex(&format!("pos {input} v0 v1\nhead v0 v1")), hex(&delta))).unwrap();
+    assert!(wholes_due(&db, "wseed", &[0], true).is_err());
+    close(&db, "wseed").unwrap();
+    closure::semi_naive_here(false);
+}

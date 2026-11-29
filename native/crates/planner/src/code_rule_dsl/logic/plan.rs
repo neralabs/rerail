@@ -324,6 +324,23 @@ struct Driving {
     walled: Vector<f64>,
     /// Per probe, its whole plan's order (O168).
     wholes: HashMap<usize, Vec<Step>>,
+    /// The whole plans planned when their wave comes, and the work each whole plan did (`Wholes`).
+    lazy: Wholes,
+}
+
+/// A stratum's whole plans (decision 0122): a whole plan runs over its probe's delta when that is all its relation's
+/// rows, once. Planned when that wave comes (`lazy_wholes`), not when the stratum is specified: an edit's strata start
+/// with kept rows of an earlier run, so most never run one, and on callreal each such plan was priced again on every
+/// edit as never run (19 a one-file edit). A whole plan's work is kept under its own key: the probe's line counts its
+/// own join's steps alone (`step_counts`), so a whole plan that ran read as never run too.
+#[derive(Default)]
+struct Wholes {
+    /// Per probe: its whole plan not made yet, until its wave comes (the engine's `wholes_due`).
+    due: Vec<bool>,
+    /// Per probe, the key its whole plan is kept under.
+    keys: HashMap<usize, PlanKey>,
+    /// Per probe line, its whole plan's step counts (`whole_step_counts`).
+    counted: HashMap<usize, Vec<(u64, u64)>>,
 }
 
 pub struct Run<'a, 'b> {
@@ -3897,9 +3914,12 @@ impl<'a> Run<'a, '_> {
             }
         }
         let mut wanted = BTreeSet::new();
+        // Whole plans planned when their wave comes (`Wholes`): the engine's own (T's extension engine runs a whole
+        // plan as it is given), and not in a stratum that answers requests.
+        let lazy_wholes = lazy_wholes() && self.model.inputs.atoms.is_some() && !answering;
         let round: Vec<(&Body<'_>, Option<usize>)> = rules.iter().zip(&rule_bodies).flat_map(|(&r, b)| {
             let rec = recursive(b, scc);
-            let whole = rec.iter().any(|(_, a)| whole_wanted(self, a));
+            let whole = !lazy_wholes && rec.iter().any(|(_, a)| whole_wanted(self, a));
             rec.into_iter().filter(|(ai, _)| !lazy.contains_key(&(r, *ai))).map(|(ai, _)| (b, Some(ai))).chain(whole.then_some((b, None))).collect::<Vec<_>>()
         }).collect();
         {
@@ -3912,6 +3932,9 @@ impl<'a> Run<'a, '_> {
         let mut probes = Vec::new();
         // Each probe's whole plan's order, where it has one (O168: a whole plan cut is handed off as a probe is).
         let mut wholes: HashMap<usize, Vec<Step>> = HashMap::new();
+        let mut whole_lines = Wholes::default();
+        // The spec's line of each probe whose whole plan is made when its wave comes (a device's run makes it at open).
+        let mut due_lines: HashMap<usize, usize> = HashMap::new();
         let mut unplanned: Vec<bool> = Vec::new();
         for (&r, b) in rules.iter().zip(&rule_bodies) {
             let head = vs.head_at(r);
@@ -3986,6 +4009,14 @@ impl<'a> Run<'a, '_> {
                     sql_probe.push(false);
                     continue;
                 }
+                if lazy_wholes {
+                    due_lines.insert(probes.len(), lines.len());
+                    lines.push(SpecLine::Join { head: ri[head], delta: ri[a], join: spec, whole: None, est: priced });
+                    keys.push(Some(key));
+                    probes.push((r, ai, order));
+                    sql_probe.push(false);
+                    continue;
+                }
                 if whole_plan.is_none() {
                     plan_site("a stratum's whole plan");
                     self.model.late(pf, b, None, false)?;
@@ -4000,7 +4031,10 @@ impl<'a> Run<'a, '_> {
                 } else {
                     None
                 };
-                if wspec.is_some() { wholes.insert(probes.len(), whole.clone()); }
+                if wspec.is_some() {
+                    wholes.insert(probes.len(), whole.clone());
+                    whole_lines.keys.insert(probes.len(), self.model.reused_key(b, None));
+                }
                 lines.push(SpecLine::Join { head: ri[head], delta: ri[a], join: spec, whole: wspec, est: priced });
                 keys.push(Some(key));
                 probes.push((r, ai, order));
@@ -4070,6 +4104,15 @@ impl<'a> Run<'a, '_> {
                     *l = SpecLine::Join { head: h, delta: d, join, whole: None, est: Default::default() };
                 }
             }
+            // And the whole plans not made yet: the device compiles them at open too.
+            let mut due: Vec<(usize, usize)> = due_lines.drain().collect();
+            due.sort_unstable();
+            for (k, at) in due {
+                let Some((order, w)) = self.plan_whole_now(k, &probes, &ri, scc, native_rels, &mut whole_lines, &planning_key)? else { continue };
+                let SpecLine::Join { whole, .. } = &mut spec.lines[at] else { unreachable!("a whole plan's probe is a join") };
+                *whole = Some(w);
+                wholes.insert(k, order);
+            }
             spec.lines.insert(0, SpecLine::Device);
             None
         };
@@ -4084,6 +4127,14 @@ impl<'a> Run<'a, '_> {
         // Per probe (spec order), its CPU seconds, while profiling: the run's per-probe `ms:rows:cpu_ms` field.
         let timed: Vector<f64> = rerail_blocks::vector::Vector::new();
         self.fx().open(&spec)?;
+        whole_lines.due = vec![false; probes.len()];
+        if !due_lines.is_empty() {
+            let at: Vec<usize> = due_lines.keys().map(|k| nseeds + k).collect();
+            super::native::component::wholes_due(self.db, &name, &at, true)?;
+            for &k in due_lines.keys() {
+                whole_lines.due[k] = true;
+            }
+        }
         // Members that start with rows (a maintained stratum's survivors, rows SQL wrote): the whole plans run in the
         // first wave, before the first chunk's live counts replan them, so they are planned again here from the
         // members' rows as the component opened (`Stats::sized`). `RERAIL_SIZED_AT_OPEN=off` plans them as before.
@@ -4101,7 +4152,7 @@ impl<'a> Run<'a, '_> {
                 for k in 0..probes.len() {
                     let r = probes[k].0;
                     let b = vs.at(r);
-                    if sql_probe[k] || unplanned[k] {
+                    if sql_probe[k] || unplanned[k] || whole_lines.due[k] {
                         continue;
                     }
                     let (spec, order) = match whole.iter().find(|(p, _, _)| *p == r) {
@@ -4177,8 +4228,34 @@ impl<'a> Run<'a, '_> {
             lab,
             not_taken,
             unplanned,
+            lazy: whole_lines,
         };
         self.drive(Box::new(d), native_rels)
+    }
+
+    /// Probe `k`'s whole plan, made when its wave comes (`Wholes`) or when the device takes its stratum: its order
+    /// and its join, or none where its order leads with the probe's own delta (the probe's plan is then its whole
+    /// plan) or has no native form. Its rule's whole plan, where another probe of it made one, is the same plan.
+    #[allow(clippy::too_many_arguments)]
+    fn plan_whole_now(&mut self, k: usize, probes: &[(body::RuleKey, usize, Vec<Step>)], ri: &BTreeMap<String, usize>, scc: &super::front::Comp, native_rels: &BTreeSet<String>, lazy: &mut Wholes, planning: &dyn Fn(body::RuleKey, &str) -> super::profile::Span) -> Result<Option<(Vec<Step>, PlanJoin)>> {
+        let versions = Arc::clone(&self.versions);
+        let pf = versions.whole(self.version);
+        let vs = Arc::clone(&self.versions);
+        let (r, ai) = (probes[k].0, probes[k].1);
+        let b = vs.at(r);
+        if let Some(d) = lazy.due.get_mut(k) {
+            *d = false;
+        }
+        self.model.late(pf, &b, None, false)?;
+        plan_site("a stratum's whole plan, when its wave came");
+        let span = planning(r, "plan whole when its wave came");
+        let ((order, _, _), _) = self.model.plan_rule_reused(pf, &b, None)?;
+        drop(span);
+        lazy.keys.insert(k, self.model.reused_key(&b, None));
+        if order.first().is_some_and(|s| s.at == ai) {
+            return Ok(None);
+        }
+        Ok(self.whole_join_spec(&b, &order, None, ri, scc, native_rels).map(|w| (order, w)))
     }
 
     /// A probe planned when its delta first has rows (decision 0123 §9), or when the device takes its stratum: its
@@ -4213,7 +4290,7 @@ impl<'a> Run<'a, '_> {
         let versions = Arc::clone(&self.versions);
         let pf = versions.whole(self.version);
         let fields = vs.whole(self.version);
-        let Driving { scc: scc_owned, solving, sources, name, spec, rels: rels_owned, ri, views, sql_views, sql_probe, mut orders, mut probes, order_rules, nseeds, seeds, ngates, mut explained, mut counted, mut earlier, mut timed, mut stepped, mut chunk, mut replanned_at, mut searched, keys, started, placed, shape, cpu_own, lab, not_taken, mut unplanned, mut handoff, mut expected, mut walled, mut wholes } = *d;
+        let Driving { scc: scc_owned, solving, sources, name, spec, rels: rels_owned, ri, views, sql_views, sql_probe, mut orders, mut probes, order_rules, nseeds, seeds, ngates, mut explained, mut counted, mut earlier, mut timed, mut stepped, mut chunk, mut replanned_at, mut searched, keys, started, placed, shape, cpu_own, lab, not_taken, mut unplanned, mut handoff, mut expected, mut walled, mut wholes, mut lazy } = *d;
         let scc = &scc_owned;
         let rels: Vec<&String> = rels_owned.iter().collect();
         // Each line's rule as the planner reads it: the seeds' orders, then the probes' (their rules fixed, their
@@ -4308,7 +4385,7 @@ impl<'a> Run<'a, '_> {
                     drop(rels);
                     Box::new(Driving {
                         scc: scc_owned, solving, sources, name, spec, rels: rels_owned, ri, views, sql_views, sql_probe, orders, probes, order_rules, nseeds, seeds, ngates,
-                        explained, counted, earlier, timed, stepped, chunk, replanned_at, searched, keys, started, placed, shape, lab, not_taken, unplanned, handoff, expected, walled, wholes,
+                        explained, counted, earlier, timed, stepped, chunk, replanned_at, searched, keys, started, placed, shape, lab, not_taken, unplanned, handoff, expected, walled, wholes, lazy,
                         cpu_own: if profiling { let (u, s) = crate::code_rule_dsl::prof::thread_usage(); u + s - cpu_at } else { 0.0 },
                     })
                 }};
@@ -4331,6 +4408,18 @@ impl<'a> Run<'a, '_> {
                 return Ok(Native::Waiting(suspended!()));
             }
             let steps = self.fx().steps(&name)?;
+            if !lazy.keys.is_empty() || lazy.due.iter().any(|d| *d) {
+                for (line, c) in super::native::component::whole_step_counts(self.db, &name)?.into_iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+                    let at = lazy.counted.entry(line).or_default();
+                    if at.len() < c.len() {
+                        at.resize(c.len(), (0, 0));
+                    }
+                    for (i, (a, b)) in c.into_iter().enumerate() {
+                        at[i].0 += a as u64;
+                        at[i].1 += b as u64;
+                    }
+                }
+            }
             // A declared key a second row broke where the rows were written (decision 0361 step 6): the run's, as a
             // probe's counts break a fact (`Model::layout_broken`), planned from statistics from then on.
             let mut key_broke = false;
@@ -4467,12 +4556,28 @@ impl<'a> Run<'a, '_> {
             // goes on. A probe whose delta never has rows is never planned.
             if f.last() == Some(&"4") {
                 let due: Vector<usize> = (0..probes.len()).filter(|&k| unplanned[k] && replanned_at.delta_rows(k) > 0).collect();
-                if due.is_empty() {
+                // The whole plans due: their probe's delta is all its relation's rows, in the wave about to run.
+                let due_wholes: Vec<usize> = super::native::component::wholes_pending(self.db, &name)?.into_iter().map(|line| line - nseeds).collect();
+                if let Some(&k) = due_wholes.iter().find(|&&k| !lazy.due.get(k).copied().unwrap_or(false)) {
+                    panic!("{name}: the engine says probe {k}'s whole plan is due, which the driver made or never left to make");
+                }
+                if due.is_empty() && due_wholes.is_empty() {
                     return Err(Error::Plan(format!("{name}: the run returned for a probe's plan, and none not planned has rows")));
                 }
                 let mut wanted = BTreeSet::new();
-                self.model.wants(due.iter().map(|&k| (&line_bodies[nseeds + k], Some(probes[k].1))), &mut wanted);
+                self.model.wants(due.iter().map(|&k| (&line_bodies[nseeds + k], Some(probes[k].1))).chain(due_wholes.iter().map(|&k| (&line_bodies[nseeds + k], None))), &mut wanted);
                 self.model.make_statistics(pf, &wanted)?;
+                for &k in &due_wholes {
+                    let t0 = if profiling { super::profile::now() } else { 0.0 };
+                    match self.plan_whole_now(k, &probes, &ri, scc, native_rels, &mut lazy, &planning)? {
+                        Some((order, w)) => {
+                            self.fx().reprobe(&name, nseeds + k, &Reprobe::Whole(w))?;
+                            wholes.insert(k, order);
+                        }
+                        None => super::native::component::wholes_due(self.db, &name, &[nseeds + k], false)?,
+                    }
+                    explained[nseeds + k].3 += if profiling { super::profile::now() - t0 } else { 0.0 };
+                }
                 for k in due {
                     let (r, ai) = (probes[k].0, probes[k].1);
                     let t0 = if profiling { super::profile::now() } else { 0.0 };
@@ -4513,7 +4618,7 @@ impl<'a> Run<'a, '_> {
                 let mut round: Vec<joins::Choice> = Vec::new();
                 let mut searched_whole: Vec<(usize, Vec<Step>, Option<usize>)> = Vec::new();
                 for k in 0..probes.len() {
-                    if unplanned[k] || !wants_whole(k, self) {
+                    if unplanned[k] || lazy.due[k] || !wants_whole(k, self) {
                         continue;
                     }
                     let r = probes[k].0;
@@ -5197,6 +5302,21 @@ impl<'a> Run<'a, '_> {
                 if let Some(key) = key {
                     Model::ran(*key, work(line));
                 }
+            }
+            // Each whole plan that ran, under its own key (`Wholes`): a rule's probes share one, each run once.
+            let mut whole_work: Vec<(PlanKey, f64)> = Vec::new();
+            for (k, key) in &lazy.keys {
+                let w = lazy.counted.get(&(nseeds + k)).map_or(0, |c| super::profile::plan_work(c)) as f64;
+                if w <= 0.0 {
+                    continue;
+                }
+                match whole_work.iter_mut().find(|(x, _)| x == key) {
+                    Some((_, at)) => *at += w,
+                    None => whole_work.push((*key, w)),
+                }
+            }
+            for (key, w) in whole_work {
+                Model::ran(key, w);
             }
             // Decision 0354: each joined step's estimate and what it made, for the learned correction of the
             // estimates. A line that ran one order gives its steps by its plan record; a line whose order was

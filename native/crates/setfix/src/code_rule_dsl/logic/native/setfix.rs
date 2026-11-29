@@ -1836,7 +1836,10 @@ enum Body { Sql(String), Join(Box<JoinRule>), Unplanned }
 /// `budget`: the work (steps entered) the probe may still do before it is cut (decision 0206), set by the stratum's
 /// driver; none, no limit.
 /// `full`: its head reached the width cap under `RERAIL_WIDEST=cut` (decision 0462): it derives no more this run.
-struct ProbeRule { head: usize, delta: usize, body: Body, whole: Option<JoinRule>, wkey: Option<Join>, budget: std::cell::Cell<Option<u64>>, full: std::cell::Cell<bool> }
+/// `whole_due`: a whole plan wanted, made when its delta first has rows from its relation's first (`wholes_due`):
+/// the run returns for it (`done 4`) before the wave that would run it. Its delta first with rows past others (a
+/// relation that started with rows of an earlier wave) wants none: the whole plan never runs then.
+struct ProbeRule { head: usize, delta: usize, body: Body, whole: Option<JoinRule>, wkey: Option<Join>, budget: std::cell::Cell<Option<u64>>, full: std::cell::Cell<bool>, whole_due: std::cell::Cell<bool> }
 
 pub struct Store { pub rels: Vec<Rel>, syms: Arc<Symbols> }
 /// `seeded`: the seed joins have run (in the first wave). `write`: at the fixpoint, insert the new rows into the
@@ -2540,8 +2543,8 @@ pub fn open_spec(conn: impl Scoped, section: &Spec) -> Result<String> {
                 rel.stored = if matches!(start, Start::Base { .. }) { 0 } else { rel.n };
                 rels.push(rel);
             }
-            Line::Probe { head, delta, sql } => probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Sql(sql.to_string()), whole: None, wkey: None, budget: Default::default(), full: Default::default() }),
-            Line::Unplanned { head, delta } => probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Unplanned, whole: None, wkey: None, budget: Default::default(), full: Default::default() }),
+            Line::Probe { head, delta, sql } => probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Sql(sql.to_string()), whole: None, wkey: None, budget: Default::default(), full: Default::default(), whole_due: Default::default() }),
+            Line::Unplanned { head, delta } => probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Unplanned, whole: None, wkey: None, budget: Default::default(), full: Default::default(), whole_due: Default::default() }),
             Line::Device => device_wanted = solver().is_some(),
             Line::Leveled(rels) => { leveled = true; cyclic.extend(rels.iter().map(|&r| r as usize)); }
             Line::Measured { desc, key, keyed, cols, ranks } => maint.measured = Some(Measured { desc: *desc, key: key.as_ref().map(|k| k.to_string()), keyed: *keyed, cols: us(cols), ranks: us(ranks) }),
@@ -2557,7 +2560,7 @@ pub fn open_spec(conn: impl Scoped, section: &Spec) -> Result<String> {
                 let mut j = { let _j = crate::code_rule_dsl::logic::profile::span(|| "open: joins".into()); join_rule_with(conn, &join, &mut syms, !device_wanted)? };
                 j.est = est.0.iter().copied().collect();
                 if device_wanted { seed_specs.push((probes.len(), join)); }
-                probes.push(ProbeRule { head: *head as usize, delta: SEED, body: Body::Join(Box::new(j)), whole: None, wkey: None, budget: Default::default(), full: Default::default() });
+                probes.push(ProbeRule { head: *head as usize, delta: SEED, body: Body::Join(Box::new(j)), whole: None, wkey: None, budget: Default::default(), full: Default::default(), whole_due: Default::default() });
             }
             Line::Remove { head, join } => {
                 let join = bound(join);
@@ -2587,7 +2590,7 @@ pub fn open_spec(conn: impl Scoped, section: &Spec) -> Result<String> {
                 if device_wanted { delta_specs.push((probes.len(), join.to_text())); }
                 let mut j = joins(&join, &mut syms)?;
                 j.est = est.0.iter().copied().collect();
-                probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Join(Box::new(j)), whole: w, wkey: whole, budget: Default::default(), full: Default::default() });
+                probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Join(Box::new(j)), whole: w, wkey: whole, budget: Default::default(), full: Default::default(), whole_due: Default::default() });
             }
             Line::Edge(e) => {
                 let mut pat = Vec::new();
@@ -3044,9 +3047,15 @@ pub fn run(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
     // A wave cut at a probe that spent its budget (decision 0206): the run returns `5`, and the next goes on there.
     let mut was_cut = false;
     while !done {
-        if comp.probes.iter().any(|p| matches!(p.body, Body::Unplanned)) {
+        if comp.probes.iter().any(|p| matches!(p.body, Body::Unplanned) || p.whole_due.get()) {
             let s = comp.store.read().unwrap();
-            if comp.probes.iter().any(|p| matches!(p.body, Body::Unplanned) && s.rels[p.delta].lo < s.rels[p.delta].hi) {
+            // A whole plan due whose delta first has rows past the relation's first never runs: none is made.
+            for p in comp.probes.iter().filter(|p| p.whole_due.get() && p.delta != SEED) {
+                if s.rels[p.delta].lo != 0 && s.rels[p.delta].lo < s.rels[p.delta].hi {
+                    p.whole_due.set(false);
+                }
+            }
+            if comp.probes.iter().any(|p| (matches!(p.body, Body::Unplanned) || p.whole_due.get()) && p.delta != SEED && s.rels[p.delta].lo < s.rels[p.delta].hi) {
                 unplanned = true;
                 break;
             }
@@ -3734,6 +3743,48 @@ pub fn step_counts(conn: impl Scoped, name: &str) -> Result<Vec<Vec<(i64, i64)>>
     }).collect())
 }
 
+/// Per probe (spec order), its whole plan's join steps' (in, out) binding counts since the last call (`step_counts`
+/// reads the probe's own join alone): empty for a probe with none. The counts restart. A whole plan's work is kept
+/// under its own key (decision 0122): without it every whole plan read as never run, and was priced again.
+pub fn whole_step_counts(conn: impl Scoped, name: &str) -> Result<Vec<Vec<(i64, i64)>>> {
+    let conn = conn.db();
+    let comp = component(conn, name)?;
+    let comp = comp.lock().unwrap();
+    Ok(comp.probes.iter().map(|p| match &p.whole {
+        Some(j) => {
+            let c: Vec<(u64, u64)> = j.counts.iter().map(|[a, b]| (a.replace(0), b.replace(0))).collect();
+            j.plan_counts(&c).into_iter().map(|(a, b)| (a as i64, b as i64)).collect()
+        }
+        None => Vec::new(),
+    }).collect())
+}
+
+/// Marks probe lines `lines` of component `name` as wanting a whole plan, made when it is due (`ProbeRule::whole_due`),
+/// or (`due` false) as wanting none.
+pub fn wholes_due(conn: impl Scoped, name: &str, lines: &[usize], due: bool) -> Result<()> {
+    let conn = conn.db();
+    let comp = component(conn, name)?;
+    let comp = comp.lock().unwrap();
+    for &i in lines {
+        let p = comp.probes.get(i).ok_or_else(|| err(format!("no probe {i} of {name}")))?;
+        if p.delta == SEED {
+            return Err(err(format!("probe {i} of {name} is a seed: it has no whole plan")));
+        }
+        p.whole_due.set(due);
+    }
+    Ok(())
+}
+
+/// The probe lines of component `name` whose whole plan is due now: wanted, and its delta's rows from its relation's
+/// first.
+pub fn wholes_pending(conn: impl Scoped, name: &str) -> Result<Vec<usize>> {
+    let conn = conn.db();
+    let comp = component(conn, name)?;
+    let comp = comp.lock().unwrap();
+    let s = comp.store.read().unwrap();
+    Ok(comp.probes.iter().enumerate().filter(|(_, p)| p.whole_due.get() && p.delta != SEED && s.rels[p.delta].lo == 0 && s.rels[p.delta].lo < s.rels[p.delta].hi).map(|(i, _)| i).collect())
+}
+
 /// The declared keys (`key` lines, decision 0361 step 6) a second row broke in component `name`'s relations since the
 /// last call: each relation's place in the spec and the key's columns. Taken: each is reported once.
 pub fn key_breaks(conn: impl Scoped, name: &str) -> Result<Vec<(usize, Vector<usize>)>> {
@@ -4349,6 +4400,7 @@ pub fn reprobe_spec(conn: impl Scoped, name: &str, i: usize, new: &Reprobe) -> R
             let p = comp.probes.get_mut(i).ok_or_else(|| err(format!("no probe {i} of {n}")))?;
             p.whole = Some(j);
             p.wkey = Some(spec.clone());
+            p.whole_due.set(false);
             if let Some(c) = &mut comp.cut && c.next == i { c.step = None; }
             return Ok(());
         }
