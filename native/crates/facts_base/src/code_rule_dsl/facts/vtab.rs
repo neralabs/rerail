@@ -76,14 +76,14 @@ pub struct ViewInPlace {
     pub dir: u64,
     pub kind: u32,
     pub buffers: Vec<rerail_device::device::Buffer>,
+    /// The binary's own memory its reads reach (the codes' directory, decision 0697): resident with `buffers`, held
+    /// by nothing, as it outlives every launch (`Pass::use_read_fixed`).
+    pub fixed: Vec<rerail_device::device::Buffer>,
     pub caches: Vec<ZCache>,
     pub failed: u32,
     /// Its batch's tape format (`ViewsInPlace::format`; 0: several), which the stages reading it are compiled for.
     pub format: u32,
     pub keep: Arc<dyn std::any::Any + Send + Sync>,
-    /// The view's home where its source keeps it (`rows::IndexHome`), made again with more room when a probe's index has
-    /// none in it: `None` for a home no source keeps.
-    pub grows: Option<Arc<super::rows::IndexHome>>,
 }
 
 /// A `node` view's rows by kind (`Source::kind_table`): the table's offset in its directory's block, and that
@@ -231,8 +231,29 @@ pub const LONG_TEXT_NODES: &str = "rr_long_text_node";
 /// the run's, so `functions::eval` gives none. `rr_node_order` is a node's preorder key, `node_order`'s `k`: what a
 /// comparison of two nodes reads (`lowering_tail::OrderNodes`), with no join. `name`, `comment`, `strprefix`, `op_at`
 /// and T's `text`, `intval` and `op` are core.rerail's and T's per-node values, read where a rule binds the node
-/// (decision 0353 step 3).
-pub const NODE_READS: [&str; 12] = ["rr_node_text", "rr_node_text_any", "rr_node_value", "rr_node_str", "rr_node_name", "rr_node_comment", "rr_node_strprefix", "rr_node_op_at", "rr_node_intval", "rr_node_op_t", "rr_node_t_text", "rr_node_order"];
+/// (decision 0353 step 3). Node paths are decision 0722's.
+pub const NODE_READS: [&str; 20] = [
+    "rr_node_text",
+    "rr_node_text_any",
+    "rr_node_value",
+    "rr_node_str",
+    "rr_node_name",
+    "rr_node_comment",
+    "rr_node_strprefix",
+    "rr_node_op_at",
+    "rr_node_intval",
+    "rr_node_op_t",
+    "rr_node_t_text",
+    "rr_node_order",
+    "tree_digest_hex",
+    "text_len",
+    "indent",
+    "node_path",
+    "path_node",
+    "path_unit",
+    "path_spelling",
+    "path_file",
+];
 
 /// A row a producer hands a relation (`Relation::from_rows`, `staged`): its values on the stack, as the relation
 /// copies them into its block (decision 0687); a row past 8 columns goes on the heap.
@@ -332,10 +353,10 @@ pub trait Source: Send + Sync {
     /// Decision 0706 E1: node `n`'s text as `name` reads it, as its value, read where the text lies, no text made: the value `held` gives
     /// it (the atom it has, or a value the reader gave it), else, with `make`, its atom made (as the `text` view's reads
     /// make it). `None` where the source has no such read, or the text has no value and none is made (a reader then
-    /// reads it by `node_read`).
-    /// `table` is the run's atom table, its address and its database (`AtomTable::database`): a source's atom is the
-    /// run's only where its atoms are that table or of that database, else `None` (a source made in another store
-    /// numbers its atoms apart), and the text is read.
+    /// reads it by `node_read`), or where the source's atoms are neither `table`'s nor of its database (`table`: the
+    /// run's symbols' atom table, `Interner::atoms`, its address and its database, `AtomTable::database`: a batch made
+    /// over another store's atoms names another table's symbols, which the run cannot read; the reader then reads the
+    /// text. One database's tables number their atoms alike).
     fn node_atom(&self, _name: &str, _n: i64, _make: bool, _held: &dyn Fn(&str) -> Option<i64>, _table: AtomTableOf<'_>) -> Option<i64> { None }
     /// Column `c`'s rows a value, where the source knows them without reading its rows (`docof`'s documents: each
     /// one's nodes); `None` otherwise.
@@ -470,6 +491,13 @@ pub trait Source: Send + Sync {
     }
     fn estimated_len(&self) -> usize {
         self.len()
+    }
+    /// `estimated_len` where it makes no row; `None` where only a make would tell (a batch's relation that no count
+    /// gives, before its rows or sample are made: its `estimated_len` makes the sample, decision 0494). A chunk that
+    /// reuses a kept measure scales it by this, else by its documents: asking `estimated_len` there made every chunk's
+    /// sample, a matcher wave of its own before the wave that makes the rest (the `all` run: 25 more waves, 6.9 s).
+    fn known_len(&self) -> Option<usize> {
+        Some(self.estimated_len())
     }
     /// Whether it may hold a row: `false` only where it holds none. A test for an empty input (a rule over one is
     /// not run) asks this, not `len`, so a source whose rows are made when read (a batch's, decision 0494) answers
@@ -634,10 +662,18 @@ pub trait Source: Send + Sync {
     fn col_bounds(&self, _column: usize) -> Option<[i64; 2]> {
         None
     }
-    /// The planner's statistics (`syntax::statistics`'s rows) where the source knows them without
-    /// reading every row: a source whose rows are made on lookup.
+    /// The relation's statistics (`syntax::statistics`'s rows) where the source knows them exactly without reading
+    /// every row: a source whose rows are made on lookup (`within`'s, from the tree), or one counted where it lies. A
+    /// run counts and keeps them as the relation's: an estimate is `estimated_statistics`'.
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         None
+    }
+    /// The planner's statistics: `statistics`, or before them an estimate made with no row of the whole made (a
+    /// sample of its documents, `made::MadeRows::sampled`). Only a plan reads them: the chunks' counts and the kept
+    /// statistics read `statistics`, and took a sample's for a count (a text test's passing strings went unioned by
+    /// no chunk, and the cross part's scan of one made every document: 27 s of `all`'s CPU, 2026-11-24).
+    fn estimated_statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
+        self.statistics()
     }
     /// How many rows hold each value `v` in column `c`, for each `(c, v)` of `wanted`, where the source keeps them
     /// (its rows do not change): `None` when the caller counts them.
@@ -702,6 +738,12 @@ pub trait Source: Send + Sync {
     /// step keyed so is a lookup (`setfix::lookups`), its one row read with a fused chunk's others. By default, none.
     fn names_one_row(&self, _keyed: &[(usize, Option<i64>)]) -> OneRow {
         OneRow::No
+    }
+    /// Whether `column` may hold node ids, whose high bits name their document (an admitted value's rows are found by
+    /// them, `values::Layered`). A source that knows its columns' kinds says which hold none (`node`'s kind, `field`'s
+    /// name, `text`'s atom).
+    fn keys_nodes(&self, _column: usize) -> bool {
+        true
     }
     /// Whether every row is of the source's own documents: each node id it holds, and each document key, one of
     /// theirs (a view of a batch's tapes), never a host's that a place names. An admitted value's part of such a
@@ -2239,21 +2281,6 @@ fn first_from(n: usize, from: usize, below: impl Fn(usize) -> bool) -> usize {
     a
 }
 impl Source for Relation {
-    fn col_bounds(&self, column: usize) -> Option<[i64; 2]> {
-        let k = self.columns.len();
-        let b = self.bounds.get_or_init(|| {
-            let mut b = vec![[i64::MAX, i64::MIN]; k];
-            for row in 0..self.rows {
-                for (c, x) in b.iter_mut().enumerate() {
-                    let v = self.value(row, c);
-                    x[0] = x[0].min(v);
-                    x[1] = x[1].max(v);
-                }
-            }
-            b
-        });
-        b.get(column).copied()
-    }
     fn revision(&self)->Option<u64> {Some(0)}
     fn columns(&self) -> Vec<String> {
         self.columns.iter().map(|c| (*c).to_owned()).collect()

@@ -1350,13 +1350,13 @@ fn mf_def_is_the_climb_through_classes() {
         odef(n, f) :- oup(n, f), kind(f, \"function_definition\").\n\
         odef(n, f) :- oup(n, k), kind(k, \"class_definition\"), odef(k, f).\n\
         .decl gap(side: symbol, k: symbol, l: number, lf: number)\n\
-        gap(\"new\", k, l, lf) :- mf_def(n, f), !odef(n, f), kind(n, k), line(n, l), line(f, lf).\n\
-        gap(\"old\", k, l, lf) :- odef(n, f), !mf_def(n, f), kind(n, k), line(n, l), line(f, lf).\n\
-        gap(\"new up\", k, l, lf) :- mf_up(n, f), !oup(n, f), kind(n, k), line(n, l), line(f, lf).\n\
-        gap(\"old up\", k, l, lf) :- oup(n, f), !mf_up(n, f), kind(n, k), line(n, l), line(f, lf).\n.output gap\n\
+        gap(\"new\", k, l, lf) :- mf_def(n, f), !odef(n, f), kind(n, k), node_line_number(n, l), node_line_number(f, lf).\n\
+        gap(\"old\", k, l, lf) :- odef(n, f), !mf_def(n, f), kind(n, k), node_line_number(n, l), node_line_number(f, lf).\n\
+        gap(\"new up\", k, l, lf) :- mf_up(n, f), !oup(n, f), kind(n, k), node_line_number(n, l), node_line_number(f, lf).\n\
+        gap(\"old up\", k, l, lf) :- oup(n, f), !mf_up(n, f), kind(n, k), node_line_number(n, l), node_line_number(f, lf).\n.output gap\n\
         .decl rows(k: number) cross_file\nrows(k) :- k = count : { mf_def(_, _) }.\n.output rows\n\
         .decl decorated(l: number, lf: number)\n\
-        decorated(l, lf) :- mf_def(n, f), kind(n, \"identifier\"), text(n, x), (x = \"w\" ; x = \"v\" ; x = \"arg\" ; x = \"q\" ; x = \"p\" ; x = \"c\"), line(n, l), line(f, lf).\n.output decorated\n";
+        decorated(l, lf) :- mf_def(n, f), kind(n, \"identifier\"), text(n, x), (x = \"w\" ; x = \"v\" ; x = \"arg\" ; x = \"q\" ; x = \"p\" ; x = \"c\"), node_line_number(n, l), node_line_number(f, lf).\n.output decorated\n";
     let py = "@top(lambda q: q)\ndef f(a=lambda: 1):\n    class B:\n        x = 1\n        @staticmethod\n        def m(self):\n            def g():\n                return h(1)\n            return g\n        @deco(arg(2))\n        class Inner:\n            y = 2\n    return B\n@cls_deco(z)\nclass C:\n    def n(self):\n        @wrap(w)\n        class D:\n            @d2(v)\n            class E:\n                pass\n        return D\nu = 3\ndef outer():\n    @wrap2(p)\n    def inner():\n        return p2\n    if p:\n        @a\n        @b(c)\n        def k(): pass\n    return inner\n";
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("mf-def");
     std::fs::create_dir_all(&dir).unwrap();
@@ -1455,7 +1455,7 @@ fn alone_and_together(name: &str, file: (&str, &str), first: &str, other: &str, 
 /// ran, `value` eager. Alone it runs too, and finds what it finds there.
 #[test]
 fn an_answer_the_programs_demand_puts_across_files_is_eager_alone_as_in_a_pack() {
-    let same = ".language python\n#include \"python/compare.rerail\"\n.decl same(l: number)\nsame(l) :- branches(e, a, b), cmp_same(a, b), line(e, l).\n\
+    let same = ".language python\n#include \"python/compare.rerail\"\n.decl same(l: number)\nsame(l) :- branches(e, a, b), cmp_same(a, b), node_line_number(e, l).\n\
                 .decl branches(e: node, a: node, b: node)\nbranches(e, a, b) :- kind(e, \"conditional_expression\"), child(e, a, 0), child(e, b, 2).\n\
                 cmp_same_ask(a, b) :- branches(_, a, b).\n.output same\n";
     let across = ".language python\n.decl twin(v: symbol) cross_file\n\
@@ -2288,6 +2288,8 @@ fn every_switch_lowering_reads_is_classified() {
         // A profile's live heap by allocating stack (`heap-frames.tsv`): a diagnostic; the program is the same.
         "RERAIL_HEAP_FRAMES",
         "RERAIL_SPIKE_PROJECTION",
+        // A measurement aid (decision 0725): the asks of the exported relations, recorded; the program is the same.
+        "RERAIL_ASKS",
         // A diagnostic: a refused component's members, printed (`front::unstratified_trace`).
         "RERAIL_STRATA_COUNTS",
         "RERAIL_TAPE_CACHE",
@@ -2398,14 +2400,11 @@ fn every_switch_lowering_reads_is_classified() {
     let base_region = |from: &str, to: &str| region_of("corpus/base.rs", &base, from, to);
     // Combining: `combine_tail` (its link, `combine_linked_as`, and its tail, `tail_version`), what it calls that
     // reads a switch (`scoping`, the tail's passes), the `.rerail` lowering its `rr::parse` runs (`logic/rr`,
-    // `front`), and the passes it replays to judge an answer as the program's own demand leaves it
-    // (`answers_where_documents_are_version` through `reading_demanded`: simplify, reach index, demand). The combined
-    // program is kept under `COMBINING` alone.
+    // `front`), and `answers_where_documents_are_version`. The combined program is kept under `COMBINING` alone. The
+    // program's own demand is preparation's: it judges an answer on the split it makes (`Deferral::with_round_undone`).
     let mut combining = sources(&[
         "logic/rr", "logic/front.rs", "logic/front", "logic/plan/corpus/scoping.rs", "logic/plan/corpus/preparation/whole.rs",
         "logic/plan/corpus/preparation/on_request.rs", "logic/plan/corpus/preparation/hide.rs", "logic/plan/corpus/link.rs",
-        "logic/plan/corpus/preparation/simplify.rs", "logic/plan/corpus/preparation/prune.rs", "logic/plan/corpus/preparation/demand.rs",
-        "logic/plan/corpus/preparation/magic.rs", "logic/plan/corpus/preparation/magic",
     ]);
     combining.push(("corpus/base.rs, answers_where_documents_are_version".to_owned(), base_region("\npub fn answers_where_documents_are_version(", "\n/// The programs `programs` linked into one")));
     combining.push(("corpus/base.rs, combine_tail".to_owned(), base_region("\npub fn combine_tail(", "\n}\n")));
@@ -2580,19 +2579,23 @@ fn a_file_read_from_the_memo_has_its_tape_values_for_a_cross_file_rule() {
     let _ = std::fs::remove_dir_all(&fresh);
 }
 
-/// A count below a bound over a relation of values (decision 0680): p297's `refers` (UP032) as it read before 0677
-/// keyed the format parsers by the call: a format string's `{}` field takes the positional argument of its place among
-/// the string's `{}` fields. `value_arg` is a relation of the strings' values, read by file-local rules too, so its rank
-/// (`rr_rank`, `rank_form`) is the cross part's.
+/// A count below a bound over a relation of values (decision 0680): p297's `refers` (UP032), a format string's `{}`
+/// field takes the positional argument of its place among the string's `{}` fields. `field_of` is a relation of the
+/// strings' values, so its rank (`rr_rank`, `rank_form`) is the cross part's, `slot`. Since decision 0677 no node
+/// crosses into that part, and a file's rule that reads it is the part's too, so what it gives is a relation of values:
+/// each file's arguments by their texts (`arg_text`, a union of one file's values, per-file: 0680 §1) placed by the
+/// string's value. (The library's `brace_arg` is keyed by the call since 0677's third tail, 6d59c0b734.)
 const RANK_OF_VALUES: &str = r#"
 #include "core.rerail"
 #include "python/upgrade-format.rerail"
-.decl value_arg(v: symbol, k: number, a: symbol)
-value_arg(v, k, a) :- format_call(c, v), brace_arg(c, k, a).
-.decl refers(c: node, k: number, e: node)
-refers(c, k, e) :- format_call(c, v), value_arg(v, k, ""), r = count : { value_arg(v, k2, ""), k2 < k }, call_pos(c, r, e).
-.decl place(c: node, k: number, e: symbol)
-place(c, k, x) :- refers(c, k, e), text(e, x).
+.decl field_of(v: symbol, k: number)
+field_of(v, k) :- format_call(c, v), brace_arg(c, k, "").
+.decl slot(v: symbol, k: number, r: number) cross_file
+slot(v, k, r) :- field_of(v, k), r = count : { field_of(v, k2), k2 < k }.
+.decl arg_text(v: symbol, r: number, x: symbol)
+arg_text(v, r, x) :- format_call(c, v), call_pos(c, r, e), text(e, x).
+.decl place(v: symbol, k: number, x: symbol) cross_file
+place(v, k, x) :- slot(v, k, r), arg_text(v, r, x).
 .output place
 "#;
 
@@ -3095,7 +3098,7 @@ const PY_NAMES_FILES: [(&str, &str); 6] = [
 const PY_NAMES_PROGRAM: &str = r#".language python
 #include "python/names.rerail"
 .decl at(n: node, p: symbol, l: number)
-at(n, p, l) :- kind(e, "expression_statement"), child(e, n, 0), line(n, l), docof(n, d), doc(d, p, _).
+at(n, p, l) :- kind(e, "expression_statement"), child(e, n, 0), node_line_number(n, l), docof(n, d), doc(d, p, _).
 .decl used(p: symbol, l: number, q: symbol)
 used(p, l, q) :- at(n, p, l), sym_of(n, q).
 .output used
@@ -3252,6 +3255,18 @@ fn py_classes_workspace(name: &str, edits: &[(&str, &str)]) -> std::path::PathBu
     dir
 }
 
+/// `dir/lib/django.rerail`, the Django pack's library (`packs/django/rules/lib`) as the tree has it now: a program of
+/// `dir` includes `lib/django.rerail` beside it, as the pack's own rules do. A hard link, or a copy across volumes; not
+/// a symbolic link, which the file observer lists as no directory.
+fn django_beside(dir: &std::path::Path) {
+    let lib = crate::source_tree::root().expect("a checkout").join("packs/django/rules/lib/django.rerail");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    let to = dir.join("lib/django.rerail");
+    if std::fs::hard_link(&lib, &to).is_err() {
+        std::fs::copy(&lib, &to).unwrap();
+    }
+}
+
 /// `anc` and `old_anc`'s rows of a run of `program` over `dir`'s workspace.
 fn py_classes_run(dir: &std::path::Path, program: &str) -> (super::Report, std::collections::BTreeMap<String, Vec<Vec<String>>>) {
     crate::install_store_functions();
@@ -3400,6 +3415,7 @@ dk(p, x, k, v) :- dj_qs_model(q, r), dj_model_field_kw(r, x, k, v), docof(q, d),
 dm(p, x) :- dj_qs_model(q, r), dj_model_has_method(r, x), docof(q, d), doc(d, p, _).
 .output dm
 "#;
+    django_beside(&dir);
     let (_, rows) = py_classes_run(&dir, program);
     let r = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
     assert_eq!(rows["dq"], [r(&["views.py", "shop.models.Book"])], "{rows:?}");
@@ -3473,6 +3489,7 @@ da(p, mq) :- dj_model_abstract(e), dj_model_named(e, mq), docof(e, d), doc(d, p,
 mm(mq, a, x) :- at_view(e, mq), dj_model_manager_method(e, a, x).
 .output mm
 "#;
+    django_beside(&dir);
     let (_, rows) = py_classes_run(&dir, program);
     let r = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
     assert_eq!(
@@ -3529,6 +3546,7 @@ hk(mq, k, h) :- dj_qs_root(_, e), dj_model_named(e, mq), docof(e, d), doc(d, "vi
 rd(p, x, mq) :- dj_receiver_def(f, mq), def_name(f, x), docof(f, d), doc(d, p, _).
 .output rd
 "#;
+    django_beside(&dir);
     let (_, rows) = py_classes_run(&dir, program);
     let r = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
     assert_eq!(
@@ -3712,7 +3730,7 @@ fn a_files_programs_are_kept_with_its_tape() {
     let run = |extra: &str| -> (super::Report, Vec<Vec<String>>) {
         crate::install_store_functions();
         let rule = dir.join("program.rerail");
-        let text = format!(".language javascript\n.embedded on\n.decl calls(x: symbol, p: symbol, l: number)\ncalls(x, p, l) :- kind(c, \"call_expression\"), text(c, x), docof(c, d), doc(d, p, _), line(c, l).\n.output calls\n{extra}");
+        let text = format!(".language javascript\n.embedded on\n.decl calls(x: symbol, p: symbol, l: number)\ncalls(x, p, l) :- kind(c, \"call_expression\"), text(c, x), docof(c, d), doc(d, p, _), node_line_number(c, l).\n.output calls\n{extra}");
         std::fs::write(&rule, text).unwrap();
         let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
         super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
@@ -3901,7 +3919,7 @@ flat(x) :- kind(m, "identifier"), text(m, x).
 .language html
 #include "html/embeds.rerail"
 .decl calls(x: symbol, d: number, l: number)
-calls(x, d, l) :- kind(r, "raw_text"), parsed(r, "javascript", p), within(c, p), kind(c, "call_expression"), text(c, x), docof(c, d), line(c, l).
+calls(x, d, l) :- kind(r, "raw_text"), parsed(r, "javascript", p), within(c, p), kind(c, "call_expression"), text(c, x), docof(c, d), node_line_number(c, l).
 .output calls
 "#;
     let (_, on_cpu) = batch_run_on("r8-programs-cpu", &[("a.html", html)], programs, "calls", Binding::Cpu);
@@ -4145,6 +4163,27 @@ fn a_host_reading_a_contexts_export_runs_on_every_reading_path() {
     }
 }
 
+/// A relation of names over a guest's code, read by a per-file rule, is staged (decision 0709, 0727), and the stage
+/// asks for the guests itself: it holds the demand (`rr_embed_req`) the lowering derives beside `parsed`, which none of
+/// the staged rules reads. Without it the stage's `parsed` was empty, and so every name. The names are the annotation
+/// context's export (`ann_dotted`): a guest of a context is read by the context's rules alone (decision 0597 step 4),
+/// and a stage is prepared as its program, the context with it (2b93934287).
+#[test]
+fn a_staged_relation_over_a_guests_code_asks_for_the_guest() {
+    let program = "\
+.language python
+#include \"python/ast.rerail\"
+.decl inner(x: symbol)
+inner(x) :- ann_dotted(_, x).
+.decl named(n: node, x: symbol)
+named(n, x) :- kind(n, \"string\"), inner(x).
+.output named
+";
+    let rows = printed_run("staged-guest", ("a.py", "x: \"List[int]\" = []\n"), program, "named");
+    let names: std::collections::BTreeSet<&str> = rows.iter().map(|r| r[1].as_str()).collect();
+    assert_eq!(names, std::collections::BTreeSet::from(["List", "int"]), "{rows:?}");
+}
+
 /// 0597 rung 2.3: a context's views give its roots' nodes alone: the annotation's identifiers are `List` and `int`,
 /// never the host's `x`.
 #[test]
@@ -4307,9 +4346,9 @@ fn sql_in_a_template_is_read_in_its_own_context() {
 .language python
 #include \"python/sql-template.rerail\"
 .decl tables(x: symbol, l: number)
-tables(x, l) :- sql_template_table(s, x), line(s, l).
+tables(x, l) :- sql_template_table(s, x), node_line_number(s, l).
 .decl holes(x: symbol, k: symbol, l: number)
-holes(x, k, l) :- sql_template_hole(_, i, k), text(i, x), line(i, l).
+holes(x, k, l) :- sql_template_hole(_, i, k), text(i, x), node_line_number(i, l).
 .output tables, holes
 ";
     let row = |r: &[&str]| r.iter().map(|x| x.to_string()).collect::<Vec<String>>();
@@ -4567,7 +4606,7 @@ fn a_components_template_and_script_are_contexts_of_their_own() {
 .decl names(x: symbol)
 names(x) :- vscript_name(_, x).
 .decl reads(x: symbol, l: number)
-reads(x, l) :- vtemplate_ref(a, x), line(a, l).
+reads(x, l) :- vtemplate_ref(a, x), node_line_number(a, l).
 .decl script_reads(x: symbol)
 script_reads(x) :- vtemplate_script_ref(_, x).
 .output names, reads, script_reads
@@ -4610,7 +4649,7 @@ fn a_components_code_is_pieces_made_where_a_rule_asks() {
 .language vue
 #include \"vue/script.rerail\"
 .decl pieces_in(r: symbol, x: symbol, l: number)
-pieces_in(r, x, l) :- vcode(_, g, r), within(i, g), kind(i, \"identifier\"), text(i, x), line(i, l).
+pieces_in(r, x, l) :- vcode(_, g, r), within(i, g), kind(i, \"identifier\"), text(i, x), node_line_number(i, l).
 .decl names_in(x: symbol)
 names_in(x) :- vscript(p, \"true\"), decl_site(p, x, _, _, _).
 .context expression of vue roots vexpr_root exports pieces_in

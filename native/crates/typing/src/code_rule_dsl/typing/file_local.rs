@@ -189,7 +189,7 @@ mod on_version;
 pub use on_version::{FLAG_COPY, FileLocal, LastFlags, flag_copy};
 pub use on_version::reads_a_node;
 mod node_crossings;
-pub use node_crossings::{NodeColumns, NodeCrossing, crossings_under, node_crossings, nodes_checked};
+pub use node_crossings::{MAKES_A_NODE, NodeColumns, NodeCrossing, crossings_under, node_crossings, nodes_checked, regex_group_only};
 mod passes;
 pub use passes::{FactorCaches, FactorizeExports, Locate, MoveCrossFile, PushLocalJoins, RequestsFileLocal, factorize_intermediates, locate_all};
 #[cfg(any(test, feature = "test-hooks"))]
@@ -570,7 +570,7 @@ pub fn semijoin_bases(cross: &crate::code_rule_dsl::logic::program_image::Versio
         // Another column of nodes: by its type, or by its name where the type is a number (`tape`'s parent `par`, an
         // ancestor `a`, `ast_match`'s pattern root `p`, `host_node`'s host `h`); a walk up `tape(p, par)` reaches
         // parents no export holds.
-        let others_nodes = types.iter().enumerate().any(|(i, t)| i != k && (matches!(*t, "node" | "loc" | "span") || matches!(columns[i], "par" | "a" | "p" | "h")));
+        let others_nodes = types.iter().enumerate().any(|(i, t)| i != k && (matches!(*t, "node" | "place") || matches!(columns[i], "par" | "a" | "p" | "h")));
         if !others_nodes && columns.len() == types.len() {
             key.insert(rel.clone(), k);
         }
@@ -596,7 +596,7 @@ pub fn semijoin_bases(cross: &crate::code_rule_dsl::logic::program_image::Versio
     }
     let root = |rel: &str| view_of.get(rel).cloned().unwrap_or_else(|| rel.to_owned());
     // A relation with no node column reaches no node.
-    let reaches_nodes = |rel: &str| types_of(rel).is_none_or(|ts| ts.iter().any(|t| matches!(*t, "node" | "loc" | "span")));
+    let reaches_nodes = |rel: &str| types_of(rel).is_none_or(|ts| ts.iter().any(|t| matches!(*t, "node" | "place")));
     let is_base = |rel: &str| base.iter().any(|b| b == rel);
     let about = crate::code_rule_dsl::logic::program_image::About::of(v);
     let natives = &about.natives;
@@ -702,25 +702,18 @@ pub fn crossings_checked(p: &Programs) -> Result<(), String> {
     // deferred join's factor of a relation declared `cross_file`. A `@place` finding's relation (`rr_place_…`, a path
     // and a line) is about the corpus by what `@place` says, as 0290 moves it.
     let declared = |rel: &str| f.qualified(rel, CROSS_FILE) && !f.qualified(rel, MOVED_CROSS_FILE);
-    // A demand set (`magic_…`, the keys' demand, under a program's prefix too) is the engine's: the transform leaves
-    // a derived literal out of it to keep the program stratified, which only widens the demand, and can leave it
-    // joining documents its source rule joined through that literal (RUF034's `magic_unparen_bf`, `same_pair` left
-    // out). The author cannot declare it; it is cross-file as the engine made it, and an answer reading it is eager
-    // (#932, d7ec54c12f).
-    let demand = |rel: &str| {
-        let r = rel.split_once('_').filter(|(p, _)| p.len() > 1 && p.starts_with(['p', 'q']) && p[1..].bytes().all(|b| b.is_ascii_digit())).map_or(rel, |(_, r)| r);
-        r.starts_with("magic_")
-    };
     // A stage's probe (decision 0709 §3) found cross-file keys no entry: its export is read whole.
     let meant = |rel: &str| {
         rel.starts_with(crate::code_rule_dsl::logic::plan::phased::PROBE)
             || lowering_source(v, rel).is_some_and(|s| s.starts_with(crate::code_rule_dsl::logic::plan::phased::PROBE))
             || (rel.starts_with("rr_place_") && placement_only(v, &f, rel))
             || declared(rel)
-            || demand(rel)
             || lowering_source(v, rel).is_some_and(|s| declared(&s))
     };
-    let mut refused: Vec<String> = p.crossings.iter().filter(|(rel, _)| !meant(rel)).map(|(rel, why)| crossing_shown(v, rel, why)).collect();
+    // Each with why it is cross-file, read down the split's causes, as a node crossing is shown (`node_crossings`).
+    let why_cross = |rel: &str| -> String { node_crossings::crossing_chain(rel, &p.causes).iter().map(|l| format!("\n      cross-file because {l}")).collect() };
+    let mut refused: Vec<String> =
+        p.crossings.iter().filter(|(rel, _)| !meant(rel)).map(|(rel, why)| crossing_shown(v, rel, &format!("{why}{}", why_cross(rel)))).collect();
     for rel in moved_in(&f) {
         // A function of strings (`match_all`) moved for a cross-file reader joins no documents.
         let functional = f.native(rel).is_some_and(|nat| matches!(nat.spec, crate::code_rule_dsl::logic::program_image::ArchivedNativeSpec::MatchAll { .. })) || f.qualified(rel, STRATEGY);

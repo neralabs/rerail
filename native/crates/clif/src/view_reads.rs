@@ -19,12 +19,11 @@ use cranelift_codegen::ir::{
     types::{I32, I64},
 };
 
-
 /// The entry in UKL: `struct ViewDoc`, each field's offset and the size asserted against this definition's.
 #[cfg(feature = "ir")]
 pub fn ukl() -> String {
     use std::mem::offset_of;
-    let fields: [(&str, &str, usize); 27] = [
+    let fields: [(&str, &str, usize); 26] = [
         ("uint32_t", "key", offset_of!(ViewDoc, key)),
         ("uint32_t", "tag", offset_of!(ViewDoc, tag)),
         ("uint32_t", "preorder", offset_of!(ViewDoc, preorder)),
@@ -50,13 +49,29 @@ pub fn ukl() -> String {
         ("uint32_t", "doc_path", offset_of!(ViewDoc, doc_path)),
         ("uint32_t", "doc_module", offset_of!(ViewDoc, doc_module)),
         ("uint32_t", "parented", offset_of!(ViewDoc, parented)),
-        ("Run", "node_table", offset_of!(ViewDoc, node_table)),
-        ("Run", "node_by_id", offset_of!(ViewDoc, node_by_id)),
+        ("Run", "node_x", offset_of!(ViewDoc, node_x)),
     ];
     let mut s = format!(
         "#include <ukl/backend.h>\ntypedef struct ViewRow {{\n    uint64_t entry;\n    uint64_t tape;\n    uint64_t lines;\n    uint64_t source;\n    uint32_t homes[3];\n    uint32_t key;\n    uint32_t rows[{}];\n    uint32_t view[{}];\n    uint32_t bytes;\n    uint32_t at;\n}} ViewRow;\n\
          typedef struct ViewHome {{\n    uint64_t host;\n    UKL_GLOBAL const uint8_t* gpu;\n}} ViewHome;\n\
-         typedef struct ViewDir {{\n    uint64_t at;\n    uint32_t ndocs;\n    uint32_t nhomes;\n    uint64_t rows;\n    uint64_t homes;\n    uint64_t cache;\n    uint64_t by_key;\n    uint32_t ends[{}];\n    uint32_t counted;\n    uint32_t codes;\n    uint64_t pages;\n    uint64_t order;\n    uint32_t first;\n    uint32_t span;\n}} ViewDir;\n",
+         typedef struct ViewDir {{
+    uint64_t at;
+    uint32_t ndocs;
+    uint32_t nhomes;
+    uint64_t rows;
+    uint64_t homes;
+    uint32_t cache;
+    uint32_t nbatch;
+    uint64_t keys;
+    uint32_t ends[{}];
+    uint32_t counted;
+    uint32_t codes;
+    uint64_t pages;
+    uint64_t order;
+    uint32_t first;
+    uint32_t span;
+}} ViewDir;
+",
         ROWS,
         std::mem::size_of::<crate::view::TapeView>() / 4,
         ROWS,
@@ -69,7 +84,8 @@ pub fn ukl() -> String {
     s += &format!("UKL_STATIC_ASSERT(sizeof(ViewDir) == {}, \"ViewDir: size\");\n", std::mem::size_of::<ViewDir>());
     s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewDir, rows) == {}, \"ViewDir.rows\");\n", std::mem::offset_of!(ViewDir, rows));
     s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewDir, cache) == {}, \"ViewDir.cache\");\n", std::mem::offset_of!(ViewDir, cache));
-    s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewDir, by_key) == {}, \"ViewDir.by_key\");\n", std::mem::offset_of!(ViewDir, by_key));
+    s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewDir, nbatch) == {}, \"ViewDir.nbatch\");\n", std::mem::offset_of!(ViewDir, nbatch));
+    s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewDir, keys) == {}, \"ViewDir.keys\");\n", std::mem::offset_of!(ViewDir, keys));
     s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewDir, codes) == {}, \"ViewDir.codes\");\n", std::mem::offset_of!(ViewDir, codes));
     s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewDir, pages) == {}, \"ViewDir.pages\");\n", std::mem::offset_of!(ViewDir, pages));
     s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewDir, order) == {}, \"ViewDir.order\");\n", std::mem::offset_of!(ViewDir, order));
@@ -124,7 +140,8 @@ impl B<'_, '_> {
         let v = self.call_codes(read, &[tag, code]);
         self.f.ins().uextend(I64, v)
     }
-    /// Item `i` of the entry's run of u32s at `offset` (`ViewDoc::names`), widened.
+    /// The u32 at index `i` of the entry's run at `offset`, widened: the entry's own table (`ViewDoc::names`, the
+    /// store's atoms, which the binary's directory cannot hold).
     fn entry_item(&mut self, offset: i32, i: Value) -> Value {
         let items = self.follow(self.tape, offset);
         let p = self.item(items, i, 4);
@@ -603,8 +620,10 @@ impl B<'_, '_> {
     fn loc_line(&mut self, at_: Value) -> Value {
         self.call_lines("lines_line", &[at_])
     }
-    /// A `Loc` view's row: the id, then its place (`Viewed::loc_value`, `LineTable::place`).
-    fn loc(&mut self, place: Place) -> Value {
+    /// A `Loc` view's row: the id, then its place (`Viewed::loc_value`, `LineTable::place`). A row is its position;
+    /// a token's view's (`token`, decision 0724 §3, `Doc::token_loc`) are the positions the tape stores alone, the
+    /// first ones, so its row is read as theirs.
+    fn loc(&mut self, place: Place, _token: bool) -> Value {
         let (l, col) = (self.arg(0), self.arg(1));
         let c = self.f.ins().icmp_imm(IntCC::Equal, col, 0);
         self.either(I64, c, |b| b.loc_id(l), |b| {
@@ -647,19 +666,39 @@ impl B<'_, '_> {
 /// `end_line`, `col` and `docof` rows of position `l` (a node, a token, the whole text, a line, an end point).
 #[cfg(feature = "ir")]
 pub fn loc_line(b: &mut B<'_, '_>) -> Value {
-    b.loc(Place::Line)
+    b.loc(Place::Line, false)
 }
 #[cfg(feature = "ir")]
 pub fn loc_end(b: &mut B<'_, '_>) -> Value {
-    b.loc(Place::EndLine)
+    b.loc(Place::EndLine, false)
 }
 #[cfg(feature = "ir")]
 pub fn loc_col(b: &mut B<'_, '_>) -> Value {
-    b.loc(Place::Col)
+    b.loc(Place::Col, false)
 }
 #[cfg(feature = "ir")]
 pub fn loc_docof(b: &mut B<'_, '_>) -> Value {
-    b.loc(Place::Docof)
+    b.loc(Place::Docof, false)
+}
+
+/// `view_tok_line(r, col)`, `view_tok_end`, `view_tok_col`, `view_tok_docof`: a token's `Loc` views (decision 0724
+/// §3): column `col` of token `r`'s `token_line_number`, `token_end_line_number`, `token_start_column` and
+/// `token_document` rows.
+#[cfg(feature = "ir")]
+pub fn tok_line(b: &mut B<'_, '_>) -> Value {
+    b.loc(Place::Line, true)
+}
+#[cfg(feature = "ir")]
+pub fn tok_end(b: &mut B<'_, '_>) -> Value {
+    b.loc(Place::EndLine, true)
+}
+#[cfg(feature = "ir")]
+pub fn tok_col(b: &mut B<'_, '_>) -> Value {
+    b.loc(Place::Col, true)
+}
+#[cfg(feature = "ir")]
+pub fn tok_docof(b: &mut B<'_, '_>) -> Value {
+    b.loc(Place::Docof, true)
 }
 
 #[cfg(feature = "ir")]
@@ -669,7 +708,8 @@ mod dir_at {
     pub const AT: i32 = offset_of!(ViewDir, at) as i32;
     pub const NDOCS: i32 = offset_of!(ViewDir, ndocs) as i32;
     pub const ROWS: i32 = offset_of!(ViewDir, rows) as i32;
-    pub const BY_KEY: i32 = offset_of!(ViewDir, by_key) as i32;
+    pub const NBATCH: i32 = offset_of!(ViewDir, nbatch) as i32;
+    pub const KEYS: i32 = offset_of!(ViewDir, keys) as i32;
     pub const PAGES: i32 = offset_of!(ViewDir, pages) as i32;
     pub const ORDER: i32 = offset_of!(ViewDir, order) as i32;
     pub const FIRST: i32 = offset_of!(ViewDir, first) as i32;
@@ -713,22 +753,81 @@ impl B<'_, '_> {
         let row = self.item(rows, m, dir_at::ROW_SIZE);
         self.word_at(I32, row, dir_at::ROW_AT)
     }
-    /// The directory's order by key (`by_key`): its address.
-    fn dir_order(&mut self) -> Value {
+    /// The documents' keys in row order (`ViewDir::keys`): their address.
+    fn dir_keys(&mut self) -> Value {
         let at = self.word_at(I64, self.tape, dir_at::AT);
         let block = self.f.ins().isub(self.tape, at);
-        let order = self.word_at(I64, self.tape, dir_at::BY_KEY);
-        self.f.ins().iadd(block, order)
+        let keys = self.word_at(I64, self.tape, dir_at::KEYS);
+        self.f.ins().iadd(block, keys)
     }
-    /// The row `i`th in an order of the directory's rows (`by_key`, `order`).
-    fn dir_by_key(&mut self, order: Value, i: Value) -> Value {
+    /// The row `i`th in the directory's order (`order`).
+    fn dir_row_in(&mut self, order: Value, i: Value) -> Value {
         let p = self.item(order, i, 4);
         self.word_at(I32, p, 0)
     }
-    /// Row `m`'s document's key.
-    fn dir_key(&mut self, rows: Value, m: Value) -> Value {
-        let row = self.item(rows, m, dir_at::ROW_SIZE);
-        self.word_at(I32, row, dir_at::ROW_KEY)
+    /// Document `i`'s key (`ViewDir::keys`).
+    fn key_at(&mut self, keys: Value, i: Value) -> Value {
+        let p = self.item(keys, i, 4);
+        self.word_at(I32, p, 0)
+    }
+    /// `lower_bound` of `key` among the `n` ascending keys at `keys`: a fixed count of steps, `n` alone sets, each a
+    /// select.
+    fn lower_bound(&mut self, keys: Value, n: Value, key: Value) -> Value {
+        let (head, body, last, done) = (self.f.create_block(), self.f.create_block(), self.f.create_block(), self.f.create_block());
+        self.f.append_block_param(head, I32);
+        self.f.append_block_param(head, I32);
+        self.f.append_block_param(last, I32);
+        self.f.append_block_param(done, I32);
+        let zero = self.c32(0);
+        self.f.ins().jump(head, &[zero.into(), n.into()]);
+        self.f.switch_to_block(head);
+        let (base, len) = (self.f.block_params(head)[0], self.f.block_params(head)[1]);
+        let more = self.f.ins().icmp_imm(IntCC::UnsignedGreaterThan, len, 1);
+        self.f.ins().brif(more, body, &[], last, &[base.into()]);
+        self.f.switch_to_block(body);
+        let half = self.f.ins().ushr_imm(len, 1);
+        let at = self.f.ins().iadd(base, half);
+        let probe = self.f.ins().iadd_imm(at, -1);
+        let k = self.key_at(keys, probe);
+        let below = self.f.ins().icmp(IntCC::UnsignedLessThan, k, key);
+        let base = self.f.ins().select(below, at, base);
+        let len = self.f.ins().isub(len, half);
+        self.f.ins().jump(head, &[base.into(), len.into()]);
+        // The last span: one key, or none (`n` 0).
+        self.f.switch_to_block(last);
+        let base = self.f.block_params(last)[0];
+        let none = self.f.ins().icmp_imm(IntCC::Equal, n, 0);
+        let c = self.either(I32, none, |b| b.c32(0), |b| {
+            let k = b.key_at(keys, base);
+            let below = b.f.ins().icmp(IntCC::UnsignedLessThan, k, key);
+            let one = b.f.ins().uextend(I32, below);
+            b.f.ins().iadd(base, one)
+        });
+        self.f.ins().jump(done, &[c.into()]);
+        self.f.switch_to_block(done);
+        self.f.block_params(done)[0]
+    }
+    /// The first of documents `from..n` whose key is `key`, or `NO_DOC`: every one read, each a select.
+    fn scan_keys(&mut self, keys: Value, from: Value, n: Value, key: Value) -> Value {
+        let (head, body, done) = (self.f.create_block(), self.f.create_block(), self.f.create_block());
+        self.f.append_block_param(head, I32);
+        self.f.append_block_param(head, I32);
+        self.f.append_block_param(done, I32);
+        let no = self.c32(i64::from(NO_DOC));
+        self.f.ins().jump(head, &[n.into(), no.into()]);
+        self.f.switch_to_block(head);
+        let (i, found) = (self.f.block_params(head)[0], self.f.block_params(head)[1]);
+        let more = self.f.ins().icmp(IntCC::UnsignedGreaterThan, i, from);
+        self.f.ins().brif(more, body, &[], done, &[found.into()]);
+        // From the last down, so the first that is `key` is kept.
+        self.f.switch_to_block(body);
+        let i = self.f.ins().iadd_imm(i, -1);
+        let k = self.key_at(keys, i);
+        let same = self.f.ins().icmp(IntCC::Equal, k, key);
+        let found = self.f.ins().select(same, i, found);
+        self.f.ins().jump(head, &[i.into(), found.into()]);
+        self.f.switch_to_block(done);
+        self.f.block_params(done)[0]
     }
     /// Id `id`'s page in the directory's page table: its address.
     fn dir_page(&mut self, id: Value) -> Value {
@@ -760,7 +859,7 @@ pub fn dir_doc_of_row(b: &mut B<'_, '_>) -> Value {
             let next = b.f.ins().iadd_imm(at, 1);
             let last = b.f.ins().icmp(IntCC::Equal, next, n);
             let before = b.either(I32, last, |b| b.c32(1), |b| {
-                let m = b.dir_by_key(order, next);
+                let m = b.dir_row_in(order, next);
                 let after = b.dir_first(rows, m, k);
                 let past = b.f.ins().icmp(IntCC::UnsignedGreaterThan, after, r);
                 b.f.ins().uextend(I32, past)
@@ -774,48 +873,50 @@ pub fn dir_doc_of_row(b: &mut B<'_, '_>) -> Value {
         let none = b.f.ins().icmp_imm(IntCC::Equal, n, 0);
         b.either(I32, none, |b| b.c32(0), |b| {
             let c = b.bisect(n, &mut |b, m| {
-                let row = b.dir_by_key(order, m);
+                let row = b.dir_row_in(order, m);
                 let first = b.dir_first(rows, row, k);
                 b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, first, r)
             });
             let one = b.c32(1);
             let c = b.f.ins().umax(c, one);
             let c = b.f.ins().isub(c, one);
-            b.dir_by_key(order, c)
+            b.dir_row_in(order, c)
         })
     })
 }
 
-/// `dir_doc_of_key(key, memo)`: the document of key `key` (`ViewDir::doc_of_key`: a bisection of the order by key),
-/// or `NO_DOC`, memo `memo` (a row) tried first.
+/// `dir_doc_of_key(key, memo)`: the row of the document of key `key` (`ViewDir::doc_of_key`: the batch's by a lower
+/// bound, the values' by a scan, in the directory's order, `keys`, its row read there), or `NO_DOC`, row `memo` tried
+/// first.
 #[cfg(feature = "ir")]
 pub fn dir_doc_of_key(b: &mut B<'_, '_>) -> Value {
     let (key, memo) = (b.arg(0), b.arg(1));
     let (rows, n) = b.dir_rows();
+    let keys = b.dir_keys();
+    let order = b.dir_view_order();
+    let nbatch = b.word_at(I32, b.tape, dir_at::NBATCH);
+    let nbatch = b.f.ins().umin(nbatch, n);
     let span = b.word_at(I32, b.tape, dir_at::SPAN);
     let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, memo, span);
     let held = b.either(I32, inside, |b| {
-        let k = b.dir_key(rows, memo);
+        let row = b.item(rows, memo, dir_at::ROW_SIZE);
+        let k = b.word_at(I32, row, dir_at::ROW_KEY);
         let same = b.f.ins().icmp(IntCC::Equal, k, key);
         b.f.ins().uextend(I32, same)
     }, |b| b.c32(0));
     let hit = b.f.ins().icmp_imm(IntCC::NotEqual, held, 0);
     b.either(I32, hit, |_| memo, |b| {
-        let order = b.dir_order();
-        let c = b.bisect(n, &mut |b, i| {
-            let m = b.dir_by_key(order, i);
-            let k = b.dir_key(rows, m);
-            b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, k, key)
-        });
-        let any = b.f.ins().icmp_imm(IntCC::NotEqual, c, 0);
-        b.either(I32, any, |b| {
-            let i = b.f.ins().iadd_imm(c, -1);
-            let m = b.dir_by_key(order, i);
-            let k = b.dir_key(rows, m);
-            let same = b.f.ins().icmp(IntCC::Equal, k, key);
-            let no = b.c32(i64::from(NO_DOC));
-            b.f.ins().select(same, m, no)
-        }, |b| b.c32(i64::from(NO_DOC)))
+        // The batch's documents, in key order; then the values', in the order admitted.
+        let c = b.lower_bound(keys, nbatch, key);
+        let within = b.f.ins().icmp(IntCC::UnsignedLessThan, c, nbatch);
+        let at = b.either(I32, within, |b| b.key_at(keys, c), |b| b.c32(0));
+        let same = b.f.ins().icmp(IntCC::Equal, at, key);
+        let found = b.f.ins().band(within, same);
+        // The values' scan, whatever the batch's search found (none with no values): a select, not a branch.
+        let scanned = b.scan_keys(keys, nbatch, n, key);
+        let m = b.f.ins().select(found, c, scanned);
+        let none = b.f.ins().icmp_imm(IntCC::Equal, m, i64::from(NO_DOC));
+        b.either(I32, none, |b| b.c32(i64::from(NO_DOC)), |b| b.dir_row_in(order, m))
     })
 }
 
@@ -845,8 +946,6 @@ pub fn dir_local_of_id(b: &mut B<'_, '_>) -> Value {
     b.f.ins().iadd(first, within)
 }
 
-/// `view_line_span`'s answer where the line is not read there (a guest's lines are its host's; past the last line).
-pub const NO_SPAN: u64 = u64::MAX;
 
 #[cfg(feature = "ir")]
 impl B<'_, '_> {
@@ -854,6 +953,13 @@ impl B<'_, '_> {
     /// `end` (`tape_next_in`), or `NO_ROW`: numbered node `l`'s row is `l - 1`. The loop ends: each sibling is past
     /// the last, and `tape_next_in` gives none at `end` (decision 0463's reads stay within the tape).
     fn numbered_from(&mut self, c: Value, end: Value) -> Value {
+        self.ranked_from(c, end, 0, 1)
+    }
+
+    /// `numbered_from` for numbering item `item`: the rank, less `less`, of the first node of the item from tape
+    /// node `c` on, `c` and each sibling after it within `end`, or `NO_ROW` (item 2, the fielded nodes: a `field`
+    /// row, `view_field_first`).
+    fn ranked_from(&mut self, c: Value, end: Value, item: i64, less: i64) -> Value {
         let (head, test, step, found, done) = (self.f.create_block(), self.f.create_block(), self.f.create_block(), self.f.create_block(), self.f.create_block());
         self.f.append_block_param(head, I32);
         self.f.append_block_param(done, I32);
@@ -865,15 +971,15 @@ impl B<'_, '_> {
         self.f.ins().brif(none, done, &[no.into()], test, &[]);
         self.f.switch_to_block(test);
         let numbering = self.follow(self.tape, at::NUMBERING);
-        let node = self.c32(0);
+        let node = self.c32(item);
         let is = self.call_at("num_is", numbering, &[node, c]);
         let numbered = self.f.ins().icmp_imm(IntCC::NotEqual, is, 0);
         self.f.ins().brif(numbered, found, &[], step, &[]);
         self.f.switch_to_block(found);
         let numbering = self.follow(self.tape, at::NUMBERING);
-        let node = self.c32(0);
+        let node = self.c32(item);
         let l = self.call_at("num_rank", numbering, &[node, c]);
-        let row = self.f.ins().iadd_imm(l, -1);
+        let row = self.f.ins().iadd_imm(l, -less);
         self.f.ins().jump(done, &[row.into()]);
         self.f.switch_to_block(step);
         let next = self.call_tape("tape_next_in", &[c, end]);
@@ -910,6 +1016,53 @@ pub fn child_next(b: &mut B<'_, '_>) -> Value {
         let end = b.call_tape("tape_end_of", &[p]);
         let c = b.call_tape("tape_next_in", &[x, end]);
         b.numbered_from(c, end)
+    })
+}
+
+/// `view_field_row(l)`: numbered node `l`'s `field` row (its rank among the fielded nodes), or `NO_ROW` where it is
+/// under no field: `field` probed by its child, its one row, with no index of the view (decision 0353).
+#[cfg(feature = "ir")]
+pub fn field_row(b: &mut B<'_, '_>) -> Value {
+    let l = b.arg(0);
+    let x = b.tape_node(l);
+    let numbering = b.follow(b.tape, at::NUMBERING);
+    let fielded = b.c32(2);
+    let is = b.call_at("num_is", numbering, &[fielded, x]);
+    let is = b.f.ins().icmp_imm(IntCC::NotEqual, is, 0);
+    b.either(I32, is, |b| {
+        let numbering = b.follow(b.tape, at::NUMBERING);
+        let fielded = b.c32(2);
+        b.call_at("num_rank", numbering, &[fielded, x])
+    }, |b| b.c32(i64::from(NO_ROW)))
+}
+
+/// `view_field_first(l)`: the `field` row of numbered node `l`'s first fielded tape child, or `NO_ROW`: `field`
+/// probed by its parent, off the tape, as `view_child_first`. A field row's parent column is its node's tape parent
+/// where that is numbered (`parent_id`), so a node's field rows are its fielded tape children's (the root's also
+/// those under unnumbered nodes: a probe of the root scans its document's rows instead).
+#[cfg(feature = "ir")]
+pub fn field_first(b: &mut B<'_, '_>) -> Value {
+    let l = b.arg(0);
+    let x = b.tape_node(l);
+    let end = b.call_tape("tape_end_of", &[x]);
+    let c = b.call_tape("tape_first_child", &[x]);
+    b.ranked_from(c, end, 2, 0)
+}
+
+/// `view_field_next(f)`: the `field` row of the next fielded tape sibling of `field` row `f`'s node, within its
+/// tape parent, or `NO_ROW` (`view_field_first`).
+#[cfg(feature = "ir")]
+pub fn field_next(b: &mut B<'_, '_>) -> Value {
+    let f = b.arg(0);
+    let numbering = b.follow(b.tape, at::NUMBERING);
+    let fielded = b.c32(2);
+    let x = b.call_at("num_select", numbering, &[fielded, f]);
+    let p = b.call_tape("tape_parent", &[x]);
+    let root = b.f.ins().icmp_imm(IntCC::Equal, p, i64::from(NO_ROW));
+    b.either(I32, root, |b| b.c32(i64::from(NO_ROW)), |b| {
+        let end = b.call_tape("tape_end_of", &[p]);
+        let c = b.call_tape("tape_next_in", &[x, end]);
+        b.ranked_from(c, end, 2, 0)
     })
 }
 
@@ -1265,48 +1418,75 @@ mod tests {
     use super::{NO_DOC, ViewDir, ViewRow};
 
     /// A directory's documents in row order need not be in key order: a chunk's tape values follow its batch's
-    /// documents (`values::Layered`, `device_chunk::views_over`). The search by key bisects the order by key
-    /// (`ViewDir::by_key`), on the host and in its CLIF, for every key and some of none, with a memo of the right
-    /// document, a wrong one and none. A search of the rows as if in key order found no admitted value whose key was
-    /// below one before it (a Vue piece's root had no children: a policy's findings came out wrong).
+    /// documents in the order admitted (`values::Layered`, `device_chunk::views_over`). The search by key bisects the
+    /// batch's keys and scans the values' (`ViewDir::keys`, `nbatch`), on the host and in its CLIF, for every key and
+    /// some of none, with a memo of the right document, a wrong one and none. It bisected every row, which found no
+    /// admitted value whose key was below one before it (a Vue piece's root had no children: a policy's findings came
+    /// out wrong).
     #[test]
     fn a_directorys_search_by_key_finds_documents_out_of_key_order() {
         let jit = crate::jit::Reads::new();
         type ByKey = extern "C" fn(*const u8, u32, u32) -> u32;
         // SAFETY: the read's signature: the directory, then its arguments.
         let by_key: ByKey = unsafe { std::mem::transmute(jit.function("dir_doc_of_key")) };
-        // Batches of 0 to 9 documents, and none or three values admitted out of key order: below, among and past the
-        // batch's keys.
+        // Batches of 0 to 9 documents (each lower bound's count of steps), and none or three values admitted out of
+        // key order: below, among and past the batch's keys.
         for nbatch in 0..10u32 {
             for values in [&[][..], &[2_090_826_275u32, 4, 1_786_418_522][..]] {
                 let keys: Vec<u32> = (0..nbatch).map(|i| 3 * i + 5).chain(values.iter().copied()).collect();
                 let n = keys.len();
-                let mut order: Vec<u32> = (0..n as u32).collect();
-                order.sort_by_key(|&i| keys[i as usize]);
-                let row = std::mem::size_of::<ViewRow>();
-                let (dir_at, rows_at) = (0usize, std::mem::size_of::<ViewDir>().next_multiple_of(8));
-                let order_at = rows_at + row * n;
-                let mut block = vec![0u64; (order_at + 4 * n).div_ceil(8) + 1];
+                // The rows are the documents' numbers (plan "Chunk node numbers"), not the order's: the `m`th in the
+                // order is row `n - 1 - m` here, so a search's answer is the row its order names.
+                let row_of = |m: usize| (n - 1 - m) as u32;
+                // The rows, the order and the keys after the directory (its size this build's: no field of it overlaps
+                // them).
+                let dir_at = 0usize;
+                let rows_at = size_of::<ViewDir>().next_multiple_of(8);
+                let order_at = rows_at + (n * size_of::<ViewRow>()).next_multiple_of(8);
+                let keys_at = order_at + (4 * n).next_multiple_of(8);
+                let mut block = vec![0u64; (keys_at + 4 * n).div_ceil(8) + 1];
                 let base = block.as_mut_ptr().cast::<u8>();
                 // SAFETY: each write within `block`, at an offset aligned for its type.
                 unsafe {
-                    for (i, &k) in keys.iter().enumerate() {
-                        base.add(rows_at + row * i).cast::<ViewRow>().write(ViewRow { key: k, ..ViewRow::default() });
+                    for (m, &key) in keys.iter().enumerate() {
+                        base.add(rows_at).cast::<ViewRow>().add(row_of(m) as usize).write(ViewRow { key, at: m as u32, ..ViewRow::default() });
+                        base.add(order_at).cast::<u32>().add(m).write(row_of(m));
                     }
-                    std::ptr::copy_nonoverlapping(order.as_ptr(), base.add(order_at).cast::<u32>(), n);
-                    base.add(dir_at).cast::<ViewDir>().write(ViewDir { at: dir_at as u64, ndocs: n as u32, rows: rows_at as u64, by_key: order_at as u64, ..ViewDir::default() });
+                    std::ptr::copy_nonoverlapping(keys.as_ptr(), base.add(keys_at).cast::<u32>(), n);
+                    base.add(dir_at).cast::<ViewDir>().write(ViewDir {
+                        at: dir_at as u64,
+                        ndocs: n as u32,
+                        rows: rows_at as u64,
+                        nbatch,
+                        keys: keys_at as u64,
+                        order: order_at as u64,
+                        span: n as u32,
+                        ..ViewDir::default()
+                    });
                 }
-                // SAFETY: within `block`.
-                let dir = unsafe { base.add(dir_at) }.cast::<ViewDir>().cast_const();
+                // SAFETY: the directory just written, in `block`, which outlives it.
+                let dir = unsafe { &*base.add(dir_at).cast::<ViewDir>() };
                 let asked = keys.iter().copied().chain([0, 4, 6, 3 * nbatch + 5, u32::MAX]);
                 for key in asked {
-                    let want = keys.iter().position(|&k| k == key).map_or(NO_DOC, |i| i as u32);
+                    let want = keys.iter().position(|&k| k == key).map_or(NO_DOC, row_of);
                     for memo in [0, 3, n as u32, NO_DOC] {
-                        // SAFETY: the directory just written, in `block`, which outlives it.
+                        // SAFETY: as `dir`.
                         assert_eq!(unsafe { ViewDir::doc_of_key(dir, key, memo) }, want, "the host's, batch {nbatch}, values {values:?}, key {key}, memo {memo}");
                         assert_eq!(by_key(base.cast_const(), key, memo), want, "the CLIF's, batch {nbatch}, values {values:?}, key {key}, memo {memo}");
                     }
                 }
+            }
+        }
+    }
+
+    /// The lower bound of a fixed count of steps is the first place whose key is at least the one asked, for every
+    /// length to 40 and every key around each one held.
+    #[test]
+    fn a_lower_bound_in_steps_its_length_sets_is_the_first_at_least_the_key() {
+        for n in 0..40u32 {
+            let keys: Vec<u32> = (0..n).map(|i| 2 * i + 1).collect();
+            for key in 0..2 * n + 3 {
+                assert_eq!(super::lower_bound(&keys, key), keys.partition_point(|&k| k < key) as u32, "{n} keys, key {key}");
             }
         }
     }

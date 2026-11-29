@@ -86,8 +86,8 @@ fn pack_programs() -> Vec<(std::path::PathBuf, Arc<Version>)> {
     let files: Vec<_> = pack_files().into_iter().step_by(7).collect();
     crate::code_rule_dsl::logic::plan::corpus::phase0::keep_files(&files);
     // One file at a time: each file's parse is a parallel loop of its own (`on_cores`). Under a parallel loop over the
-    // files, a thread waiting in one file's loop steals another file's item and parses it on the same stack, and
-    // again, up to every file deep: about 1 MB a file in a Linux debug build, past a pool thread's stack.
+    // files, a thread waiting in one file's loop steals another file's item and parses it on the same stack, and again,
+    // up to every file deep: about 1 MB a file in a Linux debug build, past a pool thread's stack.
     files.into_iter().filter_map(|p| Some((p.clone(), crate::code_rule_dsl::logic::rr::parse_file_version(&p).ok()?))).collect()
 }
 
@@ -1148,6 +1148,41 @@ fn every_placed_of_a_version_shares_its_analyses() {
     Fields::of(&Placed::whole(v.clone())).unwrap();
     Fields::of(&Placed::whole(v.clone())).unwrap();
     assert_eq!((v.analyses().computed("components"), v.analyses().computed("fields"), v.analyses().computed("about")), (1, 1, 1));
+}
+
+/// Adds rule `q(y) :- e(_, y), e(y, _).`, or with `edge`, `p(x) :- q(x).`.
+struct AddRule {
+    edge: bool,
+}
+impl super::manager::ProgramPass for AddRule {
+    const NAME: &'static str = "add a rule";
+    fn run(&mut self, _cx: &super::manager::Cx<'_>, w: &mut super::manager::ProgramW<'_>) -> Result<(), String> {
+        let (x, y) = (|| T::Var("x"), || T::Var("y"));
+        let b = w.on()?;
+        let made = match self.edge {
+            false => b.rule().head("q", &[y()]).atom("e", &[T::Wild, y()]).atom("e", &[y(), T::Wild]).finish(),
+            true => b.rule().head("p", &[x()]).atom("q", &[x()]).finish(),
+        };
+        made.map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+/// The components are kept over an edit of rules that changes no edge of the graph (a rule added that reads what its
+/// relation's rules read already), and split again over one that adds an edge. A debug build checks the kept ones.
+#[test]
+fn components_are_kept_over_an_edit_that_changes_no_edge() {
+    use super::analyses::Components;
+    use super::manager::Pipeline;
+    let mut p = Pipeline::new("test", managed());
+    let c0 = p.get::<Components>().unwrap();
+    p.program(&mut AddRule { edge: false });
+    let c1 = p.get::<Components>().unwrap();
+    assert_eq!((p.store().computed("components"), &*c1), (0, &*c0), "no edge changed: kept");
+    p.program(&mut AddRule { edge: true });
+    let c2 = p.get::<Components>().unwrap();
+    assert_eq!(p.store().computed("components"), 1, "an edge added: split again");
+    let order: Vec<Vec<&str>> = c2.iter().map(|c| c.iter().collect()).collect();
+    assert!(order.iter().position(|c| c == &["q"]) < order.iter().position(|c| c == &["p"]), "{order:?}");
 }
 
 /// A rule pass that writes for a rule it says it kept fails its pipeline, named by the pass.

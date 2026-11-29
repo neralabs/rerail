@@ -399,16 +399,19 @@ pub fn held_on(conn: impl Scoped) -> Vec<(String, usize, usize, [usize; 3])> {
     out
 }
 
-pub fn held_by_name() -> Vec<(String, usize, usize, usize, usize)> {
+pub fn held_by_name() -> Vec<(String, usize, usize, usize, usize, usize, usize)> {
     let held = crate::code_rule_dsl::logic::profile::machine::<Held>();
     let conns: Vec<Arc<OnConn>> = held.0.lock().iter().filter_map(std::sync::Weak::upgrade).collect();
-    let mut by: HashMap<String, (usize, usize, usize, usize)> = HashMap::default();
+    let mut by: HashMap<String, (usize, usize, usize, usize, usize, usize)> = HashMap::default();
     let mut add = |name: String, r: &InRel| {
         let e = by.entry(name).or_default();
         e.0 += rows_held(r);
         e.1 = r.k;
         e.2 += r.held_bytes().0;
         e.3 += 1;
+        // What of its values' room is in memory, and of its indexes'.
+        e.4 += r.rows.resident_bytes();
+        e.5 += r.rows.index_resident_bytes();
     };
     for c in &conns {
         for (name, r) in c.derived.lock().iter() {
@@ -418,7 +421,7 @@ pub fn held_by_name() -> Vec<(String, usize, usize, usize, usize)> {
             add(format!("input: {}", key.sql.chars().take(80).collect::<String>()), r);
         }
     }
-    let mut out: Vec<(String, usize, usize, usize, usize)> = by.into_iter().map(|(n, (rows, k, b, runs))| (n, rows, k, b, runs)).collect();
+    let mut out: Vec<(String, usize, usize, usize, usize, usize, usize)> = by.into_iter().map(|(n, (rows, k, b, runs, res, ix))| (n, rows, k, b, runs, res, ix)).collect();
     out.sort_by_key(|o| std::cmp::Reverse(o.3));
     out
 }
@@ -1188,9 +1191,8 @@ impl Rel {
         // (decision 0384 step 3), or their relation made its tail. Beside rows derived here, those a rule here
         // repeats are dropped; into a lattice (which folds each), they are read where they lie.
         let placed = std::mem::take(&mut f.placed);
-        // The lots a device wrote in the first order: each a run, or its rounds' runs (t58 A).
-        let in_order = std::mem::take(&mut f.in_order);
         let k = self.k;
+        let in_order = std::mem::take(&mut f.in_order);
         // A lattice relation's rows the device folded, with its key map (decision 0384 step 5): taken as they lie,
         // the map its own, into a relation with none yet (a device fixpoint's heads start empty).
         if let Some(map) = f.map.take()
@@ -1258,6 +1260,12 @@ impl Rel {
         let cpu = keep.len();
         // The wave room's slots each new row comes from: the CPU's kept rows, then the device's lots in it; and
         // each row's round (`u32::MAX`: this wave's).
+        // Each lot's rows where they land, after the CPU's: the wave room's lots first, in their order, then the rest.
+        let landed: Vec<(usize, u32)> = {
+            let wave = |p: &Placed| matches!(p, Placed::Wave { .. });
+            let lots = || placed.iter().enumerate();
+            lots().filter(|(_, (p, _))| wave(p)).chain(lots().filter(|(_, (p, _))| !wave(p))).map(|(l, (p, _))| (l, p.len())).collect()
+        };
         let mut src: Vec<u32> = Vec::new();
         let mut rounds: Vec<u32> = Vec::new();
         let room = self.room.take();
@@ -1279,7 +1287,8 @@ impl Rel {
         }
         debug_assert!(room.is_some() || f.n == 0, "a wave's rows with no room");
         drop(f);
-        let lots: Vec<(usize, Placed, Option<Vector<u32>>)> = placed.into_iter().enumerate().filter(|(_, (p, _))| !matches!(p, Placed::Wave { .. })).map(|(l, (p, r))| (l, p, r)).collect();
+        // Each lot by its place in `placed` (`in_order` names them so).
+        let lots: Vec<(usize, (Placed, Option<Vector<u32>>))> = placed.into_iter().enumerate().filter(|(_, (p, _))| !matches!(p, Placed::Wave { .. })).collect();
         if let Some(room) = room {
             let room = Arc::try_unwrap(room).unwrap_or_else(|_| panic!("{}: a wave's room still held past its end", self.table));
             // SAFETY: every writer of the room is done (its last holder is this), and wrote the slots `src` names.
@@ -1288,11 +1297,10 @@ impl Rel {
                 room.finish(&mut self.data, src.len() as u32);
             }
         }
+        // The lots' rows come after the room's, in the lots' order.
         let mut at = from + src.len();
-        for (lot, p, r) in lots {
+        for (l, (p, r)) in lots {
             let m = p.len();
-            let lot_from = at;
-            at += m as usize;
             match p {
                 Placed::Part(p) => self.data.append_part(p),
                 // SAFETY: the writer finished, and wrote every value of the rows `n` counts.
@@ -1302,21 +1310,39 @@ impl Rel {
             rounds.extend((0..m as usize).map(|i| r.as_ref().map_or(u32::MAX, |r| r[i])));
             // Written in the first order (t58 increment A): known sorted, its orders take it in place; a run of it at
             // a time where it is runs (a fixpoint's rounds' rows, each round's in the order).
-            if let Some((_, runs)) = in_order.iter().find(|(l, _)| *l == lot) {
+            if let Some((_, runs)) = in_order.iter().find(|(x, _)| *x == l) {
                 if runs.is_empty() {
-                    self.sorted.note(&self.data, k, &self.idx[0].cols, lot_from as u32, at as u32);
+                    self.sorted.note(&self.data, k, &self.idx[0].cols, at as u32, (at + m as usize) as u32);
                 }
-                let mut run = lot_from as u32;
+                let mut r0 = at as u32;
                 for &n in runs {
-                    self.sorted.note(&self.data, k, &self.idx[0].cols, run, run + n);
-                    run += n;
+                    self.sorted.note(&self.data, k, &self.idx[0].cols, r0, r0 + n);
+                    r0 += n;
                 }
-                debug_assert!(runs.is_empty() || run as usize == at, "a lot's runs its rows");
+                debug_assert!(runs.is_empty() || r0 as usize == at + m as usize, "a lot's runs its rows");
             }
+            at += m as usize;
         }
         // The CPU's rows come sorted by the first order (`Fresh::settle`): known so, their runs take them in place.
         if cpu > 0 {
             self.sorted.note(&self.data, k, &self.idx[0].cols, from as u32, (from + cpu) as u32);
+        }
+        // The device's lots written in the first order (t58 increment A): known sorted, their orders take them in place;
+        // a run of one at a time where it is runs (a fixpoint's rounds' rows, each round's in the order).
+        let mut at = (from + cpu) as u32;
+        for (lot, m) in landed {
+            if let Some((_, runs)) = in_order.iter().find(|(l, _)| *l == lot) {
+                if runs.is_empty() {
+                    self.sorted.note(&self.data, k, &self.idx[0].cols, at, at + m);
+                }
+                let mut r0 = at;
+                for &n in runs {
+                    self.sorted.note(&self.data, k, &self.idx[0].cols, r0, r0 + n);
+                    r0 += n;
+                }
+                debug_assert!(runs.is_empty() || r0 == at + m, "a lot's runs its rows");
+            }
+            at += m;
         }
         for round in rounds {
             if self.leveled && self.level.len() == self.n {
@@ -5011,7 +5037,7 @@ unsafe impl VTabCursor for RelCursor {
 
 /// `@dot(a, b)` (`core.rerail`): `a.b`, and `b` when `a` is "".
 /// `cat(a, b)` as a rule's head computes it, with `conn`'s symbols (the recursive-maintenance spike's evaluator).
-pub fn cat_symbols(conn: &Connection, a: i64, b: i64) -> i64 {
+pub fn cat_symbols(conn: impl Scoped, a: i64, b: i64) -> i64 {
     let syms = symbols(conn).expect("the connection's symbols");
     let mut syms = syms.write().unwrap();
     cat(&mut syms, a, b)
@@ -5303,6 +5329,11 @@ impl View {
     /// The source's column that view column `c` reads.
     pub fn column(&self, c: usize) -> usize {
         self.cols[c]
+    }
+    /// The source's column that view column `c` reads, if any: `SELECT 1`'s (an atom of constants alone, whether rows
+    /// are there) reads none, its relation's one column the constant no step reads.
+    pub fn column_read(&self, c: usize) -> Option<usize> {
+        self.cols.get(c).copied()
     }
     /// The source's rows whose view column `c` is `v` and which pass the filters, through the source's own index.
     /// The candidates of a probe of key columns `cols` (view columns) with values `key`, found through column
@@ -6013,11 +6044,36 @@ pub fn held(conn: impl Scoped, table: &str) -> Option<Arc<InRel>> {
 /// A native relation of `conn`'s run as the caller reads an output: each live row, its columns `text` gives as the
 /// symbols' text (what `sym_text` gives in SQL), the others as integers. `None`: the run holds no such relation. The
 /// rows are read where the engine holds them: an output is not written to a table to be read back.
-pub fn output_rows(conn: &Connection, table: &str, text: &[bool]) -> Result<Option<Vec<Vec<Value>>>> {
+/// How an output's column is shown (`output_rows`, `source_rows`): an integer as it is, a symbol by its text, a node
+/// path by its text (`path_tables::path_text`, decision 0722).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    Int,
+    Text,
+    Path,
+}
+
+/// Column value `v`, shown as `how` says, the symbols' texts read in `syms`.
+fn shown(syms: &Interner, how: Shown, v: i64, at: &str) -> Result<Value> {
+    let text = |v: i64| -> Result<String> {
+        if !syms.known(v)? {
+            return Err(err(format!("{at}no symbol {v}")));
+        }
+        Ok(syms.name(v))
+    };
+    Ok(match how {
+        Shown::Int => Value::Integer(v),
+        Shown::Text => Value::Text(text(v)?),
+        Shown::Path => Value::Text(rerail_lang::code_rule_dsl::path_tables::path_text(&text(v >> 32)?, v)),
+    })
+}
+
+pub fn output_rows(conn: &Connection, table: &str, how: &[Shown]) -> Result<Option<Vec<Vec<Value>>>> {
     let Some(rel) = held(conn, table) else { return Ok(None) };
     let syms = symbols(conn)?;
     let syms = syms.read().unwrap();
     let mut out = Vec::with_capacity(rel.rows());
+    let at = format!("{table}: ");
     for id in 0..rel.len() {
         if is_dead(&rel.dead, id as u32) {
             continue;
@@ -6025,14 +6081,7 @@ pub fn output_rows(conn: &Connection, table: &str, text: &[bool]) -> Result<Opti
         let row = rel.values(id);
         let mut vals = Vec::with_capacity(row.len());
         for (c, &v) in row.iter().enumerate() {
-            vals.push(if text.get(c).copied().unwrap_or(false) {
-                if !syms.known(v)? {
-                    return Err(err(format!("{table}: no symbol {v}")));
-                }
-                Value::Text(syms.name(v))
-            } else {
-                Value::Integer(v)
-            });
+            vals.push(shown(&syms, how.get(c).copied().unwrap_or(Shown::Int), v, &at)?);
         }
         out.push(vals);
     }
@@ -6041,7 +6090,7 @@ pub fn output_rows(conn: &Connection, table: &str, text: &[bool]) -> Result<Opti
 
 /// The rows of `src`, an input bound on `conn`, as an output is read (`output_rows`): its columns `text` gives as the
 /// symbols' text, the others as integers. An input the run hands on as an output is read where it is bound.
-pub fn source_rows(conn: &Connection, src: &dyn crate::code_rule_dsl::facts::vtab::Source, text: &[bool]) -> Result<Vec<Vec<Value>>> {
+pub fn source_rows(conn: &Connection, src: &dyn crate::code_rule_dsl::facts::vtab::Source, how: &[Shown]) -> Result<Vec<Vec<Value>>> {
     let syms = symbols(conn)?;
     let syms = syms.read().unwrap();
     let k = src.columns().len();
@@ -6049,15 +6098,7 @@ pub fn source_rows(conn: &Connection, src: &dyn crate::code_rule_dsl::facts::vta
     for row in 0..src.len() {
         let mut vals = Vec::with_capacity(k);
         for c in 0..k {
-            let v = src.value(row, c);
-            vals.push(if text.get(c).copied().unwrap_or(false) {
-                if !syms.known(v)? {
-                    return Err(err(format!("no symbol {v}")));
-                }
-                Value::Text(syms.name(v))
-            } else {
-                Value::Integer(v)
-            });
+            vals.push(shown(&syms, how.get(c).copied().unwrap_or(Shown::Int), src.value(row, c), "")?);
         }
         out.push(vals);
     }
@@ -6163,6 +6204,43 @@ pub fn retain(conn: impl Scoped, table: &str, mut rows: Vec<Vector<i64>>, types:
     rows.dedup();
     let mut rel = InRel::flat(&rows, types);
     Arc::get_mut(&mut rel).unwrap().stored = 0;
+    forgotten_on_close();
+    crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
+    on(conn).derived.lock().insert(table.to_owned(), rel);
+    Ok(())
+}
+
+/// SPIKE (`spike_strata`): `retain` of rows held flat, `types.len()` values a row: sorted and deduplicated by their
+/// places, then copied once into the relation's rows, with no vector a row.
+pub fn retain_flat(conn: impl Scoped, table: &str, flat: &[i64], types: Vec<u8>) -> Result<()> {
+    let conn = conn.db();
+    let k = types.len();
+    if k == 0 || !flat.len().is_multiple_of(k) {
+        return Err(err(format!("{table}: native result width differs from its declaration")));
+    }
+    let row = |i: u32| &flat[i as usize * k..(i as usize + 1) * k];
+    let mut order: Vec<u32> = (0..(flat.len() / k) as u32).collect();
+    order.sort_unstable_by(|&a, &b| row(a).cmp(row(b)));
+    order.dedup_by(|a, b| row(*a) == row(*b));
+    let n = order.len();
+    let rows: Vector<i64> = order.iter().flat_map(|&i| row(i).iter().copied()).collect();
+    let rel = InRel::from_flat(rows, n, types);
+    forgotten_on_close();
+    crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
+    on(conn).derived.lock().insert(table.to_owned(), rel);
+    Ok(())
+}
+
+/// SPIKE (`spike_eval`): `retain` of rows held flat that are distinct already (`types.len()` values a row), kept in
+/// their order: copied once into the relation's rows, with no sort.
+pub fn retain_distinct(conn: impl Scoped, table: &str, flat: &[i64], types: Vec<u8>) -> Result<()> {
+    let conn = conn.db();
+    let k = types.len();
+    if k == 0 || !flat.len().is_multiple_of(k) {
+        return Err(err(format!("{table}: native result width differs from its declaration")));
+    }
+    let rows: Vector<i64> = flat.iter().copied().collect();
+    let rel = InRel::from_flat(rows, flat.len() / k, types);
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
     on(conn).derived.lock().insert(table.to_owned(), rel);
@@ -6360,7 +6438,7 @@ impl InRel {
     /// A relation of `rows` (flat, `types.len()` values each) an earlier run kept (decision 0077 §4), in no table.
     pub fn kept(types: Vec<u8>, rows: Vector<i64>, n: usize) -> Arc<InRel> {
         let k = types.len();
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, rows, n), view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, rows, n), view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// Its columns' value types (the engine's codes).
     /// Its table's name, once the run holds it by name.
@@ -6375,7 +6453,7 @@ impl InRel {
         let k = types.len();
         let n = rows.len();
         let flat: Vector<i64> = rows.iter().flat_map(|r| r.iter().copied()).collect();
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, flat, n), view: None, base: false, types, stored: n, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, flat, n), view: None, base: false, types, stored: n, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// `src`'s columns `cols`, filtered by `eqs` (each a column of `src` and its value), as `view` opens a
     /// `SELECT cols ... WHERE c = v` input (`cols` empty: `SELECT 1`, a gate's, its one column no source column).
@@ -6393,13 +6471,13 @@ impl InRel {
         debug_assert_eq!(cols.len(), k);
         let keyed = Keyed::of(&src, &cols);
         let view = View { src, cols, ids: None, eqs: Vec::new(), of: None };
-        Arc::new(InRel { vers: Default::default(), viewed: true, keyed, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        Arc::new(InRel { vers: Default::default(), viewed: true, keyed, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// A relation of `n` rows, flat (`types.len()` values each), as a stored frame gives them (t33 K4): read as a
     /// relation the run derived.
     pub fn from_flat(rows: Vector<i64>, n: usize, types: Vec<u8>) -> Arc<InRel> {
         let k = types.len();
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, rows, n), view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, rows, n), view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// `from_flat`'s relation with each row's level (decision 0090), as a frame of its levels gives them: `None` when
     /// they are not one per row.
@@ -6440,7 +6518,7 @@ impl InRel {
         let k = types.len();
         debug_assert!(level.is_empty() || level.len() == n, "{} levels of {n} rows", level.len());
         let ndead = dead.iter().map(|w| w.count_ones() as usize).sum();
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead, ndead, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level, stats: None })
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead, ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level, stats: None })
     }
     /// Its rows, as a source of columns `names`.
     pub fn source(self: &Arc<Self>, names: Vec<String>) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
@@ -7228,7 +7306,7 @@ impl InRel {
         }
         let dead = in_block_dead(rel.dead, &rows);
         InRel { vers: Default::default(), viewed: false, keyed: None, k: rel.k, n: rel.n, rows, view: None, base: false, types: rel.types, stored: rel.stored, idx: Mutex::new(HashMap::default()), chains, sorted,
-                sketches: rel.sketches, serves: rel.serves, dead, ndead: rel.ndead, summaries: rel.summaries, measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: std::sync::OnceLock::from(rel.ranges), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: rel.from, uid: Default::default(), level: rel.level, stats: rel.stats }
+                sketches: rel.sketches, serves: rel.serves, dead, ndead: rel.ndead, summaries: rel.summaries, measured: Default::default(), ranges: std::sync::OnceLock::from(rel.ranges), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: rel.from, uid: Default::default(), level: rel.level, stats: rel.stats }
     }
     /// `rel`'s live rows in canonical order (its columns in turn, as the keep orders a kept relation, decision 0456
     /// K3): one sort here, so the keep sorts nothing and its readers probe its leading columns as a range of rows in
@@ -7254,7 +7332,7 @@ impl InRel {
         }
         let level = crate::code_rule_dsl::facts::rows::collect_in(rows.home().as_ref(), level);
         InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types: rel.types, stored: rel.stored, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted,
-                sketches: rel.sketches, serves: rel.serves, dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: rel.summaries, measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: None, uid: Default::default(), level, stats: rel.stats }
+                sketches: rel.sketches, serves: rel.serves, dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: rel.summaries, measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: None, uid: Default::default(), level, stats: rel.stats }
     }
     /// What `delta_since_mark` needs of this relation later, without holding it: its address, rows and dead rows.
     /// The rows whose columns `cols` hold `key`, each given to `f` (a row: its value of a column), read as a join
@@ -7647,7 +7725,7 @@ impl InRel {
     }
     /// No rows, `k` columns.
     fn empty(k: usize) -> InRel {
-        InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: None, base: false, types: vec![b'i'; k], stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None }
+        InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: None, base: false, types: vec![b'i'; k], stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None }
     }
     /// Rows, levels held, and whether it is a view (`RERAIL_LEVELS_WHY`).
     pub fn levels_shape(&self) -> (usize, usize, bool) {
@@ -7673,6 +7751,18 @@ impl InRel {
     /// (`syntax::within`) makes them all only for a scan.
     pub fn len(&self) -> usize {
         match &self.view { Some(v) => v.len(), None => self.n }
+    }
+    /// Its rows' count for a reader that sizes by it and reads the rows where they lie (a device stage's table):
+    /// `len`, but a view filtered by constants whose rows were not found is not filtered for it. It is its source's
+    /// estimate of its rarest constant's rows (`Source::estimated_matches`). Found, its rows for a size alone were a
+    /// list of every filtered row's place, 3.7% of the device joins' host side on `all`.
+    pub fn rows_guess(&self) -> usize {
+        match &self.view {
+            Some(v) if v.ids.as_ref().is_some_and(|i| i.get().is_none()) && !v.eqs.is_empty() => {
+                v.eqs.iter().map(|&(c, _)| v.src.estimated_matches(c, false)).min().unwrap_or(0).min(v.src.len())
+            }
+            _ => self.len(),
+        }
     }
     /// A flat relation's row (a derived one: views are base inputs, or an index's relation, `hold_source`).
     pub fn row(&self, id: usize) -> Row { self.rows.row(id as u32, self.k) }
@@ -7741,7 +7831,7 @@ impl InRel {
                 let every = InRel::held(self.rows.shared(self.n), self.n, self.types.clone(), rerail_blocks::vector::Vector::new());
                 let view = View { src: every.source(names), cols: (0..k).collect(), ids: Some(OnceLock::from(ids)), eqs: Vec::new(), of: None };
                 let n = view.len();
-                Some(Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: self.types.clone(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None }))
+                Some(Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: self.types.clone(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None }))
             }
         }
     }
@@ -7751,7 +7841,7 @@ impl InRel {
         let k = names.len();
         let n = ids.len();
         let view = View { src, cols: (0..k).collect(), ids: Some(OnceLock::from(ids)), eqs: Vec::new(), of: None };
-        let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: vec![b'i'; k], stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+        let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: vec![b'i'; k], stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
         rel.source(names)
     }
     /// A relation read in place from every row of `src`, its columns in order (`hold_source`).
@@ -8156,7 +8246,7 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
                     keep(&rel);
                     return Ok(rel);
                 }
-                let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: held.k, n: held.n, rows: held.rows.clone(), view: None, base, types: types.to_vec(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: held.dead.clone(), ndead: held.ndead, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+                let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: held.k, n: held.n, rows: held.rows.clone(), view: None, base, types: types.to_vec(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: held.dead.clone(), ndead: held.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
                 loaded(0, thread_cpu() - c0, 0);
                 let _ = rel.name.set(table.clone());
                 keep(&rel);
@@ -8164,7 +8254,7 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
             }
             // A filtered view's rows are counted on its first scan (`InRel::len`), not here.
             let n = 0;
-            let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: types.len(), n, rows: Rows::new(types.len()), view: Some(view), base, types: types.to_vec(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+            let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: types.len(), n, rows: Rows::new(types.len()), view: Some(view), base, types: types.to_vec(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
             loaded(0, thread_cpu() - c0, 0);
             let _ = rel.name.set(table.clone());
             if env_set!("RDL_PROFILE") {
@@ -8180,7 +8270,7 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
         for (i, &t) in types.iter().enumerate() { rows.push(read_value(r.get_ref(i)?, t, syms).map_err(|e| err(format!("{table}: {e}")))?); }
         n += 1;
     }
-    let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: types.len(), n, rows: Rows::frozen(types.len(), rows, n), view: None, base, types: types.to_vec(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+    let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: types.len(), n, rows: Rows::frozen(types.len(), rows, n), view: None, base, types: types.to_vec(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
     loaded(usize::from(!base), thread_cpu() - c0, rel.len() as u64);
     if env_set!("RDL_PROFILE") {
         eprintln!("      input {} rows in {:.1} ms: SELECT {cols} FROM {table}", rel.len(), t0.elapsed().as_secs_f64() * 1e3);
@@ -8628,6 +8718,16 @@ impl JoinRule {
     /// The row program step `i` is fused into, if it is one's atom.
     pub fn fused_at(&self, i: usize) -> Option<&rowcode::Fused> {
         self.plan.fused.get(i)?.as_ref().map(|h| &**self.plan.bound(h))
+    }
+
+    /// Step `i`'s range (`Ranged`) where its read takes only the rows in it, every run: an input's whose index is an
+    /// order on the range's column after its keys (`index_then`, read by `cands::candidates`). Another step's range
+    /// narrows its candidates only as its relation's orders stand when it runs (a component's own: rows pushed since
+    /// stay candidates), or not at all. The device takes the same rows (`mj::Stage::rng`).
+    pub fn range_read(&self, i: usize) -> Option<Ranged> {
+        let r = (*self.plan.ranges.get(i)?)?;
+        let Step::Atom { src: Src::In(rel, ix), neg: false, .. } = self.plan.steps.get(i)? else { return None };
+        (self.src_in(rel, ix).1.then == Some(r.col)).then_some(r)
     }
 
     /// Step `i`'s spanning fusion (`rowcode::spanning`), where it is a fused probe: its keyed batch's chunk form.
@@ -9418,6 +9518,14 @@ fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool, is_
         s = plan.encode();
     }
     plan.ranges = ranges(&s.steps);
+    // A key that names at most one row (`at_most_one`) has no candidates a range narrows: its step is a lookup
+    // (`lookups`), its comparisons the row program's. Ranged, `rf_same_qn`'s `rf_qn($g, $q), $g > $f` was a probe of
+    // 96 rows of its own, not one read a name in the seed's row program.
+    for (i, r) in plan.ranges.iter_mut().enumerate() {
+        if r.is_some() && at_most_one(&s, i).is_some() {
+            *r = None;
+        }
+    }
     // A ranged probe of a derived input reads the order on its key then the range's column (`index_then`).
     let ordered: Vec<Edit> = s.steps.iter().zip(&plan.ranges).enumerate().filter_map(|(i, (st, r))| match (st, r) {
         (Step::Atom { src: Src::In(rel, ix), .. }, Some(r)) => {
@@ -12395,7 +12503,7 @@ pub mod posted_tests {
     impl InRel {
         fn clone_rows(&self) -> InRel {
             InRel { vers: Default::default(), viewed: false, keyed: self.keyed.clone(), k: self.k, n: self.n, rows: self.rows.clone(), view: None, base: false, types: self.types.clone(), stored: self.stored, idx: Mutex::new(HashMap::default()), chains: self.chains.clone(), sorted: self.sorted.clone(),
-                    sketches: self.sketches.clone(), serves: self.serves.clone(), dead: self.dead.clone(), ndead: self.ndead, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: self.level.clone(), stats: self.stats.clone() }
+                    sketches: self.sketches.clone(), serves: self.serves.clone(), dead: self.dead.clone(), ndead: self.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: self.level.clone(), stats: self.stats.clone() }
         }
     }
 }

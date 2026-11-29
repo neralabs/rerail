@@ -214,8 +214,9 @@ CONN300(f, x) :- csa_owner(d, _, cx, f, x), !suffix("Service", cx), count : { cs
 CONN301(f, x) :- csa_owner(_, _, cx, f, x), !suffix("Service", cx), csa_owners(x, n), n > 1.
 .decl csa_owner_key(d: number, cx: symbol, x: symbol)  // distinct (file, class) owners of x
 csa_owner_key(d, cx, x) :- csa_owner(d, _, cx, _, x).
-// Cross-file: x's owners counted over every file of the surface (decision 0652).
-.decl csa_owners(x: symbol, n: number) cross_file
+// x's owners counted over every file of the surface: a relation of names, staged before the program (decision 0709),
+// which CONN301 reads in each owner's own file (decision 0727 §3).
+.decl csa_owners(x: symbol, n: number)
 csa_owners(x, n) :- csa_owner_key(_, _, x), n = count : { csa_owner_key(_, _, x) }.
 
 // ---- CONN400, CONN401, CONN402: legacy delegate triples -----------------------------------------------------------
@@ -258,7 +259,7 @@ CONN401(f, cx, x, y) :- csa_legacy(_, cx, f, x, k), csa_lazy_name(f, k, y), !csa
 CONN402(g, y, x) :- csa_legacy(_, _, f, x, _), csa_counterpart(f, y, g), !csa_dec(g, "pure_lazy").
 
 // ---- CONN000: fixed-file assertions, at line 1 ---------------------------------------------------------------------
-.violation CONN000(at: loc, what: symbol) "{what}"
+.violation CONN000(at: node, what: symbol) "{what}"
 // sql_connection.py: _SqlConnectionCore exists and defines none of the schema wrappers; the two services own their methods.
 .decl csa_sql_forbidden(v: symbol)  // FORBIDDEN_SQL_CORE_SCHEMA_METHODS
 csa_sql_forbidden("create_table_from_schema"). csa_sql_forbidden("create_tables_from_schema").

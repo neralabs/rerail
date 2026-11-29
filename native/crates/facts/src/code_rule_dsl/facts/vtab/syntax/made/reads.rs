@@ -110,7 +110,7 @@ impl Docs {
                 // which no reader reads before a 16z row (written after this) names it.
                 unsafe {
                     ViewDir::homes_mut(dir).add(n).write(ViewHome { host, gpu });
-                    (&raw mut (*dir).cache).write(n as u64 + 1);
+                    (&raw mut (*dir).cache).write(n as u32 + 1);
                 }
                 Some(cache)
             })
@@ -200,22 +200,15 @@ impl Docs {
         let table = p.extra.as_deref().map_or(&p.facts.lines, |x| x.place_lines());
         let line_bytes = table.index();
         let lines_home = placed::home_of(table.room(), line_bytes);
-        // Its own source, read where it lies (a node's text: `view_text_span`, decision 0287 §2; `@rr_node_text_any`):
-        // in a slab's room where it was loaded there (0353 step 7, row 13), else a home of its own no device reads.
+        // Its own source, read where it lies (a node's text: `view_text_span`, decision 0287 §2): in a slab's room
+        // where it was loaded there (0353 step 7, row 13), else a home of its own no device reads.
         let source = &p.facts.source;
         let source_home = placed::home_of(source.home().room(), source.as_bytes());
-        // With no process device the join programs run on the host, which reads every home where it lies: its device
-        // address its host address (`ViewsInPlace::read_on_host`).
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let host_reads = crate::code_rule_dsl::tape::placed::device().is_none();
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let (tape_gpu, lines_gpu, source_gpu) = (
-            tape_home.device.as_ref().map_or(if host_reads { tape_home.host } else { 0 }, |d| d.0),
-            lines_home.device.as_ref().map_or(if host_reads { lines_home.host } else { 0 }, |d| d.0),
-            source_home.device.as_ref().map_or(if host_reads { source_home.host } else { 0 }, |d| d.0),
-        );
+        let device_of = |h: &placed::HomeOf| h.device.as_ref().map_or(0, |d| d.0);
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let (tape_gpu, lines_gpu, source_gpu) = (0u64, 0u64, 0u64);
+        let device_of = |_: &placed::HomeOf| 0u64;
+        let (tape_gpu, lines_gpu, source_gpu) = (device_of(&tape_home), device_of(&lines_home), device_of(&source_home));
         // A 16z tape's reads decode its blocks into the batch's cache: its entry size in the view, its reads checked
         // (shared), and the device's offset of the cache from the tape (the kernels read the view where it lies).
         if view.format == rerail_clif::view::F16Z_FORMAT {
@@ -227,7 +220,13 @@ impl Docs {
                 (view.side[0], view.side[1]) = (rel as u32, (rel >> 32) as u32); // bits: an offset's halves
             }
         }
-        let entry = ViewEntry::new(b, p, Some(&self.context.dialects[p.tag()]), self.names());
+        // A text read as text only has no dialect, and no nodes (`ViewEntry::new` reads no kind of it); a document
+        // with nodes and none is refused.
+        let dialect = self.context.dialects.get(p.tag());
+        if dialect.is_none() && nodes {
+            return Err("views.refused.no_dialect");
+        }
+        let entry = ViewEntry::new(b, p, dialect, self.names());
         let dir = self.dir().cast_mut();
         // SAFETY: row `i` and its homes `3i` to `3i + 2`, in the batch's block: the reads layer's fields, which only
         // this write writes (once, in the row's `OnceLock`), and the search layer's readers do not read.
@@ -284,7 +283,14 @@ impl Docs {
                 0 => std::ptr::null(),
                 k => (*homes.add(k as usize - 1)).host as *const u8,
             };
-            Some(Doc::new(entry, Tape::new(tape, &row.view, cache), lines, self[i].facts.source.as_bytes()))
+            Some(Doc::new(entry, Tape::new(tape, &row.view, cache), lines, self[i].facts.source.as_bytes(), codes(entry)))
         }
     }
+}
+
+/// A document's language's codes' kind atoms and field atoms (decision 0697), the binary's, as its views' reads take
+/// them (`view_reads::Doc::new`).
+fn codes(entry: &ViewDoc) -> (&'static [u32], &'static [u32]) {
+    let tag = entry.tag as u8;
+    (rerail_tape_format::codes_dir::kinds(tag), rerail_tape_format::codes_dir::fields(tag))
 }

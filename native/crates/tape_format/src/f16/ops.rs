@@ -122,67 +122,42 @@ pub struct Writer {
     pub(super) jit: Option<&'static Jit>,
 }
 
-thread_local! {
-    /// This thread's writer between documents (`Writer::reused`, `give_back`): its parts' buffers kept.
-    static SPARE: std::cell::Cell<Option<Writer>> = const { std::cell::Cell::new(None) };
-}
-
 impl Writer {
     /// A writer of a document of `source` in `lang`, of about `nodes` nodes, in 16z where `z`, with each block's
     /// presence where `blocks`. Its parts' room is reserved for `nodes` nodes, their side lists' usual share and the
     /// source's newline index: more nodes grow them.
     pub fn new(lang: &Lang, source: &[u8], terminators: crate::newlines::Terminators, tag: u8, z: bool, blocks: bool, nodes: usize) -> Self {
-        // (`reused` takes the thread's writer between documents instead.)
+        // (`Writers::take_for` takes the machine's writer between documents instead.)
         let mut w = Writer::empty();
-        w.begin(&Document::new(lang, source, tag, z, blocks, nodes), terminators);
+        w.begin(&Document { lang, source, tag, z, blocks, nodes, sha256: None }, terminators);
         w
     }
 
-    /// This thread's writer begun on the next document (as `new`): the one a document before gave back
-    /// (`give_back`), its parts' buffers kept, else a new one. Its parts are a document's working memory (about 20
-    /// buffers): a writer made a document made them each again (1.14 M arrays on cold PostHog).
-    pub fn reused(lang: &Lang, source: &[u8], terminators: crate::newlines::Terminators, tag: u8, z: bool, blocks: bool, nodes: usize) -> Self {
-        let mut w = SPARE.try_with(|s| s.take()).ok().flatten().unwrap_or_else(Writer::empty);
-        w.begin(&Document::new(lang, source, tag, z, blocks, nodes), terminators);
-        w
-    }
-
-    /// `reused`, its tapes going to `rooms` (decision 0353 step 4a, row 17; `placing`): the thread's writer keeps its
-    /// parts' buffers, and takes this document's rooms. A region left from other rooms is not this document's.
-    pub fn reused_in(rooms: Option<std::sync::Arc<dyn crate::home::Rooms>>, doc: &Document<'_>, terminators: crate::newlines::Terminators) -> Self {
-        let mut w = Writer::reused_for(rooms);
-        w.begin(doc, terminators);
-        w
-    }
-
-    /// This thread's writer between documents (as `reused_in`), its tapes going to `rooms`, not yet begun: its caller
-    /// begins it (`begin_with`, with the source's digest its reader took).
-    pub fn reused_for(rooms: Option<std::sync::Arc<dyn crate::home::Rooms>>) -> Self {
-        let mut w = SPARE.try_with(|s| s.take()).ok().flatten().unwrap_or_else(Writer::empty);
-        let same = match (&w.rooms, &rooms) {
+    /// The writer's tapes go to `rooms` from its next document (decision 0353 step 4a, row 17; `placing`): a region
+    /// left from other rooms is not this document's.
+    pub fn place_in(&mut self, rooms: Option<std::sync::Arc<dyn crate::home::Rooms>>) {
+        let same = match (&self.rooms, &rooms) {
             (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
         if !same {
-            w.region = None;
+            self.region = None;
         }
-        w.rooms = rooms;
-        w
+        self.rooms = rooms;
     }
 
-    /// Gives this writer to its thread's next document (`reused`). Its tape, once finished, is the document's own:
-    /// `finish` took it out. Its rooms and their region stay with their run: a thread's spare writer holds no run's
-    /// memory.
-    pub fn give_back(mut self) {
+    /// The writer between documents, kept for the next (`Writers::give`): its rooms and their region stay with their
+    /// run, so a writer kept holds no run's memory. Its tape, once finished, is the document's own: `finish` took it
+    /// out.
+    pub fn release_rooms(&mut self) {
         self.region = None;
         self.rooms = None;
-        let _ = SPARE.try_with(|s| s.set(Some(self)));
     }
 
     /// A writer of no document yet, its parts empty: `begin` starts each.
     pub fn empty() -> Self {
-        Writer { state: Box::default(), parts: Default::default(), presence_words: (0, 0), keep_blocks: false, z: false, given: (0, 0), rooms: None, region: None, nodes: Default::default(), opened: Vec::new(), digest: None, #[cfg(test)] fixed: None, #[cfg(test)] jit: None }
+        Writer { state: Box::default(), parts: Default::default(), presence_words: (0, 0), keep_blocks: false, z: false, given: (0, 0), nodes: Default::default(), opened: Vec::new(), digest: None, rooms: None, region: None, #[cfg(test)] fixed: None, #[cfg(test)] jit: None }
     }
 
     /// A writer of no document yet whose tapes go to `rooms` where it is given them (decision 0353 step 4a): each
@@ -197,8 +172,7 @@ impl Writer {
     /// part kept is filled with `FRESH`, so a byte read before it is written shows).
     /// The line index is of the source's lines as its language's `terminators` end them (decision 0612).
     pub fn begin(&mut self, doc: &Document<'_>, terminators: crate::newlines::Terminators) {
-        let source = doc.source;
-        self.begin_with(doc, |out| crate::newlines::index_into(out, source, terminators));
+        self.begin_with(doc, |out| crate::newlines::index_into(out, doc.source, terminators));
     }
 
     /// `begin`, the newline index written into its part by `lines` (`newlines::index_of`), in the part's own buffer: a

@@ -4359,6 +4359,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "sha2 0.10.9",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4440,6 +4441,7 @@ dependencies = [
  "rerail-bitlex",
  "rerail-blocks",
  "rerail-compiler",
+ "rerail-context",
  "rerail-tape-format",
  "rustc-hash",
  "sha2 0.11.1",
@@ -6905,6 +6907,9 @@ dependencies = [
 [[package]]
 name = "rerail-reads"
 version = "0.1.0"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "rerail-registry"
@@ -7552,6 +7557,7 @@ dependencies = [
  "rerail-atoms",
  "rerail-blocks",
  "rerail-compiler",
+ "rerail-context",
  "rerail-facts",
  "rerail-lang",
  "rerail-logic-core",

@@ -43,7 +43,8 @@ pub struct ViewDoc {
     /// The tape's rows' derived columns (`tape_rows`), each made on a program's first read of its relation, empty
     /// before: each row's gap's atom of `structural_before` and `structural_after` (u32s, by row); `rr_token_named`'s
     /// parent and place among its parent's tape children (`[u32; 2]`s, by row); each node's place in `visit_index`'s
-    /// order and its `tree_digest` atom (u32s, by local id).
+    /// order (u32s, by local id); each node's `tree_digest` hash (32 bytes each, by local id: its value the first 8,
+    /// big-endian).
     pub gaps: [Run; 2],
     pub named: Run,
     pub visits: Run,
@@ -66,15 +67,12 @@ pub struct ViewDoc {
     /// children are its numbered tape children, walked as any parent's (`child_first`, `child_next`); 0 where a
     /// numbered node's parent is left out, its `child` parent the root.
     pub parented: u32,
-    /// SPIKE (shared strata work, A): by local id, the numbered node's tape node and its id's low bits (`[u32; 2]`s),
-    /// derived once at the entry's making in its block; empty: read by the numbering (`num_select`, `num_low_of`).
-    pub node_table: Run,
-    /// SPIKE (local fixes, 1): the numbered nodes' local ids by their place among every granule's own nodes, in
-    /// granule order (`Numbering::own_place_of`, `own_numbers`), derived once with `node_table`: an id's local is the
-    /// numbering's slot entry and then one load, not a search of the granule's children. Empty where `node_table` is.
-    pub node_by_id: Run,
+    /// A packed map (`crate::packed`, about 1.25 bytes an entry), derived once at the entry's making in its block:
+    /// by number, a numbered node's tape node (`node_x`), its id under tape ids. An escaped entry, or an empty map, is
+    /// read from the numbering.
+    pub node_x: Run,
 }
-const _: () = assert!(std::mem::size_of::<ViewDoc>() == 16 + 16 * 2 + 16 + 24 + 16 * 7 + 16 + 16 + 16);
+const _: () = assert!(std::mem::size_of::<ViewDoc>() == 16 + 16 * 2 + 16 + 24 + 16 * 7 + 16 + 16);
 
 /// A language's place in the codes' directory (decision 0697, `rerail_tape_format::codes_dir`, in the binary): by
 /// tape tag, the offsets from the directory's first byte of its codes' kind atoms and field atoms (u32s, by the tape's
@@ -87,14 +85,34 @@ pub struct CodesLang {
     pub fields: u32,
 }
 
+/// Run `k` (0 kinds, 1 fields) of language `tag` in the codes' directory at `dir` (4-aligned): its `CodesLang` at the
+/// tag's place, its run's u32s at its offset, as many as the kinds' run holds (each run as long); empty for a tag with
+/// no table.
+///
+/// # Safety
+/// `dir` is a codes' directory's first byte (`rerail_tape_format::codes_dir`, or a home of one), alive for `'a`.
+pub unsafe fn code_atoms<'a>(dir: *const u8, tag: u8, k: usize) -> &'a [u32] {
+    const LANG: usize = std::mem::size_of::<CodesLang>();
+    // SAFETY: the tag's place and its run, inside the directory (the caller's).
+    unsafe {
+        let lang = dir.add(usize::from(tag) * LANG).cast::<CodesLang>().read_unaligned();
+        if lang.kinds == 0 {
+            return &[];
+        }
+        let n = (lang.fields - lang.kinds) as usize / 4;
+        let run = dir.add(if k == 0 { lang.kinds } else { lang.fields } as usize).cast::<u32>();
+        assert!(run.is_aligned(), "a codes' directory 4-aligned");
+        std::slice::from_raw_parts(run, n)
+    }
+}
+
+/// `ViewDoc::preorder` where ids are tape positions.
+pub const IDS_TAPE: u32 = 2;
 /// `ViewDoc::place`'s kinds.
 pub const PLACE_NAMED: u32 = 1;
 pub const PLACE_PAST_COMMENTS: u32 = 2;
 /// The rank index's item of an anchored projection's anchors (`Item::Anchor`).
 pub const ANCHOR_ITEM: i64 = 11;
-
-/// `ViewDoc::preorder` where ids are tape positions.
-pub const IDS_TAPE: u32 = 2;
 
 /// `ViewDoc::placement`'s kinds.
 pub const PLACED_COPIED: u32 = 1;
@@ -123,6 +141,8 @@ pub struct ViewRow {
     /// Offsets in their homes (`homes`: the tape's, the lines', then the source's).
     pub tape: u64,
     pub lines: u64,
+    /// The document's own source text (a guest's its own program, not its host's): its first byte in home
+    /// `homes[2]`, where a node's text is read in place (`view_text_span`, decision 0287 §2).
     pub source: u64,
     pub homes: [u32; 3],
     pub key: u32,
@@ -141,10 +161,10 @@ const _: () = assert!(std::mem::size_of::<ViewRow>() == (8 + 8 + 8 + 8 + 12 + 4 
 /// nodes with text, then its positions with text), and the other relations of the tape's answers (`TAPE`, the
 /// engine's `tape_rows`). Every view's rows are found in the directory, whoever reads them.
 pub const ROWS: usize = TAPE + TAPE_RELATIONS;
-pub const SIBLING: usize = VIEWS.len();
 /// `op`'s rows (each numbered node's anonymous children, `Item::Op`): `view_op`'s, in `VIEWS`.
 pub const OP: usize = 12;
 const _: () = assert!(matches!(VIEWS[OP].as_bytes(), b"view_op"));
+pub const SIBLING: usize = VIEWS.len();
 /// The token order's four relations' (`tokens::TokRel`'s order; the engine's `tape_rows`): `TOK + rel`.
 pub const TOK: usize = SIBLING + 1;
 pub const SPREAD: usize = TOK + 4;
@@ -152,7 +172,7 @@ pub const END: usize = SPREAD + 1;
 /// `text`'s rows (decision 0656 step 4: a view, no row made).
 pub const TEXT: usize = END + 1;
 /// The first of the tape's other relations' (`tape_rows`): `structural_before`, `structural_after`,
-/// `rr_token_named`, `visit_index` and `tree_digest`, in that order (`doc` is a view's: `DOC`).
+/// `rr_token_named`, `visit_index` and `tree_digest`, in that order (`doc` is a view's: `DOC_VIEW`).
 pub const TAPE: usize = TEXT + 1;
 /// How many relations `TAPE` starts.
 pub const TAPE_RELATIONS: usize = 5;
@@ -170,18 +190,19 @@ const _: () = assert!(std::mem::size_of::<ViewHome>() == 16);
 
 /// A batch's documents as its views' reads find them, in the batch's block and self-relative: its own offset in the
 /// block (`at`: the block's start is the directory's address less it, whoever reads it), its documents' rows and its
-/// homes (offsets in the block), how many of each, its 16z cache's home (its number + 1, 0 for none: a block of its
-/// own, which both executors' reads share and write), its documents' order by key (`by_key`: an offset in the block of
-/// `ndocs` row numbers), and each view's rows in all (`ROWS`' order; with `counted`, once the rows' first rows are
-/// written).
+/// homes (offsets in the block), how many of each, its 16z cache's home (its number + 1, 0 for none: a block of
+/// its own, which both executors' reads share and write), its documents' keys (`keys`, an offset in the block:
+/// `ndocs` `u32`s in the directory's order, `order`'s, each its row's entry's key), which `doc_of_key` searches
+/// alone, and each view's rows in all (`ROWS`' order; with `counted`, once the rows' first rows are written).
 ///
 /// A row is its document's number in its growth less `first` (plan "Chunk node numbers"): the same document has the
 /// same row in every directory of the growth that holds it (a chunk's batch, the batch a round grew it into, a tape
 /// value's batch, the layered directory of them), so an id's page names its row (`doc_of_id`). The rows span the
 /// numbers from the directory's first to its last (`span`); a number between them that none of its documents has is
 /// a row of key and place `NO_DOC`. The views' rows go by the directory's order (`order`: `ndocs` rows, each one's
-/// place there its `ViewRow::at`): a batch's own documents in key order, a layered directory's the chunk's batch's,
-/// then each values batch's (`views_over`), so a lookup by key bisects `by_key`.
+/// place there its `ViewRow::at`): first the `nbatch` documents of the batch, in key order; past them, a chunk's tape
+/// values admitted inside its fixpoint (`values::Layered`, `views_over`), in the order admitted, which a key's search
+/// scans.
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct ViewDir {
@@ -190,8 +211,9 @@ pub struct ViewDir {
     pub nhomes: u32,
     pub rows: u64,
     pub homes: u64,
-    pub cache: u64,
-    pub by_key: u64,
+    pub cache: u32,
+    pub nbatch: u32,
+    pub keys: u64,
     pub ends: [u32; ROWS],
     pub counted: u32,
     /// The codes' directory's home (decision 0697): the binary's, at its host address and the device's.
@@ -301,11 +323,11 @@ impl IdPages {
 /// The `node` view's rows by kind over a views' directory (decision 0706 step 0: `node` probed by its kind reads its
 /// batches' lists, no index of the view), in the directory's block beside it, self-relative: the directory's kinds,
 /// ascending (`kinds`, i64s), each kind's candidates `vstart[k]..vstart[k + 1]` (u32s, `nkinds + 1`), and the
-/// segments they lie in (`segs`, ascending by `v`): each one batch's rows of a kind (`KindRows`, decision 0700: the
-/// batch's own `node` rows, a u32 each), where its first candidate is (`v`), the rows of the directory's batches before
-/// that one (`row_base`: a layered directory numbers a batch's rows past them, `views_over`), and the run's first row
-/// (`at`, an offset in the block). A candidate `q`'s row: `row_base` plus its segment's row `q - v`. Offsets are in
-/// the block, which both executors read at their own base.
+/// segments they lie in (`segs`, ascending by `v`): each a kind's rows of one batch (`KindRows`, decision 0700: the
+/// batch's `node` rows, u32s), where its first candidate is (`v`), that batch's first document of the directory
+/// (`doc_base`), and its first row (`at`, an offset in the block). A candidate `q`'s row: its segment's entry `q - v`,
+/// past `rows[doc_base].rows[0]` (the batch's first `node` row there). Offsets are in the block, which both executors
+/// read at their own base.
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct KindTable {
@@ -322,7 +344,7 @@ const _: () = assert!(std::mem::size_of::<KindTable>() == 32);
 #[derive(Debug, Default, Clone, Copy)]
 pub struct KindSeg {
     pub v: u32,
-    pub row_base: u32,
+    pub doc_base: u32,
     pub at: u64,
 }
 const _: () = assert!(std::mem::size_of::<KindSeg>() == 16);
@@ -422,22 +444,6 @@ impl ViewDir {
             std::ptr::addr_of!((*Self::rows_of(this).add(Self::row_at(this, m) as usize)).rows[k]).read()
         }
     }
-    /// The row of the document `i`th by key (`by_key`).
-    ///
-    /// # Safety
-    /// As `block_of`, `i` below `ndocs`, the order written.
-    pub unsafe fn by_key_of(this: *const Self, i: u32) -> u32 {
-        // SAFETY: the caller's.
-        unsafe { Self::block_of(this).add(std::ptr::addr_of!((*this).by_key).read() as usize).cast::<u32>().add(i as usize).read() }
-    }
-    /// The order by key's address, for its writer (`made::directory`, `views_over`).
-    ///
-    /// # Safety
-    /// As `block_of`, the order allocated.
-    pub unsafe fn by_key_mut(this: *mut Self) -> *mut u32 {
-        // SAFETY: the caller's.
-        unsafe { Self::block_of(this).add(std::ptr::addr_of!((*this).by_key).read() as usize).cast::<u32>().cast_mut() }
-    }
     /// Row `m`'s key (`NO_DOC` for a number none of its documents has).
     ///
     /// # Safety
@@ -493,21 +499,38 @@ impl ViewDir {
             Self::row_at(this, crate::ids::bisect_n(n, |m| first(m) <= r).saturating_sub(1))
         }
     }
-    /// The document of key `key` (bisecting the order by key, `by_key`), or `NO_DOC`.
+    /// Its documents' keys' address, in its order (`keys`, the `m`th the key of `order`'s `m`th row), for their writer
+    /// (`made::directory`, `views_over`) and the search by key.
     ///
     /// # Safety
-    /// As `key_of`.
+    /// As `block_of`, the keys allocated.
+    pub unsafe fn keys_of(this: *const Self) -> *mut u32 {
+        // SAFETY: the caller's.
+        unsafe { Self::block_of(this).add(std::ptr::addr_of!((*this).keys).read() as usize).cast::<u32>().cast_mut() }
+    }
+    /// The row of the document of key `key`, or `NO_DOC`: row `memo` tried first (a hit ends it), then the batch's
+    /// documents by a lower bound of a fixed count of steps (`lower_bound`) and the values' by a scan, the first that
+    /// is `key`, each found in the order (`keys`) and its row read there (`row_at`). Past the memo, the steps are the
+    /// directory's alone and each a select: a group's lanes each searching a key go in step (the CLIF's
+    /// `dir_doc_of_key`).
+    ///
+    /// # Safety
+    /// As `block_of`, the keys and the order written.
     pub unsafe fn doc_of_key(this: *const Self, key: u32, memo: u32) -> u32 {
         // SAFETY: the caller's.
         unsafe {
-            let key_of = |m: u32| Self::key_of(this, m);
-            let n = Self::len_of(this);
-            if memo < Self::span_of(this) && key_of(memo) == key {
+            if memo < Self::span_of(this) && Self::key_of(this, memo) == key {
                 return memo;
             }
-            let row = |i: u32| Self::by_key_of(this, i);
-            let c = crate::ids::bisect_n(n, |i| key_of(row(i)) <= key);
-            if c > 0 && key_of(row(c - 1)) == key { row(c - 1) } else { NO_DOC }
+            let n = Self::len_of(this);
+            let keys = std::slice::from_raw_parts(Self::keys_of(this).cast_const(), n as usize);
+            let nbatch = std::ptr::addr_of!((*this).nbatch).read().min(n);
+            let c = lower_bound(&keys[..nbatch as usize], key);
+            if c < nbatch && keys[c as usize] == key {
+                return Self::row_at(this, c);
+            }
+            let m = (nbatch..n).rev().fold(NO_DOC, |found, i| if keys[i as usize] == key { i } else { found });
+            if m == NO_DOC { NO_DOC } else { Self::row_at(this, m) }
         }
     }
     /// Its growth's page table.
@@ -541,10 +564,28 @@ impl ViewDir {
     }
 }
 
+/// The first place in `keys` (ascending) whose key is at least `key` (`keys.len()` where none is), in a count of steps
+/// `keys.len()` alone sets: each halves the span, its base moved by a select.
+pub fn lower_bound(keys: &[u32], key: u32) -> u32 {
+    let (mut base, mut len) = (0usize, keys.len());
+    if len == 0 {
+        return 0;
+    }
+    while len > 1 {
+        let half = len / 2;
+        base = if keys[base + half - 1] < key { base + half } else { base };
+        len -= half;
+    }
+    (base + usize::from(keys[base] < key)) as u32
+}
+
 /// A view's number in a kernel's reads (`ViewDir`'s rows' and `vread`'s): `node`, `child`, `field`, `core_node`,
 /// `line`, then core.rerail's places (`Loc`): `line`, `end_line`, `col`, `docof`; then `tape`, `ast_depth` and
-/// `node_order`; then `op`; then `doc` (a row per file: its key, its path's and module's atoms).
-pub const VIEWS: [&str; 14] = ["view_node", "view_child", "view_field", "view_core", "view_line", "view_loc_line", "view_loc_end", "view_loc_col", "view_loc_docof", "view_tape", "view_depth", "view_order", "view_op", "view_doc"];
+/// `node_order`; then `op`, then `doc` (a row per file: its key, its path's and module's atoms).
+/// A token's `Loc` views (`view_tok_*`, decision 0724 §3: a token has reads of its own) are the positions the tape
+/// stores, its nodes then its tokens (a named leaf's token is its node), no line, span or end point; the others'
+/// (`view_loc_*`) every position, a `place`'s reads taking any.
+pub const VIEWS: [&str; 18] = ["view_node", "view_child", "view_field", "view_core", "view_line", "view_loc_line", "view_loc_end", "view_loc_col", "view_loc_docof", "view_tape", "view_depth", "view_order", "view_op", "view_tok_line", "view_tok_end", "view_tok_col", "view_tok_docof", "view_doc"];
 /// `doc`'s slot (`VIEWS`' last): its first rows, one a file.
 pub const DOC_VIEW: usize = VIEWS.len() - 1;
 
@@ -596,3 +637,5 @@ pub const DOC_COLUMNS: u32 = 3;
 
 /// No row: a parent probe's end (`view_child_first`, `view_child_next`, `view_number`).
 pub const NO_ROW: u32 = u32::MAX;
+/// `view_line_span`'s answer where the line is not read there (a guest's lines are its host's; past the last line).
+pub const NO_SPAN: u64 = u64::MAX;

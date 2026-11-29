@@ -90,10 +90,13 @@ pub struct InFlight {
     pub room: rerail_blocks::relation::IndexRoom,
     /// Its builder's committed work (the lane's `Submitted::flushed`): a taker waits on it.
     pub done: std::sync::Arc<rerail_accel::gpu::shared::Flushed>,
-    /// Taken by another batch's probe, whose work reads it after its builder's: its room is never given back.
-    pub lent: bool,
+    /// The batches' probes that took it, whose work reads it after its builder's: while any has, its room is never
+    /// given back. A taker that finds it not built once `done` completed (`whole`) gives its claim back and builds its
+    /// own.
+    pub lent: u32,
     /// Whether its builder's program ran it to its end, read once `done` completed: a program stopped before it (an
-    /// arena passed, decision 0603 step 5) left it unwritten. Nor is one whose builder read its keys through a view whose
+    /// arena passed, decision 0603 step 5), or one whose chain spent its dispatches before its build's last phase (it
+    /// launches again, its build's rows still unwritten), left it unwritten. Nor is one whose builder read its keys through a view whose
     /// reads found no room in their batch's cache (`Building::misread`): its buckets hold the dead entry's keys.
     pub whole: Whole,
 }
@@ -279,6 +282,14 @@ fn open_blocks() -> Arc<Open> {
     }
 }
 
+/// `f` of the open blocks (`open_blocks`), borrowed: a vector's growth asks for them, and each clone of the run's
+/// object and of its `Open` was a write to a line every thread of the run shares (on the M3's `all`, 7 s of the
+/// run's CPU in `open_blocks`, its `run_own` and `local`, against none before vectors lay in blocks).
+fn with_open_blocks<R>(f: impl FnOnce(&Open) -> R) -> R {
+    let in_run = crate::code_rule_dsl::logic::profile::RUN.try_with(|r| r.borrow().is_some()).unwrap_or(false);
+    if in_run { crate::code_rule_dsl::logic::profile::with_local::<Open, R>(f) } else { f(&crate::code_rule_dsl::logic::profile::machine::<Open>()) }
+}
+
 /// Every block leased on this machine, by `Life`, while it lives: what a profile reads (`held`; decision 0442: the
 /// machine's, as the memory it counts is).
 #[derive(Default)]
@@ -339,19 +350,21 @@ fn open_given_back(span: u32, ty: &'static str, bytes: usize) {
     }
 }
 
-pub fn held_by_span() -> Vec<(u32, u8, usize, usize, String)> {
+pub fn held_by_span() -> Vec<(u32, u8, usize, usize, String, usize)> {
     let made = crate::code_rule_dsl::logic::profile::machine::<Made>();
     let m = made.0.lock().unwrap_or_else(|e| e.into_inner());
-    let mut by: std::collections::HashMap<(u32, u8, Option<Arc<str>>), (usize, usize)> = std::collections::HashMap::new();
+    let mut by: std::collections::HashMap<(u32, u8, Option<Arc<str>>), (usize, usize, usize)> = std::collections::HashMap::new();
     for (e, span, life, maker) in m.iter() {
         if let Some(e) = e.upgrade() {
             use std::sync::atomic::Ordering::Relaxed;
             let v = by.entry((*span, *life, maker.clone())).or_default();
             v.0 += e.top.load(Relaxed).saturating_sub(e.free.load(Relaxed));
             v.1 += 1;
+            // What of it is in memory: its used bytes count room reserved and never written.
+            v.2 += e.resident();
         }
     }
-    let mut out: Vec<(u32, u8, usize, usize, String)> = by.into_iter().map(|((s, l, w), (b, n))| (s, l, b, n, w.map_or_else(String::new, |w| w.to_string()))).collect();
+    let mut out: Vec<(u32, u8, usize, usize, String, usize)> = by.into_iter().map(|((s, l, w), (b, n, res))| (s, l, b, n, w.map_or_else(String::new, |w| w.to_string()), res)).collect();
     // What lies in the chunks' open run-life blocks, by the span whose arrays hold it (no blocks of its own).
     let used = crate::code_rule_dsl::logic::profile::machine::<OpenUse>();
     let used = used.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -371,7 +384,7 @@ pub fn held_by_span() -> Vec<(u32, u8, usize, usize, String)> {
         }
         types.sort_by_key(|t| std::cmp::Reverse(t.0));
         let types: Vec<String> = types.iter().take(4).map(|(b, n, t)| format!("{} MB in {n} {t}", b >> 20)).collect();
-        out.push((s, Life::Run as u8, b, 0, format!("  in the open block of run-life arrays: held by this span's arrays ({})", types.join(", "))));
+        out.push((s, Life::Run as u8, b, 0, format!("  in the open block of run-life arrays: held by this span's arrays ({})", types.join(", ")), 0));
     }
     // What lies in the batches' blocks of sources, by relation (`made::sources_held`): the span of its first group and
     // of its latest, and the batch's documents made.
@@ -380,7 +393,7 @@ pub fn held_by_span() -> Vec<(u32, u8, usize, usize, String)> {
     for (k, (bytes, name, made, docs, first, last)) in sources.into_iter().enumerate() {
         if bytes >= 1 << 20 && k < 24 {
             let last = if last == first { String::new() } else { format!("; its latest group in {}", crate::code_rule_dsl::logic::profile::short(&rerail_prof::heap::name(last), 160)) };
-            out.push((first, Life::Source as u8, bytes, 0, format!("  in a batch's block of sources: {name}, {made} of its {docs} documents made{last}")));
+            out.push((first, Life::Source as u8, bytes, 0, format!("  in a batch's block of sources: {name}, {made} of its {docs} documents made{last}"), 0));
         } else {
             small += bytes;
             small_n += 1;
@@ -388,11 +401,11 @@ pub fn held_by_span() -> Vec<(u32, u8, usize, usize, String)> {
     }
     if n > 0 {
         let s = rerail_prof::heap::intern("the batches' relations, all of them");
-        out.push((s, Life::Source as u8, all, 0, format!("  in a batch's block of sources: {n} relations; {small_n} of them not listed, {} MB", small >> 20)));
+        out.push((s, Life::Source as u8, all, 0, format!("  in a batch's block of sources: {n} relations; {small_n} of them not listed, {} MB", small >> 20), 0));
     }
     if rest > 0 {
         let s = rerail_prof::heap::intern("the open block's arrays of spans under 1 MB each");
-        out.push((s, Life::Run as u8, rest, 0, format!("  in the open block of run-life arrays: {rest_spans} spans")));
+        out.push((s, Life::Run as u8, rest, 0, format!("  in the open block of run-life arrays: {rest_spans} spans"), 0));
     }
     out.sort_by_key(|o| std::cmp::Reverse(o.2));
     out
@@ -712,20 +725,30 @@ fn new_open(chunk: &Option<Arc<Chunk>>, life: Life, need: usize) -> Result<Arc<F
 /// if a chunk's evaluation runs), past its others' margin, taken under the block's lock. Checked for room under the lock and taken
 /// after it, the room could be another thread's by then, or not in one piece (a free list's), and the chunk failed
 /// (an index's 2.5 MB, the data layer's 50 policies on 901 files). A new open block when that one has no such chunk.
+///
+/// The chunk and the run's open blocks are borrowed where they are bound, not cloned (`read_bound`, `with_open_blocks`).
 fn open_chunk(life: Life, need: usize, align: usize) -> Result<(Arc<Facts>, (usize, usize)), String> {
-    let chunk = current_chunk();
-    let runs = open_blocks();
-    let mut open = chunk.as_ref().map_or(runs.1.here(life), |c| c.lanes.here(life)).lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(f) = &*open
-        && f.admits(need)
-        && let Some(c) = f.block.try_alloc_chunk_fit(need, align)
-    {
-        return Ok((f.clone(), c));
-    }
-    let f = new_open(&chunk, life, need)?;
-    *open = Some(f.clone());
-    let c = f.block.try_alloc_chunk_fit(need, align).ok_or_else(|| format!("a new open block holds no chunk of {need} bytes"))?;
-    Ok((f, c))
+    // Read in place (`read_bound`): nothing here binds.
+    crate::code_rule_dsl::logic::profile::read_bound::<InChunk, _>(|chunk| {
+        let chunk = &chunk.0;
+        let take = |lane: &Mutex<Option<Arc<Facts>>>| {
+            let mut open = lane.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(f) = &*open
+                && f.admits(need)
+                && let Some(c) = f.block.try_alloc_chunk_fit(need, align)
+            {
+                return Ok((f.clone(), c));
+            }
+            let f = new_open(chunk, life, need)?;
+            *open = Some(f.clone());
+            let c = f.block.try_alloc_chunk_fit(need, align).ok_or_else(|| format!("a new open block holds no chunk of {need} bytes"))?;
+            Ok((f, c))
+        };
+        match chunk {
+            Some(c) => take(c.lanes.here(life)),
+            None => with_open_blocks(|runs| take(runs.1.here(life))),
+        }
+    })
 }
 
 /// The room of a `Life`'s open blocks (`open_chunk`) for the block structures (`rerail_blocks::maps`): a run's maps,
@@ -1094,51 +1117,6 @@ fn spec_narrow(k: usize, narrow: u64) -> Spec {
     Spec { widths: (0..k).map(|c| if c < 64 && narrow >> c & 1 == 1 { 4 } else { 8 }).collect(), order: Vec::new(), indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG }
 }
 
-/// A view's relation of no columns, which its probes' indexes go in (decision 0478 step 3), kept by the view's source
-/// so every stratum finds the indexes any stratum before it built there. A probe by a key past its room makes it again
-/// with room for twice as many (`grow`), at most a relation's `ADDED_INDEXES`, and its source keeps that one: before,
-/// each such probe built its index in a home of its own that no later stratum found (16.6 M of the 168 M rows the data
-/// layer's 50 files indexed, `kind` by its fifth key built 80 times). Its room is the indexes' address space, whose
-/// pages are taken as each is written.
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub struct IndexHome {
-    part: parking_lot::Mutex<Part>,
-    rows: usize,
-    keys: std::sync::atomic::AtomicUsize,
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-impl IndexHome {
-    /// A home of `rows` rows with room for `keys` indexes.
-    pub fn new(rows: usize, keys: usize) -> Option<Arc<IndexHome>> {
-        let part = Part::for_device_indexed(0, rows, keys).ok()?;
-        Some(Arc::new(IndexHome { part: parking_lot::Mutex::new(part), rows, keys: std::sync::atomic::AtomicUsize::new(keys) }))
-    }
-
-    /// Its relation now.
-    pub fn part(&self) -> Part {
-        self.part.lock().clone()
-    }
-
-    /// The home that replaces `had`, which a probe found no room in: one with room for twice its indexes, kept in its
-    /// place; the one that replaced it already where another probe grew it first. `None` at the most indexes a
-    /// relation takes.
-    pub fn grow(&self, had: &Part) -> Option<Part> {
-        let mut part = self.part.lock();
-        if !Arc::ptr_eq(&part.held, &had.held) {
-            return Some(part.clone());
-        }
-        let keys = self.keys.load(std::sync::atomic::Ordering::Relaxed);
-        if keys >= rerail_blocks::relation::ADDED_INDEXES {
-            return None;
-        }
-        let keys = (2 * keys).min(rerail_blocks::relation::ADDED_INDEXES);
-        *part = Part::for_device_indexed(0, self.rows, keys).ok()?;
-        self.keys.store(keys, std::sync::atomic::Ordering::Relaxed);
-        Some(part.clone())
-    }
-}
-
 /// One relation of a block: a segment or a tail, shared by its holders; its chunks given back to the block's free
 /// list when the last lets go (decision 0342). A reader in place holds it too (`InBlock::part`).
 #[derive(Clone)]
@@ -1316,11 +1294,18 @@ impl WaveRoom {
 
     /// `n` slots in a row, claimed for one writer: their region and its first row there.
     pub fn claim(&self, n: u32) -> (u8, u32) {
+        self.claim_room(n, n)
+    }
+
+    /// `claim`, with room reserved for the first `room` of the `n` slots alone: the writer reserves the rest as its
+    /// rows reach them (`Part::reserve_room`), within its region's block. The slots are its either way.
+    pub fn claim_room(&self, n: u32, room: u32) -> (u8, u32) {
         let mut cur = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
         let r = cur.region;
         let reg = self.region(r as u8);
         let end = u64::from(reg.at) + u64::from(cur.used) + u64::from(n);
-        if end <= u64::from(u32::MAX) && reg.part.reserve(end) {
+        let reserve = u64::from(reg.at) + u64::from(cur.used) + u64::from(room.min(n));
+        if end <= u64::from(u32::MAX) && reg.part.could_hold(end) && reg.part.reserve(reserve) {
             let row = reg.at + cur.used;
             cur.used += n;
             *cur.ends.last_mut().expect("a region") = cur.used;
@@ -1330,7 +1315,9 @@ impl WaveRoom {
         assert!(r + 1 < WAVE_REGIONS, "a wave's rows past {WAVE_REGIONS} regions");
         let before: u32 = cur.ends.iter().sum();
         let rows = (n as usize).max(before as usize);
-        let part = Part::for_writes_with_room_narrow(self.k, self.narrow, rows, 8 * self.k.max(1) * rows).unwrap_or_else(|e| panic!("a wave's rows past their block: {e}"));
+        // Its block has room for all `n` slots; its first `room` reserved now.
+        let first = (room.min(n) as usize).max(before as usize).min(rows);
+        let part = Part::for_writes_with_room_narrow(self.k, self.narrow, first, 8 * self.k.max(1) * rows).unwrap_or_else(|e| panic!("a wave's rows past their block: {e}"));
         let _ = self.regions[r + 1].set(Region { part, at: 0, first: before, lent: None });
         cur.region = r + 1;
         cur.used = n;
@@ -2270,6 +2257,16 @@ impl Part {
         }
     }
 
+    /// The bytes of its chunks in memory now (`Rows::resident`).
+    fn resident_bytes(&self) -> usize {
+        self.rel().rows.resident()
+    }
+
+    /// The bytes of its indexes in memory now (`Relation::index_resident`).
+    fn index_resident_bytes(&self) -> usize {
+        self.rel().index_resident()
+    }
+
     /// The bytes its chunks hold.
     fn capacity_bytes(&self) -> usize {
         self.rel().rows.reserved() as usize * self.rel().rows.ncols as usize * 8
@@ -2558,6 +2555,16 @@ impl Rows {
     /// The bytes of the values held (the frozen segments counted whole, shared or not).
     pub fn bytes(&self) -> usize {
         self.len() * 8
+    }
+
+    /// The bytes of the chunks in memory now, the frozen segments' and the tail's: a profile's measure.
+    pub fn resident_bytes(&self) -> usize {
+        self.segs.iter().map(|(_, p)| p.resident_bytes()).sum::<usize>() + self.tail.as_ref().map_or(0, Part::resident_bytes)
+    }
+
+    /// The bytes of their indexes in memory now, the frozen segments' and the tail's: a profile's measure.
+    pub fn index_resident_bytes(&self) -> usize {
+        self.segs.iter().map(|(_, p)| p.index_resident_bytes()).sum::<usize>() + self.tail.as_ref().map_or(0, Part::index_resident_bytes)
     }
 
     /// The bytes the chunks hold: the frozen segments' and the tail's.
@@ -3259,6 +3266,26 @@ mod tests {
             assert_eq!(got, want, "held {held}: in the order laid out");
             assert_eq!(rows.to_vec(0, held, k), (0..held as i64).flat_map(|i| [i, -i, 7]).collect::<Vec<_>>(), "held {held}: the rows before kept");
         }
+    }
+
+    /// `claim_room`: a writer's `n` slots are its (the next claim comes past them), but room is reserved for its first
+    /// `room` alone, in a region's block that can hold them all; the rest are reserved as its rows reach them
+    /// (`Part::reserve_room`). A head's bound reserved whole was memory of the run's blocks (their free lists' chunks).
+    #[test]
+    fn a_claim_reserves_its_first_room_alone() {
+        let k = 2;
+        let rows = Rows::new(k);
+        let room = WaveRoom::open(&rows, k, true);
+        let n = 1u32 << 20;
+        let (r, row) = room.claim_room(n, 64);
+        let part = room.part(r);
+        let reserved = part.rel().rows.reserved();
+        assert!(reserved >= row + 64 && reserved < row + (n >> 4), "room for its first rows alone: {reserved} reserved past row {row}");
+        assert!(part.could_hold(u64::from(row + n)), "its block holds all its slots");
+        let (r2, row2) = room.claim(16);
+        assert!(room.global(r2, row2) >= room.global(r, row) + n, "the next claim past its slots");
+        assert!(part.reserve_room(u64::from(row + n)), "reserved as its rows reach them");
+        assert!(part.rel().rows.reserved() >= row + n);
     }
 
     /// `permute`: slot `t` takes the row `src[t]` held; the rest keep the other rows; each moved along its cycle.

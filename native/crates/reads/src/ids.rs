@@ -178,14 +178,8 @@ fn bisect(mut lo: u32, mut hi: u32, below: impl Fn(u32) -> bool) -> u32 {
     lo
 }
 
-/// The numbering's reads (decision 0536): written directly, the same reads as the CLIF's (`id_reads`, the JIT's
-/// and the kernels' MSL), held equal to them by the facts crate's tests. An item is a numbered node (0), a token
-/// (1), a node under a field (2) or a node after a sibling (3); a number is an item's rank among its kind.
-///
-/// # Safety
-/// Every read: the descriptor's runs were set (`Run::set`) to items that are still there.
-/// A walk of a numbering's `item` tape nodes in order (`Numbering::nodes_from`): the bits of its group not yet
-/// walked, `g`'s.
+/// A walk of a numbering's `item` tape nodes in order (`Numbering::nodes_from`, `nodes_at`): the bits of its group
+/// not yet walked, `g`'s.
 #[derive(Clone, Copy)]
 pub struct Nodes<'a> {
     n: &'a Numbering,
@@ -195,6 +189,12 @@ pub struct Nodes<'a> {
 }
 
 impl Nodes<'_> {
+    /// The item it walks.
+    #[inline]
+    pub fn item(&self) -> u32 {
+        self.item
+    }
+
     /// The next numbered tape node, `NONE` past the last.
     ///
     /// # Safety
@@ -215,6 +215,12 @@ impl Nodes<'_> {
     }
 }
 
+/// The numbering's reads (decision 0536): written directly, the same reads as the CLIF's (`id_reads`, the JIT's
+/// and the kernels' MSL), held equal to them by the facts crate's tests. An item is a numbered node (0), a token
+/// (1), a node under a field (2) or a node after a sibling (3); a number is an item's rank among its kind.
+///
+/// # Safety
+/// Every read: the descriptor's runs were set (`Run::set`) to items that are still there.
 impl Numbering {
     /// Run `run`'s items.
     #[inline(always)]
@@ -303,26 +309,6 @@ impl Numbering {
         }
     }
 
-    /// The first `item` at or after tape node `x` (`NONE` past the last): a scan's next select, from the group the
-    /// last one was in.
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    pub unsafe fn next_at(&self, item: u32, x: u32) -> u32 {
-        let n = self.groups.len as u32;
-        let (mut g, mut mask) = if x >> 6 < self.first { (0, !0u64) } else { ((x >> 6) - self.first, !0u64 << (x & 63)) };
-        while g < n {
-            // SAFETY: the caller's; `g` is a group.
-            let bits = unsafe { self.group(g) }[item as usize] & mask;
-            if bits != 0 {
-                return (self.first + g) * 64 + bits.trailing_zeros();
-            }
-            (g, mask) = (g + 1, !0);
-        }
-        NONE
-    }
-
     /// `select`, its group searched from `hint` (the last select's group, which a probe's cursor keeps): where number
     /// `r` lies a few groups past it at most, from there with no read of the sample; else from the sample. Any hint
     /// gives the same tape node.
@@ -359,13 +345,23 @@ impl Numbering {
     #[inline]
     pub unsafe fn nodes_from(&self, item: u32, r: u32) -> Nodes<'_> {
         // SAFETY: the caller's.
-        let x = unsafe { self.select(item, r) };
-        if x == NONE {
-            return Nodes { n: self, item, g: self.groups.len as u32, m: 0 };
+        unsafe { self.nodes_at(item, self.select(item, r)) }
+    }
+
+    /// `item`'s numbered tape nodes in order from tape node `x` on (`Nodes`; none for `NONE`): from a numbered node's
+    /// tape node plus one, the numbers after it, with no sample read.
+    ///
+    /// # Safety
+    /// As every read's.
+    #[inline]
+    pub unsafe fn nodes_at(&self, item: u32, x: u32) -> Nodes<'_> {
+        let end = self.groups.len as u32;
+        if x == NONE || x >> 6 >= self.first + end {
+            return Nodes { n: self, item, g: end, m: 0 };
         }
-        let g = (x >> 6) - self.first;
-        // SAFETY: `x` is a numbered node, so `g` a group.
-        let m = unsafe { self.group(g) }[item as usize] & !((1u64 << (x & 63)) - 1);
+        let (g, keep) = if x >> 6 < self.first { (0, u64::MAX) } else { ((x >> 6) - self.first, u64::MAX << (x & 63)) };
+        // SAFETY: `g` is a group.
+        let m = unsafe { self.group(g) }[item as usize] & keep;
         Nodes { n: self, item, g, m }
     }
 
@@ -507,18 +503,9 @@ impl Numbering {
 
     /// The item whose id's low 32 bits are `low`, as `(granule, item, index)`: the slot's entry, then its index among
     /// the granule's own nodes or tokens. The slots are hashes, about evenly spread: the entry is near
-    /// `slot`'s share of them, a few steps from a guess there; a run of clashes past `STEPS` is bisected.
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    unsafe fn granule_of_low(&self, low: u32) -> Option<(u32, u32, u32)> {
-        // SAFETY: the caller's.
-        unsafe { self.granule_of_low_near(low, &mut { NONE }) }
-    }
-
-    /// `granule_of_low`, its slot's entry first looked for at `hint` (the last one's, which a probe's cursor keeps):
-    /// ids probed in key order are mostly of one granule's slot. Any hint gives the same item.
+    /// `slot`'s share of them, a few steps from a guess there; a run of clashes past `STEPS` is bisected. The slot's
+    /// entry is first looked for at `hint` (the last one's, which a probe's cursor keeps): ids probed in key order are
+    /// mostly of one granule's slot. Any hint gives the same item.
     ///
     /// # Safety
     /// As every read's.
@@ -548,7 +535,7 @@ impl Numbering {
     }
 
     /// The item whose id's low bits are `low` as `(item, number)` (`num_number_of`): its granule and index there
-    /// (`granule_of_low`), then its number among the granule's.
+    /// (`granule_of_low_near`), then its number among the granule's.
     ///
     /// # Safety
     /// As every read's.
@@ -569,53 +556,6 @@ impl Numbering {
             let (g, item, k) = self.granule_of_low_near(low, hint)?;
             Some((item, self.number_in(g, item, k, None)))
         }
-    }
-
-    /// SPIKE (local fixes, 1): the node whose id's low bits are `low`, as its place among every granule's own nodes in
-    /// granule order (`nodes[g] + k`); `None` for a token's or no item's. A table by that place (`own_numbers`) is
-    /// then the node's number in one load, with no search of the granule's children (`number_in`).
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    pub unsafe fn own_place_of(&self, low: u32) -> Option<u32> {
-        // SAFETY: the caller's.
-        unsafe {
-            let (g, item, k) = self.granule_of_low(low)?;
-            (item == 0).then(|| Self::of::<u32>(&self.nodes)[g as usize].wrapping_add(k))
-        }
-    }
-
-    /// SPIKE (local fixes, 1): each granule's own nodes' numbers, by place (`own_place_of`), into `out` (as long as
-    /// the last granule's `nodes` entry); returns how many.
-    ///
-    /// # Safety
-    /// As every read's.
-    pub unsafe fn own_numbers(&self, out: &mut [u32]) -> usize {
-        // SAFETY: the caller's.
-        unsafe {
-            let nodes = Self::of::<u32>(&self.nodes);
-            let mut n = 0;
-            for g in 0..nodes.len().saturating_sub(1) {
-                let (a, b) = (nodes[g], nodes[g + 1]);
-                for k in 0..b.wrapping_sub(a) {
-                    if let Some(o) = out.get_mut((a + k) as usize) {
-                        *o = self.number_in(g as u32, 0, k, None);
-                        n = n.max((a + k) as usize + 1);
-                    }
-                }
-            }
-            n
-        }
-    }
-
-    /// SPIKE: the own places `own_numbers` fills: the last granule's `nodes` entry.
-    ///
-    /// # Safety
-    /// As every read's.
-    pub unsafe fn own_places(&self) -> usize {
-        // SAFETY: the caller's.
-        unsafe { Self::of::<u32>(&self.nodes).last().copied().unwrap_or(0) as usize }
     }
 
     /// The entry of `slot` in `by_slot` (the first at or past it): a guess at its share of the entries, a few steps

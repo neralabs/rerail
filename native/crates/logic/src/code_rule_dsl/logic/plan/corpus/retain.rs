@@ -1202,6 +1202,14 @@ impl Retained {
 /// An input's source under another relation's column names (`r__old`'s, `sql_col`): read in place, not copied.
 struct Renamed(Arc<dyn Source>, Vec<String>);
 
+impl Renamed {
+    /// The source's statistics under its new names.
+    fn renamed(&self, stats: Vec<(String, i64, i64, i64, i64)>) -> Option<Vec<(String, i64, i64, i64, i64)>> {
+        let names = self.0.columns();
+        stats.into_iter().map(|(c, a, b, x, y)| Some((self.1[names.iter().position(|n| *n == c)?].clone(), a, b, x, y))).collect()
+    }
+}
+
 /// What `load` reads an input's old rows by, beside the documents the last run read: the documents whose content and
 /// key are as they were (`same`), and each changed input's new rows, as the run binds them.
 pub(in crate::code_rule_dsl) struct NewInputs<'a> {
@@ -1309,6 +1317,9 @@ impl Source for Renamed {
     fn estimated_len(&self) -> usize {
         self.0.estimated_len()
     }
+    fn known_len(&self) -> Option<usize> {
+        self.0.known_len()
+    }
     fn may_hold_rows(&self) -> bool {
         self.0.may_hold_rows()
     }
@@ -1361,9 +1372,10 @@ impl Source for Renamed {
         self.0.failed()
     }
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
-        let names = self.0.columns();
-        let stats = self.0.statistics()?;
-        stats.into_iter().map(|(c, a, b, x, y)| Some((self.1[names.iter().position(|n| *n == c)?].clone(), a, b, x, y))).collect()
+        self.renamed(self.0.statistics()?)
+    }
+    fn estimated_statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
+        self.renamed(self.0.estimated_statistics()?)
     }
     fn indexed(&self, column: usize) -> bool {
         self.0.indexed(column)
@@ -1960,7 +1972,9 @@ pub(in crate::code_rule_dsl) fn strata_kept(store: &ContentStore, progs: &[&Plac
 /// A relation's column types, as frames store them.
 pub(super) fn types_of(prog: &Placed, domains: &lower::Domains, rel: &str) -> Vec<u8> {
     let types = prog.fields().ok().and_then(|f| f.columns(rel)).map(|cs| cs.into_iter().map(|(_, t)| t).collect::<Vec<_>>()).unwrap_or_default();
-    lower::atom_columns(&types, domains, rel).into_iter().map(|atom| if atom { b's' } else { b'i' }).collect()
+    // A node path (decision 0722) is `p`: its high 32 bits an atom, mapped as a name's.
+    let paths = lower::path_columns(domains, rel);
+    lower::atom_columns(&types, domains, rel).into_iter().enumerate().map(|(c, atom)| if atom { b's' } else if paths.get(c) == Some(&true) { b'p' } else { b'i' }).collect()
 }
 
 /// The column types a frame keeps relation `rel`'s rows under, held by the engine as `engine`: its declaration's
@@ -1974,7 +1988,7 @@ pub(super) fn frame_types(prog: &Placed, domains: &lower::Domains, rel: &str, en
 /// A kept relation's column types as the engine holds them: a corpus program's symbols are atoms, in integer columns
 /// (O13), which its frame types `s` (`frame_types`).
 pub(super) fn engine_types(stored: Vec<u8>) -> Vec<u8> {
-    stored.into_iter().map(|t| if t == b's' { b'i' } else { t }).collect()
+    stored.into_iter().map(|t| if matches!(t, b's' | b'p') { b'i' } else { t }).collect()
 }
 
 /// Each relation's location columns, as the split found them (`Split::locations`).
@@ -2690,6 +2704,9 @@ impl Source for Traced {
     fn estimated_len(&self) -> usize {
         self.inner.estimated_len()
     }
+    fn known_len(&self) -> Option<usize> {
+        self.inner.known_len()
+    }
     fn may_hold_rows(&self) -> bool {
         self.inner.may_hold_rows()
     }
@@ -2742,6 +2759,10 @@ impl Source for Traced {
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         self.whole("statistics");
         self.inner.statistics()
+    }
+    fn estimated_statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
+        self.whole("statistics");
+        self.inner.estimated_statistics()
     }
     fn value_counts(&self, wanted: &[(usize, i64)]) -> Option<Vector<i64>> {
         self.whole("value_counts");
@@ -3245,6 +3266,21 @@ impl Retained {
         if !self.admit(store, program, relations)? { return Ok(false); }
         self.rels.extend(self.late.take());
         Ok(true)
+    }
+
+    /// Derived relation `rel` where it lies, as held or bound from the frames: a source of columns `c0`, `c1`, … over
+    /// the held relation itself (its live rows), for a reader that binds it (the cone's relations, handed on to the
+    /// rest of the cross-file part). Decision 0353: never its rows copied out.
+    pub(in crate::code_rule_dsl) fn derived_source(&self, store: &ContentStore, rel: &str) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
+        let names = |w: usize| (0..w).map(|c| format!("c{c}")).collect::<Vec<_>>();
+        if let Some(k) = self.rels.get(rel) {
+            return Some(k.rel.source(names(k.width)));
+        }
+        let frames = self.frames.as_ref().filter(|f| f.derived.contains_key(rel))?;
+        let name = &frames.names[rel];
+        let entry = frames.bound.as_ref().and_then(|b| b.entry(&name.name, &name.ident, DOCS_PART))?;
+        let held = entry.rel(&store.atoms_handle())?;
+        Some(held.source(names(entry.width())))
     }
 
     /// Derived relation `rel`'s rows, as held or read back from the frames.

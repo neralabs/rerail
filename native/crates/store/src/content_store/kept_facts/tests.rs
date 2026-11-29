@@ -666,6 +666,35 @@ fn a_reader_inside_a_transaction_whose_files_a_commit_swept_reads_the_last_commi
     reader.execute_batch("COMMIT").unwrap();
 }
 
+/// A file staged ahead of its wave's commit (`KeptStage`) under one run's object is kept by a sweep under another
+/// object on the same machine (a writer's job outside a run): its stage holds the space's `STAGING_LOCK`, which no
+/// object owns. With the staged set an object's, the sweep removed it before the commit linked it, and the chain named
+/// a file gone.
+#[test]
+fn a_file_staged_under_one_object_is_kept_by_a_sweep_under_another() {
+    use rerail_prof::code_rule_dsl::logic::profile::{Shared, shared_here, within};
+    let (path, _c) = store("staged-objects");
+    let machine = std::sync::Arc::clone(shared_here().machine());
+    let staged = {
+        let _a = within(Shared::on(&machine));
+        stage_space(&path, &SPACE, &[], rerail_blocks::block::Flush::Os).unwrap()
+    };
+    let file = space_dir(&path, &SPACE).join(&staged.name);
+    assert!(file.exists());
+    {
+        let _b = within(Shared::on(&machine));
+        sweep(&space_dir(&path, &SPACE), &Vec::new());
+    }
+    assert!(file.exists(), "a staged file, unlinked yet, kept by another object's sweep");
+    // Once a chain row names it, its stage is over (its lock let go): a sweep that names it no more removes it.
+    let rows: ChainRows = vec![(1, staged.name.clone(), staged.tag)];
+    drop(staged);
+    sweep(&space_dir(&path, &SPACE), &rows);
+    assert!(file.exists(), "a file a row names, kept");
+    sweep(&space_dir(&path, &SPACE), &Vec::new());
+    assert!(!file.exists(), "a linked file no row names, swept");
+}
+
 /// A reader's rows can name a file a later commit swept: read before a write merged the chain into one file, and the
 /// write after removed the file they name. The space is read by the rows read again (`KeptSpace::settle`), as the
 /// store's last commit names its files; a file gone from the rows the store names still is corruption. Before, a
@@ -829,4 +858,31 @@ fn a_second_write_in_one_batch_keeps_the_committed_chains_files() {
     for (_, f, _) in &committed {
         assert!(named.contains(f) || !space_dir(&path, &SPACE).join(f).exists(), "{f}, which the batch replaced, is swept");
     }
+}
+
+/// A forked process's rows are mapped to the parent's atoms (decision 0170): a symbol column's value, and a node path
+/// column's high 32 bits (decision 0722), its steps below kept as they are.
+#[test]
+fn a_node_path_columns_atom_is_mapped_and_its_steps_kept() {
+    struct Rows(Vec<[i64; 3]>);
+    impl rerail_blocks::packed::RowsIn for Rows {
+        fn n(&self) -> usize {
+            self.0.len()
+        }
+        fn arity(&self) -> usize {
+            3
+        }
+        fn get(&self, r: usize, c: usize) -> i64 {
+            self.0[r][c]
+        }
+    }
+    let rows = Rows(vec![[7, 5 << 32 | 0b1011, 9], [8, 5 << 32 | 0b1, 9], [7, 6 << 32 | 0x7fff_ffff, 10]]);
+    let map = |ids: &mut [i64]| -> StoreResult<()> {
+        ids.iter_mut().for_each(|v| *v += 100);
+        Ok(())
+    };
+    let mapped = Mapped::of(&rows, b"spi", &map).unwrap();
+    use rerail_blocks::packed::RowsIn as _;
+    let got: Vec<[i64; 3]> = (0..mapped.n()).map(|r| [mapped.get(r, 0), mapped.get(r, 1), mapped.get(r, 2)]).collect();
+    assert_eq!(got, [[107, 105 << 32 | 0b1011, 9], [108, 105 << 32 | 0b1, 9], [107, 106 << 32 | 0x7fff_ffff, 10]]);
 }

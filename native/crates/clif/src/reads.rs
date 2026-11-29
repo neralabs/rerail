@@ -162,6 +162,9 @@ pub const READS: &[Read] = &[
     // `has` probed off the tape (decision 0353 step 5): a node's numbered ancestors by a climb, its numbered
     // descendants as a range of numbers.
     Read { family: Family::View, name: "view_up", params: &[I32], ret: I32, hot: false, body: crate::view_reads::up },
+    Read { family: Family::View, name: "view_field_row", params: &[I32], ret: I32, hot: false, body: crate::view_reads::field_row },
+    Read { family: Family::View, name: "view_field_first", params: &[I32], ret: I32, hot: false, body: crate::view_reads::field_first },
+    Read { family: Family::View, name: "view_field_next", params: &[I32], ret: I32, hot: false, body: crate::view_reads::field_next },
     Read { family: Family::View, name: "view_end", params: &[I32], ret: I32, hot: false, body: crate::view_reads::end },
     // `tape`, `ast_depth` and `node_order` read in place (decision 0353 step 6: they were uploaded from the host).
     Read { family: Family::View, name: "view_tape", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tape },
@@ -191,7 +194,7 @@ pub const READS: &[Read] = &[
     Read { family: Family::View, name: "view_line_terminated", params: &[I32], ret: I32, hot: false, body: crate::view_reads::line_terminated },
     Read { family: Family::Lines, name: "lines_terminator_length", params: &[I32], ret: I32, hot: false, body: terminator_length },
     // A code's kind atom and field atom in its language's run of the codes' directory (decision 0697), by tape tag and
-    // code: the `node` view's kind, the `field` view's field.
+    // code: the `node` view's kind, the `field` view's field. After the reads above, so no earlier read's number moves.
     Read { family: Family::Codes, name: "codes_kind", params: &[I32, I32], ret: I32, hot: true, body: codes_kind },
     Read { family: Family::Codes, name: "codes_field", params: &[I32, I32], ret: I32, hot: true, body: codes_field },
     // An id's document and local id in a batch's numbering (plan "Chunk node numbers", step 1): its page's, in the
@@ -205,6 +208,12 @@ pub const READS: &[Read] = &[
     // A `Loc` view probed by its id (`docof`'s, decision 0706 step 0): the id's position, no index of the view. Last,
     // so no other read's number moves.
     Read { family: Family::View, name: "view_loc_number", params: &[I32], ret: I32, hot: false, body: crate::view_reads::loc_number },
+    // A token's `Loc` views (decision 0724 §3): its document's tokens alone, which a node's leave out. Last, so no other
+    // read's number moves.
+    Read { family: Family::View, name: "view_tok_line", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tok_line },
+    Read { family: Family::View, name: "view_tok_end", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tok_end },
+    Read { family: Family::View, name: "view_tok_col", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tok_col },
+    Read { family: Family::View, name: "view_tok_docof", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tok_docof },
 ];
 
 /// The reads of format 16 alone: a side list's value, and a node's slot (16z's parent steps read it block by

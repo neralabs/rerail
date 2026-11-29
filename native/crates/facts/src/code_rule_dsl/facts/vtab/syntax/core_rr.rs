@@ -729,7 +729,9 @@ impl CoreRows {
                 }
                 lit.value = self.format_values.as_ref().and_then(|(_, v)| v.get(id as usize).cloned().flatten());
             }
-            if let Some(prefix) = &lit.prefix && !self.skip.literal_rows {
+            if let Some(prefix) = &lit.prefix
+                && !self.skip.literal_rows
+            {
                 self.strprefix.push([n, string(prefix) as i64]);
             }
             if !self.skip.str && let Some(v) = &lit.str {
@@ -1017,6 +1019,12 @@ pub fn digests(f: FactsIn<'_>, dialect: &Dialect, trees: bool, units: bool) -> (
 /// A digest's symbol: its 32 bytes in hex.
 pub fn hex(h: &[u8; 32]) -> String {
     hex_into(h, &mut [0; 64]).to_owned()
+}
+
+/// A digest's 64-bit value, `@tree_digest`'s: its first 8 bytes, big-endian, so the number's 16 hex digits are the
+/// first of its 64 (`@tree_digest_hex`).
+pub fn digest_value(h: &[u8; 32]) -> i64 {
+    i64::from_be_bytes(h[..8].try_into().expect("8 bytes"))
 }
 
 /// A digest's symbol written into `out`, no allocation: its 32 bytes in hex.

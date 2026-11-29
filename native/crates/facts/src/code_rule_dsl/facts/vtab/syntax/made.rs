@@ -49,7 +49,7 @@ pub(super) fn view_counts(p: &Projected) -> ViewCounts {
 }
 
 /// A batch's views' directory with its search layer's keys (`view_reads::ViewDir`, decision 0353 step 3 on the CPU), in
-/// `block`: `n` documents, each its key, `keys` in order, each one's row its number in the growth (`numbered`) less
+/// `block`: `n` documents, each its key, `keys` in order (`ViewDir::keys`, which a search by key reads alone), each one's row its number in the growth (`numbered`) less
 /// the first's, rows of the numbers between that none of them has with key `NO_DOC`; the first rows are written when
 /// counted (`Batch::firsts`), and each document's reads layer on its first read (`Docs::reads`). Its homes are fixed:
 /// the `i`th document's tape in home `3i`, its lines in `3i + 1`, its source in `3i + 2`, the 16z cache in `3n`
@@ -64,8 +64,9 @@ pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<V
     let rows: *mut ViewRow = block.alloc_t((span as usize).max(1));
     let given: *mut Given = block.alloc_t(n.max(1));
     let homes: *mut ViewHome = block.alloc_t(HOMES * n + 2);
-    // Its documents are in key order (`Docs::new`, `Docs::grown`): their order by key is their order's.
-    let by_key: *mut u32 = block.alloc_t(n.max(1));
+    // Its documents' keys in its order (`ViewDir::keys`, `order`'s), which a search by key reads alone: all the batch's,
+    // in key order (`Docs::new`, `Docs::grown`), as its order is.
+    let keys: *mut u32 = block.alloc_t(n.max(1));
     let order: *mut u32 = block.alloc_t(n.max(1));
     // SAFETY: `span` rows, just allocated in `block`: the numbers none of its documents has.
     unsafe { write_absent(rows, first, span, numbered.iter().map(|d| d.number)) };
@@ -73,8 +74,8 @@ pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<V
     let mut k = 0;
     for (key, counts) in docs.take(n) {
         let row = numbered[k].number - first;
-        // SAFETY: its row of the rows, its given counts just allocated in `block`, and its homes, and its places in
-        // the order and the order by key.
+        // SAFETY: its row of the rows, its given counts and its key just allocated in `block`, its homes, and its place
+        // in the order.
         unsafe {
             let h = (HOMES * k) as u32;
             rows.add(row as usize).write(ViewRow { key, homes: [h, h + 1, h + 2], at: k as u32, ..Default::default() });
@@ -85,7 +86,7 @@ pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<V
                 g[..COUNTS].copy_from_slice(&c);
                 g
             }));
-            by_key.add(k).write(row);
+            keys.add(k).write(key);
             for j in 0..HOMES {
                 homes.add(HOMES * k + j).write(ViewHome::default());
             }
@@ -93,6 +94,8 @@ pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<V
         k += 1;
     }
     assert_eq!(k, n, "a key for every document");
+    // SAFETY: the `n` keys just written in `block`.
+    debug_assert!(unsafe { std::slice::from_raw_parts(keys, n) }.windows(2).all(|w| w[0] < w[1]), "a batch's documents in key order");
     // The codes' directory, the binary's. With no process device the join programs run on the host, which reads every
     // home where it lies: its device address its host address (`ViewsInPlace::read_on_host`); with one, the device's
     // wrap writes it (`Docs::codes_device`).
@@ -112,7 +115,8 @@ pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<V
             nhomes: (HOMES * n) as u32 + 2,
             rows: block.offset_of(rows) as u64,
             homes: block.offset_of(homes) as u64,
-            by_key: block.offset_of(by_key) as u64,
+            nbatch: n as u32,
+            keys: block.offset_of(keys) as u64,
             codes: (HOMES * n) as u32 + 1,
             pages: ids.table_at() as u64,
             order: block.offset_of(order) as u64,
@@ -475,6 +479,17 @@ impl Docs {
             self.fail(why.to_owned());
         }
         d
+    }
+    /// Document `i` projected again in core.rerail's shape over its whole tree, no anchors, its guest placed as the
+    /// batch places it: the granules node paths are cut over (decision 0722), where the batch's projection is narrowed
+    /// or in T's shape. `None` for a text with no grammar.
+    pub fn whole(&self, i: usize) -> Option<Projected> {
+        let d = self.input(i);
+        let tag = crate::code_rule_dsl::facts::core::facts_tag(&d.facts);
+        let dialect = if tag == TEXT { None } else { self.context.dialects.get(tag) }?;
+        let placed = d.guest.as_deref().map(|g| (g, self.file_lines(g.host).unwrap_or_else(|| Arc::clone(&d.facts.lines))));
+        let block = super::cells::block(Projected::bytes(&d.facts));
+        Some(Projected::narrowed(d.key, Arc::clone(&d.facts), Some(dialect), Shape::Core, false, placed, None, false, None, &block, super::alone_cache(&d.facts)))
     }
     /// Document `i`'s module as the corpus names it; none is built for it.
     pub fn module(&self, i: usize) -> Option<&str> {
@@ -1544,11 +1559,15 @@ pub(super) enum ColKind {
     Key,
     /// A node's or a span's id, `key << 32 | slot`.
     Node,
+    /// A node's or a span's id, or -1 for none (a node's sibling before it, its end point where the document's are
+    /// not made).
+    NodeOrNone,
     /// A text: an atom (`content_store::atoms::Sym`, 32 bits), one interned after it is asked too.
     Atom,
     /// A value the engine makes as a `u32`: a kind, a field, a position, a line, a depth, a child's place.
     U32,
 }
+
 
 impl Batch {
     /// Bounds of what a column of `kind` of the batch's rows holds, its documents made or not (`Source::col_bounds`).
@@ -1564,9 +1583,12 @@ impl Batch {
             ColKind::Key => keys,
             ColKind::Node if keys[0] > keys[1] => keys,
             ColKind::Node => rerail_blocks::located::Located::range(keys[0], keys[1]),
+            ColKind::NodeOrNone if keys[0] > keys[1] => keys,
+            ColKind::NodeOrNone => [-1, rerail_blocks::located::Located::range(keys[0], keys[1])[1]],
             ColKind::Atom | ColKind::U32 => [0, i64::from(u32::MAX)],
         }
     }
+
 
     /// The rows of `want`'s documents made: those not made yet, as one group (decision 0494), which each relation goes
     /// on with in its block relation. A group is made unlocked (its prefilter and matchers run on the pool, where a
@@ -1642,11 +1664,12 @@ impl Batch {
                 need.sort_unstable();
                 need.dedup();
                 if need.is_empty() && waits {
-                    // Another thread's group: the pool's next job, else a wait for a group to end. Its time is the
-                    // wait's span's, not the reading step's (t56 step 1); a job it runs charges its own scopes.
+                    // Another thread's group: the pool's next job (`help_once`, within this thread's stack), else a
+                    // wait for a group to end. Its time is the wait's span's, not the reading step's (t56 step 1); a
+                    // job it runs charges its own scopes.
                     drop(s);
                     let _waited = profile::span(|| "batch: waited for another thread's make".to_owned());
-                    if rayon::yield_now() != Some(rayon::Yield::Executed) {
+                    if !rerail_accel::exec::help_once() {
                         let mut s = self.rows.state.lock();
                         if want.iter().any(|&i| s.of[i].is_none() && s.claimed[i].is_some_and(|t| t != me)) {
                             self.rows.made.wait_for(&mut s, std::time::Duration::from_millis(1));
@@ -2471,6 +2494,14 @@ impl Source for MadeRows {
             _ => self.target().estimated_len(),
         }
     }
+    /// Its made rows', its counts as given, or its sample's once made; else none (`estimated_len` would make it).
+    fn known_len(&self) -> Option<usize> {
+        match (self.done(), self.batch.rows.counted(self.rel)) {
+            (Some(t), _) => Some(t.estimated_len()),
+            (None, Some(n)) => Some(n),
+            (None, None) => self.sampled.get().map(|s| s.as_ref().and_then(|s| s.first()).map_or(0, |c| c.1 as usize)),
+        }
+    }
     fn rows_owned(&self, _g: usize, _owned: &dyn Fn(i64) -> bool) -> Option<rerail_blocks::vector::Vector<usize>> {
         self.done().and_then(|t| t.rows_owned(_g, _owned))
     }
@@ -2588,8 +2619,12 @@ impl Source for MadeRows {
             t.expect_lookups(_column, _keys)
         }
     }
-    /// The made relation's, or before its rows are made, its sample's (`sampled`).
+    /// The made relation's, once its rows are made.
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
+        self.done().and_then(|t| t.statistics())
+    }
+    /// The made relation's, or before its rows are made, its sample's (`sampled`).
+    fn estimated_statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         match self.done() {
             Some(t) => t.statistics(),
             None => self.sampled(),
@@ -2905,6 +2940,7 @@ impl TextTest {
             let r = Relation::from_rows(&["s"], &mut passed.iter().map(|&v| std::iter::once(v).collect()));
             return self.whole.get_or_init(|| r);
         }
+        profile::decision("a text test read whole (decision 0494)", || format!("{}: the batch's every string scanned, its {} documents made", self.tested.tests.tests[self.k].0, self.batch.docs.len()));
         self.tested.scan(&self.batch, &self.scanned);
         let s = self.tested.state.lock();
         let r = Relation::from_rows(&["s"], &mut s.passed[self.k].rows.iter().map(|&v| rerail_facts_base::row![v]));
@@ -2970,8 +3006,21 @@ impl Source for TextTest {
             None => self.sampled().unwrap_or_else(|| self.whole().len()),
         }
     }
-    /// A key of strings: each passing string one row. Before the scan, its rows as sampled (`sampled`).
+    /// `estimated_len` where it tests no string a sample would make: scanned, a lazy batch's probed, or sampled.
+    fn known_len(&self) -> Option<usize> {
+        match self.whole.get() {
+            Some(w) => Some(w.len()),
+            None if self.batch.lazy() => Some(self.estimated_len()),
+            None => self.sampled.get().map(|s| s.map_or(0, |s| s.0)),
+        }
+    }
+    /// A key of strings: each passing string one row, once scanned.
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
+        let n = self.whole.get()?.len() as i64;
+        Some(vec![("s".to_owned(), n, n, n, n)])
+    }
+    /// `statistics`; before the scan, its rows as sampled (`sampled`).
+    fn estimated_statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         let n = match self.whole.get() {
             Some(w) => w.len(),
             None if self.batch.lazy() => return None,

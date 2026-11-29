@@ -16,7 +16,7 @@ pub struct Chain {
 
 /// The program's relations of S1's shape. `keys(rel)` gives the column sets the layouts hold as `rel`'s keys;
 /// `recursive` holds the relations of a recursive stratum; `kept(rel)` tells a relation that must stay stored (an
-/// output, `no_inline`, the engine's).
+/// output, `no_inline`, the engine's, a native operator's input).
 pub fn chains(v: &Version, keys: &dyn Fn(RelId) -> Vec<Vec<usize>>, recursive: &BTreeSet<RelId>, kept: &dyn Fn(RelId) -> bool) -> Vec<Chain> {
     let heads: BTreeSet<RelId> = v.rules().map(|r| r.head().rel()).collect();
     let mut out = Vec::new();
@@ -74,9 +74,12 @@ pub fn of(p: &super::super::body::Placed) -> Vec<(String, Chain)> {
             _ => None,
         }).collect()
     };
+    // A relation a native operator reads (`Native::reads`: `dfs_first_memo`'s roots) is kept too: the operator reads
+    // it by its name, so it is made where it stands, not in its readers (`fork`).
+    let natives_read = f.natives_read();
     let kept = |rel: RelId| {
         let name = v.rel_name(rel);
-        f.is_output(name) || f.qualified(name, "no_inline") || name.contains("__")
+        f.is_output(name) || f.qualified(name, "no_inline") || name.contains("__") || natives_read.contains(name)
     };
     chains(v, &keys, &recursive, &kept).into_iter().map(|c| (v.rel_name(c.rel).to_owned(), c)).collect()
 }
