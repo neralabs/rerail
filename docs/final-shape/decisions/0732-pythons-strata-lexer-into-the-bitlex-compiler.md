@@ -140,3 +140,11 @@ tests' cases and the corpus.
    an extra's bits (`extra_bits`), the extras apart. `stratum_5_is_the_loops_records` compares each record's bytes,
    kind and word with `rerail_python_aot::lex`'s: on the 1472 cases and the 1642 corpus files the loop reads, none
    different. The marks are the layout's (stage 4).
+10. **The records' marks and the refusal** (items 105, 106; the layout's bits of items 107, 117): each mark tier 1
+    writes a bit of, from the grammar's `mark` statements: its mask's bits since the grammar token before (`newline`
+    and `indent` at `lf & code & depth == 0`; the indent's column is tier 2's), its token tests (`real`), an extra's
+    own gap's (`own`), less the marks the records leave to tier 2 (the compiler's `UNRECORDED`: `dedent` is its
+    carrier's). The refusal is the reference evaluator's errors: each `error` and `escape` mask, a count past its
+    bound, two starts at a byte, a token inside the one before, a byte in no token nor `skip`, a `check` its token
+    fails (tier 1's `check_K`), a required keyword that is none. Tier 1's whole output (records, extras, refusal)
+    is the token loop's on all 1614 cases and 1644 corpus files.

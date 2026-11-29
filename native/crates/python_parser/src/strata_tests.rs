@@ -233,7 +233,7 @@ fn tokens_differ(stmts: &[::bitlex::syntax::Stmt], keyworded: &[String], text: &
         return None;
     }
     let f = strata::carried(n, &b, &r, &c);
-    let got = strata::tokens(n, &b, &r, &c, &f);
+    let (got, _) = strata::tokens(n, &b, &r, &c, &f);
     let want: Vec<&::bitlex::eval::Token> = ev.tokens.iter().filter(|t| !t.mark).collect();
     TOKENS_SEEN.fetch_add(want.len(), std::sync::atomic::Ordering::Relaxed);
     for (j, w) in want.iter().enumerate() {
@@ -277,6 +277,7 @@ fn stratum_5_is_the_evaluators_tokens() {
 }
 
 #[test]
+#[ignore = "the corpus: RERAIL_PYTHON_CORPUS"]
 fn corpus_stratum_5_is_the_evaluators_tokens() {
     let texts = corpus();
     let bad = tokens_bad(&texts);
@@ -284,26 +285,29 @@ fn corpus_stratum_5_is_the_evaluators_tokens() {
     assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
 }
 
-/// Where the strata's records are not tier 1's token loop's (`rerail_python_aot::lex`): each record's bytes, kind
-/// and word, and each extra's, with no more marks than the loop's (the marks are the layout's, stratum 6). None where
-/// the loop refuses the text.
+/// Where the strata's records are not tier 1's token loop's (`rerail_python_aot::lex`): whether it refuses the text,
+/// and where it does not, each record's bytes and code (its kind, its word, its marks), and each extra's.
 fn records_differ(text: &str) -> Option<String> {
     let (buf, n) = (padded(text.as_bytes()), text.len());
     let want = rerail_python_aot::lex(&buf, n);
+    let b = strata::classes(&buf, n);
+    let r = strata::regions(n, &b);
+    let (c, over) = strata::counts(n, &b, &r);
+    let f = strata::carried(n, &b, &r, &c);
+    let (ts, both) = strata::tokens(n, &b, &r, &c, &f);
+    let got = strata::records(&buf, &strata::M { n, b: &b, r: &r, c: &c, f: &f }, &ts, over || both);
+    if got.refused != want.refused {
+        return Some(format!("refused {}, the loop {}", got.refused, want.refused));
+    }
     if want.refused {
         return None;
     }
     RECORD_TEXTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let b = strata::classes(&buf, n);
-    let r = strata::regions(n, &b);
-    let (c, _) = strata::counts(n, &b, &r);
-    let f = strata::carried(n, &b, &r, &c);
-    let got = strata::records(&buf, &strata::tokens(n, &b, &r, &c, &f));
     for (what, g, w) in [("record", &got.recs, &want.recs), ("extra", &got.extras, &want.extras)] {
         for (j, x) in w.iter().enumerate() {
             let at = |r: &rerail_python_aot::Rec| format!("{}..={} {:#x} ({:?})", r.start, r.last, r.code, String::from_utf8_lossy(&text.as_bytes()[r.start as usize..=(r.last as usize).min(n - 1)]));
             let Some(y) = g.get(j) else { return Some(format!("{what} {j}: none, the loop's {}", at(x))) };
-            if (y.start, y.last, y.code & 0xffff) != (x.start, x.last, x.code & 0xffff) || y.code >> 16 & !(x.code >> 16) != 0 {
+            if (y.start, y.last, y.code) != (x.start, x.last, x.code) {
                 return Some(format!("{what} {j}: {}, the loop's {}", at(y), at(x)));
             }
         }
@@ -328,29 +332,10 @@ fn stratum_5_is_the_loops_records() {
 }
 
 #[test]
+#[ignore = "the corpus: RERAIL_PYTHON_CORPUS"]
 fn corpus_stratum_5_is_the_loops_records() {
     let texts = corpus();
     let bad: Vec<String> = texts.iter().enumerate().filter_map(|(i, t)| records_differ(t).map(|w| format!("text {i}: {w}"))).collect();
     eprintln!("records compared on {} of {} texts; {} differ", RECORD_TEXTS.load(std::sync::atomic::Ordering::Relaxed), texts.len(), bad.len());
     assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
-}
-
-#[test]
-#[ignore = "prints a text's tokens and records"]
-fn print_records() {
-    let text = "if x:\n    y = f'a{b!r:>4}}}c\\n' + 0x1F  # c\n'''t\n'''\nz = r\"q\" ... 1.5e3j\n";
-    let stmts = ::bitlex::syntax::parse(crate::GRAMMAR).expect("the grammar");
-    let ev = ::bitlex::eval::Ev::run(&stmts, text.as_bytes(), &std::collections::HashMap::new()).expect("read");
-    for t in &ev.tokens {
-        eprintln!("ev {:>3}..{:<3} {:<22} mark {} {:?}", t.start, t.end, t.kind, t.mark, &text[t.start..t.end.max(t.start)]);
-    }
-    let buf = padded(text.as_bytes());
-    let l = rerail_python_aot::lex(&buf, text.len());
-    for r in &l.recs {
-        eprintln!("rec {:>3}..{:<3} kind {:>3} word {:>3} marks {:#x} {:?}", r.start, r.last, r.code & 0xff, r.code >> 8 & 0xff, r.code >> 16, &text[r.start as usize..=r.last as usize]);
-    }
-    for r in &l.extras {
-        eprintln!("extra {:>3}..{:<3} code {:#x}", r.start, r.last, r.code);
-    }
-    eprintln!("refused {}; the evaluator's errors {:?}", l.refused, ev.errors);
 }

@@ -4741,13 +4741,19 @@ pub mod strata {
     }
 
     /// Each token of the text whose strata 1 to 4 are `b`, `r`, `c` and `f`: its kind (before a keyword names it), its
-    /// first byte and the byte past its last.
-    pub fn tokens(n: usize, b: &[B], r: &[R], c: &[C], f: &[u64]) -> Vec<Tok> {
+    /// first byte and the byte past its last; and whether two statements' starts hold at a byte (the file is refused).
+    pub fn tokens(n: usize, b: &[B], r: &[R], c: &[C], f: &[u64]) -> (Vec<Tok>, bool) {
         let m = &M { n, b, r, c, f };
         let st: Vec<[u64; TOKENS]> = (0..b.len()).map(|q| starts(m, q)).collect();
         let any = |q: usize| st.get(q).map_or(0, |s| s.iter().fold(0, |a, w| a | w));
         let mut out = Vec::new();
+        let mut both = false;
         for q in 0..b.len() {
+            let mut seen = 0u64;
+            for w in &st[q] {
+                both |= seen & w != 0;
+                seen |= w;
+            }
             let mut bits = any(q);
             while bits != 0 {
                 let bit = bits.trailing_zeros() as usize;
@@ -4758,7 +4764,7 @@ pub mod strata {
                 out.push(Tok { k, kind, start: i, end });
             }
         }
-        out
+        (out, both)
     }
 
     /// The byte past token statement `k`'s token from byte `i`, and its kind.
@@ -5288,24 +5294,118 @@ pub mod strata {
     /// Whether a token statement's token may be a word.
     const WORDED: [bool; TOKENS] = [true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, true];
 
-    /// Tier 1's records of the tokens `ts` of `src` (padded): each a grammar token's, an extra's apart.
-    pub fn records(src: &[u8], ts: &[Tok]) -> super::Lexed {
+    /// The bits in `from..to` of the mask whose block `q` is `w(q)`.
+    #[inline(always)]
+    fn count(from: usize, to: usize, w: impl Fn(usize) -> u64) -> usize {
+        let mut i = from;
+        let mut k = 0;
+        while i < to {
+            let (q, o) = (i / 64, i % 64);
+            let take = (to - i).min(64 - o);
+            let bits = w(q) >> o;
+            k += (if take == 64 { bits } else { bits & ((1u64 << take) - 1) }).count_ones() as usize;
+            i += take;
+        }
+        k
+    }
+
+    /// Tier 1's records of the tokens `ts` of the text whose strata are `m` (its source `src`, padded): each a grammar
+    /// token's, an extra's apart, with its marks.
+    pub fn records(src: &[u8], m: &M, ts: &[Tok], over: bool) -> super::Lexed {
         let mut recs = Vec::with_capacity(ts.len());
         let mut extras = Vec::new();
+        // Refused: past a count's bound, two starts at a byte (`over`), or an error's or an escape's mask.
+        let mut refused = over
+            || (0..m.b.len()).any(|q| {
+                ((m_o_str(m, q) & m_template_q(m, q))
+                | (m_f_str(m, q) & (!((!0u64 & m.lv(q)) >> 1 | (!0u64 & m.lv(q.wrapping_add(1))) << 63) & m.lv(q)))
+                | ((((((m.r.get(q).map_or(0, |r| r.f[1]) | m.r.get(q).map_or(0, |r| r.f[2])) | m.r.get(q).map_or(0, |r| r.f[5])) | m.r.get(q).map_or(0, |r| r.f[6])) | m.r.get(q).map_or(0, |r| r.f[9])) | m.r.get(q).map_or(0, |r| r.f[10])) & (m.b.get(q).map_or(0, |b| b.lf) & (!m.b.get(q).map_or(0, |b| b.esc_bslash) & m.lv(q))))
+                | (m_f_str(m, q) & m.b.get(q).map_or(0, |b| b.cr))
+                | (m_t_open(m, q) & ((m.b.get(q).map_or(0, |b| b.quote) >> 3 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.quote) << 61) & (!(((m.b.get(q).map_or(0, |b| b.quote) >> 4 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.quote) << 60) & (m.b.get(q).map_or(0, |b| b.quote) >> 5 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.quote) << 59)) & (!(m.b.get(q).map_or(0, |b| b.quote) >> 6 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.quote) << 58) & m.lv(q))) & m.lv(q))))
+                | ((m_s_body(m, q) & (((((m.r.get(q).map_or(0, |r| r.f[3]) | m.r.get(q).map_or(0, |r| r.f[4])) | m.r.get(q).map_or(0, |r| r.f[7])) | m.r.get(q).map_or(0, |r| r.f[8])) | m.r.get(q).map_or(0, |r| r.f[11])) | m.r.get(q).map_or(0, |r| r.f[12]))) & ((((m.r.get(q).map_or(0, |r| r.f[3]) | m.r.get(q).map_or(0, |r| r.f[7])) | m.r.get(q).map_or(0, |r| r.f[11])) & (((!m.b.get(q).map_or(0, |b| b.esc_bslash) & m.lv(q)) & m.b.get(q).map_or(0, |b| b.sq)) & (m_sq3_c(m, q) >> 1 | m_sq3_c(m, q.wrapping_add(1)) << 63))) | (((m.r.get(q).map_or(0, |r| r.f[4]) | m.r.get(q).map_or(0, |r| r.f[8])) | m.r.get(q).map_or(0, |r| r.f[12])) & (((!m.b.get(q).map_or(0, |b| b.esc_bslash) & m.lv(q)) & m.b.get(q).map_or(0, |b| b.dq)) & (m_dq3_c(m, q) >> 1 | m_dq3_c(m, q.wrapping_add(1)) << 63)))))
+                | (m_esc(m, q) & (m.b.get(q).map_or(0, |b| b.nn_l) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.nn_l) << 63))
+                | ((m_esc(m, q) & m.fw(25, q)) & (m.b.get(q).map_or(0, |b| b.bytes_esc) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.bytes_esc) << 63))
+                | (((m_r_none(m, q) & m_r_body(m, q)) & (!(m_r_body(m, q) >> 1 | m_r_body(m, q.wrapping_add(1)) << 63) & m.lv(q))) & (!m_r_plain(m, q) & m.lv(q)))
+                | ((m_o_t(m, q) | m.r.get(q).map_or(0, |r| r.o[13])) & (m_i_at(m, q) << 1 | m_i_at(m, q.wrapping_sub(1)) >> 63))
+                | (m.r.get(q).map_or(0, |r| r.o[13]) & (m.b.get(q).map_or(0, |b| b.rbrace) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.rbrace) << 63))
+                | (((m_fb(m, q) & m.b.get(q).map_or(0, |b| b.rbrace)) & (!m_esc_ib(m, q) & m.lv(q))) & (!(m_esc_ib(m, q) << 1 | m_esc_ib(m, q.wrapping_sub(1)) >> 63) & m.lv(q)))
+                | (m_icode(m, q) & m.b.get(q).map_or(0, |b| b.hash))
+                | m.r.get(q).map_or(0, |r| r.deep)
+                | (m.r.get(q).map_or(0, |r| r.f[13]) & (m.b.get(q).map_or(0, |b| b.lbrace) | m.b.get(q).map_or(0, |b| b.lf)))
+                | (((m_o_t(m, q) | m.r.get(q).map_or(0, |r| r.o[13])) | m_conv_at(m, q)) & ((m_eq_end(m, q) << 1 | m_eq_end(m, q.wrapping_sub(1)) >> 63) | ((m.b.get(q).map_or(0, |b| b.blank) << 1 | m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.blank) >> 63) & (m_eq_end(m, q) << 2 | m_eq_end(m, q.wrapping_sub(1)) >> 62))))
+                | ((((m_code(m, q) & m_pw(m, q)) & (m.b.get(q).map_or(0, |b| b.pfx) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pfx) << 63)) & (m.b.get(q).map_or(0, |b| b.pfx) >> 2 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pfx) << 62)) & ((m.b.get(q).map_or(0, |b| b.quote) >> 3 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.quote) << 61) | ((m.b.get(q).map_or(0, |b| b.pfx) >> 3 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pfx) << 61) & (m.b.get(q).map_or(0, |b| b.quote) >> 4 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.quote) << 60))))
+                | (m_code(m, q) & m.b.get(q).map_or(0, |b| b.bslash))
+                | (m_code(m, q) & m.b.get(q).map_or(0, |b| b.high))
+                | (m.b.get(q).map_or(0, |b| b.tab_ff) & m.fw(28, q))
+                | (m.b.get(q).map_or(0, |b| b.tab_ff) & (!((!0u64 & m.lv(q)) << 1 | (!0u64 & m.lv(q.wrapping_sub(1))) >> 63) & m.lv(q)))
+                | ((m_p_start(m, q) & m_two_start_three(m, q)) & (m_two_start_two(m, q) >> 2 | m_two_start_two(m, q.wrapping_add(1)) << 62))) != 0
+            });
+        // The byte past the tokens before.
+        let mut past = 0usize;
+        // Past the grammar token before, past the token before, and the token tests' bits for the next grammar token.
+        let (mut lo, mut gap, mut pending) = (0usize, 0usize, 0u32);
         for t in ts {
+            let (mut marks, mut hits) = (0u32, 0u32);
+            if t.kind == "integer" && count(t.start, t.end, |q| ((m.b.get(q).map_or(0, |b| b.dot) & m_number(m, q)) | ((m.b.get(q).map_or(0, |b| b.exp_l) & m_number(m, q)) & (!m_based_n(m, q) & m.lv(q))))) >= 1 {
+                hits |= 1 << 6;
+            }
+            if EXTRA[t.k] != 0 {
+                if first(gap, t.start, |q| ((m.b.get(q).map_or(0, |b| b.lf) & m_code(m, q)) & m.c.get(q).map_or(0, |c| c.depth0))).is_some() {
+                    marks |= 1 << 0;
+                }
+                if first(gap, t.start, |q| ((m.b.get(q).map_or(0, |b| b.lf) & m_code(m, q)) & m.c.get(q).map_or(0, |c| c.depth0))).is_some() {
+                    marks |= 1 << 2;
+                }
+                pending |= hits;
+            } else {
+                if first(lo, t.start + 1, |q| ((m.b.get(q).map_or(0, |b| b.lf) & m_code(m, q)) & m.c.get(q).map_or(0, |c| c.depth0))).is_some() {
+                    marks |= 1 << 0;
+                }
+                if first(lo, t.start + 1, |q| ((m.b.get(q).map_or(0, |b| b.lf) & m_code(m, q)) & m.c.get(q).map_or(0, |c| c.depth0))).is_some() {
+                    marks |= 1 << 1;
+                }
+                if first(lo, t.start + 1, |q| ((m.b.get(q).map_or(0, |b| b.lf) & m_code(m, q)) & m.c.get(q).map_or(0, |c| c.depth0))).is_some() {
+                    marks |= 1 << 2;
+                }
+                marks |= pending | hits;
+                pending = 0;
+                lo = t.start + 1;
+            }
+            gap = t.end;
             let kind = match KIND_OF[t.k] {
                 u8::MAX => FIRST_KIND[usize::from(src[t.start])],
                 k => k,
             };
             let word = if WORDED[t.k] { super::word_at(src, t.start, t.end - t.start) } else { 0 };
-            let rec = super::Rec { start: t.start as u32, last: (t.end - 1) as u32, code: u32::from(kind) | word << 8 | EXTRA[t.k] << 16 };
+            // A token inside the one before; a byte in no token before it.
+            if t.start < past || first(past, t.start, |q| !(m.b.get(q).map_or(0, |b| b.ws)) & m.lv(q)).is_some() {
+                refused = true;
+            }
+            past = past.max(t.end);
+            if t.kind == "based" && super::check_based(&src[t.start..]) != Some(t.end - t.start) {
+                refused = true;
+            }
+            if t.kind == "integer" && super::check_integer(&src[t.start..]) != Some(t.end - t.start) {
+                refused = true;
+            }
+            if t.kind == "ellipsis" && super::check_ellipsis(&src[t.start..]) != Some(t.end - t.start) {
+                refused = true;
+            }
+            if t.kind == "punct" && word == 0 {
+                refused = true;
+            }
+
+            let rec = super::Rec { start: t.start as u32, last: (t.end - 1) as u32, code: u32::from(kind) | word << 8 | (EXTRA[t.k] | marks & !super::UNRECORDED) << 16 };
             if EXTRA[t.k] != 0 {
                 extras.push(rec);
             } else {
                 recs.push(rec);
             }
         }
-        super::Lexed { recs, extras, refused: false }
+        if first(past, m.n, |q| !(m.b.get(q).map_or(0, |b| b.ws)) & m.lv(q)).is_some() {
+            refused = true;
+        }
+        super::Lexed { recs, extras, refused }
     }
 
     /// `fill(s, e)` at a block from the carry `c` into it (left as the one out of it): each bit of `s`, and each bit after
@@ -5319,8 +5419,8 @@ pub mod strata {
         f
     }
 
-    /// The carried masks, in the order they are made: 25.
-    pub const CARRIED: usize = 25;
+    /// The carried masks, in the order they are made: 30.
+    pub const CARRIED: usize = 30;
 
     /// Stratum 4 of the text whose strata 1 to 3 are `b`, `r` and `c`: each carried mask's blocks in turn.
     pub fn carried(n: usize, b: &[B], r: &[R], c: &[C]) -> Vec<u64> {
@@ -5548,6 +5648,51 @@ pub mod strata {
             let w = {
                 let m = &M { n, b, r, c, f: &f };
                 fill_step(((m_conv_at(m, q) << 1 | m_conv_at(m, q.wrapping_sub(1)) >> 63) & (m_conv_at(m, q) << 1 | m_conv_at(m, q.wrapping_sub(1)) >> 63)), (!(m_conv_at(m, q) << 1 | m_conv_at(m, q.wrapping_sub(1)) >> 63) & m.lv(q)), &mut k) & m.lv(q)
+            };
+            f.push(w);
+        }
+        // `Call("fill", [E(Name("bytes_q")), E(Not(Name("f_str")))])`.
+        let mut k = 0u64;
+        for q in 0..nb {
+            let w = {
+                let m = &M { n, b, r, c, f: &f };
+                fill_step(m_bytes_q(m, q), (!m_f_str(m, q) & m.lv(q)), &mut k) & m.lv(q)
+            };
+            f.push(w);
+        }
+        // `Call("fill", [E(And(And(Name("r_body"), Not(Call("prev", [E(Name("r_body"))]))), Not(Name("r_plain")`.
+        let mut k = 0u64;
+        for q in 0..nb {
+            let w = {
+                let m = &M { n, b, r, c, f: &f };
+                fill_step(((m_r_body(m, q) & (!(m_r_body(m, q) << 1 | m_r_body(m, q.wrapping_sub(1)) >> 63) & m.lv(q))) & (!m_r_plain(m, q) & m.lv(q))), (m_r_plain(m, q) | (!m_r_body(m, q) & m.lv(q))), &mut k) & m.lv(q)
+            };
+            f.push(w);
+        }
+        // `Call("fill", [E(Call("prev", [E(Name("i_at"))])), E(Or(Name("o_t"), Name("o_spec")))])`.
+        let mut k = 0u64;
+        for q in 0..nb {
+            let w = {
+                let m = &M { n, b, r, c, f: &f };
+                fill_step((m_i_at(m, q) << 1 | m_i_at(m, q.wrapping_sub(1)) >> 63), (m_o_t(m, q) | m.r.get(q).map_or(0, |r| r.o[13])), &mut k) & m.lv(q)
+            };
+            f.push(w);
+        }
+        // `Call("fill", [E(Call("prev", [E(Name("lf"))])), E(Not(Name("blank")))])`.
+        let mut k = 0u64;
+        for q in 0..nb {
+            let w = {
+                let m = &M { n, b, r, c, f: &f };
+                fill_step((m.b.get(q).map_or(0, |b| b.lf) << 1 | m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.lf) >> 63), (!m.b.get(q).map_or(0, |b| b.blank) & m.lv(q)), &mut k) & m.lv(q)
+            };
+            f.push(w);
+        }
+        // `Call("fill", [E(Name("based_at")), E(Not(Name("word")))])`.
+        let mut k = 0u64;
+        for q in 0..nb {
+            let w = {
+                let m = &M { n, b, r, c, f: &f };
+                fill_step(m_based_at(m, q), (!m.b.get(q).map_or(0, |b| b.word) & m.lv(q)), &mut k) & m.lv(q)
             };
             f.push(w);
         }
@@ -6002,5 +6147,86 @@ pub mod strata {
             return 0;
         }
         (m_code(m, q) & m.b.get(q).map_or(0, |b| b.junk))
+    }
+
+    /// Mask `template_q` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_template_q(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        ((m.b.get(q).map_or(0, |b| b.sq) | m.b.get(q).map_or(0, |b| b.dq)) & ((((m_p1(m, q) & m.b.get(q).map_or(0, |b| b.t_l)) << 1 | (m_p1(m, q.wrapping_sub(1)) & m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.t_l)) >> 63) | ((m_p2(m, q) & m.b.get(q).map_or(0, |b| b.t_l)) << 2 | (m_p2(m, q.wrapping_sub(1)) & m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.t_l)) >> 62)) | ((m.b.get(q).map_or(0, |b| b.t_l) & (m_p2(m, q) << 1 | m_p2(m, q.wrapping_sub(1)) >> 63)) << 1 | (m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.t_l) & (m_p2(m, q.wrapping_sub(1)) << 1 | m_p2(m, q.wrapping_sub(1).wrapping_sub(1)) >> 63)) >> 63)))
+    }
+
+    /// Mask `bytes_q` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_bytes_q(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        ((m.b.get(q).map_or(0, |b| b.sq) | m.b.get(q).map_or(0, |b| b.dq)) & ((((m_p1(m, q) & m.b.get(q).map_or(0, |b| b.bytes_l)) << 1 | (m_p1(m, q.wrapping_sub(1)) & m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.bytes_l)) >> 63) | ((m_p2(m, q) & m.b.get(q).map_or(0, |b| b.bytes_l)) << 2 | (m_p2(m, q.wrapping_sub(1)) & m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.bytes_l)) >> 62)) | ((m.b.get(q).map_or(0, |b| b.bytes_l) & (m_p2(m, q) << 1 | m_p2(m, q.wrapping_sub(1)) >> 63)) << 1 | (m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.bytes_l) & (m_p2(m, q.wrapping_sub(1)) << 1 | m_p2(m, q.wrapping_sub(1).wrapping_sub(1)) >> 63)) >> 63)))
+    }
+
+    /// Mask `r_body` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_r_body(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        (m_s_body(m, q) & m_in_raw(m, q))
+    }
+
+    /// Mask `r_plain` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_r_plain(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        ((m_r_body(m, q) & (!m.b.get(q).map_or(0, |b| b.bslash) & m.lv(q))) & (!(m.b.get(q).map_or(0, |b| b.esc_bslash) & ((m.b.get(q).map_or(0, |b| b.quote) | m.b.get(q).map_or(0, |b| b.bslash)) | m.b.get(q).map_or(0, |b| b.lf))) & m.lv(q)))
+    }
+
+    /// Mask `r_none` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_r_none(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        m.fw(26, q)
+    }
+
+    /// Mask `icode` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_icode(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        m.fw(27, q)
+    }
+
+    /// Mask `eq_end` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_eq_end(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        (m.b.get(q).map_or(0, |b| b.eq) & (!(((m.b.get(q).map_or(0, |b| b.eq) | m.b.get(q).map_or(0, |b| b.bang)) | m.b.get(q).map_or(0, |b| b.lt_gt)) << 1 | ((m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.eq) | m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.bang)) | m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.lt_gt)) >> 63) & m.lv(q)))
+    }
+
+    /// Mask `two_start_two` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_two_start_two(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        ((((((((((((((((((((m.b.get(q).map_or(0, |b| b.pair_byte_2a) & (m.b.get(q).map_or(0, |b| b.pair_byte_2a) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_2a) << 63)) | (m.b.get(q).map_or(0, |b| b.pair_byte_2f) & (m.b.get(q).map_or(0, |b| b.pair_byte_2f) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_2f) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3d) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_21) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3c) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3e) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3c) & (m.b.get(q).map_or(0, |b| b.pair_byte_3c) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3c) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3e) & (m.b.get(q).map_or(0, |b| b.pair_byte_3e) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3e) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2d) & (m.b.get(q).map_or(0, |b| b.pair_byte_3e) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3e) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2b) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2d) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2a) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2f) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_25) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_26) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_7c) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_5e) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_40) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3a) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3c) & (m.b.get(q).map_or(0, |b| b.pair_byte_3e) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3e) << 63)))
+    }
+
+    /// Mask `based_n` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_based_n(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        m.fw(29, q)
     }
 }
