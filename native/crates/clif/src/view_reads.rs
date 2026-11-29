@@ -1153,10 +1153,21 @@ pub fn number(b: &mut B<'_, '_>) -> Value {
 }
 #[cfg(feature = "ir")]
 impl B<'_, '_> {
-    /// Numbered node `l`'s depth, the root's 0: its numbered strict tape ancestors, by a climb of the tape's parents
-    /// (`Projected::depth`). The loop ends: each parent is above the last, and the root's is `NO_ROW`.
-    /// Numbered node `l`'s parent as `Projected::parent` gives it: its tape parent's number where that is numbered,
-    /// else the root's (0); `NO_ROW` for the root.
+    /// Whether tape node `x` is a numbered node (`num_is`).
+    fn numbered(&mut self, x: Value) -> Value {
+        let numbering = self.follow(self.tape, at::NUMBERING);
+        let node = self.c32(0);
+        let is = self.call_at("num_is", numbering, &[node, x]);
+        self.f.ins().icmp_imm(IntCC::NotEqual, is, 0)
+    }
+    /// The numbered nodes before tape node `x` (`num_rank`): a numbered node's number.
+    fn rank(&mut self, x: Value) -> Value {
+        let numbering = self.follow(self.tape, at::NUMBERING);
+        let node = self.c32(0);
+        self.call_at("num_rank", numbering, &[node, x])
+    }
+    /// Numbered node `l`'s parent (`units::UnitTree::parent`): its tape parent's number where that is numbered, else
+    /// the root's (0); `NO_ROW` for the root.
     fn unit_parent(&mut self, l: Value) -> Value {
         let root = self.f.ins().icmp_imm(IntCC::Equal, l, 0);
         self.either(I32, root, |b| b.c32(i64::from(NO_ROW)), |b| {
@@ -1164,20 +1175,19 @@ impl B<'_, '_> {
             let q = b.call_tape("tape_parent", &[x]);
             let none = b.f.ins().icmp_imm(IntCC::Equal, q, i64::from(NO_ROW));
             b.either(I32, none, |b| b.c32(0), |b| {
-                let numbering = b.follow(b.tape, at::NUMBERING);
-                let node = b.c32(0);
-                let is = b.call_at("num_is", numbering, &[node, q]);
-                let numbered = b.f.ins().icmp_imm(IntCC::NotEqual, is, 0);
-                b.either(I32, numbered, |b| {
-                    let numbering = b.follow(b.tape, at::NUMBERING);
-                    let node = b.c32(0);
-                    b.call_at("num_rank", numbering, &[node, q])
-                }, |b| b.c32(0))
+                let numbered = b.numbered(q);
+                b.either(I32, numbered, |b| b.rank(q), |b| b.c32(0))
             })
         })
     }
-    /// Whether tape node `x`'s code has granule flag `flag` (`ViewDoc::unit_flags`, by its tape code).
-    fn unit_flag(&mut self, x: Value, flag: u8) -> Value {
+    /// Whether numbered node `l`'s code has granule flag `flag` (`units::UnitTree::flags`: `ViewDoc::unit_flags`, by
+    /// its tape code).
+    fn unit_flag(&mut self, l: Value, flag: u8) -> Value {
+        let x = self.tape_node(l);
+        self.unit_flag_of(x, flag)
+    }
+    /// `unit_flag` of the numbered node at tape node `x`.
+    fn unit_flag_of(&mut self, x: Value, flag: u8) -> Value {
         let code = self.call_tape("tape_number", &[x]);
         let items = self.follow(self.tape, at::UNIT_FLAGS);
         let p = self.item(items, code, 1);
@@ -1185,11 +1195,10 @@ impl B<'_, '_> {
         let v = self.f.ins().band_imm(v, i64::from(flag));
         self.f.ins().icmp_imm(IntCC::NotEqual, v, 0)
     }
-    /// The definition numbered node `w` claims (`Projected::claimed`: a wrapper's first numbered tape child that is a
+    /// The definition numbered node `w` claims (`units::claimed`: a wrapper's first numbered child that is a
     /// definition), or `NO_ROW`.
     fn unit_claimed(&mut self, w: Value) -> Value {
-        let x = self.tape_node(w);
-        let wrapper = self.unit_flag(x, UNIT_WRAPPER);
+        let wrapper = self.unit_flag(w, UNIT_WRAPPER);
         self.either(I32, wrapper, |b| {
             let x = b.tape_node(w);
             let end = b.call_tape("tape_end_of", &[x]);
@@ -1204,16 +1213,11 @@ impl B<'_, '_> {
             let no = b.c32(i64::from(NO_ROW));
             b.f.ins().brif(none, done, &[no.into()], test, &[]);
             b.f.switch_to_block(test);
-            let numbering = b.follow(b.tape, at::NUMBERING);
-            let node = b.c32(0);
-            let is = b.call_at("num_is", numbering, &[node, c]);
-            let numbered = b.f.ins().icmp_imm(IntCC::NotEqual, is, 0);
+            let numbered = b.numbered(c);
             b.f.ins().brif(numbered, check, &[], step, &[]);
             b.f.switch_to_block(check);
-            let def = b.unit_flag(c, UNIT_DEF);
-            let numbering = b.follow(b.tape, at::NUMBERING);
-            let node = b.c32(0);
-            let r = b.call_at("num_rank", numbering, &[node, c]);
+            let def = b.unit_flag_of(c, UNIT_DEF);
+            let r = b.rank(c);
             b.f.ins().brif(def, done, &[r.into()], step, &[]);
             b.f.switch_to_block(step);
             let next = b.call_tape("tape_next_in", &[c, end]);
@@ -1222,11 +1226,10 @@ impl B<'_, '_> {
             b.f.block_params(done)[0]
         }, |b| b.c32(i64::from(NO_ROW)))
     }
-    /// The definition of the unit rooted at numbered node `a` (`Projected::unit_at`: a definition no wrapper claims, or
-    /// a wrapper's claimed definition), or `NO_ROW`.
+    /// The definition of the unit rooted at numbered node `a` (`units::unit_at`: a definition no wrapper claims, or a
+    /// wrapper's claimed definition), or `NO_ROW`.
     fn unit_at(&mut self, a: Value) -> Value {
-        let x = self.tape_node(a);
-        let def = self.unit_flag(x, UNIT_DEF);
+        let def = self.unit_flag(a, UNIT_DEF);
         self.either(I32, def, |b| {
             let up = b.unit_parent(a);
             let top = b.f.ins().icmp_imm(IntCC::Equal, up, i64::from(NO_ROW));
@@ -1238,9 +1241,72 @@ impl B<'_, '_> {
             })
         }, |b| b.unit_claimed(a))
     }
-    /// Numbered node `l`'s unit (`Projected::unit_on_tree`), `l` not the root: its first strict ancestor that roots a
-    /// unit, past a wrapper whose own child it is; the root (0) where none does.
+    /// Numbered node `l`'s unit (`units::unit_of`), `l` not the root: on the granules where the numbering has more
+    /// than one, else climbed on the tree.
     fn unit_of(&mut self, l: Value) -> Value {
+        let numbering = self.follow(self.tape, at::NUMBERING);
+        let granules = self.word_at(I32, numbering, crate::ids::at::GRANULES);
+        let on_granules = self.f.ins().icmp_imm(IntCC::UnsignedGreaterThan, granules, 1);
+        self.either(I32, on_granules, |b| b.unit_on_granules(l), |b| b.unit_on_tree(l))
+    }
+    /// Granule `g`'s start as a node's number, and its parent granule (`NO_ROW` for the root's):
+    /// `Numbering::granule_start_up`.
+    fn granule_start_up(&mut self, g: Value) -> (Value, Value) {
+        let numbering = self.follow(self.tape, at::NUMBERING);
+        let starts = self.follow(numbering, crate::ids::at::RANK_STARTS);
+        let p = self.item(starts, g, 4);
+        let s = self.word_at(I32, p, 0);
+        let parents = self.follow(numbering, crate::ids::at::PARENTS);
+        let p = self.item(parents, g, 4);
+        let up = self.word_at(I32, p, 0);
+        (s, up)
+    }
+    /// `unit_of` on the granule table (`units::unit_on_granules`): the node's granule (`num_granule`), or the one
+    /// around it where the node is the granule's start or a wrapper start's child; then up the granules to the first
+    /// whose start roots a unit; the root (0) where none does.
+    fn unit_on_granules(&mut self, l: Value) -> Value {
+        let numbering = self.follow(self.tape, at::NUMBERING);
+        let zero = self.c32(0);
+        let gj = self.call_at("num_granule", numbering, &[zero, l]);
+        let none = self.f.ins().icmp_imm(IntCC::Equal, gj, -1);
+        self.either(I32, none, |b| b.c32(0), |b| {
+            let g = b.f.ins().ushr_imm(gj, 32);
+            let g = b.f.ins().ireduce(I32, g);
+            let (s, up) = b.granule_start_up(g);
+            let at_start = b.f.ins().icmp(IntCC::Equal, s, l);
+            let g0 = b.either(I32, at_start, |_| up, |b| {
+                let wrapper = b.unit_flag(s, UNIT_WRAPPER);
+                b.either(I32, wrapper, |b| {
+                    let p = b.unit_parent(l);
+                    let own = b.f.ins().icmp(IntCC::Equal, p, s);
+                    b.f.ins().select(own, up, g)
+                }, |_| g)
+            });
+            let (head, test, step, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block());
+            b.f.append_block_param(head, I32);
+            b.f.append_block_param(step, I32);
+            b.f.append_block_param(done, I32);
+            b.f.ins().jump(head, &[g0.into()]);
+            b.f.switch_to_block(head);
+            let g = b.f.block_params(head)[0];
+            let top = b.f.ins().icmp_imm(IntCC::Equal, g, i64::from(NO_ROW));
+            let zero = b.c32(0);
+            b.f.ins().brif(top, done, &[zero.into()], test, &[]);
+            b.f.switch_to_block(test);
+            let (s, up) = b.granule_start_up(g);
+            let u = b.unit_at(s);
+            let has = b.f.ins().icmp_imm(IntCC::NotEqual, u, i64::from(NO_ROW));
+            b.f.ins().brif(has, done, &[u.into()], step, &[up.into()]);
+            b.f.switch_to_block(step);
+            let up = b.f.block_params(step)[0];
+            b.f.ins().jump(head, &[up.into()]);
+            b.f.switch_to_block(done);
+            b.f.block_params(done)[0]
+        })
+    }
+    /// `unit_of` climbed on the tree (`units::unit_on_tree`): the first strict ancestor that roots a unit, past a
+    /// wrapper whose own child the node is; the root (0) where none does.
+    fn unit_on_tree(&mut self, l: Value) -> Value {
         let p0 = self.unit_parent(l);
         let (head, test, step, done) = (self.f.create_block(), self.f.create_block(), self.f.create_block(), self.f.create_block());
         self.f.append_block_param(head, I32);
@@ -1256,8 +1322,7 @@ impl B<'_, '_> {
         self.f.switch_to_block(test);
         let u = self.unit_at(a);
         let has = self.f.ins().icmp_imm(IntCC::NotEqual, u, i64::from(NO_ROW));
-        let x = self.tape_node(a);
-        let wrapper = self.unit_flag(x, UNIT_WRAPPER);
+        let wrapper = self.unit_flag(a, UNIT_WRAPPER);
         let own = self.f.ins().icmp(IntCC::Equal, a, p0);
         let skip = self.f.ins().band(wrapper, own);
         let kept = self.f.ins().bnot(skip);
@@ -1270,6 +1335,8 @@ impl B<'_, '_> {
         self.f.switch_to_block(done);
         self.f.block_params(done)[0]
     }
+    /// Numbered node `l`'s depth, the root's 0: its numbered strict tape ancestors, by a climb of the tape's parents
+    /// (`Projected::depth`). The loop ends: each parent is above the last, and the root's is `NO_ROW`.
     fn depth_of(&mut self, l: Value) -> Value {
         let x = self.tape_node(l);
         let first = self.call_tape("tape_parent", &[x]);

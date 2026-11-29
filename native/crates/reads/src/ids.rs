@@ -380,6 +380,16 @@ impl Numbering {
         Some((g, j))
     }
 
+    /// Granule `g`'s start as `item`'s number (its start's rank), and its parent granule (`NONE` for the root's).
+    ///
+    /// # Safety
+    /// As every read's; `g` a granule.
+    #[inline]
+    pub unsafe fn granule_start_up(&self, item: u32, g: u32) -> (u32, u32) {
+        // SAFETY: the caller's.
+        unsafe { (Self::of::<u32>(&self.rank_starts[item as usize])[g as usize], Self::of::<u32>(&self.parents)[g as usize]) }
+    }
+
     /// `granule`, from `hint`: the last granule starting at or before the number read before. Where it is still
     /// that for `k` (probes in key order read numbers near each other), no bisection; else `granule`'s, and the hint
     /// is its. The same answer as `granule` whatever the hint (it is checked, not trusted).

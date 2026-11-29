@@ -2497,7 +2497,10 @@ fn units_on_granules_are_the_climb() {
                 } else {
                     Projected::new(1, Arc::clone(&facts), Some(&dialect), shape, false, None)
                 };
-                let on_table = p.table().is_some_and(|t| !t.whole());
+                // The read climbs the granules where the numbering has more than one (`units::unit_of`): a table
+                // not folded whole.
+                let on_table = p.ranks().numbering().granules > 1;
+                assert!(!on_table || p.table().is_some_and(|t| !t.whole()), "{label} {format:?} {shape:?}: granules on a table folded whole");
                 let mut of: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
                 for l in 1..p.len() {
                     let u = p.unit_of(&dialect, l).expect("a unit below the root");
@@ -2516,7 +2519,13 @@ fn units_on_granules_are_the_climb() {
             }
         }
     }
-    assert!(checked > 1000, "too few nodes checked on the table: {checked}");
+    // The scheme is the process's: only ids by definition number granules (`DefIds`); under tape or preorder ids
+    // every unit is climbed on the tree, and the units' nodes are what is checked.
+    if definition_ids() {
+        assert!(checked > 1000, "too few nodes checked on the table: {checked}");
+    } else {
+        assert_eq!(checked, 0, "granules under ids not by definition");
+    }
 }
 
 /// Decision 0353 step 2: the granule table answers every node's and token's id, equal to `DefIds::low`'s, in formats
