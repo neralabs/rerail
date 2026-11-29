@@ -208,9 +208,15 @@ impl Projection {
         let shape = if core_shape { Shape::Core } else { Shape::T };
         let verdict = shape == Shape::T && error_triple;
         let mut reads: BTreeSet<String> = reads.into_iter().filter(|r| !derived.contains(r)).collect();
-        // A typed read of a line, a match or a token is its node counterpart's relation (`places::typed`): made where
-        // either is read.
-        let counterparts: Vec<String> = reads.iter().filter_map(|r| crate::code_rule_dsl::facts::core::typed(r)).map(|(_, n)| n.to_owned()).collect();
+        // A typed read of a token is its node counterpart's relation (`places::typed`): made where either is read. A
+        // match's and a line's are their own in core.rerail's shape (`Extra::match_reads`, `line_reads`, decision 0724
+        // §3).
+        let counterparts: Vec<String> = reads
+            .iter()
+            .filter_map(|r| crate::code_rule_dsl::facts::core::typed(r))
+            .filter(|(ty, _)| !(shape == Shape::Core && matches!(ty, crate::code_rule_dsl::facts::core::PlaceType::Match | crate::code_rule_dsl::facts::core::PlaceType::Line)))
+            .map(|(_, n)| n.to_owned())
+            .collect();
         reads.extend(counterparts);
         Projection { shape, reads: Some(reads), rx_spans, ast_patterns, text_spans: Some(spans), token_text, node_anchors: None, long_text: BTreeSet::new(), long_text_any: false, text_nodes: None, partial, verdict, derived, compiled_rx: CompiledSpans::default() }
     }
@@ -256,7 +262,7 @@ impl Projection {
 
     fn wants_span_text(&self, within: crate::code_rule_dsl::logic::front::ast::SpanIn) -> bool {
         use crate::code_rule_dsl::logic::front::ast::SpanIn;
-        self.wants("text") && self.text_spans.as_ref().map_or_else(
+        (self.wants("text") || self.wants("line_text")) && self.text_spans.as_ref().map_or_else(
             || self.wants(match within { SpanIn::Source => "source", SpanIn::Line => "src_line", _ => "text" }),
             |spans| spans.contains(&within),
         )
@@ -498,7 +504,7 @@ impl LongTexts {
         Some(core_rr::hex(&tape_rows::TreeDigest::hashes(&at)[local as usize]))
     }
 
-    /// Node `n`'s exact source text at any length, a comment span's (a comment no node is: `Extra`'s `node_text`
+    /// Node `n`'s exact source text at any length, a token's (its tape node's), a comment span's (a comment no node is: `Extra`'s `node_text`
     /// rows), or a `source` or `src_line` span's (its document's source, or line `l`'s text, as `Extra::document`
     /// makes their `text` rows: read off the source where it lies, decision 0353 row 7); none for a match's span or a
     /// node of a document not in the batch. It answers `node_text`'s requests (decision 0174): only the nodes a rule
@@ -540,8 +546,14 @@ impl LongTexts {
             }
             return None;
         }
-        let core = p.ranks().select(Item::Node, p.local_of(low)?)?;
-        Some(f.text(core))
+        // A node's text, or a token's (a token is a position the tape stores, decision 0724 §3: `token_text` of a
+        // token a rule binds is this read, `preparation::text`): its tape node's, read where it lies.
+        let local = p.local_of(low)?;
+        let x = match local.checked_sub(p.len()) {
+            None => p.ranks().select(Item::Node, local)?,
+            Some(k) => p.ranks().select(Item::Token, k)?,
+        };
+        Some(f.text(x))
     }
 
     /// `text_any`'s text as its value, read where it lies (no text made): the atom the document's memo of its tape
@@ -556,7 +568,12 @@ impl LongTexts {
             return None;
         }
         let p = &self.batch.docs[*self.docs.get(&key)?];
-        let x = p.ranks().select(Item::Node, p.local_of(low)?)?;
+        // A node's tape position, or a token's (decision 0724 §3), as `text_any` reads its text.
+        let local = p.local_of(low)?;
+        let x = match local.checked_sub(p.len()) {
+            None => p.ranks().select(Item::Node, local)?,
+            Some(k) => p.ranks().select(Item::Token, k)?,
+        };
         let f = p.f();
         let index = f.index();
         let memo = index.term(x).map(|term| &p.term_atoms.get_or_init(|| (0..index.terms()).map(|_| AtomicU32::new(u32::MAX)).collect())[term as usize]);
@@ -738,7 +755,7 @@ impl Source for LongTexts {
             _ => self.node_read(name, n, more).map(super::NodeRead::Value),
         }
     }
-    fn node_atom(&self, name: &str, n: i64, make: bool, held: &dyn Fn(&str) -> Option<i64>, table: (*const (), Option<&std::path::Path>)) -> Option<i64> {
+    fn node_atom(&self, name: &str, n: i64, make: bool, held: &dyn Fn(&str) -> Option<i64>, table: rerail_facts_base::code_rule_dsl::facts::vtab::AtomTableOf<'_>) -> Option<i64> {
         // Its atoms the run's table, or of its database (one database's tables number their atoms alike); else its
         // atoms are another store's symbols (0706 E1).
         let ours = std::ptr::addr_eq(Arc::as_ptr(&self.batch.atoms), table.0) || table.1.is_some() && self.batch.atoms.database() == table.1;
@@ -831,7 +848,7 @@ pub fn made_sources(batch: &Arc<Batch>) -> Vec<(&str, Option<&'static str>, Arc<
 }
 
 // The node reads' relation and functions are the virtual tables' (`vtab.rs`), which the string functions read.
-pub use super::{LONG_TEXT_NODES, NODE_READS};
+pub use super::{LONG_TEXT_NODES, NODE_READS, PATH_ATOM_READS};
 
 /// `core.rerail`'s per-node rows as `projection` asks for them: what each node's walk skips, and whose text it keeps.
 /// A group's rows are made with it (`make_rows`).
@@ -1841,8 +1858,6 @@ pub struct Projected {
     anchored: bool,
     /// `core.rerail`'s lines and spans; `None` in T's shape.
     pub extra: Option<Box<Locs>>,
-    /// Node ids numbered per definition (`DefIds`), when the run asks for them; else a node's id is its preorder.
-    defs: Option<DefIds>,
     /// Node and token ids are their tape positions (`NodeIds::Tape`): no granule table, and spans in their top slots.
     tape: bool,
     /// Under tape ids, the granules node paths are read by (`path_table`, decision 0722): numbered when a path is first
@@ -1855,33 +1870,13 @@ pub struct Projected {
     term_atoms: OnceLock<Box<[std::sync::atomic::AtomicU32]>>,
 }
 
-/// Node ids per definition (decisions 0083 §3, 0094 §2; `granules`): a node's id is `document << 32 | slot << 18 |
-/// index`, its granule's slot and its index there. An edit renumbers the granules it touches and no other's.
-/// Spans that are positions (a document's text, its lines, its tokens) are in the top slots, in order; `Extra`'s spans
-/// in the slots below them (`granules::ExtraSpan`), so a node by definition is never read as one of those spans, nor
-/// one of them as a node.
-///
-/// An id is computed in place: the granule table (`granules::Table`), with the projection's rank index, answers a tape
-/// node's id, an id's tape node, and a node's order key (decision 0353, "Node identity"). No array by node.
-struct DefIds {
-    table: granules::Table,
-}
 
 use granules::INDEX_BITS;
 pub use ranks::Item;
 
-/// Whether this process numbers nodes per definition (`RERAIL_NODE_IDS=definition`); by default ids are tape positions
-/// (`NodeIds::Tape`), and `RERAIL_NODE_IDS=preorder` numbers them in preorder, to compare.
-pub fn definition_ids() -> bool {
-    node_ids() == NodeIds::Definition
-}
-
 /// How a node id's low 32 bits are numbered (`RERAIL_NODE_IDS`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NodeIds {
-    /// Per definition (`granules`, `definition`): a node's id survives edits to other definitions of its file. No
-    /// longer the default: the file is the grain, so its ids may renumber freely (0677, 0727).
-    Definition,
     /// The node's preorder index among the projection's nodes (`preorder`), to compare.
     Preorder,
     /// The node's position on its document's tape (`tape`): a view reads the node there with no select of a rank, and
@@ -1894,30 +1889,13 @@ pub enum NodeIds {
 pub fn node_ids() -> NodeIds {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| match crate::code_rule_dsl::logic::profile::var("RERAIL_NODE_IDS").as_deref() {
         Ok("preorder") => NodeIds::Preorder,
-        Ok("definition") => NodeIds::Definition,
         _ => NodeIds::Tape,
     })
 }
 
-/// How an output shows a node id's low 32 bits: its preorder index, or by definition `slot.index` (`DefIds`). A
-/// memoised document is never parsed in a run, so the way back to preorder is not kept: the form by definition is
-/// the stable one, and a finding keyed by it survives edits to other definitions.
+/// How an output shows a node id's low 32 bits: its tape position (or preorder index).
 pub fn shown_local(low: i64) -> String {
-    if definition_ids() {
-        format!("{}.{}", low >> INDEX_BITS, low & ((1 << INDEX_BITS) - 1))
-    } else {
-        low.to_string()
-    }
-}
-
-impl DefIds {
-    /// The ids of `p`'s nodes, and of `tokens` (each token's node, in order), by definition: the granule table.
-    fn new(p: &Projected, dialect: &Dialect, tokens: &[u32]) -> Self {
-        let _span = crate::code_rule_dsl::logic::profile::span(|| "granules".into());
-        let table = granules::number(p, dialect, tokens, None);
-        table.describe(p.ranks());
-        DefIds { table }
-    }
+    low.to_string()
 }
 
 /// A document's lines, and its spans past its nodes (`Shape::Core`'s): from local id `len()`, its anonymous tokens
@@ -2223,7 +2201,6 @@ impl Projected {
             place: if shape == Shape::T { PlaceAmong::PastComments } else { PlaceAmong::Named },
             anchored: ranges.len() > 1,
             extra: None,
-            defs: None,
             tape: node_ids() == NodeIds::Tape,
             path_granules: OnceLock::new(),
             facts: Arc::clone(&facts),
@@ -2234,20 +2211,10 @@ impl Projected {
         drop(identity_span);
         if shape == Shape::Core {
             let lines = Arc::clone(&f.lines);
-            let _ids_span = crate::code_rule_dsl::logic::profile::span(|| "definition ids".into());
-            if definition_ids() && let Some(dialect) = dialect {
-                // Each token's node, in preorder of the tokens (`token_order`).
-                let owners: Vector<u32> = p.token_order().into_iter().map(|(_, l)| l).collect();
-                debug_assert_eq!(owners.len(), tokens as usize);
-                p.defs = Some(DefIds::new(&p, dialect, &owners));
-            }
             // Raw file text remains valid when its tree is withheld. Guests have no own text spans.
             let own_text = guest.is_none();
             let host = guest.filter(|(g, _)| matches!(g.made, Made::Host | Made::File)).map(|(g, lines)| (lines, g.in_file.clone()));
             p.extra = Some(Box::new(Locs { lines, tokens, ends: 0, own_text, host }));
-        } else if definition_ids() && let Some(dialect) = dialect {
-            // T's shape has no token spans: its nodes alone are numbered per definition.
-            p.defs = Some(DefIds::new(&p, dialect, &[]));
         }
         p
     }
@@ -2629,17 +2596,9 @@ impl Projected {
         let f = self.f();
         self.ranks.iter(Item::Token).map(|(_, x)| (x, f.parent(x).map_or(0, |q| self.local_of_node(q)))).collect()
     }
-    /// The granule table, where ids are by definition (decision 0353 step 2).
-    pub fn table(&self) -> Option<&granules::Table> {
-        self.defs.as_ref().map(|d| &d.table)
-    }
-    /// The granules node paths are read by (decision 0722): the ids' table where ids are by definition; under tape
-    /// ids, the granules numbered the first time a path is asked for (a derived fact, written once in the projection).
-    /// `None` under preorder ids.
+    /// The granules node paths are read by (decision 0722): numbered the first time a path is asked for (a derived
+    /// fact, written once in the projection). `None` under preorder ids.
     pub fn path_table(&self, dialect: &Dialect) -> Option<&granules::Table> {
-        if let Some(t) = self.table() {
-            return Some(t);
-        }
         self.tape.then(|| self.path_granules.get_or_init(|| granules::number(self, dialect, &[], None)))
     }
     /// The ids' low bits (nodes, then tokens) and the order keys as arrays, numbered again: the reference the table is
@@ -2653,6 +2612,18 @@ impl Projected {
     /// Nodes and spans: the ids `text`, `line` and `docof` take.
     pub fn locs(&self) -> u32 {
         self.len() + self.extra.as_ref().map_or(0, |x| x.positions())
+    }
+    /// A `Loc` view's row `r`'s position: its row (decision 0724 §3, `view_reads::Doc::token_loc`).
+    #[inline]
+    pub fn loc_position(&self, _token: bool, r: u32) -> u32 {
+        r
+    }
+    /// Position `l`'s row in a `Loc` view: a token's view (`token`) has the positions the tape stores alone, its
+    /// nodes then its tokens (a named leaf's token is its node); the others every position (a `place`'s reads take
+    /// any).
+    #[inline]
+    pub fn loc_row(&self, token: bool, l: u32) -> Option<u32> {
+        (!token || l < self.len() + self.tokens()).then_some(l)
     }
     /// The byte span of node or span `local`.
     pub fn span(&self, local: u32) -> [u32; 2] {
@@ -2680,11 +2651,11 @@ impl Projected {
     pub fn len(&self) -> u32 {
         self.ranks.count(Item::Node)
     }
-    /// Node or span `local`'s id: `key << 32 |` its low bits, by definition from the granule table (a select and
-    /// the table's read), else its local id.
+    /// Node or span `local`'s id: `key << 32 |` its low bits, its tape position (a span's top slot), else its local
+    /// id.
     pub fn global(&self, local: u32) -> i64 {
-        let low = match &self.defs {
-            None if self.tape => {
+        let low = match () {
+            () if self.tape => {
                 let (nodes, tokens) = (self.len(), self.ranks.count(Item::Token));
                 if local < nodes {
                     return self.node_id(local).located(rerail_blocks::located::DocKey(self.key())).0;
@@ -2694,26 +2665,15 @@ impl Projected {
                     granules::span_low(local - nodes - tokens)
                 }
             }
-            None => local,
-            Some(d) => {
-                let (nodes, tokens) = (self.len(), self.ranks.count(Item::Token));
-                if local < nodes {
-                    d.table.low_of(&self.ranks, Item::Node, local).expect("a numbered node")
-                } else if local < nodes + tokens {
-                    d.table.low_of(&self.ranks, Item::Token, local - nodes).expect("a numbered token")
-                } else {
-                    granules::span_low(local - nodes - tokens)
-                }
-            }
+            () => local,
         };
         rerail_blocks::located::Located::new(self.key(), low).0
     }
-    /// `global` of a node, its granule searched from `hint` (`granules::Table::low_of_near`): a probe's matches, and
-    /// probes in key order, read ids near each other.
+    /// `global` of a node, its tape node searched from `hint` (`node_near`): a probe's matches, and probes in key
+    /// order, read ids near each other.
     pub fn global_near(&self, local: u32, hint: &mut u32) -> i64 {
-        match &self.defs {
-            Some(d) if local < self.len() => rerail_blocks::located::Located::new(self.key(), d.table.low_of_near(&self.ranks, Item::Node, local, hint).expect("a numbered node")).0,
-            None if self.tape && local < self.len() => self.node_id_near(local, hint).located(rerail_blocks::located::DocKey(self.key())).0,
+        match () {
+            () if self.tape && local < self.len() => self.node_id_near(local, hint).located(rerail_blocks::located::DocKey(self.key())).0,
             _ => self.global(local),
         }
     }
@@ -2730,12 +2690,12 @@ impl Projected {
     /// Every node in order with its id: `(local id, tape node, id)`. One walk (`granules::ids`), no point read.
     pub fn node_ids(&self) -> impl Iterator<Item = (u32, u32, i64)> + '_ {
         let (key, tape) = (rerail_blocks::located::Located::new(self.key(), 0).0, self.tape);
-        granules::ids(self.table(), &self.ranks, Item::Node, self.len()).map(move |(l, x, low)| (l, x, key | i64::from(if tape { x } else { low })))
+        granules::ids(&self.ranks, Item::Node, self.len()).map(move |(l, x, low)| (l, x, key | i64::from(if tape { x } else { low })))
     }
     /// Every token in order with its id: `(local id, tape node, id)`, the local ids from `len()`.
     pub fn token_ids(&self) -> impl Iterator<Item = (u32, u32, i64)> + '_ {
         let (key, n, tape) = (rerail_blocks::located::Located::new(self.key(), 0).0, self.len(), self.tape);
-        granules::ids(self.table(), &self.ranks, Item::Token, n).map(move |(k, x, low)| (n + k, x, key | i64::from(if tape { x } else { low })))
+        granules::ids(&self.ranks, Item::Token, n).map(move |(k, x, low)| (n + k, x, key | i64::from(if tape { x } else { low })))
     }
     /// Every node, token and span in local order with its id: `(local id, id)` (`node_ids`, `token_ids`, then the
     /// spans', which are their positions).
@@ -2743,54 +2703,22 @@ impl Projected {
         let past = self.len() + self.ranks.count(Item::Token);
         self.node_ids().chain(self.token_ids()).map(|(l, _, n)| (l, n)).chain((past..self.locs()).map(|l| (l, self.global(l))))
     }
-    /// Node `local`'s order key: `node_order`'s low 32 bits (`granules::Table::order_of`, from its number; its
-    /// preorder index without `DefIds`).
+    /// Node `local`'s order key: `node_order`'s low 32 bits, its tape node (its preorder index under preorder ids).
     pub fn order(&self, local: u32) -> u32 {
-        match &self.defs {
-            Some(d) => d.table.order_of(&self.ranks, local).expect("a node's order key"),
-            None if self.tape => self.node(local),
-            None => local,
-        }
+        if self.tape { self.node(local) } else { local }
     }
     /// The node whose order key (`node_order`'s low 32 bits) is `key`.
     pub fn local_of_order(&self, key: u32) -> Option<u32> {
-        match &self.defs {
-            Some(d) => d.table.number_of_order(&self.ranks, key),
-            None if self.tape => self.ranks.local(Item::Node, key),
-            None => (key < self.len()).then_some(key),
-        }
+        if self.tape { self.ranks.local(Item::Node, key) } else { (key < self.len()).then_some(key) }
     }
     /// The node or span whose id's low 32 bits are `low` (`global`'s inverse): from the table's numbers, no select.
     pub fn local_of(&self, low: u32) -> Option<u32> {
         self.local_of_near(low, &mut { rerail_clif::ids::NONE })
     }
-    /// `local_of`, the slot's entry first looked for at `hint` (`granules::Table::number_of_near`): probes in key order.
-    pub fn local_of_near(&self, low: u32, hint: &mut u32) -> Option<u32> {
+    /// `local_of` (`hint` unused: a rank finds it).
+    pub fn local_of_near(&self, low: u32, _hint: &mut u32) -> Option<u32> {
         let _kind = rerail_prof::work::doing(rerail_prof::work::NODE);
-        match &self.defs {
-            Some(_) if granules::span_of(low).is_some() => granules::span_of(low).map(|i| self.len() + self.ranks.count(Item::Token) + i),
-            // SPIKE (local fixes, 1): a node's, from the entry's nodes by id where it is made (`ViewDoc::node_by_id`).
-            Some(_) if let Some(l) = self.node_by_id(low) => Some(l),
-            Some(d) => d.table.number_of_near(&self.ranks, low, hint).map(|(item, k)| if item == Item::Node { k } else { self.len() + k }),
-            None if self.tape => self.tape_local(low),
-            None => Some(low),
-        }
-    }
-    /// SPIKE (local fixes, 1): the node whose id's low bits are `low`, from the entry's nodes by place (`ViewDoc::
-    /// node_by_id`) once the entry is made: the numbering's slot entry, then one load. `None` for no such node (a
-    /// token's id), or no table.
-    #[inline]
-    fn node_by_id(&self, low: u32) -> Option<u32> {
-        self.filled.get()?;
-        // SAFETY: the entry's run, set where it was made (before `filled` was) to cells of its block, or empty; the
-        // numbering is the projection's, read as every read of it.
-        unsafe {
-            let by = self.entry.node_by_id.as_slice::<u32>();
-            if by.is_empty() {
-                return None;
-            }
-            by.get(self.ranks.numbering().own_place_of(low)? as usize).copied()
-        }
+        if self.tape { self.tape_local(low) } else { Some(low) }
     }
     /// The node, token or span whose id's low bits are `low`, where ids are tape positions: a rank, no select.
     #[inline]
@@ -2861,6 +2789,10 @@ pub struct Batch {
     /// for each of its dialect's kinds, made at the first lookup of one of them, and each kind's rows made at its own
     /// first lookup, over that tag's documents alone (Q183; decision 0494: a program's language stays unmade).
     kinds: Vec<(u8, OnceLock<Box<[OnceLock<KindRows>]>>)>,
+    /// The `node` view's rows by kind over the batch's own directory (`Batch::kind_table_over`), its offset in the
+    /// block: made the first time a stage probes the view by its kind on the device.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    kind_table: OnceLock<u64>,
     /// For each tape tag of `kinds`, its codes' granule flags by tape code, a byte each, in the batch's block, made where
     /// its program reads `def_unit` (`tape_rows::unit_flags`): every document's entry of the tag points at them.
     unit_flags: Vec<(u8, OnceLock<Option<Cells<u8>>>)>,
@@ -3050,13 +2982,25 @@ impl KindRows {
 /// read of the view's row reads it, `Projected::parent_of_node`; `NONE` for the root's). A probe by a field alone
 /// walked every node of the batch for the few in the field, 884 probes of an idc run at 572 ns a row out (1.84 s).
 ///
+/// Each field's rows are kept in a second order too, by parent (`by_up`: `(document, parent)`, then row order), for a
+/// probe by parent and field (`field(p, #f, $c)`, `p` bound): its matches are the run of the parent's entries, found by
+/// stepping on from the last probe's run. That probe walked the parent's children on the tape and, for each one in the
+/// field, ranked it for its local id and its row and read its row through the document's directory: 312 ns a probe
+/// of an idc run (4.26 M probes, 1.33 s), 123 ns a probe alone.
+///
 /// In the batch's block (decision 0353 step 4: an index in its relation's block, not a host structure).
 struct FieldRows {
     /// The field atoms, ascending.
     keys: Cells<i64>,
+    /// The field atoms some parent holds twice or more (a call's `argument`s), ascending: every other names one child
+    /// of a parent (`Source::names_one_row`).
+    repeated: Cells<i64>,
     /// Where each field's rows start in `at`, and one past the last.
     starts: Cells<u32>,
     at: Cells<[u32; 4]>,
+    /// Each field's rows by parent: indices into `at`, laid out as `at` is (`starts`), each field's ordered by its
+    /// entries' `(document, parent)`, then row.
+    by_up: Cells<u32>,
 }
 
 impl FieldRows {
@@ -3084,7 +3028,36 @@ impl FieldRows {
             }
         }
         starts.push(all.len() as u32);
-        FieldRows { keys: in_block(&b.block, &keys), starts: in_block(&b.block, &starts), at: in_block(&b.block, &all.iter().map(|e| e.1).collect::<Vec<_>>()) }
+        // A field some parent holds twice: its rows' parents, by document, sorted, a pair alike.
+        let mut repeated = Vec::new();
+        let mut ups: Vec<(u32, u32)> = Vec::new();
+        for (k, w) in starts.windows(2).enumerate() {
+            ups.clear();
+            ups.extend(all[w[0] as usize..w[1] as usize].iter().filter(|e| e.1[3] != NONE).map(|e| (e.1[0], e.1[3])));
+            ups.sort_unstable();
+            if ups.windows(2).any(|p| p[0] == p[1]) {
+                repeated.push(keys[k]);
+            }
+        }
+        // Ordered by `(document, parent)`, then the index itself (a parent's rows stay in row order): one 64-bit key
+        // and the index, sorted in place (a stable sort's buffer and its key calls were about as much as the probes
+        // saved). The entries come in document order, and nearly in their parents'.
+        let mut keyed: Vec<(u64, u32)> = all.iter().enumerate().map(|(i, e)| ((u64::from(e.1[0]) << 32) | u64::from(e.1[3]), i as u32)).collect();
+        for w in starts.windows(2) {
+            keyed[w[0] as usize..w[1] as usize].sort_unstable();
+        }
+        let by_up: Vec<u32> = keyed.into_iter().map(|(_, i)| i).collect();
+        FieldRows {
+            keys: in_block(&b.block, &keys),
+            repeated: in_block(&b.block, &repeated),
+            starts: in_block(&b.block, &starts),
+            at: in_block(&b.block, &all.iter().map(|e| e.1).collect::<Vec<_>>()),
+            by_up: in_block(&b.block, &by_up),
+        }
+    }
+    /// Whether no parent holds `field` twice: a parent's child in it is one row.
+    fn single(&self, field: i64) -> bool {
+        self.repeated.binary_search(&field).is_err()
     }
     /// The rows of `field`, in row order.
     fn of(&self, field: i64) -> &[[u32; 4]] {
@@ -3094,6 +3067,14 @@ impl FieldRows {
     fn len(&self) -> usize {
         self.at.len()
     }
+}
+
+/// Whether no node of its dialect's grammar holds field atom `f` (`field_atom(tag, code)`) twice
+/// (`language::field_repeats`): its tag's dialect, its code's name in the tag's table.
+fn single_by_grammar(f: i64) -> bool {
+    let (Ok(tag), Ok(code)) = (u8::try_from(f >> 16), u16::try_from(f & 0xffff)) else { return false };
+    let Some(name) = rerail_tape_format::f16::lang(tag).and_then(|l| l.names().field_name(code)) else { return false };
+    from_tape_tag(tag).and_then(|lang| crate::code_rule_dsl::language::field_repeats(lang, name)) == Some(false)
 }
 
 /// `items`, written once into `block`: an index made where it is computed (decision 0353: an index in its block).
@@ -3133,7 +3114,7 @@ impl Batch {
             return made.clone();
         }
         let p = &self.docs[i];
-        let own = !p.anchored && p.extra.is_some() && p.len() > 0 && (p.table().is_some() || p.tape);
+        let own = !p.anchored && p.extra.is_some() && p.len() > 0 && p.tape;
         let whole = if own { None } else { Some(self.docs.whole(i)?) };
         let q = whole.as_ref().unwrap_or(p);
         let made = self.dialects.get(q.tag()).and_then(|d| paths::DocPaths::new(q, d, &self.path_root(i))).map(|paths| Arc::new(NodePaths { paths, whole }));
@@ -3451,6 +3432,29 @@ pub enum Place {
     Col,
     Docof,
     Report,
+    /// A token's (decision 0724 §3): `token_line_number`, `token_end_line_number`, `token_start_column` and
+    /// `token_document`, over its document's tokens alone, which a node's `Loc` views leave out.
+    TokenLine,
+    TokenEndLine,
+    TokenCol,
+    TokenDocof,
+}
+
+impl Place {
+    /// Whether it is a token's place.
+    pub fn token(self) -> bool {
+        matches!(self, Place::TokenLine | Place::TokenEndLine | Place::TokenCol | Place::TokenDocof)
+    }
+    /// The place it reads: a token's, its node's counterpart.
+    pub fn base(self) -> Place {
+        match self {
+            Place::TokenLine => Place::Line,
+            Place::TokenEndLine => Place::EndLine,
+            Place::TokenCol => Place::Col,
+            Place::TokenDocof => Place::Docof,
+            p => p,
+        }
+    }
 }
 
 /// The relations of core.rerail a batch makes only for a program that reads them (its `reads`), T's exporter having
@@ -3522,6 +3526,13 @@ struct Extra {
     value_type_of: bool,
     value_type: bool,
     comment: bool,
+    /// A match's own reads (decision 0724 §3, step 3), in core.rerail's shape: `match_text`, `match_document`,
+    /// `match_line_number`, `match_end_line_number`, `match_start_column`. A match's id is its number in its document,
+    /// in no node's space, so its rows are these, never a node read's.
+    match_reads: MatchReads,
+    /// A line's own reads (decision 0724 §3, step 3), in core.rerail's shape: `line_number`, `line_document`,
+    /// `line_text`. A line's id is its number in its document (0 its whole source, `source`), in no node's space.
+    line_reads: LineReads,
     sources: Vector<[i64; 2]>,
     src_lines: Vector<[i64; 3]>,
     line_counts: Vector<[i64; 2]>,
@@ -3549,6 +3560,34 @@ struct Extra {
     /// The last document's later spans (its comments no node is, then its matches and groups): how many, which take
     /// one run of the growth's ids (`Docs::later_ids`, plan "Chunk node numbers").
     later: u32,
+}
+
+/// Which of a match's own reads are made, and their rows (`Extra::match_reads`): each `[match, value]`.
+#[derive(Default)]
+struct MatchReads {
+    own: bool,
+    text: bool,
+    document: bool,
+    line: bool,
+    end_line: bool,
+    col: bool,
+    texts: Vector<[i64; 2]>,
+    documents: Vector<[i64; 2]>,
+    lines: Vector<[i64; 2]>,
+    end_lines: Vector<[i64; 2]>,
+    cols: Vector<[i64; 2]>,
+}
+
+/// Which of a line's own reads are made, and their rows (`Extra::line_reads`): each `[line, value]`.
+#[derive(Default)]
+struct LineReads {
+    own: bool,
+    number: bool,
+    document: bool,
+    text: bool,
+    numbers: Vector<[i64; 2]>,
+    documents: Vector<[i64; 2]>,
+    texts: Vector<[i64; 2]>,
 }
 
 /// A text's matches of one pattern: each match's groups as (match, group, start, end), offsets in the text.
@@ -3588,8 +3627,8 @@ impl Extra {
             src_line: read("src_line"),
             line_count: read("line_count"),
             text: read("text"),
-            source_text: read("text") && source_text,
-            line_text: read("text") && line_text,
+            source_text: (read("text") || read("line_text")) && source_text,
+            line_text: (read("text") || read("line_text")) && line_text,
             line: read("line"),
             end_line: read("end_line"),
             col: read("col"),
@@ -3604,6 +3643,22 @@ impl Extra {
             comment: shape == Shape::T && read("comment"),
             rx_span: shape == Shape::Core && read("rx_span"),
             node_places: shape != Shape::Core,
+            line_reads: LineReads {
+                own: shape == Shape::Core,
+                number: read("line_number"),
+                document: read("line_document"),
+                text: read("line_text"),
+                ..LineReads::default()
+            },
+            match_reads: MatchReads {
+                own: shape == Shape::Core,
+                text: read("match_text"),
+                document: read("match_document"),
+                line: read("match_line_number"),
+                end_line: read("match_end_line_number"),
+                col: read("match_start_column"),
+                ..MatchReads::default()
+            },
             matches: matches
                 .iter()
                 .enumerate()
@@ -3649,6 +3704,49 @@ impl Extra {
         }
         if self.col {
             self.cols.push([sp, col as i64]);
+        }
+    }
+
+    /// Line `sp`'s rows, starting on line `first` (the whole source on its first), its text `body` made where
+    /// `text_too` (`span`'s, a line's own reads where its ids are its own: `LineReads`).
+    #[allow(clippy::too_many_arguments)]
+    fn line_span(&mut self, sp: i64, first: usize, last: usize, body: &str, text_too: bool, text: &mut Vector<[i64; 2]>, string: &mut dyn FnMut(&str) -> usize) {
+        if !self.line_reads.own {
+            return self.span(sp, first, last, 0, body, text_too, text, string);
+        }
+        let r = &mut self.line_reads;
+        // Its number is the line it starts on: its own, and the whole source's first (`LineTable::place`).
+        if r.number {
+            r.numbers.push([sp, first as i64]);
+        }
+        if r.document {
+            r.documents.push([sp, self.file]);
+        }
+        if r.text && text_too {
+            r.texts.push([sp, string(body) as i64]);
+        }
+    }
+
+    /// Match `m`'s rows (`span`'s, a match's own reads where its ids are its own: `MatchReads`).
+    fn match_span(&mut self, m: i64, first: usize, last: usize, col: usize, body: &str, text: &mut Vector<[i64; 2]>, string: &mut dyn FnMut(&str) -> usize) {
+        if !self.match_reads.own {
+            return self.span(m, first, last, col, body, true, text, string);
+        }
+        let r = &mut self.match_reads;
+        if r.document {
+            r.documents.push([m, self.file]);
+        }
+        if r.text {
+            r.texts.push([m, string(body) as i64]);
+        }
+        if r.line {
+            r.lines.push([m, first as i64]);
+        }
+        if r.end_line {
+            r.end_lines.push([m, last as i64]);
+        }
+        if r.col {
+            r.cols.push([m, col as i64]);
         }
     }
 
@@ -3790,7 +3888,12 @@ impl Extra {
         self.file = i64::from(p.file());
         let key = i64::from(p.key());
         use granules::ExtraSpan;
-        let span = |kind: ExtraSpan, i: usize| extra_span(key, kind, u32::try_from(i).unwrap_or(u32::MAX));
+        // A line's id is its number where its reads are its own (decision 0724 §3), else a span's.
+        let own_lines = self.line_reads.own;
+        let span = |kind: ExtraSpan, i: usize| match kind {
+            ExtraSpan::Line if own_lines => Ok(rerail_blocks::located::Located::of(key, u32::try_from(i).unwrap_or(u32::MAX)).0),
+            _ => extra_span(key, kind, u32::try_from(i).unwrap_or(u32::MAX)),
+        };
         let source = f.source.as_str();
         self.later = 0;
         if self.comment && let Some(dialect) = dialect {
@@ -3833,8 +3936,8 @@ impl Extra {
         if self.source {
             let sp = span(ExtraSpan::Line, 0)?;
             self.sources.push([key, sp]);
-            let (first, last, col) = lines.place([0, source.len() as u32]);
-            self.span(sp, first as usize, last as usize, col as usize, source, self.source_text, text, string);
+            let (first, last, _) = lines.place([0, source.len() as u32]);
+            self.line_span(sp, first as usize, last as usize, source, self.source_text, text, string);
             source_at = Some(made.len());
             made.push((sp, 0..source.len()));
         }
@@ -3844,15 +3947,20 @@ impl Extra {
                 let sp = span(ExtraSpan::Line, l)?;
                 let [a, b] = lines.text_of(l, source.as_bytes()).map(|at| at as usize);
                 self.src_lines.push([key, l as i64, sp]);
-                self.span(sp, l, l, 0, &source[a..b], self.line_text, text, string);
+                self.line_span(sp, l, l, &source[a..b], self.line_text, text, string);
                 made.push((sp, a..b));
             }
             lines_at.end = made.len();
         }
         // Each regex's matches in each span, and their named groups, numbered through the document.
         let mut next: usize = 0;
+        // A match's id is its number in its document where its reads are its own (decision 0724 §3), else a span's.
+        let own = self.match_reads.own;
         let mut id = |_: &Projected| -> StoreResult<i64> {
             next += 1;
+            if own {
+                return u32::try_from(next - 1).map(|i| rerail_blocks::located::Located::of(key, i).0).map_err(|_| StoreError::Invalid(format!("document {key} has more than 2^32 matches")));
+            }
             span(ExtraSpan::Match, next - 1)
         };
         // A piece of span `r` (`at` within it): placed by its bytes, as every span is.
@@ -3870,7 +3978,7 @@ impl Extra {
                     let m = id(p)?;
                     self.matches[k].rows.push([*sp, m]);
                     let (first, last, col) = place(r, found.range());
-                    self.span(m, first, last, col, found.as_str(), true, text, string);
+                    self.match_span(m, first, last, col, found.as_str(), text, string);
                     if !groups {
                         continue;
                     }
@@ -3880,7 +3988,7 @@ impl Extra {
                         let g = id(p)?;
                         self.matches[k].group_rows.push([*sp, m, string(name) as i64, g]);
                         let (first, last, col) = place(r, group.range());
-                        self.span(g, first, last, col, group.as_str(), true, text, string);
+                        self.match_span(g, first, last, col, group.as_str(), text, string);
                     }
                 }
             }
@@ -3984,7 +4092,7 @@ impl Extra {
                         let m = id(p)?;
                         self.rx_spans.push([pat, *c, i64::from(j), string(name) as i64, m]);
                         let (first, last, col) = place(r, at.clone());
-                        self.span(m, first, last, col, &body[at.clone()], true, text, string);
+                        self.match_span(m, first, last, col, &body[at.clone()], text, string);
                         captured.entry((*pattern, name)).or_default().push((m, r.start + at.start..r.start + at.end));
                     }
                 }
@@ -3994,7 +4102,9 @@ impl Extra {
         if !rx.is_empty() {
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, scanned);
         }
-        self.later += next as u32;
+        if !own {
+            self.later += next as u32;
+        }
         Ok(())
     }
 
@@ -4049,6 +4159,23 @@ impl Extra {
         }
         if self.rx_span {
             out.push(("rx_span", relation(&["p", "c", "j", "g", "m"], &mut self.rx_spans.iter().map(|&[p, c, j, g, m]| rerail_facts_base::row![atom(p), c, j, atom(g), m])).with_atoms(&[true, false, false, true, false])));
+        }
+        let l = &self.line_reads;
+        for (on, name, rows) in [(l.number, "line_number", &l.numbers), (l.document, "line_document", &l.documents), (l.text, "line_text", &l.texts)] {
+            if on && l.own {
+                let columns = crate::code_rule_dsl::facts::core::input_columns(name).expect("a typed read's columns");
+                let made = relation(columns, &mut rows.iter().map(|&[x, v]| if name == "line_text" { rerail_facts_base::row![x, atom(v)] } else { rerail_facts_base::row![x, v] }));
+                out.push((name, if name == "line_text" { made.with_atoms(&[false, true]) } else { made }));
+            }
+        }
+        let r = &self.match_reads;
+        for (on, name, rows) in [(r.text, "match_text", &r.texts), (r.document, "match_document", &r.documents), (r.line, "match_line_number", &r.lines), (r.end_line, "match_end_line_number", &r.end_lines), (r.col, "match_start_column", &r.cols)] {
+            if on && r.own {
+                // Its columns are its node counterpart's (`facts::core::input_columns`).
+                let columns = crate::code_rule_dsl::facts::core::input_columns(name).expect("a typed read's columns");
+                let made = relation(columns, &mut rows.iter().map(|&[m, v]| if name == "match_text" { rerail_facts_base::row![m, atom(v)] } else { rerail_facts_base::row![m, v] }));
+                out.push((name, if name == "match_text" { made.with_atoms(&[false, true]) } else { made }));
+            }
         }
         let mut matched = Vec::new();
         for found in self.matches {
@@ -4520,6 +4647,8 @@ impl Batch {
             dialects,
             offsets: made::Offsets::default(),
             kinds: (0..=u8::MAX).filter(|&t| tag_at[usize::from(t) + 1] > tag_at[usize::from(t)]).map(|t| (t, OnceLock::new())).collect(),
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            kind_table: OnceLock::new(),
             unit_flags: (0..=u8::MAX).filter(|&t| tag_at[usize::from(t) + 1] > tag_at[usize::from(t)]).map(|t| (t, OnceLock::new())).collect(),
             fields: OnceLock::new(),
             kind_bits: std::sync::Mutex::new(Vec::new()),
@@ -5126,11 +5255,15 @@ impl Batch {
                 let [nodes, fielded, siblings, locs] = [c[0], c[1], c[2], c[3]];
                 let own = [nodes, nodes.saturating_sub(1), if wants_field { fielded } else { 0 }, if wants_sibling { siblings } else { 0 }, locs];
                 // `ROWS`' order: node, child, field, core_node, line, the four `Loc` views, tape, ast_depth,
-                // node_order, `op`, `doc` (a free slot, written above), `visit_index` (`tape_rows::count`'s), `text`,
-                // `def_unit`, then siblings; then the host's alone: the token order's four, `spread`, `end_point`, and the tape's
-                // other relations (`tape_rows`), whose token order's four it counts too.
+                // node_order, `op`, a token's four `Loc` views, `doc` (a free slot, written above), `visit_index`
+                // (`tape_rows::count`'s), `text`, `def_unit`, then siblings; then the host's alone: the token order's four,
+                // `spread`, `end_point`, and the tape's other relations (`tape_rows`), whose token order's four it counts too.
+                // A token's `Loc` views have the positions the tape stores alone, its nodes then its tokens (decision
+                // 0724 §3).
+                let (node_locs, tokens) = (own[4], if own[4] == 0 { 0 } else { nodes + c[4] });
                 let views: [usize; TAPE] = [
-                    own[0], own[1], own[2], own[0], own[0], own[4], own[4], own[4], own[4], own[0], own[0], own[0], c[9], 0, 0, c[11], own[0],
+                    own[0], own[1], own[2], own[0], own[0], node_locs, node_locs, node_locs, node_locs, own[0], own[0], own[0], c[9],
+                    tokens, tokens, tokens, tokens, 0, 0, c[11], own[0],
                     own[3], 0, 0, 0, 0, if wants_spread { c[5] } else { 0 }, if wants_end { nodes } else { 0 },
                 ];
                 let mut by: [usize; ROWS] = std::array::from_fn(|k| views.get(k).copied().unwrap_or(0));
@@ -5237,6 +5370,65 @@ impl Batch {
         }
         x
     }
+    /// The `node` view's rows by kind over a views' directory of `batches` (the batch's own, or a layered one's: the
+    /// chunk's batch, then its values', `views_over`), as a stage probing the view by its kind reads them
+    /// (`rerail_reads::views::KindTable`): every batch's rows of each kind of its tape tags' dialects (`KindRows`,
+    /// decision 0700: made once a batch and a kind, here where not yet), and a table naming where each kind's rows
+    /// lie, written into the first batch's block (every batch's: a layered directory's are one block). Its offset in
+    /// the block. A table of where the rows lie, not a copy of them (decision 0353: an index in its relation's block).
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub(super) fn kind_table_over(batches: &[&Batch]) -> u64 {
+        use rerail_clif::view_reads::{KindSeg, KindTable};
+        let block = &batches[0].block;
+        let stride = i64::from(crate::code_rule_dsl::facts::core::KIND_STRIDE);
+        // Each batch's rows of each kind, its first document of the directory (the documents before it), in the
+        // directory's batches' order.
+        let mut lists: Vec<(i64, u32, &[u32])> = Vec::new();
+        let mut base = 0u32;
+        for b in batches {
+            debug_assert!(Arc::ptr_eq(&b.block, block), "a layered directory's batches share one block");
+            for &(tag, _) in &b.kinds {
+                let Some(dialect) = b.dialects.get(tag) else { continue };
+                for code in 0..dialect.canonical.len() as i64 {
+                    let kind = i64::from(tag) * stride + code;
+                    let rows = b.by_kind(kind);
+                    if !rows.is_empty() {
+                        lists.push((kind, base, rows));
+                    }
+                }
+            }
+            base += b.docs.len() as u32;
+        }
+        // The kinds, ascending, each with its runs in the batches' order (a stable sort).
+        lists.sort_by_key(|l| l.0);
+        let (mut kinds, mut vstart, mut segs) = (Vec::new(), Vec::new(), Vec::new());
+        let mut v = 0u32;
+        for &(kind, doc_base, rows) in &lists {
+            if kinds.last() != Some(&kind) {
+                kinds.push(kind);
+                vstart.push(v);
+            }
+            segs.push(KindSeg { v, doc_base, at: block.offset_of(rows.as_ptr()) as u64 });
+            v += rows.len() as u32;
+        }
+        vstart.push(v);
+        let (pk, pv, ps, pt) = (block.alloc_t::<i64>(kinds.len().max(1)), block.alloc_t::<u32>(vstart.len()), block.alloc_t::<KindSeg>(segs.len().max(1)), block.alloc_t::<KindTable>(1));
+        // SAFETY: each just allocated in the block, as many as written.
+        unsafe {
+            // copy: derived (the table of where each kind's runs of the batches' lists lie, written once)
+            std::ptr::copy_nonoverlapping(kinds.as_ptr(), pk, kinds.len());
+            std::ptr::copy_nonoverlapping(vstart.as_ptr(), pv, vstart.len());
+            std::ptr::copy_nonoverlapping(segs.as_ptr(), ps, segs.len());
+            pt.write(KindTable { nkinds: kinds.len() as u32, nsegs: segs.len() as u32, kinds: block.offset_of(pk) as u64, vstart: block.offset_of(pv) as u64, segs: block.offset_of(ps) as u64 });
+        }
+        crate::code_rule_dsl::prof::count("views.kind_table.segments", segs.len());
+        block.offset_of(pt) as u64
+    }
+    /// The batch's own `kind_table_over`, made once.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub(super) fn kind_table(&self) -> u64 {
+        *self.kind_table.get_or_init(|| Batch::kind_table_over(&[self]))
+    }
     /// The `node` view's rows whose `kind` (column 2) is `kind`, ascending (`KindRows`).
     fn by_kind(&self, kind: i64) -> &[u32] {
         let stride = i64::from(crate::code_rule_dsl::facts::core::KIND_STRIDE);
@@ -5271,6 +5463,15 @@ impl Batch {
     /// 0706 E4, `Source::build_value_index`: the planner builds an index a join needs, a lookup does not): `None` before.
     fn by_field(&self, field: i64) -> Option<&[[u32; 4]]> {
         self.fields.get().map(|k| k.of(field))
+    }
+    /// The `field` view's rows whose field is `field` (`by_field`'s), and their order by parent (`FieldRows::by_up`:
+    /// indices into all the fields' rows, so into the first slice less its start, the second value).
+    fn by_field_parent(&self, field: i64) -> (&[[u32; 4]], &[u32], u32) {
+        let k = self.fields.get_or_init(|| FieldRows::new(self));
+        k.keys.binary_search(&field).map_or((&[][..], &[][..], 0), |i| {
+            let (s, e) = (k.starts[i] as usize, k.starts[i + 1] as usize);
+            (&k.at[s..e], &k.by_up[s..e], s as u32)
+        })
     }
     /// The document index and node or span of id `n`.
     fn loc(&self, n: i64, memo: &mut u32) -> Option<(usize, u32)> {
@@ -5338,7 +5539,8 @@ impl Batch {
     /// `row`, the node's tape node `x` known (read only by the `field` view: its rows are the fielded nodes).
     fn row_of_node(&self, view: View, doc: usize, local: u32, x: u32) -> Option<usize> {
         let within = match view {
-            View::Node | View::Line | View::Tape | View::Core | View::Depth | View::Order | View::Unit | View::End | View::Loc(_) => Some(local as usize),
+            View::Node | View::Line | View::Tape | View::Core | View::Depth | View::Order | View::Unit | View::End => Some(local as usize),
+            View::Loc(place) => self.docs[doc].loc_row(place.token(), local).map(|r| r as usize),
             View::Child => (local > 0).then(|| local as usize - 1),
             View::Field => self.docs[doc].ranks().local(Item::Field, x).map(|r| r as usize),
             View::Sibling => self.docs[doc].ranks().local(Item::Sibling, x).map(|r| r as usize),
@@ -5361,7 +5563,7 @@ impl Batch {
             let p = &self.docs[doc];
             // Ids by definition are not in local order, and tape positions are not local ids: the locals whose ids fall
             // in the range.
-            if p.defs.is_some() || p.tape_ids() {
+            if p.tape_ids() {
                 let ids: Box<dyn Iterator<Item = (u32, i64)>> = if matches!(view, View::Loc(_) | View::Text) { Box::new(p.loc_ids()) } else { Box::new(p.node_ids().map(|(l, _, n)| (l, n))) };
                 let mut locals: Vector<u32> = ids.filter(|&(_, n)| (lo..=hi).contains(&n)).map(|(l, _)| l).collect();
                 locals.sort_unstable();
@@ -5400,9 +5602,9 @@ impl Viewed {
             View::Op | View::Text => &["n", "s"],
             View::End => &["n", "p"],
             View::Spread => &["n"],
-            View::Loc(Place::Line | Place::EndLine) => &["n", "l"],
-            View::Loc(Place::Col) => &["n", "c"],
-            View::Loc(Place::Docof) => &["n", "d"],
+            View::Loc(Place::Line | Place::EndLine | Place::TokenLine | Place::TokenEndLine) => &["n", "l"],
+            View::Loc(Place::Col | Place::TokenCol) => &["n", "c"],
+            View::Loc(Place::Docof | Place::TokenDocof) => &["n", "d"],
             View::Loc(Place::Report) => &["n", "line", "column", "end_line", "end_column"],
         }
     }
@@ -5415,8 +5617,8 @@ impl Viewed {
         use made::ColKind;
         match (self.view, *Self::columns(self.view).get(column)?) {
             (View::Tape, "par") => None,
-            (View::Node | View::Core | View::Loc(Place::Docof), "d") => Some(ColKind::Key),
-            (View::Loc(Place::Col), "c") => Some(ColKind::U32),
+            (View::Node | View::Core | View::Loc(Place::Docof | Place::TokenDocof), "d") => Some(ColKind::Key),
+            (View::Loc(Place::Col | Place::TokenCol), "c") => Some(ColKind::U32),
             // -1 for none: no sibling before (`prev_id`), no end point made (`end_id`).
             (View::Sibling, "a") | (View::End, "p") => Some(ColKind::NodeOrNone),
             // A text's atom (`Projected::text_atom`), an anonymous child's name's (`ViewDoc::names`).
@@ -5428,7 +5630,7 @@ impl Viewed {
             | (View::Tape, "size" | "depth")
             | (View::Core, "t")
             | (View::Depth, "k")
-            | (View::Line | View::Loc(Place::Line | Place::EndLine), "l")
+            | (View::Line | View::Loc(Place::Line | Place::EndLine | Place::TokenLine | Place::TokenEndLine), "l")
             | (View::Loc(Place::Report), "line" | "column" | "end_line" | "end_column") => Some(ColKind::U32),
             _ => None,
         }
@@ -5520,7 +5722,7 @@ impl Source for Viewed {
     /// input names it (`Docs::file`, as a made one's): no document is made, where walking the made documents made
     /// every one.
     fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {
-        if !matches!((self.view, c), (View::Loc(Place::Docof), 1)) {
+        if !matches!((self.view, c), (View::Loc(Place::Docof | Place::TokenDocof), 1)) {
             return None;
         }
         let offsets = self.batch.firsts(self.view);
@@ -5574,6 +5776,12 @@ impl Source for Viewed {
         let home = self.home.get_or_init(|| crate::code_rule_dsl::facts::rows::Part::for_device_indexed(0, self.len(), rerail_blocks::relation::ADDED_INDEXES).ok()).clone()?;
         Some(crate::code_rule_dsl::facts::vtab::DeviceView { view, rows: self.len(), in_place, home })
     }
+    /// The `node` view's rows by kind (`Batch::kind_table`), where the view is read in place.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn kind_table(&self) -> Option<crate::code_rule_dsl::facts::vtab::KindTableAt> {
+        let v = device_chunk::views_in_place(&self.batch).filter(|_| matches!(self.view, View::Node))?;
+        Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at: self.batch.kind_table(), dirs: [v.host.dir, v.dir.unwrap_or(0)], dir_at: v.at as u64 })
+    }
     fn columns(&self) -> Vec<String> {
         Self::columns(self.view).iter().map(|c| (*c).to_owned()).collect()
     }
@@ -5590,8 +5798,8 @@ impl Source for Viewed {
     /// children listed (`child` 2, `field` 1.7): decision 0312. The rest about one.
     fn lookup_cost(&self, column: usize) -> f64 {
         match (self.view, column) {
-            (View::Loc(Place::Docof), 0) => 4.0,
-            (View::Loc(Place::Col), 0) => 3.5,
+            (View::Loc(Place::Docof | Place::TokenDocof), 0) => 4.0,
+            (View::Loc(Place::Col | Place::TokenCol), 0) => 3.5,
             (View::Child, 0) => 2.0,
             (View::Field, 0) => 1.7,
             _ => 1.0,
@@ -5625,7 +5833,7 @@ impl Source for Viewed {
             || matches!(self.view, View::Op) && column == 0
             || matches!(self.view, View::Text) && column == 1
             || matches!(self.view, View::End) && column == 1
-            || matches!(self.view, View::Loc(Place::Docof)) && column == 1
+            || matches!(self.view, View::Loc(Place::Docof | Place::TokenDocof)) && column == 1
     }
     fn range_indexed(&self, column: usize) -> bool {
         column == self.own()
@@ -5790,6 +5998,28 @@ impl Source for Viewed {
         }
         self.lookup_docs(column, values, None)
     }
+    fn looks_up_columns(&self) -> bool {
+        matches!(self.view, View::Loc(Place::Docof | Place::TokenDocof))
+    }
+    /// `docof(n, d)` with both bound (a join's membership step): a node's id names its document (its key, the high
+    /// half), so a node of another document than `d` has no row and none is made. Probed by `n` alone and checked for
+    /// `d`, it made `n`'s document, 295 of the data layer's 518 at an edit's derive of one stratum (t43 step 21).
+    fn lookup_columns(&self, columns: &[usize], values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+        if !self.looks_up_columns() || values.len() != 2 {
+            return None;
+        }
+        let (n, d) = match columns {
+            [0, 1] => (values[0], values[1]),
+            [1, 0] => (values[1], values[0]),
+            _ => return None,
+        };
+        let docs = &self.batch.docs;
+        match docs.position(rerail_blocks::located::Located(n).key()) {
+            Some(i) if i64::from(docs.file(i)) == d => {}
+            _ => return Some(rerail_blocks::vector::Vector::new()),
+        }
+        Some(self.lookup(0, &[n])?.into_iter().filter(|&r| self.value(r, 1) == d).collect())
+    }
     fn build_value_index(&self, column: usize) -> Option<usize> {
         if !matches!(self.view, View::Field) || column != 1 {
             return None;
@@ -5852,8 +6082,22 @@ impl Source for Viewed {
     fn keys_rows(&self, column: usize) -> bool {
         column == self.own()
     }
+    /// A child by its parent and place (a parent's place is one child); a field's child by its parent and a field no
+    /// node of its dialect's grammar holds twice (`language::field_repeats`: by the shape), else one no parent of the
+    /// batch holds twice (`FieldRows::single`, the index built if it was not: by its rows).
+    fn names_one_row(&self, keyed: &[(usize, Option<i64>)]) -> crate::code_rule_dsl::facts::vtab::OneRow {
+        use crate::code_rule_dsl::facts::vtab::OneRow;
+        let has = |c: usize| keyed.iter().any(|&(k, _)| k == c);
+        let field = keyed.iter().find_map(|&(k, v)| (k == 1).then_some(v).flatten());
+        match self.view {
+            View::Child if has(0) && has(2) => OneRow::Shape,
+            View::Field if has(0) && field.is_some_and(single_by_grammar) => OneRow::Shape,
+            View::Field if has(0) && field.is_some_and(|f| self.batch.fields.get_or_init(|| FieldRows::new(&self.batch)).single(f)) => OneRow::Rows,
+            _ => OneRow::No,
+        }
+    }
     fn keys_documents(&self, column: usize) -> bool {
-        matches!((self.view, column), (View::Node | View::Core, 0) | (View::Loc(Place::Docof), 1))
+        matches!((self.view, column), (View::Node | View::Core, 0) | (View::Loc(Place::Docof | Place::TokenDocof), 1))
     }
     /// A column of a known kind other than a node's (a kind, a position, an atom, a key) holds no node id.
     fn keys_nodes(&self, column: usize) -> bool {
@@ -6226,7 +6470,7 @@ impl Viewed {
             for doc in b.doc(v, memo).into_iter().chain(b.programs_of(file)) {
                 each(b.nodes().at(doc)..b.nodes().at(doc + 1));
             }
-        } else if matches!(self.view, View::Loc(Place::Docof)) && column == 1 {
+        } else if matches!(self.view, View::Loc(Place::Docof | Place::TokenDocof)) && column == 1 {
             // A file's places, then its programs' (decision 0431 §4): at their documents' offsets, none made, where
             // an index of the view's every row made every document.
             let Ok(file) = u32::try_from(v) else { return true };
@@ -6298,7 +6542,7 @@ impl Viewed {
                 let p = &b.docs[doc];
                 let mut vals = [0i64; 8];
                 for (o, &c) in vals.iter_mut().zip(columns) {
-                    *o = match (c, place) {
+                    *o = match (c, place.base()) {
                         (0, _) => value,
                         (_, Place::Docof) => i64::from(p.file()),
                         _ => Self::loc_value(p, place, 0, p.span(local), c),
@@ -6370,6 +6614,69 @@ impl Viewed {
                 }
                 each(firsts.at(doc as usize) + r as usize, &vals[..columns.len()]);
             }
+            return true;
+        }
+        // A field's rows by parent and field (`field(p, #f, $c)`, `p` bound): the parent's run among the field's rows
+        // by parent (`FieldRows::by_up`), found by stepping on from the last probe's run, each row's values its parent's
+        // id, the field and the child's id (from the last one's granule). The parent's local id from the read's memo
+        // (`node_hint`): a body probes `kind(p, k)` first.
+        if matches!(self.view, View::Field)
+            && Some(column) == self.parent()
+            && let Some((1, f)) = cursor.also
+            && columns.len() <= 8
+            && columns.iter().all(|&c| c < 3)
+        {
+            if value == -1 {
+                return false;
+            }
+            let b = &*self.batch;
+            let own_node = std::cell::Cell::new(super::NodeMemo::default());
+            let node: &std::cell::Cell<super::NodeMemo> = cursor.node.as_deref().unwrap_or(&own_node);
+            let [doc_hint, granule] = &mut cursor.hint;
+            let Some((doc, local, _)) = b.node_hint(value, doc_hint, &mut cursor.near[0], node) else { return true };
+            let (rows, by_up, start) = b.by_field_parent(f);
+            let key = |i: usize| {
+                let e = &rows[(by_up[i] - start) as usize];
+                (e[0], e[3])
+            };
+            let want = (doc as u32, local);
+            let n = by_up.len();
+            // The first entry at or past the parent: on from the last probe's run where that is this field's and before
+            // it, else searched (the cursor's place is among all the fields' rows, so another field's is no place here).
+            let at = cursor.at.wrapping_sub(start) as usize;
+            let mut i = at.min(n);
+            if at > n || (i > 0 && key(i - 1) >= want) {
+                i = by_up.partition_point(|&k| {
+                    let e = &rows[(k - start) as usize];
+                    (e[0], e[3]) < want
+                });
+            } else {
+                let mut step = 1;
+                while i + step <= n && key(i + step - 1) < want {
+                    i += step;
+                    step *= 2;
+                }
+                let hi = (i + step).min(n);
+                i += by_up[i..hi].partition_point(|&k| {
+                    let e = &rows[(k - start) as usize];
+                    (e[0], e[3]) < want
+                });
+            }
+            let (p, first, mut vals) = (&b.docs[doc], b.firsts(View::Field).at(doc), [0i64; 8]);
+            while i < n && key(i) == want {
+                let e = &rows[(by_up[i] - start) as usize];
+                let child = if columns.contains(&2) { p.global_near(e[2], granule) } else { 0 };
+                for (o, &c) in vals.iter_mut().zip(columns) {
+                    *o = match c {
+                        0 => value,
+                        1 => f,
+                        _ => child,
+                    };
+                }
+                each(first + e[1] as usize, &vals[..columns.len()]);
+                i += 1;
+            }
+            cursor.at = start + i as u32;
             return true;
         }
         // A field's rows are its fielded nodes: a probe's match without a field has no row (`row_of_node`), and is
@@ -6615,17 +6922,16 @@ impl Viewed {
             View::Order => d.order_row(i, c),
             View::Sibling => d.sibling(i, c),
             View::Op => d.op(i, c),
-            View::Loc(place) => d.loc(
-                match place {
+            View::Loc(place) => {
+                let base = match place.base() {
                     Place::Line => P::Line,
                     Place::EndLine => P::EndLine,
                     Place::Col => P::Col,
                     Place::Docof => P::Docof,
-                    Place::Report => P::Report,
-                },
-                i,
-                c,
-            ),
+                    _ => P::Report,
+                };
+                d.loc(base, i, c)
+            }
             View::Spread | View::End | View::Unit | View::Text => unreachable!("a view the host reads alone has no directory read (`kernel_view`)"),
         }
     }
@@ -6663,11 +6969,17 @@ impl Viewed {
         let b = &*self.batch;
         let mut vals = vec![0i64; columns.len()];
         if let View::Loc(place) = self.view {
-            for ((i, (_, span)), (_, g)) in p.spans().enumerate().zip(p.loc_ids()).take(n) {
+            // Each position by its row (`Projected::loc_row`): a node's view leaves the tokens out, a token's takes
+            // them alone.
+            for ((l, (_, span)), (_, g)) in p.spans().enumerate().zip(p.loc_ids()) {
+                let Some(i) = p.loc_row(place.token(), l as u32) else { continue };
+                if i as usize >= n {
+                    break;
+                }
                 for (o, &c) in vals.iter_mut().zip(columns) {
                     *o = Self::loc_value(p, place, g, span, c);
                 }
-                row(i, &vals);
+                row(i as usize, &vals);
             }
             return;
         }
@@ -6822,6 +7134,7 @@ impl Viewed {
 
     /// Column `column` of a `Loc` view's row: a node's or span's id `g`, and its place from its byte span.
     fn loc_value(p: &Projected, place: Place, g: i64, span: [u32; 2], column: usize) -> i64 {
+        let place = place.base();
         if column == 0 {
             return g;
         }
@@ -6839,16 +7152,15 @@ impl Viewed {
             Place::Line => i64::from(line),
             Place::EndLine => i64::from(last),
             Place::Col => i64::from(col),
-            Place::Docof => i64::from(p.file()),
-            Place::Report => unreachable!(),
+            _ => unreachable!(),
         }
     }
 
     /// Column `column` of row `i` of document `p` in this view.
     fn value_at(&self, p: &Projected, i: usize, column: usize) -> i64 {
         if let View::Loc(place) = self.view {
-            let local = i as u32;
-            return match (column, place) {
+            let local = p.loc_position(place.token(), i as u32);
+            return match (column, place.base()) {
                 (0, _) => p.global(local),
                 (_, Place::Docof) => i64::from(p.file()),
                 _ => Self::loc_value(p, place, 0, p.span(local), column),
@@ -6867,7 +7179,8 @@ impl Viewed {
     /// `field` view's: a select among the fielded nodes), else `NONE`.
     fn local_of_row(&self, p: &Projected, i: usize) -> (u32, u32) {
         match self.view {
-            View::Node | View::Line | View::Tape | View::Core | View::Depth | View::Order | View::Unit | View::End | View::Loc(_) => (i as u32, NONE),
+            View::Node | View::Line | View::Tape | View::Core | View::Depth | View::Order | View::Unit | View::End => (i as u32, NONE),
+            View::Loc(place) => (p.loc_position(place.token(), i as u32), NONE),
             View::Child => (i as u32 + 1, NONE),
             View::Field => {
                 let x = p.ranks().select(Item::Field, i as u32).expect("a field row");
@@ -6972,6 +7285,13 @@ fn named_views(shape: Shape) -> Vec<(&'static str, View)> {
             ("col", View::Loc(Place::Col)),
             // `core.rerail`'s `docof(x: loc, d)` is an input (`rr::lower`): nodes' and spans' documents.
             ("docof", View::Loc(Place::Docof)),
+            // A token's own places (decision 0724 §3), over its document's tokens alone.
+            ("token_line_number", View::Loc(Place::TokenLine)),
+            ("token_end_line_number", View::Loc(Place::TokenEndLine)),
+            ("token_start_column", View::Loc(Place::TokenCol)),
+            ("token_document", View::Loc(Place::TokenDocof)),
+            // A token's text: the `text` view's, which reads it off the tape (a token is a position it stores).
+            ("token_text", View::Text),
             ("next_sibling", View::Sibling),
             ("end_point", View::End),
             ("spread", View::Spread),
@@ -7256,6 +7576,34 @@ pub fn with_matchers(
     given: &HashMap<u32, made::ViewCounts>,
 ) -> StoreResult<Vec<(String, Arc<dyn Source>)>> {
     Grower::default().sources_of(store, inputs(documents), Some(matchers), tests, binding, projection, given, false).map(|(out, batch)| finish(out, &batch, sets, projection, binding))
+}
+
+/// A chunk's units (decision 0724 §9): each file with its programs, as a batch of its own that shares the chunk's made
+/// documents (`Earlier::chunks`, decision 0683), so none is projected twice. Each unit's sources, in the chunk's file
+/// order: the documents one evaluation has active.
+#[allow(clippy::too_many_arguments)]
+pub fn unit_sources(
+    store: &dyn FactStore,
+    chunk: &Batch,
+    sets: &[(String, Vector<i64>)],
+    matchers: &Matchers,
+    tests: &Arc<crate::code_rule_dsl::logic::strings::Vocabulary>,
+    binding: crate::code_rule_dsl::facts::nearest::Binding,
+    projection: &Projection,
+) -> StoreResult<Vec<Vec<(String, Arc<dyn Source>)>>> {
+    let mut by_file: std::collections::BTreeMap<u32, Vec<usize>> = std::collections::BTreeMap::new();
+    for i in 0..chunk.docs.len() {
+        by_file.entry(chunk.docs.file(i)).or_default().push(i);
+    }
+    let made = chunk.projections();
+    by_file
+        .into_values()
+        .map(|docs| {
+            let inputs: Vec<Input> = docs.iter().map(|&i| chunk.docs.given_input(i)).collect();
+            let earlier = Earlier { held: None, session: false, chunks: vec![made.clone()] };
+            with_matchers_from(store, inputs, sets, matchers, tests, binding, projection, &HashMap::new(), earlier)
+        })
+        .collect()
 }
 
 /// What a run's corpus batch takes from the batches made before it.
@@ -7761,6 +8109,7 @@ fn slot_of(view: View) -> usize {
         View::Node | View::Line | View::Tape | View::Core | View::Depth | View::Order => 0,
         View::Child => 1,
         View::Field => 2,
+        View::Loc(place) if place.token() => 13,
         View::Loc(_) => 5,
         View::Sibling => rerail_clif::view_reads::SIBLING,
         View::Unit => 0,

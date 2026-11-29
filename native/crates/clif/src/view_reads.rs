@@ -23,7 +23,7 @@ use cranelift_codegen::ir::{
 #[cfg(feature = "ir")]
 pub fn ukl() -> String {
     use std::mem::offset_of;
-    let fields: [(&str, &str, usize); 32] = [
+    let fields: [(&str, &str, usize); 31] = [
         ("uint32_t", "key", offset_of!(ViewDoc, key)),
         ("uint32_t", "tag", offset_of!(ViewDoc, tag)),
         ("uint32_t", "preorder", offset_of!(ViewDoc, preorder)),
@@ -54,8 +54,7 @@ pub fn ukl() -> String {
         ("uint32_t", "text_nodes", offset_of!(ViewDoc, text_nodes)),
         ("uint32_t", "text_tokens", offset_of!(ViewDoc, text_tokens)),
         ("uint32_t", "text_source", offset_of!(ViewDoc, text_source)),
-        ("Run", "node_table", offset_of!(ViewDoc, node_table)),
-        ("Run", "node_by_id", offset_of!(ViewDoc, node_by_id)),
+        ("Run", "node_x", offset_of!(ViewDoc, node_x)),
     ];
     let mut s = format!(
         "#include <ukl/backend.h>\ntypedef struct ViewRow {{\n    uint64_t entry;\n    uint64_t tape;\n    uint64_t lines;\n    uint64_t source;\n    uint32_t homes[3];\n    uint32_t key;\n    uint32_t rows[{}];\n    uint32_t view[{}];\n    uint32_t bytes;\n    uint32_t at;\n}} ViewRow;\n\
@@ -154,27 +153,16 @@ impl B<'_, '_> {
         let v = self.word_at(I32, p, 0);
         self.f.ins().uextend(I64, v)
     }
-    /// Numbered node `l`'s id: the document's key, then its low bits (`l` itself where ids are local ids).
+    /// Numbered node `l`'s id: the document's key, then its low bits, its tape node (`l` itself where ids are local
+    /// ids).
     fn node_id(&mut self, l: Value) -> Value {
         let key = self.entry_u32(at::KEY);
         let high = self.f.ins().ishl_imm(key, 32);
         let preorder = self.word_at(I32, self.tape, at::PREORDER);
         let local = self.f.ins().icmp_imm(IntCC::Equal, preorder, 1);
-        let low = self.either(I32, local, |_| l, |b| {
-            let tape = b.ids_tape();
-            b.either(I32, tape, |b| b.tape_node(l), |b| {
-                let numbering = b.follow(b.tape, at::NUMBERING);
-                let node = b.c32(0);
-                b.call_at("num_low_of", numbering, &[node, l])
-            })
-        });
+        let low = self.either(I32, local, |_| l, |b| b.tape_node(l));
         let low = self.f.ins().uextend(I64, low);
         self.f.ins().bor(high, low)
-    }
-    /// Whether the document's ids are tape positions (`IDS_TAPE`).
-    fn ids_tape(&mut self) -> Value {
-        let preorder = self.word_at(I32, self.tape, at::PREORDER);
-        self.f.ins().icmp_imm(IntCC::Equal, preorder, i64::from(IDS_TAPE))
     }
     /// Numbered node `l`'s parent's id (`Projected::parent`): its tape parent's, or the root's where that is not
     /// numbered (a narrowed projection's anchor); -1 for the root.
@@ -296,6 +284,16 @@ pub fn field(b: &mut B<'_, '_>) -> Value {
     })
 }
 
+/// `view_label(l)`: numbered node `l`'s field atom, its code's in the codes' directory (`codes_field` of its tag and
+/// the field it hangs by; field 0 for none), as the `field` view's `f` reads a fielded node's.
+#[cfg(feature = "ir")]
+pub fn label(b: &mut B<'_, '_>) -> Value {
+    let l = b.arg(0);
+    let x = b.tape_node(l);
+    let code = b.call_tape("tape_number", &[x]);
+    b.code_atom("codes_field", code)
+}
+
 /// `view_core(l, col)`: column `col` of `core_node`'s row of numbered node `l`: the document, its tape node, its id.
 #[cfg(feature = "ir")]
 pub fn core(b: &mut B<'_, '_>) -> Value {
@@ -336,7 +334,7 @@ enum Place {
 
 #[cfg(feature = "ir")]
 impl B<'_, '_> {
-    /// `Loc` position `l`'s id: a node's or token's by its numbering (`num_low_of`), a span's in the top slots
+    /// `Loc` position `l`'s id: a node's or token's its tape node (`num_select`), a span's in the top slots
     /// (`granules::span_low`); `l` itself where ids are local ids (`Projected::global`).
     fn loc_id(&mut self, l: Value) -> Value {
         use crate::ids::{INDEX_BITS, SLOT_BITS, SPAN_SLOTS};
@@ -348,20 +346,18 @@ impl B<'_, '_> {
             let nodes = b.word_at(I32, b.tape, at::NODES);
             let node = b.f.ins().icmp(IntCC::UnsignedLessThan, l, nodes);
             b.either(I32, node, |b| {
-                // A node's or token's id where ids are tape positions: its tape node (`num_select`).
-                let tape = b.ids_tape();
+                // A node's or token's id: its tape node (`num_select`).
                 let numbering = b.follow(b.tape, at::NUMBERING);
                 let item = b.c32(0);
-                b.either(I32, tape, |b| b.call_at("num_select", numbering, &[item, l]), |b| b.call_at("num_low_of", numbering, &[item, l]))
+                b.call_at("num_select", numbering, &[item, l])
             }, |b| {
                 let i = b.f.ins().isub(l, nodes);
                 let tokens = b.word_at(I32, b.tape, at::TOKENS);
                 let token = b.f.ins().icmp(IntCC::UnsignedLessThan, i, tokens);
                 b.either(I32, token, |b| {
-                    let tape = b.ids_tape();
                     let numbering = b.follow(b.tape, at::NUMBERING);
                     let item = b.c32(1);
-                    b.either(I32, tape, |b| b.call_at("num_select", numbering, &[item, i]), |b| b.call_at("num_low_of", numbering, &[item, i]))
+                    b.call_at("num_select", numbering, &[item, i])
                 }, |b| {
                     let j = b.f.ins().isub(i, tokens);
                     let hi = b.f.ins().ushr_imm(j, i64::from(INDEX_BITS));
@@ -626,7 +622,9 @@ impl B<'_, '_> {
     fn loc_line(&mut self, at_: Value) -> Value {
         self.call_lines("lines_line", &[at_])
     }
-    /// A `Loc` view's row: the id, then its place (`Viewed::loc_value`, `LineTable::place`).
+    /// A `Loc` view's row: the id, then its place (`Viewed::loc_value`, `LineTable::place`). A row is its position. A
+    /// token's views (decision 0724 §3) are read by these too: their rows are the positions the tape stores, the
+    /// first ones.
     fn loc(&mut self, place: Place) -> Value {
         let (l, col) = (self.arg(0), self.arg(1));
         let c = self.f.ins().icmp_imm(IntCC::Equal, col, 0);
@@ -937,6 +935,13 @@ impl B<'_, '_> {
     /// `end` (`tape_next_in`), or `NO_ROW`: numbered node `l`'s row is `l - 1`. The loop ends: each sibling is past
     /// the last, and `tape_next_in` gives none at `end` (decision 0463's reads stay within the tape).
     fn numbered_from(&mut self, c: Value, end: Value) -> Value {
+        self.ranked_from(c, end, 0, 1)
+    }
+
+    /// `numbered_from` for numbering item `item`: the rank, less `less`, of the first node of the item from tape
+    /// node `c` on, `c` and each sibling after it within `end`, or `NO_ROW` (item 2, the fielded nodes: a `field`
+    /// row, `view_field_first`).
+    fn ranked_from(&mut self, c: Value, end: Value, item: i64, less: i64) -> Value {
         let (head, test, step, found, done) = (self.f.create_block(), self.f.create_block(), self.f.create_block(), self.f.create_block(), self.f.create_block());
         self.f.append_block_param(head, I32);
         self.f.append_block_param(done, I32);
@@ -948,15 +953,15 @@ impl B<'_, '_> {
         self.f.ins().brif(none, done, &[no.into()], test, &[]);
         self.f.switch_to_block(test);
         let numbering = self.follow(self.tape, at::NUMBERING);
-        let node = self.c32(0);
+        let node = self.c32(item);
         let is = self.call_at("num_is", numbering, &[node, c]);
         let numbered = self.f.ins().icmp_imm(IntCC::NotEqual, is, 0);
         self.f.ins().brif(numbered, found, &[], step, &[]);
         self.f.switch_to_block(found);
         let numbering = self.follow(self.tape, at::NUMBERING);
-        let node = self.c32(0);
+        let node = self.c32(item);
         let l = self.call_at("num_rank", numbering, &[node, c]);
-        let row = self.f.ins().iadd_imm(l, -1);
+        let row = self.f.ins().iadd_imm(l, -less);
         self.f.ins().jump(done, &[row.into()]);
         self.f.switch_to_block(step);
         let next = self.call_tape("tape_next_in", &[c, end]);
@@ -993,6 +998,53 @@ pub fn child_next(b: &mut B<'_, '_>) -> Value {
         let end = b.call_tape("tape_end_of", &[p]);
         let c = b.call_tape("tape_next_in", &[x, end]);
         b.numbered_from(c, end)
+    })
+}
+
+/// `view_field_row(l)`: numbered node `l`'s `field` row (its rank among the fielded nodes), or `NO_ROW` where it is
+/// under no field: `field` probed by its child, its one row, with no index of the view (decision 0353).
+#[cfg(feature = "ir")]
+pub fn field_row(b: &mut B<'_, '_>) -> Value {
+    let l = b.arg(0);
+    let x = b.tape_node(l);
+    let numbering = b.follow(b.tape, at::NUMBERING);
+    let fielded = b.c32(2);
+    let is = b.call_at("num_is", numbering, &[fielded, x]);
+    let is = b.f.ins().icmp_imm(IntCC::NotEqual, is, 0);
+    b.either(I32, is, |b| {
+        let numbering = b.follow(b.tape, at::NUMBERING);
+        let fielded = b.c32(2);
+        b.call_at("num_rank", numbering, &[fielded, x])
+    }, |b| b.c32(i64::from(NO_ROW)))
+}
+
+/// `view_field_first(l)`: the `field` row of numbered node `l`'s first fielded tape child, or `NO_ROW`: `field`
+/// probed by its parent, off the tape, as `view_child_first`. A field row's parent column is its node's tape parent
+/// where that is numbered (`parent_id`), so a node's field rows are its fielded tape children's (the root's also
+/// those under unnumbered nodes: a probe of the root scans its document's rows instead).
+#[cfg(feature = "ir")]
+pub fn field_first(b: &mut B<'_, '_>) -> Value {
+    let l = b.arg(0);
+    let x = b.tape_node(l);
+    let end = b.call_tape("tape_end_of", &[x]);
+    let c = b.call_tape("tape_first_child", &[x]);
+    b.ranked_from(c, end, 2, 0)
+}
+
+/// `view_field_next(f)`: the `field` row of the next fielded tape sibling of `field` row `f`'s node, within its
+/// tape parent, or `NO_ROW` (`view_field_first`).
+#[cfg(feature = "ir")]
+pub fn field_next(b: &mut B<'_, '_>) -> Value {
+    let f = b.arg(0);
+    let numbering = b.follow(b.tape, at::NUMBERING);
+    let fielded = b.c32(2);
+    let x = b.call_at("num_select", numbering, &[fielded, f]);
+    let p = b.call_tape("tape_parent", &[x]);
+    let root = b.f.ins().icmp_imm(IntCC::Equal, p, i64::from(NO_ROW));
+    b.either(I32, root, |b| b.c32(i64::from(NO_ROW)), |b| {
+        let end = b.call_tape("tape_end_of", &[p]);
+        let c = b.call_tape("tape_next_in", &[x, end]);
+        b.ranked_from(c, end, 2, 0)
     })
 }
 
@@ -1173,16 +1225,15 @@ pub fn line_terminated(b: &mut B<'_, '_>) -> Value {
 }
 
 /// `view_number(low)`: the numbered node whose id's low 32 bits are `low` (its document's: the key is the caller's
-/// to match), or `NO_ROW`: `low` itself where ids are local ids, else the numbering's inverse (`num_number_of`,
-/// a node's, not a token's).
+/// to match), or `NO_ROW`: `low` itself where ids are local ids, else the node at tape position `low`, if it is
+/// numbered, by its rank (`num_is`, `num_rank`).
 #[cfg(feature = "ir")]
 pub fn number(b: &mut B<'_, '_>) -> Value {
     let low = b.arg(0);
     let preorder = b.word_at(I32, b.tape, at::PREORDER);
     let local = b.f.ins().icmp_imm(IntCC::Equal, preorder, 1);
     let n = b.word_at(I32, b.tape, at::NODES);
-    let tape = b.ids_tape();
-    let l = b.either(I32, local, |_| low, |b| b.either(I32, tape, |b| {
+    let l = b.either(I32, local, |_| low, |b| {
         // A tape position: the node there, if it is numbered (`num_is`), is its rank (`num_rank`).
         let numbering = b.follow(b.tape, at::NUMBERING);
         let item = b.c32(0);
@@ -1193,20 +1244,63 @@ pub fn number(b: &mut B<'_, '_>) -> Value {
         let rank = b.call_at("num_rank", numbering, &[item, low]);
         let no = b.c32(i64::from(NO_ROW));
         b.f.ins().select(numbered, rank, no)
-    }, |b| {
-        let numbering = b.follow(b.tape, at::NUMBERING);
-        let found = b.call_at("num_number_of", numbering, &[low]);
-        // A node's: item 0 in the high word.
-        let item = b.f.ins().ushr_imm(found, 32);
-        let node = b.f.ins().icmp_imm(IntCC::Equal, item, 0);
-        let number = b.f.ins().ireduce(I32, found);
-        let no = b.c32(i64::from(NO_ROW));
-        b.f.ins().select(node, number, no)
-    }));
+    });
     let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, l, n);
     let no = b.c32(i64::from(NO_ROW));
     b.f.ins().select(inside, l, no)
 }
+/// `view_loc_number(low)`: the `Loc` position (`loc_id`'s inverse: a node, then a token, then a span) whose id's low
+/// 32 bits are `low` (its document's: the key is the caller's to match), or `NO_ROW`: `low` itself where ids are local
+/// ids. A span's in the top slots; a node's or token's the item at that tape position (`num_is`) by its rank. Past the document's positions is the caller's to refuse.
+#[cfg(feature = "ir")]
+pub fn loc_number(b: &mut B<'_, '_>) -> Value {
+    use crate::ids::{INDEX_BITS, SLOT_BITS, SPAN_SLOTS};
+    let low = b.arg(0);
+    let preorder = b.word_at(I32, b.tape, at::PREORDER);
+    let local = b.f.ins().icmp_imm(IntCC::Equal, preorder, 1);
+    b.either(I32, local, |_| low, |b| {
+        let slot = b.f.ins().ushr_imm(low, i64::from(INDEX_BITS));
+        let first_span = i64::from((1u32 << SLOT_BITS) - SPAN_SLOTS);
+        let span = b.f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, slot, first_span);
+        let nodes = b.word_at(I32, b.tape, at::NODES);
+        b.either(I32, span, |b| {
+            // `loc_id`'s span: slot `last - hi`, then its index.
+            let last = b.c32(i64::from((1u32 << SLOT_BITS) - 1));
+            let hi = b.f.ins().isub(last, slot);
+            let hi = b.f.ins().ishl_imm(hi, i64::from(INDEX_BITS));
+            let index = b.f.ins().band_imm(low, i64::from((1u32 << INDEX_BITS) - 1));
+            let j = b.f.ins().bor(hi, index);
+            let tokens = b.word_at(I32, b.tape, at::TOKENS);
+            let past = b.f.ins().iadd(nodes, tokens);
+            b.f.ins().iadd(past, j)
+        }, |b| {
+            {
+                // A tape position: the node there, else the token there, by its rank.
+                let numbering = b.follow(b.tape, at::NUMBERING);
+                let node = b.c32(0);
+                let is = b.call_at("num_is", numbering, &[node, low]);
+                let is_node = b.f.ins().icmp_imm(IntCC::NotEqual, is, 0);
+                b.either(I32, is_node, |b| {
+                    let numbering = b.follow(b.tape, at::NUMBERING);
+                    let node = b.c32(0);
+                    b.call_at("num_rank", numbering, &[node, low])
+                }, |b| {
+                    let numbering = b.follow(b.tape, at::NUMBERING);
+                    let token = b.c32(1);
+                    let is = b.call_at("num_is", numbering, &[token, low]);
+                    let is_token = b.f.ins().icmp_imm(IntCC::NotEqual, is, 0);
+                    let numbering = b.follow(b.tape, at::NUMBERING);
+                    let token = b.c32(1);
+                    let rank = b.call_at("num_rank", numbering, &[token, low]);
+                    let at = b.f.ins().iadd(nodes, rank);
+                    let no = b.c32(i64::from(NO_ROW));
+                    b.f.ins().select(is_token, at, no)
+                })
+            }
+        })
+    })
+}
+
 #[cfg(feature = "ir")]
 impl B<'_, '_> {
     /// Whether tape node `x` is a numbered node (`num_is`).
@@ -1301,68 +1395,9 @@ impl B<'_, '_> {
             })
         }, |b| b.unit_claimed(a))
     }
-    /// Numbered node `l`'s unit (`units::unit_of`), `l` not the root: on the granules where the numbering has more
-    /// than one, else climbed on the tree.
+    /// Numbered node `l`'s unit (`units::unit_of`), `l` not the root: climbed on the tree.
     fn unit_of(&mut self, l: Value) -> Value {
-        let numbering = self.follow(self.tape, at::NUMBERING);
-        let granules = self.word_at(I32, numbering, crate::ids::at::GRANULES);
-        let on_granules = self.f.ins().icmp_imm(IntCC::UnsignedGreaterThan, granules, 1);
-        self.either(I32, on_granules, |b| b.unit_on_granules(l), |b| b.unit_on_tree(l))
-    }
-    /// Granule `g`'s start as a node's number, and its parent granule (`NO_ROW` for the root's):
-    /// `Numbering::granule_start_up`.
-    fn granule_start_up(&mut self, g: Value) -> (Value, Value) {
-        let numbering = self.follow(self.tape, at::NUMBERING);
-        let starts = self.follow(numbering, crate::ids::at::RANK_STARTS);
-        let p = self.item(starts, g, 4);
-        let s = self.word_at(I32, p, 0);
-        let parents = self.follow(numbering, crate::ids::at::PARENTS);
-        let p = self.item(parents, g, 4);
-        let up = self.word_at(I32, p, 0);
-        (s, up)
-    }
-    /// `unit_of` on the granule table (`units::unit_on_granules`): the node's granule (`num_granule`), or the one
-    /// around it where the node is the granule's start or a wrapper start's child; then up the granules to the first
-    /// whose start roots a unit; the root (0) where none does.
-    fn unit_on_granules(&mut self, l: Value) -> Value {
-        let numbering = self.follow(self.tape, at::NUMBERING);
-        let zero = self.c32(0);
-        let gj = self.call_at("num_granule", numbering, &[zero, l]);
-        let none = self.f.ins().icmp_imm(IntCC::Equal, gj, -1);
-        self.either(I32, none, |b| b.c32(0), |b| {
-            let g = b.f.ins().ushr_imm(gj, 32);
-            let g = b.f.ins().ireduce(I32, g);
-            let (s, up) = b.granule_start_up(g);
-            let at_start = b.f.ins().icmp(IntCC::Equal, s, l);
-            let g0 = b.either(I32, at_start, |_| up, |b| {
-                let wrapper = b.unit_flag(s, UNIT_WRAPPER);
-                b.either(I32, wrapper, |b| {
-                    let p = b.unit_parent(l);
-                    let own = b.f.ins().icmp(IntCC::Equal, p, s);
-                    b.f.ins().select(own, up, g)
-                }, |_| g)
-            });
-            let (head, test, step, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block());
-            b.f.append_block_param(head, I32);
-            b.f.append_block_param(step, I32);
-            b.f.append_block_param(done, I32);
-            b.f.ins().jump(head, &[g0.into()]);
-            b.f.switch_to_block(head);
-            let g = b.f.block_params(head)[0];
-            let top = b.f.ins().icmp_imm(IntCC::Equal, g, i64::from(NO_ROW));
-            let zero = b.c32(0);
-            b.f.ins().brif(top, done, &[zero.into()], test, &[]);
-            b.f.switch_to_block(test);
-            let (s, up) = b.granule_start_up(g);
-            let u = b.unit_at(s);
-            let has = b.f.ins().icmp_imm(IntCC::NotEqual, u, i64::from(NO_ROW));
-            b.f.ins().brif(has, done, &[u.into()], step, &[up.into()]);
-            b.f.switch_to_block(step);
-            let up = b.f.block_params(step)[0];
-            b.f.ins().jump(head, &[up.into()]);
-            b.f.switch_to_block(done);
-            b.f.block_params(done)[0]
-        })
+        self.unit_on_tree(l)
     }
     /// `unit_of` climbed on the tree (`units::unit_on_tree`): the first strict ancestor that roots a unit, past a
     /// wrapper whose own child the node is; the root (0) where none does. Each ancestor's parent is walked once.
@@ -1463,7 +1498,7 @@ pub fn depth(b: &mut B<'_, '_>) -> Value {
 }
 
 /// `view_order(l, col)`: column `col` of `node_order`'s row of numbered node `l`: its id, its order key under the
-/// document's key (`Projected::order`: `num_order_of`, its number itself where ids are local ids).
+/// document's key (`Projected::order`: its tape node, its number itself where ids are local ids).
 #[cfg(feature = "ir")]
 pub fn order(b: &mut B<'_, '_>) -> Value {
     let (l, col) = (b.arg(0), b.arg(1));
@@ -1473,14 +1508,8 @@ pub fn order(b: &mut B<'_, '_>) -> Value {
         let high = b.f.ins().ishl_imm(key, 32);
         let preorder = b.word_at(I32, b.tape, at::PREORDER);
         let local = b.f.ins().icmp_imm(IntCC::Equal, preorder, 1);
-        let low = b.either(I32, local, |_| l, |b| {
-            // Where ids are tape positions, the order key is the tape node: the tape is in preorder.
-            let tape = b.ids_tape();
-            b.either(I32, tape, |b| b.tape_node(l), |b| {
-                let numbering = b.follow(b.tape, at::NUMBERING);
-                b.call_at("num_order_of", numbering, &[l])
-            })
-        });
+        // Where ids are tape positions, the order key is the tape node: the tape is in preorder.
+        let low = b.either(I32, local, |_| l, |b| b.tape_node(l));
         let low = b.f.ins().uextend(I64, low);
         b.f.ins().bor(high, low)
     })

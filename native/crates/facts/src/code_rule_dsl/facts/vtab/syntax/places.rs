@@ -252,6 +252,16 @@ impl Source for Places {
     fn len(&self) -> usize {
         self.view.len() + self.spans.len()
     }
+    /// With no spans, the view's probe of several columns (`docof(n, d)`: none made for a node of another document).
+    fn looks_up_columns(&self) -> bool {
+        self.spans.len() == 0 && self.view.looks_up_columns()
+    }
+    fn lookup_columns(&self, columns: &[usize], values: &[i64]) -> Option<Vector<usize>> {
+        if self.spans.len() != 0 {
+            return None;
+        }
+        self.view.lookup_columns(columns, values)
+    }
     fn estimated_len(&self) -> usize {
         self.view.estimated_len() + self.spans.estimated_len()
     }

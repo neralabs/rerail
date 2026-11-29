@@ -405,38 +405,40 @@ fn per_row(rel: &InRel, cols: &[usize], left: &InRel, of_key: &[Option<usize>], 
     Ok(pos.iter().map(|&p| counts[p as usize]).collect())
 }
 
-/// The device wave of a level (0095 §5): the tables its strata will read that an earlier chunk found worth building,
-/// built now in one batch, so each lane gets one submission for the level. `wants`: the level's count reads, by
-/// relation and columns; `held`: the relation's rows, if this run holds them. Returns (launches, distinct relations).
-pub(super) fn prefetch(wants: &BTreeSet<(String, Vector<usize>)>, held: impl Fn(&str) -> Option<Arc<InRel>>) -> Result<(usize, usize), String> {
+/// The count tables a level's strata will read that an earlier chunk found worth building (0095 §5), as items
+/// (decision 0730): each built by whoever takes it, beside the others, and kept with its relation. `wants`: the
+/// strata's count reads, by relation and columns; `held`: the relation's rows, if this run holds them.
+pub(super) fn items(wants: &BTreeSet<(String, Vector<usize>)>, held: impl Fn(&str) -> Option<Arc<InRel>>) -> Vec<crate::code_rule_dsl::logic::device::Ahead> {
     if off_on() {
-        return Ok((0, 0));
+        return Vec::new();
     }
     let paid = crate::code_rule_dsl::logic::run::local_if_any::<Paid>().map(|p| p.0.lock().unwrap().clone()).unwrap_or_default();
-    let mut pending = Vec::new();
-    let mut launches = Vec::new();
+    let mut out = Vec::new();
     for (name, cols) in wants.intersection(&paid) {
         let Some(rel) = held(name) else { continue };
         if rel.tables.lock().unwrap().contains_key(cols) {
             continue;
         }
-        let _h = crate::code_rule_dsl::logic::lanes::prof::host("count table (level wave)", "encode: code the keys, group by partition");
-        let (p, l) = histogram_launch(&rel, cols);
-        pending.push((rel, cols.clone(), p));
-        launches.push(l);
+        let key = format!("count {:p} {cols:?}", Arc::as_ptr(&rel));
+        // A histogram's pass: about 10 ns a row.
+        let seconds = rel.len() as f64 * 10e-9;
+        let cols = cols.clone();
+        out.push(crate::code_rule_dsl::logic::device::Ahead { key, seconds, build: Box::new(move || {
+            if rel.tables.lock().unwrap().contains_key(&cols) {
+                return Ok(0);
+            }
+            let (p, l) = {
+                let _h = crate::code_rule_dsl::logic::lanes::prof::host("count table (ahead)", "encode: code the keys, group by partition");
+                histogram_launch(&rel, &cols)
+            };
+            let (mut done, _) = crate::code_rule_dsl::logic::lanes::prof::run("count table (ahead)", Batch(vec![l]))?;
+            let _h = crate::code_rule_dsl::logic::lanes::prof::host("count table (ahead)", "decode: the slot map of key to count");
+            let t = Arc::new(histogram_table(&rel, p, done.remove(0).out)?);
+            rel.tables.lock().unwrap().entry(cols).or_insert(t);
+            Ok(1)
+        }) });
     }
-    if launches.is_empty() {
-        return Ok((0, 0));
-    }
-    let n = launches.len();
-    let rels: BTreeSet<*const InRel> = pending.iter().map(|(r, _, _)| Arc::as_ptr(r)).collect();
-    let (done, _) = crate::code_rule_dsl::logic::lanes::prof::run("count table (level wave)", Batch(launches))?;
-    let _h = crate::code_rule_dsl::logic::lanes::prof::host("count table (level wave)", "decode: the slot map of key to count");
-    for ((rel, cols, p), d) in pending.into_iter().zip(done) {
-        let t = Arc::new(histogram_table(&rel, p, d.out)?);
-        rel.tables.lock().unwrap().entry(cols).or_insert(t);
-    }
-    Ok((n, rels.len()))
+    out
 }
 
 /// What the forms built so far in the run.

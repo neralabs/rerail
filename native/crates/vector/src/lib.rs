@@ -178,10 +178,10 @@ impl Room for HeapRoom {
     }
 }
 
-/// The run's room, as the blocks crate gives it (`install_default_room`): registered once, at load.
 /// What makes the run's room (`install_default_room`'s).
 pub type RoomProvider = fn() -> Arc<dyn Room>;
 
+/// The run's room, as the blocks crate gives it (`install_default_room`): registered once, at load.
 static DEFAULT_ROOM: rerail_registry::Slot<RoomProvider> = rerail_registry::Slot::new("the run's room every structure made with no room takes (rerail_vector::DEFAULT_ROOM)");
 
 /// Installs the run's room: what a structure made with no room (`Vector::new`) takes its regions from. Once, at load

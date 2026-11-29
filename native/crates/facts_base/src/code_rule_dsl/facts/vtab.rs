@@ -86,15 +86,39 @@ pub struct ViewInPlace {
     pub keep: Arc<dyn std::any::Any + Send + Sync>,
 }
 
+/// A `node` view's rows by kind (`Source::kind_table`): the table's offset in its directory's block, and that
+/// directory's addresses, the host's and the device's (0 for none): a stage reads it only where its view's directory
+/// is one of them (a layered view's directory is made anew as values are admitted).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[derive(Clone, Copy, Debug)]
+pub struct KindTableAt {
+    pub at: u64,
+    pub dirs: [u64; 2],
+    /// The directory's offset in the block (`ViewsInPlace::at`): the table's address is a directory's less it, and `at`.
+    pub dir_at: u64,
+}
+
 /// A `has` axis read off the tape (`Source::has_walk`): its batch's `node` view in place, of `nodes` rows, through which
-/// a stage climbs a node's ancestors or reads a node's subtree, and its set's kind atoms, ascending; or every node
-/// (`every`: containment, `within`, whose pairs are each node and each of its ancestors).
+/// a stage climbs a node's ancestors or reads a node's subtree, and its set's kind atoms, ascending. `axis`: which
+/// ancestors are a node's (`HasWalk::HAS` and the rest).
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub struct HasWalk {
     pub nodes: usize,
     pub view: ViewInPlace,
     pub kinds: Arc<[i64]>,
-    pub every: bool,
+    pub axis: u32,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl HasWalk {
+    /// Every ancestor, where the node is in the set (`has`).
+    pub const HAS: u32 = 0;
+    /// Every ancestor in the set (`inside`).
+    pub const INSIDE: u32 = 1;
+    /// The nearest ancestor in the set (`nearest`).
+    pub const NEAREST: u32 = 2;
+    /// Every ancestor, the set every kind (`kinds` none): containment, `within(n, a)`, `n` strictly below `a`.
+    pub const EVERY: u32 = 3;
 }
 
 /// A batch's 16z cache as its views' directory names it (decision 0353 step 4b, `view::cache`): the batch's one cache
@@ -148,6 +172,10 @@ pub struct ProbeCursor {
     /// join gives each of its steps' cursors, as a rule's body probes several views by the same node in turn, each
     /// from inside the step before's read. None: the probe's own (a lookup alone).
     pub node: Option<std::rc::Rc<std::cell::Cell<NodeMemo>>>,
+    /// Where the last probe's matches ended in the source's index the probe searched, where the source keeps one in
+    /// its probes' order (`field` by parent and field: the field's rows by parent), so a probe in that order finds
+    /// its first match by stepping on from there. A hint too: checked against the index's keys.
+    pub at: u32,
 }
 
 /// A source's memo of the node id it last found (`Batch::node_hint`): its documents (their address), the id, its
@@ -231,6 +259,13 @@ pub const NODE_READS: [&str; 20] = [
     "path_file",
 ];
 
+/// The node reads that read a node path's base text alone (`@path_file`, `@path_unit`, decision 0722): a path's high
+/// 32 bits are an atom of the run's table, the base's text, so each is a function of a value, as a string function is
+/// of a symbol. They read no node, no tape and no batch: the executor answers them from the run's atoms where no
+/// batch is bound, and the split does not count them as node reads (`file_local::reads_a_node`), so the cross part
+/// reads them without the long-text nodes' binding (decision 0727).
+pub const PATH_ATOM_READS: [&str; 2] = ["path_unit", "path_file"];
+
 /// A row a producer hands a relation (`Relation::from_rows`, `staged`): its values on the stack, as the relation
 /// copies them into its block (decision 0687); a row past 8 columns goes on the heap.
 pub type Row = rerail_blocks::frame::InlineVec<i64, 8>;
@@ -300,6 +335,21 @@ pub enum NodeRead<'a> {
     Value(rusqlite::types::Value),
 }
 
+/// A run's atom table as a source checks it against its own (`Source::node_atom`): its address and its database
+/// (`AtomTable::database`; `None` for an in-memory one's).
+pub type AtomTableOf<'a> = (*const (), Option<&'a std::path::Path>);
+
+/// Why a probe's keys name at most one row of a source (`Source::names_one_row`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OneRow {
+    /// They may name more.
+    No,
+    /// By the source's shape, whatever rows it holds now or later: a parent's place is one child.
+    Shape,
+    /// By the rows it holds, which never change (a batch's): no parent of the batch holds a field twice.
+    Rows,
+}
+
 pub trait Source: Send + Sync {
     /// The syntax batch it reads (the syntax table's `Batch`, rerail-facts'), which its readers take as their own
     /// type (`syntax::PythonBatch`).
@@ -318,7 +368,7 @@ pub trait Source: Send + Sync {
     /// run's symbols' atom table, `Interner::atoms`, its address and its database, `AtomTable::database`: a batch made
     /// over another store's atoms names another table's symbols, which the run cannot read; the reader then reads the
     /// text. One database's tables number their atoms alike).
-    fn node_atom(&self, _name: &str, _n: i64, _make: bool, _held: &dyn Fn(&str) -> Option<i64>, _table: (*const (), Option<&std::path::Path>)) -> Option<i64> { None }
+    fn node_atom(&self, _name: &str, _n: i64, _make: bool, _held: &dyn Fn(&str) -> Option<i64>, _table: AtomTableOf<'_>) -> Option<i64> { None }
     /// Column `c`'s rows a value, where the source knows them without reading its rows (`docof`'s documents: each
     /// one's nodes); `None` otherwise.
     fn column_counts(&self, _c: usize) -> Option<Vec<(i64, u64)>> { None }
@@ -561,6 +611,14 @@ pub trait Source: Send + Sync {
     fn has_walk(&self) -> Option<HasWalk> {
         None
     }
+    /// The `node` view's rows by kind over its directory (`rerail_reads::views::KindTable`, decision 0706 step 0): its
+    /// offset in the directory's block, where a stage probing the view by its kind reads its batches' lists, no index
+    /// of the view built; and the directory it is over (`KindTableAt::dirs`). `None` for any other source, or a view
+    /// not read in place.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn kind_table(&self) -> Option<KindTableAt> {
+        None
+    }
     /// The `node` view of the batch whose nodes' texts this source reads (`node_read`), where the device reads every
     /// one of its documents' sources in place (decision 0287 §2, `ViewsInPlace::sources`): its rows and directory,
     /// through which a stage reads a node's text where it lies. `None` for any other source.
@@ -605,6 +663,12 @@ pub trait Source: Send + Sync {
     /// makes every one: a join probes such a source through `lookup`, whatever its match estimate.
     fn made_on_lookup(&self) -> bool {
         false
+    }
+    /// A text test's relation (decision 0037: `strtest_k(s)`, the strings that pass): its matcher, which a reader
+    /// whose string is bound tests it with (the device's verdict stage), never reading the relation's rows, whose
+    /// scan tests every string of the batch and makes its every document. `None` for every other source.
+    fn text_matcher(&self) -> Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
+        None
     }
     /// For a reader that takes the whole relation where a join would look it up (the device's keyed read, which
     /// sorts the rows it is given, decision 0277): whether its rows can be made at once, at the cost of a solve the
@@ -691,6 +755,12 @@ pub trait Source: Send + Sync {
     /// documents its rows are of, as a node id's high bits do.
     fn keys_documents(&self, _column: usize) -> bool {
         false
+    }
+    /// Whether a probe keyed by these columns finds at most one row, whatever their values (`keyed`: each column, with
+    /// its value where the probe's is a constant), and why (`OneRow`): `child(p, c, 0)` by its parent and place. A
+    /// step keyed so is a lookup (`setfix::lookups`), its one row read with a fused chunk's others. By default, none.
+    fn names_one_row(&self, _keyed: &[(usize, Option<i64>)]) -> OneRow {
+        OneRow::No
     }
     /// Whether `column` may hold node ids, whose high bits name their document (an admitted value's rows are found by
     /// them, `values::Layered`). A source that knows its columns' kinds says which hold none (`node`'s kind, `field`'s
@@ -870,6 +940,40 @@ struct OnVtab {
     unresolved: parking_lot::Mutex<std::collections::BTreeSet<String>>,
     /// Its deferred set-up (`defer_setup`).
     setup: parking_lot::Mutex<Setup>,
+    /// The units a chunk's per-file program is evaluated one at a time over (decision 0724 §9), where bound
+    /// (`bind_units`): each unit's sources, by table.
+    units: parking_lot::Mutex<Option<Arc<dyn UnitSources>>>,
+}
+
+/// A chunk's units (decision 0724 §9): a file and its guests, the documents one evaluation has active. Each unit's
+/// sources are those of its own batch, which shares the chunk's made documents: a table bound whole for the chunk is
+/// read unit by unit through them.
+pub trait UnitSources: Send + Sync {
+    /// How many units the chunk holds.
+    fn count(&self) -> usize;
+    /// Unit `unit`'s source of table `name`: `None` where the chunk binds `name` to no unit's source (a table that is
+    /// no document's, which every unit reads whole).
+    fn source(&self, unit: usize, name: &str) -> Option<Arc<dyn Source>>;
+    /// Whether `name` is a table of the units' documents (read unit by unit), not one every unit reads whole.
+    fn per_unit(&self, name: &str) -> bool;
+    /// The binding's own number, none other's in the process: what a unit read is cached under, with the unit's.
+    fn id(&self) -> u64;
+}
+
+/// A new `UnitSources::id`.
+pub fn next_units_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Binds the units `db`'s per-file program runs over (`UnitSources`), or none.
+pub fn bind_units(db: &Connection, units: Option<Arc<dyn UnitSources>>) {
+    *on(db).units.lock() = units;
+}
+
+/// The units bound on `db` (`bind_units`).
+pub fn units_of(db: impl Scoped) -> Option<Arc<dyn UnitSources>> {
+    db.db().data().get_if_any::<OnVtab>()?.units.lock().clone()
 }
 
 /// What this module keeps for `db` (`OnVtab`).

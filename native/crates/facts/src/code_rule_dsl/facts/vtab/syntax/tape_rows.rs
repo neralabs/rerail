@@ -343,7 +343,7 @@ impl<R: TapeRows> Source for RowsView<R> {
     /// holds what it reads; nothing makes its rows.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_view(&self) -> Option<crate::code_rule_dsl::facts::vtab::DeviceView> {
-        if self.batch.docs.len() == 0 {
+        if self.batch.docs.is_empty() {
             return None;
         }
         // The directory first: its documents made, their derived columns with them (`derive`).

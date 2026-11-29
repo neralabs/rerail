@@ -73,18 +73,18 @@ sym_of(n, q) :- attr_of(n, o, a), sym_of(o, c), docof(n, d), doc(d, p, _), py_na
 // path (`star_public`).
 .decl site_exported(site: node)  // a module-level binding listed in __all__ or not underscore-private
 site_exported(site) :- binding(s, x, site, _), kind(s, "module"), docof(s, d), site_public(d, x).
-.decl site_public(d: number, x: symbol)
+.decl site_public(d: doc, x: symbol)
 site_public(d, x) :- kind(a, "assignment"), docof(a, d), field(a, "left", l), text(l, "__all__"), field(a, "right", r),
     child(r, s, _), value(s, x), nearest(a, sc, scope), kind(sc, "module").
 site_public(d, x) :- site_own_export(d, x), !site_all(d), !prefix("_", x).
 site_public(d, x) :- doc(d, p, _), py_names__star_public(p, x).
 // site_all(d): document d assigns `__all__` at module level, even an empty one.
-.decl site_all(d: number)
+.decl site_all(d: doc)
 site_all(d) :- kind(a, "assignment"), docof(a, d), field(a, "left", l), text(l, "__all__"), nearest(a, sc, scope),
     kind(sc, "module").
 // site_own_export(d, x): document d's module exports x itself: a def or class at module level, or an import run at
 // import time binding x.
-.decl site_own_export(d: number, x: symbol)
+.decl site_own_export(d: doc, x: symbol)
 site_own_export(d, x) :- def_name(f, x), docof(f, d), nearest(f, s, scope), kind(s, "module").
 site_own_export(d, l) :- import_alias(i, _, _, x, l), import_time(i), docof(i, d), x != "".
 

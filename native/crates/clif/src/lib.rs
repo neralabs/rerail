@@ -20,6 +20,7 @@ extern crate cranelift_jit_wasm as cranelift_jit;
 pub use rerail_reads::ids;
 // A node's definition unit, read once in Rust (`def_unit`): the facts' and the views' reads'.
 pub use rerail_reads::units;
+pub use rerail_reads::packed;
 #[cfg(feature = "ir")]
 pub mod id_reads;
 #[cfg(feature = "ir")]

@@ -141,9 +141,6 @@ pub struct Doc<'a> {
     /// The walk of the numbering on from the last node selected (`Numbering::nodes_at`), made by the first row read in
     /// order after it: each next row's node its next set bit, with no select (an index's keys, a copy, a scan).
     walk: std::cell::Cell<Option<Nodes<'a>>>,
-    /// The granule its last node's id was found in (`Numbering::low_of_near`'s hint): the next node's is most often in
-    /// the same one. Checked, not trusted: any value gives the same ids.
-    granule: std::cell::Cell<u32>,
 }
 
 /// What a `Doc` last selected (`Doc::selected`): numbered node `l`, its tape node `x`, and the `field` view's row
@@ -164,19 +161,13 @@ impl<'a> Doc<'a> {
     /// The document's reads, through its directory row's `entry`, with its language's codes' `(kinds, fields)`.
     #[inline]
     pub fn new(entry: &'a ViewDoc, tape: Tape<'a>, lines: &'a [u8], source: &'a [u8], (kinds, fields): (&'a [u32], &'a [u32])) -> Doc<'a> {
-        Doc { entry, tape, lines, source, kinds, fields, last: std::cell::Cell::new(Selected::NONE), walk: std::cell::Cell::new(None), granule: std::cell::Cell::new(u32::MAX) }
+        Doc { entry, tape, lines, source, kinds, fields, last: std::cell::Cell::new(Selected::NONE), walk: std::cell::Cell::new(None) }
     }
     #[inline(always)]
     fn numbering(&self) -> &'a Numbering {
         // SAFETY: the entry's numbering, one, set where the entry was made (`ViewEntry::new`) to its projection's in
         // the same block, which lives as long as the entry.
         unsafe { &self.entry.numbering.as_slice::<Numbering>()[0] }
-    }
-    /// SPIKE (A): the entry's node table, empty where it has none.
-    #[inline(always)]
-    fn node_table(&self) -> &'a [[u32; 2]] {
-        // SAFETY: the entry's run, set where it was made to `[u32; 2]`s in its block, or empty.
-        unsafe { self.entry.node_table.as_slice::<[u32; 2]>() }
     }
     #[inline(always)]
     fn items(&self, run: &'a crate::ids::Run) -> &'a [u32] {
@@ -223,31 +214,19 @@ impl<'a> Doc<'a> {
         if s.l == l {
             return s.x;
         }
-        let x = match self.node_table() {
+        let x = match crate::packed::get(self.items(&self.entry.node_x), l) {
             // The number after the last selected: its node is the next numbered one past it (rows read in order: an
             // index's keys, a copy), the walk's next; else from the sample.
-            [] if s.l != u32::MAX && l == s.l + 1 => self.next_after(0, s.x),
-            [] => {
+            crate::packed::NONE if s.l != u32::MAX && l == s.l + 1 => self.next_after(0, s.x),
+            crate::packed::NONE => {
                 self.walk.set(None);
                 // SAFETY: the entry's numbering (`numbering`).
                 unsafe { self.numbering().select(0, l) }
             }
-            t => t[l as usize][0],
+            x => x,
         };
         self.last.set(Selected { l, x, field_row: u32::MAX });
         x
-    }
-    /// Numbered node `l`'s id's low 32 bits (`num_low_of`), its granule tried first where the last id's was.
-    ///
-    /// # Safety
-    /// As `tape_node`'s.
-    #[inline]
-    unsafe fn low_of(&self, l: u32) -> u32 {
-        let mut j = self.granule.get();
-        // SAFETY: the caller's.
-        let low = unsafe { self.numbering().low_of_near(0, l, &mut j) };
-        self.granule.set(j);
-        low
     }
     /// The numbered nodes before tape node `x` (`num_rank`).
     #[inline]
@@ -261,7 +240,8 @@ impl<'a> Doc<'a> {
         // SAFETY: as `tape_node`.
         unsafe { self.numbering().is(item, x) }
     }
-    /// Numbered node `l`'s id: the document's key, then its low bits (`l` itself where ids are local ids).
+    /// Numbered node `l`'s id: the document's key, then its low bits, its tape node (`l` itself where ids are local
+    /// ids).
     #[inline]
     pub fn node_id(&self, l: u32) -> i64 {
         self.node_id_by(l, || self.tape_node(l))
@@ -275,15 +255,7 @@ impl<'a> Doc<'a> {
     /// `node_id`, numbered node `l`'s tape node by `x` where ids are tape nodes.
     #[inline(always)]
     fn node_id_by(&self, l: u32, x: impl FnOnce() -> u32) -> i64 {
-        let low = match self.entry.preorder {
-            0 => match self.node_table() {
-                // SAFETY: as `tape_node`.
-                [] => unsafe { self.low_of(l) },
-                t => t[l as usize][1],
-            },
-            crate::views::IDS_TAPE => x(),
-            _ => l,
-        };
+        let low = if self.entry.preorder == crate::views::IDS_TAPE { x() } else { l };
         (i64::from(self.entry.key) << 32) | i64::from(low)
     }
     /// Numbered node `l`'s parent's id: its tape parent's, or the root's where that is not numbered (a narrowed
@@ -476,13 +448,8 @@ impl<'a> Doc<'a> {
             return self.node_id(l);
         }
         // As the CLIF's (`view_order`): its number where ids are local ids, its tape node where they are tape positions
-        // (the tape is in preorder), else the numbering's order key.
-        let order = match self.entry.preorder {
-            1 => l,
-            crate::views::IDS_TAPE => self.tape_node(l),
-            // SAFETY: as `tape_node`.
-            _ => unsafe { self.numbering().order_of(l) },
-        };
+        // (the tape is in preorder).
+        let order = if self.entry.preorder == crate::views::IDS_TAPE { self.tape_node(l) } else { l };
         (i64::from(self.entry.key) << 32) | i64::from(order)
     }
     /// The `op` view's row `i`: the document's `i`-th anonymous child of a numbered node (`Item::Op`), its tape node.
@@ -544,11 +511,11 @@ impl<'a> Doc<'a> {
         crate::units::unit_of(self, l).map_or(-1, |u| self.node_id(u))
     }
     /// `unit`, rows read in order walked (`units::UnitWalk`, the reader's `walk`, of this document since its last
-    /// `reset`) where the document is numbered in preorder (no granule table): the walk holds each unit's id, so the
-    /// read selects nothing but `l`, and the next row's node is the next after it.
+    /// `reset`): the walk holds each unit's id, so the read selects nothing but `l`, and the next row's node is the
+    /// next after it.
     #[inline]
     pub fn unit_walked(&self, l: u32, col: u32, walk: &mut crate::units::UnitWalk) -> i64 {
-        if col == 0 || l == 0 || crate::units::UnitTree::numbering(self).granules > 1 {
+        if col == 0 || l == 0 {
             return self.unit(l, col);
         }
         (i64::from(self.entry.key) << 32) | i64::from(walk.unit_of(self, l))
@@ -618,21 +585,15 @@ impl<'a> Doc<'a> {
     #[inline]
     pub fn loc_id(&self, l: u32) -> i64 {
         let e = self.entry;
-        let tape = e.preorder == crate::views::IDS_TAPE;
-        let low = if e.preorder != 0 && !tape {
+        let low = if e.preorder != crate::views::IDS_TAPE {
             l
         } else if l < e.nodes {
-            if tape {
-                self.tape_node(l)
-            } else {
-                // SAFETY: as `tape_node`.
-                unsafe { self.low_of(l) }
-            }
+            self.tape_node(l)
         } else {
             let i = l - e.nodes;
             if i < e.tokens {
                 // SAFETY: as `tape_node`.
-                unsafe { if tape { self.numbering().select(1, i) } else { self.numbering().low_of(1, i) } }
+                unsafe { self.numbering().select(1, i) }
             } else {
                 let j = i - e.tokens;
                 let hi = (j >> INDEX_BITS).min(SPAN_SLOTS - 1);
@@ -765,10 +726,17 @@ impl<'a> Doc<'a> {
     fn loc_line(&self, at: u32) -> u32 {
         lines_line(self.lines, at)
     }
-    /// A `Loc` view's row `l`: the id, then its place (`view_loc_line`, `view_loc_end`, `view_loc_col`,
-    /// `view_loc_docof`; `rr_report_location`'s four).
+    /// A `Loc` view's row `l`, its position (every one: a `place`'s reads, `place_*` and `rr_report_location`, take a
+    /// token as well as a node, whose ids are distinct tape positions): the id, then its place (`view_loc_line`,
+    /// `view_loc_end`, `view_loc_col`, `view_loc_docof`; `rr_report_location`'s four).
     #[inline]
     pub fn loc(&self, place: Place, l: u32, col: u32) -> i64 {
+        self.position_loc(place, l, col)
+    }
+    /// Position `l`'s id, then its place: a node's `Loc` views' and a token's (decision 0724 §3), whose rows are
+    /// positions alike.
+    #[inline]
+    fn position_loc(&self, place: Place, l: u32, col: u32) -> i64 {
         if col == 0 {
             return self.loc_id(l);
         }
@@ -837,19 +805,75 @@ impl<'a> Doc<'a> {
     pub fn end(&self, l: u32) -> u32 {
         self.rank(self.tape.end_of(self.tape_node(l)))
     }
+    /// The `item` positions before tape node `x` (`num_rank`): 0 the numbered nodes, 2 the fielded ones.
+    #[inline]
+    pub fn rank_of(&self, item: u32, x: u32) -> u32 {
+        // SAFETY: as `tape_node`.
+        unsafe { self.numbering().rank(item, x) }
+    }
+    /// The tape node of `item`'s position `i` (`num_select`): 2 a `field` row's.
+    #[inline]
+    pub fn select(&self, item: u32, i: u32) -> u32 {
+        // SAFETY: as `tape_node`.
+        unsafe { self.numbering().select(item, i) }
+    }
+    /// Tape node `x`'s kind atom (the `node` view's column 2), read off the tape: no row found, no select.
+    #[inline]
+    pub fn kind_of(&self, x: u32) -> u32 {
+        self.kinds[self.tape.number(x) as usize]
+    }
+    /// `view_field_row(l)`: numbered node `l`'s `field` row (its rank among the fielded nodes), or `NO_ROW` where it is
+    /// under no field.
+    #[inline]
+    pub fn field_row(&self, l: u32) -> u32 {
+        let x = self.tape_node(l);
+        if self.is(2, x) { self.rank_of(2, x) } else { NO_ROW }
+    }
+    /// The `field` row of the first fielded node from tape node `c` on, among its siblings before `end`, or `NO_ROW`.
+    #[inline]
+    pub fn fielded_from(&self, mut c: u32, end: u32) -> u32 {
+        while c != NO_ROW {
+            if self.is(2, c) {
+                return self.rank_of(2, c);
+            }
+            c = self.tape.next_in(c, end);
+        }
+        NO_ROW
+    }
+    /// `view_field_first(l)`: the `field` row of numbered node `l`'s first fielded tape child, or `NO_ROW`.
+    #[inline]
+    pub fn field_first(&self, l: u32) -> u32 {
+        let x = self.tape_node(l);
+        self.fielded_from(self.tape.first_child(x), self.tape.end_of(x))
+    }
+    /// `view_loc_number(low)`: the `Loc` position (`loc_id`'s inverse: a node, then a token, then a span) whose id's
+    /// low 32 bits are `low`, or `NO_ROW`; past the positions the caller checks.
+    #[inline]
+    pub fn loc_number(&self, low: u32) -> u32 {
+        let e = self.entry;
+        if e.preorder != crate::views::IDS_TAPE {
+            return low;
+        }
+        let slot = low >> INDEX_BITS;
+        if slot >= (1 << SLOT_BITS) - SPAN_SLOTS {
+            let j = ((1 << SLOT_BITS) - 1 - slot) << INDEX_BITS | low & ((1 << INDEX_BITS) - 1);
+            return e.nodes.wrapping_add(e.tokens).wrapping_add(j);
+        }
+        if self.is(0, low) {
+            self.rank(low)
+        } else if self.is(1, low) {
+            e.nodes.wrapping_add(self.rank_of(1, low))
+        } else {
+            NO_ROW
+        }
+    }
     /// `view_number(low)`: the numbered node whose id's low 32 bits are `low`, or `NO_ROW`.
     #[inline]
     pub fn number(&self, low: u32) -> u32 {
         let l = if self.entry.preorder == crate::views::IDS_TAPE {
             if self.is(0, low) { self.rank(low) } else { NO_ROW }
-        } else if self.entry.preorder != 0 {
-            low
         } else {
-            // SAFETY: as `tape_node`.
-            match unsafe { self.numbering().number_of(low) } {
-                Some((0, number)) => number,
-                _ => NO_ROW,
-            }
+            low
         };
         if l < self.entry.nodes { l } else { NO_ROW }
     }
@@ -905,8 +929,8 @@ impl<'a> Doc<'a> {
     }
 }
 
-/// A document's numbered tree as `def_unit` reads it (`units`): its tape's parents and children, its codes' granule
-/// flags in its entry (`ViewDoc::unit_flags`), and its numbering's granules.
+/// A document's numbered tree as `def_unit` reads it (`units`): its tape's parents and children, and its codes' granule
+/// flags in its entry (`ViewDoc::unit_flags`).
 impl crate::units::UnitTree for Doc<'_> {
     #[inline]
     fn parent(&self, l: u32) -> u32 {
@@ -945,10 +969,6 @@ impl crate::units::UnitTree for Doc<'_> {
             c = self.tape.next_in(c, end);
         }
         NONE
-    }
-    #[inline]
-    fn numbering(&self) -> &Numbering {
-        Doc::numbering(self)
     }
 }
 

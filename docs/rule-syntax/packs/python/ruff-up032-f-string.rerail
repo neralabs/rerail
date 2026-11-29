@@ -76,5 +76,5 @@ after(c, @text_len(sp) - zc - 1) :- one_line(c), node_end_line_number(c, l), doc
 .decl old_width(c: node, o: number)
 old_width(c, o) :- one_line(c), call_lines(c, d, l1, l2),
     o = max @text_len(sp) : { document_line_by_number(d, l, sp), l >= l1, l <= l2 }.
-.decl call_lines(c: node, d: number, l1: number, l2: number)
+.decl call_lines(c: node, d: doc, l1: number, l2: number)
 call_lines(c, d, l1, l2) :- one_line(c), node_line_number(c, l1), node_end_line_number(c, l2), docof(c, d).

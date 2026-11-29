@@ -53,6 +53,9 @@ const PK_IX_MARK: u32 = 31;
 const PK_DEDUP_KEY: u32 = 32;
 /// A round's new rows placed in its set head's map after its gate (code 7 of `lat_rehash_one`), its items its rows'.
 const PK_SET_PLACE: u32 = 33;
+/// A scan's candidates found once (`scan_prep`), before its level's size script: its counts, their scan and its items
+/// are as many as its candidates, not its relation's rows.
+const PK_SCAN_PREP: u32 = 34;
 const PK_DEDUP_CLEAR: u32 = 6;
 const PK_DEDUP_CLAIM: u32 = 7;
 const PK_MAP: u32 = 8;
@@ -141,7 +144,7 @@ struct Stage {
 const _: () = assert!(size_of::<Stage>() == 2368 && core::mem::offset_of!(Stage, ops) == 208);
 const _: () = assert!(core::mem::offset_of!(Stage, arith) == 2176 && core::mem::offset_of!(Stage, v_dir) == 2304);
 
-use rerail_reads::views::{NO_ROW, ViewDir, ViewRow};
+use rerail_reads::views::{KindSeg, KindTable, NO_ROW, ViewDir, ViewRow};
 #[repr(C)]
 struct PlacedDir {
     dir: *const ViewDir,
@@ -150,8 +153,8 @@ struct PlacedDir {
     rows: u32,
     pad: u32,
 }
-const _: () = assert!(size_of::<ViewRow>() == 304 && size_of::<ViewDir>() == 192 && size_of::<PlacedDir>() == 32);
-const _: () = assert!(core::mem::offset_of!(ViewRow, source) == 24 && core::mem::offset_of!(ViewRow, homes) == 32 && core::mem::offset_of!(ViewRow, view) == 160);
+const _: () = assert!(size_of::<ViewRow>() == 320 && size_of::<ViewDir>() == 208 && size_of::<PlacedDir>() == 32);
+const _: () = assert!(core::mem::offset_of!(ViewRow, source) == 24 && core::mem::offset_of!(ViewRow, homes) == 32 && core::mem::offset_of!(ViewRow, view) == 176);
 
 #[repr(C)]
 struct Copy {
@@ -185,7 +188,7 @@ struct Dedup {
     ocap: u32,
     places: u32,
     /// Its rows less those a relation holds, through its map (`dedup_held`), its rows out placed in it (decision 0567):
-    /// 1. 2: the map read only, its rows out placed in it after its head's gate once written (code 7 of
+    /// `1`; `2`, the map read only, its rows out placed in it after its head's gate once written (code 7 of
     /// `lat_rehash_one`), so a park may grow it.
     seen: u32,
     hmask: u32,
@@ -500,11 +503,17 @@ unsafe fn vrow_dir(kind: u32, d: *const ViewDir, r: u32, f: &Found<'_>) -> Row {
 /// `def_unit`'s view (`views::VIEWS`, the last).
 const UNIT_VIEW: u32 = reads::LAST_VIEW;
 
-/// The column of view `k` that is its row's node's own id (`by_own`): `def_unit`'s first, `node`'s and `child`'s
-/// second.
+/// The column of view `k` that is its row's own id (`by_own`): a `Loc` view's and `def_unit`'s first, `field`'s its
+/// child's (2), `node`'s and `child`'s second.
 #[inline(always)]
 fn own_col(k: u32) -> u32 {
-    if k == UNIT_VIEW { 0 } else { 1 }
+    if (5..=8).contains(&k) || k == UNIT_VIEW {
+        0
+    } else if k == 2 {
+        2
+    } else {
+        1
+    }
 }
 
 /// The document a walk's view reads last found (`Row::get`): its directory, its row there and its reads (one `Doc`,
@@ -580,12 +589,6 @@ unsafe fn vrow(kind: u32, d: *const ViewDir, r: u32, f: &Found<'_>) -> Row {
     Row::Rel((*p).tail, (*p).at, r - (*p).rows, (*p).tail)
 }
 
-/// View `kind`'s row `r`, column `col` (`vrow`'s).
-#[inline]
-unsafe fn vread(kind: u32, d: *const ViewDir, r: u32, col: u32, f: &mut Found<'_>) -> i64 {
-    vrow(kind, d, r, f).get(col, f)
-}
-
 // ---- A stage's values (decision 0095). ----
 
 /// The binding's values a stage reads past its keys: its range's ends (`Stage::rng`), a document's one.
@@ -628,6 +631,9 @@ struct St<'a> {
     /// The document its view reads last found (`Found`). Its reads point into the launch's buffers, which outlive
     /// every stage.
     found: core::cell::RefCell<Found<'static>>,
+    /// The relation column the walk under way holds as its key by its making (`each`): a parent's children's parent
+    /// (walks 2 and 6), a node's own row's id (`by_own`); `NONE` for none. `keys_are` does not read it again.
+    known: core::cell::Cell<u32>,
 }
 
 /// The block a relation's far base lies in, as the reads take it (`rel_get`, `lanes::rel_at`): `rf`, else its own.
@@ -639,7 +645,7 @@ fn far_block(r: *const u8, rf: *const u8) -> *const u8 {
 impl<'a> St<'a> {
     /// Stage `s` over the left rows `l` and the relation `r`, whose chain's far base lies in `rf` (none: its own).
     fn new(s: &'a Stage, l: *const i64, r: *const i64, rf: *const u8) -> Self {
-        St { s, l, r, far: far_block(r as *const u8, rf), last: core::cell::Cell::new((NONE, None)), found: core::cell::RefCell::new(Found::new()) }
+        St { s, l, r, far: far_block(r as *const u8, rf), last: core::cell::Cell::new((NONE, None)), found: core::cell::RefCell::new(Found::new()), known: core::cell::Cell::new(NONE) }
     }
 }
 
@@ -664,11 +670,37 @@ impl St<'_> {
         row.get(col, &mut f)
     }
 
+    /// Column `col` of `node` row `q` (a `has` walk's candidate, `vrow`), the row found once (`last`, as `rget`'s).
+    unsafe fn node_get(&self, q: u32, col: u32) -> i64 {
+        let mut f = self.found.borrow_mut();
+        let row = match self.last.get() {
+            (p, Some(row)) if p == q => row,
+            _ => {
+                let row = vrow(1, self.s.v_dir, q, &f);
+                self.last.set((q, Some(row)));
+                row
+            }
+        };
+        row.get(col, &mut f)
+    }
+
     unsafe fn slot(&self, k: u32, t: u32) -> i64 {
         col(self.l, k, self.s.cap_in, t)
     }
 
+    /// Program column `k`'s value: a candidate's column, a slot, a fused call's (`CALL`, 2: arithmetic entry
+    /// `col_idx`, 0 where it has none), or whether it has one (`CALLED`, 3: 1 or 0, `rowcode::Word::Has`).
     unsafe fn colval(&self, k: u32, t: u32, r: u32) -> i64 {
+        let s = self.s;
+        match s.col_kind[k as usize] {
+            2 => self.arith(s.col_idx[k as usize], t, r).unwrap_or(0),
+            3 => i64::from(self.arith(s.col_idx[k as usize], t, r).is_some()),
+            _ => self.colval0(k, t, r),
+        }
+    }
+
+    /// A column a call reads (`arith`): a candidate's or a slot, never another call's (`device_call`).
+    unsafe fn colval0(&self, k: u32, t: u32, r: u32) -> i64 {
         let (s, k) = (self.s, k as usize);
         let v = if s.col_kind[k] == 0 { self.rget(r, s.col_idx[k]) } else { self.slot(s.col_idx[k], t) };
         if s.col_doc[k] != 0 { v >> 32 } else { v }
@@ -683,8 +715,8 @@ impl St<'_> {
     /// Arithmetic bind `j`'s value, as the CPU's checked arithmetic gives it: none on an overflow or a zero divisor.
     unsafe fn arith(&self, j: u32, t: u32, r: u32) -> Option<i64> {
         let a = &self.s.arith[j as usize];
-        let x = if a[3] & 1 != 0 { self.parval(a[1], t) } else { self.colval(a[1], t, r) };
-        let y = if a[3] & 2 != 0 { self.parval(a[2], t) } else { self.colval(a[2], t, r) };
+        let x = if a[3] & 1 != 0 { self.parval(a[1], t) } else { self.colval0(a[1], t, r) };
+        let y = if a[3] & 2 != 0 { self.parval(a[2], t) } else { self.colval0(a[2], t, r) };
         match a[0] {
             0 => x.checked_add(y),
             1 => x.checked_sub(y),
@@ -757,24 +789,57 @@ impl St<'_> {
         self.s.r_dead == 0 || rel_dead(self.r as *const u8, self.s.r_dead, r) == 0
     }
 
-    /// Whether node row `q`'s kind atom is in the stage's set (ascending).
+    /// A walked axis's kind (`Stage::v_nset`'s top bits, `metal_join::HAS_AXIS`): `has` (0), `inside` (1), `nearest`
+    /// (2), every kind, containment (3).
+    fn has_axis(&self) -> u32 {
+        self.s.v_nset >> HAS_AXIS
+    }
+
+    /// The stage's set of kind atoms, ascending (`v_set`, its size the low bits of `v_nset`).
+    unsafe fn has_set(&self) -> &[i64] {
+        core::slice::from_raw_parts(self.s.v_set, (self.s.v_nset & ((1 << HAS_AXIS) - 1)) as usize)
+    }
+
+    /// Whether node row `q`'s kind atom is in the stage's set (ascending): every node where the set is every kind
+    /// (axis 3, containment).
     unsafe fn has_member(&self, q: u32) -> bool {
-        let s = self.s;
-        // Containment's set is every node (`v_nset` `NONE`, `DevRel::has`).
-        if s.v_nset == NONE {
+        if self.has_axis() == 3 {
             return true;
         }
-        // A `has` stage's rows are `node`'s (`rget`): a walk's candidate is the row it holds.
-        let k = {
-            let mut f = self.found.borrow_mut();
-            let row = match self.last.get() {
-                (p, Some(row)) if p == q => row,
-                _ => vrow(1, s.v_dir, q, &f),
-            };
-            row.get(2, &mut f)
-        };
-        let set = core::slice::from_raw_parts(s.v_set, s.v_nset as usize);
-        set.binary_search(&k).is_ok()
+        // A `has` stage's rows are `node`'s: a walk's candidate is the row it holds.
+        let k = self.node_get(q, 2);
+        self.has_set().binary_search(&k).is_ok()
+    }
+
+    /// Whether tape node `x` of document `d` (numbered) has a kind in the stage's set: `has_member` with the node in
+    /// hand, its kind read off the tape (`Doc::kind_of`), no row found and no select.
+    unsafe fn has_kind(&self, d: &rerail_reads::view_reads::Doc<'_>, x: u32) -> bool {
+        self.has_axis() == 3 || self.has_set().binary_search(&i64::from(d.kind_of(x))).is_ok()
+    }
+
+    /// Whether a walk's candidate `r` is a row of the axis: of a climb (`v_has` 1), `inside`'s where it is in the set
+    /// (the others' candidates are theirs by the probe: `has`'s node is in it, `nearest`'s one); of a subtree (2),
+    /// `has`'s where it is in the set (the others' ancestor is in it, by the probe).
+    unsafe fn has_admits(&self, r: u32) -> bool {
+        match (self.s.v_has, self.has_axis()) {
+            (1, 1) | (2, 0) => self.has_member(r),
+            _ => true,
+        }
+    }
+
+    /// Directory row `q`'s document in view `k` (`ViewDir::doc_of_row`), from the document found last.
+    unsafe fn doc_of_row(&self, k: u32, q: u32) -> u32 {
+        let d = self.s.v_dir;
+        let fd = self.found.borrow();
+        ViewDir::doc_of_row(d, k, q, if fd.d == d { fd.lo } else { NONE })
+    }
+
+    /// Row `r` (view `k`'s row `i` of document `a`) kept as the stage's last, its document knowing numbered node `l`'s
+    /// tape node `x` (and the `field` row it is the node of, `field_row`): its columns' reads select none.
+    unsafe fn seat(&self, r: u32, a: u32, k: u32, i: u32, l: u32, x: u32, field_row: u32) {
+        let d = self.s.v_dir;
+        self.found.borrow_mut().doc(d, a).know(l, x, field_row);
+        self.last.set((r, Some(Row::View(d, a, k, i))));
     }
 
     /// Whether row `r` has the binding's keys and passes the relation's column tests.
@@ -782,7 +847,9 @@ impl St<'_> {
     unsafe fn matches(&self, r: u32, kv: &[i64; 8], key: bool) -> bool {
         let s = self.s;
         if s.v_has != 0 {
-            return s.ntests == 0 && (s.v_has == 1 || self.has_member(r));
+            // Probed by both columns: the node's climb, the ancestor the bound one (`has_other`).
+            let other = self.has_other();
+            return s.ntests == 0 && self.has_admits(r) && other.is_none_or(|i| self.rget(r, 1) == kv[i]);
         }
         if !self.row_live(r) {
             return false;
@@ -801,16 +868,44 @@ impl St<'_> {
         lo.is_none_or(|(a, eq)| if eq { x >= a } else { x > a }) && hi.is_none_or(|(b, eq)| if eq { x <= b } else { x < b })
     }
 
-    /// Whether a walk's candidates hold the binding's only key by their making: a parent's children (walk 2, a
-    /// `v_parent` probe's), whose parent column (`child`'s 0) is the parent's id, checked once by the probe.
-    fn parent_known(&self, how: u32) -> bool {
-        let s = self.s;
-        s.nkeys == 1 && ((how == 2 && s.key_rcol[0] == 0) || (how == 5 && s.key_rcol[0] == 1))
+    /// A `has` stage's key that its walk starts from: the node's (relation column 0) for a climb (`v_has` 1), the
+    /// ancestor's (1) for a subtree.
+    fn has_key(&self) -> usize {
+        let want = if self.s.v_has == 1 { 0 } else { 1 };
+        (0..self.s.nkeys.min(8) as usize).find(|&i| self.s.key_rcol[i] == want).unwrap_or(0)
     }
 
-    /// Whether row `r`'s keys are `kv`.
+    /// A `has` stage's other key, checked on each candidate (probed by both columns), if it has one.
+    fn has_other(&self) -> Option<usize> {
+        let k = self.has_key();
+        (0..self.s.nkeys.min(8) as usize).find(|&i| i != k)
+    }
+
+    /// Whether a walk's candidates hold the binding's only key by their making: a parent's children (walks 2 and 6, a
+    /// `v_parent` probe's), whose parent column (`child`'s 0) is the parent's id, checked once by the probe; a unit's
+    /// nodes (walk 8, `by_unit`), whose unit column (`def_unit`'s 1) is the unit's id, checked once by the probe.
+    fn parent_known(&self, how: u32) -> bool {
+        let s = self.s;
+        s.nkeys == 1 && (((how == 2 || how == 6) && s.key_rcol[0] == 0) || (how == 8 && s.key_rcol[0] == 1))
+    }
+
+    /// Whether row `r`'s keys are `kv`: the column the walk holds by its making (`known`) not read again.
     unsafe fn keys_are(&self, r: u32, kv: &[i64; 8]) -> bool {
-        (0..self.s.nkeys.min(8) as usize).all(|i| self.rget(r, self.s.key_rcol[i]) == kv[i])
+        let known = self.known.get();
+        (0..self.s.nkeys.min(8) as usize).all(|i| self.s.key_rcol[i] == known || self.rget(r, self.s.key_rcol[i]) == kv[i])
+    }
+
+    /// The key column walk `how`'s candidates hold by their making (`known`): the parent's (column 0) for a parent's
+    /// children (walks 2 and 6, its parent's id checked by the probe), the unit's (1) for a unit's nodes (walk 8), the
+    /// id's for a node's own row (`by_own`).
+    fn known_col(&self, how: u32) -> u32 {
+        let s = self.s;
+        match (how, s.v_parent) {
+            (2 | 6, 1) => 0,
+            (8, 4) => 1,
+            (0, 2) if s.v_has == 0 => own_col(s.r_view.wrapping_sub(1)),
+            _ => NONE,
+        }
     }
 
     /// A parent's children (`by_parent`) or a node's walk of `has` (`by_has`): its document, its numbered node.
@@ -831,28 +926,53 @@ impl St<'_> {
 
     /// The `node` or `child` view probed by its id (`Stage::v_parent` 2, `Batch::by_own`): the id's document and
     /// numbered node, its id checked (as a parent's is, `by_parent`), and its one row there, kept with its node as the
-    /// stage's last (`rget`), so its other keys and columns read it with no search; as the host's probe by a node's
-    /// own id (`Batch::node_hint`). None where no node has the id (a `child` row: the root has none).
+    /// stage's last (`seat`), so its other keys and columns read it with no search; as the host's probe by a node's
+    /// own id (`Batch::node_hint`). None where no node has the id (a `child` row: the root has none). A `field` row
+    /// by its child (column 2): the child's one field row.
+    ///
+    /// A `Loc` view's (`line`, `end_line`, `col`, `docof`: views 5 to 8, the id column 0): the id's position
+    /// (`loc_number`), within the document's rows, its id read back.
     unsafe fn by_own(&self, kv: &[i64; 8]) -> Walk {
         let s = self.s;
         let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
         let k = s.r_view - 1;
+        let loc = (5..=8).contains(&k);
         let Some(i) = (0..s.nkeys.min(8) as usize).find(|&i| s.key_rcol[i] == own_col(k)) else { return none };
+        if loc {
+            return self.by_own_loc(k, kv[i]);
+        }
         let Some((e, l)) = self.doc_node(kv[i]) else { return none };
         let d = s.v_dir;
         let a = e.offset_from(view_rows(d)) as u32;
-        if self.found.borrow_mut().doc(d, a).node_id(l) != kv[i] || (k == 1 && l == 0) {
+        let (id, x, f) = {
+            let mut fd = self.found.borrow_mut();
+            let dd = fd.doc(d, a);
+            (dd.node_id(l), dd.tape_node(l), if k == 2 { dd.field_row(l) } else { NONE })
+        };
+        if id != kv[i] {
+            return none;
+        }
+        // A `field` row by its child: the child's one field row, where it is under a field (`view_field_row`).
+        if k == 2 {
+            if f == NONE {
+                return none;
+            }
+            let r = (*e).rows[2].wrapping_add(f);
+            self.seat(r, a, 2, f, l, x, f);
+            return Walk { lo: r, hi: r.wrapping_add(1), how: 0, tag: 0 };
+        }
+        if k == 1 && l == 0 {
             return none;
         }
         // A `child` row's node is its number past the root's; a `node` or `def_unit` row's, its number.
         let local = if k == 1 { l - 1 } else { l };
         let r = (*e).rows[k as usize].wrapping_add(local);
-        self.last.set((r, Some(Row::View(d, a, k, local))));
+        self.seat(r, a, k, local, l, x, NONE);
         Walk { lo: r, hi: r.wrapping_add(1), how: 0, tag: 0 }
     }
 
-    /// `def_unit` probed by its unit (`Stage::v_parent` 3, `Batch::by_unit`): the unit's nodes, walked on the tape
-    /// (`each`'s walk 5 from the unit's own row, `units::each_of_unit`), as the host's probe by a unit; their key is
+    /// `def_unit` probed by its unit (`Stage::v_parent` 4, `Batch::by_unit`): the unit's nodes, walked on the tape
+    /// (`each`'s walk 8 from the unit's own row, `units::each_of_unit`), as the host's probe by a unit; their key is
     /// theirs by the walk (`parent_known`). Unit -1, the roots' (a document's root has none): every row, each one's
     /// unit read (`matches`).
     unsafe fn by_unit(&self, kv: &[i64; 8]) -> Walk {
@@ -868,10 +988,10 @@ impl St<'_> {
             return none;
         }
         let r = (*e).rows[UNIT_VIEW as usize].wrapping_add(l);
-        Walk { lo: r, hi: r.wrapping_add(1), how: 5, tag: 0 }
+        Walk { lo: r, hi: r.wrapping_add(1), how: 8, tag: 0 }
     }
 
-    /// A unit's walk (`how` 5, `by_unit`) from `def_unit` row `q`, the unit's own: each node of the unit in preorder
+    /// A unit's walk (`how` 8, `by_unit`) from `def_unit` row `q`, the unit's own: each node of the unit in preorder
     /// (`units::each_of_unit_while`, on a document's reads of its own: a candidate's columns are read through `Found`),
     /// its row given to `f` until it returns false, each kept as the stage's last (`row`).
     unsafe fn walk_unit(&self, q: u32, mut f: impl FnMut(u32) -> bool) {
@@ -890,31 +1010,35 @@ impl St<'_> {
         });
     }
 
-    /// A `has` axis or containment probed by both its columns (`Stage::v_has` 3, `Batch::by_has`): node `n`'s one row
-    /// where it lies strictly inside ancestor `a`'s subtree, its document's preorder interval of `a`'s numbered
-    /// descendants, else none; as the host's `Within::below`. `n`'s membership is `matches`'.
-    unsafe fn has_pair(&self, kv: &[i64; 8]) -> Walk {
-        let s = self.s;
+    /// `by_own` of `Loc` view `k` by id `key`: its document, its position there, its one row.
+    unsafe fn by_own_loc(&self, k: u32, key: i64) -> Walk {
         let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
-        // Its two keys, its ancestor's first (`bind_right`), as the kernels read them.
-        let (n, a) = (kv[1], kv[0]);
-        // Both in one document: the ancestor's found by its key (`doc_node`), `n` of the same key.
-        let Some((e, la)) = self.doc_node(a) else { return none };
-        if n < 0 || n >> 32 != a >> 32 {
+        let d = self.s.v_dir;
+        if key < 0 || (*d).ndocs == 0 {
             return none;
         }
-        let d = doc(s.v_dir, e);
-        let ln = d.number(n as u32);
-        if ln == NONE || ln <= la || ln >= d.end(la) {
+        let mut fd = self.found.borrow_mut();
+        let a = ViewDir::doc_of_key(d, ((key as u64) >> 32) as u32, if fd.d == d { fd.lo } else { NONE });
+        if a == NONE {
             return none;
         }
-        let r = (*e).rows[0].wrapping_add(ln);
+        let e = view_rows(d).add(a as usize);
+        let dd = fd.doc(d, a);
+        let p = dd.loc_number(key as u32);
+        let past = if a + 1 < (*d).ndocs { (*e.add(1)).rows[k as usize] } else { (*d).ends[k as usize] };
+        if p == NONE || p >= past.wrapping_sub((*e).rows[k as usize]) || reads::col(dd, &mut rerail_reads::units::UnitWalk::new(), k, p, 0) as i64 != key {
+            return none;
+        }
+        let r = (*e).rows[k as usize].wrapping_add(p);
+        drop(fd);
+        self.last.set((r, Some(Row::View(d, a, k, p))));
         Walk { lo: r, hi: r.wrapping_add(1), how: 0, tag: 0 }
     }
 
     /// The candidates of keys `kv`: [lo, hi) and how they are walked (0 rows, 1 an index's entries, 2 a parent's
-    /// children by their next siblings, 3 a node's numbered ancestors, 4 a node's subtree, rows [lo, hi) of one
-    /// document walked on its tape, 5 a unit's nodes from its own `def_unit` row `lo`).
+    /// children by their next siblings, 3 a node's numbered ancestors, 4 `nearest`'s subtree less what lies below a
+    /// nearer member, 5 a kind's candidates (`by_kind`), 6 a parent's field rows, 7 a subtree's rows in order, 8 a unit's nodes from its own
+    /// `def_unit` row `lo`).
     unsafe fn probe(&self, kv: &[i64; 8]) -> Walk {
         let s = self.s;
         if s.nkeys == 0 {
@@ -922,40 +1046,108 @@ impl St<'_> {
         }
         let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
         let d = s.v_dir;
-        if s.v_has == 3 {
-            return self.has_pair(kv);
-        }
         if s.v_has != 0 {
-            let Some((e, l)) = self.doc_node(kv[0]) else { return none };
+            let Some((e, l)) = self.doc_node(kv[self.has_key()]) else { return none };
             let first = (*e).rows[0];
+            let a = e.offset_from(view_rows(d)) as u32;
+            let axis = self.has_axis();
             if s.v_has == 1 {
-                if !self.has_member(first.wrapping_add(l)) {
+                // `has`: the node in the set, every ancestor; `nearest`: the first ancestor in the set, alone. Climbed
+                // on the tape with the node in hand (as `walk_tape`): each ancestor's kind read off the tape, a rank
+                // only at the answer, one select in all.
+                let other = if axis != 2 { self.has_other() } else { None };
+                let ob = match other {
+                    Some(o) => match self.doc_node(kv[o]) {
+                        Some((eb, lb)) if eb == e => Some(lb),
+                        _ => return none,
+                    },
+                    None => None,
+                };
+                let mut fd = self.found.borrow_mut();
+                let dd = fd.doc(d, a);
+                let mut x = dd.tape_node(l);
+                if axis == 0 && !self.has_kind(dd, x) {
                     return none;
                 }
-                let u = doc(d, e).up(l);
-                return if u == NONE { none } else { Walk { lo: first.wrapping_add(u), hi: NONE, how: 3, tag: 0 } };
+                // The ancestor bound too (`has_other`), every ancestor admitted (not `nearest`'s first in the set):
+                // whether it contains the node is one comparison on the tape, not a climb (`within(n, b)`, both
+                // bound). Its one row, which `matches` checks as a climb's (its set, its id).
+                if let Some(lb) = ob {
+                    let xb = dd.tape_node(lb);
+                    if !(xb < x && x < dd.tape.end_of(xb)) {
+                        return none;
+                    }
+                    let r = first.wrapping_add(lb);
+                    drop(fd);
+                    self.seat(r, a, 0, lb, lb, xb, NONE);
+                    return Walk { lo: r, hi: r.wrapping_add(1), how: 0, tag: 0 };
+                }
+                let up = |mut p: u32| {
+                    p = dd.tape.parent(p);
+                    while p != NO_ROW && !dd.is(0, p) {
+                        p = dd.tape.parent(p);
+                    }
+                    p
+                };
+                x = up(x);
+                if axis == 2 {
+                    while x != NO_ROW && !self.has_kind(dd, x) {
+                        x = up(x);
+                    }
+                }
+                if x == NO_ROW {
+                    return none;
+                }
+                let u = dd.rank(x);
+                let r = first.wrapping_add(u);
+                drop(fd);
+                // The climb's first ancestor kept with its node: the walk of the ancestors starts from it, no select.
+                self.seat(r, a, 0, u, u, x, NONE);
+                if axis == 2 {
+                    return Walk { lo: r, hi: r.wrapping_add(1), how: 0, tag: 0 };
+                }
+                return Walk { lo: r, hi: NONE, how: 3, tag: 0 };
             }
-            return Walk { lo: first.wrapping_add(l).wrapping_add(1), hi: first.wrapping_add(doc(d, e).end(l)), how: 4, tag: 0 };
+            // `inside` and `nearest`: the ancestor in the set; `nearest`'s subtree less what lies below a nearer member.
+            if matches!(axis, 1 | 2) && !self.has_member(first.wrapping_add(l)) {
+                return none;
+            }
+            let how = if axis == 2 { 4 } else { 7 };
+            let end = self.found.borrow_mut().doc(d, a).end(l);
+            return Walk { lo: first.wrapping_add(l).wrapping_add(1), hi: first.wrapping_add(end), how, tag: 0 };
         }
         if s.v_parent == 2 {
             return self.by_own(kv);
         }
         if s.v_parent == 3 {
+            return self.by_kind(kv);
+        }
+        if s.v_parent == 4 {
             return self.by_unit(kv);
         }
         if s.v_parent != 0 {
+            // `child` by its parent: its numbered tape children (walk 2); `field` by its parent: its fielded tape
+            // children's rows (`view_field_first`, walk 6). The root's, its document's rows, each checked, where a
+            // numbered node's parent is left out (`ViewDoc::parented` 0). Else a field row's parent column is its tape
+            // parent's id, the root's only for the root's own fielded tape children, walked as any parent's: a
+            // module-level scope bound as the parent scanned its document's every field row for each binding
+            // (`rf_param_site`, 0.18 -> 5.6 G cycles at f4185cb081).
+            let k = if s.r_view == 3 { 2 } else { 1 };
             let Some((e, l)) = self.doc_node(kv[0]) else { return none };
-            let first = (*e).rows[1];
-            if l == 0 && doc(d, e).entry.parented == 0 {
-                let hi = view_rows_end(d, e, 1, s.nr);
+            let first = (*e).rows[k];
+            let a = e.offset_from(view_rows(d)) as u32;
+            let mut fd = self.found.borrow_mut();
+            let dd = fd.doc(d, a);
+            if l == 0 && dd.entry.parented == 0 {
+                let hi = view_rows_end(d, e, k, s.nr);
                 return Walk { lo: first, hi, how: 0, tag: 0 };
             }
             // Its children's parent column is its id (`parent_known`): the key is checked here once, not at each child.
-            if doc(d, e).node_id(l) != kv[0] {
+            if dd.node_id(l) != kv[0] {
                 return none;
             }
-            let c = doc(d, e).child_first(l);
-            return if c == NONE { none } else { Walk { lo: first.wrapping_add(c), hi: NONE, how: 2, tag: 0 } };
+            let (c, how) = if k == 2 { (dd.field_first(l), 6) } else { (dd.child_first(l), 2) };
+            return if c == NONE { none } else { Walk { lo: first.wrapping_add(c), hi: NONE, how, tag: 0 } };
         }
         let h = key_hash(&kv[..s.nkeys.min(8) as usize]);
         let g = rel_group(self.r as *const u8, s.r_at, s.r_index, h);
@@ -983,7 +1175,40 @@ impl St<'_> {
 
     /// Candidate `q`'s row.
     unsafe fn cand_row(&self, how: u32, q: u32) -> u32 {
-        if how == 1 { rel_group_row(self.r as *const u8, self.s.r_at, self.s.r_index, q) } else { q }
+        match how {
+            1 => rel_group_row(self.r as *const u8, self.s.r_at, self.s.r_index, q),
+            5 => self.kind_row(q),
+            _ => q,
+        }
+    }
+
+    /// The `node` view's rows by kind (`Stage::v_parent` 3, `Batch::by_kind`, `KindTable`), at `v_set`, its offsets
+    /// in the directory's block (decision 0706 step 0).
+    #[inline]
+    unsafe fn kind_table(&self) -> (*const u8, &KindTable) {
+        (view_block(self.s.v_dir), &*(self.s.v_set as *const KindTable))
+    }
+
+    /// Kind `kv`'s candidates (the key of column 2): `vstart[k]..vstart[k + 1]`, walk 5; none for a kind the
+    /// directory has no node of.
+    unsafe fn by_kind(&self, kv: &[i64; 8]) -> Walk {
+        let s = self.s;
+        let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
+        let Some(i) = (0..s.nkeys.min(8) as usize).find(|&i| s.key_rcol[i] == 2) else { return none };
+        let (c, t) = self.kind_table();
+        let kinds = core::slice::from_raw_parts(c.add(t.kinds as usize) as *const i64, t.nkinds as usize);
+        let Ok(a) = kinds.binary_search(&kv[i]) else { return none };
+        let vstart = c.add(t.vstart as usize) as *const u32;
+        Walk { lo: *vstart.add(a), hi: *vstart.add(a + 1), how: 5, tag: 0 }
+    }
+
+    /// Candidate `q` of a walk by kind: its node's row, its segment's entry `q - v` (its batch's `node` row).
+    unsafe fn kind_row(&self, q: u32) -> u32 {
+        let (c, t) = self.kind_table();
+        let segs = core::slice::from_raw_parts(c.add(t.segs as usize) as *const KindSeg, t.nsegs as usize);
+        let g = &segs[segs.partition_point(|g| g.v <= q).saturating_sub(1)];
+        let at = (c.add(g.at as usize) as *const u32).add((q - g.v) as usize);
+        (*view_rows(self.s.v_dir).add(g.doc_base as usize)).rows[0] + *at
     }
 
     /// A walk of the tape (`how` 2: a parent's children from `child` row `q`; 3: a node's numbered ancestors from
@@ -1037,43 +1262,98 @@ impl St<'_> {
         }
     }
 
-    /// A subtree's walk (`how` 4, a `has` axis's or containment's by its ancestor, `probe`): `node` rows [lo, hi) of
-    /// one document, each candidate's row given to `f` until it returns false: its document found once (`Found`), and
-    /// each row kept as the stage's last (`row`) in order, so its document's reads take each tape node as the walk's
-    /// next (`Doc::tape_node`) and each id's granule from the last one's (`Doc::low_of`), selecting none.
-    unsafe fn walk_subtree(&self, lo: u32, hi: u32, mut f: impl FnMut(u32) -> bool) {
+    /// A walk of a parent's field rows (`how` 6, `field` by its parent) from `field` row `q`: each next fielded tape
+    /// sibling's (`view_field_next`), each kept as the stage's last with its node, as `walk_tape`'s children.
+    unsafe fn walk_field(&self, q: u32, mut f: impl FnMut(u32) -> bool) {
         let d = self.s.v_dir;
-        let a = {
-            let fd = self.found.borrow();
-            ViewDir::doc_of_row(d, 0, lo, if fd.d == d { fd.lo } else { NONE })
+        let a = self.doc_of_row(2, q);
+        let first = (*view_rows(d).add(a as usize)).rows[2];
+        let mut i = q.wrapping_sub(first);
+        let (mut x, parent, end) = {
+            let mut fd = self.found.borrow_mut();
+            let dd = fd.doc(d, a);
+            let x = dd.select(2, i);
+            let parent = dd.tape.parent(x);
+            (x, parent, if parent != NO_ROW { dd.tape.end_of(parent) } else { 0 })
         };
+        loop {
+            let r = first.wrapping_add(i);
+            let l = self.found.borrow_mut().doc(d, a).rank(x);
+            self.seat(r, a, 2, i, l, x, i);
+            if !f(r) || parent == NO_ROW {
+                return;
+            }
+            let mut fd = self.found.borrow_mut();
+            let dd = fd.doc(d, a);
+            let mut c = dd.tape.next_in(x, end);
+            while c != NO_ROW && !dd.is(2, c) {
+                c = dd.tape.next_in(c, end);
+            }
+            if c == NO_ROW {
+                return;
+            }
+            x = c;
+            i = dd.rank_of(2, c);
+        }
+    }
+
+    /// A subtree's walk (`how` 7, `has` and `inside` by their ancestor; 4, `nearest`'s, past a member past its
+    /// subtree): `node` rows [lo, hi) of one document, each candidate's row given to `f` until it returns false: its
+    /// document found once (`Found`), and each row kept as the stage's last in order, so its document's reads take each
+    /// tape node as the walk's next (`Doc::tape_node`), selecting none.
+    unsafe fn walk_subtree(&self, how: u32, lo: u32, hi: u32, mut f: impl FnMut(u32) -> bool) {
+        let d = self.s.v_dir;
+        let a = self.doc_of_row(0, lo);
         let first = (*view_rows(d).add(a as usize)).rows[0];
-        for r in lo..hi {
+        let mut r = lo;
+        while r < hi {
             self.last.set((r, Some(Row::View(d, a, 0, r.wrapping_sub(first)))));
             if !f(r) {
                 return;
             }
+            // `nearest`'s subtree: past a member, past its subtree (its nodes' nearest is it or lower).
+            if how == 4 {
+                let mut fd = self.found.borrow_mut();
+                let dd = fd.doc(d, a);
+                let x = dd.tape_node(r.wrapping_sub(first));
+                if self.has_kind(dd, x) {
+                    r = first.wrapping_add(dd.rank(dd.tape.end_of(x)));
+                    continue;
+                }
+            }
+            r = r.wrapping_add(1);
         }
     }
 
     /// The candidates of keys `kv`, in their walk's order: each one's row, place, and whether its keys are known to
     /// be `kv`. An index group's (decision 0671): only the places whose mark's tag is the key's, each one's key known
     /// by the walk's previous place of the tag where its mark says `MARK_SAME` (that place is the walk's last of the
-    /// tag: it walks its places in order), else compared.
-    unsafe fn each(&self, w: Walk, kv: &[i64; 8], mut f: impl FnMut(u32, u32, bool) -> bool) {
+    /// tag: it walks its places in order), else compared. The key column the walk holds by its making is not read
+    /// again (`known_col`).
+    unsafe fn each(&self, w: Walk, kv: &[i64; 8], f: impl FnMut(u32, u32, bool) -> bool) {
+        self.known.set(self.known_col(w.how));
+        self.each_in(w, kv, f);
+        self.known.set(NONE);
+    }
+
+    unsafe fn each_in(&self, w: Walk, kv: &[i64; 8], mut f: impl FnMut(u32, u32, bool) -> bool) {
         let mut q = w.lo;
         let known = self.parent_known(w.how);
+        if w.how == 6 && q != NONE {
+            self.walk_field(q, |r| f(r, r, known));
+            return;
+        }
         if (w.how == 2 || w.how == 3) && q != NONE {
             self.walk_tape(w.how, q, |r| f(r, r, known));
             return;
         }
-        if w.how == 4 {
+        if w.how == 4 || w.how == 7 {
             if q < w.hi {
-                self.walk_subtree(q, w.hi, |r| f(r, r, known));
+                self.walk_subtree(w.how, q, w.hi, |r| f(r, r, known));
             }
             return;
         }
-        if w.how == 5 {
+        if w.how == 8 {
             self.walk_unit(q, |r| f(r, r, known));
             return;
         }
@@ -1207,6 +1487,9 @@ struct Walk {
     /// An index group's (`how` 1): its key's tag (decision 0671), which its places' marks are read against.
     tag: u32,
 }
+
+/// Where a `has` stage's set size (`v_nset`) holds its axis (`metal_join::HAS_AXIS`): its top two bits.
+const HAS_AXIS: u32 = 30;
 
 /// A mark's `MARK_SAME` (decision 0671, `rerail_blocks::relation::MARK_SAME`).
 const MARK_SAME: u32 = 1;
@@ -2107,6 +2390,11 @@ unsafe fn stage_count_one(st: &St, j: &Job, b: &Bufs, t: u32, acc: &mut [u32; 17
     }
     let mut kv = [0i64; 8];
     let w = st.candidates(t, j.f, &mut kv);
+    let prof = crate::stage_prof::tallies_on();
+    if prof {
+        crate::stage_prof::tally(0, 1);
+        crate::stage_prof::tally(1 + w.how.min(6) as usize, 1);
+    }
     if s.mode == 4 {
         let got = st.aggregate(t, w, &kv);
         if got == Err(2) && s.counter != NONE {
@@ -2127,10 +2415,13 @@ unsafe fn stage_count_one(st: &St, j: &Job, b: &Bufs, t: u32, acc: &mut [u32; 17
     let as_rows = s.mode == 0 && (s.v_has != 0 || s.v_parent != 0);
     let (mut first, mut over) = (NONE, false);
     let mut finds = 0u32;
+    let (mut walked, mut matched) = (0u64, 0u64);
     st.each(w, &kv, |r, q, key| {
+        walked += 1;
         if if s.mode == 3 { !st.row_live(r) } else { !st.matches(r, &kv, key) } {
             return true;
         }
+        matched += 1;
         if exists {
             found = true;
             return false;
@@ -2160,6 +2451,11 @@ unsafe fn stage_count_one(st: &St, j: &Job, b: &Bufs, t: u32, acc: &mut [u32; 17
         }
         true
     });
+    if prof {
+        crate::stage_prof::tally(8, walked);
+        crate::stage_prof::tally(9, matched);
+        crate::stage_prof::tally(10, u64::from(c));
+    }
     if exists {
         c = (found != (s.mode == 2)) as u32;
     } else if s.mode == 0 {
@@ -2237,16 +2533,27 @@ unsafe fn stage_scatter_one(st: &St, j: &Job, b: &Bufs, t: u32) {
                 a += 1;
             }
         }
+        // A binding its count found no row for writes none: not walked again (on all, most of the bindings walked
+        // twice, `rf_crossing`'s 740 k of 806 k).
+        _ if !kept => {}
         _ => {
             let mut kv = [0i64; 8];
             let w = st.candidates(t, j.f, &mut kv);
+            let prof = crate::stage_prof::tallies_on();
+            if prof {
+                crate::stage_prof::tally(13, 1);
+                crate::stage_prof::tally(1 + w.how.min(6) as usize, 1);
+            }
+            let (mut walked, mut matched) = (0u64, 0u64);
             st.each(w, &kv, |r, _, key| {
                 if a >= s.cap_out {
                     return false;
                 }
+                walked += 1;
                 if if s.mode == 3 { !st.row_live(r) } else { !st.matches(r, &kv, key) } {
                     return true;
                 }
+                matched += 1;
                 if !st.defined(t, r) || (s.last != NONE && !st.out_bit(st.eval(t, r), s.last)) {
                     return true;
                 }
@@ -2254,6 +2561,10 @@ unsafe fn stage_scatter_one(st: &St, j: &Job, b: &Bufs, t: u32) {
                 a += 1;
                 true
             });
+            if prof {
+                crate::stage_prof::tally(8, walked);
+                crate::stage_prof::tally(9, matched);
+            }
         }
     }
 }
@@ -2295,16 +2606,30 @@ unsafe fn witness_count_one(st: &St, j: &Job, b: &Bufs, t: u32) {
     let w = st.candidates(t, j.f, &mut kv);
     let nb = s.agg[0].min(3) as usize;
     let mut found = 0;
+    let (mut walked, mut matched, mut probes) = (0u64, 0u64, 0u64);
     st.each(w, &kv, |r, _, key| {
+        walked += 1;
         if !st.matches(r, &kv, key) {
             return true;
         }
-        let all = (0..nb).all(|k| witness_probe(&*j.bs.add(k), st.l, t, s.cap_in, st, r, j.w[k], j.wf[k]));
+        matched += 1;
+        let all = (0..nb).all(|k| {
+            probes += 1;
+            witness_probe(&*j.bs.add(k), st.l, t, s.cap_in, st, r, j.w[k], j.wf[k])
+        });
         if all {
             found = 1;
         }
         !all
     });
+    if crate::stage_prof::tallies_on() {
+        crate::stage_prof::tally(0, 1);
+        crate::stage_prof::tally(1 + w.how.min(6) as usize, 1);
+        crate::stage_prof::tally(8, walked);
+        crate::stage_prof::tally(9, matched);
+        crate::stage_prof::tally(10, found as u64);
+        crate::stage_prof::tally(15, probes);
+    }
     *b.c.add(t as usize) = found;
 }
 
@@ -2345,25 +2670,38 @@ struct ScanCands {
     lo: u32,
     n: u32,
     tag: u32,
-    grouped: bool,
+    /// The walk's (`Walk::how`): 1 an index group's places, 5 a kind's candidates (`kind_row`), else rows.
+    how: u32,
 }
 
 impl St<'_> {
-    /// The scan's keys and its range's ends (`key_vals`, `in_range`; slot 0's or constants) and its candidates
-    /// (`ScanCands`).
-    unsafe fn scan_cands(&self, j: &Job) -> ([i64; 8], ScanCands) {
+    /// The scan's keys and its range's ends (`key_vals`, `in_range`): slot 0's or constants.
+    unsafe fn scan_keys(&self) -> [i64; 8] {
         let s = self.s;
         let mut kv = [0i64; 8];
         for (i, k) in kv.iter_mut().enumerate().take(key_vals(s).min(8) as usize) {
             *k = if s.key_kind[i] == 1 { col(self.l, s.key_slot[i], s.cap_in, 0) } else { s.key_const[i] };
         }
+        kv
+    }
+
+    /// The scan's keys and its candidates as its prep found them (`scan_prep`): four words at `v` (`lo, n, tag, how`).
+    unsafe fn scan_cands(&self, v: *const i64) -> ([i64; 8], ScanCands) {
+        let w = v.cast::<u32>();
+        (self.scan_keys(), ScanCands { lo: *w, n: *w.add(1), tag: *w.add(2), how: *w.add(3) })
+    }
+
+    /// The scan's candidates (`ScanCands`), found by its probe: its prep's (`PK_SCAN_PREP`), once.
+    unsafe fn scan_probe(&self, j: &Job) -> ScanCands {
+        let s = self.s;
+        let kv = self.scan_keys();
         let rows = if *j.totals.add(s.in_slot as usize) == 0 { 0 } else { self.rows() };
-        if s.nkeys == 0 || s.v_parent == 1 || s.v_parent == 3 || s.v_has != 0 || rows == 0 {
-            return (kv, ScanCands { lo: s.r_from, n: rows, tag: 0, grouped: false });
+        if s.nkeys == 0 || s.v_parent == 1 || s.v_parent == 4 || s.v_has != 0 || rows == 0 {
+            return ScanCands { lo: s.r_from, n: rows, tag: 0, how: 0 };
         }
-        // Its keys' index group, or a node's own row (`by_own`).
+        // Its keys' index group, a node's own row (`by_own`), or a kind's candidates (`by_kind`).
         let w = self.probe(&kv);
-        (kv, ScanCands { lo: w.lo, n: w.hi.wrapping_sub(w.lo).min(rows), tag: w.tag, grouped: w.how == 1 })
+        ScanCands { lo: w.lo, n: w.hi.wrapping_sub(w.lo).min(rows), tag: w.tag, how: w.how }
     }
 
     /// Thread `r`'s candidate of `c`: its row; `None` past them, or at a place of another key's tag (as a probe's walk
@@ -2373,7 +2711,10 @@ impl St<'_> {
         if r >= c.n {
             return None;
         }
-        if !c.grouped {
+        if c.how == 5 {
+            return Some(self.kind_row(c.lo.wrapping_add(r)));
+        }
+        if c.how != 1 {
             return Some(c.lo.wrapping_add(r));
         }
         let s = self.s;
@@ -2383,6 +2724,61 @@ impl St<'_> {
             return None;
         }
         Some(rel_group_row(self.r as *const u8, s.r_at, s.r_index, q))
+    }
+}
+
+/// A scan every candidate of which is a row out: a relation's rows in order (walk 0), no keys, no column tests, no
+/// dead rows, no eval's bit, no counter. Its counts are ones, found by no pass over its rows, and its scatter writes
+/// a column at a time (`scan_scatter_all`). On all, 98.5% of the scans' candidates were rows out.
+fn scan_keeps_all(s: &Stage, c: &ScanCands) -> bool {
+    c.how == 0 && s.nkeys == 0 && s.ntests == 0 && s.r_dead == 0 && s.last == NONE && s.counter == NONE && s.v_has == 0 && s.r_view == 0
+}
+
+/// `scan_scatter_range`'s run of `len` rows from candidate `r` out at `a`, for a scan that keeps every candidate
+/// (`scan_keeps_all`): each slot a fill, each bound column read eight rows at a time where the relation lies.
+unsafe fn scan_scatter_all(st: &St, c: &ScanCands, o: *mut i64, r: u32, a: u32, len: u32) {
+    const N: usize = 8;
+    let s = st.s;
+    let id0 = c.lo.wrapping_add(r);
+    for k in 0..s.nslots {
+        fill_i64(colp_mut(o, k, s.cap_out, a), len, st.slot(k, 0));
+    }
+    for bi in 0..s.nbinds.min(16) as usize {
+        let i = s.bind_idx[bi];
+        let dst = colp_mut(o, s.bind_slot[bi], s.cap_out, a);
+        // The relation's column it reads, and whether its value is a document's (its high half); else a constant.
+        let (from, shift) = match s.bind_kind[bi] {
+            0 if s.col_kind[i as usize] == 0 => (s.col_idx[i as usize], s.col_doc[i as usize] != 0),
+            0 => {
+                fill_i64(dst, len, st.colval(i, 0, id0));
+                continue;
+            }
+            1 => {
+                fill_i64(dst, len, st.parval(i, 0));
+                continue;
+            }
+            2 => (i, false),
+            _ => {
+                for q in 0..len {
+                    *dst.add(q as usize) = st.arith(i, 0, id0 + q).unwrap_or(0);
+                }
+                continue;
+            }
+        };
+        let mut q = 0u32;
+        while q + N as u32 <= len {
+            let rows = ln::R::<N>::splat(id0 + q) + ln::R::<N>::from_array(core::array::from_fn(|x| x as u32));
+            let v = ln::rel_get::<N>(at_(st.r as *const u8, s.r_at), rows, from, st.far);
+            for x in 0..N {
+                let w = v[x] as i64;
+                *dst.add((q as usize) + x) = if shift { w >> 32 } else { w };
+            }
+            q += N as u32;
+        }
+        for q in q..len {
+            let w = st.rget(id0 + q, from);
+            *dst.add(q as usize) = if shift { w >> 32 } else { w };
+        }
     }
 }
 
@@ -2401,7 +2797,9 @@ unsafe fn scan_count_one(st: &St, b: &Bufs, kv: &[i64; 8], cands: &ScanCands, r:
         return;
     };
     let mut c = 0;
+    crate::stage_prof::tally(8, 1);
     if st.matches(id, kv, false) {
+        crate::stage_prof::tally(9, 1);
         let v = if s.nops > 0 { st.eval(0, id) } else { 0 };
         if s.counter != NONE {
             acc[0] += 1;
@@ -2970,6 +3368,7 @@ unsafe fn stage_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
     // The stage's counters, the range's added once.
     let mut acc = [0u32; 17];
     if stage_lanes::runs_at_lanes(s) {
+        crate::stage_prof::tally(14, u64::from(live.saturating_sub(t0)));
         stage_lanes::stage_count_lanes::<{ stage_lanes::LANES }>(st, j, b.c, b.v, t0.min(live), live, &mut acc);
     } else {
         for t in t0..live {
@@ -2999,10 +3398,20 @@ unsafe fn scan_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
     if t0 >= t1 {
         return;
     }
-    // Its counts are its rows' and one (`level_sizes`): none past them written.
+    // Its counts are its candidates' and one (its row word is `n`, its prep's), or its relation's rows' (a late
+    // prep's): none past its candidates.
+    let (kv, cands) = st.scan_cands(b.v);
+    if t0 == 0 {
+        crate::stage_prof::tally(0, 1);
+        crate::stage_prof::tally(1 + cands.how.min(6) as usize, 1);
+    }
     let len = st.rows();
-    let (kv, cands) = st.scan_cands(j);
     fill_u32(b.c, t0.max(cands.n), t1.min(len + 1), 0);
+    if scan_keeps_all(s, &cands) {
+        crate::stage_prof::tally(8, u64::from(t1.min(cands.n).saturating_sub(t0)));
+        fill_u32(b.c, t0, t1.min(cands.n), 1);
+        return;
+    }
     let mut acc = [0u32; 17];
     for r in t0..t1.min(cands.n) {
         scan_count_one(st, b, &kv, &cands, r, &mut acc);
@@ -3081,13 +3490,17 @@ unsafe fn scan_scatter_range(st: &St, j: &Job, b: &Bufs, r0: u32, r1: u32) {
     let s = st.s;
     let offsets = b.c;
     let o0 = *offsets;
-    let rows = st.rows();
+    // Its counts are its candidates' (`scan_prep`).
+    let (_, cands) = st.scan_cands(b.v);
     if r0 == 0 && r1 > 0 {
-        *j.totals.add(s.out_slot as usize) = (*offsets.add(rows as usize)).wrapping_sub(o0);
+        *j.totals.add(s.out_slot as usize) = (*offsets.add(cands.n as usize)).wrapping_sub(o0);
     }
-    // Past its candidates every count is none (`scan_count_range`): nothing kept there to walk.
-    let (_, cands) = st.scan_cands(j);
-    kept_runs(offsets, o0, r0, r1.min(rows).min(cands.n), |r, a, len| {
+    let all = scan_keeps_all(s, &cands);
+    kept_runs(offsets, o0, r0, r1.min(cands.n), |r, a, len| {
+        if all {
+            scan_scatter_all(st, &cands, b.o, r, a, below(a, len, s.cap_out));
+            return;
+        }
         for i in 0..below(a, len, s.cap_out) {
             let id = st.scan_cand(&cands, r + i).expect("a kept candidate is one of the scan's");
             st.write_row(0, id, b.o, a + i);
@@ -3807,6 +4220,7 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
             Rx(Txt),
             Digits { neg: bool, u: u64, ndig: u32, pad: u32 },
             Lit(Txt, Txt),
+            Join(u32, Txt, Txt),
             Range(u32),
         }
         let (make, len) = if op <= 1 {
@@ -3866,6 +4280,14 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                 continue;
             };
             (Make::Range(from), to - from)
+        } else if f == 22 {
+            // join_nonempty(x, y, z): y and z (keys 2, 4, each of its kind as str_between's) joined by the separator
+            // x; the other alone where one is empty.
+            let y = st.txt_of(r, d, a, 2, (s.agg[1] >> 4) & 15, &mut unheld);
+            let z = st.txt_of(r, d, a, 4, (s.agg[1] >> 8) & 15, &mut unheld);
+            let dot = if y.len() > 0 && z.len() > 0 { lx } else { 0 };
+            let len = y.len() + dot + z.len();
+            (Make::Join(dot, y, z), len)
         } else if f == 15 || f == 16 {
             // A node's text whole; `rr_node_text`'s only past `text`'s inline bound (`core_rr::TEXT_INLINE`, 256 bytes):
             // no row for a shorter one, as the host's `long_text` has none.
@@ -3928,6 +4350,12 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                 }
                 Make::Lit(y, z) => {
                     lit_replace_txt(&x, &y, &z, Some(o));
+                }
+                Make::Join(dot, y, z) => {
+                    let ly = y.len();
+                    y.write(0, ly, o, 0);
+                    x.write(0, dot, o.add(ly as usize), 0);
+                    z.write(0, z.len(), o.add((ly + dot) as usize), 0);
                 }
                 Make::Digits { neg, u, ndig, pad } => {
                     let sign = neg as u32;
@@ -4241,13 +4669,13 @@ pub fn item_kind_name(kind: usize) -> &'static str {
 }
 
 impl Prog {
-    /// `item`, its time added to its kind's where the run keeps a clock (`join_run_timed`).
+    /// `item_counted`, its time added to its kind's where the run keeps a clock (`join_run_timed`).
     unsafe fn timed(&self, it: Item) -> bool {
         if self.clock.is_null() {
-            return self.item(it);
+            return self.item_counted(it);
         }
         let t = std::time::Instant::now();
-        let whole = self.item(it);
+        let whole = self.item_counted(it);
         let c = &mut *self.clock;
         let k = (it.what >> 24) as usize & 63;
         c.nanos[k] += t.elapsed().as_nanos() as u64;
@@ -4413,6 +4841,42 @@ impl Prog {
         self.ctl(slot + 1).store(1, SeqCst);
         self.ctl(slot + 2).store(1, SeqCst);
         self.ctl(1).store(d, SeqCst);
+    }
+
+    /// Item `it`'s kind, its stage's read and its rows, for `stage_prof`: a stage's mode, its view (0: a relation) at
+    /// bit 4, keyed at bit 9; an index's view at bit 4 and key columns (its rows once, at its keys' first group).
+    unsafe fn prof_key(&self, it: Item) -> (u32, u32, u64) {
+        let (kind, x) = (it.what >> 24, it.what & 0xff_ffff);
+        if matches!(kind, PK_IX_KEY | PK_IX_MARK | PK_IX_OFFS | PK_IX_PLACE) {
+            let p = &*((*self.jobs.add(x as usize)).p as *const IxP);
+            let rows = if kind == PK_IX_KEY && it.group == 0 { u64::from(p.n) } else { 0 };
+            return (kind, (p.kind as u32 & 31) << 4 | (p.ncols & !IX_LIVE).min(15), rows);
+        }
+        if !matches!(kind, PK_STAGE_COUNT | PK_SCAN_COUNT | PK_WITNESS_COUNT | PK_ROW_TEXT | PK_STAGE_SCATTER | PK_SCAN_SCATTER | PK_ROW_SCATTER | PK_COPY) {
+            return (kind, 0, 0);
+        }
+        let j = &*self.jobs.add(x as usize);
+        if kind == PK_COPY {
+            return (kind, (*(j.p as *const Copy)).r_view << 4, 0);
+        }
+        let s = if kind == PK_STAGE_SCATTER { j.ws } else { j.s };
+        if s.is_null() {
+            return (kind, 0, 0);
+        }
+        let s = &*s;
+        (kind, s.mode | s.r_view << 4 | u32::from(s.nkeys > 0) << 9, 0)
+    }
+
+    /// `item`, its work counted where the stage profile is on (`stage_prof::add`, by `prof_key`).
+    unsafe fn item_counted(&self, it: Item) -> bool {
+        if !crate::stage_prof::on() {
+            return self.item(it);
+        }
+        let since = crate::stage_prof::counts();
+        let whole = self.item(it);
+        let (kind, read, rows) = self.prof_key(it);
+        crate::stage_prof::add(kind, read, since, rows);
+        whole
     }
 
     /// Item `it`'s work, every thread of the group's: whether it is whole (a size script that parked is not).
@@ -4585,6 +5049,13 @@ impl Prog {
             }
             PK_STAGE_COUNT => stage_count_range(&stage(j.s), j, b, t0, t1),
             PK_SCAN_COUNT => scan_count_range(&stage(j.s), j, b, t0, t1),
+            PK_SCAN_PREP => {
+                if t0 == 0 {
+                    let c = stage(j.s).scan_probe(j);
+                    let w = b.v.cast::<u32>();
+                    (*w, *w.add(1), *w.add(2), *w.add(3)) = (c.lo, c.n, c.tag, c.how);
+                }
+            }
             PK_WITNESS_COUNT => witness_count_range(&stage(j.s), j, b, t0, t1),
             // A sorted dedup's (t58 increment A): `h` its keys in, `w[0]` its places in; `w[1]`, `w[2]` its keys and
             // places sorted.
@@ -4813,10 +5284,22 @@ mod tests {
         unsafe { witness_count_range(&St::new(&stage, core::ptr::null(), core::ptr::null(), core::ptr::null()), &job, &b, 0, cap + 1) };
         assert_eq!(counts[0], 0, "a witness of no bindings: its one count");
         assert!(counts[1..].iter().all(|&c| c == NEXT), "a witness: nothing written past its rows and one");
-        // A scan of a relation of `rows` rows (its rows its room, `r_len` 0) with no binding: none passes.
+        // A scan of a relation of `rows` rows (its rows its room, `r_len` 0) with no binding: none passes. Its
+        // candidates are its prep's four words (`scan_prep`, `PK_SCAN_PREP`), read at `v`.
         counts.fill(NEXT);
         stage.nr = rows;
-        unsafe { scan_count_range(&St::new(&stage, core::ptr::null(), core::ptr::null(), core::ptr::null()), &job, &b, 0, cap + 1) };
+        let st = St::new(&stage, core::ptr::null(), core::ptr::null(), core::ptr::null());
+        let mut words = [0i64; 2];
+        unsafe {
+            let c = st.scan_probe(&job);
+            let w = words.as_mut_ptr().cast::<u32>();
+            w.write(c.lo);
+            w.add(1).write(c.n);
+            w.add(2).write(c.tag);
+            w.add(3).write(c.how);
+        }
+        let b = Bufs { v: words.as_mut_ptr(), ..b };
+        unsafe { scan_count_range(&st, &job, &b, 0, cap + 1) };
         assert!(counts[..rows as usize].iter().all(|&c| c == 0), "a scan with no binding passes none");
         past(&counts, "a scan");
         // A sorted dedup's marks, its keys distinct.

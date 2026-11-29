@@ -397,6 +397,9 @@ pub(super) struct Dir {
     /// 2,000 builds of `child`'s index of 58-70 K rows, 47 of the join program's 61 s, 2026-11-25).
     homes: [std::sync::OnceLock<Option<(usize, crate::code_rule_dsl::facts::rows::Part)>>; super::device_chunk::VIEW_CODES],
     batches: Vec<Arc<super::Batch>>,
+    /// The `node` view's rows by kind over the directory (`Batch::kind_table_over`: the chunk's batch's lists, then
+    /// each value's), its offset in the chunk's block: made the first time a stage probes the layered view by kind.
+    kinds: std::sync::OnceLock<u64>,
 }
 
 impl Values {
@@ -525,7 +528,7 @@ impl Values {
         {
             return made.clone();
         }
-        let made = super::device_chunk::views_over(batch, &batches).map(|views| Arc::new(Dir { views, homes: Default::default(), batches: batches.clone() }));
+        let made = super::device_chunk::views_over(batch, &batches).map(|views| Arc::new(Dir { views, homes: Default::default(), batches: batches.clone(), kinds: std::sync::OnceLock::new() }));
         *dir = Some((batches.len(), made.clone()));
         made
     }
@@ -727,6 +730,10 @@ impl Layered {
         *held = (admitted, Arc::from(keys));
         Arc::clone(&held.1)
     }
+    /// Whether values with rows of this relation are admitted (`has_parts`): a measurement aid's question.
+    pub fn values_admitted(&self) -> bool {
+        self.has_parts()
+    }
     fn has_parts(&self) -> bool {
         let admitted = self.values.admitted() as u64;
         if admitted == 0 {
@@ -843,7 +850,7 @@ impl Layered {
             return None;
         }
         let views = &dir.views;
-        let loc = (super::device_chunk::VIEW_LOC_LINE..=super::device_chunk::VIEW_LOC_DOCOF).contains(&dv_ref.view);
+        let loc = (super::device_chunk::VIEW_LOC_LINE..=super::device_chunk::VIEW_LOC_DOCOF).contains(&dv_ref.view) || (super::device_chunk::VIEW_TOK_LINE..=super::device_chunk::VIEW_TOK_DOCOF).contains(&dv_ref.view);
         let (lines, locs) = views.holds();
         if (dv_ref.view == super::device_chunk::VIEW_LINE && !lines) || (loc && !locs) {
             return None;
@@ -935,7 +942,17 @@ impl Source for Layered {
         let p = parts.get(self.name.as_str())?;
         p.by_key.parts(rerail_blocks::located::Located(n).key(), p.list.len()).find_map(|i| p.list[i].src.node_read(name, n, more)).map(super::super::NodeRead::Value)
     }
-    /// The base's (a part's node is read as text).
+    /// As `node_read`: the base, then each part that holds `n`'s key, each answering only a run of its atoms (the run's
+    /// `table`, decision 0706 E1). Not forwarded to the parts, every node text of a value a chunk's join read was made
+    /// as a string (7.6 M reads of an idc run, 227 ns each).
+    fn node_atom(&self, name: &str, n: i64, make: bool, held: &dyn Fn(&str) -> Option<i64>, table: rerail_facts_base::code_rule_dsl::facts::vtab::AtomTableOf<'_>) -> Option<i64> {
+        if let Some(v) = self.base.node_atom(name, n, make, held, table) {
+            return Some(v);
+        }
+        let parts = self.values.parts.load();
+        let p = parts.get(self.name.as_str())?;
+        p.by_key.parts(rerail_blocks::located::Located(n).key(), p.list.len()).find_map(|i| p.list[i].src.node_atom(name, n, make, held, table))
+    }
     /// Every node's text where it lies (`LongTexts::node_texts_in_place`), the chunk's documents' and its values': a
     /// node is found through the directory over the chunk's batch and its values (`views_over`), each document's
     /// source where it lies, as `node_read` finds it through the batch that holds its document.
@@ -957,16 +974,6 @@ impl Source for Layered {
         let read = dir.views.read_of(super::device_chunk::VIEW_NODE, Arc::clone(&dir) as Arc<dyn std::any::Any + Send + Sync>);
         why(if read.is_some() { "read in place (a layered binding)" } else { "refused: the layered directory on no device" });
         read
-    }
-    /// As `node_read`: the base, then each part that holds `n`'s key. Not forwarded, every node text a chunk's join
-    /// read took the trait's `None` and was made as a string (7.6 M reads of an idc run, 227 ns each).
-    fn node_atom(&self, name: &str, n: i64, make: bool, held: &dyn Fn(&str) -> Option<i64>, table: (*const (), Option<&std::path::Path>)) -> Option<i64> {
-        if let Some(v) = self.base.node_atom(name, n, make, held, table) {
-            return Some(v);
-        }
-        let parts = self.values.parts.load();
-        let p = parts.get(self.name.as_str())?;
-        p.by_key.parts(rerail_blocks::located::Located(n).key(), p.list.len()).find_map(|i| p.list[i].src.node_atom(name, n, make, held, table))
     }
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
@@ -1042,6 +1049,9 @@ impl Source for Layered {
     fn made_on_lookup(&self) -> bool {
         self.base.made_on_lookup()
     }
+    fn text_matcher(&self) -> Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
+        self.base.text_matcher()
+    }
     fn build_value_index(&self, column: usize) -> Option<usize> {
         self.base.build_value_index(column)
     }
@@ -1062,21 +1072,6 @@ impl Source for Layered {
     }
     fn complete_rows(&self) -> bool {
         self.base.complete_rows()
-    }
-    /// A `has` axis or containment read off the tapes (decision 0353 step 5): the base's walk where no value is
-    /// admitted, else the walk over the directory of the chunk's batch and its values (`views_over`), each node found
-    /// in its document there by its key, as `solved_in_block`'s solve reads them; pairs never cross documents.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    fn has_walk(&self) -> Option<crate::code_rule_dsl::facts::vtab::HasWalk> {
-        let w = self.base.has_walk()?;
-        if self.values.total(&self.name) == 0 {
-            return Some(w);
-        }
-        let base = self.base.as_any()?.downcast_ref::<super::within::Within>()?;
-        let dir = self.values.dir(base.batch())?;
-        let nodes = dir.views.nodes(&base.batch().block);
-        let view = dir.views.read_of(super::device_chunk::VIEW_NODE, Arc::clone(&dir) as Arc<dyn std::any::Any + Send + Sync>)?;
-        Some(crate::code_rule_dsl::facts::vtab::HasWalk { nodes, view, ..w })
     }
     fn expect_lookups(&self, column: usize, keys: f64) {
         self.base.expect_lookups(column, keys)
@@ -1321,6 +1316,15 @@ impl Source for Layered {
     /// value's node: a value's nodes are its part's, never the batch's. Unforwarded, a chunk's every `within` test was
     /// a lookup of the node's rows (`def_outside`: 1.56 M tests at 1.6 µs on 1,000 files).
     /// The base's; a pair it does not hold may be a part's, where the relation has parts: asked as one row.
+    /// The base's claim where it holds by the source's shape: the values admitted later are rows of the same shape
+    /// (their own documents, their parents theirs), but not of the base's rows.
+    fn names_one_row(&self, keyed: &[(usize, Option<i64>)]) -> crate::code_rule_dsl::facts::vtab::OneRow {
+        use crate::code_rule_dsl::facts::vtab::OneRow;
+        match self.base.names_one_row(keyed) {
+            OneRow::Shape => OneRow::Shape,
+            OneRow::Rows | OneRow::No => OneRow::No,
+        }
+    }
     fn holds_batch(&self, cols: [usize; 2], pairs: &[i64], out: &mut [u8]) -> bool {
         if !self.base.holds_batch(cols, pairs, out) {
             return false;
@@ -1567,6 +1571,50 @@ impl Source for Layered {
         }
         self.values.whole(&self.name).filter(|w| w.len() == self.len()).and_then(|w| w.in_block())
     }
+    /// `has` and containment off the tape (`Within::has_walk`): the chunk's, or with values admitted one walk over the
+    /// layered directory of the batch and its values (`views_over`), each value's axis the base's (its mode and set). A
+    /// pair is one document's (none crosses documents), so a node's walk is its own document's tape, whichever batch.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn has_walk(&self) -> Option<crate::code_rule_dsl::facts::vtab::HasWalk> {
+        if !self.has_parts() {
+            return self.base.has_walk();
+        }
+        // A measurement aid: why a layered walk is none.
+        let no = |why: &str| {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("layered walk none: {} ({why})", self.name), 1);
+            None
+        };
+        let Some(base) = self.base.as_any().and_then(|a| a.downcast_ref::<super::within::Within>()) else { return no("base not within") };
+        let parts = self.values.parts.load();
+        let Some(p) = parts.get(self.name.as_str()) else { return no("no parts") };
+        let same = p.list.iter().all(|x| x.src.as_any().and_then(|a| a.downcast_ref::<super::within::Within>()).is_some_and(|w| base.walks_as(w)));
+        if !same {
+            return no("a part not the same walk");
+        }
+        let Some(dir) = self.values.dir(base.batch()) else { return no("no directory") };
+        if dir.batches.len() != p.list.len() {
+            return no("directory and parts differ");
+        }
+        let keep = Arc::clone(&dir) as Arc<dyn std::any::Any + Send + Sync>;
+        let (_, nodes) = dir.views.node_view(&base.batch().block, Arc::clone(&keep))?;
+        base.walk_over(&dir.views, nodes, keep)
+    }
+    /// The `node` view's rows by kind (`Source::kind_table`): the base's, or with values admitted the layered
+    /// directory's, over the chunk's batch's lists and each value's, where the layered view is read in place.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn kind_table(&self) -> Option<crate::code_rule_dsl::facts::vtab::KindTableAt> {
+        if !self.has_parts() {
+            return self.base.kind_table();
+        }
+        self.base.kind_table()?;
+        let batch = self.base.python_batch()?;
+        let dir = self.values.dir(&batch)?;
+        let at = *dir.kinds.get_or_init(|| {
+            let all: Vec<&super::Batch> = std::iter::once(&*batch).chain(dir.batches.iter().map(|b| &**b)).collect();
+            super::Batch::kind_table_over(&all)
+        });
+        Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at, dirs: [dir.views.host.dir, dir.views.dir.unwrap_or(0)], dir_at: dir.views.at as u64 })
+    }
     // A chunk's rows alone are its base's, which the device reads whole (`MadeRows` makes them).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn in_block_whole(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
@@ -1623,16 +1671,10 @@ mod tests {
         }
     }
 
-    /// The chunk's numbering of documents `keys`, as a growth numbers them (plan "Chunk node numbers"): each one's ids
-    /// taken, and set as the values' numbering. The id of a document's local id.
-    fn numbered(values: &Values, keys: impl IntoIterator<Item = u32>) -> impl Fn(u32, u32) -> i64 {
-        let block = Arc::new(rerail_blocks::Block::anon(rerail_blocks::block::kind::FACTS, 64 << 20));
-        let ids = Arc::new(super::super::made::Ids::new(&block));
-        for k in keys {
-            ids.base(&ids.numbered(k), || 16).expect("a document's ids");
-        }
-        assert!(values.ids.set(Arc::clone(&ids)).is_ok(), "the values' first numbering");
-        move |key, local| i64::from(ids.numbered_if(key).and_then(|d| d.id_of(local)).expect("a numbered document's id"))
+    /// The id of document `key`'s node `local`, as its rows name it here (`Located`: a document's key and its node's
+    /// tape position, decision 0724 §1).
+    fn numbered(_: &Values, _: impl IntoIterator<Item = u32>) -> impl Fn(u32, u32) -> i64 {
+        |key, local| rerail_blocks::located::Located::new(key, local).0
     }
 
     /// A part is found by the host nodes its rows name, not by its host's document: a probe of another node of that

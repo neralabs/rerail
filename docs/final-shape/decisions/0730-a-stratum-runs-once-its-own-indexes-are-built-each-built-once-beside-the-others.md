@@ -1,0 +1,70 @@
+# 0730: A stratum runs once its own indexes are built, each index built once, beside the others
+
+Status: decided (2026-11-28), by the user: "we need a scoreboard so that a strata is enqueued as soon as its indexes
+are ready. No unnecessary phase boundaries. And the indexes need to be built in parallel." Built. Follows 0706
+(indexes built ahead), 0707 (the device path's indexes built once, ahead of the strata that probe them), 0113 (strata
+issued ahead on the host stream) and 0095 §5 (count tables).
+
+## What was there
+
+What a level's strata read that is built ahead of them was built by the strata loop's thread, all of it, before any
+of them was handed to the stream:
+
+- the indexes their membership steps pay for (0706: `prefetch_indexes`), in parallel among themselves, then a wait
+  for all;
+- the count tables they read (0095 §5: `prefetch_tables`), as one device batch;
+- the indexes their seed joins probe (0707: `indexes_first`, `build_indexes`), as one device batch. On the CPU
+  device that batch runs on the thread that flushes it, its launches one after another.
+
+The loop did this at a level's first stratum (`plan.rs`, the level's wave) and at each look-ahead that issued
+components (`issue::Board::issue`). Only then were the components submitted.
+
+Measured on the rules run over `all` (m3, the CPU device, 107 runs of the planner): no stratum ran for 6.6 s of the
+runs' 34.1 s, and the loop's thread spent 11.8 s in "issue: device waves". Of the profile's spans, "device wave
+(indexes)" took 7.9 s of CPU, 5.8 s of it its own. In a typical run the critical path through the strata's producers
+was 0.26–0.29 s of a 1.05–1.33 s span, and levels 16 to 21 each spanned 0.87 s while their strata ran 0.01 s in all.
+
+## The decision
+
+1. **What strata wait for is a list of items** (`setfix::ahead_items`, the `Ahead` type): each index of 0706 and
+   0707 and each count table, with a key naming what it makes, an estimate, and a build that runs off the run's
+   connection, on any thread, into the relation's block (decision 0353: nothing copied). The device's indexes are
+   one item per stage (`SolverDevice::index_items`; `device::index_stages`, keyed by `ahead_key` on the block, or
+   the view's source and constants, and the columns), each built in a batch of its own (`device::build_index`).
+   Planning them (the join rules, their device plans) reads the connection's scope alone (its data: the derived
+   relations, the bound sources, the memoized symbols; no SQL), so it is a job of the stream too (`Board::plan`,
+   `items_job` on `Db::detached`): an item of the board whose end offers the stratum's items. Only the seed joins'
+   specs (`seed_specs`, which read the planner's model) are made on the loop's thread.
+2. **The scoreboard holds them** (`issue::Board`: `items`, `by_key`, `needs`). A stratum offers its items
+   (`Board::offer`) when its level begins or when it is issued ahead. An item whose key is known is the same item; a
+   new one is submitted at once as a job of the host stream, ranked as its stratum is (decision 0282), beside every
+   other item and every component.
+3. **A component is submitted the moment the last item its members need is built** (`State::Gated`; `Board::built`
+   in `collect`). A stratum the loop runs itself waits for its own items (`Board::wait_ready`), helping the stream
+   meanwhile. No stratum waits for an item another stratum needs.
+4. **Without the board** (strata not issued ahead, a maintained level), the items are built at once, as jobs of the
+   stream, beside each other (`build_now`), and the level's strata then run.
+5. Each key is built once, by its item's job: two strata never build one index side by side (0707's 12.2 M rows
+   built twice).
+
+## Measured
+
+On the rules run over `all` (m1max, the CPU device, 107 runs of the planner; `RERAIL_STRATA_TRACE`):
+
+| | before 0730 | items planned on the loop | items planned by jobs |
+|---|---|---|---|
+| wall | 38.8 s | 39.6 s | 37.8 s |
+| no stratum running | 9.9 s (22%) | 5.7 s (10%) | 4.8 s (9%) |
+| the loop's thread: building ahead or planning it | 10.8 s | 7.1 s | 0.02 s |
+
+Profiled (`RERAIL_PROFILE`, own CPU): the strata's own work is the same (the program run, 30.4 s and 30.7 s; the
+engine's joins, 23.8 s and 24.2 s), and the CPU under strata fell from 103.0 s to 94.6 s, the indexes built in them
+now built as items (4.1 s, against 7.9 s of the device's index waves). The planning, in jobs, takes about 4 s of CPU.
+
+## What changes
+
+- `prefetch_indexes`, `prefetch_tables`, `prefetch_device_indexes` and `SolverDevice::build_indexes` are gone, for
+  `ahead_items` and `SolverDevice::index_items`.
+- The level's seed joins (decision 0100 §5, `prefetch_joins`) still go out as one batch: it is begun, not waited
+  for.
+- Count tables are one launch each, not one batch for the level.

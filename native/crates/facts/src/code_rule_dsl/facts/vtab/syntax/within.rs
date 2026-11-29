@@ -692,6 +692,28 @@ impl Within {
         self.solved_over(views, keep).map(|c| Solved { start: Vector::new(), rows: c.rows, by_outer: OnceLock::new(), start_in_block: Some(c.start) })
     }
 
+    /// The walk of `has_walk` over `views` (the batch's views, or a layered source's over the batch and its values:
+    /// `values::Layered`), of `nodes` node rows, `keep` keeping them: for containment and every kind-set axis.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub(super) fn walk_over(&self, views: &super::device_chunk::ViewsInPlace, nodes: usize, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::HasWalk> {
+        use crate::code_rule_dsl::facts::vtab::HasWalk;
+        let axis = match self.mode {
+            Mode::Axis(Axis::Has) => HasWalk::HAS,
+            Mode::Axis(Axis::Inside) => HasWalk::INSIDE,
+            Mode::Axis(Axis::Nearest) => HasWalk::NEAREST,
+            Mode::Tree => HasWalk::EVERY,
+            Mode::Span => return None,
+        };
+        // The node view as the join programs here read it: at the host's addresses where they run on the host.
+        let view = views.read_of(super::device_chunk::VIEW_NODE, keep)?;
+        Some(HasWalk { nodes, view, kinds: Arc::clone(&self.kinds), axis })
+    }
+
+    /// Whether `other`'s walk is this one's (the same mode and set), so one walk reads both batches' nodes.
+    pub(super) fn walks_as(&self, other: &Within) -> bool {
+        self.mode == other.mode && self.kinds == other.kinds
+    }
+
     /// Its solve and those of the tape values `more` (decision 0431 §8), made on the device in one relation over
     /// `views`, the layered source's directory of the batch and its values (`values::Layered`, kept by `keep`): its
     /// rows, then each value's, as the device binds a layered source's.
@@ -712,6 +734,14 @@ impl Within {
     /// The axis solved on the device over `views`' `node` rows, in one relation (`nearest::AxisSolve`).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn solved_over(&self, views: &super::device_chunk::ViewsInPlace, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::nearest::SolvedOnDevice> {
+        use crate::code_rule_dsl::facts::nearest::AxisRows;
+        let rows = if matches!(self.mode, Mode::Axis(Axis::Inside) | Mode::Tree) { AxisRows::Inside } else { AxisRows::Nearest };
+        self.solved_as(views, keep, rows)
+    }
+
+    /// The axis solved on the device over `views`' `node` rows as `rows` asks (`nearest::AxisSolve`).
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn solved_as(&self, views: &super::device_chunk::ViewsInPlace, keep: Arc<dyn std::any::Any + Send + Sync>, rows: crate::code_rule_dsl::facts::nearest::AxisRows) -> Option<crate::code_rule_dsl::facts::nearest::SolvedOnDevice> {
         use crate::code_rule_dsl::facts::core::KIND_STRIDE;
         use crate::code_rule_dsl::facts::nearest::axis_solve;
         let solve = axis_solve().filter(|_| self.binding == Binding::Metal)?;
@@ -722,8 +752,7 @@ impl Within {
         let _span = crate::code_rule_dsl::logic::profile::span(|| "kind-set axis solved on the device off the tape".into());
         // Per tag and slot a bit: the host's `member`, ERROR at slot 0 (`kind_atom`), as the kernel reads an atom.
         let bits = (self.mode != Mode::Tree).then_some(&self.members[..]).filter(|b| b.len() == 256 * KIND_STRIDE as usize / 32);
-        let inside = matches!(self.mode, Mode::Axis(Axis::Inside) | Mode::Tree);
-        match solve(&node, nodes, &self.batch.block, views.at, bits, inside) {
+        match solve(&node, nodes, &self.batch.block, views.at, bits.as_deref(), rows) {
             Ok(c) => Some(c),
             Err(why) => {
                 crate::code_rule_dsl::logic::profile::decision("kind-set axes (decision 0289)", || format!("solved on the host: {why}"));
@@ -1174,18 +1203,13 @@ impl Source for Within {
     }
     /// `has`, read by the device off the tape (decision 0353 step 5): where the batch's views are read in place, its
     /// `node` view, which a stage's walk reads a node's kind, ancestors and subtree through, and the set's atoms.
+    /// Containment (`within`, `Mode::Tree`) is `has` of every kind, and `inside` and `nearest` the same walks with
+    /// the set tested elsewhere: by `n` its numbered ancestors (nearest's first member), by `a` its subtree (nearest's
+    /// less what lies below a nearer member), no pair made.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn has_walk(&self) -> Option<crate::code_rule_dsl::facts::vtab::HasWalk> {
-        use super::device_chunk::{VIEW_NODE, views_in_place};
-        // Containment is `has` of every node: its pairs by `a` its subtree, by `n` its ancestors (`contained`,
-        // `containers`), with no solve of the batch and no index of it.
-        if !matches!(self.mode, Mode::Axis(Axis::Has) | Mode::Tree) {
-            return None;
-        }
-        let v = views_in_place(&self.batch)?;
-        // The node view as the join programs here read it: at the host's addresses where they run on the host.
-        let view = v.read_of(VIEW_NODE, Arc::clone(&self.batch) as Arc<dyn std::any::Any + Send + Sync>)?;
-        Some(crate::code_rule_dsl::facts::vtab::HasWalk { nodes: self.batch.nodes().total(), view, kinds: Arc::clone(&self.kinds), every: self.mode == Mode::Tree })
+        let v = super::device_chunk::views_in_place(&self.batch)?;
+        self.walk_over(v, self.batch.nodes().total(), Arc::clone(&self.batch) as Arc<dyn std::any::Any + Send + Sync>)
     }
     /// A kind-set axis or containment read whole (the device's keyed read, decision 0277): the batch's solve
     /// (decision 0143), one pass over the nodes, chosen from here on, so its `n` lookups read the same rows. Spans
@@ -1300,7 +1324,7 @@ impl Source for Within {
             let held = match last {
                 Some((x, h)) if x == a => h,
                 _ => {
-                    let h = self.batch.node(a, &mut memo).map(|(d, l)| (d, l, self.batch.docs[d].size(l as usize) as u32));
+                    let h = self.batch.node(a, &mut memo).map(|(d, l)| (d, l, self.batch.docs[d].size(l as usize)));
                     last = Some((a, h));
                     h
                 }
@@ -1474,7 +1498,7 @@ impl NearestChild {
                     }
                 }),
                 None => {
-                    for l in 0..p.len() as u32 {
+                    for l in 0..p.len() {
                         let (mut below, mut q) = (l, p.parent(l as usize));
                         while q != NONE && !w.member(doc, q) {
                             (below, q) = (q, p.parent(q as usize));
@@ -1494,6 +1518,15 @@ impl NearestChild {
         use crate::code_rule_dsl::facts::nearest::NONE as NO;
         use crate::code_rule_dsl::facts::rows::Part;
         let batch = &self.axis.batch;
+        // On the device where the axis is bound to it (Plan A step 2): its climb's last hop is the child, its field
+        // read off the tape (`view_label`); the same rows as the sweep's, its starts in the batch's block.
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        if self.axis.on_device()
+            && let Some(views) = super::device_chunk::views_in_place(batch)
+            && let Some(c) = self.axis.solved_as(views, Arc::clone(batch) as Arc<dyn std::any::Any + Send + Sync>, crate::code_rule_dsl::facts::nearest::AxisRows::NearestChild)
+        {
+            return Solved { start: Vector::new(), rows: c.rows, by_outer: OnceLock::new(), start_in_block: Some(c.start) };
+        }
         let (near, child, field) = self.found();
         let n = near.len();
         let mut start = Vector::with_capacity(n + 1);
@@ -1538,12 +1571,31 @@ impl NearestChild {
         }
     }
 
+    /// Whether its solve was made on the device (its starts in the batch's block).
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub fn solved_on_device(&self) -> bool {
+        self.solved().start_in_block.is_some()
+    }
+
+    /// The solve's first row per node row (`nodes + 1` values): the host's, or where the device wrote them.
+    fn starts(&self) -> &[u32] {
+        let s = self.solved();
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        if let Some(at) = s.start_in_block {
+            let n = self.axis.batch.nodes().total() + 1;
+            // SAFETY: the device wrote `n` values there, in the batch's block, which lives as long as the batch the
+            // axis holds.
+            return unsafe { std::slice::from_raw_parts(self.axis.batch.block.ptr::<u32>(at), n) };
+        }
+        &s.start
+    }
+
     /// Node id `value`'s row, if it has one.
     fn row_of(&self, value: i64, memo: &mut u32) -> Option<usize> {
-        let s = self.solved();
+        let s = self.starts();
         let (doc, local) = self.axis.batch.node(value, memo)?;
         let r = self.axis.batch.nodes().at(doc) + local as usize;
-        (s.start[r] != s.start[r + 1]).then_some(s.start[r] as usize)
+        (s[r] != s[r + 1]).then_some(s[r] as usize)
     }
 }
 
@@ -1552,8 +1604,8 @@ impl Source for NearestChild {
         vec!["n".into(), "a".into(), "c".into(), "f".into()]
     }
     fn len(&self) -> usize {
-        let s = self.solved();
-        s.start[s.start.len() - 1] as usize
+        let s = self.starts();
+        s[s.len() - 1] as usize
     }
     /// As the axis's `nearest`: about a row a node.
     fn estimated_len(&self) -> usize {
@@ -1585,6 +1637,29 @@ impl Source for NearestChild {
         let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
         Some(values.iter().filter_map(|&v| self.row_of(v, &mut memo)).collect())
     }
+    /// A batch of nodes by `n`, each one's row (at most one, solved for the batch) read: `rf_in`'s
+    /// `rr_near_child_fdef(n, g, _, body)` of each site read inside `rf_site`'s scan program, not a step of its own.
+    fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], cursor: &mut crate::code_rule_dsl::facts::vtab::ProbeCursor) -> bool {
+        let _ = cursor;
+        if column != 0 {
+            return false;
+        }
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        let (k, rows) = (reads.len(), &self.solved().rows);
+        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+        for (i, &v) in values.iter().enumerate() {
+            match self.row_of(v, &mut memo) {
+                Some(row) => {
+                    found[i] = 1;
+                    for (o, &c) in out[i * k..(i + 1) * k].iter_mut().zip(reads) {
+                        *o = rows.get(row as u32, c);
+                    }
+                }
+                None => found[i] = 0,
+            }
+        }
+        true
+    }
     fn value(&self, row: usize, column: usize) -> i64 {
         self.solved().rows.get(row as u32, column)
     }
@@ -1593,30 +1668,5 @@ impl Source for NearestChild {
         for (o, &c) in out.iter_mut().zip(columns) {
             *o = rows.get(row as u32, c);
         }
-    }
-    /// Its rows by `n` (decision A's one read of a row by its own id): a node has one row at most, each value's node
-    /// found with the search's hint carried from value to value.
-    fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], _cursor: &mut super::super::ProbeCursor) -> bool {
-        if column != 0 {
-            return false;
-        }
-        if values.is_empty() {
-            return true;
-        }
-        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
-        let rows = &self.solved().rows;
-        let (k, mut memo) = (reads.len(), crate::code_rule_dsl::facts::vtab::NO_MEMO);
-        for (r, &v) in values.iter().enumerate() {
-            found[r] = match self.row_of(v, &mut memo) {
-                Some(at) => {
-                    for (o, &c) in out[r * k..(r + 1) * k].iter_mut().zip(reads) {
-                        *o = rows.get(at as u32, c);
-                    }
-                    1
-                }
-                None => 0,
-            };
-        }
-        true
     }
 }

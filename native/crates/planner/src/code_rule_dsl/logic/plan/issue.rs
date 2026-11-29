@@ -11,9 +11,13 @@
 //!   statistics, one prime of the scope. `RERAIL_STRATA_MERGE=off`: one stratum per component.
 //! - **Issue** (§3): the components of one look-ahead are submitted to the host stream with their estimates; the
 //!   executor decides how many run at once (none with one thread). Decision 0282: each with its rank, its members'
-//!   longest chain of estimates to the program's end (`levels`), so the stream claims the critical path first. Their count tables and seed joins go out first
-//!   as one device batch (§3, step 6). `RERAIL_STRATA_PARALLEL=off`: components run on the loop's thread, at
-//!   their retire.
+//!   longest chain of estimates to the program's end (`levels`), so the stream claims the critical path first. Their
+//!   seed joins go out first as one batch (§3, step 6). `RERAIL_STRATA_PARALLEL=off`: components run on the loop's
+//!   thread, at their retire.
+//! - **What strata wait for** (decision 0730): the indexes and count tables a stratum reads that are built ahead of it
+//!   (`Ahead`: decisions 0706, 0707, 0095 §5) are items of the scoreboard, each built once, as a job of the stream,
+//!   beside every other: a component is submitted the moment the last item its members need is built, and a stratum
+//!   the loop runs waits for its own. No level waits for another stratum's items.
 //! - **Retire** (§4): in program order, on the loop's thread. A member that declined runs as it would have (its
 //!   SQL), one after it on the loop's thread.
 
@@ -67,6 +71,8 @@ unsafe impl Send for Waiting<'_> {}
 enum State<'a> {
     Job(Handle<Out<'a>>),
     Inline(Strand<'a>, Members),
+    /// Issued, waiting for items its members need (`Component::needs`, decision 0730): submitted when the last is built.
+    Gated(Strand<'a>, Members),
     /// Waiting on the run's wave (`flush_group`).
     Parked(Box<Waiting<'a>>),
     Done(usize, Option<Result<(Option<String>, Option<String>)>>),
@@ -82,6 +88,24 @@ struct Component<'a> {
     state: State<'a>,
     /// The `issue` that made it: the components issued together share one device wave (decision 0123 §6).
     group: usize,
+    /// The items its members need that are not built yet (decision 0730).
+    needs: u32,
+}
+
+/// Decision 0730: an index or a count table strata wait for (`Ahead`), built once: by a job of the stream, or (no
+/// stream jobs) at once. Or a stratum's planning of those (`Board::plan`): a job of the stream too, off the loop's
+/// thread, whose items the stratum then needs as well.
+struct Item {
+    state: ItemState,
+    /// The components gated on it.
+    waiters: Vector<usize>,
+}
+
+enum ItemState {
+    Building(Handle<std::result::Result<usize, String>>),
+    /// Stratum `.1`'s items being planned (`Board::plan`).
+    Planning(Handle<std::result::Result<Vec<crate::code_rule_dsl::logic::device::Ahead>, String>>, usize),
+    Built,
 }
 
 /// What a stratum the loop reaches gets from its component.
@@ -140,6 +164,13 @@ pub(super) struct Board<'a> {
     trace: Option<Trace>,
     /// The strata below it had their inputs bound (`load_through`).
     loaded: usize,
+    /// Decision 0730: the items strata wait for, by key (`Ahead::key`); those still building; each stratum's.
+    items: Vec<Item>,
+    by_key: HashMap<String, usize>,
+    building: Vector<usize>,
+    needs: Vec<Vector<usize>>,
+    /// Items built, and those a later stratum found offered already.
+    pub ahead: (usize, usize),
 }
 
 struct Trace {
@@ -152,10 +183,10 @@ struct Trace {
     /// Why a stratum ran on the loop's thread, if it was looked at.
     why: std::cell::RefCell<Vec<&'static str>>,
     /// The loop thread's seconds by what it did (`SPENT`), for the trace's `loop` lines.
-    spent: std::cell::RefCell<[f64; 8]>,
+    spent: std::cell::RefCell<[f64; 11]>,
 }
 
-const SPENT: [&str; 8] = ["issue: pack", "issue: statistics", "issue: device waves", "issue: submit", "collect", "help", "pause", "retire: wait or run"];
+const SPENT: [&str; 11] = ["issue: pack", "issue: statistics", "issue: offer", "issue: submit", "collect", "help", "pause", "retire: wait or run", "issue: seed specs", "issue: item plans", "issue: joins wave"];
 
 fn env_f(name: &str, or: f64) -> f64 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
@@ -205,6 +236,11 @@ impl<'a> Board<'a> {
             // `RERAIL_STRATA_TRACE` writes it.
             trace: Some(Trace { t0: Instant::now(), at: None, by_component: false, rows: vec![None; sccs.len()], submitted: rerail_blocks::vector![-1.0; sccs.len()], why: std::cell::RefCell::new(vec![""; sccs.len()]), spent: Default::default() }),
             loaded: 0,
+            items: Vec::new(),
+            by_key: HashMap::new(),
+            building: rerail_blocks::vector::Vector::new(),
+            needs: vec![rerail_blocks::vector::Vector::new(); sccs.len()],
+            ahead: (0, 0),
         }
     }
 
@@ -417,7 +453,7 @@ impl<'a> Board<'a> {
             let data: Members = members.iter().map(|&m| crate::code_rule_dsl::logic::front::CompAt::of(sccs, m)).zip(rules).collect();
             issued.push(c);
             let rank = members.iter().map(|&m| self.level[m]).fold(0.0, f64::max);
-            self.comps.push(Component { members, own: crate::code_rule_dsl::logic::front::Components::of_names([held.iter().map(String::as_str)]), digests, estimate: est, rank, state: State::Inline(strand, data), group: self.groups });
+            self.comps.push(Component { members, own: crate::code_rule_dsl::logic::front::Components::of_names([held.iter().map(String::as_str)]), digests, estimate: est, rank, state: State::Inline(strand, data), group: self.groups, needs: 0 });
         }
         t = self.spend(0, t);
         if issued.is_empty() {
@@ -436,66 +472,262 @@ impl<'a> Board<'a> {
             run.model.make_statistics(vs.whole(run.version), &wanted)?;
         }
         t = self.spend(1, t);
-        // The issued components' count tables and seed joins, as one device batch (§3, step 6).
-        let mut wants: BTreeSet<(String, Vector<usize>)> = BTreeSet::new();
-        let mut specs = Vec::new();
-        let mut reads: BTreeSet<String> = BTreeSet::new();
+        // What the issued strata wait for (decision 0730), each an item of the scoreboard, and their seed joins as one
+        // batch (§3, step 6).
+        let mut level_specs = Vec::new();
         for &c in &issued {
             for k in 0..self.comps[c].members.len() {
                 let m = self.comps[c].members[k];
-                reads.extend(reads_of[m].iter().cloned());
                 if !std::mem::replace(&mut waved[m], true) {
-                    wants.extend(wants_of[m].iter().cloned());
-                    specs.extend(run.seed_specs(&sccs[m], &rules_of(m)));
+                    let specs = run.seed_specs(&sccs[m], &rules_of(m));
+                    t = self.spend(8, t);
+                    let mine: Vec<_> = specs.iter().map(|s| s.0.clone()).collect();
+                    self.plan(m, &run.db, reads_of[m].clone(), wants_of[m].clone(), mine, super::ahead_device(), stream, ambient)?;
+                    t = self.spend(9, t);
+                    level_specs.extend(specs);
                 }
             }
         }
-        let db: &Connection = &run.db;
-        super::super::native::component::prefetch_indexes(db, &reads);
-        if !wants.is_empty() {
-            let _wave = super::super::profile::span(|| "device wave (count tables, issued components)".into());
-            super::super::native::component::prefetch_tables(db, &wants)?;
-        }
-        if !specs.is_empty() {
-            super::indexes_first(db, &specs)?;
+        if !level_specs.is_empty() {
+            let specs: Vec<_> = level_specs.into_iter().filter_map(|(s, pairs)| pairs.then_some(s)).collect();
             let _wave = super::super::profile::span(|| "device wave (joins, issued components)".into());
-            super::super::native::component::prefetch_joins(db, &specs)?;
+            super::super::native::component::prefetch_joins(&run.db, &specs)?;
         }
-        t = self.spend(2, t);
+        t = self.spend(10, t);
         if !self.parallel {
             return Ok(());
         }
         for c in issued {
-            let (est, rank) = (self.comps[c].estimate, self.comps[c].rank);
-            if let Some(t) = self.trace.as_mut() {
-                let now = (Instant::now() - t.t0).as_secs_f64();
-                self.comps[c].members.iter().for_each(|&m| t.submitted[m] = now);
+            let waiting: BTreeSet<usize> = self.comps[c].members.iter().flat_map(|&m| self.needs[m].iter().copied()).filter(|&i| !matches!(self.items[i].state, ItemState::Built)).collect();
+            self.comps[c].needs = waiting.len() as u32;
+            for i in waiting {
+                self.items[i].waiters.push(c);
             }
-            let State::Inline(strand, data) = std::mem::replace(&mut self.comps[c].state, State::Done(0, None)) else { unreachable!() };
-            self.flying.push(c);
-            self.comps[c].state = State::Job(stream.submit_ranked(est, rank, move || {
-                let _in = ambient.enter();
-                let mut strand = strand;
-                let mut times = Vec::new();
-                let mut reserved = Default::default();
-                let before = super::super::lanes::wave::flushed_now();
-                let mark = super::super::lanes::wave::mark();
-                let mut waiting = Vec::new();
-                let (mut n, mut stop) = strand.run_members(&data, &mut times, &mut reserved, level_wave().then_some(&mut waiting));
-                // A device joins' submission opened here, or a wave flushed here meanwhile, is this thread's: its
-                // members' wave is flushed here (`kept_here`).
-                if !waiting.is_empty() && super::super::lanes::wave::kept_here(mark) && let Err(e) = strand.flush_parked(&data, &mut waiting, &mut times) {
-                    waiting.clear();
-                    (n, stop) = (0, Some(Err(e)));
-                }
-                strand.2 = super::super::lanes::wave::since(before);
-                // Its members waiting on their wave go back with their launches, for the level's wave.
-                let queued = super::super::lanes::wave::take_queued(mark);
-                (strand, n, stop, times, reserved, Parked { waiting, queued, data })
-            }));
+            if self.comps[c].needs > 0 {
+                let State::Inline(strand, data) = std::mem::replace(&mut self.comps[c].state, State::Done(0, None)) else { unreachable!() };
+                self.comps[c].state = State::Gated(strand, data);
+                continue;
+            }
+            self.submit(c, stream, ambient);
         }
         self.spend(3, t);
         Ok(())
+    }
+
+    /// Decision 0730: what stratum `j` waits for, planned by a job of the stream (`ahead_items`, which reads the
+    /// connection's scope alone: no SQL), not on the loop's thread; its items are offered as it ends (`built`), and
+    /// the stratum waits for the planning and for them. Planned here where the components run on the loop's thread.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn plan<'s>(&mut self, j: usize, db: &crate::code_rule_dsl::facts::vtab::Db<'_>, reads: BTreeSet<String>, wants: BTreeSet<(String, Vector<usize>)>, specs: Vec<super::PlanJoin>, device: Option<bool>, stream: &Stream<'s, '_>, ambient: &'s Ambient) -> Result<()>
+    where
+        'a: 's,
+    {
+        let device = device.filter(|_| !specs.is_empty());
+        if !self.parallel {
+            let items = super::super::native::component::ahead_items(db, &reads, &wants, &specs.iter().collect::<Vec<_>>(), device)?;
+            return self.offer(j, items, stream, ambient);
+        }
+        let job = super::items_job(db, reads, wants, specs, device);
+        let rank = self.level.get(j).copied().unwrap_or(0.0);
+        let h = stream.submit_ranked(1e-4, rank, move || {
+            let _in = ambient.enter();
+            job()
+        });
+        let i = self.items.len();
+        self.needs[j].push(i);
+        self.items.push(Item { state: ItemState::Planning(h, j), waiters: rerail_blocks::vector::Vector::new() });
+        self.building.push(i);
+        Ok(())
+    }
+
+    /// Decision 0730: what stratum `j` waits for before it runs (`items`), on the scoreboard. An item another stratum
+    /// offered is the same item (its key's); a new one is built at once by a job of the stream, ranked as `j` is, or
+    /// here where the components run on the loop's thread.
+    pub(super) fn offer<'s>(&mut self, j: usize, items: Vec<crate::code_rule_dsl::logic::device::Ahead>, stream: &Stream<'s, '_>, ambient: &'s Ambient) -> Result<()>
+    where
+        'a: 's,
+    {
+        let rank = self.level.get(j).copied().unwrap_or(0.0);
+        for item in items {
+            if let Some(&i) = self.by_key.get(&item.key) {
+                self.ahead.1 += 1;
+                if !self.needs[j].contains(&i) {
+                    self.needs[j].push(i);
+                }
+                continue;
+            }
+            let i = self.items.len();
+            self.by_key.insert(item.key, i);
+            self.needs[j].push(i);
+            let build = item.build;
+            if !self.parallel {
+                build().map_err(Error::Plan)?;
+                self.ahead.0 += 1;
+                self.items.push(Item { state: ItemState::Built, waiters: rerail_blocks::vector::Vector::new() });
+                continue;
+            }
+            let h = stream.submit_ranked(item.seconds, rank, move || {
+                let _in = ambient.enter();
+                build()
+            });
+            self.items.push(Item { state: ItemState::Building(h), waiters: rerail_blocks::vector::Vector::new() });
+            self.building.push(i);
+        }
+        Ok(())
+    }
+
+    /// Takes the items whose builds ended (decision 0730): each is built, and a component gated on it that needs no
+    /// other is submitted now.
+    fn built<'s>(&mut self, stream: &Stream<'s, '_>, ambient: &'s Ambient) -> Result<()>
+    where
+        'a: 's,
+    {
+        let mut k = 0;
+        while k < self.building.len() {
+            let i = self.building[k];
+            let ended = match &self.items[i].state {
+                ItemState::Building(h) => stream.done(h),
+                ItemState::Planning(h, _) => stream.done(h),
+                ItemState::Built => true,
+            };
+            if !ended {
+                k += 1;
+                continue;
+            }
+            self.building.swap_remove(k);
+            match std::mem::replace(&mut self.items[i].state, ItemState::Built) {
+                ItemState::Building(h) => {
+                    stream.wait(h).map_err(Error::Plan)?.map_err(Error::Plan)?;
+                    self.ahead.0 += 1;
+                }
+                // Its stratum's items, offered: each component gated on the planning waits for those not built too.
+                ItemState::Planning(h, j) => {
+                    let items = stream.wait(h).map_err(Error::Plan)?.map_err(Error::Plan)?;
+                    self.offer(j, items, stream, ambient)?;
+                    for c in self.items[i].waiters.clone() {
+                        for n in 0..self.needs[j].len() {
+                            let x = self.needs[j][n];
+                            if !matches!(self.items[x].state, ItemState::Built) && !self.items[x].waiters.contains(&c) {
+                                self.items[x].waiters.push(c);
+                                self.comps[c].needs += 1;
+                            }
+                        }
+                    }
+                }
+                ItemState::Built => unreachable!(),
+            }
+            for c in std::mem::take(&mut self.items[i].waiters) {
+                self.comps[c].needs -= 1;
+                if self.comps[c].needs == 0 {
+                    self.submit(c, stream, ambient);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits for the items still building (decision 0730): the run's end. Their errors are the run's.
+    pub(super) fn drain<'s>(&mut self, stream: &Stream<'s, '_>) -> Result<()> {
+        // A planning that ends here offers items no stratum is left to wait for: not built.
+        for i in std::mem::take(&mut self.building) {
+            match std::mem::replace(&mut self.items[i].state, ItemState::Built) {
+                ItemState::Building(h) => {
+                    stream.wait(h).map_err(Error::Plan)?.map_err(Error::Plan)?;
+                    self.ahead.0 += 1;
+                }
+                ItemState::Planning(h, _) => drop(stream.wait(h).map_err(Error::Plan)?.map_err(Error::Plan)?),
+                ItemState::Built => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every item stratum `j` needs is built (decision 0730).
+    fn ready(&self, j: usize) -> bool {
+        self.needs[j].iter().all(|&i| matches!(self.items[i].state, ItemState::Built))
+    }
+
+    /// Waits until every item stratum `j` needs is built, helping the stream meanwhile: a stratum the loop runs itself
+    /// (decision 0730).
+    pub(super) fn wait_ready<'s>(&mut self, j: usize, run: &mut Run<'a, '_>, stream: &Stream<'s, '_>, ambient: &'s Ambient) -> Result<()>
+    where
+        'a: 's,
+    {
+        let mut nap = 20e-6f64;
+        while !self.ready(j) {
+            let seen = stream.ended();
+            self.collect(run, stream, ambient)?;
+            if self.ready(j) {
+                break;
+            }
+            let t = Instant::now();
+            if stream.help() {
+                self.spend(5, t);
+                nap = 20e-6;
+                continue;
+            }
+            stream.pause(seen, nap);
+            self.spend(6, t);
+            nap = (nap * 2.0).min(1e-3);
+        }
+        Ok(())
+    }
+
+    /// Waits until component `c` is no longer gated on its items (decision 0730): it is then submitted, or ran.
+    fn ungate<'s>(&mut self, c: usize, run: &mut Run<'a, '_>, stream: &Stream<'s, '_>, ambient: &'s Ambient) -> Result<()>
+    where
+        'a: 's,
+    {
+        let mut nap = 20e-6f64;
+        while matches!(self.comps[c].state, State::Gated(..)) {
+            let seen = stream.ended();
+            self.collect(run, stream, ambient)?;
+            if !matches!(self.comps[c].state, State::Gated(..)) {
+                break;
+            }
+            if !stream.help() {
+                stream.pause(seen, nap);
+                nap = (nap * 2.0).min(1e-3);
+            }
+        }
+        Ok(())
+    }
+
+    /// Submits component `c`'s job to the stream: its members run on its strand.
+    fn submit<'s>(&mut self, c: usize, stream: &Stream<'s, '_>, ambient: &'s Ambient)
+    where
+        'a: 's,
+    {
+        let (est, rank) = (self.comps[c].estimate, self.comps[c].rank);
+        if let Some(t) = self.trace.as_mut() {
+            let now = (Instant::now() - t.t0).as_secs_f64();
+            self.comps[c].members.iter().for_each(|&m| t.submitted[m] = now);
+        }
+        let (strand, data) = match std::mem::replace(&mut self.comps[c].state, State::Done(0, None)) {
+            State::Inline(strand, data) | State::Gated(strand, data) => (strand, data),
+            _ => unreachable!("a component submitted twice"),
+        };
+        self.flying.push(c);
+        self.comps[c].state = State::Job(stream.submit_ranked(est, rank, move || {
+            let _in = ambient.enter();
+            let mut strand = strand;
+            let mut times = Vec::new();
+            let mut reserved = Default::default();
+            let before = super::super::lanes::wave::flushed_now();
+            let mark = super::super::lanes::wave::mark();
+            let mut waiting = Vec::new();
+            let (mut n, mut stop) = strand.run_members(&data, &mut times, &mut reserved, level_wave().then_some(&mut waiting));
+            // A device joins' submission opened here, or a wave flushed here meanwhile, is this thread's: its
+            // members' wave is flushed here (`kept_here`).
+            if !waiting.is_empty() && super::super::lanes::wave::kept_here(mark) && let Err(e) = strand.flush_parked(&data, &mut waiting, &mut times) {
+                waiting.clear();
+                (n, stop) = (0, Some(Err(e)));
+            }
+            strand.2 = super::super::lanes::wave::since(before);
+            // Its members waiting on their wave go back with their launches, for the level's wave.
+            let queued = super::super::lanes::wave::take_queued(mark);
+            (strand, n, stop, times, reserved, Parked { waiting, queued, data })
+        }));
     }
 
     /// Whether `j` may be issued with the relations `held` (its component's earlier members') taken as held: the
@@ -544,8 +776,12 @@ impl<'a> Board<'a> {
     /// Collects the components whose jobs ended, out of order (decision 0114 §1): each is absorbed and its members
     /// retire on the scoreboard now, so their readers are ready before the loop reaches them. A component writes only
     /// its own relations, so the order of absorbing is not the program's.
-    pub(super) fn collect<'s>(&mut self, run: &mut Run<'a, '_>, stream: &Stream<'s, '_>) -> Result<()> {
+    pub(super) fn collect<'s>(&mut self, run: &mut Run<'a, '_>, stream: &Stream<'s, '_>, ambient: &'s Ambient) -> Result<()>
+    where
+        'a: 's,
+    {
         let t = Instant::now();
+        self.built(stream, ambient)?;
         let mut k = 0;
         while k < self.flying.len() {
             let c = self.flying[k];
@@ -586,6 +822,7 @@ impl<'a> Board<'a> {
                 (strand, n, stop, times, reserved, true)
             }
             State::Parked(..) | State::Done(..) => return Ok(()),
+            State::Gated(..) => unreachable!("a component gated on its items is submitted before it is finished"),
         };
         self.taken(c, run, strand, n, stop, times, reserved, inline);
         Ok(())
@@ -630,6 +867,7 @@ impl<'a> Board<'a> {
         let group = self.comps[c].group;
         let mates: Vector<usize> = (0..self.comps.len()).filter(|&x| self.comps[x].group == group).collect();
         for &x in &mates {
+            self.ungate(x, run, stream, ambient)?;
             if matches!(self.comps[x].state, State::Job(_) | State::Inline(..)) {
                 self.flying.retain(|&y| y != x);
                 self.finish(x, run, stream)?;
@@ -721,6 +959,8 @@ impl<'a> Board<'a> {
                     break;
                 }
                 State::Job(h) if !stream.done(h) && !stream.queued(h) => {}
+                // Its items are building (decision 0730): it is submitted when the last is built.
+                State::Gated(..) => {}
                 _ => {
                     let t = Instant::now();
                     self.flying.retain(|&x| x != c);
@@ -733,7 +973,7 @@ impl<'a> Board<'a> {
                 }
             }
             let before = self.counts.components;
-            self.collect(run, stream)?;
+            self.collect(run, stream, ambient)?;
             more(self, run)?;
             if self.counts.components != before {
                 nap = 20e-6;

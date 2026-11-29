@@ -73,9 +73,64 @@ impl From<NodeId> for u32 {
     }
 }
 
+/// The bits a relation's column of nodes holds in a file's part (decision 0724 step 4): a node's cell. One document is
+/// active in an evaluation, so a cell names no document: its node is `node`, and its document is the evaluation's
+/// active one, never the cell's. `document` panics: a reader that took a document from a cell's high bits reads the
+/// active document instead. A node that leaves its file is a `Located` (`NodeId::located`), not a cell.
+///
+/// Branded, as `NodeId` is: no reader splits a cell's bits by hand (`>> 32`, `as u32`), each calls one of these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct NodeCell(i64);
+
+impl NodeCell {
+    /// The cell `bits` (a relation's column of nodes, as it is stored).
+    #[inline]
+    pub const fn of(bits: i64) -> NodeCell {
+        NodeCell(bits)
+    }
+    /// The cell of node `n`.
+    #[inline]
+    pub const fn of_node(n: NodeId) -> NodeCell {
+        NodeCell(n.cell())
+    }
+    /// Its bits, as a relation's column stores them.
+    #[inline]
+    pub const fn bits(self) -> i64 {
+        self.0
+    }
+    /// Its node: the low 32 bits.
+    #[inline]
+    pub const fn node(self) -> NodeId {
+        NodeId(self.0 as u32) // bits: a cell's node is its low 32 bits
+    }
+    /// Its document: none. A cell names no document (one document is active in an evaluation, decision 0724 step 4):
+    /// the reader asks the evaluation's active document.
+    #[inline]
+    #[track_caller]
+    pub fn document(self) -> crate::located::DocKey {
+        panic!(
+            "a node cell names no document (decision 0724 step 4, one document active an evaluation): cell {:#x} read for its document; read the evaluation's active document",
+            self.0
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cells_node_is_its_low_bits() {
+        assert_eq!(NodeCell::of_node(NodeId::new(9)).node(), NodeId::new(9));
+        assert_eq!(NodeCell::of(9).bits(), 9);
+    }
+
+    #[test]
+    #[should_panic(expected = "a node cell names no document")]
+    fn a_cell_names_no_document() {
+        let _ = NodeCell::of(9).document();
+    }
 
     #[test]
     fn a_node_id_is_32_bits_and_shifts_within_them() {

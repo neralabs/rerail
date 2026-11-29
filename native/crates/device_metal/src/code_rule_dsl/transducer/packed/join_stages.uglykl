@@ -108,17 +108,19 @@ UKL_COLD int64_t vread_dir(uint32_t kind, UKL_GLOBAL const ViewDir* d, uint32_t 
         case 2u: return (int64_t)clif_view_field(c, e->entry, t, v, l, la, view_codes(d), i, col);
         case 3u: return (int64_t)clif_view_core(c, e->entry, t, v, l, la, view_codes(d), i, col);
         case 4u: return (int64_t)clif_view_line(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 5u: return (int64_t)clif_view_loc_line(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 6u: return (int64_t)clif_view_loc_end(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 7u: return (int64_t)clif_view_loc_col(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 8u: return (int64_t)clif_view_loc_docof(c, e->entry, t, v, l, la, view_codes(d), i, col);
+        // A token's `Loc` views (13 to 16, decision 0724 §3) read as a node's: a row is its position, its first rows
+        // its own (`e->rows[k]`).
+        case 5u: case 13u: return (int64_t)clif_view_loc_line(c, e->entry, t, v, l, la, view_codes(d), i, col);
+        case 6u: case 14u: return (int64_t)clif_view_loc_end(c, e->entry, t, v, l, la, view_codes(d), i, col);
+        case 7u: case 15u: return (int64_t)clif_view_loc_col(c, e->entry, t, v, l, la, view_codes(d), i, col);
+        case 8u: case 16u: return (int64_t)clif_view_loc_docof(c, e->entry, t, v, l, la, view_codes(d), i, col);
         case 9u: return (int64_t)clif_view_tape(c, e->entry, t, v, l, la, view_codes(d), i, col);
         case 10u: return (int64_t)clif_view_depth(c, e->entry, t, v, l, la, view_codes(d), i, col);
         case 11u: return (int64_t)clif_view_order(c, e->entry, t, v, l, la, view_codes(d), i, col);
         case 12u: return (int64_t)clif_view_op(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 13u: return (int64_t)clif_view_doc(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 14u: return (int64_t)clif_view_visit(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 15u: return (int64_t)clif_view_text(c, e->entry, t, v, l, la, view_codes(d), i, col);
+        case 17u: return (int64_t)clif_view_doc(c, e->entry, t, v, l, la, view_codes(d), i, col);
+        case 18u: return (int64_t)clif_view_visit(c, e->entry, t, v, l, la, view_codes(d), i, col);
+        case 19u: return (int64_t)clif_view_text(c, e->entry, t, v, l, la, view_codes(d), i, col);
         default: return (int64_t)clif_view_unit(c, e->entry, t, v, l, la, view_codes(d), i, col);
     }
 }
@@ -135,8 +137,8 @@ typedef struct {
 UKL_STATIC_ASSERT(sizeof(PlacedDir) == 32, "PlacedDir: size");
 // A kind with this bit is a placed relation's: `d` is its `PlacedDir`, the rest of the kind its view's.
 #define VIEW_PLACED 256u
-// `def_unit`'s slot (`views::VIEWS`, the last; `join_program::UNIT_VIEW`, held to it by `metal_join::UNIT_VIEW`).
-#define UNIT_VIEW 16u
+// `def_unit`'s slot (`views::UNIT_VIEW`, the last; `join_program::UNIT_VIEW`, held to it by `metal_join::UNIT_VIEW`).
+#define UNIT_VIEW 20u
 
 // `kind`'s row `r` in column `col`: the view's read, or a placed relation's row, the view's or a span's where it lies.
 UKL_COLD int64_t vread(uint32_t kind, UKL_GLOBAL const ViewDir* d, uint32_t r, uint32_t col, UKL_PRIVATE uint32_t* memo) {
@@ -174,7 +176,8 @@ UKL_SHARED int64_t rget(StageP s, RelB R, uint32_t r, uint32_t col) {
     return (int64_t)clif_rel_get((JSPACE const uint8_t*)R.p, s->r_at, r, col, R.far);
 }
 
-UKL_INLINE int64_t colval(StageP s, uint32_t k, Longs L, uint32_t t, RelB R, uint32_t r) {
+// A column a call reads (`arith`): a candidate's or a slot, never another call's (`device_call`).
+UKL_INLINE int64_t colval0(StageP s, uint32_t k, Longs L, uint32_t t, RelB R, uint32_t r) {
     int64_t v = s->col_kind[k] == 0 ? rget(s, R, r, s->col_idx[k]) : L[(uint64_t)s->col_idx[k] * s->cap_in + t];
     return s->col_doc[k] != 0 ? (v >> 32) : v;
 }
@@ -206,8 +209,8 @@ UKL_INLINE bool node_order(StageP s, int64_t v, UKL_PRIVATE int64_t* out) {
 // overflow, a zero divisor). Wrapping operations on uint64_t, then the overflow tested, so nothing is undefined.
 UKL_INLINE bool arith(StageP s, uint32_t j, Longs L, uint32_t t, RelB R, uint32_t r, UKL_PRIVATE int64_t* out) {
     JSPACE const uint32_t* a = s->arith[j];
-    int64_t x = (a[3] & 1u) != 0 ? parval(s, a[1], L, t) : colval(s, a[1], L, t, R, r);
-    int64_t y = (a[3] & 2u) != 0 ? parval(s, a[2], L, t) : colval(s, a[2], L, t, R, r);
+    int64_t x = (a[3] & 1u) != 0 ? parval(s, a[1], L, t) : colval0(s, a[1], L, t, R, r);
+    int64_t y = (a[3] & 2u) != 0 ? parval(s, a[2], L, t) : colval0(s, a[2], L, t, R, r);
     uint64_t ux = (uint64_t)x, uy = (uint64_t)y;
     bool min_by_neg = x == (int64_t)0x8000000000000000ul && y == -1;
     bool ok = true;
@@ -236,6 +239,17 @@ UKL_INLINE bool arith(StageP s, uint32_t j, Longs L, uint32_t t, RelB R, uint32_
     }
     *out = v;
     return ok;
+}
+
+// Program column k's value: a candidate's column, a slot, a fused call's (`CALL`, 2: arithmetic entry col_idx, 0
+// where it has none), or whether it has one (`CALLED`, 3: 1 or 0, `rowcode::Word::Has`).
+UKL_INLINE int64_t colval(StageP s, uint32_t k, Longs L, uint32_t t, RelB R, uint32_t r) {
+    if (s->col_kind[k] == 2u || s->col_kind[k] == 3u) {
+        int64_t v = 0;
+        bool ok = arith(s, s->col_idx[k], L, t, R, r, &v);
+        return s->col_kind[k] == 3u ? (ok ? 1 : 0) : (ok ? v : 0);
+    }
+    return colval0(s, k, L, t, R, r);
 }
 
 // Whether every arithmetic bind of the stage has a value for this row.
@@ -319,13 +333,19 @@ UKL_INLINE void by_parent(StageP s, int64_t key, UKL_PRIVATE uint32_t* lo, UKL_P
     uint64_t la = e->lines;
     uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)key & 0xfffffffful));
     if (l == NONE) return;
-    // By its own id (`Stage::v_parent` 2, `join_program::St::by_own`): its id checked, its one row (a `child` row: the
-    // root has none), the other keys checked on it (`matches`); as the host's probe by a node's own id.
-    if (s->v_parent == 2u) {
-        uint32_t k = s->r_view - 1u;
-        if ((int64_t)clif_view_order(ch, e->entry, t, e->view, ls, la, view_codes(d), l, 0u) != key || (k == 1u && l == 0u)) return;
-        // A `child` row's node is its number past the root's; a `node` or `def_unit` row's, its number.
-        *lo = e->rows[k] + (k == 1u ? l - 1u : l); *hi = *lo + 1u; *how = 0u;
+    // `field` by its parent (`join_program::St::probe`): its fielded tape children's rows (`clif_view_field_first`,
+    // walk 6); the root's, its document's rows, each tested (a node under an unnumbered one is the root's).
+    if (s->r_view == 3u) {
+        uint32_t f0 = e->rows[2];
+        // The root's rows where a numbered node's parent is left out (`ViewDoc::parented` 0): its document's rows,
+        // which `matches` tests. Else a field row's parent column is its tape parent's id, the root's only for its own
+        // fielded tape children: walked as any parent's (a module-level scope bound as the parent scanned its
+        // document's every field row for each binding).
+        if (l == 0u && ((UKL_GLOBAL const ViewDoc*)(ch + e->entry))->parented == 0u) { *lo = f0; *hi = a + 1u < d->ndocs ? view_rows(d)[a + 1u].rows[2] : s->nr; return; }
+        if ((int64_t)clif_view_order(ch, e->entry, t, e->view, ls, la, view_codes(d), l, 0u) != key) return;
+        uint32_t f = clif_view_field_first(ch, e->entry, t, e->view, ls, la, view_codes(d), l);
+        if (f == NONE) return;
+        *lo = f0 + f; *hi = NONE; *how = 6u;
         return;
     }
     uint32_t first = e->rows[1];
@@ -339,25 +359,71 @@ UKL_INLINE void by_parent(StageP s, int64_t key, UKL_PRIVATE uint32_t* lo, UKL_P
     *lo = first + c; *hi = NONE; *how = 2u;
 }
 
-// The key a view's walk is probed by: its parent's id (`child`'s column 0, `Stage::v_parent` 1, the stage's first
-// key) or a node's own (`node`'s and `child`'s column 1, `def_unit`'s column 0, `v_parent` 2). Each key is read at a constant index: an index into the private keys
-// computed at run time moves them to the stack, which the M1's back end miscompiled (the has and child walks read
-// nothing).
-UKL_INLINE int64_t walk_key(StageP s, UKL_PRIVATE const int64_t* kv) {
+// Whether view `k` is a `Loc` view (`line`, `end_line`, `col`, `docof`): its rows the document's positions (a node, a
+// token, a span), its id column 0.
+UKL_INLINE bool loc_view(uint32_t k) { return k >= 5u && k <= 8u; }
+
+// The `node`, `child` or `def_unit` view probed by its id (`Stage::v_parent` 2, `join_program::St::by_own`): the id's document and
+// numbered node (`clif_view_number`), its id checked (as a parent's, `by_parent`), and its one row there; none where no
+// node has the id (a `child` row: the root has none). A `Loc` view's (`docof`'s): the id's position
+// (`clif_view_loc_number`), within the document's rows, its id read back. The other keys are checked on it (`matches`).
+UKL_INLINE void by_own(StageP s, UKL_PRIVATE const int64_t* kv, UKL_PRIVATE uint32_t* lo, UKL_PRIVATE uint32_t* hi) {
+    UKL_GLOBAL const ViewDir* d = s->v_dir;
+    *lo = 0u; *hi = 0u;
+    uint32_t k = s->r_view - 1u;
+    // A `field` row's own id is its child's (column 2); `def_unit`'s, its first.
+    uint32_t own = loc_view(k) || k == UNIT_VIEW ? 0u : (k == 2u ? 2u : 1u);
+    // Its key read at constant indexes: an index into the private keys computed at run time moves them to the stack,
+    // which the M1's back end miscompiled (the has and child walks read nothing).
     int64_t key = kv[0];
-    // A row's own id: `def_unit`'s first column, `node`'s and `child`'s second.
-    uint32_t own = s->r_view - 1u == UNIT_VIEW ? 0u : 1u;
-    if (s->v_parent != 2u || s->key_rcol[0] == own) return key;
-    bool found = false;
+    bool found = s->nkeys != 0u && s->key_rcol[0] == own;
     for (uint32_t i = 1u; i < 8u; i++) {
         bool hit = !found && i < s->nkeys && s->key_rcol[i] == own;
         key = hit ? kv[i] : key;
         found = found || hit;
     }
-    return key;
+    if (!found) return;
+    if (key < 0 || d->ndocs == 0u) return;
+    uint32_t a = clif_dir_doc_of_key(view_block(d), d->at, (uint32_t)((uint64_t)key >> 32), NONE);
+    if (a == NONE) return;
+    UKL_GLOBAL const ViewRow* e = &view_rows(d)[a];
+    UKL_GLOBAL const uint8_t* ch = view_block(d);
+    UKL_GLOBAL const uint8_t* t = view_tape(d, e);
+    UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
+    uint64_t la = e->lines;
+    if (loc_view(k)) {
+        uint32_t p = clif_view_loc_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)key & 0xfffffffful));
+        uint32_t past = a + 1u < d->ndocs ? view_rows(d)[a + 1u].rows[k] : d->ends[k];
+        if (p == NONE || p >= past - e->rows[k] || (int64_t)clif_view_loc_line(ch, e->entry, t, e->view, ls, la, view_codes(d), p, 0u) != key) return;
+        *lo = e->rows[k] + p;
+        *hi = *lo + 1u;
+        return;
+    }
+    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)key & 0xfffffffful));
+    if (l == NONE) return;
+    if ((int64_t)clif_view_order(ch, e->entry, t, e->view, ls, la, view_codes(d), l, 0u) != key || (k == 1u && l == 0u)) return;
+    // A `field` row by its child: the child's one field row, where it is under a field (`clif_view_field_row`).
+    if (k == 2u) {
+        uint32_t f = clif_view_field_row(ch, e->entry, t, e->view, ls, la, view_codes(d), l);
+        if (f == NONE) return;
+        *lo = e->rows[2] + f;
+        *hi = *lo + 1u;
+        return;
+    }
+    // A `child` row's node is its number past the root's; a `node` or `def_unit` row's, its number.
+    *lo = e->rows[k] + (k == 1u ? l - 1u : l);
+    *hi = *lo + 1u;
 }
 
 // The next sibling's row of `child` row `r`, or `NONE`: its document as `vread` finds it, then the read.
+// `field` by its parent (walk 6): field row `r`'s next fielded tape sibling's row, or `NONE` (`clif_view_field_next`).
+UKL_INLINE uint32_t field_next(StageP s, uint32_t r) {
+    UKL_GLOBAL const ViewDir* d = s->v_dir;
+    UKL_GLOBAL const ViewRow* e = &view_rows(d)[clif_dir_doc_of_row(view_block(d), d->at, 2u, r, NONE)];
+    uint32_t n = clif_view_field_next(view_block(d), e->entry, view_tape(d, e), e->view, view_lines_base(d, e), e->lines, view_codes(d), r - e->rows[2]);
+    return n == NONE ? NONE : e->rows[2] + n;
+}
+
 UKL_INLINE uint32_t child_next(StageP s, uint32_t r) {
     UKL_GLOBAL const ViewDir* d = s->v_dir;
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[clif_dir_doc_of_row(view_block(d), d->at, 1u, r, NONE)];
@@ -371,23 +437,52 @@ UKL_INLINE uint32_t child_next(StageP s, uint32_t r) {
 // (2), the numbered nodes of its subtree (`clif_view_end`), those in the set (`matches`). As the host's
 // `Within::containers_on` and `contained_on`.
 
-// Whether node row `q`'s kind atom is in the set (the stage's, ascending), by bisection.
+// A walked axis's kind, in its set size's top two bits (`Stage::v_nset`, `metal_join::HAS_AXIS`): `has` (0), `inside`
+// (1), `nearest` (2), every kind (3: containment, `within(n, a)`, whose walks read no kind).
+#define HAS_AXIS 30u
+UKL_INLINE uint32_t has_axis(StageP s) { return s->v_nset >> HAS_AXIS; }
+
+// Whether node row `q`'s kind atom is in the set (the stage's, ascending), by bisection; every node where the set is
+// every kind.
 UKL_INLINE bool has_member(StageP s, uint32_t q) {
-    // Containment's set is every node (`v_nset` `NONE`, `DevRel::has`).
-    if (s->v_nset == NONE) return true;
+    if (has_axis(s) == 3u) return true;
     uint32_t memo = NONE;
     int64_t k = vread(1u, s->v_dir, q, 2u, &memo);
-    uint32_t lo = 0u, hi = s->v_nset;
+    uint32_t n = s->v_nset & ((1u << HAS_AXIS) - 1u);
+    uint32_t lo = 0u, hi = n;
     while (lo < hi) {
         uint32_t m = (lo + hi) / 2u;
         if (s->v_set[m] < k) lo = m + 1u; else hi = m;
     }
-    return lo < s->v_nset && s->v_set[lo] == k;
+    return lo < n && s->v_set[lo] == k;
+}
+
+// Whether a walk's candidate `r` is a row of the axis: of a climb (`v_has` 1), `inside`'s where it is in the set (the
+// others' are theirs by the probe); of a subtree (2), `has`'s where it is in the set.
+UKL_INLINE bool has_admits(StageP s, uint32_t r) {
+    uint32_t a = has_axis(s);
+    return (s->v_has == 1u && a == 1u) || (s->v_has == 2u && a == 0u) ? has_member(s, r) : true;
+}
+
+// The key a `has` stage's walk starts from: the node's (relation column 0) for a climb (`v_has` 1), the ancestor's
+// (1) for a subtree. Probed by both columns, the other is checked on each candidate (`has_other`, `matches`).
+// Key `i` of `kv` (0 or 1: a `has` stage's two columns), read at a constant index.
+UKL_INLINE int64_t key_at(UKL_PRIVATE const int64_t* kv, uint32_t i) { return i == 1u ? kv[1] : kv[0]; }
+UKL_INLINE uint32_t has_key(StageP s) {
+    uint32_t want = s->v_has == 1u ? 0u : 1u;
+    for (uint32_t i = 0u; i < s->nkeys && i < 8u; i++) if (s->key_rcol[i] == want) return i;
+    return 0u;
+}
+UKL_INLINE uint32_t has_other(StageP s) {
+    uint32_t k = has_key(s);
+    for (uint32_t i = 0u; i < s->nkeys && i < 8u; i++) if (i != k) return i;
+    return NONE;
 }
 
 // The candidates of node `key`: its document by the directory's search on its key (`clif_dir_doc_of_key`), its
 // number, then its walk.
-UKL_INLINE void by_has(StageP s, int64_t key, UKL_PRIVATE uint32_t* lo, UKL_PRIVATE uint32_t* hi, UKL_PRIVATE uint32_t* how) {
+UKL_INLINE void by_has(StageP s, int64_t key, bool both, int64_t other, UKL_PRIVATE uint32_t* lo, UKL_PRIVATE uint32_t* hi,
+                       UKL_PRIVATE uint32_t* how) {
     UKL_GLOBAL const ViewDir* d = s->v_dir;
     *lo = 0u; *hi = 0u; *how = 0u;
     if (key < 0 || d->ndocs == 0u) return;
@@ -401,37 +496,43 @@ UKL_INLINE void by_has(StageP s, int64_t key, UKL_PRIVATE uint32_t* lo, UKL_PRIV
     uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)key & 0xfffffffful));
     if (l == NONE) return;
     uint32_t first = e->rows[0];
+    uint32_t axis = has_axis(s);
     if (s->v_has == 1u) {
-        if (!has_member(s, first + l)) return;
+        // `has`: the node in the set, every ancestor; `nearest`: the first ancestor in the set, alone.
+        if (axis == 0u && !has_member(s, first + l)) return;
+        // The ancestor bound too (`has_other`), every ancestor admitted (not `nearest`'s first in the set): whether it
+        // contains the node is one comparison in the document's numbering (preorder), not a climb (`within(n, b)`,
+        // both bound; `join_program::St::probe`'s). Its one row, which `matches` checks as a climb's.
+        if (both && axis != 2u) {
+            if (other < 0 || (other >> 32) != (key >> 32)) return;
+            uint32_t m = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)other & 0xfffffffful));
+            if (m == NONE || m >= l || l >= clif_view_end(ch, e->entry, t, e->view, ls, la, view_codes(d), m)) return;
+            *lo = first + m; *hi = *lo + 1u;
+            return;
+        }
         uint32_t u = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), l);
+        if (axis == 2u) {
+            while (u != NONE && !has_member(s, first + u)) u = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), u);
+            if (u == NONE) return;
+            *lo = first + u; *hi = *lo + 1u;
+            return;
+        }
         if (u == NONE) return;
         *lo = first + u; *hi = NONE; *how = 3u;
         return;
     }
+    // `inside` and `nearest`: the ancestor in the set; `nearest`'s subtree less what lies below a nearer member (4).
+    if ((axis == 1u || axis == 2u) && !has_member(s, first + l)) return;
     *lo = first + l + 1u;
     *hi = first + clif_view_end(ch, e->entry, t, e->view, ls, la, view_codes(d), l);
+    *how = axis == 2u ? 4u : 0u;
 }
 
-// Probed by both columns (3, `join_run::St::has_pair`): node `n`'s one row where it lies strictly inside ancestor
-// `a`'s subtree (its document's preorder interval), as the host's `Within::below`; `n`'s membership is `matches`'.
-UKL_INLINE void has_pair(StageP s, int64_t a, int64_t n, UKL_PRIVATE uint32_t* lo, UKL_PRIVATE uint32_t* hi, UKL_PRIVATE uint32_t* how) {
+// The row past node row `q`'s subtree: `nearest`'s walk of a subtree steps past a nearer member's.
+UKL_INLINE uint32_t has_skip(StageP s, uint32_t q) {
     UKL_GLOBAL const ViewDir* d = s->v_dir;
-    *lo = 0u; *hi = 0u; *how = 0u;
-    // Both in one document: the ancestor's by its key (`clif_dir_doc_of_key`), `n` of the same key.
-    if (a < 0 || n < 0 || (a >> 32) != (n >> 32) || d->ndocs == 0u) return;
-    uint32_t at = clif_dir_doc_of_key(view_block(d), d->at, (uint32_t)((uint64_t)a >> 32), NONE);
-    if (at == NONE) return;
-    uint32_t la_ = (uint32_t)((uint64_t)a & 0xfffffffful), ln = (uint32_t)((uint64_t)n & 0xfffffffful);
-    UKL_GLOBAL const ViewRow* e = &view_rows(d)[at];
-    UKL_GLOBAL const uint8_t* ch = view_block(d);
-    UKL_GLOBAL const uint8_t* t = view_tape(d, e);
-    UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
-    uint64_t la = e->lines;
-    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), la_);
-    if (l == NONE) return;
-    uint32_t m = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), ln);
-    if (m == NONE || m <= l || m >= clif_view_end(ch, e->entry, t, e->view, ls, la, view_codes(d), l)) return;
-    *lo = e->rows[0] + m; *hi = *lo + 1u;
+    UKL_GLOBAL const ViewRow* e = &view_rows(d)[clif_dir_doc_of_row(view_block(d), d->at, 0u, q, NONE)];
+    return e->rows[0] + clif_view_end(view_block(d), e->entry, view_tape(d, e), e->view, view_lines_base(d, e), e->lines, view_codes(d), q - e->rows[0]);
 }
 
 // R's rows from `r_from`: `nr`, or its length on the device past `r_from` (`r_len`), at most `nr`.
@@ -441,8 +542,8 @@ UKL_INLINE uint32_t stage_rows(StageP s, RelB R) {
     return len > s->r_from ? ukl_min(len - s->r_from, s->nr) : 0u;
 }
 
-// `def_unit` probed by its unit (`Stage::v_parent` 3, `join_program::St::by_unit`), with no index of the view: the
-// unit's nodes, walked on the tape from its root's next while below its root's end (how 5), each step from the
+// `def_unit` probed by its unit (`Stage::v_parent` 4, `join_program::St::by_unit`), with no index of the view: the
+// unit's nodes, walked on the tape from its root's next while below its root's end (how 8), each step from the
 // candidate and the unit alone (`unit_next`), the walk's root's own children left out (`cand_matches`); their key is
 // theirs by the walk (`parent_known`). As the host's probe by a unit (`units::each_of_unit`). Unit -1, the roots'
 // (a document's root has none): every row, each one's unit read (`matches`).
@@ -465,7 +566,7 @@ UKL_INLINE void by_unit(StageP s, RelB R, int64_t key, UKL_PRIVATE uint32_t* lo,
     uint32_t first = e->rows[UNIT_VIEW];
     *lo = first + root + 1u;
     *hi = first + clif_view_end(ch, e->entry, t, e->view, ls, la, view_codes(d), root);
-    *how = 5u;
+    *how = 8u;
 }
 
 // Where `def_unit` row `q`'s parent is a wrapper rooting a unit, whether that unit is `key`'s (the walk's root's own
@@ -505,23 +606,66 @@ UKL_INLINE uint32_t has_up(StageP s, uint32_t q) {
     return u == NONE ? NONE : e->rows[0] + u;
 }
 
+// The `node` view's rows by kind (`Stage::v_parent` 3, `metal_join::Batch::by_kind`, `rerail_reads::views::KindTable`),
+// at `v_set` (its address, the directory's block's offsets in it): its kinds, ascending, each kind's candidates `vstart[k]..vstart[k + 1]`, and the
+// segments they lie in (each a run of one batch's list, `KindRows`: its first candidate, its batch's first document of
+// the directory, its first entry), ascending by first candidate (decision 0706 step 0).
+typedef struct { uint32_t nkinds; uint32_t nsegs; uint64_t kinds; uint64_t vstart; uint64_t segs; } KindTable;
+typedef struct { uint32_t v; uint32_t doc_base; uint64_t at; } KindSeg;
+UKL_INLINE UKL_GLOBAL const KindTable* kind_table(StageP s) { return (UKL_GLOBAL const KindTable*)s->v_set; }
+
+// Kind `key`'s candidates: none for a kind the directory has no node of.
+UKL_INLINE void by_kind(StageP s, UKL_PRIVATE const int64_t* kv, UKL_PRIVATE uint32_t* lo, UKL_PRIVATE uint32_t* hi) {
+    *lo = 0u; *hi = 0u;
+    uint32_t i = 0u;
+    while (i < s->nkeys && i < 8u && s->key_rcol[i] != 2u) i++;
+    if (i >= s->nkeys || i >= 8u) return;
+    int64_t key = kv[i];
+    UKL_GLOBAL const uint8_t* c = view_block(s->v_dir);
+    UKL_GLOBAL const KindTable* t = kind_table(s);
+    UKL_GLOBAL const int64_t* kinds = (UKL_GLOBAL const int64_t*)(c + t->kinds);
+    uint32_t a = 0u, b = t->nkinds;
+    while (a < b) { uint32_t m = (a + b) >> 1; if (kinds[m] < key) a = m + 1u; else b = m; }
+    if (a >= t->nkinds || kinds[a] != key) return;
+    UKL_GLOBAL const uint32_t* vstart = (UKL_GLOBAL const uint32_t*)(c + t->vstart);
+    *lo = vstart[a]; *hi = vstart[a + 1u];
+}
+
+// Candidate `q` of a walk by kind: its node's row, its segment's entry `q - v` (its batch's `node` row).
+UKL_INLINE uint32_t kind_row(StageP s, uint32_t q) {
+    UKL_GLOBAL const ViewDir* d = s->v_dir;
+    UKL_GLOBAL const uint8_t* c = view_block(d);
+    UKL_GLOBAL const KindTable* t = kind_table(s);
+    UKL_GLOBAL const KindSeg* segs = (UKL_GLOBAL const KindSeg*)(c + t->segs);
+    uint32_t a = 0u, b = t->nsegs;
+    while (b - a > 1u) { uint32_t m = (a + b) >> 1; if (segs[m].v <= q) a = m; else b = m; }
+    UKL_GLOBAL const uint32_t* at = (UKL_GLOBAL const uint32_t*)(c + segs[a].at) + (q - segs[a].v);
+    return view_rows(d)[segs[a].doc_base].rows[0] + at[0];
+}
+
 // A walk's candidate `q`: its row, and the next candidate.
 UKL_INLINE uint32_t cand_row(StageP s, RelB R, uint32_t how, uint32_t q) {
-    return how == 1u ? group_row(s, R, q) : q;
+    return how == 1u ? group_row(s, R, q) : (how == 5u ? kind_row(s, q) : q);
 }
 UKL_INLINE uint32_t cand_next(StageP s, uint32_t how, uint32_t q, UKL_PRIVATE const int64_t* kv) {
-    return how == 2u ? child_next(s, q) : (how == 3u ? has_up(s, q) : (how == 5u ? unit_next(s, q, kv[0]) : q + 1u));
+    return how == 2u ? child_next(s, q) : how == 6u ? field_next(s, q) : (how == 3u ? has_up(s, q) : (how == 4u && has_member(s, q) ? has_skip(s, q) : (how == 8u ? unit_next(s, q, kv[0]) : q + 1u)));
 }
 
 // The candidates of keys `kv` in relation R (`s`'s): its index group, a parent's children, or every row.
 UKL_INLINE void probe(StageP s, RelB R, UKL_PRIVATE const int64_t* kv, UKL_PRIVATE uint32_t* lo, UKL_PRIVATE uint32_t* hi,
                       UKL_PRIVATE uint32_t* how) {
     if (s->nkeys == 0) { *lo = s->r_from; *hi = s->r_from + stage_rows(s, R); *how = 0u; return; }
-    // A pair's two keys, its ancestor's first (`bind_right`), each read at a constant index (`walk_key`).
-    if (s->v_has == 3u) { has_pair(s, kv[0], kv[1], lo, hi, how); return; }
-    if (s->v_has != 0u) { by_has(s, kv[0], lo, hi, how); return; }
-    if (s->v_parent == 3u) { by_unit(s, R, kv[0], lo, hi, how); return; }
-    if (s->v_parent != 0u) { by_parent(s, walk_key(s, kv), lo, hi, how); return; }
+    // A walk's keys each read at a constant index (`key_at`): one chosen at run time moved the private keys to the
+    // stack, which the M1's back end miscompiled.
+    if (s->v_has != 0u) {
+        uint32_t o = has_other(s);
+        by_has(s, key_at(kv, has_key(s)), o != NONE, o == NONE ? 0 : key_at(kv, o), lo, hi, how);
+        return;
+    }
+    if (s->v_parent == 2u) { by_own(s, kv, lo, hi); *how = 0u; return; }
+    if (s->v_parent == 3u) { by_kind(s, kv, lo, hi); *how = 5u; return; }
+    if (s->v_parent == 4u) { by_unit(s, R, kv[0], lo, hi, how); return; }
+    if (s->v_parent != 0u) { by_parent(s, kv[0], lo, hi, how); return; }
     *how = 1u;
     group_of(R, s->r_at, s->r_index, kv, s->nkeys, lo, hi);
 }
@@ -581,15 +725,26 @@ UKL_INLINE bool in_range(StageP s, RelB R, uint32_t r, UKL_PRIVATE const int64_t
 
 // Whether a walk's candidates hold the binding's only key by their making: a parent's children (walk 2, `by_parent`),
 // whose parent column (`child`'s 0) is the parent's id, checked once by the probe.
+UKL_INLINE uint32_t known_col(StageP s, uint32_t how) {
+    if ((how == 2u || how == 6u) && s->v_parent == 1u) return 0u;
+    if (how == 8u && s->v_parent == 4u) return 1u;
+    if (how == 0u && s->v_parent == 2u && s->v_has == 0u) { uint32_t k = s->r_view - 1u; return loc_view(k) || k == UNIT_VIEW ? 0u : (k == 2u ? 2u : 1u); }
+    return NONE;
+}
+
 UKL_INLINE bool parent_known(StageP s, uint32_t how) {
-    return s->nkeys == 1u && ((how == 2u && s->key_rcol[0] == 0u) || (how == 5u && s->key_rcol[0] == 1u));
+    return s->nkeys == 1u && (((how == 2u || how == 6u) && s->key_rcol[0] == 0u) || (how == 8u && s->key_rcol[0] == 1u));
 }
 
 // Whether row r matches the binding's keys, the relation's column tests and the stage's range.
 UKL_SHARED bool matches(StageP s, RelB R, uint32_t r, UKL_PRIVATE const int64_t* kv) {
     // A `has` walk's candidates hold its key by their making (`by_has`); a descendant is a row where it is in the set.
     // Its two columns are never one node (an ancestor is strict), so a test of them holds for no row.
-    if (s->v_has != 0u) return s->ntests == 0u && (s->v_has == 1u || has_member(s, r));
+    // Probed by both columns: the node's climb, each ancestor checked against the bound one (`has_other`).
+    if (s->v_has != 0u) {
+        uint32_t o = has_other(s), memo = NONE;
+        return s->ntests == 0u && has_admits(s, r) && (o == NONE || vread(1u, s->v_dir, r, 1u, &memo) == key_at(kv, o));
+    }
     return row_live(s, R, r) && keys_are(s, R, r, kv) && row_passes(s, R, r) && in_range(s, R, r, kv);
 }
 
@@ -606,8 +761,16 @@ UKL_SHARED bool cand_matches(StageP s, RelB R, uint32_t how, uint32_t q, uint32_
     if (parent_known(s, how)) {
         // A unit's walk steps into its root's own children, which are the unit around it's.
         bool wrapped = false;
-        if (how == 5u && unit_wrapped_is(s, q, kv[0], &wrapped)) return false;
+        if (how == 8u && unit_wrapped_is(s, q, kv[0], &wrapped)) return false;
         return row_passes(s, R, r) && in_range(s, R, r, kv);
+    }
+    // The key column the walk holds by its making (`join_program::St::known_col`): a parent's children's parent
+    // (walks 2 and 6), a node's own row's id (`by_own`); the others compared.
+    uint32_t kc = known_col(s, how);
+    if (kc != NONE) {
+        if (!row_passes(s, R, r) || !in_range(s, R, r, kv)) return false;
+        for (uint32_t i = 0; i < s->nkeys && i < 8; i++) if (s->key_rcol[i] != kc && rget(s, R, r, s->key_rcol[i]) != kv[i]) return false;
+        return true;
     }
     if (how != 1u) return matches(s, R, r, kv);
     if (w->head == 3u) { w->tag = (uint32_t)(key_hash(kv, s->nkeys) >> 32) & ~MARK_SAME; w->head = 0u; }
@@ -1178,6 +1341,8 @@ UKL_INLINE void stage_scatter_one(Longs L, Longs R_rows, JSPACE const uint8_t* R
         }
         return;
     }
+    // A binding its count found no row for writes none: not walked again (`join_program::stage_scatter_one`).
+    if ((offsets[t + 1] - o0) <= at) return;
     candidates(s, L, t, R, F, kv, &lo, &hi, &how);
     Walked wk = {0u, 3u};
     for (uint32_t q = lo; q < hi && at < s->cap_out; q = cand_next(s, how, q, kv)) {
@@ -1908,6 +2073,13 @@ UKL_INLINE void row_text_one(Longs L, JSPACE uint32_t* A, JSPACE const uint32_t*
             from = 0;
             to = cut;
             len = cut;
+        } else if (f == 22) {
+            // join_nonempty(x, y, z): y and z (keys 2, 4, each of its kind as str_between's) joined by the separator
+            // x; the other alone where one is empty.
+            y = txt_of(s, L, row, D, A, 2, (s->agg[1] >> 4) & 15, &unheld);
+            z = txt_of(s, L, row, D, A, 4, (s->agg[1] >> 8) & 15, &unheld);
+            dot = txt_len(y) > 0 && txt_len(z) > 0 ? lx : 0;
+            len = txt_len(y) + dot + txt_len(z);
         } else if (f == 14) {
             // rx_group(x, re, name): the group's range of x by its program G (`rx_group_range`); no row where the
             // regex does not match x or the group took no part, as on the CPU.
@@ -1980,6 +2152,10 @@ UKL_INLINE void row_text_one(Longs L, JSPACE uint32_t* A, JSPACE const uint32_t*
             if (op == 2) rx_replace_txt(G, x, y, true, o, fs, lane __UKL_ARGS);
             else if (op <= 1) for (uint32_t i = lane; i < len; i += SGW) o[i] = i < lx ? txt_byte(x, i) : (i < lx + dot ? (uint8_t)'.' : txt_byte(y, i - lx - dot));
             else if (f == 6) lit_replace_txt(x, y, z, true, o, lane __UKL_ARGS);
+            else if (f == 22) {
+                uint32_t ly = txt_len(y);
+                for (uint32_t i = lane; i < len; i += SGW) o[i] = i < ly ? txt_byte(y, i) : (i < ly + dot ? txt_byte(x, i - ly) : txt_byte(z, i - ly - dot));
+            }
             else if (f == 5 || f == 11) {
                 uint32_t sign = neg ? 1 : 0;
                 for (uint32_t i = lane; i < len; i += SGW) {
@@ -2095,40 +2271,53 @@ UKL_INLINE void stage_map_one(JSPACE int64_t* B, JSPACE const uint32_t* totals, 
     }
 }
 
-// A join from one binding (a rule's first table), thread `r`'s candidate (`join_run::ScanCands`): its keys' index
-// group's `r`th place, as a probe walks it (a place of another tag is none), where the stage probes an index by keys;
-// else the relation's row `r_from + r`. `NONE` past them. Its keys and its range's ends (`key_vals`, `in_range`):
-// slot 0's or constants.
-UKL_INLINE uint32_t scan_cand(StageP s, Longs L, RelB R, UKL_PRIVATE int64_t* kv, uint32_t r) {
+// A join from one binding (a rule's first table): its keys and its range's ends (`key_vals`, `in_range`), slot 0's
+// or constants.
+UKL_INLINE void scan_keys(StageP s, Longs L, UKL_PRIVATE int64_t* kv) {
     for (uint32_t i = 0; i < key_vals(s) && i < 8; i++) kv[i] = s->key_kind[i] == 1 ? L[(uint64_t)s->key_slot[i] * s->cap_in] : s->key_const[i];
-    uint32_t rows = stage_rows(s, R);
-    if (s->nkeys == 0u || s->v_parent == 1u || s->v_parent == 3u || s->v_has != 0u) return r < rows ? s->r_from + r : NONE;
-    // A node's own row (`by_own`): its one candidate.
-    if (s->v_parent == 2u) {
-        uint32_t lo = 0u, hi = 0u, how = 0u;
-        by_parent(s, walk_key(s, kv), &lo, &hi, &how);
-        return r < hi - lo ? lo + r : NONE;
+}
+
+// Its candidates found once (`PK_SCAN_PREP`, `join_program::St::scan_probe`), before its level's size script: four
+// words at `V` (`lo, n, tag, how`; how 1 an index group's places, 5 a kind's candidates, else rows). Its counts, their
+// scan and its items are its candidates' (its row word is `n`), not its relation's rows. Its keys' index group, a
+// node's own row (`by_own`), the `node` view by its kind (`by_kind`), or the relation's rows from `r_from`.
+UKL_INLINE void scan_prep_one(Longs L, Longs R_rows, JSPACE const uint8_t* R_far, JSPACE const uint32_t* totals, JSPACE uint32_t* V, StageP s, uint32_t t) {
+    if (t != 0u) return;
+    RelB R = rel_b(R_rows, R_far);
+    int64_t kv[8];
+    scan_keys(s, L, kv);
+    uint32_t rows = totals[s->in_slot] == 0 ? 0u : stage_rows(s, R);
+    uint32_t lo = s->r_from, n = rows, tag = 0u, how = 0u;
+    if (s->nkeys != 0u && s->v_parent != 1u && s->v_parent != 4u && s->v_has == 0u && rows != 0u) {
+        uint32_t hi;
+        if (s->v_parent == 2u) { by_own(s, kv, &lo, &hi); }
+        else if (s->v_parent == 3u) { by_kind(s, kv, &lo, &hi); how = 5u; }
+        else { group_of(R, s->r_at, s->r_index, kv, s->nkeys, &lo, &hi); how = 1u; tag = (uint32_t)(key_hash(kv, s->nkeys) >> 32) & ~MARK_SAME; }
+        n = ukl_min(hi - lo, rows);
     }
-    uint32_t lo, hi;
-    group_of(R, s->r_at, s->r_index, kv, s->nkeys, &lo, &hi);
-    if (r >= ukl_min(hi - lo, rows)) return NONE;
-    uint32_t tag = (uint32_t)(key_hash(kv, s->nkeys) >> 32) & ~MARK_SAME;
-    uint32_t m = clif_rel_group_mark((JSPACE const uint8_t*)R.p, s->r_at, s->r_index, lo + r);
-    if (((m ^ tag) & ~MARK_SAME) != 0u) return NONE;
-    return group_row(s, R, lo + r);
+    V[0] = lo; V[1] = n; V[2] = tag; V[3] = how;
+}
+
+// Thread `r`'s candidate of its prep's (`join_program::St::scan_cand`): `NONE` past them, or at a place of another
+// key's tag (as a probe's walk passes it).
+UKL_INLINE uint32_t scan_cand(StageP s, RelB R, JSPACE const uint32_t* V, uint32_t r) {
+    if (r >= V[1]) return NONE;
+    if (V[3] == 5u) return kind_row(s, V[0] + r);
+    if (V[3] != 1u) return V[0] + r;
+    uint32_t m = clif_rel_group_mark((JSPACE const uint8_t*)R.p, s->r_at, s->r_index, V[0] + r);
+    if (((m ^ V[2]) & ~MARK_SAME) != 0u) return NONE;
+    return group_row(s, R, V[0] + r);
 }
 
 // A join from one binding (a rule's first table): a thread per candidate (`scan_cand`), not one thread walking them all.
-UKL_INLINE void scan_count_one(Longs L, Longs R_rows, JSPACE const uint8_t* R_far, JSPACE uint32_t* counters, JSPACE uint32_t* counts, JSPACE const uint32_t* totals, StageP s, uint32_t r)
+UKL_INLINE void scan_count_one(Longs L, Longs R_rows, JSPACE const uint8_t* R_far, JSPACE uint32_t* counters, JSPACE uint32_t* counts, JSPACE const uint32_t* V, StageP s, uint32_t r)
 {
     RelB R = rel_b(R_rows, R_far);
-    uint32_t rows = stage_rows(s, R);
-    // Its counts are its rows' and one (`level_sizes`): none past them written (the next job's counts follow them).
-    if (r > rows) return;
-    // Past its candidates (R's rows, its length on the device at most `nr`, or its keys' group), or no binding: a
-    // count of none.
+    // Its counts are its candidates' and one (`scan_prep_one`), or its relation's (a late prep's): none past them.
+    if (r > s->nr) return;
     int64_t kv[8];
-    uint32_t id = totals[s->in_slot] == 0 ? NONE : scan_cand(s, L, R, kv, r);
+    scan_keys(s, L, kv);
+    uint32_t id = scan_cand(s, R, V, r);
     if (id == NONE) { counts[r] = 0; return; }
     uint32_t c = 0;
     if (matches(s, R, id, kv)) {
@@ -2144,17 +2333,16 @@ UKL_INLINE void scan_count_one(Longs L, Longs R_rows, JSPACE const uint8_t* R_fa
     counts[r] = c;
 }
 
-UKL_INLINE void scan_scatter_one(Longs L, Longs R_rows, JSPACE const uint8_t* R_far, JSPACE uint32_t* totals, JSPACE const uint32_t* offsets, JSPACE int64_t* O, StageP s, uint32_t r)
+UKL_INLINE void scan_scatter_one(Longs L, Longs R_rows, JSPACE const uint8_t* R_far, JSPACE uint32_t* totals, JSPACE const uint32_t* offsets, JSPACE int64_t* O, JSPACE const uint32_t* V, StageP s, uint32_t r)
 {
     RelB R = rel_b(R_rows, R_far);
-    // Its offsets are its own: the level's scan's, less its first (`Batch::level`).
+    // Its offsets are its own: the level's scan's, less its first (`Batch::level`), its candidates' (`scan_prep_one`).
     uint32_t o0 = offsets[0];
-    uint32_t rows = stage_rows(s, R);
+    uint32_t rows = V[1];
     if (r == 0) totals[s->out_slot] = (offsets[rows] - o0);
     if (r >= rows) return;
     uint32_t at = (offsets[r] - o0);
-    int64_t kv[8];
-    if ((offsets[r + 1] - o0) > at && at < s->cap_out) write_row(s, L, 0, R, scan_cand(s, L, R, kv, r), O, at);
+    if ((offsets[r + 1] - o0) > at && at < s->cap_out) write_row(s, L, 0, R, scan_cand(s, R, V, r), O, at);
 }
 
 // A rule's head rows made distinct: each row claims a place in an open-addressed table by its columns' hash (the
@@ -2946,6 +3134,8 @@ UKL_INLINE void round_one(JSPACE const RoundP* p, UKL_GLOBAL uint32_t* ctl, uint
 #define PK_DEDUP_KEY 32u
 // A round's new rows placed in its set head's map after its gate (code 7 of `lat_rehash_one`), its items its rows'.
 #define PK_SET_PLACE 33u
+// A scan's candidates found once (`scan_prep_one`), before its level's size script.
+#define PK_SCAN_PREP 34u
 
 // An item: its kind and which job, scan level or sort pass (`kind << 24 | which`), its group in that, its phase, its
 // segment and one (`Seg`; 0: none).
@@ -3200,7 +3390,8 @@ UKL_INLINE bool prog_item(UKL_GLOBAL const Job* jobs, UKL_GLOBAL const ScanLevel
         }
         case PK_MAP: stage_map_one(O, j->totals, j->s, t); break;
         case PK_STAGE_COUNT: stage_count_one(L, j->R, j->RF, j->totals, j->counters, c, V, j->A, j->D, j->F, j->s, t); break;
-        case PK_SCAN_COUNT: scan_count_one(L, j->R, j->RF, j->counters, c, j->totals, j->s, t); break;
+        case PK_SCAN_COUNT: scan_count_one(L, j->R, j->RF, j->counters, c, (JSPACE const uint32_t*)V, j->s, t); break;
+        case PK_SCAN_PREP: scan_prep_one(L, j->R, j->RF, j->totals, (JSPACE uint32_t*)V, j->s, t); break;
         case PK_WITNESS_COUNT: witness_count_one(L, j->R, j->RF, j->totals, c, j->bs, j->W[0], j->W[1], j->W[2], j->WF[0], j->WF[1], j->WF[2], j->F, j->s, t); break;
         case PK_ROW_TEXT:
             if ((j->s->agg[0] & 15u) == 6u) row_strjoin(L, j->R, j->RF, j->F, j->A, j->totals, j->counters, c, V, j->P, j->D, H, ctl, j->s, g * (JOIN_TG / SGW) + l / SGW, l % SGW __UKL_ARGS);
@@ -3214,7 +3405,7 @@ UKL_INLINE bool prog_item(UKL_GLOBAL const Job* jobs, UKL_GLOBAL const ScanLevel
             else dedup_mark_one(L, j->totals, H, c, (JSPACE const uint8_t*)j->S, j->VC, j->dd, t);
             break;
         case PK_STAGE_SCATTER: stage_scatter_one(L, j->R, j->RF, j->totals, c, O, V, j->A, j->counters, j->D, j->F, j->ws, t); break;
-        case PK_SCAN_SCATTER: scan_scatter_one(L, j->R, j->RF, j->totals, c, O, j->s, t); break;
+        case PK_SCAN_SCATTER: scan_scatter_one(L, j->R, j->RF, j->totals, c, O, (JSPACE const uint32_t*)V, j->s, t); break;
         case PK_ROW_SCATTER: row_scatter_one(L, V, j->totals, c, O, j->s, t); break;
         case PK_DEDUP_SCATTER:
             if (j->dd->sorted != 0u) {
@@ -3576,11 +3767,14 @@ DEFINE_KERNEL2(join, join_run,
 // of the `node` view, its ancestors read off the tape by the climb written once (`clif_view_up`), as `by_has` reads
 // them, each a member where its kind atom's bit is set (`AxisP::bits`, the host's `member`: tag × 1024 + its slot, as
 // the `node` view's `kind` column holds it). No node column is made for it. `inside`: every ancestor in the set
-// (containment), else the nearest. A climb is bounded by its document's rows.
+// (containment), else the nearest; `child`: the nearest, with the climb's last hop (its child that holds the node, and
+// that child's field atom, `clif_view_label`), none where the nearest is the node's parent (`NearestChild`). A climb
+// is bounded by its document's rows.
 typedef struct AxisP {
     UKL_GLOBAL const ViewDir* dir;
-    // The `node` view's rows; 1 where `bits` holds the set (0: every kind is one); 1 for every ancestor.
-    uint32_t n, bits, inside, pad;
+    // The `node` view's rows; 1 where `bits` holds the set (0: every kind is one); 1 for every ancestor; 1 for the
+    // nearest with its child.
+    uint32_t n, bits, inside, child;
     // The relation's rows' descriptor's offset in `out`'s block, and the rows it holds.
     uint64_t rows_at, rows;
 } AxisP;
@@ -3621,12 +3815,15 @@ DEFINE_KERNEL2(join, axis_count,
     uint64_t la = e->lines;
     uint32_t first = e->rows[0];
     uint32_t count = 0u;
-    uint32_t up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), v - first);
+    uint32_t below = v - first;
+    uint32_t up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), below);
     for (uint32_t k = first; k < end && up != NONE; k++) {
         if (axis_in(p, bits, first + up)) {
-            count++;
+            // With the child: a row only where a node lies between (`below` climbed past the node itself).
+            if (p->child == 0u || below != v - first) count++;
             if (p->inside == 0u) break;
         }
+        below = up;
         up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), up);
     }
     start[v] = count;
@@ -3654,14 +3851,25 @@ DEFINE_KERNEL2(join, axis_write,
     uint32_t at = start[v];
     uint32_t memo = NONE;
     int64_t n_id = vread(1u, d, v, 1u, &memo);
-    uint32_t up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), v - first);
+    uint32_t below = v - first;
+    uint32_t up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), below);
     for (uint32_t k = first; k < end && up != NONE; k++) {
         if (axis_in(p, bits, first + up)) {
-            clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 0u, (uint64_t)n_id);
-            clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, (uint64_t)vread(1u, d, first + up, 1u, &memo));
-            at++;
+            if (p->child == 0u) {
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 0u, (uint64_t)n_id);
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, (uint64_t)vread(1u, d, first + up, 1u, &memo));
+                at++;
+            } else if (below != v - first) {
+                // The last hop: the member's child the climb came up through, and the field it hangs by.
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 0u, (uint64_t)n_id);
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, (uint64_t)vread(1u, d, first + up, 1u, &memo));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 2u, (uint64_t)vread(1u, d, first + below, 1u, &memo));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 3u, clif_view_label(ch, e->entry, t, e->view, ls, la, view_codes(d), below));
+                at++;
+            }
             if (p->inside == 0u) break;
         }
+        below = up;
         up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), up);
     }
 }

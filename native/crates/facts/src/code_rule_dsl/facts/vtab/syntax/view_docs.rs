@@ -29,10 +29,8 @@ pub struct Filled {
     _placed: Option<Cells<u64>>,
     /// An embedder's program's segments (`ViewDoc::segments`).
     _segments: Option<Cells<u32>>,
-    /// Each node's tape node and id's low bits (`ViewDoc::node_table`), and the nodes by their id's place
-    /// (`ViewDoc::node_by_id`).
-    _node_table: Option<Cells<[u32; 2]>>,
-    _node_by_id: Option<Cells<u32>>,
+    /// The packed map of a numbered node's tape node (`ViewDoc::node_x`).
+    _node_x: Option<Cells<u32>>,
 }
 
 impl ViewEntry {
@@ -91,40 +89,23 @@ impl ViewEntry {
             ),
             _ => None,
         });
-        // SPIKE (shared strata work, A): each numbered node's tape node and id's low bits, by local id, one walk.
-        let node_table = (std::env::var("RERAIL_SPIKE_NODE_TABLE").as_deref() != Ok("off") && p.len() > 0).then(|| {
-            let n = p.len() as usize;
-            // copy: derived (each node's tape node and id low, computed once from the numbering)
-            Cells::build(block, n, |out: &mut [[u32; 2]]| {
-                for (l, x, low) in super::granules::ids(p.table(), p.ranks(), super::ranks::Item::Node, p.len()) {
-                    out[l as usize] = [x, if p.defs.is_none() { l } else { low }];
-                }
-                n
-            })
-            .expect("a batch's block holds its entries")
-        });
-        // SPIKE (local fixes, 1): the nodes' locals by their place among the granules' own nodes (`local_of`).
-        let node_by_id = node_table.as_ref().filter(|_| p.defs.is_some()).map(|_| {
-            let num = p.ranks().numbering();
-            // SAFETY: the projection's numbering, read as every read of it.
-            let places = unsafe { num.own_places() };
-            // copy: derived (each node's number by its id's place, computed once from the numbering)
-            Cells::build(block, places.max(1), |out: &mut [u32]| unsafe { num.own_numbers(out) })
+        // The packed map (`rerail_clif::packed`, about 1.25 bytes an entry): a numbered node's tape node by number.
+        let node_x = (p.len() > 0).then(|| {
+            let xs: Vec<u32> = super::granules::ids(p.ranks(), super::ranks::Item::Node, p.len()).map(|(_, x, _)| x).collect();
+            // copy: derived (the numbering's answers, computed once from it, a byte an entry)
+            Cells::build(block, rerail_clif::packed::words(xs.len()), |out: &mut [u32]| rerail_clif::packed::build(&xs, out).0)
                 .expect("a batch's block holds its entries")
         });
         let d = desc.as_ptr();
         // SAFETY: the entry is written by this alone (inside its projection's `OnceLock`), and its runs point at cells
         // of the same block (the numbering's descriptor among them), which live as long as it.
         unsafe {
-            (*d).preorder = if p.tape_ids() { rerail_clif::view_reads::IDS_TAPE } else { u32::from(p.defs.is_none()) };
+            (*d).preorder = if p.tape_ids() { rerail_clif::view_reads::IDS_TAPE } else { 1 };
             (*d).nodes = p.len();
             // Every numbered node's tape parent numbered (its root's too): the root's children walked as any parent's.
             (*d).parented = u32::from(p.parented() == p.len());
-            if let Some(t) = &node_table {
-                Run::set(&raw mut (*d).node_table, t.as_ptr(), t.len());
-            }
-            if let Some(t) = &node_by_id {
-                Run::set(&raw mut (*d).node_by_id, t.as_ptr(), t.len());
+            if let Some(c) = &node_x {
+                Run::set(&raw mut (*d).node_x, c.as_ptr(), c.len());
             }
             Run::set(&raw mut (*d).numbering, p.ranks().desc().cast::<rerail_clif::ids::Numbering>(), 1);
             if let Some(names) = &names {
@@ -180,7 +161,7 @@ impl ViewEntry {
                 }
             }
         }
-        Filled { _names: names, _placed: placed, _segments: segments, _node_table: node_table, _node_by_id: node_by_id }
+        Filled { _names: names, _placed: placed, _segments: segments, _node_x: node_x }
     }
 
     /// `p`'s positions where the views' reads answer its `Loc` rows: core.rerail's; a guest's through its host's

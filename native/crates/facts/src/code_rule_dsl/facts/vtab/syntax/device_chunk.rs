@@ -30,15 +30,21 @@ pub const VIEW_ORDER: u32 = 12;
 pub const VIEW_OP: u32 = 13;
 /// `doc` (`tape_rows::DocRow`): a file's row of its key and its path's and module's atoms, read in its entry.
 pub const VIEW_DOC: u32 = 14;
+/// A token's places (`View::Loc` of a token's `Place`, decision 0724 §3): its first line, last line, start column and
+/// document, over its document's tokens alone.
+pub const VIEW_TOK_LINE: u32 = 15;
+pub const VIEW_TOK_END: u32 = 16;
+pub const VIEW_TOK_COL: u32 = 17;
+pub const VIEW_TOK_DOCOF: u32 = 18;
 /// `visit_index` (`tape_rows::VisitIndex`): each node's id and its place in the visit order, read in its entry's
 /// `visits` (derived once where its program reads it).
-pub const VIEW_VISIT: u32 = 15;
+pub const VIEW_VISIT: u32 = 19;
 /// `text` (`View::Text`, decision 0656 step 4): each node's and position's id with text and its text's atom, read in its
 /// entry's `texts` (interned once where its program reads it).
-pub const VIEW_TEXT: u32 = 16;
+pub const VIEW_TEXT: u32 = 20;
 /// `def_unit` (`View::Unit`): each node's id and its definition unit's, climbed by its language's granule flags in its
 /// entry's `unit_flags` (its batch's one table a language).
-pub const VIEW_UNIT: u32 = 17;
+pub const VIEW_UNIT: u32 = 21;
 /// How many view codes there are (`VIEW_NODE` to `VIEW_UNIT`): what is kept by a view's code is this long.
 pub const VIEW_CODES: usize = VIEW_UNIT as usize + 1;
 
@@ -63,10 +69,14 @@ pub fn read_kind(view: u32) -> u32 {
         VIEW_DEPTH => 11,
         VIEW_ORDER => 12,
         VIEW_OP => 13,
-        VIEW_DOC => 14,
-        VIEW_VISIT => 15,
-        VIEW_TEXT => 16,
-        VIEW_UNIT => 17,
+        VIEW_TOK_LINE => 14,
+        VIEW_TOK_END => 15,
+        VIEW_TOK_COL => 16,
+        VIEW_TOK_DOCOF => 17,
+        VIEW_DOC => 18,
+        VIEW_VISIT => 19,
+        VIEW_TEXT => 20,
+        VIEW_UNIT => 21,
         _ => panic!("view {view} has no read"),
     }
 }
@@ -82,6 +92,10 @@ pub fn device_view(view: View) -> Option<u32> {
         View::Loc(Place::EndLine) => VIEW_LOC_END,
         View::Loc(Place::Col) => VIEW_LOC_COL,
         View::Loc(Place::Docof) => VIEW_LOC_DOCOF,
+        View::Loc(Place::TokenLine) => VIEW_TOK_LINE,
+        View::Loc(Place::TokenEndLine) => VIEW_TOK_END,
+        View::Loc(Place::TokenCol) => VIEW_TOK_COL,
+        View::Loc(Place::TokenDocof) => VIEW_TOK_DOCOF,
         View::Line => VIEW_LINE,
         View::Tape => VIEW_TAPE,
         View::Depth => VIEW_DEPTH,

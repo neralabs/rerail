@@ -135,14 +135,32 @@ pub fn select64(m: u64, k: u32) -> u32 {
     let sums = x.wrapping_mul(ONES);
     // The bytes whose running count is at most `k` come before the bit's byte: one high bit for each.
     let byte = ((u64::from(k).wrapping_mul(ONES) | HIGH).wrapping_sub(sums) & HIGH).count_ones();
-    let before = if byte == 0 { 0 } else { (sums >> (8 * (byte - 1))) & 0xff };
-    let mut bits = (m >> (8 * byte)) & 0xff;
-    // Clear the byte's lower set bits: at most 7.
-    for _ in 0..u64::from(k) - before {
-        bits &= bits - 1;
-    }
-    8 * byte + bits.trailing_zeros()
+    // The set bits of the bytes before it: `sums` a byte up, read at the byte (0 for the first), no branch: as one, taken
+    // whenever the bit lay in the first byte, it was a fifth of `select`'s samples.
+    let before = ((sums << 8) >> (8 * byte)) & 0xff;
+    let bits = (m >> (8 * byte)) & 0xff;
+    // The bit within the byte, from a table: clearing the byte's lower set bits in a loop of 0 to 7 turns, its exit
+    // mispredicted, was 54% of `select`'s samples in an idc run (1,044 of 1,930).
+    8 * byte + u32::from(SELECT_IN_BYTE[bits as usize][(u64::from(k) - before) as usize])
 }
+
+/// `SELECT_IN_BYTE[b][j]`: the position of byte `b`'s set bit `j` (8 where it has none).
+const SELECT_IN_BYTE: [[u8; 8]; 256] = {
+    let mut t = [[8u8; 8]; 256];
+    let mut b = 0;
+    while b < 256 {
+        let (mut j, mut i) = (0, 0);
+        while i < 8 {
+            if b >> i & 1 != 0 {
+                t[b][j] = i as u8;
+                j += 1;
+            }
+            i += 1;
+        }
+        b += 1;
+    }
+    t
+};
 
 /// The first `i` in `lo..hi` for which `below(i)` is false, `below` true before it and false from it (`hi` where
 /// none is; the CLIF's `bisect_in`).
@@ -284,6 +302,13 @@ impl Numbering {
         }
         // SAFETY: the caller's; an item's sample of every `SAMPLE`th number, and `r` a number.
         let mut g = unsafe { Self::u32_at(&self.samples[item as usize], r >> SAMPLE.trailing_zeros()) };
+        // A node's number lies in its sample's group or the next, about half each (20 M node numbers of 8,890 Python
+        // files: 49.9% and 49.9%, 0.2% further): that step taken without a branch, so the loop's first test holds.
+        // As a branch, its exit mispredicted half the time (half of `select`'s samples, with the in-byte loop gone).
+        if g + 1 < self.groups.len as u32 {
+            // SAFETY: the caller's; `g + 1` a group.
+            g += u32::from(unsafe { self.before(g + 1, item) } <= r);
+        }
         loop {
             // SAFETY: the caller's; number `r` lies in a group from its sample's on.
             let (m, before) = unsafe { (self.group(g)[item as usize], self.before(g, item)) };
@@ -292,6 +317,24 @@ impl Numbering {
                 return (self.first + g) * 64 + select64(m, k);
             }
             g += 1;
+        }
+    }
+
+    /// The groups `select(item, r)` steps past its sample's to reach number `r` (a measurement's read: the walk's length
+    /// is the layout's, not the caller's).
+    ///
+    /// # Safety
+    /// As every read's; `r` below the item's count.
+    #[doc(hidden)]
+    pub unsafe fn select_walk(&self, item: u32, r: u32) -> u32 {
+        // SAFETY: the caller's.
+        unsafe {
+            let g0 = Self::u32_at(&self.samples[item as usize], r >> SAMPLE.trailing_zeros());
+            let mut g = g0;
+            while r.wrapping_sub(self.before(g, item)) >= self.group(g)[item as usize].count_ones() {
+                g += 1;
+            }
+            g - g0
         }
     }
 
@@ -351,325 +394,6 @@ impl Numbering {
         Nodes { n: self, item, g, m }
     }
 
-    /// The innermost granule holding `item` number `k` (0 or 1), and the last granule starting at or before it, as
-    /// `(g, j)`: a bisection of the starts' ranks between the jumps either side of `k`, then up the parents
-    /// (`num_granule`).
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    pub unsafe fn granule(&self, item: u32, k: u32) -> Option<(u32, u32)> {
-        const _: () = assert!(JUMP.is_power_of_two());
-        // SAFETY: the caller's.
-        let (starts, ends, jumps, parents) = unsafe {
-            let i = item as usize;
-            (Self::of::<u32>(&self.rank_starts[i]), Self::of::<u32>(&self.rank_ends[i]), Self::of::<u32>(&self.jumps[i]), Self::of::<u32>(&self.parents))
-        };
-        let q = (k >> JUMP.trailing_zeros()) as usize;
-        let lo = jumps.get(q).copied().unwrap_or(0);
-        let hi = jumps.get(q + 1).map_or(self.granules, |&j| (j + 1).min(self.granules));
-        let after = bisect(lo, hi, |i| starts[i as usize] <= k);
-        let j = after.checked_sub(1)?;
-        let mut g = j;
-        while k >= ends[g as usize] {
-            g = parents[g as usize];
-            if g == NONE {
-                return None;
-            }
-        }
-        Some((g, j))
-    }
-
-    /// Granule `g`'s start as `item`'s number (its start's rank), and its parent granule (`NONE` for the root's).
-    ///
-    /// # Safety
-    /// As every read's; `g` a granule.
-    #[inline]
-    pub unsafe fn granule_start_up(&self, item: u32, g: u32) -> (u32, u32) {
-        // SAFETY: the caller's.
-        unsafe { (Self::of::<u32>(&self.rank_starts[item as usize])[g as usize], Self::of::<u32>(&self.parents)[g as usize]) }
-    }
-
-    /// `granule`, from `hint`: the last granule starting at or before the number read before. Where it is still
-    /// that for `k` (probes in key order read numbers near each other), no bisection; else `granule`'s, and the hint
-    /// is its. The same answer as `granule` whatever the hint (it is checked, not trusted).
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    pub unsafe fn granule_near(&self, item: u32, k: u32, hint: &mut u32) -> Option<(u32, u32)> {
-        // SAFETY: the caller's.
-        let (starts, ends, parents) = unsafe { (Self::of::<u32>(&self.rank_starts[item as usize]), Self::of::<u32>(&self.rank_ends[item as usize]), Self::of::<u32>(&self.parents)) };
-        let j = *hint;
-        let n = self.granules;
-        if j >= n || starts[j as usize] > k || (j + 1 < n && starts[j as usize + 1] <= k) {
-            // SAFETY: the caller's.
-            let (g, j) = unsafe { self.granule(item, k) }?;
-            *hint = j;
-            return Some((g, j));
-        }
-        let mut g = j;
-        while k >= ends[g as usize] {
-            g = parents[g as usize];
-            if g == NONE {
-                return None;
-            }
-        }
-        Some((g, j))
-    }
-
-    /// `low_of`, its granule found from `hint` (`granule_near`).
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    pub unsafe fn low_of_near(&self, item: u32, k: u32, hint: &mut u32) -> u32 {
-        // SAFETY: the caller's.
-        unsafe {
-            let Some((g, j)) = self.granule_near(item, k, hint) else { return NONE };
-            let index = self.index_in(item, k, g, j);
-            let slot = Self::u32_at(&self.slots, Self::u32_at(&self.at, g).wrapping_add(index >> INDEX_BITS));
-            slot << INDEX_BITS | index & ((1 << INDEX_BITS) - 1)
-        }
-    }
-
-    /// `item` number `k`'s index in granule `g` (`j` the last granule starting at or before it).
-    #[inline(always)]
-    unsafe fn index_in(&self, item: u32, k: u32, g: u32, j: u32) -> u32 {
-        // SAFETY: the caller's.
-        let (starts, nodes, tokens) = unsafe { (Self::of::<u32>(&self.rank_starts[item as usize]), Self::of::<u32>(&self.nodes), Self::of::<u32>(&self.tokens)) };
-        let (g, j) = (g as usize, j as usize);
-        let own = k.wrapping_sub(starts[g]);
-        if item == 0 {
-            own.wrapping_sub(nodes[j + 1].wrapping_sub(nodes[g + 1]))
-        } else {
-            nodes[g + 1].wrapping_sub(nodes[g]).wrapping_add(own).wrapping_sub(tokens[j + 1].wrapping_sub(tokens[g + 1]))
-        }
-    }
-
-    /// The low 32 bits of `item` number `k`'s id (a node, 0, or a token, 1), `NONE` for none (`num_low_of`): its
-    /// granule's slot (`slots[at[g] + index >> INDEX_BITS]`), then its index's low bits.
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    pub unsafe fn low_of(&self, item: u32, k: u32) -> u32 {
-        // SAFETY: the caller's.
-        unsafe {
-            let Some((g, j)) = self.granule(item, k) else { return NONE };
-            let index = self.index_in(item, k, g, j);
-            let slot = Self::u32_at(&self.slots, Self::u32_at(&self.at, g).wrapping_add(index >> INDEX_BITS));
-            slot << INDEX_BITS | index & ((1 << INDEX_BITS) - 1)
-        }
-    }
-
-    /// Granule `g`'s child granule entries: `[granule, nodes before, tokens before]`.
-    #[inline(always)]
-    unsafe fn kids(&self, g: u32) -> &[[u32; 3]] {
-        // SAFETY: the caller's.
-        let (first, kids) = unsafe { (Self::of::<u32>(&self.first_kid), Self::of::<[u32; 3]>(&self.kids)) };
-        &kids[first[g as usize] as usize..first[g as usize + 1] as usize]
-    }
-
-    /// The number of granule `g`'s own `item` `k` (its `k`-th, in order), `NONE` when `stretch` is some and the item
-    /// does not lie in that stretch of `g` (after `stretch` of its child granules; `num_number_in`).
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    pub unsafe fn number_in(&self, g: u32, item: u32, k: u32, stretch: Option<u32>) -> u32 {
-        // SAFETY: the caller's.
-        let kids = unsafe { self.kids(g) };
-        let w = item as usize + 1;
-        let i = bisect(0, kids.len() as u32, |t| kids[t as usize][w] <= k);
-        if stretch.is_some_and(|s| s != i) {
-            return NONE;
-        }
-        // SAFETY: the caller's.
-        unsafe {
-            match i.checked_sub(1) {
-                None => Self::u32_at(&self.rank_starts[item as usize], g).wrapping_add(k),
-                Some(e) => {
-                    let [kid, ..] = kids[e as usize];
-                    Self::u32_at(&self.rank_ends[item as usize], kid).wrapping_add(k).wrapping_sub(kids[e as usize][w])
-                }
-            }
-        }
-    }
-
-    /// The item whose id's low 32 bits are `low`, as `(granule, item, index)`: the slot's entry, then its index among
-    /// the granule's own nodes or tokens. The slots are hashes, about evenly spread: the entry is near
-    /// `slot`'s share of them, a few steps from a guess there; a run of clashes past `STEPS` is bisected.
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    unsafe fn granule_of_low(&self, low: u32) -> Option<(u32, u32, u32)> {
-        // SAFETY: the caller's.
-        unsafe { self.granule_of_low_near(low, &mut { NONE }) }
-    }
-
-    /// `granule_of_low`, its slot's entry first looked for at `hint` (the last one's, which a probe's cursor keeps):
-    /// ids probed in key order are mostly of one granule's slot. Any hint gives the same item.
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    unsafe fn granule_of_low_near(&self, low: u32, hint: &mut u32) -> Option<(u32, u32, u32)> {
-        const STEPS: u32 = 8;
-        let slot = low >> INDEX_BITS;
-        // SAFETY: the caller's.
-        let (by_slot, nodes, tokens) = unsafe { (Self::of::<[u32; 3]>(&self.by_slot), Self::of::<u32>(&self.nodes), Self::of::<u32>(&self.tokens)) };
-        let at = match by_slot.get(*hint as usize) {
-            Some(e) if e[0] == slot => *hint,
-            _ => {
-                let at = Self::slot_entry(by_slot, slot, STEPS);
-                *hint = at;
-                at
-            }
-        };
-        let &[s, g, c] = by_slot.get(at as usize)?;
-        if s != slot {
-            return None;
-        }
-        let index = c << INDEX_BITS | low & ((1 << INDEX_BITS) - 1);
-        let g1 = g as usize + 1;
-        let own = nodes[g1].wrapping_sub(nodes[g as usize]);
-        let (item, k, all) = if index < own { (0, index, own) } else { (1, index - own, tokens[g1].wrapping_sub(tokens[g as usize])) };
-        (k < all).then_some((g, item, k))
-    }
-
-    /// The item whose id's low bits are `low` as `(item, number)` (`num_number_of`): its granule and index there
-    /// (`granule_of_low`), then its number among the granule's.
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    pub unsafe fn number_of(&self, low: u32) -> Option<(u32, u32)> {
-        // SAFETY: the caller's.
-        unsafe { self.number_of_near(low, &mut { NONE }) }
-    }
-
-    /// `number_of`, its slot's entry first looked for at `hint` (`granule_of_low_near`).
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    pub unsafe fn number_of_near(&self, low: u32, hint: &mut u32) -> Option<(u32, u32)> {
-        // SAFETY: the caller's.
-        unsafe {
-            let (g, item, k) = self.granule_of_low_near(low, hint)?;
-            Some((item, self.number_in(g, item, k, None)))
-        }
-    }
-
-    /// SPIKE (local fixes, 1): the node whose id's low bits are `low`, as its place among every granule's own nodes in
-    /// granule order (`nodes[g] + k`); `None` for a token's or no item's. A table by that place (`own_numbers`) is
-    /// then the node's number in one load, with no search of the granule's children (`number_in`).
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    pub unsafe fn own_place_of(&self, low: u32) -> Option<u32> {
-        // SAFETY: the caller's.
-        unsafe {
-            let (g, item, k) = self.granule_of_low(low)?;
-            (item == 0).then(|| Self::of::<u32>(&self.nodes)[g as usize].wrapping_add(k))
-        }
-    }
-
-    /// SPIKE (local fixes, 1): each granule's own nodes' numbers, by place (`own_place_of`), into `out` (as long as
-    /// the last granule's `nodes` entry); returns how many.
-    ///
-    /// # Safety
-    /// As every read's.
-    pub unsafe fn own_numbers(&self, out: &mut [u32]) -> usize {
-        // SAFETY: the caller's.
-        unsafe {
-            let nodes = Self::of::<u32>(&self.nodes);
-            let mut n = 0;
-            for g in 0..nodes.len().saturating_sub(1) {
-                let (a, b) = (nodes[g], nodes[g + 1]);
-                for k in 0..b.wrapping_sub(a) {
-                    if let Some(o) = out.get_mut((a + k) as usize) {
-                        *o = self.number_in(g as u32, 0, k, None);
-                        n = n.max((a + k) as usize + 1);
-                    }
-                }
-            }
-            n
-        }
-    }
-
-    /// SPIKE: the own places `own_numbers` fills: the last granule's `nodes` entry.
-    ///
-    /// # Safety
-    /// As every read's.
-    pub unsafe fn own_places(&self) -> usize {
-        // SAFETY: the caller's.
-        unsafe { Self::of::<u32>(&self.nodes).last().copied().unwrap_or(0) as usize }
-    }
-
-    /// The entry of `slot` in `by_slot` (the first at or past it): a guess at its share of the entries, a few steps
-    /// from there, a bisection past `steps`.
-    #[inline(always)]
-    fn slot_entry(by_slot: &[[u32; 3]], slot: u32, steps: u32) -> u32 {
-        let n = by_slot.len() as u32;
-        // The guess: `slot`'s share of the entries, the last one at most.
-        let mut at = (((u64::from(slot) * u64::from(n)) >> SLOT_BITS) as u32).min(n.saturating_sub(1));
-        // Forward while the entry is below the slot, then back while the one before is not, `steps` in all.
-        let mut taken = 0;
-        while at < n && taken < steps && by_slot[at as usize][0] < slot {
-            (at, taken) = (at + 1, taken + 1);
-        }
-        while at != 0 && taken < steps && by_slot[at as usize - 1][0] >= slot {
-            (at, taken) = (at - 1, taken + 1);
-        }
-        if taken == steps {
-            at = bisect(0, n, |i| by_slot[i as usize][0] < slot);
-        }
-        at
-    }
-
-    /// Node number `l`'s order key: its stretch's run rank, then its index in its granule (its number itself where
-    /// the keys are preorder indexes); `NONE` for none (`num_order_of`).
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    pub unsafe fn order_of(&self, l: u32) -> u32 {
-        if self.preorder_keys != 0 {
-            return l;
-        }
-        // SAFETY: the caller's.
-        unsafe {
-            let Some((g, j)) = self.granule(0, l) else { return NONE };
-            let index = self.index_in(0, l, g, j);
-            let kids = self.kids(g);
-            let starts = Self::of::<u32>(&self.rank_starts[0]);
-            let s = bisect(0, kids.len() as u32, |t| starts[kids[t as usize][0] as usize] < l);
-            let first = Self::u32_at(&self.first_kid, g);
-            Self::u32_at(&self.runs, first.wrapping_add(g).wrapping_add(s)) << ORDER_INDEX_BITS | index
-        }
-    }
-
-    /// The node number whose order key is `key` (`order_of`'s inverse), `NONE` for none (`num_number_of_order`).
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    pub unsafe fn number_of_order(&self, key: u32) -> u32 {
-        if self.preorder_keys != 0 {
-            return if key < self.count[0] { key } else { NONE };
-        }
-        // SAFETY: the caller's.
-        unsafe {
-            let (run_at, nodes) = (Self::of::<[u32; 2]>(&self.run_at), Self::of::<u32>(&self.nodes));
-            let Some(&[g, s]) = run_at.get((key >> ORDER_INDEX_BITS) as usize) else { return NONE };
-            let k = key & ((1 << ORDER_INDEX_BITS) - 1);
-            if k < nodes[g as usize + 1].wrapping_sub(nodes[g as usize]) { self.number_in(g, 0, k, Some(s)) } else { NONE }
-        }
-    }
 }
 
 /// A field's byte offset in the descriptor.
@@ -743,4 +467,28 @@ pub fn ukl() -> String {
         s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(Numbering, {name}) == {at}, \"Numbering.{name}\");\n");
     }
     s
+}
+
+#[cfg(test)]
+mod select_tests {
+    /// `select64` finds set bit `k` of a word as a scan of its bits does: every set bit of words of every density,
+    /// each byte's every pattern among them.
+    #[test]
+    fn a_words_set_bit_k_is_where_a_scan_finds_it() {
+        let mut words: Vec<u64> = (0..256u64).flat_map(|b| (0..8).map(move |at| b << (8 * at))).collect();
+        let mut r = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..20_000 {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            // Sparse, even and dense words.
+            words.extend([r, r & r.rotate_left(17), r | r.rotate_left(29), u64::MAX, 1 << (r % 64)]);
+        }
+        for &m in &words {
+            let set: Vec<u32> = (0..64).filter(|&i| m >> i & 1 != 0).collect();
+            for (k, &want) in set.iter().enumerate() {
+                assert_eq!(super::select64(m, k as u32), want, "{m:#x} bit {k}");
+            }
+        }
+    }
 }

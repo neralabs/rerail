@@ -3395,20 +3395,20 @@ mod tests {
         let host_misses = counts(&c).misses;
         assert_eq!(host_misses as usize, z.block_count(), "the host decoded each block once: {:?}", counts(&c));
         let view = jit_view(&c);
-        for (i, want) in want.iter().enumerate() {
-            assert_eq!(jit(&view, i as u32), *want, "node {i}, the JIT reading the host's entries");
+        for (i, w) in want.iter().enumerate().take(n) {
+            assert_eq!(&jit(&view, i as u32), w, "node {i}, the JIT reading the host's entries");
         }
         assert_eq!(counts(&c).misses, host_misses, "the JIT found every block the host decoded: {:?}", counts(&c));
         // JIT first: every block decoded by the JIT, then read by the host with no miss.
         let c = ZCache::host(z.block_count(), z.entry_size());
         let view = jit_view(&c);
-        for (i, want) in want.iter().enumerate() {
-            assert_eq!(jit(&view, i as u32), *want, "node {i}, the JIT");
+        for (i, w) in want.iter().enumerate().take(n) {
+            assert_eq!(&jit(&view, i as u32), w, "node {i}, the JIT");
         }
         let jit_misses = counts(&c).misses;
         let t = z.reader(&lang, Some(&c)).unwrap();
-        for (i, want) in want.iter().enumerate() {
-            assert_eq!(answers(&t, i), *want, "node {i}, the host reading the JIT's entries");
+        for (i, w) in want.iter().enumerate().take(n) {
+            assert_eq!(&answers(&t, i), w, "node {i}, the host reading the JIT's entries");
         }
         assert_eq!(counts(&c).misses, jit_misses, "the host found every block the JIT decoded: {:?}", counts(&c));
     }
@@ -3817,7 +3817,7 @@ mod tests {
             let w = match home.borrow_mut().take() {
                 Some(mut w) => {
                     used.set(used.get() + 1);
-                    w.begin(&Document { lang, source, tag: 3, z, blocks, nodes: nodes / 3, sha256: None }, crate::newlines::Terminators::Lf);
+                    w.begin(&crate::f16::Document::new(lang, source, 3, z, blocks, nodes / 3), crate::newlines::Terminators::Lf);
                     w
                 }
                 None => Writer::new(lang, source, crate::newlines::Terminators::Lf, 3, z, blocks, nodes / 3),
@@ -3842,7 +3842,7 @@ mod tests {
         let want = first.extent().to_vec();
         let at = first.extent().as_ptr();
         w.recycle(first);
-        w.begin(&Document { lang: &lang, source: &source, tag: 0, z: false, blocks: true, nodes: nodes.len(), sha256: None }, crate::newlines::Terminators::Lf);
+        w.begin(&crate::f16::Document::new(&lang, &source, 0, false, true, nodes.len()), crate::newlines::Terminators::Lf);
         by_ops(&mut w, &nodes, 1);
         let again = Writer::finish(&mut w).expect("the second tape").tape;
         assert_eq!(again.extent(), &want[..], "the tape written in the room given back");
@@ -3902,7 +3902,7 @@ mod tests {
         for refuse in [0, 2, 3] {
             writes_the_references_tape(|lang, source, z, blocks, nodes| {
                 let mut w = Writer::placing(test_rooms(refuse));
-                w.begin(&Document { lang, source, tag: 3, z, blocks, nodes: nodes / 3, sha256: None }, crate::newlines::Terminators::Lf);
+                w.begin(&crate::f16::Document::new(lang, source, 3, z, blocks, nodes / 3), crate::newlines::Terminators::Lf);
                 w
             });
         }
@@ -3925,7 +3925,7 @@ mod tests {
             let mut w = Writer::placing(test_rooms(0));
             let mut tapes = Vec::new();
             for _ in 0..2 {
-                w.begin(&Document { lang: &lang, source: &source, tag: 0, z, blocks: true, nodes: nodes.len(), sha256: None }, crate::newlines::Terminators::Lf);
+                w.begin(&crate::f16::Document::new(&lang, &source, 0, z, true, nodes.len()), crate::newlines::Terminators::Lf);
                 by_ops(&mut w, &nodes, 1);
                 tapes.push(Writer::finish(&mut w).expect("the tape").tape);
             }
@@ -3981,7 +3981,7 @@ mod tests {
             assert!(want.aux_bytes().is_some(), "z {z}: a writer without rooms lays the index in its own bytes");
             for refuse in [0, 1, 2] {
                 let mut w = Writer::placing(test_rooms(refuse));
-                w.begin(&Document { lang: &lang, source: &source, tag: 0, z, blocks: true, nodes: nodes.len(), sha256: None }, crate::newlines::Terminators::Lf);
+                w.begin(&crate::f16::Document::new(&lang, &source, 0, z, true, nodes.len()), crate::newlines::Terminators::Lf);
                 by_ops(&mut w, &nodes, 1);
                 let got = Writer::finish_laid(&mut w, Some(&lay)).expect("the tape").tape;
                 if refuse == 0 {

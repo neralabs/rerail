@@ -49,7 +49,7 @@ same_name(m, x) :- kind(m, "member_expression"), field(m, "property", p), kind(p
 same_name(m, x) :- kind(m, "subscript_expression"), field(m, "index", i), deparen(i, s), kind(s, "string"), value(s, x).
 
 // enabled(w, d): the option shapes. ESLint reads the flat form when it has `array` or `object`.
-.decl enabled(w: symbol, d: symbol)
+.decl enabled(w: symbol, d: symbol) staged
 enabled(w, d) :- form(w), form_of(d), !flat(), !nested().
 enabled(w, d) :- form(w), form_of(d), flat(), opt(d, "true").
 enabled(w, d) :- form(w), form_of(d), !flat(), nested(), opt(cat(w, cat(".", d)), "true").

@@ -96,10 +96,15 @@ pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<V
     assert_eq!(k, n, "a key for every document");
     // SAFETY: the `n` keys just written in `block`.
     debug_assert!(unsafe { std::slice::from_raw_parts(keys, n) }.windows(2).all(|w| w[0] < w[1]), "a batch's documents in key order");
+    // The codes' directory, the binary's. With no process device the join programs run on the host, which reads every
+    // home where it lies: its device address its host address (`ViewsInPlace::read_on_host`); with one, the device's
+    // wrap writes it (`Docs::codes_device`).
+    let codes = rerail_tape_format::codes_dir::bytes().as_ptr() as u64;
+    let codes_gpu = if crate::code_rule_dsl::tape::placed::device().is_none() { codes } else { 0 };
     // SAFETY: the cache's and the codes' homes, just allocated.
     unsafe {
         homes.add(HOMES * n).write(ViewHome::default());
-        homes.add(HOMES * n + 1).write(ViewHome { host: rerail_tape_format::codes_dir::bytes().as_ptr() as u64, gpu: 0 });
+        homes.add(HOMES * n + 1).write(ViewHome { host: codes, gpu: codes_gpu });
     }
     let at = block.offset_of(dir);
     // SAFETY: the directory just allocated in `block`.
@@ -494,6 +499,11 @@ impl Docs {
     pub fn guest(&self, i: usize) -> Option<super::GuestOf<'_>> {
         self.slots[i].input.guest()
     }
+    /// Document `i` as it was given (made, or made when first read), for a batch of some of these documents that
+    /// shares their made projections (`unit_sources`).
+    pub fn given_input(&self, i: usize) -> super::Input {
+        self.slots[i].input.clone()
+    }
     /// Document `i`'s file (decision 0431 §4): a program's is its file's, any other document's its own key.
     pub fn file(&self, i: usize) -> u32 {
         Guest::file_key(self.guest(i), self.key(i))
@@ -711,10 +721,6 @@ impl Docs {
             x.ends = nodes;
         }
         p.module = crate::code_rule_dsl::module_path::ModulePath::dotted(d.module.as_deref().unwrap_or(&module(&d.path)));
-        // Its positions (tokens, text, lines) in the top slots (`granules::span_low`): past them ids would clash.
-        if p.defs.is_some() && u64::from(p.locs() - p.len()) > granules::POSITIONS {
-            self.fail(format!("{} has more than {} positions (tokens and lines: core.rerail's span ids)", d.path, granules::POSITIONS));
-        }
         // Ids that are tape positions: the tape below the slots of the spans, and the spans within theirs.
         if p.tape_ids() && (p.f().len() as u64 > granules::TAPE_POSITIONS || u64::from(p.locs() - p.len() - p.ranks().count(super::Item::Token)) > granules::POSITIONS) {
             self.fail(format!("{} has more than {} tape nodes or {} spans (ids as tape positions)", d.path, granules::TAPE_POSITIONS, granules::POSITIONS));
@@ -2722,23 +2728,24 @@ impl Source for MadeRows {
         let (_, rows) = self.rows_at(keys.into_iter().collect(), columns[lead], &values[lead..=lead], |r, row| columns.iter().zip(values).all(|(&c, &v)| Source::value(r, row, c) == v))?;
         Some(rows)
     }
+    /// A key column of the made rows (`Relation::keys_rows`: as many distinct values as rows). Before the rows are
+    /// made, none: the template holds none of them, and an empty or one-row table has every column a key, so a plan
+    /// made then (`setfix::at_most_one`) took `docof` by its document for a one-row lookup and kept one node a
+    /// document.
     fn keys_rows(&self, _column: usize) -> bool {
-        match self.done() {
-            Some(t) => t.keys_rows(_column),
-            None => self.template().keys_rows(_column),
-        }
+        self.done().is_some_and(|t| t.keys_rows(_column))
     }
     /// A batch of rows by their own id (decision 0706 E1; a fused row program's tests of the nodes it bound, t57
-    /// E6) as `keys_rows` answers: the relation's once made, else its template's (a view of the tape reads a node's
-    /// document in place, makes no document's rows).
+    /// E6): the relation's once made, else its template's (a view of the tape reads a node's document in place, makes
+    /// no document's rows). A read, not a key column named (`keys_rows` names none before the rows are made).
     fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], cursor: &mut crate::code_rule_dsl::facts::vtab::ProbeCursor) -> bool {
         match self.done() {
             Some(t) => t.read_own_batch(column, values, reads, out, found, cursor),
             None => self.template().read_own_batch(column, values, reads, out, found, cursor),
         }
     }
-    /// A key column's row. `keys_rows` answers from the template before the rows are made, and a key's values are one
-    /// row each in any order of the rows: but a measure's sample makes its documents' groups first
+    /// A key column's row. `keys_rows` answers from the made rows, and a key's values are one row each in any order of
+    /// the rows: but a measure's sample makes its documents' groups first
     /// (`Batch::sample_groups`), so the made relation's rows may not be in the order of its ids, and its column then
     /// not a key it searches (`Relation::key_row`). Then the row is its index's (`sorted_rows`), nothing allocated.
     fn key_row(&self, _column: usize, _value: i64) -> Option<usize> {
@@ -3070,6 +3077,11 @@ impl Source for TextTest {
     }
     fn made_on_lookup(&self) -> bool {
         self.whole.get().is_none() && self.batch.lazy()
+    }
+    /// Its test's matcher (`Source::text_matcher`): a bound string is tested by it where it lies, no string of the
+    /// batch scanned.
+    fn text_matcher(&self) -> Option<Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
+        Some(Arc::clone(&self.tested.tests.tests[self.k].1))
     }
     fn failure(&self) -> Option<String> {
         self.batch.docs.failure()

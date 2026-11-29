@@ -6,7 +6,7 @@ use super::{Dialect, Projected};
 use rerail_clif::units::{self, UnitSpans, UnitSubtrees, UnitTree};
 
 /// A projection's tree as `def_unit` reads it: its local ids, its tape's parents and children, each node's granule
-/// flags by its dialect (`Dialect::granule_kind` of its code), its numbering's granules.
+/// flags by its dialect (`Dialect::granule_kind` of its code).
 struct OnTree<'a> {
     p: &'a Projected,
     d: &'a Dialect,
@@ -21,9 +21,6 @@ impl UnitTree for OnTree<'_> {
     }
     fn first_child(&self, l: u32, mut f: impl FnMut(u32) -> bool) -> u32 {
         self.p.children(l).find(|&c| f(c)).unwrap_or(super::NONE)
-    }
-    fn numbering(&self) -> &rerail_clif::ids::Numbering {
-        self.p.ranks().numbering()
     }
 }
 
@@ -76,8 +73,7 @@ impl Projected {
     pub fn unit_of(&self, d: &Dialect, local: u32) -> Option<u32> {
         units::unit_of(&OnTree { p: self, d }, local)
     }
-    /// `unit_of` climbed on the tree, whatever the granules (`units::unit_on_tree`): the answer the granules' climb
-    /// is held to.
+    /// `unit_of` climbed on the tree (`units::unit_on_tree`): the answer the walks are held to.
     pub fn unit_on_tree(&self, d: &Dialect, local: u32) -> u32 {
         units::unit_on_tree(&OnTree { p: self, d }, local)
     }

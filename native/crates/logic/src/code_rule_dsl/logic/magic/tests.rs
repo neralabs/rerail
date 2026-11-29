@@ -163,9 +163,6 @@ fn golden_text(p: &Version) -> String {
 /// rule for rule: the goldens are `rdl.py`'s output, printed by T's repr.
 #[test]
 fn t_programs_transform_like_t() {
-    // T's goldens order nodes by their ids, as preorder ids did; by definition the front end compares them by
-    // `node_order` (decision 0094 §2a), a rewrite of its own that T never made.
-    crate::code_rule_dsl::logic::front::KEEP_NODE_COMPARISONS.set(true);
     let mut failures = Vec::new();
     let renamed = regex::Regex::new(r"(^|[^A-Za-z0-9])glob(_[bf]+\b|\b)").unwrap();
     for name in ["calls", "calls_rust", "workload", "workload_demand", "workload_perdoc"] {
@@ -284,12 +281,11 @@ fn a_left_out_per_document_atom_keeps_its_nodes_in_one_document() {
     // Each keeps only what ties its own child (decision 0677, batch 6: a demand answered through a coarser one keeps
     // no literal only the left-out atom tied to its key): `kid(x, i, c)` alone, never `y`'s side. So no rule joins
     // two nodes, and no `@doc(x) = @doc(y)` is needed to keep them in one document (f8f4cfcde2, where both sides stayed).
-    for (what, src) in [("per document", DROPPED_PAIR.to_owned()), ("cross_file", DROPPED_PAIR.replace(".decl pair(x: node, y: node)", ".decl pair(x: node, y: node) cross_file"))] {
-        let rules = magic(&src);
-        assert_eq!(rules.len(), 2, "{what}: one magic rule for each child: {rules:#?}");
-        assert!(rules.iter().all(|r| !r.contains("pair(")), "{what}: pair(x, y) is left out: {rules:#?}");
-        assert!(rules.iter().all(|r| r.matches("kid(").count() == 1 && !r.contains("doc(")), "{what}: one child's kid alone, no join of two nodes: {rules:#?}");
-    }
+    // (Not over `pair` declared `cross_file`: a cross-file relation holds no node, decision 0729's rule 3.)
+    let rules = magic(DROPPED_PAIR);
+    assert_eq!(rules.len(), 2, "one magic rule for each child: {rules:#?}");
+    assert!(rules.iter().all(|r| !r.contains("pair(")), "pair(x, y) is left out: {rules:#?}");
+    assert!(rules.iter().all(|r| r.matches("kid(").count() == 1 && !r.contains("doc(")), "one child's kid alone, no join of two nodes: {rules:#?}");
 }
 
 /// A string annotation's shape (decision 0431 §8): the parse request reads `unparen` (through `tsub`), and a reader

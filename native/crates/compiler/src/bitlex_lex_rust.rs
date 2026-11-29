@@ -3683,7 +3683,6 @@ impl Gen<'_> {
             }
             let i = self.fills.len();
             let (xv, ev) = (if matches!(x0, Expr::Empty) { None } else { Some(self.val(&x0)?) }, if matches!(e0, Expr::Empty) { None } else { Some(self.val(&e0)?) });
-            let xb = self.bytes_at(&x0, 0, &mut HashMap::new());
             let s_at = |xs: Known| if prev { Known::Test(format!("xs_{i}")) } else { xs };
             let carry = Known::Test(format!("fs_{i}"));
             let mut codes = Vec::new();
@@ -4085,7 +4084,6 @@ impl Gen<'_> {
             };
             let sb = self.bytes_at(start, 0, &mut HashMap::new());
             let sb: [bool; 256] = std::array::from_fn(|b| sb[b] && !self.skipped[b]);
-            let bit = |at: &str| yv.as_ref().map(|v| format!("bit(&{v}, {at})"));
             let Some(ys) = self.known_first(y, &sb, yv.as_ref()) else { return Ok(false) };
             // The stop `Z` at the first byte, and none over the bytes after.
             let zs = match &z {
@@ -6784,7 +6782,7 @@ impl Gen<'_> {
             if let Some((e, _)) = &r.empty {
                 self.names.insert(e.clone(), format!("m_{}", ident(e)));
                 self.regional.insert(e.clone());
-                self.forget_name(&e);
+                self.forget_name(e);
             }
             // A kind that nests: its `else`, no mask of the loop's (it refuses past its levels).
             if let Some((_, e)) = &r.nests {
@@ -7125,7 +7123,7 @@ impl Gen<'_> {
                 }
                 self.class(name, &set);
                 self.class_bytes.insert(name.clone(), set);
-                self.forget_name(&name);
+                self.forget_name(name);
             }
         }
         let mut skip: Option<Expr> = None;
@@ -7144,7 +7142,7 @@ impl Gen<'_> {
                 // A mask not made of the regions: stage 1's.
                 Stmt::Mask(name, e) if !self.regional(e) => {
                     self.defs.insert(name.clone(), e.clone());
-                    self.forget_name(&name);
+                    self.forget_name(name);
                     let id = match e {
                         Expr::Name(_) => self.node(e)?,
                         _ => {
@@ -7162,9 +7160,9 @@ impl Gen<'_> {
                 }
                 Stmt::Mask(name, e) => {
                     self.regional.insert(name.clone());
-                    self.forget_name(&name);
+                    self.forget_name(name);
                     self.defs.insert(name.clone(), e.clone());
-                    self.forget_name(&name);
+                    self.forget_name(name);
                     let _ = writeln!(self.body, "    // mask {name} = {}", show(e));
                     // Its expression reads the names before it, so it is made before it is a name of the regions.
                     let v = match e {
@@ -8318,7 +8316,7 @@ impl Gen<'_> {
             let sb = if picked { [false; 256] } else { sb };
             let start_read = {
                 let these: Vec<(&str, &Expr)> = x.assumed.iter().filter(|a| a.0.as_ref() == Some(kind)).map(|a| (a.1.as_str(), &a.2)).collect();
-                if these.is_empty() { start.clone() } else { substitute(&start, &these, &self.defs) }
+                if these.is_empty() { start.clone() } else { substitute(start, &these, &self.defs) }
             };
             row_arms.push(RowArm { resume, word, open: open_k.is_some(), row: *row, first: sb, tail, starts: first_tests, start: if picked { Expr::Empty } else { start.clone() }, start_read, check, body: format!("{{\n            // `{kind}`: {how}\n{decl}            //~defs\n            //~spans\n            let l = {l};\n            let l = l.max(s);\n{pause}{scans}            //~passed\n{hits}            (l, {k}, {extra_is}, "), bits });
         }
@@ -8449,15 +8447,15 @@ impl Gen<'_> {
         }
         for g in &gaps {
             if spanned.iter().any(|d| d.0 == g.bit) {
-                let _ = write!(gap_code, "                // `{}`: tier 2 asks it of the spans between the records (`SPANNED`)\n", g.name);
-                let _ = write!(gap_asked, "                // `{}`: tier 2 asks it of the spans between the records (`SPANNED`)\n", g.name);
-                let _ = write!(gap_tested, "                // `{}`: tier 2 asks it of the spans between the records (`SPANNED`)\n", g.name);
+                let _ = writeln!(gap_code, "                // `{}`: tier 2 asks it of the spans between the records (`SPANNED`)", g.name);
+                let _ = writeln!(gap_asked, "                // `{}`: tier 2 asks it of the spans between the records (`SPANNED`)", g.name);
+                let _ = writeln!(gap_tested, "                // `{}`: tier 2 asks it of the spans between the records (`SPANNED`)", g.name);
                 continue;
             }
             if derived.iter().any(|d| d.0 == g.bit) {
-                let _ = write!(gap_code, "                // `{}`: its carrier's bit (`DERIVED`)\n", g.name);
-                let _ = write!(gap_asked, "                // `{}`: its carrier's bit (`DERIVED`)\n", g.name);
-                let _ = write!(gap_tested, "                // `{}`: its carrier's bit (`DERIVED`)\n", g.name);
+                let _ = writeln!(gap_code, "                // `{}`: its carrier's bit (`DERIVED`)", g.name);
+                let _ = writeln!(gap_asked, "                // `{}`: its carrier's bit (`DERIVED`)", g.name);
+                let _ = writeln!(gap_tested, "                // `{}`: its carrier's bit (`DERIVED`)", g.name);
                 continue;
             }
             // `C.eq(k)`: the count's test, before the gap's.
@@ -11554,97 +11552,6 @@ fn drop_uncalled_fns(code: &str) -> String {
     s
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// JSON's records are `structural_start` where the tokens' starts differ from it only where an error refuses the
-    /// file (`refused_equal`): without the error, not.
-    #[test]
-    fn records_are_structural_start_where_an_error_refuses_the_rest() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../json_parser/json-simdjson.bitlex");
-        let source = std::fs::read_to_string(path).expect("reads");
-        let stmts = ::bitlex::syntax::parse(&source).expect("parses");
-        let starts = |stmts: &[Stmt]| stmts.iter().filter_map(|s| match s {
-            Stmt::Token { rule: Some(TokenRule::Inside(..)), .. } => None,
-            Stmt::Token { start, .. } => Some(start.clone()),
-            _ => None,
-        }).reduce(|a, b| Expr::Or(Box::new(a), Box::new(b))).expect("a token");
-        let u = factored(&starts(&stmts), &stmts);
-        assert!(matches!(refused_equal(&u, &stmts), Some(Expr::Name(n)) if n == "structural_start"));
-        let without: Vec<Stmt> = stmts.into_iter().filter(|s| !matches!(s, Stmt::Error(why, _) if why == "a string right after a scalar")).collect();
-        assert!(refused_equal(&factored(&starts(&without), &without), &without).is_none(), "no error refuses a quote after a scalar");
-    }
-
-    /// JSON's tier 1 refuses a string open at the end (its fill, as `in_string`, at the last byte): without that
-    /// error, not.
-    #[test]
-    fn json_refuses_a_string_open_at_the_end() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../json_parser/json-simdjson.bitlex");
-        let stmts = ::bitlex::syntax::parse(&std::fs::read_to_string(path).expect("reads")).expect("parses");
-        assert!(refuses_open_at_end(&stmts, "str"));
-        let without: Vec<Stmt> = stmts.into_iter().filter(|s| !matches!(s, Stmt::Error(why, _) if why == "a string open at the end of the file")).collect();
-        assert!(!refuses_open_at_end(&without, "str"));
-    }
-
-    /// The dirty end of a scalar (`[1"a"]`) is tier 2's (`run_end_covers`): JSON's error "a string right after a
-    /// scalar" is the one covered, and `ends_after_run` is simdjson's structural or whitespace. On every file of up to
-    /// five bytes of `1"\ [a`, by the grammar's reference evaluator: where the error holds, a run token ends before a
-    /// byte it may not end before (tier 2 refuses there); and where one does, the file is refused (an error, or the
-    /// tree), so tier 2's refusal is the grammar's.
-    #[test]
-    fn a_scalars_dirty_end_is_tier_2s() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../json_parser/json-simdjson.bitlex");
-        let stmts = ::bitlex::syntax::parse(&std::fs::read_to_string(path).expect("reads")).expect("parses");
-        let covered = run_end_covers(&stmts);
-        assert_eq!(covered.len(), 1);
-        assert!(matches!(&stmts[covered[0]], Stmt::Error(why, _) if why == "a string right after a scalar"));
-        let run = stmts.iter().find_map(|s| if let Stmt::Token { rule: Some(TokenRule::Run(r)), .. } = s { Some(r.clone()) } else { None }).expect("a run");
-        let (ok, r) = (ends_after_run(&stmts, &run).expect("the ends"), bytes_of_expr(&run, &stmts).expect("its bytes"));
-        let structural_or_ws = |b: u8| b"{}[],: \t\n\r".contains(&b);
-        assert!((0..=255u8).all(|b| ok[usize::from(b)] == structural_or_ws(b)), "simdjson's structural or whitespace");
-        let tables = HashMap::new();
-        let alphabet = b"1\"\\ [a";
-        let (mut files, mut dirty) = (0, 0);
-        for len in 1..=5u32 {
-            for k in 0..(alphabet.len() as u32).pow(len) {
-                let src: Vec<u8> = (0..len).map(|d| alphabet[(k / (alphabet.len() as u32).pow(d)) as usize % alphabet.len()]).collect();
-                let out = ::bitlex::eval::Ev::run(&stmts, &src, &tables).expect("runs");
-                let error = out.errors.iter().any(|e| e == "a string right after a scalar");
-                let ends_dirty = out.tokens.iter().any(|t| !t.mark && ["number", "true", "false", "null"].contains(&t.kind.as_str()) && src.get(t.end).is_some_and(|&b| !ok[usize::from(b)] && !r[usize::from(b)]));
-                assert!(!error || ends_dirty, "{:?}: the error, and no run's dirty end", String::from_utf8_lossy(&src));
-                if ends_dirty {
-                    let refused = !out.errors.is_empty() || out.tree.as_ref().is_none_or(|d| ::bitlex::tree::nodes(d, &out.tokens, src.len()).is_err());
-                    assert!(refused, "{:?}: a run's dirty end in a file the grammar takes", String::from_utf8_lossy(&src));
-                    dirty += 1;
-                }
-                files += 1;
-            }
-        }
-        assert!(dirty > 100, "{dirty} of {files}");
-    }
-
-    /// A mask's `& lv` dropped: where it ends an operand, and `(!x)` then `!x`; not where `lv` begins a longer name.
-    #[test]
-    fn without_lv_drops_the_files_bits() {
-        assert_eq!(without_lv("(v_m_op | v_m_scalar & (!v_m_follows & lv)) & (!v_m_string_tail & lv)"), "(v_m_op | v_m_scalar & !v_m_follows) & !v_m_string_tail");
-        assert_eq!(without_lv("{\n    x & lv\n}"), "{\n    x\n}");
-        assert_eq!(without_lv("a & lv_1 & lvx & lv[i]"), "a & lv_1 & lvx & lv[i]");
-        assert_eq!(without_lv("!(a | b) & lv"), "!(a | b)");
-    }
-
-    /// JSON's records and errors hold at no space whatever the carried masks hold; a class holding the space does.
-    #[test]
-    fn outputs_false_at_the_padding() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../json_parser/json-simdjson.bitlex");
-        let stmts = ::bitlex::syntax::parse(&std::fs::read_to_string(path).expect("reads")).expect("parses");
-        let name = |n: &str| Expr::Name(n.to_owned());
-        assert!(false_at(&name("structural_start"), b' ', &stmts));
-        assert!(false_at(&Expr::And(Box::new(name("in_string")), Box::new(name("control"))), b' ', &stmts));
-        assert!(!false_at(&name("ws"), b' ', &stmts));
-        assert!(!false_at(&name("in_string"), b' ', &stmts), "a carried mask is free");
-    }
-}
 
 /// The escapes made of `code` after the token loop (`code_escape`) as passes over the words, each of their masks a
 /// word, not a vector of the file's (decision 0721): a mask's `prev` its word and the word before's, a `fill` its
@@ -11854,32 +11761,8 @@ fn win_clear(v: &mut u64, p: usize, a: usize, b: usize) {
 
 "#;
 
-/// `e` with each part equal to `from` made `to`.
-fn replace_sub(e: &Expr, from: &Expr, to: &Expr) -> Expr {
-    if e == from {
-        return to.clone();
-    }
-    let r = |x: &Expr| Box::new(replace_sub(x, from, to));
-    match e {
-        Expr::Not(a) => Expr::Not(r(a)),
-        Expr::And(a, b) => Expr::And(r(a), r(b)),
-        Expr::Or(a, b) => Expr::Or(r(a), r(b)),
-        Expr::Xor(a, b) => Expr::Xor(r(a), r(b)),
-        Expr::Call(f, args) => Expr::Call(
-            f.clone(),
-            args.iter()
-                .map(|a| match a {
-                    Arg::E(x) => Arg::E(replace_sub(x, from, to)),
-                    a => a.clone(),
-                })
-                .collect(),
-        ),
-        _ => e.clone(),
-    }
-}
-
-/// `replace_sub` outside calls: a call reads bytes about the byte (`prev`, `next`, `fill`), which a kind's
-/// assumptions, of its token's bytes, do not speak of.
+/// `e` with each part equal to `from` made `to`, outside calls: a call reads bytes about the byte (`prev`, `next`,
+/// `fill`), which a kind's assumptions, of its token's bytes, do not speak of.
 /// With `prev_in`, the byte before is the token's too: in a `prev(X)` of one byte, its `X`, read as the byte's.
 fn replace_here(e: &Expr, from: &Expr, to: &Expr, prev_in: bool) -> Expr {
     if e == from {
@@ -11917,5 +11800,97 @@ fn or_and(e: &Expr, out: &mut Vec<Expr>) {
             or_and(b, out);
         }
         e => out.push(e.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// JSON's records are `structural_start` where the tokens' starts differ from it only where an error refuses the
+    /// file (`refused_equal`): without the error, not.
+    #[test]
+    fn records_are_structural_start_where_an_error_refuses_the_rest() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../json_parser/json-simdjson.bitlex");
+        let source = std::fs::read_to_string(path).expect("reads");
+        let stmts = ::bitlex::syntax::parse(&source).expect("parses");
+        let starts = |stmts: &[Stmt]| stmts.iter().filter_map(|s| match s {
+            Stmt::Token { rule: Some(TokenRule::Inside(..)), .. } => None,
+            Stmt::Token { start, .. } => Some(start.clone()),
+            _ => None,
+        }).reduce(|a, b| Expr::Or(Box::new(a), Box::new(b))).expect("a token");
+        let u = factored(&starts(&stmts), &stmts);
+        assert!(matches!(refused_equal(&u, &stmts), Some(Expr::Name(n)) if n == "structural_start"));
+        let without: Vec<Stmt> = stmts.into_iter().filter(|s| !matches!(s, Stmt::Error(why, _) if why == "a string right after a scalar")).collect();
+        assert!(refused_equal(&factored(&starts(&without), &without), &without).is_none(), "no error refuses a quote after a scalar");
+    }
+
+    /// JSON's tier 1 refuses a string open at the end (its fill, as `in_string`, at the last byte): without that
+    /// error, not.
+    #[test]
+    fn json_refuses_a_string_open_at_the_end() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../json_parser/json-simdjson.bitlex");
+        let stmts = ::bitlex::syntax::parse(&std::fs::read_to_string(path).expect("reads")).expect("parses");
+        assert!(refuses_open_at_end(&stmts, "str"));
+        let without: Vec<Stmt> = stmts.into_iter().filter(|s| !matches!(s, Stmt::Error(why, _) if why == "a string open at the end of the file")).collect();
+        assert!(!refuses_open_at_end(&without, "str"));
+    }
+
+    /// The dirty end of a scalar (`[1"a"]`) is tier 2's (`run_end_covers`): JSON's error "a string right after a
+    /// scalar" is the one covered, and `ends_after_run` is simdjson's structural or whitespace. On every file of up to
+    /// five bytes of `1"\ [a`, by the grammar's reference evaluator: where the error holds, a run token ends before a
+    /// byte it may not end before (tier 2 refuses there); and where one does, the file is refused (an error, or the
+    /// tree), so tier 2's refusal is the grammar's.
+    #[test]
+    fn a_scalars_dirty_end_is_tier_2s() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../json_parser/json-simdjson.bitlex");
+        let stmts = ::bitlex::syntax::parse(&std::fs::read_to_string(path).expect("reads")).expect("parses");
+        let covered = run_end_covers(&stmts);
+        assert_eq!(covered.len(), 1);
+        assert!(matches!(&stmts[covered[0]], Stmt::Error(why, _) if why == "a string right after a scalar"));
+        let run = stmts.iter().find_map(|s| if let Stmt::Token { rule: Some(TokenRule::Run(r)), .. } = s { Some(r.clone()) } else { None }).expect("a run");
+        let (ok, r) = (ends_after_run(&stmts, &run).expect("the ends"), bytes_of_expr(&run, &stmts).expect("its bytes"));
+        let structural_or_ws = |b: u8| b"{}[],: \t\n\r".contains(&b);
+        assert!((0..=255u8).all(|b| ok[usize::from(b)] == structural_or_ws(b)), "simdjson's structural or whitespace");
+        let tables = HashMap::new();
+        let alphabet = b"1\"\\ [a";
+        let (mut files, mut dirty) = (0, 0);
+        for len in 1..=5u32 {
+            for k in 0..(alphabet.len() as u32).pow(len) {
+                let src: Vec<u8> = (0..len).map(|d| alphabet[(k / (alphabet.len() as u32).pow(d)) as usize % alphabet.len()]).collect();
+                let out = ::bitlex::eval::Ev::run(&stmts, &src, &tables).expect("runs");
+                let error = out.errors.iter().any(|e| e == "a string right after a scalar");
+                let ends_dirty = out.tokens.iter().any(|t| !t.mark && ["number", "true", "false", "null"].contains(&t.kind.as_str()) && src.get(t.end).is_some_and(|&b| !ok[usize::from(b)] && !r[usize::from(b)]));
+                assert!(!error || ends_dirty, "{:?}: the error, and no run's dirty end", String::from_utf8_lossy(&src));
+                if ends_dirty {
+                    let refused = !out.errors.is_empty() || out.tree.as_ref().is_none_or(|d| ::bitlex::tree::nodes(d, &out.tokens, src.len()).is_err());
+                    assert!(refused, "{:?}: a run's dirty end in a file the grammar takes", String::from_utf8_lossy(&src));
+                    dirty += 1;
+                }
+                files += 1;
+            }
+        }
+        assert!(dirty > 100, "{dirty} of {files}");
+    }
+
+    /// A mask's `& lv` dropped: where it ends an operand, and `(!x)` then `!x`; not where `lv` begins a longer name.
+    #[test]
+    fn without_lv_drops_the_files_bits() {
+        assert_eq!(without_lv("(v_m_op | v_m_scalar & (!v_m_follows & lv)) & (!v_m_string_tail & lv)"), "(v_m_op | v_m_scalar & !v_m_follows) & !v_m_string_tail");
+        assert_eq!(without_lv("{\n    x & lv\n}"), "{\n    x\n}");
+        assert_eq!(without_lv("a & lv_1 & lvx & lv[i]"), "a & lv_1 & lvx & lv[i]");
+        assert_eq!(without_lv("!(a | b) & lv"), "!(a | b)");
+    }
+
+    /// JSON's records and errors hold at no space whatever the carried masks hold; a class holding the space does.
+    #[test]
+    fn outputs_false_at_the_padding() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../json_parser/json-simdjson.bitlex");
+        let stmts = ::bitlex::syntax::parse(&std::fs::read_to_string(path).expect("reads")).expect("parses");
+        let name = |n: &str| Expr::Name(n.to_owned());
+        assert!(false_at(&name("structural_start"), b' ', &stmts));
+        assert!(false_at(&Expr::And(Box::new(name("in_string")), Box::new(name("control"))), b' ', &stmts));
+        assert!(!false_at(&name("ws"), b' ', &stmts));
+        assert!(!false_at(&name("in_string"), b' ', &stmts), "a carried mask is free");
     }
 }

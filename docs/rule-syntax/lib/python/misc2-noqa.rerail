@@ -39,7 +39,7 @@ noqa_file_after(c, R) :- kind(c, "comment"), own_line_comment(c),
     match(".*?#\\s*(?:ruff|flake8)\\s*:\\s*[nN][oO][qQ][aA](?<Rs>.*)", c), match_text(Rs, R).
 .decl noqa_file_blanket(c: node)
 noqa_file_blanket(c) :- noqa_file_after(c, R), (R = "" ; prefix("#", R) ; match("\\s+(?:[^\\s:].*)?", R)).
-.decl noqa_file_exempts(d: number, code: symbol)
+.decl noqa_file_exempts(d: doc, code: symbol)
 noqa_file_exempts(d, "PGH004") :- noqa_file_after(c, R), docof(c, d),
     match("\\s*:[\\s,]*(?:[A-Z]+[0-9]+[\\s,]+)*PGH004(?:[\\s,#].*)?", R).
 

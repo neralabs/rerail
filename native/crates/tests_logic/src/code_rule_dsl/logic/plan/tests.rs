@@ -202,10 +202,10 @@ fn a_relation_past_the_width_cap_stops_the_run_or_is_cut() {
 }
 
 /// Whether this process numbers nodes in preorder, as T's facts and outputs do (`RERAIL_NODE_IDS=preorder`). The
-/// tests that compare with T run only then: under ids per definition (the default, decision 0094 §2a) a program that
-/// orders nodes reads `node_order`, which T's facts do not have, and outputs show ids as `slot.index`.
+/// tests that compare with T run only then: under tape ids (the default, decision 0724 §1) an id is a tape position,
+/// in preorder but not dense, which T's ids are.
 fn t_numbering(test: &str) -> bool {
-    let preorder = !crate::code_rule_dsl::facts::vtab::syntax::definition_ids();
+    let preorder = crate::code_rule_dsl::facts::vtab::syntax::node_ids() == crate::code_rule_dsl::facts::vtab::syntax::NodeIds::Preorder;
     if !preorder {
         eprintln!("{test}: skipped, T's facts number nodes in preorder; run with RERAIL_NODE_IDS=preorder");
     }
@@ -1436,7 +1436,7 @@ fn a_documents_key_compared_with_a_bound_runs_natively() {
     let program = r#"
 .decl ids(n: node)
 ids(n) :- kind(n, "identifier").
-.decl total(c: number) cross_file
+.decl total(c: number) cross_file staged
 total(c) :- c = count : { ids(_) }.
 .decl named(n: node, c: number)
 named(n, c) :- total(c), ids(n), d = @doc(n), d < 1342177280.
@@ -4955,4 +4955,26 @@ fn issued_ahead_child() {
         o.sort();
         assert_eq!(o.len(), 2, "{rel}: {o:?}");
     }
+}
+
+/// Decision 0209 §6 on the CPU: a relation's heavy values, counted from rows read a row at a time
+/// (`Source::row_at_memo`), are the counts of each column's values read one at a time (`Source::value`), for every
+/// view of a batch's documents, every column, together.
+#[test]
+fn heavy_values_counted_by_rows_are_those_of_each_value() {
+    use crate::code_rule_dsl::facts::vtab::syntax;
+    let path = crate::code_rule_dsl::fixtures::temp();
+    let store = ContentStore::open(&path).unwrap();
+    let sources = syntax::sources(&store, syntax::fixtures::documents()).unwrap();
+    let reqs: Vec<table::HeavyReq> = sources.iter().filter(|(_, s)| s.len() > 0).map(|(_, s)| (Some(Arc::clone(s)), None, (0..s.columns().len()).collect())).collect();
+    assert!(reqs.len() > 3, "{}", reqs.len());
+    let want: Vec<Option<Vec<table::HeavyCol>>> = reqs.iter().map(|(s, _, cols)| {
+        let s = s.as_ref().unwrap();
+        Some(cols.iter().map(|&c| {
+            let mut counts: HashMap<i64, u64> = HashMap::new();
+            (0..s.len()).for_each(|r| *counts.entry(s.value(r, c)).or_default() += 1);
+            table::HeavyCol::of_counts(counts)
+        }).collect())
+    }).collect();
+    assert_eq!(table::heavy_batch(reqs), want);
 }

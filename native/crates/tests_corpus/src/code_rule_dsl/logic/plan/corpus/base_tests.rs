@@ -309,7 +309,7 @@ invalid(p) :- doc(d, p, _), syntax_error(d).
 
 /// A base relation a program reads is an input though its `.input` leaves it out, as in an authored file: `text`
 /// over spans only (the program port-21 reported failing with "no such column: n in SELECT n, s FROM text"), in
-/// rules run per chunk and in rules run once over every file.
+/// rules run per chunk and in a cross-file rule over what they give (the cross part reads no base relation, 0727).
 #[test]
 fn base_relations_read_are_inputs() {
     let files = [("graphql/bad.py", "def f(:\n    ServerPlan\n"), ("graphql/ok.py", "x = 1\n")];
@@ -324,8 +324,10 @@ fn base_relations_read_are_inputs() {
 hit(p) :- doc(d, p, _), syntax_error(d), document_source(d, sp), place_text(sp, s), contains("ServerPlan", s).
 .decl plain(p: symbol)
 plain(p) :- doc(d, p, _), !syntax_error(d), document_source(d, sp), place_text(sp, s), contains("x = 1", s).
+.decl source_text(d: doc, p: symbol, s: symbol)
+source_text(d, p, s) :- doc(d, p, _), document_source(d, sp), place_text(sp, s).
 .decl same(p: symbol, q: symbol) cross_file
-same(p, q) :- doc(d, p, _), document_source(d, sp), place_text(sp, s), doc(e, q, _), document_source(e, sq), place_text(sq, s).
+same(p, q) :- source_text(_, p, s), source_text(_, q, s).
 .output hit, plain, same
 "#;
     let got = run(&dir, program, &["hit", "plain", "same"]);
@@ -473,8 +475,10 @@ fn a_computed_pattern_is_matched_per_row() {
     let dir = corpus("computed-pattern", &[("a.py", source)]);
     let program = r#"
 .decl name(n: node, s: symbol)
-.decl twin(s: symbol, t: symbol)
-twin(s, t) :- name(_, s), name(_, t), x = cat(s, "_[a-z]+"), match(x, t).
+.decl named(s: symbol)
+named(s) :- name(_, s).
+.decl twin(s: symbol, t: symbol) cross_file
+twin(s, t) :- named(s), named(t), x = cat(s, "_[a-z]+"), match(x, t).
 .decl lone(s: symbol)
 lone(s) :- name(_, s), x = cat(s, "_[a-z]+"), !match(x, "load_async").
 .output twin, lone
@@ -825,6 +829,11 @@ fn w_at(rule: Value, files: &[(&str, &str)]) -> Vec<Vec<String>> {
 }
 
 /// A module with nested definitions, statements side by side, and a class.
+/// The batches' switches (`kind_batches_forced`, `keyed_batches_forced`, `span_batches_forced`) are the process's, and
+/// tests run on threads of one: a test that forces one holds this for its life, so no other turns its switch off
+/// under it (a keyed batch's switch, off for another test's oracle run, left 71 rows spanned of 43,964).
+static FORCED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 const TREE: (&str, &str) = (
     "t.py",
     "def f(a):\n    x = g(a)\n    y = h(x)\n    print(y)\n    return y\n\n\nclass C:\n    def m(self):\n        z = k(1)\n        z.w()\n        return z\n",
@@ -886,7 +895,7 @@ fn docof_and_unset() {
     let files = [TREE, ("pkg/b.py", "k(1)\n")];
     let dir = corpus("docof", &files);
     let program = r#"
-.decl empty(x: node)
+.decl empty(x: number)
 empty(x) :- unset(x).
 .decl nodes_unset(n: node)
 nodes_unset(n) :- node(_, n, _, _, _), unset(n).
@@ -1114,10 +1123,10 @@ calls(n) :- later(n, _).
 #[test]
 fn a_stratum_whose_rules_join_nothing_keeps_its_facts() {
     let dir = corpus("facts-empty-joins", &[TREE]);
-    let program = ".decl s(x: number)\ns(n) :- node(_, _, k, n, _), k = \"no_such_kind\".\n\
-                   .decl e(x: number, y: number) cross_file\ne(x, y) :- s(x), s(y).\n\
-                   .decl d(x: number)\nd(7).\nd(y) :- d(x), e(x, y).\n\
-                   .decl out(x: number)\nout(x) :- d(x).\n.output out\n";
+    let program = ".decl s(d: doc, x: number)\ns(d, n) :- node(d, _, k, n, _), k = \"no_such_kind\".\n\
+                   .decl e(x: number, y: number) cross_file\ne(x, y) :- s(_, x), s(_, y).\n\
+                   .decl d(x: number) cross_file\nd(7).\nd(y) :- d(x), e(x, y).\n\
+                   .decl out(x: number) cross_file\nout(x) :- d(x).\n.output out\n";
     assert_eq!(run(&dir, program, &["out"]), [[["7"]]]);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1748,6 +1757,9 @@ fn str_answered_on_request_holds_the_eager_rows() {
 /// negated, a node a row holds and one bound before, a kind constant and a kind another atom bound.
 #[test]
 fn a_kind_test_of_a_node_the_atom_bound_is_read_in_its_row_program() {
+    // The row programs' reads, which the scalar joins run (bound to the CPU, a component runs whole on the join
+    // program, 08e90dd9bf).
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     let dir = corpus("view-tests", &[TREE]);
     let program = r#"
 .decl pair(n: node, p: node)
@@ -1778,12 +1790,211 @@ same_bound(n, m) :- pair(n, p), pair(m, p), n < m, kind(n, k), kind(m, j), j = k
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Nodes compared (`n < m`, lowered to their preorder keys, `@rr_node_order`) after the atom that binds one are
+/// compared in its row program, each chunk's keys computed with it (`rowcode::Word::Call`), the other node's a parameter.
+/// Its rows are those of the comparison made on `node`'s start (siblings never nest, so their preorder is their starts'
+/// order), both ways round.
+#[test]
+fn nodes_compared_after_a_fused_atom_are_ordered_in_its_row_program() {
+    let dir = corpus("order-looks", &[TREE]);
+    let program = r#"
+.decl pair(n: node, p: node)
+pair(n, p) :- child(p, n, _).
+.decl before(n: node, m: node)
+before(n, m) :- pair(n, p), pair(m, p), n < m.
+.decl before_at(n: node, m: node)
+before_at(n, m) :- pair(n, p), pair(m, p), n != m, node(_, n, _, s, _), node(_, m, _, t, _), s < t.
+.decl after(n: node, m: node)
+after(n, m) :- pair(n, p), pair(m, p), n > m.
+.decl after_at(n: node, m: node)
+after_at(n, m) :- pair(n, p), pair(m, p), n != m, node(_, n, _, s, _), node(_, m, _, t, _), s > t.
+.output before, before_at, after, after_at
+"#;
+    // The run's own scope, held here: its counts are read before it ends.
+    let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+    let got = run(&dir, program, &["before", "before_at", "after", "after_at"]);
+    let called = crate::code_rule_dsl::logic::native::setfix::run_counts().chunk_calls.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(called > 0, "a row program computed its nodes' preorder keys");
+    assert!(!got[0].is_empty() && !got[2].is_empty(), "{got:?}");
+    assert_eq!(got[0], got[1], "before: fused against the starts");
+    assert_eq!(got[2], got[3], "after: fused against the starts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A view's atom whose keys name one row together (`Source::names_one_row`: `child(p, c, 0)` by its parent and place;
+/// `field(f, "body", b)` by its parent and a field no parent of the batch holds twice) is a lookup: after a fused atom,
+/// its row asked with the chunk's (`setfix::run_counts().keyed_looks`), not a step of its own. Its rows are those of
+/// the same rules over derived copies of `child` and `field`, which are no lookups: a first child, a second, a first
+/// child's kind, a function's body, a call's arguments (a field a call holds once, its arguments' children many), and an
+/// `if`'s alternatives (a field an `if` holds once an `elif` and `else`: no lookup, every one a row).
+#[test]
+fn a_child_by_its_parent_and_place_is_a_lookup_after_a_fused_atom() {
+    // The row programs' reads, which the scalar joins run (bound to the CPU, a component runs whole on the join
+    // program, 08e90dd9bf).
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
+    let dir = corpus("keyed-looks", &[TREE, ("u.py", "if a:\n    pass\nelif b:\n    pass\nelif c:\n    pass\nelse:\n    pass\n")]);
+    let program = r#"
+.decl kids(p: node, c: node, i: number)
+kids(p, c, i) :- child(p, c, i).
+.decl fn(f: node)
+fn(f) :- kind(f, "function_definition").
+.decl fields(p: node, f: symbol, c: node)
+fields(p, f, c) :- field(p, f, c).
+.decl calls(c: node)
+calls(c) :- kind(c, "call").
+.decl body(f: node, b: node)
+body(f, b) :- fn(f), field(f, "body", b).
+.decl body_copy(f: node, b: node)
+body_copy(f, b) :- fn(f), fields(f, "body", b).
+.decl args(c: node, a: node)
+args(c, a) :- calls(c), field(c, "arguments", l), child(l, a, _).
+.decl args_copy(c: node, a: node)
+args_copy(c, a) :- calls(c), fields(c, "arguments", l), child(l, a, _).
+.decl ifs(i: node)
+ifs(i) :- kind(i, "if_statement").
+.decl alt(i: node, a: node)
+alt(i, a) :- ifs(i), field(i, "alternative", a).
+.decl alt_copy(i: node, a: node)
+alt_copy(i, a) :- ifs(i), fields(i, "alternative", a).
+.decl first(b: node, c: node)
+first(b, c) :- fn(f), child(f, b, _), child(b, c, 0).
+.decl first_copy(b: node, c: node)
+first_copy(b, c) :- fn(f), child(f, b, _), kids(b, c, 0).
+.decl second(b: node, c: node)
+second(b, c) :- fn(f), child(f, b, _), child(b, c, 1).
+.decl second_copy(b: node, c: node)
+second_copy(b, c) :- fn(f), child(f, b, _), kids(b, c, 1).
+.decl named(b: node, k: symbol)
+named(b, k) :- fn(f), child(f, b, _), child(b, c, 0), kind(c, k).
+.decl named_copy(b: node, k: symbol)
+named_copy(b, k) :- fn(f), child(f, b, _), kids(b, c, 0), kind(c, k).
+.output first, first_copy, second, second_copy, named, named_copy, body, body_copy, args, args_copy, alt, alt_copy
+"#;
+    // The run's own scope, held here: its counts are read before it ends.
+    let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+    let got = run(&dir, program, &["first", "first_copy", "second", "second_copy", "named", "named_copy", "body", "body_copy", "args", "args_copy", "alt", "alt_copy"]);
+    assert!(got.iter().all(|rows| !rows.is_empty()), "{got:?}");
+    assert_eq!(got[11].len(), 3, "an if's alternatives: {:?}", got[11]);
+    for k in [0, 2, 4, 6, 8, 10] {
+        assert_eq!(got[k], got[k + 1], "rule {k}: looked up against probed");
+    }
+    let looked = crate::code_rule_dsl::logic::native::setfix::run_counts().keyed_looks.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(looked > 0, "a fused chunk looked a child up by its parent and place");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The grammar's repeated fields (`language::field_repeats`, the build's reading of grammar.json) hold every field a
+/// node holds twice in a Python file of many forms: a field the list calls single names one child of each parent,
+/// as the lookups that read it by its parent need (`Source::names_one_row`'s shape claim).
+#[test]
+fn a_field_the_grammar_calls_single_is_never_held_twice() {
+    let dir = corpus("fields-twice", &[("f.py", FORMS)]);
+    let program = r#"
+.decl twice(f: symbol)
+twice(f) :- field(p, f, a), field(p, f, b), a < b.
+.decl held(f: symbol)
+held(f) :- field(_, f, _).
+.output twice, held
+"#;
+    let got = run(&dir, program, &["twice", "held"]);
+    let name = |r: &Vec<String>| r[0].trim_matches('"').to_owned();
+    let twice: Vec<String> = got[0].iter().map(name).collect();
+    let held: Vec<String> = got[1].iter().map(name).collect();
+    let repeats = |f: &str| crate::code_rule_dsl::language::field_repeats(crate::code_rule_dsl::language::GrammarDialect::Python, f);
+    assert!(twice.iter().any(|f| f == "alternative") && held.iter().any(|f| f == "parameters"), "twice {twice:?}, held {held:?}");
+    for f in &twice {
+        assert_eq!(repeats(f), Some(true), "{f} is held twice by a node: the grammar must call it repeated");
+    }
+    assert!(held.iter().any(|f| repeats(f) == Some(false)), "some field held is single: {held:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A node comparison in a cross-file rule (`twice(f)`, a head of no node: its rows are no file's) reads each node's key
+/// in the cross-file part (`lowering_tail::OrderNodes`' `@rr_node_order`), through the binding of the batch the rows
+/// came from (`InputsRead` declares it for any node read): it makes the rows the per-file rule does (`both(p, f)`,
+/// projected). It made none: no pass declared the binding, so no key was read.
+#[test]
+fn a_cross_file_rule_orders_the_nodes_it_reads() {
+    let dir = corpus("cross-order", &[("f.py", FORMS)]);
+    let program = r#"
+.decl twice(f: symbol)
+twice(f) :- field(p, f, a), field(p, f, b), a < b.
+.decl both(p: node, f: symbol)
+both(p, f) :- field(p, f, a), field(p, f, b), a < b.
+.output twice, both
+"#;
+    let got = run(&dir, program, &["twice", "both"]);
+    let twice = sorted(got[0].iter().cloned());
+    let both = sorted(got[1].iter().map(|r| vec![r[1].clone()]));
+    assert!(!twice.is_empty() && twice == both, "twice {twice:?}, both projected {both:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Python of many forms: imports, decorators, parameters of every kind, `global`, `if`/`elif`/`else`, `try` and its
+/// clauses, `with` of two items, chained comparisons, `print`, subscripts and slices, comprehensions, a lambda, an
+/// f-string, `del`, `assert`, `match` and its patterns, a class with bases, `async` forms.
+const FORMS: &str = r#"import os, sys as system
+from a.b import c, d as e, f
+@dec
+@other(1, 2)
+def g(x, y: int = 1, *args, z, **kw) -> int:
+    global q, r
+    if x:
+        pass
+    elif y:
+        pass
+    elif z:
+        pass
+    else:
+        pass
+    try:
+        pass
+    except (A, B) as err:
+        raise C from err
+    except D:
+        pass
+    else:
+        pass
+    finally:
+        pass
+    with open(a) as f1, open(b) as f2:
+        pass
+    for i, j in pairs:
+        continue
+    while x < y <= z != w:
+        break
+    print(a, b, c)
+    t = a[1, 2:3, ::4]
+    u = {k: v for k, v in items if k if v}
+    w = [m for m in ms for n in ns]
+    l = lambda p, q=1: p + q
+    s = f"{a!r:>10} {b}"
+    del a, b
+    assert x, "msg"
+    match cmd:
+        case [1, 2] | {"k": v} if v:
+            pass
+        case Point(x=0, y=1):
+            pass
+    return x if y else z
+class K(Base, metaclass=M):
+    def m(self, *, k): ...
+async def h():
+    async with a as b, c as d:
+        await e
+    async for x in y:
+        yield x
+"#;
+
 /// A lookup (`setfix::lookups`: a node's own facts by its id, `kind(n, k)` binding `k`) after a fused atom is read
 /// with the chunk's other rows, its values computed columns (`rowcode::ViewTest::looks`, one `read_own_batch` a
 /// chunk): no probe a row. A lookup keyed by another's value (`child(g, p, _)` then `kind(g, k)`) reads it. Its rows
 /// are those of the same rules over a derived copy of the views, which are no lookups (each probed as a step).
 #[test]
 fn a_lookup_after_a_fused_atom_is_read_with_its_chunks_rows() {
+    // The row programs' reads, which the scalar joins run (bound to the CPU, a component runs whole on the join
+    // program, 08e90dd9bf).
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     let dir = corpus("view-looks", &[TREE]);
     let program = r#"
 .decl pair(n: node, p: node)
@@ -1819,19 +2030,24 @@ chained_probed(n, k) :- pair(n, p), up(p, g), kinds(g, k).
 /// that are not calls (`a.py`'s assignments, its odd lines).
 #[test]
 fn kind_tests_in_batches_give_each_rows_rows() {
+    // The row programs' reads, which the scalar joins run (bound to the CPU, a component runs whole on the join
+    // program, 08e90dd9bf).
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     use crate::code_rule_dsl::logic::native::component::{kind_batched_rows, kind_batches_forced};
     let body: String = (0..400).map(|i| format!("x{i} = f{i}(a{i}, b{i}) + g(c{i})\nprint(x{i})\n")).collect();
     let files = [("a.py", body.as_str()), ("b.py", "def h(q):\n    return q(1, 2)\n\nh(len)\n")];
     let dir = corpus("kind-batches", &files);
     let program = r#"
 .decl at(n: node, p: symbol, l: number)
-at(n, p, l) :- docof(n, d), doc(d, p, _), line(n, l).
+at(n, p, l) :- docof(n, d), doc(d, p, _), node_line_number(n, l).
 .decl callee_ids(p: symbol, l: number)
 callee_ids(p, l) :- kind(c, "call"), child(c, n, _), kind(n, "identifier"), at(n, p, l).
 .decl not_calls(p: symbol, l: number, k: symbol)
 not_calls(p, l, k) :- kind(c, "expression_statement"), child(c, n, _), node(_, n, k, _, _), !kind(n, "call"), at(n, p, l).
 .output callee_ids, not_calls
 "#;
+    // The batches' switches are the process's: held for the test's life (`FORCED`).
+    let _forced = FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     kind_batches_forced(Some(true));
     let before = kind_batched_rows();
     let got = run(&dir, program, &["callee_ids", "not_calls"]);
@@ -1857,7 +2073,7 @@ fn aggregates_over_summaries_built_ahead_give_each_groups_rows() {
     let dir = corpus("summaries-ahead", &files);
     let program = r#"
 .decl calls(d: number, l: number)
-calls(d, l) :- kind(n, "call"), docof(n, d), line(n, l).
+calls(d, l) :- kind(n, "call"), docof(n, d), node_line_number(n, l).
 .decl ncalls(p: symbol, c: number)
 ncalls(p, c) :- doc(d, p, _), c = count : { calls(d, _) }.
 .decl first(p: symbol, l: number)
@@ -1889,7 +2105,7 @@ fn field_scans_over_a_value_index_built_ahead_give_each_fields_rows() {
     let dir = corpus("field-index", &files);
     let program = r#"
 .decl at(n: node, p: symbol, l: number)
-at(n, p, l) :- docof(n, d), doc(d, p, _), line(n, l).
+at(n, p, l) :- docof(n, d), doc(d, p, _), node_line_number(n, l).
 .decl lefts(p: symbol, l: number)
 lefts(p, l) :- field(_, "left", n), kind(n, "identifier"), at(n, p, l).
 .decl rights(p: symbol, l: number)
@@ -1911,6 +2127,47 @@ targets(p, l) :- field(a, "left", n), kind(a, "assignment"), at(n, p, l).
     assert_eq!(of(&got[2]), want);
 }
 
+/// Decision 0707, the index-aware design's step 1: a seed rule that reads a view of the tape (`field`) beside a derived
+/// relation has its indexes built ahead of its stratum, with the level's others, not by its stratum's own batch: the
+/// view is bound before the level runs. Left out of the build ahead (it read a relation not run natively), each
+/// stratum over a view built every index it probed. The rows are the source's: each line's assignment's left side.
+/// Since a field probed by its parent is walked on the tape (f4185cb081) and a `Loc` view probed by its id reads its one
+/// row (9746b129f7), this program's probes need no index: none is built by its strata, ahead or not.
+#[test]
+fn a_seed_over_a_view_builds_no_index_in_its_stratum() {
+    let sources: Vec<(String, String)> = (0..40).map(|i| (format!("g{i:02}.py"), (0..(i % 4 + 1)).map(|k| format!("a{k} = b{k} + c{k}\n")).collect())).collect();
+    let files: Vec<(&str, &str)> = sources.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+    let dir = corpus("seed-over-a-view", &files);
+    let program = r#"
+.decl assigned(a: node)
+assigned(a) :- kind(a, "assignment").
+.decl targets(p: symbol, l: number)
+targets(p, l) :- assigned(a), field(a, "left", n), docof(n, d), doc(d, p, _), node_line_number(n, l).
+.output targets
+"#;
+    use rerail_device_metal::code_rule_dsl::device_metal::{index_builds_for_tests, stratum_index_builds_for_tests};
+    // The join program on the host, whose strata the build ahead serves (bound to the CPU, the scalar joins run by
+    // default and build no index ahead).
+    let _program = crate::code_rule_dsl::logic::plan::placement::set_host_joins(true);
+    // Profiled, so each build is named by its stratum (the profile's path).
+    crate::code_rule_dsl::logic::profile::set(true);
+    // The join program on the host (the CPU binding's scalar joins build no index ahead).
+    let _program = crate::code_rule_dsl::logic::plan::placement::set_host_joins(true);
+    let (before, had) = (index_builds_for_tests(), stratum_index_builds_for_tests().len());
+    let out = dir.join(".out");
+    super::run(program, &dir, None, &out, "program", Binding::Cpu, 8).unwrap();
+    let ahead = index_builds_for_tests()[0] - before[0];
+    // The program's own strata (`targets`, which the planner runs as `targets_at`, and `assigned`): the engine's
+    // programs around it (its requests, the source files' phase) build theirs as before.
+    let own: Vec<(String, String)> = stratum_index_builds_for_tests().split_off(had).into_iter().filter(|(_, at)| at.starts_with("targets") || at.starts_with("assigned")).collect();
+    let got = shown_of(&Outputs::open(&out).unwrap(), &["targets"]);
+    let file = |p: &str| p.rsplit('/').next().unwrap_or(p).trim_matches('"').to_owned();
+    let of = |rows: &Vec<Vec<String>>| rows.iter().map(|r| (file(&r[0]), r[1].parse::<i64>().unwrap())).collect::<BTreeSet<_>>();
+    let want: BTreeSet<(String, i64)> = (0..40).flat_map(|i| (1..=(i % 4 + 1) as i64).map(move |l| (format!("g{i:02}.py"), l))).collect();
+    assert_eq!(of(&got[0]), want, "targets: each line's assignment's left side");
+    assert!(own.is_empty(), "no stratum of the program builds an index of its own ({ahead} built ahead): {own:?}");
+}
+
 /// A filter's prepare and apply: `kind(n, "identifier")` and its negation with `n` bound are answered by the bits of
 /// the kind's nodes the `node` view's source built ahead (`Source::build_value_bits`), one bit a test, once the run's
 /// first chunks have seen the tests pay. The rows are the source's: each line's assignment's and addition's left
@@ -1924,7 +2181,7 @@ fn kind_tests_by_a_bound_node_read_the_kinds_bits_built_ahead() {
     let dir = corpus("kind-bits", &files);
     let program = r#"
 .decl at(n: node, p: symbol, l: number)
-at(n, p, l) :- docof(n, d), doc(d, p, _), line(n, l).
+at(n, p, l) :- docof(n, d), doc(d, p, _), node_line_number(n, l).
 .decl lefts(p: symbol, l: number)
 lefts(p, l) :- field(_, "left", n), kind(n, "identifier"), at(n, p, l).
 .decl rights(p: symbol, l: number)
@@ -1959,7 +2216,7 @@ fn node_texts_read_as_term_atoms_give_the_texts_rows() {
 .decl doc(d: number, path: symbol, module: symbol)
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .decl node_text(n: node, s: symbol)
-.decl line(n: loc, l: number)
+.decl line(n: node, l: number)
 .input doc, node, node_text, line
 .decl ids(l: number, s: symbol)
 ids(l, s) :- node(_, n, "identifier", _, _), node_text(n, s), line(n, l).
@@ -1981,30 +2238,64 @@ same(a, b) :- node(d, n, "identifier", _, _), node_text(n, s), node(d, m, "ident
     assert_eq!(same, BTreeSet::from([(1, 6), (6, 1), (2, 4), (4, 2)]));
 }
 
+/// Decision 0706 E1 in a walk's tail: a node's ancestors, each tested a batch at a time (`kind(a, "call")`), where the
+/// head is the node alone, so its first ancestor that passes ends its loop. A batch run inside that loop makes other
+/// nodes' rows, which must not end it before its own node's ancestor reached the batch: every identifier under a call
+/// is one row (each line `y{i} = f(g(h(a{i}, b{i})))` has five: `f`, `g`, `h`, `a{i}`, `b{i}`), in batches or not.
+#[test]
+fn a_tails_batched_tests_give_every_bindings_row() {
+    use crate::code_rule_dsl::logic::native::component::{kind_batched_rows, kind_batches_forced};
+    let body: String = (0..400).map(|i| format!("y{i} = f(g(h(a{i}, b{i})))\n")).collect();
+    let dir = corpus("tail-batches", &[("a.py", body.as_str())]);
+    let program = r#"
+.decl under_call(n: node)
+under_call(n) :- kind(n, "identifier"), within(n, a), kind(a, "call").
+.output under_call
+"#;
+    kind_batches_forced(Some(true));
+    let before = kind_batched_rows();
+    let got = run(&dir, program, &["under_call"]);
+    let batched = kind_batched_rows() - before;
+    kind_batches_forced(None);
+    assert_eq!(got[0].len(), 5 * 400, "every identifier under a call ({batched} rows tested in batches)");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Decision 0706 E1: a view's step by a bound node that binds its row's other columns (`field(p, f, n)` with `n`
 /// bound binds the parent and the field; `node(_, x, k, _, _)` with `x` bound binds its kind), and one whose keys
-/// and negation are checked (`kind(p, "binary_operator")`, `!kind(p, "assignment")`), read a batch of rows at a time.
-/// The rows are the source's: each line `x{i} = a{i} + b{i}` has an addition whose operands are its left and right,
+/// and negation are checked (`kind(p, "binary_operator")`, `!kind(p, "assignment")`), read a batch of rows at a time:
+/// by the walk (a kind batch), or in a fused chunk where it is a lookup after the chunk's atom (`ViewTest::looks`, one
+/// `read_own_batch` a chunk: `left_kinds`' `node` read after `field(b, "left", x)`, a lookup by its parent and a field
+/// no parent holds twice). The rows are the source's: each line `x{i} = a{i} + b{i}` has an addition whose operands are its left and right,
 /// identifiers, under no assignment directly.
 #[test]
 fn node_reads_that_bind_in_batches_give_each_rows_rows() {
+    // The row programs' reads, which the scalar joins run (bound to the CPU, a component runs whole on the join
+    // program, 08e90dd9bf).
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     use crate::code_rule_dsl::logic::native::component::{kind_batched_rows, kind_batches_forced};
     let body: String = (0..400).map(|i| format!("x{i} = a{i} + b{i}\n")).collect();
     let dir = corpus("node-reads", &[("a.py", body.as_str())]);
     let program = r#"
 .decl operands(l: number, f: symbol)
-operands(l, f) :- kind(n, "identifier"), field(p, f, n), kind(p, "binary_operator"), line(n, l).
+operands(l, f) :- kind(n, "identifier"), field(p, f, n), kind(p, "binary_operator"), node_line_number(n, l).
 .decl not_assigned(l: number, f: symbol)
-not_assigned(l, f) :- kind(n, "identifier"), field(p, f, n), !kind(p, "assignment"), line(n, l).
+not_assigned(l, f) :- kind(n, "identifier"), field(p, f, n), !kind(p, "assignment"), node_line_number(n, l).
 .decl left_kinds(l: number, k: symbol)
-left_kinds(l, k) :- kind(b, "binary_operator"), field(b, "left", x), node(_, x, k, _, _), line(x, l).
+left_kinds(l, k) :- kind(b, "binary_operator"), field(b, "left", x), node(_, x, k, _, _), node_line_number(x, l).
 .output operands, not_assigned, left_kinds
 "#;
+    // The run's own scope, held here: its counts are read before it ends.
+    let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+    // The batches' switches are the process's: held for the test's life (`FORCED`).
+    let _forced = FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     kind_batches_forced(Some(true));
     let before = kind_batched_rows();
     let got = run(&dir, program, &["operands", "not_assigned", "left_kinds"]);
     kind_batches_forced(None);
-    assert!(kind_batched_rows() > before + 256, "read in batches ({} rows)", kind_batched_rows() - before);
+    let looked = crate::code_rule_dsl::logic::native::setfix::run_counts().view_looks.load(std::sync::atomic::Ordering::Relaxed);
+    let batched = kind_batched_rows() - before + looked;
+    assert!(batched > 256, "read in batches ({} rows by the walk, {looked} in chunks)", kind_batched_rows() - before);
     let of = |rows: &Vec<Vec<String>>| rows.iter().map(|r| (r[0].parse::<i64>().unwrap(), r[1].trim_matches('"').to_owned())).collect::<BTreeSet<_>>();
     let both: BTreeSet<(i64, String)> = (1..=400).flat_map(|l| [(l, "left".to_owned()), (l, "right".to_owned())]).collect();
     assert_eq!(of(&got[0]), both);
@@ -2026,6 +2317,8 @@ fn a_text_the_walk_holds_is_joined_whatever_steps_batch() {
 named(@cat("m", x)) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
 .output named
 "#;
+    // The batches' switches are the process's: held for the test's life (`FORCED`).
+    let _forced = FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     kind_batches_forced(Some(true));
     let got = run(&dir, program, &["named"]);
     kind_batches_forced(None);
@@ -2051,9 +2344,11 @@ pair(f, g) :- owner(n, f), owner(m, g), docof(f, d), docof(g, d), text(n, t), te
 .decl seen(n: number, f: number)
 seen(n, f) :- kind(n, "identifier"), within(n, f), kind(f, "function_definition").
 .decl counted(l: number, k: number)
-counted(l, k) :- owner(n, f), seen(n, f), pair(f, g), line(g, l), line(n, k).
+counted(l, k) :- owner(n, f), seen(n, f), pair(f, g), node_line_number(g, l), node_line_number(n, k).
 .output owner, pair, counted
 "#;
+    // The batches' switches are the process's: held for the test's life (`FORCED`).
+    let _forced = FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     keyed_batches_forced(Some(false));
     let off = run(&dir_off, program, &["owner", "pair", "counted"]);
     keyed_batches_forced(Some(true));
@@ -2072,6 +2367,9 @@ counted(l, k) :- owner(n, f), seen(n, f), pair(f, g), line(g, l), line(n, k).
 /// each binding's chunk run alone.
 #[test]
 fn a_fused_probes_batch_runs_its_bindings_rows_as_one_chunk() {
+    // The row programs' reads, which the scalar joins run (bound to the CPU, a component runs whole on the join
+    // program, 08e90dd9bf).
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     use crate::code_rule_dsl::logic::native::component::{keyed_batches_forced, span_batches_forced, spanned_rows};
     let body: String = (0..200).map(|i| format!("def f{i}(a, b):\n    return a{} + b\n", (i * 7) % 200)).collect();
     let body_on = format!("{body}# on\n");
@@ -2087,6 +2385,8 @@ seen(n, f) :- kind(n, "identifier"), within(n, f), kind(f, "function_definition"
 far(n, g) :- owner(n, f), pair(f, g), n < g, !seen(n, g).
 .output owner, pair, far
 "#;
+    // The batches' switches are the process's: held for the test's life (`FORCED`).
+    let _forced = FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     keyed_batches_forced(Some(true));
     span_batches_forced(Some(false));
     let off = run(&dir_off, program, &["owner", "pair", "far"]);
@@ -2106,6 +2406,9 @@ far(n, g) :- owner(n, f), pair(f, g), n < g, !seen(n, g).
 /// function's body is inside it, none outside.
 #[test]
 fn within_pairs_in_batches_give_each_pairs_rows() {
+    // The row programs' reads, which the scalar joins run (bound to the CPU, a component runs whole on the join
+    // program, 08e90dd9bf).
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     use crate::code_rule_dsl::logic::native::component::{keyed_batched_rows, keyed_batches_forced};
     let body: String = (0..100).map(|i| format!("def f{i}(a):\n    return a + b{i}\n")).collect();
     let body_on = format!("{body}# on\n");
@@ -2114,11 +2417,13 @@ fn within_pairs_in_batches_give_each_pairs_rows() {
 .decl cand(n: number, f: number)
 cand(n, f) :- kind(n, "identifier"), kind(f, "function_definition"), docof(n, d), docof(f, d).
 .decl held_in(l: number, k: number)
-held_in(l, k) :- cand(n, f), within(n, f), line(n, l), line(f, k).
+held_in(l, k) :- cand(n, f), within(n, f), node_line_number(n, l), node_line_number(f, k).
 .decl held_out(n: number)
-held_out(n) :- cand(n, f), !within(n, f), line(n, l), line(f, l).
+held_out(n) :- cand(n, f), !within(n, f), node_line_number(n, l), node_line_number(f, l).
 .output held_in, held_out
 "#;
+    // The batches' switches are the process's: held for the test's life (`FORCED`).
+    let _forced = FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     keyed_batches_forced(Some(false));
     let off = run(&dir_off, program, &["held_in", "held_out"]);
     keyed_batches_forced(Some(true));
@@ -2189,4 +2494,26 @@ children(n, a, c) :- nearest(n, a, scope, c).
     assert_eq!(set(&got[6]), set(&got[2]), "parameters and return type, by the field");
     // Each node below a member's child has a row, and the child's parent is the member.
     assert!(got[4].len() > got[0].len(), "every scope's children: {}", got[4].len());
+}
+
+/// A document's nodes probed by its id (`docof(a, d)` by `d`) are every row of the document, not one. A plan made
+/// before the batch's rows are asked the made source whether `d` is a key (`setfix::at_most_one`); its template, of
+/// no rows, said so, and the step was a one-row lookup: each document of several assignments gave none.
+#[test]
+fn a_documents_nodes_probed_by_its_id_are_all_its_rows() {
+    let sources: Vec<(String, String)> = (0..40).map(|i| (format!("g{i:02}.py"), (0..(i % 4 + 1)).map(|k| format!("a{k} = b{k} + c{k}\n")).collect())).collect();
+    let files: Vec<(&str, &str)> = sources.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+    let dir = corpus("docof-by-doc", &files);
+    // Both orders: the kind scanned first (docof by the node, doc by its id), and doc scanned first (docof by `d`).
+    let programs = [
+        ("by node", ".decl t(p: symbol, a: node)\nt(p, a) :- kind(a, \"assignment\"), docof(a, d), doc(d, p, _).\n.output t\n"),
+        ("by doc", ".decl t(p: symbol, a: node)\nt(p, a) :- doc(d, p, _), docof(a, d), kind(a, \"assignment\").\n.output t\n"),
+    ];
+    let want: usize = (0..40).map(|i| i % 4 + 1).sum();
+    for (what, program) in programs {
+        let out = dir.join(format!(".out-{}", what.replace(' ', "-")));
+        super::run(program, &dir, None, &out, "program", Binding::Cpu, 8).unwrap();
+        let got = shown_of(&Outputs::open(&out).unwrap(), &["t"]);
+        assert_eq!(got[0].len(), want, "{what}: every assignment with its file");
+    }
 }

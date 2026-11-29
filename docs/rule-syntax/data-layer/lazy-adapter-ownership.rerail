@@ -33,7 +33,7 @@
 .decl lao_trigger(v: symbol)
 lao_trigger("Transaction"). lao_trigger("PlanScope"). lao_trigger("legacy_"). lao_trigger("pure_lazy").
 lao_trigger("@lazy").
-.decl lao_doc(d: number)
+.decl lao_doc(d: doc)
 lao_doc(d) :- document_source(d, sp), line_text(sp, s), lao_trigger(t), contains(t, s).
 .decl legacy_dec(v: symbol)
 legacy_dec("legacy_sync"). legacy_dec("legacy_async"). legacy_dec("legacy_module_sync").
@@ -100,7 +100,7 @@ lao_lazy_name(e, t) :- kind(e, "call"), field(e, "arguments", al), child(al, kw,
     field(kw, "name", k), text(k, "lazy_name"), field(kw, "value", v), str_const(v, t).
 // lao_lookup(d, k, t, g): g is the owner the linter's by_owner_and_name finds for (k, t) in file d: the last one.
 // The linter looks in the adapter's own file; so do LAO002 and LAO003.
-.decl lao_lookup(d: number, k: symbol, t: symbol, g: node)
+.decl lao_lookup(d: doc, k: symbol, t: symbol, g: node)
 lao_lookup(d, k, t, g) :- lao_owner(g, k, t), docof(g, d), count : { lao_owner(g2, k, t), docof(g2, d), g2 > g } = 0.
 
 // lao_txn(f, x): parameter x of f (positional or keyword-only, not *args or **kwargs) is a transaction. Its

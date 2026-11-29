@@ -185,10 +185,10 @@ ts_expression("type_assertion").
 touching(n, x) :- touch_before(n, x).
 // cannot_touch(a, b): ESLint's canTokensBeAdjacent, for the cases that arise: two words (names, keywords,
 // numbers), or `+` / `-` before a token that starts with the same sign.
-.decl cannot_touch(a: symbol, b: symbol)
+.decl cannot_touch(a: symbol, b: symbol) staged
 cannot_touch(a, b) :- touch_pair(a, b), match("[\\s\\S]*[A-Za-z0-9_$]", a), match("[A-Za-z0-9_$][\\s\\S]*", b).
 cannot_touch(a, b) :- touch_pair(a, b), (suffix("+", a), prefix("+", b) ; suffix("-", a), prefix("-", b)).
-.decl touch_pair(a: symbol, b: symbol) extensible  // filled by the including rule: the token texts its fix puts side by side
+.decl touch_pair(a: symbol, b: symbol) staged extensible  // filled by the including rule: the token texts its fix puts side by side
 
 // ---- natural order -------------------------------------------------------------------------------------------------
 // natural_key(n, s, k): natural-compare 1.4's key k of string s, which node n asks for (nat_ask(n, s)). Keyed by

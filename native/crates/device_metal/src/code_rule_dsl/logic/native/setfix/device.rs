@@ -85,7 +85,7 @@ const EST_MARGIN: f64 = 2.0;
 /// The device's buffers share the Metal budget (`metal_buffer_limit`, 512 MB by default; decision 0126) with the
 /// buffer pool and the other lanes. The device joins keep within about a quarter of it at the default (their sizes
 /// below are those at 512 MB, scaled with the budget, `metal_share`):
-/// the most bytes one binding table may take: past it the rule is refused at run time and runs on the CPU, named;
+/// the most bytes one binding table is expected to take: past it a warning is counted (decision 0728), the rule runs;
 fn table_max() -> usize { rerail_accel::budget::metal_share(48 << 20) }
 /// the most bytes one submission's tables may take: past it the rules after go into the next submission;
 fn batch_max() -> usize { rerail_accel::budget::metal_share(64 << 20) }
@@ -252,6 +252,11 @@ fn is_arena(x: usize) -> bool {
     ARENA.with_borrow(|a| a.contains(&x))
 }
 
+/// Whether function `name` may read texts the rule made after its first (`caps::TextFn::reads_made_texts`).
+fn reads_made_texts(name: &str) -> bool {
+    matches!(caps::device_fn(name), Some(caps::DeviceFn::Text { f, .. }) if f.reads_made_texts())
+}
+
 /// A text function the device makes (`mj::TEXTFN_*`), its text arguments then its numbers (`caps`' table).
 fn text_function(name: &str) -> Option<(u32, usize, usize)> {
     use caps::TextFn::*;
@@ -276,6 +281,7 @@ fn text_function(name: &str) -> Option<(u32, usize, usize)> {
         // `rx_extract` is `rx_group` of the group by its number: its program is the stage's automaton.
         RxGroup | RxExtract => mj::TEXTFN_RX_GROUP,
         Replace => mj::TEXTFN_REPLACE,
+        JoinNonempty => mj::TEXTFN_JOIN_NONEMPTY,
         Trim => mj::TEXTFN_TRIM,
         LTrim => mj::TEXTFN_LTRIM,
         TrimSet => mj::TEXTFN_TRIM_SET,
@@ -407,25 +413,64 @@ pub(in crate::code_rule_dsl) fn arith_op(name: &str) -> Option<u32> {
 }
 
 /// A step's fusion as the device runs it: the filters after its atom, not the tests of an input the CPU's walk asks
-/// in the chunk (`rowcode::Test`).
+/// in the chunk (`rowcode::Test`), nor the calls it computes (`rowcode::Word::Call`).
 fn fused_at(j: &JoinRule, i: usize) -> Option<std::borrow::Cow<'_, rowcode::Fused>> {
     let f = j.fused_at(i)?;
-    if f.tests.is_empty() {
+    if f.tests.is_empty() && f.calls.is_empty() {
         return Some(std::borrow::Cow::Borrowed(f));
     }
     let Step::Atom { binds, .. } = &j.steps[i] else { return None };
     rowcode::fused(binds, &j.steps[i + 1..], false, &[]).map(std::borrow::Cow::Owned)
 }
 
+/// A call the device computes in the stage that reads its arguments (`rowcode::Word::Call`, an arithmetic entry the
+/// stage's program reads, `mj::CALL`): integer arithmetic of two numbers, or a node's preorder key
+/// (`@rr_node_order`) through the run's one binding of the long-text nodes (`nodes`), in a stage that reads no view
+/// (its `v_dir` is then the node view's, `bind_node_texts`). Not one of another call's value (the executors read a
+/// call's arguments as columns, one level), of an arena text or a held cat.
+fn device_call(j: &JoinRule, s: &Step, over_view: bool, nodes: Option<&Arc<super::NodeTexts>>, deferred: &HashMap<usize, (Key, Key, u32)>) -> bool {
+    use crate::code_rule_dsl::logic::strings::functions::Kind as K;
+    let Step::Func { name, kinds, args, bind: true, texts, .. } = s else { return false };
+    let called = |x: usize| j.steps.iter().any(|t| matches!(t, Step::Func { out, bind: true, .. } if *out == x));
+    if args.iter().any(|a| matches!(*a, Key::Slot(x) if called(x) || is_arena(x) || deferred.contains_key(&x))) {
+        return false;
+    }
+    if name.as_str() == "rr_node_order" {
+        return !over_view && matches!(args[..], [Key::Slot(_)]) && texts.as_ref().is_some_and(|h| nodes.is_none_or(|b| same_nodes(b, j.bound(h))));
+    }
+    arith_op(name).is_some() && args.len() == 2 && kinds.iter().all(|k| *k == K::Number)
+}
+
+/// The binding of the long-text nodes the node-order calls of `f` read through (`device_call`), into `nodes`.
+fn call_nodes(j: &JoinRule, f: &rowcode::Fused, after: &[Step], nodes: &mut Option<Arc<super::NodeTexts>>) {
+    for c in &f.calls {
+        if let Step::Func { name, texts, .. } = &after[c.at]
+            && let Some(h) = texts.as_ref()
+            && name.as_str() == "rr_node_order"
+        {
+            *nodes = Some(j.bound(h).clone());
+        }
+    }
+}
+
 /// The program's columns, parameters, operations and outputs of a fused row program, into `d`; the source of a
-/// column (`Word::Col(c)`) is `kind` (a candidate's column, or the binding's slot `c`).
-fn program(d: &mut mj::Stage, f: &rowcode::Fused, kind: u32) -> Result<(), String> {
+/// column (`Word::Col(c)`) is `kind` (a candidate's column, or the binding's slot `c`). A call's (`Word::Call(k)`,
+/// `device_call`) is arithmetic entry `k` (`mj::CALL`), and whether it has a value its own column (`Word::Has(k)`,
+/// `mj::CALLED`); its step in `after` (the steps the program fused), its operands the program's columns and
+/// parameters (a constant one a parameter of its own).
+fn program(d: &mut mj::Stage, f: &rowcode::Fused, kind: u32, after: &[Step]) -> Result<(), String> {
     use rerail_compiler::block::{BlockOp, CmpOp, Rhs};
     if f.columns.len() > mj::MAX_COLS || f.params.len() > mj::MAX_PARAMS || f.program.ops().len() > mj::MAX_OPS || f.program.outputs().len() > mj::MAX_OUTPUTS || f.steps > mj::MAX_OUTPUTS || f.binds.len() > mj::MAX_BINDS {
         return Err("a row program larger than a stage holds".into());
     }
     for (k, w) in f.columns.iter().enumerate() {
-        let (c, doc) = match *w { rowcode::Word::Col(c) => (c, 0), rowcode::Word::Doc(c) => (c, 1), rowcode::Word::Held(_) | rowcode::Word::Look(..) | rowcode::Word::Bound { .. } => unreachable!("the device's fusion asks no input and spans no rows (`fused_at`)") };
+        let (c, doc, kind) = match *w {
+            rowcode::Word::Col(c) => (c, 0, kind),
+            rowcode::Word::Doc(c) => (c, 1, kind),
+            rowcode::Word::Call(c) => (c, 0, mj::CALL),
+            rowcode::Word::Has(c) => (c, 0, mj::CALLED),
+            rowcode::Word::Held(_) | rowcode::Word::Look(..) | rowcode::Word::Bound { .. } => unreachable!("the device's fusion asks no input and spans no rows (`fused_at`)"),
+        };
         d.col_kind[k] = kind;
         d.col_idx[k] = c as u32;
         d.col_doc[k] = doc;
@@ -439,6 +484,40 @@ fn program(d: &mut mj::Stage, f: &rowcode::Fused, kind: u32) -> Result<(), Strin
         d.par_doc[k] = u32::from(p.doc);
     }
     d.nparams = f.params.len() as u32;
+    if f.calls.len() > mj::MAX_ARITH {
+        return Err("more calls than a stage computes".into());
+    }
+    for (k, c) in f.calls.iter().enumerate() {
+        let Step::Func { name, args, .. } = &after[c.at] else { unreachable!("a call's step") };
+        let op = if name.as_str() == "rr_node_order" { mj::ARITH_NODE_ORDER } else { arith_op(name).ok_or_else(|| format!("the function {name} has no device form"))? };
+        let mut operands = [0u32; 2];
+        let mut sources = 0u32;
+        for (n, a) in args.iter().enumerate().take(2) {
+            match *a {
+                Key::Slot(x) => match c.args.iter().find(|&&(s, _)| s == x).map(|&(_, b)| b) {
+                    Some(rowcode::Bind::Column(col)) => operands[n] = col as u32,
+                    Some(rowcode::Bind::Param(p)) => {
+                        operands[n] = p as u32;
+                        sources |= 1 << n;
+                    }
+                    None => unreachable!("a call's slot argument is the program's"),
+                },
+                Key::Const(v) => {
+                    let p = d.nparams as usize;
+                    if p == mj::MAX_PARAMS {
+                        return Err("a row program larger than a stage holds".into());
+                    }
+                    d.par_kind[p] = mj::CONST;
+                    d.par_const[p] = v;
+                    d.par_doc[p] = 0;
+                    d.nparams += 1;
+                    operands[n] = p as u32;
+                    sources |= 1 << n;
+                }
+            }
+        }
+        d.arith[k] = [op, operands[0], operands[1], sources];
+    }
     for (x, op) in f.program.ops().iter().enumerate() {
         d.ops[x] = match *op {
             BlockOp::Cmp { col, op, rhs, width } => {
@@ -490,10 +569,10 @@ fn binds(d: &mut mj::Stage, f: &rowcode::Fused, filter: bool) {
 /// whole (no keys), the CPU makes them all too, and the device takes it.
 fn readable(rel: &InRel, keys: usize) -> Result<(), String> {
     match &rel.view {
-        // A `has` axis or containment probed by its keys is read off the tape (decision 0353 step 5, `resident`):
-        // nothing is made. Asked first: `complete_rows` chooses the batch's solve.
+        // A walked axis (`has`, `inside`, `nearest`, containment) probed by either key or both is read off the tape
+        // (decision 0353 step 5, `resident`): nothing is made. Asked first: `complete_rows` chooses the batch's solve.
         Some(v) if (1..=2).contains(&keys) && rel.ndead == 0 && v.src.has_walk().is_some() => Ok(()),
-        // A kind-set axis is made whole by the batch's solve, and read so (decision 0277).
+        // A kind-set axis or containment is made whole by the batch's solve, and read so (decision 0277).
         Some(v) if keys > 0 && v.src.made_on_lookup() && !v.src.complete_rows() => Err("an atom read by keys over a relation made on lookup".into()),
         _ => Ok(()),
     }
@@ -657,6 +736,29 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 stages.push(PStage { first: i, span: 1, kind: Kind::Pass, desc: mj::Stage::default(), npassed: 0 });
                 i += 1;
             }
+            Step::Atom { src: Src::In(rel, _), neg, keys, binds, tests }
+                if binds.is_empty()
+                    && tests.is_empty()
+                    && matches!(keys.as_slice(), [(0, Key::Slot(x))] if origin.get(*x).cloned().flatten().is_some())
+                    && j.bound(rel).view.as_ref().and_then(|v| v.src.text_matcher()).is_some() =>
+            {
+                // A text test's relation (`strtest_k(s)`, decision 0037) keyed by a symbol an input relation's column
+                // bound: the symbol tested by the test's automaton where its bytes lie, its verdict kept in the
+                // store's rolling cache, as a `Step::Test` is (decision 0478 step 2d). Its rows are never read: they
+                // are every string of the batch that passes, and making them tests every string and makes every
+                // document of the batch.
+                let [(_, Key::Slot(x))] = keys.as_slice() else { unreachable!("keyed by one slot") };
+                let m = j.bound(rel).view.as_ref().and_then(|v| v.src.text_matcher()).expect("a text test's matcher");
+                let table = crate::code_rule_dsl::text::table::table(m.plans()).map_err(|e| format!("the text test {rel:?} has no device form: {e}"))?;
+                let test = crate::code_rule_dsl::text::table::test_id(m.plans()).ok_or("the automata block's index is full")?;
+                let mut d = mj::Stage { mode: mj::ROWTEXT, ..mj::Stage::default() };
+                d.agg = [mj::ROW_VERDICT | u32::from(!*neg) << 8, 0];
+                d.nkeys = 1;
+                d.key_kind[0] = 1;
+                d.key_slot[0] = *x as u32;
+                stages.push(PStage { first: i, span: 1, kind: Kind::Verdict { table, test }, desc: d, npassed: 0 });
+                i += 1;
+            }
             Step::Atom { src, neg, keys, binds: atom_binds, tests } => {
                 let own = match src {
                     Src::In(rel, _) => {
@@ -772,9 +874,16 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 range_of(j, i, &mut d)?;
                 let mut span = 1;
                 let mut npassed = 0;
-                match fused_at(j, i) {
+                // The calls after it computed in the stage (`device_call`), where the CPU's fusion takes the atom.
+                let over_view = matches!(src, Src::In(rel, _) if j.bound(rel).view.is_some());
+                let calling = match (j.fused_at(i), &j.steps[i]) {
+                    (Some(_), Step::Atom { binds, .. }) => rowcode::fused_calling(binds, &j.steps[i + 1..], &|s| device_call(j, s, over_view, nodes.as_ref(), &deferred)).filter(|f| !f.calls.is_empty()),
+                    _ => None,
+                };
+                match calling.map(std::borrow::Cow::Owned).or_else(|| fused_at(j, i)) {
                     Some(f) if d.mode == mj::JOIN && fused_ok => {
-                        program(&mut d, &f, mj::RIGHT)?;
+                        program(&mut d, &f, mj::RIGHT, &j.steps[i + 1..])?;
+                        call_nodes(j, &f, &j.steps[i + 1..], &mut nodes);
                         binds(&mut d, &f, false);
                         for &(s, _) in &f.binds { bound[s] = true; }
                         span += f.steps;
@@ -1122,17 +1231,23 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 stages.push(textop(i, mj::TEXT_EQ, matches!(step, Step::Eq { .. }), *a, *b, &deferred, &origin, &known)?);
                 i += 1;
             }
-            Step::Lt { .. } | Step::Eq { .. } | Step::Ne { .. } | Step::Doc { .. } | Step::DocOf { bind: false, .. } | Step::In { .. } => {
+            _ if matches!(step, Step::Lt { .. } | Step::Eq { .. } | Step::Ne { .. } | Step::Doc { .. } | Step::DocOf { bind: false, .. } | Step::In { .. })
+                || device_call(j, step, false, nodes.as_ref(), &deferred) =>
+            {
                 // The filters over the bindings: the row program `rowcode` makes for an atom's, with every slot
-                // bound so far a column of its own.
+                // bound so far a column of its own, and the calls among them (`device_call`). A stage that takes no
+                // program (a semi-join's) leaves its calls to one, which starts at the first (the arm below).
                 let slots: Vec<(usize, usize)> = (0..bound.len()).filter(|&s| bound[s] && !deferred.contains_key(&s)).map(|s| (s, s)).collect();
                 // Up to the first step that reads a held cat's text (its own stage).
                 let stop = (i..j.steps.len())
                     .find(|&k| deferred.keys().copied().chain(ARENA.with_borrow(Clone::clone)).any(|x| mentions(&j.steps[k], x)))
                     .unwrap_or(j.steps.len());
-                let Some(f) = rowcode::fused(&slots, &j.steps[i..stop], false, &[]) else { return Err(format!("{} has no device form", step_name(step))) };
+                // With the calls after them the stage computes (`device_call`): its rows are bindings, no view's.
+                let fused = rowcode::fused_calling(&slots, &j.steps[i..stop], &|s| device_call(j, s, false, nodes.as_ref(), &deferred));
+                let Some(f) = fused else { return Err(format!("{} has no device form", step_name(step))) };
                 let mut d = mj::Stage { mode: mj::FILTER, ..mj::Stage::default() };
-                program(&mut d, &f, mj::LEFT)?;
+                program(&mut d, &f, mj::LEFT, &j.steps[i..stop])?;
+                call_nodes(j, &f, &j.steps[i..stop], &mut nodes);
                 binds(&mut d, &f, true);
                 for &(s, _) in &f.binds { bound[s] = true; }
                 stages.push(PStage { first: i, span: f.steps, kind: Kind::Filter, desc: d, npassed: f.steps });
@@ -1284,8 +1399,9 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                         }
                     }
                     // A made prefix or suffix (`str_between` of a cat, as a cat compared with a bound text inverts to:
-                    // `n = str_between(c, cat(l, "/"), "")`); another function's pattern or replacement is a name.
-                    if f != mj::TEXTFN_STR_BETWEEN && kinds[1..].iter().any(|&k| k != mj::OPND_SYM) {
+                    // `n = str_between(c, cat(l, "/"), "")`) or a made part (`join_nonempty`'s); another function's
+                    // pattern or replacement is a name.
+                    if !reads_made_texts(name) && kinds[1..].iter().any(|&k| k != mj::OPND_SYM) {
                         return Err(format!("the function {name}'s pattern or replacement made by the rule has no device form"));
                     }
                     text_keys(&mut d, &keys, &origin, &known, &format!("the function {name}"))?
@@ -1602,7 +1718,7 @@ fn held_reader(s: &Step, out: usize) -> bool {
         || matches!(s, Step::Test { op, .. } if literal_test(op).is_some())
         || matches!(s, Step::Test { p, matcher: rerail_section::ArchivedOption::Some(_), .. } if !matches!(p, Key::Slot(x) if *x == out))
         || matches!(s, Step::Func { name, bind: true, .. } if matches!(name.as_str(), "replace_all" | "rx_replace") && arena_reader(s, out))
-        || matches!(s, Step::Func { name, args, bind: true, .. } if name.as_str() == "str_between" && args.len() == 3 && arena_reader(s, out) && !matches!(args[0], Key::Slot(x) if x == out))
+        || matches!(s, Step::Func { name, args, bind: true, .. } if reads_made_texts(name) && args.len() == 3 && arena_reader(s, out) && !matches!(args[0], Key::Slot(x) if x == out))
         || joined(s).is_some_and(|(o, ..)| o != out)
 }
 
@@ -1631,9 +1747,10 @@ fn arena_reader(step: &Step, x: usize) -> bool {
         Step::Func { name, args, bind: true, .. } if caps::device_fn(name) == Some(caps::DeviceFn::RegexReplace) => args.len() == 3 && me(&args[0]) && !args[1..].iter().any(me),
         // An atom keyed by it (one key of several), compared with the column as texts.
         Step::Atom { neg: false, keys, binds, .. } => keys.iter().any(|(_, k)| me(k)) && keys.len() > 1 && !binds.iter().any(|&(_, s)| s == x),
-        // `str_between`'s prefix or suffix (each read of its own kind), its value bound, or compared with a bound slot
-        // (made into a slot of its own, then compared as texts: `inventory`'s `str_between(n, "", cat(..))`).
-        Step::Func { name, args, out, .. } if name.as_str() == "str_between" && args.len() == 3 && *out != x && args[1..].iter().any(me) => true,
+        // `str_between`'s prefix or suffix, `join_nonempty`'s parts (each read of its own kind), its value bound, or
+        // compared with a bound slot (made into a slot of its own, then compared as texts: `inventory`'s
+        // `str_between(n, "", cat(..))`).
+        Step::Func { name, args, out, .. } if reads_made_texts(name) && args.len() == 3 && *out != x && args[1..].iter().any(me) => true,
         // A text function of it, bound or compared with a bound slot; or compared with it (as texts).
         Step::Func { name, args, out, bind, .. } => {
             text_function(name).is_some_and(|(_, nt, _)| nt > 0) && (me(&args[0]) && !args[1..].iter().any(me) || !*bind && *out == x && !args.iter().any(me))
@@ -1856,15 +1973,104 @@ fn with_consts(mut d: mj::Stage, consts: &[(u32, i64)]) -> mj::Stage {
 /// by `batch`). Nothing is uploaded (decision 0353 step 6): rows read neither way refuse the stratum (`Err`), which
 /// runs on the CPU.
 #[allow(clippy::type_complexity)]
+/// A probe's index, counted (`rep.sorts`, `rep.sort_hits`) and, profiled, by its relation and key columns: built by
+/// this batch, or found where an earlier one built it (a measurement aid for which indexes the strata build).
+fn index_counted(rel: &Arc<InRel>, ix: &mj::DevIndex, rep: &mut Report) {
+    index_counted_as(|| match &rel.view {
+        Some(view) => format!("{} ({})", view.of().unwrap_or("view"), view.src.columns().join(",")),
+        None => rel.table_name().unwrap_or("?").to_owned(),
+    }, ix, rep);
+}
+
+/// Indexes built: ahead of the strata that probe them (`build_index`, decision 0707), and by a stratum's own batch.
+static INDEX_BUILDS: [std::sync::atomic::AtomicU64; 2] = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
+thread_local! {
+    /// Whether this thread builds indexes ahead (`build_index`).
+    static BUILDING_AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test hook: each index a stratum's own batch built, by what and by `stratum` (the profile's path: none where profiling
+/// is off).
+#[cfg(feature = "test-hooks")]
+static STRATUM_BUILDS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Test hook: `STRATUM_BUILDS` so far.
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn stratum_builds() -> Vec<(String, String)> {
+    STRATUM_BUILDS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Test hook: the indexes built so far, ahead and by strata (`INDEX_BUILDS`).
+pub(in crate::code_rule_dsl) fn index_builds() -> [u64; 2] {
+    INDEX_BUILDS.each_ref().map(|a| a.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// `index_counted` of an index named by `what`.
+fn index_counted_as(what: impl FnOnce() -> String, ix: &mj::DevIndex, rep: &mut Report) {
+    if ix.built { rep.sorts += 1 } else { rep.sort_hits += 1 }
+    if ix.built {
+        INDEX_BUILDS[usize::from(!BUILDING_AHEAD.get())].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(feature = "test-hooks")]
+    if ix.built && !BUILDING_AHEAD.get() {
+        let p = crate::code_rule_dsl::logic::profile::current_path();
+        let at = p.split('/').rev().find_map(|c| c.strip_prefix("stratum ")).unwrap_or("").to_owned();
+        STRATUM_BUILDS.lock().unwrap_or_else(|e| e.into_inner()).push((format!("{} by {:?}", what(), ix.cols), at));
+        return;
+    }
+    if crate::code_rule_dsl::logic::profile::on() {
+        let what: String = what().chars().take(80).collect();
+        // Where: the planner's build ahead (decision 0707) or the stratum whose batch asked.
+        let p = crate::code_rule_dsl::logic::profile::current_path();
+        let at = if p.contains("an index built ahead") { "ahead".to_owned() } else { p.split('/').rev().find_map(|c| c.strip_prefix("stratum ")).map_or("?", |c| c.trim_end_matches(" (in a job)")).chars().take(40).collect() };
+        let how = if ix.built { "built" } else { "found" };
+        crate::code_rule_dsl::prof::count_named_args(format_args!("device.index {how}: {what} by {:?} @ {at}", ix.cols), ix.rows);
+        crate::code_rule_dsl::prof::count_named_args(format_args!("device.indexes {how}: {what} by {:?} @ {at}", ix.cols), 1);
+    }
+}
+
+/// Whether a stage probing `rel` by `cols` would walk it on the tape (`resident`'s first branch), where its source has
+/// a walk (`Source::has_walk`).
+fn walked_by(rel: &Arc<InRel>, cols: &[usize]) -> bool {
+    rel.ndead == 0 && matches!(cols.iter().map(|&c| owner_col(rel, c)).collect::<Vec<_>>()[..], [0] | [1] | [0, 1] | [1, 0])
+}
+
 fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: &mut mj::Batch, rep: &mut Report) -> Result<(Rc<mj::DevRel>, Option<Rc<mj::DevIndex>>, Vector<u32>, Consts), String> {
-    // A `has` axis or containment probed by its columns is read off the tape (decision 0353 step 5): a stage walks
-    // each binding's rows there (`mj::Batch::by_has`), nothing made, uploaded or indexed. Asked before the rows in a
-    // block: containment's are its batch's solve, which a walk needs none of. Read otherwise, its rows are those.
-    let walked = rel.ndead == 0 && matches!(cols.iter().map(|&c| owner_col(rel, c)).collect::<Vec<_>>()[..], [0] | [1] | [0, 1] | [1, 0]);
+    // A `has` axis probed by its columns is read off the tape (decision 0353 step 5): a stage walks each binding's
+    // rows there (`mj::Batch::by_has`), nothing made, uploaded or indexed. First: where its pairs were solved into a
+    // block (`placed`), an index of them is not built either. Scanned whole, its rows are read where they lie.
+    // Containment (`within`) is `has` of every kind, and `inside` and `nearest` the same walks; probed by both
+    // columns, the node's climb.
+    let walked = walked_by(rel, cols);
+    // A measurement aid: why a containment or axis view probed here is not walked.
+    if crate::code_rule_dsl::logic::profile::on()
+        && let Some(v) = rel.view.as_ref()
+        && let Some(of) = v.of().filter(|o| o.contains("within") || o.contains("has") || o.contains("nearest") || o.contains("inside"))
+    {
+        let why = if !walked { "its columns or dead rows" } else if v.src.has_walk().is_none() { "no walk of its source" } else { "walked" };
+        crate::code_rule_dsl::prof::count_named_args(format_args!("device.walk {why}: {} by {cols:?} ndead {} src {}", of.chars().take(60).collect::<String>(), rel.ndead, v.src.as_any().map_or("?", |a| if a.is::<crate::code_rule_dsl::facts::vtab::syntax::within::Within>() { "Within" } else if a.is::<crate::code_rule_dsl::facts::vtab::syntax::values::Layered>() { "Layered" } else { "other" })), 1);
+    }
+    // A measurement aid: a `node` view probed by its kind, by its source.
+    if crate::code_rule_dsl::logic::profile::on()
+        && let Some(v) = rel.view.as_ref()
+        && v.src.columns().get(2).is_some_and(|c| c == "kind")
+        && v.src.columns().len() == 5
+        && cols.iter().any(|&c| owner_col(rel, c) == 2)
+    {
+        use crate::code_rule_dsl::facts::vtab::syntax::values::Layered;
+        let src = v.src.as_any().map_or("?", |a| match a.downcast_ref::<Layered>() {
+            Some(l) if l.values_admitted() => "layered, values admitted",
+            Some(_) => "layered, none admitted",
+            None => "the batch's",
+        });
+        let by: Vec<usize> = cols.iter().map(|&c| owner_col(rel, c)).collect();
+        crate::code_rule_dsl::prof::count_named_args(format_args!("device.bykind {src} by {by:?} whole {}", v.whole()), rel.len());
+    }
     if let Some(w) = rel.view.as_ref().filter(|_| walked).and_then(|v| v.src.has_walk()) {
-        let dev = Rc::new(mj::DevRel::has(w.nodes, w.view, &w.kinds, w.every).map_err(|e| format!("{e:?}: a has axis read off the tape"))?);
+        let dev = Rc::new(mj::DevRel::has(w.nodes, w.view, &w.kinds, w.axis).map_err(|e| format!("{e:?}: a has axis read off the tape"))?);
         rep.in_place += 1;
-        crate::code_rule_dsl::prof::count(if w.every { "device.view_read.within" } else { "device.view_read.has" }, 1);
+        crate::code_rule_dsl::prof::count(["device.view_read.has", "device.view_read.inside", "device.view_read.nearest", "device.view_read.within"][w.axis as usize], 1);
         let place: Vector<u32> = (0..rel.k).map(|c| match owner_col(rel, c) { at @ (0 | 1) => at as u32, _ => mj::NONE }).collect();
         let by: Vec<usize> = cols.iter().map(|&c| place[c] as usize).collect();
         let ix = batch.by_has(&dev, &by).map_err(|e| format!("{e:?}: a has probe"))?.ok_or("a has axis probed by neither of its columns")?;
@@ -1881,7 +2087,7 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
         }
         let by: Vector<usize> = cols.iter().map(|&c| place[c] as usize).collect();
         let ix = Rc::new(batch.index(&dev, &by).map_err(|e| format!("{e:?}: an index of {} rows", dev.rows))?);
-        if ix.built { rep.sorts += 1 } else { rep.sort_hits += 1 }
+        index_counted(rel, &ix, rep);
         return Ok((dev, Some(ix), place, Vec::new()));
     }
     // A view filtered by constants is read in place whole (decision 0353 step 4): its constants are keys its stage adds
@@ -1917,8 +2123,15 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
             return Ok((dev, Some(Rc::new(ix)), place, consts));
         }
         let keyed: Vec<usize> = by.iter().copied().chain(consts.iter().map(|&(c, _)| c as usize)).collect();
+        // `node` by its kind (a constant's or a key's): its batches' lists, the others checked on each (decision 0706
+        // step 0).
+        if let Some(ix) = batch.by_kind(&dev, &keyed, view.src.kind_table()).map_err(|e| format!("{e:?}: a probe by kind"))? {
+            crate::code_rule_dsl::prof::count("device.view_read.by_kind", 1);
+            rep.kind_walks += 1;
+            return Ok((dev, Some(Rc::new(ix)), place, consts));
+        }
         let ix = Rc::new(batch.index(&dev, &keyed).map_err(|e| format!("{e:?}: an index of a filtered view's {} rows", dev.rows))?);
-        if ix.built { rep.sorts += 1 } else { rep.sort_hits += 1 }
+        index_counted(rel, &ix, rep);
         return Ok((dev, Some(ix), place, consts));
     }
     // A view filtered by constants of a source in a block is read there whole (decision 0353 step 6), as a view the
@@ -1936,7 +2149,7 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
         let consts: Consts = view.eqs().iter().map(|&(c, v)| (c as u32, v)).collect();
         let keyed: Vec<usize> = cols.iter().map(|&c| place[c] as usize).chain(consts.iter().map(|&(c, _)| c as usize)).collect();
         let ix = Rc::new(batch.index(&dev, &keyed).map_err(|e| format!("{e:?}: an index of a filtered relation's {} rows", dev.rows))?);
-        if ix.built { rep.sorts += 1 } else { rep.sort_hits += 1 }
+        index_counted(rel, &ix, rep);
         return Ok((dev, Some(ix), place, consts));
     }
     let whole = matches!(&rel.view, Some(v) if v.whole() && rel.ndead == 0);
@@ -2010,9 +2223,15 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
         crate::code_rule_dsl::prof::count("device.view_walk.unit", 1);
         return Ok((dev, Some(Rc::new(ix)), place, Vec::new()));
     }
+    // `node` by its kind: its batches' lists, no index of the view (decision 0706 step 0).
+    if let Some(ix) = batch.by_kind(&dev, &by, rel.view.as_ref().and_then(|v| v.src.kind_table())).map_err(|e| format!("{e:?}: a probe by kind"))? {
+        crate::code_rule_dsl::prof::count("device.view_read.by_kind", 1);
+        rep.kind_walks += 1;
+        return Ok((dev, Some(Rc::new(ix)), place, Vec::new()));
+    }
     let ix = Rc::new(batch.index(&dev, &by).map_err(|e| format!("{e:?}: an index of {} rows", dev.rows))?);
     // Found where a stratum before built it (a view's, in its block), or built here.
-    if ix.built { rep.sorts += 1 } else { rep.sort_hits += 1 }
+    index_counted(rel, &ix, rep);
     Ok((dev, Some(ix), place, Vec::new()))
 }
 
@@ -2255,15 +2474,16 @@ impl<'p> Run<'p> {
                         // every row of `child` (the join scratch held at most rose from 93 to 141 MB, ab116). An own
                         // relation's rows are as many as it holds now (`Own::now`).
                         let nr = match &s.kind {
-                            Kind::Atom { rel, .. } | Kind::Witness { rel, .. } if !self.consts[k].is_empty() => Some(rel.len()),
+                            Kind::Atom { rel, .. } | Kind::Witness { rel, .. } if !self.consts[k].is_empty() => Some(rel.rows_guess()),
                             Kind::Own { rel, delta, .. } => own.now.get(&(*rel, *delta)).copied(),
                             _ => None,
                         };
                         self.caps[o] = self.guess(k, cap_in, nr.or(right.map(|r| r.0.rows)).unwrap_or(0), &own.growth);
                     }
                     let cap = self.caps[o];
+                    // Past one table's share of the budget: a warning, counted, never a refusal (decision 0728).
                     if 8 * self.plan.nslots.max(1) * cap > table_max() {
-                        return Err(format!("a binding table of {cap} rows past the device's budget"));
+                        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "binding tables past one table's share of the Metal budget (decision 0728: a warning)", 1);
                     }
                     // Placed by its program (decision 0603 step 5): its rows' room the device's, from the rows its
                     // level counts; `cap` its rows as guessed.
@@ -2460,31 +2680,83 @@ fn on_lane<R>(form: &'static str, rules: usize, f: impl FnOnce() -> Result<R, St
     })
 }
 
-/// Decision 0707: the indexes the stages of `plans` probe their relations by, built before the strata that run them,
-/// in one batch of their own, done before it returns: each stratum then finds each built (`find_index_from`), and
-/// none builds its own. Concurrent strata each built the index no committed batch had, one given back when both
-/// were done (12.2 M of the 44 M rows indexed over the data layer's 50 files). A relation not read where it lies (its
-/// stratum's upload, a copy of its own) is left to its stratum. How many indexes it built.
-pub(in crate::code_rule_dsl) fn build_indexes(plans: &[&Plan]) -> Result<usize, String> {
-    on_lane("index builds", plans.len(), || {
+/// Decision 0707's indexes as items (decision 0730): the stages of `plan` whose index is built ahead of the strata
+/// that probe it, each with its index's key (`ahead_key`) and its relation's rows. A relation not read where it lies
+/// (its stratum's upload, a copy of its own) is left to its stratum.
+pub(in crate::code_rule_dsl) fn index_stages(plan: &Plan) -> Vec<(usize, String, usize)> {
+    let mut out = Vec::new();
+    for (i, s) in plan.stages.iter().enumerate() {
+        let Kind::Atom { rel, cols } = &s.kind else { continue };
+        // An axis its stage walks on the tape has no index to build; asking where its rows lie (`read_in_place`)
+        // would solve the whole axis on the host, ahead of the level (`Within::in_block`): 2,000 samples of the
+        // build ahead on `all` (2026-11-27).
+        if cols.is_empty() || walked_by(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) {
+            continue;
+        }
+        if crate::code_rule_dsl::logic::profile::on() {
+            let what = match &rel.view {
+                Some(view) => format!("{} ({})", view.of().unwrap_or("view"), view.src.columns().join(",")),
+                None => rel.table_name().unwrap_or("?").to_owned(),
+            };
+            let ok = read_in_place(rel) || filtered_in_place(rel, cols);
+            crate::code_rule_dsl::prof::count_named_args(format_args!("device.ahead {}: {what} by {cols:?}", if ok { "offered" } else { "not in place" }), 1);
+        }
+        if !(read_in_place(rel) || filtered_in_place(rel, cols)) {
+            continue;
+        }
+        out.push((i, ahead_key(rel, cols, s.desc.mode), rel.len()));
+    }
+    out
+}
+
+/// What the index a stage probing `rel` by `cols` reads is of (`resident`'s branches): the block its rows lie in, or
+/// the view's source and its constants, and the columns. Two strata's stages with one key read one index: it is built
+/// once (decision 0730).
+fn ahead_key(rel: &Arc<InRel>, cols: &[usize], mode: u32) -> String {
+    if let Some((b, _)) = placed(rel) {
+        let by: Vec<usize> = cols.iter().map(|&c| owner_col(rel, c)).collect();
+        return format!("block {:p}+{} rows {} by {by:?}", Arc::as_ptr(&b.facts), b.at, b.rows);
+    }
+    match &rel.view {
+        Some(v) => format!("view {:p} {:?} by {cols:?} mode {mode}", Arc::as_ptr(&v.src) as *const u8, v.eqs()),
+        None => format!("rel {:p} by {cols:?}", Arc::as_ptr(rel)),
+    }
+}
+
+/// Builds the index of stage `stage` of `plan` (`index_stages`) in a batch of its own, done before it returns: each
+/// stratum that probes it then finds it built (`find_index_from`), and none builds its own (decision 0707). Concurrent
+/// strata each built the index no committed batch had, one given back when both were done (12.2 M of the 44 M rows
+/// indexed over the data layer's 50 files): the caller builds each key once (decision 0730). How many it built.
+pub(in crate::code_rule_dsl) fn build_index(plan: &Plan, stage: usize) -> Result<usize, String> {
+    on_lane("index builds", 1, || {
         let _in = in_device();
-        let mut batch = direct_batch(None)?;
-        let mut rep = Report::default();
-        let mut held = Vec::new();
-        for s in plans.iter().flat_map(|p| &p.stages) {
-            let Kind::Atom { rel, cols } = &s.kind else { continue };
-            if cols.is_empty() || !read_in_place(rel) {
-                continue;
-            }
-            // One its stratum cannot read either is refused there, with why.
-            if let Ok(r) = resident(rel, &right_cols(&s.desc), cols, s.desc.mode, &mut batch, &mut rep) {
-                held.push(r);
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "an index built ahead (decision 0730)".into());
+        BUILDING_AHEAD.set(true);
+        struct Ahead;
+        impl Drop for Ahead {
+            fn drop(&mut self) {
+                BUILDING_AHEAD.set(false);
             }
         }
+        let _ahead = Ahead;
+        let _tag = rerail_ukl_rust::stage_prof::on().then(|| StageTag(rerail_ukl_rust::stage_prof::set_tag(rerail_ukl_rust::stage_prof::intern("(build ahead)"))));
+        let Some(s) = plan.stages.get(stage) else { return Ok(0) };
+        let Kind::Atom { rel, cols } = &s.kind else { return Ok(0) };
+        let mut batch = direct_batch(None)?;
+        let mut rep = Report::default();
+        // One its stratum cannot read either is refused there, with why.
+        let held = resident(rel, &right_cols(&s.desc), cols, s.desc.mode, &mut batch, &mut rep).ok();
         batch.finish().map_err(|e| format!("{e:?}"))?;
         drop(held);
         Ok(rep.sorts as usize)
     })
+}
+
+/// Whether a stage probing `rel` by `cols` reads it as a view filtered by its constants, in place (`resident`'s first
+/// branch: the constants keys of its index beside `cols`). Left to its stratum, `field(a, "left", n)` was not built
+/// ahead: 11,669 of the stages the build ahead was offered on `all` (2026-11-27).
+fn filtered_in_place(rel: &Arc<InRel>, cols: &[usize]) -> bool {
+    rel.view.as_ref().is_some_and(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= mj::MAX_KEYS && v.src.device_view().is_some())
 }
 
 /// Whether a stage reads `rel` where it lies (`resident`): in its block, or a whole view its directory reads.
@@ -2512,6 +2784,15 @@ fn spliced(n: usize, live: &[usize], rows: Vector<u64>) -> Vector<u64> {
     out
 }
 
+/// The thread's `stage_prof` tag before a device run's, put back as it ends.
+struct StageTag(u32);
+
+impl Drop for StageTag {
+    fn drop(&mut self) {
+        rerail_ukl_rust::stage_prof::set_tag(self.0);
+    }
+}
+
 fn run_here(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
     // A rule over an empty input makes no row, and its steps see none: it is not encoded, as the CPU does not walk it.
     let live = live(rules);
@@ -2521,6 +2802,12 @@ fn run_here(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner
     }
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins".into());
+    // A measurement aid (`RERAIL_STAGE_PROF`): the join program's items counted by the stratum they are this one's.
+    let _tag = rerail_ukl_rust::stage_prof::on().then(|| {
+        let p = crate::code_rule_dsl::logic::profile::current_path();
+        let name = p.split('/').rev().find_map(|c| c.strip_prefix("stratum ")).map_or(p.as_str(), |c| c.trim_end_matches(" (in a job)"));
+        StageTag(rerail_ukl_rust::stage_prof::set_tag(rerail_ukl_rust::stage_prof::intern(name)))
+    });
     let c0 = thread_cpu();
     let mut rep = Report { rules: rules.len() as u32, stages: rules.iter().map(|r| r.0.stages.len() as u32).sum(), ..Report::default() };
     let mut out = rerail_blocks::vector::Vector::with_capacity(rules.len());
@@ -2642,6 +2929,139 @@ pub(in crate::code_rule_dsl) fn submit(rules: &[(&Plan, &JoinRule, usize)], stor
     submit_(rules, store, names)
 }
 
+/// Decision 0724 §9: the seed joins of a component's units (each unit's rules over its own store), encoded into this
+/// thread's wave together, level-major (`encode_levels`): every unit's stage at a depth launches with the others', so
+/// the units cost the launches of one stratum's depths, not a launch each. A ticket per unit, each finished by
+/// `resume` as a stratum's; `None` when they cannot all wait in the wave (each then runs as its own stratum).
+/// `now`: the device's host form, whose work runs as it is flushed: the units go in a batch of their own, run before it
+/// returns, and are finished as a wave's strata are (`resume`).
+pub(in crate::code_rule_dsl) fn submit_units(units: &[(&[(&Plan, &JoinRule, usize)], &Store)], names: &Interner, now: bool) -> Result<Option<Vec<u64>>, String> {
+    let _in = in_device();
+    let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins of a component's units (to the wave)".into());
+    if mj::device_bytes_left() < headroom() {
+        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units run apart: the wave's budget was spent", 1);
+        return Ok(None);
+    }
+    let lives: Vec<Vector<usize>> = units.iter().map(|(rules, _)| live(rules)).collect();
+    let somes: Vec<Vec<(&Plan, &JoinRule, usize)>> = units.iter().zip(&lives).map(|((rules, _), live)| live.iter().map(|&k| rules[k]).collect()).collect();
+    let expected: usize = somes.iter().flatten().map(|r| r.0.expected().0).sum();
+    // Every unit's tables in one submission, or none: a part of the units in the wave would leave the others' stages
+    // a launch of their own.
+    if expected > batch_max() {
+        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units run apart: past one submission's space", 1);
+        return Ok(None);
+    }
+    let c0 = thread_cpu();
+    for rules in &somes {
+        made_before_encoding(rules);
+    }
+    let _room = rerail_accel::gpu::shared::admit(expected);
+    use crate::code_rule_dsl::logic::lanes::wave::with_open;
+    // The host form's batch, its own, or the thread's wave.
+    let mut own: Option<Wave> = None;
+    if now {
+        let n = WAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let mut batch = mj::Batch::new().map_err(|e| format!("{e:?}"))?;
+        batch.arena_reserved(true);
+        own = Some((n, batch));
+    } else {
+        open_wave()?;
+    }
+    let encode = |w: &mut Option<Wave>| {
+        let (n, batch) = w.as_mut().expect("the open wave");
+        let mut rep = Report::default();
+        let runs = rerail_accel::gpu::shared::within_budget(|| -> Result<Vec<Vec<Run<'static>>>, String> {
+            let _h = crate::code_rule_dsl::logic::lanes::prof::host("device join (decision 0095)", "encode: uploads, sorts, stages");
+            let mut all: Vec<Vec<Run<'static>>> = Vec::with_capacity(somes.len());
+            for (rules, (_, store)) in somes.iter().zip(units) {
+                let mut runs = rules.iter().map(|(plan, _, _)| Run::new(plan, store.stratum)).collect::<Result<Vec<Run<'static>>, String>>()?;
+                let bounds = head_bounds(rules, store);
+                for (r, (plan, _, h)) in runs.iter_mut().zip(rules.iter()) {
+                    r.key = bounds.get(h).and_then(|b| run_key(plan, &r.uniq_cols, &store.rels[*h], b));
+                }
+                all.push(runs);
+            }
+            let mut levels: Vec<(&mut Run<'static>, usize)> = all.iter_mut().flatten().map(|r| (r, 0)).collect();
+            encode_levels(&mut levels, batch, &mut rep, &mut Own::default(), names)?;
+            Ok(all)
+        });
+        if runs.is_err() {
+            batch.spoil();
+        }
+        let placed: Result<Vec<Option<PrePlaced>>, String> = match &runs {
+            Err(e) => Err(e.clone()),
+            Ok(all) => all.iter().zip(&somes).zip(units).map(|((runs, rules), (_, store))| {
+                let fresh: Vec<Fresh> = vec![Fresh::default(); store.rels.len()];
+                let mut r = Report::default();
+                encode_place(runs, rules, store, &fresh, &mut r, batch)
+            }).collect(),
+        };
+        let committed = batch.commit_open().map_err(|e| format!("{e:?}"));
+        match (runs, placed) {
+            (Ok(runs), Ok(pre)) => committed.map(|()| (*n, runs, pre, rep)),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        }
+    };
+    let encoded = if now { encode(&mut own) } else { with_open::<Wave, _>(encode) }?;
+    let (wave, runs, pre, rep) = encoded;
+    // The host form's batch run now, kept as a flushed wave's for its units' `resume`.
+    if let Some((n, mut batch)) = own {
+        let done = on_lane("stratum joins (a component's units)", 1, || batch.finish().map_err(|e| format!("{e:?}")));
+        FLUSHED.with_borrow_mut(|f| f.insert(n, done.map(|d| {
+            let full = if d.arena_full { d.arena_wanted.max(1) } else { 0 };
+            let stopped = d.stopped;
+            (Some(d), full, stopped)
+        })));
+    }
+    let mut tickets = Vec::with_capacity(units.len());
+    let encode_cpu = (thread_cpu() - c0) / units.len().max(1) as f64;
+    // The shared encode's report (its uploads, sorts and stages) is the first unit's.
+    let mut shared = Some(rep);
+    for (((runs, pre), live), rules) in runs.into_iter().zip(pre).zip(lives).zip(&somes) {
+        let mut r = shared.take().unwrap_or_default();
+        (r.rules, r.stages, r.encode_cpu) = (rules.len() as u32, rules.iter().map(|r| r.0.stages.len() as u32).sum(), encode_cpu);
+        let t = TICKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        SUSPENDED.with_borrow_mut(|s| s.insert(t, (runs, wave, r, live, pre)));
+        tickets.push(t);
+    }
+    if !now {
+        crate::code_rule_dsl::logic::lanes::wave::joined();
+    }
+    crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units in one wave", units.len() as u64);
+    Ok(Some(tickets))
+}
+
+/// This thread's device wave, opened where none is (`submit`): a batch its strata encode into, flushed once when the
+/// level's strata have all submitted (`lanes::wave::defer`).
+fn open_wave() -> Result<(), String> {
+    use crate::code_rule_dsl::logic::lanes::wave::with_open;
+    crate::code_rule_dsl::logic::lanes::wave::install_job_scope();
+    if !with_open::<Wave, _>(|w| w.is_none()) {
+        return Ok(());
+    }
+    let n = WAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    with_open::<Wave, _>(|w| -> Result<(), String> {
+        let mut batch = mj::Batch::new().map_err(|e| format!("{e:?}"))?;
+        batch.arena_reserved(true);
+        *w = Some((n, batch));
+        Ok(())
+    })?;
+    crate::code_rule_dsl::logic::lanes::wave::defer(Box::new(move || {
+        let Some((n, mut batch)) = with_open::<Wave, _>(Option::take) else { return Ok(()) };
+        let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
+        let done = on_lane("stratum joins (a wave)", 1, || batch.finish().map_err(|e| format!("{e:?}")));
+        if SUSPENDED.with_borrow(|s| s.values().any(|v| v.1 == n)) {
+            FLUSHED.with_borrow_mut(|f| f.insert(n, done.map(|d| {
+                let full = if d.arena_full { d.arena_wanted.max(1) } else { 0 };
+                let stopped = d.stopped;
+                (Some(d), full, stopped)
+            })));
+        }
+        Ok(())
+    }));
+    Ok(())
+}
+
 fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner) -> Result<Option<u64>, String> {
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins (to the wave)".into());
@@ -2667,36 +3087,10 @@ fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner)
     let _room = admitted(rules);
     use crate::code_rule_dsl::logic::lanes::wave::with_open;
     // A process that did not make the pool (`threads::configure`: a test's) gets the job scopes at its first wave.
-    crate::code_rule_dsl::logic::lanes::wave::install_job_scope();
-    let opened = with_open::<Wave, _>(|w| w.is_none());
-    if opened {
-        let n = WAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        with_open::<Wave, _>(|w| -> Result<(), String> {
-            // Its arena address space mapped as its claims reach it, as `group`'s: a claim past its pages parks and
-            // the program goes on, never a rerun. Host-read, as its strata's heads may be read on the host.
-            let mut batch = mj::Batch::new().map_err(|e| format!("{e:?}"))?;
-            batch.arena_reserved(true);
-            *w = Some((n, batch));
-            Ok(())
-        })?;
-        crate::code_rule_dsl::logic::lanes::wave::defer(Box::new(move || {
-            let Some((n, mut batch)) = with_open::<Wave, _>(Option::take) else { return Ok(()) };
-            // Its strata's launches were charged as each encoded (`in_device`); what it commits here is checked in an
-            // evaluation of its own.
-            let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
-            let done = on_lane("stratum joins (a wave)", 1, || batch.finish().map_err(|e| format!("{e:?}")));
-            // A failed wave fails its strata, which then run on the CPU: the flush itself goes on.
-            // Kept for the strata that wait on it; a wave none waits on (its work held, unread) keeps nothing.
-            if SUSPENDED.with_borrow(|s| s.values().any(|v| v.1 == n)) {
-                FLUSHED.with_borrow_mut(|f| f.insert(n, done.map(|d| {
-                    let full = if d.arena_full { d.arena_wanted.max(1) } else { 0 };
-                    let stopped = d.stopped;
-                    (Some(d), full, stopped)
-                })));
-            }
-            Ok(())
-        }));
-    }
+    // Its arena address space mapped as its claims reach it, as `group`'s: a claim past its pages parks and the
+    // program goes on, never a rerun. A failed wave fails its strata, which then run on the CPU. Kept for the strata
+    // that wait on it; a wave none waits on (its work held, unread) keeps nothing (`open_wave`).
+    open_wave()?;
     // Encoded and committed before it returns (decision 0386): the wave's batch holds its strata's committed command
     // buffers, waited for once when the wave is flushed, and no open one. An open command buffer outliving this call
     // would be held by a thread that then waits, or goes idle: past the queue's 64, every thread asking for one waits.
@@ -2784,9 +3178,11 @@ fn group(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, f
         let room = admitted(rules);
         let mut batch = direct_batch(None)?;
         batch.again_on_rewrap();
+        let span = crate::code_rule_dsl::logic::profile::span(|| "encode".into());
         let runs = encode_runs(rules, &mut batch, rep, names, store)?;
         // Its heads' rows placed in the same program (decision 0603: a stratum is one launch), from the device's counts.
         let pre = encode_place(&runs, rules, store, fresh, rep, &mut batch)?;
+        drop(span);
         // Its arena is address space mapped as its claims reach it (`mj::Batch::arena_reserved`): a claim past it maps
         // more, and nothing runs again. Where the host reads a placed table of it (a head read back, every head not
         // placed by the program), one the host reads (on Metal a wrapped one, not private storage).
@@ -2794,7 +3190,9 @@ fn group(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, f
         batch.arena_reserved(!placed_all);
         drop(room);
         let (t0, w0) = (Instant::now(), thread_cpu());
+        let span = crate::code_rule_dsl::logic::profile::span(|| "run the program".into());
         let done = batch.finish().map_err(|e| format!("{e:?}"))?;
+        drop(span);
         if done.rewrapped {
             // Nothing of it ran: its heads' rooms given back, and its report the encoding's to come.
             if let Some(pre) = pre {
@@ -2811,6 +3209,7 @@ fn group(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, f
         rep.wait_cpu += thread_cpu() - w0;
         tally(rep, &done);
         let full = if done.arena_full { done.arena_wanted.max(1) } else { 0 };
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "complete (rows into the store)".into());
         return complete(runs, rules, store, names, fresh, rep, full, pre.filter(|_| !done.stopped));
     }
     Err(format!("a stratum's encoding grew a block its work had bound {REWRAPS_MOST} times"))
@@ -2844,7 +3243,7 @@ fn made_before_encoding(rules: &[(&Plan, &JoinRule, usize)]) {
 }
 
 fn encode_runs(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batch, rep: &mut Report, names: &Interner, store: &Store) -> Result<Vec<Run<'static>>, String> {
-    // A lease past the Metal budget is refused here (decision 0126): the stratum then runs on the CPU, named.
+    // A lease past the Metal budget ends the run here, naming the `--metal-mb` it needs (decision 0126).
     rerail_accel::gpu::shared::within_budget(|| encode_runs_bounded(rules, batch, rep, names, store))
 }
 
@@ -3004,13 +3403,15 @@ fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], st
         let rel = &store.rels[head];
         rep.distinct += distinct as u64;
         // The arena texts in the head, stored as symbols, all at once.
-        let arena: Vec<Option<HashMap<i64, i64>>> = plan.arena.iter().enumerate().map(|(c, &a)| -> Result<Option<HashMap<i64, i64>>, String> {
+        // By an integer hash: a std map's SipHash at every value and again at every row was 0.79 s of the 2.1 s this
+        // decode took on m3's `all` (the join program on the CPU), more than the rows' writes into the store.
+        let arena: Vec<Option<rustc_hash::FxHashMap<i64, i64>>> = plan.arena.iter().enumerate().map(|(c, &a)| -> Result<Option<rustc_hash::FxHashMap<i64, i64>>, String> {
             if !a {
                 return Ok(None);
             }
             let ar = r.arena.as_ref().ok_or("an arena text with no arena")?;
             // A node's text whose node the head holds: its term's atom (decision 0706 E1), the rest interned.
-            let mut symbols: HashMap<i64, i64> = HashMap::new();
+            let mut symbols: rustc_hash::FxHashMap<i64, i64> = rustc_hash::FxHashMap::default();
             if let (Some(nc), Some(source)) = (plan.arena_node[c], plan.nodes.as_deref().and_then(node_source)) {
                 use crate::code_rule_dsl::facts::vtab::Source as _;
                 // The run's table: its address and its database (an atom of the source's only where it is that table's).
@@ -3376,7 +3777,7 @@ fn encode_place(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], stor
                 let dev = mj::DevRel::in_block(&held, k).map_err(|e| format!("{e:?}: a relation in its block"))?;
                 let ix = b.index(&dev, &all).map_err(|e| format!("{e:?}: an index of {} rows", dev.rows))?;
                 rep.in_place += 1;
-                if ix.built { rep.sorts += 1 } else { rep.sort_hits += 1 }
+                index_counted_as(|| "a head's own rows (less those it holds)".into(), &ix, rep);
                 let mut d = mj::Stage { mode: mj::ANTI, nkeys: k as u32, ..mj::Stage::default() };
                 for c in 0..k {
                     d.key_rcol[c] = c as u32;
@@ -3517,7 +3918,7 @@ fn place(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], store: &Sto
             let dev = mj::DevRel::in_block_from(held, k, *from, *n).map_err(|e| format!("{e:?}: a relation in its block"))?;
             let ix = b.index(&dev, &all).map_err(|e| format!("{e:?}: an index of {} rows", dev.rows))?;
             rep.in_place += 1;
-            if ix.built { rep.sorts += 1 } else { rep.sort_hits += 1 }
+            index_counted_as(|| "a head's own rows (less those it holds)".into(), &ix, rep);
             let mut d = mj::Stage { mode: mj::ANTI, nkeys: k as u32, ..mj::Stage::default() };
             for c in 0..k {
                 d.key_rcol[c] = c as u32;
@@ -3619,12 +4020,12 @@ impl Own {
         // derived nothing from it.
         if let Some(ix) = self.sorts.get(&key).cloned() {
             let ix = batch.again(&dev, &ix).map_err(|e| format!("{e:?}: an index of {} rows found again", dev.rows))?;
-            if ix.built { rep.sorts += 1 } else { rep.sort_hits += 1 }
+            index_counted_as(|| "a recursive stratum's own relation (its room, not rows built)".into(), &ix, rep);
             self.sorts.insert(key, ix.clone());
             return Ok(Some((dev, Some(ix))));
         }
         let ix = Rc::new(batch.index(&dev, cols).map_err(|e| format!("{e:?}: an index of {} rows", dev.rows))?);
-        if ix.built { rep.sorts += 1 } else { rep.sort_hits += 1 }
+        index_counted_as(|| "a recursive stratum's own relation (its room, not rows built)".into(), &ix, rep);
         self.sorts.insert(key, ix.clone());
         Ok(Some((dev, Some(ix))))
     }
@@ -3761,6 +4162,12 @@ pub(in crate::code_rule_dsl) fn fixpoint(seeds: &[(&Plan, &JoinRule, usize)], de
 }
 
 fn fixpoint_(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRule, usize)], heads: &[usize], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<(Vector<u64>, bool), String> {
+    // A measurement aid (`RERAIL_STAGE_PROF`): the rounds' items counted by their stratum, as a stratum's joins' are.
+    let _tag = rerail_ukl_rust::stage_prof::on().then(|| {
+        let p = crate::code_rule_dsl::logic::profile::current_path();
+        let name = p.split('/').rev().find_map(|c| c.strip_prefix("stratum ")).map_or(p.as_str(), |c| c.trim_end_matches(" (in a job)"));
+        StageTag(rerail_ukl_rust::stage_prof::set_tag(rerail_ukl_rust::stage_prof::intern(&format!("{name} (rounds)"))))
+    });
     on_lane("stratum rounds", seeds.len() + deltas.len(), || fixpoint_here(seeds, deltas, heads, store, names, fresh))
 }
 
@@ -5068,6 +5475,15 @@ fn counted(r: &Run<'_>, plan: &Plan, j: &JoinRule, rep: &mut Report) -> Vec<(usi
     if plan.nsteps > 0 {
         let c = &j.counts[0][0];
         c.set(c.get() + 1);
+    }
+    // Walked as these stages walk it: a stage's steps after its first enter no step of their own (`plan_unwalked`).
+    j.on_device.set(1);
+    for s in &plan.stages {
+        for at in s.first + 1..s.first + s.span {
+            if let Some(c) = j.in_stage.get(at) {
+                c.set(1);
+            }
+        }
     }
     for (k, s) in plan.stages.iter().enumerate() {
         let (i, o) = r.io[k];

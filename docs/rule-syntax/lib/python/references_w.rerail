@@ -22,9 +22,9 @@
 .decl w_reference_edge(src: symbol, dst: symbol, via: symbol)
 .decl w_reference_open(s: symbol)
 .input w_reference_edge, w_reference_open
-.decl w_edge(src: symbol, dst: symbol, via: symbol) cross_file
+.decl w_edge(src: symbol, dst: symbol, via: symbol) cross_file staged
 w_edge(s, d, v) :- w_reference_edge(s, d, v).
-.decl w_open(s: symbol) cross_file
+.decl w_open(s: symbol) cross_file staged
 w_open(s) :- w_reference_open(s).
 
 reference_edge(s, d, v) :- w_edge(s, d, v).

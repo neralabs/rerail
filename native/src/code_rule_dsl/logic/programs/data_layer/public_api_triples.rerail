@@ -75,7 +75,7 @@ raw_all_name(a, name) :- ast(d, v, {"language": "python", "syntax": "valid", "ru
 raw_execution_call(o, name) :- ast(d, x, {"language": "python", "syntax": "valid", "rule": {"all": [{"kind": "call"}, {"has": {"any": [{"all": [{"kind": "identifier"}, {"all": [{"pattern": "$CALLEE"}, {"matches": "b5-common-3"}, {"regex": "_lazy$|^lazy_"}]}]}, {"all": [{"kind": "attribute"}, {"has": {"all": [{"pattern": "$CALLEE"}, {"matches": "b5-common-3"}, {"regex": "_lazy$|^lazy_"}], "stopBy": "neighbor", "field": "attribute"}}]}], "stopBy": "neighbor", "field": "function"}}, {"inside": {"all": [{"kind": "block"}, {"inside": {"all": [{"kind": "function_definition"}, {"not": {"inside": {"kind": "function_definition", "stopBy": "end"}}}, {"pattern": "$OWNER"}, {"inside": {"all": [{"kind": "decorated_definition"}, {"has": {"all": [{"kind": "decorator"}, {"regex": "^@\\s*(?:\\w+\\.)*direct_legacy[^.\\s(]*"}], "stopBy": "neighbor"}}], "stopBy": "neighbor"}}], "stopBy": "neighbor"}}], "stopBy": "end"}}]}}, OWNER: o, CALLEE: c), text(c, name).
 
 // ---- inventory, declarations ----
-.decl inventory(id: symbol, x: node, d: number, name: symbol, kind: symbol, module: symbol, fqname: symbol)
+.decl inventory(id: symbol, x: node, d: doc, name: symbol, kind: symbol, module: symbol, fqname: symbol)
 inventory(id, f, d, name, "function", m, fq) :- raw_function(f, name), !raw_function_class(f, _, _), docof(f, d), path_module(d, m),
     id = @concat(m, "::", name), fq = @dot(m, name).
 inventory(id, f, d, name, "method", m, fq) :- raw_function(f, name), raw_function_class(f, _, c), docof(f, d), path_module(d, m),
@@ -87,7 +87,7 @@ inventory(id, c, d, name, "class", m, fq) :- raw_class(c, name), docof(c, d), pa
 inventory_start(id, s) :- inventory(id, x, _, _, _, _, _), start(x, s).
 .decl last_start(id: symbol, s: number)
 last_start(id, s) :- inventory_start(id, _), s = max t : { inventory_start(id, t) }.
-.decl declarations(id: symbol, x: node, d: number, name: symbol, kind: symbol, module: symbol, fqname: symbol)
+.decl declarations(id: symbol, x: node, d: doc, name: symbol, kind: symbol, module: symbol, fqname: symbol)
 declarations(id, x, d, n, k, m, fq) :- inventory(id, x, d, n, k, m, fq), start(x, s), last_start(id, s).
 // class_name, class_start, return_annotation.
 .decl decl_class(id: symbol, class: symbol)
@@ -125,14 +125,14 @@ import_package(i, m, pkg) :- raw_import_base(i, _), docof(i, d), doc(d, p), path
 import_candidate(i, m, a, o, "module") :- import_item(i, x, o), !raw_import_base(i, _), docof(i, d), path_module(d, m), import_alias(x, a).
 import_candidate(i, m, n, o, "module") :- import_item(i, x, o), !raw_import_base(i, _), docof(i, d), path_module(d, m), !import_alias(x, _),
     n = @rx_extract(o, "^[^.]+", 0).
-import_candidate(i, m, n, t, "symbol") :- import_item(i, x, o), raw_import_base(i, b), @substr(b, 1, 1) != ".", docof(i, d), path_module(d, m),
+import_candidate(i, m, n, t, "symbol") :- import_item(i, x, o), raw_import_base(i, b), @substr(b, 0, 1) != ".", docof(i, d), path_module(d, m),
     t = @dot(b, o), import_alias(x, n).
-import_candidate(i, m, o, t, "symbol") :- import_item(i, x, o), raw_import_base(i, b), @substr(b, 1, 1) != ".", docof(i, d), path_module(d, m),
+import_candidate(i, m, o, t, "symbol") :- import_item(i, x, o), raw_import_base(i, b), @substr(b, 0, 1) != ".", docof(i, d), path_module(d, m),
     t = @dot(b, o), !import_alias(x, _).
-import_candidate(i, m, n, t, "symbol") :- import_item(i, x, o), raw_import_base(i, b), @substr(b, 1, 1) = ".", import_package(i, m, pkg),
+import_candidate(i, m, n, t, "symbol") :- import_item(i, x, o), raw_import_base(i, b), @substr(b, 0, 1) = ".", import_package(i, m, pkg),
     up = @sub(@length(b), @length(@ltrim(b, ".")), 1), prefix = @drop_components(pkg, up), t = @join_nonempty(".", prefix, @ltrim(b, "."), o),
     import_alias(x, n).
-import_candidate(i, m, o, t, "symbol") :- import_item(i, x, o), raw_import_base(i, b), @substr(b, 1, 1) = ".", import_package(i, m, pkg),
+import_candidate(i, m, o, t, "symbol") :- import_item(i, x, o), raw_import_base(i, b), @substr(b, 0, 1) = ".", import_package(i, m, pkg),
     up = @sub(@length(b), @length(@ltrim(b, ".")), 1), prefix = @drop_components(pkg, up), t = @join_nonempty(".", prefix, @ltrim(b, "."), o),
     !import_alias(x, _).
 // row_number() OVER (PARTITION BY module, name, base IS NULL ORDER BY ordinal DESC) = 1: the last import of a name.
@@ -187,20 +187,20 @@ hierarchy(o, b, r) :- hierarchy(o, x, r0), base_edges(x, b, ord), r = @concat(r0
 
 // ---- exports ----
 // explicit_exports: row_number() OVER (PARTITION BY __path ORDER BY __start) = 1, the first __all__ of a file.
-.decl all_start(d: number, s: number)
+.decl all_start(d: doc, s: number)
 all_start(d, s) :- raw_all(a), docof(a, d), start(a, s).
-.decl first_all_start(d: number, s: number)
+.decl first_all_start(d: doc, s: number)
 first_all_start(d, s) :- all_start(d, _), s = min t : { all_start(d, t) }.
-.decl first_all(d: number, a: node)
+.decl first_all(d: doc, a: node)
 first_all(d, a) :- raw_all(a), docof(a, d), start(a, s), first_all_start(d, s).
-.decl has_all(d: number)
+.decl has_all(d: doc)
 has_all(d) :- first_all(d, _).
-.decl export_names(d: number, module: symbol, name: symbol, target: symbol)
+.decl export_names(d: doc, module: symbol, name: symbol, target: symbol)
 export_names(d, m, n, t) :- imports(i, m, n, t, "symbol"), raw_import_top(i), docof(i, d), doc(d, p), @rx_matches(p, "^data_layer/[^/]+\\.py$") = 1.
 export_names(d, m, n, fq) :- declarations(id, _, d, n, k, m, fq), k != "method", doc(d, p), @rx_matches(p, "^data_layer/[^/]+\\.py$") = 1.
-.decl exported_roots(d: number, export_module: symbol, export_name: symbol, symbol: symbol)
-exported_roots(d, m, n, id) :- export_names(d, m, n, t), resolved_names(t, id), @substr(n, 1, 1) != "_", !has_all(d).
-exported_roots(d, m, n, id) :- export_names(d, m, n, t), resolved_names(t, id), @substr(n, 1, 1) != "_", first_all(d, a), raw_all_array(a),
+.decl exported_roots(d: doc, export_module: symbol, export_name: symbol, symbol: symbol)
+exported_roots(d, m, n, id) :- export_names(d, m, n, t), resolved_names(t, id), @substr(n, 0, 1) != "_", !has_all(d).
+exported_roots(d, m, n, id) :- export_names(d, m, n, t), resolved_names(t, id), @substr(n, 0, 1) != "_", first_all(d, a), raw_all_array(a),
     raw_all_name(a, n).
 .decl exported_symbol(symbol: symbol)
 exported_symbol(id) :- exported_roots(_, _, _, id).
@@ -215,7 +215,7 @@ excluded_method("disable_thread_affinity_checks"). excluded_method("get_thread_c
 excluded_method("validate_legacy_delegates"). excluded_method("versioned_read"). excluded_method("versioned_write").
 .decl public_candidate(owner: symbol, name: symbol, symbol: symbol, len: number, route: symbol)
 public_candidate(o, n, id, l, r) :- exported_symbol(o), hierarchy(o, c, r), declarations(c, _, _, cn, _, cm, _),
-    declarations(id, x, _, n, "method", cm, _), decl_class(id, cn), @substr(n, 1, 1) != "_", !excluded_method(n), !property_like(x),
+    declarations(id, x, _, n, "method", cm, _), decl_class(id, cn), @substr(n, 0, 1) != "_", !excluded_method(n), !property_like(x),
     l = @length(r).
 // row_number() OVER (PARTITION BY owner, name ORDER BY depth, route) = 1, as two aggregates.
 .decl public_len(owner: symbol, name: symbol, len: number)
@@ -233,7 +233,7 @@ public_best_route(o, n, r) :- public_route(o, n, r), !public_later_route(o, n, r
 public_methods(o, n, id) :- public_candidate(o, n, id, _, r), public_best_route(o, n, r).
 
 // ---- traits: declarations' rows; each computed column a relation over the id ----
-.decl traits(id: symbol, x: node, d: number, name: symbol, kind: symbol)
+.decl traits(id: symbol, x: node, d: doc, name: symbol, kind: symbol)
 traits(id, x, d, n, k) :- declarations(id, x, d, n, k, _, _).
 // x.owner = d.__start; x.owner = d.__start OR x.owner = d.class_start.
 .decl own_decorator(id: symbol, name: symbol)
@@ -247,7 +247,7 @@ legacy_sync(id) :- own_decorator(id, n), @rx_matches(n, "(?:legacy_sync|legacy_m
 legacy_async(id) :- own_decorator(id, n), @rx_matches(n, "(?:legacy_async|legacy_module_async|direct_legacy_module_async)$") = 1.
 .decl lazy_decorated(id: symbol)
 lazy_decorated(id) :- own_decorator(id, n), @rx_matches(n, "pure_lazy|apply_lazy_to_public_lazy_methods|(?:^|\\.)lazy$") = 1.
-lazy_decorated(id) :- traits(id, _, _, name, _), @substr(name, 1, 1) != "_", @rx_matches(name, "_lazy$") = 1, scoped_decorator(id, n),
+lazy_decorated(id) :- traits(id, _, _, name, _), @substr(name, 0, 1) != "_", @rx_matches(name, "_lazy$") = 1, scoped_decorator(id, n),
     @rx_matches(n, "pure_lazy|apply_lazy_to_public_lazy_methods|(?:^|\\.)lazy$") = 1.
 .decl private_api(id: symbol)
 private_api(id) :- scoped_decorator(id, n), @rx_matches(n, "(?:^|\\.)(?:internal_api|private_api|private_public_api)$") = 1.
@@ -345,7 +345,7 @@ mixed_name(n) :- traits(_, _, _, n, _), l = @lower(n), @rx_matches(l, "lazy") = 
 .decl protocol_base(c: node)
 protocol_base(c) :- raw_base(c, _, b), @instr(b, "Protocol") > 0.
 .decl surface_row(scope: symbol, owner: symbol, ordinal: symbol, symbol: symbol, name: symbol)
-surface_row("function", m, o, id, n) :- exported_roots(_, m, en, id), traits(id, _, d, n, "function"), @substr(n, 1, 1) != "_", doc(d, p),
+surface_row("function", m, o, id, n) :- exported_roots(_, m, en, id), traits(id, _, d, n, "function"), @substr(n, 0, 1) != "_", doc(d, p),
     @instr(p, "_internal/") != 1, o = @concat(m, @char(0), en).
 surface_row("method", cn, n, id, n) :- exported_symbol(c), traits(c, cx, _, cn, "class"), public_methods(c, _, id), traits(id, _, _, n, _),
     !private_api(c), !private_api(id), @rx_matches(cn, "Protocol$|^Async") = 0, !protocol_base(cx).
