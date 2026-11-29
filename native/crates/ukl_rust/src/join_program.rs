@@ -171,17 +171,22 @@ impl<T> Ref<T> {
         if self.0 == 0 {
             return core::ptr::null_mut();
         }
+        self.in_table(BASES.with(|b| b.get()))
+    }
+
+    /// Its place through table `b`, read once by a caller that resolves several (`JobAt::job`).
+    #[inline(always)]
+    fn in_table(self, b: *const *mut u8) -> *mut T {
+        if self.0 == 0 {
+            return core::ptr::null_mut();
+        }
         // SAFETY: a reference the host made, its slot one of the running program's table's.
-        BASES.with(|b| unsafe { (*b.get().add((self.0 >> 32) as usize)).add(self.0 as u32 as usize) }).cast()
+        unsafe { (*b.add((self.0 >> 32) as usize)).add(self.0 as u32 as usize) }.cast()
     }
 
     #[inline(always)]
     fn c(self) -> *const T {
         self.p()
-    }
-
-    fn is_none(self) -> bool {
-        self.0 == 0
     }
 }
 #[repr(C)]
@@ -302,30 +307,31 @@ impl JobAt {
     /// Its places resolved through the running program's table.
     #[inline(always)]
     fn job(&self) -> Job {
+        let b = BASES.with(|b| b.get());
         Job {
-            l: self.l.c(),
-            r: self.r.c(),
-            totals: self.totals.p(),
-            counters: self.counters.p(),
-            o: self.o.p(),
-            a: self.a.p(),
-            d: self.d.c(),
-            f: self.f.c(),
-            w: core::array::from_fn(|i| self.w[i].c()),
-            g: self.g.c(),
-            s_: self.s_.p(),
-            vc: self.vc.p(),
-            v: self.v.p(),
-            h: self.h.p(),
-            s: self.s.c(),
-            ws: self.ws.c(),
-            bs: self.bs.c(),
-            dd: self.dd.c(),
-            p: self.p.c(),
-            cnt: self.cnt.c(),
+            l: self.l.in_table(b),
+            r: self.r.in_table(b),
+            totals: self.totals.in_table(b),
+            counters: self.counters.in_table(b),
+            o: self.o.in_table(b),
+            a: self.a.in_table(b),
+            d: self.d.in_table(b),
+            f: self.f.in_table(b),
+            w: core::array::from_fn(|i| self.w[i].in_table(b).cast_const()),
+            g: self.g.in_table(b),
+            s_: self.s_.in_table(b),
+            vc: self.vc.in_table(b),
+            v: self.v.in_table(b),
+            h: self.h.in_table(b),
+            s: self.s.in_table(b),
+            ws: self.ws.in_table(b),
+            bs: self.bs.in_table(b),
+            dd: self.dd.in_table(b),
+            p: self.p.in_table(b),
+            cnt: self.cnt.in_table(b),
             at: self.at,
-            rf: self.rf.c(),
-            wf: core::array::from_fn(|i| self.wf[i].c()),
+            rf: self.rf.in_table(b),
+            wf: core::array::from_fn(|i| self.wf[i].in_table(b).cast_const()),
         }
     }
 }
@@ -694,6 +700,9 @@ const RNG_DOC: u32 = 16;
 /// The stage's parameters: what every function of a stage takes.
 struct St<'a> {
     s: &'a Stage,
+    /// The stage's view's directory and kind set (`Stage::v_dir`, `v_set`), resolved once (decision 0737).
+    dir: *const ViewDir,
+    set: *const i64,
     l: *const i64,
     r: *const i64,
     /// The probed relation's far base (decision 0353 step 6): the block it lies in (`far_block`).
@@ -717,7 +726,7 @@ fn far_block(r: *const u8, rf: *const u8) -> *const u8 {
 impl<'a> St<'a> {
     /// Stage `s` over the left rows `l` and the relation `r`, whose chain's far base lies in `rf` (none: its own).
     fn new(s: &'a Stage, l: *const i64, r: *const i64, rf: *const u8) -> Self {
-        St { s, l, r, far: far_block(r as *const u8, rf), last: core::cell::Cell::new((NONE, None)), found: core::cell::RefCell::new(Found::new()), known: core::cell::Cell::new(NONE) }
+        St { s, dir: s.v_dir.c(), set: s.v_set.c(), l, r, far: far_block(r as *const u8, rf), last: core::cell::Cell::new((NONE, None)), found: core::cell::RefCell::new(Found::new()), known: core::cell::Cell::new(NONE) }
     }
 }
 
@@ -737,7 +746,7 @@ impl St<'_> {
         {
             return row.get(col, &mut f);
         }
-        let row = if s.v_has != 0 { vrow(1, s.v_dir.c(), r, &f) } else { vrow(s.r_view, s.v_dir.c(), r, &f) };
+        let row = if s.v_has != 0 { vrow(1, self.dir, r, &f) } else { vrow(s.r_view, self.dir, r, &f) };
         self.last.set((r, Some(row)));
         row.get(col, &mut f)
     }
@@ -748,7 +757,7 @@ impl St<'_> {
         let row = match self.last.get() {
             (p, Some(row)) if p == q => row,
             _ => {
-                let row = vrow(1, self.s.v_dir.c(), q, &f);
+                let row = vrow(1, self.dir, q, &f);
                 self.last.set((q, Some(row)));
                 row
             }
@@ -797,7 +806,7 @@ impl St<'_> {
             4 => x.checked_rem(y),
             5 => Some(x.max(y)),
             6 => Some(x.min(y)),
-            _ => node_order(self.s.v_dir.c(), x, &mut { NONE }),
+            _ => node_order(self.dir, x, &mut { NONE }),
         }
     }
 
@@ -869,7 +878,7 @@ impl St<'_> {
 
     /// The stage's set of kind atoms, ascending (`v_set`, its size the low bits of `v_nset`).
     unsafe fn has_set(&self) -> &[i64] {
-        core::slice::from_raw_parts(self.s.v_set.c(), (self.s.v_nset & ((1 << HAS_AXIS) - 1)) as usize)
+        core::slice::from_raw_parts(self.set, (self.s.v_nset & ((1 << HAS_AXIS) - 1)) as usize)
     }
 
     /// Whether node row `q`'s kind atom is in the stage's set (ascending): every node where the set is every kind
@@ -901,7 +910,7 @@ impl St<'_> {
 
     /// Directory row `q`'s document in view `k` (`ViewDir::doc_of_row`), from the document found last.
     unsafe fn doc_of_row(&self, k: u32, q: u32) -> u32 {
-        let d = self.s.v_dir.c();
+        let d = self.dir;
         let fd = self.found.borrow();
         ViewDir::doc_of_row(d, k, q, if fd.d == d { fd.lo } else { NONE })
     }
@@ -909,7 +918,7 @@ impl St<'_> {
     /// Row `r` (view `k`'s row `i` of document `a`) kept as the stage's last, its document knowing numbered node `l`'s
     /// tape node `x` (and the `field` row it is the node of, `field_row`): its columns' reads select none.
     unsafe fn seat(&self, r: u32, a: u32, k: u32, i: u32, l: u32, x: u32, field_row: u32) {
-        let d = self.s.v_dir.c();
+        let d = self.dir;
         self.found.borrow_mut().doc(d, a).know(l, x, field_row);
         self.last.set((r, Some(Row::View(d, a, k, i))));
     }
@@ -981,7 +990,7 @@ impl St<'_> {
 
     /// A parent's children (`by_parent`) or a node's walk of `has` (`by_has`): its document, its numbered node.
     unsafe fn doc_node(&self, key: i64) -> Option<(*const ViewRow, u32)> {
-        let d = self.s.v_dir.c();
+        let d = self.dir;
         if key < 0 || (*d).ndocs == 0 {
             return None;
         }
@@ -1015,7 +1024,7 @@ impl St<'_> {
             return self.by_own_loc(k, kv[i]);
         }
         let Some((e, l)) = self.doc_node(kv[i]) else { return none };
-        let d = s.v_dir.c();
+        let d = self.dir;
         let a = e.offset_from(view_rows(d)) as u32;
         let (id, x, f) = {
             let mut fd = self.found.borrow_mut();
@@ -1046,7 +1055,7 @@ impl St<'_> {
     /// `by_own` of `Loc` view `k` by id `key`: its document, its position there, its one row.
     unsafe fn by_own_loc(&self, k: u32, key: i64) -> Walk {
         let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
-        let d = self.s.v_dir.c();
+        let d = self.dir;
         if key < 0 || (*d).ndocs == 0 {
             return none;
         }
@@ -1077,7 +1086,7 @@ impl St<'_> {
             return Walk { lo: s.r_from, hi: s.r_from.wrapping_add(self.rows()), how: 0, tag: 0 };
         }
         let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
-        let d = s.v_dir.c();
+        let d = self.dir;
         if s.v_has != 0 {
             let Some((e, l)) = self.doc_node(kv[self.has_key()]) else { return none };
             let first = (*e).rows[0];
@@ -1215,7 +1224,7 @@ impl St<'_> {
     /// in the directory's block (decision 0706 step 0).
     #[inline]
     unsafe fn kind_table(&self) -> (*const u8, &KindTable) {
-        (view_block(self.s.v_dir.c()), &*(self.s.v_set.c() as *const KindTable))
+        (view_block(self.dir), &*(self.set as *const KindTable))
     }
 
     /// Kind `kv`'s candidates (the key of column 2): `vstart[k]..vstart[k + 1]`, walk 5; none for a kind the
@@ -1237,7 +1246,7 @@ impl St<'_> {
         let segs = core::slice::from_raw_parts(c.add(t.segs as usize) as *const KindSeg, t.nsegs as usize);
         let g = &segs[segs.partition_point(|g| g.v <= q).saturating_sub(1)];
         let at = (c.add(g.at as usize) as *const u32).add((q - g.v) as usize);
-        (*view_rows(self.s.v_dir.c()).add(g.doc_base as usize)).rows[0] + *at
+        (*view_rows(self.dir).add(g.doc_base as usize)).rows[0] + *at
     }
 
     /// A walk of the tape (`how` 2: a parent's children from `child` row `q`; 3: a node's numbered ancestors from
@@ -1246,7 +1255,7 @@ impl St<'_> {
     /// (`each_child_node`, `Within::containers_on`), and each candidate's row kept as the stage's last (`row`) with
     /// its node known to its document's reads (`Doc::know`), so its columns' reads select none.
     unsafe fn walk_tape(&self, how: u32, q: u32, mut f: impl FnMut(u32) -> bool) {
-        let d = self.s.v_dir.c();
+        let d = self.dir;
         let k = if how == 2 { 1 } else { 0 };
         let a = {
             let fd = self.found.borrow();
@@ -1294,7 +1303,7 @@ impl St<'_> {
     /// A walk of a parent's field rows (`how` 6, `field` by its parent) from `field` row `q`: each next fielded tape
     /// sibling's (`view_field_next`), each kept as the stage's last with its node, as `walk_tape`'s children.
     unsafe fn walk_field(&self, q: u32, mut f: impl FnMut(u32) -> bool) {
-        let d = self.s.v_dir.c();
+        let d = self.dir;
         let a = self.doc_of_row(2, q);
         let first = (*view_rows(d).add(a as usize)).rows[2];
         let mut i = q.wrapping_sub(first);
@@ -1331,7 +1340,7 @@ impl St<'_> {
     /// document found once (`Found`), and each row kept as the stage's last in order, so its document's reads take each
     /// tape node as the walk's next (`Doc::tape_node`), selecting none.
     unsafe fn walk_subtree(&self, how: u32, lo: u32, hi: u32, mut f: impl FnMut(u32) -> bool) {
-        let d = self.s.v_dir.c();
+        let d = self.dir;
         let a = self.doc_of_row(0, lo);
         let first = (*view_rows(d).add(a as usize)).rows[0];
         let mut r = lo;
@@ -1475,7 +1484,7 @@ impl St<'_> {
         if kind == 4 {
             // A node's text through its document's source (`node_txt`, `rr_node_text_any`'s: a line's span too); one
             // no read here finds reads as empty and sets `unheld` (the stratum then runs on the host).
-            return node_txt(self.s, v, true).unwrap_or_else(|_| {
+            return node_txt(self.dir, v, true).unwrap_or_else(|_| {
                 *unheld = true;
                 Txt::raw(core::ptr::NonNull::<u8>::dangling().as_ptr(), 0)
             });
@@ -1819,8 +1828,7 @@ enum NoText {
 /// source (`text_span`), read at the source's home. The stage's `node` view binds the directory (`Stage::v_dir`). With
 /// `lines` (`rr_node_text_any`'s), a document's `source` span or a `src_line` span (decision 0353 row 7) is its line's
 /// bytes there (`line_span`), less its terminator where it has one (`line_terminated`, `lines::length_ending_at`).
-unsafe fn node_txt(s: &Stage, key: i64, lines: bool) -> Result<Txt, NoText> {
-    let d = s.v_dir.c();
+unsafe fn node_txt(d: *const ViewDir, key: i64, lines: bool) -> Result<Txt, NoText> {
     if key < 0 || d.is_null() || (*d).ndocs == 0 {
         return Err(NoText::Unheld);
     }
@@ -2659,14 +2667,14 @@ unsafe fn witness_count_one(st: &St, j: &Job, b: &Bufs, t: u32) {
 }
 
 /// Row `t` of a copy that reads a view or a relation, or writes a relation: a read and a write each value.
-unsafe fn rows_copy_one(src: *const u8, far: *const u8, dst: *mut u8, c: &Copy, n: u32, t: u32, f: &mut Found<'_>) {
+unsafe fn rows_copy_one(src: *const u8, far: *const u8, dst: *mut u8, c: &Copy, at: (u32, *const ViewDir), n: u32, t: u32, f: &mut Found<'_>) {
     if t >= n {
         return;
     }
-    let base = if c.flags & 1 != 0 { *c.off.c() } else { 0 };
+    let (base, dir) = at;
     let grown = if c.flags & 2 != 0 { rows_len(dst, c.dst_rows_at) } else { 0 };
     let a = c.dst_off.wrapping_add(base).wrapping_add(grown).wrapping_add(t);
-    let row = if c.r_view != 0 { Some(vrow(c.r_view, c.v_dir.c(), t, f)) } else { None };
+    let row = if c.r_view != 0 { Some(vrow(c.r_view, dir, t, f)) } else { None };
     for k in 0..c.ncols.min(16) as usize {
         let from = c.src[k];
         let v = if from == NONE {
@@ -2861,13 +2869,13 @@ unsafe fn ix_rows(bb: *const u8, p: &IxP) -> u32 {
 /// The index's row `t` (from its first, `from`), found once for its key columns; a relation's read with its far
 /// base's block `far`.
 #[inline]
-unsafe fn ix_row(bb: *const u8, far: *const u8, p: &IxP, t: u32, f: &Found<'_>) -> Row {
-    if p.kind != 0 { vrow(p.kind as u32, p.dir.c(), t, f) } else { Row::Rel(bb, p.at, p.from.wrapping_add(t), far) }
+unsafe fn ix_row(bb: *const u8, far: *const u8, p: &IxP, dir: *const ViewDir, t: u32, f: &Found<'_>) -> Row {
+    if p.kind != 0 { vrow(p.kind as u32, dir, t, f) } else { Row::Rel(bb, p.at, p.from.wrapping_add(t), far) }
 }
 
 /// Row `t`'s key hash (`key_hash`).
-unsafe fn ix_hash64(bb: *const u8, far: *const u8, p: &IxP, t: u32, f: &mut Found<'_>) -> u64 {
-    let row = ix_row(bb, far, p, t, f);
+unsafe fn ix_hash64(bb: *const u8, far: *const u8, p: &IxP, dir: *const ViewDir, t: u32, f: &mut Found<'_>) -> u64 {
+    let row = ix_row(bb, far, p, dir, t, f);
     let mut h = KEY_SEED;
     for i in 0..(p.ncols & !IX_LIVE).min(8) as usize {
         h = key_mix(h, row.get(p.cols[i], f));
@@ -2892,6 +2900,7 @@ const MARK_TILE: u32 = 256;
 unsafe fn ix_mark_range(bb: *const u8, rf: *const u8, keys: *const u32, places: *const u32, offs: *const u32, rows: *mut u32, p: &IxP, kb: u32, eb: u32, t0: u32, t1: u32) {
     let t1 = t1.min(ix_rows(bb, p));
     let far = far_block(bb, rf);
+    let pdir = p.dir.c();
     let row = |u: u32| (*places.add((eb + u) as usize)).wrapping_sub(eb);
     if p.kind != 0 {
         for t in t0..t1 {
@@ -2923,8 +2932,8 @@ unsafe fn ix_mark_range(bb: *const u8, rf: *const u8, keys: *const u32, places: 
                 if at(u) != me {
                     continue;
                 }
-                let x = *kept.of(u, || ix_key(bb, far, p, row(u), nk, &mut fu));
-                let y = kept.of(t, || ix_key(bb, far, p, row(t), nk, &mut ft));
+                let x = *kept.of(u, || ix_key(bb, far, p, pdir, row(u), nk, &mut fu));
+                let y = kept.of(t, || ix_key(bb, far, p, pdir, row(t), nk, &mut ft));
                 same = x[..nk] == y[..nk];
                 break;
             }
@@ -2936,8 +2945,8 @@ unsafe fn ix_mark_range(bb: *const u8, rf: *const u8, keys: *const u32, places: 
 
 /// Row `r`'s key, its first `nk` values (`ix_row`'s columns `p.cols`).
 #[inline(always)]
-unsafe fn ix_key(bb: *const u8, far: *const u8, p: &IxP, r: u32, nk: usize, f: &mut Found<'_>) -> [i64; 8] {
-    let row = ix_row(bb, far, p, r, f);
+unsafe fn ix_key(bb: *const u8, far: *const u8, p: &IxP, dir: *const ViewDir, r: u32, nk: usize, f: &mut Found<'_>) -> [i64; 8] {
+    let row = ix_row(bb, far, p, dir, r, f);
     let mut key = [0i64; 8];
     for (i, k) in key.iter_mut().enumerate().take(nk) {
         *k = row.get(p.cols[i], f);
@@ -3730,8 +3739,10 @@ unsafe fn rows_copy_range(src: *const u8, rf: *const u8, dst: *mut u8, totals: *
     }
     if c.r_view != 0 || c.src_at != 0 || c.dst_rows_at != 0 {
         let mut f = Found::new();
+        // Its offset and its view's directory, resolved once (decision 0737).
+        let at = (if c.flags & 1 != 0 { *c.off.c() } else { 0 }, c.v_dir.c());
         for t in t0..t1 {
-            rows_copy_one(src, far_block(src, rf), dst, c, n, t, &mut f);
+            rows_copy_one(src, far_block(src, rf), dst, c, at, n, t, &mut f);
         }
         return;
     }
@@ -3879,14 +3890,15 @@ unsafe fn round_one(p: *const RoundP, ctl: *mut u32) {
     let work: u64 = ops.iter().filter(|o| o.op == 6).map(|o| *o.from.c() as u64).sum();
     let cur = *(*p).round.p();
     for o in ops {
+        let (to, from) = (o.to.p(), o.from.c());
         match o.op {
-            0 => *o.to.p() = (*o.to.p()).wrapping_add(*o.from.c()),
-            1 => *o.to.p() = *o.from.c(),
-            2 => core::ptr::write_bytes(o.to.p(), 0, o.n as usize),
-            3 if cur < o.n => *o.to.p().add(cur as usize) = *o.from.c(),
+            0 => *to = (*to).wrapping_add(*from),
+            1 => *to = *from,
+            2 => core::ptr::write_bytes(to, 0, o.n as usize),
+            3 if cur < o.n => *to.add(cur as usize) = *from,
             5 => {
                 for k in 0..o.n as usize {
-                    *o.to.p().add(k) = (*o.to.p().add(k)).wrapping_add(*o.from.c().add(k));
+                    *to.add(k) = (*to.add(k)).wrapping_add(*from.add(k));
                 }
             }
             _ => {}
@@ -4107,11 +4119,12 @@ unsafe fn radix_scatter_tile(sp: &SortPass, n: u32, shift: u32, tiles: u32, tile
         *x = *sp.hist.c().add(d * tiles as usize + tile as usize);
     }
     let first = tile.saturating_mul(RADIX_TILE);
-    digits(sp.keys.c(), first, first.saturating_add(RADIX_TILE).min(n), shift, |r, d| {
+    let (keys, values, out_keys, out_values) = (sp.keys.c(), sp.values.c(), sp.out_keys.p(), sp.out_values.p());
+    digits(keys, first, first.saturating_add(RADIX_TILE).min(n), shift, |r, d| {
         let a = next[d] as usize;
         next[d] += 1;
-        *sp.out_keys.p().add(a) = *sp.keys.c().add(r as usize);
-        *sp.out_values.p().add(a) = *sp.values.c().add(r as usize);
+        *out_keys.add(a) = *keys.add(r as usize);
+        *out_values.add(a) = *values.add(r as usize);
     });
 }
 
@@ -4188,7 +4201,7 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
         row += groups;
         let mut unheld = false;
         let x = if node_text {
-            match node_txt(s, st.key_value(r, 5), fnk == 15) {
+            match node_txt(st.dir, st.key_value(r, 5), fnk == 15) {
                 Ok(x) => x,
                 Err(NoText::Unheld) => {
                     unheld = true;

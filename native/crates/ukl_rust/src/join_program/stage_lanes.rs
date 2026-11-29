@@ -259,7 +259,7 @@ where
                     let row = if j > 0 && id[j] == id[j - 1] {
                         rows[j - 1].clone()
                     } else {
-                        match super::vrow(s.r_view, s.v_dir.c(), id[j], &f) {
+                        match super::vrow(s.r_view, l.st.dir, id[j], &f) {
                             super::Row::View(d, lo, k, i) => {
                                 let doc = match j.checked_sub(1).map(|p| &rows[p]) {
                                     Some(LaneRow::At(a)) if f.d == d && f.lo == lo => a.doc().clone(),
@@ -424,7 +424,7 @@ impl Lanes<'_> {
             _ => {
                 let (xs, mut memo) = (x.to_array(), u32::MAX);
                 // SAFETY: the stage's node view, bound for it (`Batch::bind_node_texts`), held for the launch.
-                let r: [Option<i64>; N] = core::array::from_fn(|i| unsafe { super::node_order(self.st.s.v_dir.c(), xs[i], &mut memo) });
+                let r: [Option<i64>; N] = core::array::from_fn(|i| unsafe { super::node_order(self.st.dir, xs[i], &mut memo) });
                 (Simd::from_array(r.map(|v| v.unwrap_or(0))), Mask::from_array(r.map(|v| v.is_some())))
             }
         }
