@@ -268,6 +268,11 @@ fn tier1_program() -> Result<&'static crate::kernels::Program, String> {
     if let Some(w) = &wg {
         defines.push(("UKL_T1_WG_WRITE", w));
     }
+    // WRITE_G's stores staged and written out together (`RERAIL_T1_STAGE=0`: each lane's in place).
+    let st = std::env::var("RERAIL_T1_STAGE").ok();
+    if let Some(t) = &st {
+        defines.push(("UKL_T1_STAGE", t));
+    }
     crate::kernels::program_with("json_tier1.uglykl", rerail_json_aot::TIER1_UKL, &defines)
 }
 

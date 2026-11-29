@@ -1612,19 +1612,18 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
         let first = count + w::exclusive_sum(k, lane);
         let ty_0 = v_t3 & lm;
         let k_0 = ty_0.count_ones() as usize;
-        let mut tw_0 = tc_0 + w::exclusive_sum(k_0, lane);
+        let tw_0 = tc_0 + w::exclusive_sum(k_0, lane);
         let ty_1 = v_t4 & lm;
         let k_1 = ty_1.count_ones() as usize;
-        let mut tw_1 = tc_1 + w::exclusive_sum(k_1, lane);
+        let tw_1 = tc_1 + w::exclusive_sum(k_1, lane);
         let ty_2 = v_t5 & lm;
         let k_2 = ty_2.count_ones() as usize;
-        let mut tw_2 = tc_2 + w::exclusive_sum(k_2, lane);
+        let tw_2 = tc_2 + w::exclusive_sum(k_2, lane);
         if write {
-            let mut c = first;
-            unsafe { write_exact(si, &mut c, (off + BYTES * qb) as u32, rec as u64) };
-            unsafe { write_numbers(types[0], &mut tw_0, first, rec as u64, ty_0 as u64) };
-            unsafe { write_numbers(types[1], &mut tw_1, first, rec as u64, ty_1 as u64) };
-            unsafe { write_numbers(types[2], &mut tw_2, first, rec as u64, ty_2 as u64) };
+            unsafe { w::put_exact(si, count, w::sum(k), first, (off + BYTES * qb) as u32, rec as u64, lane) };
+            unsafe { w::put_numbers(types[0], tc_0, w::sum(k_0), tw_0, first, rec as u64, ty_0 as u64, lane) };
+            unsafe { w::put_numbers(types[1], tc_1, w::sum(k_1), tw_1, first, rec as u64, ty_1 as u64, lane) };
+            unsafe { w::put_numbers(types[2], tc_2, w::sum(k_2), tw_2, first, rec as u64, ty_2 as u64, lane) };
             let untyped = rec & !(ty_0 | ty_1 | ty_2);
             unsafe { write_none(tokens, first, rec as u64, untyped as u64) };
         }

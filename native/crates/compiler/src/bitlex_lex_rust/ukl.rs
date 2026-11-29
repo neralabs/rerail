@@ -706,6 +706,21 @@ impl Fx<'_> {
                     format!("ukl_atomic_or(&({})[{}], {})", self.c(&args[0])?, self.c(&args[1])?, self.c(&args[2])?)
                 }
             }
+            // The warp's stores (`w::put_exact`, `w::put_numbers`): the block first; the SIMD group's with its stage
+            // (`gst`) last; a thread's ring's (its records' part threadgroup memory: `stage1_from_l`) the ring's own.
+            E::Call(f, args) if matches!(&**f, E::Path(m, n) if m == "w" && (n == "put_exact" || n == "put_numbers")) => {
+                let E::Path(_, n) = &**f else { unreachable!("a path") };
+                let mut v = args.iter().map(|a| self.c(a)).collect::<Result<Vec<_>, _>>()?;
+                if matches!(self.ty(&args[0]), Ty::Ptr(t) if t.starts_with("UKL_LOCAL")) {
+                    format!("ukl_ring_{n}({})", v.join(", "))
+                } else {
+                    v.insert(0, "blk".into());
+                    if self.warp == "ukl_g_" {
+                        v.push("gst".into());
+                    }
+                    format!("{}{n}({})", self.warp, v.join(", "))
+                }
+            }
             E::Call(f, args) => {
                 // `s::load` of a table: the table's.
                 let f = match &**f {
@@ -1468,12 +1483,11 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
     names.insert("BYTES".into(), "UKL_LANE_BYTES".into());
     returns.insert("lane_carries".into(), Ty::Carries);
     // Pass 2 three times: a thread's span's (`stage1_from_w`, the counts and the writes), the SIMD group's
-    // (`stage1_from_g`, the writes, a block a lane), and a thread's span's with its records into its ring in threadgroup
-    // memory (`stage1_from_l`, `write_exact_l`: `<ukl/lex_run.h>` writes the group's rings out together).
-    let mut names_l = names.clone();
-    names_l.insert("write_exact".into(), format!("{p}write_exact_l"));
+    // (`stage1_from_g`, the writes, a block a lane, each step's runs staged and written out together: `ukl_g_put_*`),
+    // and a thread's span's with its records into its ring in threadgroup memory (`stage1_from_l`, `ukl_ring_put_exact`:
+    // `<ukl/lex_run.h>` writes the group's rings out together).
     let mut blk_fns = std::collections::HashSet::new();
-    let variants = [("stage1_from_w", "stage1_from_g", "ukl_g_"), ("write_exact", "write_exact_l", "ukl_w_"), ("stage1_from_w", "stage1_from_l", "ukl_w_")];
+    let variants = [("stage1_from_w", "stage1_from_g", "ukl_g_"), ("stage1_from_w", "stage1_from_l", "ukl_w_")];
     for (f, fname, warp) in wanted.iter().map(|&f| (f, f, "ukl_w_")).chain(variants) {
         let local = fname.ends_with("_l");
         let at = lines
@@ -1538,6 +1552,8 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         };
         if fname == "stage1_from_g" {
             params.push(("uni".into(), Ty::Ptr("UKL_LOCAL uint32_t*".into())));
+            // Its SIMD group's stage of a step's records (`<ukl/warp.h>`'s `ukl_g_put_exact`).
+            params.push(("gst".into(), Ty::Ptr("UKL_LOCAL uint32_t*".into())));
         }
         // Its parts of the batch's block (the source, the records, the types' lists, the line index's words): offsets
         // in it, the block first.
@@ -1556,7 +1572,7 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
         let _ = writeln!(out, "UKL_INLINE {cret} {p}{fname}({plist})\n{{");
         let lane = f == "stage1_carry_w" || f == "stage1_from_w";
-        let mut fx = Fx { p, names: if local { &names_l } else { &names }, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane, warp, uni_on: fname == "stage1_from_g", blk_fns: &blk_fns, uni: Default::default(), raw: Default::default() };
+        let mut fx = Fx { p, names: &names, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane, warp, uni_on: fname == "stage1_from_g", blk_fns: &blk_fns, uni: Default::default(), raw: Default::default() };
         // The group pass's uniform parameters: their slots, from their values.
         let mut text = String::new();
         if fx.uni_on {
@@ -1624,10 +1640,11 @@ UKL_INLINE bool ukl_lex_from(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n,
 // Pass 2 (`stage1_from_g`) of a chunk (blocks `from..to`) as the SIMD group's, a block a lane (lane `sg`), from entry
 // lane `lane`: the group's verdict.
 UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
-                               uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, UKL_LOCAL uint32_t* uni)
+                               uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, UKL_LOCAL uint32_t* uni,
+                               UKL_LOCAL uint32_t* gst)
 {{
     {c} end;
-    return {p}stage1_from_g(blk, src, n, from, to, sg, {p}lane_carries(lane), at, starts, types, write, lines, shape, tokens, &end, uni);
+    return {p}stage1_from_g(blk, src, n, from, to, sg, {p}lane_carries(lane), at, starts, types, write, lines, shape, tokens, &end, uni, gst);
 }}
 
 // The kernels' occupancy where `UKL_T1_RESIDENT` is set (the threads resident on a core, their registers fitting them:
@@ -1699,6 +1716,7 @@ DEFINE_KERNEL2(tier1, {p}write_g,
                RWBUFFER, uint32_t, meet,   "[tn]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",
                SHARED,   uint32_t, uni,    UKL_T1_UNI_WORDS,
+               SHARED,   uint32_t, gst,    (UKL_T1_STAGE ? UKL_LEX_GROUP * UKL_LANE_BYTES : 1u),
                GID0,     uint32_t, gid,    ,
                GID1,     uint32_t, file,   ,
                LID0,     uint32_t, lid,    )
@@ -1706,6 +1724,7 @@ DEFINE_KERNEL2(tier1, {p}write_g,
     UklLex r;
     ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_WRITE_G);
     r.uni = uni + (UKL_T1_UNI == 1 ? (lid / UKL_SIMD_WIDTH) * UKL_T1_UNI_N : 0u);
+    r.gst = gst + (UKL_T1_STAGE ? (lid / UKL_SIMD_WIDTH) * UKL_SIMD_WIDTH * UKL_LANE_BYTES : 0u);
     ukl_lex_thread(&r, gid __UKL_ARGS);
 }}
 

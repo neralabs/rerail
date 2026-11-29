@@ -3007,11 +3007,13 @@ impl Gen<'_> {
         }
         let _ = writeln!(out, "        // The lane's records and each type's, at their places among the lanes'.\n        let rec = v_{} & lm;\n        let k = rec.count_ones() as usize;\n        let first = count + w::exclusive_sum(k, lane);", self.nodes[index].name);
         for (t, &(_, ti, _)) in self.types.iter().enumerate() {
-            let _ = writeln!(out, "        let ty_{t} = v_{} & lm;\n        let k_{t} = ty_{t}.count_ones() as usize;\n        let mut tw_{t} = tc_{t} + w::exclusive_sum(k_{t}, lane);", self.nodes[ti].name);
+            let _ = writeln!(out, "        let ty_{t} = v_{} & lm;\n        let k_{t} = ty_{t}.count_ones() as usize;\n        let tw_{t} = tc_{t} + w::exclusive_sum(k_{t}, lane);", self.nodes[ti].name);
         }
-        let _ = writeln!(out, "        if write {{\n            let mut c = first;\n            unsafe {{ write_exact(si, &mut c, ({base_of}) as u32, rec as u64) }};");
+        // The step's records and each type's numbers: the warp's runs (each lane's at its place in them), written by
+        // the warp's stores (`w::put_exact`, `w::put_numbers`: the device's SIMD group writes each run out together).
+        let _ = writeln!(out, "        if write {{\n            unsafe {{ w::put_exact(si, count, w::sum(k), first, ({base_of}) as u32, rec as u64, lane) }};");
         for t in 0..nt {
-            let _ = writeln!(out, "            unsafe {{ write_numbers(types[{t}], &mut tw_{t}, first, rec as u64, ty_{t} as u64) }};");
+            let _ = writeln!(out, "            unsafe {{ w::put_numbers(types[{t}], tc_{t}, w::sum(k_{t}), tw_{t}, first, rec as u64, ty_{t} as u64, lane) }};");
         }
         // The records no type takes: their tokens none (the token pass writes every typed record's).
         let typed = (0..nt).map(|t| format!("ty_{t}")).collect::<Vec<_>>().join(" | ");

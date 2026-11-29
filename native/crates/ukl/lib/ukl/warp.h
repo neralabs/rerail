@@ -106,6 +106,84 @@ UKL_INLINE bool ukl_g_any(bool b __UKL_PARAMS) { return ukl_sg_ballot(b __UKL_AR
 // A one-bit carry's in at lane `lane` of the group (`ukl_w_carry_pick`'s: no call across the lanes).
 UKL_INLINE ukl_lm ukl_g_carry_pick(uint64_t b0, uint64_t b1, ukl_lm cin, uint32_t lane) { return ukl_w_carry_pick(b0, b1, cin, lane); }
 
+// The records' stores (`rerail_simd8::warp`'s `put_exact`, `put_numbers`): the lane's records' starts (`base` plus each
+// bit of `bits`, numbered from `first`), or of records `all` those of `mine` as their numbers (from `place` in the list),
+// the warp's a run of `total` from `at` in the block's part `dst`. A warp of one lane writes its own in place.
+UKL_INLINE void ukl_w_put_exact(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t at, uint32_t total, uint32_t first, uint32_t base, uint64_t bits, uint32_t lane)
+{
+    for (uint32_t c = first; bits != 0u; c++) {
+        blk[dst + c] = base + ukl_ctz64(bits);
+        bits &= bits - 1u;
+    }
+}
+UKL_INLINE void ukl_w_put_numbers(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t at, uint32_t total, uint32_t place, uint32_t first, uint64_t all, uint64_t mine,
+                                  uint32_t lane)
+{
+    for (uint32_t c = place; mine != 0u; c++) {
+        blk[dst + c] = first + ukl_popcount64(all & ((1ull << ukl_ctz64(mine)) - 1ull));
+        mine &= mine - 1u;
+    }
+}
+// The SIMD group's stage, or (0) each lane's own written in place, as a warp of one lane. Measured on 128 x 2 MB of
+// JSON, WRITE_G: on CUDA (GB10) the stage 6.2 ms against 7.45 in place; on Metal (M1 Max) 7.18 against 6.28, its
+// barriers and copies the ALU's (its limiter 55 -> 67) for the stores they save. So the stage on all but Metal. The
+// barrier around it fences the stage's threadgroup memory alone (the run's device stores need no order).
+#ifndef UKL_T1_STAGE
+#if defined(__METAL_VERSION__)
+#define UKL_T1_STAGE 0
+#else
+#define UKL_T1_STAGE 1
+#endif
+#endif
+#if defined(__METAL_VERSION__)
+#define UKL_G_STAGE_BARRIER() simdgroup_barrier(mem_flags::mem_threadgroup)
+#else
+#define UKL_G_STAGE_BARRIER() ukl_sg_barrier()
+#endif
+// The SIMD group's: each lane's at its place in the group's stage (`gst`, `UKL_SIMD_WIDTH * UKL_LANE_BYTES` words: a
+// step's most records), then the run written out together, a word a lane, in order.
+UKL_INLINE void ukl_g_put_out(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t total, uint32_t lane, UKL_LOCAL const uint32_t* gst)
+{
+    UKL_G_STAGE_BARRIER();
+    for (uint32_t j = lane; j < total; j += UKL_SIMD_WIDTH)
+        blk[dst + j] = gst[j];
+    UKL_G_STAGE_BARRIER();
+}
+UKL_INLINE void ukl_g_put_exact(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t at, uint32_t total, uint32_t first, uint32_t base, uint64_t bits, uint32_t lane,
+                                UKL_LOCAL uint32_t* gst)
+{
+    if (!UKL_T1_STAGE) {
+        ukl_w_put_exact(blk, dst, at, total, first, base, bits, lane);
+        return;
+    }
+    for (uint32_t c = first - at; bits != 0u; c++) {
+        gst[c] = base + ukl_ctz64(bits);
+        bits &= bits - 1u;
+    }
+    ukl_g_put_out(blk, dst + at, total, lane, gst);
+}
+UKL_INLINE void ukl_g_put_numbers(UKL_GLOBAL uint32_t* blk, uint32_t dst, uint32_t at, uint32_t total, uint32_t place, uint32_t first, uint64_t all, uint64_t mine,
+                                  uint32_t lane, UKL_LOCAL uint32_t* gst)
+{
+    if (!UKL_T1_STAGE) {
+        ukl_w_put_numbers(blk, dst, at, total, place, first, all, mine, lane);
+        return;
+    }
+    for (uint32_t c = place - at; mine != 0u; c++) {
+        gst[c] = first + ukl_popcount64(all & ((1ull << ukl_ctz64(mine)) - 1ull));
+        mine &= mine - 1u;
+    }
+    ukl_g_put_out(blk, dst + at, total, lane, gst);
+}
+// A thread's ring's (`stage1_from_l`'s records, `UKL_LEX_RING` words: word `c` at `c` modulo it).
+UKL_INLINE void ukl_ring_put_exact(UKL_LOCAL uint32_t* ring, uint32_t at, uint32_t total, uint32_t first, uint32_t base, uint64_t bits, uint32_t lane)
+{
+    for (uint32_t c = first; bits != 0u; c++) {
+        ring[c & (UKL_LEX_RING - 1u)] = base + ukl_ctz64(bits);
+        bits &= bits - 1u;
+    }
+}
+
 // The group pass's words the same in every lane (`stage1_from_g`'s counts, carries, words before and bounds: the
 // printer's `UKL_UNI*_DECLARE`, `_SET`, `_GET`, each a slot `s`), held as `UKL_T1_UNI` says:
 //   0  each in its own register (the compiler's);
