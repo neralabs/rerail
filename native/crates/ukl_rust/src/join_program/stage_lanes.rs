@@ -34,9 +34,10 @@ type W<const N: usize> = Mask<i64, N>;
 
 /// Whether stage `s` runs at lanes: a join, a semi-join or an anti-join of a relation in its block or a view read in
 /// place, probed by its keys through its index (or every row), with no walk of the tape (`has`, a parent's children),
-/// text, aggregate or text test; and no lookups (`Stage::nlooks`), which a candidate's thread finds (`looks_find`).
+/// text, aggregate or text test. Its lookups (`Stage::nlooks`) are each matched lane's, found by its probe
+/// (`St::looks_rows`).
 pub(super) fn runs_at_lanes(s: &Stage) -> bool {
-    s.v_has == 0 && s.v_parent == 0 && s.mode <= 2 && s.nkeys <= 8 && s.nslots <= 16 && s.nlooks == 0
+    s.v_has == 0 && s.v_parent == 0 && s.mode <= 2 && s.nkeys <= 8 && s.nslots <= 16
 }
 
 #[inline(always)]
@@ -183,6 +184,9 @@ where
     at: Found<N>,
     have: Cell<u32>,
     v: UnsafeCell<[MaybeUninit<I<N>>; 16]>,
+    /// Each lane's lookups' rows (`St::looks_rows`; `NONE`: none, or a lane that did not match), where the stage
+    /// has lookups: found for a step's matched lanes (`looks`), before its program reads them (`LOOK`, `LOOKED`).
+    lk: Cell<[R<N>; 3]>,
 }
 
 /// Where a step's rows are found: a relation's rows, or a view's, each lane's row found in its document.
@@ -240,7 +244,7 @@ where
         } else {
             Found::View(core::array::from_fn(|_| LaneRow::Rel(super::Row::Rel(core::ptr::null(), 0, 0, core::ptr::null()))))
         };
-        Row { at, have: Cell::new(0), v: UnsafeCell::new([MaybeUninit::uninit(); 16]) }
+        Row { at, have: Cell::new(0), v: UnsafeCell::new([MaybeUninit::uninit(); 16]), lk: Cell::new([sr(NONE); 3]) }
     }
 
     /// The lanes' rows `id` of the stage's relation (`l.d`), or of its view: each lane's found once, a lane whose
@@ -275,6 +279,22 @@ where
                 }
             }
         }
+    }
+
+    /// The lookups' rows of each lane of `m` (each lane's binding `b`, its row `id`), the other lanes' none: a probe a
+    /// lane, as each lane's view row is found (`fill`).
+    #[inline(always)]
+    unsafe fn looks(&self, l: &Lanes, b: &BindAt<N>, id: R<N>, m: W<N>) {
+        let mut rows = [[NONE; N]; 3];
+        for j in 0..N {
+            if m.test(j) {
+                let r = l.st.looks_rows(b.t[j], id[j]);
+                for (k, x) in r.iter().enumerate() {
+                    rows[k][j] = *x;
+                }
+            }
+        }
+        self.lk.set(rows.map(Simd::from_array));
     }
 
     /// Column `c` of each lane's row.
@@ -341,7 +361,23 @@ impl Lanes<'_> {
         LaneCount<N>: SupportedLaneCount,
     {
         let (s, k) = (self.st.s, k as usize);
-        let v = if s.col_kind[k] == 0 { row.get(s.col_idx[k]) } else { b.slot(s.col_idx[k]) };
+        let v = match s.col_kind[k] {
+            0 => row.get(s.col_idx[k]),
+            // A lookup's column, each lane's row's (`St::look_value`); whether it found one (`St::looked`).
+            4 => {
+                let w = s.col_idx[k];
+                let rows = row.lk.get()[(w >> 16) as usize & 3];
+                // SAFETY: each lane's row one its lookup found (`Row::looks`), or none.
+                Simd::from_array(core::array::from_fn(|j| unsafe { self.st.look_value(w, rows[j]) }))
+            }
+            5 => {
+                let x = s.col_idx[k] as usize & 3;
+                let rows = row.lk.get()[x];
+                // SAFETY: lookup `x` one of the stage's (`Stage::nlooks`).
+                Simd::from_array(core::array::from_fn(|j| i64::from(unsafe { self.st.looked(x, rows[j]) })))
+            }
+            _ => b.slot(s.col_idx[k]),
+        };
         if s.col_doc[k] != 0 { v >> si(32) } else { v }
     }
 
@@ -610,6 +646,9 @@ impl Lanes<'_> {
                     }
                     if s.rng != 0 {
                         m &= self.in_range(&b, &row);
+                    }
+                    if s.nlooks > 0 {
+                        row.looks(self, &b, id, m);
                     }
                     v.each(self, &b, &row, m, k);
                     k += N as u32;
@@ -983,6 +1022,9 @@ impl Lanes<'_> {
                     ln::rel_group_row(self.d, s.r_index, q)
                 };
                 row.fill(self, id);
+                if s.nlooks > 0 {
+                    row.looks(self, &b, id, valid.cast::<i64>());
+                }
                 v.put(self, &b, &row, valid.cast::<i64>());
                 k += N as u32;
             }

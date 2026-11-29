@@ -684,18 +684,28 @@ impl St<'_> {
 
     /// Lookup `w >> 16`'s row's column `w & 0xffff` (`LOOK`'s word); 0 where it found none.
     unsafe fn look_get(&self, w: u32) -> i64 {
+        self.look_value(w, self.look_rows.get()[(w >> 16) as usize])
+    }
+
+    /// Lookup `w >> 16`'s row `r`'s column `w & 0xffff`; 0 for none (`NONE`).
+    pub(super) unsafe fn look_value(&self, w: u32, r: u32) -> i64 {
         let k = (w >> 16) as usize;
-        let r = self.look_rows.get()[k];
         if r == NONE {
             return 0;
         }
         St::new(&*self.looks.b.add(k), self.l, self.looks.r[k], self.looks.rf[k]).rget(r, w & 0xffff)
     }
 
-    /// The lookups' rows for candidate row `r` of binding `t` (`join_stages`' `looks_find`): each its probe by its
-    /// keys (a slot, a constant, the candidate's column, an earlier lookup's column: `k << 16 | c`) and column tests,
-    /// its first row that matches; `NONE` for none.
+    /// The lookups' rows for candidate row `r` of binding `t` (`join_stages`' `looks_find`, `look_probe`): each its
+    /// probe by its keys (a slot, a constant, the candidate's column, an earlier lookup's column: `k << 16 | c`) and
+    /// column tests, its first row that matches; `NONE` for none.
     unsafe fn looks_find(&self, t: u32, r: u32) {
+        self.look_rows.set(self.looks_rows(t, r));
+    }
+
+    /// `looks_find`'s rows, returned: each lookup's, in order (a later one's keys may read an earlier one's columns).
+    pub(super) unsafe fn looks_rows(&self, t: u32, r: u32) -> [u32; 3] {
+        let mut rows = [NONE; 3];
         for k in 0..self.looks.n as usize {
             let b = &*self.looks.b.add(k);
             let mut kv = [0i64; 8];
@@ -703,7 +713,7 @@ impl St<'_> {
                 *v = match b.key_kind[i] {
                     1 => col(self.l, b.key_slot[i], self.s.cap_in, t),
                     2 => self.rget(r, b.key_slot[i]),
-                    3 => self.look_get(b.key_slot[i]),
+                    3 => self.look_value(b.key_slot[i], rows[(b.key_slot[i] >> 16) as usize]),
                     _ => b.key_const[i],
                 };
             }
@@ -717,10 +727,14 @@ impl St<'_> {
                 }
                 true
             });
-            let mut rows = self.look_rows.get();
             rows[k] = got;
-            self.look_rows.set(rows);
         }
+        rows
+    }
+
+    /// Whether lookup `x`'s row `r` makes `LOOKED` 1: found, or, for a negated lookup (an anti-join's), not found.
+    pub(super) unsafe fn looked(&self, x: usize, r: u32) -> bool {
+        (r != NONE) != ((*self.looks.b.add(x)).mode == 2)
     }
 
     /// Program column `k`'s value: a candidate's column, a slot, a fused call's (`CALL`, 2: arithmetic entry
@@ -744,7 +758,7 @@ impl St<'_> {
             4 => self.look_get(s.col_idx[k]),
             5 => {
                 let x = s.col_idx[k] as usize;
-                i64::from((self.look_rows.get()[x] != NONE) != ((*self.looks.b.add(x)).mode == 2))
+                i64::from(self.looked(x, self.look_rows.get()[x]))
             }
             _ => self.slot(s.col_idx[k], t),
         };
