@@ -81,6 +81,15 @@ UKL_INLINE void ukl_lex_file(UKL_PRIVATE UklLex* r, UKL_GLOBAL const uint32_t* a
     r->phase = ph;
 }
 
+// WRITE_G's writes (a measurement's switch: 0 runs its pass counting, nothing written).
+#ifndef UKL_T1_WG_WRITE
+#define UKL_T1_WG_WRITE true
+#endif
+// The tokens' none (a measurement's switch: 0 writes none).
+#ifndef UKL_T1_TOKENS_NONE
+#define UKL_T1_TOKENS_NONE true
+#endif
+
 // The file's pool (its header's words, the trees, the spans' words): coherent, from the block where it is used.
 // (A word written after a pass, as the refusal, is `blk[pool + k]`: its sum in 32 bits, so the pool's pointer from
 // before the pass is not held through it.)
@@ -297,7 +306,7 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
     uint32_t first = at[0];
     if (ph == UKL_LEX_PH_WRITE_G) {
         uint32_t chunk = ukl_lex_span(r, c * UKL_SIMD_WIDTH)[1], span0 = c * UKL_SIMD_WIDTH * blocks;
-        if (ukl_lex_from_g(r->blk, r->src, n, span0, span0 + UKL_SIMD_WIDTH * blocks, sg, chunk, at, r->starts, r->types, true, r->starts, none, r->uni) && sg == 0u)
+        if (ukl_lex_from_g(r->blk, r->src, n, span0, span0 + UKL_SIMD_WIDTH * blocks, sg, chunk, at, r->starts, r->types, UKL_T1_WG_WRITE, r->starts, none, r->uni) && sg == 0u)
             ukl_atomic_or(&r->blk[r->pool + UKL_LEX_REFUSED], 1u);
     } else if (ph == UKL_LEX_PH_WRITE_L) {
         // A block at a time (each lane's the same count of calls), each lane's records into its ring, then the group's
@@ -327,7 +336,7 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
     // types'.
     uint32_t end = ukl_sg_shuffle(at[0], UKL_SIMD_WIDTH - 1u __UKL_ARGS);
     first = ukl_sg_shuffle(first, 0u __UKL_ARGS);
-    for (uint32_t j = first + sg; j < end; j += UKL_SIMD_WIDTH) {
+    for (uint32_t j = first + sg; UKL_T1_TOKENS_NONE && j < end; j += UKL_SIMD_WIDTH) {
         r->blk[r->tokens + 5u * j] = 0u;
         r->blk[r->tokens + 5u * j + 1u] = UKL_LEX_NOT_KIND;
         r->blk[r->tokens + 5u * j + 2u] = 0u;

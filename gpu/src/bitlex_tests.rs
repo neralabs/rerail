@@ -263,6 +263,15 @@ fn tier1_program() -> Result<&'static crate::kernels::Program, String> {
     if let Some(r) = &rc {
         defines.push(("UKL_T1_RC", r));
     }
+    // WRITE_G's stores off (`RERAIL_T1_WG_WRITE=0`), to measure them.
+    let wg = std::env::var("RERAIL_T1_WG_WRITE").ok();
+    if let Some(w) = &wg {
+        defines.push(("UKL_T1_WG_WRITE", w));
+    }
+    let tn = std::env::var("RERAIL_T1_TOKENS_NONE").ok();
+    if let Some(t) = &tn {
+        defines.push(("UKL_T1_TOKENS_NONE", t));
+    }
     crate::kernels::program_with("json_tier1.uglykl", rerail_json_aot::TIER1_UKL, &defines)
 }
 
@@ -413,6 +422,12 @@ fn json_tier1_batch_timings() {
     q.set_concurrent(false);
 
     eprintln!("  the device's launches apart: CARRY {:.2} ms, COUNT {:.2} ms, WRITE {:.2} ms (GPU)", 1e3 * phases[0], 1e3 * phases[1], 1e3 * phases[2]);
+    // What WRITE writes: the records, their types' numbers, their tokens' none (4, 4 and 20 bytes each).
+    let (rec, typed) = all.files.iter().fold((0usize, 0usize), |(r, t), l| {
+        let (_, n, ty) = l.said();
+        (r + n, t + ty)
+    });
+    eprintln!("  {rec} records, {typed} typed: {:.0} MB of records and types, {:.0} MB of tokens", (4 * (rec + typed)) as f64 / 1e6, (20 * rec) as f64 / 1e6);
     // Every file's records and types the CPU's.
     for (i, l) in all.files.iter().enumerate() {
         let want = rerail_json_aot::lex_typed(&inputs[i], fs[i].len(), LEX_BLOCKS);
