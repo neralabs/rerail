@@ -208,6 +208,10 @@ pub const READS: &[Read] = &[
     // A `Loc` view probed by its id (`docof`'s, decision 0706 step 0): the id's position, no index of the view. Last,
     // so no other read's number moves.
     Read { family: Family::View, name: "view_loc_number", params: &[I32], ret: I32, hot: false, body: crate::view_reads::loc_number },
+    // A node cell's document and tape position (decision 0724 §9): a based cell's from its page, a keyed one's by its
+    // key (the descriptor is the directory). Last, so no other read's number moves.
+    Read { family: Family::Relation, name: "dir_doc_of_cell", params: &[I64, I32], ret: I32, hot: true, body: crate::view_reads::dir_doc_of_cell },
+    Read { family: Family::Relation, name: "dir_pos_of_cell", params: &[I64], ret: I32, hot: true, body: crate::view_reads::dir_pos_of_cell },
 ];
 
 /// The reads of format 16 alone: a side list's value, and a node's slot (16z's parent steps read it block by

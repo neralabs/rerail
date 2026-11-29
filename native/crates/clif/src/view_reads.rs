@@ -698,6 +698,7 @@ mod dir_at {
     pub const PAGE_SIZE: i64 = size_of::<super::Page>() as i64;
     pub const PAGE_NUMBER: i32 = offset_of!(super::Page, number) as i32;
     pub const PAGE_LOCAL: i32 = offset_of!(super::Page, local) as i32;
+    pub const TABLE_TOPS: i32 = offset_of!(super::IdPages, tops) as i32;
     pub const ROW_SIZE: i64 = size_of::<ViewRow>() as i64;
     pub const ROW_ROWS: i32 = offset_of!(ViewRow, rows) as i32;
     pub const ROW_KEY: i32 = offset_of!(ViewRow, key) as i32;
@@ -809,12 +810,32 @@ impl B<'_, '_> {
         self.f.switch_to_block(done);
         self.f.block_params(done)[0]
     }
-    /// Id `id`'s page in the directory's page table: its address.
-    fn dir_page(&mut self, id: Value) -> Value {
+    /// The directory's page table: its address.
+    fn dir_table(&mut self) -> Value {
         let at = self.word_at(I64, self.tape, dir_at::AT);
         let block = self.f.ins().isub(self.tape, at);
         let table = self.word_at(I64, self.tape, dir_at::PAGES);
-        let table = self.f.ins().iadd(block, table);
+        self.f.ins().iadd(block, table)
+    }
+    /// Whether id `id`'s page is taken (`IdPages::taken`): its role's pages from the region's first to its count.
+    fn dir_taken(&mut self, id: Value) -> Value {
+        let table = self.dir_table();
+        let p = self.f.ins().ushr_imm(id, i64::from(PAGE_BITS));
+        let tops: Vec<Value> = (0..3).map(|r| self.word_at(I32, table, dir_at::TABLE_TOPS + 4 * r)).collect();
+        let r1 = self.f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, p, i64::from(ROLE_PAGES[1]));
+        let r2 = self.f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, p, i64::from(ROLE_PAGES[2]));
+        let top = self.f.ins().select(r1, tops[1], tops[0]);
+        let top = self.f.ins().select(r2, tops[2], top);
+        let (s0, s1, s2) = (self.c32(i64::from(ROLE_PAGES[0])), self.c32(i64::from(ROLE_PAGES[1])), self.c32(i64::from(ROLE_PAGES[2])));
+        let start = self.f.ins().select(r1, s1, s0);
+        let start = self.f.ins().select(r2, s2, start);
+        let within = self.f.ins().isub(p, start);
+        let taken = self.f.ins().icmp(IntCC::UnsignedLessThan, within, top);
+        self.f.ins().uextend(I32, taken)
+    }
+    /// Id `id`'s page in the directory's page table: its address.
+    fn dir_page(&mut self, id: Value) -> Value {
+        let table = self.dir_table();
         let pages = self.f.ins().iadd_imm(table, dir_at::TABLE_HEADER);
         let page = self.f.ins().ushr_imm(id, i64::from(PAGE_BITS));
         self.item(pages, page, dir_at::PAGE_SIZE)
@@ -871,6 +892,11 @@ pub fn dir_doc_of_row(b: &mut B<'_, '_>) -> Value {
 #[cfg(feature = "ir")]
 pub fn dir_doc_of_key(b: &mut B<'_, '_>) -> Value {
     let (key, memo) = (b.arg(0), b.arg(1));
+    doc_of_key(b, key, memo)
+}
+
+#[cfg(feature = "ir")]
+fn doc_of_key(b: &mut B<'_, '_>, key: Value, memo: Value) -> Value {
     let (rows, n) = b.dir_rows();
     let keys = b.dir_keys();
     let order = b.dir_view_order();
@@ -913,6 +939,49 @@ pub fn dir_doc_of_id(b: &mut B<'_, '_>) -> Value {
     let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, row, span);
     let no = b.c32(i64::from(NO_DOC));
     b.f.ins().select(inside, row, no)
+}
+
+/// `dir_doc_of_cell(cell, memo)`: the row of node cell `cell`'s document (`ViewDir::doc_of_cell`, decision 0724 §9):
+/// below `1 << 32`, its document's base and its tape position, the row its page names where its page is taken; else
+/// its document's key above its position, the key's row (`dir_doc_of_key`, `memo` tried first). `NO_DOC` for none.
+#[cfg(feature = "ir")]
+pub fn dir_doc_of_cell(b: &mut B<'_, '_>) -> Value {
+    let (cell, memo) = (b.arg(0), b.arg(1));
+    let based = b.f.ins().icmp_imm(IntCC::UnsignedLessThan, cell, 1 << 32);
+    b.either(I32, based, |b| {
+        let id = b.f.ins().ireduce(I32, cell);
+        let taken = b.dir_taken(id);
+        let taken = b.f.ins().icmp_imm(IntCC::NotEqual, taken, 0);
+        b.either(I32, taken, |b| {
+            let page = b.dir_page(id);
+            let number = b.word_at(I32, page, dir_at::PAGE_NUMBER);
+            let first = b.word_at(I32, b.tape, dir_at::FIRST);
+            let span = b.word_at(I32, b.tape, dir_at::SPAN);
+            let row = b.f.ins().isub(number, first);
+            let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, row, span);
+            let no = b.c32(i64::from(NO_DOC));
+            b.f.ins().select(inside, row, no)
+        }, |b| b.c32(i64::from(NO_DOC)))
+    }, |b| {
+        let key = b.f.ins().ushr_imm(cell, 32);
+        let key = b.f.ins().ireduce(I32, key);
+        doc_of_key(b, key, memo)
+    })
+}
+
+/// `dir_pos_of_cell(cell)`: node cell `cell`'s tape position in its document (`ViewDir::pos_of_cell`): a based
+/// cell's from its page (`dir_local_of_id`), a keyed one's its low bits.
+#[cfg(feature = "ir")]
+pub fn dir_pos_of_cell(b: &mut B<'_, '_>) -> Value {
+    let cell = b.arg(0);
+    let based = b.f.ins().icmp_imm(IntCC::UnsignedLessThan, cell, 1 << 32);
+    let low = b.f.ins().ireduce(I32, cell);
+    b.either(I32, based, |b| {
+        let page = b.dir_page(low);
+        let first = b.word_at(I32, page, dir_at::PAGE_LOCAL);
+        let within = b.f.ins().band_imm(low, i64::from(PAGE - 1));
+        b.f.ins().iadd(first, within)
+    }, |_| low)
 }
 
 /// `dir_local_of_id(id)`: id `id`'s local id in its document (`ViewDir::local_of_id`): its page's first, and its

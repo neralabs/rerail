@@ -567,6 +567,31 @@ impl ViewDir {
             if row < Self::span_of(this) { row } else { NO_DOC }
         }
     }
+    /// The row of node cell `cell`'s document (decision 0724 §9, the CLIF's `dir_doc_of_cell`): below `1 << 32`, its
+    /// document's base and its tape position, its page's row where its page is taken (`IdPages::taken`); else its
+    /// document's key above its position, the key's row (`doc_of_key`, `memo` tried first). `NO_DOC` for none.
+    ///
+    /// # Safety
+    /// As `doc_of_key` and `table_of`.
+    pub unsafe fn doc_of_cell(this: *const Self, cell: i64, memo: u32) -> u32 {
+        // SAFETY: the caller's; a page read only once taken.
+        unsafe {
+            if (0..1 << 32).contains(&cell) {
+                if IdPages::taken(Self::table_of(this), cell as u32) { Self::doc_of_id(this, cell as u32) } else { NO_DOC }
+            } else {
+                Self::doc_of_key(this, (cell as u64 >> 32) as u32, memo)
+            }
+        }
+    }
+    /// Node cell `cell`'s tape position in its document (the CLIF's `dir_pos_of_cell`): a based cell's from its page
+    /// (`local_of_id`), a keyed one's its low bits.
+    ///
+    /// # Safety
+    /// As `local_of_id` for a based cell, its document's row found (`doc_of_cell`).
+    pub unsafe fn pos_of_cell(this: *const Self, cell: i64) -> u32 {
+        // SAFETY: the caller's.
+        if (0..1 << 32).contains(&cell) { unsafe { Self::local_of_id(this, cell as u32) } } else { cell as u32 }
+    }
     /// The local id of id `id` in its document: its page's first, and its place in the page.
     ///
     /// # Safety

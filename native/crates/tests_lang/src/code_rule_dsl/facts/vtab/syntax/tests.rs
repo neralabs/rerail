@@ -4902,6 +4902,13 @@ fn a_node_cell_is_its_documents_base_and_tape_position() {
     let file = |k: u32, p: &str| document(k, p, "python", &format!("def f(x):\n    return g(x, {k})\n\nclass C:\n    pass\n"));
     let (_, grower) = Grower::start(&store, vec![file(3, "a.py"), file(9, "b.py"), file(GUEST_KEYS + 2, "g.py")], &[], &Matchers::default(), &tests, Binding::Cpu, &projection, &HashMap::new()).unwrap();
     let batch = grower.batch().expect("a batch");
+    use rerail_clif::view_reads::{NO_DOC, ViewDir};
+    let dir = batch.docs.dir();
+    let jit = rerail_clif::jit::Reads::new();
+    type OfCell = extern "C" fn(*const u8, i64, u32) -> u32;
+    type PosOfCell = extern "C" fn(*const u8, i64) -> u32;
+    // SAFETY: each read's signature: the descriptor (a directory), then its arguments.
+    let (of_cell, pos_of_cell): (OfCell, PosOfCell) = unsafe { (std::mem::transmute::<*const u8, OfCell>(jit.function("dir_doc_of_cell")), std::mem::transmute::<*const u8, PosOfCell>(jit.function("dir_pos_of_cell"))) };
     let mut cells = BTreeSet::new();
     for i in 0..batch.docs.len() {
         let n = batch.docs[i].f().len() as u32;
@@ -4911,6 +4918,15 @@ fn a_node_cell_is_its_documents_base_and_tape_position() {
             assert!((0..1i64 << 32).contains(&c), "a cell is 32 bits: {c:#x}");
             assert_eq!(batch.docs.of_cell(c as u32), Some((i, x)), "document {i}, position {x}, cell {c:#x}");
             assert!(cells.insert(c), "cell {c:#x} is one node's");
+            // Its row and position in the directory, the host's and the JIT's, of the cell and of its keyed form.
+            let keyed = rerail_blocks::located::Located::new(batch.docs.key(i), x).0;
+            for v in [c, keyed] {
+                // SAFETY: the batch's directory in its block, which the test holds; its pages written.
+                let (row, pos) = unsafe { (ViewDir::doc_of_cell(dir, v, NO_DOC), ViewDir::pos_of_cell(dir, v)) };
+                assert_eq!((of_cell(dir.cast(), v, NO_DOC), pos_of_cell(dir.cast(), v)), (row, pos), "the JIT's, cell {v:#x}");
+                // SAFETY: as above, the row one of the directory's.
+                assert_eq!((unsafe { ViewDir::at_of(dir, row) } as usize, pos), (i, x), "document {i}, position {x}, cell {v:#x}");
+            }
         }
     }
     // The guest's cells are in the guests' region, the files' below it.
@@ -4919,6 +4935,7 @@ fn a_node_cell_is_its_documents_base_and_tape_position() {
     assert!(batch.docs.node_cell(0, 0).unwrap() < 1 << 30);
     for v in [(1u32 << 30) - 1, (1 << 30) + (1 << 28), u32::MAX] {
         assert_eq!(batch.docs.of_cell(v), None, "{v:#x} is in no page taken");
+        assert_eq!(of_cell(dir.cast(), i64::from(v), NO_DOC), NO_DOC, "the JIT's: {v:#x} is in no page taken");
     }
 }
 

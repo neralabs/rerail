@@ -873,12 +873,12 @@ impl St<'_> {
             return None;
         }
         let mut f = self.found.borrow_mut();
-        let a = ViewDir::doc_of_key(d, ((key as u64) >> 32) as u32, if f.d == d { f.lo } else { NONE });
+        let a = ViewDir::doc_of_cell(d, key, if f.d == d { f.lo } else { NONE });
         if a == NONE {
             return None;
         }
         let e = view_rows(d).add(a as usize);
-        let l = f.doc(d, a).number(key as u32);
+        let l = f.doc(d, a).number(ViewDir::pos_of_cell(d, key));
         (l != NONE).then_some((e, l))
     }
 
@@ -938,13 +938,13 @@ impl St<'_> {
             return none;
         }
         let mut fd = self.found.borrow_mut();
-        let a = ViewDir::doc_of_key(d, ((key as u64) >> 32) as u32, if fd.d == d { fd.lo } else { NONE });
+        let a = ViewDir::doc_of_cell(d, key, if fd.d == d { fd.lo } else { NONE });
         if a == NONE {
             return none;
         }
         let e = view_rows(d).add(a as usize);
         let dd = fd.doc(d, a);
-        let p = dd.loc_number(key as u32);
+        let p = dd.loc_number(ViewDir::pos_of_cell(d, key));
         let past = if a + 1 < (*d).ndocs { (*e.add(1)).rows[k as usize] } else { (*d).ends[k as usize] };
         if p == NONE || p >= past.wrapping_sub((*e).rows[k as usize]) || reads::col(dd, k, p, 0) as i64 != key {
             return none;
@@ -1684,12 +1684,12 @@ pub(super) unsafe fn node_order(d: *const ViewDir, v: i64, memo: &mut u32) -> Op
     if d.is_null() || v < 0 {
         return None;
     }
-    let m = ViewDir::doc_of_key(d, ((v as u64) >> 32) as u32, *memo);
+    let m = ViewDir::doc_of_cell(d, v, *memo);
     if m == rerail_reads::views::NO_DOC {
         return None;
     }
     *memo = m;
-    reads::node_order(d, m, v as u32).map(|k| k as i64)
+    reads::node_order(d, m, ViewDir::pos_of_cell(d, v)).map(|k| k as i64)
 }
 
 /// Why a node's text is none (`node_txt`).
@@ -1711,11 +1711,11 @@ unsafe fn node_txt(s: &Stage, key: i64, lines: bool) -> Result<Txt, NoText> {
     if key < 0 || d.is_null() || (*d).ndocs == 0 {
         return Err(NoText::Unheld);
     }
-    let m = ViewDir::doc_of_key(d, ((key as u64) >> 32) as u32, NONE);
+    let m = ViewDir::doc_of_cell(d, key, NONE);
     if m == NONE {
         return Err(NoText::Unheld);
     }
-    match reads::node_span(d, m, key as u64 as u32) {
+    match reads::node_span(d, m, ViewDir::pos_of_cell(d, key)) {
         None => Err(NoText::Unheld),
         Some((_, _, true)) if !lines => Err(NoText::Line),
         Some((p, n, _)) => Ok(Txt::raw(p, n)),
