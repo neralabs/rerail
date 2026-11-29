@@ -2736,11 +2736,12 @@ impl<'p> Run<'p> {
         }
         let last = self.io.last().map_or(0, |io| io.1);
         let held: Vec<Rc<mj::DevRel>> = self.rels.iter().flatten().map(|(r, _)| r.clone()).collect();
-        // The atoms' directory for its text reads, as `run_classes` makes it: the store's runs now.
-        let atoms: Vec<rerail_blocks::atoms::Run> = names.atoms.runs().iter().map(|(r, _)| *r).collect();
+        // The atoms' directory for its text reads, as `run_classes` makes it: the store's runs now, their blocks held by
+        // the item.
+        let atoms = names.atoms.runs();
         // SAFETY: what its descriptions point at is the run's (its views' records, automata and relations: `held`), and
         // the run holds the item; its program is done before the run is dropped. The rolling cache is the store's.
-        let item = unsafe { class_item::ClassItem::new(self.descs(), &atoms, names.atoms.kept().cache(), &self.uniq_cols, &self.io, &self.counter, self.caps[last], held) };
+        let item = unsafe { class_item::ClassItem::new(self.descs(), atoms, names.atoms.kept().cache(), &self.uniq_cols, &self.io, &self.counter, self.caps[last], held) };
         self.item = Some(Box::new(item));
         Ok(())
     }
@@ -3595,7 +3596,9 @@ fn check_classes(runs: &[Run<'static>], names: &Interner, rep: &mut Report) -> R
     if !runs.iter().any(|r| r.check) {
         return Ok(());
     }
-    let atoms: Vec<rerail_blocks::atoms::Run> = names.atoms.runs().iter().map(|(r, _)| *r).collect();
+    // Their blocks held while the classes read them (`_blocks`): a pending block is dropped once its atoms are stored, by
+    // another stratum meanwhile (a check of the whole corpus read one dropped, 2026-11-29).
+    let (atoms, _blocks): (Vec<rerail_blocks::atoms::Run>, Vec<_>) = names.atoms.runs().into_iter().unzip();
     let dir = rerail_blocks::atoms::AtomsDir::host(&atoms);
     for r in runs.iter().filter(|r| r.check) {
         let Some(uniq) = r.uniq.as_ref() else { continue };
@@ -3657,7 +3660,9 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
     }
     let _h = crate::code_rule_dsl::logic::lanes::prof::host("device join (decision 0095)", "classes: runs by their shapes' classes");
     // The atoms' directory for the host's reads, its runs the store's.
-    let atoms: Vec<rerail_blocks::atoms::Run> = names.atoms.runs().iter().map(|(r, _)| *r).collect();
+    // Their blocks held while the classes read them (`_blocks`): a pending block is dropped once its atoms are stored, by
+    // another stratum meanwhile (a check of the whole corpus read one dropped, 2026-11-29).
+    let (atoms, _blocks): (Vec<rerail_blocks::atoms::Run>, Vec<_>) = names.atoms.runs().into_iter().unzip();
     let dir = rerail_blocks::atoms::AtomsDir::host(&atoms);
     for r in runs.iter_mut().filter(|r| r.class) {
         // Its distinct rows written once, as its last part makes them, straight into the table its head's rows are
