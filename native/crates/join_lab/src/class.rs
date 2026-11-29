@@ -30,7 +30,8 @@ fn descs(chain: &Chain, upto: usize) -> Vec<Desc<'_>> {
         .iter()
         .map(|r| {
             let s = stage(r);
-            let view = (s.r_view != 0 || s.v_has != 0).then_some(rerail_join_classes::view::ViewIn { stage: s, r: r.r, rf: r.rf });
+            // A view's stage, or a row text's that reads nodes' texts through its node view (`v_dir`).
+            let view = (s.r_view != 0 || s.v_has != 0 || (s.mode == 10 && !s.v_dir.is_null())).then_some(rerail_join_classes::view::ViewIn { stage: s, r: r.r, rf: r.rf });
             rerail_join_classes::desc!(s, rel(r), s.r_index, rerail_join_classes::class::Form::Stage, view)
         })
         .collect()

@@ -1352,6 +1352,17 @@ unsafe fn node_txt(s: &Stage, key: i64, lines: bool) -> Result<Txt, NoText> {
     }
 }
 
+/// Node `key`'s text as a row text's stage reads it with its lines (`node_txt`, `txt_of`'s operand kind 4): its bytes
+/// where its document's source lies, through the stage's node view (`Stage::v_dir`); none where the view holds no such
+/// node (the stratum is then the host's). What a class's node-text part reads.
+///
+/// # Safety
+///
+/// `s`'s view directory and the sources it reaches are live while the bytes are read.
+pub unsafe fn node_text<'a>(s: &Stage, key: i64) -> Option<&'a [u8]> {
+    node_txt(s, key, true).ok().map(|x| if x.al == 0 { &[][..] } else { core::slice::from_raw_parts(x.a, x.al as usize) })
+}
+
 /// Mode 7's test of pattern `x`'s bytes [xs, xs + lx) against subject `y`: by op 0 equal, 1 a prefix, 2 a suffix.
 unsafe fn textop_one(op: u32, x: &Txt, xs: u32, lx: u32, y: &Txt, ly: u32) -> bool {
     let fits = if op == 0 { lx == ly } else { ly >= lx };

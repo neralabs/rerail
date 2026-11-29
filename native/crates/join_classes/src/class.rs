@@ -6,7 +6,7 @@ use crate::parts::{EmitSetup, ProbeSetup, STEPS_MOST, ScanSetup, TextLenSetup, V
 use crate::parts::{AggSetup, FilterSetup, MapSetup};
 use crate::rowprog::{Bind, Read, RowProg, Src};
 use crate::text::{SubTextSetup, TextIsSetup};
-use crate::view::{ViewIn, ViewSetup};
+use crate::view::{NodeTextSetup, TEXT_PART_SHIFT, ViewIn, ViewSetup};
 use rerail_blocks::relation::Relation;
 
 /// The slots a class's chunks hold (`Chunk`'s columns): a run whose stages reach a slot past them has no class.
@@ -151,6 +151,7 @@ pub enum Part<'a> {
     ViewJoin(ViewSetup<'a, SLOTS>),
     ViewSemi(ViewSetup<'a, SLOTS>),
     ViewAnti(ViewSetup<'a, SLOTS>),
+    NodeText(NodeTextSetup<'a>),
 }
 
 impl Part<'_> {
@@ -171,6 +172,7 @@ impl Part<'_> {
             Part::ViewJoin(_) => "ViewJoin",
             Part::ViewSemi(_) => "ViewSemi",
             Part::ViewAnti(_) => "ViewAnti",
+            Part::NodeText(_) => "NodeText",
         }
     }
 
@@ -194,6 +196,7 @@ impl Part<'_> {
             Part::TextLen(s) => s.unheld.get(),
             Part::SubText(s) => s.unheld.get(),
             Part::TextIs(s) => s.unheld.get(),
+            Part::NodeText(s) => s.unheld.get(),
             _ => 0,
         }
     }
@@ -299,6 +302,7 @@ enum Spec {
     TextIs { src: usize, range: usize, y: Val, op: u32, keep: bool },
     /// A view's part (`view`): its keys' values, the view's columns its program reads, its program; a join's carry.
     View { mode: u32, first: bool, keys: Vec<Val>, cols: Vec<usize>, prog: RowProg, carry: Vec<usize> },
+    NodeText { from: usize, to: usize },
 }
 
 impl Spec {
@@ -319,6 +323,7 @@ impl Spec {
             Spec::View { mode: JOIN, .. } => "ViewJoin",
             Spec::View { mode: SEMI, .. } => "ViewSemi",
             Spec::View { .. } => "ViewAnti",
+            Spec::NodeText { .. } => "NodeText",
         }
     }
 }
@@ -438,6 +443,25 @@ fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
                 }
                 Spec::SubText { f: (s.agg[0] >> 16) & 255, from: slot(s.key_slot[0]).map_err(at)?, n0: key(s, 5).map_err(at)?, n1: key(s, 6).map_err(at)?, to }
             }
+            // A node's text whole (`rr_node_text_any`: op 4, function 10, of a node's text), neither kept, found among the
+            // atoms nor kept where none is (bits 9 to 11), its value read by no later stage: a head's text.
+            // A catalogue's record holds none of its keys or binds (`form_names`): it is named by its function alone.
+            ROWTEXT if forms && s.nkeys == 0 && s.agg[0] & 15 == 4 && (s.agg[0] >> 16) & 255 == 10 && s.agg[1] & 15 == 4 && s.agg[0] & (7 << 9) == 0 => Spec::NodeText { from: 0, to: 0 },
+            ROWTEXT if s.agg[0] & 15 == 4 && (s.agg[0] >> 16) & 255 == 10 && s.agg[1] & 15 == 4 && s.key_kind[0] == KEY_SLOT && s.agg[0] & (7 << 9) == 0 => {
+                if s.view.is_none() && !forms {
+                    return Err(at("a node's text with no node view bound".into()));
+                }
+                let to = slot(s.bind_slot[0]).map_err(at)?;
+                let reads = |n: &Desc| {
+                    (0..n.nkeys.min(8) as usize).any(|q| n.key_kind[q] == KEY_SLOT && n.key_slot[q] as usize == to)
+                        || (0..n.ncols.min(16) as usize).any(|q| n.col_kind[q] != 0 && n.col_idx[q] as usize == to)
+                        || (0..n.nparams.min(16) as usize).any(|q| n.par_kind[q] != 0 && n.par_slot[q] as usize == to)
+                };
+                if d[k + 1..].iter().any(reads) {
+                    return Err(at("a node's text read by a later stage".into()));
+                }
+                Spec::NodeText { from: slot(s.key_slot[0]).map_err(at)?, to }
+            }
             // A made text tested against a symbol (`textop_pass`: one pattern, no set of them).
             TEXTOP if s.agg[0] & 32 == 0 && s.agg[1] & 15 == 3 && (s.agg[1] >> 4) & 15 == 0 => match specs.last() {
                 Some(&Spec::SubText { from, to, .. }) => Spec::TextIs { src: from, range: to, y: key(s, 2).map_err(at)?, op: (s.agg[0] >> 1) & 3, keep: s.agg[0] & 1 != 0 },
@@ -477,7 +501,8 @@ pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, out: &[usize]) -> Result<Vec<
     Ok(specs
         .into_iter()
         .zip(d)
-        .map(|(p, s)| {
+        .enumerate()
+        .map(|(k, (p, s))| {
             let rel = || s.rel.expect("its relation");
             match p {
                 Spec::Scan { cols, prog } => Part::Scan(ScanSetup::new(rel(), cols, prog)),
@@ -493,6 +518,7 @@ pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, out: &[usize]) -> Result<Vec<
                 }
                 Spec::SubText { f, from, n0, n1, to } => Part::SubText(SubTextSetup { atoms, f, from, n0, n1, to, unheld: Default::default() }),
                 Spec::TextIs { src, range, y, op, keep } => Part::TextIs(TextIsSetup::new(atoms, src, range, y, op, keep)),
+                Spec::NodeText { from, to } => Part::NodeText(NodeTextSetup::new(s.view.expect("a bound node view"), from, to, k)),
                 Spec::View { mode, first, keys, cols, prog, carry } => {
                     // SAFETY: the view a stage's record binds is live while its run is (the caller's buffers).
                     let v = unsafe { ViewSetup::new(s.view.expect("a bound view"), keys, cols, prog, carry) };
@@ -516,9 +542,22 @@ pub struct Made {
     /// Each stage's counters (`Part::passed`): its matches, then each passed count (none for a stage of none).
     pub passed: Vec<Vec<u64>>,
     pub unheld: u64,
+    /// Each part's made texts (`NodeText`'s, by its number: none for another), each where its source lies.
+    pub texts: Vec<Vec<(*const u8, usize)>>,
 }
 
 impl Made {
+    /// The bytes of made text `v` (a `NodeText` part's value): none for a value no part made.
+    ///
+    /// # Safety
+    ///
+    /// The sources its texts lie in are live (its run's views').
+    pub unsafe fn text(&self, v: i64) -> Option<&[u8]> {
+        let (part, at) = ((v >> TEXT_PART_SHIFT) as usize, (v & ((1 << TEXT_PART_SHIFT) - 1)) as usize);
+        let &(p, n) = self.texts.get(part)?.get(at)?;
+        Some(if n == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p, n) } })
+    }
+
     /// Its rows, row by row.
     pub fn rows(&self) -> Vec<i64> {
         (0..self.cols.first().map_or(0, Vec::len)).flat_map(|r| self.cols.iter().map(move |c| c[r])).collect()
@@ -545,5 +584,9 @@ pub fn run(parts: &[Part], out: &[usize]) -> Result<Made, String> {
         return Err(format!("no class of the parts {:?}", names(parts)));
     }
     drop(emit);
-    Ok(Made { cols, counts: counts[..parts.len()].iter().map(core::cell::Cell::get).collect(), passed: parts.iter().map(Part::passed).collect(), unheld: parts.iter().map(Part::unheld).sum() })
+    let texts = parts.iter().map(|p| match p {
+        Part::NodeText(s) => s.texts().iter().map(|b| (b.as_ptr(), b.len())).collect(),
+        _ => Vec::new(),
+    }).collect();
+    Ok(Made { cols, counts: counts[..parts.len()].iter().map(core::cell::Cell::get).collect(), passed: parts.iter().map(Part::passed).collect(), unheld: parts.iter().map(Part::unheld).sum(), texts })
 }

@@ -3429,6 +3429,8 @@ pub struct Report {
     pub class_rows: u64,
     /// The view parts of the class runs (`rerail_join_classes::view`): stages that read a view in place by a class.
     pub class_views: u32,
+    /// The node-text parts of the class runs (`rerail_join_classes::view::NodeText`): heads' texts a class made.
+    pub class_node_texts: u32,
     /// The first run whose stages no built class fits, and why (`class::fits`'s error).
     pub class_unfit: Option<String>,
     /// Runs again from an overflowing stage.

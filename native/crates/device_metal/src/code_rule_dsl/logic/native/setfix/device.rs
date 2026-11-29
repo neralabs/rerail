@@ -1767,6 +1767,9 @@ struct Run<'p> {
     /// Per stage that reads a view (or the `has` axis) in place, its record as its stage binds it and its blocks'
     /// addresses (`mj::bound_right`): what its class's view part reads through (`descs`).
     views: Vec<Option<(Box<mj::Stage>, u64, u64)>>,
+    /// Its class's run, once made (`run_classes`): its made texts (`Made::text`), which its head's texts are read
+    /// from in place of the arena's; its rows taken.
+    made: Option<rerail_join_classes::class::Made>,
     /// The head's distinct rows (a column per slot of `uniq_cols`), made on the device after the last stage; their
     /// count is `totals`' last word.
     uniq: Option<mj::Table>,
@@ -2114,7 +2117,7 @@ impl<'p> Run<'p> {
         if uniq_cols.len() > 16 {
             return Err("a head of more than 16 slots".into());
         }
-        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false })
+        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], made: None, probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false })
     }
 
     /// The space for stage `k`'s rows out, from its input's space.
@@ -2315,13 +2318,14 @@ impl<'p> Run<'p> {
     }
 
     /// Whether its shape's class runs it (`class`): on the CPU device, its stages each a part of a built class
-    /// (`class::fits`), its head of no made texts. Its stages' relations are made resident first, as its stages would
-    /// make them (their indexes built in `batch`): a run no class fits is then encoded as before.
+    /// (`class::fits`): its head's made texts a class's (`NodeText`'s, read from it, `Run::made`). Its stages'
+    /// relations are made resident first, as its stages would make them (their indexes built in `batch`): a run no
+    /// class fits is then encoded as before.
     fn class_inputs(&mut self, batch: &mut mj::Batch, rep: &mut Report) -> Result<bool, String> {
-        if self.raw || self.plan.arena.iter().any(|&a| a) || !classes_on() {
+        if self.raw || !classes_on() {
             return Ok(false);
         }
-        if !self.plan.stages.iter().all(|s| matches!(&s.kind, Kind::Atom { .. } | Kind::Names | Kind::RowText { nodes: None, .. } | Kind::Pass | Kind::Map | Kind::Filter)) {
+        if !self.plan.stages.iter().all(|s| matches!(&s.kind, Kind::Atom { .. } | Kind::Names | Kind::RowText { .. } | Kind::Pass | Kind::Map | Kind::Filter)) {
             return Ok(false);
         }
         for k in 0..self.plan.stages.len() {
@@ -2334,8 +2338,23 @@ impl<'p> Run<'p> {
                 self.places[k] = Some(place);
                 self.consts[k] = consts;
             }
+            // A node's text, read through its batch's `node` view in place (as `encode_stage` binds it).
+            if let (Kind::RowText { nodes: Some(nodes), .. }, None) = (&s.kind, &self.rels[k]) {
+                let Some((n, view)) = nodes.node_view() else { return Ok(false) };
+                let dev = mj::DevRel::view(5, n, view).map_err(|e| format!("{e:?}: the node view a node's text is read through"))?;
+                rep.in_place += 1;
+                self.rels[k] = Some((Rc::new(dev), None));
+            }
+            // A text stage of a node's text among its operands: the batch's node view bound as its `v_dir`, as
+            // `Batch::node_texts` binds it (its directory held by the plan's node source).
+            if mj::reads_node_texts(&s.desc) && self.rels[k].is_none() {
+                let Some(view) = self.plan.nodes.as_deref().and_then(node_view) else { return Ok(false) };
+                let mut d = s.desc;
+                (d.v_dir, d.r_view) = (view.dir, 0);
+                self.views[k] = Some((Box::new(d), 0, 0));
+            }
             // A view read in place: its record bound as its stage's would be.
-            if let (Kind::Atom { .. }, Some((dev, ix))) = (&s.kind, &self.rels[k])
+            if let (Kind::Atom { .. } | Kind::RowText { nodes: Some(_), .. }, Some((dev, ix))) = (&s.kind, &self.rels[k])
                 && (dev.view.is_some() || dev.is_axis())
             {
                 let d = with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k]);
@@ -2962,9 +2981,19 @@ fn check_classes(runs: &[Run<'static>], names: &Interner, rep: &mut Report) -> R
         }
         let w = r.uniq_cols.len();
         let distinct = r.totals.get(r.totals.len - 1) as usize;
-        let program: std::collections::HashSet<Vec<i64>> = (0..distinct).map(|t| (0..w).map(|c| uniq.column(c, distinct)[t]).collect()).collect();
+        // A made text's column is held to the program's by its bytes (the arena's value and the class's differ).
+        let texty: Vec<bool> = r.uniq_cols.iter().map(|&u| r.plan.head_slots.iter().zip(&r.plan.arena).any(|(&s, &a)| a && s == u)).collect();
+        let cell = |c: usize, v: i64, class: bool| -> Result<(i64, Vec<u8>), String> {
+            if !texty[c] {
+                return Ok((v, Vec::new()));
+            }
+            // SAFETY: the class's texts lie in its run's views' sources, which its plan holds.
+            let b = if class { unsafe { made.text(v) } } else { r.arena.as_ref().and_then(|a| a.text(v)) };
+            Ok((0, b.ok_or("a made text neither made")?.to_vec()))
+        };
+        let program: std::collections::HashSet<Vec<(i64, Vec<u8>)>> = (0..distinct).map(|t| (0..w).map(|c| cell(c, uniq.column(c, distinct)[t], false)).collect()).collect::<Result<_, String>>()?;
         let n = made.cols.first().map_or(0, Vec::len);
-        let class: std::collections::HashSet<Vec<i64>> = if w == 0 { (0..n.min(1)).map(|_| Vec::new()).collect() } else { (0..n).map(|t| made.cols.iter().map(|c| c[t]).collect()).collect() };
+        let class: std::collections::HashSet<Vec<(i64, Vec<u8>)>> = if w == 0 { (0..n.min(1)).map(|_| Vec::new()).collect() } else { (0..n).map(|t| made.cols.iter().enumerate().map(|(c, col)| cell(c, col[t], true)).collect()).collect::<Result<_, String>>()? };
         if class != program {
             let only_class = class.difference(&program).next();
             let only_program = program.difference(&class).next();
@@ -3007,6 +3036,7 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
             let descs = r.descs();
             let parts = rerail_join_classes::class::parts(&descs, dir.root(), &r.uniq_cols)?;
             rep.class_views += rerail_join_classes::class::names(&parts).iter().filter(|n| n.starts_with("View")).count() as u32;
+            rep.class_node_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "NodeText").count() as u32;
             rerail_join_classes::class::run(&parts, &r.uniq_cols)?
         };
         if made.unheld > 0 {
@@ -3056,6 +3086,8 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
         r.uniq = Some(uniq);
         rep.classed += 1;
         rep.class_rows += distinct as u64;
+        // Its made texts, which its head's are read from (`decode`); its rows are the table's now.
+        r.made = Some(rerail_join_classes::class::Made { cols: Vec::new(), ..made });
     }
     Ok(())
 }
@@ -3191,7 +3223,14 @@ fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], st
             if !a {
                 return Ok(None);
             }
-            let ar = r.arena.as_ref().ok_or("an arena text with no arena")?;
+            // A class's made texts are its own (`Run::made`, read where their sources lie), else the arena's.
+            let ar = if r.made.is_some() { None } else { Some(r.arena.as_ref().ok_or("an arena text with no arena")?) };
+            // SAFETY: a class's texts lie in its run's views' sources, which its plan holds.
+            let text = |v: i64| match (&r.made, ar) {
+                (Some(m), _) => unsafe { m.text(v) },
+                (None, Some(ar)) => ar.text(v),
+                (None, None) => None,
+            };
             // A node's text whose node the head holds: its term's atom (decision 0706 E1), the rest interned.
             let mut symbols: HashMap<i64, i64> = HashMap::new();
             if let (Some(nc), Some(source)) = (plan.arena_node[c], plan.nodes.as_deref().and_then(node_source)) {
@@ -3211,7 +3250,7 @@ fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], st
             vals.sort_unstable();
             vals.dedup();
             let strs = vals.iter().map(|&v| {
-                let b = ar.text(v).ok_or("an arena text past its arena")?;
+                let b = text(v).ok_or("an arena text past its arena")?;
                 std::str::from_utf8(b).map_err(|_| "an arena text that is not UTF-8".to_owned())
             }).collect::<Result<Vec<&str>, String>>()?;
             let ids = names.atoms().intern_all(&strs).map_err(|e| format!("the arena texts' symbols: {e}"))?;

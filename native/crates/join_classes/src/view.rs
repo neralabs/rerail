@@ -232,3 +232,71 @@ impl<const S: usize> Source<S> for ViewScan {
         }
     }
 }
+
+/// A node's text whole (`row_text`'s op 4, function 10, of operand kind 4: `rr_node_text_any`'s), read where its
+/// document's source lies through the stage's node view (`join_program::node_text`), nothing copied: each live row's
+/// node (slot `from`) its text's value in slot `to`, one value a content (as the program's canonical arena keeps
+/// them, decision 0659): its place among the part's texts (`Texts`), its part `part` above bit 40. A node the view
+/// does not hold is no row, counted `unheld` (its stratum is then the host's, as the program's flag makes it).
+pub struct NodeText;
+pub struct NodeTextSetup<'a> {
+    stage: &'a Stage,
+    from: usize,
+    to: usize,
+    part: i64,
+    /// Its texts, in the order first made, and each one's place by its bytes; each node's value once found.
+    texts: core::cell::RefCell<Vec<&'a [u8]>>,
+    by_text: core::cell::RefCell<std::collections::HashMap<&'a [u8], i64>>,
+    by_node: core::cell::RefCell<std::collections::HashMap<i64, i64>>,
+    pub unheld: core::cell::Cell<u64>,
+}
+
+/// The bit a node text's value holds its part's number above (`NodeText`).
+pub const TEXT_PART_SHIFT: u32 = 40;
+
+impl<'a> NodeTextSetup<'a> {
+    /// A node's text of slot `from` into `to`, through view `v`'s record, part `part` of its chain.
+    pub fn new(v: ViewIn<'a>, from: usize, to: usize, part: usize) -> Self {
+        NodeTextSetup { stage: v.stage, from, to, part: (part as i64) << TEXT_PART_SHIFT, texts: Default::default(), by_text: Default::default(), by_node: Default::default(), unheld: Default::default() }
+    }
+
+    /// Its texts, in their values' order (each one's place below `TEXT_PART_SHIFT`).
+    pub fn texts(&self) -> Vec<&'a [u8]> {
+        self.texts.borrow().clone()
+    }
+
+    fn value(&self, node: i64) -> Option<i64> {
+        if let Some(&v) = self.by_node.borrow().get(&node) {
+            return Some(v);
+        }
+        // SAFETY: the stage's node view is live while its run is (`ViewIn`).
+        let b: &'a [u8] = unsafe { rerail_ukl_rust::join_program::node_text(self.stage, node) }?;
+        let mut texts = self.texts.borrow_mut();
+        let v = *self.by_text.borrow_mut().entry(b).or_insert_with(|| {
+            texts.push(b);
+            self.part | (texts.len() as i64 - 1)
+        });
+        self.by_node.borrow_mut().insert(node, v);
+        Some(v)
+    }
+}
+
+impl<const S: usize> Step<S> for NodeText {
+    type Setup<'a> = NodeTextSetup<'a>;
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &NodeTextSetup<'_>, c: &mut Chunk<S>, next: &mut N) {
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        for &r in &at[..n] {
+            let r = r as usize;
+            match s.value(c.cols[s.from][r]) {
+                Some(v) => c.cols[s.to][r] = v,
+                None => {
+                    s.unheld.set(s.unheld.get() + 1);
+                    c.live[r / 64] &= !(1 << (r % 64));
+                }
+            }
+        }
+        next(c);
+    }
+}
