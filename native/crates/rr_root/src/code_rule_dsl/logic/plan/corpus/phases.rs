@@ -874,14 +874,35 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
                         probed(rel) || (!staging.split.local.contains(rel) && v.rules().any(|q| v.rel_name(q.head().rel()) == rel))
                     })
                 };
-                let mut joined = bound_by(&mut others.iter().filter(|(_, l)| !is_export(l)).map(|(_, l)| l));
-                let mut tied: Vec<bool> = others.iter().map(|(_, l)| !is_export(l)).collect();
+                // A relation of constants (`constructor_hook("__init__")`, the program's facts; the run's options and
+                // settings; a relation derived from them alone) is no file's rows: it
+                // binds the same values in every file, and a probe keyed by it alone held every file's rows of the other
+                // reads in each chunk (`reach_edges`' `decl_class` probe: 4.4 M rows, 15 s of joins over `all`).
+                let own = |l: &crate::code_rule_dsl::logic::program_image::LitRef<'_>| {
+                    !is_export(l) && !matches!(l.view(), Lit::Atom(o) if {
+                        let rel = v.rel_name(o.rel());
+                        staging.split.constants.contains(rel)
+                            || crate::code_rule_dsl::typing::file_local::run_constant(&**v, rel)
+                            || (v.find(rel).and_then(|a| v.facts(a)).is_some_and(|f| !f.about()) && !v.rules().any(|q| v.rel_name(q.head().rel()) == rel))
+                    })
+                };
+                let mut joined = bound_by(&mut others.iter().filter(|(_, l)| own(l)).map(|(_, l)| l));
+                let mut tied: Vec<bool> = others.iter().map(|(_, l)| own(l)).collect();
                 while let Some(k) = (0..others.len()).find(|&k| !tied[k] && bound_by(&mut std::iter::once(&others[k].1)).iter().any(|s| joined.contains(s))) {
                     tied[k] = true;
                     joined.extend(bound_by(&mut std::iter::once(&others[k].1)));
                 }
                 let mut keep = tied.iter();
                 others.retain(|_| *keep.next().unwrap_or(&true));
+                // Where the file's own rows fix a column of the read, the probe is keyed by what they fix alone: a
+                // further column, bound through other exports, multiplied it by their rows (`public_candidate`'s
+                // `decl_class(id, cn)`: the file's methods `id`, and through two `declarations` reads and `hierarchy`,
+                // every class `cn` of their module; 4.4 M rows over `all`, and placed in the cross part by `hierarchy`).
+                // The chain through other exports stays for a read the file's rows fix no column of (0677's `py_names`).
+                let own_bound = bound_by(&mut others.iter().filter(|(_, l)| own(l)).map(|(_, l)| l));
+                if a.args().any(|t| matches!(t, TermRef::Var(s) if own_bound.contains(&s))) {
+                    others.retain(|(_, l)| own(l));
+                }
                 let bound = bound_by(&mut others.iter().map(|(_, l)| l));
                 let tests = tests_over(&bound);
                 let other_names: Vec<String> = others.iter().map(|(_, l)| match l.view() {
@@ -908,7 +929,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
                 // Values the file's own rows give: one of the other reads is no export. Where every one is another
                 // export's (`pt_type_of_all`'s `pt_vpos_t(n)` and `pt_btype(v, t)`, staged), the values are every file's,
                 // and two reads sharing no variable gave their product (25 M rows for `pt_tv`'s): read whole.
-                let own_rows = others.iter().any(|(_, l)| !matches!(l.view(), Lit::Atom(o) if probed(v.rel_name(o.rel()))));
+                let own_rows = others.iter().any(|(_, l)| own(l));
                 let (false, false) = (in_agg, fixed.is_empty() || (node.is_none() && (others.is_empty() || declared || !own_rows))) else {
                     whole.insert(read_name(e));
                     continue;
@@ -951,7 +972,8 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
         }
         b.finish().map_err(Error::Plan)?.0
     };
-    crate::code_rule_dsl::logic::profile::decision("staging", || format!("{name}: {} staged, {} relations below them; {} probes, {} exports read whole", exports.len(), below.len() - exports.len(), probes.len(), whole.len()));
+    crate::code_rule_dsl::logic::profile::decision("staging", || format!("{name}: {} staged, {} relations below them; {} probes, {} exports read whole ({})", exports.len(), below.len() - exports.len(), probes.len(), whole.len(),
+        probes.iter().map(|(_, e, cols)| format!("{e}@{}", cols.iter().map(usize::to_string).collect::<Vec<_>>().join("_"))).collect::<Vec<_>>().join(", ")));
     let mut held: Vec<HeldStage> = crate::code_rule_dsl::logic::profile::with_bound(|s: &Stages| {
         s.0.iter().map(|h| HeldStage { name: h.name.clone(), program: h.program.clone(), probes: h.probes.clone(), whole: h.whole.clone() }).collect()
     });
