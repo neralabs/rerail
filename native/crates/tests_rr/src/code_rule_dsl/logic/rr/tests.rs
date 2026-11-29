@@ -232,14 +232,17 @@ fn a_message_spells_a_node_path_of_another_file() {
     std::fs::write(&rule, r#"
 .policy "contract:paths" revision 1
 .language python
-.decl def_at(s: symbol, p: node_path)
-def_at(s, @node_path(n)) :- kind(n, "function_definition"), field(n, "name", x), text(x, s).
-.decl ret_at(s: symbol, p: node_path)
-ret_at(s, @node_path(r)) :- kind(n, "function_definition"), field(n, "name", x), text(x, s), field(n, "body", b), child(b, r, _), kind(r, "return_statement").
+.decl def_at(d: doc, s: symbol, p: node_path)
+def_at(d, s, @node_path(n)) :- kind(n, "function_definition"), field(n, "name", x), text(x, s), docof(n, d).
+.decl ret_at(d: doc, s: symbol, p: node_path)
+ret_at(d, s, @node_path(r)) :- kind(n, "function_definition"), field(n, "name", x), text(x, s), field(n, "body", b), child(b, r, _), kind(r, "return_statement"), docof(n, d).
 .decl callee(c: node, s: symbol)
 callee(c, s) :- kind(c, "call"), field(c, "function", f), text(f, s).
-.decl target(s: symbol, p: node_path, r: node_path)
-target(s, p, r) :- def_at(s, p), ret_at(s, r), callee(_, s).
+.decl called(d: doc, s: symbol)
+called(d, s) :- callee(c, s), docof(c, d).
+// A call in one file of a function in another: across files, staged (decisions 0709, 0729 rule 3).
+.decl target(s: symbol, p: node_path, r: node_path) cross_file staged
+target(s, p, r) :- def_at(_, s, p), ret_at(_, s, r), called(_, s).
 .violation Calls(at: node, p: node_path, r: node_path) "calls {p} in {p.file} at line {p.line}, returning at {r} (line {r.line})"
 Calls(c, p, r) :- callee(c, s), target(s, p, r).
 "#).unwrap();

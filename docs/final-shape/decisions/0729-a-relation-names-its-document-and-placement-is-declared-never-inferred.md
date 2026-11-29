@@ -114,9 +114,39 @@ repository's were, and the check has no exemption.
   that declare the engine's facts as their own inputs. The lints read the last two now too (`dc_rows` by the
   declaring program; a base relation is one the program does not derive), and `.callable`. T's `.rdl` forms of
   `calls`, `calls_rust` and `workload` cross files by nodes and are refused.
-  Rule 2 (a per-file rule over one document) is not built: the engine still infers an aggregate over every file's
-  nodes as the cross part's (`ordering_nodes_follows_preorder_across_granules`, red as on HEAD), the inference step 4
-  deletes.
+  Rule 2 was built after, with step 4 (below).
+- Rule 2 and step 4, together (each needs the other: a per-file rule over one document is what lets the split stop
+  inferring where rows lie).
+  - Rule 2, `preparation::doc_key` (`DocKey`): each per-file relation whose rows come from documents is derived as
+    `R_rr_dk(rr_dk, …)`, its rows led by their document; in each of its rules every keyed atom (positive, negated or
+    aggregated) is read at that one document, and each group of document facts joined by their places is tied to
+    it once (`docof(n, rr_dk)`, or the relation's own `doc` column). A rule that binds no document reads
+    `doc(rr_dk, _, _)`: its rows are each document's. A relation read by name from outside the rules keeps
+    `R(cols) :- R_rr_dk(_, cols)`. Not keyed: `cross_file`, `staged` and read-located relations, views, and a
+    relation whose rule reads a staged one (its route).
+  - The library and the tests' programs kept to it, where a per-file rule had joined two files' rows and relied on
+    the inference to move it: `python/references.rerail` (its per-file relations of names declare their `doc`
+    column; their cross-file readers read them at `_`), core's `reference_edge` and `reference_open` (`cross_file
+    staged`), `versioned-merged-identity`'s `vmi_seen` (`cross_file staged`: its finding binds no document), and the
+    tests' `st_edge`, `st_link`, `st_open_name`, the stubs test's `want` and `modpath`.
+  - Step 4, the split (`on_version::split`) reads placement: a relation is per-file unless declared `cross_file` or
+    read-located, a request (asked in the cross part's fixpoint, 0065 §2a), lowered from a `cross_file` one, a
+    cross-file native, stated, or reading a base relation of no location; a reader of a cross-file relation is
+    cross-file. `MoveCrossFile`, `flags_last` and `Locate`'s moves are deleted. A relation declared
+    `staged` is staged as declared: staging never gives it back to the split. One no stage made (a phase of rounds,
+    a refused stage) is the union of every file's rows: its readers are the cross part's (`tsx_names`'
+    `resolve_base`, read by a file rebuilt alone).
+  - What the deletion exposed, fixed where it was: a push of a join tied only by a value between two files' rows
+    (`key(q) :- imp(_, q), defined(_, q)`), which no later split caught; node groups of one document joined by a
+    value are one group (`a_cross_file_join_by_a_value_pushes_each_files_part`, the triangle test); a deferred
+    demand's tie of a document column, written `@doc(rr_dk)` (a document read as a node, so the demand asked for no
+    row and `!rf_object(i)` held for every name), now `rr_dk = @doc(i)`.
+  - `ordering_nodes_follows_preorder_across_granules` and the phases tests pass; the targeted set (the split's,
+    phases', corpus', rr's and the stage tests, 161) passes but `a_finding_s_places_moved_are_maintained`, red as on
+    HEAD. Left: inference that remains in the split's own causes (a relation reading a base relation of no
+    location; `run_output`, an output whose rows read no document's), staging's undeclared candidates (relations of
+    names it may take and give back), RR303 (a per-file rule joining two documents, the lint), and RR320's read
+    through a lowered request.
 - Step 5, a file's key (`memo::doc_keys`): its path's hash whatever the run's other paths and their order; of paths
   of one hash the least keeps it and the others probe, in path order, to keys no path hashes to
   (`colliding_paths_are_keyed_in_path_order`). A program a file holds is keyed by its host's path and its host

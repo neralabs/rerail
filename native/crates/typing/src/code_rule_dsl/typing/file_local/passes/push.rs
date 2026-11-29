@@ -154,7 +154,9 @@ fn node_groups(v: &Version, f: Fields<'_>, rule: RuleRef<'_>, atoms: &[AtomRef<'
         if f.columns(v.rel_name(atom.rel())).is_none() {
             continue;
         }
-        let mut nodes = place_vars(v, f, rule, *atom, places);
+        // A document a group's nodes share joins no two of them: three nodes of one file (`docof(a, d), docof(b, d)`) are
+        // three groups, whose product the chunk would make whole.
+        let mut nodes: BTreeSet<String> = place_vars(v, f, rule, *atom, places).into_iter().filter(|x| !documents.contains(x)).collect();
         if nodes.is_empty() {
             let own: BTreeSet<String> = atom.args().filter_map(|t| t.var()).map(|s| name(v, rule, s)).filter(|x| !documents.contains(x)).collect();
             let met = atoms.iter().enumerate().any(|(bi, b)| bi != ai && b.args().any(|t| matches!(t, TermRef::Var(s) if own.contains(&name(v, rule, s)))));
@@ -176,7 +178,51 @@ fn node_groups(v: &Version, f: Fields<'_>, rule: RuleRef<'_>, atoms: &[AtomRef<'
         separate.push(connected);
         groups = separate;
     }
-    groups
+    // Groups one document holds (a document variable both read) are one group where a value joins them: an equality (`l = @rr_node_text_any(o)`, the
+    // import's alias and a member's object) or a value two of their atoms read (`text(c, x), text(e, x)`). The document
+    // alone, or a comparison of positions (`ai < bi`), joins none: their product is every node pair of the file.
+    // Two groups of no common document are two files' (a cross-file join by a value), whatever joins them.
+    let mut reach: Vec<BTreeSet<String>> = groups.clone();
+    let mut docs: Vec<BTreeSet<String>> = vec![BTreeSet::new(); groups.len()];
+    for atom in atoms {
+        let all: BTreeSet<String> = atom.args().filter_map(|t| t.var()).map(|s| name(v, rule, s)).collect();
+        let own: BTreeSet<String> = all.iter().filter(|x| !documents.contains(*x)).cloned().collect();
+        if let Some(at) = groups.iter().position(|g| !g.is_disjoint(&own)) {
+            reach[at].extend(own);
+            docs[at].extend(all.into_iter().filter(|x| documents.contains(x)));
+        }
+    }
+    let equalities: Vec<BTreeSet<String>> = rule
+        .body()
+        .filter(|l| matches!(l.view(), L::Cmp { op: CmpOp::Eq, .. }))
+        .map(|l| lit_vars(v, rule, l).into_iter().filter(|x| !documents.contains(x)).collect())
+        .collect();
+    let mut at: Vec<usize> = (0..groups.len()).collect();
+    loop {
+        let mut merged = false;
+        for i in 0..groups.len() {
+            for j in i + 1..groups.len() {
+                if at[i] == at[j] {
+                    continue;
+                }
+                let joined = !docs[i].is_disjoint(&docs[j])
+                    && (!reach[i].is_disjoint(&reach[j]) || equalities.iter().any(|e| !e.is_disjoint(&reach[i]) && !e.is_disjoint(&reach[j])));
+                if joined {
+                    let (from, to) = (at[i].max(at[j]), at[i].min(at[j]));
+                    at.iter_mut().filter(|g| **g == from).for_each(|g| *g = to);
+                    merged = true;
+                }
+            }
+        }
+        if !merged {
+            break;
+        }
+    }
+    let mut out: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+    for (i, g) in groups.into_iter().enumerate() {
+        out.entry(at[i]).or_default().extend(g);
+    }
+    out.into_values().collect()
 }
 
 /// `comp` (its literals, of `body`, and their variables), one component of each of its independent node groups
@@ -393,6 +439,12 @@ fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unr
                     continue;
                 }
                 if node_groups(v, f, rule, &atoms, &equal, &split.same_doc).len() > 1 {
+                    continue;
+                }
+                // Each file relation's atom of a join names where it is (a node, a document): two joined by a value
+                // alone (`key(q) :- imp(_, q), defined(_, q)`) are of any two files, and a chunk would find only its own
+                // file's pairs. Placement is declared (decision 0729): no split after the push finds the crossing.
+                if atoms.len() > 1 && atoms.iter().any(|a| local.contains(rel(a)) && !split.constants.contains(rel(a)) && place_vars(v, f, rule, *a, &split.same_doc).is_empty()) {
                     continue;
                 }
                 // The comparisons and negations the component takes with it (those over its variables alone): they

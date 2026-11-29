@@ -579,11 +579,12 @@ fn a_finding_of_three_columns_held_cross_file_is_read_where_it_is() {
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
 .decl imp(n: node, q: symbol)
 imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl def_at(d: number, q: symbol)
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
-.decl imp_at(d: number, q: symbol)
+.decl imp_at(d: doc, q: symbol)
 imp_at(d, q) :- imp(n, q), docof(n, d).
-.decl used(q: symbol)
+// One file's import of another's function (decision 0729 rule 3), read by each file's findings.
+.decl used(q: symbol) cross_file staged
 used(q) :- imp_at(_, q), def_at(_, q).
 .decl finding(category: symbol, q: symbol, n: node)
 finding("unused", q, f) :- def(f, q), !used(q).
