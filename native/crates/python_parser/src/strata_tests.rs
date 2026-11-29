@@ -341,8 +341,8 @@ fn corpus_stratum_5_is_the_loops_records() {
 }
 
 /// Where the strata by chunks of `blocks` blocks (`lex_chunked`) are not tier 1's token loop: whether it refuses the
-/// text, and where it does not, every record and extra. Also whether stratum 2's chunks read the text.
-fn chunked_differs(text: &str, blocks: usize) -> (Option<String>, bool) {
+/// text, and where it does not, every record and extra. Also how many chunks stratum 2's maps read.
+fn chunked_differs(text: &str, blocks: usize) -> (Option<String>, usize) {
     let (buf, n) = (padded(text.as_bytes()), text.len());
     let want = rerail_python_aot::lex(&buf, n);
     let (got, by_chunks) = strata::lex_chunked(&buf, n, blocks);
@@ -363,36 +363,37 @@ fn chunked_differs(text: &str, blocks: usize) -> (Option<String>, bool) {
     (w, by_chunks)
 }
 
-fn chunked_bad(texts: &[String]) -> (Vec<String>, [usize; 4]) {
-    let mut by = [0usize; 4];
+fn chunked_bad(texts: &[String]) -> (Vec<String>, [usize; 4], [usize; 4]) {
+    let (mut by, mut all) = ([0usize; 4], [0usize; 4]);
     let mut bad = Vec::new();
     for (i, t) in texts.iter().enumerate() {
         for (j, blocks) in [1, 2, 16, 256].into_iter().enumerate() {
             let (w, c) = chunked_differs(t, blocks);
-            by[j] += usize::from(c);
+            by[j] += c;
+            all[j] += t.len().div_ceil(64).div_ceil(blocks);
             if let Some(w) = w {
                 bad.push(format!("text {i}, chunks of {blocks}: {w}"));
             }
         }
     }
-    (bad, by)
+    (bad, by, all)
 }
 
 #[test]
 fn the_strata_by_chunks_are_the_loop() {
     let texts = files();
-    let (bad, by) = chunked_bad(&texts);
-    eprintln!("{} texts; stratum 2 by chunks of 1, 2, 16, 256 blocks on {by:?}", texts.len());
-    // Most of the cases are f-strings with interpolations, which B leaves to variant A: the text read serially.
-    assert!(by.iter().all(|&k| 4 * k > texts.len()), "too few texts read by chunks: {by:?}");
+    let (bad, by, all) = chunked_bad(&texts);
+    eprintln!("{} texts; stratum 2's maps read {by:?} of {all:?} chunks of 1, 2, 16, 256 blocks", texts.len());
     assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
+    // The cases are short, most of one chunk and many of f-strings B leaves to variant A: the bound at one block a chunk.
+    assert!(2 * by[0] > all[0], "too few chunks read by maps: {by:?} of {all:?}");
 }
 
 #[test]
 #[ignore = "the corpus: RERAIL_PYTHON_CORPUS"]
 fn corpus_the_strata_by_chunks_are_the_loop() {
     let texts = corpus();
-    let (bad, by) = chunked_bad(&texts);
-    eprintln!("{} texts; stratum 2 by chunks of 1, 2, 16, 256 blocks on {by:?}", texts.len());
+    let (bad, by, all) = chunked_bad(&texts);
+    eprintln!("{} texts; stratum 2's maps read {by:?} of {all:?} chunks of 1, 2, 16, 256 blocks", texts.len());
     assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
 }

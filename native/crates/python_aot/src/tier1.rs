@@ -4425,17 +4425,35 @@ pub mod strata {
     /// not: the blocks, and how many B read.
     pub fn regions_b(n: usize, b: &[B]) -> (Vec<R>, usize) {
         let m = M { n, b, r: &[], c: &[], f: &[] };
-        let nb = b.len();
-        let mut r = vec![R::default(); nb];
-        let mut e: Vec<Ends> = Vec::new();
-        let (mut k, mut q, mut live_from, mut safe, mut by_b) = (RB::default(), 0usize, 0usize, 0usize, 0usize);
-        while q < nb {
+        let mut r = vec![R::default(); b.len()];
+        let mut s = Serial::default();
+        let by_b = serial_to(&m, &mut Vec::new(), &mut r, &mut s, usize::MAX, 1);
+        (r, by_b)
+    }
+
+    /// The serial reading's state: B's carries, the block it reads next, the first byte B reads (past variant A's
+    /// walk), the last byte before which no region is open.
+    #[derive(Clone, Copy, Default)]
+    struct Serial {
+        k: RB,
+        q: usize,
+        live_from: usize,
+        safe: usize,
+    }
+
+    /// The serial reading from `s` (`e` the blocks' ends, made the first time variant A walks) until a block at or past
+    /// `until` that starts a chunk of `step` blocks where B reads whole, or the text's end; how many blocks B read.
+    fn serial_to(m: &M, e: &mut Vec<Ends>, r: &mut [R], s: &mut Serial, until: usize, step: usize) -> usize {
+        let (n, nb) = (m.n, m.b.len());
+        let Serial { mut k, mut q, mut live_from, mut safe } = *s;
+        let mut by_b = 0;
+        while q < nb && !(q >= until && q % step == 0 && live_from <= 64 * q) {
             if k == RB::default() {
                 safe = (64 * q).max(live_from);
             }
             let live = if live_from > 64 * q { !0u64 << (live_from - 64 * q) } else { !0 };
             let mut x = r[q];
-            if b_block(&m, q, live, &mut k, &mut x) && (q + 1 < nb || k == RB::default()) {
+            if b_block(m, q, live, &mut k, &mut x) && (q + 1 < nb || k == RB::default()) {
                 r[q] = x;
                 by_b += 1;
                 q += 1;
@@ -4443,16 +4461,18 @@ pub mod strata {
             }
             // Variant A from `safe`, past this block.
             if e.is_empty() {
-                e = (0..nb).map(|q| ends(&m, q)).collect();
+                *e = (0..nb).map(|q| ends(m, q)).collect();
             }
-            clear_from(&mut r, safe);
-            let to = walk(&e, &mut r, n, safe, 64 * q + 64);
+            clear_from(r, safe);
+            let to = walk(e, r, n, safe, 64 * q + 64);
             if to >= n {
+                q = nb;
                 break;
             }
             (k, q, live_from) = (RB::default(), to / 64, to);
         }
-        (r, by_b)
+        *s = Serial { k, q, live_from, safe };
+        by_b
     }
 
     /// The values of variant B's carries a chunk can be entered with, a lane each (item 100): the triples' machine's
@@ -4494,30 +4514,37 @@ pub mod strata {
         })
     }
 
-    /// Stratum 2 by chunks of `blocks` blocks: each chunk's map over the lanes (pass 1), each chunk's entry by
-    /// look-back over the maps from the first's zero lane (pass 3), each chunk's regions from its entry (pass 2); where
-    /// B's reading is wrong, the text's regions read serially (`regions_b`, its variant A where B's is wrong), as the
-    /// reference spike's `NotB`. Whether the chunks read it.
-    pub fn regions_chunked(n: usize, b: &[B], blocks: usize) -> (Vec<R>, bool) {
-        let nb = b.len();
-        let chunks: Vec<(usize, usize)> = (0..nb).step_by(blocks.max(1)).map(|f| (f, (f + blocks.max(1)).min(nb))).collect();
+    /// Stratum 2 by chunks of `blocks` blocks: each chunk's map over the lanes (pass 1); each chunk's entry by
+    /// look-back, the lane the chunk before leaves in (pass 3); each chunk's regions from its entry by its map's lane
+    /// (pass 2). A chunk whose map is wrong from its entry waits for the one before: it is read serially (`serial_to`,
+    /// variant A where B's reading is wrong), to the first chunk after it entered with B's carries known. How many
+    /// chunks the maps read.
+    pub fn regions_chunked(n: usize, b: &[B], blocks: usize) -> (Vec<R>, usize) {
+        let (nb, step) = (b.len(), blocks.max(1));
+        let m = M { n, b, r: &[], c: &[], f: &[] };
+        let chunks: Vec<(usize, usize)> = (0..nb).step_by(step).map(|f| (f, (f + step).min(nb))).collect();
         let sums: Vec<[u16; LANES]> = chunks.iter().map(|&(f, t)| summary(n, b, f, t)).collect();
-        let mut e = 0u16;
-        let mut entries = Vec::with_capacity(chunks.len());
-        for s in &sums {
-            entries.push(e);
-            e = s[usize::from(e)];
-            if e == WRONG {
-                return (regions_b(n, b).0, false);
-            }
-        }
         let mut r = vec![R::default(); nb];
-        for (&(f, t), &e) in chunks.iter().zip(&entries) {
-            let mut k = lane_rb(usize::from(e));
-            let read = regions_b_in(n, b, f, t, &mut k, &mut r[f..t]);
-            debug_assert!(read, "a lane the map read");
+        let (mut s, mut e, mut by_maps) = (Serial::default(), Vec::new(), 0usize);
+        for (&(f, t), sum) in chunks.iter().zip(&sums) {
+            if s.q > f {
+                continue;
+            }
+            if sum[rb_lane(&s.k)] == WRONG {
+                serial_to(&m, &mut e, &mut r, &mut s, t, step);
+                continue;
+            }
+            for q in f..t {
+                if s.k == RB::default() {
+                    s.safe = 64 * q;
+                }
+                let read = b_block(&m, q, !0, &mut s.k, &mut r[q]);
+                debug_assert!(read, "a lane the map read");
+            }
+            (s.q, s.live_from) = (t, 64 * t);
+            by_maps += 1;
         }
-        (r, true)
+        (r, by_maps)
     }
 
     /// Stratum 3 of a block: where each count is 0 after the byte.
@@ -5521,8 +5548,8 @@ pub mod strata {
         *w = Walk { past, lo, gap, pending };
     }
 
-    /// Tier 1's records of `src[..n]` (padded) by chunks of `blocks` blocks, and whether stratum 2's chunks read it.
-    pub fn lex_chunked(src: &[u8], n: usize, blocks: usize) -> (super::Lexed, bool) {
+    /// Tier 1's records of `src[..n]` (padded) by chunks of `blocks` blocks, and how many chunks stratum 2's maps read.
+    pub fn lex_chunked(src: &[u8], n: usize, blocks: usize) -> (super::Lexed, usize) {
         let nb = n.div_ceil(64);
         let chunks: Vec<(usize, usize)> = (0..nb).step_by(blocks.max(1)).map(|f| (f, (f + blocks.max(1)).min(nb))).collect();
         // Stratum 1: each chunk from its carries read from the bytes below it.
