@@ -237,7 +237,7 @@ fn tokens_differ(stmts: &[::bitlex::syntax::Stmt], keyworded: &[String], text: &
     let want: Vec<&::bitlex::eval::Token> = ev.tokens.iter().filter(|t| !t.mark).collect();
     TOKENS_SEEN.fetch_add(want.len(), std::sync::atomic::Ordering::Relaxed);
     for (j, w) in want.iter().enumerate() {
-        let Some(&(kind, s, e)) = got.get(j) else { return Some(format!("token {j} ({} at {}): none", w.kind, w.start)) };
+        let Some(&strata::Tok { kind, start: s, end: e, .. }) = got.get(j) else { return Some(format!("token {j} ({} at {}): none", w.kind, w.start)) };
         if (s, e) != (w.start, w.end) || (kind != w.kind && !keyworded.iter().any(|k| k == kind)) {
             let at = &text.as_bytes()[w.start.min(s)..w.end.max(e).min(n)];
             return Some(format!("token {j}: {kind} {s}..{e}, the evaluator's {} {}..{} ({:?})", w.kind, w.start, w.end, String::from_utf8_lossy(at)));
@@ -282,4 +282,75 @@ fn corpus_stratum_5_is_the_evaluators_tokens() {
     let bad = tokens_bad(&texts);
     eprintln!("{} tokens compared on {} of {} texts; {} differ", TOKENS_SEEN.load(std::sync::atomic::Ordering::Relaxed), TOKEN_TEXTS.load(std::sync::atomic::Ordering::Relaxed), texts.len(), bad.len());
     assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
+}
+
+/// Where the strata's records are not tier 1's token loop's (`rerail_python_aot::lex`): each record's bytes, kind
+/// and word, and each extra's, with no more marks than the loop's (the marks are the layout's, stratum 6). None where
+/// the loop refuses the text.
+fn records_differ(text: &str) -> Option<String> {
+    let (buf, n) = (padded(text.as_bytes()), text.len());
+    let want = rerail_python_aot::lex(&buf, n);
+    if want.refused {
+        return None;
+    }
+    RECORD_TEXTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let b = strata::classes(&buf, n);
+    let r = strata::regions(n, &b);
+    let (c, _) = strata::counts(n, &b, &r);
+    let f = strata::carried(n, &b, &r, &c);
+    let got = strata::records(&buf, &strata::tokens(n, &b, &r, &c, &f));
+    for (what, g, w) in [("record", &got.recs, &want.recs), ("extra", &got.extras, &want.extras)] {
+        for (j, x) in w.iter().enumerate() {
+            let at = |r: &rerail_python_aot::Rec| format!("{}..={} {:#x} ({:?})", r.start, r.last, r.code, String::from_utf8_lossy(&text.as_bytes()[r.start as usize..=(r.last as usize).min(n - 1)]));
+            let Some(y) = g.get(j) else { return Some(format!("{what} {j}: none, the loop's {}", at(x))) };
+            if (y.start, y.last, y.code & 0xffff) != (x.start, x.last, x.code & 0xffff) || y.code >> 16 & !(x.code >> 16) != 0 {
+                return Some(format!("{what} {j}: {}, the loop's {}", at(y), at(x)));
+            }
+        }
+        if g.len() != w.len() {
+            return Some(format!("{} {what}s, the loop's {}", g.len(), w.len()));
+        }
+    }
+    None
+}
+
+/// The texts whose records were compared.
+static RECORD_TEXTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[test]
+fn stratum_5_is_the_loops_records() {
+    let texts = files();
+    let bad: Vec<String> = texts.iter().enumerate().filter_map(|(i, t)| records_differ(t).map(|w| format!("text {i}: {w}"))).collect();
+    let read = RECORD_TEXTS.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!("records compared on {read} of {} texts; {} differ", texts.len(), bad.len());
+    assert!(2 * read > texts.len(), "the loop read too few texts: {read}");
+    assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
+}
+
+#[test]
+fn corpus_stratum_5_is_the_loops_records() {
+    let texts = corpus();
+    let bad: Vec<String> = texts.iter().enumerate().filter_map(|(i, t)| records_differ(t).map(|w| format!("text {i}: {w}"))).collect();
+    eprintln!("records compared on {} of {} texts; {} differ", RECORD_TEXTS.load(std::sync::atomic::Ordering::Relaxed), texts.len(), bad.len());
+    assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
+}
+
+#[test]
+#[ignore = "prints a text's tokens and records"]
+fn print_records() {
+    let text = "if x:\n    y = f'a{b!r:>4}}}c\\n' + 0x1F  # c\n'''t\n'''\nz = r\"q\" ... 1.5e3j\n";
+    let stmts = ::bitlex::syntax::parse(crate::GRAMMAR).expect("the grammar");
+    let ev = ::bitlex::eval::Ev::run(&stmts, text.as_bytes(), &std::collections::HashMap::new()).expect("read");
+    for t in &ev.tokens {
+        eprintln!("ev {:>3}..{:<3} {:<22} mark {} {:?}", t.start, t.end, t.kind, t.mark, &text[t.start..t.end.max(t.start)]);
+    }
+    let buf = padded(text.as_bytes());
+    let l = rerail_python_aot::lex(&buf, text.len());
+    for r in &l.recs {
+        eprintln!("rec {:>3}..{:<3} kind {:>3} word {:>3} marks {:#x} {:?}", r.start, r.last, r.code & 0xff, r.code >> 8 & 0xff, r.code >> 16, &text[r.start as usize..=r.last as usize]);
+    }
+    for r in &l.extras {
+        eprintln!("extra {:>3}..{:<3} code {:#x}", r.start, r.last, r.code);
+    }
+    eprintln!("refused {}; the evaluator's errors {:?}", l.refused, ev.errors);
 }

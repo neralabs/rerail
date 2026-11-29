@@ -17,8 +17,9 @@ use std::fmt::Write;
 use super::{Rect, class_code, ident};
 
 /// `out` (tier 1's text) and, for a grammar the strata are written for, the strata after it.
-pub(super) fn with_strata(out: String, stmts: &[Stmt]) -> String {
-    match strata(stmts) {
+pub(super) fn with_strata(out: String, x: &super::Input<'_>) -> String {
+    let words = out.contains("\nfn word_at(src: &[u8], s: usize, len: usize) -> u32 {");
+    match strata(x, words) {
         Some(text) => out + &text,
         None => out,
     }
@@ -111,7 +112,8 @@ fn exprs(stmts: &[Stmt]) -> Vec<&Expr> {
 }
 
 /// The strata's Rust for the grammar, or none where they are not written for it.
-fn strata(stmts: &[Stmt]) -> Option<String> {
+fn strata(x: &super::Input<'_>, words: bool) -> Option<String> {
+    let stmts = x.stmts;
     regions(stmts)?;
     let classes: Vec<(&str, [bool; 256])> = stmts
         .iter()
@@ -148,7 +150,7 @@ fn strata(stmts: &[Stmt]) -> Option<String> {
     if let Err(e) = stratum3(&mut out, &mut ms, stmts) {
         panic!("the strata's stratum 3: {e}");
     }
-    if let Err(e) = stratum5(&mut out, &mut ms, stmts) {
+    if let Err(e) = stratum5(&mut out, &mut ms, x, words) {
         panic!("the strata's token starts: {e}");
     }
     carried(&mut out, &ms);
@@ -1135,7 +1137,8 @@ fn carried(out: &mut String, ms: &Masks<'_>) {
 /// Stratum 5: each token statement's starts and its end (`last`, `through`), as masks of the strata below, and the walk
 /// that reads them, as the reference evaluator's (`bitlex::eval`'s `finish`): each start a token of the last statement
 /// whose start holds it, its end the first bit of its `last` at or after it, or the run of its `through`.
-fn stratum5(out: &mut String, ms: &mut Masks<'_>, stmts: &[Stmt]) -> Result<(), String> {
+fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, words: bool) -> Result<(), String> {
+    let stmts = x.stmts;
     let toks: Vec<_> = stmts
         .iter()
         .filter_map(|s| match s {
@@ -1161,9 +1164,77 @@ fn stratum5(out: &mut String, ms: &mut Masks<'_>, stmts: &[Stmt]) -> Result<(), 
     let nt = toks.len();
     let _ = writeln!(
         out,
-        "\n    /// The token statements, in the grammar's order.\n    pub const TOKENS: usize = {nt};\n\n    /// Each token statement's starts at block `q`.\n    #[inline(always)]\n    fn starts(m: &M, q: usize) -> [u64; TOKENS] {{\n        [{}]\n    }}\n\n    /// Each token of the text whose strata 1 to 4 are `b`, `r`, `c` and `f`: its kind (before a keyword names it), its\n    /// first byte and the byte past its last.\n    pub fn tokens(n: usize, b: &[B], r: &[R], c: &[C], f: &[u64]) -> Vec<(&'static str, usize, usize)> {{\n        let m = &M {{ n, b, r, c, f }};\n        let st: Vec<[u64; TOKENS]> = (0..b.len()).map(|q| starts(m, q)).collect();\n        let any = |q: usize| st.get(q).map_or(0, |s| s.iter().fold(0, |a, w| a | w));\n        let mut out = Vec::new();\n        for q in 0..b.len() {{\n            let mut bits = any(q);\n            while bits != 0 {{\n                let bit = bits.trailing_zeros() as usize;\n                bits &= bits - 1;\n                let i = 64 * q + bit;\n                let k = (0..TOKENS).rev().find(|&k| st[q][k] >> bit & 1 == 1).expect(\"a start\");\n                let (end, kind) = end_of(m, k, i, &any);\n                out.push((kind, i, end));\n            }}\n        }}\n        out\n    }}\n\n    /// The byte past token statement `k`'s token from byte `i`, and its kind.\n    fn end_of(m: &M, k: usize, i: usize, any: &dyn Fn(usize) -> u64) -> (usize, &'static str) {{\n        let n = m.n;\n        let _ = any;\n        match k {{\n{}\n            _ => unreachable!(),\n        }}\n    }}",
+        "\n    /// The token statements, in the grammar's order.\n    pub const TOKENS: usize = {nt};\n\n    /// Each token statement's starts at block `q`.\n    #[inline(always)]\n    fn starts(m: &M, q: usize) -> [u64; TOKENS] {{\n        [{}]\n    }}\n\n    /// Each token of the text whose strata 1 to 4 are `b`, `r`, `c` and `f`: its kind (before a keyword names it), its\n    /// first byte and the byte past its last.\n    pub fn tokens(n: usize, b: &[B], r: &[R], c: &[C], f: &[u64]) -> Vec<Tok> {{\n        let m = &M {{ n, b, r, c, f }};\n        let st: Vec<[u64; TOKENS]> = (0..b.len()).map(|q| starts(m, q)).collect();\n        let any = |q: usize| st.get(q).map_or(0, |s| s.iter().fold(0, |a, w| a | w));\n        let mut out = Vec::new();\n        for q in 0..b.len() {{\n            let mut bits = any(q);\n            while bits != 0 {{\n                let bit = bits.trailing_zeros() as usize;\n                bits &= bits - 1;\n                let i = 64 * q + bit;\n                let k = (0..TOKENS).rev().find(|&k| st[q][k] >> bit & 1 == 1).expect(\"a start\");\n                let (end, kind) = end_of(m, k, i, &any);\n                out.push(Tok {{ k, kind, start: i, end }});\n            }}\n        }}\n        out\n    }}\n\n    /// The byte past token statement `k`'s token from byte `i`, and its kind.\n    fn end_of(m: &M, k: usize, i: usize, any: &dyn Fn(usize) -> u64) -> (usize, &'static str) {{\n        let n = m.n;\n        let _ = any;\n        match k {{\n{}\n            _ => unreachable!(),\n        }}\n    }}",
         starts.join(",\n         "),
         ends.join("\n")
+    );
+    // The records: each token's kind (its row's, else its first byte's), its word (a row's that may be a word: not a
+    // region's nor a string's piece, nor an extra), an extra's bits, as tier 1's token loop writes them.
+    let extras: Vec<&String> = stmts.iter().filter_map(|s| if let Stmt::Tree { body, .. } = s { Some(body) } else { None }).flatten().filter_map(|t| if let Stmt::Extra(ks) = t { Some(ks) } else { None }).flatten().collect();
+    let (mut kind_of, mut extra, mut worded) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, (kind, _, _, _, _)) in toks.iter().enumerate() {
+        kind_of.push(x.row_kinds.get(i).copied().flatten().map_or("255".to_owned(), |k| k.to_string()));
+        let mut bits = 0u32;
+        if extras.contains(kind) {
+            if let Some((b, _)) = x.extra_bits.first() {
+                bits |= 1 << b;
+            }
+            for (b, k) in x.extra_bits.iter().skip(1) {
+                if k == *kind {
+                    bits |= 1 << b;
+                }
+            }
+        }
+        extra.push(format!("{bits:#x}"));
+        let Stmt::Token { rule, .. } = &stmts.iter().filter(|s| matches!(s, Stmt::Token { .. })).nth(i).expect("a token") else { unreachable!() };
+        let region = matches!(rule, Some(::bitlex::syntax::TokenRule::Read(_) | ::bitlex::syntax::TokenRule::ReadParts(..) | ::bitlex::syntax::TokenRule::Inside(..)));
+        worded.push((!region && !extras.contains(kind)).to_string());
+    }
+    let word = if words { "super::word_at(src, t.start, t.end - t.start)" } else { "0" };
+    let _ = writeln!(
+        out,
+        r#"
+    /// A token: its statement, its kind (before a keyword names it), its first byte and the byte past its last.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Tok {{
+        pub k: usize,
+        pub kind: &'static str,
+        pub start: usize,
+        pub end: usize,
+    }}
+
+    /// Each token statement's record kind (`u8::MAX`: its first byte's, `FIRST_KIND`).
+    const KIND_OF: [u8; TOKENS] = [{kind_of}];
+    /// Each byte's record kind, as a token's first byte.
+    const FIRST_KIND: [u8; 256] = [{first}];
+    /// Each token statement's extra bits (none: a grammar token).
+    const EXTRA: [u32; TOKENS] = [{extra}];
+    /// Whether a token statement's token may be a word.
+    const WORDED: [bool; TOKENS] = [{worded}];
+
+    /// Tier 1's records of the tokens `ts` of `src` (padded): each a grammar token's, an extra's apart.
+    pub fn records(src: &[u8], ts: &[Tok]) -> super::Lexed {{
+        let mut recs = Vec::with_capacity(ts.len());
+        let mut extras = Vec::new();
+        for t in ts {{
+            let kind = match KIND_OF[t.k] {{
+                u8::MAX => FIRST_KIND[usize::from(src[t.start])],
+                k => k,
+            }};
+            let word = if WORDED[t.k] {{ {word} }} else {{ 0 }};
+            let rec = super::Rec {{ start: t.start as u32, last: (t.end - 1) as u32, code: u32::from(kind) | word << 8 | EXTRA[t.k] << 16 }};
+            if EXTRA[t.k] != 0 {{
+                extras.push(rec);
+            }} else {{
+                recs.push(rec);
+            }}
+        }}
+        super::Lexed {{ recs, extras, refused: false }}
+    }}"#,
+        kind_of = kind_of.join(", "),
+        first = x.kinds.iter().map(u8::to_string).collect::<Vec<_>>().join(", "),
+        extra = extra.join(", "),
+        worded = worded.join(", ")
     );
     Ok(())
 }

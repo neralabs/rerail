@@ -134,3 +134,9 @@ tests' cases and the corpus.
    operators' pairs and threes, the strings' parts, the interpolations' and the comments' are the grammar's masks,
    not code of their own. `stratum_5_is_the_evaluators_tokens` compares every token's kind and bytes with
    `bitlex::eval`'s: 28657 tokens on the 1614 cases and 2093499 on the 1644 corpus files, none different.
+9. **Stratum 5's records** (items 102, 126): each token's record as tier 1's token loop writes it, from the compiler's
+   own tables (`Input`): its kind its row's (`row_kinds`), else its first byte's (`kinds`); its word by the loop's
+   one load and hash (`word_at`), for a token that may be a word (not a region's, a string's piece, nor an extra);
+   an extra's bits (`extra_bits`), the extras apart. `stratum_5_is_the_loops_records` compares each record's bytes,
+   kind and word with `rerail_python_aot::lex`'s: on the 1472 cases and the 1642 corpus files the loop reads, none
+   different. The marks are the layout's (stage 4).

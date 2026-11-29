@@ -4742,7 +4742,7 @@ pub mod strata {
 
     /// Each token of the text whose strata 1 to 4 are `b`, `r`, `c` and `f`: its kind (before a keyword names it), its
     /// first byte and the byte past its last.
-    pub fn tokens(n: usize, b: &[B], r: &[R], c: &[C], f: &[u64]) -> Vec<(&'static str, usize, usize)> {
+    pub fn tokens(n: usize, b: &[B], r: &[R], c: &[C], f: &[u64]) -> Vec<Tok> {
         let m = &M { n, b, r, c, f };
         let st: Vec<[u64; TOKENS]> = (0..b.len()).map(|q| starts(m, q)).collect();
         let any = |q: usize| st.get(q).map_or(0, |s| s.iter().fold(0, |a, w| a | w));
@@ -4755,7 +4755,7 @@ pub mod strata {
                 let i = 64 * q + bit;
                 let k = (0..TOKENS).rev().find(|&k| st[q][k] >> bit & 1 == 1).expect("a start");
                 let (end, kind) = end_of(m, k, i, &any);
-                out.push((kind, i, end));
+                out.push(Tok { k, kind, start: i, end });
             }
         }
         out
@@ -5268,6 +5268,44 @@ pub mod strata {
             }
             _ => unreachable!(),
         }
+    }
+
+    /// A token: its statement, its kind (before a keyword names it), its first byte and the byte past its last.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Tok {
+        pub k: usize,
+        pub kind: &'static str,
+        pub start: usize,
+        pub end: usize,
+    }
+
+    /// Each token statement's record kind (`u8::MAX`: its first byte's, `FIRST_KIND`).
+    const KIND_OF: [u8; TOKENS] = [255, 13, 15, 255, 12, 255, 14, 14, 14, 14, 14, 14, 14, 14, 255, 6, 6, 255, 5, 9, 11, 10, 8, 255, 6, 6, 255, 5, 9, 11, 10, 8, 255, 6, 6, 255, 5, 9, 11, 10, 8, 255, 6, 6, 255, 5, 9, 11, 10, 8, 255, 6, 6, 7, 5, 9, 11, 10, 8, 255, 6, 6, 7, 5, 9, 11, 10, 8, 255, 6, 6, 7, 5, 9, 11, 10, 8, 255, 6, 6, 7, 5, 9, 11, 10, 8, 3, 3, 3, 3, 255, 6, 6, 7, 9, 11, 10, 8, 4, 6, 6, 7, 9, 11, 10, 8, 255, 6, 6, 7, 9, 11, 10, 8, 4, 6, 6, 7, 9, 11, 10, 8, 2, 1, 255];
+    /// Each byte's record kind, as a token's first byte.
+    const FIRST_KIND: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 16, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 4, 7, 6, 8, 9, 10, 11, 1, 2, 3, 14, 12, 15, 13];
+    /// Each token statement's extra bits (none: a grammar token).
+    const EXTRA: [u32; TOKENS] = [0x0, 0x0, 0x0, 0x0, 0x0, 0x80, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0];
+    /// Whether a token statement's token may be a word.
+    const WORDED: [bool; TOKENS] = [true, true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, true];
+
+    /// Tier 1's records of the tokens `ts` of `src` (padded): each a grammar token's, an extra's apart.
+    pub fn records(src: &[u8], ts: &[Tok]) -> super::Lexed {
+        let mut recs = Vec::with_capacity(ts.len());
+        let mut extras = Vec::new();
+        for t in ts {
+            let kind = match KIND_OF[t.k] {
+                u8::MAX => FIRST_KIND[usize::from(src[t.start])],
+                k => k,
+            };
+            let word = if WORDED[t.k] { super::word_at(src, t.start, t.end - t.start) } else { 0 };
+            let rec = super::Rec { start: t.start as u32, last: (t.end - 1) as u32, code: u32::from(kind) | word << 8 | EXTRA[t.k] << 16 };
+            if EXTRA[t.k] != 0 {
+                extras.push(rec);
+            } else {
+                recs.push(rec);
+            }
+        }
+        super::Lexed { recs, extras, refused: false }
     }
 
     /// `fill(s, e)` at a block from the carry `c` into it (left as the one out of it): each bit of `s`, and each bit after
