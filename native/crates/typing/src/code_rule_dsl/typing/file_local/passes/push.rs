@@ -217,7 +217,7 @@ struct Pushed<'v> {
     round: Round<'v>,
     made: Vec<String>,
     local: BTreeSet<String>,
-    candidate: Arc<Version>,
+    candidate: super::Candidate,
 }
 
 /// A node's text or value read, `x = @rr_node_text(v)` or a test of it, `"k" = @rr_node_text_any(v)` (either side,
@@ -285,7 +285,9 @@ fn placeless(split: &FileLocal) -> BTreeSet<String> {
 /// A round of `PushLocalJoins`: the relations made, and the split of the program as it is left; `None` where it makes
 /// nothing. `split`'s placeless relations (`placeless`) are the reader's, as a cross-file relation is.
 /// `rounds`: the rounds it took, each a split of the whole program.
-fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unrestricted: bool, leave: &[String], rounds: &mut usize) -> Result<Option<Pushed<'v>>, String> {
+/// `after`: the last push's candidate, its first round's program written as an edit of it (`candidate_after`).
+#[allow(clippy::too_many_arguments)]
+fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unrestricted: bool, leave: &[String], rounds: &mut usize, after: Option<super::Candidate>) -> Result<Option<Pushed<'v>>, String> {
     let local = &split.local;
     let rules: Vec<RuleRef<'v>> = v.rules().collect();
     let heads: HashSet<&str> = rules.iter().map(|r| v.rel_name(r.head().rel())).collect();
@@ -305,6 +307,8 @@ fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unr
     }
     let mut level: BTreeMap<usize, u8> = BTreeMap::new();
     *rounds = 0;
+    // Each round's program is an edit of the last round's: two rounds differ by the rules held back a level.
+    let mut last = after;
     loop {
         // A round: every rule pushed at its level, the program split again, and the rules whose push the split did not
         // take held back a level. Its rules held back name it, so a profile counts the rounds.
@@ -618,22 +622,33 @@ fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unr
         program.extend(helpers);
         let round = Round { decls, undeclared: Vec::new(), rules: program, no_inline: Vec::new(), strategy: Vec::new(), nullary: Vec::new() };
         let split_span = crate::code_rule_dsl::logic::profile::span(|| "the round's program, split again".into());
-        let (candidate, split) = super::candidate(v, &round)?;
+        let cand = match &last {
+            Some(prev) => super::candidate_after(v, prev, &round)?,
+            None => super::candidate(v, &round)?,
+        };
         drop(split_span);
+        let split = cand.split.clone();
         let now = split.local.clone();
         // Each rule once, however many of its helpers failed: a level a round.
         let failed = made.refused(&now);
         if failed.is_empty() {
-            return Ok(Some(Pushed { round, made: made.names(), local: now, candidate }));
+            return Ok(Some(Pushed { round, made: made.names(), local: now, candidate: cand }));
         }
+        last = Some(cand);
         crate::code_rule_dsl::logic::profile::decision("a pushed join the split did not take: its rules held back a level", || {
             let gone: Vec<String> = made.reads().iter().filter(|(_, n)| !now.contains(n)).take(3).map(|(i, n)| format!("{n} of {}", v.show_rule(rules[*i]))).collect();
             // The split's cause for the first helper it did not take.
             let why = made.reads().iter().find(|(_, n)| !now.contains(n)).and_then(|(_, n)| split.causes.get(n)).map_or("", String::as_str);
             format!("{} rules ({}): {}; the first's cause: {why}", failed.len(), level.len(), gone.join("; "))
         });
+        // A level less leaves out of the helpers the negations of the relations of the split the chunks join
+        // (`goes_with` at level 0): a rule with none is pushed at level 1 as at level 0, so a refused one is held
+        // back two levels at once. Pushed again the same, its helper was refused again: `points_to`'s 121 rules
+        // (`owner`'s, "reads no location") took a round of the push each, two pushes, a split of the program each.
         for i in failed {
-            *level.entry(i).or_default() += 1;
+            let same_at_one = rules[i].body().all(|l| !matches!(l.view(), L::Atom(a) if a.neg() && !a.gated() && !f.lattice(v.rel_name(a.rel())) && !base(v.rel_name(a.rel())) && joinable(v.rel_name(a.rel()))));
+            let at = level.entry(i).or_default();
+            *at = if *at == 0 && same_at_one { 2 } else { *at + 1 };
         }
     }
 }
@@ -657,9 +672,9 @@ impl ProgramPass for PushLocalJoins {
         let f = Fields::over(v, &d);
         let split = cx.get::<FileLocal>()?;
         let inputs: BTreeSet<&str> = f.inputs().collect();
-        let first = push_with(v, f, &split, false, &self.leave, &mut self.rounds)?;
+        let first = push_with(v, f, &split, false, &self.leave, &mut self.rounds, None)?;
         let reads_base = match &first {
-            Some(p) => cross_reads_base(&p.candidate, &inputs, &p.local),
+            Some(p) => cross_reads_base(&p.candidate.v, &inputs, &p.local),
             None => cross_reads_base(v, &inputs, &split.local),
         };
         if !reads_base.is_empty() {
@@ -673,7 +688,12 @@ impl ProgramPass for PushLocalJoins {
         // A part pushes in the run's mode (decision 0345 stage 2): every part's reads together decide it.
         use crate::code_rule_dsl::logic::plan::fields::{PART_WHOLE, PUSH_BASE, PUSH_DECIDED};
         let mode = if f.qualified(PART_WHOLE, PUSH_DECIDED) { f.qualified(PART_WHOLE, PUSH_BASE) } else { reads_base };
-        let pushed = if mode { push_with(v, f, &split, true, &self.leave, &mut self.rounds)? } else { first };
+        // The second push's first round is written as an edit of the first push's program.
+        let pushed = match first {
+            Some(p) if mode => push_with(v, f, &split, true, &self.leave, &mut self.rounds, Some(p.candidate))?,
+            None if mode => push_with(v, f, &split, true, &self.leave, &mut self.rounds, None)?,
+            first => first,
+        };
         if let Some(p) = pushed {
             self.made = p.made;
             write(w.derive()?, v, &p.round)?;

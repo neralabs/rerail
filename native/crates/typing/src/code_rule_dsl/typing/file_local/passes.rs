@@ -7,8 +7,8 @@ use crate::code_rule_dsl::logic::program_image::Builder;
 use crate::code_rule_dsl::logic::program_image::build::T;
 use crate::code_rule_dsl::logic::program_image::manager::{Cx, ProgramPass, ProgramW};
 use crate::code_rule_dsl::logic::plan::body;
-use crate::code_rule_dsl::logic::program_image::{Cell, Lit as L, LitRef, RuleRef, Slot, TermRef, Version};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use crate::code_rule_dsl::logic::program_image::{Cell, Lit as L, LitRef, RuleId, RuleRef, Slot, TermRef, Version};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod factorize;
 mod push;
@@ -670,30 +670,145 @@ pub(super) struct Round<'v> {
     pub(super) nullary: Vec<String>,
 }
 
+impl Round<'_> {
+    /// It declares no relation away and qualifies none: its program is its rules and declarations alone.
+    fn plain(&self) -> bool {
+        self.undeclared.is_empty() && self.no_inline.is_empty() && self.strategy.is_empty() && self.nullary.is_empty()
+    }
+}
+
 pub(super) fn write(b: &mut Builder<'_>, input: &Version, round: &Round<'_>) -> Result<(), String> {
-    write_onto(b, input, round, false, true)
+    write_onto(b, input, round, false, true).map(drop)
 }
 
 /// `write`, into a derivation of `input` that is itself a derivation (`first` false): its rules' sources are its
 /// own rules' sources, as `product_demand::Program::derive` records them.
 pub(super) fn write_derived(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, first: bool) -> Result<(), String> {
-    write_onto(b, input, round, false, first)
+    write_onto(b, input, round, false, first).map(drop)
 }
 
 /// A round's program as an overlay of `input` holding only what the round changes (the rules it rewrites or drops
 /// removed, the ones it makes added), and its split, carried from `input`'s across that edit: a round costs its
 /// change, where a derivation of the whole program split it whole.
-pub(super) fn candidate(input: &std::sync::Arc<Version>, round: &Round<'_>) -> Result<(std::sync::Arc<Version>, std::sync::Arc<FileLocal>), String> {
+pub(super) fn candidate(input: &std::sync::Arc<Version>, round: &Round<'_>) -> Result<Candidate, String> {
     let mut b = Builder::on(input);
-    write_onto(&mut b, input, round, true, true)?;
-    let candidate = b.finish_overlay()?;
-    let split = crate::code_rule_dsl::logic::program_image::manager::carried::<FileLocal>(input, &candidate)?;
-    Ok((candidate, split))
+    let ids = write_onto(&mut b, input, round, true, true)?;
+    let v = b.finish_overlay()?;
+    let split = crate::code_rule_dsl::logic::program_image::manager::carried::<FileLocal>(input, &v)?;
+    let mut rules: HashMap<String, Vec<RuleId>> = HashMap::new();
+    for (m, id) in round.rules.iter().zip(ids) {
+        rules.entry(made_key(input, m)).or_default().push(id);
+    }
+    Ok(Candidate { v, split, rules, decls: round.decls.iter().cloned().collect(), plain: round.plain() })
+}
+
+/// A round's candidate program (`candidate`), with what the next round's is written against (`candidate_after`).
+pub(super) struct Candidate {
+    pub(super) v: std::sync::Arc<Version>,
+    pub(super) split: std::sync::Arc<FileLocal>,
+    /// Its round's rules by content (`made_key`), each with its id in `v`.
+    rules: HashMap<String, Vec<RuleId>>,
+    decls: BTreeMap<String, Vec<(String, String)>>,
+    /// Its round declares no relation away and qualifies none (`Round::plain`).
+    plain: bool,
+}
+
+/// A round's program as an edit of the last round's candidate (`prev`, of the same `input`): its rules of the same
+/// content kept there, the others removed, and its new ones added, and its split carried from `prev`'s. Two rounds of
+/// a push differ by the rules held back a level, where each differs from `input` by the whole push: carried from
+/// `input`, every round of `points_to`'s push changed 132 of its 669 relations, and its split was made whole.
+pub(super) fn candidate_after(input: &std::sync::Arc<Version>, prev: &Candidate, round: &Round<'_>) -> Result<Candidate, String> {
+    if !prev.plain || !round.plain() {
+        return candidate(input, round);
+    }
+    let mut left = prev.rules.clone();
+    let mut rules: HashMap<String, Vec<RuleId>> = HashMap::new();
+    let mut new: Vec<(String, &Made<'_>)> = Vec::new();
+    for m in &round.rules {
+        let key = made_key(input, m);
+        match left.get_mut(&key).and_then(|ids| ids.pop()) {
+            Some(id) => rules.entry(key).or_default().push(id),
+            None => new.push((key, m)),
+        }
+    }
+    let mut b = Builder::on(&prev.v);
+    for id in left.into_values().flatten() {
+        b.remove(id);
+    }
+    let decls: BTreeMap<String, Vec<(String, String)>> = round.decls.iter().cloned().collect();
+    for rel in prev.decls.keys().filter(|rel| !decls.contains_key(*rel)) {
+        b.fields().undeclare(rel);
+    }
+    for (rel, cols) in decls.iter().filter(|(rel, cols)| prev.decls.get(*rel) != Some(*cols)) {
+        let cols: Vec<(&str, &str)> = cols.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+        b.fields().declare(rel, &cols);
+    }
+    for (key, m) in new {
+        let id = if m.kept { b.keep_into(input, m.src) } else { write_made(&mut b, input, m, true)? };
+        rules.entry(key).or_default().push(id);
+    }
+    let v = b.finish_overlay()?;
+    assert!(!cfg!(debug_assertions) || v.rules().count() == round.rules.len(), "a round's program written as an edit of the last's holds {} rules, the round {}", v.rules().count(), round.rules.len());
+    let split = crate::code_rule_dsl::logic::program_image::manager::carried::<FileLocal>(&prev.v, &v)?;
+    if std::env::var_os("RERAIL_SPLIT_CHECK").is_some() {
+        let fresh = candidate(input, round)?;
+        let shown = |v: &Version| {
+            let mut r: Vec<String> = v.rules().map(|r| v.show_rule(r)).collect();
+            r.sort();
+            r
+        };
+        assert_eq!(shown(&v), shown(&fresh.v), "a round's program written as an edit of the last's differs from it written from its input");
+        assert_eq!(split.local, fresh.split.local, "a round's split carried from the last's differs from one carried from its input");
+    }
+    Ok(Candidate { v, split, rules, decls, plain: true })
+}
+
+/// A rule of a round by its content: two rounds' rules of one key are the same rule of `input`'s terms.
+fn made_key(input: &Version, m: &Made<'_>) -> String {
+    use std::fmt::Write;
+    let mut s = format!("{}{}", if m.kept { 'k' } else { 'm' }, m.src.id().0);
+    if m.kept {
+        return s;
+    }
+    let terms = |s: &mut String, args: &[NOwned<'_>]| {
+        for a in args {
+            let _ = write!(s, "{:?},", t_from(input, m.src, a));
+        }
+    };
+    match &m.head {
+        None => s.push_str("|="),
+        Some((rel, args)) => {
+            let _ = write!(s, "|{rel}(");
+            terms(&mut s, args);
+        }
+    }
+    for it in &m.body {
+        match it {
+            BodyItem::Orig(l) => {
+                let _ = write!(s, ";o{}", l.node());
+            }
+            BodyItem::New(rel, args) => {
+                let _ = write!(s, ";n{rel}(");
+                terms(&mut s, args);
+            }
+            BodyItem::Not(rel, args) => {
+                let _ = write!(s, ";!{rel}(");
+                terms(&mut s, args);
+            }
+            BodyItem::Count { var, rel, width } => {
+                let _ = write!(s, ";#{var},{rel},{width}");
+            }
+            BodyItem::Cmp(l, op, r) => {
+                let _ = write!(s, ";c{:?}{op:?}{:?}", t_from(input, m.src, l), t_from(input, m.src, r));
+            }
+        }
+    }
+    s
 }
 
 /// `write`, into a derivation of `input` (`onto` false: every rule written, in order), or onto an edit of it (`onto`:
 /// the rules kept are there already, and the others are removed).
-fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: bool, first: bool) -> Result<(), String> {
+fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: bool, first: bool) -> Result<Vec<RuleId>, String> {
     if onto {
         let kept: HashSet<u32> = round.rules.iter().filter(|m| m.kept).map(|m| m.src.id().0).collect();
         let gone: Vec<_> = input.rules().map(|r| r.id()).filter(|id| !kept.contains(&id.0)).collect();
@@ -708,46 +823,19 @@ fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: boo
     for rel in &round.undeclared {
         b.fields().undeclare(rel);
     }
+    let mut ids = Vec::with_capacity(round.rules.len());
     for m in &round.rules {
         if m.kept {
-            if !onto && first {
-                b.keep(input, m.src);
+            ids.push(if !onto && first {
+                b.keep(input, m.src)
             } else if !onto {
-                b.copy_as_is(input, m.src);
-            }
+                b.copy_as_is(input, m.src)
+            } else {
+                m.src.id()
+            });
             continue;
         }
-        let source = if first { Some(m.src.id()) } else { m.src.source() };
-        let mut rb = b.rule();
-        if let Some(id) = source {
-            rb = rb.source(id);
-        }
-        rb = match &m.head {
-            None => rb.head_from(input, m.src, m.src.head()),
-            Some((rel, args)) => {
-                let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
-                rb.head(rel.as_str(), &args)
-            }
-        };
-        for it in &m.body {
-            rb = match it {
-                BodyItem::Orig(l) => rb.lit(input, m.src, *l),
-                BodyItem::New(rel, args) => {
-                    let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
-                    rb.atom(rel.as_str(), &args)
-                }
-                BodyItem::Not(rel, args) => {
-                    let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
-                    rb.not(rel.as_str(), &args)
-                }
-                BodyItem::Count { var, rel, width } => {
-                    let wild = vec![T::Wild; *width];
-                    rb.agg(T::Var(var.as_str()), &crate::code_rule_dsl::logic::front::ast::AggOp::Count, None, rel.as_str(), &wild)
-                }
-                BodyItem::Cmp(l, op, r) => rb.cmp(t_from(input, m.src, l), *op, t_from(input, m.src, r)),
-            };
-        }
-        rb.finish()?;
+        ids.push(write_made(b, input, m, first)?);
     }
     if !round.nullary.is_empty() {
         b.fields().add_nullary(&round.nullary);
@@ -760,7 +848,42 @@ fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: boo
         let words: Vec<(&str, &str)> = round.strategy.iter().map(|k| (k.as_str(), super::STRATEGY)).collect();
         b.fields().add_qualifiers(&words);
     }
-    Ok(())
+    Ok(ids)
+}
+
+/// A rule a round makes (`Made`, not kept), written into `b`: its id there.
+fn write_made(b: &mut Builder<'_>, input: &Version, m: &Made<'_>, first: bool) -> Result<RuleId, String> {
+    let source = if first { Some(m.src.id()) } else { m.src.source() };
+    let mut rb = b.rule();
+    if let Some(id) = source {
+        rb = rb.source(id);
+    }
+    rb = match &m.head {
+        None => rb.head_from(input, m.src, m.src.head()),
+        Some((rel, args)) => {
+            let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
+            rb.head(rel.as_str(), &args)
+        }
+    };
+    for it in &m.body {
+        rb = match it {
+            BodyItem::Orig(l) => rb.lit(input, m.src, *l),
+            BodyItem::New(rel, args) => {
+                let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
+                rb.atom(rel.as_str(), &args)
+            }
+            BodyItem::Not(rel, args) => {
+                let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
+                rb.not(rel.as_str(), &args)
+            }
+            BodyItem::Count { var, rel, width } => {
+                let wild = vec![T::Wild; *width];
+                rb.agg(T::Var(var.as_str()), &crate::code_rule_dsl::logic::front::ast::AggOp::Count, None, rel.as_str(), &wild)
+            }
+            BodyItem::Cmp(l, op, r) => rb.cmp(t_from(input, m.src, l), *op, t_from(input, m.src, r)),
+        };
+    }
+    rb.finish()
 }
 
 /// A variable of `rule` by its name (the passes read variables by name, so their sets and searches run in a fixed

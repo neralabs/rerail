@@ -557,13 +557,17 @@ struct Program<'v> {
     rels: Rels<'v>,
     /// `holds_root`'s answers, by relation, column and root.
     holds: std::cell::RefCell<std::collections::HashMap<(u32, usize, u32), bool>>,
+    /// Each relation's `native_inputs`, found once: the split asks them in its fixpoints, and a lookup by name each
+    /// time was a sixth of a split's samples (`points_to`'s preparation, 2026-11-29).
+    natives: Vec<Vec<(u32, Vec<Option<usize>>, bool)>>,
 }
 
 impl<'v> Program<'v> {
     fn of(v: &'v Version, f: Fields<'v>) -> Program<'v> {
         let rules: Vec<RuleRef<'v>> = v.rules().filter(|r| !dead(v, *r)).collect();
         let rels = Rels::of(v, f, &rules, &BTreeSet::new());
-        Program { v, f, rules, rels, holds: Default::default() }
+        let natives = Self::natives_of(v, f, &rels);
+        Program { v, f, rules, rels, holds: Default::default(), natives }
     }
 
     /// `v` as the program its stage leaves (decision 0709): the relations of `staged` derived by no rule here, read as
@@ -571,7 +575,8 @@ impl<'v> Program<'v> {
     fn without(v: &'v Version, f: Fields<'v>, staged: &BTreeSet<String>) -> Program<'v> {
         let rules: Vec<RuleRef<'v>> = v.rules().filter(|r| !staged.contains(v.rel_name(r.head().rel())) && !dead(v, *r)).collect();
         let rels = Rels::of(v, f, &rules, staged);
-        Program { v, f, rules, rels, holds: Default::default() }
+        let natives = Self::natives_of(v, f, &rels);
+        Program { v, f, rules, rels, holds: Default::default(), natives }
     }
 
     /// The derived relations a stage may take (decision 0709 §1): each whose rows name no document (no placing column,
@@ -1809,7 +1814,7 @@ impl<'v> Program<'v> {
             if !local_now[h as usize] {
                 return None;
             }
-            self.native_inputs(h).into_iter().find(|(x, ..)| *x == r).map(|(_, cols, every)| (cols, every))
+            self.native_inputs(h).iter().find(|(x, ..)| *x == r).map(|(_, cols, every)| (cols.clone(), *every))
         };
         // The file-local readers a view of values is found in: with none it is the cross part's alone, as any relation
         // only cross-file rules read is (its cross-file readers, skipped below, prove nothing).
@@ -2039,19 +2044,32 @@ impl<'v> Program<'v> {
     /// column of `h` each of its columns takes (`None` for one left open), and whether every row there is read.
     /// `match_all`'s rows are a function of its input's text (column 0). A rank's (`rank_form`) at its group and query
     /// columns read the query's row there, its bound open, and every row of the counted relation in the group.
-    fn native_inputs(&self, h: u32) -> Vec<(u32, Vec<Option<usize>>, bool)> {
-        let width = |x: RelId| self.f.columns(self.v.rel_name(x)).map_or(0, |c| c.len());
-        match self.f.native(self.name(h)).map(|nat| &nat.spec) {
-            Some(ArchivedNativeSpec::MatchAll { input, .. }) if self.rels.functional[h as usize] => vec![(input.0, vec![Some(0)], false)],
-            Some(ArchivedNativeSpec::Rank { query, counted, group, .. }) => {
-                let (query, counted, group): (RelId, RelId, usize) = (*query, *counted, *group as usize);
-                let (wq, wc) = (width(query), width(counted));
-                let q = (0..wq).map(|c| (c + 1 < wq).then_some(c)).collect();
-                let k = (0..wc).map(|c| (c < group).then_some(c)).collect();
-                vec![(query.0, q, false), (counted.0, k, true)]
+    fn native_inputs(&self, h: u32) -> &[(u32, Vec<Option<usize>>, bool)] {
+        self.natives.get(h as usize).map_or(&[], Vec::as_slice)
+    }
+
+    /// `native_inputs` of every relation, by its id.
+    fn natives_of(v: &Version, f: Fields<'_>, rels: &Rels<'_>) -> Vec<Vec<(u32, Vec<Option<usize>>, bool)>> {
+        let width = |x: RelId| f.columns(v.rel_name(x)).map_or(0, |c| c.len());
+        let mut out: Vec<Vec<(u32, Vec<Option<usize>>, bool)>> = vec![Vec::new(); rels.n];
+        for nat in f.natives() {
+            let h = nat.rel.0 as usize;
+            if h >= rels.n {
+                continue;
             }
-            _ => Vec::new(),
+            out[h] = match &nat.spec {
+                ArchivedNativeSpec::MatchAll { input, .. } if rels.functional[h] => vec![(input.0, vec![Some(0)], false)],
+                ArchivedNativeSpec::Rank { query, counted, group, .. } => {
+                    let (query, counted, group): (RelId, RelId, usize) = (*query, *counted, *group as usize);
+                    let (wq, wc) = (width(query), width(counted));
+                    let q = (0..wq).map(|c| (c + 1 < wq).then_some(c)).collect();
+                    let k = (0..wc).map(|c| (c < group).then_some(c)).collect();
+                    vec![(query.0, q, false), (counted.0, k, true)]
+                }
+                _ => Vec::new(),
+            };
         }
+        out
     }
 
     /// How deep `through` asks views through views before it gives up: a proof of a view read through others is a few
@@ -2065,9 +2083,9 @@ impl<'v> Program<'v> {
     /// question (`ThroughCx`). A native is asked of its inputs.
     fn through(&self, s: u32, head: &[Vec<Bound>], cx: &ThroughCx<'_>) -> Option<bool> {
         // A native whose rows at a tuple are its inputs' rows there (`native_inputs`) is asked of each input there.
-        let inputs = if cx.local_now[s as usize] { self.native_inputs(s) } else { Vec::new() };
+        let inputs = if cx.local_now[s as usize] { self.native_inputs(s) } else { &[] };
         if !inputs.is_empty() {
-            for (x, cols, _) in inputs {
+            for &(x, ref cols, _) in inputs {
                 let at: Vec<Vec<Bound>> = cols.iter().map(|c| c.and_then(|c| head.get(c).cloned()).unwrap_or_default()).collect();
                 if !self.through(x, &at, cx)? {
                     return Some(false);
@@ -3381,7 +3399,7 @@ impl<'v> Rels<'v> {
         for r in v.rules().filter(|r| dead(v, *r) && !staged.contains(v.rel_name(r.head().rel()))) {
             derived[r.head().rel().0 as usize] = true;
         }
-        let p = Program { v, f, rules: Vec::new(), rels: Rels::empty(), holds: Default::default() };
+        let p = Program { v, f, rules: Vec::new(), rels: Rels::empty(), holds: Default::default(), natives: Vec::new() };
         let name = |r: usize| v.rel_name(RelId(r as u32));
         // A part's relation another part derives is derived (`fields::GIVEN`), by no rule here.
         for (r, d) in derived.iter_mut().enumerate() {

@@ -781,13 +781,20 @@ impl ProgramPass for FactorizeExports {
         let keys = relation_keys(v, f, None);
         let (_, constants) = split.found();
         let (rules, reads, rules_of, mut chosen) = choose(v, f, Scope::Exports(&split.local), &keys, &constants, &split.locations);
-        // Made, checked by the split, and made again without the relations whose parts it does not find file-local.
+        // Made, checked by the split, and made again without the relations whose parts it does not find file-local:
+        // each round's program an edit of the last's (`candidate_after`).
+        let mut last: Option<super::Candidate> = None;
         loop {
             if chosen.is_empty() {
                 return Ok(());
             }
             let Made2 { round, lines, made, .. } = round(v, f, &rules, &reads, &rules_of, &chosen, false, false);
-            let (_, now) = super::candidate(v, &round)?;
+            let cand = match &last {
+                Some(prev) => super::candidate_after(v, prev, &round)?,
+                None => super::candidate(v, &round)?,
+            };
+            let now = cand.split.clone();
+            last = Some(cand);
             let failed: Vec<String> = made.iter().filter(|(_, parts)| parts.iter().any(|p| !now.local.contains(p))).map(|(r, _)| r.clone()).collect();
             if failed.is_empty() {
                 self.lines = lines;

@@ -1197,6 +1197,55 @@ defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
     assert!(pass.rounds <= 2 * 2, "{} rounds for {} readers", pass.rounds, kinds.len());
 }
 
+/// A push's round after the first is written as an edit of the last round's program, which differs from it by the
+/// rules held back, and its split is carried across that edit: each round written as an edit of the input program
+/// changed every relation the push rewrites, and `points_to`'s 669 relations were split whole on every round. A rule
+/// pushed at level 1 as at level 0 (no negation a level less leaves out) is held back two levels at once: pushed
+/// again the same, `points_to`'s 121 refused rules took a round each.
+#[test]
+fn a_push_round_is_an_edit_of_the_last_and_its_split_is_carried() {
+    let mut text = String::from(r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl text(n: node, s: symbol)
+.decl option(k: symbol, v: symbol)
+.input node, text, option
+.decl defined(s: symbol)
+defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
+.decl finding(n: node, v: symbol)
+.output finding
+// Pushed and taken: a chunk joins a node's kind and text, and the cross part reads the join.
+finding(n, v) :- node(_, n, "call", _, _), text(n, v), v != "x", !defined(v).
+"#);
+    for k in ["call", "name", "attribute", "subscript"] {
+        text.push_str(&format!("finding(n, v) :- node(_, n, \"{k}\", _, _), option(\"target\", v), v != \"none\", !defined(v).\n"));
+    }
+    // The rest of a program the rounds leave as it is: the rounds' edits are a few of its relations.
+    text.push_str(".decl c0(n: node, s: symbol)\nc0(n, s) :- node(_, n, \"identifier\", _, _), text(n, s).\n");
+    for i in 1..40 {
+        text.push_str(&format!(".decl c{i}(n: node, s: symbol)\nc{i}(n, s) :- c{}(n, s), s != \"{i}\".\n", i - 1));
+    }
+    text.push_str(".output c39\n");
+    let v = read(&text);
+    let _own = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::run::Shared::new());
+    crate::code_rule_dsl::logic::profile::set(true);
+    let mut pass = PushLocalJoins::default();
+    let mut p = Pipeline::new("test", v);
+    p.program(&mut pass);
+    let pushed = p.finish().unwrap().0;
+    let decided = crate::code_rule_dsl::logic::profile::decisions();
+    crate::code_rule_dsl::logic::profile::set(false);
+    let count = |topic: &str, has: &str| decided.iter().filter(|((t, d), _)| t == topic && d.contains(has)).map(|(_, n)| *n).sum::<u64>();
+    let shown: Vec<_> = decided.iter().filter(|((t, _), _)| t.contains("split") || t.contains("carried") || t.contains("held back")).collect();
+    assert!(!pass.made.is_empty() && pass.made.iter().all(|m| split_of(&pushed).local.contains(m)), "{:?}", pass.made);
+    assert_eq!(pass.rounds, 2, "the option rules held back two levels in one round: {shown:?}");
+    // Held back once a push, never a level at a time.
+    assert_eq!(count("a pushed join the split did not take: its rules held back a level", "4 rules (0)"), 2, "{shown:?}");
+    assert_eq!(count("a pushed join the split did not take: its rules held back a level", ""), 2, "{shown:?}");
+    // The second round's program is an edit of the first's: the option rules restored and their helper gone, a few
+    // of the program's relations, split again alone.
+    assert!(count("the file-local split carried across an edit", "waves") >= 2, "{shown:?}");
+}
+
 /// A cross-file rule's file-local part is made per chunk: the rule reads one exported join, not its base relations.
 #[test]
 fn a_cross_file_rules_local_join_is_pushed_into_the_chunks() {
