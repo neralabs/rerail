@@ -5316,6 +5316,8 @@ fn run_observed_within(
         pending_docs: Vec<(i64, String, Option<memo::Content>, u64, usize, Option<[u8; 32]>)>,
         hits: Vec<(String, memo::Entry, Option<memo::Content>, Option<Arc<str>>)>,
         pending_nodes: usize,
+        /// Whether the documents pending are partial hits (decision 0225 §2), or misses; `None` while none is.
+        pending_partial: Option<bool>,
         out: std::collections::VecDeque<Out>,
         posted: usize,
         handed: std::collections::VecDeque<Result<Option<Chunk>>>,
@@ -5372,6 +5374,9 @@ fn run_observed_within(
         /// A built document as the documents it is (decision 0512): a file read for its programs is its text and its
         /// tree, split as it is taken, so its chunk, the chunk's projection and the corpus batch hold the same two.
         split: &'a (dyn Fn(syntax::Document) -> Vec<syntax::Document> + Sync),
+        /// Whether a document built is a partial hit (its entry held until its chunk takes it): a chunk holds partial
+        /// hits alone or misses alone, as only a chunk of partial hits alone derives no more than their cone.
+        partial: &'a (dyn Fn(i64) -> bool + Sync),
         doing: &'a crate::code_rule_dsl::logic::profile::Activity,
         /// Signals progress to the outer sequencer, which begins and files the chunks in order.
         bell: rerail_accel::exec::Bell,
@@ -5648,6 +5653,14 @@ fn run_observed_within(
                     c.hits.push((path.clone(), entry, source_id, module.clone()));
                 }
                 Ok(Some((source_id, Err((doc, digest))))) => {
+                    // A partial hit after misses, or a miss after partial hits, starts a chunk of its own: one chunk
+                    // of the two derived every relation for every file in it (a moved definition's 25 unchanged
+                    // files, partial hits, ran their whole file-local part beside the 2 changed).
+                    let partial = (self.partial)(*d);
+                    if c.pending_partial.is_some_and(|p| p != partial) && !c.pending.is_empty() {
+                        self.cut_chunk(c, jobs);
+                    }
+                    c.pending_partial = Some(partial);
                     c.read(source_id);
                     if let Some(content) = source_id {
                         self.run_docs.lock().expect("the run's documents").insert(path.clone(), (content, *d));
@@ -5687,6 +5700,7 @@ fn run_observed_within(
             'a: 's,
         {
             c.sent = true;
+            c.pending_partial = None;
             // A chunk whose rules ask for guests keeps its documents: the guests are made from them (decision 0055). So
             // does a chunk whose documents the corpus batch reads (decision 0458).
             let kept_docs = if self.keep_docs { c.pending.clone() } else { Vec::new() };
@@ -5765,6 +5779,7 @@ fn run_observed_within(
             pending_docs: Vec::new(),
             hits: Vec::new(),
             pending_nodes: 0,
+            pending_partial: None,
             out: Default::default(),
             posted: 0,
             handed: Default::default(),
@@ -5789,6 +5804,7 @@ fn run_observed_within(
         resolve: &resolver,
         build: &build,
         project: &project,
+        partial: &|d| partials.lock().contains_key(&d),
         run_docs,
         schedule: &schedule,
         keep_docs,

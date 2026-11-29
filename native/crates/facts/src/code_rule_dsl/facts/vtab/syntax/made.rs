@@ -3068,6 +3068,11 @@ impl Source for TextTest {
     fn made_on_lookup(&self) -> bool {
         self.whole.get().is_none() && self.batch.lazy()
     }
+    /// Its test's matcher (`Source::text_matcher`): a bound string is tested by it where it lies, no string of the
+    /// batch scanned.
+    fn text_matcher(&self) -> Option<Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
+        Some(Arc::clone(&self.tested.tests.tests[self.k].1))
+    }
     fn failure(&self) -> Option<String> {
         self.batch.docs.failure()
     }

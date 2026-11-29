@@ -1752,6 +1752,8 @@ fn str_answered_on_request_holds_the_eager_rows() {
 /// negated, a node a row holds and one bound before, a kind constant and a kind another atom bound.
 #[test]
 fn a_kind_test_of_a_node_the_atom_bound_is_read_in_its_row_program() {
+    // The scalar joins' row programs are what this measures: the CPU binding's default is the join program.
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     let dir = corpus("view-tests", &[TREE]);
     let program = r#"
 .decl pair(n: node, p: node)
@@ -1788,6 +1790,8 @@ same_bound(n, m) :- pair(n, p), pair(m, p), n < m, kind(n, k), kind(m, j), j = k
 /// are those of the same rules over a derived copy of the views, which are no lookups (each probed as a step).
 #[test]
 fn a_lookup_after_a_fused_atom_is_read_with_its_chunks_rows() {
+    // The scalar joins' row programs are what this measures: the CPU binding's default is the join program.
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     let dir = corpus("view-looks", &[TREE]);
     let program = r#"
 .decl pair(n: node, p: node)
@@ -1958,6 +1962,8 @@ targets(p, l) :- assigned(a), field(a, "left", n), docof(n, d), doc(d, p, _), no
 /// `kind` unbound, so `kind` is the view, not rows made on demand for the tested nodes.
 #[test]
 fn kind_tests_by_a_bound_node_read_the_kinds_bits_built_ahead() {
+    // The scalar joins' row programs are what this measures: the CPU binding's default is the join program.
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     use crate::code_rule_dsl::logic::native::component::value_bit_tests;
     let sources: Vec<(String, String)> = (0..80).map(|i| (format!("g{i:02}.py"), (0..(i % 4 + 1)).map(|k| format!("a{k} = b{k} + c{k}\n")).collect())).collect();
     let files: Vec<(&str, &str)> = sources.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
@@ -1991,6 +1997,8 @@ kinds(k) :- kind(_, k).
 /// identifiers by name, those named `hit`, and the pairs of lines that name one identifier.
 #[test]
 fn node_texts_read_as_term_atoms_give_the_texts_rows() {
+    // The scalar joins' row programs are what this measures: the CPU binding's default is the join program.
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     use crate::code_rule_dsl::logic::native::component::node_text_term_atoms;
     let names = ["alpha", "hit", "beta", "hit", "gamma_long_enough_to_pass_the_inline_bound_of_text", "alpha"];
     let source: String = names.iter().map(|n| format!("{n}\n")).collect();
@@ -2113,6 +2121,8 @@ counted(l, k) :- owner(n, f), seen(n, f), pair(f, g), node_line_number(g, l), no
 /// each binding's chunk run alone.
 #[test]
 fn a_fused_probes_batch_runs_its_bindings_rows_as_one_chunk() {
+    // The scalar joins' row programs are what this measures: the CPU binding's default is the join program.
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     use crate::code_rule_dsl::logic::native::component::{keyed_batches_forced, span_batches_forced, spanned_rows};
     let body: String = (0..200).map(|i| format!("def f{i}(a, b):\n    return a{} + b\n", (i * 7) % 200)).collect();
     let body_on = format!("{body}# on\n");
@@ -2148,6 +2158,8 @@ far(n, g) :- owner(n, f), pair(f, g), n < g, !seen(n, g).
 #[test]
 fn within_pairs_in_batches_give_each_pairs_rows() {
     use crate::code_rule_dsl::logic::native::component::{keyed_batched_rows, keyed_batches_forced};
+    // The scalar joins' keyed batches are what this measures: the CPU binding's default is the join program.
+    let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     let body: String = (0..100).map(|i| format!("def f{i}(a):\n    return a + b{i}\n")).collect();
     let body_on = format!("{body}# on\n");
     let (dir_off, dir_on) = (corpus("within-pairs-off", &[("a.py", body.as_str())]), corpus("within-pairs-on", &[("a.py", body_on.as_str())]));

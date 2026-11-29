@@ -635,6 +635,29 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 stages.push(PStage { first: i, span: 1, kind: Kind::Pass, desc: mj::Stage::default(), npassed: 0 });
                 i += 1;
             }
+            Step::Atom { src: Src::In(rel, _), neg, keys, binds, tests }
+                if binds.is_empty()
+                    && tests.is_empty()
+                    && matches!(keys.as_slice(), [(0, Key::Slot(x))] if origin.get(*x).cloned().flatten().is_some())
+                    && j.bound(rel).view.as_ref().and_then(|v| v.src.text_matcher()).is_some() =>
+            {
+                // A text test's relation (`strtest_k(s)`, decision 0037) keyed by a symbol an input relation's column
+                // bound: the symbol tested by the test's automaton where its bytes lie, its verdict kept in the
+                // store's rolling cache, as a `Step::Test` is (decision 0478 step 2d). Its rows are never read: they
+                // are every string of the batch that passes, and making them tests every string and makes every
+                // document of the batch.
+                let [(_, Key::Slot(x))] = keys.as_slice() else { unreachable!("keyed by one slot") };
+                let m = j.bound(rel).view.as_ref().and_then(|v| v.src.text_matcher()).expect("a text test's matcher");
+                let table = crate::code_rule_dsl::text::table::table(m.plans()).map_err(|e| format!("the text test {rel:?} has no device form: {e}"))?;
+                let test = crate::code_rule_dsl::text::table::test_id(m.plans()).ok_or("the automata block's index is full")?;
+                let mut d = mj::Stage { mode: mj::ROWTEXT, ..mj::Stage::default() };
+                d.agg = [mj::ROW_VERDICT | u32::from(!*neg) << 8, 0];
+                d.nkeys = 1;
+                d.key_kind[0] = 1;
+                d.key_slot[0] = *x as u32;
+                stages.push(PStage { first: i, span: 1, kind: Kind::Verdict { table, test }, desc: d, npassed: 0 });
+                i += 1;
+            }
             Step::Atom { src, neg, keys, binds: atom_binds, tests } => {
                 let own = match src {
                     Src::In(rel, _) => {

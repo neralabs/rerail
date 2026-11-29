@@ -732,10 +732,22 @@ pub fn place(shape: &Shape) -> Placement {
 }
 
 /// Whether a run bound to the CPU runs the device's join program on the host (`rerail_accel::gpu::shared::on_host`):
-/// `rerail_ukl_rust`'s `join_program`, on `rerail_simd`. `RERAIL_CPU_JOINS=scalar`, a measurement aid: the scalar joins,
-/// as before.
+/// `rerail_ukl_rust`'s `join_program`, on `rerail_simd`. `RERAIL_CPU_JOINS=scalar` (or a caller's
+/// `set_host_joins(false)`), a measurement aid: the scalar joins, as before.
 pub fn host_joins() -> bool {
-    !rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_CPU_JOINS").is_ok_and(|v| v == "scalar"))
+    match rerail_prof::code_rule_dsl::logic::profile::bound::<HostJoins>().0 {
+        Some(on) => on,
+        None => !rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_CPU_JOINS").is_ok_and(|v| v == "scalar")),
+    }
+}
+
+/// A caller's choice of `host_joins` (a test's), over the environment's.
+#[derive(Clone, Copy, Default)]
+struct HostJoins(Option<bool>);
+
+/// The CPU binding's joins on the join program (`on`) or the scalar joins, until the guard drops.
+pub fn set_host_joins(on: bool) -> rerail_prof::code_rule_dsl::logic::profile::Bound {
+    rerail_prof::code_rule_dsl::logic::profile::bind(HostJoins(Some(on)))
 }
 
 /// A measurement aid only: `RERAIL_DEVICE_JOINS=off` keeps every stratum's joins on the CPU under a device binding,

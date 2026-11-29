@@ -3597,9 +3597,13 @@ struct LineReads {
     number: bool,
     document: bool,
     text: bool,
+    end_line: bool,
+    col: bool,
     numbers: Vector<[i64; 2]>,
     documents: Vector<[i64; 2]>,
     texts: Vector<[i64; 2]>,
+    end_lines: Vector<[i64; 2]>,
+    cols: Vector<[i64; 2]>,
 }
 
 /// A text's matches of one pattern: each match's groups as (match, group, start, end), offsets in the text.
@@ -3660,6 +3664,8 @@ impl Extra {
                 number: read("line_number"),
                 document: read("line_document"),
                 text: read("line_text"),
+                end_line: read("line_end_line_number"),
+                col: read("line_start_column"),
                 ..LineReads::default()
             },
             match_reads: MatchReads {
@@ -3736,6 +3742,13 @@ impl Extra {
         }
         if r.text && text_too {
             r.texts.push([sp, string(body) as i64]);
+        }
+        // Its end is the line holding its last byte (the whole source's last line), and it starts at column 0.
+        if r.end_line {
+            r.end_lines.push([sp, last as i64]);
+        }
+        if r.col {
+            r.cols.push([sp, 0]);
         }
     }
 
@@ -4173,7 +4186,13 @@ impl Extra {
             out.push(("rx_span", relation(&["p", "c", "j", "g", "m"], &mut self.rx_spans.iter().map(|&[p, c, j, g, m]| rerail_facts_base::row![atom(p), c, j, atom(g), m])).with_atoms(&[true, false, false, true, false])));
         }
         let l = &self.line_reads;
-        for (on, name, rows) in [(l.number, "line_number", &l.numbers), (l.document, "line_document", &l.documents), (l.text, "line_text", &l.texts)] {
+        for (on, name, rows) in [
+            (l.number, "line_number", &l.numbers),
+            (l.document, "line_document", &l.documents),
+            (l.text, "line_text", &l.texts),
+            (l.end_line, "line_end_line_number", &l.end_lines),
+            (l.col, "line_start_column", &l.cols),
+        ] {
             if on && l.own {
                 let columns = crate::code_rule_dsl::facts::core::input_columns(name).expect("a typed read's columns");
                 let made = relation(columns, &mut rows.iter().map(|&[x, v]| if name == "line_text" { rerail_facts_base::row![x, atom(v)] } else { rerail_facts_base::row![x, v] }));

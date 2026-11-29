@@ -1356,6 +1356,9 @@ impl Source for Renamed {
     fn made_on_lookup(&self) -> bool {
         self.0.made_on_lookup()
     }
+    fn text_matcher(&self) -> Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
+        self.0.text_matcher()
+    }
     fn complete_rows(&self) -> bool {
         self.0.complete_rows()
     }
@@ -2747,6 +2750,9 @@ impl Source for Traced {
     }
     fn made_on_lookup(&self) -> bool {
         self.inner.made_on_lookup()
+    }
+    fn text_matcher(&self) -> Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
+        self.inner.text_matcher()
     }
     fn complete_rows(&self) -> bool {
         self.inner.complete_rows()

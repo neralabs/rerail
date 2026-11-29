@@ -632,6 +632,12 @@ pub trait Source: Send + Sync {
     fn made_on_lookup(&self) -> bool {
         false
     }
+    /// A text test's relation (decision 0037: `strtest_k(s)`, the strings that pass): its matcher, which a reader
+    /// whose string is bound tests it with (the device's verdict stage), never reading the relation's rows, whose
+    /// scan tests every string of the batch and makes its every document. `None` for every other source.
+    fn text_matcher(&self) -> Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
+        None
+    }
     /// For a reader that takes the whole relation where a join would look it up (the device's keyed read, which
     /// sorts the rows it is given, decision 0277): whether its rows can be made at once, at the cost of a solve the
     /// source runs, rather than one lookup each. A source that answers so makes them (and its lookups then read

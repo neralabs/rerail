@@ -1044,6 +1044,9 @@ impl Source for Layered {
     fn made_on_lookup(&self) -> bool {
         self.base.made_on_lookup()
     }
+    fn text_matcher(&self) -> Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
+        self.base.text_matcher()
+    }
     fn build_value_index(&self, column: usize) -> Option<usize> {
         self.base.build_value_index(column)
     }
