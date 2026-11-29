@@ -706,10 +706,16 @@ pub fn form_names(d: &[Desc]) -> Result<Vec<&'static str>, String> {
 pub fn fits(d: &[Desc], out: &[usize]) -> Result<Vec<&'static str>, String> {
     let names: Vec<&'static str> = specs(d, out, false)?.iter().map(Spec::name).collect();
     if !built(&names) {
-        return Err(format!("no class of the parts {names:?}"));
+        return Err(format!("{UNBUILT}{}", names.join(",")));
     }
     Ok(names)
 }
+
+/// The profile's count of runs with no class (`RERAIL_PROF`), each by its reason: `fits`'s error after it.
+pub const UNFIT: &str = "device.class unfit: ";
+/// `fits`'s error for parts that fit but have no class built, the parts' names after it, by commas: what `join-lab
+/// gen-classes --unfit` reads.
+pub const UNBUILT: &str = "no class of the parts ";
 
 /// The parts of a run's stages `d`, its texts read through the atoms' directory `atoms`, its rows the slots `out`
 /// (`specs`), each probe's relation's columns read.
@@ -849,7 +855,7 @@ pub fn run_into(parts: &[Part], out: &[usize], made: Out) -> Result<Made, String
     let emit = EmitSetup { slots: out.to_vec(), out: &made };
     let counts: [core::cell::Cell<u64>; STEPS_MOST] = Default::default();
     if !crate::classes::run(parts, &counts, &emit) {
-        return Err(format!("no class of the parts {:?}", names(parts)));
+        return Err(format!("{UNBUILT}{}", names(parts).join(",")));
     }
     drop(emit);
     let texts = parts.iter().find_map(|p| match p {

@@ -27,7 +27,7 @@ use rerail_join_lab::{Engine, Wave};
 use std::path::Path;
 
 fn usage() -> ! {
-    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine program,scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine program,scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab class <capture> [--upto K] [--repeat N] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] -o classes.rs\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
+    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine program,scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine program,scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab class <capture> [--upto K] [--repeat N] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] [--keep classes.rs] [--unfit prof.log [--unfit-min N]] -o classes.rs\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
     std::process::exit(2);
 }
 
@@ -206,7 +206,28 @@ fn main() {
             let mut entries: Vec<&rerail_join_lab::catalogue::Entry> = cat.values().collect();
             entries.sort_by_key(|e| e.at);
             let top = flag(&args, "--top").and_then(|k| k.parse().ok()).unwrap_or(100usize);
-            let also: Vec<Vec<String>> = args.windows(2).filter(|w| w[0] == "--also").map(|w| w[1].split(',').map(str::to_owned).collect()).collect();
+            let mut also: Vec<Vec<String>> = args.windows(2).filter(|w| w[0] == "--also").map(|w| w[1].split(',').map(str::to_owned).collect()).collect();
+            // And each chain a generated file builds (`--keep classes.rs`), first: a file made again drops none.
+            if let Some(keep) = flag(&args, "--keep") {
+                let text = std::fs::read_to_string(keep).unwrap_or_else(|e| panic!("{keep}: {e}"));
+                for chain in rerail_join_lab::generate::built(&text) {
+                    if !also.contains(&chain) {
+                        also.push(chain);
+                    }
+                }
+            }
+            // And each chain a run of the engine found no class of (`--unfit LOG`, a `RERAIL_PROF` run's report), the
+            // most run first, those run at least `--unfit-min N` times (1 by default).
+            if let Some(log) = flag(&args, "--unfit") {
+                let min = flag(&args, "--unfit-min").and_then(|k| k.parse().ok()).unwrap_or(1usize);
+                let text = std::fs::read_to_string(log).unwrap_or_else(|e| panic!("{log}: {e}"));
+                for (chain, runs) in rerail_join_lab::generate::unbuilt(&text) {
+                    if runs >= min && !also.contains(&chain) {
+                        println!("unfit: {} ({runs} runs)", chain.join(","));
+                        also.push(chain);
+                    }
+                }
+            }
             // Its arguments as the file records them: the catalogue by its name alone (no machine's path).
             let shown: Vec<String> = args[1..].iter().enumerate().map(|(i, a)| if i == 0 { std::path::Path::new(a).file_name().map_or(a.clone(), |f| f.to_string_lossy().into_owned()) } else { a.clone() }).filter(|a| a != "-o").collect();
             let shown: Vec<String> = shown.into_iter().filter(|a| !a.ends_with("classes.rs")).collect();

@@ -2694,6 +2694,9 @@ impl<'p> Run<'p> {
             }
         }
         if let Err(why) = rerail_join_classes::class::fits(&self.descs(), &self.uniq_cols) {
+            // Each reason a run has no class, counted (`RERAIL_PROF`): a chain with none built is what `join-lab
+            // gen-classes --unfit` builds the classes of.
+            crate::code_rule_dsl::prof::count_named_args(format_args!("{}{why}", rerail_join_classes::class::UNFIT), 1);
             rep.class_unfit.get_or_insert(why);
             return Ok(false);
         }
