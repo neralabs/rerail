@@ -912,6 +912,14 @@ pub trait UnitSources: Send + Sync {
     fn source(&self, unit: usize, name: &str) -> Option<Arc<dyn Source>>;
     /// Whether `name` is a table of the units' documents (read unit by unit), not one every unit reads whole.
     fn per_unit(&self, name: &str) -> bool;
+    /// The binding's own number, none other's in the process: what a unit read is cached under, with the unit's.
+    fn id(&self) -> u64;
+}
+
+/// A new `UnitSources::id`.
+pub fn next_units_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Binds the units `db`'s per-file program runs over (`UnitSources`), or none.

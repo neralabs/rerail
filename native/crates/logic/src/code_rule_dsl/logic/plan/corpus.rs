@@ -640,9 +640,13 @@ fn external_inputs(prog: &mut Edit<'_>, shape: &shape::Shape, root: &Path) -> Re
 struct UnitSet {
     units: Vec<Vec<(String, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>)>>,
     names: BTreeSet<String>,
+    id: u64,
 }
 
 impl crate::code_rule_dsl::facts::vtab::UnitSources for UnitSet {
+    fn id(&self) -> u64 {
+        self.id
+    }
     fn count(&self) -> usize {
         self.units.len()
     }
@@ -5845,9 +5849,9 @@ fn run_observed_within(
             let units = match batch {
                 Some(batch) if values.is_none() && cone.is_none() && units_wanted() => {
                     let _u = crate::code_rule_dsl::logic::profile::span(|| "the chunk's units".into());
-                    let units = syntax::unit_sources(store, &batch, sets, &chunk_matchers, &vocabulary, binding, &projection).map_err(|e| Error::Plan(e.to_string()))?;
+                    let units = syntax::unit_sources(store, &batch, sets, &chunk_matchers, &vocabulary, binding, &projection).map_err(|e| Error::Plan(format!("the chunk's units (decision 0724 §9): {e}")))?;
                     let names: BTreeSet<String> = units.iter().flatten().map(|(n, _)| n.clone()).collect();
-                    Some(Arc::new(UnitSet { units, names }) as Arc<dyn crate::code_rule_dsl::facts::vtab::UnitSources>)
+                    Some(Arc::new(UnitSet { units, names, id: crate::code_rule_dsl::facts::vtab::next_units_id() }) as Arc<dyn crate::code_rule_dsl::facts::vtab::UnitSources>)
                 }
                 _ => None,
             };
