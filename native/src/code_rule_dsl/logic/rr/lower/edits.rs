@@ -2,10 +2,11 @@
 //! 0720 §3). A rule `E(params) :- body => edits` of a relation declared `.edit E(…)` says how an edit `E(args)` is
 //! made: a fix's rule ending in `E(args)` becomes one rule for each rule of E, the edit's arguments in place of E's
 //! head, E's body added to the fix rule's and E's edits in place of `E(args)`, each expanded again (to `DEPTH`
-//! relations deep). E's own variables are renamed apart (`rr_e<k>_<name>`): in its terms, its texts' placeholders and
-//! the named groups of its `match` regexes. A text argument (`add_top(d, `import $m`)`) stands for its parameter in
-//! E's edits; a rule of E that reads it in its body, writes a pattern or an `ast` capture, or whose head does not take
-//! the arguments, gives no rule. The fix's rules then hold only built-in edits, which lowering runs (`fixes`).
+//! relations deep). E's own variables are renamed apart (`rr_e<k>_<name>`, k counting the rules written into the one
+//! rule expanded, so its names do not depend on the rules expanded before it): in its terms, its texts' placeholders
+//! and the named groups of its `match` regexes. A text argument (`add_top(d, `import $m`)`) stands for its parameter
+//! in E's edits; a rule of E that reads it in its body, writes a pattern or an `ast` capture, or whose head does not
+//! take the arguments, gives no rule. The fix's rules then hold only built-in edits, which lowering runs (`fixes`).
 
 use super::fixes::{Kind, Part, template_parts};
 use super::groups;
@@ -55,6 +56,7 @@ pub fn expand(statements: Vec<Statement>, rules: &EditRules) -> Vec<Statement> {
     for (item, line) in statements {
         match item {
             Item::Clause { heads, body, edits } if edits.iter().any(|edit| expander.expands(edit)) => {
+                expander.fresh = 0;
                 for (more, edits) in expander.ways(&edits, 0) {
                     out.push((Item::Clause { heads: heads.clone(), body: [body.clone(), more].concat(), edits }, line));
                 }
@@ -65,7 +67,7 @@ pub fn expand(statements: Vec<Statement>, rules: &EditRules) -> Vec<Statement> {
     out
 }
 
-/// Expands edits by `rules`, numbering each rule it writes in (`fresh`).
+/// Expands edits by `rules`, numbering each rule it writes in within the rule being expanded (`fresh`).
 struct Expander<'r> {
     rules: &'r EditRules,
     fresh: usize,

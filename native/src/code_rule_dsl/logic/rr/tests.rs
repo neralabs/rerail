@@ -4589,8 +4589,9 @@ fn a_text_argument_stands_for_its_parameter_and_a_constant_head_is_an_equality()
     let ways = edits_expanded(text);
     assert_eq!(ways.len(), 1, "{ways:?}");
     let (body, edits) = &ways[0];
-    // `ensure`'s own rule is expanded first, its `add_top` renamed 1; in the fix's, `ensure` is renamed 2 and `add_top` 3.
-    let args = vec![syntax::Term::Var("rr_e3_i".to_owned()), syntax::Term::Tick("import $m".to_owned())];
+    // Names count within the rule expanded: in the fix's, `ensure` is renamed 1 and `add_top` 2, whatever `ensure`'s
+    // own rule, expanded before it, was renamed.
+    let args = vec![syntax::Term::Var("rr_e2_i".to_owned()), syntax::Term::Tick("import $m".to_owned())];
     assert_eq!(edits, &[syntax::Term::Call { name: "insert_after".to_owned(), functor: false, args }]);
     assert!(matches!(&body[1], syntax::Lit::Atom { rel, neg: true, .. } if rel == "has"), "{body:?}");
 }
