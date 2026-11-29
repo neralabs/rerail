@@ -22,7 +22,8 @@
 //           each block its group writes each lane's new records out together, a lane's run at a time.
 //
 // The grammar's (the printer's): `ukl_lex_carry` (a span's map), `ukl_lex_from` (pass 2 of a span from an entry
-// lane), declared here, and `UKL_LEX_LANES`, `UKL_LEX_TYPES` defined before it is included.
+// lane), declared here, and `UKL_LEX_LANES`, `UKL_LEX_TYPES`, `UKL_LEX_CARRIES` (its carries' type) defined before it
+// is included.
 //
 // The pool (u32s, coherent): its header (`UKL_LEX_H` words: the host's layout, and what the phases say, which tier
 // 2's kernels read), the maps' tree (a word a node, at `UKL_LEX_OM`), the spans' words (`UKL_LEX_SPAN` a span, at
@@ -31,6 +32,7 @@
 
 #pragma once
 #include <ukl/simd.h>
+#include <ukl/warp.h>
 
 #include <ukl/lex_pool.h>
 

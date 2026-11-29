@@ -274,9 +274,15 @@ static inline uint32_t ukl_prefix_exclusive_sum_bitmask(uint32_t bits, uint16_t 
     uint16_t __laneid [[thread_index_in_simdgroup]], \
     uint16_t __lanesz [[threads_per_simdgroup]]
 
+// A kernel's occupancy hint (`UKL_BOUNDS(group, resident)`, what a source sets `UKL_KERNEL_ATTR` to before its
+// kernels): Metal's one lever, the most threads a group, the resident threads up to 1024, so its registers fit them.
+#undef UKL_BOUNDS
+#undef UKL_KERNEL_ATTR
+#define UKL_BOUNDS(group, resident) [[max_total_threads_per_threadgroup(((resident) < 1024 ? (resident) : 1024))]]
+#define UKL_KERNEL_ATTR
 #define DEFINE_KERNEL2(Library, Name, ...) \
     inline void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) ); \
-    kernel void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__), __UKL_METAL_LAUNCH_ARGS ) \
+    UKL_KERNEL_ATTR kernel void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__), __UKL_METAL_LAUNCH_ARGS ) \
     { \
             __UKL_FOREACH_QUAD_NOSEP(GEN_SHARED_DECL2, __VA_ARGS__) \
             Name ## _inner ( __UKL_FOREACH_QUAD(PASS_INNER_ARG2, __VA_ARGS__)); \

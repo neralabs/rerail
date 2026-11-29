@@ -1476,6 +1476,13 @@ UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32
     return {p}stage1_from_g(src, n, from, to, sg, {p}lane_carries(lane), at, starts, types, write, lines, shape, &end);
 }}
 
+// The kernels' occupancy where `UKL_T1_RESIDENT` is set (the threads resident on a core, their registers fitting them:
+// `UKL_BOUNDS`); none by default.
+#ifdef UKL_T1_RESIDENT
+#undef UKL_KERNEL_ATTR
+#define UKL_KERNEL_ATTR UKL_BOUNDS(UKL_LEX_GROUP, UKL_T1_RESIDENT)
+#endif
+
 typedef struct {p}LArgs {{
     uint32_t n;
     uint32_t phase;
