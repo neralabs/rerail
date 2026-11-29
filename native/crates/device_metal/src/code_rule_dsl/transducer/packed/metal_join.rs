@@ -1217,6 +1217,9 @@ struct Building {
     view: Option<crate::code_rule_dsl::facts::vtab::ViewInPlace>,
     /// The program its builder's last job launched in (`Ran::ctl`), once launched: whether it built the index whole.
     whole: Option<Built>,
+    /// Read past the batch's work (`Batch::read_after`: a class run once the batch is done): built twice, it is kept
+    /// built beside the other, as one another batch took is, not given back under its reader.
+    read_after: bool,
 }
 
 /// A program a builder ran in, read once its work completes: whether it built its indexes whole. A program stops
@@ -1800,6 +1803,8 @@ impl Arena {
 /// What a batch did: its command buffers, dispatches, the GPU's time on them, and the host's CPU encoding them.
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::code_rule_dsl) struct Done {
+    /// Indexes read past its work (`Batch::read_after`) that its work did not build: given back, or never built.
+    pub(in crate::code_rule_dsl) read_lost: u32,
     pub(in crate::code_rule_dsl) submissions: u32,
     pub(in crate::code_rule_dsl) dispatches: u32,
     pub(in crate::code_rule_dsl) gpu_seconds: f64,
@@ -2303,6 +2308,7 @@ impl Batch {
             let mut held = b.home.ix.lock().unwrap_or_else(|e| e.into_inner());
             let lent = b.forget(&mut held);
             if (stopped && b.gated) || b.live {
+                self.done.read_lost += u32::from(b.read_after);
                 continue;
             }
             let (r, room) = (unsafe { &*b.rel }, &b.room);
@@ -2312,12 +2318,14 @@ impl Batch {
             // passed, decision 0603 step 5). Never built whole: its room the block's again.
             if !b.ran() || !b.whole.as_ref().is_some_and(Built::whole) {
                 crate::code_rule_dsl::prof::count_named("device.index its program stopped before, given back".into(), 4 * room.rows_n as usize);
+                self.done.read_lost += u32::from(b.read_after);
                 // SAFETY: the batch's work has completed; nothing built or read the index.
                 unsafe { r.give_back_index(&b.home.block, room) };
                 continue;
             }
             if b.misread() {
                 crate::code_rule_dsl::prof::count_named("device.index whose view's reads found no room in the cache, not marked built".into(), 4 * room.rows_n as usize);
+                self.done.read_lost += u32::from(b.read_after);
                 // SAFETY: the batch's work has completed; a taker read none of it (`InFlight::whole`).
                 unsafe { r.give_back_index(&b.home.block, room) };
                 continue;
@@ -2331,7 +2339,7 @@ impl Batch {
             // that batch's work, committed after this one's, may still read it. Given back, its
             // room was the block's free space again while that read ran (a fourth relation or index written there): it
             // is kept, built, beside the other (a probe finds the first).
-            if other && lent {
+            if other && (lent || b.read_after) {
                 crate::code_rule_dsl::prof::count_named("device.index built twice, lent, kept".into(), 4 * room.rows_n as usize);
                 // SAFETY: the batch's work, which built it, has completed; `home` keeps the relation.
                 unsafe { r.index_built(room) };
@@ -2341,6 +2349,7 @@ impl Batch {
                 if other {
                     crate::code_rule_dsl::prof::count_named("device.index built twice, given back".into(),4 * room.rows_n as usize);
                 }
+                self.done.read_lost += u32::from(b.read_after);
                 // SAFETY: the batch's work has completed; its stages, which read it, are done.
                 unsafe { r.give_back_index(&b.home.block, room) };
                 continue;
@@ -2602,7 +2611,7 @@ impl Batch {
         // is done (`finish`), as the batch's work may already write it.
         let held = self.building.len();
         let before = Building::descriptor(std::ptr::from_ref(r));
-        self.building.push(Building { home: home.clone(), rel: std::ptr::from_ref(r), _holds: rel.holder(), room, before, encoded: false, queued: false, held: false, gated: self.gated, behind: self.ends.clone(), live: rel.live, view: rel.view.clone(), buffer: None, whole: None });
+        self.building.push(Building { home: home.clone(), rel: std::ptr::from_ref(r), _holds: rel.holder(), room, before, encoded: false, queued: false, held: false, gated: self.gated, behind: self.ends.clone(), live: rel.live, view: rel.view.clone(), buffer: None, whole: None, read_after: false });
         let buffer = bound(&home)?;
         self.building[held].buffer = Some(buffer.buffer.clone());
         self.queue_index(rel, cols, &room, &buffer)?;
@@ -2793,6 +2802,15 @@ impl Batch {
         r.push(job.desc.totals);
         job.order(&r, &[o, job.desc.totals, job.desc.counters]);
         self.queue(job)
+    }
+
+    /// Index `ix` of `rel`, which this batch builds, read once its work is done (a class run after it,
+    /// `run_classes`): kept built where another batch built it too, not given back under that reader (`finish`).
+    pub(in crate::code_rule_dsl) fn read_after(&mut self, rel: &DevRel, ix: &DevIndex) {
+        let r = std::ptr::from_ref(ix.of(rel).relation());
+        for b in self.building.iter_mut().filter(|b| std::ptr::eq(b.rel, r) && b.room.index as u32 == ix.index) {
+            b.read_after = true;
+        }
     }
 
     /// A witness stage (`WITNESS`, decision 0277) from `left` into `out`: per binding, the candidates of `right` in

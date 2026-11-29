@@ -2478,6 +2478,13 @@ impl<'p> Run<'p> {
             self.class_item(own.expect("a round's"), names)?;
             return Ok(true);
         }
+        // Its class runs once the batch is done (`run_classes`, `check_classes`): the indexes it probes are kept built
+        // there, where another batch built one too (`Batch::read_after`).
+        for (dev, ix) in self.rels.iter().flatten().map(|(r, ix)| (r, ix)).chain(self.probes.iter().flatten().flatten().map(|(r, ix, _)| (r, ix))) {
+            if let Some(ix) = ix {
+                batch.read_after(dev, ix);
+            }
+        }
         if classes_checked() {
             // Run as before, and its class beside it once it is done (`check_classes`).
             self.check = true;
@@ -2986,13 +2993,14 @@ fn resume_(ticket: u64, rules: &[(&Plan, &JoinRule, usize)], store: &Store, name
         FLUSHED.with_borrow_mut(|f| f.remove(&wave));
     }
     let (done, full, stopped) = done?;
+    let read_lost = done.as_ref().map_or(0, |d| d.read_lost);
     if let Some(d) = done {
         tally(&mut rep, &d);
     }
     rep.waved = 1;
     let c0 = thread_cpu();
     // A gate that stopped a program of the wave (a head's rows past their room): its heads placed again, by `place`.
-    let out = complete(runs, rules, store, names, fresh, &mut rep, full, pre.filter(|_| !stopped))?;
+    let out = complete(runs, rules, store, names, fresh, &mut rep, full, read_lost, pre.filter(|_| !stopped))?;
     rep.encode_cpu += (thread_cpu() - c0 - rep.decode_cpu).max(0.0);
     let rows: u64 = rep.rows;
     crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "head rows read back", rows);
@@ -3039,7 +3047,7 @@ fn group(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, f
         rep.wait_cpu += thread_cpu() - w0;
         tally(rep, &done);
         let full = if done.arena_full { done.arena_wanted.max(1) } else { 0 };
-        return complete(runs, rules, store, names, fresh, rep, full, pre.filter(|_| !done.stopped));
+        return complete(runs, rules, store, names, fresh, rep, full, done.read_lost, pre.filter(|_| !done.stopped));
     }
     Err(format!("a stratum's encoding grew a block its work had bound {REWRAPS_MOST} times"))
 }
@@ -3272,9 +3280,22 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
 /// `pre`: its heads' rows as its own program placed them (`encode_place`), taken where no run ran again (else placed
 /// again, from the rows the runs made then).
 #[allow(clippy::too_many_arguments)]
-fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh], rep: &mut Report, mut full: usize,
+fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh], rep: &mut Report, mut full: usize, read_lost: u32,
             pre: Option<PrePlaced>) -> Result<Vector<u64>, String> {
     let reruns0 = rep.reruns;
+    // Indexes a class reads that its batch did not build (`Done::read_lost`: its program stopped before them, at a gate
+    // or past its arena): no class runs over them. The batch's class runs go again from their first stages, by their
+    // stages (`redo`; with every run where its arena passed, `full`).
+    let mut redo: Vec<usize> = Vec::new();
+    if read_lost > 0 {
+        for (k, r) in runs.iter_mut().enumerate() {
+            if r.class || r.check {
+                redo.push(k);
+            }
+            (r.class, r.check) = (false, false);
+        }
+        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "class runs run again by their stages, an index they read not built by their batch", redo.len() as u64);
+    }
     // The runs their shapes' classes run, now that the batch built the indexes they probe: never run again below.
     run_classes(&mut runs, names, rep)?;
     let mut pending: Vector<usize> = (0..runs.len()).filter(|&k| !runs[k].class).collect();
@@ -3293,6 +3314,7 @@ fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], st
             }
             let mut todo: Vec<(&mut Run<'static>, usize)> = runs.iter_mut().enumerate().filter(|(k, _)| pending.contains(k)).map(|(_, r)| (r, 0)).collect();
             encode_levels(&mut todo, b, rep, &mut Own::default(), names)?;
+            redo.clear();
             full = finish_timed(b, rep)?;
             continue;
         }
@@ -3301,6 +3323,11 @@ fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], st
         let mut arena = 0;
         for &k in &pending {
             let r = &mut runs[k];
+            // A class's run whose index its batch did not build (above): from its first stage, by its stages.
+            if redo.contains(&k) {
+                again.push((k, 0));
+                continue;
+            }
             let over = r.overflow();
             let wanted = r.arena.as_ref().map_or(0, |a| a.wanted());
             let full = r.arena_full() && wanted <= arena_max();
@@ -3335,6 +3362,7 @@ fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], st
             }
             break;
         }
+        redo.clear();
         rep.reruns += again.len() as u32;
         pending = again.iter().map(|&(k, _)| k).collect();
         if arena > 0 {
