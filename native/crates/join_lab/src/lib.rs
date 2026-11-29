@@ -1044,7 +1044,7 @@ pub fn replay_in(w: &Wave, e: Engine, reverse: bool) -> io::Result<Replay> {
 }
 
 /// The CPU time this thread has used, in seconds (`CLOCK_THREAD_CPUTIME_ID`).
-fn thread_cpu() -> f64 {
+pub fn thread_cpu() -> f64 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: a query of this thread's clock into a timespec of ours.
     unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };

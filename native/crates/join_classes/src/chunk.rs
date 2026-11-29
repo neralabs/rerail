@@ -41,6 +41,21 @@ impl<const S: usize> Chunk<S> {
         self.live[..self.n.div_ceil(64)].iter().map(|w| w.count_ones() as usize).sum()
     }
 
+    /// Its live rows' places, in order, into `at`: how many.
+    #[inline(always)]
+    pub fn live_rows(&self, at: &mut [u16; CHUNK]) -> usize {
+        let mut n = 0;
+        for (k, &w) in self.live[..self.n.div_ceil(64)].iter().enumerate() {
+            let mut w = w;
+            while w != 0 {
+                at[n] = (k * 64 + w.trailing_zeros() as usize) as u16;
+                n += 1;
+                w &= w - 1;
+            }
+        }
+        n
+    }
+
     /// Each live row, in order.
     #[inline(always)]
     pub fn each_live(&self, mut f: impl FnMut(usize)) {

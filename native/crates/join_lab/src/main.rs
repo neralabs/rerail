@@ -211,7 +211,7 @@ fn main() {
                         continue;
                     }
                 };
-                let ran = l.run();
+                l.run();
                 for (i, c) in l.chains().iter().enumerate() {
                     if c.records.len() < upto {
                         println!("{} chain {i}: {} records, fewer than {upto}", w.name(), c.records.len());
@@ -222,22 +222,35 @@ fn main() {
                     let want: Vec<i64> = rows.chunks(width.max(1)).flat_map(|r| slots.iter().map(move |&k| r[k])).collect();
                     let mut best = f64::INFINITY;
                     let mut made = None;
+                    // The best of its runs' thread CPU (its wall time's, on a loaded host, is not the class's).
                     for _ in 0..repeat {
-                        let t = std::time::Instant::now();
+                        let t = rerail_join_lab::thread_cpu();
                         let m = rerail_join_lab::class::run(c, upto, &slots);
-                        best = best.min(t.elapsed().as_secs_f64());
+                        best = best.min(rerail_join_lab::thread_cpu() - t);
                         made = Some(m);
+                    }
+                    // The program's launch, as its thread's CPU, the best of as many runs.
+                    let mut program = f64::INFINITY;
+                    for _ in 0..repeat {
+                        let mut again = w.load().map_err(|e| e.to_string());
+                        if let Ok(l) = again.as_mut() {
+                            let t = rerail_join_lab::thread_cpu();
+                            l.run();
+                            program = program.min(rerail_join_lab::thread_cpu() - t);
+                        }
                     }
                     match made.expect("one run") {
                         Err(e) => println!("{} chain {i}: {e}", w.name()),
                         Ok(m) => {
                             let n = slots.len();
+                            let m = (m.rows(), m.unheld);
+                            let m = rerail_join_lab::class::Rows { rows: m.0, unheld: m.1 };
                             let first = m.rows.chunks(n).zip(want.chunks(n)).position(|(a, b)| a != b);
                             println!(
-                                "{} chain {i}: {:?} slots {slots:?}: class {} rows, program {} rows{}; unheld {}; class {:.3} ms, program's launch {:.3} ms",
+                                "{} chain {i}: {:?} slots {slots:?}: class {} rows, program {} rows{}; unheld {}; class {:.3} ms CPU, program's launch {:.3} ms CPU",
                                 w.name(), rerail_join_lab::class::parts(c, upto), m.rows.len() / n, want.len() / n,
                                 if m.rows == want { ", the same".to_owned() } else { format!(", DIFFERENT from row {first:?}: class {:?} program {:?}", first.map(|f| &m.rows[f * n..(f + 1) * n]), first.map(|f| &want[f * n..(f + 1) * n])) },
-                                m.unheld, best * 1e3, ran.seconds * 1e3
+                                m.unheld, best * 1e3, program * 1e3
                             );
                         }
                     }

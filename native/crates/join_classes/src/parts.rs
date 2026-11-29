@@ -100,11 +100,11 @@ impl<const S: usize> Step<S> for Cmp {
     }
 }
 
-/// A class's rows: its live rows' slots `slots`, in order, appended to `out` row by row.
+/// A class's rows: its live rows' slots `slots`, in order, each slot's appended to its column of `out`.
 pub struct Emit;
 pub struct EmitSetup<'o> {
     pub slots: Vec<usize>,
-    pub out: core::cell::RefCell<&'o mut Vec<i64>>,
+    pub out: core::cell::RefCell<&'o mut Vec<Vec<i64>>>,
 }
 
 impl<const S: usize> Step<S> for Emit {
@@ -112,12 +112,14 @@ impl<const S: usize> Step<S> for Emit {
     #[inline(always)]
     fn run<N: FnMut(&mut Chunk<S>)>(s: &EmitSetup<'_>, c: &mut Chunk<S>, _next: &mut N) {
         let mut out = s.out.borrow_mut();
-        out.reserve(c.live_count() * s.slots.len());
-        c.each_live(|r| {
-            for &slot in &s.slots {
-                out.push(c.cols[slot][r]);
-            }
-        });
+        out.resize_with(s.slots.len(), Vec::new);
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        // A column at a time: its live rows gathered, appended in one pass.
+        for (o, &slot) in out.iter_mut().zip(&s.slots) {
+            let col = &c.cols[slot];
+            o.extend(at[..n].iter().map(|&r| col[r as usize]));
+        }
     }
 }
 
@@ -174,10 +176,16 @@ pub struct ProbeSetup<'a, const S: usize> {
     pub index: usize,
     pub keys: Vec<(Val, usize)>,
     pub binds: Vec<(usize, usize)>,
+    /// The slots a match carries from its row: those bound before it (every slot, unless `carrying` says).
+    pub carry: Vec<usize>,
     /// The relation's columns it reads, decoded: by column, empty for one it does not.
     cols: Vec<Vec<i64>>,
     /// Its matches not yet given on (a join's), and how many.
     out: core::cell::RefCell<Box<Chunk<S>>>,
+    /// A chunk's matches: each its row's place and the match's row.
+    pairs: core::cell::RefCell<Vec<(u16, u32)>>,
+    /// A chunk's live rows' keys' values, key by key (`CHUNK` a key).
+    kv: core::cell::RefCell<Vec<i64>>,
 }
 
 impl<'a, const S: usize> ProbeSetup<'a, S> {
@@ -193,25 +201,72 @@ impl<'a, const S: usize> ProbeSetup<'a, S> {
         }
         let mut out = Chunk::<S>::boxed();
         out.n = 0;
-        ProbeSetup { rel, index, keys, binds, cols, out: core::cell::RefCell::new(out) }
+        ProbeSetup { rel, index, keys, binds, carry: (0..S).collect(), cols, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: Default::default() }
     }
 
-    /// Live row `r` of `c`'s matches' rows, in its bucket's order, each given to `f`.
+    /// It, its matches carrying only `slots` of their rows (those bound before it: the rest are bound after, or
+    /// never read).
+    pub fn carrying(mut self, slots: Vec<usize>) -> Self {
+        self.carry = slots;
+        self
+    }
+
+    /// The matches of `c`'s live rows, each its row's place and the match's row, in the rows' order and each one's
+    /// bucket's (the relation's ids'), into `pairs`; only each row's first where `first`. A pass over the rows a
+    /// step: their keys' hashes, their buckets' bounds, then their buckets' rows, so no row's loads wait on another's.
     #[inline(always)]
-    fn each_match(&self, c: &Chunk<S>, r: usize, mut f: impl FnMut(u32) -> bool) {
-        let mut kv = [0i64; 8];
-        for (i, &(v, _)) in self.keys.iter().enumerate() {
-            kv[i] = match v {
-                Val::Slot(k) => c.cols[k][r],
-                Val::Const(x) => x,
-            };
+    fn find(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>) {
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        let ix = self.rel.index_at(self.index);
+        let (offs, rows) = (ix.offs.as_slice(), ix.rows.as_slice());
+        if offs.is_empty() || n == 0 {
+            return;
         }
+        // Each live row's keys' values, key by key, and their hash.
+        let mut kv = self.kv.borrow_mut();
         let nk = self.keys.len();
-        let h = rerail_blocks::key_hash(&kv[..nk]);
-        for &row in self.rel.group(self.index, h) {
-            if self.keys.iter().enumerate().all(|(i, &(_, col))| self.cols[col][row as usize] == kv[i]) && !f(row) {
-                return;
+        kv.resize(nk * CHUNK, 0);
+        let mut h = [rerail_blocks::SEED; CHUNK];
+        for (i, &(v, _)) in self.keys.iter().enumerate() {
+            let vals = &mut kv[i * CHUNK..i * CHUNK + n];
+            match v {
+                Val::Slot(k) => {
+                    let col = &c.cols[k];
+                    for (x, &r) in vals.iter_mut().zip(&at[..n]) {
+                        *x = col[r as usize];
+                    }
+                }
+                Val::Const(x) => vals.fill(x),
             }
+            for (h, &x) in h[..n].iter_mut().zip(vals.iter()) {
+                *h = rerail_blocks::mix(*h, x);
+            }
+        }
+        let mut span = [(0u32, 0u32); CHUNK];
+        for (sp, &h) in span[..n].iter_mut().zip(&h[..n]) {
+            let b = (h & ix.mask) as usize;
+            *sp = (offs[b], offs[b + 1]);
+        }
+        let mut walk = |same: &dyn Fn(usize, u32) -> bool| {
+            for j in 0..n {
+                let (lo, hi) = span[j];
+                for &row in &rows[lo as usize..hi as usize] {
+                    if same(j, row) {
+                        pairs.push((at[j], row));
+                        if first {
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+        // One key (most probes'): its column and values read directly.
+        if nk == 1 {
+            let (col, vals) = (&self.cols[self.keys[0].1][..], &kv[..n]);
+            walk(&|j, row| col[row as usize] == vals[j]);
+        } else {
+            walk(&|j, row| self.keys.iter().enumerate().all(|(i, &(_, col))| self.cols[col][row as usize] == kv[i * CHUNK + j]));
         }
     }
 }
@@ -224,26 +279,37 @@ impl<const S: usize> Step<S> for Probe {
     type Setup<'a> = ProbeSetup<'a, S>;
     #[inline(always)]
     fn run<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S>, c: &mut Chunk<S>, next: &mut N) {
+        // The chunk's matches first, each its row's place and the match's row (`pairs`), then the rows out a column
+        // at a time, a chunk of them full at a time.
+        let mut pairs = s.pairs.borrow_mut();
+        pairs.clear();
+        s.find(c, false, &mut pairs);
         let mut held = s.out.borrow_mut();
         let o: &mut Chunk<S> = &mut held;
-        c.each_live(|r| {
-            s.each_match(c, r, |row| {
-                if o.n == CHUNK {
-                    o.set_all_live(CHUNK);
-                    next(o);
-                    o.n = 0;
+        let mut done = 0;
+        while done < pairs.len() {
+            let take = (CHUNK - o.n).min(pairs.len() - done);
+            let (p, at) = (&pairs[done..done + take], o.n);
+            for &k in &s.carry {
+                let (from, to) = (&c.cols[k], &mut o.cols[k][at..at + take]);
+                for (t, &(r, _)) in to.iter_mut().zip(p) {
+                    *t = from[r as usize];
                 }
-                let at = o.n;
-                for k in 0..S {
-                    o.cols[k][at] = c.cols[k][r];
+            }
+            for &(col, slot) in &s.binds {
+                let (from, to) = (&s.cols[col], &mut o.cols[slot][at..at + take]);
+                for (t, &(_, row)) in to.iter_mut().zip(p) {
+                    *t = from[row as usize];
                 }
-                for &(col, slot) in &s.binds {
-                    o.cols[slot][at] = s.cols[col][row as usize];
-                }
-                o.n += 1;
-                true
-            });
-        });
+            }
+            o.n += take;
+            done += take;
+            if o.n == CHUNK {
+                o.set_all_live(CHUNK);
+                next(o);
+                o.n = 0;
+            }
+        }
     }
 
     fn end<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S>, next: &mut N) {
@@ -265,20 +331,11 @@ impl<const S: usize> Step<S> for Anti {
     type Setup<'a> = ProbeSetup<'a, S>;
     #[inline(always)]
     fn run<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S>, c: &mut Chunk<S>, next: &mut N) {
-        for k in 0..c.n.div_ceil(64) {
-            let mut w = c.live[k];
-            let mut drop = 0u64;
-            while w != 0 {
-                let b = w.trailing_zeros();
-                let mut found = false;
-                s.each_match(c, k * 64 + b as usize, |_| {
-                    found = true;
-                    false
-                });
-                drop |= (found as u64) << b;
-                w &= w - 1;
-            }
-            c.live[k] &= !drop;
+        let mut pairs = s.pairs.borrow_mut();
+        pairs.clear();
+        s.find(c, true, &mut pairs);
+        for &(r, _) in pairs.iter() {
+            c.live[r as usize / 64] &= !(1u64 << (r % 64));
         }
         next(c);
     }
@@ -334,6 +391,11 @@ mod tests {
     use rerail_blocks::relation::{RelW, Spec};
     use std::sync::Mutex;
 
+    /// Columns' rows, row by row.
+    fn rows(cols: &[Vec<i64>]) -> Vec<i64> {
+        (0..cols.first().map_or(0, Vec::len)).flat_map(|r| cols.iter().map(move |c| c[r])).collect()
+    }
+
     /// A relation of `n` rows of 3 columns, `(i, i % 7, i % 5)`.
     fn rel(block: &Block, n: i64) -> &Relation {
         let spec = Spec { widths: vec![8; 3], order: Vec::new(), indexes: Vec::new(), min_log: 4 };
@@ -356,6 +418,8 @@ mod tests {
         let lt = CmpSetup { op: Op::Lt, a: 2, b: Ok(1) };
         let emit = EmitSetup { slots: vec![0, 2], out: core::cell::RefCell::new(&mut out) };
         Join::<(Scan, Cmp, Cmp, Emit)>::run::<3>(&scan, &eq, &lt, &emit);
+        drop(emit);
+        let out = rows(&out);
         let want: Vec<i64> = (0..n).filter(|i| i % 7 == 3 && i % 5 < i % 7).flat_map(|i| [i, i % 5]).collect();
         assert_eq!((out.len(), out[..8.min(out.len())].to_vec()), (want.len(), want[..8].to_vec()));
         assert!(out == want);
@@ -394,6 +458,8 @@ mod tests {
         let anti = ProbeSetup::<4>::new(c, 0, vec![(Val::Slot(3), 0)], vec![]);
         let emit = EmitSetup { slots: vec![0, 3], out: core::cell::RefCell::new(&mut out) };
         Join::<(Scan, Probe, Anti, Emit)>::run::<4>(&scan, &probe, &anti, &emit);
+        drop(emit);
+        let out = rows(&out);
         let bs: Vec<(i64, i64)> = (0..b.rows.len()).map(|r| (b.get(r, 0), b.get(r, 1))).collect();
         let want: Vec<i64> = (0..n)
             .flat_map(|i| bs.iter().filter(move |&&(k, _)| k == i % 7).map(move |&(_, v)| (i, v)))

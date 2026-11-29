@@ -66,9 +66,9 @@ pub fn probe_of(r: &Record) -> Result<ProbeSetup<'_, SLOTS>, String> {
     Ok(ProbeSetup::new(rel(r)?, s.r_index as usize, keys, binds))
 }
 
-/// What a class's run made: its rows (each `slots` values), and its atoms no run held.
+/// What a class's run made: its rows' columns (one a slot of `slots`), and its atoms no run held.
 pub struct Made {
-    pub rows: Vec<i64>,
+    pub cols: Vec<Vec<i64>>,
     pub unheld: u64,
 }
 
@@ -92,19 +92,34 @@ pub fn parts(chain: &Chain, upto: usize) -> Vec<&'static str> {
 /// replayed (each `Join<..>` a type of its own); a chain of other parts is an error naming them.
 pub fn run(chain: &Chain, upto: usize, slots: &[usize]) -> Result<Made, String> {
     let r = &chain.records;
-    let mut rows = Vec::new();
-    let emit = EmitSetup { slots: slots.to_vec(), out: core::cell::RefCell::new(&mut rows) };
+    let mut cols = Vec::new();
+    let emit = EmitSetup { slots: slots.to_vec(), out: core::cell::RefCell::new(&mut cols) };
     let unheld;
     match parts(chain, upto).as_slice() {
         // s-3b1dfa1126dc106e's first six stages.
         ["Scan", "TextLen", "Probe", "Probe", "Anti", "Probe"] => {
             let (scan, len) = (scan_of(&r[0])?, text_len_of(&r[1])?);
-            let (p2, p3, a4, p5) = (probe_of(&r[2])?, probe_of(&r[3])?, probe_of(&r[4])?, probe_of(&r[5])?);
+            // Each probe's matches carry the slots bound before it.
+            let (p2, p3) = (probe_of(&r[2])?.carrying(chain.bound(2)), probe_of(&r[3])?.carrying(chain.bound(3)));
+            let (a4, p5) = (probe_of(&r[4])?, probe_of(&r[5])?.carrying(chain.bound(5)));
             Join::<(Scan, TextLen, Probe, Probe, Anti, Probe, Emit)>::run::<SLOTS>(&scan, &len, &p2, &p3, &a4, &p5, &emit);
             unheld = len.unheld.get();
         }
         other => return Err(format!("no class of the parts {other:?}")),
     }
     drop(emit);
-    Ok(Made { rows, unheld })
+    Ok(Made { cols, unheld })
+}
+
+impl Made {
+    /// Its rows, row by row.
+    pub fn rows(&self) -> Vec<i64> {
+        (0..self.cols.first().map_or(0, Vec::len)).flat_map(|r| self.cols.iter().map(move |c| c[r])).collect()
+    }
+}
+
+/// A class's rows, row by row (`Made::rows`), and its atoms no run held.
+pub struct Rows {
+    pub rows: Vec<i64>,
+    pub unheld: u64,
 }
