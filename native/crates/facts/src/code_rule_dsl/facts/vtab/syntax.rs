@@ -568,7 +568,12 @@ impl LongTexts {
             return None;
         }
         let p = &self.batch.docs[*self.docs.get(&key)?];
-        let x = p.ranks().select(Item::Node, p.local_of(low)?)?;
+        // A node's tape position, or a token's (decision 0724 §3), as `text_any` reads its text.
+        let local = p.local_of(low)?;
+        let x = match local.checked_sub(p.len()) {
+            None => p.ranks().select(Item::Node, local)?,
+            Some(k) => p.ranks().select(Item::Token, k)?,
+        };
         let f = p.f();
         let index = f.index();
         let memo = index.term(x).map(|term| &p.term_atoms.get_or_init(|| (0..index.terms()).map(|_| AtomicU32::new(u32::MAX)).collect())[term as usize]);
@@ -750,7 +755,7 @@ impl Source for LongTexts {
             _ => self.node_read(name, n, more).map(super::NodeRead::Value),
         }
     }
-    fn node_atom(&self, name: &str, n: i64, make: bool, held: &dyn Fn(&str) -> Option<i64>, table: (*const (), Option<&std::path::Path>)) -> Option<i64> {
+    fn node_atom(&self, name: &str, n: i64, make: bool, held: &dyn Fn(&str) -> Option<i64>, table: rerail_facts_base::code_rule_dsl::facts::vtab::AtomTableOf<'_>) -> Option<i64> {
         // Its atoms the run's table, or of its database (one database's tables number their atoms alike); else its
         // atoms are another store's symbols (0706 E1).
         let ours = std::ptr::addr_eq(Arc::as_ptr(&self.batch.atoms), table.0) || table.1.is_some() && self.batch.atoms.database() == table.1;
@@ -3059,6 +3064,9 @@ impl KindRows {
 struct FieldRows {
     /// The field atoms, ascending.
     keys: Cells<i64>,
+    /// The field atoms some parent holds twice or more (a call's `argument`s), ascending: every other names one child
+    /// of a parent (`Source::names_one_row`).
+    repeated: Cells<i64>,
     /// Where each field's rows start in `at`, and one past the last.
     starts: Cells<u32>,
     at: Cells<[u32; 4]>,
@@ -3092,6 +3100,17 @@ impl FieldRows {
             }
         }
         starts.push(all.len() as u32);
+        // A field some parent holds twice: its rows' parents, by document, sorted, a pair alike.
+        let mut repeated = Vec::new();
+        let mut ups: Vec<(u32, u32)> = Vec::new();
+        for (k, w) in starts.windows(2).enumerate() {
+            ups.clear();
+            ups.extend(all[w[0] as usize..w[1] as usize].iter().filter(|e| e.1[3] != NONE).map(|e| (e.1[0], e.1[3])));
+            ups.sort_unstable();
+            if ups.windows(2).any(|p| p[0] == p[1]) {
+                repeated.push(keys[k]);
+            }
+        }
         // Ordered by `(document, parent)`, then the index itself (a parent's rows stay in row order): one 64-bit key
         // and the index, sorted in place (a stable sort's buffer and its key calls were about as much as the probes
         // saved). The entries come in document order, and nearly in their parents'.
@@ -3102,10 +3121,15 @@ impl FieldRows {
         let by_up: Vec<u32> = keyed.into_iter().map(|(_, i)| i).collect();
         FieldRows {
             keys: in_block(&b.block, &keys),
+            repeated: in_block(&b.block, &repeated),
             starts: in_block(&b.block, &starts),
             at: in_block(&b.block, &all.iter().map(|e| e.1).collect::<Vec<_>>()),
             by_up: in_block(&b.block, &by_up),
         }
+    }
+    /// Whether no parent holds `field` twice: a parent's child in it is one row.
+    fn single(&self, field: i64) -> bool {
+        self.repeated.binary_search(&field).is_err()
     }
     /// The rows of `field`, in row order.
     fn of(&self, field: i64) -> &[[u32; 4]] {
@@ -3115,6 +3139,14 @@ impl FieldRows {
     fn len(&self) -> usize {
         self.at.len()
     }
+}
+
+/// Whether no node of its dialect's grammar holds field atom `f` (`field_atom(tag, code)`) twice
+/// (`language::field_repeats`): its tag's dialect, its code's name in the tag's table.
+fn single_by_grammar(f: i64) -> bool {
+    let (Ok(tag), Ok(code)) = (u8::try_from(f >> 16), u16::try_from(f & 0xffff)) else { return false };
+    let Some(name) = rerail_tape_format::f16::lang(tag).and_then(|l| l.names().field_name(code)) else { return false };
+    from_tape_tag(tag).and_then(|lang| crate::code_rule_dsl::language::field_repeats(lang, name)) == Some(false)
 }
 
 /// `items`, written once into `block`: an index made where it is computed (decision 0353: an index in its block).
@@ -6108,6 +6140,20 @@ impl Source for Viewed {
     }
     fn keys_rows(&self, column: usize) -> bool {
         column == self.own()
+    }
+    /// A child by its parent and place (a parent's place is one child); a field's child by its parent and a field no
+    /// node of its dialect's grammar holds twice (`language::field_repeats`: by the shape), else one no parent of the
+    /// batch holds twice (`FieldRows::single`, the index built if it was not: by its rows).
+    fn names_one_row(&self, keyed: &[(usize, Option<i64>)]) -> crate::code_rule_dsl::facts::vtab::OneRow {
+        use crate::code_rule_dsl::facts::vtab::OneRow;
+        let has = |c: usize| keyed.iter().any(|&(k, _)| k == c);
+        let field = keyed.iter().find_map(|&(k, v)| (k == 1).then_some(v).flatten());
+        match self.view {
+            View::Child if has(0) && has(2) => OneRow::Shape,
+            View::Field if has(0) && field.is_some_and(single_by_grammar) => OneRow::Shape,
+            View::Field if has(0) && field.is_some_and(|f| self.batch.fields.get_or_init(|| FieldRows::new(&self.batch)).single(f)) => OneRow::Rows,
+            _ => OneRow::No,
+        }
     }
     fn keys_documents(&self, column: usize) -> bool {
         matches!((self.view, column), (View::Node | View::Core, 0) | (View::Loc(Place::Docof | Place::TokenDocof), 1))

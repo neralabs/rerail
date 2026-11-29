@@ -100,22 +100,35 @@ pub fn head_bound(v: &Version) -> Result<(), String> {
 }
 
 /// An input no rule reads is never bound or measured: it is not an input of what runs (an output stays one). A node read
-/// (`typing::file_local::reads_a_node`) reads the long-text nodes' binding, though no atom names it.
+/// (`typing::file_local::reads_a_node`) reads the long-text nodes' binding, though no atom names it: declared an input
+/// here where a rule reads a node, whichever pass wrote the read (`lowering_tail::OrderNodes`' `@rr_node_order`
+/// declares none), so the cross-file part binds the batch its node reads read (`twice(f) :- field(p, f, a),
+/// field(p, f, b), a < b` read no key there, and made no row).
 pub struct InputsRead;
 
 impl ProgramPass for InputsRead {
     const NAME: &'static str = "the inputs the rules read";
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
+        use crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES;
         let v = cx.v();
         let mut read: HashSet<u32> = v.rules().flat_map(|r| r.body().filter_map(|l| l.atom()).map(|a| a.rel().0).collect::<Vec<_>>()).collect();
-        if let Some(long) = v.rel(crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES).filter(|_| v.rules().any(|r| crate::code_rule_dsl::typing::file_local::reads_a_node(v, r))) {
+        let reads_a_node = v.rules().any(|r| crate::code_rule_dsl::typing::file_local::reads_a_node(v, r));
+        if let Some(long) = v.rel(LONG_TEXT_NODES).filter(|_| reads_a_node) {
             read.insert(long.0);
         }
         let outputs: HashSet<&str> = v.outputs().map(|a| v.text(a)).collect();
         let inputs: Vec<&str> = v.inputs().map(|a| v.text(a)).collect();
-        let kept: Vec<&str> = inputs.iter().copied().filter(|i| v.rel(i).is_some_and(|r| read.contains(&r.0)) || outputs.contains(i)).collect();
-        if kept.len() != inputs.len() {
-            w.on()?.fields().set_inputs(&kept);
+        let mut kept: Vec<&str> = inputs.iter().copied().filter(|i| v.rel(i).is_some_and(|r| read.contains(&r.0)) || outputs.contains(i)).collect();
+        let declare = reads_a_node && !kept.contains(&LONG_TEXT_NODES);
+        if declare {
+            kept.push(LONG_TEXT_NODES);
+        }
+        if kept.len() != inputs.len() || declare {
+            let b = w.on()?;
+            if declare {
+                b.fields().declare(LONG_TEXT_NODES, &[("n", "node")]);
+            }
+            b.fields().set_inputs(&kept);
         }
         Ok(())
     }

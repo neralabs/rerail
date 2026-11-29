@@ -335,6 +335,21 @@ pub enum NodeRead<'a> {
     Value(rusqlite::types::Value),
 }
 
+/// A run's atom table as a source checks it against its own (`Source::node_atom`): its address and its database
+/// (`AtomTable::database`; `None` for an in-memory one's).
+pub type AtomTableOf<'a> = (*const (), Option<&'a std::path::Path>);
+
+/// Why a probe's keys name at most one row of a source (`Source::names_one_row`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OneRow {
+    /// They may name more.
+    No,
+    /// By the source's shape, whatever rows it holds now or later: a parent's place is one child.
+    Shape,
+    /// By the rows it holds, which never change (a batch's): no parent of the batch holds a field twice.
+    Rows,
+}
+
 pub trait Source: Send + Sync {
     /// The syntax batch it reads (the syntax table's `Batch`, rerail-facts'), which its readers take as their own
     /// type (`syntax::PythonBatch`).
@@ -353,7 +368,7 @@ pub trait Source: Send + Sync {
     /// run's symbols' atom table, `Interner::atoms`, its address and its database, `AtomTable::database`: a batch made
     /// over another store's atoms names another table's symbols, which the run cannot read; the reader then reads the
     /// text. One database's tables number their atoms alike).
-    fn node_atom(&self, _name: &str, _n: i64, _make: bool, _held: &dyn Fn(&str) -> Option<i64>, _table: (*const (), Option<&std::path::Path>)) -> Option<i64> { None }
+    fn node_atom(&self, _name: &str, _n: i64, _make: bool, _held: &dyn Fn(&str) -> Option<i64>, _table: AtomTableOf<'_>) -> Option<i64> { None }
     /// Column `c`'s rows a value, where the source knows them without reading its rows (`docof`'s documents: each
     /// one's nodes); `None` otherwise.
     fn column_counts(&self, _c: usize) -> Option<Vec<(i64, u64)>> { None }
@@ -728,6 +743,12 @@ pub trait Source: Send + Sync {
     /// documents its rows are of, as a node id's high bits do.
     fn keys_documents(&self, _column: usize) -> bool {
         false
+    }
+    /// Whether a probe keyed by these columns finds at most one row, whatever their values (`keyed`: each column, with
+    /// its value where the probe's is a constant), and why (`OneRow`): `child(p, c, 0)` by its parent and place. A
+    /// step keyed so is a lookup (`setfix::lookups`), its one row read with a fused chunk's others. By default, none.
+    fn names_one_row(&self, _keyed: &[(usize, Option<i64>)]) -> OneRow {
+        OneRow::No
     }
     /// Whether `column` may hold node ids, whose high bits name their document (an admitted value's rows are found by
     /// them, `values::Layered`). A source that knows its columns' kinds says which hold none (`node`'s kind, `field`'s

@@ -131,10 +131,10 @@ impl<F: Reads> Seen<'_, F> {
     /// which is no other type, in a body.
     fn args(&mut self, cols: Option<&Vec<String>>, args: &[At], head: bool) {
         for (i, a) in args.iter().enumerate() {
-            if let (Some(v), Some(t)) = (self.var(a), cols.and_then(|c| c.get(i))) {
-                if !(head && t == "place") {
-                    self.add(&v, t);
-                }
+            if let (Some(v), Some(t)) = (self.var(a), cols.and_then(|c| c.get(i)))
+                && !(head && t == "place")
+            {
+                self.add(&v, t);
             }
         }
     }

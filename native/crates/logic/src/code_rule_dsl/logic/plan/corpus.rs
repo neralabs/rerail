@@ -557,8 +557,8 @@ fn cone_digests<'a>(exports: &exports::Exports, per_file: &[String], locations: 
             let hash = h.finalize();
             let (n, sum) = sums.entry(d).or_insert((0, [0; 4]));
             *n += 1;
-            for (lane, bytes) in sum.iter_mut().zip(hash.chunks_exact(8)) {
-                *lane = lane.wrapping_add(u64::from_le_bytes(bytes.try_into().expect("8 bytes")));
+            for (lane, bytes) in sum.iter_mut().zip(hash.as_chunks::<8>().0) {
+                *lane = lane.wrapping_add(u64::from_le_bytes(*bytes));
             }
         });
     }
@@ -3183,7 +3183,7 @@ fn run_observed_within(
         let spans = {
             let _s = crate::code_rule_dsl::logic::profile::span(|| "the spans whose text is read".into());
             let of = |v: &crate::code_rule_dsl::logic::program_image::Version| super::kept_analyses::kept_value(v, "spans whose text is read", 2, &[], || super::text_demand::span_text_demand(v), super::text_demand::span_rows, super::text_demand::span_of_rows);
-            let ((mut spans, mut tokens), (cross, cross_tokens)) = (of(&*local_v), of(&*cross_version));
+            let ((mut spans, mut tokens), (cross, cross_tokens)) = (of(&local_v), of(&cross_version));
             spans.extend(cross);
             tokens |= cross_tokens;
             (spans, tokens)
@@ -7129,7 +7129,7 @@ fn run_observed_within(
                 let at = db.path().ok_or_else(|| Error::Plan("callable relations: the run's store has no path".to_owned()))?;
                 let conn = rusqlite::Connection::open(at).map_err(|e| Error::Plan(format!("callable relations: {e}")))?;
                 let program = callee_program.as_ref().ok_or_else(|| Error::Plan("callable relations: the callees have no program".to_owned()))?;
-                Some(calls::Calls::new(&callees, program, lowered.ops, dialect, conn, &modes)?)
+                Some(calls::Calls::new(&callees, program, lowered.ops, dialect, conn, modes)?)
             }
         };
         let modes = modes.to_owned();

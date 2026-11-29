@@ -2696,6 +2696,27 @@ fn a_solved_axis_reads_a_nodes_rows_as_it_finds_them() {
             read_rows += got.len();
         }
         assert!(read_rows > 0, "{name}: some node has a member ancestor");
+        // The nearest axis's rows by `n` read a chunk at once (`read_own_batch`): each node's row as `lookup` gives
+        // it, or none, every node in chunks of 200. Another axis has a row an ancestor: no such read.
+        let ids: Vec<i64> = (0..nodes).map(|r| batch.id(r, &mut { crate::code_rule_dsl::facts::vtab::NO_MEMO })).collect();
+        for values in ids.chunks(200) {
+            let k = values.len();
+            let (mut out, mut found) = (vec![0i64; 2 * k], vec![9u8; k]);
+            let read = source.read_own_batch(0, values, &[1, 0], &mut out, &mut found, &mut crate::code_rule_dsl::facts::vtab::ProbeCursor::default());
+            if axis != within::Axis::Nearest {
+                assert!(!read, "{name}: a row an ancestor, no read by `n`");
+                break;
+            }
+            assert!(read, "{name}");
+            for (r, &n) in values.iter().enumerate() {
+                let want: Vec<[i64; 2]> = source.lookup(0, &[n]).unwrap().into_iter().map(|row| [source.value(row, 1), source.value(row, 0)]).collect();
+                assert!(want.len() <= 1, "{name}: at most one nearest ancestor");
+                assert_eq!(found[r], u8::from(!want.is_empty()), "{name}: node {n}");
+                if let Some(&one) = want.first() {
+                    assert_eq!([out[2 * r], out[2 * r + 1]], one, "{name}: node {n}");
+                }
+            }
+        }
         assert!(!source.lookup_read(1, id, &[0], &mut |_, _| ()), "{name}: by `a`, the solve's rows are searched as before");
     }
 }

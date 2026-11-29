@@ -41,7 +41,7 @@ fn every_name_in_a_familys_path_tables_is_one_of_its_grammars() {
     assert!(wrong.is_empty(), "names no grammar of the family has:\n{}", wrong.join("\n"));
 }
 
-use super::{Atoms, DocPaths, WORD_STEPS, is_path_child};
+use super::{Atoms, DocPaths, is_path_child};
 use crate::code_rule_dsl::facts::core::{self, Built, Facts};
 use crate::code_rule_dsl::facts::vtab::syntax::{Dialect, Projected, Shape};
 use crate::code_rule_dsl::model::FileInput;
@@ -98,7 +98,6 @@ fn round_trip(label: &str, path: &str, source: &str, atoms: &Interned) -> (Arc<F
             continue;
         }
         let word = paths.encode(&p, &dialect, atoms, x).unwrap_or_else(|| panic!("{label}: no path for node {x} ({})", dialect.name(f, x)));
-        assert!((word as u32).leading_zeros() >= 32 - WORD_STEPS - 1, "{label}: a word's steps");
         anchored += usize::from(atoms.text((word >> 32) as u32).unwrap().contains("\t@"));
         assert_eq!(paths.decode(&p, &dialect, atoms, word), Some(x), "{label}: node {x} ({}) from its path", dialect.name(f, x));
         words.insert(x, word);

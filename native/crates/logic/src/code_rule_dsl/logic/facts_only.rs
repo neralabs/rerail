@@ -178,14 +178,6 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/device/binding.rs", "Device"),
     // Profiling: the placements a recording run made, and the writer's jobs by kind.
     ("code_rule_dsl/logic/plan/placement.rs", "Recording"),
-    // Profiling (`RERAIL_PROF`): the join walker's plans' calls and steps' rows, summed over the run for its report
-    // (`walk_report`), and the walk's caller, set before it and taken by it. Measurements, not results kept.
-    ("code_rule_dsl/logic/native/setfix.rs", "WALK_PLANS"),
-    ("code_rule_dsl/logic/native/setfix.rs", "WALK_ENTRY"),
-    // The run's `RERAIL_KIND_BATCH` setting (decision 0706 E1), read once; and the open file of the join shapes'
-    // spike (`RERAIL_SPIKE_SHAPES`), where its lines are written. Settings and an open thing, not results kept.
-    ("code_rule_dsl/logic/native/setfix/kinds.rs", "MODE"),
-    ("code_rule_dsl/logic/plan.rs", "FILE"),
     // The coverage check's census of the shipped rule files, read once by a test process.
     // A rule's pattern compiled on this thread (decision 0161's group patterns, where `GROUPS` was): the in-memory form of
     // the rule's own text, made again from it; compiling a regex is cheap, so nothing is written (t33 step 7).
@@ -209,11 +201,15 @@ const STATE: &[(&str, &str)] = &[
     // The SQL lane's executor, and the work a thread's device wave runs when flushed (`lanes::wave`).
     ("code_rule_dsl/logic/lanes.rs", "DEFERRED"),
     // The device's waves on this thread (decision 0113 §3; the open one is the job's, `lanes::OPEN`): the waves
-    // flushed, the strata waiting for theirs; and the rule being compiled's arena-text slots. State of the run, not a
-    // result kept.
+    // flushed, the strata waiting for theirs; and the rule being compiled's arena-text slots and its own relation's
+    // symbol slots (`OWN_SYMS`). State of the run, not a result kept.
     ("code_rule_dsl/logic/native/setfix/device.rs", "FLUSHED"),
     ("code_rule_dsl/logic/native/setfix/device.rs", "SUSPENDED"),
     ("code_rule_dsl/logic/native/setfix/device.rs", "ARENA"),
+    ("code_rule_dsl/logic/native/setfix/device.rs", "OWN_SYMS"),
+    // A test hook's record of the indexes each stratum's own batch built (index-aware step 1): what a test reads, not a
+    // result kept.
+    ("code_rule_dsl/logic/native/setfix/device.rs", "STRATUM_BUILDS"),
     // The job's open device submission its strata share (`lanes::open`): an open thing, as `WAVE`.
     ("code_rule_dsl/logic/lanes.rs", "OPEN"),
     ("code_rule_dsl/logic/lanes.rs", "DONE"),

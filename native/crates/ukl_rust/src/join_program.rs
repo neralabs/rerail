@@ -188,7 +188,7 @@ struct Dedup {
     ocap: u32,
     places: u32,
     /// Its rows less those a relation holds, through its map (`dedup_held`), its rows out placed in it (decision 0567):
-    /// 1. 2: the map read only, its rows out placed in it after its head's gate once written (code 7 of
+    /// `1`; `2`, the map read only, its rows out placed in it after its head's gate once written (code 7 of
     /// `lat_rehash_one`), so a park may grow it.
     seen: u32,
     hmask: u32,
@@ -659,7 +659,19 @@ impl St<'_> {
         col(self.l, k, self.s.cap_in, t)
     }
 
+    /// Program column `k`'s value: a candidate's column, a slot, a fused call's (`CALL`, 2: arithmetic entry
+    /// `col_idx`, 0 where it has none), or whether it has one (`CALLED`, 3: 1 or 0, `rowcode::Word::Has`).
     unsafe fn colval(&self, k: u32, t: u32, r: u32) -> i64 {
+        let s = self.s;
+        match s.col_kind[k as usize] {
+            2 => self.arith(s.col_idx[k as usize], t, r).unwrap_or(0),
+            3 => i64::from(self.arith(s.col_idx[k as usize], t, r).is_some()),
+            _ => self.colval0(k, t, r),
+        }
+    }
+
+    /// A column a call reads (`arith`): a candidate's or a slot, never another call's (`device_call`).
+    unsafe fn colval0(&self, k: u32, t: u32, r: u32) -> i64 {
         let (s, k) = (self.s, k as usize);
         let v = if s.col_kind[k] == 0 { self.rget(r, s.col_idx[k]) } else { self.slot(s.col_idx[k], t) };
         if s.col_doc[k] != 0 { v >> 32 } else { v }
@@ -674,8 +686,8 @@ impl St<'_> {
     /// Arithmetic bind `j`'s value, as the CPU's checked arithmetic gives it: none on an overflow or a zero divisor.
     unsafe fn arith(&self, j: u32, t: u32, r: u32) -> Option<i64> {
         let a = &self.s.arith[j as usize];
-        let x = if a[3] & 1 != 0 { self.parval(a[1], t) } else { self.colval(a[1], t, r) };
-        let y = if a[3] & 2 != 0 { self.parval(a[2], t) } else { self.colval(a[2], t, r) };
+        let x = if a[3] & 1 != 0 { self.parval(a[1], t) } else { self.colval0(a[1], t, r) };
+        let y = if a[3] & 2 != 0 { self.parval(a[2], t) } else { self.colval0(a[2], t, r) };
         match a[0] {
             0 => x.checked_add(y),
             1 => x.checked_sub(y),
@@ -5018,10 +5030,22 @@ mod tests {
         unsafe { witness_count_range(&St::new(&stage, core::ptr::null(), core::ptr::null(), core::ptr::null()), &job, &b, 0, cap + 1) };
         assert_eq!(counts[0], 0, "a witness of no bindings: its one count");
         assert!(counts[1..].iter().all(|&c| c == NEXT), "a witness: nothing written past its rows and one");
-        // A scan of a relation of `rows` rows (its rows its room, `r_len` 0) with no binding: none passes.
+        // A scan of a relation of `rows` rows (its rows its room, `r_len` 0) with no binding: none passes. Its
+        // candidates are its prep's four words (`scan_prep`, `PK_SCAN_PREP`), read at `v`.
         counts.fill(NEXT);
         stage.nr = rows;
-        unsafe { scan_count_range(&St::new(&stage, core::ptr::null(), core::ptr::null(), core::ptr::null()), &job, &b, 0, cap + 1) };
+        let st = St::new(&stage, core::ptr::null(), core::ptr::null(), core::ptr::null());
+        let mut words = [0i64; 2];
+        unsafe {
+            let c = st.scan_probe(&job);
+            let w = words.as_mut_ptr().cast::<u32>();
+            w.write(c.lo);
+            w.add(1).write(c.n);
+            w.add(2).write(c.tag);
+            w.add(3).write(c.how);
+        }
+        let b = Bufs { v: words.as_mut_ptr(), ..b };
+        unsafe { scan_count_range(&st, &job, &b, 0, cap + 1) };
         assert!(counts[..rows as usize].iter().all(|&c| c == 0), "a scan with no binding passes none");
         past(&counts, "a scan");
         // A sorted dedup's marks, its keys distinct.
