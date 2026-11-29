@@ -36,14 +36,15 @@ object_alias(a, n, b) :- kind(a, "type_alias_declaration"), field(a, "name", n),
 .decl broken_mapped(b: node)
 broken_mapped(b) :- kind(b, "object_type"), child(b, e, _), kind(e, "ERROR"), child(e, c, _), kind(c, "mapped_type_clause").
 
-// type T<X> = { a: X };  →  interface T<X> { a: X }: the keyword changes, the `=` and a final `;` go.
+// type T<X> = ({ a: X });  →  interface T<X> { a: X }: the keyword changes, the `=` and the blanks after it go, the
+// parentheses around the body go, and so does a final `;`.
 // The kind implies `type` and `=` (the tape keeps neither): the first word, and the last `=` before the value.
-to_interface(n, _, _) :- object_alias(a, n, _), match("(?s)(?<t>type)\\b.*", a), field(a, "value", v), alias_eq(a, v, e)
-    => replace(t, `interface`), delete(e).
-// e: the `=` after the name and its type parameters (nested to three levels of `<…>`).
+to_interface(n, _, _) :- object_alias(a, n, b), match("(?s)(?<t>type)\\b.*", a), field(a, "value", v), alias_eq(a, v, e)
+    => replace(t, `interface`), delete(e), replace(v, `$b`).
+// e: the `=` after the name and its type parameters (nested to three levels of `<…>`), with the blanks after it.
 .decl alias_eq(a: node, v: node, e: span)
 alias_eq(a, v, e) :- object_alias(a, _, _), field(a, "value", v), kind(a, "type_alias_declaration"),
-    match("(?s)type\\s+[A-Za-z0-9_$]+\\s*(<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?\\s*(?<e>=).*", a).
+    match("(?s)type\\s+[A-Za-z0-9_$]+\\s*(<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?\\s*(?<e>=\\s*).*", a).
 to_interface(n, _, _) :- object_alias(a, n, _), last_token(a, s), text(s, ";") => delete(s).
 // interface I<X> extends A, B { c: 1 }  →  type I<X> = { c: 1 } & A & B. The body is rewritten once (edits on
 // one node must not overlap): `= `, the body, its heritage, and for `export default interface` the export moved

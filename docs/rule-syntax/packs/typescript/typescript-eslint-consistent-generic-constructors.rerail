@@ -57,5 +57,10 @@ move_arguments(h, "preferConstructor", _) :- annotated(h, _, a), field(h, "type"
     field(n, "arguments", _) => delete(ta), insert_after(c, `$a`).
 move_arguments(h, "preferConstructor", _) :- annotated(h, _, a), field(h, "type", ta), init_new(h, _, n, c),
     !field(n, "arguments", _) => delete(ta), insert_after(c, `$a()`).
+// `new Map ()`: the blanks between the constructor and its arguments go too, so the moved arguments sit against both.
+move_arguments(h, "preferConstructor", _) :- annotated(h, _, _), field(h, "type", _), init_new(h, _, n, _),
+    args_gap(n, w) => delete(w).
+.decl args_gap(n: node, w: span)  // blanks alone between `new C` and its `(`
+args_gap(n, w) :- init_new(_, _, n, _), field(n, "arguments", _), match("(?s)new\\s+[A-Za-z0-9_$]+(?<w>\\s+)\\(.*", n).
 move_arguments(h, "preferTypeAnnotation", _) :- init_new(h, id, n, c), field(n, "type_arguments", a)
     => delete(a), insert_after(id, `: $c$a`).

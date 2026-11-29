@@ -26,10 +26,10 @@ specifier(i, s) :- kind(i, "import_statement"), child(i, c, _), kind(c, "import_
 .decl inline_type(s: node)  // `type A` inside the braces
 inline_type(s) :- kind(s, "import_specifier"), first_token(s, t), text(t, "type"), field(s, "name", n), t != n.
 
-// Each inline `type` goes, and one is added after `import`.
+// Each inline `type` goes with the blanks after it, and one is added after `import`.
 hoist_type(i) :- specifier(i, s), spec_type(s, t) => delete(t).
 // `import` is i's first word (its kind implies it; the tape keeps none).
 hoist_type(i) :- specifier(i, _), match("(?s)(?<t>import)\\b.*", i) => replace(t, `$t type`).
-.stored spec_type "an inline `type` is optional, so the tape keeps it as the specifier's first token"
+// spec_type(s, t): s's inline `type` and the blanks after it, the first word of s's own text.
 .decl spec_type(s: node, t: span)
-spec_type(s, t) :- inline_type(s), first_token(s, t).
+spec_type(s, t) :- inline_type(s), match("(?s)(?<t>type\\s+).*", s).
