@@ -614,6 +614,247 @@ refused |= ukl_w_any(((ukl_l_nonzero(error) != 0u) || open));
 return refused;
 }
 
+UKL_INLINE bool json_t1_stage1_from_g(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, json_t1_Carries e, UKL_PRIVATE uint32_t* at, UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines, UKL_PRIVATE const uint32_t* shape, UKL_PRIVATE json_t1_Carries* end_out)
+{
+uint32_t off = ((src[0] == 0xefu && src[1] == 0xbbu && src[2] == 0xbfu) ? 3u : 0u);
+uint32_t nw = (((n - off) + UKL_LANE_BYTES - 1u) / UKL_LANE_BYTES);
+from = (from * (64u / UKL_LANE_BYTES));
+to = ((to * (64u / UKL_LANE_BYTES)) < nw ? (to * (64u / UKL_LANE_BYTES)) : nw);
+ukl_lm last_m_nonquote_scalar = ((ukl_lm)(0u));
+ukl_lm c_m_escaped = ((ukl_lm)(e.m_escaped));
+ukl_lm c_m_in_string = ((ukl_lm)(e.m_in_string));
+UklL error = ukl_l_splat(0u);
+// Whether the file's last block leaves a sequence open (its lane's).
+uint32_t open = false;
+UklL max_value = ukl_l_tail(json_t1_MAX_VALUE);
+ukl_lm errors = ((ukl_lm)(0u));
+UKL_GLOBAL uint32_t* si = starts;
+uint32_t count = at[0u];
+uint32_t tc_0 = at[1u];
+uint32_t tc_1 = at[2u];
+uint32_t tc_2 = at[3u];
+uint32_t nl = at[4u];
+if ((from > 0u)) {
+uint32_t q = (from - 1u);
+UKL_GLOBAL const uint8_t* b = src + (off + (UKL_LANE_BYTES * q));
+UklL v = ukl_l_load(b);
+// class quote
+ukl_lm v_m_quote = ukl_l_eq_mask(v, 0x22u);
+// class backslash
+ukl_lm v_m_backslash = ukl_l_eq_mask(v, 0x5cu);
+// class ws
+ukl_lm v_m_ws = json_t1_class_0_03(v);
+// class control
+ukl_lm v_m_control = json_t1_class_0_04(v);
+// class op
+ukl_lm v_m_op = json_t1_class_0_38(v);
+// mask scalar = ~(op | ws)
+ukl_lm v_m_scalar = ((ukl_lm)(~(v_m_op | v_m_ws)));
+ukl_lm p_m_nonquote_scalar = last_m_nonquote_scalar;
+// mask nonquote_scalar = scalar & ~quote
+ukl_lm v_m_nonquote_scalar = (v_m_scalar & ((ukl_lm)(~v_m_quote)));
+last_m_nonquote_scalar = v_m_nonquote_scalar;
+// mask follows = prev(nonquote_scalar)
+ukl_lm v_m_follows = (((ukl_lm)(v_m_nonquote_scalar << 1u)) | (p_m_nonquote_scalar >> (UKL_LM_BITS - 1u)));
+}
+uint32_t width = ukl_g_width();
+uint32_t q0 = from;
+while ((q0 < to)) {
+// This lane's block (a lane past the chunk reads its last, and counts and writes nothing), and the step's last
+// lane in the chunk.
+uint32_t q = (q0 + lane);
+bool live = (q < to);
+ukl_lm lm = (live ? ((ukl_lm)(~((ukl_lm)(0u)))) : ((ukl_lm)(0u)));
+uint32_t qb = (live ? q : (to - 1u));
+uint32_t last = (((to - 1u) - q0) < (width - 1u) ? ((to - 1u) - q0) : (width - 1u));
+UKL_GLOBAL const uint8_t* b = src + (off + (UKL_LANE_BYTES * qb));
+UklL v = ukl_l_load(b);
+// The byte-pair check of the lane's block, the block before it read where it lies (none before the file's
+// first): no block held from step to step.
+UklL prev_input = ukl_l_splat(0u);
+if ((qb > 0u)) {
+UKL_GLOBAL const uint8_t* pb = src + ((off + (UKL_LANE_BYTES * qb)) - UKL_LANE_BYTES);
+prev_input = ukl_l_load(pb);
+}
+UklL prev_incomplete = ukl_l_gt_bits(prev_input, max_value);
+if ((live && ((qb + 1u) == nw))) {
+open = (ukl_l_nonzero(ukl_l_gt_bits(v, max_value)) != 0u);
+}
+if (live) {
+// The byte-pair errors, as simdjson's `utf8_checker`: a block of ASCII holds one only where the block before left a
+// sequence open.
+if ((ukl_l_to_bitmask(v) == 0u)) {
+error = ukl_l_or(error, prev_incomplete);
+} else {
+// The byte before's nibbles and this byte's high nibble, each rule a bit (`check_special_cases`).
+UklL p1 = ukl_l_prev(v, prev_input, 1u);
+UklL sc = ukl_l_and(ukl_l_and(ukl_l_lookup_16(ukl_l_high_nibbles(p1), json_t1_BYTE_1_HIGH), ukl_l_lookup_16(ukl_l_low_nibbles(p1), json_t1_BYTE_1_LOW)), ukl_l_lookup_16(ukl_l_high_nibbles(v), json_t1_BYTE_2_HIGH));
+// A continuation needed 2 or 3 bytes after a lead byte (`must_be_2_3_continuation`), against two in a row (bit 0x80).
+UklL must23 = ukl_l_and(ukl_l_or(ukl_l_ge(ukl_l_prev(v, prev_input, 2u), 0xe0u), ukl_l_ge(ukl_l_prev(v, prev_input, 3u), 0xf0u)), ukl_l_splat(0x80u));
+error = ukl_l_or(error, ukl_l_xor(sc, must23));
+// A sequence the block's last bytes leave open (`is_incomplete`): the bytes above `MAX_VALUE`'s.
+}
+}
+// The line ends (decision 0612): each terminator's last byte, the lane's.
+ukl_lm nlm = ((ukl_l_eq_mask(v, 0x0au) | ukl_l_eq_mask(v, 0x0du)) & lm);
+ukl_lm kept = ((ukl_lm)(0u));
+while ((nlm != 0u)) {
+uint32_t i = ukl_lm_ctz(nlm);
+uint32_t o = ((off + (UKL_LANE_BYTES * qb)) + ((uint32_t)(i)));
+nlm &= ((ukl_lm)(nlm - 1u));
+if (((o < n) && ((src[o] == 0x0au) || ((src[o] == 0x0du) && (src[(o + 1u)] != 0x0au))))) {
+kept |= ((ukl_lm)(((ukl_lm)(1u)) << i));
+}
+}
+uint32_t k = ((uint32_t)(ukl_lm_popcount(kept)));
+if ((write && (shape[3u] != 0u))) {
+uint32_t r = (nl + ukl_g_exclusive_sum(k, lane));
+ukl_lm m = kept;
+while ((m != 0u)) {
+uint32_t o = ((off + (UKL_LANE_BYTES * qb)) + ((uint32_t)(ukl_lm_ctz(m))));
+m &= ((ukl_lm)(m - 1u));
+json_t1_put_line(lines, shape, r, o);
+r += 1u;
+}
+}
+nl += ukl_g_sum(k);
+// class quote
+ukl_lm v_m_quote = ukl_l_eq_mask(v, 0x22u);
+// class backslash
+ukl_lm v_m_backslash = ukl_l_eq_mask(v, 0x5cu);
+// class ws
+ukl_lm v_m_ws = json_t1_class_0_03(v);
+// class control
+ukl_lm v_m_control = json_t1_class_0_04(v);
+// class op
+ukl_lm v_m_op = json_t1_class_0_38(v);
+// mask escaped = escaped(backslash)
+// m_escaped: its outs from an in of 0 and of 1, and the lanes' as ballots.
+ukl_lm w0_m_escaped = ((ukl_lm)(0u));
+ukl_lm f0_m_escaped;
+{
+ukl_lm bs = v_m_backslash;
+ukl_lm potential = (bs & ((ukl_lm)(~w0_m_escaped)));
+ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaaaaaaaull))) - potential));
+ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
+ukl_lm escaped = (escape_and_terminal ^ (bs | w0_m_escaped));
+w0_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
+f0_m_escaped = escaped;
+}
+ukl_lm w1_m_escaped = ((ukl_lm)(1u));
+ukl_lm f1_m_escaped;
+{
+ukl_lm bs = v_m_backslash;
+ukl_lm potential = (bs & ((ukl_lm)(~w1_m_escaped)));
+ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaaaaaaaull))) - potential));
+ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
+ukl_lm escaped = (escape_and_terminal ^ (bs | w1_m_escaped));
+w1_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
+f1_m_escaped = escaped;
+}
+uint64_t b0_m_escaped = ukl_g_ballot(w0_m_escaped);
+uint64_t b1_m_escaped = ukl_g_ballot(w1_m_escaped);
+ukl_lm wl_m_escaped = ukl_g_carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped, lane);
+c_m_escaped = ukl_g_carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped, (last + 1u));
+ukl_lm v_m_escaped = ((wl_m_escaped != 0u) ? f1_m_escaped : f0_m_escaped);
+// mask q = quote & ~escaped
+ukl_lm v_m_q = (v_m_quote & ((ukl_lm)(~v_m_escaped)));
+// in_string: the region `str`'s opener to its closer, `toggle(q)`
+// m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+ukl_lm w0_m_in_string = ((ukl_lm)(0u));
+ukl_lm f0_m_in_string;
+{
+ukl_lm x = v_m_q;
+uint32_t k = 1u;
+while ((k < UKL_LM_BITS)) {
+x ^= ((ukl_lm)(x << k));
+k *= 2u;
+}
+x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - w0_m_in_string)));
+w0_m_in_string = (x >> (UKL_LM_BITS - 1u));
+f0_m_in_string = x;
+}
+ukl_lm w1_m_in_string = ((ukl_lm)(1u));
+ukl_lm f1_m_in_string;
+{
+ukl_lm x = v_m_q;
+uint32_t k = 1u;
+while ((k < UKL_LM_BITS)) {
+x ^= ((ukl_lm)(x << k));
+k *= 2u;
+}
+x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - w1_m_in_string)));
+w1_m_in_string = (x >> (UKL_LM_BITS - 1u));
+f1_m_in_string = x;
+}
+uint64_t b0_m_in_string = ukl_g_ballot(w0_m_in_string);
+uint64_t b1_m_in_string = ukl_g_ballot(w1_m_in_string);
+ukl_lm wl_m_in_string = ukl_g_carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string, lane);
+c_m_in_string = ukl_g_carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string, (last + 1u));
+ukl_lm v_m_in_string = ((wl_m_in_string != 0u) ? f1_m_in_string : f0_m_in_string);
+// mask string_tail = in_string ^ q
+ukl_lm v_m_string_tail = (v_m_in_string ^ v_m_q);
+// mask scalar = ~(op | ws)
+ukl_lm v_m_scalar = ((ukl_lm)(~(v_m_op | v_m_ws)));
+// mask nonquote_scalar = scalar & ~quote
+ukl_lm v_m_nonquote_scalar = (v_m_scalar & ((ukl_lm)(~v_m_quote)));
+ukl_lm p_m_nonquote_scalar = ukl_g_up(v_m_nonquote_scalar, last_m_nonquote_scalar, lane);
+last_m_nonquote_scalar = ukl_g_at(v_m_nonquote_scalar, last);
+// mask follows = prev(nonquote_scalar)
+ukl_lm v_m_follows = (((ukl_lm)(v_m_nonquote_scalar << 1u)) | (p_m_nonquote_scalar >> (UKL_LM_BITS - 1u)));
+// mask structural_start = (op | (scalar & ~follows)) & ~string_tail
+ukl_lm v_m_structural_start = ((v_m_op | (v_m_scalar & ((ukl_lm)(~v_m_follows)))) & ((ukl_lm)(~v_m_string_tail)));
+// in_string & control
+ukl_lm v_t2 = (v_m_in_string & v_m_control);
+// a control byte in a string
+errors |= (v_t2 & lm);
+// q & ~string_tail
+ukl_lm v_t3 = (v_m_q & ((ukl_lm)(~v_m_string_tail)));
+// structural_start & op
+ukl_lm v_t4 = (v_m_structural_start & v_m_op);
+// structural_start & nonquote_scalar
+ukl_lm v_t5 = (v_m_structural_start & v_m_nonquote_scalar);
+// The lane's records and each type's, at their places among the lanes'.
+ukl_lm rec = (v_m_structural_start & lm);
+k = ((uint32_t)(ukl_lm_popcount(rec)));
+uint32_t first = (count + ukl_g_exclusive_sum(k, lane));
+ukl_lm ty_0 = (v_t3 & lm);
+uint32_t k_0 = ((uint32_t)(ukl_lm_popcount(ty_0)));
+uint32_t tw_0 = (tc_0 + ukl_g_exclusive_sum(k_0, lane));
+ukl_lm ty_1 = (v_t4 & lm);
+uint32_t k_1 = ((uint32_t)(ukl_lm_popcount(ty_1)));
+uint32_t tw_1 = (tc_1 + ukl_g_exclusive_sum(k_1, lane));
+ukl_lm ty_2 = (v_t5 & lm);
+uint32_t k_2 = ((uint32_t)(ukl_lm_popcount(ty_2)));
+uint32_t tw_2 = (tc_2 + ukl_g_exclusive_sum(k_2, lane));
+if (write) {
+uint32_t c = first;
+json_t1_write_exact(si, (&c), ((uint32_t)((off + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)));
+json_t1_write_numbers(types, (&tw_0), first, ((uint64_t)(rec)), ((uint64_t)(ty_0)));
+json_t1_write_numbers(types, (&tw_1), first, ((uint64_t)(rec)), ((uint64_t)(ty_1)));
+json_t1_write_numbers(types, (&tw_2), first, ((uint64_t)(rec)), ((uint64_t)(ty_2)));
+}
+count += ukl_g_sum(k);
+tc_0 += ukl_g_sum(k_0);
+tc_1 += ukl_g_sum(k_1);
+tc_2 += ukl_g_sum(k_2);
+q0 += width;
+}
+at[0u] = count;
+at[1u] = tc_0;
+at[2u] = tc_1;
+at[3u] = tc_2;
+at[4u] = nl;
+bool refused = ukl_g_any((errors != 0u));
+// a string open at the end of the file: the carry out of the file's last block.
+refused |= ((to == nw) && (c_m_in_string != 0u));
+// The byte-pair errors, and at the file's end a sequence left open.
+refused |= ukl_g_any(((ukl_l_nonzero(error) != 0u) || open));
+(*end_out).m_escaped = ((uint64_t)(c_m_escaped));
+(*end_out).m_in_string = ((uint64_t)(c_m_in_string));
+return refused;
+}
+
 #define UKL_LEX_LANES json_t1_LANES
 #define UKL_LEX_TYPES json_t1_TYPES
 #include <ukl/lex_run.h>
@@ -640,13 +881,24 @@ UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t
     return json_t1_stage1_from_w(src, n, from, to, 0u, json_t1_lane_carries(lane), at, starts, types, write, lines, shape, &end);
 }
 
+// Pass 2 (`stage1_from_g`) of a chunk (blocks `from..to`) as the SIMD group's, a block a lane (lane `sg`), from entry
+// lane `lane`: the group's verdict.
+UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
+                               UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines,
+                               UKL_PRIVATE const uint32_t* shape)
+{
+    json_t1_Carries end;
+    return json_t1_stage1_from_g(src, n, from, to, sg, json_t1_lane_carries(lane), at, starts, types, write, lines, shape, &end);
+}
+
 typedef struct json_t1_LArgs {
     uint32_t n;
     uint32_t phase;
 } json_t1_LArgs;
 UKL_REFLECT_STRUCT(json_t1_LArgs, n, phase)
 
-// Tier 1 from the bytes (`<ukl/lex_run.h>`) of a batch's files, a kernel a phase (CARRY, COUNT, WRITE): a SIMD group
+// Tier 1 from the bytes (`<ukl/lex_run.h>`) of a batch's files, a kernel a phase (CARRY, COUNT, and WRITE a span a
+// lane or WRITE_G a block a lane): a SIMD group
 // a chunk, a lane a span of it, the grid the widest file's chunks' lanes by the files. File `f`'s row of `files` is
 // where its parts lie in the buffers: its source (bytes), then its pool, records, types, tokens and arrivals (words).
 // (`args.phase` is the kernel's own.)
@@ -698,5 +950,22 @@ DEFINE_KERNEL2(tier1, json_t1_write,
 {
     UklLex r;
     ukl_lex_file(&r, files + 6u * file, src, pool, starts, types, tokens, meet, UKL_LEX_PH_WRITE);
+    ukl_lex_thread(&r, gid __UKL_ARGS);
+}
+
+DEFINE_KERNEL2(tier1, json_t1_write_g,
+               ARGS,     json_t1_LArgs, args,   ,
+               ROBUFFER, uint8_t,  src,    "[n + 64]",
+               RWBUFFER, uint32_t, pool,   "[pool]",
+               RWBUFFER, uint32_t, starts, "[room + 3]",
+               RWBUFFER, uint32_t, types,  "[room]",
+               RWBUFFER, uint32_t, tokens, "[room * 5]",
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, gid,    ,
+               GID1,     uint32_t, file,   )
+{
+    UklLex r;
+    ukl_lex_file(&r, files + 6u * file, src, pool, starts, types, tokens, meet, UKL_LEX_PH_WRITE_G);
     ukl_lex_thread(&r, gid __UKL_ARGS);
 }

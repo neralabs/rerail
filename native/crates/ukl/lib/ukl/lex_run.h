@@ -16,6 +16,8 @@
 //   WRITE   the span's first places (the chunks' counts before it, its group's before it, each type's list after the
 //           types before it); pass 2 from its entry writing its records and each type's records' numbers, and whether
 //           it refuses; each of its records' token none (`Token::NOT`), the token pass writing those of its types'.
+//   WRITE_G WRITE as the SIMD group's (`stage1_from_g`), a block a lane, a step the group's width of blocks, over the
+//           chunk: from the chunk's entry (its first span's) and its first places (the chunks' counts before it).
 //
 // The grammar's (the printer's): `ukl_lex_carry` (a span's map), `ukl_lex_from` (pass 2 of a span from an entry
 // lane), declared here, and `UKL_LEX_LANES`, `UKL_LEX_TYPES` defined before it is included.
@@ -33,6 +35,7 @@
 #define UKL_LEX_PH_CARRY 0u
 #define UKL_LEX_PH_COUNT 1u
 #define UKL_LEX_PH_WRITE 2u
+#define UKL_LEX_PH_WRITE_G 3u
 #define UKL_LEX_NOT_KIND 4294967295u
 
 // A span's counts (its records, each type's, its newlines), and its words in the pool.
@@ -74,6 +77,10 @@ UKL_INLINE uint32_t ukl_lex_carry(UKL_GLOBAL const uint8_t* src, uint32_t n, uin
 UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_PRIVATE uint32_t* at,
                              UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines,
                              UKL_PRIVATE const uint32_t* shape);
+// Pass 2 of a chunk as the SIMD group's, lane `sg`: the group's verdict.
+UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
+                               UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines,
+                               UKL_PRIVATE const uint32_t* shape);
 
 // The maps: each entry lane's end lane, 4 bits an entry lane; none's (each lane its own), and `a` then `b`.
 UKL_INLINE uint32_t ukl_lex_map_unit(void)
@@ -254,18 +261,25 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
             ukl_lex_up(r, 1u, c);
         return;
     }
-    // Its first places: the chunks' before it, its group's spans' before it, each type's list after the types before.
+    // Its first places: the chunks' before it, its group's spans' before it (WRITE_G: the chunk's, its first span's
+    // none), each type's list after the types before.
     ukl_lex_path(r, 1u, c, at);
     uint32_t before = 0u;
-    for (uint32_t k = 0u; k < UKL_LEX_K; k++)
-        at[k] += w[2u + k];
+    if (ph == UKL_LEX_PH_WRITE)
+        for (uint32_t k = 0u; k < UKL_LEX_K; k++)
+            at[k] += w[2u + k];
     for (uint32_t k = 1u; k <= UKL_LEX_TYPES; k++) {
         at[k] += before;
         before += m[UKL_LEX_TYPE0 + k - 1u];
     }
     uint32_t first = at[0];
-    if (ukl_lex_from(r->src, n, from, to, w[1], at, r->starts, r->types, true, r->starts, none))
+    if (ph == UKL_LEX_PH_WRITE_G) {
+        uint32_t chunk = ukl_lex_span(r, c * UKL_SIMD_WIDTH)[1], span0 = c * UKL_SIMD_WIDTH * blocks;
+        if (ukl_lex_from_g(r->src, n, span0, span0 + UKL_SIMD_WIDTH * blocks, sg, chunk, at, r->starts, r->types, true, r->starts, none) && sg == 0u)
+            ukl_atomic_or(&m[UKL_LEX_REFUSED], 1u);
+    } else if (ukl_lex_from(r->src, n, from, to, w[1], at, r->starts, r->types, true, r->starts, none)) {
         ukl_atomic_or(&m[UKL_LEX_REFUSED], 1u);
+    }
     // Its group's records' tokens none (its spans' records one run), a record a lane, until the token pass writes its
     // types'.
     uint32_t end = ukl_sg_shuffle(at[0], UKL_SIMD_WIDTH - 1u __UKL_ARGS);
@@ -286,7 +300,7 @@ UKL_INLINE void ukl_lex_thread(UKL_PRIVATE UklLex* r, uint32_t t __UKL_PARAMS)
     uint32_t ph = r->phase, c = t / UKL_SIMD_WIDTH, sg = t % UKL_SIMD_WIDTH;
     if (c >= r->m[UKL_LEX_CHUNKS])
         return;
-    if (ph == UKL_LEX_PH_WRITE && ukl_atomic_poll(&r->m[UKL_LEX_SHORT]) != 0u)
+    if (ph >= UKL_LEX_PH_WRITE && ukl_atomic_poll(&r->m[UKL_LEX_SHORT]) != 0u)
         return;
     ukl_lex_item(r, ph, c, sg __UKL_ARGS);
 }
