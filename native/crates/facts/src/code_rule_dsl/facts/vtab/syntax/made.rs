@@ -636,6 +636,15 @@ impl Docs {
     /// in the growth; `None` where its role's region has no room (the batch fails).
     pub fn base(&self, i: usize) -> Option<u32> {
         let d = &self.numbered[i];
+        if let Some(base) = self.context.ids.taken(d) {
+            return base;
+        }
+        // Where cells are based its making takes its base (`made_alone`, decision 0724 §9): made first, so its base is
+        // not asked for inside its own taking (a `OnceLock`'s init does not re-enter: a lookup by a cell of a document
+        // not yet made hung).
+        if super::cells_based() {
+            let _ = self.made_alone(i);
+        }
         let base = self.context.ids.base(d, || {
             // Its local ids, and its tape's positions (a node's cell, decision 0724 §9, is its base and its tape
             // position): as many ids as the more of them.

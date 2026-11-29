@@ -61,6 +61,12 @@ fn relations_hold_t_exporters_rows() {
         t.prepare("SELECT d, min(n) FROM node GROUP BY d").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
     let python: GrammarDialect = dialect_by_label("python").unwrap();
     let (tag, catalog) = (tape_tag(python).unwrap(), python.kinds());
+    // A node's document and its position in it, as the bound batch's cells place it (decision 0724 §9).
+    let cells = crate::code_rule_dsl::facts::vtab::cells_of(&db).expect("the batch's cells");
+    let split = |v: i64| -> (i64, u32) {
+        let d = cells.document(v).expect("a node's document");
+        (d, u32::try_from(v - cells.range(d).expect("its document's cells")[0]).expect("a position in its document"))
+    };
     let mut failures = Vec::new();
     for &(rel, types) in RELATIONS {
         let mut got = BTreeSet::new();
@@ -75,7 +81,10 @@ fn relations_hold_t_exporters_rows() {
                     match ty {
                         Ty::Int => v.to_string(),
                         Ty::Node if v == -1 => "-1".to_owned(),
-                        Ty::Node => (first[&(v >> 32)] + i64::from(projected[&(v >> 32)].local_of((v & 0xffff_ffff) as u32).unwrap())).to_string(),
+                        Ty::Node => {
+                            let (d, at) = split(v);
+                            (first[&d] + i64::from(projected[&d].local_of(at).unwrap())).to_string()
+                        }
                         Ty::Kind => {
                             assert_eq!(crate::code_rule_dsl::facts::core::kind_tag(v as u32), tag);
                             catalog.kind_name(crate::code_rule_dsl::facts::core::kind_code(v as u32)).unwrap().to_owned()
@@ -131,10 +140,12 @@ fn lookups_agree_with_scans() {
     }
     let python: GrammarDialect = dialect_by_label("python").unwrap();
     let call = core::kind_atom(tape_tag(python).unwrap(), python.kinds().kind_id("call"));
+    // Document 1's nodes, as the bound batch's cells place them (decision 0724 §9).
+    let [first, past] = crate::code_rule_dsl::facts::vtab::cells_of(&db).expect("the batch's cells").range(1).expect("document 1's cells");
     // A node of document 1 with fields, found by scanning (`+` hides the constraints).
     let n: i64 = db
         .query_row(
-            "SELECT p FROM field WHERE +p >= 1 << 32 AND +p < 2 << 32 GROUP BY +p ORDER BY count(*) DESC, +p LIMIT 1",
+            &format!("SELECT p FROM field WHERE +p >= {first} AND +p < {past} GROUP BY +p ORDER BY count(*) DESC, +p LIMIT 1"),
             [],
             |r| r.get(0),
         )
@@ -146,7 +157,7 @@ fn lookups_agree_with_scans() {
         ("node", "d = 2".to_owned()),
         ("node", format!("kind = {call}")),
         ("node", format!("n BETWEEN {} AND {}", n, n + 30)),
-        ("node", format!("n > {} AND n < {}", (1i64 << 32) - 5, (1i64 << 32) + 3)),
+        ("node", format!("n > {} AND n < {}", first - 5, first + 3)),
         ("child", format!("p = {n}")),
         ("child", format!("c IN ({n}, {}, 0, 7)", n + 1)),
         ("child", format!("p = {n} AND idx = 1")),
@@ -1123,11 +1134,13 @@ fn contained_pairs_in(format: crate::code_rule_dsl::tape::formats::Format) {
             assert_eq!(rows(within.lookup(0, &ids).unwrap()), expected);
             assert_eq!(rows(within.lookup(1, &ids).unwrap()), expected);
             assert_eq!(rows((0..within.len()).collect()), expected);
-            // Each pair's documents (`documents_of`) are its ids' high bits.
+            // Each pair's documents (`documents_of`) are its ids' documents, as the batch names a cell's (decision 0724
+            // §9; a span's its key).
             for c in 0..2 {
+                use crate::code_rule_dsl::facts::vtab::Cells;
                 let mut docs = Vec::new();
                 within.documents_of(c, &mut |r, d| docs.push((r, d)));
-                let read: Vec<(usize, i64)> = (0..within.len()).map(|r| (r, within.value(r, c))).map(|(r, v)| (r, if v >= 1 << 32 { v >> 32 } else { v })).collect();
+                let read: Vec<(usize, i64)> = (0..within.len()).map(|r| (r, within.value(r, c))).map(|(r, v)| (r, if cells_based() || v >= 1 << 32 { batch.document(v).unwrap_or(v) } else { v })).collect();
                 assert_eq!(docs, read, "column {c}: documents_of");
             }
             // Each node's containers are made once: the inner side's rows are exactly the pairs.
@@ -1405,7 +1418,9 @@ fn candidate_demands_preserve_document_scope_and_receiver_independence() {
     let rows=batch.python_candidates(&[2],&targets,"async_function","open").unwrap();
     let int=|v:&rusqlite::types::Value|if let rusqlite::types::Value::Integer(n)=v{*n}else{panic!("candidate must be typed")};
     assert_eq!(rows.len(),2);
-    assert!(rows.iter().all(|r|int(&r[0])>>32==2));
+    // Each in document 2, as its cell's batch names it (decision 0724 §9).
+    use crate::code_rule_dsl::facts::vtab::Cells;
+    assert!(rows.iter().all(|r|batch.document(int(&r[0]))==Some(2)));
     assert_eq!(rows.iter().filter(|r|int(&r[2])>=0).count(),1);
     assert_eq!(rows.iter().filter(|r|int(&r[3])>=0).count(),1);
     let receivers=batch.python_candidates(&[2],&BTreeSet::new(),"async_function","open").unwrap();
@@ -1922,28 +1937,51 @@ fn t_shape_node_reads_answer_the_rows_node_rows_makes() {
     }
 }
 
-/// Decision 0353 row 7: a document's `source` span's and its `src_line` spans' text, read off the source
-/// (`LongTexts::text_any`, as `@rr_node_text_any` reads it), is the text `Extra` makes their `text` rows with: every
-/// line, an empty one, a CRLF one and a last one with no terminator among them.
+/// Decision 0353 row 7: a document's `source` span's and its `src_line` spans' text is read off the source: every
+/// line, an empty one, a CRLF one and a last one with no terminator among them. Based, their `line_text` rows (a line
+/// is a type of its own, decision 0724 §3); keyed, the node read (`@rr_node_text_any`) gives their `text` rows.
 #[test]
 fn a_line_spans_text_is_read_off_the_source_as_its_rows_give_it() {
     let store = ContentStore::open(&temp("line-span-text")).unwrap();
-    let reads: BTreeSet<String> = ["source", "src_line", "text", crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES].map(str::to_owned).into_iter().collect();
+    // Keyed, a line's id and a node's are one value (the source's and node 0's, line 2's and node 2's), and the
+    // node's read gives the line's text, as `text`'s rows hold it. Based, a line is a type of its own (decision 0724
+    // §3), its id its number (`Located::of(key, l)`, 0 the whole source), which a located node's can be too: only its
+    // column's type says it is a line, so a line's text is `line_text`'s, never a node read's.
+    let keyed = !cells_based();
+    let text = if keyed { "text" } else { "line_text" };
+    let reads: BTreeSet<String> = ["source", "src_line", text, crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES].map(str::to_owned).into_iter().collect();
     use crate::code_rule_dsl::logic::front::ast::SpanIn;
     let projection = Projection { reads: Some(reads), text_spans: Some([SpanIn::Source, SpanIn::Line].into_iter().collect()), ..Projection::core() };
-    let docs = vec![document(1, "m.py", "python", "import os\n\nx = 1\r\ny = 'z'"), document(2, "e.py", "python", ""), document(3, "n.py", "python", "a\n")];
+    let texts = [(1u32, "m.py", "import os\n\nx = 1\r\ny = 'z'"), (2, "e.py", ""), (3, "n.py", "a\n")];
+    let docs = texts.iter().map(|&(k, path, s)| document(k, path, "python", s)).collect();
     let sources = shaped(&store, docs, &projection).unwrap();
     let source = |name: &str| Arc::clone(&sources.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no {name}")).1);
-    let (text, long) = (source("text"), source(crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES));
-    let rows: HashMap<i64, String> = (0..text.len()).map(|r| (text.value(r, 0), store.atom_value(text.value(r, 1) as u32).unwrap().unwrap())).collect();
+    let (lines_text, long) = (source(text), source(crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES));
+    let rows: HashMap<i64, String> = (0..lines_text.len()).map(|r| (lines_text.value(r, 0), store.atom_value(lines_text.value(r, 1) as u32).unwrap().unwrap())).collect();
     let mut spans: Vec<i64> = Vec::new();
     let (src, lines) = (source("source"), source("src_line"));
     spans.extend((0..src.len()).map(|r| src.value(r, 1)));
     spans.extend((0..lines.len()).map(|r| lines.value(r, 2)));
     assert!(spans.len() >= 9, "{} spans", spans.len());
-    for sp in spans {
-        assert_eq!(read_text(long.node_read("rr_node_text_any", sp, &[])), rows.get(&sp).cloned(), "span {sp}");
+    if keyed {
+        for sp in spans {
+            assert_eq!(read_text(long.node_read("rr_node_text_any", sp, &[])), rows.get(&sp).cloned(), "span {sp}");
+        }
+        return;
     }
+    // Each document's source, then its lines from 1, each without its terminator (`\n`, or `\r\n`).
+    let want: HashMap<i64, String> = texts
+        .iter()
+        .flat_map(|&(k, _, s)| {
+            std::iter::once(s.to_owned()).chain(s.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())).enumerate().map(move |(l, t)| (rerail_blocks::located::Located::of(i64::from(k), l as u32).0, t))
+        })
+        .collect();
+    assert_eq!(rows, want, "every line's text, the whole source's among them");
+    let mut sorted = spans.clone();
+    sorted.sort_unstable();
+    let mut ids: Vec<i64> = want.keys().copied().collect();
+    ids.sort_unstable();
+    assert_eq!(sorted, ids, "a span for every line and source");
 }
 
 /// Decision 0353 step 3: an atom of another per-node relation of `core.rerail` (`name`, `comment`, `strprefix`) of a
@@ -3535,17 +3573,21 @@ fn a_batch_made_by_group_holds_the_eager_batchs_rows() {
     };
     let reads = ["node", "text", "comment", "op", "str", "name", "src_line", "line_count", "child", "line", "col", "visit_index", "ast_depth", "pkg", "path_part", "file_name"];
     let projection = Projection { shape: Shape::Core, reads: Some(reads.iter().map(|r| (*r).to_owned()).collect()), ..Projection::core() };
-    let rows = |s: &dyn Source| -> Vec<Vector<i64>> {
-        let mut rows: Vec<Vector<i64>> = (0..s.len()).map(|r| (0..s.columns().len()).map(|c| s.value(r, c)).collect()).collect();
+    // Each batch's rows located: a node's cell follows its batch's making order (decision 0724 §9), which the
+    // probes change.
+    let rows = |b: &Arc<Batch>, name: &str, s: &dyn Source| -> Vec<Vector<i64>> {
+        use crate::code_rule_dsl::facts::vtab::Cells;
+        let nodes = node_columns(b, name);
+        let mut rows: Vec<Vector<i64>> = (0..s.len()).map(|r| (0..s.columns().len()).map(|c| if nodes.contains(&c) { b.located(s.value(r, c)) } else { s.value(r, c) }).collect()).collect();
         rows.sort();
         rows
     };
-    let (_, eager, _, _) = Batch::build(&store, docs(), &projection, &[], &[], false).unwrap();
-    let eager: HashMap<&str, Vec<Vector<i64>>> = eager.iter().map(|(n, r)| (*n, rows(r))).collect();
+    let (built, eager, _, _) = Batch::build(&store, docs(), &projection, &[], &[], false).unwrap();
+    let eager: HashMap<&str, Vec<Vector<i64>>> = eager.iter().map(|(n, r)| (*n, rows(&built, n, r))).collect();
     // Read whole from the first read: one group.
     let whole = Batch::new(&store, docs(), &projection, &[], &[], false, None, &HashMap::new()).unwrap();
     for (name, _, s) in made_sources(&whole) {
-        assert_eq!(rows(&*s), eager[name], "{name}, read whole");
+        assert_eq!(rows(&whole, name, &*s), eager[name], "{name}, read whole");
     }
     assert_eq!(whole.groups(), 1, "a batch read whole makes one group");
     // A probe of each document's key, then a scan: three groups.
@@ -3558,7 +3600,7 @@ fn a_batch_made_by_group_holds_the_eager_batchs_rows() {
     }
     assert_eq!(probed.groups(), 2, "each probe made its document's group");
     for (name, _, s) in &sources {
-        assert_eq!(rows(&**s), eager[name], "{name}, made by probes then a scan");
+        assert_eq!(rows(&probed, name, &**s), eager[name], "{name}, made by probes then a scan");
     }
     assert_eq!(probed.groups(), 3, "the scan made the rest as one group");
 }
@@ -3855,13 +3897,16 @@ fn a_read_of_text_by_its_string_makes_only_the_documents_that_can_hold_it() {
     let all = Batch::new(&store, docs(), &projection, &[], &[], false, None, &HashMap::new()).unwrap();
     let counts: HashMap<u32, made::ViewCounts> = all.view_counts().into_iter().collect();
     let all_text = text_of(&all);
-    let every = |s: i64| -> Vec<i64> { let mut v: Vec<i64> = (0..all_text.len()).filter(|&r| all_text.value(r, 1) == s).map(|r| all_text.value(r, 0)).collect(); v.sort(); v };
+    // Its nodes located: a node's cell follows its batch's making order (decision 0724 §9), which a routed read
+    // changes.
+    use crate::code_rule_dsl::facts::vtab::Cells;
+    let every = |s: i64| -> Vec<i64> { let mut v: Vec<i64> = (0..all_text.len()).filter(|&r| all_text.value(r, 1) == s).map(|r| all.located(all_text.value(r, 0))).collect(); v.sort(); v };
     for (text, made) in [("q4", 1), ("q4 + 1", 1), ("z", 6), ("nowhere", 0)] {
         let batch = Batch::new(&store, docs(), &projection, &[], &[], false, None, &counts).unwrap();
         let t = text_of(&batch);
         assert_eq!(batch.docs.made_count(), 0);
         let s = atom(text);
-        let mut found: Vec<i64> = t.lookup(1, &[s]).unwrap().iter().map(|&r| t.value(r, 0)).collect();
+        let mut found: Vec<i64> = t.lookup(1, &[s]).unwrap().iter().map(|&r| batch.located(t.value(r, 0))).collect();
         found.sort();
         assert_eq!(found, every(s), "{text:?}'s rows");
         assert_eq!(found.is_empty(), made == 0, "{text:?}");
@@ -4011,8 +4056,11 @@ fn a_batch_given_counts_knows_its_row_space_making_nothing() {
     // a name.
     let text = Arc::clone(&made_sources(&lazy).into_iter().find(|(n, _, _)| *n == "name").unwrap().2);
     let names = Arc::clone(&made_sources(&eager).into_iter().find(|(n, _, _)| *n == "name").unwrap().2);
-    let n = (0..names.len()).map(|r| names.value(r, 0)).find(|&n| n >> 32 == 3).expect("a name in m3.py");
-    assert!(!text.lookup(0, &[n]).unwrap().is_empty());
+    // A node's cell is its batch's (decision 0724 §9): found in the eager batch by its document, probed in the lazy
+    // one by the node located.
+    use crate::code_rule_dsl::facts::vtab::Cells;
+    let n = (0..names.len()).map(|r| names.value(r, 0)).find(|&n| eager.document(n) == Some(3)).expect("a name in m3.py");
+    assert!(!text.lookup(0, &[lazy.cell_of(eager.located(n))]).unwrap().is_empty());
     assert_eq!(lazy.docs.made_count(), 1, "the probe made its document alone");
     assert!(text.failure().is_none(), "{:?}", text.failure());
     // A document whose counts are not those given: it fails as it is made, named.
@@ -5285,13 +5333,16 @@ fn text_probed_by_node_is_read_off_the_tape_as_its_rows_hold_it() {
     let whole = text_of(&eager);
     let nodes: Vec<i64> = (0..eager.docs[1].len()).map(|l| eager.docs[1].global(l)).collect();
     assert!(nodes.len() > 50, "{}", nodes.len());
+    // A node's cell is its batch's (decision 0724 §9): the lazy batch's is found by the node located.
+    use crate::code_rule_dsl::facts::vtab::Cells;
     for &n in &nodes {
         let want: Vec<i64> = whole.lookup(0, &[n]).unwrap().into_iter().map(|r| whole.value(r, 1)).collect();
-        let rows = text.lookup(0, &[n]).unwrap();
+        let m = lazy.cell_of(eager.located(n));
+        let rows = text.lookup(0, &[m]).unwrap();
         let got: Vec<i64> = rows.iter().map(|&r| text.value(r, 1)).collect();
         assert_eq!(got, want, "node {n:#x}'s text");
         let mut read = Vec::new();
-        assert!(text.lookup_read(0, n, &[0, 1], &mut |_, row| read.push(row[1])));
+        assert!(text.lookup_read(0, m, &[0, 1], &mut |_, row| read.push(row[1])));
         assert_eq!(read, want, "node {n:#x}'s text, read");
     }
     assert_eq!(lazy.docs.made_count(), 1, "its document projected, once");

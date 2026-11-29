@@ -80,6 +80,10 @@ impl Ids {
     pub fn base(&self, d: &Numbered, ids: impl FnOnce() -> u32) -> Option<u32> {
         *d.base.get_or_init(|| self.take(d, ids()).map(|(id, _)| id))
     }
+    /// `d`'s first id where it is taken already (`base`), `None` where it is not.
+    pub fn taken(&self, d: &Numbered) -> Option<Option<u32>> {
+        d.base.get().copied()
+    }
     /// `d`'s later spans' first id and local id, their `ids` ids taken on the first ask (its rows' making).
     pub fn later(&self, d: &Numbered, ids: u32) -> Option<(u32, u32)> {
         *d.later.get_or_init(|| self.take(d, ids))

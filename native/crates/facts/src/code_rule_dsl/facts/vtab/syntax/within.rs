@@ -1366,13 +1366,16 @@ impl Source for Within {
     fn documents_of(&self, column: usize, each: &mut dyn FnMut(usize, i64)) {
         // The directory's searches' memo, this read's (decision 0353 step 3 on the CPU).
         let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+        // Keyed, a document keyed 0 has ids below `1 << 32`, each its own "document" (`memo::document_of`). A node
+        // cell is its document's whatever its key (decision 0724 §9): its document is its key, 0 too.
+        let own = !super::cells_based();
         if self.solvable() {
             // The solve's rows are ids: each one's document is its node's.
             let rows = self.solved_rows();
             for r in 0..rows.len() {
                 let id = rows.get(r, column.min(1));
                 let key = self.batch.node(id, &mut memo).map_or(0, |(doc, _)| self.batch.docs[doc].key());
-                each(r as usize, if key == 0 { id } else { i64::from(key) });
+                each(r as usize, if key == 0 && own { id } else { i64::from(key) });
             }
             return;
         }
@@ -1380,8 +1383,7 @@ impl Source for Within {
             let pair = self.pair(r);
             let node = if column == 0 { (pair >> 32) as usize } else { (pair & 0xffff_ffff) as usize }; // bits: two node rows
             let p = self.batch.locate(View::Node, node, &mut memo).0;
-            // A document keyed 0 has ids below `1 << 32`, each its own "document" (`memo::document_of`).
-            each(r, if p.key() == 0 { self.value(r, column) } else { i64::from(p.key()) });
+            each(r, if p.key() == 0 && own { self.value(r, column) } else { i64::from(p.key()) });
         }
     }
     fn value(&self, row: usize, column: usize) -> i64 {

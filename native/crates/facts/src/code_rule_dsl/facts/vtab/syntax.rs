@@ -825,6 +825,15 @@ fn as_source(name: &str, rows: Arc<dyn Source>, batch: &Arc<Batch>) -> Arc<dyn S
 
 /// The batch's relations, each over its groups (`made::MadeRows`, decision 0494), but those of the batch's own the
 /// program derives (`Projection::derived`): each name, whether it is one of the batch's own, and its source.
+/// Relation `name`'s columns that hold a node of the row's document (`MadeRows::col_kind`): a node's cell follows its
+/// batch's making order (decision 0724 §9), so rows of two batches compare located (`Cells::located`), as they leave
+/// the chunk. None for a relation the batch does not make.
+pub fn node_columns(batch: &Arc<Batch>, name: &str) -> Vec<usize> {
+    let Some(rel) = batch.rows.names.iter().position(|n| n == name) else { return Vec::new() };
+    let made = made::MadeRows { batch: Arc::clone(batch), rel, sampled: OnceLock::new() };
+    (0..batch.rows.template[rel].columns().len()).filter(|&c| matches!(made.col_kind(c), Some(made::ColKind::Node))).collect()
+}
+
 pub fn made_sources(batch: &Arc<Batch>) -> Vec<(&str, Option<&'static str>, Arc<dyn Source>)> {
     let rows = &batch.rows;
     rows.names
