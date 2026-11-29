@@ -7517,7 +7517,10 @@ pub fn unit_sources(
             let inputs: Vec<Input> = docs.iter().map(|&i| chunk.docs.given_input(i)).collect();
             // In the chunk's block, where the documents it shares lie: a unit's rows of them are read where they lie,
             // on the device too (`device_chunk::views_in_place`), not refused as of another block's.
-            let earlier = Earlier { held: None, session: false, chunks: vec![made.clone()], block: Some(Arc::clone(&chunk.block)) };
+            // And in the chunk's growth (its `Ids`): a unit's document has the number and the ids it has in the
+            // chunk's batch, so a node's cell is the same in the unit's batch and the chunk's (decision 0724 §9), and
+            // no two units' cells are alike.
+            let earlier = Earlier { held: None, session: false, chunks: vec![made.clone()], block: Some(Arc::clone(&chunk.block)), ids: Some(Arc::clone(chunk.docs.ids())) };
             with_matchers_from(store, inputs, sets, matchers, tests, binding, projection, &HashMap::new(), earlier)
         })
         .collect()
@@ -7535,6 +7538,9 @@ pub struct Earlier {
     /// The block the batch is made in, where it is the chunk's whose documents it shares (a chunk's unit, decision
     /// 0724 §9); else one of its own.
     pub block: Option<Arc<Block>>,
+    /// The growth whose ids the batch numbers its documents in (`made::Ids`): the chunk's for a chunk's unit, in the
+    /// chunk's block; else one of its own.
+    pub ids: Option<Arc<made::Ids>>,
 }
 
 /// [`with_matchers`]'s sources of a run's corpus batch, taking what `earlier` holds of its documents as made.
@@ -7556,6 +7562,9 @@ pub fn with_matchers_from(
     grower.growth.share = earlier.chunks;
     if let Some(b) = earlier.block {
         grower.growth.block = Some(b);
+    }
+    if let Some(ids) = earlier.ids {
+        grower.growth.ids = Some(ids);
     }
     grower.sources_of(store, inputs(documents), Some(matchers), tests, binding, projection, given, false).map(|(out, batch)| finish(out, &batch, sets, projection, binding))
 }
