@@ -10,8 +10,8 @@
 //!   (`rerail_accel::gpu::shared::lease_block_within`, 0266 §16), so a retired slab's buffer is
 //!   recycled whole by the next lease of its class, the residency's or any other user's. Objects are
 //!   the block's allocations, at 16 bytes; a slab is append-only until it is retired whole: no
-//!   compaction. A recycled slab holds its last lease's bytes, so the block zeroes each room as it
-//!   hands it out; a new one reads zero.
+//!   compaction. A room is handed out as it lies (a recycled slab holds its last lease's bytes, a
+//!   room given back its taker's): each taker writes what it reads, a source its margin too.
 //! - **A batch reads its documents where they lie** (`DocTable::new`): it binds its first
 //!   document's slab, makes its other slabs resident, and reaches a document in another slab by the
 //!   slabs' GPU addresses (decision 0353 step 4, 0471). Nothing is copied between slabs.
@@ -167,17 +167,17 @@ impl Slab {
         self.block.reserved()
     }
 
-    /// A room of `bytes` at 16 bytes, zero, or `None` when the slab cannot hold it.
+    /// A room of `bytes` at 16 bytes, as it lies (its taker writes what it reads), or `None` when the slab cannot hold
+    /// it.
     fn room(&self, bytes: usize) -> Option<usize> {
-        self.block.try_alloc(bytes, ALIGN)
+        self.block.try_claim(bytes, ALIGN)
     }
 
     /// A room's (`tape_room`'s, `bytes` long at `at`) tail past its first `keep` bytes given back to the slab, where no
-    /// room came after it: whether it was. Its taker reads the tail no more; it is zeroed first, as the block's
-    /// next room takes its memory as zero.
+    /// room came after it: whether it was. Its taker reads the tail no more. It is given back as it lies, not zeroed
+    /// (zeroing it touched pages nothing wrote): a slab's rooms are taken only through `room`, whose takers write
+    /// what they read, so the block's next room reading zero is no promise here.
     pub fn give_back(&self, at: usize, bytes: usize, keep: usize) -> bool {
-        // SAFETY: `at + keep..at + bytes` is the taker's room, inside the slab's mapping, read by no one else.
-        unsafe { std::ptr::write_bytes(self.host().add(at + keep), 0, bytes - keep) };
         self.block.shrink_last(at, bytes, keep)
     }
 }
@@ -468,7 +468,7 @@ impl State {
         self.documents.values().map(|document| usize::from(document.slab.id == id) + usize::from(document.source.as_ref().is_some_and(|source| source.id == id))).sum()
     }
 
-    /// A slab with `bytes` free, as (index, offset), zero: the newest slab's room, else a new
+    /// A slab with `bytes` free, as (index, offset), as it lies: the newest slab's room, else a new
     /// slab (retiring the least recently used ones not in `keep` while the budget is short).
     fn room(&mut self, bytes: usize, keep: &[u64]) -> Result<(usize, usize), Error> {
         if let Some(offset) = self.slabs.last().and_then(|last| last.slab.room(bytes)) {
@@ -553,10 +553,19 @@ fn source_room(len: usize) -> usize {
     aligned(len.max(1) + SOURCE_MARGIN)
 }
 
-/// Zero bytes past each source in its slab (a slab is mapped zeroed, and nothing else is written
-/// there): tier 2 reads its words in place, a window past the file's end reading zeros, as the
-/// batch's layout (`block_native::BACK`).
+/// Zero bytes past each source in its slab, written by its admission (`zero_margin`: a room is
+/// handed out as it lies): tier 2 reads its words in place, a window past the file's end reading
+/// zeros, as the batch's layout (`block_native::BACK`).
 pub const SOURCE_MARGIN: usize = 256;
+
+/// A source's margin (`SOURCE_MARGIN`, to its room's end) written zero by its admission: what its readers read past
+/// the file's end, over the room it takes.
+///
+/// # Safety
+/// `p..p + n` is the source's room, inside its slab's mapping, written by no one else.
+unsafe fn zero_margin(p: *mut u8, n: usize) {
+    unsafe { std::ptr::write_bytes(p, 0, n) };
+}
 
 /// Files' bytes resident as sources, in order: hits by SHA-256 from the residency, misses copied
 /// into slabs once (the one copy a file's bytes take on their way to the device). The slabs of
@@ -594,6 +603,8 @@ pub fn admit_sources_digested(files: &[&[u8]], digests: &[[u8; 32]]) -> Result<V
         let entry = &mut state.slabs[at];
         // SAFETY: `room` gave this range to this source alone, inside the slab's mapping.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), entry.slab.host().add(offset), bytes.len()) };
+        // SAFETY: the rest of the source's room, its alone.
+        unsafe { zero_margin(entry.slab.host().add(offset + bytes.len()), room - bytes.len()) };
         entry.last_use = clock;
         let slab = Arc::clone(&entry.slab);
         keep.push(slab.id);
@@ -839,9 +850,10 @@ mod tests {
     use super::*;
 
     /// The residency's slabs are the pool's: one evicted goes back to it whole, and the next slab leased of its class is
-    /// that buffer, its rooms zeroed though it holds the last lease's bytes.
+    /// that buffer. Its rooms are handed out as they lie, the last lease's bytes in them: a source's margin reads zero,
+    /// written by its admission.
     #[test]
-    fn an_evicted_slab_is_recycled_and_its_rooms_read_zero() {
+    fn an_evicted_slab_is_recycled_and_a_sources_margin_reads_zero() {
         if crate::device().is_err() {
             return;
         }
@@ -862,9 +874,9 @@ mod tests {
         let again = admit_sources(&[&small]).unwrap();
         assert_eq!(again[0].slab.device_buffer().device_address(), address, "the evicted slab's buffer served the next lease");
         assert_eq!(again[0].bytes(), &small[..]);
-        // SAFETY: the room's margin, inside the slab, written by no one but the zeroing.
+        // SAFETY: the room's margin, inside the slab, written by no one but its admission (`zero_margin`).
         let margin = unsafe { std::slice::from_raw_parts(again[0].slab.host().add(again[0].offset + small.len()), SOURCE_MARGIN) };
-        assert!(margin.iter().all(|&b| b == 0), "a room in a recycled slab is zero");
+        assert!(margin.iter().all(|&b| b == 0), "a source's margin in a recycled slab is zero");
         drop(again);
         clear();
     }
