@@ -31,7 +31,7 @@ fn desc(s: &Stage) -> Result<Desc<'static>, String> {
         _ => Form::Stage,
     };
     let input = s.input_kind();
-    if form == Form::Stage && !matches!(input, "derived" | "none") {
+    if form == Form::Stage && !matches!(input, "derived" | "none" | "view") {
         return Err(format!("a {} stage over {input}", s.kind));
     }
     if matches!(s.kind.as_str(), "witness" | "own" | "verdict") {
@@ -43,6 +43,8 @@ fn desc(s: &Stage) -> Result<Desc<'static>, String> {
         mode: m,
         rel: None,
         index: 0,
+        viewed: input == "view",
+        view: None,
         nkeys: 0,
         key_kind: [0; 8],
         key_slot: [0; 8],
@@ -156,7 +158,7 @@ pub fn classes(entries: &[&Entry], top: usize, also: &[Vec<String>], invocation:
     f.push_str(&format!("// Made by: join-lab gen-classes {invocation}\n"));
     f.push_str("// Each chain of parts a class (`Join<(..., Emit)>`, its own type); `run` the one of a run's parts.\n\n");
     f.push_str("use crate::class::{Part as P, SLOTS};\n");
-    f.push_str("use crate::parts::*;\n#[allow(unused_imports)]\nuse crate::text::*;\n\n");
+    f.push_str("use crate::parts::*;\n#[allow(unused_imports)]\nuse crate::text::*;\n#[allow(unused_imports)]\nuse crate::view::*;\n\n");
     f.push_str("/// The chains of parts a class is built of.\npub const BUILT: &[&[&str]] = &[\n");
     for c in &chains {
         f.push_str(&format!("    &[{}],\n", c.iter().map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", ")));

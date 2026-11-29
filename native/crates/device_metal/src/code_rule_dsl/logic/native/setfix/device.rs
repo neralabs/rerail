@@ -1764,6 +1764,9 @@ struct Run<'p> {
     screens: Vec<Option<mj::Screen>>,
     /// Per atom stage, the constants its stage adds as keys: a filtered view's read in place whole (`resident`).
     consts: Vec<Consts>,
+    /// Per stage that reads a view (or the `has` axis) in place, its record as its stage binds it and its blocks'
+    /// addresses (`mj::bound_right`): what its class's view part reads through (`descs`).
+    views: Vec<Option<(Box<mj::Stage>, u64, u64)>>,
     /// The head's distinct rows (a column per slot of `uniq_cols`), made on the device after the last stage; their
     /// count is `totals`' last word.
     uniq: Option<mj::Table>,
@@ -1799,6 +1802,9 @@ fn placed(rel: &Arc<InRel>) -> Option<(crate::code_rule_dsl::facts::rows::InBloc
         _ => rel.in_block().map(|b| (b, rel.k)),
     }
 }
+
+// A class's view part reads the device's stage record as the program's (`Run::descs`): the two are one layout.
+const _: () = assert!(size_of::<mj::Stage>() == size_of::<rerail_ukl_rust::join_program::Stage>());
 
 /// A filtered view's constants (`View::eqs`) as keys its stage adds (`with_consts`): each one's column where the
 /// device reads it, and its value.
@@ -2108,7 +2114,7 @@ impl<'p> Run<'p> {
         if uniq_cols.len() > 16 {
             return Err("a head of more than 16 slots".into());
         }
-        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false })
+        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false })
     }
 
     /// The space for stage `k`'s rows out, from its input's space.
@@ -2296,7 +2302,14 @@ impl<'p> Run<'p> {
                     Kind::Map => rerail_join_classes::class::Form::Map,
                     _ => rerail_join_classes::class::Form::Stage,
                 };
-                rerail_join_classes::desc!(&d, whole.map(|w| w.0), whole.map_or(0, |w| w.1), form)
+                // SAFETY: the program's record and the device's are one layout (asserted below); the view's blocks are
+                // held by its relation, which the run holds.
+                let view = self.views[k].as_ref().map(|(st, r, rf)| rerail_join_classes::view::ViewIn {
+                    stage: unsafe { &*(&**st as *const mj::Stage).cast::<rerail_ukl_rust::join_program::Stage>() },
+                    r: *r as *const u8,
+                    rf: *rf as *const u8,
+                });
+                rerail_join_classes::desc!(&d, whole.map(|w| w.0), whole.map_or(0, |w| w.1), form, view)
             })
             .collect()
     }
@@ -2314,14 +2327,20 @@ impl<'p> Run<'p> {
         for k in 0..self.plan.stages.len() {
             let s = &self.plan.stages[k];
             if let (Kind::Atom { rel, cols }, None) = (&s.kind, &self.rels[k]) {
-                if placed(rel).is_none() {
-                    return Ok(false);
-                }
+                // Its relation as its stage would make it resident: where it lies, or a view read in place.
                 let (dev, ix, place, consts) = resident(rel, &right_cols(&s.desc), cols, s.desc.mode, batch, rep)?;
                 self.screens[k] = screen_of(rel, &s.desc)?;
                 self.rels[k] = Some((dev, ix));
                 self.places[k] = Some(place);
                 self.consts[k] = consts;
+            }
+            // A view read in place: its record bound as its stage's would be.
+            if let (Kind::Atom { .. }, Some((dev, ix))) = (&s.kind, &self.rels[k])
+                && (dev.view.is_some() || dev.is_axis())
+            {
+                let d = with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k]);
+                let (st, r, rf) = mj::bound_right(d, dev, ix.as_deref()).map_err(|e| format!("{e:?}: a view's record bound"))?;
+                self.views[k] = Some((Box::new(st), r, rf));
             }
         }
         if let Err(why) = rerail_join_classes::class::fits(&self.descs(), &self.uniq_cols) {
@@ -2987,6 +3006,7 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
         let made = {
             let descs = r.descs();
             let parts = rerail_join_classes::class::parts(&descs, dir.root(), &r.uniq_cols)?;
+            rep.class_views += rerail_join_classes::class::names(&parts).iter().filter(|n| n.starts_with("View")).count() as u32;
             rerail_join_classes::class::run(&parts, &r.uniq_cols)?
         };
         if made.unheld > 0 {

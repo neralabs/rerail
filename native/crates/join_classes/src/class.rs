@@ -6,6 +6,7 @@ use crate::parts::{EmitSetup, ProbeSetup, STEPS_MOST, ScanSetup, TextLenSetup, V
 use crate::parts::{AggSetup, FilterSetup, MapSetup};
 use crate::rowprog::{Bind, Read, RowProg, Src};
 use crate::text::{SubTextSetup, TextIsSetup};
+use crate::view::{ViewIn, ViewSetup};
 use rerail_blocks::relation::Relation;
 
 /// The slots a class's chunks hold (`Chunk`'s columns): a run whose stages reach a slot past them has no class.
@@ -34,6 +35,10 @@ pub struct Desc<'a> {
     /// a stage of no relation, or one read otherwise (no class has it).
     pub rel: Option<&'a Relation>,
     pub index: usize,
+    /// Whether it reads a view (or the `has` axis) in place, and the view as the device bound it (`ViewIn`); a
+    /// catalogue's stage has none to read (`form_names`).
+    pub viewed: bool,
+    pub view: Option<ViewIn<'a>>,
     pub nkeys: u32,
     pub key_kind: [u32; 8],
     pub key_slot: [u32; 8],
@@ -77,19 +82,25 @@ pub enum Form {
 }
 
 /// A `Desc` of stage record `$s` (the program's `Stage` or the device's), its relation `$rel` and index `$index`, of
-/// form `$form` (`Form::Stage` where none is given).
+/// form `$form` (`Form::Stage` where none is given), its view `$view` (none where none is given).
 #[macro_export]
 macro_rules! desc {
     ($s:expr, $rel:expr, $index:expr) => {
         $crate::desc!($s, $rel, $index, $crate::class::Form::Stage)
     };
-    ($s:expr, $rel:expr, $index:expr, $form:expr) => {{
+    ($s:expr, $rel:expr, $index:expr, $form:expr) => {
+        $crate::desc!($s, $rel, $index, $form, None)
+    };
+    ($s:expr, $rel:expr, $index:expr, $form:expr, $view:expr) => {{
         let s = $s;
+        let view: Option<$crate::view::ViewIn<'_>> = $view;
         $crate::class::Desc {
             form: $form,
             mode: s.mode,
             rel: $rel,
             index: $index as usize,
+            viewed: view.is_some(),
+            view,
             nkeys: s.nkeys,
             key_kind: s.key_kind,
             key_slot: s.key_slot,
@@ -136,6 +147,10 @@ pub enum Part<'a> {
     Agg(AggSetup<'a, SLOTS>),
     SubText(SubTextSetup),
     TextIs(TextIsSetup),
+    ViewScan(ViewSetup<'a, SLOTS>),
+    ViewJoin(ViewSetup<'a, SLOTS>),
+    ViewSemi(ViewSetup<'a, SLOTS>),
+    ViewAnti(ViewSetup<'a, SLOTS>),
 }
 
 impl Part<'_> {
@@ -152,6 +167,10 @@ impl Part<'_> {
             Part::Agg(_) => "Agg",
             Part::SubText(_) => "SubText",
             Part::TextIs(_) => "TextIs",
+            Part::ViewScan(_) => "ViewScan",
+            Part::ViewJoin(_) => "ViewJoin",
+            Part::ViewSemi(_) => "ViewSemi",
+            Part::ViewAnti(_) => "ViewAnti",
         }
     }
 
@@ -162,6 +181,7 @@ impl Part<'_> {
             Part::Scan(s) => s.passed.borrow().clone(),
             Part::Probe(s) => s.passed.borrow().clone(),
             Part::Filter(s) => s.passed.borrow().clone(),
+            Part::ViewScan(s) | Part::ViewJoin(s) => s.passed.borrow().clone(),
             // An aggregate's counter: set where a sum passed 64 bits.
             Part::Agg(s) => vec![u64::from(s.over.get())],
             _ => Vec::new(),
@@ -277,6 +297,8 @@ enum Spec {
     Agg { keys: Vec<(Val, usize)>, cols: Vec<usize>, prog: RowProg, kind: u32, col: Option<usize>, bind: bool, slot: usize },
     SubText { f: u32, from: usize, n0: Val, n1: Val, to: usize },
     TextIs { src: usize, range: usize, y: Val, op: u32, keep: bool },
+    /// A view's part (`view`): its keys' values, the view's columns its program reads, its program; a join's carry.
+    View { mode: u32, first: bool, keys: Vec<Val>, cols: Vec<usize>, prog: RowProg, carry: Vec<usize> },
 }
 
 impl Spec {
@@ -293,6 +315,10 @@ impl Spec {
             Spec::Agg { .. } => "Agg",
             Spec::SubText { .. } => "SubText",
             Spec::TextIs { .. } => "TextIs",
+            Spec::View { first: true, .. } => "ViewScan",
+            Spec::View { mode: JOIN, .. } => "ViewJoin",
+            Spec::View { mode: SEMI, .. } => "ViewSemi",
+            Spec::View { .. } => "ViewAnti",
         }
     }
 }
@@ -359,6 +385,24 @@ fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
                     return Err(at("an aggregate's operations".into()));
                 }
                 Spec::Agg { keys, cols, prog, kind, col, bind: (s.agg[0] >> 8) & 1 != 0, slot: slot(s.bind_slot[0]).map_err(at)? }
+            }
+            // A view read in place: its matches the program's reader's (its keys, its tests), its program after.
+            (_, m @ (JOIN | SEMI | ANTI)) if s.viewed => {
+                if s.view.is_none() && !forms {
+                    return Err(at("a view not bound".into()));
+                }
+                let keys = (0..s.nkeys.min(8) as usize).map(|i| key(s, i)).collect::<Result<Vec<_>, String>>().map_err(at)?;
+                let first = k == 0;
+                if first && (m != JOIN || keys.iter().any(|v| matches!(v, Val::Slot(_)))) {
+                    return Err(at("a view's scan of a slot's key, or a semi- or anti-join first".into()));
+                }
+                if !first && s.nkeys == 0 {
+                    return Err(at("a view's probe of no keys".into()));
+                }
+                // Its tests are the reader's: its program reads no column for them.
+                let untested = Desc { ntests: 0, view: s.view, ..*s };
+                let (cols, prog) = row_prog(&untested, &[]).map_err(at)?;
+                Spec::View { mode: m, first, keys, cols, prog, carry: bound(d, k) }
             }
             (_, m) => match m {
             JOIN | SEMI | ANTI if s.rel.is_none() && !forms => return Err(at("no relation read where it lies".into())),
@@ -449,6 +493,16 @@ pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, out: &[usize]) -> Result<Vec<
                 }
                 Spec::SubText { f, from, n0, n1, to } => Part::SubText(SubTextSetup { atoms, f, from, n0, n1, to, unheld: Default::default() }),
                 Spec::TextIs { src, range, y, op, keep } => Part::TextIs(TextIsSetup::new(atoms, src, range, y, op, keep)),
+                Spec::View { mode, first, keys, cols, prog, carry } => {
+                    // SAFETY: the view a stage's record binds is live while its run is (the caller's buffers).
+                    let v = unsafe { ViewSetup::new(s.view.expect("a bound view"), keys, cols, prog, carry) };
+                    match (first, mode) {
+                        (true, _) => Part::ViewScan(v),
+                        (_, JOIN) => Part::ViewJoin(v),
+                        (_, SEMI) => Part::ViewSemi(v),
+                        _ => Part::ViewAnti(v),
+                    }
+                }
             }
         })
         .collect())

@@ -362,7 +362,7 @@ pub enum Val {
 }
 
 /// A value of a probe's table (`Table`): 32 bits where every value it holds fits them, else 64.
-trait Lane: Copy {
+pub(crate) trait Lane: Copy {
     fn wide(self) -> i64;
 }
 impl Lane for u32 {
@@ -473,7 +473,7 @@ pub struct ProbeSetup<'a, const S: usize> {
 }
 
 /// A batch of a probe's matches, as its row program reads them.
-struct Matches<'m, T, const S: usize> {
+pub(crate) struct Matches<'m, T, const S: usize> {
     c: &'m Chunk<S>,
     pairs: &'m [(u16, u32)],
     t: &'m [T],
@@ -600,56 +600,12 @@ impl<'a, const S: usize> ProbeSetup<'a, S> {
         }
     }
 
-    /// Its plain binds of the matches `p` into `o`'s slots, rows `at..`.
-    #[inline(always)]
-    fn bind(&self, binds: &[(usize, usize)], p: &[(u16, u32)], o: &mut Chunk<S>, at: usize) {
-        #[inline(always)]
-        fn put<T: Lane>(t: &[T], w: usize, col: usize, p: &[(u16, u32)], to: &mut [i64]) {
-            for (x, &(_, pl)) in to.iter_mut().zip(p) {
-                *x = t[pl as usize * w + col].wide();
-            }
-        }
-        for &(col, slot) in binds {
-            let to = &mut o.cols[slot][at..at + p.len()];
-            match &self.table {
-                Table::N(t) => put::<u32>(t, self.width, col, p, to),
-                Table::W(t) => put::<i64>(t, self.width, col, p, to),
-            }
-        }
-    }
-
-    /// Of `pairs`, those its row program keeps (its tests passed; a join's, its operations' last bit and its
-    /// arithmetic made too), in order: `pairs` cut to them. `exists`: a semi- or anti-join's, its tests only.
+    /// Of `pairs`, those its row program keeps (`kept`).
     fn kept(&self, c: &Chunk<S>, pairs: &mut Vec<(u16, u32)>, exists: bool) {
         let mut passed = self.passed.borrow_mut();
-        let mut put = 0;
-        let mut at = 0;
-        while at < pairs.len() {
-            let m = (pairs.len() - at).min(BATCH);
-            let mut keep = [0u64; BATCH / 64];
-            {
-                let batch = &pairs[at..at + m];
-                match &self.table {
-                    Table::N(t) => self.keep_of(&Matches { c, pairs: batch, t, w: self.width }, m, &mut keep, exists, &mut passed),
-                    Table::W(t) => self.keep_of(&Matches { c, pairs: batch, t, w: self.width }, m, &mut keep, exists, &mut passed),
-                }
-            }
-            for j in 0..m {
-                if keep[j / 64] >> (j % 64) & 1 != 0 {
-                    pairs[put] = pairs[at + j];
-                    put += 1;
-                }
-            }
-            at += m;
-        }
-        pairs.truncate(put);
-    }
-
-    #[inline(always)]
-    fn keep_of<T: Lane>(&self, r: &Matches<'_, T, S>, m: usize, keep: &mut [u64; BATCH / 64], exists: bool, passed: &mut [u64]) {
-        self.prog.tested(r, m, keep);
-        if !exists {
-            self.prog.filter(r, m, keep, passed);
+        match &self.table {
+            Table::N(t) => kept(&self.prog, c, pairs, t, self.width, exists, &mut passed),
+            Table::W(t) => kept(&self.prog, c, pairs, t, self.width, exists, &mut passed),
         }
     }
 
@@ -682,6 +638,81 @@ impl<'a, const S: usize> ProbeSetup<'a, S> {
     }
 }
 
+/// Of `pairs` (each a chunk row's place in `c` and its match's row of table `t`, `w` columns a row), those `prog`
+/// keeps (its tests passed; a join's, its operations' last bit and its arithmetic made too), in order: `pairs` cut to
+/// them, its passed counts added to `passed`. `exists`: a semi- or anti-join's, its tests only.
+pub(crate) fn kept<T: Lane, const S: usize>(prog: &RowProg, c: &Chunk<S>, pairs: &mut Vec<(u16, u32)>, t: &[T], w: usize, exists: bool, passed: &mut [u64]) {
+    let mut put = 0;
+    let mut at = 0;
+    while at < pairs.len() {
+        let m = (pairs.len() - at).min(BATCH);
+        let mut keep = [0u64; BATCH / 64];
+        {
+            let r = Matches { c, pairs: &pairs[at..at + m], t, w };
+            prog.tested(&r, m, &mut keep);
+            if !exists {
+                prog.filter(&r, m, &mut keep, passed);
+            }
+        }
+        for j in 0..m {
+            if keep[j / 64] >> (j % 64) & 1 != 0 {
+                pairs[put] = pairs[at + j];
+                put += 1;
+            }
+        }
+        at += m;
+    }
+    pairs.truncate(put);
+}
+
+/// A join's matches `pairs` (as `kept`'s) given on as rows out, a full chunk `o` at a time: each its row's slots
+/// `carry` and its binds (`plain`'s, each `(table column, slot)`, else `prog`'s), a column at a time.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn give<T: Lane, const S: usize, N: FnMut(&mut Chunk<S>)>(carry: &[usize], plain: Option<&[(usize, usize)]>, prog: &RowProg, t: &[T], w: usize, c: &Chunk<S>, pairs: &[(u16, u32)], o: &mut Chunk<S>, next: &mut N) {
+    let mut done = 0;
+    while done < pairs.len() {
+        let take = (CHUNK - o.n).min(pairs.len() - done);
+        let (p, at) = (&pairs[done..done + take], o.n);
+        for &k in carry {
+            let (from, to) = (&c.cols[k], &mut o.cols[k][at..at + take]);
+            for (x, &(r, _)) in to.iter_mut().zip(p) {
+                *x = from[r as usize];
+            }
+        }
+        match plain {
+            Some(binds) => {
+                for &(col, slot) in binds {
+                    for (x, &(_, pl)) in o.cols[slot][at..at + take].iter_mut().zip(p) {
+                        *x = t[pl as usize * w + col].wide();
+                    }
+                }
+            }
+            None => {
+                let m = Matches { c, pairs: p, t, w };
+                let mut vals = [(0usize, 0i64); 16];
+                for j in 0..take {
+                    let mut n = 0;
+                    prog.bind(&m, j, |slot: usize, v: i64| {
+                        vals[n] = (slot, v);
+                        n += 1;
+                    });
+                    for &(slot, v) in &vals[..n] {
+                        o.cols[slot][at + j] = v;
+                    }
+                }
+            }
+        }
+        o.n += take;
+        done += take;
+        if o.n == CHUNK {
+            o.set_all_live(CHUNK);
+            next(o);
+            o.n = 0;
+        }
+    }
+}
+
 /// A join's probe: each live row's matches its row program keeps, each a row of its slots and the match's binds,
 /// given on a full chunk at a time.
 pub struct Probe;
@@ -701,44 +732,9 @@ impl<const S: usize> Step<S> for Probe {
             s.passed.borrow_mut()[0] += pairs.len() as u64;
         }
         let mut held = s.out.borrow_mut();
-        let o: &mut Chunk<S> = &mut held;
-        let mut done = 0;
-        while done < pairs.len() {
-            let take = (CHUNK - o.n).min(pairs.len() - done);
-            let (p, at) = (&pairs[done..done + take], o.n);
-            for &k in &s.carry {
-                let (from, to) = (&c.cols[k], &mut o.cols[k][at..at + take]);
-                for (t, &(r, _)) in to.iter_mut().zip(p) {
-                    *t = from[r as usize];
-                }
-            }
-            match &s.plain {
-                Some(binds) => s.bind(binds, p, o, at),
-                None => {
-                    let mut vals = [(0usize, 0i64); 16];
-                    for j in 0..take {
-                        let mut n = 0;
-                        let put = |slot: usize, v: i64| {
-                            vals[n] = (slot, v);
-                            n += 1;
-                        };
-                        match &s.table {
-                            Table::N(t) => s.prog.bind(&Matches { c, pairs: p, t, w: s.width }, j, put),
-                            Table::W(t) => s.prog.bind(&Matches { c, pairs: p, t, w: s.width }, j, put),
-                        }
-                        for &(slot, v) in &vals[..n] {
-                            o.cols[slot][at + j] = v;
-                        }
-                    }
-                }
-            }
-            o.n += take;
-            done += take;
-            if o.n == CHUNK {
-                o.set_all_live(CHUNK);
-                next(o);
-                o.n = 0;
-            }
+        match &s.table {
+            Table::N(t) => give(&s.carry, s.plain.as_deref(), &s.prog, t, s.width, c, &pairs, &mut held, next),
+            Table::W(t) => give(&s.carry, s.plain.as_deref(), &s.prog, t, s.width, c, &pairs, &mut held, next),
         }
     }
 

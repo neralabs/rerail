@@ -15,6 +15,7 @@ mod classes;
 pub mod parts;
 pub mod rowprog;
 pub mod text;
+pub mod view;
 
 pub use chunk::{CHUNK, Chunk};
 pub use parts::{Anti, Cmp, Emit, Filter, Map, Pass, Join, Op, Probe, ProbeSetup, STEPS_MOST, Scan, Semi, Source, Step, TextLen, Val};

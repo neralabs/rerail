@@ -26,7 +26,14 @@ fn rel(r: &Record) -> Option<&Relation> {
 
 /// The chain's first `upto` records' descriptions.
 fn descs(chain: &Chain, upto: usize) -> Vec<Desc<'_>> {
-    chain.records[..upto].iter().map(|r| rerail_join_classes::desc!(stage(r), rel(r), stage(r).r_index)).collect()
+    chain.records[..upto]
+        .iter()
+        .map(|r| {
+            let s = stage(r);
+            let view = (s.r_view != 0 || s.v_has != 0).then_some(rerail_join_classes::view::ViewIn { stage: s, r: r.r, rf: r.rf });
+            rerail_join_classes::desc!(s, rel(r), s.r_index, rerail_join_classes::class::Form::Stage, view)
+        })
+        .collect()
 }
 
 /// The launch's atoms' directory, as its first stage that reads symbols' texts binds it (another job binds none).

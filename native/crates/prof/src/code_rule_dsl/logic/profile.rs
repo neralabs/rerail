@@ -3427,6 +3427,8 @@ pub struct Report {
     pub class_checked: u32,
     /// The distinct rows class runs made (read back to the store, not placed: `place` would be a launch of its own).
     pub class_rows: u64,
+    /// The view parts of the class runs (`rerail_join_classes::view`): stages that read a view in place by a class.
+    pub class_views: u32,
     /// The first run whose stages no built class fits, and why (`class::fits`'s error).
     pub class_unfit: Option<String>,
     /// Runs again from an overflowing stage.

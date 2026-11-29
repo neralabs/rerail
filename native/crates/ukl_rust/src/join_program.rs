@@ -2145,6 +2145,71 @@ impl St<'_> {
     }
 }
 
+/// A stage's view (or `has` axis) read as the program reads it (`St`): its candidates by keys, each kept that has the
+/// keys and passes the stage's tests (`St::matches`), and their columns (`St::rget`). What a class's view part reads
+/// through, so its matches are the program's by construction. Its binding's slots are not its to read: keys come as
+/// values.
+pub struct ViewReader<'a> {
+    st: St<'a>,
+}
+
+impl<'a> ViewReader<'a> {
+    /// Stage `s` (a record as the device bound it: its `v_dir`, `r_view`, `v_parent`, `v_has`, `r_at`, `r_index`) over
+    /// its relation's block `r` (the view's indexes' relation), whose far base lies in `rf` (null: its own).
+    ///
+    /// # Safety
+    ///
+    /// `s`'s view directory, its set, and the blocks `r` and `rf` are live while it is.
+    pub unsafe fn new(s: &'a Stage, r: *const u8, rf: *const u8) -> Self {
+        ViewReader { st: St::new(s, core::ptr::null(), r as *const i64, rf) }
+    }
+
+    /// A join's matches of keys `kv` (`St::probe`, `each`, `matches`): each one's row to `f`, until it returns false.
+    ///
+    /// # Safety
+    ///
+    /// As `new`'s.
+    pub unsafe fn each(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
+        let w = self.st.probe(kv);
+        self.st.each(w, kv, |r, _, key| !self.st.matches(r, kv, key) || f(r));
+    }
+
+    /// A scan's rows of keys `kv` (constants: `scan_cands`, `scan_cand`, `matches`), each to `f` until it returns
+    /// false.
+    ///
+    /// # Safety
+    ///
+    /// As `new`'s.
+    pub unsafe fn scan(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
+        let s = self.st.s;
+        let rows = self.st.rows();
+        let c = if s.nkeys == 0 || s.v_parent == 1 || s.v_has != 0 || rows == 0 {
+            ScanCands { lo: s.r_from, n: rows, tag: 0, grouped: false }
+        } else {
+            let w = self.st.probe(kv);
+            ScanCands { lo: w.lo, n: w.hi.wrapping_sub(w.lo).min(rows), tag: w.tag, grouped: w.how == 1 }
+        };
+        for q in 0..c.n {
+            if let Some(id) = self.st.scan_cand(&c, q)
+                && self.st.matches(id, kv, false)
+                && !f(id)
+            {
+                return;
+            }
+        }
+    }
+
+    /// Column `col` of row `r` (`St::rget`: a `has` walk's, the row's id).
+    ///
+    /// # Safety
+    ///
+    /// As `new`'s; `r` a row `each` or `scan` gave.
+    #[inline]
+    pub unsafe fn get(&self, r: u32, col: u32) -> i64 {
+        self.st.rget(r, col)
+    }
+}
+
 unsafe fn scan_count_one(st: &St, j: &Job, b: &Bufs, kv: &[i64; 8], cands: &ScanCands, r: u32) {
     let s = st.s;
     let counts = b.c;
