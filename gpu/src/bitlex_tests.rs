@@ -952,14 +952,18 @@ impl Lex {
 
 /// The buffers' names in `Kept`: a file alone's, and a batch's (apart, so a file of the batch run again alone lays
 /// its own).
-const LEX_ALONE: [&str; 7] = ["src", "lex pool", "starts", "types", "tokens", "lex meet", "lex files"];
-const LEX_BATCH: [&str; 7] = ["batch src", "batch lex pool", "batch starts", "batch types", "batch tokens", "batch lex meet", "batch lex files"];
+/// A layout's buffers: the block (the files' sources, then their pools, records, types and tokens), the arrivals and
+/// the table of places.
+const LEX_ALONE: [&str; 3] = ["lex block", "lex meet", "lex files"];
+const LEX_BATCH: [&str; 3] = ["batch lex block", "batch lex meet", "batch lex files"];
 
 impl Lexes {
     /// Files `files` (each padded, its length, its records' room) laid out in `kept`'s buffers named `names`, each
-    /// part of each file at its own place (256-byte aligned): the sources uploaded (the one thing the host sends), each
-    /// pool's layout and header, the table of places.
-    fn lay(kept: &mut Kept, names: [&'static str; 7], files: &[(&[u8], usize, usize)], blocks: usize) -> Lexes {
+    /// part of each file at its own place (256-byte aligned) in the batch's one block: every file's source first (their
+    /// offsets bytes', under 4 GiB), then every pool, every file's records, types and tokens (words' offsets, under 16
+    /// GiB); the arrivals in their own buffer (only ever epochs). The sources uploaded (the one thing the host sends),
+    /// each pool's layout and header, the table of places. Each `Lex`'s parts are the block, at their places.
+    fn lay(kept: &mut Kept, names: [&'static str; 3], files: &[(&[u8], usize, usize)], blocks: usize) -> Lexes {
         let (sw, k) = (crate::device::simd_width() as usize, rerail_json_aot::TYPES + 2);
         let span = k + 2;
         let up = |x: usize| x.next_multiple_of(256);
@@ -986,11 +990,18 @@ impl Lexes {
                 })
             })
             .collect();
-        let src = kept.get(names[0], ends[0]);
-        let pb = kept.get(names[1], ends[1]);
-        let (starts, types, tokens) = (kept.get(names[2], ends[2]), kept.get(names[3], ends[3]), kept.get(names[4], ends[4]));
-        let meet = kept.meet(names[5], ends[5] / 4);
-        let table = kept.get(names[6], 24 * files.len());
+        // The parts' places in the block: each kind's after the kinds before it.
+        let mut base = [0usize; 5];
+        for k in 1..5 {
+            base[k] = up(base[k - 1] + ends[k - 1]);
+        }
+        let size = base[4] + ends[4];
+        assert!(base[1] <= u32::MAX as usize && size / 4 <= u32::MAX as usize, "a batch's block past its offsets' reach ({size} bytes)");
+        let at: Vec<[u64; 6]> = at.into_iter().map(|a| core::array::from_fn(|k| a[k] + if k < 5 { base[k] as u64 } else { 0 })).collect();
+        let blk = kept.get(names[0], size);
+        let (src, pb, starts, types, tokens) = (blk.clone(), blk.clone(), blk.clone(), blk.clone(), blk.clone());
+        let meet = kept.meet(names[1], ends[5] / 4);
+        let table = kept.get(names[2], 24 * files.len());
         let epoch = kept.next_epoch();
         let rows = words_of(&table, 6 * files.len());
         let mut out = Vec::new();
@@ -1009,7 +1020,7 @@ impl Lexes {
                 pool[6..32].fill(0);
                 (pool[21], pool[22]) = (epoch, records as u32);
             }
-            // Its row: the source's place in bytes, the rest in words.
+            // Its row: the source's place in the block in bytes, the rest in words (the arrivals' in theirs).
             rows[6 * f] = a[0] as u32;
             for k in 1..6 {
                 rows[6 * f + k] = (a[k] / 4) as u32;
@@ -1028,11 +1039,7 @@ impl Lexes {
             let widest = self.files.iter().map(|f| f.chunks).max().unwrap_or(1);
             launch(q, p1.function(t1_kernel(phase as usize)).unwrap())
                 .value("args", &T1LArgs { n: l.n as u32, phase })
-                .buffer("src", &l.src)
-                .buffer("pool", &l.pool)
-                .buffer("starts", &l.starts)
-                .buffer("types", &l.types)
-                .buffer("tokens", &l.tokens)
+                .buffer("blk", &l.src)
                 .buffer("meet", &l.meet)
                 .buffer("files", &self.table)
                 .run(&[(widest * crate::device::simd_width() as usize).div_ceil(64) as u64, self.files.len() as u64], &[64, 1])

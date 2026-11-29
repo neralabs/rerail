@@ -40,6 +40,12 @@ pub(crate) enum Ty {
     Pair,
     /// A struct by value, its C name.
     Named(String),
+    /// A part of the batch's block (`blk`, `UKL_GLOBAL uint32_t*`): a byte's offset (the sources'), a word's, or the
+    /// types' lists (one part, `types[t]` is it). A `uint32_t`; the address formed where it is read, from the 32-bit
+    /// sum, so no 64-bit pointer is held.
+    Off8,
+    Off32,
+    OffLists,
 }
 
 impl Ty {
@@ -59,6 +65,7 @@ impl Ty {
             Ty::Res => format!("{p}R"),
             Ty::Pair => "uint32_t".into(),
             Ty::Named(c) => c.clone(),
+            Ty::Off8 | Ty::Off32 | Ty::OffLists => "uint32_t".into(),
         }
     }
 }
@@ -430,6 +437,8 @@ pub(crate) struct Fx<'a> {
     /// `UKL_UNI*_DECLARE`, `_SET` and `_GET` (the variants' macros: registers, the group's block in threadgroup memory,
     /// a lane each of one register, or recomputed where read), with its type and, recomputed, its value's text.
     pub(crate) uni_on: bool,
+    /// The functions (their C names) that take the batch's block (`blk`, first): their parts as offsets in it.
+    pub(crate) blk_fns: &'a std::collections::HashSet<String>,
     pub(crate) uni: std::cell::RefCell<HashMap<String, (usize, Ty, Option<String>)>>,
     /// A name read as itself while its own value's text is printed (a parameter's first assignment, recomputed).
     pub(crate) raw: std::cell::RefCell<Option<String>>,
@@ -450,6 +459,15 @@ impl Fx<'_> {
             "si" => Some("UKL_UNIRP"),
             _ if n.starts_with("tc_") || n.starts_with("c_m_") || n.starts_with("last_m_") => Some("UKL_UNI"),
             _ => None,
+        }
+    }
+    /// Element `k` of `o` (its type `t`): the block's byte or word at offset `o` plus `k`, the sum taken in 32 bits;
+    /// a pointer's `o[k]`.
+    pub(crate) fn at(t: &Ty, o: &str, k: &str) -> String {
+        match t {
+            Ty::Off8 => format!("((UKL_GLOBAL const uint8_t*)blk)[({o} + {k})]"),
+            Ty::Off32 => format!("blk[({o} + {k})]"),
+            _ => format!("{o}[{k}]"),
         }
     }
     /// A uniform word's read.
@@ -593,6 +611,7 @@ impl Fx<'_> {
             E::Tuple(_) => Ty::Pair,
             E::Slice(a, ..) => match self.ty(a) {
                 Ty::Ptr(c) => Ty::Ptr(c),
+                Ty::Off8 => Ty::Off8,
                 _ => Ty::Ptr("UKL_GLOBAL const uint8_t*".into()),
             },
             E::Field(a, f) => match self.ty(a) {
@@ -665,13 +684,15 @@ impl Fx<'_> {
                 E::Slice(..) => self.c(a)?,
                 _ => format!("(&{})", self.c(a)?),
             },
+            E::Un("*", a) if self.ty(a) == Ty::Off32 => format!("blk[{}]", self.c(a)?),
             E::Un(op, a) => format!("({op}{})", self.c(a)?),
             // `x[a..b] == *b"…"`: each byte.
             E::Bin("==", a, b) if matches!((&**a, &**b), (E::Slice(_, _, Some(_)), E::Un("*", y)) if matches!(&**y, E::Bytes(_))) => {
                 let (E::Slice(x, k, _), E::Un(_, y)) = (&**a, &**b) else { unreachable!("a slice") };
                 let E::Bytes(bytes) = &**y else { unreachable!("bytes") };
+                let t = self.ty(x);
                 let (x, k) = (self.c(x)?, self.c(k)?);
-                let v: Vec<String> = bytes.iter().enumerate().map(|(j, b)| format!("{x}[{k} + {j}u] == {b:#04x}u")).collect();
+                let v: Vec<String> = bytes.iter().enumerate().map(|(j, b)| format!("{} == {b:#04x}u", Self::at(&t, &x, &format!("{k} + {j}u")))).collect();
                 format!("({})", v.join(" && "))
             }
             E::Bin(op @ ("<<" | "+" | "-" | "*"), a, b) if self.ty(e) == Ty::Lm => format!("((ukl_lm)({} {op} {}))", self.c(a)?, self.c(b)?),
@@ -679,7 +700,11 @@ impl Fx<'_> {
             E::Cast(a, t) => format!("(({})({}))", cast_ty(t).c(self.p), self.c(a)?),
             // A word of the line index ORed (`or_word`): the device's atomic OR.
             E::Call(f, args) if matches!(&**f, E::Id(n) if n == "or_word") && args.len() == 3 => {
-                format!("ukl_atomic_or(&({})[{}], {})", self.c(&args[0])?, self.c(&args[1])?, self.c(&args[2])?)
+                if self.ty(&args[0]) == Ty::Off32 {
+                    format!("ukl_atomic_or(&blk[({} + {})], {})", self.c(&args[0])?, self.c(&args[1])?, self.c(&args[2])?)
+                } else {
+                    format!("ukl_atomic_or(&({})[{}], {})", self.c(&args[0])?, self.c(&args[1])?, self.c(&args[2])?)
+                }
             }
             E::Call(f, args) => {
                 // `s::load` of a table: the table's.
@@ -698,6 +723,9 @@ impl Fx<'_> {
                     } else {
                         v.push(self.c(a)?);
                     }
+                }
+                if self.blk_fns.contains(&f) {
+                    v.insert(0, "blk".into());
                 }
                 format!("{f}({})", v.join(", "))
             }
@@ -764,6 +792,7 @@ impl Fx<'_> {
                     // room (`UKL_LEX_RING`, a power of two).
                     "add" if matches!(self.ty(a), Ty::Ptr(t) if t.starts_with("UKL_LOCAL")) => format!("({x} + (({}) & (UKL_LEX_RING - 1u)))", arg(0)?),
                     "add" => format!("({x} + {})", arg(0)?),
+                    "get_unchecked" if matches!(self.ty(a), Ty::Off8 | Ty::Off32) => format!("({x} + {})", arg(0)?),
                     "get_unchecked" => format!("(&{x}[{}])", arg(0)?),
                     // `(a..=b).contains(&x)`.
                     "contains" => {
@@ -780,8 +809,9 @@ impl Fx<'_> {
                         let Some(E::Un("&", arr)) = args.first() else { return Err("`starts_with` of no bytes".into()) };
                         let E::Array(bytes) = &**arr else { return Err("`starts_with` of no bytes".into()) };
                         let mut v = Vec::new();
+                        let t = self.ty(a);
                         for (k, b) in bytes.iter().enumerate() {
-                            v.push(format!("{x}[{k}] == {}", self.c(b)?));
+                            v.push(format!("{} == {}", Self::at(&t, &x, &format!("{k}")), self.c(b)?));
                         }
                         format!("({})", v.join(" && "))
                     }
@@ -790,8 +820,11 @@ impl Fx<'_> {
             }
             E::Field(a, f) => format!("{}.{f}", self.c(a)?),
             E::Index(a, k) => {
-                if self.ty(a) == Ty::Lists {
+                let t = self.ty(a);
+                if t == Ty::Lists || t == Ty::OffLists {
                     self.c(a)?
+                } else if t == Ty::Off8 || t == Ty::Off32 {
+                    Self::at(&t, &self.c(a)?, &self.c(k)?)
                 } else {
                     format!("{}[{}]", self.c(a)?, self.c(k)?)
                 }
@@ -1235,7 +1268,12 @@ fn body(fx: &mut Fx<'_>, lines: &[&str], ret: &str, out: &mut String) -> Result<
             if annot == Some("&[u8; 64]") || annot == Some("&[u8; BYTES]") {
                 let (from, _) = rhs.strip_prefix("src[").and_then(|r| r.split_once("..")).ok_or_else(|| why("a block's bytes".into()))?;
                 let from = fx.c(&parse(from).map_err(why)?).map_err(why)?;
-                let _ = writeln!(out, "UKL_GLOBAL const uint8_t* {name} = src + {from};");
+                let src = E::Id("src".into());
+                if fx.ty(&src) == Ty::Off8 {
+                    let _ = writeln!(out, "UKL_GLOBAL const uint8_t* {name} = ((UKL_GLOBAL const uint8_t*)blk) + ({} + {from});", fx.c(&src).map_err(why)?);
+                } else {
+                    let _ = writeln!(out, "UKL_GLOBAL const uint8_t* {name} = src + {from};");
+                }
                 fx.declare(name, Ty::Ptr("UKL_GLOBAL const uint8_t*".into()));
                 continue;
             }
@@ -1434,6 +1472,7 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
     // memory (`stage1_from_l`, `write_exact_l`: `<ukl/lex_run.h>` writes the group's rings out together).
     let mut names_l = names.clone();
     names_l.insert("write_exact".into(), format!("{p}write_exact_l"));
+    let mut blk_fns = std::collections::HashSet::new();
     let variants = [("stage1_from_w", "stage1_from_g", "ukl_g_"), ("write_exact", "write_exact_l", "ukl_w_"), ("stage1_from_w", "stage1_from_l", "ukl_w_")];
     for (f, fname, warp) in wanted.iter().map(|&f| (f, f, "ukl_w_")).chain(variants) {
         let local = fname.ends_with("_l");
@@ -1500,10 +1539,24 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         if fname == "stage1_from_g" {
             params.push(("uni".into(), Ty::Ptr("UKL_LOCAL uint32_t*".into())));
         }
+        // Its parts of the batch's block (the source, the records, the types' lists, the line index's words): offsets
+        // in it, the block first.
+        for (_, t) in params.iter_mut() {
+            *t = match &*t {
+                Ty::Ptr(c) if c == "UKL_GLOBAL const uint8_t*" => Ty::Off8,
+                Ty::Ptr(c) if c == "UKL_GLOBAL uint32_t*" => Ty::Off32,
+                Ty::Lists => Ty::OffLists,
+                t => t.clone(),
+            };
+        }
+        if params.iter().any(|(_, t)| matches!(t, Ty::Off8 | Ty::Off32 | Ty::OffLists)) {
+            params.insert(0, ("blk".into(), Ty::Ptr("UKL_GLOBAL uint32_t*".into())));
+            blk_fns.insert(format!("{p}{fname}"));
+        }
         let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
         let _ = writeln!(out, "UKL_INLINE {cret} {p}{fname}({plist})\n{{");
         let lane = f == "stage1_carry_w" || f == "stage1_from_w";
-        let mut fx = Fx { p, names: if local { &names_l } else { &names }, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane, warp, uni_on: fname == "stage1_from_g", uni: Default::default(), raw: Default::default() };
+        let mut fx = Fx { p, names: if local { &names_l } else { &names }, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane, warp, uni_on: fname == "stage1_from_g", blk_fns: &blk_fns, uni: Default::default(), raw: Default::default() };
         // The group pass's uniform parameters: their slots, from their values.
         let mut text = String::new();
         if fx.uni_on {
@@ -1538,21 +1591,21 @@ UKL_INLINE {c} ukl_lex_entry(uint32_t lane) {{ return {p}lane_carries(lane); }}
 
 // Pass 2 (`stage1_from_l`) of blocks `from..to` from carries `e` (its end there after): its records into this thread's
 // ring `ring` (`UKL_LEX_RING` words), each type's records' numbers at `types`; whether it refuses.
-UKL_INLINE bool ukl_lex_from_l(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, UKL_PRIVATE {c}* e, UKL_PRIVATE uint32_t* at,
-                               UKL_LOCAL uint32_t* ring, UKL_GLOBAL uint32_t* types, UKL_GLOBAL uint32_t* lines, UKL_PRIVATE const uint32_t* shape)
+UKL_INLINE bool ukl_lex_from_l(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, UKL_PRIVATE {c}* e, UKL_PRIVATE uint32_t* at,
+                               UKL_LOCAL uint32_t* ring, uint32_t types, uint32_t lines, UKL_PRIVATE const uint32_t* shape)
 {{
     {c} end;
-    bool refused = {p}stage1_from_l(src, n, from, to, 0u, *e, at, ring, types, true, lines, shape, &end);
+    bool refused = {p}stage1_from_l(blk, src, n, from, to, 0u, *e, at, ring, types, true, lines, shape, &end);
     *e = end;
     return refused;
 }}
 
 // The carries' pass (`stage1_carry_w`) of a span (blocks `from..to`): its map, each entry lane's end lane (`lane_of`),
 // 4 bits an entry lane.
-UKL_INLINE uint32_t ukl_lex_carry(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to)
+UKL_INLINE uint32_t ukl_lex_carry(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to)
 {{
     {c} e[{p}LANES];
-    {p}stage1_carry_w(src, n, from, to, 0u, e);
+    {p}stage1_carry_w(blk, src, n, from, to, 0u, e);
     uint32_t map = 0u;
     for (uint32_t l = 0u; l < {p}LANES; l++)
         map |= ({lane_of}) << (4u * l);
@@ -1561,22 +1614,20 @@ UKL_INLINE uint32_t ukl_lex_carry(UKL_GLOBAL const uint8_t* src, uint32_t n, uin
 
 // Pass 2 (`stage1_from_w`) of a span, from entry lane `lane` (`lane_carries`): its counts from `at` on, its records and
 // its types' written where `write`; whether it refuses.
-UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_PRIVATE uint32_t* at,
-                             UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines,
-                             UKL_PRIVATE const uint32_t* shape)
+UKL_INLINE bool ukl_lex_from(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_PRIVATE uint32_t* at,
+                             uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape)
 {{
     {c} end;
-    return {p}stage1_from_w(src, n, from, to, 0u, {p}lane_carries(lane), at, starts, types, write, lines, shape, &end);
+    return {p}stage1_from_w(blk, src, n, from, to, 0u, {p}lane_carries(lane), at, starts, types, write, lines, shape, &end);
 }}
 
 // Pass 2 (`stage1_from_g`) of a chunk (blocks `from..to`) as the SIMD group's, a block a lane (lane `sg`), from entry
 // lane `lane`: the group's verdict.
-UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
-                               UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines,
-                               UKL_PRIVATE const uint32_t* shape, UKL_LOCAL uint32_t* uni)
+UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
+                               uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, UKL_LOCAL uint32_t* uni)
 {{
     {c} end;
-    return {p}stage1_from_g(src, n, from, to, sg, {p}lane_carries(lane), at, starts, types, write, lines, shape, &end, uni);
+    return {p}stage1_from_g(blk, src, n, from, to, sg, {p}lane_carries(lane), at, starts, types, write, lines, shape, &end, uni);
 }}
 
 // The kernels' occupancy where `UKL_T1_RESIDENT` is set (the threads resident on a core, their registers fitting them:
@@ -1600,66 +1651,51 @@ UKL_REFLECT_STRUCT({p}LArgs, n, phase)
 // Tier 1 from the bytes (`<ukl/lex_run.h>`) of a batch's files, a kernel a phase (CARRY, COUNT, and WRITE a span a
 // lane, WRITE_G a block a lane or WRITE_L a span a lane through its ring): a SIMD group
 // a chunk, a lane a span of it, the grid the widest file's chunks' lanes by the files. File `f`'s row of `files` is
-// where its parts lie in the buffers: its source (bytes), then its pool, records, types, tokens and arrivals (words).
+// where its parts lie: in the batch's block `blk`, its source (a byte's offset: the block's sources first, under 4 GiB),
+// then its pool, records, types and tokens (words'); its arrivals in `meet` (words': only ever epochs, apart).
 // (`args.phase` is the kernel's own.)
 DEFINE_KERNEL2(tier1, {p}carry,
                ARGS,     {p}LArgs, args,   ,
-               ROBUFFER, uint8_t,  src,    "[n + 64]",
-               RWBUFFER, uint32_t, pool,   "[pool]",
-               RWBUFFER, uint32_t, starts, "[room + 3]",
-               RWBUFFER, uint32_t, types,  "[room]",
-               RWBUFFER, uint32_t, tokens, "[room * 5]",
+               RWBUFFER, uint32_t, blk,    "[blk]",
                RWBUFFER, uint32_t, meet,   "[tn]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",
                GID0,     uint32_t, gid,    ,
                GID1,     uint32_t, file,   )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, src, pool, starts, types, tokens, meet, UKL_LEX_PH_CARRY);
+    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_CARRY);
     ukl_lex_thread(&r, gid __UKL_ARGS);
 }}
 
 DEFINE_KERNEL2(tier1, {p}count,
                ARGS,     {p}LArgs, args,   ,
-               ROBUFFER, uint8_t,  src,    "[n + 64]",
-               RWBUFFER, uint32_t, pool,   "[pool]",
-               RWBUFFER, uint32_t, starts, "[room + 3]",
-               RWBUFFER, uint32_t, types,  "[room]",
-               RWBUFFER, uint32_t, tokens, "[room * 5]",
+               RWBUFFER, uint32_t, blk,    "[blk]",
                RWBUFFER, uint32_t, meet,   "[tn]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",
                GID0,     uint32_t, gid,    ,
                GID1,     uint32_t, file,   )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, src, pool, starts, types, tokens, meet, UKL_LEX_PH_COUNT);
+    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_COUNT);
     ukl_lex_thread(&r, gid __UKL_ARGS);
 }}
 
 DEFINE_KERNEL2(tier1, {p}write,
                ARGS,     {p}LArgs, args,   ,
-               ROBUFFER, uint8_t,  src,    "[n + 64]",
-               RWBUFFER, uint32_t, pool,   "[pool]",
-               RWBUFFER, uint32_t, starts, "[room + 3]",
-               RWBUFFER, uint32_t, types,  "[room]",
-               RWBUFFER, uint32_t, tokens, "[room * 5]",
+               RWBUFFER, uint32_t, blk,    "[blk]",
                RWBUFFER, uint32_t, meet,   "[tn]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",
                GID0,     uint32_t, gid,    ,
                GID1,     uint32_t, file,   )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, src, pool, starts, types, tokens, meet, UKL_LEX_PH_WRITE);
+    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_WRITE);
     ukl_lex_thread(&r, gid __UKL_ARGS);
 }}
 
 DEFINE_KERNEL2(tier1, {p}write_g,
                ARGS,     {p}LArgs, args,   ,
-               ROBUFFER, uint8_t,  src,    "[n + 64]",
-               RWBUFFER, uint32_t, pool,   "[pool]",
-               RWBUFFER, uint32_t, starts, "[room + 3]",
-               RWBUFFER, uint32_t, types,  "[room]",
-               RWBUFFER, uint32_t, tokens, "[room * 5]",
+               RWBUFFER, uint32_t, blk,    "[blk]",
                RWBUFFER, uint32_t, meet,   "[tn]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",
                SHARED,   uint32_t, uni,    UKL_T1_UNI_WORDS,
@@ -1668,18 +1704,14 @@ DEFINE_KERNEL2(tier1, {p}write_g,
                LID0,     uint32_t, lid,    )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, src, pool, starts, types, tokens, meet, UKL_LEX_PH_WRITE_G);
+    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_WRITE_G);
     r.uni = uni + (UKL_T1_UNI == 1 ? (lid / UKL_SIMD_WIDTH) * UKL_T1_UNI_N : 0u);
     ukl_lex_thread(&r, gid __UKL_ARGS);
 }}
 
 DEFINE_KERNEL2(tier1, {p}write_l,
                ARGS,     {p}LArgs, args,   ,
-               ROBUFFER, uint8_t,  src,    "[n + 64]",
-               RWBUFFER, uint32_t, pool,   "[pool]",
-               RWBUFFER, uint32_t, starts, "[room + 3]",
-               RWBUFFER, uint32_t, types,  "[room]",
-               RWBUFFER, uint32_t, tokens, "[room * 5]",
+               RWBUFFER, uint32_t, blk,    "[blk]",
                RWBUFFER, uint32_t, meet,   "[tn]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",
                SHARED,   uint32_t, stage,  UKL_LEX_STAGE,
@@ -1688,7 +1720,7 @@ DEFINE_KERNEL2(tier1, {p}write_l,
                LID0,     uint32_t, lid,    )
 {{
     UklLex r;
-    ukl_lex_file(&r, files + 6u * file, src, pool, starts, types, tokens, meet, UKL_LEX_PH_WRITE_L);
+    ukl_lex_file(&r, files + 6u * file, blk, meet, UKL_LEX_PH_WRITE_L);
     r.stage = stage + lid * UKL_LEX_RING;
     ukl_lex_thread(&r, gid __UKL_ARGS);
 }}
@@ -1824,7 +1856,8 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
     };
     let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
     let _ = writeln!(out, "UKL_INLINE {cret} {name}({plist})\n{{");
-    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ln"), out: out_c.to_string(), lane: false, warp: "ukl_w_", uni_on: false, uni: Default::default(), raw: Default::default() };
+    let no_blk = std::collections::HashSet::new();
+    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ln"), out: out_c.to_string(), lane: false, warp: "ukl_w_", uni_on: false, blk_fns: &no_blk, uni: Default::default(), raw: Default::default() };
     body(&mut fx, item(lines, at)?, kind, out).map_err(|e| format!("`{f}`: {e}"))?;
     // Past the walk's loop, which every way out of returns from.
     if kind == "stop" {
