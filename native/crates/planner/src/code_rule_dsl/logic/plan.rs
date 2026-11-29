@@ -7684,7 +7684,11 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     // The program's version alone (version 0, as in `run.versions`, so its keys are the same): what the strata's
     // readers below read the program's rules by, apart from the forms the run adds to its own.
     let run_vs = body::Versions::of_placed(p0.clone());
-    let last = last_reads(f0, &run_vs, &sccs, &by_stratum, &run.views);
+    // A view of an input's columns held in place (`input_view`) is a read of its input's rows, as a SQL view is: the
+    // input lives as long as the view's last reader. Dropped after the view's own stratum, a maintained reader of the
+    // view read its rows now (`moved_versions`) as none, and every edit reached all of them (0090 §4).
+    let held_views: HashSet<String> = run.views.iter().cloned().chain(sccs.iter().zip(&by_stratum).filter_map(|(scc, rules)| run.view_shaped(scc, rules).map(str::to_owned))).collect();
+    let last = last_reads(f0, &run_vs, &sccs, &by_stratum, &held_views);
     let first = first_reads(f0, &run_vs, &sccs, &by_stratum, &run.views);
     let stratum_of: HashMap<&str, usize> = sccs.iter().enumerate().flat_map(|(j, scc)| scc.iter().map(move |r| (r, j))).collect();
     let mut unloaded: BTreeSet<String> = BTreeSet::new();
@@ -8338,8 +8342,8 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             }
             // The stratum's own requests, answered again from its kept rows: a native step's answers are a function of
             // its requests, so they are as they were exactly when the step's leaves (the files it read) are.
-            // A request below the stratum that no stratum derives is the program's own facts (a constant world
-            // request, `rr_dir_req("sub")`): not kept, so its answers cannot be replayed, and the stratum runs.
+            // A request below the stratum that no stratum derives is the program's own facts (a request a program
+            // states, `rr_dir_req("sub").`): not kept, so its answers cannot be replayed, and the stratum runs.
             if clean && answering && above.iter().any(|(p, q)| !ks.has_rows(q) && !run.answered.contains_key(*p)) {
                 clean = false;
             }

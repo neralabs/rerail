@@ -373,7 +373,9 @@ fn r4_a_line_inserted_is_no_change_to_a_stratum_that_reads_no_offset() {
 }
 
 /// R4: a line inserted at a file's top moves every place in it (`line`'s delta every row of the file's), and a
-/// stratum that reads findings' places is maintained: past the floor its lines start from the findings and probe
+/// stratum that reads findings' places is maintained. The places cross as each document's lines (`def_line`): a
+/// cross-file relation holds no node (decisions 0677, 0729 RR321), and `placed`, read beside a staged relation, is
+/// the cross part's as declared (0729 rule 3). Past the floor its lines start from the findings and probe
 /// the moved places by their nodes (`Stats::lead_free`), priced under the derive. Led by the moved places, the mode
 /// was priced over the derive and derived the stratum again: ep2's import edit derived `violation` again, and its
 /// findings' places made 33 documents. The append before it, past the floor too, adds fewer places than there are
@@ -395,8 +397,10 @@ def_at(d, q) :- def(f, q), docof(f, d).
 imp_at(d, q) :- imp(n, q), docof(n, d).
 .decl used(q: symbol) cross_file staged
 used(q) :- imp_at(_, q), def_at(_, q).
-.decl placed(f: node, l: number)
-placed(f, l) :- def(f, q), used(q), node_line_number(f, l).
+.decl def_line(d: doc, q: symbol, l: number)
+def_line(d, q, l) :- def(f, q), docof(f, d), node_line_number(f, l).
+.decl placed(q: symbol, l: number) cross_file
+placed(q, l) :- def_line(_, q, l), used(q).
 .output placed
 "#;
     // `used`: 200 functions of z.py that b.py imports, and a0.py's `g0`, and its `h0` once the append defines it

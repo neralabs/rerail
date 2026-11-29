@@ -866,10 +866,14 @@ impl RulePass for NodeReads {
         let spans_bound = node_bound(v, r, &self.spans);
         // Each body atom of a per-node relation, or of a node test (`h(v)`, read as `r(v, _)`): its relation, its read,
         // and whether its node is bound.
+        // A typed read (`line_text`, `match_text`, decision 0724 step 3) is read as its node read's counterpart
+        // (`text`): a line's text off the source, as `text` of a line was (0353 row 7). Matched by its own name, a
+        // program's `line_text` was no per-node read, and its lines' text was made as rows.
         let of = |l: &LitRef<'_>| match l.view() {
             Lit::Atom(a) if !a.neg() => {
                 let name = v.rel_name(a.rel());
-                let rel = self.tests.get(name).map(|t| t.0).or_else(|| self.of.iter().find(|(rel, _)| name == *rel).map(|&(rel, _)| rel))?;
+                let node_read = crate::code_rule_dsl::facts::core::counterpart(name);
+                let rel = self.tests.get(name).map(|t| t.0).or_else(|| self.of.iter().find(|(rel, _)| node_read == *rel).map(|&(rel, _)| rel))?;
                 let read = self.of.iter().find(|(x, _)| *x == rel).expect("a per-node relation").1;
                 let a = args(a);
                 let arity = if self.tests.contains_key(name) { 1 } else { 2 };

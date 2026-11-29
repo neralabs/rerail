@@ -2108,11 +2108,17 @@ far(n, g) :- owner(n, f), pair(f, g), n < g, !seen(n, g).
 
 /// Decision 0706 E5: `within(n, f)` with both nodes bound, and its negation, is asked a batch of pairs at a time
 /// (`within`'s interval walk). The rows are the same as each pair asked as it comes, and every identifier of a
-/// function's body is inside it, none outside.
+/// function's body is inside it, none outside. `held_out`'s pairs are the batched ones: each identifier on a function's
+/// line, its name and four parameters (500 pairs). `held_in`, with its candidates inlined in the per-file rule (0729
+/// rule 2), is planned as `within`'s walk from the bound function, not as the 40,000 pairs of `cand`. The batches are
+/// the CPU walk's: the per-file strata are kept off the device (`RERAIL_DEVICE_JOINS=off`), where `held_out_rr_dk`
+/// was placed and its pairs asked in the device's join.
 #[test]
 fn within_pairs_in_batches_give_each_pairs_rows() {
     use crate::code_rule_dsl::logic::native::component::{keyed_batched_rows, keyed_batches_forced};
-    let body: String = (0..100).map(|i| format!("def f{i}(a):\n    return a + b{i}\n")).collect();
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe { std::env::set_var("RERAIL_DEVICE_JOINS", "off") };
+    let body: String = (0..100).map(|i| format!("def f{i}(a, c, e, g):\n    return a + b{i}\n")).collect();
     let body_on = format!("{body}# on\n");
     let (dir_off, dir_on) = (corpus("within-pairs-off", &[("a.py", body.as_str())]), corpus("within-pairs-on", &[("a.py", body_on.as_str())]));
     let program = r#"

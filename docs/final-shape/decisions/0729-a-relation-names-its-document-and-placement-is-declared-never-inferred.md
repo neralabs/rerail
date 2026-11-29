@@ -172,13 +172,27 @@ repository's were, and the check has no exemption.
     doc, x)`, `listed` `cross_file`), `slot`'s rank (`fmt_field` `cross_file`), the asked reader (`answered`,
     `asks`), the staged guest test (`inner` declared `staged`; with no annotation context, since under 0597 step 4 a
     host rule's reads of a context's guest are bounded to the host's).
-  - Open: `an_unchanged_constant_directory_listing_is_no_change_of_the_cross_part`, now that `listed` is the cross
-    part's as its test says: a request stated as a fact (`rr_dir_req("sub")`) is outside the cone of requests
-    (`answers::cone` seeds derived requests), so a kept run plans the rest with `dir_entry` unbound ("no statistics
-    for dir_entry.c0"); the first run passes. And with `defined` declared `cross_file staged` in
-    `a_contexts_strata_run_only_on_changes_to_its_roots_and_reads`, a full run on the same store after a.py's class
-    is renamed still found `Foo`: a stage's rows not made again on an edit, cause not yet found (the test reads
-    `defined` per file, rule 2, and passes).
+- The tests left red, fixed:
+  - A constant world request is a rule (`rr::lower`'s `world_demand`): `dir_entry("sub", n, 0)` asks with
+    `rr_dir_req(k) :- k = "sub"`, as a computed key asks. Stated as a fact, no rule derived the request, and each
+    check of what derives one (`answers::cone`, a part's answers in `PartOf`, its asked record) left it out: the cone
+    was empty, and the cross part's first run planned `listed` with `dir_entry` unanswered ("no statistics for
+    dir_entry.c0"; `an_unchanged_constant_directory_listing_is_no_change_of_the_cross_part`).
+  - A view of an input held in place (`Run::input_view`) keeps its input bound to the view's last reader, as a SQL
+    view does (`last_reads` over the held views): `def_line` was let go after the view's own stratum, so the
+    maintained stratum that read `rr_any_def_line_1_2_rr_dk` measured its rows now as none, and an edit of 84 rows
+    of 542 reached "all" of them (0090 §4). `a_finding_s_places_moved_are_maintained` is kept to rule 4: the places
+    cross as each document's lines (`def_line(d, q, l)`), `used` is `cross_file staged`, `placed` `cross_file`.
+  - The text pass reads a typed read by its node read's counterpart (`facts::core::counterpart`): `line_text(s, t)`
+    of a line is read off the source as `text` of a line was (0353 row 7); matched by its own name it made rows
+    (`text_of_a_bound_node_is_read_in_place`, written with 0724's readers).
+  - `within_pairs_in_batches_give_each_pairs_rows`: `held_in`'s candidates inlined in its per-file rule, it is
+    planned as `within`'s walk from the bound function, and `held_out_rr_dk` was placed on the device, so the CPU
+    walk asked no pair. The test keeps its strata off the device (`RERAIL_DEVICE_JOINS=off`), and each function has
+    four parameters, so `held_out` asks 500 pairs.
+- Open: with `defined` declared `cross_file staged` in `a_contexts_strata_run_only_on_changes_to_its_roots_and_reads`,
+  a full run on the same store after a.py's class is renamed still found `Foo`: a stage's rows not made again on an
+  edit, cause not yet found (the test reads `defined` per file, rule 2, and passes).
 - Step 5, a file's key (`memo::doc_keys`): its path's hash whatever the run's other paths and their order; of paths
   of one hash the least keeps it and the others probe, in path order, to keys no path hashes to
   (`colliding_paths_are_keyed_in_path_order`). A program a file holds is keyed by its host's path and its host

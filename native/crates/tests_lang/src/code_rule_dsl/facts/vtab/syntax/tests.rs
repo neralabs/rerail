@@ -1837,11 +1837,13 @@ fn text_of_a_bound_node_is_read_in_place() {
         // A column a rule fills with the empty value (FAST002's `fast_param` of an unannotated parameter).
         (".decl t_ann(p: node, a: loc)\nt_ann(p, a) :- kind(p, \"typed_parameter\"), field(p, \"type\", a).\nt_ann(p, a) :- kind(p, \"identifier\"), unset(a).\nout(t) :- t_ann(_, a), text(a, t).", 1),
         ("out(t) :- text(n, t).", 0),
-        // A document's source and its lines are read off the source too (row 7); a match's span is not.
-        ("out(t) :- document_line(_, s), place_text(s, t).", 1),
-        ("out(t) :- document_source(_, s), place_text(s, t).", 1),
-        (".decl t_line(s: place)\nt_line(s) :- document_line(_, s), line_number(s, l), l > 1.\nout(t) :- t_line(s), place_text(s, t).", 1),
-        ("out(t) :- document_line(_, s), line_regex_match(\"x+\", s, m), place_text(m, t).", 0),
+        // A document's source and its lines are read off the source too (row 7); a match's span is not. Written as a
+        // program writes them (decision 0724 §4): `line_text` is read as `text`'s counterpart, and `document_line` is
+        // lowered to `src_line` in its rule.
+        ("out(t) :- document_line(_, s), line_text(s, t).", 1),
+        ("out(t) :- document_source(_, s), line_text(s, t).", 1),
+        (".decl t_line(s: line)\nt_line(s) :- document_line(_, s), line_number(s, l), l > 1.\nout(t) :- t_line(s), line_text(s, t).", 1),
+        ("out(t) :- document_line(_, s), line_regex_match(\"x+\", s, m), match_text(m, t).", 0),
     ] {
         let program = crate::code_rule_dsl::logic::rr::parse_version(&format!("{prelude}\n.decl out(t: symbol)\n{rules}\n.output out\n")).unwrap();
         let (program, made) = crate::code_rule_dsl::logic::plan::corpus::preparation::text::text_by_node(program, Default::default()).unwrap();
