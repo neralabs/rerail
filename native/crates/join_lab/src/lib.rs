@@ -11,6 +11,7 @@ pub mod catalogue;
 pub mod chain;
 pub mod class;
 pub mod counters;
+pub mod generate;
 #[cfg(feature = "metal")]
 pub mod metal;
 pub mod page;

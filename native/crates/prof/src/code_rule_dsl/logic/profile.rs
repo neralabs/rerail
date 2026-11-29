@@ -3423,6 +3423,12 @@ pub struct Report {
     pub programs: u32,
     /// Its runs by their shapes' classes (the join lab's design, §4), not the program's stages (`setfix::device`).
     pub classed: u32,
+    /// Of the runs, those whose class ran beside their program and made its rows (`RERAIL_JOIN_CLASSES=check`).
+    pub class_checked: u32,
+    /// The distinct rows class runs made (read back to the store, not placed: `place` would be a launch of its own).
+    pub class_rows: u64,
+    /// The first run whose stages no built class fits, and why (`class::fits`'s error).
+    pub class_unfit: Option<String>,
     /// Runs again from an overflowing stage.
     pub reruns: u32,
     pub gpu_seconds: f64,

@@ -2,9 +2,10 @@
 //! less what no part reads), and the chain of parts run where a class of them is built. What the executor and the lab
 //! both call: the executor instead of the program's stages, the lab to hold it to the program's rows.
 
-use crate::parts::{Emit, EmitSetup, Join, Probe, ProbeSetup, STEPS_MOST, Scan, ScanSetup, TextLen, TextLenSetup, Val};
-use crate::parts::Anti;
-use crate::text::{SubText, SubTextSetup, TextIs, TextIsSetup};
+use crate::parts::{EmitSetup, ProbeSetup, STEPS_MOST, ScanSetup, TextLenSetup, Val};
+use crate::parts::{FilterSetup, MapSetup};
+use crate::rowprog::{Bind, Read, RowProg, Src};
+use crate::text::{SubTextSetup, TextIsSetup};
 use rerail_blocks::relation::Relation;
 
 /// The slots a class's chunks hold (`Chunk`'s columns): a run whose stages reach a slot past them has no class.
@@ -12,19 +13,21 @@ pub const SLOTS: usize = 9;
 
 /// The program's stage modes the parts are of (`join_program::Stage::mode`).
 const JOIN: u32 = 0;
+const SEMI: u32 = 1;
 const ANTI: u32 = 2;
+const FILTER: u32 = 3;
 const STRCMP: u32 = 6;
 const TEXTOP: u32 = 7;
 const ROWTEXT: u32 = 10;
 /// A key's kind: a slot's value (else a constant's).
 const KEY_SLOT: u32 = 1;
-/// A bind's kind: the probed relation's column.
-const BIND_RIGHT: u32 = 2;
 const NONE: u32 = u32::MAX;
 
 /// A stage record's fields a part reads, and the relation it reads where it lies, with its index's number there.
 /// Made from a stage record of either the program's or the device's type (`desc!`: the two are one layout).
 pub struct Desc<'a> {
+    /// What the plan made the stage (a pass and a map have records of no mode of their own).
+    pub form: Form,
     pub mode: u32,
     /// Its relation, its rows read whole where they lie (no view, axis, chain, dead rows or range of it); `None` for
     /// a stage of no relation, or one read otherwise (no class has it).
@@ -40,18 +43,49 @@ pub struct Desc<'a> {
     pub bind_slot: [u32; 16],
     pub bind_idx: [u32; 16],
     pub ntests: u32,
+    pub test_a: [u32; 8],
+    pub test_b: [u32; 8],
     pub nops: u32,
+    pub ops: [[u32; 4]; 64],
+    pub ncols: u32,
+    pub col_kind: [u32; 16],
+    pub col_idx: [u32; 16],
+    pub col_doc: [u32; 16],
+    pub nparams: u32,
+    pub par_kind: [u32; 16],
+    pub par_slot: [u32; 16],
+    pub par_doc: [u32; 16],
+    pub par_const: [i64; 16],
+    pub arith: [[u32; 4]; 8],
+    pub outputs: [u32; 16],
     pub npassed: u32,
+    pub passed: [u32; 16],
     pub last: u32,
     pub agg: [u32; 2],
 }
 
-/// A `Desc` of stage record `$s` (the program's `Stage` or the device's), its relation `$rel` and index `$index`.
+/// A stage as the plan made it, where its record's mode does not say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// A stage its record's mode says.
+    Stage,
+    /// A step another stage covers: its rows go on as they came.
+    Pass,
+    /// A map of its bindings' columns (`stage_map_range`).
+    Map,
+}
+
+/// A `Desc` of stage record `$s` (the program's `Stage` or the device's), its relation `$rel` and index `$index`, of
+/// form `$form` (`Form::Stage` where none is given).
 #[macro_export]
 macro_rules! desc {
-    ($s:expr, $rel:expr, $index:expr) => {{
+    ($s:expr, $rel:expr, $index:expr) => {
+        $crate::desc!($s, $rel, $index, $crate::class::Form::Stage)
+    };
+    ($s:expr, $rel:expr, $index:expr, $form:expr) => {{
         let s = $s;
         $crate::class::Desc {
+            form: $form,
             mode: s.mode,
             rel: $rel,
             index: $index as usize,
@@ -65,8 +99,23 @@ macro_rules! desc {
             bind_slot: s.bind_slot,
             bind_idx: s.bind_idx,
             ntests: s.ntests,
+            test_a: s.test_a,
+            test_b: s.test_b,
             nops: s.nops,
+            ops: s.ops,
+            ncols: s.ncols,
+            col_kind: s.col_kind,
+            col_idx: s.col_idx,
+            col_doc: s.col_doc,
+            nparams: s.nparams,
+            par_kind: s.par_kind,
+            par_slot: s.par_slot,
+            par_doc: s.par_doc,
+            par_const: s.par_const,
+            arith: s.arith,
+            outputs: s.outputs,
             npassed: s.npassed,
+            passed: s.passed,
             last: s.last,
             agg: s.agg,
         }
@@ -79,6 +128,10 @@ pub enum Part<'a> {
     TextLen(TextLenSetup),
     Probe(ProbeSetup<'a, SLOTS>),
     Anti(ProbeSetup<'a, SLOTS>),
+    Semi(ProbeSetup<'a, SLOTS>),
+    Filter(FilterSetup),
+    Map(MapSetup),
+    Pass,
     SubText(SubTextSetup),
     TextIs(TextIsSetup),
 }
@@ -90,8 +143,23 @@ impl Part<'_> {
             Part::TextLen(_) => "TextLen",
             Part::Probe(_) => "Probe",
             Part::Anti(_) => "Anti",
+            Part::Semi(_) => "Semi",
+            Part::Filter(_) => "Filter",
+            Part::Map(_) => "Map",
+            Part::Pass => "Pass",
             Part::SubText(_) => "SubText",
             Part::TextIs(_) => "TextIs",
+        }
+    }
+
+    /// Its stage's counters (the program's `stage_count_one`'s): its matches, then each passed count; none for a part
+    /// that counts none.
+    fn passed(&self) -> Vec<u64> {
+        match self {
+            Part::Scan(s) => s.passed.borrow().clone(),
+            Part::Probe(s) => s.passed.borrow().clone(),
+            Part::Filter(s) => s.passed.borrow().clone(),
+            _ => Vec::new(),
         }
     }
 
@@ -114,11 +182,68 @@ fn key(d: &Desc, k: usize) -> Result<Val, String> {
     Ok(if d.key_kind[k] == KEY_SLOT { Val::Slot(slot(d.key_slot[k])?) } else { Val::Const(d.key_const[k]) })
 }
 
-/// Its binds of its relation's columns, each `(column, slot)`; an error for a bind of another kind.
-fn rel_binds(d: &Desc) -> Result<Vec<(usize, usize)>, String> {
-    (0..d.nbinds.min(16) as usize)
-        .map(|b| if d.bind_kind[b] == BIND_RIGHT { Ok((d.bind_idx[b] as usize, slot(d.bind_slot[b])?)) } else { Err(format!("a bind of kind {}", d.bind_kind[b])) })
-        .collect()
+/// A stage's row program (`RowProg`) from its record, its relation's columns read in its table after its keys'
+/// (`keyed`, the relation's columns its keys are matched to): the further columns its table holds, and the program,
+/// its columns their places in the table. An error for what no part reads: arithmetic of a node's order.
+fn row_prog(d: &Desc, keyed: &[usize]) -> Result<(Vec<usize>, RowProg), String> {
+    let mut cols: Vec<usize> = Vec::new();
+    let mut at = |c: u32| -> usize {
+        let c = c as usize;
+        if let Some(i) = keyed.iter().position(|&k| k == c) {
+            return i;
+        }
+        let i = cols.iter().position(|&x| x == c).unwrap_or_else(|| {
+            cols.push(c);
+            cols.len() - 1
+        });
+        keyed.len() + i
+    };
+    let mut p = RowProg::default();
+    for i in 0..d.ntests.min(8) as usize {
+        p.tests.push((at(d.test_a[i]), at(d.test_b[i])));
+    }
+    for k in 0..d.ncols.min(16) as usize {
+        let src = if d.col_kind[k] == 0 { Src::Col(at(d.col_idx[k])) } else { Src::Slot(slot(d.col_idx[k])?) };
+        p.cols.push(Read { src, doc: d.col_doc[k] != 0 });
+    }
+    for k in 0..d.nparams.min(16) as usize {
+        let src = if d.par_kind[k] == 0 { Src::Const(d.par_const[k]) } else { Src::Slot(slot(d.par_slot[k])?) };
+        p.pars.push(Read { src, doc: d.par_doc[k] != 0 });
+    }
+    p.ops = d.ops[..d.nops.min(64) as usize].to_vec();
+    for o in &p.ops {
+        let side_ok = |x: u32, par: bool| if par { (x & 0xffff) < d.nparams } else { x < d.ncols };
+        if o[0] == 0 && !(side_ok(o[1], false) && side_ok(o[2], o[2] & 0x8000_0000 != 0)) {
+            return Err(format!("an operation {o:?} past the record's columns or parameters"));
+        }
+    }
+    let out = |b: u32| -> Result<u32, String> { d.outputs.get(b as usize).copied().ok_or_else(|| format!("an output {b} past 16")) };
+    p.last = if d.last == NONE { None } else { Some(out(d.last)?) };
+    for q in 0..d.npassed.min(16) as usize {
+        p.passed.push(if d.passed[q] == NONE { None } else { Some(out(d.passed[q])?) });
+    }
+    for b in 0..d.nbinds.min(16) as usize {
+        let (i, s) = (d.bind_idx[b], slot(d.bind_slot[b])?);
+        let bind = match d.bind_kind[b] {
+            0 => Bind::Read(*p.cols.get(i as usize).ok_or("a bind of a column past the record's")?),
+            1 => Bind::Read(*p.pars.get(i as usize).ok_or("a bind of a parameter past the record's")?),
+            3 => {
+                let a = d.arith.get(i as usize).ok_or("a bind of arithmetic past the record's")?;
+                if a[0] > 6 {
+                    return Err("arithmetic of a node's order".into());
+                }
+                let side = |x: u32, par: bool| if par { x < d.nparams } else { x < d.ncols };
+                if !(side(a[1], a[3] & 1 != 0) && side(a[2], a[3] & 2 != 0)) {
+                    return Err(format!("arithmetic {a:?} past the record's columns or parameters"));
+                }
+                Bind::Arith(i as usize)
+            }
+            _ => Bind::Read(Read { src: Src::Col(at(i)), doc: false }),
+        };
+        p.binds.push((bind, s));
+    }
+    p.arith = d.arith.to_vec();
+    Ok((cols, p))
 }
 
 /// The slots stages `..upto` bind, in order.
@@ -136,10 +261,14 @@ fn bound(d: &[Desc], upto: usize) -> Vec<usize> {
 /// A part as its stage's record sets it up, before its relation's columns are read (`parts` builds it): what the
 /// executor checks a run's stages by while the indexes they probe are still to be built.
 enum Spec {
-    Scan(Vec<(usize, usize)>),
+    Scan { cols: Vec<usize>, prog: RowProg },
     TextLen { from: usize, to: usize },
-    Probe { keys: Vec<(Val, usize)>, binds: Vec<(usize, usize)>, carry: Vec<usize> },
-    Anti { keys: Vec<(Val, usize)> },
+    Probe { keys: Vec<(Val, usize)>, cols: Vec<usize>, prog: RowProg, carry: Vec<usize> },
+    Anti { keys: Vec<(Val, usize)>, cols: Vec<usize>, prog: RowProg },
+    Semi { keys: Vec<(Val, usize)>, cols: Vec<usize>, prog: RowProg },
+    Filter(RowProg),
+    Map(Vec<(Read, usize)>),
+    Pass,
     SubText { f: u32, from: usize, n0: Val, n1: Val, to: usize },
     TextIs { src: usize, range: usize, y: Val, op: u32, keep: bool },
 }
@@ -147,10 +276,14 @@ enum Spec {
 impl Spec {
     fn name(&self) -> &'static str {
         match self {
-            Spec::Scan(_) => "Scan",
+            Spec::Scan { .. } => "Scan",
             Spec::TextLen { .. } => "TextLen",
             Spec::Probe { .. } => "Probe",
             Spec::Anti { .. } => "Anti",
+            Spec::Semi { .. } => "Semi",
+            Spec::Filter(_) => "Filter",
+            Spec::Map(_) => "Map",
+            Spec::Pass => "Pass",
             Spec::SubText { .. } => "SubText",
             Spec::TextIs { .. } => "TextIs",
         }
@@ -160,23 +293,55 @@ impl Spec {
 /// The parts' specs of a run's stages `d`, its rows the slots `out`: an error naming the first stage no part is of. A
 /// made text (`SubText`) is a range of its atom, read only by the text test after it: a run that reads it otherwise
 /// (or keeps it) has no class.
-fn specs(d: &[Desc], out: &[usize]) -> Result<Vec<Spec>, String> {
+fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
     let mut specs: Vec<Spec> = Vec::with_capacity(d.len());
     for (k, s) in d.iter().enumerate() {
         let at = |e: String| format!("stage {k} (mode {}): {e}", s.mode);
-        let plain = s.ntests == 0 && s.nops == 0 && s.npassed == 0 && s.last == NONE;
-        let p = match s.mode {
-            JOIN | ANTI if !plain => return Err(at("tests, operations or passed counts".into())),
-            JOIN | ANTI if s.rel.is_none() => return Err(at("no relation read where it lies".into())),
-            JOIN if k == 0 && s.nkeys == 0 => Spec::Scan(rel_binds(s).map_err(at)?),
-            JOIN | ANTI if s.nkeys == 0 || k == 0 => return Err(at("a probe of no keys, or first".into())),
-            JOIN | ANTI => {
+        let p = match (s.form, s.mode) {
+            (Form::Pass, _) => Spec::Pass,
+            (Form::Map, _) => Spec::Map(
+                (0..s.nbinds.min(16) as usize)
+                    .map(|b| {
+                        let k = s.bind_idx[b] as usize;
+                        let x = if s.bind_kind[b] == 1 {
+                            let src = if *s.par_kind.get(k).ok_or("a map's parameter past 16")? == 0 { Src::Const(s.par_const[k]) } else { Src::Slot(slot(s.par_slot[k])?) };
+                            Read { src, doc: s.par_doc[k] != 0 }
+                        } else {
+                            Read { src: Src::Slot(slot(*s.col_idx.get(k).ok_or("a map's column past 16")?)?), doc: s.col_doc[k] != 0 }
+                        };
+                        Ok((x, slot(s.bind_slot[b])?))
+                    })
+                    .collect::<Result<Vec<_>, String>>()
+                    .map_err(at)?,
+            ),
+            // A filter's one candidate a binding: its program over the binding's slots, no relation's column read.
+            (_, FILTER) => {
+                let (cols, prog) = row_prog(s, &[]).map_err(at)?;
+                if !cols.is_empty() || s.nkeys > 0 || k == 0 {
+                    return Err(at("a filter of keys, a relation's columns, or first".into()));
+                }
+                Spec::Filter(prog)
+            }
+            (_, m) => match m {
+            JOIN | SEMI | ANTI if s.rel.is_none() && !forms => return Err(at("no relation read where it lies".into())),
+            JOIN if k == 0 && s.nkeys == 0 => {
+                let (cols, prog) = row_prog(s, &[]).map_err(at)?;
+                Spec::Scan { cols, prog }
+            }
+            JOIN | SEMI | ANTI if s.nkeys == 0 || k == 0 => return Err(at("a probe of no keys, or first".into())),
+            JOIN | SEMI | ANTI => {
                 let keys = (0..s.nkeys.min(8) as usize).map(|i| Ok((key(s, i)?, s.key_rcol[i] as usize))).collect::<Result<Vec<_>, String>>().map_err(at)?;
                 let n = s.rel.map_or(0, |r| r.indexes.as_slice().len());
-                if s.index >= n {
+                if s.index >= n && !forms {
                     return Err(at(format!("index {} of a relation of {n}", s.index)));
                 }
-                if s.mode == JOIN { Spec::Probe { keys, binds: rel_binds(s).map_err(at)?, carry: bound(d, k) } } else { Spec::Anti { keys } }
+                let rcols: Vec<usize> = keys.iter().map(|k| k.1).collect();
+                let (cols, prog) = row_prog(s, &rcols).map_err(at)?;
+                match s.mode {
+                    JOIN => Spec::Probe { keys, cols, prog, carry: bound(d, k) },
+                    SEMI => Spec::Semi { keys, cols, prog },
+                    _ => Spec::Anti { keys, cols, prog },
+                }
             }
             // `strlen` of a symbol (`strcmp_value`'s `agg[0] == 1`, X a symbol).
             STRCMP if s.agg[0] == 1 && s.agg[1] & 15 == 0 && s.key_kind[0] == KEY_SLOT => Spec::TextLen { from: slot(s.key_slot[0]).map_err(at)?, to: slot(s.bind_slot[0]).map_err(at)? },
@@ -197,6 +362,7 @@ fn specs(d: &[Desc], out: &[usize]) -> Result<Vec<Spec>, String> {
                 _ => return Err(at("a text test of no made text before it".into())),
             },
             _ => return Err(at(format!("no part of it (agg {:?})", s.agg))),
+            },
         };
         specs.push(p);
     }
@@ -206,10 +372,16 @@ fn specs(d: &[Desc], out: &[usize]) -> Result<Vec<Spec>, String> {
     Ok(specs)
 }
 
+/// The parts' names of stages `d` as a shape's catalogue gives them (their records' forms, no relation read and no
+/// constant's value): the parts its class is built of (`join-lab gen-classes`), or why no part is of one of them.
+pub fn form_names(d: &[Desc]) -> Result<Vec<&'static str>, String> {
+    Ok(specs(d, &[], true)?.iter().map(Spec::name).collect())
+}
+
 /// The parts' names of a run's stages `d` (its rows the slots `out`) where a class of them is built: what the
 /// executor checks a run by before its relations' indexes are built. An error names why there is none.
 pub fn fits(d: &[Desc], out: &[usize]) -> Result<Vec<&'static str>, String> {
-    let names: Vec<&'static str> = specs(d, out)?.iter().map(Spec::name).collect();
+    let names: Vec<&'static str> = specs(d, out, false)?.iter().map(Spec::name).collect();
     if !built(&names) {
         return Err(format!("no class of the parts {names:?}"));
     }
@@ -219,17 +391,21 @@ pub fn fits(d: &[Desc], out: &[usize]) -> Result<Vec<&'static str>, String> {
 /// The parts of a run's stages `d`, its texts read through the atoms' directory `atoms`, its rows the slots `out`
 /// (`specs`), each probe's relation's columns read.
 pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, out: &[usize]) -> Result<Vec<Part<'a>>, String> {
-    let specs = specs(d, out)?;
+    let specs = specs(d, out, false)?;
     Ok(specs
         .into_iter()
         .zip(d)
         .map(|(p, s)| {
             let rel = || s.rel.expect("its relation");
             match p {
-                Spec::Scan(cols) => Part::Scan(ScanSetup { rel: rel(), cols }),
+                Spec::Scan { cols, prog } => Part::Scan(ScanSetup::new(rel(), cols, prog)),
                 Spec::TextLen { from, to } => Part::TextLen(TextLenSetup { atoms, from, to, unheld: Default::default() }),
-                Spec::Probe { keys, binds, carry } => Part::Probe(ProbeSetup::new(rel(), s.index, keys, binds).carrying(carry)),
-                Spec::Anti { keys } => Part::Anti(ProbeSetup::new(rel(), s.index, keys, Vec::new())),
+                Spec::Probe { keys, cols, prog, carry } => Part::Probe(ProbeSetup::new(rel(), s.index, keys, cols, prog).carrying(carry)),
+                Spec::Anti { keys, cols, prog } => Part::Anti(ProbeSetup::new(rel(), s.index, keys, cols, prog)),
+                Spec::Semi { keys, cols, prog } => Part::Semi(ProbeSetup::new(rel(), s.index, keys, cols, prog)),
+                Spec::Filter(prog) => Part::Filter(FilterSetup::new(prog)),
+                Spec::Map(binds) => Part::Map(MapSetup { binds }),
+                Spec::Pass => Part::Pass,
                 Spec::SubText { f, from, n0, n1, to } => Part::SubText(SubTextSetup { atoms, f, from, n0, n1, to, unheld: Default::default() }),
                 Spec::TextIs { src, range, y, op, keep } => Part::TextIs(TextIsSetup::new(atoms, src, range, y, op, keep)),
             }
@@ -242,6 +418,8 @@ pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, out: &[usize]) -> Result<Vec<
 pub struct Made {
     pub cols: Vec<Vec<i64>>,
     pub counts: Vec<u64>,
+    /// Each stage's counters (`Part::passed`): its matches, then each passed count (none for a stage of none).
+    pub passed: Vec<Vec<u64>>,
     pub unheld: u64,
 }
 
@@ -257,32 +435,20 @@ pub fn names(parts: &[Part]) -> Vec<&'static str> {
     parts.iter().map(Part::name).collect()
 }
 
-/// Whether a class of the parts `names` is built.
+/// Whether a class of the parts `names` is built (`classes::BUILT`, the generator's).
 pub fn built(names: &[&str]) -> bool {
-    matches!(
-        names,
-        ["Scan", "TextLen", "Probe", "Probe", "Anti", "Probe"] | ["Scan", "TextLen", "Probe", "Probe", "Anti", "Probe", "Anti", "SubText", "TextIs"]
-    )
+    crate::classes::BUILT.contains(&names)
 }
 
-/// The class of `parts`, run: its rows' slots `out`. The classes built are the shapes' that have one (each `Join<..>`
-/// a type of its own); other parts are an error naming them.
+/// The class of `parts`, run: its rows' slots `out`. The classes built are the generator's (`classes`, each
+/// `Join<..>` a type of its own); other parts are an error naming them.
 pub fn run(parts: &[Part], out: &[usize]) -> Result<Made, String> {
-    use Part as P;
     let mut cols = Vec::new();
     let emit = EmitSetup { slots: out.to_vec(), out: core::cell::RefCell::new(&mut cols) };
     let counts: [core::cell::Cell<u64>; STEPS_MOST] = Default::default();
-    match parts {
-        // s-3b1dfa1126dc106e's first six stages (the lab's oracle of them).
-        [P::Scan(a), P::TextLen(b), P::Probe(c), P::Probe(d), P::Anti(e), P::Probe(f)] => {
-            Join::<(Scan, TextLen, Probe, Probe, Anti, Probe, Emit)>::run_counted::<SLOTS>(&counts, a, b, c, d, e, f, &emit)
-        }
-        // s-3b1dfa1126dc106e (`public_candidate`): its substring of a name tested against a symbol after its joins.
-        [P::Scan(a), P::TextLen(b), P::Probe(c), P::Probe(d), P::Anti(e), P::Probe(f), P::Anti(g), P::SubText(h), P::TextIs(i)] => {
-            Join::<(Scan, TextLen, Probe, Probe, Anti, Probe, Anti, SubText, TextIs, Emit)>::run_counted::<SLOTS>(&counts, a, b, c, d, e, f, g, h, i, &emit)
-        }
-        _ => return Err(format!("no class of the parts {:?}", names(parts))),
+    if !crate::classes::run(parts, &counts, &emit) {
+        return Err(format!("no class of the parts {:?}", names(parts)));
     }
     drop(emit);
-    Ok(Made { cols, counts: counts[..parts.len()].iter().map(core::cell::Cell::get).collect(), unheld: parts.iter().map(Part::unheld).sum() })
+    Ok(Made { cols, counts: counts[..parts.len()].iter().map(core::cell::Cell::get).collect(), passed: parts.iter().map(Part::passed).collect(), unheld: parts.iter().map(Part::unheld).sum() })
 }

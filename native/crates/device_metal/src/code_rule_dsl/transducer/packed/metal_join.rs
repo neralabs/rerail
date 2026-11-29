@@ -1410,6 +1410,16 @@ impl Table {
         Ok(t)
     }
 
+    /// A table of `n` rows its maker writes on the host (`write`: its values, a slot's `cap` of them after another's,
+    /// and `cap`): a class's rows (`setfix::device::run_classes`), where the program would have written them.
+    pub(in crate::code_rule_dsl) fn written(slots: usize, n: usize, write: impl FnOnce(&mut [i64], usize)) -> Result<Table, Error> {
+        let t = Table::new(slots, n.max(1))?;
+        // SAFETY: the buffer holds `slots.max(1) * cap` values, and nothing else refers to it yet (not placed, no job).
+        let out = unsafe { std::slice::from_raw_parts_mut(t.buffer.buffer.contents().cast::<i64>(), slots.max(1) * t.cap) };
+        write(out, t.cap);
+        Ok(t)
+    }
+
     /// A table of the rows `rows` (row-major, `slots` values a row): a test's round of rows.
     #[cfg(test)]
     pub(in crate::code_rule_dsl) fn of_rows(slots: usize, rows: &[i64]) -> Result<Table, Error> {

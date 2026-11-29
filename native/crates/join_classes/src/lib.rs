@@ -11,9 +11,11 @@
 
 pub mod chunk;
 pub mod class;
+mod classes;
 pub mod parts;
+pub mod rowprog;
 pub mod text;
 
 pub use chunk::{CHUNK, Chunk};
-pub use parts::{Anti, Cmp, Emit, Join, Op, Probe, ProbeSetup, STEPS_MOST, Scan, Source, Step, TextLen, Val};
+pub use parts::{Anti, Cmp, Emit, Filter, Map, Pass, Join, Op, Probe, ProbeSetup, STEPS_MOST, Scan, Semi, Source, Step, TextLen, Val};
 pub use text::{SubText, TextIs};

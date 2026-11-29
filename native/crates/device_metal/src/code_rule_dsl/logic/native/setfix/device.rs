@@ -1784,9 +1784,8 @@ struct Run<'p> {
     /// run whose every stage is a part of a built class. Its batch builds only the indexes its stages probe; the class
     /// runs once the batch is done (`run_classes`).
     class: bool,
-    /// A class's run's distinct rows (a column a slot of `uniq_cols`), once it ran: its head reads them as it reads
-    /// `uniq`'s.
-    made: Option<Vec<Vec<i64>>>,
+    /// Its class runs beside its program, and the two are held to one another's rows (`RERAIL_JOIN_CLASSES=check`).
+    check: bool,
 }
 
 /// `rel`'s rows where they lie in a block, and the columns there: a flat relation's (its dead rows marked by its
@@ -2109,7 +2108,7 @@ impl<'p> Run<'p> {
         if uniq_cols.len() > 16 {
             return Err("a head of more than 16 slots".into());
         }
-        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, made: None })
+        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false })
     }
 
     /// The space for stage `k`'s rows out, from its input's space.
@@ -2292,7 +2291,12 @@ impl<'p> Run<'p> {
                     }
                     _ => None,
                 };
-                rerail_join_classes::desc!(&d, whole.map(|w| w.0), whole.map_or(0, |w| w.1))
+                let form = match &s.kind {
+                    Kind::Pass => rerail_join_classes::class::Form::Pass,
+                    Kind::Map => rerail_join_classes::class::Form::Map,
+                    _ => rerail_join_classes::class::Form::Stage,
+                };
+                rerail_join_classes::desc!(&d, whole.map(|w| w.0), whole.map_or(0, |w| w.1), form)
             })
             .collect()
     }
@@ -2304,7 +2308,7 @@ impl<'p> Run<'p> {
         if self.raw || self.plan.arena.iter().any(|&a| a) || !classes_on() {
             return Ok(false);
         }
-        if !self.plan.stages.iter().all(|s| matches!(&s.kind, Kind::Atom { .. } | Kind::Names | Kind::RowText { nodes: None, .. })) {
+        if !self.plan.stages.iter().all(|s| matches!(&s.kind, Kind::Atom { .. } | Kind::Names | Kind::RowText { nodes: None, .. } | Kind::Pass | Kind::Map | Kind::Filter)) {
             return Ok(false);
         }
         for k in 0..self.plan.stages.len() {
@@ -2320,7 +2324,13 @@ impl<'p> Run<'p> {
                 self.consts[k] = consts;
             }
         }
-        if rerail_join_classes::class::fits(&self.descs(), &self.uniq_cols).is_err() {
+        if let Err(why) = rerail_join_classes::class::fits(&self.descs(), &self.uniq_cols) {
+            rep.class_unfit.get_or_insert(why);
+            return Ok(false);
+        }
+        if classes_checked() {
+            // Run as before, and its class beside it once it is done (`check_classes`).
+            self.check = true;
             return Ok(false);
         }
         self.class = true;
@@ -2906,6 +2916,61 @@ fn classes_on() -> bool {
     rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) && !crate::code_rule_dsl::logic::profile::var("RERAIL_JOIN_CLASSES").is_ok_and(|v| v == "off")
 }
 
+/// Whether a run's class runs beside its program instead of in its place, the two held to each other
+/// (`RERAIL_JOIN_CLASSES=check`).
+fn classes_checked() -> bool {
+    crate::code_rule_dsl::logic::profile::var("RERAIL_JOIN_CLASSES").is_ok_and(|v| v == "check")
+}
+
+/// The runs `runs` whose classes run beside their programs (`Run::check`), each held to its program's rows: its
+/// distinct rows the program's, each stage's rows out and counters the program's. An error names the first that
+/// differs.
+fn check_classes(runs: &[Run<'static>], names: &Interner, rep: &mut Report) -> Result<(), String> {
+    if !runs.iter().any(|r| r.check) {
+        return Ok(());
+    }
+    let atoms: Vec<rerail_blocks::atoms::Run> = names.atoms.runs().iter().map(|(r, _)| *r).collect();
+    let dir = rerail_blocks::atoms::AtomsDir::host(&atoms);
+    for r in runs.iter().filter(|r| r.check) {
+        let Some(uniq) = r.uniq.as_ref() else { continue };
+        let descs = r.descs();
+        let parts = rerail_join_classes::class::parts(&descs, dir.root(), &r.uniq_cols)?;
+        let made = rerail_join_classes::class::run(&parts, &r.uniq_cols)?;
+        let shape = r.shape.get().cloned().unwrap_or_default();
+        let what = format!("class check of {shape} {:?}", rerail_join_classes::class::names(&parts));
+        if made.unheld > 0 {
+            continue;
+        }
+        let w = r.uniq_cols.len();
+        let distinct = r.totals.get(r.totals.len - 1) as usize;
+        let program: std::collections::HashSet<Vec<i64>> = (0..distinct).map(|t| (0..w).map(|c| uniq.column(c, distinct)[t]).collect()).collect();
+        let n = made.cols.first().map_or(0, Vec::len);
+        let class: std::collections::HashSet<Vec<i64>> = if w == 0 { (0..n.min(1)).map(|_| Vec::new()).collect() } else { (0..n).map(|t| made.cols.iter().map(|c| c[t]).collect()).collect() };
+        if class != program {
+            let only_class = class.difference(&program).next();
+            let only_program = program.difference(&class).next();
+            return Err(format!("{what}: {} distinct rows, the program's {}: one only the class's {only_class:?}, one only the program's {only_program:?}", class.len(), program.len()));
+        }
+        for (k, &c) in made.counts.iter().enumerate() {
+            let (i, o) = r.io[k];
+            if i != o && u64::from(r.totals.get(o)) != c {
+                return Err(format!("{what}: stage {k}'s {c} rows out, the program's {}", r.totals.get(o)));
+            }
+        }
+        for (k, passed) in made.passed.iter().enumerate() {
+            if let Some(c) = r.counter[k] {
+                for (m, &v) in passed.iter().enumerate() {
+                    if u64::from(r.counters.get(c + m)) != v {
+                        return Err(format!("{what}: stage {k}'s counter {m} {v}, the program's {}", r.counters.get(c + m)));
+                    }
+                }
+            }
+        }
+        rep.class_checked += 1;
+    }
+    Ok(())
+}
+
 /// The runs `runs` their shapes' classes run (`Run::class`), run once their batch built the indexes they probe: each
 /// one's distinct rows (`made`, made distinct by a hash of each row, in their first order) and each stage's rows out,
 /// where the program's would have left them (`totals`, `caps`): what `counted` and the head read. A text the atoms
@@ -2935,12 +3000,23 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
                 r.caps[o] = n as usize;
             }
         }
-        // Its distinct rows, the first of each kept in order: a set of rows, each its values row-major.
+        // Each stage's counters as its program's count pass adds them: its matches, then each passed count.
+        for (k, passed) in made.passed.iter().enumerate() {
+            if let Some(c) = r.counter[k] {
+                for (m, &n) in passed.iter().enumerate() {
+                    r.counters.set(c + m, word(n)?);
+                }
+            }
+        }
+        // Its distinct rows, the first of each kept in order, into the table its head's rows are read from and placed
+        // from (`uniq`), as the program's would be: each row's values row-major for its hash, then written by slot.
         let (w, n) = (made.cols.len(), made.cols.first().map_or(0, Vec::len));
-        let mut cols: Vec<Vec<i64>> = vec![Vec::new(); w];
-        let distinct = if w == 0 {
-            usize::from(n > 0)
-        } else {
+        let mut distinct = 0;
+        let uniq = mj::Table::written(w, n, |out, cap| {
+            if w == 0 {
+                distinct = usize::from(n > 0);
+                return;
+            }
             let mut flat = Vec::with_capacity(n * w);
             for t in 0..n {
                 flat.extend(made.cols.iter().map(|c| c[t]));
@@ -2948,16 +3024,18 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
             let mut seen: std::collections::HashSet<&[i64]> = std::collections::HashSet::with_capacity(n);
             for row in flat.chunks_exact(w) {
                 if seen.insert(row) {
-                    for (c, &v) in cols.iter_mut().zip(row) {
-                        c.push(v);
+                    for (c, &v) in row.iter().enumerate() {
+                        out[c * cap + distinct] = v;
                     }
+                    distinct += 1;
                 }
             }
-            seen.len()
-        };
+        })
+        .map_err(|e| format!("{e:?}: a class's {n} rows"))?;
         r.totals.set(r.totals.len - 1, word(distinct as u64)?);
-        r.made = Some(cols);
+        r.uniq = Some(uniq);
         rep.classed += 1;
+        rep.class_rows += distinct as u64;
     }
     Ok(())
 }
@@ -3055,6 +3133,8 @@ fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], st
         encode_levels(&mut todo, b, rep, &mut Own::default(), names)?;
         full = finish_timed(b, rep)?;
     }
+    // The runs whose classes run beside them, held to their rows.
+    check_classes(&runs, names, rep)?;
     // Each head's rows written in place, in a relation of a block, which the store takes as they lie (decision 0325
     // step 4); the heads `place` cannot take read back below.
     let placed = match pre {
@@ -3080,11 +3160,7 @@ fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], st
             .iter()
             .map(|s| {
                 let c = r.uniq_cols.iter().position(|u| u == s).unwrap_or(0);
-                match &r.made {
-                    // A class's rows (`run_classes`): a head constant is in no column of them.
-                    Some(made) => made.get(c).map_or(&[][..], |m| &m[..distinct]),
-                    None => r.uniq.as_ref().expect("the head's distinct rows").column(c, distinct),
-                }
+                r.uniq.as_ref().expect("the head's distinct rows").column(c, distinct)
             })
             .collect();
         let mut row = vec![0i64; plan.head.len()];
@@ -3548,6 +3624,7 @@ fn place(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], store: &Sto
         let rel = &store.rels[h];
         let k = rel.k;
         let from: Vec<(usize, usize)> = runs.iter().enumerate().filter(|&(x, _)| rules[x].2 == h).map(|(x, r)| (x, r.totals.get(r.totals.len - 1) as usize)).collect();
+        // A head a class's run makes rows of is read back below: placing it here would be a launch of its own.
         if from.iter().any(|&(x, _)| rules[x].0.arena.iter().any(|&a| a) || runs[x].class) || rel.folds() || k == 0 || k > 16 || (rel.n > 0 && k > mj::MAX_KEYS) {
             continue;
         }

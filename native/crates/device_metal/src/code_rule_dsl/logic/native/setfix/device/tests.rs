@@ -68,6 +68,14 @@ use rerail_blocks::vector::Vector;
         let mut got = Vec::new();
         for device in [false, true] {
             let _rooms = rooms.filter(|_| device).map(|n| crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_ROOMS_MAPPED", n)]));
+            // The program's runs, whose heads it places in place (a class's run's head is read back: `run_classes`,
+            // held to the program by its own tests).
+            let _classes = device.then(|| {
+                use crate::code_rule_dsl::logic::profile;
+                let mut now = (*profile::bound::<profile::Switches>().0).clone();
+                now.push(("RERAIL_JOIN_CLASSES".to_owned(), "off".to_owned()));
+                profile::bind(profile::Switches(std::sync::Arc::new(now)))
+            });
             db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
             if held {
                 // Rows the fourth rule derives again, and rows no rule derives.
@@ -2152,6 +2160,104 @@ use rerail_blocks::vector::Vector;
             if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
                 panic!("{who} counts per step are the CPU's: {e}");
             }
+        }
+    }
+
+    /// The derived relations' parts (the join lab's design, §4): scans, probes and filters through their stages' row
+    /// programs (tests, compares with constants and slots, checked arithmetic bound, passed counts), semi- and
+    /// anti-joins. Each rule's rows and its steps' counts are the CPU's by its class, by the program, and with the two
+    /// run side by side and held to each other (`RERAIL_JOIN_CLASSES=check`).
+    #[test]
+    fn the_derived_parts_classes_are_the_cpus_and_the_programs() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() || !rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let mut x = 0x0686_u64;
+        let mut next = |m: u64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((x >> 33) % m) as i64
+        };
+        db.execute_batch("CREATE TEMP TABLE a (c0, c1); CREATE TEMP TABLE b (c0, c1); CREATE TEMP TABLE c (c0);").unwrap();
+        for k in 0..3000i64 {
+            db.execute("INSERT INTO a VALUES (?1, ?2)", rusqlite::params![k, next(60)]).unwrap();
+        }
+        for _ in 0..500 {
+            db.execute("INSERT INTO b VALUES (?1, ?2)", rusqlite::params![next(60), next(400)]).unwrap();
+        }
+        for k in 0..40i64 {
+            db.execute("INSERT INTO c VALUES (?1)", rusqlite::params![k * 7]).unwrap();
+        }
+        let a = format!("t:x:{}:{}:ii", hex("temp.a"), hex("c0, c1"));
+        let b = format!("t:x:{}:{}:ii", hex("temp.b"), hex("c0, c1"));
+        let c = format!("t:x:{}:{}:i", hex("temp.c"), hex("c0"));
+        let rules = [
+            // A join, a compare of two slots after it, an anti-join.
+            format!("pos {a} v0 v1\npos {b} v1 v2\nlt v2 v0\nneg {c} v2\nhead v0 v2"),
+            // Arithmetic bound, compared, then a join.
+            format!("pos {a} v0 v1\nfunc rr_add v2 v0 v1\nfunc rr_sub v3 v1 i:3\nlt v3 v0\npos {b} v1 v4\nhead v0 v2 v4"),
+            // A semi-join (the probed row's column unread), a compare of two slots after it.
+            format!("pos {a} v0 v1\npos {b} v1 _\nlt v1 v0\nhead v0 v1"),
+        ];
+        for (q, rule) in rules.iter().enumerate() {
+            let mut got = Vec::new();
+            for (device, classes) in [(false, None), (true, Some("on")), (true, Some("check")), (true, Some("off"))] {
+                let _switch = classes.filter(|&c| c != "on").map(|c| {
+                    use crate::code_rule_dsl::logic::profile;
+                    let mut now = (*profile::bound::<profile::Switches>().0).clone();
+                    now.push(("RERAIL_JOIN_CLASSES".to_owned(), c.to_owned()));
+                    profile::bind(profile::Switches(std::sync::Arc::new(now)))
+                });
+                db.execute_batch(if q == 1 { "DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1, c2);" } else { "DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);" }).unwrap();
+                let mut spec = vec!["name dev_derived".to_owned()];
+                if device {
+                    spec.push("device".into());
+                }
+                spec.push(format!("rel h0 {} empty", if q == 1 { "iii" } else { "ii" }));
+                spec.push(format!("seed 0 {}", hex(rule)));
+                super::super::open(&db, &spec.join("\n")).unwrap();
+                super::super::run(&db, "dev_derived", 0).unwrap();
+                let report = super::take_report();
+                if device {
+                    let r = report.as_ref().expect("a device report");
+                    assert!(r.refused.is_none(), "rule {q} classes {classes:?}: {r:?}");
+                    assert_eq!(r.classed > 0, classes == Some("on"), "rule {q} classes {classes:?}: the run by its class: {r:?}");
+                    assert_eq!(r.class_checked > 0, classes == Some("check"), "rule {q} classes {classes:?}: the class held to the program: {r:?}");
+                }
+                let counts = super::super::step_counts(&db, "dev_derived").unwrap();
+                let ranged = super::super::step_ranged(&db, "dev_derived").unwrap();
+                super::super::close(&db, "dev_derived").unwrap();
+                let mut rows: Vec<Vec<i64>> = db
+                    .prepare(if q == 1 { "SELECT c0, c1, c2 FROM temp.h0" } else { "SELECT c0, c1, 0 FROM temp.h0" })
+                    .unwrap()
+                    .query_map([], |r| Ok(vec![r.get(0)?, r.get(1)?, r.get(2)?]))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect();
+                rows.sort_unstable();
+                got.push((rows, counts, ranged));
+            }
+            assert!(got[0].0.len() > 20, "rule {q}: {} rows", got[0].0.len());
+            let mut wrong = Vec::new();
+            // The class's counts per step are the program's, exactly.
+            for (who, g) in [("the class's", &got[1]), ("the check's", &got[2])] {
+                if g.1 != got[3].1 {
+                    wrong.push(format!("{who} counts per step {:?}, the program's {:?}", g.1, got[3].1));
+                }
+            }
+            for (who, g) in [("the class's", &got[1]), ("the check's", &got[2]), ("the program's", &got[3])] {
+                if g.0 != got[0].0 {
+                    wrong.push(format!("{who} {} rows, the CPU's {}", g.0.len(), got[0].0.len()));
+                }
+                if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
+                    wrong.push(format!("{who} counts per step: {e}"));
+                }
+            }
+            assert!(wrong.is_empty(), "rule {q}: not the CPU's: {wrong:#?}");
         }
     }
 

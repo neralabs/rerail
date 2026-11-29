@@ -27,7 +27,7 @@ use rerail_join_lab::{Engine, Wave};
 use std::path::Path;
 
 fn usage() -> ! {
-    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine program,scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine program,scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab class <capture> [--upto K] [--repeat N] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
+    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine program,scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine program,scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab class <capture> [--upto K] [--repeat N] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] -o classes.rs\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
     std::process::exit(2);
 }
 
@@ -195,6 +195,45 @@ fn main() {
                     Ok(Some(d)) => println!("{:<16} {}", w.name(), d.line()),
                     Err(err) => println!("{:<16} FAILED {err}", w.name()),
                 }
+            }
+        }
+        "gen-classes" => {
+            // The classes of the catalogue's first `--top N` shapes by their rows (100 by default), and of each
+            // `--also a,b,..` chain: the file `-o` (`join_classes/src/classes.rs`), and each shape's chain or why it has
+            // none, listed.
+            let text = std::fs::read_to_string(target).unwrap_or_else(|e| panic!("{target}: {e}"));
+            let cat = rerail_join_lab::catalogue::parse(&text);
+            let mut entries: Vec<&rerail_join_lab::catalogue::Entry> = cat.values().collect();
+            entries.sort_by_key(|e| e.at);
+            let top = flag(&args, "--top").and_then(|k| k.parse().ok()).unwrap_or(100usize);
+            let also: Vec<Vec<String>> = args.windows(2).filter(|w| w[0] == "--also").map(|w| w[1].split(',').map(str::to_owned).collect()).collect();
+            // Its arguments as the file records them: the catalogue by its name alone (no machine's path).
+            let shown: Vec<String> = args[1..].iter().enumerate().map(|(i, a)| if i == 0 { std::path::Path::new(a).file_name().map_or(a.clone(), |f| f.to_string_lossy().into_owned()) } else { a.clone() }).filter(|a| a != "-o").collect();
+            let shown: Vec<String> = shown.into_iter().filter(|a| !a.ends_with("classes.rs")).collect();
+            let (file, report) = rerail_join_lab::generate::classes(&entries, top, &also, &shown.join(" "));
+            let mut why: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+            let mut with = 0;
+            for (name, p) in &report {
+                match p {
+                    Ok(names) => {
+                        with += 1;
+                        println!("{name}: {}", names.join(" "));
+                    }
+                    Err(e) => {
+                        println!("{name}: none: {e}");
+                        let key = e.split(": ").last().unwrap_or(e).split(" (").next().unwrap_or(e).to_owned();
+                        *why.entry(key).or_default() += 1;
+                    }
+                }
+            }
+            println!("{with} of {} shapes with a class; the rest by why:", report.len());
+            let mut why: Vec<_> = why.into_iter().collect();
+            why.sort_by(|a, b| b.1.cmp(&a.1));
+            for (w, n) in why {
+                println!("  {n:4} {w}");
+            }
+            if let Some(out) = flag(&args, "-o") {
+                std::fs::write(&out, file).unwrap_or_else(|e| panic!("{out}: {e}"));
             }
         }
         "class" => {
