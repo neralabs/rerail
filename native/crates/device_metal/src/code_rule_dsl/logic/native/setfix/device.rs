@@ -2165,7 +2165,8 @@ fn column_symbols(rel: &InRel, col: usize) -> Vector<i64> {
 }
 
 impl<'p> Run<'p> {
-    fn new(plan: &Plan) -> Result<Run<'p>, String> {
+    /// Its words (`totals`, `counters`) from `slab`: the runs of one encoding share their buffers.
+    fn new(plan: &Plan, slab: &mut mj::WordsSlab) -> Result<Run<'p>, String> {
         let mut io = Vec::new();
         let mut slot = 0;
         let mut counter = Vec::new();
@@ -2190,9 +2191,9 @@ impl<'p> Run<'p> {
                 counter.push(None);
             }
         }
-        let totals = mj::Words::zeroed(slot + 2).map_err(|e| format!("{e:?}: the totals of {} stages", slot + 2))?;
+        let totals = slab.zeroed(slot + 2).map_err(|e| format!("{e:?}: the totals of {} stages", slot + 2))?;
         totals.set(0, 1);
-        let counters = mj::Words::zeroed(ncounters.max(1)).map_err(|e| format!("{e:?}: {} counters", ncounters.max(1)))?;
+        let counters = slab.zeroed(ncounters.max(1)).map_err(|e| format!("{e:?}: {} counters", ncounters.max(1)))?;
         let mut tables: Vec<Option<mj::Table>> = (0..=slot).map(|_| None).collect();
         tables[0] = Some(mj::Table::one(plan.nslots, &[]).map_err(|e| format!("{e:?}"))?);
         let mut caps = rerail_blocks::vector![0; slot + 1];
@@ -2806,8 +2807,9 @@ pub(in crate::code_rule_dsl) fn submit_units(units: &[(&[(&Plan, &JoinRule, usiz
         let runs = rerail_accel::gpu::shared::within_budget(|| -> Result<Vec<Vec<Run<'static>>>, String> {
             let _h = crate::code_rule_dsl::logic::lanes::prof::host("device join (decision 0095)", "encode: uploads, sorts, stages");
             let mut all: Vec<Vec<Run<'static>>> = Vec::with_capacity(somes.len());
+            let mut slab = mj::WordsSlab::new();
             for (rules, (_, store)) in somes.iter().zip(units) {
-                let mut runs = rules.iter().map(|(plan, _, _)| Run::new(plan)).collect::<Result<Vec<Run<'static>>, String>>()?;
+                let mut runs = rules.iter().map(|(plan, _, _)| Run::new(plan, &mut slab)).collect::<Result<Vec<Run<'static>>, String>>()?;
                 let bounds = head_bounds(rules, store);
                 for (r, (plan, _, h)) in runs.iter_mut().zip(rules.iter()) {
                     r.key = bounds.get(h).and_then(|b| run_key(plan, &r.uniq_cols, &store.rels[*h], b));
@@ -3094,7 +3096,8 @@ fn encode_runs_bounded(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batc
         bytes += plan.expected().0;
         take += 1;
     }
-    let mut runs = rules[..take].iter().map(|(plan, _, _)| Run::new(plan)).collect::<Result<Vec<Run<'static>>, String>>()?;
+    let mut slab = mj::WordsSlab::new();
+    let mut runs = rules[..take].iter().map(|(plan, _, _)| Run::new(plan, &mut slab)).collect::<Result<Vec<Run<'static>>, String>>()?;
     // Each head's rows made distinct in its first order where its bounds pack it (t58 increment A).
     let bounds = head_bounds(&rules[..take], store);
     for (r, (plan, _, h)) in runs.iter_mut().zip(rules) {
@@ -3883,12 +3886,13 @@ pub(in crate::code_rule_dsl) fn reads_own(plan: &Plan) -> bool {
 fn round_runs<'p>(rules: &[(&'p Plan, &JoinRule, usize)], own: &mut Own, names: &Interner, rep: &mut Report, batch: &mut mj::Batch, sizes: &HashMap<(usize, usize), usize>, store: &Store,
                   bounds: &HashMap<usize, Vec<[i64; 2]>>, set_head: &dyn Fn(usize) -> bool) -> Result<Vec<Option<Run<'p>>>, String> {
     let mut runs: Vec<Option<Run<'p>>> = Vec::with_capacity(rules.len());
+    let mut slab = mj::WordsSlab::new();
     for (x, (plan, j, h)) in rules.iter().enumerate() {
         if !own.ready(plan) || super::reads_empty_input(j) {
             runs.push(None);
             continue;
         }
-        let mut r = Run::new(plan)?;
+        let mut r = Run::new(plan, &mut slab)?;
         // A set head's rule leaves its rows as its last stage wrote them: its head's union is made distinct less the
         // rows the head holds, once (`encode_live_tail`), so made distinct here too its rows were made so twice.
         r.raw = set_head(*h);
