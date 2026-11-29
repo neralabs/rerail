@@ -23,7 +23,7 @@ use cranelift_codegen::ir::{
 #[cfg(feature = "ir")]
 pub fn ukl() -> String {
     use std::mem::offset_of;
-    let fields: [(&str, &str, usize); 31] = [
+    let fields: [(&str, &str, usize); 32] = [
         ("uint32_t", "key", offset_of!(ViewDoc, key)),
         ("uint32_t", "tag", offset_of!(ViewDoc, tag)),
         ("uint32_t", "preorder", offset_of!(ViewDoc, preorder)),
@@ -46,6 +46,7 @@ pub fn ukl() -> String {
         ("Run", "texts", offset_of!(ViewDoc, texts)),
         ("Run", "unit_flags", offset_of!(ViewDoc, unit_flags)),
         ("Run", "names", offset_of!(ViewDoc, names)),
+        ("Run", "values", offset_of!(ViewDoc, values)),
         ("Run", "segments", offset_of!(ViewDoc, segments)),
         ("uint32_t", "place", offset_of!(ViewDoc, place)),
         ("uint32_t", "doc_path", offset_of!(ViewDoc, doc_path)),
@@ -1226,6 +1227,25 @@ pub fn op_at(b: &mut B<'_, '_>) -> Value {
     b.f.ins().jump(head, &[c2.into(), k2.into()]);
     b.f.switch_to_block(done);
     b.f.block_params(done)[0]
+}
+
+/// `view_value(l)`: the atom of numbered node `l`'s value as W reads it (`ViewDoc::values`, by local id: `value`'s,
+/// `@rr_node_value` on the device), `NO_ROW` for a node with none; `VALUE_UNHELD` where the entry holds no values (its
+/// batch derives no `rr_value_req`, or its document is one W reads no values of).
+#[cfg(feature = "ir")]
+pub fn value(b: &mut B<'_, '_>) -> Value {
+    let l = b.arg(0);
+    let len = b.word_at(I64, b.tape, at::VALUES + std::mem::offset_of!(rerail_reads::ids::Run, len) as i32);
+    let held = b.f.ins().icmp_imm(IntCC::NotEqual, len, 0);
+    b.either(I32, held, |b| {
+        let l64 = b.f.ins().uextend(I64, l);
+        let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, l64, len);
+        b.either(I32, inside, |b| {
+            let items = b.follow(b.tape, at::VALUES);
+            let p = b.item(items, l, 4);
+            b.word_at(I32, p, 0)
+        }, |b| b.c32(i64::from(NO_ROW)))
+    }, |b| b.c32(i64::from(VALUE_UNHELD)))
 }
 
 /// `view_text_span(l)`: numbered node `l`'s text as its bytes' range in its document's own source, `start << 32 | end`

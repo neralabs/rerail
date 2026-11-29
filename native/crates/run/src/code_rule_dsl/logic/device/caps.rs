@@ -74,6 +74,9 @@ pub enum TextFn {
     /// A node's operator at a place (`rr_node_op_at`, `tree::node_operators`): its tape children by their codes' field,
     /// each its kind's name; `""` past its last.
     NodeOpAt,
+    /// A node's value as W reads it (`rr_node_value`, `value`'s, decision 0174): its atom in its document's values,
+    /// read off its tape once (`ViewDoc::values`); none for a node with no value.
+    NodeValue,
 }
 
 impl TextFn {
@@ -154,6 +157,7 @@ pub fn device_fn(name: &str) -> Option<DeviceFn> {
         "nfkc" => text(TextFn::Nfkc, 1, 0),
         "rr_node_name" => text(TextFn::NodeName, 0, 1),
         "rr_node_op_at" => text(TextFn::NodeOpAt, 0, 2),
+        "rr_node_value" => text(TextFn::NodeValue, 0, 1),
         "rr_node_text_any" => text(TextFn::NodeTextAny, 0, 1),
         "rr_node_text" => text(TextFn::NodeText, 0, 1),
         "rx_group" => text(TextFn::RxGroup, 3, 0),
@@ -185,7 +189,7 @@ mod tests {
         for name in ["rr_add", "rr_sub", "rr_mul", "rr_div", "mod", "rr_max", "rr_min", "rr_strlen", "lower", "sql_lower", "sql_upper", "head", "dir",
                      "rr_substr", "sql_substr", "slice", "rr_to_string", "zero_pad", "sql_replace", "str_between", "pkg_up", "join_nonempty", "replace_all", "rx_replace", "str_cmp",
                      "rx_group", "rr_node_text_any", "rr_node_text", "rr_node_order", "sql_length", "sql_instr", "ascii_lower", "rx_extract", "sql_trim",
-                     "sql_ltrim", "sql_trim2", "sql_ltrim2", "sql_rtrim2", "nfkc", "rr_node_name", "rr_node_op_at"] {
+                     "sql_ltrim", "sql_trim2", "sql_ltrim2", "sql_rtrim2", "nfkc", "rr_node_name", "rr_node_op_at", "rr_node_value"] {
             let f = device_fn(name).expect(name);
             if let Some((_, kinds, _)) = crate::code_rule_dsl::logic::strings::functions::signature(name) {
                 assert_eq!(kinds.len(), f.arity(), "{name}");

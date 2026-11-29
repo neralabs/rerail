@@ -1147,6 +1147,41 @@ UKL_INLINE Txt node_op_txt(StageP s, JSPACE const uint8_t* D, int64_t key, int64
     return x;
 }
 
+// `views::VALUE_UNHELD` (`view_value`'s answer where the entry holds no values).
+#define VALUE_UNHELD 0xfffffffeu
+
+// Node `key`'s value as `@rr_node_value` reads it (`TEXTFN_NODE_VALUE`, `join_program::node_value_txt`): its atom's
+// bytes through the atoms directory D (`clif_view_value`); `none` (no row) for a line's span or a node with no value,
+// as the host's none; `unheld` (the host's) for a node the directory does not hold, an entry with no values, or a value
+// no atom of D is.
+UKL_INLINE Txt node_value_txt(StageP s, JSPACE const uint8_t* D, int64_t key, UKL_PRIVATE bool* unheld, UKL_PRIVATE bool* none) {
+    Txt x;
+    x.a = D;
+    x.al = 0;
+    x.b = D;
+    x.bl = 0;
+    x.dot = 0;
+    UKL_GLOBAL const ViewDir* d = s->v_dir;
+    if (key < 0 || d == 0 || d->ndocs == 0u) { *unheld = true; return x; }
+    uint32_t m = clif_dir_doc_of_key(view_block(d), d->at, (uint32_t)((uint64_t)key >> 32), NONE);
+    if (m == NONE) { *unheld = true; return x; }
+    UKL_GLOBAL const ViewRow* e = &view_rows(d)[m];
+    UKL_GLOBAL const uint8_t* ch = view_block(d);
+    UKL_GLOBAL const uint8_t* t = view_tape(d, e);
+    UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
+    uint32_t low = (uint32_t)((uint64_t)key & 0xfffffffful);
+    if (clif_view_line_span(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), low) != ~(uint64_t)0) { *none = true; return x; }
+    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), low);
+    if (l == NONE) { *unheld = true; return x; }
+    uint32_t atom = clif_view_value(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), l);
+    if (atom == VALUE_UNHELD) { *unheld = true; return x; }
+    if (atom == NONE) { *none = true; return x; }
+    uint32_t len;
+    x.a = sym_text(D, (int64_t)atom, &len, unheld);
+    x.al = len;
+    return x;
+}
+
 // A byte of a name (`core_rr::name_of_text`, ASCII's): a letter or digit, `_`, `$`, `.`, `:`, a backslash; and a space
 // `char::is_whitespace` holds of (tab to carriage return, the space), which a name leaves out.
 UKL_INLINE bool name_byte(uint8_t c) {
@@ -2026,11 +2061,13 @@ UKL_INLINE void row_text_one(Longs L, JSPACE uint32_t* A, JSPACE const uint32_t*
     uint32_t fn = (s->agg[0] >> 16) & 255;
     bool node_name = op == 4 && fn == 24u;
     bool node_op = op == 4 && fn == 25u;
-    bool node_text = op == 4 && (fn == 15u || fn == 16u || fn == 24u || fn == 25u);
+    bool node_value = op == 4 && fn == 26u;
+    bool node_text = op == 4 && (fn == 15u || fn == 16u || fn == 24u || fn == 25u || fn == 26u);
     for (uint32_t row = sg; row < n; row += groups) {
         bool unheld = false, none = false, whole = false, spaced = false;
         Txt x = node_name ? node_name_txt(s, D, key_value(s, L, row, 5), &whole, &unheld, &none)
               : node_op ? node_op_txt(s, D, key_value(s, L, row, 5), key_value(s, L, row, 6), &unheld, &none)
+              : node_value ? node_value_txt(s, D, key_value(s, L, row, 5), &unheld, &none)
               : node_text ? node_txt(s, D, key_value(s, L, row, 5), fn == 15u, &unheld, &none) : txt_of(s, L, row, D, A, 0, s->agg[1] & 15, &unheld);
         if (none) {
             // No row: a line's span read by the long-text twin.

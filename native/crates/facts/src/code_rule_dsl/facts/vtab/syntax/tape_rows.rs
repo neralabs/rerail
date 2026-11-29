@@ -43,6 +43,9 @@ pub struct Derived {
     texts: OnceLock<Option<Cells<u32>>>,
     /// Whether its entry points at its language's granule flags (`unit_flags`), for `def_unit`.
     unit: OnceLock<bool>,
+    /// Each node's value's atom as W reads it, by local id (`values`); `None` where its document is one W reads no
+    /// values of, or a value could not be interned.
+    values: OnceLock<Option<Cells<u32>>>,
     /// `doc`'s row of a file: its path's and module's atoms (`DocRow::doc`'s), for its entry (`ViewDoc::doc_path`).
     doc: OnceLock<[u32; 2]>,
 }
@@ -137,6 +140,52 @@ pub(super) fn texts(batch: &Batch, doc: usize) -> Option<&Cells<u32>> {
                 rerail_clif::ids::Run::set(&raw mut (*e).texts, cells.as_ptr(), n);
                 ((*e).text_nodes, (*e).text_tokens, (*e).text_source) = (text_nodes, text_tokens, text_source);
             }
+            Some(cells)
+        })
+        .as_ref()
+}
+
+/// Document `doc`'s values as W reads them (`value`'s, decision 0174), 4 bytes a numbered node: each node's value's
+/// atom by local id, `NONE` (`NO_ROW`) for a node with none, read once off its tape (`core::value_reader`) at the
+/// first ask, its values interned in the batch's atoms, and its entry's run pointed at them (`ViewDoc::values`). The
+/// host's `value_any` and the views' `view_value` read this one run. Made where a batch derives `rr_value_req`
+/// (`derive`, and `value_any`'s first ask); `None` for a document W reads no values of (`Batch::valued`), or where a
+/// value could not be interned: its entry's run stays empty, which the device reads as unheld.
+pub(super) fn values(batch: &Batch, doc: usize) -> Option<&Cells<u32>> {
+    const _: () = assert!(NONE == rerail_clif::view_reads::NO_ROW);
+    let p = &batch.docs[doc];
+    p.derived
+        .values
+        .get_or_init(|| {
+            batch.valued.get(doc)?.as_ref()?;
+            let mut found: Vec<(u32, String)> = Vec::new();
+            if let (Some(reader), Some((tape, file))) = (crate::code_rule_dsl::facts::core::value_reader(), &batch.docs.input(doc).tape) {
+                reader.values(&super::in_batch(tape, batch.docs.cache()), file.as_ref(), true, false, &mut |followed, ordinal, v, _| {
+                    let local = p.local_of_node(ordinal);
+                    if !followed && local != NONE && let Some(v) = v {
+                        found.push((local, v));
+                    }
+                });
+            }
+            let texts: Vec<&str> = found.iter().map(|(_, v)| v.as_str()).collect();
+            let atoms = batch.atoms.intern_all(&texts).ok()?;
+            let n = p.len() as usize;
+            crate::code_rule_dsl::prof::count("views.values.nodes", n);
+            crate::code_rule_dsl::prof::count("views.values.values", found.len());
+            // copy: derived (each node's value interned: the tape holds its literal's bytes, not W's reading of them)
+            let cells = Cells::build(p.block(), n.max(1), |out: &mut [u32]| {
+                out.fill(NONE);
+                for (&(local, _), &atom) in found.iter().zip(atoms.iter()) {
+                    if let Some(o) = out.get_mut(local as usize) {
+                        *o = atom;
+                    }
+                }
+                n.max(1)
+            })
+            .expect("a projection's block holds a document's values");
+            // SAFETY: the entry lies in the projection's block from its making; its `values` is written by this alone,
+            // inside the `OnceLock`, and read by a view's read only once the `OnceLock` holds it.
+            unsafe { rerail_clif::ids::Run::set(&raw mut (*p.entry().0.as_ptr()).values, cells.as_ptr(), n.max(1)) };
             Some(cells)
         })
         .as_ref()
@@ -594,6 +643,10 @@ pub(super) fn derive(batch: &Batch, doc: usize) {
     // the device) and `op_at`'s fields (`view_op_at`): its language's one table.
     if wants("def_unit") || wants("name") || wants("op_at") {
         unit_flags(batch, doc);
+    }
+    // `value`'s values (`view_value`, `@rr_node_value` on the device): a valued document's, read once off its tape.
+    if batch.projection.derived.contains(super::VALUE_REQ) {
+        values(batch, doc);
     }
     // `doc`'s row, read in place (`view_doc`): its atoms in its entry, a file's alone (a tape value has none).
     // Written into the entry here, whenever its other fields were (`view_docs::ViewEntry::fill`): these two are

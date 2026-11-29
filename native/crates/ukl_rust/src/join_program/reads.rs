@@ -122,6 +122,21 @@ pub unsafe fn node_op_at(d: *const ViewDir, m: u32, low: u32, i: u32) -> Result<
     Ok(doc.op_at(l, i))
 }
 
+/// Node `low`'s value in directory `d`'s document `m` (`@rr_node_value`, `TEXTFN_NODE_VALUE`): its atom (`Doc::value`),
+/// `NO_ROW` for a node with none, `VALUE_UNHELD` where the entry holds no values; `Err(true)` for a line's span (no
+/// node: no row), `Err(false)` for a node the document does not number.
+pub unsafe fn node_value(d: *const ViewDir, m: u32, low: u32) -> Result<u32, bool> {
+    let doc = doc(d, m);
+    if doc.line_span(low) != u64::MAX {
+        return Err(true);
+    }
+    let l = doc.number(low);
+    if l == rerail_reads::views::NO_ROW {
+        return Err(false);
+    }
+    Ok(doc.value(l))
+}
+
 /// Node `low`'s preorder key in directory `d`'s document `m` (`@rr_node_order`, `ARITH_NODE_ORDER`; the `order`
 /// view's column 1, `Doc::order_row`): none for a node the document does not number, as the host's
 /// (`LongTexts::order_any`).

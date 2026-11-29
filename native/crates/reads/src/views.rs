@@ -60,6 +60,10 @@ pub struct ViewDoc {
     /// child of that code (`view_op`), the host's and the kernels' one table. Interned once where a batch reads `op`;
     /// empty where it does not.
     pub names: Run,
+    /// By local id, the atom of each numbered node's value as W reads it (`value`'s, decision 0174), `NO_ROW` for a
+    /// node with none (u32s): read once off the tape where a batch derives `rr_value_req` (`tape_rows::values`), the
+    /// host's `value_any` and the kernels' `view_value` both reading it. Empty where it is not made: `VALUE_UNHELD`.
+    pub values: Run,
     /// `PLACED_SEGMENTS`' segments (`SEGMENT_WORDS` u32s each, in program order): an embedder's program's map.
     pub segments: Run,
     /// Which place a numbered node's is, read in its tape's auxiliary index (decision 0656 step 4): `PLACE_NAMED`
@@ -85,7 +89,7 @@ pub struct ViewDoc {
     /// read from the numbering.
     pub node_x: Run,
 }
-const _: () = assert!(std::mem::size_of::<ViewDoc>() == 280);
+const _: () = assert!(std::mem::size_of::<ViewDoc>() == 296);
 
 /// A language's place in the codes' directory (decision 0697, `rerail_tape_format::codes_dir`, in the binary): by
 /// tape tag, the offsets from the directory's first byte of its codes' kind atoms and field atoms (u32s, by the tape's
@@ -624,6 +628,8 @@ pub const KIND_OPERATOR: u16 = 256;
 pub const KIND_UNHELD: u32 = 0x10000;
 /// `view_op_at`'s answer where the entry holds no flags or names of a child's code: its stratum is the host's.
 pub const OP_UNHELD: u32 = u32::MAX - 1;
+/// `view_value`'s answer where the entry holds no values (`ViewDoc::values` empty): its stratum is the host's.
+pub const VALUE_UNHELD: u32 = u32::MAX - 1;
 
 /// A field's byte offset in the entry.
 pub mod at {
@@ -645,6 +651,7 @@ pub mod at {
     pub const WITHIN_HI: i32 = offset_of!(ViewDoc, within_hi) as i32;
     pub const PLACED: i32 = offset_of!(ViewDoc, placed) as i32;
     pub const NAMES: i32 = offset_of!(ViewDoc, names) as i32;
+    pub const VALUES: i32 = offset_of!(ViewDoc, values) as i32;
     pub const VISITS: i32 = offset_of!(ViewDoc, visits) as i32;
     pub const TEXTS: i32 = offset_of!(ViewDoc, texts) as i32;
     pub const UNIT_FLAGS: i32 = offset_of!(ViewDoc, unit_flags) as i32;

@@ -908,6 +908,17 @@ impl<'a> Doc<'a> {
         }
         NO_ROW
     }
+    /// `view_value(l)`: the atom of numbered node `l`'s value as W reads it (`ViewDoc::values`), `NO_ROW` for a node
+    /// with none; `VALUE_UNHELD` where the entry holds no values.
+    #[inline]
+    pub fn value(&self, l: u32) -> u32 {
+        // SAFETY: the entry's run of its values' atoms by local id, in its projection's block (`tape_rows::values`).
+        let values = unsafe { self.entry.values.as_slice::<u32>() };
+        if values.is_empty() {
+            return crate::views::VALUE_UNHELD;
+        }
+        values.get(l as usize).copied().unwrap_or(NO_ROW)
+    }
     /// `view_text_span(l)`: numbered node `l`'s bytes' range in its document's own source, `start << 32 | end`.
     #[inline]
     pub fn text_span(&self, l: u32) -> u64 {

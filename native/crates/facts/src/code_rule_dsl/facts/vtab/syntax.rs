@@ -594,28 +594,19 @@ impl LongTexts {
     }
 
     /// Node `n`'s value as W reads it (`value(n, v)`, the plain reading), read off its document's tape: the
-    /// document's values are read at its first request, and only those asked for are interned. None for a node with no
+    /// document's values are read once, interned, into its projection's block (`tape_rows::values`), the run the
+    /// device reads too (`view_value`). None for a node with no
     /// value, a document of a language W reads no values of (its literals are `rr_value_lit`'s), or one not in the
     /// batch. It answers `value`'s requests (decision 0174).
     pub fn value_any(&self, n: i64) -> Option<String> {
         let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
         let i = *self.docs.get(&key)?;
-        let p = &self.batch.docs[i];
-        let valued = self.batch.valued.get(i)?.as_ref()?;
-        let local = p.local_of(low)?;
-        let values = valued.values.get_or_init(|| {
-            let mut values = HashMap::new();
-            if let (Some(reader), Some((tape, file))) = (crate::code_rule_dsl::facts::core::value_reader(), &self.batch.docs.input(i).tape) {
-                reader.values(&in_batch(tape, self.batch.docs.cache()), file.as_ref(), true, false, &mut |followed, ordinal, v, _| {
-                    let local = p.local_of_node(ordinal);
-                    if !followed && local != NONE && let Some(v) = v {
-                        values.insert(local, v);
-                    }
-                });
-            }
-            values
-        });
-        values.get(&local).cloned()
+        let local = self.batch.docs[i].local_of(low)?;
+        let atom = *tape_rows::values(&self.batch, i)?.get(local as usize)?;
+        if atom == NONE {
+            return None;
+        }
+        self.batch.atoms.value(atom).ok().flatten()
     }
 
     /// Node `n`'s preorder key, `node_order(n, k)`'s `k` (`view_reads::Doc::order_row`): its document's key and its
@@ -882,12 +873,10 @@ impl<S: Source + ?Sized> PythonBatch for S {
 /// derives it.
 pub const VALUE_REQ: &str = "rr_value_req";
 
-/// The values W reads off a document's tape (`ValueReader`), read at the first request.
-pub(crate) struct Valued {
-    /// Read off its document's tape at the first request (`value_any`): the document is made by then (its node's
-    /// projection is read), and a pending one is not made for it before (Q332).
-    values: OnceLock<HashMap<u32, String>>,
-}
+/// A document whose values W reads off its tape (`ValueReader`): its values are its projection's derived column
+/// (`tape_rows::values`), read at the first request or before a device reads its entry (`tape_rows::derive`); the
+/// document is made by then (its node's projection is read), and a pending one is not made for it before (Q332).
+pub(crate) struct Valued;
 
 /// The relation a program's guest settings are facts of (`.on guest_error`; decision 0055; `.guests` is retired, 0523):
 /// `guest_policy("errors" | "errors:GRAMMAR", "skip" | "partial")`.
@@ -4531,7 +4520,7 @@ impl Batch {
         // W's values on request (decision 0174): the documents W reads values of, a dialect's with values, each read off
         // its tape when first asked (`Valued`): none made for it here (a `Pending` stays so, Q332).
         let added_valued: Vec<Option<Arc<Valued>>> = if projection.derived.contains(VALUE_REQ) {
-            documents.iter().map(|d| dialects.get(d.tag()).is_some_and(|x| x.values).then(|| Arc::new(Valued { values: OnceLock::new() }))).collect()
+            documents.iter().map(|d| dialects.get(d.tag()).is_some_and(|x| x.values).then(|| Arc::new(Valued))).collect()
         } else {
             Vec::new()
         };

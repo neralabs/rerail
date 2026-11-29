@@ -992,6 +992,39 @@ fn a_node_read_answers_the_row_the_walk_makes() {
     assert!(checked > 100, "every node of both documents, {checked} reads");
 }
 
+/// `@rr_node_value` (`value`'s answer, decision 0174) reads its document's values in the one run its view entry points
+/// at (`tape_rows::values`, `ViewDoc::values`, which the device reads too): for every node, W's plain reading of it
+/// (`core::value_reader`, its last where it reads one twice), and none where it reads none.
+#[test]
+fn a_nodes_value_is_ws_plain_reading() {
+    let src = "s = \"abc\"\nn = 42\nt = ('x', 1.5)\nu = s\nv = -7\nw = f\"q{n}\"\n";
+    let store = ContentStore::open(&temp("node-values")).unwrap();
+    let projection = Projection { derived: [VALUE_REQ.to_owned()].into_iter().collect(), ..Projection::core() };
+    let docs = vec![document(1, "m.py", "python", src)];
+    let sources = shaped(&store, docs, &projection).unwrap();
+    let source = |name: &str| Arc::clone(&sources.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no {name}")).1);
+    let (nodes, long) = (source("node"), source(crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES));
+    // W's reading, of a tape of its own: by tape node, its last plain value.
+    let mut want: HashMap<u32, String> = HashMap::new();
+    let Some((tape, file)) = document(1, "m.py", "python", src).tape else { panic!("a tape") };
+    core::value_reader().expect("the boot's value reader").values(&tape, file.as_ref(), true, false, &mut |followed, ordinal, v, _| {
+        if !followed && let Some(v) = v {
+            want.insert(ordinal, v);
+        }
+    });
+    assert!(want.values().any(|v| v.contains("abc")) && want.values().any(|v| v == "42"), "W reads the literals: {want:?}");
+    let mut got: HashMap<u32, String> = HashMap::new();
+    for r in 0..nodes.len() {
+        let n = nodes.value(r, 1);
+        if let Some(v) = read_text(long.node_read("rr_node_value", n, &[])) {
+            got.insert(n as u32, v);
+        }
+    }
+    let want: HashMap<u32, String> = want.into_iter().filter(|(x, _)| (0..nodes.len()).any(|r| nodes.value(r, 1) as u32 == *x)).collect();
+    assert!(!want.is_empty(), "W's values are of numbered nodes");
+    assert_eq!(got, want, "every node's value is W's reading");
+}
+
 /// The shape follows the program: one that includes `core.rerail` reads `core.rerail`'s, one that declares its base
 /// relations itself (T's, the converter's) T's.
 #[test]
@@ -4386,7 +4419,7 @@ fn the_directorys_searches_are_the_jits() {
 /// source, 16z cache and codes at their homes), answer what their CLIF answers by the JIT, in each format a tape is made
 /// in (16z's read through the directory's shared cache, by both): every column of every row of every view of each
 /// document, and each walk (`view_child_first`, `child_next`, `up`, `end`, `number`, `loc_number`, `unit_wrapped`,
-/// `unit_step`, `unit_root`) and node read (`kind_flags`, `op_at`) from every node. The documents
+/// `unit_step`, `unit_root`) and node read (`kind_flags`, `op_at`, `value`: W's values derived) from every node. The documents
 /// include a docstring alone (no rows in some views), a broken one and a TypeScript one; the last document's rows are
 /// not bounded by a next one's, so a small one comes last and is not read.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -4407,9 +4440,11 @@ fn the_join_programs_view_reads_are_the_jits() {
     type Walk2 = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32, u32) -> u32;
     // SAFETY: as `walks`', of two arguments.
     let op_at = unsafe { std::mem::transmute::<*const u8, Walk2>(jit.function("view_op_at")) };
-    let walks: [Walk; 10] = ["view_child_first", "view_child_next", "view_up", "view_end", "view_number", "view_loc_number", "view_unit_wrapped", "view_unit_step", "view_unit_root", "view_kind_flags"].map(|name| unsafe { std::mem::transmute::<*const u8, Walk>(jit.function(name)) });
+    let walks: [Walk; 11] = ["view_child_first", "view_child_next", "view_up", "view_end", "view_number", "view_loc_number", "view_unit_wrapped", "view_unit_step", "view_unit_root", "view_kind_flags", "view_value"].map(|name| unsafe { std::mem::transmute::<*const u8, Walk>(jit.function(name)) });
     let python = |k: u32| format!("import os\n@dec\ndef f{k}(a, b=2):\n    '''doc'''\n    return [x for x in a if g(x, {k})]\n\nclass C(B):\n    def m(self):\n        return self.x\n");
-    let mut tried = 0usize;
+    let (mut tried, mut valued) = (0usize, 0usize);
+    // W's values derived (`rr_value_req`): each document's values run (`ViewDoc::values`), which `view_value` reads.
+    let projection = Projection { derived: [VALUE_REQ.to_owned()].into_iter().collect(), ..Projection::core() };
     for format in Format::ALL {
         as_run(format, || {
             let store = ContentStore::open(&temp(&format!("join-reads-{}", format.name()))).unwrap();
@@ -4418,7 +4453,7 @@ fn the_join_programs_view_reads_are_the_jits() {
             docs.push(document(21, "broken.py", "python", "def f(a, b:\n    return [a for\n"));
             docs.push(document(22, "k.ts", "typescript", "import { a } from 'b';\nexport const App = () => 1;\nclass K { x = 1; m(): number { return this.x; } }\n"));
             docs.push(document(40, "last.py", "python", "x = 1\n"));
-            let batch = Batch::new(&store, docs, &Projection::core(), &[], &[], false, None, &HashMap::new()).unwrap();
+            let batch = Batch::new(&store, docs, &projection, &[], &[], false, None, &HashMap::new()).unwrap();
             let views = device_chunk::views_in_place(&batch).expect("a directory");
             let d = batch.block().ptr::<ViewDir>(views.at).cast_const();
             // SAFETY: the directory in the batch's block, which the batch holds; its documents' tapes and lines.
@@ -4491,6 +4526,9 @@ fn the_join_programs_view_reads_are_the_jits() {
                     for i in 0..3 {
                         assert_eq!(doc.op_at(x, i), op_at(e, t, v, l, c, x, i), "{place}: op_at {x} {i}");
                     }
+                    // Its value's atom (`@rr_node_value`'s on the device).
+                    assert_eq!(doc.value(x), walks[10](e, t, v, l, c, x), "{place}: value {x}");
+                    valued += usize::from(doc.value(x) < rerail_clif::view_reads::VALUE_UNHELD);
                     let low = doc.node_id(x) as u32;
                     for q in [low, low ^ 1, low.wrapping_add(nodes), u32::MAX - 1] {
                         assert_eq!(doc.number(q), walks[4](e, t, v, l, c, q), "{place}: number {q:#x}");
@@ -4501,6 +4539,7 @@ fn the_join_programs_view_reads_are_the_jits() {
         });
     }
     assert!(tried > 1000, "{tried} reads");
+    assert!(valued > 0, "the documents' values are read");
 }
 
 /// Plan "Chunk node numbers", step 1: a growth's ids. Each document takes whole pages of 32-bit ids when it is first
