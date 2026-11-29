@@ -272,6 +272,26 @@ fn main() {
                 }
             }
         }
+        "sealed" => {
+            // Each launch's stages' relations: their chunks, sealed by encoding or raw, by column.
+            for w in waves(target, only) {
+                match w.load() {
+                    Ok(l) => {
+                        println!("{}:", w.name());
+                        let records = l.records();
+                        for c in rerail_join_lab::sealed::census(&records) {
+                            println!("  {}", c.line());
+                        }
+                        // Each encoding's reads, at places in an order of their own, through the program's read.
+                        let by = rerail_join_lab::sealed::reads(&records);
+                        for (tag, n, ns, sum) in rerail_join_lab::sealed::time(&by, 9, rerail_ukl_rust::lanes::col_sealed) {
+                            println!("  col_sealed {tag:7} {n:8} reads {ns:6.2} ns a read (sum {sum:x})");
+                        }
+                    }
+                    Err(e) => println!("{}: {e}", w.name()),
+                }
+            }
+        }
         "chains" => {
             // Each launch's runs' chains of stage records, and the rows the program left in each one's last table.
             for w in waves(target, only) {

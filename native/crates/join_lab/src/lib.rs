@@ -15,6 +15,7 @@ pub mod counters;
 pub mod metal;
 pub mod page;
 pub mod sample;
+pub mod sealed;
 #[cfg(feature = "scalar")]
 pub mod scalar;
 
