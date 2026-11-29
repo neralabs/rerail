@@ -42,7 +42,7 @@ use rerail_tape_format::tape::Tape as _;
 
 /// The format 16 table of the grammar's nodes: each kind tier 2 writes (`tier2::k`), a comment as an extra. A program's
 /// tape is read where it is made, never stored, so it has no tag of the shipped tables'.
-fn lang() -> &'static rerail_tape_format::f16::Lang {
+pub fn lang() -> &'static rerail_tape_format::f16::Lang {
     static LANG: std::sync::OnceLock<rerail_tape_format::f16::Lang> = std::sync::OnceLock::new();
     LANG.get_or_init(|| {
         use rerail_tape_format::tape::{CodeTable, Entry};
@@ -75,8 +75,14 @@ impl rerail_tape_format::Finish for Sink {
     }
 }
 
-/// `text`'s tape.
-fn tape(text: &str) -> Result<rerail_tape_format::f16::Tape16, String> {
+/// The name of a kind of the reader's tape (`tier2::KIND_NAMES`: the grammar's names).
+pub fn kind_name(kind: u16) -> Option<&'static str> {
+    tier2::KIND_NAMES.iter().find(|(k, _)| *k == kind).map(|(_, n)| *n)
+}
+
+/// `text`'s tape, as the grammar's generated parser writes it (format 16, read with `lang`), or where it refused the
+/// text.
+pub fn tape(text: &str) -> Result<rerail_tape_format::f16::Tape16, String> {
     let n = text.len();
     let mut buf = Vec::with_capacity(n + tier1::PADDING);
     buf.extend_from_slice(text.as_bytes());

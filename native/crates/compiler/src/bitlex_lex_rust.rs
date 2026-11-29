@@ -1249,6 +1249,63 @@ fn body2(q: i64, t: i64) -> u8 {
     BODY2_AT + 5 * (q.min(5) - 1) as u8 + (t.min(5) - 1) as u8
 }
 
+/// `code` with each statement only a test build has (the one after `#[cfg(feature = "test-hooks")]`, to its `;` or its
+/// block's close) and its comments left out: what a build without the hooks compiles, as names it reads.
+fn without_test_build(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut lines = code.lines();
+    while let Some(line) = lines.next() {
+        if line.trim_start().starts_with("//") {
+            continue;
+        }
+        if line.trim() != "#[cfg(feature = \"test-hooks\")]" {
+            out.push_str(&without_inline_checks(line.split(" // ").next().unwrap_or(line)));
+            out.push('\n');
+            continue;
+        }
+        let mut depth = 0i64;
+        for l in lines.by_ref() {
+            let t = l.trim();
+            depth += t.matches('{').count() as i64 - t.matches('}').count() as i64;
+            if depth <= 0 && (t.ends_with(';') || t.ends_with('}') || t.ends_with("};")) {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// `line` with each statement a test build has inline (`{ let x = …; #[cfg(feature = "test-hooks")] assert_eq!(…); x }`)
+/// left out, to its `;` outside its parentheses and strings.
+fn without_inline_checks(line: &str) -> String {
+    const GATE: &str = "#[cfg(feature = \"test-hooks\")]";
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find(GATE) {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + GATE.len()..];
+        let (mut depth, mut quoted, mut escaped, mut end) = (0i64, false, false, tail.len());
+        for (k, c) in tail.char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' if quoted => escaped = true,
+                '"' => quoted = !quoted,
+                _ if quoted => {}
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                ';' if depth == 0 => {
+                    end = k + 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Whether `text` reads the variable `var` (not one whose name it starts).
 /// The masks made after stage 1 (`body`): its escapes' tests as they are, and the regions' walk and
 /// the masks of it in a block only a test build makes, which gives out those `rest` reads (the test
@@ -1299,6 +1356,12 @@ fn gate_walk(body: &str, rest: &str, passes: &[(String, Vec<String>)], product: 
         out
     };
     if walk.iter().flat_map(made).any(|name| !name.is_empty() && (product.iter().any(|p| uses(p, &name)) || keep.iter().any(|k| code_of(k).starts_with("refused |=") && uses(k, &name)))) {
+        return body.to_owned();
+    }
+    // A mask of the walk the rest's own code reads, its test build's checks aside (a token row's start test, where no
+    // `assume … at starts` gives the row by its first byte): the walk is the product's, not a test build's alone.
+    let product_rest = without_test_build(rest);
+    if walk.iter().flat_map(made).any(|name| !name.is_empty() && uses(&product_rest, &name)) {
         return body.to_owned();
     }
     let mut out = keep.concat();
@@ -11871,6 +11934,23 @@ mod tests {
             }
         }
         assert!(dirty > 100, "{dirty} of {files}");
+    }
+
+    /// The regions' walk is a test build's alone only where only a test build's checks read its masks: a mask the
+    /// token loop reads outside a check (a row's start test, with no `assume … at starts` to give the row by its first
+    /// byte) keeps the walk in every build. UglyCL's grammar without its assumptions built only with `test-hooks`.
+    #[test]
+    fn a_walk_the_product_reads_is_not_gated() {
+        let body = "    let mut t4 = vec![0u64; nw];\n    {\n        t4[0] = 1;\n    }\n";
+        let checked_only = "        #[cfg(feature = \"test-hooks\")]\n        assert_eq!(bit(&t4, s), true, \"assume at byte {s}\");\n";
+        let gated = gate_walk(body, checked_only, &[], &[]);
+        assert!(gated.contains("#[cfg(feature = \"test-hooks\")]\n    let t4 = {"), "a walk only checks read is a test build's:\n{gated}");
+        let inline = "                    xl_3 = { let x = true; #[cfg(feature = \"test-hooks\")] assert_eq!(x, bit(&t4, l), \"at {l}\"); x };\n";
+        assert_ne!(gate_walk(body, &format!("{checked_only}{inline}"), &[], &[]), body, "an inline check's read is a test build's");
+        let block = "        #[cfg(feature = \"test-hooks\")]\n        if !refused {\n            assert!(bit(&t4, 3));\n        }\n";
+        assert_ne!(gate_walk(body, &format!("{checked_only}{block}"), &[], &[]), body, "a gated block's read is a test build's");
+        let read = "                5 => if bit(&t4, s) {\n                    3\n                } else {\n";
+        assert_eq!(gate_walk(body, &format!("{checked_only}{read}"), &[], &[]), body, "a walk the loop reads is the product's");
     }
 
     /// A mask's `& lv` dropped: where it ends an operand, and `(!x)` then `!x`; not where `lv` begins a longer name.

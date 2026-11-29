@@ -1175,13 +1175,16 @@ impl<'a, L: Layout> P<'a, L> {
     }
 
     /// The root closed at the end of the file: from the file's start (`whole`), else (or `whole padded`) from its
-    /// first token or comment, as tree-sitter's root starts past the file's leading blanks.
+    /// first token or comment, as tree-sitter's root starts past the file's leading blanks; to the file's end, the
+    /// white space after its last token its own (decision 0628), as the interpreter's, the JIT's and the grammar's
+    /// reference (`bitlex::tree::nodes`). A root not `whole` holds a token: a file of none (or of extras alone) is
+    /// refused, as the reference refuses it.
     fn close_root(&mut self, whole: bool, padded: bool) -> R {
-        if self.i < self.n {
+        if self.i < self.n || (!whole && self.n == 0) {
             return self.refuse();
         }
         self.flush();
-        // From its first token or comment (none: the file's end), to the file's end (`whole`) or its last token's.
+        // From its first token or comment (none: the file's end).
         let first = if whole && !padded {
             0
         } else if self.w.len() > 1 {
@@ -1189,7 +1192,7 @@ impl<'a, L: Layout> P<'a, L> {
         } else {
             self.src.len() as u32
         };
-        let end = if whole { self.src.len() as u32 } else { self.last_end };
+        let end = self.src.len() as u32;
         self.w.plain_set_start(0, first);
         self.w.plain_close(0, end);
         Ok(())
