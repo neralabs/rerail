@@ -2959,6 +2959,53 @@ fn a_line_whose_stored_plan_is_taken_as_it_is_asks_no_statistics() {
     assert!(model.has_deferred(), "`a`'s statistics are still to be made");
 }
 
+/// A maintain mode's line that ran planned free to start (`under_floor_line`) is planned free again, with no led plan
+/// made first (`Model::free_taken`): its work is kept under the free plan's key alone, so the led plan made first on
+/// every run read as never run and was priced again (callreal's edits: 8 such lines a one-file edit). A free plan
+/// planned and never run, or a led plan that ran, is no free plan that ran; the store hands the record to the next
+/// process.
+#[test]
+fn a_maintain_line_that_ran_free_is_planned_free_again() {
+    let p = parse(".decl a(x: number, y: number)\n.decl c(y: number)\n.decl r(x: number)\nr(x) :- a(x, y), c(y).\n.output r\n").unwrap();
+    let inputs = Inputs { facts:"main.".into(), stats:"main.".into(), atoms:Some([0;3]), native:BTreeSet::new(), batch:HashMap::new(), given:None, kept:BTreeSet::new() };
+    let derived: HashSet<String> = p.rules().map(|r| p.rel_name(r.head().rel()).to_owned()).collect();
+    let mut model = Model { shapes: Default::default(),docs_by_shift:false,analysis:Default::default(),stats:Stats::empty_of(&body::Placed::whole(p.clone()).fields().unwrap()),ndv: Default::default(),docof: Default::default(),view_src: Default::default(),inputs: inputs.into(),derived: derived.iter().collect()};
+    for (rel, rows, ndv) in [("a", 1_000_000.0, vec![1_000_000.0, 100_000.0]), ("c", 10.0, vec![10.0])] {
+        model.stats.card.insert(rel, rows);
+        for (c, n) in ndv.into_iter().enumerate() {
+            model.ndv.insert((rel, c), n);
+            model.stats.fan.insert((rel, c), (rows / n).max(1.0));
+        }
+    }
+    model.stats.nodes = 1_000_000.0;
+    let placed = body::Placed::whole(p.clone());
+    let fields = placed.fields().unwrap();
+    let own = body::nth(&p, 0);
+    let first = Some(0);
+    let stored = {
+        let _plans = KeepPlans::start();
+        assert!(!model.free_taken(&own, first), "no plan kept");
+        // Led by its delta, run.
+        model.plan_rule_reused(fields, &own, first).unwrap();
+        model.ran_as_planned(&own, first, 5.0);
+        assert!(!model.free_taken(&own, first), "a led plan that ran is no free one");
+        // Free, planned, not run.
+        model.stats.lead_free = true;
+        model.plan_rule_reused(fields, &own, first).unwrap();
+        model.stats.lead_free = false;
+        assert!(!model.free_taken(&own, first), "a free plan never run");
+        model.stats.lead_free = true;
+        model.ran_as_planned(&own, first, 20_000.0);
+        model.stats.lead_free = false;
+        assert!(model.free_taken(&own, first), "a free plan that ran, over a search's work too");
+        assert!(!model.stats.lead_free, "asked, the model is left led");
+        plans_to_store().expect("the run kept its plans")
+    };
+    let _plans = KeepPlans::start();
+    take_stored_plans(std::sync::Arc::new(stored));
+    assert!(model.free_taken(&own, first), "the next process reads it from the store");
+}
+
 /// Smoking gun 10's cold case (t34, 2026-11-13): with no kept plan, `frag_str` is planned before the guest round
 /// makes `doc_role`'s rows. Empty when priced, `doc_role(d, 7)` first looked as cheap as a row, and `ann_str`
 /// crossed with it read every string per role row (7.1 M rows, none kept). A cross product after relations that

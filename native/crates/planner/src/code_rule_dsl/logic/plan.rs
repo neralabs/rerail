@@ -3138,6 +3138,14 @@ impl<'a> Run<'a, '_> {
                     // (`Model::under_floor_line`).
                     let mut led_free = false;
                     let led = match &led_body {
+                        // Free when it last ran (`Model::free_taken`): planned free, no led plan made first.
+                        Some(lb) if self.model.free_taken(lb, None) => {
+                            self.model.stats.lead_free = true;
+                            let p = self.model.late(pf, lb, None, false).and_then(|()| self.model.plan_rule_reused(pf, lb, None)).ok().map(|(p, _)| p.0);
+                            self.model.stats.lead_free = false;
+                            led_free = p.is_some();
+                            p
+                        }
                         Some(lb) => self.model.late(pf, lb, None, false).and_then(|()| self.model.plan_rule_reused(pf, lb, None)).ok().map(|(p, _)| {
                             let (p, free) = self.model.under_floor_line(pf, lb, None, Some(b.vars(k)), p);
                             led_free = free;
@@ -3166,15 +3174,18 @@ impl<'a> Run<'a, '_> {
                         }
                         _ => {
                             // The relation's change, both sides, as the clause's price reads it (`mode_costs`).
-                            self.model.stats.lead_free = crate::code_rule_dsl::logic::plan::again::past_floor(gone + added);
-                            let past = self.model.stats.lead_free;
+                            let past = crate::code_rule_dsl::logic::plan::again::past_floor(gone + added);
+                            // Under the floor but free when it last ran (`Model::free_taken`): planned free, with no
+                            // led plan made first.
+                            let was_free = !past && self.model.free_taken(b, first);
+                            self.model.stats.lead_free = past || was_free;
                             let planned = self.model.late(pf, b, first, false).and_then(|()| self.model.plan_rule_reused(pf, b, first)).map(|p| p.0);
                             self.model.stats.lead_free = false;
                             // Under the floor, led by its delta as the program planned it, unless priced now it is
                             // over what a search could save (`Model::under_floor_line`).
                             let (plan, free) = match planned {
-                                Ok(p) if !past => self.model.under_floor_line(pf, b, first, None, p),
-                                p => (p?, past),
+                                Ok(p) if !past && !was_free => self.model.under_floor_line(pf, b, first, None, p),
+                                p => (p?, past || was_free),
                             };
                             self.model.stats.lead_free = free;
                             let key = self.model.reused_key(b, first);
@@ -3220,7 +3231,7 @@ impl<'a> Run<'a, '_> {
                     lines.push(line);
                     mode_keys.push((kind, key));
                     if trace {
-                        mode_names.push(format!("{kind:?} {} by {}{rel} at {k} ({n} rows): {}", b.show_head(), if a.neg() { "!" } else { "" }, b.shown(&order).join(" , ")));
+                        mode_names.push(format!("{kind:?} {} key {key:032x}{} by {}{rel} at {k} ({n} rows): {}", b.show_head(), if led_free || self.model.stats.lead_free { " free" } else { "" }, if a.neg() { "!" } else { "" }, b.shown(&order).join(" , ")));
                     }
                 }
             }
@@ -3417,7 +3428,12 @@ impl<'a> Run<'a, '_> {
             let mut probe = 0;
             let mut named: Vec<(f64, String)> = Vec::new();
             for (i, (kind, key)) in mode_keys.iter().enumerate() {
-                let Some(line) = lists[*kind as usize].next() else { continue };
+                let Some(line) = lists[*kind as usize].next() else {
+                    if trace {
+                        eprintln!("RERAIL_MODE_TRACE {}: line {i} ({kind:?} {}) has no counts", stratum_key(scc), mode_names.get(i).map_or("?", String::as_str));
+                    }
+                    continue;
+                };
                 let mut w = work_of(&line);
                 if *kind == ModeLine::Probe {
                     w += drivers.iter().filter(|(p, _)| *p == probe).map(|(_, d)| work_of(d)).sum::<f64>();

@@ -2797,6 +2797,10 @@ impl Model {
             run_counts().budget_miss[why].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if why == 1 && super::super::profile::on() {
                 super::super::profile::decision("planning budget missed: never ran (decision 0122)", || format!("planned by {}, {}", rerail_prof::code_rule_dsl::logic::profile::bound::<PlanSite>().0, if again { "planned before in this run" } else { "kept from an earlier run" }));
+                // Which lines (`RERAIL_NEVER_RAN_LINES`): each one's head and delta.
+                if std::env::var_os("RERAIL_NEVER_RAN_LINES").is_some() {
+                    super::super::profile::decision("planning budget missed: never ran, by line", || format!("{} (delta {first:?}) planned by {}; key {key:032x}; looked up at scale {}, found at {:?}", b.show_head(), rerail_prof::code_rule_dsl::logic::profile::bound::<PlanSite>().0, scale(self.stats.nodes), k.4.as_ref().and_then(|p| p.sizes.first().copied()).map(scale)));
+                }
             }
             // What grew, by kind of size and how far (the profile's decisions).
             if why == 3 && super::super::profile::on() && let Some(previous) = &k.4 {
@@ -3215,6 +3219,22 @@ impl Model {
             }
             _ => (led, false),
         }
+    }
+
+    /// Whether a maintain mode's line was planned free to start when it last ran (`under_floor_line`): its free
+    /// plan, kept, holds the work it did. The line is then planned free again, with no led plan made first: a free
+    /// plan may start anywhere, its delta first among them, so planned now it is never dearer than the led one. A line
+    /// that went free keeps its work under the free plan's key alone, so its led plan, made first on every run, read
+    /// as never run and was priced again.
+    pub fn free_taken(&mut self, b: &Body<'_>, first: Option<usize>) -> bool {
+        if !plan_budget() || std::env::var("RERAIL_FREE_TAKEN").is_ok_and(|v| v == "off") {
+            return false;
+        }
+        self.stats.lead_free = true;
+        let misses = self.delta_misses(b, first);
+        let key = self.plan_key_at("", b, first, &misses);
+        self.stats.lead_free = false;
+        plans_find(&key, b.len(), self.stats.nodes.max(1.0)).flatten().is_some_and(|k| k.5.is_some())
     }
 
     /// Records the work a rule's line did in the engine (`plan_work`, every order it ran in) on its kept plan, for
