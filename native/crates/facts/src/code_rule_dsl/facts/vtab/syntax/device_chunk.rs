@@ -36,6 +36,11 @@ pub const VIEW_VISIT: u32 = 15;
 /// `text` (`View::Text`, decision 0656 step 4): each node's and position's id with text and its text's atom, read in its
 /// entry's `texts` (interned once where its program reads it).
 pub const VIEW_TEXT: u32 = 16;
+/// `def_unit` (`View::Unit`): each node's id and its definition unit's, climbed by its language's granule flags in its
+/// entry's `unit_flags` (its batch's one table a language).
+pub const VIEW_UNIT: u32 = 17;
+/// How many view codes there are (`VIEW_NODE` to `VIEW_UNIT`): what is kept by a view's code is this long.
+pub const VIEW_CODES: usize = VIEW_UNIT as usize + 1;
 
 /// The views' reads' views (`rerail_clif::view_reads::VIEWS`): a directory's document has its first row in each.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -61,6 +66,7 @@ pub fn read_kind(view: u32) -> u32 {
         VIEW_DOC => 14,
         VIEW_VISIT => 15,
         VIEW_TEXT => 16,
+        VIEW_UNIT => 17,
         _ => panic!("view {view} has no read"),
     }
 }
@@ -82,6 +88,7 @@ pub fn device_view(view: View) -> Option<u32> {
         View::Order => VIEW_ORDER,
         View::Op => VIEW_OP,
         View::Text => VIEW_TEXT,
+        View::Unit => VIEW_UNIT,
         _ => return None,
     })
 }

@@ -2861,6 +2861,9 @@ pub struct Batch {
     /// for each of its dialect's kinds, made at the first lookup of one of them, and each kind's rows made at its own
     /// first lookup, over that tag's documents alone (Q183; decision 0494: a program's language stays unmade).
     kinds: Vec<(u8, OnceLock<Box<[OnceLock<KindRows>]>>)>,
+    /// For each tape tag of `kinds`, its codes' granule flags by tape code, a byte each, in the batch's block, made where
+    /// its program reads `def_unit` (`tape_rows::unit_flags`): every document's entry of the tag points at them.
+    unit_flags: Vec<(u8, OnceLock<Option<Cells<u8>>>)>,
     /// The `field` view's rows by field (decision 0706 E4), built ahead of the seed scans of a field (`field(_, #f, _)`)
     /// in one walk of every document's fielded nodes, when the run has seen a chunk's scans walk them for several
     /// fields (`Source::build_value_index`). None until then: a scan walks the field column (`filter_eq`).
@@ -4517,6 +4520,7 @@ impl Batch {
             dialects,
             offsets: made::Offsets::default(),
             kinds: (0..=u8::MAX).filter(|&t| tag_at[usize::from(t) + 1] > tag_at[usize::from(t)]).map(|t| (t, OnceLock::new())).collect(),
+            unit_flags: (0..=u8::MAX).filter(|&t| tag_at[usize::from(t) + 1] > tag_at[usize::from(t)]).map(|t| (t, OnceLock::new())).collect(),
             fields: OnceLock::new(),
             kind_bits: std::sync::Mutex::new(Vec::new()),
             bits_gen: std::sync::atomic::AtomicU32::new(1),
@@ -5123,10 +5127,10 @@ impl Batch {
                 let own = [nodes, nodes.saturating_sub(1), if wants_field { fielded } else { 0 }, if wants_sibling { siblings } else { 0 }, locs];
                 // `ROWS`' order: node, child, field, core_node, line, the four `Loc` views, tape, ast_depth,
                 // node_order, `op`, `doc` (a free slot, written above), `visit_index` (`tape_rows::count`'s), `text`,
-                // then siblings; then the host's alone: the token order's four, `spread`, `end_point`, and the tape's
+                // `def_unit`, then siblings; then the host's alone: the token order's four, `spread`, `end_point`, and the tape's
                 // other relations (`tape_rows`), whose token order's four it counts too.
                 let views: [usize; TAPE] = [
-                    own[0], own[1], own[2], own[0], own[0], own[4], own[4], own[4], own[4], own[0], own[0], own[0], c[9], 0, 0, c[11],
+                    own[0], own[1], own[2], own[0], own[0], own[4], own[4], own[4], own[4], own[0], own[0], own[0], c[9], 0, 0, c[11], own[0],
                     own[3], 0, 0, 0, 0, if wants_spread { c[5] } else { 0 }, if wants_end { nodes } else { 0 },
                 ];
                 let mut by: [usize; ROWS] = std::array::from_fn(|k| views.get(k).copied().unwrap_or(0));
@@ -5551,14 +5555,18 @@ impl Source for Viewed {
             })
             .and_then(|v| v.read_of(view, Arc::clone(&self.batch) as Arc<dyn std::any::Any + Send + Sync>));
         let in_place = in_place.filter(|_| {
-            let held = !matches!(self.view, View::Text) || (0..self.batch.docs.len()).all(|d| self.batch.docs[d].derived.texts_held());
+            let held = match self.view {
+                View::Text => (0..self.batch.docs.len()).all(|d| self.batch.docs[d].derived.texts_held()),
+                View::Unit => (0..self.batch.docs.len()).all(|d| self.batch.docs[d].derived.unit_held()),
+                _ => true,
+            };
             if !held {
                 crate::code_rule_dsl::prof::count("views.refused.not_derived", 1);
             }
             held
         });
         let Some(in_place) = in_place else {
-            crate::code_rule_dsl::prof::count(["views.refused.not_on_device.node", "views.refused.not_on_device.child", "views.refused.not_on_device.field", "views.refused.not_on_device.core", "views.refused.not_on_device.axis", "views.refused.not_on_device.line", "views.refused.not_on_device.end_line", "views.refused.not_on_device.col", "views.refused.not_on_device.docof", "views.refused.not_on_device.tline", "views.refused.not_on_device.tape", "views.refused.not_on_device.depth", "views.refused.not_on_device.order", "views.refused.not_on_device.op", "views.refused.not_on_device.doc", "views.refused.not_on_device.visit", "views.refused.not_on_device.text"].get(view as usize).copied().unwrap_or("views.refused.not_on_device.other"), 1);
+            crate::code_rule_dsl::prof::count(["views.refused.not_on_device.node", "views.refused.not_on_device.child", "views.refused.not_on_device.field", "views.refused.not_on_device.core", "views.refused.not_on_device.axis", "views.refused.not_on_device.line", "views.refused.not_on_device.end_line", "views.refused.not_on_device.col", "views.refused.not_on_device.docof", "views.refused.not_on_device.tline", "views.refused.not_on_device.tape", "views.refused.not_on_device.depth", "views.refused.not_on_device.order", "views.refused.not_on_device.op", "views.refused.not_on_device.doc", "views.refused.not_on_device.visit", "views.refused.not_on_device.text", "views.refused.not_on_device.unit"].get(view as usize).copied().unwrap_or("views.refused.not_on_device.other"), 1);
             return None;
         };
         // Room for an index at every entry of its directory, found again by every later binding (with room for one, each

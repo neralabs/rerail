@@ -151,7 +151,7 @@ struct PlacedDir {
     pad: u32,
 }
 const _: () = assert!(size_of::<ViewRow>() == 304 && size_of::<ViewDir>() == 192 && size_of::<PlacedDir>() == 32);
-const _: () = assert!(core::mem::offset_of!(ViewRow, source) == 24 && core::mem::offset_of!(ViewRow, homes) == 32 && core::mem::offset_of!(ViewRow, view) == 156);
+const _: () = assert!(core::mem::offset_of!(ViewRow, source) == 24 && core::mem::offset_of!(ViewRow, homes) == 32 && core::mem::offset_of!(ViewRow, view) == 160);
 
 #[repr(C)]
 struct Copy {

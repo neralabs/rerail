@@ -52,6 +52,10 @@ pub struct ViewDoc {
     /// `text`'s rows' atoms as `view_text` reads them (u32s, by row), interned once where its program reads `text`
     /// (`tape_rows::texts`); empty before. A row's node or position is read, not held (`text_nodes`).
     pub texts: Run,
+    /// By tape code (`tape_number`), the code's granule flags (`granules::kind_flags`: `UNIT_DEF`, `UNIT_WRAPPER`),
+    /// a byte each: its language's one table in its batch's block (`tape_rows::unit_flags`), which `view_unit` climbs
+    /// by. Empty where its program reads no `def_unit`.
+    pub unit_flags: Run,
     /// By the tape's code (`tape_number`), the atom of its kind's name (u32s): the `op` view's `s` of an anonymous
     /// child of that code (`view_op`), the host's and the kernels' one table. Interned once where a batch reads `op`;
     /// empty where it does not.
@@ -84,7 +88,7 @@ pub struct ViewDoc {
     /// numbering's slot entry and then one load, not a search of the granule's children. Empty where `node_table` is.
     pub node_by_id: Run,
 }
-const _: () = assert!(std::mem::size_of::<ViewDoc>() == 16 + 16 * 2 + 16 + 24 + 16 * 8 + 16 + 16 + 16 + 16);
+const _: () = assert!(std::mem::size_of::<ViewDoc>() == 16 + 16 * 2 + 16 + 24 + 16 * 9 + 16 + 16 + 16 + 16);
 
 /// A language's place in the codes' directory (decision 0697, `rerail_tape_format::codes_dir`, in the binary): by
 /// tape tag, the offsets from the directory's first byte of its codes' kind atoms and field atoms (u32s, by the tape's
@@ -563,17 +567,23 @@ pub fn lower_bound(keys: &[u32], key: u32) -> u32 {
 /// `line`, then core.rerail's places (`Loc`): `line`, `end_line`, `col`, `docof`; then `tape`, `ast_depth` and
 /// `node_order`; then `op`, then `doc` (a row per file: its key, its path's and module's atoms), then `visit_index` (a
 /// row a node: its id, its place in the visit order, `ViewDoc::visits`), then `text` (its nodes with text, then its
-/// positions with text: its id, its text's atom, `ViewDoc::texts`).
-pub const VIEWS: [&str; 16] = ["view_node", "view_child", "view_field", "view_core", "view_line", "view_loc_line", "view_loc_end", "view_loc_col", "view_loc_docof", "view_tape", "view_depth", "view_order", "view_op", "view_doc", "view_visit", "view_text"];
+/// positions with text: its id, its text's atom, `ViewDoc::texts`), then `def_unit` (a row a node: its id, its unit's,
+/// `ViewDoc::unit_flags`).
+pub const VIEWS: [&str; 17] = ["view_node", "view_child", "view_field", "view_core", "view_line", "view_loc_line", "view_loc_end", "view_loc_col", "view_loc_docof", "view_tape", "view_depth", "view_order", "view_op", "view_doc", "view_visit", "view_text", "view_unit"];
 /// `doc`'s slot: its first rows, one a file.
 pub const DOC_VIEW: usize = 13;
 const _: () = assert!(matches!(VIEWS[DOC_VIEW].as_bytes(), b"view_doc"));
 /// `visit_index`'s slot: its first rows, one a node.
 pub const VISIT_VIEW: usize = 14;
 const _: () = assert!(matches!(VIEWS[VISIT_VIEW].as_bytes(), b"view_visit"));
-/// `text`'s slot (`VIEWS`' last, decision 0656 step 4: a view, no row made): its nodes with text, then its positions
-/// with text.
-pub const TEXT: usize = VIEWS.len() - 1;
+/// `text`'s slot (decision 0656 step 4: a view, no row made): its nodes with text, then its positions with text.
+pub const TEXT: usize = 15;
+const _: () = assert!(matches!(VIEWS[TEXT].as_bytes(), b"view_text"));
+/// `def_unit`'s slot (`VIEWS`' last): its first rows, one a node.
+pub const UNIT_VIEW: usize = VIEWS.len() - 1;
+/// `ViewDoc::unit_flags`' bits (`granules::DEF`, `granules::WRAPPER`).
+pub const UNIT_DEF: u8 = 1;
+pub const UNIT_WRAPPER: u8 = 2;
 
 /// A field's byte offset in the entry.
 pub mod at {
@@ -597,6 +607,7 @@ pub mod at {
     pub const NAMES: i32 = offset_of!(ViewDoc, names) as i32;
     pub const VISITS: i32 = offset_of!(ViewDoc, visits) as i32;
     pub const TEXTS: i32 = offset_of!(ViewDoc, texts) as i32;
+    pub const UNIT_FLAGS: i32 = offset_of!(ViewDoc, unit_flags) as i32;
     pub const TEXT_NODES: i32 = offset_of!(ViewDoc, text_nodes) as i32;
     pub const TEXT_TOKENS: i32 = offset_of!(ViewDoc, text_tokens) as i32;
     pub const TEXT_SOURCE: i32 = offset_of!(ViewDoc, text_source) as i32;
@@ -629,6 +640,8 @@ pub const DOC_COLUMNS: u32 = 3;
 pub const VISIT_COLUMNS: u32 = 2;
 /// `text`'s: the row's id, its text's atom.
 pub const TEXT_COLUMNS: u32 = 2;
+/// `def_unit`'s: the node's id, its unit's id (-1 for the root).
+pub const UNIT_COLUMNS: u32 = 2;
 
 /// No row: a parent probe's end (`view_child_first`, `view_child_next`, `view_number`).
 pub const NO_ROW: u32 = u32::MAX;

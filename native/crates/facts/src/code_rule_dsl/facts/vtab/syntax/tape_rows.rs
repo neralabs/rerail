@@ -41,6 +41,8 @@ pub struct Derived {
     digests: OnceLock<Cells<[u8; 32]>>,
     /// `text`'s rows' atoms as `view_text` reads them, by row (`texts`); `None` where a text could not be interned.
     texts: OnceLock<Option<Cells<u32>>>,
+    /// Whether its entry points at its language's granule flags (`unit_flags`), for `def_unit`.
+    unit: OnceLock<bool>,
     /// `doc`'s row of a file: its path's and module's atoms (`DocRow::doc`'s), for its entry (`ViewDoc::doc_path`).
     doc: OnceLock<[u32; 2]>,
 }
@@ -55,10 +57,46 @@ impl Derived {
     pub(super) fn doc(&self) -> Option<[u32; 2]> {
         self.doc.get().copied()
     }
+    /// Whether its entry points at its language's granule flags (`unit_flags`).
+    pub(super) fn unit_held(&self) -> bool {
+        self.unit.get() == Some(&true)
+    }
     /// Whether `text`'s rows are made for its entry (`texts`), every text interned.
     pub(super) fn texts_held(&self) -> bool {
         self.texts.get().is_some_and(Option::is_some)
     }
+}
+
+const _: () = assert!(rerail_clif::view_reads::UNIT_DEF == super::granules::DEF && rerail_clif::view_reads::UNIT_WRAPPER == super::granules::WRAPPER);
+
+/// Document `doc`'s entry pointed at its language's granule flags by tape code (`granules::kind_flags` of each code's
+/// kind, `ViewDoc::unit_flags`), which `view_unit` climbs by: one table a language in the batch's block, made at its
+/// first document's ask, a byte a code. False where its language has no codes' table or no dialect.
+pub(super) fn unit_flags(batch: &Batch, doc: usize) -> bool {
+    let p = &batch.docs[doc];
+    *p.derived.unit.get_or_init(|| {
+        let tag = p.tag();
+        let Some(d) = batch.dialects.get(tag) else { return false };
+        let Some((_, table)) = batch.unit_flags.iter().find(|(t, _)| *t == tag) else { return false };
+        let table = table.get_or_init(|| {
+            let kinds = rerail_tape_format::codes_dir::kinds(tag);
+            (!kinds.is_empty()).then(|| {
+                // copy: derived (each code's granule flags, by its kind's name: the tape holds the codes)
+                Cells::build(&batch.block, kinds.len(), |out: &mut [u8]| {
+                    for (o, &atom) in out.iter_mut().zip(kinds) {
+                        *o = d.granule_kind(crate::code_rule_dsl::facts::core::kind_code(atom));
+                    }
+                    kinds.len()
+                })
+                .expect("a batch's block holds its granule flags")
+            })
+        });
+        let Some(table) = table.as_ref() else { return false };
+        // SAFETY: the entry lies in the projection's block from its making; its `unit_flags` is written by this alone,
+        // inside the `OnceLock`, and read by a view's read only once the `OnceLock` holds it (`unit_held`).
+        unsafe { rerail_clif::ids::Run::set(&raw mut (*p.entry().0.as_ptr()).unit_flags, table.as_ptr(), table.len()) };
+        true
+    })
 }
 
 /// Document `doc`'s `text` rows' atoms as the views' reads read them (`view_text`, decision 0656 step 4), 4 bytes a
@@ -219,6 +257,9 @@ pub(super) fn entries_hold(view: u32, batch: &Batch) -> bool {
     let read = |doc| match view {
         super::device_chunk::VIEW_DOC => DocRow.device_read(batch, doc),
         super::device_chunk::VIEW_VISIT => VisitIndex.device_read(batch, doc),
+        // Their derived columns, each document's (`texts`, `unit_flags`), as `Viewed::device_view` asks of its batch.
+        super::device_chunk::VIEW_TEXT => Some((view, batch.docs[doc].derived.texts_held())),
+        super::device_chunk::VIEW_UNIT => Some((view, batch.docs[doc].derived.unit_held())),
         _ => Some((view, true)),
     };
     let held = (0..batch.docs.len()).all(|doc| read(doc).is_some_and(|(_, held)| held));
@@ -544,6 +585,10 @@ pub(super) fn derive(batch: &Batch, doc: usize) {
     // them all (`made::TextTest::scan`).
     if batch.shape == Shape::Core && wants("text") {
         texts(batch, doc);
+    }
+    // `def_unit`'s granule flags, read in place (`view_unit`): its language's one table.
+    if wants("def_unit") {
+        unit_flags(batch, doc);
     }
     // `doc`'s row, read in place (`view_doc`): its atoms in its entry, a file's alone (a tape value has none).
     // Written into the entry here, whenever its other fields were (`view_docs::ViewEntry::fill`): these two are

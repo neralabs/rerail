@@ -2428,8 +2428,9 @@ use rerail_blocks::vector::Vector;
         // `line` (`View::Line`, decision 0325 step 3): the view, not a relation of that name. `tape`, `ast_depth` and
         // `node_order` are read in place only (decision 0353 step 6: uploaded from the host before). `doc`'s rows, one a
         // file, read in place too: its key and its path's and module's atoms, in its entry (`view_doc`); and
-        // `visit_index`'s, a row a node, its place in the visit order in its entry's `visits` (`view_visit`).
-        for name in ["node", "child", "field", "core_node", "line", "tape", "ast_depth", "node_order", "doc", "visit_index"] {
+        // `visit_index`'s, a row a node, its place in the visit order in its entry's `visits` (`view_visit`); and `def_unit`'s,
+        // a row a numbered node, its unit climbed to on the tape by its codes' flags in the batch's block (`view_unit`).
+        for name in ["node", "child", "field", "core_node", "line", "tape", "ast_depth", "node_order", "doc", "visit_index", "def_unit"] {
             let src = &all.iter().find(|(n, s)| *n == name && s.python_batch().is_some()).unwrap_or_else(|| panic!("{name}")).1;
             let Some(d) = src.device_view() else {
                 assert!(!device.has_addresses(), "{name}: read in place where buffers have addresses");
@@ -2463,8 +2464,8 @@ use rerail_blocks::vector::Vector;
         // Read in place where every buffer has an address, memory wrapped in place too, which the views' directory is
         // of (Metal's, CUDA's, the CPU's); given to the device by none of them elsewhere (decision 0440 step C:
         // OpenCL's wraps have none, though its allocations may, Intel's unified shared memory).
-        let placed = if device.has_addresses() { 20 } else { 0 };
-        assert_eq!((seen, in_place), (placed, placed), "node, child, field, core_node, line, tape, ast_depth, node_order, doc and visit_index read in place");
+        let placed = if device.has_addresses() { 22 } else { 0 };
+        assert_eq!((seen, in_place), (placed, placed), "node, child, field, core_node, line, tape, ast_depth, node_order, doc, visit_index and def_unit read in place");
         // core.rerail's places (`View::Loc`), over nodes and the spans past them (tokens, the text, lines, end points).
         {
             use crate::code_rule_dsl::facts::vtab::syntax::{Guest, Made, Placement, Projection, shaped};
@@ -2827,24 +2828,28 @@ use rerail_blocks::vector::Vector;
         }
         assert!(seen[0] > 20 && seen[1] > 10, "the chunk's and the value's nodes read: {seen:?}");
         drop(view);
-        // `doc` through the same layered binding: read in place where every batch's entries hold its atoms, a row a
-        // file (the value's too), its key, path and module the host's; a value whose entries hold none refuses it.
-        let doc_l: Arc<dyn Source> = Arc::new(Layered::new("doc", find("doc"), Arc::clone(&values)));
-        let n = doc_l.len();
-        assert!(n >= 3, "the chunk's files and the value's: {n} rows");
-        {
+        // `doc`, `text` and `def_unit` through the same layered binding: read in place where every batch's entries
+        // hold what their reads read (`doc`'s atoms, `text`'s atoms, `def_unit`'s codes' flags), the value's rows
+        // too, every column the host's. The layered directory's homes are by every view's code: `text`'s (16) and
+        // `def_unit`'s (17) were past them, and refused uncounted.
+        for (name, least) in [("doc", 3), ("text", 20), ("def_unit", 20)] {
             use crate::code_rule_dsl::transducer::packed::metal_join as mj;
-            let d = doc_l.device_view().expect("doc over the chunk and its value, read in place");
-            assert_eq!(d.rows, n);
-            let placed = mj::DevRel::view_in(d.home.clone(), 3, n, d.in_place.clone()).unwrap();
-            let out = mj::DevRel::empty(3, n).unwrap();
+            let layered: Arc<dyn Source> = Arc::new(Layered::new(name, find(name), Arc::clone(&values)));
+            let (n, k) = (layered.len(), layered.columns().len());
+            assert!(n >= least, "{name}: the chunk's rows and the value's: {n} rows");
+            assert!(n > find(name).len(), "{name}: the value's rows are layered over the chunk's");
+            let d = layered.device_view().unwrap_or_else(|| panic!("{name} over the chunk and its value, read in place"));
+            assert_eq!(d.rows, n, "{name}");
+            let placed = mj::DevRel::view_in(d.home.clone(), k, n, d.in_place.clone()).unwrap();
+            let out = mj::DevRel::empty(k, n).unwrap();
             let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
             let mut batch = mj::Batch::new().expect("the device");
-            batch.copy_rows(mj::Rows::Rel(&placed), n, &[mj::Col::From(0), mj::Col::From(1), mj::Col::From(2)], mj::Rows::Rel(&out), 0).unwrap();
+            let from: Vec<mj::Col> = (0..k).map(mj::Col::From).collect();
+            batch.copy_rows(mj::Rows::Rel(&placed), n, &from, mj::Rows::Rel(&out), 0).unwrap();
             batch.finish().unwrap();
-            for c in 0..3 {
-                let host: Vec<i64> = (0..n).map(|r| doc_l.value(r, c)).collect();
-                assert_eq!(out.column(c), &host[..], "doc, layered: column {c} read in place");
+            for c in 0..k {
+                let host: Vec<i64> = (0..n).map(|r| layered.value(r, c)).collect();
+                assert_eq!(out.column(c), &host[..], "{name}, layered: column {c} read in place");
             }
         }
         let _ = std::fs::remove_file(&store_path);

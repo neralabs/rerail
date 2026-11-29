@@ -523,6 +523,62 @@ impl<'a> Doc<'a> {
         };
         self.loc_id(l)
     }
+    /// `view_unit(l, col)`: numbered node `l`'s id, its unit's id (`Projected::unit_on_tree`, by the granule flags
+    /// in `ViewDoc::unit_flags`), -1 for the root.
+    #[inline]
+    pub fn unit(&self, l: u32, col: u32) -> i64 {
+        if col == 0 {
+            return self.node_id(l);
+        }
+        if l == 0 {
+            return -1;
+        }
+        // SAFETY: the entry's run of the language's flags, by tape code, in its batch's block.
+        let flags = unsafe { self.entry.unit_flags.as_slice::<u8>() };
+        let has = |x: u32, flag: u8| flags[self.tape.number(x) as usize] & flag != 0;
+        let parent = |l: u32| {
+            if l == 0 {
+                return NO_ROW;
+            }
+            let q = self.tape.parent(self.tape_node(l));
+            if q != NO_ROW && self.is(0, q) { self.rank(q) } else { 0 }
+        };
+        let claimed = |w: u32| {
+            let x = self.tape_node(w);
+            if !has(x, crate::views::UNIT_WRAPPER) {
+                return NO_ROW;
+            }
+            let end = self.tape.end_of(x);
+            let mut c = self.tape.first_child(x);
+            while c != NO_ROW {
+                if self.is(0, c) && has(c, crate::views::UNIT_DEF) {
+                    return self.rank(c);
+                }
+                c = self.tape.next_in(c, end);
+            }
+            NO_ROW
+        };
+        let unit_at = |a: u32| {
+            if has(self.tape_node(a), crate::views::UNIT_DEF) {
+                let up = parent(a);
+                return if up == NO_ROW || claimed(up) != a { a } else { NO_ROW };
+            }
+            claimed(a)
+        };
+        let p0 = parent(l);
+        let mut a = p0;
+        let u = loop {
+            if a == NO_ROW || a == 0 {
+                break 0;
+            }
+            let u = unit_at(a);
+            if u != NO_ROW && !(a == p0 && has(self.tape_node(a), crate::views::UNIT_WRAPPER)) {
+                break u;
+            }
+            a = parent(a);
+        };
+        self.node_id(u)
+    }
     /// The numbered node of the `next_sibling` view's row `i` (a node after a numbered sibling), and its tape node.
     #[inline]
     pub fn after_sibling(&self, i: u32) -> (u32, u32) {

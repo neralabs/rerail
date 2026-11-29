@@ -16,14 +16,14 @@ use crate::reads::B;
 use cranelift_codegen::ir::{
     InstBuilder, Value,
     condcodes::IntCC,
-    types::{I32, I64},
+    types::{I8, I32, I64},
 };
 
 /// The entry in UKL: `struct ViewDoc`, each field's offset and the size asserted against this definition's.
 #[cfg(feature = "ir")]
 pub fn ukl() -> String {
     use std::mem::offset_of;
-    let fields: [(&str, &str, usize); 31] = [
+    let fields: [(&str, &str, usize); 32] = [
         ("uint32_t", "key", offset_of!(ViewDoc, key)),
         ("uint32_t", "tag", offset_of!(ViewDoc, tag)),
         ("uint32_t", "preorder", offset_of!(ViewDoc, preorder)),
@@ -44,6 +44,7 @@ pub fn ukl() -> String {
         ("Run", "visits", offset_of!(ViewDoc, visits)),
         ("Run", "digests", offset_of!(ViewDoc, digests)),
         ("Run", "texts", offset_of!(ViewDoc, texts)),
+        ("Run", "unit_flags", offset_of!(ViewDoc, unit_flags)),
         ("Run", "names", offset_of!(ViewDoc, names)),
         ("Run", "segments", offset_of!(ViewDoc, segments)),
         ("uint32_t", "place", offset_of!(ViewDoc, place)),
@@ -1154,6 +1155,121 @@ pub fn number(b: &mut B<'_, '_>) -> Value {
 impl B<'_, '_> {
     /// Numbered node `l`'s depth, the root's 0: its numbered strict tape ancestors, by a climb of the tape's parents
     /// (`Projected::depth`). The loop ends: each parent is above the last, and the root's is `NO_ROW`.
+    /// Numbered node `l`'s parent as `Projected::parent` gives it: its tape parent's number where that is numbered,
+    /// else the root's (0); `NO_ROW` for the root.
+    fn unit_parent(&mut self, l: Value) -> Value {
+        let root = self.f.ins().icmp_imm(IntCC::Equal, l, 0);
+        self.either(I32, root, |b| b.c32(i64::from(NO_ROW)), |b| {
+            let x = b.tape_node(l);
+            let q = b.call_tape("tape_parent", &[x]);
+            let none = b.f.ins().icmp_imm(IntCC::Equal, q, i64::from(NO_ROW));
+            b.either(I32, none, |b| b.c32(0), |b| {
+                let numbering = b.follow(b.tape, at::NUMBERING);
+                let node = b.c32(0);
+                let is = b.call_at("num_is", numbering, &[node, q]);
+                let numbered = b.f.ins().icmp_imm(IntCC::NotEqual, is, 0);
+                b.either(I32, numbered, |b| {
+                    let numbering = b.follow(b.tape, at::NUMBERING);
+                    let node = b.c32(0);
+                    b.call_at("num_rank", numbering, &[node, q])
+                }, |b| b.c32(0))
+            })
+        })
+    }
+    /// Whether tape node `x`'s code has granule flag `flag` (`ViewDoc::unit_flags`, by its tape code).
+    fn unit_flag(&mut self, x: Value, flag: u8) -> Value {
+        let code = self.call_tape("tape_number", &[x]);
+        let items = self.follow(self.tape, at::UNIT_FLAGS);
+        let p = self.item(items, code, 1);
+        let v = self.word_at(I8, p, 0);
+        let v = self.f.ins().band_imm(v, i64::from(flag));
+        self.f.ins().icmp_imm(IntCC::NotEqual, v, 0)
+    }
+    /// The definition numbered node `w` claims (`Projected::claimed`: a wrapper's first numbered tape child that is a
+    /// definition), or `NO_ROW`.
+    fn unit_claimed(&mut self, w: Value) -> Value {
+        let x = self.tape_node(w);
+        let wrapper = self.unit_flag(x, UNIT_WRAPPER);
+        self.either(I32, wrapper, |b| {
+            let x = b.tape_node(w);
+            let end = b.call_tape("tape_end_of", &[x]);
+            let first = b.call_tape("tape_first_child", &[x]);
+            let (head, test, check, step, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block());
+            b.f.append_block_param(head, I32);
+            b.f.append_block_param(done, I32);
+            b.f.ins().jump(head, &[first.into()]);
+            b.f.switch_to_block(head);
+            let c = b.f.block_params(head)[0];
+            let none = b.f.ins().icmp_imm(IntCC::Equal, c, i64::from(NO_ROW));
+            let no = b.c32(i64::from(NO_ROW));
+            b.f.ins().brif(none, done, &[no.into()], test, &[]);
+            b.f.switch_to_block(test);
+            let numbering = b.follow(b.tape, at::NUMBERING);
+            let node = b.c32(0);
+            let is = b.call_at("num_is", numbering, &[node, c]);
+            let numbered = b.f.ins().icmp_imm(IntCC::NotEqual, is, 0);
+            b.f.ins().brif(numbered, check, &[], step, &[]);
+            b.f.switch_to_block(check);
+            let def = b.unit_flag(c, UNIT_DEF);
+            let numbering = b.follow(b.tape, at::NUMBERING);
+            let node = b.c32(0);
+            let r = b.call_at("num_rank", numbering, &[node, c]);
+            b.f.ins().brif(def, done, &[r.into()], step, &[]);
+            b.f.switch_to_block(step);
+            let next = b.call_tape("tape_next_in", &[c, end]);
+            b.f.ins().jump(head, &[next.into()]);
+            b.f.switch_to_block(done);
+            b.f.block_params(done)[0]
+        }, |b| b.c32(i64::from(NO_ROW)))
+    }
+    /// The definition of the unit rooted at numbered node `a` (`Projected::unit_at`: a definition no wrapper claims, or
+    /// a wrapper's claimed definition), or `NO_ROW`.
+    fn unit_at(&mut self, a: Value) -> Value {
+        let x = self.tape_node(a);
+        let def = self.unit_flag(x, UNIT_DEF);
+        self.either(I32, def, |b| {
+            let up = b.unit_parent(a);
+            let top = b.f.ins().icmp_imm(IntCC::Equal, up, i64::from(NO_ROW));
+            b.either(I32, top, |_| a, |b| {
+                let c = b.unit_claimed(up);
+                let claimed = b.f.ins().icmp(IntCC::Equal, c, a);
+                let no = b.c32(i64::from(NO_ROW));
+                b.f.ins().select(claimed, no, a)
+            })
+        }, |b| b.unit_claimed(a))
+    }
+    /// Numbered node `l`'s unit (`Projected::unit_on_tree`), `l` not the root: its first strict ancestor that roots a
+    /// unit, past a wrapper whose own child it is; the root (0) where none does.
+    fn unit_of(&mut self, l: Value) -> Value {
+        let p0 = self.unit_parent(l);
+        let (head, test, step, done) = (self.f.create_block(), self.f.create_block(), self.f.create_block(), self.f.create_block());
+        self.f.append_block_param(head, I32);
+        self.f.append_block_param(done, I32);
+        self.f.ins().jump(head, &[p0.into()]);
+        self.f.switch_to_block(head);
+        let a = self.f.block_params(head)[0];
+        let none = self.f.ins().icmp_imm(IntCC::Equal, a, i64::from(NO_ROW));
+        let root = self.f.ins().icmp_imm(IntCC::Equal, a, 0);
+        let stop = self.f.ins().bor(none, root);
+        let zero = self.c32(0);
+        self.f.ins().brif(stop, done, &[zero.into()], test, &[]);
+        self.f.switch_to_block(test);
+        let u = self.unit_at(a);
+        let has = self.f.ins().icmp_imm(IntCC::NotEqual, u, i64::from(NO_ROW));
+        let x = self.tape_node(a);
+        let wrapper = self.unit_flag(x, UNIT_WRAPPER);
+        let own = self.f.ins().icmp(IntCC::Equal, a, p0);
+        let skip = self.f.ins().band(wrapper, own);
+        let kept = self.f.ins().bnot(skip);
+        let kept = self.f.ins().band_imm(kept, 1);
+        let ok = self.f.ins().band(has, kept);
+        self.f.ins().brif(ok, done, &[u.into()], step, &[]);
+        self.f.switch_to_block(step);
+        let next = self.unit_parent(a);
+        self.f.ins().jump(head, &[next.into()]);
+        self.f.switch_to_block(done);
+        self.f.block_params(done)[0]
+    }
     fn depth_of(&mut self, l: Value) -> Value {
         let x = self.tape_node(l);
         let first = self.call_tape("tape_parent", &[x]);
@@ -1320,6 +1436,21 @@ pub fn text(b: &mut B<'_, '_>) -> Value {
         });
         b.loc_id(l)
     }, |b| b.entry_item(at::TEXTS, i))
+}
+
+/// `view_unit(l, col)`: column `col` of `def_unit`'s row of numbered node `l`: its id, its unit's id (`unit_of`, the
+/// granule flags by tape code in `ViewDoc::unit_flags`), -1 for the root.
+#[cfg(feature = "ir")]
+pub fn unit(b: &mut B<'_, '_>) -> Value {
+    let (l, col) = (b.arg(0), b.arg(1));
+    let c = b.f.ins().icmp_imm(IntCC::Equal, col, 0);
+    b.either(I64, c, |b| b.node_id(l), |b| {
+        let root = b.f.ins().icmp_imm(IntCC::Equal, l, 0);
+        b.either(I64, root, |b| b.c64(-1), |b| {
+            let u = b.unit_of(l);
+            b.node_id(u)
+        })
+    })
 }
 
 #[cfg(all(test, feature = "ir"))]
