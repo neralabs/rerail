@@ -1745,6 +1745,38 @@ struct Run<'p> {
     key: Option<mj::SortKey>,
     /// The text arena its text functions made their texts into (its batch's, shared with the batch's other jobs).
     arena: Option<Rc<mj::Arena>>,
+    /// Per stage, its keyless atom's ranged scan (`JoinRule::ranged_scan`): its rows those of the range, as the
+    /// CPU's scan reads them, searched in the column's order where they lie (`mj::Stage::g_how`).
+    ranged: Vec<Option<super::RangedScan>>,
+}
+
+/// `d`, a keyless stage over `rel` (its columns at `place`), reading the rows of its range `g` alone: two searches of
+/// them in its column's order on the device (`scan_rows`), the rows themselves or its order in the relation's
+/// directory. As it was where neither is there to search.
+fn ranged(mut d: mj::Stage, g: &super::RangedScan, rel: &mj::DevRel, place: Option<&[u32]>) -> mj::Stage {
+    let col = place.map_or(g.col as u32, |at| at[g.col]);
+    if d.nkeys != 0 || col == mj::NONE || rel.rows != g.rows as usize {
+        return d;
+    }
+    let order = if g.sorted { None } else { rel.order_on(col) };
+    if !g.sorted && order.is_none() {
+        return d;
+    }
+    (d.g_how, d.g_col, d.g_ends) = (if g.sorted { 1 } else { 2 }, col, 0);
+    if let Some(i) = order {
+        d.r_index = i;
+    }
+    // Each end as the first row not below a key: `x >= a` (`a` in the range) or `x > a`; `x <= b` or `x < b`.
+    match g.lo.map(|(a, eq)| if eq { Some(a) } else { a.checked_add(1) }) {
+        None => {}
+        Some(Some(a)) => (d.g_lo, d.g_ends) = (a, d.g_ends | 1),
+        // Past every value: no row.
+        Some(None) => (d.g_lo, d.g_hi, d.g_ends) = (i64::MAX, i64::MIN, 3),
+    }
+    if d.g_ends != 3 && let Some(Some(b)) = g.hi.map(|(b, eq)| if eq { b.checked_add(1) } else { Some(b) }) {
+        (d.g_hi, d.g_ends) = (b, d.g_ends | 2);
+    }
+    d
 }
 
 /// `rel`'s rows where they lie in a block, and the columns there: a flat relation's (its dead rows marked by its
@@ -2126,7 +2158,7 @@ fn column_symbols(rel: &InRel, col: usize) -> Vector<i64> {
 }
 
 impl<'p> Run<'p> {
-    fn new(plan: &Plan) -> Result<Run<'p>, String> {
+    fn new(plan: &Plan, j: &JoinRule) -> Result<Run<'p>, String> {
         let mut io = Vec::new();
         let mut slot = 0;
         let mut counter = Vec::new();
@@ -2167,7 +2199,11 @@ impl<'p> Run<'p> {
         if uniq_cols.len() > 16 {
             return Err("a head of more than 16 slots".into());
         }
-        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None })
+        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None,
+                 ranged: plan.stages.iter().map(|s| match &s.kind {
+                     Kind::Atom { cols, .. } | Kind::Witness { cols, .. } if cols.is_empty() => j.ranged_scan(s.first),
+                     _ => None,
+                 }).collect() })
     }
 
     /// The space for stage `k`'s rows out, from its input's space.
@@ -2317,7 +2353,10 @@ impl<'p> Run<'p> {
                         };
                         batch.row_stage(desc, left, auto.as_ref().map(|(b, p)| (&**b, *p)), id, right, None, i, o, &self.totals, &self.counters, self.counter[k], &out)
                     } else {
-                        let desc = with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k]);
+                        let mut desc = with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k]);
+                        if let (Some(g), Some((rel, None))) = (&self.ranged[k], &self.rels[k]) {
+                            desc = ranged(desc, g, rel, self.places[k].as_deref());
+                        }
                         if let Some(probes) = &self.probes[k] {
                             let rest: Vec<(mj::Stage, &mj::DevRel, Option<&mj::DevIndex>)> = probes.iter().map(|(r, ix, b)| (*b, &**r, ix.as_deref())).collect();
                             batch.witness(desc, left, right.ok_or("a witness with no relation")?, self.screens[k].as_ref(), &rest, i, o, &self.totals, &out)
@@ -2913,7 +2952,7 @@ fn encode_runs_bounded(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batc
         bytes += plan.expected().0;
         take += 1;
     }
-    let mut runs = rules[..take].iter().map(|(plan, _, _)| Run::new(plan)).collect::<Result<Vec<Run<'static>>, String>>()?;
+    let mut runs = rules[..take].iter().map(|(plan, j, _)| Run::new(plan, j)).collect::<Result<Vec<Run<'static>>, String>>()?;
     // Each head's rows made distinct in its first order where its bounds pack it (t58 increment A).
     let bounds = head_bounds(&rules[..take], store);
     for (r, (plan, _, h)) in runs.iter_mut().zip(rules) {
@@ -3691,7 +3730,7 @@ fn round_runs<'p>(rules: &[(&'p Plan, &JoinRule, usize)], own: &mut Own, names: 
             runs.push(None);
             continue;
         }
-        let mut r = Run::new(plan)?;
+        let mut r = Run::new(plan, j)?;
         // A set head's rule leaves its rows as its last stage wrote them: its head's union is made distinct less the
         // rows the head holds, once (`encode_live_tail`), so made distinct here too its rows were made so twice.
         r.raw = set_head(*h);

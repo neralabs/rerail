@@ -332,9 +332,19 @@ pub(in crate::code_rule_dsl) struct Stage {
     /// 1: R's rows are its length as the device claimed it past `r_from`, at most `nr` (`DevRel::live`, decision 0603
     /// step 3).
     pub(in crate::code_rule_dsl) r_len: u32,
+    /// A keyless stage's range (setfix's `Ranged`, `JoinRule::ranged_scan`): its column `g_col` between constants, its
+    /// rows found by two searches of them in that column's order (`scan_rows`): `g_how` 0 none, 1 the rows themselves
+    /// are in it, 2 the order `r_index` of the relation's directory lists them in it. From the first row not below
+    /// `g_lo` (`g_ends` bit 0) to the first not below `g_hi` (bit 1).
+    pub(in crate::code_rule_dsl) g_lo: i64,
+    pub(in crate::code_rule_dsl) g_hi: i64,
+    pub(in crate::code_rule_dsl) g_how: u32,
+    pub(in crate::code_rule_dsl) g_col: u32,
+    pub(in crate::code_rule_dsl) g_ends: u32,
+    pub(in crate::code_rule_dsl) g_pad: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<Stage>() == 2352 && std::mem::size_of::<Stage>().is_multiple_of(16));
+const _: () = assert!(std::mem::size_of::<Stage>() == 2384 && std::mem::size_of::<Stage>().is_multiple_of(16));
 
 impl Default for Stage {
     fn default() -> Self {
@@ -854,6 +864,15 @@ impl DevRel {
     /// `Part` holds).
     fn holder(&self) -> Option<crate::code_rule_dsl::facts::rows::Part> {
         self.part.clone().or_else(|| self.kept.clone())
+    }
+
+    /// The order of its relation's directory on column `col` of its rows (`Relation::find_order`): a ranged scan's,
+    /// searched where it lies (`Stage::g_how` 2). None for words, a view, or a delta of its rows.
+    pub(in crate::code_rule_dsl) fn order_on(&self, col: u32) -> Option<u32> {
+        if self.at == 0 || self.view.is_some() || self.has.is_some() || self.from != 0 || self.live {
+            return None;
+        }
+        self.relation().find_order(&[u16::try_from(col).ok()?], self.rows as u32).map(|i| i as u32)
     }
 
     /// Its relation's descriptor.

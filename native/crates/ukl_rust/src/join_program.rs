@@ -142,8 +142,14 @@ struct Stage {
     v_nset: u32,
     r_from: u32,
     r_len: u32,
+    g_lo: i64,
+    g_hi: i64,
+    g_how: u32,
+    g_col: u32,
+    g_ends: u32,
+    g_pad: u32,
 }
-const _: () = assert!(size_of::<Stage>() == 2352 && core::mem::offset_of!(Stage, ops) == 208);
+const _: () = assert!(size_of::<Stage>() == 2384 && core::mem::offset_of!(Stage, ops) == 208);
 const _: () = assert!(core::mem::offset_of!(Stage, arith) == 2176 && core::mem::offset_of!(Stage, v_dir) == 2304);
 
 use rerail_reads::views::{KindSeg, KindTable, ViewDir, ViewRow};
@@ -845,7 +851,7 @@ impl St<'_> {
     unsafe fn probe(&self, kv: &[i64; 8]) -> Walk {
         let s = self.s;
         if s.nkeys == 0 {
-            return Walk { lo: s.r_from, hi: s.r_from.wrapping_add(self.rows()), how: 0, tag: 0 };
+            return self.scan_rows();
         }
         let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
         let d = s.v_dir;
@@ -919,9 +925,39 @@ impl St<'_> {
     }
 
     /// Candidate `q`'s row.
+    /// The first of walk places `lo..hi` whose row's column `g_col` is not below `key` (signed): a binary search of a
+    /// ranged stage's rows in that column's order (`g_how`: 1 the rows themselves, 2 the entries of the order
+    /// `r_index`), as the source's `ranged_bound`.
+    unsafe fn ranged_bound(&self, mut lo: u32, mut hi: u32, key: i64) -> u32 {
+        let s = self.s;
+        while lo < hi {
+            let m = lo + ((hi - lo) >> 1);
+            let r = if s.g_how == 2 { rel_group_row(self.r as *const u8, s.r_at, s.r_index, m) } else { m };
+            if self.rget(r, s.g_col) < key { lo = m + 1 } else { hi = m }
+        }
+        lo
+    }
+
+    /// A keyless stage's rows as a walk (the source's `scan_rows`): its rows from `r_from`; of a ranged one
+    /// (`g_how`), those in its range, walked as rows or as the order's entries (6).
+    unsafe fn scan_rows(&self) -> Walk {
+        let s = self.s;
+        let mut w = Walk { lo: s.r_from, hi: s.r_from.wrapping_add(self.rows()), how: 0, tag: 0 };
+        if s.g_how == 0 {
+            return w;
+        }
+        if s.g_how == 2 {
+            w = Walk { lo: 0, hi: s.nr, how: 6, tag: 0 };
+        }
+        let a = if s.g_ends & 1 != 0 { self.ranged_bound(w.lo, w.hi, s.g_lo) } else { w.lo };
+        w.hi = if s.g_ends & 2 != 0 { self.ranged_bound(a, w.hi, s.g_hi) } else { w.hi };
+        w.lo = a;
+        w
+    }
+
     unsafe fn cand_row(&self, how: u32, q: u32) -> u32 {
         match how {
-            1 => rel_group_row(self.r as *const u8, self.s.r_at, self.s.r_index, q),
+            1 | 6 => rel_group_row(self.r as *const u8, self.s.r_at, self.s.r_index, q),
             5 => self.kind_row(q),
             _ => q,
         }
@@ -1854,7 +1890,7 @@ unsafe fn stage_scatter_one(st: &St, j: &Job, b: &Bufs, t: u32) {
             let (first, mut bits) = (found as u32, (found >> 32) as u32);
             while bits != 0 && a < s.cap_out {
                 let q = first + bits.trailing_zeros();
-                st.write_row(t, if s.nkeys == 0 { q } else { st.cand_row(1, q) }, o, a);
+                st.write_row(t, if s.nkeys == 0 && s.g_how != 2 { q } else { st.cand_row(1, q) }, o, a);
                 bits &= bits - 1;
                 a += 1;
             }
@@ -1978,6 +2014,11 @@ impl St<'_> {
             *k = if s.key_kind[i] == 1 { col(self.l, s.key_slot[i], s.cap_in, 0) } else { s.key_const[i] };
         }
         let rows = if *j.totals.add(s.in_slot as usize) == 0 { 0 } else { self.rows() };
+        if s.nkeys == 0 && s.g_how != 0 && rows != 0 {
+            // A ranged scan's rows (`scan_rows`): its range's, as rows or the order's entries.
+            let w = self.scan_rows();
+            return (kv, ScanCands { lo: w.lo, n: w.hi.wrapping_sub(w.lo), tag: 0, how: w.how });
+        }
         if s.nkeys == 0 || s.v_parent == 1 || s.v_has != 0 || rows == 0 {
             return (kv, ScanCands { lo: s.r_from, n: rows, tag: 0, how: 0 });
         }
@@ -1993,8 +2034,8 @@ impl St<'_> {
         if r >= c.n {
             return None;
         }
-        if c.how == 5 {
-            return Some(self.kind_row(c.lo.wrapping_add(r)));
+        if c.how == 5 || c.how == 6 {
+            return Some(self.cand_row(c.how, c.lo.wrapping_add(r)));
         }
         if c.how != 1 {
             return Some(c.lo.wrapping_add(r));

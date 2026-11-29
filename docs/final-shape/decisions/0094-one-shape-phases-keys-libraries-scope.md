@@ -452,6 +452,19 @@ Phase 0 is being designed in its own session; note t23 records the constraints t
         import's 15 pairs, each with what it derives. Its rechecks are 3,000 rows: each row gone tried by each rule of
         its relation, most by rules that never derived it, where the run's deltas say nothing of where a body fails
         (testing the changed reads' atoms first was tried and cost more).
+      - The device reads the same ranges (2026-11-29). An order with no key serves every keyless scan with a range
+        between constants, `lt v1 i:800` too, not a document's alone. So the CPU read 800 rows of an input where the
+        device's first stage read all 2,005 and its next stage dropped the rest. The two engines then counted
+        different work per step, and `text_tests_on_the_device_are_the_cpus` and
+        `text_functions_on_the_device_are_the_cpus` were red from the merge into abstraction-design on.
+        - A keyless stage now reads the rows of its range alone. The kernel finds them with two binary searches of
+          the rows in the column's order (`join_stages.uglykl`'s `scan_rows`, and `ranged_bound` in
+          `rerail_ukl_rust::join_program`). The order it searches is the rows themselves, where they are in it
+          (`Stage::g_how` 1), or the CPU's order of the column in the relation's directory (2, `Relation::find_order`),
+          whose entries it then walks (walk 6).
+        - The host only names that order: setfix's `JoinRule::ranged_scan`, the CPU's scan's own facts, makes the
+          order as the CPU's scan does. Where neither order is there to search (an order kept outside its block, or
+          a view's range read through its source), the device still reads every row.
 - O125's replay (`spike_o125_replay`): a session's answers equal a full run's on real commits.
 
 ### 9. One register for numbers

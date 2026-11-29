@@ -59,8 +59,14 @@ typedef struct Stage {
     // claimed it (`clif_rel_len`) past `r_from`, at most `nr` (a recursive component's relation, grown on the device
     // round after round: decision 0603 step 3); 0: `nr`.
     uint32_t r_from, r_len;
+    // A keyless stage's range (setfix's `Ranged`: its column `g_col` between constants), read in the column's order
+    // (`scan_rows`): `g_how` 0 none, 1 the rows themselves are in it, 2 the order `r_index` of the relation's
+    // directory lists them in it. Its rows are those from the first not below `g_lo` (`g_ends` bit 0) to the first not
+    // below `g_hi` (bit 1), each end absent where its bit is clear.
+    int64_t g_lo, g_hi;
+    uint32_t g_how, g_col, g_ends, g_pad;
 } Stage;
-UKL_STATIC_ASSERT(sizeof(Stage) == 2352, "Stage: size");
+UKL_STATIC_ASSERT(sizeof(Stage) == 2384, "Stage: size");
 UKL_STATIC_ASSERT(UKL_OFFSETOF(Stage, ops) == 208, "Stage.ops");
 UKL_STATIC_ASSERT(UKL_OFFSETOF(Stage, arith) == 2176, "Stage.arith");
 UKL_STATIC_ASSERT(UKL_OFFSETOF(Stage, v_dir) == 2304, "Stage.v_dir");
@@ -520,7 +526,7 @@ UKL_INLINE uint32_t kind_row(StageP s, uint32_t q) {
 
 // A walk's candidate `q`: its row, and the next candidate.
 UKL_INLINE uint32_t cand_row(StageP s, RelB R, uint32_t how, uint32_t q) {
-    return how == 1u ? group_row(s, R, q) : (how == 5u ? kind_row(s, q) : q);
+    return how == 1u || how == 6u ? group_row(s, R, q) : (how == 5u ? kind_row(s, q) : q);
 }
 UKL_INLINE uint32_t cand_next(StageP s, uint32_t how, uint32_t q) {
     return how == 2u ? child_next(s, q) : (how == 3u ? has_up(s, q) : (how == 4u && has_member(s, q) ? has_skip(s, q) : q + 1u));
@@ -533,10 +539,32 @@ UKL_INLINE uint32_t stage_rows(StageP s, RelB R) {
     return len > s->r_from ? ukl_min(len - s->r_from, s->nr) : 0u;
 }
 
+// The first of walk places [lo, hi) whose row's column `g_col` is not below `key` (signed): a binary search of a
+// ranged stage's rows in that column's order (`g_how`: 1 the rows themselves, 2 the entries of the order `r_index`).
+UKL_INLINE uint32_t ranged_bound(StageP s, RelB R, uint32_t lo, uint32_t hi, int64_t key) {
+    while (lo < hi) {
+        uint32_t m = lo + ((hi - lo) >> 1);
+        if (rget(s, R, s->g_how == 2u ? group_row(s, R, m) : m, s->g_col) < key) lo = m + 1u; else hi = m;
+    }
+    return lo;
+}
+
+// A keyless stage's rows as a walk: its rows from `r_from`; of a ranged one (`g_how`), those in its range, found by
+// two searches of the rows in its column's order (the CPU's scan of the same range, setfix's `scan_within`), walked
+// as rows or as the order's entries (6).
+UKL_INLINE void scan_rows(StageP s, RelB R, UKL_PRIVATE uint32_t* lo, UKL_PRIVATE uint32_t* hi, UKL_PRIVATE uint32_t* how) {
+    *lo = s->r_from; *hi = s->r_from + stage_rows(s, R); *how = 0u;
+    if (s->g_how == 0u) return;
+    if (s->g_how == 2u) { *lo = 0u; *hi = s->nr; *how = 6u; }
+    uint32_t a = (s->g_ends & 1u) != 0u ? ranged_bound(s, R, *lo, *hi, s->g_lo) : *lo;
+    *hi = (s->g_ends & 2u) != 0u ? ranged_bound(s, R, a, *hi, s->g_hi) : *hi;
+    *lo = a;
+}
+
 // The candidates of keys `kv` in relation R (`s`'s): its index group, a parent's children, or every row.
 UKL_INLINE void probe(StageP s, RelB R, UKL_PRIVATE const int64_t* kv, UKL_PRIVATE uint32_t* lo, UKL_PRIVATE uint32_t* hi,
                       UKL_PRIVATE uint32_t* how) {
-    if (s->nkeys == 0) { *lo = s->r_from; *hi = s->r_from + stage_rows(s, R); *how = 0u; return; }
+    if (s->nkeys == 0) { scan_rows(s, R, lo, hi, how); return; }
     if (s->v_has != 0u) { by_has(s, has_value(s, kv), lo, hi, how); return; }
     if (s->v_parent == 2u) { by_own(s, kv, lo, hi); *how = 0u; return; }
     if (s->v_parent == 3u) { by_kind(s, kv, lo, hi); *how = 5u; return; }
@@ -1140,7 +1168,7 @@ UKL_LARGE void stage_scatter_one(Longs L, Longs R_rows, JSPACE const uint8_t* R_
         uint32_t first = (uint32_t)found, bits = (uint32_t)(found >> 32);
         for (; bits != 0u && at < s->cap_out; bits &= bits - 1u) {
             uint32_t q = first + ukl_ctz32(bits);
-            write_row(s, L, t, R, s->nkeys == 0u ? q : group_row(s, R, q), O, at);
+            write_row(s, L, t, R, s->nkeys == 0u && s->g_how != 2u ? q : group_row(s, R, q), O, at);
             at++;
         }
         return;
@@ -2014,6 +2042,11 @@ UKL_LARGE void stage_map_one(JSPACE int64_t* B, JSPACE const uint32_t* totals, S
 UKL_INLINE uint32_t scan_cand(StageP s, Longs L, RelB R, UKL_PRIVATE int64_t* kv, uint32_t r) {
     for (uint32_t i = 0; i < s->nkeys && i < 8; i++) kv[i] = s->key_kind[i] == 1 ? L[(uint64_t)s->key_slot[i] * s->cap_in] : s->key_const[i];
     uint32_t rows = stage_rows(s, R);
+    if (s->nkeys == 0u && s->g_how != 0u) {
+        uint32_t lo, hi, how;
+        scan_rows(s, R, &lo, &hi, &how);
+        return r < hi - lo ? cand_row(s, R, how, lo + r) : NONE;
+    }
     if (s->nkeys == 0u || s->v_parent == 1u || s->v_has != 0u) return r < rows ? s->r_from + r : NONE;
     // A node's own row (`by_own`): its one candidate.
     if (s->v_parent == 2u) {

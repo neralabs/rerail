@@ -8822,6 +8822,47 @@ impl JoinRule {
     pub fn src_in(&self, rel: &Handle<InRel>, ix: &Handle<Csr>) -> (&Arc<InRel>, &Arc<Csr>) {
         (self.plan.bound(rel), self.plan.bound(ix))
     }
+
+    /// Step `i`'s scan of an input with no key, ranged (`ranges`: its column between constants), as a reader that
+    /// searches its rows where they lie reads it (the device's keyless stage, `scan_rows`): the CPU's scan of the same
+    /// rows (`cands::candidates`, `scan_within`). Its rows are in the column's order themselves (`sorted`), or the
+    /// order the CPU's scan reads (`index_then`) is made, into its block's directory where it can be (`runs`). None
+    /// for a step that is no such scan, a view's (whose ranged read is its source's), or a document's range.
+    pub fn ranged_scan(&self, i: usize) -> Option<RangedScan> {
+        let Some(Step::Atom { neg: false, keys, src: Src::In(rel, ix), .. }) = self.steps.get(i) else { return None };
+        let r = self.ranges.get(i)?.as_ref().filter(|r| keys.is_empty() && !r.doc)?;
+        let konst = |e: Option<(Key, bool)>| match e {
+            None => Some(None),
+            Some((Key::Const(v), eq)) => Some(Some((v, eq))),
+            Some((Key::Slot(_), _)) => None,
+        };
+        let (lo, hi) = (konst(r.lo)?, konst(r.hi)?);
+        let (rel, ix) = self.src_in(rel, ix);
+        if rel.view.is_some() {
+            return None;
+        }
+        let n = rel.len() as u32;
+        let sorted = rel.sorted.within(&[r.col], 0, n) == [(0, n)];
+        if !sorted {
+            if ix.then != Some(r.col) {
+                return None;
+            }
+            ix.runs(rel)?;
+        }
+        Some(RangedScan { col: r.col, lo, hi, sorted, rows: n })
+    }
+}
+
+/// A keyless ranged scan of an input (`JoinRule::ranged_scan`): its column `col`, its ends (each a constant, and
+/// whether it is in the range), whether its rows are in `col`'s order themselves (else the order of `col` in its
+/// block's directory is), and how many they are.
+#[derive(Clone, Copy, Debug)]
+pub struct RangedScan {
+    pub col: usize,
+    pub lo: Option<(i64, bool)>,
+    pub hi: Option<(i64, bool)>,
+    pub sorted: bool,
+    pub rows: u32,
 }
 
 #[cfg(test)]
