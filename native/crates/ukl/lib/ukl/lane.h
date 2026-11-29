@@ -176,15 +176,22 @@ UKL_INLINE UklL ukl_l_test(UklL a, UklL b)
     return a;
 }
 
+// The high bit of each byte of `x` that is `y`'s or above, unsigned: four bytes at once. `(x | 0x80) - (y & 0x7f)`
+// borrows from no byte above, and its high bit says the low 7 bits' order; the high bits' order decides where they
+// differ.
+UKL_INLINE uint32_t ukl_swar32_ge(uint32_t x, uint32_t y)
+{
+    uint32_t low = ((x | UKL_L_HIGH) - (y & UKL_L_LOW7)) & UKL_L_HIGH;
+    uint32_t xh = x & UKL_L_HIGH, yh = y & UKL_L_HIGH;
+    return ((xh & ~yh) | (~(xh ^ yh) & low)) & UKL_L_HIGH;
+}
+
 // 0xff where a byte is `x` or above.
 UKL_INLINE UklL ukl_l_ge(UklL a, uint32_t x)
 {
-    for (uint32_t j = 0u; j < UKL_LW; j++) {
-        uint32_t v = a.w[j], r = 0u;
-        for (uint32_t k = 0u; k < 4u; k++)
-            r |= (ukl_l_byte(v, k) >= x ? 255u : 0u) << (8u * k);
-        a.w[j] = r;
-    }
+    uint32_t y = (x & 255u) * UKL_L_ONES;
+    for (uint32_t j = 0u; j < UKL_LW; j++)
+        a.w[j] = (ukl_swar32_ge(a.w[j], y) >> 7) * 255u;
     return a;
 }
 
@@ -200,16 +207,14 @@ UKL_INLINE UklL ukl_l_prev(UklL a, UklL before, uint32_t k)
     return r;
 }
 
-// Byte by byte, `a - b`, 0 where `b` is more.
+// Byte by byte, `a - b`, 0 where `b` is more: four bytes at once, each byte's difference with no borrow from the one
+// below (`(x | 0x80) - (y & 0x7f)`, its high bit then corrected), kept where `x` is `y`'s or above.
 UKL_INLINE UklL ukl_l_gt_bits(UklL a, UklL b)
 {
     for (uint32_t j = 0u; j < UKL_LW; j++) {
-        uint32_t x = a.w[j], y = b.w[j], r = 0u;
-        for (uint32_t k = 0u; k < 4u; k++) {
-            uint32_t p = ukl_l_byte(x, k), q = ukl_l_byte(y, k);
-            r |= (p > q ? p - q : 0u) << (8u * k);
-        }
-        a.w[j] = r;
+        uint32_t x = a.w[j], y = b.w[j];
+        uint32_t d = ((x | UKL_L_HIGH) - (y & UKL_L_LOW7)) ^ ((x ^ ~y) & UKL_L_HIGH);
+        a.w[j] = d & ((ukl_swar32_ge(x, y) >> 7) * 255u);
     }
     return a;
 }
