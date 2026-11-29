@@ -862,7 +862,26 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
                 // ancestors and matchers that tie their nodes (`nearest(c, f, dj_region_stop)` between a def and its
                 // call): without them a probe joined two nodes of no relation, and the split put it in the cross part
                 // (decision 0727).
-                let others: Vec<(usize, _)> = r.body().enumerate().filter(|(i, l)| *i != at && matches!(l.view(), Lit::Atom(a) if !a.neg()) || *i != at && matches!(l.view(), Lit::Nearest { .. } | Lit::Ast { .. })).collect();
+                let mut others: Vec<(usize, _)> = r.body().enumerate().filter(|(i, l)| *i != at && matches!(l.view(), Lit::Atom(a) if !a.neg()) || *i != at && matches!(l.view(), Lit::Nearest { .. } | Lit::Ast { .. })).collect();
+                // Another export's read, or a read of a relation the split keeps in the cross part, joins the probe
+                // only through the file's own rows: a variable it shares with them, directly or through the other reads
+                // that do. One that shares its values with this read alone (`reach_edges`' `hierarchy(o, c, _)`, a
+                // cross-file relation, beside the staged `declarations(c, …)`) fixed the read at every file's values: the
+                // probe was the file's rows times every class's base (51 M rows over `all`).
+                let is_export = |l: &crate::code_rule_dsl::logic::program_image::LitRef<'_>| {
+                    matches!(l.view(), Lit::Atom(o) if {
+                        let rel = v.rel_name(o.rel());
+                        probed(rel) || (!staging.split.local.contains(rel) && v.rules().any(|q| v.rel_name(q.head().rel()) == rel))
+                    })
+                };
+                let mut joined = bound_by(&mut others.iter().filter(|(_, l)| !is_export(l)).map(|(_, l)| l));
+                let mut tied: Vec<bool> = others.iter().map(|(_, l)| !is_export(l)).collect();
+                while let Some(k) = (0..others.len()).find(|&k| !tied[k] && bound_by(&mut std::iter::once(&others[k].1)).iter().any(|s| joined.contains(s))) {
+                    tied[k] = true;
+                    joined.extend(bound_by(&mut std::iter::once(&others[k].1)));
+                }
+                let mut keep = tied.iter();
+                others.retain(|_| *keep.next().unwrap_or(&true));
                 let bound = bound_by(&mut others.iter().map(|(_, l)| l));
                 let tests = tests_over(&bound);
                 let other_names: Vec<String> = others.iter().map(|(_, l)| match l.view() {

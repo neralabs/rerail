@@ -2874,6 +2874,40 @@ pairs(x, y) :- defs(x), calls(y), both(x, y).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A staging probe joins another read only through the file's own rows. `hit(n, c)` reads `defs(c)` (staged) at a `c`
+/// that `sup`, a cross-file relation, binds and no row of the file does: a probe fixing `defs`' read at `c` was the
+/// file's calls times every `c` of every file (`internal_dead_code`'s `reach_edges`, `hierarchy(o, c, _)` beside
+/// `declarations(c, …)`: 51 M rows over `all`). The read is read whole, as a probe could key no entry by it.
+#[test]
+fn a_probe_reads_no_cross_file_relation_its_files_rows_do_not_join() {
+    const PROGRAM: &str = r#"
+.decl defs(x: symbol)
+defs(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl sup(x: symbol, y: symbol) cross_file
+sup(x, y) :- defs(x), defs(y), x != y.
+.decl hit(n: node, c: symbol)
+hit(n, c) :- kind(n, "call"), sup(_, c), defs(c).
+.output hit
+"#;
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("probe-cross");
+    let _ = std::fs::remove_dir_all(&dir);
+    let names = ["a", "b", "c", "d", "e"];
+    for (i, x) in names.iter().enumerate() {
+        let to = dir.join("ws").join(format!("m{i}.py"));
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, format!("def {x}():\n    pass\n\n{}()\n", names[(i + 1) % names.len()])).unwrap();
+    }
+    crate::install_store_functions();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let deciding = crate::code_rule_dsl::logic::profile::Deciding::open();
+    super::run(PROGRAM, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let staging: Vec<String> = deciding.close().into_iter().map(|d| format!("{d:?}")).filter(|d| d.contains("staging") && d.contains("probes")).collect();
+    let hits = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("hit").map(|r| r.shown()).unwrap_or_default().len();
+    assert_eq!(hits, names.len() * names.len(), "each file's call with every name some other defines");
+    assert!(staging.iter().any(|d| d.contains("0 probes, 1 exports read whole")), "{staging:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Decision 0709 §1: a read leaving every location column open asks whether any file has such a row
 /// (`def(_, x)`: is `x` a function anywhere). The engine reads it from a relation of the names it fixes, which is staged:
 /// `called` is per-file, an edit adding `g` misses `a.py` and `b.py` (whose probe `g` has a row now) alone, and the rows
