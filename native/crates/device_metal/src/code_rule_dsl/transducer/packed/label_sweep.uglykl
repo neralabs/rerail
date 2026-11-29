@@ -77,8 +77,9 @@ UKL_DEFINE_KERNEL(batch_runtime, label_sweep,
  bool changed=false,failed=false;
  for(uint32_t file=tid;file<header->fileCount;file+=lanesCount){
   DocView doc=files[file];
-  if(!reverse){for(uint32_t here=0u;here<doc.nodes;here++)SWEEP_NODE(here)}
-  else{for(uint32_t here=doc.nodes;here>0u;here--)SWEEP_NODE(here-1u)}
+  // One walk, either way: `SWEEP_NODE` holds the interpreter's `run_task`, and each expansion of it is the whole
+  // interpreter compiled again (two walks took NVRTC past 500 s and Metal's back end 29 s).
+  for(uint32_t k=0u;k<doc.nodes;k++)SWEEP_NODE(reverse?doc.nodes-1u-k:k)
  }
  if(failed)ukl_atomic_or(&sweepFlags[1],1u);
  if(changed)ukl_atomic_or(&changes[round%2u],1u);

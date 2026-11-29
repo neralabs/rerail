@@ -215,3 +215,25 @@ bitlex problem and add a testsuite for the generated parser").
 
 Not built: §3, a room that runs out of its capacity parks the run, grows and runs again. A room's capacity is now
 fixed at the run's start.
+
+**The compile bound** (the user, 2026-11-28: "did you get the uglykl compilation speed under control? make sure that
+you do"). The fixed kernels' cold compiles, each alone (`kernels compile --threads 1`, the stores off):
+
+| | Before | After |
+|---|---|---|
+| CUDA (a GB10), every fixed kernel | 35.6 s, the label sweep left out: NVRTC had not finished it at 500 s | 40.6 s with the sweep (2.8 s each), the driver's cache off |
+| Metal (an M3 Max), every fixed kernel | 115 s: the sweep 28.6 s and 28.9 s, back end 106 s | about 82 s: the sweep 11.2 s and 13.2 s |
+| Slowest unit | the sweep (Metal), unbounded (CUDA) | `join join_phase`: 18.3 s (CUDA), 14.7 s (Metal) |
+
+- The label sweep expanded `SWEEP_NODE`, which holds the interpreter's `run_task`, twice (a forward walk and a
+  reverse one), so the whole interpreter was compiled into it twice. It is one walk now, its node's index taken either
+  way. CUDA's fixed kernels include the sweep again (`nvrtc_unbounded` is deleted).
+- `kernels compile` fails when a unit it compiled (not loaded) took past the bound, naming the unit and its time
+  (§6: `COMPILE_BOUND_S`, 30 s; `RERAIL_COMPILE_BOUND_S`). nextest's setup runs it, so a unit past the bound stops the
+  tests that would wait on it.
+- `RERAIL_DIAG_MSL_NONCE` does not make the engine's Metal kernels cold (a nonce run of the sweep compiled in 0.3 s):
+  a cold Metal measurement is of a changed source.
+- `rerail-tests-admission` built again with `metal-tests` (five type errors in its tests, from the tape and vector
+  APIs' changes). Its sweep test, `a_misplanned_label_sweep_runs_again_and_finds_the_full_budgets_roots`, fails
+  before and after the sweep's change alike: every matcher's run is refused `BackendCapacity`, so no clause is
+  checked.
