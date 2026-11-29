@@ -6588,12 +6588,20 @@ fn run_observed_within(
                 // (decision 0705): its entries' rows, in file order, read as the cone's inputs (`wanted_cone`).
                 let mut sources = sources;
                 if let Some(cone) = &cone {
+                    // An entry's nodes are located (they left their chunk so, decision 0724 §9): read as this chunk's
+                    // cells, which its own rows name them by.
+                    let cells = sources.iter().find_map(|(_, s)| s.cells());
                     for rel in asked_bounds.iter().filter(|r| !cone.contains(*r)) {
-                        let width = local_v.columns_of(rel).map_or(1, |c| c.len());
+                        let columns = local_v.columns_of(rel);
+                        let width = columns.as_ref().map_or(1, |c| c.len());
+                        let nodes: Vec<bool> = columns.iter().flatten().map(|(_, t)| t == "node").collect();
                         let mut flat: Vec<i64> = Vec::new();
                         for (d, ..) in &chunk_docs {
                             if let Some((w, values)) = chunk_partials.get(d).and_then(|e| e.rows.get(rel)) && *w == width {
-                                flat.extend_from_slice(values);
+                                match &cells {
+                                    Some(c) if nodes.contains(&true) => flat.extend(values.iter().enumerate().map(|(i, &v)| if nodes.get(i % width) == Some(&true) { c.cell_of(v) } else { v })),
+                                    _ => flat.extend_from_slice(values),
+                                }
                             }
                         }
                         sources.push((rel.clone(), flat_source(width, &flat)));

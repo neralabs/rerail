@@ -925,6 +925,10 @@ pub trait Cells: Send + Sync + std::any::Any {
     /// Cell `cell` as it leaves the chunk (decision 0724 §9: a node leaves its file as `Located`): a based cell its
     /// document's key above its tape position; any other value as it is.
     fn located(&self, cell: i64) -> i64;
+    /// `located`'s inverse: a located node (its document's key above its tape position) of one of the chunk's
+    /// documents as the chunk's rows name it, its cell; any other value as it is (a span, a node of no document of
+    /// the chunk's, a value no node). What enters the chunk from outside it (an entry's rows) is read so.
+    fn cell_of(&self, v: i64) -> i64;
     /// The `node` view a device stage reads a cell's document through (the join program's `cell_doc`, by its page in
     /// the view's directory): the chunk batch's, or the directory over it and its admitted values. `keep`: what the
     /// view holds alive (these cells). `None` where the batch's directory is on no device.

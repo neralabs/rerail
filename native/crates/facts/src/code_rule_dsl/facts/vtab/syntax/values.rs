@@ -697,6 +697,14 @@ impl crate::code_rule_dsl::facts::vtab::Cells for LayeredCells {
         }
         self.values.batches.read().iter().find(|b| b.document(cell).is_some()).map_or(cell, |b| b.located(cell))
     }
+    fn cell_of(&self, v: i64) -> i64 {
+        use crate::code_rule_dsl::facts::vtab::Cells as _;
+        let c = self.base.cell_of(v);
+        if c != v || !rerail_blocks::located::is_located(v) {
+            return c;
+        }
+        self.values.batches.read().iter().map(|b| b.cell_of(v)).find(|&c| c != v).unwrap_or(v)
+    }
     /// The directory over the chunk's batch and its values (`Values::dir`), as `Layered::node_texts_in_place`'s.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn node_view(&self, _: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::ViewInPlace> {

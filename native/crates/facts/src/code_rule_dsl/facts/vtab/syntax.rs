@@ -7593,6 +7593,16 @@ impl crate::code_rule_dsl::facts::vtab::Cells for Batch {
             None => cell,
         }
     }
+    fn cell_of(&self, v: i64) -> i64 {
+        if !cells_based() || !rerail_blocks::located::is_located(v) {
+            return v;
+        }
+        let at = rerail_blocks::located::Located(v);
+        if granules::span_of(at.low()).is_some() {
+            return v;
+        }
+        self.docs.position(at.key()).and_then(|i| self.docs.node_cell(i, at.low())).unwrap_or(v)
+    }
     fn range(&self, doc: i64) -> Option<[i64; 2]> {
         if !cells_based() {
             return Some([rerail_blocks::located::Located::of(doc, 0).0, rerail_blocks::located::Located::of(doc + 1, 0).0]);
