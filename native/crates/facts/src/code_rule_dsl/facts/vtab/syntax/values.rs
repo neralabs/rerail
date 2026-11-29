@@ -716,6 +716,9 @@ impl crate::code_rule_dsl::facts::vtab::Cells for LayeredCells {
     }
 }
 
+/// The documents a layered source's parts hold rows of: their keys and their cells' ranges, sorted (`ValueBits`).
+type PartDocs = (Arc<[u32]>, Arc<[[u32; 2]]>);
+
 /// A chunk's source of relation `name`: the batch's (`base`), and the values admitted since, past its rows.
 pub struct Layered {
     name: String,
@@ -734,7 +737,7 @@ pub struct Layered {
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     over: parking_lot::Mutex<Option<(usize, Arc<super::places::Over>)>>,
     /// `part_docs`' last answer and the values admitted then.
-    part_docs: parking_lot::Mutex<(usize, Arc<[u32]>)>,
+    part_docs: parking_lot::Mutex<(usize, PartDocs)>,
 }
 
 impl Layered {
@@ -761,7 +764,7 @@ impl Layered {
             seen: AtomicU64::new(0),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             over: parking_lot::Mutex::new(None),
-            part_docs: parking_lot::Mutex::new((0, Arc::from([]))),
+            part_docs: parking_lot::Mutex::new((0, (Arc::from([]), Arc::from([])))),
         }
     }
     /// The batch's rows, where a value's rows are numbered past them (never for a base made on lookup, whose values'
@@ -794,18 +797,30 @@ impl Layered {
     /// per-file phase's samples.
     /// The document keys the relation's parts hold rows of (`Parts::by_key`'s keys), sorted: made again only when more
     /// values are admitted.
-    fn part_docs(&self) -> Arc<[u32]> {
+    fn part_docs(&self) -> PartDocs {
         let admitted = self.values.admitted();
         let mut held = self.part_docs.lock();
         if held.0 == admitted && admitted != 0 {
-            return Arc::clone(&held.1);
+            return held.1.clone();
         }
         let all = self.values.parts.load();
         let mut keys: Vec<u32> = all.get(self.name.as_str()).map_or_else(Vec::new, |p| p.by_key.keys().map(|k| k as u32).collect());
         keys.sort_unstable();
         keys.dedup();
-        *held = (admitted, Arc::from(keys));
-        Arc::clone(&held.1)
+        // Their cells' ranges, in the values' batches (decision 0724 §9: a node of one is a cell in its range).
+        let mut ranges: Vec<[u32; 2]> = Vec::new();
+        for b in self.values.batches.read().iter() {
+            for i in 0..b.docs.len() {
+                if keys.binary_search(&b.docs.key(i)).is_ok()
+                    && let Some(r) = b.docs.cell_range(i)
+                {
+                    ranges.push(r);
+                }
+            }
+        }
+        ranges.sort_unstable();
+        *held = (admitted, (Arc::from(keys), Arc::from(ranges)));
+        held.1.clone()
     }
     /// Whether values with rows of this relation are admitted (`has_parts`): a measurement aid's question.
     pub fn values_admitted(&self) -> bool {
@@ -1133,7 +1148,7 @@ impl Source for Layered {
     fn value_bits(&self, node: usize, column: usize, value: i64) -> Option<super::super::ValueBits> {
         let mut bits = self.base.value_bits(node, column, value)?;
         if self.has_parts() {
-            bits.others = self.part_docs();
+            (bits.others, bits.other_cells) = self.part_docs();
         }
         Some(bits)
     }

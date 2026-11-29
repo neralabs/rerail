@@ -599,7 +599,7 @@ impl Docs {
             // Its cells' base (decision 0724 §9): taken here, by its counts, so its makers give cells from the first
             // (`Projected::set_cells`); `base` reads the same once taken.
             let p = &made.p;
-            if let Some(b) = self.context.ids.base(&self.numbered[i], || (p.locs() + p.f().lines.count() as u32 + 1).max(p.f().len() as u32)) {
+            if let Some(b) = self.context.ids.base(&self.numbered[i], || base_ids(p)) {
                 p.set_cells(b);
             }
             // Its counts as given (the documents' table's): the views' rows were placed by them.
@@ -641,16 +641,17 @@ impl Docs {
         // not asked for inside its own taking (a `OnceLock`'s init does not re-enter: a lookup by a cell of a document
         // not yet made hung).
         let _ = self.made_alone(i);
-        let base = self.context.ids.base(d, || {
-            // Its local ids, and its tape's positions (a node's cell, decision 0724 §9, is its base and its tape
-            // position): as many ids as the more of them.
-            let p = &self.made_alone(i).p;
-            (p.locs() + p.f().lines.count() as u32 + 1).max(p.f().len() as u32)
-        });
+        let base = self.context.ids.base(d, || base_ids(&self.made_alone(i).p));
         if base.is_none() {
             self.fail(format!("{}: its ids pass its role's region of the chunk's ids (plan \"Chunk node numbers\")", self.slots[i].input.path()));
         }
         base
+    }
+    /// Document `i`'s cells (decision 0724 §9): from its base, the ids its base took (`base_ids`). `None` where its
+    /// role's region had no room.
+    pub fn cell_range(&self, i: usize) -> Option<[u32; 2]> {
+        let base = self.base(i)?;
+        Some([base, base + base_ids(&self.made_alone(i).p)])
     }
     /// Document `i`'s later spans (its comments no node is, then its matches: `ids` of them, made with its rows):
     /// their first id and first local id, taken once in the growth.
@@ -1603,6 +1604,12 @@ impl Rows {
         let c = self.complete.get().expect("a batch grows once complete");
         self.names.iter().cloned().zip(c.iter().cloned()).collect()
     }
+}
+
+/// The ids a document's base takes (`Docs::base`): its local ids, and its tape's positions (a node's cell, decision
+/// 0724 §9, is its base and its tape position): as many as the more of them.
+fn base_ids(p: &Projected) -> u32 {
+    (p.locs() + p.f().lines.count() as u32 + 1).max(p.f().len() as u32)
 }
 
 /// What a column of a batch's source holds, known before its rows are made (`Source::col_bounds`).

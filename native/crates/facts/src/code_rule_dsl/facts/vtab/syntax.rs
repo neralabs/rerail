@@ -6129,7 +6129,7 @@ impl Source for Viewed {
         }
         let b = &*self.batch;
         let at = b.kind_bits.lock().unwrap().iter().find(|&&(k, _)| k == value)?.1;
-        Some(crate::code_rule_dsl::facts::vtab::ValueBits { bits: b.block.ptr::<u8>(at).cast_const(), others: Arc::from([]) })
+        Some(crate::code_rule_dsl::facts::vtab::ValueBits { bits: b.block.ptr::<u8>(at).cast_const(), others: Arc::from([]), other_cells: Arc::from([]) })
     }
     fn value_bits_gen(&self) -> u32 {
         if matches!(self.view, View::Node) { self.batch.bits_gen.load(std::sync::atomic::Ordering::Acquire) } else { 0 }

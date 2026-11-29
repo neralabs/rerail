@@ -1417,12 +1417,27 @@ pub fn view_columns(db: &Connection, name: &str) -> Option<Vec<Vector<i64>>> {
 }
 
 /// A source's node bits by a constant (`Source::value_bits`): the bits' chunk (`rerail_blocks::relation::NodeIndex::
-/// in_chunk`) in the source's block, which lives as long as the source; and the document keys, sorted, whose nodes
-/// the bits do not answer for (a layered source's parts' rows: a node of one is read as without the bits).
+/// in_chunk`) in the source's block, which lives as long as the source; and the documents whose nodes the bits do not
+/// answer for (a layered source's parts' rows: a node of one is read as without the bits), by their keys, sorted (a
+/// located node's), and by their cells' ranges, sorted (a node cell's, decision 0724 §9).
 #[derive(Clone)]
 pub struct ValueBits {
     pub bits: *const u8,
     pub others: Arc<[u32]>,
+    pub other_cells: Arc<[[u32; 2]]>,
+}
+
+impl ValueBits {
+    /// Whether node `n` is of a document the bits do not answer for (`others`, `other_cells`).
+    #[inline]
+    pub fn is_other(&self, n: i64) -> bool {
+        if rerail_blocks::located::is_based_cell(n) {
+            let n = n as u32;
+            let at = self.other_cells.partition_point(|r| r[1] <= n);
+            return self.other_cells.get(at).is_some_and(|r| r[0] <= n);
+        }
+        self.others.binary_search(&rerail_blocks::located::Located(n).key()).is_ok()
+    }
 }
 
 // SAFETY: the bits are read only, in a block that lives as long as the source that gave them.

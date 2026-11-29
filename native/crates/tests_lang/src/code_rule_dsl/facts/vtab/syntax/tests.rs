@@ -280,6 +280,33 @@ fn a_views_keyed_walk_gives_the_rows_a_per_row_read_finds() {
     assert!(tried >= 8, "{tried} views walked by key");
 }
 
+/// A layered `node`'s bits by kind (`Source::value_bits`) answer for the chunk's nodes alone: a tape value's node is of
+/// a document they do not answer for (`ValueBits::is_other`), by its cell's range in the value's batch (decision 0724
+/// §9: a cell's high bits are 0, so its key named none), and no chunk node is.
+#[test]
+fn a_layered_nodes_bits_leave_out_the_values_nodes() {
+    use crate::code_rule_dsl::facts::nearest::Binding;
+    let store = ContentStore::open(&temp("layered-bits")).unwrap();
+    let tests = Arc::new(crate::code_rule_dsl::logic::strings::Vocabulary::default());
+    let projection = Projection::core();
+    let file = |k: u32| document(k, &format!("m{k}.py"), "python", &format!("def f{k}(x, y=[1, 2]):\n    return g(x, *y)\n"));
+    let (sources, mut grower) = Grower::start(&store, vec![file(20), file(23)], &[], &Matchers::default(), &tests, Binding::Cpu, &projection, &HashMap::new()).unwrap();
+    let values = Arc::new(super::values::Values::default());
+    values.add(&[5], &[], grower.admit(&store, vec![file(5)], &[], &tests, Binding::Cpu, &projection).unwrap());
+    let base = Arc::clone(&sources.iter().find(|(n, _)| *n == "node").unwrap().1);
+    let chunk_rows = base.len();
+    let node: Arc<dyn Source> = Arc::new(super::values::Layered::new("node", base, Arc::clone(&values)));
+    let python: GrammarDialect = dialect_by_label("python").unwrap();
+    let call = i64::from(core::kind_atom(tape_tag(python).unwrap(), python.kinds().kind_id("call")));
+    node.build_value_bits(1, 2, call).expect("the bits built");
+    let bits = node.value_bits(1, 2, call).expect("the bits");
+    assert!(node.len() > chunk_rows, "the value's rows past the chunk's");
+    for r in 0..node.len() {
+        let n = node.value(r, 1);
+        assert_eq!(bits.is_other(n), r >= chunk_rows, "row {r}, node {n:#x}: {}", if r >= chunk_rows { "the value's" } else { "the chunk's" });
+    }
+}
+
 /// A source's lookup read by position (`Source::lookup_seq`, what a probe's candidates are counted and drawn from with
 /// none listed) is its lookup's rows, in order, and is refused where the lookup is: for every source of a chunk, and the
 /// source as the chunk binds it with a tape value admitted (`Layered`, its rows past the chunk's), at every fifth
