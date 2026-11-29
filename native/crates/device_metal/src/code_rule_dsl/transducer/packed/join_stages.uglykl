@@ -108,18 +108,16 @@ UKL_COLD int64_t vread_dir(uint32_t kind, UKL_GLOBAL const ViewDir* d, uint32_t 
         case 2u: return (int64_t)clif_view_field(c, e->entry, t, v, l, la, view_codes(d), i, col);
         case 3u: return (int64_t)clif_view_core(c, e->entry, t, v, l, la, view_codes(d), i, col);
         case 4u: return (int64_t)clif_view_line(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 5u: return (int64_t)clif_view_loc_line(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 6u: return (int64_t)clif_view_loc_end(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 7u: return (int64_t)clif_view_loc_col(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 8u: return (int64_t)clif_view_loc_docof(c, e->entry, t, v, l, la, view_codes(d), i, col);
+        // A token's `Loc` views (13 to 16, decision 0724 §3) read as a node's: a row is its position, its first rows
+        // its own (`e->rows[k]`).
+        case 5u: case 13u: return (int64_t)clif_view_loc_line(c, e->entry, t, v, l, la, view_codes(d), i, col);
+        case 6u: case 14u: return (int64_t)clif_view_loc_end(c, e->entry, t, v, l, la, view_codes(d), i, col);
+        case 7u: case 15u: return (int64_t)clif_view_loc_col(c, e->entry, t, v, l, la, view_codes(d), i, col);
+        case 8u: case 16u: return (int64_t)clif_view_loc_docof(c, e->entry, t, v, l, la, view_codes(d), i, col);
         case 9u: return (int64_t)clif_view_tape(c, e->entry, t, v, l, la, view_codes(d), i, col);
         case 10u: return (int64_t)clif_view_depth(c, e->entry, t, v, l, la, view_codes(d), i, col);
         case 11u: return (int64_t)clif_view_order(c, e->entry, t, v, l, la, view_codes(d), i, col);
         case 12u: return (int64_t)clif_view_op(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 13u: return (int64_t)clif_view_tok_line(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 14u: return (int64_t)clif_view_tok_end(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 15u: return (int64_t)clif_view_tok_col(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 16u: return (int64_t)clif_view_tok_docof(c, e->entry, t, v, l, la, view_codes(d), i, col);
         default: return (int64_t)clif_view_doc(c, e->entry, t, v, l, la, view_codes(d), i, col);
     }
 }

@@ -137,6 +137,12 @@ impl SolverDevice for Metal {
         joins::submit(&plans(rules)?, store, names)
     }
 
+    fn submit_units(&self, units: &[(&[(&JoinPlan, &JoinRule, usize)], &Store)], names: &Interner, now: bool) -> Result<Option<Vec<u64>>, String> {
+        let plans: Vec<Vec<(&joins::Plan, &JoinRule, usize)>> = units.iter().map(|(rules, _)| plans(rules)).collect::<Result<_, _>>()?;
+        let units: Vec<(&[(&joins::Plan, &JoinRule, usize)], &Store)> = plans.iter().zip(units).map(|(p, (_, s))| (&p[..], *s)).collect();
+        joins::submit_units(&units, names, now)
+    }
+
     fn resume(&self, ticket: u64, rules: &[(&JoinPlan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<rerail_blocks::vector::Vector<u64>, String> {
         let plans = plans(rules)?;
         // Its submission's again where the system stopped it: the same joins run anew.

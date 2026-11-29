@@ -2727,6 +2727,139 @@ pub(in crate::code_rule_dsl) fn submit(rules: &[(&Plan, &JoinRule, usize)], stor
     submit_(rules, store, names)
 }
 
+/// Decision 0724 §9: the seed joins of a component's units (each unit's rules over its own store), encoded into this
+/// thread's wave together, level-major (`encode_levels`): every unit's stage at a depth launches with the others', so
+/// the units cost the launches of one stratum's depths, not a launch each. A ticket per unit, each finished by
+/// `resume` as a stratum's; `None` when they cannot all wait in the wave (each then runs as its own stratum).
+/// `now`: the device's host form, whose work runs as it is flushed: the units go in a batch of their own, run before it
+/// returns, and are finished as a wave's strata are (`resume`).
+pub(in crate::code_rule_dsl) fn submit_units(units: &[(&[(&Plan, &JoinRule, usize)], &Store)], names: &Interner, now: bool) -> Result<Option<Vec<u64>>, String> {
+    let _in = in_device();
+    let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins of a component's units (to the wave)".into());
+    if mj::device_bytes_left() < headroom() {
+        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units run apart: the wave's budget was spent", 1);
+        return Ok(None);
+    }
+    let lives: Vec<Vector<usize>> = units.iter().map(|(rules, _)| live(rules)).collect();
+    let somes: Vec<Vec<(&Plan, &JoinRule, usize)>> = units.iter().zip(&lives).map(|((rules, _), live)| live.iter().map(|&k| rules[k]).collect()).collect();
+    let expected: usize = somes.iter().flatten().map(|r| r.0.expected().0).sum();
+    // Every unit's tables in one submission, or none: a part of the units in the wave would leave the others' stages
+    // a launch of their own.
+    if expected > batch_max() {
+        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units run apart: past one submission's space", 1);
+        return Ok(None);
+    }
+    let c0 = thread_cpu();
+    for rules in &somes {
+        made_before_encoding(rules);
+    }
+    let _room = rerail_accel::gpu::shared::admit(expected);
+    use crate::code_rule_dsl::logic::lanes::wave::with_open;
+    // The host form's batch, its own, or the thread's wave.
+    let mut own: Option<Wave> = None;
+    if now {
+        let n = WAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let mut batch = mj::Batch::new().map_err(|e| format!("{e:?}"))?;
+        batch.arena_reserved(true);
+        own = Some((n, batch));
+    } else {
+        open_wave()?;
+    }
+    let encode = |w: &mut Option<Wave>| {
+        let (n, batch) = w.as_mut().expect("the open wave");
+        let mut rep = Report::default();
+        let runs = rerail_accel::gpu::shared::within_budget(|| -> Result<Vec<Vec<Run<'static>>>, String> {
+            let _h = crate::code_rule_dsl::logic::lanes::prof::host("device join (decision 0095)", "encode: uploads, sorts, stages");
+            let mut all: Vec<Vec<Run<'static>>> = Vec::with_capacity(somes.len());
+            for (rules, (_, store)) in somes.iter().zip(units) {
+                let mut runs = rules.iter().map(|(plan, _, _)| Run::new(plan)).collect::<Result<Vec<Run<'static>>, String>>()?;
+                let bounds = head_bounds(rules, store);
+                for (r, (plan, _, h)) in runs.iter_mut().zip(rules.iter()) {
+                    r.key = bounds.get(h).and_then(|b| run_key(plan, &r.uniq_cols, &store.rels[*h], b));
+                }
+                all.push(runs);
+            }
+            let mut levels: Vec<(&mut Run<'static>, usize)> = all.iter_mut().flatten().map(|r| (r, 0)).collect();
+            encode_levels(&mut levels, batch, &mut rep, &mut Own::default(), names)?;
+            Ok(all)
+        });
+        if runs.is_err() {
+            batch.spoil();
+        }
+        let placed: Result<Vec<Option<PrePlaced>>, String> = match &runs {
+            Err(e) => Err(e.clone()),
+            Ok(all) => all.iter().zip(&somes).zip(units).map(|((runs, rules), (_, store))| {
+                let fresh: Vec<Fresh> = vec![Fresh::default(); store.rels.len()];
+                let mut r = Report::default();
+                encode_place(runs, rules, store, &fresh, &mut r, batch)
+            }).collect(),
+        };
+        let committed = batch.commit_open().map_err(|e| format!("{e:?}"));
+        match (runs, placed) {
+            (Ok(runs), Ok(pre)) => committed.map(|()| (*n, runs, pre, rep)),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        }
+    };
+    let encoded = if now { encode(&mut own) } else { with_open::<Wave, _>(encode) }?;
+    let (wave, runs, pre, rep) = encoded;
+    // The host form's batch run now, kept as a flushed wave's for its units' `resume`.
+    if let Some((n, mut batch)) = own {
+        let done = on_lane("stratum joins (a component's units)", 1, || batch.finish().map_err(|e| format!("{e:?}")));
+        FLUSHED.with_borrow_mut(|f| f.insert(n, done.map(|d| {
+            let full = if d.arena_full { d.arena_wanted.max(1) } else { 0 };
+            let stopped = d.stopped;
+            (Some(d), full, stopped)
+        })));
+    }
+    let mut tickets = Vec::with_capacity(units.len());
+    let encode_cpu = (thread_cpu() - c0) / units.len().max(1) as f64;
+    // The shared encode's report (its uploads, sorts and stages) is the first unit's.
+    let mut shared = Some(rep);
+    for (((runs, pre), live), rules) in runs.into_iter().zip(pre).zip(lives).zip(&somes) {
+        let mut r = shared.take().unwrap_or_default();
+        (r.rules, r.stages, r.encode_cpu) = (rules.len() as u32, rules.iter().map(|r| r.0.stages.len() as u32).sum(), encode_cpu);
+        let t = TICKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        SUSPENDED.with_borrow_mut(|s| s.insert(t, (runs, wave, r, live, pre)));
+        tickets.push(t);
+    }
+    if !now {
+        crate::code_rule_dsl::logic::lanes::wave::joined();
+    }
+    crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units in one wave", units.len() as u64);
+    Ok(Some(tickets))
+}
+
+/// This thread's device wave, opened where none is (`submit`): a batch its strata encode into, flushed once when the
+/// level's strata have all submitted (`lanes::wave::defer`).
+fn open_wave() -> Result<(), String> {
+    use crate::code_rule_dsl::logic::lanes::wave::with_open;
+    crate::code_rule_dsl::logic::lanes::wave::install_job_scope();
+    if !with_open::<Wave, _>(|w| w.is_none()) {
+        return Ok(());
+    }
+    let n = WAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    with_open::<Wave, _>(|w| -> Result<(), String> {
+        let mut batch = mj::Batch::new().map_err(|e| format!("{e:?}"))?;
+        batch.arena_reserved(true);
+        *w = Some((n, batch));
+        Ok(())
+    })?;
+    crate::code_rule_dsl::logic::lanes::wave::defer(Box::new(move || {
+        let Some((n, mut batch)) = with_open::<Wave, _>(Option::take) else { return Ok(()) };
+        let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
+        let done = on_lane("stratum joins (a wave)", 1, || batch.finish().map_err(|e| format!("{e:?}")));
+        if SUSPENDED.with_borrow(|s| s.values().any(|v| v.1 == n)) {
+            FLUSHED.with_borrow_mut(|f| f.insert(n, done.map(|d| {
+                let full = if d.arena_full { d.arena_wanted.max(1) } else { 0 };
+                let stopped = d.stopped;
+                (Some(d), full, stopped)
+            })));
+        }
+        Ok(())
+    }));
+    Ok(())
+}
+
 fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner) -> Result<Option<u64>, String> {
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins (to the wave)".into());
@@ -2752,36 +2885,10 @@ fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner)
     let _room = admitted(rules);
     use crate::code_rule_dsl::logic::lanes::wave::with_open;
     // A process that did not make the pool (`threads::configure`: a test's) gets the job scopes at its first wave.
-    crate::code_rule_dsl::logic::lanes::wave::install_job_scope();
-    let opened = with_open::<Wave, _>(|w| w.is_none());
-    if opened {
-        let n = WAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        with_open::<Wave, _>(|w| -> Result<(), String> {
-            // Its arena address space mapped as its claims reach it, as `group`'s: a claim past its pages parks and
-            // the program goes on, never a rerun. Host-read, as its strata's heads may be read on the host.
-            let mut batch = mj::Batch::new().map_err(|e| format!("{e:?}"))?;
-            batch.arena_reserved(true);
-            *w = Some((n, batch));
-            Ok(())
-        })?;
-        crate::code_rule_dsl::logic::lanes::wave::defer(Box::new(move || {
-            let Some((n, mut batch)) = with_open::<Wave, _>(Option::take) else { return Ok(()) };
-            // Its strata's launches were charged as each encoded (`in_device`); what it commits here is checked in an
-            // evaluation of its own.
-            let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
-            let done = on_lane("stratum joins (a wave)", 1, || batch.finish().map_err(|e| format!("{e:?}")));
-            // A failed wave fails its strata, which then run on the CPU: the flush itself goes on.
-            // Kept for the strata that wait on it; a wave none waits on (its work held, unread) keeps nothing.
-            if SUSPENDED.with_borrow(|s| s.values().any(|v| v.1 == n)) {
-                FLUSHED.with_borrow_mut(|f| f.insert(n, done.map(|d| {
-                    let full = if d.arena_full { d.arena_wanted.max(1) } else { 0 };
-                    let stopped = d.stopped;
-                    (Some(d), full, stopped)
-                })));
-            }
-            Ok(())
-        }));
-    }
+    // Its arena address space mapped as its claims reach it, as `group`'s: a claim past its pages parks and the
+    // program goes on, never a rerun. A failed wave fails its strata, which then run on the CPU. Kept for the strata
+    // that wait on it; a wave none waits on (its work held, unread) keeps nothing (`open_wave`).
+    open_wave()?;
     // Encoded and committed before it returns (decision 0386): the wave's batch holds its strata's committed command
     // buffers, waited for once when the wave is flushed, and no open one. An open command buffer outliving this call
     // would be held by a thread that then waits, or goes idle: past the queue's 64, every thread asking for one waits.

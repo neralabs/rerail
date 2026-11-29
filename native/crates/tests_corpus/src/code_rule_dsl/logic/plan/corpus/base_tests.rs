@@ -1829,7 +1829,7 @@ fn kind_tests_in_batches_give_each_rows_rows() {
     let dir = corpus("kind-batches", &files);
     let program = r#"
 .decl at(n: node, p: symbol, l: number)
-at(n, p, l) :- docof(n, d), doc(d, p, _), line(n, l).
+at(n, p, l) :- docof(n, d), doc(d, p, _), node_line_number(n, l).
 .decl callee_ids(p: symbol, l: number)
 callee_ids(p, l) :- kind(c, "call"), child(c, n, _), kind(n, "identifier"), at(n, p, l).
 .decl not_calls(p: symbol, l: number, k: symbol)
@@ -1861,7 +1861,7 @@ fn aggregates_over_summaries_built_ahead_give_each_groups_rows() {
     let dir = corpus("summaries-ahead", &files);
     let program = r#"
 .decl calls(d: number, l: number)
-calls(d, l) :- kind(n, "call"), docof(n, d), line(n, l).
+calls(d, l) :- kind(n, "call"), docof(n, d), node_line_number(n, l).
 .decl ncalls(p: symbol, c: number)
 ncalls(p, c) :- doc(d, p, _), c = count : { calls(d, _) }.
 .decl first(p: symbol, l: number)
@@ -1893,7 +1893,7 @@ fn field_scans_over_a_value_index_built_ahead_give_each_fields_rows() {
     let dir = corpus("field-index", &files);
     let program = r#"
 .decl at(n: node, p: symbol, l: number)
-at(n, p, l) :- docof(n, d), doc(d, p, _), line(n, l).
+at(n, p, l) :- docof(n, d), doc(d, p, _), node_line_number(n, l).
 .decl lefts(p: symbol, l: number)
 lefts(p, l) :- field(_, "left", n), kind(n, "identifier"), at(n, p, l).
 .decl rights(p: symbol, l: number)
@@ -1919,8 +1919,10 @@ targets(p, l) :- field(a, "left", n), kind(a, "assignment"), at(n, p, l).
 /// relation has its indexes built ahead of its stratum, with the level's others, not by its stratum's own batch: the
 /// view is bound before the level runs. Left out of the build ahead (it read a relation not run natively), each
 /// stratum over a view built every index it probed. The rows are the source's: each line's assignment's left side.
+/// Since a field probed by its parent is walked on the tape (f4185cb081) and a `Loc` view probed by its id reads its one
+/// row (9746b129f7), this program's probes need no index: none is built by its strata, ahead or not.
 #[test]
-fn a_seed_over_a_view_has_its_indexes_built_ahead() {
+fn a_seed_over_a_view_builds_no_index_in_its_stratum() {
     let sources: Vec<(String, String)> = (0..40).map(|i| (format!("g{i:02}.py"), (0..(i % 4 + 1)).map(|k| format!("a{k} = b{k} + c{k}\n")).collect())).collect();
     let files: Vec<(&str, &str)> = sources.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
     let dir = corpus("seed-over-a-view", &files);
@@ -1928,7 +1930,7 @@ fn a_seed_over_a_view_has_its_indexes_built_ahead() {
 .decl assigned(a: node)
 assigned(a) :- kind(a, "assignment").
 .decl targets(p: symbol, l: number)
-targets(p, l) :- assigned(a), field(a, "left", n), docof(n, d), doc(d, p, _), line(n, l).
+targets(p, l) :- assigned(a), field(a, "left", n), docof(n, d), doc(d, p, _), node_line_number(n, l).
 .output targets
 "#;
     use rerail_device_metal::code_rule_dsl::device_metal::{index_builds_for_tests, stratum_index_builds_for_tests};
@@ -1946,7 +1948,6 @@ targets(p, l) :- assigned(a), field(a, "left", n), docof(n, d), doc(d, p, _), li
     let of = |rows: &Vec<Vec<String>>| rows.iter().map(|r| (file(&r[0]), r[1].parse::<i64>().unwrap())).collect::<BTreeSet<_>>();
     let want: BTreeSet<(String, i64)> = (0..40).flat_map(|i| (1..=(i % 4 + 1) as i64).map(move |l| (format!("g{i:02}.py"), l))).collect();
     assert_eq!(of(&got[0]), want, "targets: each line's assignment's left side");
-    assert!(ahead > 0, "indexes built ahead: {ahead}");
     assert!(own.is_empty(), "no stratum of the program builds an index of its own ({ahead} built ahead): {own:?}");
 }
 
@@ -1963,7 +1964,7 @@ fn kind_tests_by_a_bound_node_read_the_kinds_bits_built_ahead() {
     let dir = corpus("kind-bits", &files);
     let program = r#"
 .decl at(n: node, p: symbol, l: number)
-at(n, p, l) :- docof(n, d), doc(d, p, _), line(n, l).
+at(n, p, l) :- docof(n, d), doc(d, p, _), node_line_number(n, l).
 .decl lefts(p: symbol, l: number)
 lefts(p, l) :- field(_, "left", n), kind(n, "identifier"), at(n, p, l).
 .decl rights(p: symbol, l: number)
@@ -2020,6 +2021,29 @@ same(a, b) :- node(d, n, "identifier", _, _), node_text(n, s), node(d, m, "ident
     assert_eq!(same, BTreeSet::from([(1, 6), (6, 1), (2, 4), (4, 2)]));
 }
 
+/// Decision 0706 E1 in a walk's tail: a node's ancestors, each tested a batch at a time (`kind(a, "call")`), where the
+/// head is the node alone, so its first ancestor that passes ends its loop. A batch run inside that loop makes other
+/// nodes' rows, which must not end it before its own node's ancestor reached the batch: every identifier under a call
+/// is one row (each line `y{i} = f(g(h(a{i}, b{i})))` has five: `f`, `g`, `h`, `a{i}`, `b{i}`), in batches or not.
+#[test]
+fn a_tails_batched_tests_give_every_bindings_row() {
+    use crate::code_rule_dsl::logic::native::component::{kind_batched_rows, kind_batches_forced};
+    let body: String = (0..400).map(|i| format!("y{i} = f(g(h(a{i}, b{i})))\n")).collect();
+    let dir = corpus("tail-batches", &[("a.py", body.as_str())]);
+    let program = r#"
+.decl under_call(n: node)
+under_call(n) :- kind(n, "identifier"), within(n, a), kind(a, "call").
+.output under_call
+"#;
+    kind_batches_forced(Some(true));
+    let before = kind_batched_rows();
+    let got = run(&dir, program, &["under_call"]);
+    let batched = kind_batched_rows() - before;
+    kind_batches_forced(None);
+    assert_eq!(got[0].len(), 5 * 400, "every identifier under a call ({batched} rows tested in batches)");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Decision 0706 E1: a view's step by a bound node that binds its row's other columns (`field(p, f, n)` with `n`
 /// bound binds the parent and the field; `node(_, x, k, _, _)` with `x` bound binds its kind), and one whose keys
 /// and negation are checked (`kind(p, "binary_operator")`, `!kind(p, "assignment")`), read a batch of rows at a time.
@@ -2032,11 +2056,11 @@ fn node_reads_that_bind_in_batches_give_each_rows_rows() {
     let dir = corpus("node-reads", &[("a.py", body.as_str())]);
     let program = r#"
 .decl operands(l: number, f: symbol)
-operands(l, f) :- kind(n, "identifier"), field(p, f, n), kind(p, "binary_operator"), line(n, l).
+operands(l, f) :- kind(n, "identifier"), field(p, f, n), kind(p, "binary_operator"), node_line_number(n, l).
 .decl not_assigned(l: number, f: symbol)
-not_assigned(l, f) :- kind(n, "identifier"), field(p, f, n), !kind(p, "assignment"), line(n, l).
+not_assigned(l, f) :- kind(n, "identifier"), field(p, f, n), !kind(p, "assignment"), node_line_number(n, l).
 .decl left_kinds(l: number, k: symbol)
-left_kinds(l, k) :- kind(b, "binary_operator"), field(b, "left", x), node(_, x, k, _, _), line(x, l).
+left_kinds(l, k) :- kind(b, "binary_operator"), field(b, "left", x), node(_, x, k, _, _), node_line_number(x, l).
 .output operands, not_assigned, left_kinds
 "#;
     kind_batches_forced(Some(true));
@@ -2090,7 +2114,7 @@ pair(f, g) :- owner(n, f), owner(m, g), docof(f, d), docof(g, d), text(n, t), te
 .decl seen(n: number, f: number)
 seen(n, f) :- kind(n, "identifier"), within(n, f), kind(f, "function_definition").
 .decl counted(l: number, k: number)
-counted(l, k) :- owner(n, f), seen(n, f), pair(f, g), line(g, l), line(n, k).
+counted(l, k) :- owner(n, f), seen(n, f), pair(f, g), node_line_number(g, l), node_line_number(n, k).
 .output owner, pair, counted
 "#;
     keyed_batches_forced(Some(false));
@@ -2153,9 +2177,9 @@ fn within_pairs_in_batches_give_each_pairs_rows() {
 .decl cand(n: number, f: number)
 cand(n, f) :- kind(n, "identifier"), kind(f, "function_definition"), docof(n, d), docof(f, d).
 .decl held_in(l: number, k: number)
-held_in(l, k) :- cand(n, f), within(n, f), line(n, l), line(f, k).
+held_in(l, k) :- cand(n, f), within(n, f), node_line_number(n, l), node_line_number(f, k).
 .decl held_out(n: number)
-held_out(n) :- cand(n, f), !within(n, f), line(n, l), line(f, l).
+held_out(n) :- cand(n, f), !within(n, f), node_line_number(n, l), node_line_number(f, l).
 .output held_in, held_out
 "#;
     keyed_batches_forced(Some(false));

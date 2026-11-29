@@ -903,6 +903,40 @@ struct OnVtab {
     unresolved: parking_lot::Mutex<std::collections::BTreeSet<String>>,
     /// Its deferred set-up (`defer_setup`).
     setup: parking_lot::Mutex<Setup>,
+    /// The units a chunk's per-file program is evaluated one at a time over (decision 0724 §9), where bound
+    /// (`bind_units`): each unit's sources, by table.
+    units: parking_lot::Mutex<Option<Arc<dyn UnitSources>>>,
+}
+
+/// A chunk's units (decision 0724 §9): a file and its guests, the documents one evaluation has active. Each unit's
+/// sources are those of its own batch, which shares the chunk's made documents: a table bound whole for the chunk is
+/// read unit by unit through them.
+pub trait UnitSources: Send + Sync {
+    /// How many units the chunk holds.
+    fn count(&self) -> usize;
+    /// Unit `unit`'s source of table `name`: `None` where the chunk binds `name` to no unit's source (a table that is
+    /// no document's, which every unit reads whole).
+    fn source(&self, unit: usize, name: &str) -> Option<Arc<dyn Source>>;
+    /// Whether `name` is a table of the units' documents (read unit by unit), not one every unit reads whole.
+    fn per_unit(&self, name: &str) -> bool;
+    /// The binding's own number, none other's in the process: what a unit read is cached under, with the unit's.
+    fn id(&self) -> u64;
+}
+
+/// A new `UnitSources::id`.
+pub fn next_units_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Binds the units `db`'s per-file program runs over (`UnitSources`), or none.
+pub fn bind_units(db: &Connection, units: Option<Arc<dyn UnitSources>>) {
+    *on(db).units.lock() = units;
+}
+
+/// The units bound on `db` (`bind_units`).
+pub fn units_of(db: impl Scoped) -> Option<Arc<dyn UnitSources>> {
+    db.db().data().get_if_any::<OnVtab>()?.units.lock().clone()
 }
 
 /// What this module keeps for `db` (`OnVtab`).

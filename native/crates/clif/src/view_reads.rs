@@ -620,10 +620,10 @@ impl B<'_, '_> {
     fn loc_line(&mut self, at_: Value) -> Value {
         self.call_lines("lines_line", &[at_])
     }
-    /// A `Loc` view's row: the id, then its place (`Viewed::loc_value`, `LineTable::place`). A row is its position;
-    /// a token's view's (`token`, decision 0724 §3, `Doc::token_loc`) are the positions the tape stores alone, the
-    /// first ones, so its row is read as theirs.
-    fn loc(&mut self, place: Place, _token: bool) -> Value {
+    /// A `Loc` view's row: the id, then its place (`Viewed::loc_value`, `LineTable::place`). A row is its position. A
+    /// token's views (decision 0724 §3) are read by these too: their rows are the positions the tape stores, the
+    /// first ones.
+    fn loc(&mut self, place: Place) -> Value {
         let (l, col) = (self.arg(0), self.arg(1));
         let c = self.f.ins().icmp_imm(IntCC::Equal, col, 0);
         self.either(I64, c, |b| b.loc_id(l), |b| {
@@ -666,39 +666,19 @@ impl B<'_, '_> {
 /// `end_line`, `col` and `docof` rows of position `l` (a node, a token, the whole text, a line, an end point).
 #[cfg(feature = "ir")]
 pub fn loc_line(b: &mut B<'_, '_>) -> Value {
-    b.loc(Place::Line, false)
+    b.loc(Place::Line)
 }
 #[cfg(feature = "ir")]
 pub fn loc_end(b: &mut B<'_, '_>) -> Value {
-    b.loc(Place::EndLine, false)
+    b.loc(Place::EndLine)
 }
 #[cfg(feature = "ir")]
 pub fn loc_col(b: &mut B<'_, '_>) -> Value {
-    b.loc(Place::Col, false)
+    b.loc(Place::Col)
 }
 #[cfg(feature = "ir")]
 pub fn loc_docof(b: &mut B<'_, '_>) -> Value {
-    b.loc(Place::Docof, false)
-}
-
-/// `view_tok_line(r, col)`, `view_tok_end`, `view_tok_col`, `view_tok_docof`: a token's `Loc` views (decision 0724
-/// §3): column `col` of token `r`'s `token_line_number`, `token_end_line_number`, `token_start_column` and
-/// `token_document` rows.
-#[cfg(feature = "ir")]
-pub fn tok_line(b: &mut B<'_, '_>) -> Value {
-    b.loc(Place::Line, true)
-}
-#[cfg(feature = "ir")]
-pub fn tok_end(b: &mut B<'_, '_>) -> Value {
-    b.loc(Place::EndLine, true)
-}
-#[cfg(feature = "ir")]
-pub fn tok_col(b: &mut B<'_, '_>) -> Value {
-    b.loc(Place::Col, true)
-}
-#[cfg(feature = "ir")]
-pub fn tok_docof(b: &mut B<'_, '_>) -> Value {
-    b.loc(Place::Docof, true)
+    b.loc(Place::Docof)
 }
 
 #[cfg(feature = "ir")]

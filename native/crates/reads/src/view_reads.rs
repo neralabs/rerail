@@ -693,14 +693,8 @@ impl<'a> Doc<'a> {
     pub fn loc(&self, place: Place, l: u32, col: u32) -> i64 {
         self.position_loc(place, l, col)
     }
-    /// A token's `Loc` view's row `r` (`view_tok_line`, `view_tok_end`, `view_tok_col`, `view_tok_docof`): position
-    /// `r`'s id, then its place. Its rows are the positions the tape stores, its nodes then its tokens (a named leaf's
-    /// token is its node), no line, span or end point.
-    #[inline]
-    pub fn token_loc(&self, place: Place, r: u32, col: u32) -> i64 {
-        self.position_loc(place, r, col)
-    }
-    /// Position `l`'s id, then its place.
+    /// Position `l`'s id, then its place: a node's `Loc` views' and a token's (decision 0724 §3), whose rows are
+    /// positions alike.
     #[inline]
     fn position_loc(&self, place: Place, l: u32, col: u32) -> i64 {
         if col == 0 {
