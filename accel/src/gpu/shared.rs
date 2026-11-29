@@ -1099,7 +1099,7 @@ pub fn lease_zeroed_within(bytes: usize) -> Result<Pooled, String> {
     Ok(b)
 }
 
-/// A buffer of at least `bytes`, its first `bytes` zero (a new buffer is zero already).
+/// A buffer of at least `bytes`, its first `bytes` zero (written here: a new buffer is not zeroed).
 pub fn lease_zeroed(bytes: usize) -> Result<Pooled, String> {
     let b = lease(bytes)?;
     // SAFETY: the lease is this caller's alone, its buffer at least `bytes` long and not in use by any command.
