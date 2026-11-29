@@ -641,7 +641,7 @@ unsafe fn stjf_u64(v: R<4>, mut at: impl FnMut(usize) -> *mut u8) {
 }
 /// Where a load reads when no lane of its mask runs (a block entered under a uniform branch none of its lanes
 /// takes): zeros, as a store's lanes that are off write to a sink. Its loads' constant offsets lie inside it.
-static NO_LANE: [u8; 4096] = [0; 4096];
+pub(super) static NO_LANE: [u8; 4096] = [0; 4096];
 /// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).
 #[inline(always)]
 unsafe fn addrs(lo: R<2>, hi: R<2>, k: R<2>) -> [usize; 8] {
