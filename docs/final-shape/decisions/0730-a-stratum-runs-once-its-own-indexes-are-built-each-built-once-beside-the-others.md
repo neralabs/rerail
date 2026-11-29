@@ -32,19 +32,21 @@ was 0.26–0.29 s of a 1.05–1.33 s span, and levels 16 to 21 each spanned 0.87
    one item per stage (`SolverDevice::index_items`; `device::index_stages`, keyed by `ahead_key` on the block, or
    the view's source and constants, and the columns), each built in a batch of its own (`device::build_index`).
    Planning them (the join rules, their device plans) reads the connection's scope alone (its data: the derived
-   relations, the bound sources, the memoized symbols; no SQL), so it is a job of the stream too (`Board::plan`,
-   `items_job` on `Db::detached`): an item of the board whose end offers the stratum's items. Only the seed joins'
-   specs (`seed_specs`, which read the planner's model) are made on the loop's thread.
-2. **The scoreboard holds them** (`issue::Board`: `items`, `by_key`, `needs`). A stratum offers its items
-   (`Board::offer`) when its level begins or when it is issued ahead. An item whose key is known is the same item; a
-   new one is submitted at once as a job of the host stream, ranked as its stratum is (decision 0282), beside every
-   other item and every component.
-3. **A component is submitted the moment the last item its members need is built** (`State::Gated`; `Board::built`
-   in `collect`). A stratum the loop runs itself waits for its own items (`Board::wait_ready`), helping the stream
-   meanwhile. No stratum waits for an item another stratum needs.
+   relations, the bound sources, the memoized symbols; no SQL). Only the seed joins' specs (`seed_specs`, which read
+   the planner's model) are made on the loop's thread.
+2. **They are planned and built where the stratum runs** (`issue::Prep`, `issue::Built`): in its component's job,
+   before its members run, on the job's own scope; or, for a stratum the loop runs itself, there
+   (`Board::prepare_here`). The run holds one cell per key (`Built`): the first stratum that needs an item builds
+   it, its items beside each other on the cores (`cores_map`); a stratum that needs one another is building waits
+   for that build, running the pool's jobs meanwhile.
+3. **A component is submitted when it is issued**, not when its items are built: no dependency goes through the
+   loop's thread but its producers' ends. Before, a stratum's planning ended, the loop offered its builds, they
+   ended, and the loop submitted its component: over `all`'s critical paths 10–12.6 s of 34.6 s waited so, of which
+   the builds ran 1.1 s; the rest was the loop's thread late, in `help` running a whole job of the stream (9.5 s).
+   So the loop's thread helps the stream only while no worker serves it (`loop_help`).
 4. **Without the board** (strata not issued ahead, a maintained level), the items are built at once, as jobs of the
    stream, beside each other (`build_now`), and the level's strata then run.
-5. Each key is built once, by its item's job: two strata never build one index side by side (0707's 12.2 M rows
+5. Each key is built once, by the stratum that claimed it: two strata never build one index side by side (0707's 12.2 M rows
    built twice).
 
 ## Measured

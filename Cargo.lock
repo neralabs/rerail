@@ -5501,6 +5501,7 @@ dependencies = [
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
+ "rerail-context",
  "rerail-facts",
  "rerail-lang",
  "rerail-logic-core",

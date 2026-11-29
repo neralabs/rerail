@@ -1449,24 +1449,6 @@ fn ahead_device() -> Option<bool> {
 
 /// Builds `items` now, each a job of the stream, beside each other: what a maintained level's strata, which the loop
 /// runs one by one, wait for (decision 0730). How many were built.
-/// Decision 0730: a stratum's items planned off the loop's thread (`ahead_items` on the connection's scope alone, no
-/// SQL: `Db::detached`), for a job of the stream. The job holds the connection's data while it reads it.
-fn items_job(db: &crate::code_rule_dsl::facts::vtab::Db<'_>, reads: BTreeSet<String>, wants: BTreeSet<(String, Vector<usize>)>, specs: Vec<PlanJoin>, device: Option<bool>) -> impl FnOnce() -> std::result::Result<Vec<crate::code_rule_dsl::logic::device::Ahead>, String> + Send + 'static {
-    /// The scope and the data it reads, kept together (`Strand`'s last field, as there).
-    struct Scope(crate::code_rule_dsl::facts::vtab::Db<'static>, Arc<crate::code_rule_dsl::facts::vtab::ConnData>);
-    // SAFETY: a detached `Db` holds no connection (its SQL is an error); the data it reads is `Send + Sync`, kept
-    // alive by the `Arc` beside it.
-    unsafe impl Send for Scope {}
-    // SAFETY: the scope is used only while `keep` lives: both are moved into the job, together.
-    let (db, keep) = unsafe { db.detached() };
-    let scope = Scope(db, keep);
-    move || {
-        let scope = scope;
-        let specs: Vec<&PlanJoin> = specs.iter().collect();
-        super::native::component::ahead_items(scope.0, &reads, &wants, &specs, device).map_err(|e| e.to_string())
-    }
-}
-
 fn build_now<'s>(stream: &rerail_accel::stream::Stream<'s, '_>, ambient: &'s Ambient, items: Vec<crate::code_rule_dsl::logic::device::Ahead>) -> Result<usize> {
     let hs: Vec<_> = items.into_iter().map(|i| { let build = i.build; stream.submit(i.seconds, move || { let _in = ambient.enter(); build() }) }).collect();
     let mut n = 0;
@@ -8010,9 +7992,13 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             for (k, &j) in level.iter().chain(&later).enumerate() {
                 let mine: Vec<(PlanJoin, bool)> = if native_ones.contains(&j) || k >= level.len() { run.seed_specs(&sccs[j], &by_stratum[j]) } else { Vec::new() };
                 let (reads, wants) = if k < level.len() { (level_reads[j].clone(), wants_of[j].clone()) } else { (BTreeSet::new(), BTreeSet::new()) };
-                // With the board, planned by a job of the stream (`Board::plan`); without it, here, built at once.
+                // With the board, planned and built where the stratum runs (`Board::stage`); without it, here, at once.
                 match board.as_mut() {
-                    Some(b) => b.plan(j, &run.db, reads, wants, mine.iter().map(|s| s.0.clone()).collect(), ahead_device(), stream, &ambient)?,
+                    Some(b) => {
+                        if k < level.len() {
+                            b.stage(j, issue::Prep::new(reads, wants, mine.iter().map(|s| s.0.clone()).collect(), ahead_device()));
+                        }
+                    }
                     None => ahead.push((j, super::native::component::ahead_items(db, &reads, &wants, &mine.iter().map(|s| &s.0).collect::<Vec<_>>(), ahead_device().filter(|_| !mine.is_empty()))?)),
                 }
                 if k < level.len() {
@@ -8081,7 +8067,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 issue::Got::Not | issue::Got::Here => {
                     // What it waits for is built (decision 0730): its own items, not the level's.
                     if let Some(b) = board.as_mut() {
-                        b.wait_ready(at, &mut run, stream, &ambient)?;
+                        b.prepare_here(at, &run.db)?;
                     }
                     run.native_stratum(&super::front::CompAt::of(&sccs, at), &rules)?
                 }
@@ -8221,11 +8207,11 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             take_answers(&mut run, &mut asked, &mut arrived, &mut waiting, &mut outcome, &mut carry, &sccs, &last, std::time::Duration::from_millis(1))?;
         }
     }
-    // What was built ahead for strata no one waited for (a chained level that did not run) ends, its errors the run's.
+    // What the strata waited for, each built once, where it was needed (decision 0730).
     if let Some(b) = board.as_mut() {
-        b.drain(stream)?;
-        if b.ahead.0 + b.ahead.1 > 0 {
-            super::profile::decision("built ahead (decision 0730)", || format!("{} indexes and count tables built, each once; {} more strata waited for one built for another", b.ahead.0, b.ahead.1));
+        let (built, found) = b.ahead(stream);
+        if built + found > 0 {
+            super::profile::decision("built ahead (decision 0730)", || format!("{built} indexes and count tables built, each once; {found} more strata waited for one built for another"));
         }
     }
     // A debugging aid: `RERAIL_REL_ROWS=<file>` appends each derived relation's rows; `RERAIL_REL_DIR=<dir>` writes
