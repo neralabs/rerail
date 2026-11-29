@@ -3789,7 +3789,7 @@ impl<'a> Run<'a, '_> {
                     let ours: HashSet<&[i64]> = h.own().chunks_exact(h.k).collect();
                     let missing = generic.v.chunks_exact(generic.k).filter(|r| !ours.contains(r)).take(2);
                     for row in missing {
-                        for &v in row.iter().filter(|&&v| v > 1 << 32) {
+                        for &v in row.iter().filter(|&&v| rerail_blocks::located::is_located(v)) {
                             eprintln!("SPIKE WHENCE {rel} {v}: {}", self.spike_whence(v));
                         }
                     }

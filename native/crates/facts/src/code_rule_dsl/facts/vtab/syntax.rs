@@ -3180,7 +3180,7 @@ impl Batch {
 
     fn path_decoded(&self, w: i64) -> Option<(usize, Arc<NodePaths>, u32)> {
         let atoms = RunAtoms(&*self.atoms);
-        let text = paths::Atoms::text(&atoms, (w as u64 >> 32) as u32)?;
+        let text = paths::Atoms::text(&atoms, rerail_blocks::located::path_atom(w))?;
         let root = paths::root_of(&text)?;
         let roots = self.path_roots.get_or_init(|| (0..self.docs.len()).map(|i| (self.path_root(i), i)).collect());
         let i = *roots.get(root)?;
@@ -3200,16 +3200,16 @@ impl Batch {
     /// The file a node path names (`@path_file`, a message's `{p.file}`): its root's path, a guest's key left out.
     /// Read from its base's text alone.
     pub fn path_file(&self, w: i64) -> Option<String> {
-        let text = paths::Atoms::text(&RunAtoms(&*self.atoms), (w as u64 >> 32) as u32)?;
+        let text = paths::Atoms::text(&RunAtoms(&*self.atoms), rerail_blocks::located::path_atom(w))?;
         paths::file_of_text(&format!("{text}\t/1")).map(str::to_owned)
     }
 
     /// The path of the granule a node path's base is in (`@path_unit`): its key's atom, no steps.
     pub fn path_unit(&self, w: i64) -> Option<i64> {
         let atoms = RunAtoms(&*self.atoms);
-        let text = paths::Atoms::text(&atoms, (w as u64 >> 32) as u32)?;
+        let text = paths::Atoms::text(&atoms, rerail_blocks::located::path_atom(w))?;
         let unit = paths::unit_of(&text)?;
-        Some((i64::from(paths::Atoms::atom(&atoms, unit)) << 32) | 1)
+        Some(rerail_blocks::located::path(i64::from(paths::Atoms::atom(&atoms, unit)), 1))
     }
 
     /// The batch's block: its projections, its views' directory and what the device writes of it (an axis's starts).
@@ -7293,7 +7293,7 @@ impl Batch {
                 let x = p.node(l);
                 t.doc.push(doc as u32);
                 let id = p.global(l);
-                debug_assert_eq!(id >> 32, i64::from(p.key()));
+                debug_assert_eq!(rerail_blocks::located::Located(id).key(), p.key());
                 t.low.push(id as u32);
                 t.kind.push(u32::try_from(d.kind(p.f(), x)).expect("a kind atom is 32 bits"));
             }

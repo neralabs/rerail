@@ -6966,7 +6966,7 @@ fn shown(syms: &Interner, how: Shown, v: i64, at: &str) -> Result<Value> {
     Ok(match how {
         Shown::Int => Value::Integer(v),
         Shown::Text => Value::Text(text(v)?),
-        Shown::Path => Value::Text(rerail_lang::code_rule_dsl::path_tables::path_text(&text(v >> 32)?, v)),
+        Shown::Path => Value::Text(rerail_lang::code_rule_dsl::path_tables::path_text(&text(i64::from(rerail_blocks::located::path_atom(v)))?, v)),
     })
 }
 
@@ -10138,6 +10138,7 @@ impl StepClock {
                     let key = shape_key(j);
                     rerail_prof::work::join(&format!("{head} :- {key}"), || key.split(" , ").map(str::to_owned).collect())
                 });
+                // bits: a profile slot's parts: the rule's id, its steps and the walk's kind, each in its field
                 (slot, slot.set_part(rerail_prof::work::JOIN | rerail_prof::work::STEP | rerail_prof::work::KIND, u64::from(id) << 32 | ((steps + 2) as u64) << 48 | u64::from(rerail_prof::work::WALK) << 56))
             });
             let t = ticks();
@@ -11441,7 +11442,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     s.columns.iter_mut().for_each(|c| c.clear());
                     // A spanning fusion's parameters are constants: every slot bound before it is a column.
                     s.params.clear();
-                    s.params.extend(f.params.iter().map(|p| { let v = val(&slots, p.key); if p.doc { v >> 32 } else { v } }));
+                    s.params.extend(f.params.iter().map(|p| { let v = val(&slots, p.key); if p.doc { node_document(v) } else { v } }));
                     (s.rows, s.from) = (0, rerail_blocks::vector::Vector::new());
                     let mut out = vec![0i64; w];
                     for r in order {
@@ -11461,7 +11462,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                             if held.dead(id) { return false; }
                             if !keys.iter().all(|&(c, k)| exact >> c & 1 != 0 || row.at(c) == val(&slots, k)) || !tests.iter().all(|&(c, c0)| row.at(c) == row.at(c0)) { return false; }
                             for &(k, c) in &f.gather { s.columns[k].push(row.at(c)); }
-                            for &(k, slot, doc) in &f.bound { let v = slots[slot]; s.columns[k].push(if doc { v >> 32 } else { v }); }
+                            for &(k, slot, doc) in &f.bound { let v = slots[slot]; s.columns[k].push(if doc { node_document(v) } else { v }); }
                             s.from.push(r as u32);
                             s.rows += 1;
                             if s.rows == rowcode::CHUNK { span_flush(cx, i, f, &mut s, &rows, w, &mut out); }
@@ -12792,6 +12793,14 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
 }
 
 /// The slots step `st` binds.
+/// The document of node cell `v` as a fused test reads it (`Step::Doc`, `Step::DocOf`, a spanning fusion's `doc`
+/// parameters): the one read of a cell's document on the host's fused path, so the active unit's documents
+/// (decision 0724 §9) replace it in one place. A cell is its document's key above its tape position until then.
+#[inline]
+fn node_document(v: i64) -> i64 {
+    rerail_blocks::located::Located::key_wide(v)
+}
+
 /// A probed atom's range on a column it binds: `col`, after the values `lo` and before `hi` (each with whether it is
 /// in the range), which comparisons later in the body test against what is bound before the atom.
 /// A probe's range of one column, its ends' values (`Ranged` with its ends read).

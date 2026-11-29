@@ -92,6 +92,25 @@ pub const fn place_parts(value: i64) -> Option<(i64, i64)> {
     }
 }
 
+/// A node path (decision 0722, `col::PATH`): its base's string atom above its steps, `atom << 32 | steps`. A path
+/// names a node by text, the same in every document's batch: it holds no node id and no document.
+#[inline]
+pub const fn path(atom: i64, steps: u32) -> i64 {
+    atom << LOW_BITS | steps as i64
+}
+
+/// A node path's base's string atom (`path`'s high bits).
+#[inline]
+pub const fn path_atom(value: i64) -> u32 {
+    (value as u64 >> LOW_BITS) as u32
+}
+
+/// A node path's steps (`path`'s low bits).
+#[inline]
+pub const fn path_steps(value: i64) -> u32 {
+    value as u32
+}
+
 /// Whether a location value is a node's located id (`>= 1 << 32`), not a document's key.
 #[inline]
 pub const fn is_located(value: i64) -> bool {
@@ -122,5 +141,13 @@ mod tests {
         assert_eq!(Located::key_of(-3), None);
         assert_eq!(Located::range(2, 3), [2 << 32, (3 << 32) | 0xffff_ffff]);
         assert_eq!(document_of(41), 41, "a document's key names itself");
+    }
+
+    #[test]
+    fn a_node_path_is_its_atom_and_steps() {
+        for (atom, steps) in [(0u32, 0u32), (1, 1), (7, u32::MAX), (u32::MAX >> 1, 9)] {
+            let p = path(i64::from(atom), steps);
+            assert_eq!((path_atom(p), path_steps(p)), (atom, steps));
+        }
     }
 }

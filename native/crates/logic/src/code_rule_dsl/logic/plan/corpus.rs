@@ -487,7 +487,7 @@ fn atoms_source<'a>(store: &ContentStore, types: &[(String, String)], rows: impl
             out.push(match v {
                 front::Value::Int(i) => *i,
                 front::Value::Branded(a) => a.value(),
-                front::Value::Str(s) if path.get(c) == Some(&true) => atoms.next().expect("an atom per string") << 32 | split(s.as_str())?.1,
+                front::Value::Str(s) if path.get(c) == Some(&true) => rerail_blocks::located::path(atoms.next().expect("an atom per string"), split(s.as_str())?.1 as u32),
                 front::Value::Str(_) => atoms.next().expect("an atom per string"),
             });
         }
