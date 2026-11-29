@@ -282,6 +282,7 @@ fn text_function(name: &str) -> Option<(u32, usize, usize)> {
         RxGroup | RxExtract => mj::TEXTFN_RX_GROUP,
         Replace => mj::TEXTFN_REPLACE,
         JoinNonempty => mj::TEXTFN_JOIN_NONEMPTY,
+        Nfkc => mj::TEXTFN_NFKC,
         Trim => mj::TEXTFN_TRIM,
         LTrim => mj::TEXTFN_LTRIM,
         TrimSet => mj::TEXTFN_TRIM_SET,

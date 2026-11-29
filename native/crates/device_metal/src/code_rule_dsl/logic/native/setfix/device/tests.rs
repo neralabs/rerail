@@ -1985,6 +1985,8 @@ use rerail_blocks::vector::Vector;
             format!("pos {n} v0 v1\nlt v1 i:900\nfunc rx_replace v2 v0 {} {}\nfunc rr_strlen v3 v2\nhead v2 v3", sym("[αβé]+"), sym("<u>")),
             // Unicode's lower of ASCII names.
             format!("pos {a} v0 v1\nfunc lower v2 v0\nhead v2 v1"),
+            // NFKC of ASCII names: each its own; and as an atom's key, as `@nfkc(t) = "x"` compares.
+            format!("pos {a} v0 v1\nfunc nfkc v2 v0\nhead v2 v1"),
             // A name less a prefix and a suffix, no row where it has not both; a dotted name less its last parts.
             format!("pos {n} v0 v1\nfunc str_between v2 v0 {} {}\nhead v2 v1", sym("a"), sym("b")),
             format!("pos {n} v0 v1\nfunc str_between v2 v0 {} {}\nhead v2 v1", sym("foo"), sym("x9")),
@@ -2042,13 +2044,14 @@ use rerail_blocks::vector::Vector;
             format!("pos {n} v0 v1\nfunc head v2 v0\nfunc pkg_up v3 v0 i:1\nfunc join_nonempty v4 {} v3 v2\nfunc join_nonempty v5 {} v4 {}\nhead v5 v1", sym("."), sym("."), sym("y")),
         ];
         // A trim of characters past ASCII is the host's (its characters, not its bytes).
-        let lowered = [format!("pos {n} v0 v1\nfunc lower v2 v0\nhead v2 v1"), format!("pos {n} v0 v1\nfunc sql_trim2 v2 v0 {}\nhead v2 v1", sym("é"))];
+        let lowered = [format!("pos {n} v0 v1\nfunc lower v2 v0\nhead v2 v1"), format!("pos {n} v0 v1\nfunc nfkc v2 v0\nhead v2 v1"), format!("pos {n} v0 v1\nfunc sql_trim2 v2 v0 {}\nhead v2 v1", sym("é"))];
         // A made text as one of an atom's keys (as `ann_private` looks a name up): the names already lower case, and
         // a range of a name that is a name. Its value is the atom the text is, found by the store's hash in the atoms
         // directory (`ROW_FIND`, decision 0666), and the row is dropped at the function where none is, as the CPU drops
         // it (`PROBE_OUT`): every step's count agrees.
         let keyed = [
             format!("pos {n} v0 v1\nfunc sql_lower v2 v0\npos {n} v2 v1\nhead v0 v1"),
+            format!("pos {a} v0 v1\nfunc nfkc v2 v0\npos {a} v2 v1\nhead v0 v1"),
             // Every name found (the empty one too), of every length.
             format!("pos {n} v0 v1\nfunc str_concat v2 v0 {}\npos {n} v2 v1\nhead v0 v1", sym("")),
             format!("pos {n} v0 v1\nlt v1 i:900\nfunc rr_substr v2 v0 i:0 i:4\nfunc str_concat v3 v2 {}\npos {n} v3 v1\nhead v2 v1", sym("")),

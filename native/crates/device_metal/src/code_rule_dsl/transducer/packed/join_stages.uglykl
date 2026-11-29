@@ -1494,7 +1494,7 @@ UKL_INLINE void substr_range(uint32_t f, int64_t n0, int64_t n1, int64_t nc, UKL
 // A function's kept range of x [from, to) (`TEXTFN_*` f of numbers n0, n1), by a SIMD group a byte a lane at a time: head
 // to the first ".", dir to the last "/" (by a minimum and a maximum over the lanes), substrings by characters counted by
 // sums over the lanes, their first bytes found by prefixes; the whole text for the rest. `high`: x has a byte past
-// ASCII (`lower`'s, f 0).
+// ASCII (`lower`'s, f 0, and `nfkc`'s, f 23).
 UKL_INLINE void text_range(uint32_t f, Txt x, int64_t n0, int64_t n1, uint32_t lane, UKL_PRIVATE uint32_t* from, UKL_PRIVATE uint32_t* to,
                            UKL_PRIVATE bool* high __UKL_PARAMS) {
     uint32_t n = txt_len(x);
@@ -1519,7 +1519,7 @@ UKL_INLINE void text_range(uint32_t f, Txt x, int64_t n0, int64_t n1, uint32_t l
         substr_range(f, n0, n1, nc, &a, &b);
         *from = char_byte(x, n, a, lane __UKL_ARGS);
         *to = char_byte(x, n, b, lane __UKL_ARGS);
-    } else if (f == 0) {
+    } else if (f == 0 || f == 23) {
         for (uint32_t k = 0; k < n; k += SGW) if (ukl_sg_ballot(k + lane < n && txt_byte(x, k + lane) >= 0x80 __UKL_ARGS) != 0u) *high = true;
     }
 }
@@ -2134,8 +2134,8 @@ UKL_INLINE void row_text_one(Longs L, JSPACE uint32_t* A, JSPACE const uint32_t*
         } else {
             bool high;
             text_range(f, x, key_value(s, L, row, 5), key_value(s, L, row, 6), lane, &from, &to, &high __UKL_ARGS);
-            if (f == 0 && high) {
-                // lower of a name past ASCII: Unicode's mapping is the host's.
+            if ((f == 0 || f == 23) && high) {
+                // lower or nfkc of a name past ASCII: Unicode's mapping is the host's.
                 if (lane == 0) {
                     if (s->counter != NONE) ukl_atomic_or(&counters[s->counter], 2u);
                     V[row] = -1;

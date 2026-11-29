@@ -2338,7 +2338,7 @@ unsafe fn text_range(f: u32, x: &Txt, n0: i64, n1: i64) -> (u32, u32, bool) {
             let (a, b) = substr_range(f, n0, n1, x.chars() as i64);
             (x.char_byte(a), x.char_byte(b), false)
         }
-        0 => (0, n, x.any_high()),
+        0 | 23 => (0, n, x.any_high()),
         _ => (0, n, false),
     }
 }
@@ -4325,8 +4325,8 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
             (Make::Lit(y, z), len)
         } else {
             let (from, to, high) = text_range(f, &x, st.key_value(r, 5), st.key_value(r, 6));
-            if f == 0 && high {
-                // `lower` past ASCII: Unicode's mapping is the host's.
+            if (f == 0 || f == 23) && high {
+                // `lower` or `nfkc` past ASCII: Unicode's mapping is the host's.
                 counter(2);
                 *vv.add(r as usize) = -1;
                 *counts.add(r as usize) = 1;
