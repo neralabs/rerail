@@ -1,6 +1,6 @@
 # A session below its checkout's top asks Git where it is once
 
-For [pull request #1227](https://github.com/neralabs/rerail/pull/1227), head f9732c61c5. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1227](https://github.com/neralabs/rerail/pull/1227), head 32561a8881. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1227](https://github.com/neralabs/rerail/pull/1227), head f97
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 298 lines in 3 files: 139 ship, 159 are tests and text | Automated. No high-risk path in `REVIEW.md`; the reviewer may approve. | Nothing. No CI run at this head yet: not pushed. | 3 |
+| 334 lines in 3 files: 140 ship, 194 are tests and text | Automated. No high-risk path in `REVIEW.md`; the reviewer may approve. | Nothing. No CI run at this head yet: not pushed. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -32,7 +32,7 @@ Found on 28 November 2026 through the built CLI, a real daemon and the built hoo
 
 1. **Read first**, 12 min: `repository-identity.ts`: `placed`, `keptBelowTop`, `standingBelowTop`, `searchedPastNothing`, `heldTop`, `heldFor`, `keptOnceTopPlaced`. Can a kept answer serve after a change that moves Git's answer for the folder?
 
-**Then skim**, 6 min: Thirteen cases count Git through the file's own stand-in: each change Git reads sends the next lookup to Git, and Rerail answers as Git does.
+**Then skim**, 6 min: Fifteen cases count Git through the file's own stand-in: each change Git reads sends the next lookup to Git, and Rerail answers as Git does.
 
 ## 4. Risk against verification
 
@@ -99,6 +99,6 @@ We ask no ruling.
 
 The description on GitHub is the record: "How you tested it" holds the cases, the mutants, the runs through a real daemon at `main` and here, and the cost of a lookup.
 
-**Sources.** The branch at 36a3ce8edd and its diff against `main` 402d2e38df, read on 28 November 2026; runs on a Linux x64 machine and a Windows 11 machine.
+**Sources.** The branch at 32561a8881 and its diff against `main` f77bdc6c4b, read on 29 November 2026; runs on a Linux x64 machine and a Windows 11 machine.
 
 </details>
