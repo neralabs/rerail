@@ -475,59 +475,31 @@ fn l9_as_it_runs_on_the_device_or_mixed() {
 }
 
 /// The CPU device's programs (each module's source as `program_text` makes it for groups of `CPU_GROUP`) as Rust of
-/// one SIMD group a group (`rerail_ukl_vec::group_rust`): `rerail-ukl-rust`'s `delta`, checked in, each program's
+/// one SIMD group a group (`rerail_ukl_vec::delta_files`): `rerail-ukl-rust`'s `delta`, checked in, each program's
 /// kernels found by its text's digest (`rerail_ukl_rust::digest`). `UKL_RS_WRITE=1` writes them again (and removes a
-/// kernel's file no program has).
+/// kernel's file no program has); `UKL_RS_SOURCES=DIR` writes the programs' texts, from which `ukl-delta-rust` (a
+/// binary of rerail-ukl-vec, below rerail-ukl-rust) writes the files without building what runs them.
 #[test]
 fn the_cpu_programs_rust_is_the_checked_in_one() {
     let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_rust/src/delta"));
     let write = std::env::var_os("UKL_RS_WRITE").is_some();
-    let mut files: Vec<(String, String)> = Vec::new();
-    let (mut mods, mut programs, mut arms) = (String::new(), String::new(), String::new());
     // The operations' modules, and the tests' samples (`square_ukl`'s square and cube).
     let mut sources = rerail_delta_exec::ukl::sources();
     sources.extend([("square", square_ukl(2).to_string()), ("cube", square_ukl(3).to_string())]);
-    for (module, source) in sources {
-        let text = super::program_text(&source, super::CPU_GROUP);
-        let d = rerail_ukl_rust::digest(&text, &[]);
-        let kernels = rerail_ukl_vec::group_rust(&format!("/<kernels>/delta_{module}.uglykl"), &text).unwrap_or_else(|e| panic!("{module}: {}", e.0));
-        programs.push_str(&format!("    {d:#018x}, // {module}\n"));
-        arms.push_str(&format!("        {d:#018x} => vec![\n"));
-        for (name, rust) in kernels {
-            let m = format!("{module}_{name}");
-            mods.push_str(&format!("mod {m};\n"));
-            arms.push_str(&format!("            (\"{name}\", {m}::{name}_w32 as Kernel),\n"));
-            // Written by this test, not `rerail-ukl-vec`'s: its own command in the file's header.
-            let rust = rust.replacen("`UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes", "`UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes", 1);
-            files.push((m, rust));
-        }
-        arms.push_str("        ],\n");
+    let programs: Vec<(String, String)> = sources.iter().map(|(module, source)| (module.to_string(), super::program_text(source, super::CPU_GROUP))).collect();
+    for (_, text) in &programs {
+        assert_eq!(rerail_ukl_vec::delta_digest(text), rerail_ukl_rust::digest(text, &[]), "the digest the files name a program by is the one its device finds it by");
     }
-    // What the kernels share, compiled once (`share`): their prelude and their functions' instances.
-    let doc = "//! What the delta operations' kernels (`mod.rs`) share, each once: their prelude, and their functions' instances,\n\
-               //! each named by its text (rerail-ukl-vec's `rs::share`). Written by rerail-delta-device's tests: do not edit;\n\
-               //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.\n";
-    let (shared, kernels) = rerail_ukl_vec::rs::share(&files, "shared", doc).unwrap_or_else(|e| panic!("{}", e.0));
-    let mut files: Vec<(String, String)> = kernels.into_iter().map(|(m, rust)| (format!("{m}.rs"), rust)).collect();
-    files.push(("shared.rs".into(), shared));
-    let mods = format!("mod shared;\n{mods}");
-    let n = programs.lines().count();
-    let index = format!(
-        "//! The delta operations' programs (decision 0686) as the CPU device runs them: each kernel rerail-ukl-vec's Rust of\n\
-         //! one SIMD group a group (`group_rust`), of its module's source as rerail-delta-device's `program_text` makes it\n\
-         //! for groups of 32. Written by rerail-delta-device's tests: do not edit;\n\
-         //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes them again.\n\
-         \n\
-         use crate::Kernel;\n\
-         \n\
-         {mods}\n\
-         /// Each program's digest (`crate::digest` of its text, no defines).\n\
-         pub const PROGRAMS: [u64; {n}] = [\n{programs}];\n\
-         \n\
-         /// The kernels of the program of digest `d`, each its name and Rust; none for another.\n\
-         pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {{\n    match d {{\n{arms}        _ => Vec::new(),\n    }}\n}}\n"
-    );
-    files.push(("mod.rs".into(), index));
+    // `UKL_RS_SOURCES=DIR`: the programs' texts to `DIR`, for `ukl-delta-rust DIR` to write their Rust from.
+    if let Some(d) = std::env::var_os("UKL_RS_SOURCES") {
+        let d = std::path::Path::new(&d);
+        std::fs::create_dir_all(d).unwrap();
+        for (i, (module, text)) in programs.iter().enumerate() {
+            std::fs::write(d.join(format!("{i:02}_{module}.uglykl")), text).unwrap();
+        }
+        return;
+    }
+    let files = rerail_ukl_vec::delta_files(&programs).unwrap_or_else(|e| panic!("{}", e.0));
     if write {
         std::fs::create_dir_all(dir).unwrap();
         for e in std::fs::read_dir(dir).unwrap() {

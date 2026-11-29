@@ -334,6 +334,11 @@ unsafe fn ldj_u8(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; 8] {
 	}
 	regs8(g)
 }
+#[inline(always)]
+unsafe fn lda_u8(a: [uint32x4_t; 16], k: [uint32x4_t; 8]) -> [uint32x4_t; 8] {
+	let at = addrs_w(a, k);
+	ldj_u8(|j| at[j] as *const u8)
+}
 #[inline]
 unsafe fn stj_u8(k: [uint32x4_t; 8], v: [uint32x4_t; 8], mut at: impl FnMut(usize) -> *mut u8) {
 	let (m, x) = (words8(k), words8(v));
@@ -342,6 +347,17 @@ unsafe fn stj_u8(k: [uint32x4_t; 8], v: [uint32x4_t; 8], mut at: impl FnMut(usiz
 	for j in 0..32 {
 		(core::hint::select_unpredictable(m[j] != 0, at(j), sink) as *mut u8).write_unaligned(x[j] as u8);
 	}
+}
+/// Each lane's value stored at its 64-bit address `a`, in the lanes `k` has on (`stj_u8`), or in all.
+#[inline(always)]
+unsafe fn sta_u8(a: [uint32x4_t; 16], k: [uint32x4_t; 8], v: [uint32x4_t; 8]) {
+	let at = addrs_w(a, k);
+	stj_u8(k, v, |j| at[j] as *mut u8)
+}
+#[inline(always)]
+unsafe fn staf_u8(a: [uint32x4_t; 16], v: [uint32x4_t; 8]) {
+	let at = addrs_w(a, [vdupq_n_u32(u32::MAX); 8]);
+	stjf_u8(v, |j| at[j] as *mut u8)
 }
 #[inline]
 unsafe fn stjf_u8(v: [uint32x4_t; 8], mut at: impl FnMut(usize) -> *mut u8) {
@@ -359,6 +375,11 @@ unsafe fn ldj_i8(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; 8] {
 	}
 	regs8(g)
 }
+#[inline(always)]
+unsafe fn lda_i8(a: [uint32x4_t; 16], k: [uint32x4_t; 8]) -> [uint32x4_t; 8] {
+	let at = addrs_w(a, k);
+	ldj_i8(|j| at[j] as *const u8)
+}
 #[inline]
 unsafe fn ldj_u16(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; 8] {
 	let mut g = [0u32; 32];
@@ -368,6 +389,11 @@ unsafe fn ldj_u16(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; 8] {
 	}
 	regs8(g)
 }
+#[inline(always)]
+unsafe fn lda_u16(a: [uint32x4_t; 16], k: [uint32x4_t; 8]) -> [uint32x4_t; 8] {
+	let at = addrs_w(a, k);
+	ldj_u16(|j| at[j] as *const u8)
+}
 #[inline]
 unsafe fn stj_u16(k: [uint32x4_t; 8], v: [uint32x4_t; 8], mut at: impl FnMut(usize) -> *mut u8) {
 	let (m, x) = (words8(k), words8(v));
@@ -376,6 +402,17 @@ unsafe fn stj_u16(k: [uint32x4_t; 8], v: [uint32x4_t; 8], mut at: impl FnMut(usi
 	for j in 0..32 {
 		(core::hint::select_unpredictable(m[j] != 0, at(j), sink) as *mut u16).write_unaligned(x[j] as u16);
 	}
+}
+/// Each lane's value stored at its 64-bit address `a`, in the lanes `k` has on (`stj_u16`), or in all.
+#[inline(always)]
+unsafe fn sta_u16(a: [uint32x4_t; 16], k: [uint32x4_t; 8], v: [uint32x4_t; 8]) {
+	let at = addrs_w(a, k);
+	stj_u16(k, v, |j| at[j] as *mut u8)
+}
+#[inline(always)]
+unsafe fn staf_u16(a: [uint32x4_t; 16], v: [uint32x4_t; 8]) {
+	let at = addrs_w(a, [vdupq_n_u32(u32::MAX); 8]);
+	stjf_u16(v, |j| at[j] as *mut u8)
 }
 #[inline]
 unsafe fn stjf_u16(v: [uint32x4_t; 8], mut at: impl FnMut(usize) -> *mut u8) {
@@ -393,6 +430,11 @@ unsafe fn ldj_i16(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; 8] {
 	}
 	regs8(g)
 }
+#[inline(always)]
+unsafe fn lda_i16(a: [uint32x4_t; 16], k: [uint32x4_t; 8]) -> [uint32x4_t; 8] {
+	let at = addrs_w(a, k);
+	ldj_i16(|j| at[j] as *const u8)
+}
 #[inline]
 unsafe fn ldj_u32(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; 8] {
 	let mut g = [0u32; 32];
@@ -402,6 +444,11 @@ unsafe fn ldj_u32(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; 8] {
 	}
 	regs8(g)
 }
+#[inline(always)]
+unsafe fn lda_u32(a: [uint32x4_t; 16], k: [uint32x4_t; 8]) -> [uint32x4_t; 8] {
+	let at = addrs_w(a, k);
+	ldj_u32(|j| at[j] as *const u8)
+}
 #[inline]
 unsafe fn stj_u32(k: [uint32x4_t; 8], v: [uint32x4_t; 8], mut at: impl FnMut(usize) -> *mut u8) {
 	let (m, x) = (words8(k), words8(v));
@@ -410,6 +457,17 @@ unsafe fn stj_u32(k: [uint32x4_t; 8], v: [uint32x4_t; 8], mut at: impl FnMut(usi
 	for j in 0..32 {
 		(core::hint::select_unpredictable(m[j] != 0, at(j), sink) as *mut u32).write_unaligned(x[j] as u32);
 	}
+}
+/// Each lane's value stored at its 64-bit address `a`, in the lanes `k` has on (`stj_u32`), or in all.
+#[inline(always)]
+unsafe fn sta_u32(a: [uint32x4_t; 16], k: [uint32x4_t; 8], v: [uint32x4_t; 8]) {
+	let at = addrs_w(a, k);
+	stj_u32(k, v, |j| at[j] as *mut u8)
+}
+#[inline(always)]
+unsafe fn staf_u32(a: [uint32x4_t; 16], v: [uint32x4_t; 8]) {
+	let at = addrs_w(a, [vdupq_n_u32(u32::MAX); 8]);
+	stjf_u32(v, |j| at[j] as *mut u8)
 }
 #[inline]
 unsafe fn stjf_u32(v: [uint32x4_t; 8], mut at: impl FnMut(usize) -> *mut u8) {
@@ -428,6 +486,11 @@ unsafe fn ldj_u64(mut at: impl FnMut(usize) -> *const u8) -> [uint32x4_t; 16] {
 	}
 	regs16(g)
 }
+#[inline(always)]
+unsafe fn lda_u64(a: [uint32x4_t; 16], k: [uint32x4_t; 8]) -> [uint32x4_t; 16] {
+	let at = addrs_w(a, k);
+	ldj_u64(|j| at[j] as *const u8)
+}
 #[inline]
 unsafe fn stj_u64(k: [uint32x4_t; 8], v: [uint32x4_t; 16], mut at: impl FnMut(usize) -> *mut u8) {
 	let (m, x) = (words8(k), words16(v));
@@ -436,6 +499,17 @@ unsafe fn stj_u64(k: [uint32x4_t; 8], v: [uint32x4_t; 16], mut at: impl FnMut(us
 	for j in 0..32 {
 		(core::hint::select_unpredictable(m[j] != 0, at(j), sink) as *mut u64).write_unaligned((x[32 + j] as u64) << 32 | x[j] as u64);
 	}
+}
+/// Each lane's value stored at its 64-bit address `a`, in the lanes `k` has on (`stj_u64`), or in all.
+#[inline(always)]
+unsafe fn sta_u64(a: [uint32x4_t; 16], k: [uint32x4_t; 8], v: [uint32x4_t; 16]) {
+	let at = addrs_w(a, k);
+	stj_u64(k, v, |j| at[j] as *mut u8)
+}
+#[inline(always)]
+unsafe fn staf_u64(a: [uint32x4_t; 16], v: [uint32x4_t; 16]) {
+	let at = addrs_w(a, [vdupq_n_u32(u32::MAX); 8]);
+	stjf_u64(v, |j| at[j] as *mut u8)
 }
 #[inline]
 unsafe fn stjf_u64(v: [uint32x4_t; 16], mut at: impl FnMut(usize) -> *mut u8) {
@@ -454,9 +528,102 @@ unsafe fn addrs(lo: [uint32x4_t; 8], hi: [uint32x4_t; 8], k: [uint32x4_t; 8]) ->
 		((h[j] as u64) << 32 | l[j] as u64) as usize
 	})
 }
+/// Each lane's address of its 64-bit value `a`'s halves (`addrs`).
+#[inline(always)]
+unsafe fn addrs_w(a: [uint32x4_t; 16], k: [uint32x4_t; 8]) -> [usize; 32] {
+	addrs(lo(a), hi(a), k)
+}
 #[inline(always)]
 unsafe fn bsl_w(k: [uint32x4_t; 8], a: [uint32x4_t; 16], b: [uint32x4_t; 16]) -> [uint32x4_t; 16] {
 	core::array::from_fn(|r| vbslq_u32(k[r % 8], a[r], b[r]))
+}
+/// Each lane's 64-bit values' sum, difference, order and equality, of their halves.
+#[inline(always)]
+unsafe fn add64(a: [uint32x4_t; 16], b: [uint32x4_t; 16]) -> [uint32x4_t; 16] {
+	core::array::from_fn(|r| if r < 8 { vaddq_u32(a[r], b[r]) } else { vadcq_u32(a[r], b[r], vcltq_u32(vaddq_u32(a[r - 8], b[r - 8]), a[r - 8])) })
+}
+#[inline(always)]
+unsafe fn sub64(a: [uint32x4_t; 16], b: [uint32x4_t; 16]) -> [uint32x4_t; 16] {
+	core::array::from_fn(|r| if r < 8 { vsubq_u32(a[r], b[r]) } else { vsbcq_u32(a[r], b[r], vcltq_u32(a[r - 8], b[r - 8])) })
+}
+#[inline(always)]
+unsafe fn mul64(a: [uint32x4_t; 16], b: [uint32x4_t; 16]) -> [uint32x4_t; 16] {
+	core::array::from_fn(|r| if r < 8 { vmulq_u32(a[r], b[r]) } else { vmlaq_u32(vmlaq_u32(vmulhiq_u32(a[r - 8], b[r - 8]), a[r - 8], b[r]), b[r - 8], a[r]) })
+}
+#[inline(always)]
+unsafe fn shl64(a: [uint32x4_t; 16], c: u32) -> [uint32x4_t; 16] {
+	let (c, d) = (vdupq_n_s32((c & 63) as i32), vdupq_n_s32((c & 63) as i32 - 32));
+	core::array::from_fn(|r| if r < 8 { vshlq_u32(a[r], c) } else { vorrq_u32(vshlq_u32(a[r], c), vshlq_u32(a[r - 8], d)) })
+}
+#[inline(always)]
+unsafe fn shr64(a: [uint32x4_t; 16], c: u32) -> [uint32x4_t; 16] {
+	let (n, u) = (vdupq_n_s32(-((c & 63) as i32)), vdupq_n_s32(32 - (c & 63) as i32));
+	core::array::from_fn(|r| if r < 8 { vorrq_u32(vshlq_u32(a[r], n), vshlq_u32(a[r + 8], u)) } else { vshlq_u32(a[r], n) })
+}
+#[inline(always)]
+unsafe fn sar64(a: [uint32x4_t; 16], c: u32) -> [uint32x4_t; 16] {
+	let c = c & 63;
+	let sr = |x: uint32x4_t, k: i32| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vdupq_n_s32(-k)));
+	if c >= 32 {
+		return core::array::from_fn(|r| if r < 8 { sr(a[r + 8], c as i32 - 32) } else { sr(a[r], 31) });
+	}
+	core::array::from_fn(|r| if r < 8 { vorrq_u32(vshlq_u32(a[r], vdupq_n_s32(-(c as i32))), vshlq_u32(a[r + 8], vdupq_n_s32(32 - c as i32))) } else { sr(a[r], c as i32) })
+}
+#[inline(always)]
+unsafe fn shlv64(a: [uint32x4_t; 16], c: [uint32x4_t; 8]) -> [uint32x4_t; 16] {
+	core::array::from_fn(|r| {
+		let c = vreinterpretq_s32_u32(vandq_u32(c[r % 8], vdupq_n_u32(63)));
+		if r < 8 { vshlq_u32(a[r], c) } else { vorrq_u32(vshlq_u32(a[r], c), vshlq_u32(a[r - 8], vsubq_s32(c, vdupq_n_s32(32)))) }
+	})
+}
+#[inline(always)]
+unsafe fn shrv64(a: [uint32x4_t; 16], c: [uint32x4_t; 8]) -> [uint32x4_t; 16] {
+	core::array::from_fn(|r| {
+		let c = vreinterpretq_s32_u32(vandq_u32(c[r % 8], vdupq_n_u32(63)));
+		if r < 8 { vorrq_u32(vshlq_u32(a[r], vnegq_s32(c)), vshlq_u32(a[r + 8], vsubq_s32(vdupq_n_s32(32), c))) } else { vshlq_u32(a[r], vnegq_s32(c)) }
+	})
+}
+#[inline(always)]
+unsafe fn sarv64(a: [uint32x4_t; 16], c: [uint32x4_t; 8]) -> [uint32x4_t; 16] {
+	let sr = |x: uint32x4_t, k: int32x4_t| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vnegq_s32(k)));
+	core::array::from_fn(|r| {
+		let c = vreinterpretq_s32_u32(vandq_u32(c[r % 8], vdupq_n_u32(63)));
+		if r < 8 {
+			let big = vcgeq_s32(c, vdupq_n_s32(32));
+			vbslq_u32(big, sr(a[r + 8], vsubq_s32(c, vdupq_n_s32(32))), vorrq_u32(vshlq_u32(a[r], vnegq_s32(c)), vshlq_u32(a[r + 8], vsubq_s32(vdupq_n_s32(32), c))))
+		} else {
+			sr(a[r], c)
+		}
+	})
+}
+/// Each lane's signed 32-bit value as 64 bits.
+#[inline(always)]
+unsafe fn sx64(a: [uint32x4_t; 8]) -> [uint32x4_t; 16] {
+	core::array::from_fn(|r| if r < 8 { a[r] } else { vreinterpretq_u32_s32(vshrq_n_s32::<31>(vreinterpretq_s32_u32(a[r - 8]))) })
+}
+#[inline(always)]
+unsafe fn lt64(a: [uint32x4_t; 16], b: [uint32x4_t; 16]) -> [uint32x4_t; 8] {
+	core::array::from_fn(|r| vlt64q_u32(a[r], a[r + 8], b[r], b[r + 8]))
+}
+#[inline(always)]
+unsafe fn lt64s(a: [uint32x4_t; 16], b: [uint32x4_t; 16]) -> [uint32x4_t; 8] {
+	core::array::from_fn(|r| vlt64sq_u32(a[r], a[r + 8], b[r], b[r + 8]))
+}
+#[inline(always)]
+unsafe fn ge64(a: [uint32x4_t; 16], b: [uint32x4_t; 16]) -> [uint32x4_t; 8] {
+	core::array::from_fn(|r| vmvnq_u32(vlt64q_u32(a[r], a[r + 8], b[r], b[r + 8])))
+}
+#[inline(always)]
+unsafe fn ge64s(a: [uint32x4_t; 16], b: [uint32x4_t; 16]) -> [uint32x4_t; 8] {
+	core::array::from_fn(|r| vmvnq_u32(vlt64sq_u32(a[r], a[r + 8], b[r], b[r + 8])))
+}
+#[inline(always)]
+unsafe fn eq64(a: [uint32x4_t; 16], b: [uint32x4_t; 16]) -> [uint32x4_t; 8] {
+	core::array::from_fn(|r| veq64q_u32(a[r], a[r + 8], b[r], b[r + 8]))
+}
+#[inline(always)]
+unsafe fn ne64(a: [uint32x4_t; 16], b: [uint32x4_t; 16]) -> [uint32x4_t; 8] {
+	core::array::from_fn(|r| vmvnq_u32(veq64q_u32(a[r], a[r + 8], b[r], b[r + 8])))
 }
 #[inline(always)]
 unsafe fn cat_w(a: [uint32x4_t; 8], b: [uint32x4_t; 8]) -> [uint32x4_t; 16] {
@@ -486,11 +653,9 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], arg0: *const u8
 	let gid0 = l.group[0] * l.block[0] + lid0;
     let a0: u32 = (x2 as *const u32).read_unaligned();
     let a1: u32 = (x2.wrapping_add(4u64 as usize) as *const u32).read_unaligned();
-	let mut x4 = [Z; 8];
-	let mut x5 = [Z; 8];
-	let mut x6 = [Z; 8];
 	let mut x7: u32 = 0;
 	let mut x8: u32 = 0;
+	let [mut x4, mut x5, mut x6] = [[Z; 8]; 3];
 	let mut live = k;
 	if !any(&live) { return; }
 	let t0 = iota(gid0);
@@ -600,24 +765,23 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], arg0: *const u8
 			let t47 = splat(31u32);
 			let t48 = mul_r(x6, t47);
 			let t49 = splat(x7);
-			let t50 = add_r(t48, t49);
-			x6 = t50;
-			let t51 = x7;
+			x6 = add_r(t48, t49);
+			let t50 = x7;
 			x7 = (x7).wrapping_add(1u32);
 		}
-		let t52 = add_r(x5, x6);
-		let t53 = (arg1 as *mut u32).add((gid0) as usize);
+		let t51 = add_r(x5, x6);
+		let t52 = (arg1 as *mut u32).add((gid0) as usize);
 		if all(&live) {
-			vst1q_u32(t53.add(0), t52[0]);
-			vst1q_u32(t53.add(4), t52[1]);
-			vst1q_u32(t53.add(8), t52[2]);
-			vst1q_u32(t53.add(12), t52[3]);
-			vst1q_u32(t53.add(16), t52[4]);
-			vst1q_u32(t53.add(20), t52[5]);
-			vst1q_u32(t53.add(24), t52[6]);
-			vst1q_u32(t53.add(28), t52[7]);
+			vst1q_u32(t52.add(0), t51[0]);
+			vst1q_u32(t52.add(4), t51[1]);
+			vst1q_u32(t52.add(8), t51[2]);
+			vst1q_u32(t52.add(12), t51[3]);
+			vst1q_u32(t52.add(16), t51[4]);
+			vst1q_u32(t52.add(20), t51[5]);
+			vst1q_u32(t52.add(24), t51[6]);
+			vst1q_u32(t52.add(28), t51[7]);
 		} else {
-			stj_u32(live, t52, |j| t53.add(j) as *mut u8);
+			stj_u32(live, t51, |j| t52.add(j) as *mut u8);
 		}
 	}
 }
@@ -628,272 +792,264 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 	let gid0 = l.group[0] * l.block[0] + lid0;
     let a0: u32 = (x2 as *const u32).read_unaligned();
     let a1: u32 = (x2.wrapping_add(4u64 as usize) as *const u32).read_unaligned();
-	let mut x4 = [Z; 8];
-	let mut x5 = [Z; 8];
-	let mut x6 = [Z; 8];
 	let mut x7: u32 = 0;
 	let mut x8: u32 = 0;
+	let [mut x4, mut x5, mut x6] = [[Z; 8]; 3];
 	let mut live = splat(u32::MAX);
 	if ((gid0) as u64 + 31) < ((a0) as u64) {
 		let t0 = (arg0 as *const u32).add((gid0) as usize);
-		let t1: [uint32x4_t; 8] = [vld1q_u32(t0.add(0)), vld1q_u32(t0.add(4)), vld1q_u32(t0.add(8)), vld1q_u32(t0.add(12)), vld1q_u32(t0.add(16)), vld1q_u32(t0.add(20)), vld1q_u32(t0.add(24)), vld1q_u32(t0.add(28))];
-		x4 = t1;
-		let t2 = splat(1u32);
-		let t3 = and_r(x4, t2);
-		let t4 = tst_r(t3, t3);
+		x4 = [vld1q_u32(t0.add(0)), vld1q_u32(t0.add(4)), vld1q_u32(t0.add(8)), vld1q_u32(t0.add(12)), vld1q_u32(t0.add(16)), vld1q_u32(t0.add(20)), vld1q_u32(t0.add(24)), vld1q_u32(t0.add(28))];
+		let t1 = splat(1u32);
+		let t2 = and_r(x4, t1);
+		let t3 = tst_r(t2, t2);
 		{
-			let t5 = splat(3u32);
-			let t6 = mul_r(x4, t5);
-			let t7 = add_r(t6, t2);
-			x5 = bsl_r(t4, t7, x5);
+			let t4 = splat(3u32);
+			let t5 = mul_r(x4, t4);
+			let t6 = add_r(t5, t1);
+			x5 = bsl_r(t3, t6, x5);
 		}
-		let t8 = mvn_r(t4);
+		let t7 = mvn_r(t3);
 		{
-			let t9: [uint32x4_t; 8] = core::array::from_fn(|r| vshlq_u32(x4[r], vnegq_s32(vdupq_n_s32(((1u32) & 31) as i32))));
-			x5 = bsl_r(t8, t9, x5);
+			let t8: [uint32x4_t; 8] = core::array::from_fn(|r| vshlq_u32(x4[r], vnegq_s32(vdupq_n_s32(((1u32) & 31) as i32))));
+			x5 = bsl_r(t7, t8, x5);
 		}
-		let t10 = splat(4026531840u32);
-		let t11 = clt_r(x4, t10);
-		if all(&t11) {
-			let t12 = add_r(x5, x4);
-			x5 = t12;
+		let t9 = splat(4026531840u32);
+		let t10 = clt_r(x4, t9);
+		if all(&t10) {
+			x5 = add_r(x5, x4);
 		} else {
 			// Lanes part: the chunk's lanes go both ways.
-			let t13 = and_r(live, t11);
+			let t11 = and_r(live, t10);
 			{
-				let t14 = add_r(x5, x4);
-				x5 = bsl_r(t13, t14, x5);
+				let t12 = add_r(x5, x4);
+				x5 = bsl_r(t11, t12, x5);
 			}
 		}
-		let t15 = [Z; 8];
-		let t16 = ceq_r(x4, t15);
-		if !any(&t16) {
-			let t17 = splat(7u32);
-			let t18 = eor_r(x5, t17);
-			x5 = t18;
+		let t13 = [Z; 8];
+		let t14 = ceq_r(x4, t13);
+		if !any(&t14) {
+			let t15 = splat(7u32);
+			x5 = eor_r(x5, t15);
 		} else {
 			// Lanes part: the chunk's lanes go both ways.
-			let t19 = and_r(live, t16);
+			let t16 = and_r(live, t14);
 			{
-				let t20 = splat(57005u32);
-				x5 = bsl_r(t19, t20, x5);
+				let t17 = splat(57005u32);
+				x5 = bsl_r(t16, t17, x5);
 			}
-			let t21 = bic_r(live, t16);
+			let t18 = bic_r(live, t14);
 			{
-				let t22 = splat(7u32);
-				let t23 = eor_r(x5, t22);
-				x5 = bsl_r(t21, t23, x5);
+				let t19 = splat(7u32);
+				let t20 = eor_r(x5, t19);
+				x5 = bsl_r(t18, t20, x5);
 			}
 		}
-		x6 = t15;
+		x6 = t13;
 		x7 = 0u32;
 		x8 = 0u32;
 		loop {
 			// Full rounds: every lane goes on.
-			let t24 = splat(15u32);
-			let t25 = and_r(x4, t24);
-			let t26 = splat(x8);
-			let t27 = clt_r(t26, t25);
-			if !all(&t27) { break; }
-			let t28 = splat(x8);
-			let t29 = mul_r(t28, x5);
-			let t30 = add_r(x6, t29);
-			x6 = t30;
-			let t31 = x8;
+			let t21 = splat(15u32);
+			let t22 = and_r(x4, t21);
+			let t23 = splat(x8);
+			let t24 = clt_r(t23, t22);
+			if !all(&t24) { break; }
+			let t25 = splat(x8);
+			let t26 = mul_r(t25, x5);
+			x6 = add_r(x6, t26);
+			let t27 = x8;
 			x8 = (x8).wrapping_add(1u32);
 		}
-		let mut t32 = live;
+		let mut t28 = live;
 		loop {
-			let t33 = bits(&t32);
-			if t33.count_ones() <= 2 {
-				let mut t34 = t33;
-				while t34 != 0 {
-					let j = t34.trailing_zeros() as usize;
-					t34 &= t34 - 1;
-					let t35 = words8(x4);
-					let mut x4_j: u32 = t35[j];
-					let t36 = words8(x5);
-					let mut x5_j: u32 = t36[j];
-					let t37 = words8(x6);
-					let mut x6_j: u32 = t37[j];
+			let t29 = bits(&t28);
+			if t29.count_ones() <= 2 {
+				let mut t30 = t29;
+				while t30 != 0 {
+					let j = t30.trailing_zeros() as usize;
+					t30 &= t30 - 1;
+					let t31 = words8(x4);
+					let mut x4_j: u32 = t31[j];
+					let t32 = words8(x5);
+					let mut x5_j: u32 = t32[j];
+					let t33 = words8(x6);
+					let mut x6_j: u32 = t33[j];
 					let mut x8_j: u32 = x8;
 					loop {
 						if !(((x8_j) < (((x4_j) & (15u32))))) { break; }
 						x6_j = (x6_j).wrapping_add((x8_j).wrapping_mul(x5_j));
-						let t38 = x8_j;
+						let t34 = x8_j;
 						x8_j = (x8_j).wrapping_add(1u32);
 					}
-					let mut t39 = words8(x6);
-					t39[j] = x6_j as u32;
-					x6 = regs8(t39);
+					let mut t35 = words8(x6);
+					t35[j] = x6_j as u32;
+					x6 = regs8(t35);
 				}
 				break;
 			}
 			// Lanes part: each its own rounds.
-			let t40 = splat(15u32);
-			let t41 = and_r(x4, t40);
-			let t42 = splat(x8);
-			let t43 = clt_r(t42, t41);
-			t32 = and_r(t32, t43);
-			if !(any(&t32)) { break; }
-			let t44 = splat(x8);
-			let t45 = mul_r(t44, x5);
-			let t46 = add_r(x6, t45);
-			x6 = bsl_r(t32, t46, x6);
-			let t47 = and_r(t32, live);
-			let t48 = x8;
+			let t36 = splat(15u32);
+			let t37 = and_r(x4, t36);
+			let t38 = splat(x8);
+			let t39 = clt_r(t38, t37);
+			t28 = and_r(t28, t39);
+			if !(any(&t28)) { break; }
+			let t40 = splat(x8);
+			let t41 = mul_r(t40, x5);
+			let t42 = add_r(x6, t41);
+			x6 = bsl_r(t28, t42, x6);
+			let t43 = and_r(t28, live);
+			let t44 = x8;
 			x8 = (x8).wrapping_add(1u32);
 		}
 		loop {
 			// Rounds of one condition: every lane goes on.
 			if !(((x7) < (a1))) { break; }
-			let t49 = splat(31u32);
-			let t50 = mul_r(x6, t49);
-			let t51 = splat(x7);
-			let t52 = add_r(t50, t51);
-			x6 = t52;
-			let t53 = x7;
+			let t45 = splat(31u32);
+			let t46 = mul_r(x6, t45);
+			let t47 = splat(x7);
+			x6 = add_r(t46, t47);
+			let t48 = x7;
 			x7 = (x7).wrapping_add(1u32);
 		}
-		let t54 = add_r(x5, x6);
-		let t55 = (arg1 as *mut u32).add((gid0) as usize);
-		vst1q_u32(t55.add(0), t54[0]);
-		vst1q_u32(t55.add(4), t54[1]);
-		vst1q_u32(t55.add(8), t54[2]);
-		vst1q_u32(t55.add(12), t54[3]);
-		vst1q_u32(t55.add(16), t54[4]);
-		vst1q_u32(t55.add(20), t54[5]);
-		vst1q_u32(t55.add(24), t54[6]);
-		vst1q_u32(t55.add(28), t54[7]);
+		let t49 = add_r(x5, x6);
+		let t50 = (arg1 as *mut u32).add((gid0) as usize);
+		vst1q_u32(t50.add(0), t49[0]);
+		vst1q_u32(t50.add(4), t49[1]);
+		vst1q_u32(t50.add(8), t49[2]);
+		vst1q_u32(t50.add(12), t49[3]);
+		vst1q_u32(t50.add(16), t49[4]);
+		vst1q_u32(t50.add(20), t49[5]);
+		vst1q_u32(t50.add(24), t49[6]);
+		vst1q_u32(t50.add(28), t49[7]);
 	} else if (((gid0) as u64 + 31) <= u32::MAX as u64 && ((gid0) as u64) >= ((a0) as u64)) {
 		return;
 	} else {
 		// Lanes part: the chunk's lanes on both sides of the bound.
-		let t56 = iota(gid0);
-		let t57 = splat(a0);
-		let t58 = cge_r(t56, t57);
-		let t59 = and_r(live, t58);
+		let t51 = iota(gid0);
+		let t52 = splat(a0);
+		let t53 = cge_r(t51, t52);
+		let t54 = and_r(live, t53);
 		{
-			live = bic_r(live, t59);
+			live = bic_r(live, t54);
 		}
 		if any(&live) {
-			let mut t60: [uint32x4_t; 8];
+			let mut t55: [uint32x4_t; 8];
 			if all(&live) {
-				let t61 = (arg0 as *const u32).add((gid0) as usize);
-				t60 = [vld1q_u32(t61.add(0)), vld1q_u32(t61.add(4)), vld1q_u32(t61.add(8)), vld1q_u32(t61.add(12)), vld1q_u32(t61.add(16)), vld1q_u32(t61.add(20)), vld1q_u32(t61.add(24)), vld1q_u32(t61.add(28))];
+				let t56 = (arg0 as *const u32).add((gid0) as usize);
+				t55 = [vld1q_u32(t56.add(0)), vld1q_u32(t56.add(4)), vld1q_u32(t56.add(8)), vld1q_u32(t56.add(12)), vld1q_u32(t56.add(16)), vld1q_u32(t56.add(20)), vld1q_u32(t56.add(24)), vld1q_u32(t56.add(28))];
 			} else {
-				let t62 = ix_on(live, t56);
-				let t63 = arg0 as *const u32;
-				let mut t64 = [Z; 8];
-				let t65 = words8(t62);
-				t64 = ldj_u32(|j| t63.add(t65[j] as usize) as *const u8);
-				t60 = t64;
+				let t57 = ix_on(live, t51);
+				let t58 = arg0 as *const u32;
+				let mut t59 = [Z; 8];
+				let t60 = words8(t57);
+				t59 = ldj_u32(|j| t58.add(t60[j] as usize) as *const u8);
+				t55 = t59;
 			}
-			x4 = t60;
-			let t66 = splat(1u32);
-			let t67 = and_r(x4, t66);
-			let t68 = tst_r(t67, t67);
-			let t69 = and_r(live, t68);
+			x4 = t55;
+			let t61 = splat(1u32);
+			let t62 = and_r(x4, t61);
+			let t63 = tst_r(t62, t62);
+			let t64 = and_r(live, t63);
 			{
-				let t70 = splat(3u32);
-				let t71 = mul_r(x4, t70);
-				let t72 = add_r(t71, t66);
-				x5 = bsl_r(t69, t72, x5);
+				let t65 = splat(3u32);
+				let t66 = mul_r(x4, t65);
+				let t67 = add_r(t66, t61);
+				x5 = bsl_r(t64, t67, x5);
 			}
-			let t73 = bic_r(live, t68);
+			let t68 = bic_r(live, t63);
 			{
-				let t74: [uint32x4_t; 8] = core::array::from_fn(|r| vshlq_u32(x4[r], vnegq_s32(vdupq_n_s32(((1u32) & 31) as i32))));
-				x5 = bsl_r(t73, t74, x5);
+				let t69: [uint32x4_t; 8] = core::array::from_fn(|r| vshlq_u32(x4[r], vnegq_s32(vdupq_n_s32(((1u32) & 31) as i32))));
+				x5 = bsl_r(t68, t69, x5);
 			}
-			let t75 = splat(4026531840u32);
-			let t76 = clt_r(x4, t75);
-			let t77 = and_r(live, t76);
+			let t70 = splat(4026531840u32);
+			let t71 = clt_r(x4, t70);
+			let t72 = and_r(live, t71);
 			{
-				let t78 = add_r(x5, x4);
-				x5 = bsl_r(t77, t78, x5);
+				let t73 = add_r(x5, x4);
+				x5 = bsl_r(t72, t73, x5);
 			}
-			let t79 = [Z; 8];
-			let t80 = ceq_r(x4, t79);
-			let t81 = and_r(live, t80);
+			let t74 = [Z; 8];
+			let t75 = ceq_r(x4, t74);
+			let t76 = and_r(live, t75);
 			{
-				let t82 = splat(57005u32);
-				x5 = bsl_r(t81, t82, x5);
+				let t77 = splat(57005u32);
+				x5 = bsl_r(t76, t77, x5);
 			}
-			let t83 = bic_r(live, t80);
+			let t78 = bic_r(live, t75);
 			{
-				let t84 = splat(7u32);
-				let t85 = eor_r(x5, t84);
-				x5 = bsl_r(t83, t85, x5);
+				let t79 = splat(7u32);
+				let t80 = eor_r(x5, t79);
+				x5 = bsl_r(t78, t80, x5);
 			}
-			x6 = t79;
+			x6 = t74;
 			x7 = 0u32;
 			x8 = 0u32;
-			let mut t86 = live;
+			let mut t81 = live;
 			loop {
-				let t87 = bits(&t86);
-				if t87.count_ones() <= 2 {
-					let mut t88 = t87;
-					while t88 != 0 {
-						let j = t88.trailing_zeros() as usize;
-						t88 &= t88 - 1;
-						let t89 = words8(x4);
-						let mut x4_j: u32 = t89[j];
-						let t90 = words8(x5);
-						let mut x5_j: u32 = t90[j];
-						let t91 = words8(x6);
-						let mut x6_j: u32 = t91[j];
+				let t82 = bits(&t81);
+				if t82.count_ones() <= 2 {
+					let mut t83 = t82;
+					while t83 != 0 {
+						let j = t83.trailing_zeros() as usize;
+						t83 &= t83 - 1;
+						let t84 = words8(x4);
+						let mut x4_j: u32 = t84[j];
+						let t85 = words8(x5);
+						let mut x5_j: u32 = t85[j];
+						let t86 = words8(x6);
+						let mut x6_j: u32 = t86[j];
 						let mut x8_j: u32 = x8;
 						loop {
 							if !(((x8_j) < (((x4_j) & (15u32))))) { break; }
 							x6_j = (x6_j).wrapping_add((x8_j).wrapping_mul(x5_j));
-							let t92 = x8_j;
+							let t87 = x8_j;
 							x8_j = (x8_j).wrapping_add(1u32);
 						}
-						let mut t93 = words8(x6);
-						t93[j] = x6_j as u32;
-						x6 = regs8(t93);
+						let mut t88 = words8(x6);
+						t88[j] = x6_j as u32;
+						x6 = regs8(t88);
 					}
 					break;
 				}
 				// Lanes part: each its own rounds.
-				let t94 = splat(15u32);
-				let t95 = and_r(x4, t94);
-				let t96 = splat(x8);
-				let t97 = clt_r(t96, t95);
-				t86 = and_r(t86, t97);
-				if !(any(&t86)) { break; }
-				let t98 = splat(x8);
-				let t99 = mul_r(t98, x5);
-				let t100 = add_r(x6, t99);
-				x6 = bsl_r(t86, t100, x6);
-				let t101 = and_r(t86, live);
-				let t102 = x8;
+				let t89 = splat(15u32);
+				let t90 = and_r(x4, t89);
+				let t91 = splat(x8);
+				let t92 = clt_r(t91, t90);
+				t81 = and_r(t81, t92);
+				if !(any(&t81)) { break; }
+				let t93 = splat(x8);
+				let t94 = mul_r(t93, x5);
+				let t95 = add_r(x6, t94);
+				x6 = bsl_r(t81, t95, x6);
+				let t96 = and_r(t81, live);
+				let t97 = x8;
 				x8 = (x8).wrapping_add(1u32);
 			}
 			loop {
 				// Rounds of one condition: every lane goes on.
 				if !(((x7) < (a1))) { break; }
-				let t103 = splat(31u32);
-				let t104 = mul_r(x6, t103);
-				let t105 = splat(x7);
-				let t106 = add_r(t104, t105);
-				x6 = t106;
-				let t107 = x7;
+				let t98 = splat(31u32);
+				let t99 = mul_r(x6, t98);
+				let t100 = splat(x7);
+				x6 = add_r(t99, t100);
+				let t101 = x7;
 				x7 = (x7).wrapping_add(1u32);
 			}
-			let t108 = add_r(x5, x6);
-			let t109 = (arg1 as *mut u32).add((gid0) as usize);
+			let t102 = add_r(x5, x6);
+			let t103 = (arg1 as *mut u32).add((gid0) as usize);
 			if all(&live) {
-				vst1q_u32(t109.add(0), t108[0]);
-				vst1q_u32(t109.add(4), t108[1]);
-				vst1q_u32(t109.add(8), t108[2]);
-				vst1q_u32(t109.add(12), t108[3]);
-				vst1q_u32(t109.add(16), t108[4]);
-				vst1q_u32(t109.add(20), t108[5]);
-				vst1q_u32(t109.add(24), t108[6]);
-				vst1q_u32(t109.add(28), t108[7]);
+				vst1q_u32(t103.add(0), t102[0]);
+				vst1q_u32(t103.add(4), t102[1]);
+				vst1q_u32(t103.add(8), t102[2]);
+				vst1q_u32(t103.add(12), t102[3]);
+				vst1q_u32(t103.add(16), t102[4]);
+				vst1q_u32(t103.add(20), t102[5]);
+				vst1q_u32(t103.add(24), t102[6]);
+				vst1q_u32(t103.add(28), t102[7]);
 			} else {
-				stj_u32(live, t108, |j| t109.add(j) as *mut u8);
+				stj_u32(live, t102, |j| t103.add(j) as *mut u8);
 			}
 		}
 	}

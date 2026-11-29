@@ -101,6 +101,12 @@ impl Kernel {
 
 /// The vector tape of kernel `kernel` of `p`.
 pub fn vectorize(p: &Program, kernel: u32) -> R<Kernel> {
+    vectorize_joining(p, kernel, JOIN_NODES)
+}
+
+/// `vectorize`, a function of more than `join_nodes` nodes written once for its calls (`joins`): the Rust of
+/// the kernels of groups (`group_rust_joined`), whose functions' instances its kernels share, `GROUP_JOIN_NODES`.
+pub fn vectorize_joining(p: &Program, kernel: u32, join_nodes: usize) -> R<Kernel> {
     let f = &p.funcs[kernel as usize];
     let node = f.node.ok_or_else(|| Error(format!("{} has no body", f.name)))?;
     let kv = View::new(&p.tape);
@@ -141,7 +147,7 @@ pub fn vectorize(p: &Program, kernel: u32) -> R<Kernel> {
             // reaches a sync point: a context is what shows a group's lanes reach one together, and a callee's
             // result of one value (its context's) what keeps its caller's control so.
             let syncs = a.sync[call] || caller(call).is_none_or(|b| a.sync[b]);
-            if !c.is_empty() && (syncs || !joins(p, &kv, callees[&call])) {
+            if !c.is_empty() && (syncs || !joins(p, &kv, callees[&call], join_nodes)) {
                 known.entry(at[&call].clone()).or_default().insert(c);
             }
         }
@@ -163,12 +169,17 @@ pub fn vectorize(p: &Program, kernel: u32) -> R<Kernel> {
 /// The nodes past which a function is written once for its calls (`joins`).
 pub const JOIN_NODES: usize = 400;
 
+/// The nodes past which a function of the kernels of groups' Rust is written once for its calls (`vectorize_joining`,
+/// `rs::Em::joins`): of more, its instances' text outweighs what knowing an argument one value saves. At 400, the delta
+/// operations' kernels' Rust was 1,168 instances of 523 functions.
+pub const GROUP_JOIN_NODES: usize = 0;
+
 /// Whether function `id` of `p` is written once for its calls: its fallback body alone (no context's, where it
 /// reaches no sync point), its arguments' shapes joined in its Rust (rs.rs). A function the source declares a call (`Func::called`), or one of
 /// more than `JOIN_NODES` nodes, whose bodies' code would outweigh what knowing an argument one value saves.
-pub fn joins(p: &Program, kv: &View, id: u32) -> bool {
+pub fn joins(p: &Program, kv: &View, id: u32, join_nodes: usize) -> bool {
     let f = &p.funcs[id as usize];
-    f.called || f.node.is_some_and(|n| kv.size(n) > JOIN_NODES)
+    f.called || f.node.is_some_and(|n| kv.size(n) > join_nodes)
 }
 
 /// The context a function is called in: each argument's level (an aggregate's, its most varying byte's). A body's
