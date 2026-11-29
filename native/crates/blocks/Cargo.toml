@@ -13,7 +13,7 @@ test-hooks = ["rerail-context/test-hooks"]
 rerail-context = { path = "../context" }
 # Plain values, rooms and the vector, below the tape format (decision 0628 §3); this crate's blocks are their room.
 rerail-vector = { path = "../vector" }
-# The block formats with no allocator under them (decision 0686): the words, the reference table, the shape's words and
+# The block formats with no allocator under them (decision 0736): the words, the reference table, the shape's words and
 # the δ runs block, re-exported from `gens` and `layer`.
 rerail-delta-core = { path = "../delta_core" }
 libc = "0.2.189"

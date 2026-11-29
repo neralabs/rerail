@@ -96,11 +96,12 @@ pub(super) fn test_of(rel: &str) -> Option<&'static str> {
 /// The built-ins that take a relation, and its position.
 /// Relations the lowering makes itself rather than a `.decl` (`check::undeclared`): regex matches, tree axes and
 /// walks, the dotted-name split.
-pub(super) const BUILT_INS: &[&str] = &["match_all", "match_group", "nearest", "inside", "has", "within", "within_stop", "precedes_stop", "split_dot", "ast", "unset"];
+pub(super) const BUILT_INS: &[&str] = &["match_all", "match_group", "nearest", "nearest_in_field", "inside", "has", "within", "within_stop", "precedes_stop", "split_dot", "ast", "unset"];
 
-pub(super) const RELATION_ARG: [(&str, &[usize]); 13] = [
+pub(super) const RELATION_ARG: [(&str, &[usize]); 14] = [
     ("within_stop", &[2]),
     ("nearest", &[2]),
+    ("nearest_in_field", &[2]),
     ("precedes_stop", &[2]),
     ("inside", &[2]),
     ("has", &[2]),
@@ -191,7 +192,7 @@ enum Logged {
     Skip(usize),
     /// An outlined literal's alternatives (`outline_put`): those kept in the rule, those of the helper relation, and
     /// the variables it shares with the rule, its columns.
-    Kept(Vector<usize>, Vector<usize>, Vec<String>),
+    Kept(Box<(Vector<usize>, Vector<usize>, Vec<String>)>),
 }
 
 /// What the literals a helper's rules are written with say of their variables, in the order written (decision 0276
@@ -949,7 +950,11 @@ impl Given {
             })
             .collect();
         let inputs = F::input_names(p).into_iter().filter(|r| !helpers.contains(r)).collect();
-        Given { decls, inputs, natives: F::natives(p), kindsets: F::kindsets(p), lattice: F::lattice(p), tapes: F::tapes(p), qualifiers: F::qualifiers(p) }
+        // A helper is the module's own, numbered by its walk: an includer's helper of the same name is another, whose
+        // qualifiers `unseed` would take for the include's (`misc-seen`'s `rr_cover4` lost its `no_inline` to
+        // `version`'s).
+        let qualifiers = F::qualifiers(p).into_iter().filter(|(r, _)| !helpers.contains(r)).collect();
+        Given { decls, inputs, natives: F::natives(p), kindsets: F::kindsets(p), lattice: F::lattice(p), tapes: F::tapes(p), qualifiers }
     }
 }
 
@@ -1091,6 +1096,8 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
                 if let [h] = st.heads().as_slice()
                     && firsts.dropped.contains(*h)
                 {
+                    // Its join shapes (`.shape` after it) are dropped with it.
+                    last_heads = Some(Vec::new());
                     continue;
                 }
                 l.start_clause(st.file().clone());
@@ -1192,7 +1199,12 @@ fn shapes_hold(version: &crate::code_rule_dsl::logic::program_image::Version, sh
     };
     for (shape, line) in shapes {
         let rules: Vec<RuleRef<'_>> = version.rules().filter(|r| version.rel_name(r.head().rel()) == shape.head).collect();
-        let reads = |rel: &str| rules.iter().any(|r| r.body().filter_map(|l| l.atom()).any(|a| version.rel_name(a.rel()) == rel));
+        // A `nearest(n, a, set)` literal reads the relation preparation makes of it (`rr_nearest_<set>`), the name the
+        // planner joins and EXPLAIN prints.
+        let reads = |rel: &str| rules.iter().any(|r| r.body().any(|l| match l.view() {
+            crate::code_rule_dsl::logic::program_image::Lit::Nearest { kindset, .. } => rel.strip_prefix(crate::code_rule_dsl::logic::front::NEAREST) == Some(version.text(kindset)),
+            _ => l.atom().is_some_and(|a| version.rel_name(a.rel()) == rel),
+        }));
         let missing = match &shape.wait {
             _ if !reads(&shape.lit) => Some(format!("no rule of `{}` reads `{}`", shape.head, shape.lit)),
             ShapeWait::After(a) if !reads(a) => Some(format!("no rule of `{}` reads `{a}`", shape.head)),
@@ -2723,9 +2735,12 @@ impl Lowerer {
         if !neg {
             let cols = self.prog.columns_of(rel);
             let axis = crate::code_rule_dsl::logic::front::is_axis(rel);
+            let near = crate::code_rule_dsl::logic::front::near_child(rel).is_some();
             for (i, t) in args.iter().enumerate() {
                 if let Some(v) = tm_var(&self.prog, t) {
-                    if axis {
+                    if near {
+                        typed.push((v.to_owned(), crate::code_rule_dsl::logic::front::NEAR_CHILD_TYPES[i].to_owned()));
+                    } else if axis {
                         typed.push((v.to_owned(), "node".to_owned()));
                     } else if let Some((_, ty)) = cols.as_ref().and_then(|c| c.get(i)) {
                         typed.push((v.to_owned(), ty.clone()));
@@ -3278,7 +3293,13 @@ impl Lowerer {
                     self.three.insert(name.clone());
                 }
                 // Open to the rules and facts of the files that include its own (decision 0263): checked on reading.
-                "extensible" => {}
+                // A library's (not core's, whose `env`, `option` and `load` the engine gives) is kept as a word of the
+                // relation's, as the qualifiers are, through module images and links: where the whole program is known
+                // (`plan::corpus::link`), one that nothing states is stated empty (decision 0677).
+                "extensible" if self::core::is_core(&name) => {}
+                "extensible" => self.prog.edit(|b| b.qualifiers(), |q| Field::Qualifiers(q), |all| {
+                    all.entry(name.clone()).or_default().insert("extensible".to_owned());
+                }),
                 "widen" => widen = Some(words.next().and_then(|k| k.parse::<u32>().ok()).ok_or_else(|| Error::Syntax(format!("{name}: `widen` needs a count")))?),
                 // What the relation keeps (decision 0099): an override of the planner's choice.
                 q if crate::code_rule_dsl::logic::front::QUALIFIERS.contains(&q) => {
@@ -4032,9 +4053,9 @@ impl Lowerer {
         let (keep, out, shared) = match self.replay {
             Some(at) => {
                 debug_assert_eq!(at, end);
-                let Some(Logged::Kept(keep, out, shared)) = self.log.get(at).cloned() else { panic!("a replayed outline reads its alternatives") };
+                let Some(Logged::Kept(kept)) = self.log.get(at).cloned() else { panic!("a replayed outline reads its alternatives") };
                 self.replay = Some(at + 1);
-                (keep, out, shared)
+                *kept
             }
             None => {
                 let scans = (0..n).map(|p| self.scan_alternative(start, |me| f(me, p))).collect::<Result<Vec<_>, _>>()?;
@@ -4043,7 +4064,7 @@ impl Lowerer {
                 // `unset(x)` is lowered in a rule's own body only (`emit_atom`).
                 let (out, keep): (Vector<usize>, Vector<usize>) = (0..n).partition(|&p| !scans[p].unset && scans[p].grounds(&shared));
                 let (keep, out) = if out.len() < 2 { (keep.into_iter().chain(out).collect(), Vector::new()) } else { (keep, out) };
-                self.log.push(Logged::Kept(keep.clone(), out.clone(), shared.clone()));
+                self.log.push(Logged::Kept(Box::new((keep.clone(), out.clone(), shared.clone()))));
                 (keep, out, shared)
             }
         };
@@ -4109,7 +4130,34 @@ impl Lowerer {
     /// the rule asks about (`cross_product`, PR #508's 3fe6f8227, t47).
     fn negated_conjunction(&mut self, lits: &[LitAt], outer: &BTreeSet<String>) -> Result<(String, Vec<Tm>), Error> {
         let shared: Vec<String> = self.shared_vars(lits).into_iter().filter(|v| outer.contains(v)).collect();
-        let bound: BTreeSet<String> = self.body_vars(&lits.iter().filter(|l| self.binds_columns(l)).cloned().collect::<Vec<_>>());
+        let mut bound: BTreeSet<String> = self.body_vars(&lits.iter().filter(|l| self.binds_columns(l)).cloned().collect::<Vec<_>>());
+        // `x = t` with t ground binds x too, as in a rule's own body: `!(doc_sphinx(s, c), k = 1)` needs no context
+        // for k. A context of k alone would hold no location, a join of documents the split refuses once the atoms
+        // beside it are per-file (decision 0695).
+        loop {
+            let more: Vec<String> = lits
+                .iter()
+                .filter_map(|l| match self.lit(l) {
+                    L::Cmp { l: a, op: "=", r: b } => {
+                        let ground = |t: &At| {
+                            let mut vs = Vec::new();
+                            self.term_vars(t, &mut vs);
+                            vs.iter().all(|v| bound.contains(v))
+                        };
+                        let var = |t: &At| match self.tv(t) {
+                            T::Var(v) if !bound.contains(&v) => Some(v),
+                            _ => None,
+                        };
+                        var(&a).filter(|_| ground(&b)).or_else(|| var(&b).filter(|_| ground(&a)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            bound.extend(more);
+        }
         let needed: Vec<String> =
             if cross_product(self, lits, &shared, &bound) { shared.clone() } else { shared.iter().filter(|v| !bound.contains(*v)).cloned().collect() };
         let siblings = self.siblings.clone();
@@ -4466,7 +4514,7 @@ impl Lowerer {
     /// `name(s, g_…)`: the matches of `re` over the texts of `input` (a unary relation), each named group a column
     /// (and the match's ordinal, start and end with `positions`), made natively (`front::Native::MatchAll`). Its one
     /// rule orders it after its input; the evaluator makes its rows.
-    fn match_all_native(&mut self, name: &str, input: &str, re: &str, gs: &[String], positions: bool) {
+    fn match_all_native(&mut self, name: &str, input: &str, re: &str, gs: &[String], positions: bool, places: usize) {
         let mut cols: Vec<_> = std::iter::once("s".to_owned()).chain(gs.iter().map(|g| format!("g_{g}"))).map(|c| (c, "sym".to_owned())).collect();
         if positions {
             cols.extend(["ordinal", "start", "end"].map(|c| (c.to_owned(), "int".to_owned())));
@@ -4479,7 +4527,8 @@ impl Lowerer {
         }
         self.fixed_rule_with(name, &head_args, false, |me| {
             let s = me.var_tm("s");
-            me.emit_atom(input, vec![s.clone()], false, false)?;
+            // The input's other columns place each text in its file (`text_matches`): read, not kept.
+            me.emit_atom(input, std::iter::once(s.clone()).chain(std::iter::repeat_n(Tm::Wild, places)).collect(), false, false)?;
             for g in gs {
                 let g = me.var_tm(&format!("g_{g}"));
                 me.emit_cmp(g, "=", s.clone())?;
@@ -4500,7 +4549,10 @@ impl Lowerer {
         }
         let ([h], [b0, b1]) = (heads, body) else { return false };
         let (L::Atom { rel: input, args: of, neg: false }, L::Atom { rel: m, args, neg: false }) = (self.lit(b0), self.lit(b1)) else { return false };
-        let ([s], Some(T::Str(re)), Some(T::Var(scanned))) = (of.as_slice(), args.first().map(|a| self.tv(a)), args.get(1).map(|a| self.tv(a))) else { return false };
+        let ([s, places @ ..], Some(T::Str(re)), Some(T::Var(scanned))) = (of.as_slice(), args.first().map(|a| self.tv(a)), args.get(1).map(|a| self.tv(a))) else { return false };
+        if !places.iter().all(|a| matches!(self.tv(a), T::Wild)) {
+            return false;
+        }
         let T::Var(s) = self.tv(s) else { return false };
         let (input, re) = (input.as_str(), re.as_str());
         if m != "match_all" || scanned != s || h.modal.is_some() || self.prog.natives().contains_key(h.rel.as_str()) {
@@ -4515,18 +4567,18 @@ impl Lowerer {
         if h.args.len() != want.len() || !h.args.iter().zip(&want).all(|(a, b)| self.same(a, b)) {
             return false;
         }
-        // Over texts, as print writes it: a relation of one text column read, and the head declared (if it is) with
-        // the native's columns. Over a node or span (`piece(t: loc)`) the matches are spans placed in the file,
-        // which `text_matches` makes.
+        // Over texts, as print writes it: a relation of a text column read (and the nodes that place each text, left
+        // unread), and the head declared (if it is) with the native's columns. Over a node or span (`piece(t: loc)`)
+        // the matches are spans placed in the file, which `text_matches` makes.
         let types = |rel: &str| self.prog.columns_of(rel).map(|cols| cols.into_iter().map(|(_, t)| t).collect::<Vec<String>>());
-        if !types(input).is_some_and(|t| t == ["sym"]) {
+        if !types(input).is_some_and(|t| t.len() == 1 + places.len() && t[0] == "sym" && t[1..].iter().all(|t| matches!(t.as_str(), "node" | "loc"))) {
             return false;
         }
         let made: Vec<&str> = std::iter::repeat_n("sym", 1 + gs.len()).chain(std::iter::repeat_n("int", coordinates.len())).collect();
         if types(&h.rel).is_some_and(|t| t != made) {
             return false;
         }
-        self.match_all_native(&h.rel, input, re, &gs, !coordinates.is_empty());
+        self.match_all_native(&h.rel, input, re, &gs, !coordinates.is_empty(), places.len());
         true
     }
 
@@ -4616,13 +4668,42 @@ impl Lowerer {
         let mut keep = keep.into_iter();
         self.siblings.retain(|_| keep.next().unwrap_or(false));
         // The text a pattern scans keeps the derived atoms that say which nodes or spans it is (decision 0081).
+        // The context also holds a node that places each text in its file: the nearest the text's literals reach
+        // through shared variables (`strip_arg(c, v)`'s c; era_line(n, l)'s n, for a capture of l). Keyed by the
+        // text alone, the context was a table of every file's texts, cross-file wherever its text came from
+        // (decision 0677); placed, it and the matches (a function of its texts) are derived in each file. The native
+        // reads the texts, column 0, once each. With no node reached, the context is the text's alone, as it was.
+        let place = {
+            let mut reach: BTreeSet<String> = BTreeSet::from([v.clone()]);
+            loop {
+                let mut new: Vec<String> = Vec::new();
+                for l in &self.siblings {
+                    let lv = self.vars_of(l);
+                    if !lv.is_disjoint(&reach) {
+                        for x in lv {
+                            if !reach.contains(&x) && !new.contains(&x) {
+                                new.push(x);
+                            }
+                        }
+                    }
+                }
+                if new.is_empty() {
+                    break None;
+                }
+                if let Some(x) = new.iter().find(|x| self.node_typed(x)) {
+                    break Some(x.clone());
+                }
+                reach.extend(new);
+            }
+        };
+        let asked: Vec<String> = std::iter::once(v.clone()).chain(place).collect();
         self.span_context = true;
-        let ctx = self.context(std::slice::from_ref(v));
+        let ctx = self.context(&asked);
         self.span_context = false;
         self.siblings = saved;
         let ctx = ctx?;
         let name = self.fresh("mall");
-        self.match_all_native(&name, &ctx.0, re, &gs, !positions.is_empty());
+        self.match_all_native(&name, &ctx.0, re, &gs, !positions.is_empty(), asked.len() - 1);
         let mut args: Vec<Tm> = std::iter::once(v).chain(&gs).map(|g| self.var_tm(g)).collect();
         for p in positions {
             args.push(self.term_tm(p)?);
@@ -4962,6 +5043,22 @@ impl Lowerer {
             ("nearest", [n, _, set]) => {
                 let set = self.set_name(rel, set)?;
                 return Ok((format!("{AXIS}{set}"), vec![self.term_tm(n)?, Tm::Wild]));
+            }
+            // `nearest(n, a, set, c)`: a is n's nearest ancestor in the set and c the child of a that holds n strictly
+            // below it, `(n, a, c)` rows the transducer makes (one sweep of each tape, `nearest_child_all`).
+            ("nearest", [n, a, set, c]) => {
+                let set = self.set_name(rel, set)?;
+                let mut tm = terms(self, &[n, a, c])?;
+                tm.push(Tm::Wild);
+                return Ok((format!("{}{set}", crate::code_rule_dsl::logic::front::NEAREST_CHILD), tm));
+            }
+            // `nearest_in_field(n, a, set, f)`: the same, with the field the child hangs by (`field(a, f, c)`).
+            ("nearest_in_field", [n, a, set, f]) => {
+                let set = self.set_name(rel, set)?;
+                let mut tm = terms(self, &[n, a])?;
+                tm.push(Tm::Wild);
+                tm.extend(terms(self, &[f])?);
+                return Ok((format!("{}{set}", crate::code_rule_dsl::logic::front::NEAREST_CHILD), tm));
             }
             // `inside(n, a, set)`: a is an ancestor of n in the set; `has(a, n, set)`: n is a descendant of a in the
             // set. Both are `(n, a)` rows the transducer makes.
@@ -5332,13 +5429,17 @@ impl Lowerer {
     /// (`t = @rr_node_text(v)` past the inline bound, decision 0109), and such a `v` is bound by the rule, not the
     /// context (`perf101_rebinding(n, NAME) :- demand(n, NAME), within_stop(c6, n, …), field(c6, "name", c7),
     /// text(c7, t), text(NAME, t)`, a context of `c6`). Left out, it widens the context, which the rule joins with
-    /// its own literals.
+    /// its own literals. A node equal to one bound is bound (`K = c3, text(K, KT)`), and a text asked about is kept:
+    /// it is what binds it (FAST003's `KT`, the text its helpers are asked with, decision 0677).
     fn placed_texts(&self, context: Vec<LitAt>, vars: &[String]) -> Vec<LitAt> {
         let text_of = |l: &LitAt| match self.lit(l) {
-            L::Atom { rel, neg: false, args, .. } if rel == "text" => match args.first().map(|a| self.tv(a)) {
-                Some(T::Var(v)) => Some(v),
-                _ => None,
-            },
+            L::Atom { rel, neg: false, args, .. } if rel == "text" => {
+                let var = |k: usize| match args.get(k).map(|a| self.tv(a)) {
+                    Some(T::Var(v)) => Some(v),
+                    _ => None,
+                };
+                var(0).map(|v| (v, var(1)))
+            }
             _ => None,
         };
         let binders: Vec<LitAt> = context
@@ -5346,8 +5447,24 @@ impl Lowerer {
             .filter(|l| matches!(self.lit(l), L::Atom { rel, neg: false, .. } if rel != "text" && test_of(&rel).is_none()))
             .cloned()
             .collect();
-        let bound = self.body_vars(&binders);
-        let kept = context.into_iter().filter(|l| text_of(l).is_none_or(|v| bound.contains(&v) || vars.contains(&v))).collect();
+        let mut bound = self.body_vars(&binders);
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for l in &context {
+                if let L::Cmp { l, op: "=", r } = self.lit(l)
+                    && let (T::Var(a), T::Var(b)) = (self.tv(&l), self.tv(&r))
+                    && bound.contains(&a) != bound.contains(&b)
+                {
+                    bound.insert(if bound.contains(&a) { b } else { a });
+                    grew = true;
+                }
+            }
+        }
+        let kept = context
+            .into_iter()
+            .filter(|l| text_of(l).is_none_or(|(v, t)| bound.contains(&v) || vars.contains(&v) || t.is_some_and(|t| vars.contains(&t))))
+            .collect();
         // A comparison that read a node only the text bound goes with it (`@doc(FN) = @doc(BOUND)`).
         self.bound_context(kept).0
     }

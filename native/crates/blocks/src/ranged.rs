@@ -105,7 +105,7 @@ pub fn pack(cols: &[&[i64]], split: &[u32], kind: u32) -> Block {
     block
 }
 
-/// Ranged columns written a column at a time, in a block its writer holds open (a trace's layer, decision 0686):
+/// Ranged columns written a column at a time, in a block its writer holds open (a trace's layer, decision 0736):
 /// `lay_out` lays the descriptors out, `write_col` each column's ranges, one after another inside (its parallel work
 /// is its caller's items). The rows are read where they lie, in their order; nothing is made of them first.
 pub mod writer {

@@ -1,0 +1,382 @@
+# 0731. UglyCL: programs of UKL kernels, launched by the runtime
+
+Status: accepted in part (2026-11-28): the user's four choices below. The design itself is a proposal, on its review
+page ("UglyCL Operator Language", https://claude.ai/artifact/JYDM4NWWrquMv1sBz1ubXc), and is not decided here.
+
+## The user's request (2026-11-28)
+
+"Please take a look at the MLDB code that launches UglyKL. There is logic there to allow uglyKL kernels to identify
+the bounds and sizes required, to automatically add scratch buffers and things like that, and to allow uglykl kernels
+to be launched with most of the memory and launch management taken care of. I would like to bring that in to this
+tree (in Rust), and to extend it with uglycl, a domain-specific compute operator language which allows chains of
+computation involving many kernels and launches to be specified and run, including things like retries on
+insufficient memory, launching of many different types of kernels selected on with runtime data, queues, etc.
+
+The goal is that the high-level algorithms that call the code can be generated. We should be able to lower these to
+either Rust code AOT, an IR that can be interpreted, or UglyKL device code which does it on the device side via device
+enqueues. [...] In the end, I want most logic to be specified in terms of combinations of uglykl functions and all the
+mechanics of launching them handled by code generation or the runtime."
+
+Then, on the first revision of the page: "we also need to handle:
+1) CPU support (launching either a) a Rust-optimized (probably SIMD) kernel, b) uglykl compiled to SIMD rust or c)
+uglykl compiled to the debug host version via C++ coroutines), plus threads and stack shared memory and all that stuff
+2) libraries and avoiding massive compile times and inlining
+3) launching of slower kernels (eg interpreted) whilst waiting for compiled kernels to be ready
+4) exceptions and error message reporting from the kernels, as well as debug prints
+5) don't forget about multi-kernel launches (which will need to be lowered into launches of multiple kernels, each
+with its own filter on a list)
+also take a look at the abstraction design branch to see another place that we want to use it"
+
+## Decided (the user, 2026-11-28)
+
+1. **The host reads device data only through the driver.** "hosts can't read device data except via the GPU driver
+   primitives; that way we can run on non-coherent or non-accessible device memory. Coherent memory can be an
+   optimization but can't be assumed."
+2. **A kernel's launch facts live in its kernel definition's rows**, and the macro is renamed: `DEFINE_KERNEL2` becomes
+   `UKL_DEFINE_KERNEL`.
+3. **The consumers, in order:** the random forest's training, then its prediction, then the join program.
+4. **Text first.** "start with text. I want to get rid of Rust code." The forest's Rust registrations
+   (`randomforest_kernels_grid.rs`) and hand-written launch sequence (`randomforest.rs`) are to be replaced by
+   UglyCL text and the kernels' rows.
+
+## What the survey found (2026-11-28)
+
+- MLDB's grid runtime: the C++ in `forest/src/mldb/block/` (mldb@e3caed6f), and a partial Rust port,
+  `gpu/device/src/mldb/block/compute_kernel_grid.rs`. The port has registrations, length expressions, tuneables,
+  constraints and their solver, grid expressions, threadgroup scratch from tuneables, binding by name, and
+  `GridLaunchPlan`. It lacks memory regions, events, the multi-device context, and constraints over device memory.
+  Only the forest uses it.
+- The engine's kernels declare each buffer's length in their rows, and no host code reads it. Their launches bind by
+  position and give their groups by hand.
+- Orchestration has been built by hand in each of: the join program (0603, 0648), setfix on the device, the label
+  passes, the preprocessor (0653), JSON's tiers (0726), the forest, and the delta executor (0686, on
+  abstraction-design). That last has its own runner, registry, count kernels, rounds and overflow reruns.
+- On the CPU all three forms the user named exist: hand-written SIMD Rust (`rerail_ukl_rust::join_program`), UKL
+  compiled to SIMD Rust (`ukl_vec`'s `rs.rs`, checked in), and the debug host build with a stackful coroutine a thread
+  (`compute_kernel_cpu.rs`, `ukl_cpu_shim.h`).
+- 0028 and 0324 retired G's rule-matching grid, not MLDB's grid compute kernels.
+
+## Steps
+
+The page's order of work. The first is the rename (2 above). The CPU's Rust is keyed by a digest of the source's raw
+text (`rerail_ukl_rust::digest`), so the rename rewrites `JOIN_PROGRAM` and `LABEL_PASSES_16` in the same commit,
+through the tests that write them.
+
+## Built (2026-11-28)
+
+**The rename.** `DEFINE_KERNEL2` is `UKL_DEFINE_KERNEL` in every shim and source (docs keep the old name where they
+quote history). `JOIN_PROGRAM` and `LABEL_PASSES_16` are the digests of the renamed text.
+
+**Kernel compile time** (the user, 2026-11-28: "get a handle on kernel compilation speed please. They need to be
+light, by controlling inlining and using libraries as much as possible."). Measured on the M3 from an empty store,
+`rerail-engine kernels compile --threads 4`, all 32 fixed kernels:
+
+| | wall | front end (summed) | back end (summed) |
+|---|---|---|---|
+| before | 88 s | 56 s | 168 s |
+| only what a kernel reaches defined | 75 s | 25.6 s | 145 s |
+
+- A split source's units (decision 0571) each carried the whole library: 28 units of about 473 KB each for the
+  join's. Each unit and kernel now defines only the functions it reaches (`rerail_ukl::split::reached_only`); every
+  other function keeps its declaration. A unit is about 160 KB. A forward declaration is not a use; a directive's
+  names are (a source not yet preprocessed). `RERAIL_METAL_REACH=off` compiles every body, for measuring.
+- The back end compiles each pipeline from what its function reaches, so unreached bodies cost only the front end.
+  What is left is reached code: `label passes 16`, `label sweep 16`, the join's `axis_count` and `axis_write`, and
+  `join_phase` take 20–50 s each.
+- Preprocessing is not the cost: 30–40 ms a library (`ukl_pp`, the join's and the label passes' sources).
+
+**Static declarations** (the user, 2026-11-28: "MLDB has a way to turn the kernels into static declarations without
+needing to run the preprocessor at runtime"). MLDB's CPU shim made each kernel a `Name_ArgInfo` table and a static
+registration. Here, `UKL_DECLARATIONS` makes the CPU shim write each `UKL_DEFINE_KERNEL` and `UKL_REFLECT_STRUCT` as
+one marker, and `rerail_ukl::declared` reads them. The forest's build step writes its kernels' rows and structures
+as statics (`randomforest_kernels_grid::declared`). Its test holds every grid registration to its kernel's declared
+rows. The rows had 30 bounds that differed from the registrations, which are the host's allocations
+(`bucketNumbers` is `nf + 1` words, `directions` `ceil(numRows / 32)`). The rows now carry those bounds.
+
+**The forest's parameters from its rows.** The grid registrations (`randomforest_kernels_grid.rs`) no longer list
+parameters: each takes its kernel's declared rows, each buffer and threadgroup row by name and bound, and each field
+of its `ARGS` structures (138 `add_parameter` calls removed). A registration still holds its dimensions, tuneables,
+constraints and grid expression.
+
+**The contract rows (Order step 1).** A kernel's launch facts are rows of its `UKL_DEFINE_KERNEL`, in the rows'
+four-field form: `DOMAIN, T, name, "[extent]"` (a dimension and the program's extent it takes), `TUNE, T, name,
+default` (a tuneable; its default an expression over the launch's other knowns), `SOLVE, T, name, "expr"` (the
+solver learns `name == expr`), and `GRID, T, groups, "[..]"` and `GRID, T, threads, "[..]"` (the launch's groups
+and a group's threads). The buffer roles `OUTBUF`, `ROOM`, `WORD` and `SCRATCH` are read-write buffers, and `LOCAL`
+is threadgroup memory, on every backend (`ukl_macros.h`; `rows.rs` and the OpenCL and Vec runtimes read them). A
+fact is no parameter: each shim's inner parameter wrapper drops its row whole (`__UKL_UNLESS_FACT`). The engine's
+23 kernel sources preprocess to the same text as before on Metal, CUDA, the CPU, OpenCL and Vec.
+
+- The grid runtime makes a kernel's template from its rows (`GridComputeKernelTemplate::from_declared`), and a
+  launch takes the program's host scalars as knowns (`plan_with`): no grid vector. A tuneable's default yields to
+  `RERAIL_TUNE_<name>` (`RF_LOCAL_BUCKET_MEM` is `RERAIL_TUNE_localBucketMem`). The declarations' static types are
+  `rerail-ukl-rows`, a crate with no dependencies, since `rerail-device` is below `rerail-ukl`.
+- Before the registrations were deleted, a test held each of the 17 to the template from its kernel's rows:
+  dimensions, parameters, tuneables' values, constraints, grid and block, all equal.
+- `randomforest_kernels_grid.rs` is deleted. Kernels are named by their functions (`decompressRowsKernel`, not
+  `decodeRows`), and `randomforest_kernels_metal::kernel` makes each from its rows. The prediction group's threads
+  are `predictForestKernel`'s `threadsPerGroup` row. Its device tests are `testing/randomforest_device_test.rs`.
+
+**UglyCL text, the checker and the interpreted lowering (Order step 2).** `rerail-uglycl` parses a program (its
+host scalars, its buffers as `in`, `out`, `inout` or `word` of an element type, a launch bound, and a body of
+launches, `for`, `if` on host scalars and `break`). It checks the program against the kernels' declared rows:
+every buffer row of each launch is the program's, of its type, and not written where the program has it `in`; a
+`WORD` row is a word; each launch fact's names are known from the host scalars, the loop variables, the tuneables
+and the solver's rows; and a condition reads host scalars only (decision 1). `run` walks the program and hands
+each launch to a `Launcher`, and a run past the launch bound is an error.
+
+- The forest's levels are `randomforest_train.uglycl` (`train_levels`, `launches <= 7 * levels`), run by the
+  interpreter in `schedule_training`, in place of the hand-written depth loop. Its launcher binds each kernel's
+  buffer rows to the program's buffers by name, and plans each site once per tree's scalars, as the loop's plans were.
+- Binding by name needs one name a buffer, so the training kernels' rows that named a buffer with `Out`
+  (`bucketsOut`, `wAllOut`, `featurePartitionSplitsOut`, `allPartitionSplitsOut`, `partitionIndexesOut`,
+  `partitionInfoOut`, `smallSideIndexesOut`, `smallSideIndexToPartitionOut`) take the buffer's name, and the
+  `DOMAIN` and `GRID` rows say `numActiveFeatures` and `numRows`, as the buffers' bounds do.
+- The static declarations' commit (6e8e323978) put the CPU shim's `UKL_DECLARATIONS` block inside
+  `__UKL_DEFINE_KERNEL`'s definition, so every kernel built for the CPU lost its entry (`rerail-device`'s CPU runtime
+  tests: "no t_ends_after"). The block is after the macro again, and those tests pass on macOS and Linux.
+- The forest's tests (43, the two benchmarks aside), UglyCL's (5) and UKL's (19) pass on Metal (the M3, from an empty kernel store) and on CUDA
+  (a Linux host), the device's trees equal to the host trainers'.
+
+**Programs in Scheme, read by a Bitlex grammar** (the user, 2026-11-28: "please make the training program some
+language that already exists, probably something lispy but open to other suggestions / that program is just too
+weired... kernel launches without parameters? what the hell?", and "make sure that you read the program with a
+bitlex parser and a tape, not a hand-coded reader").
+
+- A program is one R7RS `define`. Its parameters are the run's buffers and host scalars, untyped. Its body uses
+  `do` (counting one variable by 1), `when`, `unless`, `if` and `begin`, and calls its kernels. A call passes each
+  argument by keyword (`#:row value`, Racket's and Guile's keyword syntax): each buffer row a parameter, and each
+  scalar the kernel's facts use. Nothing is bound implicitly. A parameter's name is the program's (`w-all`), the
+  keyword is the row's (`#:wAll`).
+- The checker holds each call to its kernel's rows. Every buffer row is passed a parameter, and a parameter is passed
+  to rows of one element type and is a buffer or a scalar, never both. Every scalar the `DOMAIN`, `GRID`,
+  threadgroup rows and `ARGS` fields use is passed, except tuneables and what the solver learns from the rest. A call
+  may pass a tuneable, which overrides its default. A keyword that names nothing of the kernel's is an error, and a
+  condition or a loop's range reads scalars only. The launch bound is derived from the loops (`(* levels 7)` for the
+  forest's levels), no longer written, and a run past it is an error.
+- The reader is `native/crates/uglycl/uglycl.bitlex`: `(`, `)`, comments as extras, and numbers, symbols and
+  `#:` keywords as kinds of their own. Its tiers are the Bitlex compiler's Rust (`uglycl/src/tier1.rs`, `tier2.rs`,
+  generated; `rerail-parser-tests`' `uglycl_rust_is_current` checks them, `RERAIL_BLESS=1` writes them). Tier 2
+  writes a format 16 tape, and `parse` reads it in place (kinds from its code table, text from its spans, a list's
+  items as its children). The generator cannot run in `rerail-uglycl`'s own tests: `cpu_stream → metal → accel-gpu
+  → forest → uglycl` is a cycle.
+- The grammar's three `assume ... at starts` facts (a start is in code, a `;` there opens a comment, a word starts
+  there) let tier 1 tell a token by its first byte. Without them the generated loop read masks the generator emits
+  only under `test-hooks`, so the crate built only in test builds. That generator gap is open.
+- The forest's levels are `randomforest_train.scm` (was `randomforest_train.uglycl`). `schedule_training` binds its
+  buffers by the program's parameter names, and the launcher hands each call's rows and scalars to `launch_site`.
+
+Where this differs from the design page (§1, §2) is on its own page, for review
+(https://claude.ai/artifact/KziAgo79XMjfH7rdYc3zZR): the rows' four-field form, the `GRID` and `SOLVE` kinds, the
+program's buffers as its parameters, Scheme with keyword arguments, and the Bitlex reader.
+
+**The rest of the language, and the generated parser's tests** (the user, 2026-11-28: "Come on, the step is not done
+if it's not tested and there are bugs. Stop being lazy / 1. build and test the rest of the language / 2. fix the
+bitlex problem and add a testsuite for the generated parser").
+
+- The generated parser (02aa5f70c7). `rerail-parser-tests`' `uglycl_tests` holds UglyCL's generated tiers to the
+  grammar's reference parser: every file of up to 5 bytes of `()a1#:; \n[`, block edges and whole programs, and tier 1
+  without its `assume` facts. It found two bugs in the generator's template. A root ended at its last token, not at
+  the file's end (decision 0628). And an empty or comment-only file was taken, where the reference refuses it. Both
+  are fixed, with the other grammars' tiers reblessed. A loop read mask the product reads is no longer gated under
+  `test-hooks` (the gap above, closed): `gate_walk` keeps it when the product's code, with its test-only
+  statements taken out, names it.
+- Declarations, first in a body: `(word w type [#:init (field v) ...])`, a `uint32_t` or a reflected structure
+  read by its `uint32_t` fields (`w.field`; the fields' offsets from its definition, `DeclaredStruct::types`);
+  `(room r type #:capacity e)`; `(queue q #:capacity e)`, whose rows are `q.slots` and `q.control`, whose control
+  words are `q.head`, `q.tail`, `q.active` and `q.overflow`, and whose `q.capacity` is a host value. A `WORD` row takes
+  a word only.
+- Statements: `(loop #:most m [#:until c] ...)`, `(break)`, `when`, `unless` and `if` on a word, `#:over (dimension e)`
+  on a kernel call, `(seed q #:from b #:count n)`, `(drain q #:most m worker)`, `(by-kind #:kinds k #:n n [#:form
+  compacted|strided] (code (kernel ...)) ...)`, the library's `scan`, `segmented-scan`, `compact`, `histogram` and
+  `radix-sort`, and `(call program #:param value ...)`, inlined with the callee's words renamed. A recursive call is
+  an error.
+- What the device decides is a gate (`rerail_uglycl::gate`): a u32 stack program, run by one thread
+  (`ukl/uglycl.h`'s `uglycl_gate`) between launches over the run's control words. Those hold the words, the queues'
+  control, each condition's and loop's flag, each gated launch's counts and each launch by kind's arms. A launch
+  under a condition of the device's, or over a word, is an indirect launch from counts its gate wrote: the planned
+  groups times its guards, and over a word its `GRID groups` row of the word's value, at most the planned groups. A
+  loop until a word is launched its most turns, and the turns after the word holds run no groups. A break under a
+  condition of the device's clears its loop's flag. The host reads the control words once, at the end (decision 1).
+- A launch by kind (§4) is strided below `BY_KIND_STRIDED` items times arms (`RERAIL_TUNE_byKindStrided`), else
+  compacted. Compacted, the runtime counts each kind, a gate sets each arm's start, the runtime scatters the items,
+  and each arm launches over its own count. An arm's kernel reads its items through its `kindSel` and `kindInfo`
+  rows (`uglycl_kind_item`). The checker refuses a library operator under a condition of the device's (its
+  launches are its own) and an `over` whose dimension's extent is not one name.
+- `rerail-gpu`'s `uglycl::DeviceRun` runs a program on a queue. Each kernel's launch comes from its rows: `GRID
+  groups` and `GRID threads`, the tuneables' defaults, the `ARGS` structure laid out from its fields' types, and
+  `RWLOCAL` sizes. `rerail_ukl::declared::declarations_of` and `Declarations::leak` give a checker the declarations of
+  a text read at run time. The forest's levels launcher takes the new `Launch`; its program is all the host's.
+- Tests. `rerail-uglycl`'s 17 run every construct on a simulated device (the gate by its reference, the kernels as
+  Rust), with the checker's errors. `rerail-gpu`'s `uglycl_tests` (7) run every construct on the device, against Rust
+  references: the gate kernel equal to `gate::run` on 200 random programs, a queue drained by a binary tree's
+  workers, both forms of a launch by kind, the five library operators, and a call. They pass on CUDA (a Linux host),
+  on Metal (the M3) and on the CPU device (`RERAIL_GPU=cpu`). The forest's tests pass on both GPUs.
+
+**§3, built** (the user, 2026-11-28: "do the next step"; and, of a launch's arguments, "why are we using ... for the
+kernel launch parameters rather than the names? It feels just a bit too magic, we could use it to fill in the scratch
+and things like that but I think for the rest having variables is good"). The program never elided arguments: every
+launch passes each row by name, and the `...` was the divergence page's shortening, now replaced by the full
+program. The only rows the runtime binds itself are a launch's `SCRATCH` rows and a launch by kind's `kindSel` and
+`kindInfo`.
+
+- A room's control words (`room.control`, passed by name: `#:outRoom out.control`) are its capacity and its need, in
+  its elements. A kernel takes elements with `uglycl_room_take` (`ukl/uglycl.h`): their first, or `UGLYCL_SHORT`
+  past the capacity, the need counting them still. A launch that writes a room without its control words is refused.
+- After a launch that writes a room the run parks (`Launcher::park`: the queue flushed and waited on, the needs read
+  through the driver). For each short room it grows (`Launcher::grow`; `uglycl_grow` keeps what the launches before
+  wrote), the gate writes the new capacity and every written room's need back to its value before the launch, and the
+  launch runs again from the counts its gate wrote (`Launch::again`), at most `RERUNS` (3) times.
+- Capacity: `Rooms` records each room's need at each run's end; a room is `max(need, 2 × average) + ROOM_MARGIN`
+  (64) elements, its declared capacity until its first run. `run_kept` sizes from it; `DeviceRun::keeping` takes the
+  last run's buffers (`KeptRooms`) where large enough. Rooms are allocated uninitialized, never zeroed.
+- Budget: `Rooms::budget` (`RERAIL_UGLYCL_BUDGET`, bytes, over a run's rooms). A grow past it ends the run, naming the
+  room, its need in elements and bytes, and the budget.
+- Restartable: a launch that writes a room may take a `RWBUFFER` or `WORD` row only for a name it lists in
+  `#:accumulates (name ...)`, which it resets itself. `#:accumulates` on a launch that writes no room, or naming what
+  it does not read and write, is refused.
+- Scratch: a `SCRATCH` row is never passed (refused). The launcher sizes it from its row and the launch's knowns, a
+  part of one arena a run; a launch's scratch lives as long as it does and the queue runs its launches in order, so
+  the arena is the largest launch's scratch: the peak, not the sum.
+- Tests: `rerail-uglycl` 22 (a short room grown and run again, the grow's kept part, the budget, the restartable
+  rules, scratch's peak); `rerail-gpu`'s `uglycl_tests` 8, among them a room of 4 that 300 and 200 items emit into,
+  grown and rerun in the first run and sized from it in the second. They pass on CUDA, Metal and the CPU device; the
+  forest's 27 pass on CUDA.
+- Not built: a park after each launch that writes a room, not at a phase's end (several such launches would rerun
+  together).
+
+**The compile bound** (the user, 2026-11-28: "did you get the uglykl compilation speed under control? make sure that
+you do"). The fixed kernels' cold compiles, each alone (`kernels compile --threads 1`, the stores off):
+
+| | Before | After |
+|---|---|---|
+| CUDA (a GB10), every fixed kernel | 35.6 s, the label sweep left out: NVRTC had not finished it at 500 s | 40.6 s with the sweep (2.8 s each), the driver's cache off |
+| Metal (an M3 Max), every fixed kernel | 115 s: the sweep 28.6 s and 28.9 s, back end 106 s | about 82 s: the sweep 11.2 s and 13.2 s |
+| Slowest unit | the sweep (Metal), unbounded (CUDA) | `join join_phase`: 18.3 s (CUDA), 14.7 s (Metal) |
+
+- The label sweep expanded `SWEEP_NODE`, which holds the interpreter's `run_task`, twice (a forward walk and a
+  reverse one), so the whole interpreter was compiled into it twice. It is one walk now, its node's index taken either
+  way. CUDA's fixed kernels include the sweep again (`nvrtc_unbounded` is deleted).
+- `kernels compile` fails when a unit it compiled (not loaded) took past the bound, naming the unit and its time
+  (§6: `COMPILE_BOUND_S`, 30 s; `RERAIL_COMPILE_BOUND_S`). nextest's setup runs it, so a unit past the bound stops the
+  tests that would wait on it.
+- `RERAIL_DIAG_MSL_NONCE` does not make the engine's Metal kernels cold (a nonce run of the sweep compiled in 0.3 s):
+  a cold Metal measurement is of a changed source.
+- `rerail-tests-admission` built again with `metal-tests` (five type errors in its tests, from the tape and vector
+  APIs' changes). Its sweep test, `a_misplanned_label_sweep_runs_again_and_finds_the_full_budgets_roots`, fails
+  before and after the sweep's change alike: every matcher's run is refused `BackendCapacity`, so no clause is
+  checked.
+
+## The user's request (2026-11-29)
+
+"1. it's too verbose now, there needs to be a balance
+2. what are the #: rows and what do they mean? Why do we need to write the types one each kernel call?
+3. we should still allow ..., that should bind things to their named slots and take care of all the rest like the
+scratch
+4. managing scratch memory by hand should be possible, not an error, but usually not needed
+5. addresss the root-writing. We probably need a way to expresss a default expression
+6. 15-20 second compiles are still far too long. Find a way to get that to a reasonable level"
+
+## Built (2026-11-29)
+
+- **`#:row value`** is a keyword argument: `#:row` is the kernel's row (its `UKL_DEFINE_KERNEL` parameter), the value
+  the program's name or expression. A call names no type. A `word`'s and a `room`'s type may be left out
+  (`(word depth)`, `(room out #:capacity 4)`): it is the type of the rows it is passed to, and rows of two types are
+  an error.
+- **`...`** in a call binds each row not passed to the program's name spelled as the row or in Scheme's spelling
+  (`#:numRows` by `num-rows`; both present is an error, neither for a needed row is the usual missing argument). It
+  binds buffers and the scalars a row's extent uses, not tuneables. A call names what it writes and leaves the rest
+  to `...`: the forest's program is one line a launch again, but for the launches that write several buffers.
+- **Bound without being written**, `...` or not: a room's control row (the row its `ROOM` row's extent reads,
+  `[outRoom[0]]`), a `SCRATCH` row (the arena's part, §3), and a launch by kind's `kindSel` and `kindInfo`. A scratch
+  row may be passed by hand: it is then the buffer passed, not the arena's.
+- **Phases and defaults** (item 5): `(phase #:accumulates ((b 7) c) body ...)` parks once, at its end: where a room
+  its launches write came up short, the rooms grow (what was written before the phase kept) and the whole phase runs
+  again. Each name it reads and writes must be declared: a buffer with its default (written by `uglycl_fill`, the
+  runtime's kernel, before the phase's first launch that binds it on each run), a word with its own (its `#:init`, or
+  the expression given, written by the gate). A launch that writes a room outside a phase is a phase of its own,
+  under the same rule (`#:accumulates` on the call). The checker refuses what a run again cannot repeat: a phase
+  without a room, a device condition, loop or break in it, a queue push, a nested phase, an undeclared
+  read-and-written name, a declared one not read and written, a buffer without its default.
+- Tests: `rerail-uglycl` 26; `rerail-gpu`'s `uglycl_tests` 9 (a phase that comes up short and runs again from its
+  defaults: a buffer from 7 bumped once, a word from 9 counted down once) on CUDA, Metal and the CPU device; the
+  forest's 27 on CUDA.
+
+**The compile bound, again** (item 6). Measured on a GB10 (CUDA 13.0) and an M3 Max, each kernel's compile cold and alone.
+On CUDA the join program's unit was 21.6 s. Its two kernels (`join_phase`, `join_chain`) each took 11 s alone; with
+one item kind's body kept, each kind cost 0.25 to 2.5 s, adding up to the whole: no one kind, but every kind's body
+compiled twice. ptxas compiles a kernel with every function it calls, again for each kernel (the cubin holds
+`$join_phase$`, `$join_chain$`, `$axis_count$` copies of the same reads), and analyses them together.
+
+- `join_chain` is `join_phase` (`PhaseP::list` `PHASE_CHAIN`): one kernel, `prog_item` called at one site; the
+  CPU device's Rust (`rerail_ukl_rust::join_program`) and its digests likewise.
+- The item kinds' bodies are `UKL_LARGE` (calls on CUDA and OpenCL; inlined on Metal and the CPU, as before).
+- A cubin is relocatable (`-rdc=true`), its functions compiled once each and in parallel (ptxas's
+  `--split-compile=0`, dropped where a toolkit refuses it), linked by the driver as it loads (`cuLink*`, a shipped
+  cubin too). PTX stays whole.
+
+| CUDA | Before | After |
+|---|---|---|
+| `join join_phase` | 21.6 s | 2.9 s (9.7 s folded and called, 3.8 s relocatable, 2.9 s in parallel) |
+| `label sweep` | 2.8 s | 1.1 s |
+| every fixed kernel, one at a time | 40.6 s | 15.5 s (slowest unit 2.9 s) |
+
+On Metal the fold alone took `join join_phase` from 14.7 s to 7.8 s. `MTLCompileOptions.optimizationLevel = .size`
+did not help (8.7 s). The Metal units past that are the interpreter's and the sweep's (9 to 13 s), whose `UKL_LARGE`
+bodies Metal inlines (§22 of decision 0576, for run time). Compiled as the G13 compiles them (calls, decision 0672),
+on the M3 they take 2.1 to 2.4 s. That form on every Metal GPU is not built: it trades the run time 0576 §22 chose.
+The join program stays call-free on Metal (decision 0641).
+
+- Tests: the join program's 16 (`metal_join::tests`) pass on CUDA and Metal, and 15 on the CPU device. The 16th,
+  `the_devices_index_of_a_relation_is_the_hosts`, fails its case's own setup (an index's place against its relation's
+  buffer, which nothing here changes). `rerail-gpu`'s library, 47, passes on CUDA. The transducer's
+  `all_backends_execute_every_verified_instruction_and_mode` fails on CUDA (the device JIT answers
+  `BackendCapacity`), with the cubin relocatable or not.
+
+**Metal's calls** (the user, 2026-11-29: "switch to calls / and as much as possible, let the Metal compiler decide
+inlining itself"). On Metal `UKL_LARGE` is a call on every GPU (`UKL_ONCE`), as it was on the G13 alone; `UKL_INLINE`
+and `UKL_SHARED` are `static`, no hint, the compiler's to inline or call (`unused`: a header's functions a kernel does
+not call are not warned of). `UKL_COLD` and `UKL_ONCE` stay calls by force (inlined, 16z's block decode once took 387 s
+in Metal's back end). The join program stays call-free (decision 0641): its text defines the four as `static inline`
+before its includes, and its code is as before.
+
+| M3 Max, cold, one at a time | Before | After |
+|---|---|---|
+| interpreter, resident interpreter | 8.9 to 9.7 s | 1.6 to 1.9 s |
+| label sweep | 11.2 s, 13.2 s | 1.9 s, 1.7 s |
+| label passes | 1.8 to 2.4 s | 2.2 to 2.4 s |
+| every fixed kernel | about 82 s | 17.8 s |
+
+- Tests on the M3: `rerail-gpu`'s 47, the join program's 16, `rerail-metal`'s 11 pass. The transducer's tests: 51 pass
+  and the same 4 fail with the change and without it (`all_backends_execute_every_verified_instruction_and_mode`,
+  `cpu_jit_and_metal_anchor_scan_match_anchored_interpreter`, `production_corpus_executes_all_files_in_one_packed_grid`,
+  `sqlite_virtual_table_drives_batched_matching_and_relational_composition`).
+- The kernels' run time with the calls is not measured.
+
+**The join program makes calls on Metal too** (the user, 2026-11-29: "why does the metal join phase need to stay
+call-free?", then "do that / also, could it be the 255 return code limit we've seen elsewhere? / and why do we need to
+do an indirect dispatch? We need to support a fallback to direct dispatch anyway for openCL devices").
+
+0641's hang did not come back. On the M3 the join program with calls, dispatched indirectly, ran 0641's test
+(`a_strata_seeds_on_the_device_are_the_cpus_rows_and_counts`) at Metal's default call depth and at 16, its library
+whole (`RERAIL_METAL_UNITS=off`) and split (decision 0571, which sets the depth itself). It also passed the join
+program's 16 tests on the M3 and the M1 Max. Its cause was not found. A split library's calls past Metal's default
+depth of 1 page-fault (0571), and in 0641's form its library may not have been split; but whole at depth 1 it runs now.
+Not the G13's exit numbers (0672): those are the M1's back end, and the M3 hung with every thread returning at its
+first statement, while a direct dispatch of the same binary ran.
+
+The indirect dispatch stays. A phase's groups are its grid's, which the device writes (`join_grid`); the backends
+without an indirect launch (CUDA, OpenCL) start the bound (`PHASE_GROUPS`, 4,096) and the groups past the grid return.
+On the M3, the program's GPU time (`measure_one_program_against_a_launch_a_level`, 3 runs):
+
+| | Call-free, indirect | Calls, indirect | Calls, direct at the bound |
+|---|---|---|---|
+| seeds ×10 | 92.1 ms | 71.2 ms | 73.5 ms |
+| closure | 54.2 ms | 38.0 ms | 604.1 ms |
+| leveled reach | 27.8 ms | 26.1 ms | 274.7 ms |
+| leveled dist (min) | 21.2 ms | 20.2 ms | 147.7 ms |
+
+- `program_source` is the one text on every device; `join_phase` compiles in 4.6 s cold on the M3 (7.8 s inlined).
+- The six `setfix::device` tests red on the M3 (the three `parity_*`, `a_views_index_is_in_its_block_for_every_thread`,
+  `text_functions_on_the_device_are_the_cpus`, `text_tests_on_the_device_are_the_cpus`) fail with the calls and
+  without them.

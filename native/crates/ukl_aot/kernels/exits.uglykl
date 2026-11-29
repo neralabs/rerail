@@ -1,5 +1,5 @@
 // A test kernel of rerail-ukl-aot (decision 0567 step 3): each thread's value through the exits and stores whose Rust
-// was once wrong where lanes part, each shape once, as the delta operations' programs (decision 0686) met them on the
+// was once wrong where lanes part, each shape once, as the delta operations' programs (decision 0736) met them on the
 // CPU device.
 //
 // - `find`: lanes that return in a loop's rounds, each at its own, and a return after the loop of the rest only
@@ -88,7 +88,7 @@ UKL_INLINE int32_t take(UKL_GLOBAL uint32_t* t, uint32_t m, uint32_t x)
     return -1;
 }
 
-DEFINE_KERNEL2(exits, exits_lanes,
+UKL_DEFINE_KERNEL(exits, exits_lanes,
                RWBUFFER, uint32_t,  in,    "[args.n]",
                RWBUFFER, uint32_t,  tab,   "[args.m]",
                RWBUFFER, uint32_t,  pairs, "[2 * args.m * args.n]",

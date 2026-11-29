@@ -49,7 +49,7 @@ structure! {
     }
 }
 
-/// An atoms structure laid out in an open block another made (a directory's block, decision 0686 B5), its root set
+/// An atoms structure laid out in an open block another made (a directory's block, decision 0736 B5), its root set
 /// as the block's: the block must reserve `atoms_bytes(cap, bytes_cap)` past what it holds. Its one writer is then the
 /// operation that holds the block to write (`append_in`), and its readers read it where it lies (`find_in`, `name_in`).
 pub fn lay_out_in(block: &Block, first: u32, cap: u32, bytes_cap: u64) {

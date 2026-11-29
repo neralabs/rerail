@@ -1,4 +1,4 @@
-//! `semi_change` and `change_rows` (decision 0686; `blocks::change::semi` as an operation over blocks): a trace's
+//! `semi_change` and `change_rows` (decision 0736; `blocks::change::semi` as an operation over blocks): a trace's
 //! change, each of its rows with its sign, into a δ runs block, read where its layers lie.
 //!
 //! - `semi_change`: the change of `A ⋉ B` on `A.a_col = B.b_col` (`A ▷ B`, its rows whose key `B` does not hold,

@@ -1040,7 +1040,7 @@ impl ClComputeFunctionLibrary {
         // An `RWLOCAL` row is a `__local` argument here, sized at the launch, not an offset.
         let local: Vec<bool> = {
             let fields = crate::rows::split_top(&text);
-            fields.chunks(4).filter(|r| matches!(r[0], "ROBUFFER" | "CONSTBUFFER" | "RWBUFFER" | "WOBUFFER" | "ARGS" | "LITERAL" | "TUNEABLE" | "RWLOCAL")).map(|r| r[0] == "RWLOCAL").collect()
+            fields.chunks(4).filter(|r| matches!(r[0], "ROBUFFER" | "CONSTBUFFER" | "RWBUFFER" | "WOBUFFER" | "OUTBUF" | "ROOM" | "WORD" | "SCRATCH" | "ARGS" | "LITERAL" | "TUNEABLE" | "RWLOCAL" | "LOCAL")).map(|r| matches!(r[0], "RWLOCAL" | "LOCAL")).collect()
         };
         Ok(ClComputeFunction {
             kernel: Arc::new(Mutex::new(kernel)),
@@ -1679,19 +1679,19 @@ typedef struct Args {
 } Args;
 UKL_REFLECT_STRUCT(Args, value)
 
-DEFINE_KERNEL2(t, t_write,
-               ARGS,     Args,     args, ,
-               RWBUFFER, uint32_t, out,  "[1]",
-               GID0,     uint32_t, i,    )
+UKL_DEFINE_KERNEL(t, t_write,
+                  ARGS,     Args,     args, ,
+                  RWBUFFER, uint32_t, out,  "[1]",
+                  GID0,     uint32_t, i,    )
 {
     if (i == 0u)
         out[0] = out[0] * 10u + args.value;
 }
 
-DEFINE_KERNEL2(t, t_count,
-               ARGS,     Args,     args, ,
-               RWBUFFER, uint32_t, out,  "[1]",
-               GID0,     uint32_t, i,    )
+UKL_DEFINE_KERNEL(t, t_count,
+                  ARGS,     Args,     args, ,
+                  RWBUFFER, uint32_t, out,  "[1]",
+                  GID0,     uint32_t, i,    )
 {
     if (i < args.value)
         ukl_atomic_add(&out[0], 1u);

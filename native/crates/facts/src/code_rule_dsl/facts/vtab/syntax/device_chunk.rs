@@ -25,8 +25,11 @@ pub const VIEW_LINE: u32 = 9;
 pub const VIEW_TAPE: u32 = 10;
 pub const VIEW_DEPTH: u32 = 11;
 pub const VIEW_ORDER: u32 = 12;
+/// The `op` view (`View::Op`): each numbered node's anonymous children, its id and their name atoms, read in place
+/// only (decision 0353 row 7).
+pub const VIEW_OP: u32 = 13;
 /// `doc` (`tape_rows::DocRow`): a file's row of its key and its path's and module's atoms, read in its entry.
-pub const VIEW_DOC: u32 = 13;
+pub const VIEW_DOC: u32 = 14;
 
 /// The views' reads' views (`rerail_clif::view_reads::VIEWS`): a directory's document has its first row in each.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -48,7 +51,8 @@ pub fn read_kind(view: u32) -> u32 {
         VIEW_TAPE => 10,
         VIEW_DEPTH => 11,
         VIEW_ORDER => 12,
-        VIEW_DOC => 13,
+        VIEW_OP => 13,
+        VIEW_DOC => 14,
         _ => panic!("view {view} has no read"),
     }
 }
@@ -68,6 +72,7 @@ pub fn device_view(view: View) -> Option<u32> {
         View::Tape => VIEW_TAPE,
         View::Depth => VIEW_DEPTH,
         View::Order => VIEW_ORDER,
+        View::Op => VIEW_OP,
         _ => return None,
     })
 }
@@ -93,8 +98,10 @@ pub struct ViewsInPlace {
     /// placed in its host by its placement or its spans placed, its places' lines in the batch's block) and the device
     /// reads them, so the `Loc` views are read in place too.
     pub locs: bool,
-    /// Whether the device reads every document's source in place (each in a slab), so a node's text is read there
-    /// (`@rr_node_text_any`, `Source::node_texts_in_place`). The host reads every one.
+    /// Whether the device reads every document's own source in place (each in a slab: decision 0353 step 7, row 13),
+    /// so a node's text is read there (`view_text_span`, decision 0287 §2; `@rr_node_text_any`,
+    /// `Source::node_texts_in_place`). Where one is not, a stage that reads a node's text is the host's; the directory
+    /// is still the device's for every other read. The host reads every one.
     pub sources: bool,
     /// The cache a 16z document's reads decode its blocks into (decision 0353 step 4b, `view::cache`), in the batch's
     /// block, which every reader of the batch's views shares, on the host and on the device: none where no tape is
@@ -169,16 +176,12 @@ impl ViewsInPlace {
         read.failed = read.cache_failed();
         Some(read)
     }
-    /// Its `node` view as a stage reads it in place, `keep` keeping its directory's rows, and the view's rows in all
-    /// (`ViewDir::ends`), read in `block` (the batch's, which the directory lies in): `None` where the device reads
-    /// none of it (`dir`).
+    /// Its `node` view as a stage reads it in place (`read_of`), `keep` keeping its directory's rows, and the view's
+    /// rows in all (`ViewDir::ends`), read in `block` (the batch's, which the directory lies in).
     pub fn node_view(&self, block: &rerail_blocks::Block, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<(crate::code_rule_dsl::facts::vtab::ViewInPlace, usize)> {
-        let dir = self.dir?;
         // SAFETY: the directory lies in `block` at `at` (`build_views`, `views_over`), its counts written.
         let nodes = unsafe { (*block.ptr::<rerail_clif::view_reads::ViewDir>(self.at)).ends[0] } as usize;
-        let mut v = crate::code_rule_dsl::facts::vtab::ViewInPlace { dir, kind: read_kind(VIEW_NODE), buffers: self.buffers.clone(), caches: self.caches.clone(), failed: 0, format: self.format, keep, grows: None };
-        v.failed = v.cache_failed();
-        Some((v, nodes))
+        Some((self.read_of(VIEW_NODE, keep)?, nodes))
     }
 }
 
@@ -248,6 +251,10 @@ fn build_views(batch: &Batch) -> Option<ViewsInPlace> {
             }
         }
     }
+    // The codes' directory (decision 0697), which every row's `node` and `field` reads read.
+    if let Some(codes) = device.and_then(|_| docs.codes_device()) {
+        slabs.push(codes.clone());
+    }
     let cache = docs.zcache_made().cloned();
     if let Some(c) = &cache {
         on_device &= c.buffer.as_ref().and_then(|b| b.device_address()).is_some();
@@ -298,6 +305,11 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
             crate::code_rule_dsl::prof::count("views.refused.block", 1);
             return None;
         }
+        // One growth's ids (plan "Chunk node numbers"): the values' are numbered in the chunk's.
+        if !Arc::ptr_eq(s.docs.ids(), batch.docs.ids()) {
+            crate::code_rule_dsl::prof::count("views.refused.ids", 1);
+            return None;
+        }
         own.push(views_in_place(s)?);
     }
     // SAFETY: each source's directory, in the chunk's block, its rows' reads layers written (`views_in_place`), its
@@ -306,19 +318,29 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
         let d = s.docs.dir();
         (n + (*d).ndocs as usize, h + (*d).nhomes as usize)
     });
-    let (rows, homes, dir): (*mut ViewRow, *mut ViewHome, *mut ViewDir) = (b.alloc_t(n.max(1)), b.alloc_t(nhomes.max(1)), b.alloc_t(1));
+    // Its rows: the numbers in the growth from its batches' first document's to their last (plan "Chunk node
+    // numbers"), a document's row its number less the first, as in each batch's own directory.
+    let numbers = || sources.iter().flat_map(|s| (0..s.docs.len()).map(|i| s.docs.number(i)));
+    let (first, span) = super::made::numbers_spanned(numbers());
+    let (rows, homes, order, dir): (*mut ViewRow, *mut ViewHome, *mut u32, *mut ViewDir) = (b.alloc_t((span as usize).max(1)), b.alloc_t(nhomes.max(1)), b.alloc_t(n.max(1)), b.alloc_t(1));
+    // SAFETY: `span` rows, just allocated in the chunk's block: the numbers none of its batches' documents has.
+    unsafe { super::made::write_absent(rows, first, span, numbers()) };
     let (mut k, mut h, mut past) = (0usize, 0u32, [0u32; ROWS]);
     for s in &sources {
         let d = s.docs.dir().cast_mut();
-        // SAFETY: as above; the rows and homes just allocated in the chunk's block, `n` and `nhomes` of them.
+        // SAFETY: as above; the rows, homes and order just allocated in the chunk's block, `span`, `nhomes` and `n`
+        // of them.
         unsafe {
             let (srows, shomes, sn, sh) = (ViewDir::block_rows(d), ViewDir::homes_mut(d), (*d).ndocs as usize, (*d).nhomes);
             for i in 0..sn {
                 // copy: derived (the layered directory's row: the batch's row, its first rows and homes renumbered)
-                let mut row: ViewRow = srows.add(i).read();
+                let mut row: ViewRow = srows.add(ViewDir::row_at(d, i as u32) as usize).read();
                 row.rows = std::array::from_fn(|v| past[v] + row.rows[v]);
                 row.homes = row.homes.map(|x| x + h);
-                rows.add(k).write(row);
+                row.at = k as u32;
+                let r = s.docs.number(i) - first;
+                rows.add(r as usize).write(row);
+                order.add(k).write(r);
                 k += 1;
             }
             for j in 0..sh as usize {
@@ -334,18 +356,22 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
     // with a key below the chunk's was never found by its parents' walk, `tp_ident` and `tp_list` 9 rows short).
     let by_key: *mut u32 = b.alloc_t(n.max(1));
     {
-        let mut order: Vec<u32> = (0..n as u32).collect();
-        // SAFETY: the rows, all `n` written above.
-        order.sort_by_key(|&i| unsafe { (*rows.add(i as usize)).key });
+        // SAFETY: the order, all `n` written above.
+        let mut keyed: Vec<u32> = (0..n).map(|m| unsafe { order.add(m).read() }).collect();
+        // SAFETY: the rows, all `n` of the order written above.
+        keyed.sort_by_key(|&r| unsafe { (*rows.add(r as usize)).key });
         // SAFETY: `n` entries, just allocated in the chunk's block.
-        unsafe { std::ptr::copy_nonoverlapping(order.as_ptr(), by_key, n) };
+        unsafe { std::ptr::copy_nonoverlapping(keyed.as_ptr(), by_key, n) };
     }
     let at = b.offset_of(dir);
     // The chunk's batch's cache is the directory's; each value's rows name their own in their views (`TapeView::side`).
     // SAFETY: the chunk's batch's directory, as above.
     let cache = unsafe { (*batch.docs.dir()).cache };
+    // So is its codes' home (the binary's directory, decision 0697): the chunk's batch's homes are the first.
+    // SAFETY: as above.
+    let codes = unsafe { (*batch.docs.dir()).codes };
     // SAFETY: the directory, just allocated in the chunk's block, made whole.
-    unsafe { dir.write(ViewDir { at: at as u64, ndocs: n as u32, nhomes: nhomes as u32, rows: b.offset_of(rows) as u64, homes: b.offset_of(homes) as u64, cache, by_key: b.offset_of(by_key) as u64, ends: past, counted: 1, pad: 0 }) };
+    unsafe { dir.write(ViewDir { at: at as u64, ndocs: n as u32, nhomes: nhomes as u32, rows: b.offset_of(rows) as u64, homes: b.offset_of(homes) as u64, cache, by_key: b.offset_of(by_key) as u64, ends: past, counted: 1, codes, pages: batch.docs.ids().table_at() as u64, order: b.offset_of(order) as u64, first, span }) };
     // The device's where it reads every batch's: the block's buffer made after the last allocation, so it covers
     // them, and each batch's slabs (a batch's first buffer is its block's, covered by this one).
     let device = crate::code_rule_dsl::tape::placed::device();

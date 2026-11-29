@@ -3,7 +3,7 @@ name = "rerail-delta-device"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "The delta executor's device (decision 0686, E3): its UKL versions' kernels run on the process's device, any backend, through each launch's device descriptor table."
+description = "The delta executor's device (decision 0736, E3): its UKL versions' kernels run on the process's device, any backend, through each launch's device descriptor table."
 
 [features]
 default = []

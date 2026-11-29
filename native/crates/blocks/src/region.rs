@@ -17,7 +17,7 @@
 //! read is live (CPU or GPU), a read while a write is, a GPU write of a frozen region, a freeze while it is read or
 //! written, a range past its end. A region's version counts its writes (a CPU write ended, a GPU write completed).
 //!
-//! An operation's slots (decision 0686 B1) are whole blocks, pinned through the block's own region (`whole`) by
+//! An operation's slots (decision 0736 B1) are whole blocks, pinned through the block's own region (`whole`) by
 //! `pin_block`, under the same checks. A conflict there is refused, not failed: the caller is starting an operation,
 //! which then does not start, and its `Err` names the operation and what holds the block.
 
@@ -583,7 +583,7 @@ pub fn bind_address(fence: &Arc<Fence>, addr: usize, write: bool, op: &'static s
     true
 }
 
-/// One slot of an operation (decision 0686 B1): `block`, whole, pinned for the CPU by `op`, to read or to write,
+/// One slot of an operation (decision 0736 B1): `block`, whole, pinned for the CPU by `op`, to read or to write,
 /// through the block's own region (`whole`) and its ledger. Refused, with nothing left held, when it cannot start: a
 /// write of a frozen block, a write while anything else uses the block, a read while something writes it. The `Err`
 /// names the block's region, `op`, and what holds it. The pin ends when it goes; a write's end moves the version.
@@ -1429,7 +1429,7 @@ mod tests {
         assert_eq!(m.share().read().version(), 2);
     }
 
-    /// An operation's slots (decision 0686 B1): a block pinned by one operation refuses another's conflicting pin,
+    /// An operation's slots (decision 0736 B1): a block pinned by one operation refuses another's conflicting pin,
     /// naming both; reads share; a frozen block refuses a write; a refused pin leaves nothing held.
     #[test]
     fn a_slot_pin_refuses_what_conflicts_and_names_the_operations() {

@@ -1,4 +1,4 @@
-//! B1's checks (*0686: Operations* §13): a second writer, a writer beside a reader and a write to a frozen block each
+//! B1's checks (*0736: Operations* §13): a second writer, a writer beside a reader and a write to a frozen block each
 //! fail when the operation starts, naming it, with nothing left pinned; a reference to a block not frozen fails;
 //! reading a block read-pins what it refers to; an operation of each shape the twins need first (map, emit, sort,
 //! merge, queue) gives the same facts at two tilings and in shuffled order; a version is registered only once checked

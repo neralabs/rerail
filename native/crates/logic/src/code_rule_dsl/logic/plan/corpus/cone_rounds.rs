@@ -172,12 +172,14 @@ impl RoundProgram {
         let mut pass = Rounds { per_file, fields: None, gates: Vec::new(), heads: BTreeSet::new(), refused: false, inputs: Vec::new(), requests: Vec::new(), produced: Vec::new(), fs: Vec::new() };
         let mut p = Pipeline::new("round program", load.clone());
         p.rules(&mut pass);
-        let (rv, _) = p.finish().ok()?;
+        let trace = |why: &str| if std::env::var_os("RERAIL_MODE_TRACE").is_some() { eprintln!("RERAIL_MODE_TRACE *: no round program: {why}") };
+        let (rv, _) = p.finish().inspect_err(|e| trace(&format!("the pass failed: {e}"))).ok()?;
         if pass.refused {
+            trace("refused: an answer's relation is derived by rules too");
             return None;
         }
         let placed = Placed::whole(rv);
-        let sccs = placed.components().ok()?;
+        let sccs = placed.components().inspect_err(|e| trace(&format!("no components: {e}"))).ok()?;
         let mut domains = domains.clone();
         for (answer, input) in &pass.fs {
             if let Some(d) = domains.get(answer).cloned() {
@@ -433,10 +435,8 @@ impl Answers {
         ledger.taken_back.extend(taken);
         // A load this run asked and was not given (past the budget, say) is asked again: a place may be free now.
         let given: HashSet<(i64, i64)> = self.rows.get(super::world::LOADED).into_iter().flat_map(FlatRows::iter).filter(|r| r.len() == 3 && !gone.contains(&(r[1], r[2]))).map(|r| (r[1], r[2])).collect();
-        if !docs.is_empty() {
-            if let Some(loads) = self.asked.get_mut(super::world::LOAD) {
-                loads.retain(|k| !(k.len() == 3 && !given.contains(&(k[1], k[2]))));
-            }
+        if !docs.is_empty() && let Some(loads) = self.asked.get_mut(super::world::LOAD) {
+            loads.retain(|k| !(k.len() == 3 && !given.contains(&(k[1], k[2]))));
         }
         withdrawn.extend(docs.iter().copied());
         let mut touched = BTreeSet::new();

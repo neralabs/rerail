@@ -32,15 +32,15 @@ pub mod kind {
     pub const ATOMS: u32 = 7;
     /// A space's kept facts (decision 0401 F1).
     pub const KEPT: u32 = 8;
-    /// A launch's descriptor table (decision 0686, Operations §2 E2): block id → where it lies on the device.
+    /// A launch's descriptor table (decision 0736, Operations §2 E2): block id → where it lies on the device.
     pub const DESC: u32 = 9;
     /// An operation's control words: work, flags, measured work, needed sizes, refusals (Operations §7).
     pub const CONTROL: u32 = 10;
     /// An operator cache's header (P§11.3): the state it describes and its open mark, mutated in place.
     pub const CACHE: u32 = 11;
-    /// A document's tape, as the rr parser wrote it (decision 0686, B4): a blob, read where it lies.
+    /// A document's tape, as the rr parser wrote it (decision 0736, B4): a blob, read where it lies.
     pub const TAPE: u32 = 12;
-    /// A device launch's count of its state reads, in the executor's validation mode (0686): a word its kernels add
+    /// A device launch's count of its state reads, in the executor's validation mode (0736): a word its kernels add
     /// to, found by the table's last row (`gens::WORK_ROW`).
     pub const WORK: u32 = 13;
 }
@@ -134,8 +134,6 @@ pub struct Block {
     /// Its reservation past its length is released at its freeze: a block that kept a free list until then, or an
     /// operation's out block (`trimmed`), which takes exact claims from its top and keeps no list.
     trims: bool,
-    /// A chunk freed under this many bytes keeps its pages (`keeping_pages_below`): 0, every free gives them back.
-    resident_below: usize,
     /// The device buffer this block is read through, kept: a buffer's first use maps it into the GPU's address
     /// space at about 20 ms a GiB (0266 §12), so it is made once and remade only when the block outgrows it.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -240,7 +238,6 @@ impl Block {
             dirty,
             listed: false,
             trims: false,
-            resident_below: 0,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             gpu: std::sync::Mutex::new(None),
             desc: std::sync::OnceLock::new(),
@@ -262,14 +259,6 @@ impl Block {
     /// given back but the tail, and its ledger tracks nothing of its chunks (no host bookkeeping as it is written).
     pub fn trimmed(mut self) -> Block {
         self.trims = true;
-        self
-    }
-
-    /// It, a chunk freed under `bytes` keeping its pages for the next chunk of its size: a block whose chunks are
-    /// made and freed often (a thread's large regions, `maps::FreeRoom::large`), where giving each one's pages to the OS and
-    /// marking them in use again cost two calls a chunk. Larger chunks' pages still go back as they are freed.
-    pub fn keeping_pages_below(mut self, bytes: usize) -> Block {
-        self.resident_below = bytes;
         self
     }
 
@@ -344,7 +333,7 @@ impl Block {
     /// and are marked in use again when the list hands a chunk in them out. Returns the bytes given to the OS.
     pub fn free_chunk(&self, at: usize, bytes: usize) -> usize {
         let size = crate::free::class_of(bytes).1;
-        self.release_chunk(at, size, crate::ledger::Freeing { pages: size >= self.resident_below })
+        self.release_chunk(at, size, crate::ledger::Freeing { pages: true })
     }
 
     /// A live chunk of `len` bytes at `at` freed through the ledger (decision 0487): at once, or when the GPU work
@@ -361,7 +350,7 @@ impl Block {
         if !self.listed || !self.writable {
             return;
         }
-        self.ledger.push_never_live(at, bytes, bytes >= self.resident_below);
+        self.ledger.push_never_live(at, bytes);
     }
 
     /// A chunk of at least `bytes` at `align` that keeps little more (`try_alloc_chunk_any`'s, not zeroed): in a block
@@ -415,7 +404,7 @@ impl Block {
 
     /// Gives back a chunk `try_alloc_chunk_fit` gave (`kept` bytes at `at`): its pieces, each a class's chunk.
     pub fn free_chunk_fit(&self, at: usize, kept: usize) {
-        self.release_chunk(at, kept, crate::ledger::Freeing { pages: kept >= self.resident_below });
+        self.release_chunk(at, kept, crate::ledger::Freeing { pages: true });
     }
 
     /// `bytes` at `at` (a multiple of the least class), never live, to the free list as chunks of classes, each the
@@ -490,7 +479,7 @@ impl Block {
     }
 
     /// `device_buffer`, its wrap reaching `reach` bytes from the block's start at least (within its reservation): a
-    /// launch whose kernels claim room past the used bytes, up to the capacity it gives them (decision 0686 D6).
+    /// launch whose kernels claim room past the used bytes, up to the capacity it gives them (decision 0736 D6).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub fn device_buffer_reaching(&self, device: &rerail_device::device::Device, reach: usize) -> Result<rerail_device::device::Buffer, String> {
         // Its descriptor's stable id, made with its first descriptor.
@@ -534,6 +523,15 @@ impl Block {
     /// table of which argument is which id.
     pub fn desc_id(&self) -> u32 {
         *self.desc.get_or_init(|| rerail_context::machine::<DescIds>().0.fetch_add(1, Relaxed) + 1)
+    }
+
+    /// The bytes from its start that `device_buffer`'s last buffer covers: a kernel running with it reads no further.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub fn device_extent(&self) -> usize {
+        if self.backing.as_ref().and_then(|b| b.buffer()).is_some() {
+            return self.reserved;
+        }
+        self.gpu.lock().unwrap().as_ref().map_or(0, |k| k.1)
     }
 
     fn init(&self, kind: u32) {
@@ -716,7 +714,7 @@ impl Block {
     }
 
     /// Its front moved to `end` at least: room a device's kernels claimed past it, in the bytes the launch bound them
-    /// (decision 0686 D6, `<ukl/delta/op.h>`'s `claim`), handed out as `try_claim` hands it out.
+    /// (decision 0736 D6, `<ukl/delta/op.h>`'s `claim`), handed out as `try_claim` hands it out.
     pub fn claimed_to(&self, end: usize) {
         assert!(end <= self.reserved && self.writable, "a device's claims within a writable block's reservation");
         let from = self.ext.top.fetch_max(end, AcqRel);

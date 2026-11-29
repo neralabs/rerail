@@ -1,4 +1,4 @@
-// The delta executor's operations (decision 0686, Operations §3): each one's interface, declared once
+// The delta executor's operations (decision 0736, Operations §3): each one's interface, declared once
 // (`<ukl/operation.h>`). The registry's table of interfaces is read from here (`build.rs`), and every version of an
 // operation, its twin first, is registered against its interface.
 #pragma once

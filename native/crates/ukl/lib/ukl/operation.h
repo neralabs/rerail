@@ -1,4 +1,4 @@
-// ukl/operation.h: an operation's interface (decision 0686, Operations §3), declared once, in UKL.
+// ukl/operation.h: an operation's interface (decision 0736, Operations §3), declared once, in UKL.
 //
 // `DECLARE_KERNEL2(Library, Name, rows...)` is a kernel definition's head without a body: its rows are the
 // operation's interface. Each slot is a buffer row: its access is the slot's mode (`ROBUFFER` read, `WOBUFFER`

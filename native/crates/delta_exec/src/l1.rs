@@ -1,4 +1,4 @@
-//! L1, the boot operation (decision 0686, B6; B§4, B§5, B§9; the rebuild plan's target): a delta operator of one
+//! L1, the boot operation (decision 0736, B6; B§4, B§5, B§9; the rebuild plan's target): a delta operator of one
 //! tape, no program, one production (K-form's eight relations) and facts in that are program globals (the symbols).
 //!
 //! Its ports, B§4's exactly:

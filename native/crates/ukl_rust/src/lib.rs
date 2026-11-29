@@ -11,13 +11,21 @@ pub mod label_leaves_w8;
 /// The delta operations' programs as the CPU device runs them (rerail-delta-device's `program_text` for groups of 32).
 #[cfg(target_arch = "aarch64")]
 pub mod delta;
-pub mod join_run;
+pub mod join_program;
 pub mod lanes;
+pub mod stage_prof;
 mod sources;
 #[cfg(test)]
 mod sort_merge_spike;
 
 pub use sources::*;
+
+/// The digests of `join_stages.uglykl` as the join program (`JOIN_PROGRAM`, decisions 0603, 0648) for views of format
+/// 0 (several), 16 and 16z, on a device other than Metal (`metal_join::program_pipes`): `join_grid` and `join_phase`
+/// (which runs a chain of phases too), written by hand (`join_program`), which read the views' format as the compiled reads do, so one Rust
+/// for each. Not `sources.rs`, which rerail-ukl-vec's tests write: device-metal's test (`join_rust`) holds these to
+/// the source.
+pub const JOIN_PROGRAM: [u64; 3] = [0x19fe220e34f609ac, 0xa32fae6d5b704826, 0x2ea0f51d8b20a655];
 
 /// A group's launch, as a kernel's Rust reads it: its group's position, its threads' (each dimension's), and the
 /// groups'.
@@ -61,9 +69,9 @@ pub fn digest(text: &str, defines: &[(&str, &str)]) -> u64 {
     h
 }
 
-/// The join program's kernels (decision 0648): on the CPU they run only as their SIMD Rust (`join_run`), never their
+/// The join program's kernels (decision 0648): on the CPU they run only as their SIMD Rust (`join_program`), never their
 /// UKL's build, until the user says otherwise. Every other kernel runs its Rust where it has it, else its UKL.
-pub const JOIN_KERNELS: [&str; 3] = ["join_grid", "join_phase", "join_chain"];
+pub const JOIN_KERNELS: [&str; 2] = ["join_grid", "join_phase"];
 
 /// Whether `text`, specialized by `defines`, is the join program (`JOIN_PROGRAM` defined, its kernels compiled).
 pub fn is_join_program(text: &str, defines: &[(&str, &str)]) -> bool {
@@ -79,7 +87,7 @@ pub fn is_cpu_delta_program(text: &str) -> bool {
 /// The kernels of the program `text` (specialized by `defines`) that run as Rust on this processor: each its name
 /// and Rust. None where no kernel here was written from that text and those defines.
 ///
-/// The join program whose text or defines are not the ones `join_run` was written from is an error: its UKL's build
+/// The join program whose text or defines are not the ones `join_program` was written from is an error: its UKL's build
 /// never runs in the Rust's place (it is orders of magnitude slower, and nothing would say so). So is a delta program
 /// for the CPU's groups (`is_cpu_delta_program`) that is not one `delta` was written from, where `delta` is Rust.
 pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str, Kernel)>, String> {
@@ -100,11 +108,11 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
         ));
     }
     if JOIN_PROGRAM.contains(&d) {
-        out.extend([("join_grid", join_run::join_grid as Kernel), ("join_phase", join_run::join_phase), ("join_chain", join_run::join_chain)]);
+        out.extend([("join_grid", join_program::join_grid as Kernel), ("join_phase", join_program::join_phase)]);
     } else if is_join_program(text, defines) {
         return Err(format!(
-            "the join program's Rust (rerail_ukl_rust::join_run) was not written from this source (digest {d:#018x}): \
-             bring join_run to the source and JOIN_PROGRAM to its digests. Its UKL's build is not run in the Rust's place."
+            "the join program's Rust (rerail_ukl_rust::join_program) was not written from this source (digest {d:#018x}): \
+             bring join_program to the source and JOIN_PROGRAM to its digests. Its UKL's build is not run in the Rust's place."
         ));
     }
     Ok(out)
@@ -122,15 +130,15 @@ mod tests {
     }
 
     /// Another text, or the same with another define, has no kernel here: its compiler's build runs.
-    /// A join program that is not the source `join_run` was written from is refused: its UKL's build does not run in
+    /// A join program that is not the source `join_program` was written from is refused: its UKL's build does not run in
     /// the Rust's place.
     #[test]
     fn a_changed_join_program_is_refused() {
-        let text = "#define JOIN_PROGRAM 1\nDEFINE_KERNEL2(join, join_phase, ...)\n";
+        let text = "#define JOIN_PROGRAM 1\nUKL_DEFINE_KERNEL(join, join_phase, ...)\n";
         let e = super::kernels(text, &[]).unwrap_err();
-        assert!(e.contains("join_run") && e.contains("not written from this source"), "{e}");
+        assert!(e.contains("join_program") && e.contains("not written from this source"), "{e}");
         // The same source without `JOIN_PROGRAM` compiles none of those kernels.
-        assert!(super::kernels("DEFINE_KERNEL2(join, join_phase, ...)\n", &[]).unwrap().is_empty());
+        assert!(super::kernels("UKL_DEFINE_KERNEL(join, join_phase, ...)\n", &[]).unwrap().is_empty());
     }
 
     #[test]

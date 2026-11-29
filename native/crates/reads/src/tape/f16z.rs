@@ -310,7 +310,7 @@ pub fn line_start(t: InPlace, v: &TapeView, k: u32) -> u32 {
 /// the device's where the device reads it, and the host's reads find the cache at its host address.
 ///
 /// A slice-based reader beside the in-place one above, the host executor's (`rerail_tape_format::view_reads`); the
-/// two to be one with the join program's reads (`rerail_ukl_rust::join_run`).
+/// two to be one with the join program's reads (`rerail_ukl_rust::join_program`).
 pub mod slice {
     use super::super::{NONE, TapeView, f16, lz4, u8_at, u32_at, width};
     use crate::view::{F16_K as K, F16Z_BLOCK as Z_BLOCK, F16Z_PIECES as PIECES, cache, z};

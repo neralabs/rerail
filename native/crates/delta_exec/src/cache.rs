@@ -1,4 +1,4 @@
-//! An operator's cache, on the host: handles only (P§2, L5, P§11.3; *0686: Operations* §6.1, §10).
+//! An operator's cache, on the host: handles only (P§2, L5, P§11.3; *0736: Operations* §6.1, §10).
 //!
 //! A delta operator holds one or more cache blocks across its runs, each a mutable block of kind `CACHE`, never
 //! frozen, with no generations: one state, mutated in place, its header naming that state. They come into its

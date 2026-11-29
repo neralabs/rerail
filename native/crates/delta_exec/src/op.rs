@@ -1,4 +1,4 @@
-//! Operations over blocks (decision 0686, B1; *0686: Operations* §2–3, §9).
+//! Operations over blocks (decision 0736, B1; *0736: Operations* §2–3, §9).
 //!
 //! An operation is a meaningful quantum of work over at most 30 whole blocks: its **signature** names each slot's
 //! mode (read, write, read-write, scratch: UKL's `ROBUFFER`, `WOBUFFER`, `RWBUFFER`) and the kind of block it takes,
@@ -442,7 +442,7 @@ pub struct OpId(u32);
 pub enum Impl {
     /// The Rust twin (`rerail_delta_twins`): the reference every other version is checked against.
     Twin(Twin),
-    /// A host version (*0686: Operations* §10's host work: `answer_load`, the file layer as it is; `parse`, the rr
+    /// A host version (*0736: Operations* §10's host work: `answer_load`, the file layer as it is; `parse`, the rr
     /// parser, host for now): its phases run on the CPU over the slots as a twin's do, written in this crate because
     /// they call what the twins may not (the observer, the store's objects, the parser). The reference until a device
     /// version registers, checked against it.
@@ -778,7 +778,7 @@ pub fn written_facts(sig: &Signature, dir: &Directory, slots: &[BlockId]) -> Res
     Ok(out)
 }
 
-/// The operations runner (0686, the runner's step 3): the one registry, every operation declared from its UKL interface
+/// The operations runner (0736, the runner's step 3): the one registry, every operation declared from its UKL interface
 /// and its twin registered (`Runner::new`). Nothing runs an operation but the runner: a caller asks it to run one by
 /// its signature (`run`), and it takes the operation's implementation from the registry (today the twin, on the
 /// CPU; a device's checked UKL version by `run_on`), pins its slots, writes its descriptor table and runs it.
@@ -959,7 +959,7 @@ pub trait OnDevice {
     /// bound on turns; each phase over every instance's items at once (a wide launch). An instance's slots' capacities
     /// are its `rooms` meter's `capacity` (how far each block's allocations may reach) and their fronts `fronts`, which
     /// its claims move; an item that found one too small wrote nothing past it and recorded what it needs, into
-    /// `needs`, and no phase of its instance after it did work (0686 D6: the executor grows the blocks and runs that
+    /// `needs`, and no phase of its instance after it did work (0736 D6: the executor grows the blocks and runs that
     /// instance again). The turns each phase ran, the most of any instance's; and each phase's items, every
     /// instance's (its last turn's, for a phase that runs again).
     fn program(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter]) -> Result<(Vec<u32>, Vec<u64>), String>;

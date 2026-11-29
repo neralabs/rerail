@@ -1,4 +1,4 @@
-//! Generations by reference, and the descriptor table a launch reads them through (decision 0686; *0686: Operations*
+//! Generations by reference, and the descriptor table a launch reads them through (decision 0736; *0736: Operations*
 //! §2, E2).
 //!
 //! **References.** A block an operation uses refers to other blocks by **block id and offset** (O§2: "A block refers to

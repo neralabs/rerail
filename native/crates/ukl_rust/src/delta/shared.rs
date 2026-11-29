@@ -680,10 +680,16 @@ pub(super) unsafe fn stjf_u64(v: R<16>, mut at: impl FnMut(usize) -> *mut u8) {
 		(at(j) as *mut u64).write_unaligned((x[32 + j] as u64) << 32 | x[j] as u64);
 	}
 }
-/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's.
+/// Where a load reads when no lane of its mask runs (a block entered under a uniform branch none of its lanes
+/// takes): zeros, as a store's lanes that are off write to a sink. Its loads' constant offsets lie inside it.
+static NO_LANE: [u8; 4096] = [0; 4096];
+/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).
 #[inline(always)]
 pub(super) unsafe fn addrs(lo: R<8>, hi: R<8>, k: R<8>) -> [usize; 32] {
 	let (l, h, b) = (words8(lo), words8(hi), bits(&k));
+	if b == 0 {
+		return [NO_LANE.as_ptr() as usize; 32];
+	}
 	let f = b.trailing_zeros() as usize % 32;
 	let mut a = [0usize; 32];
 	for j in 0..32 {
@@ -811,7 +817,7 @@ pub(super) unsafe fn regs16(a: [u32; 64]) -> R<16> {
     core::mem::transmute::<[u32; 64], R<16>>(a)
 }
 /// The prelude at 8 lanes, for a call that runs a chunk of 8 at a time.
-pub(super) const LANE_n: [[u32; 4]; 2] = [[0, 1, 2, 3], [4, 5, 6, 7]];
+pub(super) const LANE_N: [[u32; 4]; 2] = [[0, 1, 2, 3], [4, 5, 6, 7]];
 /// Whether a lane of mask `k` is on: a comparison of its bits_n, which the compiler folds where it knows `k`.
 #[inline(always)]
 pub(super) unsafe fn any_n(k: &R<2>) -> bool {
@@ -882,7 +888,7 @@ pub(super) unsafe fn splat64_n(v: u64) -> R<4> {
 /// Lanes `f + j`.
 #[inline(always)]
 pub(super) unsafe fn iota_n(f: u32) -> R<2> {
-	R(core::array::from_fn(|r| vaddq_u32(vdupq_n_u32(f), vld1q_u32(LANE_n[r].as_ptr()))))
+	R(core::array::from_fn(|r| vaddq_u32(vdupq_n_u32(f), vld1q_u32(LANE_N[r].as_ptr()))))
 }
 /// An array's first registers, and those from its 2th (a 64-bit value's halves).
 #[inline(always)]
@@ -1179,10 +1185,13 @@ pub(super) unsafe fn stjf_u64_n(v: R<4>, mut at: impl FnMut(usize) -> *mut u8) {
 		(at(j) as *mut u64).write_unaligned((x[8 + j] as u64) << 32 | x[j] as u64);
 	}
 }
-/// Each lane's address of its halves `lo_n` and `hi_n`; a lane mask `k` has off, the first on's.
+/// Each lane's address of its halves `lo_n` and `hi_n`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).
 #[inline(always)]
 pub(super) unsafe fn addrs_n(lo_n: R<2>, hi_n: R<2>, k: R<2>) -> [usize; 8] {
 	let (l, h, b) = (words2(lo_n), words2(hi_n), bits_n(&k));
+	if b == 0 {
+		return [NO_LANE.as_ptr() as usize; 8];
+	}
 	let f = b.trailing_zeros() as usize % 8;
 	let mut a = [0usize; 8];
 	for j in 0..8 {

@@ -58,6 +58,32 @@ pub trait Vals: Sync {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// The values from `from` on into `out` (`out.len()` of them): a pass's chunk read in one call, so values read
+    /// where they lie through a reader (`packed::Part`) cost a call a chunk, not one a value.
+    #[inline]
+    fn read(&self, from: usize, out: &mut [i64]) {
+        for (j, o) in out.iter_mut().enumerate() {
+            *o = self.at(from + j);
+        }
+    }
+}
+
+/// Values a pass reads at a time (`each_in`).
+pub const CHUNK: usize = 256;
+
+/// `v`'s values at `r`, in order, read a chunk at a time (`Vals::read`): `f(i, value)` each.
+#[inline]
+pub fn each_in<V: Vals + ?Sized>(v: &V, r: Range<usize>, mut f: impl FnMut(usize, i64)) {
+    let mut buf = [0i64; CHUNK];
+    let mut i = r.start;
+    while i < r.end {
+        let k = (r.end - i).min(CHUNK);
+        v.read(i, &mut buf[..k]);
+        for (j, &x) in buf[..k].iter().enumerate() {
+            f(i + j, x);
+        }
+        i += k;
+    }
 }
 
 impl Vals for [i64] {
@@ -68,6 +94,11 @@ impl Vals for [i64] {
     #[inline]
     fn at(&self, i: usize) -> i64 {
         self[i]
+    }
+    #[inline]
+    fn read(&self, from: usize, out: &mut [i64]) {
+        // copy: memory hierarchy: a pass's chunk of values into its registers' buffer.
+        out.copy_from_slice(&self[from..from + out.len()]);
     }
 }
 
@@ -80,6 +111,11 @@ impl<T: core::ops::Deref<Target = [i64]> + Sync> Vals for T {
     #[inline]
     fn at(&self, i: usize) -> i64 {
         (**self)[i]
+    }
+    #[inline]
+    fn read(&self, from: usize, out: &mut [i64]) {
+        // copy: memory hierarchy: a pass's chunk of values into its registers' buffer.
+        out.copy_from_slice(&(**self)[from..from + out.len()]);
     }
 }
 
@@ -189,10 +225,12 @@ fn pack_fixed<const B: usize, const L: bool, V: Vals + ?Sized>(out: &mut [u64], 
     };
     let n = r.len();
     let groups = n / 64;
+    let mut buf = [0i64; 64];
     for g in 0..groups {
         let o: &mut [u64] = &mut out[g * B..g * B + B];
-        for j in 0..64 {
-            let x = res(v.at(from + g * 64 + j));
+        v.read(from + g * 64, &mut buf);
+        for (j, &x) in buf.iter().enumerate() {
+            let x = res(x);
             let bit = j * B;
             let (w, sh) = (bit / 64, bit % 64);
             o[w] |= x << sh;
@@ -201,8 +239,10 @@ fn pack_fixed<const B: usize, const L: bool, V: Vals + ?Sized>(out: &mut [u64], 
             }
         }
     }
-    for i in groups * 64..n {
-        let x = res(v.at(from + i));
+    let tail = &mut buf[..n - groups * 64];
+    v.read(from + groups * 64, tail);
+    for (i, &x) in (groups * 64..n).zip(tail.iter()) {
+        let x = res(x);
         let bit = i * B;
         let (w, sh) = (bit / 64, bit % 64);
         out[w] |= x << sh;
@@ -287,11 +327,9 @@ pub fn resid<V: Vals + ?Sized>(v: &V, slope: i64, i: usize) -> i128 {
 /// The least and greatest of `v`'s values at `r` (not empty).
 #[inline]
 pub fn range_of<V: Vals + ?Sized>(v: &V, r: Range<usize>) -> (i64, i64) {
-    let first = v.at(r.start);
-    r.fold((first, first), |(a, b), i| {
-        let x = v.at(i);
-        (a.min(x), b.max(x))
-    })
+    let (mut a, mut b) = (i64::MAX, i64::MIN);
+    each_in(v, r, |_, x| (a, b) = (a.min(x), b.max(x)));
+    (a, b)
 }
 
 /// The groups of `GROUP` values in `r` (`r.start` a multiple of `GROUP`), each its range of positions.
@@ -302,8 +340,16 @@ pub fn groups_of(r: Range<usize>) -> impl Iterator<Item = Range<usize>> {
 
 /// The runs that start in `r`: a position whose value differs from the one before it, and position 0.
 pub fn runs_in<V: Vals + ?Sized>(v: &V, r: Range<usize>) -> usize {
-    let from = r.start.max(1);
-    (r.start == 0) as usize + (from..r.end).filter(|&i| v.at(i) != v.at(i - 1)).count()
+    if r.is_empty() {
+        return 0;
+    }
+    let mut before = if r.start == 0 { None } else { Some(v.at(r.start - 1)) };
+    let mut runs = 0;
+    each_in(v, r, |_, x| {
+        runs += usize::from(before != Some(x));
+        before = Some(x);
+    });
+    runs
 }
 
 /// The line's residuals over `v`: the words they pack in, their bits and their minimum, or `usize::MAX` words
@@ -325,12 +371,12 @@ pub fn line_fit<V: Vals + ?Sized, P: Pieces>(v: &V, slope: i64, bits: u32, lo: i
             if small {
                 let v0 = v.at(0);
                 let (mut lo, mut hi, mut t) = (i64::MAX, i64::MIN, r.start as i64 * slope);
-                for x in r.map(|i| v.at(i)) {
+                each_in(v, r, |_, x| {
                     let d = x - (v0 + (t >> 16));
                     lo = lo.min(d);
                     hi = hi.max(d);
                     t += slope;
-                }
+                });
                 (lo as i128, hi as i128)
             } else {
                 r.map(|i| resid(v, slope, i)).fold((i128::MAX, i128::MIN), |(a, b), d| (a.min(d), b.max(d)))

@@ -40,7 +40,7 @@ typedef struct FlatArgs { uint32_t g; uint32_t p; uint32_t c; uint32_t head; uin
 UKL_REFLECT_STRUCT(FlatArgs, g, p, c, head, m, n, m2, vals, t, pad)
 
 // The script `script` runs in Rust, in one lane: each step's claims, in order.
-DEFINE_KERNEL2(flat, flat_script,
+UKL_DEFINE_KERNEL(flat, flat_script,
                ARGS,     FlatArgs, args, ,
                RWBUFFER, uint8_t,  r,    "[131072]",
                GID0,     uint32_t, lane, )
@@ -89,7 +89,7 @@ DEFINE_KERNEL2(flat, flat_script,
 }
 
 // Lane `lane` of `n`, all at once: a map's least value a key, a vector's item, a pool's item, a chain's push.
-DEFINE_KERNEL2(flat, flat_lanes,
+UKL_DEFINE_KERNEL(flat, flat_lanes,
                ARGS,     FlatArgs, args, ,
                RWBUFFER, uint8_t,  r,    "[131072]",
                GID0,     uint32_t, lane, )

@@ -1,4 +1,4 @@
-//! The rebuild's tests (decision 0686): at M0, the pieces that are already the final shape. Each test deleted with
+//! The rebuild's tests (decision 0736): at M0, the pieces that are already the final shape. Each test deleted with
 //! the first build comes back at the milestone the rebuild plan names for it.
 
 use crate::dir::Directory;

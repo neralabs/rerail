@@ -89,6 +89,9 @@ struct Api {
     cu_event_destroy: unsafe extern "C" fn(Ptr) -> CUresult,
     /// CUDA's opt-in to more dynamic shared memory than the default; HIP has none (a block may take all its LDS).
     cu_func_set_attribute: Option<unsafe extern "C" fn(Ptr, i32, i32) -> CUresult>,
+    /// The driver's linker (`cuLinkCreate`, `cuLinkAddData`, `cuLinkComplete`, `cuLinkDestroy`), which makes a
+    /// relocatable cubin (`-rdc=true`, `options_for`) one the driver loads (`load`). None on HIP.
+    cu_link: Option<Link>,
     cu_func_get_attribute: unsafe extern "C" fn(*mut i32, i32, Ptr) -> CUresult,
     /// The blocks of a kernel a multiprocessor holds at once, at a block size and dynamic shared memory.
     cu_get_error_string: unsafe extern "C" fn(CUresult, *mut *const c_char) -> CUresult,
@@ -124,13 +127,34 @@ pub fn needs() -> Option<&'static str> {
 /// The compile's options for `target` (`sm_<N>`, `compute_<N>`, a `gfx` target): the device's compile and a build's
 /// for a target (`compile_offline`) take the same, so a kernel shipped for the device's target is the one its own
 /// compile makes.
+///
+/// A cubin (`sm_<N>`) is relocatable (`-rdc=true`), linked as it loads (`load`), and its functions compiled in parallel
+/// (ptxas's `--split-compile`, `SPLIT`). Compiled whole, ptxas compiles each kernel with every function it calls,
+/// again for each kernel that calls it, and analyses them together: the join program's kernels (decision 0731 §6)
+/// took 9.7 s so, 3.8 s relocatable, 3.0 s in parallel (a GB10, CUDA 13.0). PTX (`compute_<N>`), which the driver
+/// compiles, is whole.
 fn options_for(vendor: Vendor, target: &str) -> Vec<String> {
     match vendor {
+        Vendor::Cuda if target.starts_with("sm_") => {
+            vec![format!("--gpu-architecture={target}"), "-std=c++20".into(), "-default-device".into(), "-rdc=true".into(), SPLIT.into()]
+        }
         Vendor::Cuda => vec![format!("--gpu-architecture={target}"), "-std=c++20".into(), "-default-device".into()],
         // hiprtc's functions are host functions unless marked; UKL's HIP shim marks every one a device's
         // (`force_cuda_host_device`), as NVRTC's `-default-device` does.
         Vendor::Hip => vec![format!("--offload-arch={target}"), "-std=c++20".into(), "-O3".into()],
     }
+}
+
+/// NVRTC's result for an option it does not know.
+const NVRTC_ERROR_INVALID_OPTION: i32 = 5;
+
+/// ptxas's functions compiled in parallel, on every processor (`options_for`): an option a toolkit before it lacks,
+/// whose NVRTC refuses it (`NVRTC_ERROR_INVALID_OPTION`), so the compile runs again without it (`without_split`).
+const SPLIT: &str = "--ptxas-options=--split-compile=0";
+
+/// `options` without `SPLIT`, where they had it: a toolkit's that refused it.
+fn without_split(options: &[String]) -> Option<Vec<String>> {
+    options.iter().any(|o| o == SPLIT).then(|| options.iter().filter(|o| *o != SPLIT).cloned().collect())
 }
 
 /// A runtime compiler alone (NVRTC or hiprtc), without the driver or a GPU: what a build compiles ahead of time
@@ -208,6 +232,10 @@ impl Rtc {
                 return Err(format!("{}'s program creation failed", self.name));
             }
             let r = (self.compile)(prog, ptrs.len() as i32, ptrs.as_ptr());
+            if r == NVRTC_ERROR_INVALID_OPTION && let Some(fewer) = without_split(options) {
+                (self.destroy)(&mut prog);
+                return self.compile(&fewer, source, name);
+            }
             if r != 0 {
                 let mut n = 0;
                 (self.log_size)(prog, &mut n);
@@ -581,6 +609,12 @@ fn cuda_api() -> Result<Api, String> {
         cu_event_elapsed_time: sym!(cuda, "cuEventElapsedTime_v2" | "cuEventElapsedTime"),
         cu_event_destroy: sym!(cuda, "cuEventDestroy_v2"),
         cu_func_set_attribute: Some(sym!(cuda, "cuFuncSetAttribute")),
+        cu_link: Some(Link {
+            create: sym!(cuda, "cuLinkCreate_v2" | "cuLinkCreate"),
+            add_data: sym!(cuda, "cuLinkAddData_v2" | "cuLinkAddData"),
+            complete: sym!(cuda, "cuLinkComplete"),
+            destroy: sym!(cuda, "cuLinkDestroy"),
+        }),
         cu_func_get_attribute: sym!(cuda, "cuFuncGetAttribute"),
         cu_get_error_string: sym!(cuda, "cuGetErrorString"),
         nvrtc_create_program: sym!(nvrtc, "nvrtcCreateProgram"),
@@ -654,6 +688,7 @@ fn hip_api() -> Result<Api, String> {
         cu_event_elapsed_time: sym!(hip, "hipEventElapsedTime"),
         cu_event_destroy: sym!(hip, "hipEventDestroy"),
         cu_func_set_attribute: None,
+        cu_link: None,
         cu_func_get_attribute: sym!(hip, "hipFuncGetAttribute"),
         cu_get_error_string: sym!(hip, "hipDrvGetErrorString"),
         nvrtc_create_program: sym!(rtc, "hiprtcCreateProgram"),
@@ -673,6 +708,42 @@ fn hip_api() -> Result<Api, String> {
 }
 
 /// A driver call's result: `Ok`, or an error naming the call and the driver's message.
+/// The driver's linker's entry points (`Api::cu_link`).
+struct Link {
+    create: unsafe extern "C" fn(u32, *mut i32, *mut Ptr, *mut Ptr) -> CUresult,
+    add_data: unsafe extern "C" fn(Ptr, i32, Ptr, usize, *const c_char, u32, *mut i32, *mut Ptr) -> CUresult,
+    complete: unsafe extern "C" fn(Ptr, *mut Ptr, *mut usize) -> CUresult,
+    destroy: unsafe extern "C" fn(Ptr) -> CUresult,
+}
+
+/// Whether `code` is a relocatable ELF (`e_type` 1, `ET_REL`): a cubin compiled with `-rdc=true`, which the driver
+/// links before it loads it.
+fn relocatable(code: &[u8]) -> bool {
+    code.len() > 18 && code[..4] == *b"\x7fELF" && u16::from_le_bytes([code[16], code[17]]) == 1
+}
+
+/// The module of `code` (a cubin, PTX or a code object), loaded: a relocatable cubin linked by the driver first
+/// (`Link`), alone, into the cubin it loads.
+fn load(a: &Api, code: &[u8]) -> Result<Ptr, String> {
+    let mut module = std::ptr::null_mut();
+    let Some(l) = a.cu_link.as_ref().filter(|_| relocatable(code)) else {
+        ck(unsafe { (a.cu_module_load_data)(&mut module, code.as_ptr().cast()) }, "cuModuleLoadData")?;
+        return Ok(module);
+    };
+    unsafe {
+        let mut state = std::ptr::null_mut();
+        ck((l.create)(0, std::ptr::null_mut(), std::ptr::null_mut(), &mut state), "cuLinkCreate")?;
+        // `CU_JIT_INPUT_CUBIN`.
+        let added = ck((l.add_data)(state, 0, code.as_ptr() as Ptr, code.len(), c"kernels".as_ptr(), 0, std::ptr::null_mut(), std::ptr::null_mut()), "cuLinkAddData");
+        let (mut image, mut n) = (std::ptr::null_mut(), 0usize);
+        let linked = added.and_then(|()| ck((l.complete)(state, &mut image, &mut n), "cuLinkComplete"));
+        // The image is the link's until it is destroyed: loaded first.
+        let loaded = linked.and_then(|()| ck((a.cu_module_load_data)(&mut module, image), "cuModuleLoadData"));
+        (l.destroy)(state);
+        loaded.map(|()| module)
+    }
+}
+
 fn ck(r: CUresult, what: &str) -> Result<(), String> {
     if r == 0 {
         return Ok(());
@@ -1259,12 +1330,11 @@ impl CudaComputeFunctionLibrary {
         unsafe { (a.cu_driver_get_version)(&mut driver) };
         let versions = format!("{kind} rtc {major}.{minor} driver {driver}");
         let key = crate::store::key(&[kind.as_bytes(), versions.as_bytes(), options.join(" ").as_bytes(), preprocessed_source.as_bytes()]);
-        if let Some(cubin) = crate::store::load(kind, &key, "cubin") {
-            let mut module = std::ptr::null_mut();
-            if unsafe { (a.cu_module_load_data)(&mut module, cubin.as_ptr().cast()) } == 0 {
-                crate::store::count(true);
-                return Ok(CudaComputeFunctionLibrary { module, device: *device });
-            }
+        if let Some(cubin) = crate::store::load(kind, &key, "cubin")
+            && let Ok(module) = load(a, &cubin)
+        {
+            crate::store::count(true);
+            return Ok(CudaComputeFunctionLibrary { module, device: *device });
         }
         crate::store::count(false);
         crate::store::dump(file_name_to_appear_in_error_messages, if kind == "hip" { "hip" } else { "cu" }, &options.join(" "), preprocessed_source);
@@ -1277,7 +1347,17 @@ impl CudaComputeFunctionLibrary {
             if (a.nvrtc_create_program)(&mut prog, src.as_ptr(), name.as_ptr(), 0, std::ptr::null(), std::ptr::null()) != 0 {
                 return Err(format!("{}'s program creation failed", a.vendor.name()));
             }
-            let r = (a.nvrtc_compile_program)(prog, opt_ptrs.len() as i32, opt_ptrs.as_ptr());
+            let mut r = (a.nvrtc_compile_program)(prog, opt_ptrs.len() as i32, opt_ptrs.as_ptr());
+            // A toolkit without ptxas's `--split-compile`: compiled again without it.
+            if r == NVRTC_ERROR_INVALID_OPTION && let Some(fewer) = without_split(&opts.iter().map(|o| o.to_string_lossy().into_owned()).collect::<Vec<_>>()) {
+                let fewer: Vec<CString> = fewer.into_iter().map(|o| CString::new(o).unwrap()).collect();
+                let ptrs: Vec<*const c_char> = fewer.iter().map(|o| o.as_ptr()).collect();
+                (a.nvrtc_destroy_program)(&mut prog);
+                if (a.nvrtc_create_program)(&mut prog, src.as_ptr(), name.as_ptr(), 0, std::ptr::null(), std::ptr::null()) != 0 {
+                    return Err(format!("{}'s program creation failed", a.vendor.name()));
+                }
+                r = (a.nvrtc_compile_program)(prog, ptrs.len() as i32, ptrs.as_ptr());
+            }
             let mut n = 0;
             (a.nvrtc_get_program_log_size)(prog, &mut n);
             let mut log = vec![0u8; n.max(1)];
@@ -1294,8 +1374,7 @@ impl CudaComputeFunctionLibrary {
             let mut cubin = vec![0u8; n];
             (a.nvrtc_get_cubin)(prog, cubin.as_mut_ptr().cast());
             (a.nvrtc_destroy_program)(&mut prog);
-            let mut module = std::ptr::null_mut();
-            ck((a.cu_module_load_data)(&mut module, cubin.as_ptr().cast()), "cuModuleLoadData")?;
+            let module = load(a, &cubin)?;
             crate::store::save(kind, &key, "cubin", &cubin);
             Ok(CudaComputeFunctionLibrary { module, device: *device })
         }
@@ -1305,8 +1384,7 @@ impl CudaComputeFunctionLibrary {
     /// CUDA's SASS or PTX (which the driver compiles), or an AMD code object.
     pub fn from_compiled(device: &CudaDevice, code: &[u8]) -> Result<Self, String> {
         let a = device.current();
-        let mut module = std::ptr::null_mut();
-        ck(unsafe { (a.cu_module_load_data)(&mut module, code.as_ptr().cast()) }, "cuModuleLoadData")?;
+        let module = load(a, code)?;
         crate::store::count(true);
         Ok(CudaComputeFunctionLibrary { module, device: *device })
     }
@@ -1403,14 +1481,13 @@ impl CudaComputeFunctionLibrary {
         if let Some(set) = a.cu_func_set_attribute {
             ck(unsafe { set(func, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, dynamic_limit as i32) }, "cuFuncSetAttribute")?;
         }
-        Ok(CudaComputeFunction { func, device: self.device, name: function_name.to_string(), arguments, param_sizes, dynamic_limit })
+        Ok(CudaComputeFunction { func, name: function_name.to_string(), arguments, param_sizes, dynamic_limit })
     }
 }
 
 /// A kernel of a library, with its arguments (`MetalComputeFunction`).
 pub struct CudaComputeFunction {
     func: Ptr,
-    device: CudaDevice,
     pub name: String,
     arguments: Vec<GridComputeFunctionArgument>,
     /// Each launch parameter's size, in the kernel's order.
@@ -1454,12 +1531,17 @@ static STREAMS_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 pub struct CudaQueueRoot {
     device: CudaDevice,
     stream: Ptr,
-    /// HIP's copies and fills, as kernels (`Blit`); `None` on CUDA, whose driver's are fast.
+    /// Copies and fills as kernels (`Blit`): HIP's, and a pageable device's; `None` on a CUDA device of pinned buffers,
+    /// whose driver's are fast and queued.
     blit: Option<Arc<Blit>>,
 }
 
-/// Copies and fills as kernels, for HIP: its runtime's own (`hipMemcpyDtoDAsync`, `hipMemsetD8Async`) are slow on
-/// host memory, which every buffer here is. Measured on a Radeon 680M, 1 MB: a copy 0.25 ms (a kernel's 0.1), a fill
+/// Copies and fills as kernels, for HIP and for a device that reads the host's pageable memory (`CudaDevice::pageable`,
+/// a GB10). HIP's runtime's own (`hipMemcpyDtoDAsync`, `hipMemsetD8Async`) are slow on host memory, which every buffer
+/// here is. CUDA's driver runs a copy or fill of pageable memory synchronously: `cuMemcpyAsync` waited on the device
+/// with `ISSUE` held, the device's other stream held by an armed prediction (`wait_for_event`) until a host thread
+/// fired it, and that thread waited on `ISSUE` (the forest's tests on a GB10, every thread stopped). A kernel launch is
+/// queued and returns. Measured on a Radeon 680M, 1 MB: a copy 0.25 ms (a kernel's 0.1), a fill
 /// 2.7 ms; 16 MB, a fill 31 ms (0.5 in device memory). OpenCL's driver copies and fills by kernels, and the grid's
 /// sort and scan, which fill and copy between their passes, ran 4 to 15 times OpenCL's time (0440, "HIP's copies and
 /// fills"). Each kernel moves elements of its width (16, 4 or 1 bytes): the widest that divides both addresses and the
@@ -1477,15 +1559,20 @@ unsafe impl Sync for Blit {}
 const BLIT_SOURCE: &str = r#"
 typedef unsigned int u32;
 typedef unsigned long long u64;
+typedef unsigned char u8;
+#if defined(__HIP__)
 typedef u32 u32x4 __attribute__((ext_vector_type(4)));
+#else
+typedef uint4 u32x4;
+#endif
 #define BLIT(W, T) \
 extern "C" __global__ void rerail_copy##W(T* d, const T* s, u64 n) { \
     for (u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (u64)gridDim.x * blockDim.x) d[i] = s[i]; } \
 extern "C" __global__ void rerail_fill##W(T* d, u64 n) { \
-    for (u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (u64)gridDim.x * blockDim.x) d[i] = (T)0; }
+    for (u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (u64)gridDim.x * blockDim.x) d[i] = T{}; }
 BLIT(16, u32x4)
 BLIT(4, u32)
-BLIT(1, unsigned char)
+BLIT(1, u8)
 "#;
 
 /// The threads of a blit's group, and the most groups a blit launches (each thread strides past the grid).
@@ -1494,7 +1581,7 @@ const BLIT_GROUPS: u64 = 4096;
 
 impl Blit {
     fn new(device: &CudaDevice) -> Blit {
-        let library = CudaComputeFunctionLibrary::compile_from_source(device, BLIT_SOURCE, "rerail_blit.hip").unwrap_or_else(|e| panic!("HIP's copy and fill kernels: {e}"));
+        let library = CudaComputeFunctionLibrary::compile_from_source(device, BLIT_SOURCE, "rerail_blit.cu").unwrap_or_else(|e| panic!("the copy and fill kernels: {e}"));
         let f = |name: String| library.function_handle(&name).unwrap_or_else(|e| panic!("{e}"));
         let widths = [16, 4, 1];
         Blit { copy: widths.map(|w| f(format!("rerail_copy{w}"))), fill: widths.map(|w| f(format!("rerail_fill{w}"))), _library: library }
@@ -1551,7 +1638,7 @@ impl CudaQueueRoot {
         let a = device.current();
         let mut stream = std::ptr::null_mut();
         must(unsafe { (a.cu_stream_create)(&mut stream, CU_STREAM_NON_BLOCKING) }, "cuStreamCreate");
-        let blit = (device.vendor == Vendor::Hip).then(|| Arc::new(Blit::new(&device)));
+        let blit = (device.vendor == Vendor::Hip || device.pageable).then(|| Arc::new(Blit::new(&device)));
         CudaQueueRoot { device, stream, blit }
     }
 }
@@ -1680,7 +1767,7 @@ impl CudaComputeQueue {
     }
 }
 
-/// One operation onto `stream`: copies and fills by `blit`'s kernels where it is given (HIP's).
+/// One operation onto `stream`: copies and fills by `blit`'s kernels where it is given (HIP's, a pageable device's).
 fn issue(a: &Api, stream: Ptr, blit: Option<&Blit>, op: Op) -> Result<(), String> {
     match op {
         Op::Launch { func, grid, block, shared, mut params, name } => {

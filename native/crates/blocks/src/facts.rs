@@ -3,7 +3,7 @@
 //!
 //! A `Facts` block is full, or a delta of a full one (its `base`). A delta is cumulative: the next run carries
 //! it forward into a new delta of the same base. It has no roll-up of its own: the roll-up is the trace's
-//! (decision 0686 O5, *Delta-first engine primitives* §13: "its own full/cumulative-delta roll-up goes"), geometric,
+//! (decision 0736 O5, *Delta-first engine primitives* §13: "its own full/cumulative-delta roll-up goes"), geometric,
 //! merging layers as they fill and reading the rest where they lie.
 
 use crate::relation::RelationW;

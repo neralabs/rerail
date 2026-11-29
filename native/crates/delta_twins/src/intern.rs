@@ -1,4 +1,4 @@
-//! `intern` (decision 0686, B5; *0686: Operations* §10; B§7's second answerer, Intern: Pure, text ↔ symbol): a
+//! `intern` (decision 0736, B5; *0736: Operations* §10; B§7's second answerer, Intern: Pure, text ↔ symbol): a
 //! changed document's identifiers and strings written into the atoms block, the one program global every level
 //! shares, with its node → symbol facts. Its slots: the blocks of the document's source and of its tape (read, where
 //! the file layer placed them; two blobs, which may lie in one block or two), the atoms block (read-write) and the
@@ -272,7 +272,7 @@ fn scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     }
 }
 
-/// `intern` (*0686: Operations* §10: a hash build, then a scan for new ids): the hash phase an item a node, then the
+/// `intern` (*0736: Operations* §10: a hash build, then a scan for new ids): the hash phase an item a node, then the
 /// ordered scan, one item.
 pub const INTERN: &[TwinPhase] = &[
     TwinPhase { name: "hash", items: |c| count(c.read(SYMS)) as u32, run: hash, again: None },

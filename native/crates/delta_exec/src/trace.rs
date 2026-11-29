@@ -1,4 +1,4 @@
-//! The program trace (decision 0686 B2; *0686: Operations* §7, §10; P§11–§12), on the host: handles only.
+//! The program trace (decision 0736 B2; *0736: Operations* §7, §10; P§11–§12), on the host: handles only.
 //!
 //! A trace is a chain of frozen layer blocks, newest first, each referring to the layer below by block id. The host
 //! holds the newest layer's id (`head`) and the trace's shape, and no row. A run's writers push `(row, diff)` pairs

@@ -1,4 +1,4 @@
-//! L1's reading of a K0 tape into K-form rows (decision 0686; Bootstrap from one tape, §4): one fixed walk of a
+//! L1's reading of a K0 tape into K-form rows (decision 0736; Bootstrap from one tape, §4): one fixed walk of a
 //! `.rerail` tape, with no lowering. It reads the kernel subset (K0): clauses of one head; bodies of atoms, negated
 //! atoms and comparisons, in the order written; arguments that are variables, strings, numbers or `_`; facts. It
 //! refuses anything else, naming the node, the first by node order. K0 has no arithmetic.
@@ -9,7 +9,7 @@
 //! The same reading is written as rules in `bootstrap-l0.rerail` (P2's reader). The self-reading check holds the two
 //! to the same rows: P2, run over `l0`'s own tape, gives P2.
 //!
-//! `k0_pass` (*0686: Operations* §10: read tapes, facts · write facts · rw control · emit) is the walk as an
+//! `k0_pass` (*0736: Operations* §10: read tapes, facts · write facts · rw control · emit) is the walk as an
 //! operation over every document of a run at once (one launch): its documents are a docs block's entries, the blocks
 //! they name bound to the launch by reference, so the launch reads them all where they lie. `docs_of` writes those
 //! entries: the selection's rows joined with the blobs' rows, read where they lie. A statement of any document is an item, in three phases (emit, shape 11: output in order,

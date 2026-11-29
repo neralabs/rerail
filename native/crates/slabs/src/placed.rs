@@ -3,7 +3,7 @@
 //! host's facts and matchers, the JIT and the kernels. A host without a device, or a pool that refuses the room, keeps
 //! the tape in a vector of its own.
 //!
-//! The placer (`place`, and `placer` as the store's reads take it): moved here from `lang` (decision 0686, B4), so
+//! The placer (`place`, and `placer` as the store's reads take it): moved here from `lang` (decision 0736, B4), so
 //! a crate below `lang` places a read as the engine does.
 
 use rerail_tape_format::home::{Home, Room};
@@ -80,29 +80,110 @@ pub fn home_of(room: Option<&std::sync::Arc<dyn Room>>, bytes: &[u8]) -> HomeOf 
     }
 }
 
+/// Whether a device reads tapes, so a tape it reads lies in a slab's room (`place`, `rooms`).
+pub fn reads_tapes() -> bool {
+    device().is_some()
+}
+
 /// `len` bytes written by `fill` into their home: a slab's room where the run reads tapes on a device (`device`) and
 /// its pool gives one, else a vector.
 pub fn place(len: usize, fill: impl FnOnce(&mut [u8]) -> std::io::Result<()>) -> std::io::Result<Home> {
-        if device().is_some()
+    let mut fill = Some(fill);
+    if let Some(home) = place_in_room(len, |out| fill.take().expect("filled once")(out))? {
+        return Ok(home);
+    }
+    // A device that refused the room (its budget spent): the tape is read apart, and a batch of it makes its views
+    // (`device_chunk::views_in_place`).
+    let mut v = rerail_tape_format::Vector::with_capacity(len);
+    v.resize(len, 0);
+    fill.take().expect("filled once")(&mut v)?;
+    Ok(Home::from(v))
+}
+
+/// `len` bytes written by `fill` into a slab's room, where there is a device and its pool gives one; else `None`, and
+/// `fill` is not called.
+pub fn place_in_room(len: usize, fill: impl FnOnce(&mut [u8]) -> std::io::Result<()>) -> std::io::Result<Option<Home>> {
+    if device().is_some() {
         // A word of room past the tape: the device's reads load a whole word where a value ends (`clif_word`).
-        && let Ok((slab, at)) = crate::tape_room(len + 16)
-    {
+        let Ok((slab, at)) = crate::tape_room(len + 16) else {
+            rerail_prof::code_rule_dsl::prof::count("tape.room_refused", 1);
+            return Ok(None);
+        };
         // SAFETY: `at..at + len` is this room's alone, inside the slab's mapping; nothing reads it before `fill`
         // returns.
         let out = unsafe { std::slice::from_raw_parts_mut(slab.host().add(at), len) };
         fill(out)?;
         rerail_prof::code_rule_dsl::prof::count("tape.placed", 1);
-        return Ok(Home::Placed(std::sync::Arc::new(SlabRoom { slab, at, len })));
+        return Ok(Some(Home::Placed(std::sync::Arc::new(SlabRoom { slab, at, len }))));
     }
-    // A device that refused the room (its budget spent): the tape is read apart, and a batch of it makes its views
-    // (`device_chunk::views_in_place`).
-        if device().is_some() {
-        rerail_prof::code_rule_dsl::prof::count("tape.room_refused", 1);
+    let _ = (len, fill);
+    Ok(None)
+}
+
+/// Where a writer writes its tapes where a device reads them (decision 0353 step 4a, row 17): regions of the tape
+/// slabs, which a parser writes its tape into as it goes and gives the tape out of where it lies (`Region::give`).
+/// `None` without a device: a writer's tape is its own vector, as `place`'s is.
+pub fn rooms() -> Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>> {
+    if device().is_some() {
+        return Some(std::sync::Arc::new(SlabRooms));
     }
-    let mut v = rerail_tape_format::Vector::with_capacity(len);
-    v.resize(len, 0);
-    fill(&mut v)?;
-    Ok(Home::Own(v))
+    None
+}
+
+struct SlabRooms;
+
+impl rerail_tape_format::home::Rooms for SlabRooms {
+    fn region(&self, len: usize) -> Option<Box<dyn rerail_tape_format::home::Region>> {
+        // With a word of room past its last tape (`give`).
+        match crate::tape_room(len + 16) {
+            Ok((slab, at)) => Some(Box::new(SlabRegion { slab, at, len: len + 16, given: 0 })),
+            Err(_) => {
+                rerail_prof::code_rule_dsl::prof::count("tape.room_refused", 1);
+                None
+            }
+        }
+    }
+}
+
+/// A writer's region of a tape slab: `len` bytes at `at`, its first `given` given out as rooms, its last 16 the room
+/// past its last tape.
+struct SlabRegion {
+    slab: std::sync::Arc<crate::Slab>,
+    at: usize,
+    len: usize,
+    given: usize,
+}
+
+impl rerail_tape_format::home::Region for SlabRegion {
+    fn free(&mut self) -> &mut [u8] {
+        // SAFETY: the region's bytes past those given out are its writer's alone, inside the slab's mapping.
+        unsafe { std::slice::from_raw_parts_mut(self.slab.host().add(self.at + self.given), (self.len - 16).saturating_sub(self.given)) }
+    }
+
+    fn give(&mut self, len: usize) -> std::sync::Arc<dyn Room> {
+        let room = SlabRoom { slab: std::sync::Arc::clone(&self.slab), at: self.at + self.given, len };
+        // A word of room past the tape, as `place` leaves it: the device's reads load a whole word where a value ends
+        // (`clif_word`). The next room starts aligned.
+        self.given = (self.given + crate::aligned(len + 16)).min(self.len);
+        rerail_prof::code_rule_dsl::prof::count("tape.placed", 1);
+        rerail_prof::code_rule_dsl::prof::count("tape.written_in_place", 1);
+        std::sync::Arc::new(room)
+    }
+}
+
+impl Drop for SlabRegion {
+    /// The bytes never given out, given back where no room came after the region's.
+    fn drop(&mut self) {
+        if self.given < self.len {
+            self.slab.give_back(self.at, self.len, self.given);
+        }
+    }
+}
+
+/// `range` of the bytes of `room`, where it is a slab's: a room within it, read where it lies (decision 0353 step 4a).
+pub fn sub_room(room: &std::sync::Arc<dyn Room>, range: std::ops::Range<usize>) -> Option<std::sync::Arc<dyn Room>> {
+    let r = room.as_any().downcast_ref::<SlabRoom>()?;
+    (range.end <= r.len).then(|| std::sync::Arc::new(SlabRoom { slab: std::sync::Arc::clone(&r.slab), at: r.at + range.start, len: range.len() }) as std::sync::Arc<dyn Room>)
 }
 
 /// `place` as the store's reads take it (`snapshot::Placer`): a file read straight into its home.

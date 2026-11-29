@@ -140,33 +140,98 @@ const _: () = assert!(
 /// `digest` is the tape's content id, as the store keys it, kept in the header so an auxiliary index is matched to its tape.
 /// `codes`: the language's named codes and comment codes (`CodeSets`), which NAMED and COMMENTS hold and SIBLINGS and
 /// COMMENTS count by.
+/// A test's oracle only: an engine's tape's index is laid from its writer's record (`build_from`, decision 0703), the
+/// tape never read back for it.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn build<T: Tape + ?Sized>(t: &T, source: &[u8], digest: u64, codes: &CodeSets, want: Sections) -> Result<Vec<u8>, String> {
-    let named: &[u64] = &codes.named;
     let n = t.len();
+    if n >= NONE as usize || source.len() >= NONE as usize {
+        return Err(format!("a document of {n} nodes and {} bytes: past an auxiliary index's u32s", source.len()));
+    }
+    let mut nodes = Nodes::default();
+    for i in 0..n {
+        let (code, end) = t.code_and_end(i);
+        let (start, stop) = if end == i + 1 { t.span(i) } else { (0, 0) };
+        nodes.push(code, end as u32, start as u32, stop as u32);
+    }
+    build_from(&nodes, source, digest, codes, want)
+}
+
+/// A document's nodes as an auxiliary index is laid from them (`build_from`), in preorder: each one's code, the id
+/// just past its subtree, and a leaf's start and end (an inner node's are not read). A format 16 writer keeps them as
+/// its ops are given the nodes (`f16::Writer`), so the index of a tape it writes is laid with no read of the tape;
+/// `build` reads them off a tape.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Nodes {
+    pub code: Vec<u32>,
+    pub end: Vec<u32>,
+    pub start: Vec<u32>,
+    pub stop: Vec<u32>,
+}
+
+impl Nodes {
+    /// The nodes.
+    pub fn len(&self) -> usize {
+        self.code.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.code.is_empty()
+    }
+    /// The next node.
+    pub fn push(&mut self, code: u32, end: u32, start: u32, stop: u32) {
+        self.code.push(code);
+        self.end.push(end);
+        self.start.push(start);
+        self.stop.push(stop);
+    }
+    /// Room for `n` more nodes.
+    pub fn reserve(&mut self, n: usize) {
+        self.code.reserve(n);
+        self.end.reserve(n);
+        self.start.reserve(n);
+        self.stop.reserve(n);
+    }
+    /// No nodes, the room kept.
+    pub fn clear(&mut self) {
+        self.code.clear();
+        self.end.clear();
+        self.start.clear();
+        self.stop.clear();
+    }
+}
+
+/// `build` of the nodes `nodes` (`Nodes`): the same bytes as of a tape that holds them.
+pub fn build_from(nodes: &Nodes, source: &[u8], digest: u64, codes: &CodeSets, want: Sections) -> Result<Vec<u8>, String> {
+    let named: &[u64] = &codes.named;
+    let n = nodes.len();
     if n >= NONE as usize || source.len() >= NONE as usize {
         return Err(format!("a document of {n} nodes and {} bytes: past an auxiliary index's u32s", source.len()));
     }
     let want = want.closed();
     let blocks = n.div_ceil(BLOCK as usize);
-    let leaf = |i: usize| t.subtree_end(i) == i + 1;
-    let is_named = |i: usize| bit(named, t.code(i));
-    let leaves: Vec<u32> = (0..n).filter(|&i| leaf(i)).map(|i| i as u32).collect();
+    let (code, end) = (&nodes.code, &nodes.end);
+    let subtree_end = |i: usize| end[i] as usize;
+    let is_named = |i: usize| bit(named, code[i]);
+    let leaves: Vec<u32> = (0..n).filter(|&i| subtree_end(i) == i + 1).map(|i| i as u32).collect();
+    let mut count = vec![0u32; code.iter().max().map_or(0, |&c| c as usize + 1)];
+    code.iter().for_each(|&c| count[c as usize] += 1);
+    // The codes of the document's nodes, ascending, with their counts.
+    let counted = || count.iter().enumerate().filter(|&(_, &x)| x > 0).map(|(c, &x)| (c as u32, x));
     let mut sections: Vec<(Kind, u32, Vec<u8>)> = Vec::new();
     let mut terms_count = 0u32;
     if want.has(Kind::Leaves) {
         let mut s = head([blocks as u32, (16 + blocks * 32) as u32, 0, 0]);
+        let mut words = vec![[0u64; 4]; blocks];
+        for &i in &leaves {
+            let i = i as usize;
+            words[i / BLOCK as usize][(i % 256) / 64] |= 1 << (i % 64);
+        }
         let mut bases = Vec::with_capacity(blocks + 1);
         let mut before = 0u32;
-        for b in 0..blocks {
+        for w in &words {
             bases.push(before);
-            let mut words = [0u64; 4];
-            for i in b * BLOCK as usize..((b + 1) * BLOCK as usize).min(n) {
-                if leaf(i) {
-                    words[(i % 256) / 64] |= 1 << (i % 64);
-                    before += 1;
-                }
-            }
-            words.iter().for_each(|w| s.extend_from_slice(&w.to_le_bytes()));
+            before += w.iter().map(|x| x.count_ones()).sum::<u32>();
+            w.iter().for_each(|x| s.extend_from_slice(&x.to_le_bytes()));
         }
         bases.push(before);
         bases.iter().for_each(|x| s.extend_from_slice(&x.to_le_bytes()));
@@ -174,12 +239,11 @@ pub fn build<T: Tape + ?Sized>(t: &T, source: &[u8], digest: u64, codes: &CodeSe
     }
     if want.has(Kind::Names) {
         // Each leaf's text, by its first occurrence; then numbered by count, the most frequent first (ties by first).
-        let mut first: std::collections::HashMap<&[u8], u32> = std::collections::HashMap::new();
+        let mut first: rustc_hash::FxHashMap<&[u8], u32> = rustc_hash::FxHashMap::default();
         let mut terms: Vec<(u32, u32, u32)> = Vec::new(); // (count, start, len) by first occurrence
         let mut of_leaf = Vec::with_capacity(leaves.len());
         for &i in &leaves {
-            let (s, e) = t.span(i as usize);
-            let (s, e) = (s as usize, e as usize);
+            let (s, e) = (nodes.start[i as usize] as usize, nodes.stop[i as usize] as usize);
             let text = source.get(s..e).ok_or_else(|| format!("leaf {i}'s span {s}..{e} past the source's {} bytes", source.len()))?;
             let k = *first.entry(text).or_insert_with(|| {
                 terms.push((0, s as u32, (e - s) as u32));
@@ -189,7 +253,8 @@ pub fn build<T: Tape + ?Sized>(t: &T, source: &[u8], digest: u64, codes: &CodeSe
             of_leaf.push(k);
         }
         let mut order: Vec<u32> = (0..terms.len() as u32).collect();
-        order.sort_by_key(|&k| (std::cmp::Reverse(terms[k as usize].0), k));
+        // Keys end in the term's own number, so no two are equal: unstable sorts give the stable order.
+        order.sort_unstable_by_key(|&k| (std::cmp::Reverse(terms[k as usize].0), k));
         let mut number = vec![0u32; terms.len()];
         order.iter().enumerate().for_each(|(r, &k)| number[k as usize] = r as u32);
         terms_count = terms.len() as u32;
@@ -221,7 +286,7 @@ pub fn build<T: Tape + ?Sized>(t: &T, source: &[u8], digest: u64, codes: &CodeSe
             s.extend_from_slice(&terms[k as usize].2.to_le_bytes());
         }
         let mut by_hash: Vec<u32> = (0..order.len() as u32).collect();
-        by_hash.sort_by_key(|&r| (hashes[r as usize], r));
+        by_hash.sort_unstable_by_key(|&r| (hashes[r as usize], r));
         by_hash.iter().for_each(|r| s.extend_from_slice(&r.to_le_bytes()));
         sections.push((Kind::Vocab, 0, s));
     }
@@ -230,7 +295,7 @@ pub fn build<T: Tape + ?Sized>(t: &T, source: &[u8], digest: u64, codes: &CodeSe
     let mut comments_before = Vec::new();
     if want.has(Kind::Siblings) {
         for p in 0..n {
-            let end = t.subtree_end(p);
+            let end = subtree_end(p);
             let (mut c, mut k, mut q) = (p + 1, 0u32, 0u32);
             while c < end {
                 if is_named(c) {
@@ -239,9 +304,9 @@ pub fn build<T: Tape + ?Sized>(t: &T, source: &[u8], digest: u64, codes: &CodeSe
                         comments_before.push(q);
                     }
                     k += 1;
-                    q += u32::from(bit(&codes.comments, t.code(c)));
+                    q += u32::from(bit(&codes.comments, code[c]));
                 }
-                c = t.subtree_end(c);
+                c = subtree_end(c);
             }
         }
         let mut s = head([pairs.len() as u32, 0, 0, 0]);
@@ -251,17 +316,19 @@ pub fn build<T: Tape + ?Sized>(t: &T, source: &[u8], digest: u64, codes: &CodeSe
         });
         sections.push((Kind::Siblings, 0, s));
     }
-    let counts = || {
-        let mut m = std::collections::BTreeMap::<u32, u32>::new();
-        (0..n).for_each(|i| *m.entry(t.code(i)).or_default() += 1);
-        m
-    };
     if want.has(Kind::Counts) {
-        let m = counts();
         // The named nodes under a parent that is not: a projection of the named leaves their subtrees out.
-        let strays = (0..n).filter(|&p| !is_named(p)).map(|p| crate::tape::children(t, p).filter(|&c| is_named(c)).count() as u32).sum();
-        let mut s = head([m.len() as u32, strays, 0, 0]);
-        m.iter().for_each(|(c, x)| {
+        let named_children = |p: usize| {
+            let (mut c, mut k) = (p + 1, 0u32);
+            while c < subtree_end(p) {
+                k += u32::from(is_named(c));
+                c = subtree_end(c);
+            }
+            k
+        };
+        let strays = (0..n).filter(|&p| !is_named(p)).map(named_children).sum();
+        let mut s = head([counted().count() as u32, strays, 0, 0]);
+        counted().for_each(|(c, x)| {
             s.extend_from_slice(&c.to_le_bytes());
             s.extend_from_slice(&x.to_le_bytes());
         });
@@ -269,16 +336,18 @@ pub fn build<T: Tape + ?Sized>(t: &T, source: &[u8], digest: u64, codes: &CodeSe
     }
     if want.has(Kind::Rare) {
         let limit = rare_limit(n);
-        let rare: Vec<(u32, u32)> = counts().into_iter().filter(|&(_, x)| x <= limit).collect();
-        let mut at = std::collections::HashMap::new();
+        let rare: Vec<(u32, u32)> = counted().filter(|&(_, x)| x <= limit).collect();
+        // Each rare code's next slot among the nodes; `NONE` a code that is not rare.
+        let mut at = vec![NONE; count.len()];
         let mut start = 0u32;
         for &(c, x) in &rare {
-            at.insert(c, start);
+            at[c as usize] = start;
             start += x;
         }
         let mut nodes = vec![0u32; start as usize];
-        for i in 0..n {
-            if let Some(a) = at.get_mut(&t.code(i)) {
+        for (i, &c) in code.iter().enumerate() {
+            let a = &mut at[c as usize];
+            if *a != NONE {
                 nodes[*a as usize] = i as u32;
                 *a += 1;
             }
@@ -391,7 +460,7 @@ impl<'a> AuxIndex<'a> {
         for e in 0..count {
             let d = HEADER + ENTRY * e;
             let (kind, version, off, len) = (u16_at(b, d), u16_at(b, d + 2), u32_at(b, d + 8), u32_at(b, d + 12));
-            if off as usize % 16 != 0 || off as usize + len as usize > b.len() || len < 16 {
+            if !(off as usize).is_multiple_of(16) || off as usize + len as usize > b.len() || len < 16 {
                 return Err(format!("section {kind}'s bytes {off}+{len} out of the auxiliary index's {}", b.len()));
             }
             match Kind::ALL.iter().find(|k| **k as u16 == kind) {
@@ -401,6 +470,16 @@ impl<'a> AuxIndex<'a> {
             }
         }
         Ok(AuxIndex { b, at })
+    }
+
+    /// Its sections' offsets, by kind, as `read` found them.
+    pub(crate) fn sections_at(&self) -> [u32; 9] {
+        self.at
+    }
+    /// The index `b` holds whose sections lie at `at` (`sections_at` of a `read` of these very bytes): nothing read
+    /// again.
+    pub(crate) fn at(b: &'a [u8], at: [u32; 9]) -> Self {
+        AuxIndex { b, at }
     }
 
     pub fn bytes(&self) -> &'a [u8] {
@@ -867,7 +946,7 @@ pub mod sample {
         fn leaf(&mut self, rnd: &mut impl FnMut() -> u32) {
             // A term from 700, the low ones far more often; its code by the term (some codes rare).
             let r = rnd();
-            let term = if r % 4 == 0 { (r >> 8) % 700 } else { (r >> 8) % 40 };
+            let term = if r.is_multiple_of(4) { (r >> 8) % 700 } else { (r >> 8) % 40 };
             let code = if term % 97 == 3 { 40 + term % 7 } else { 10 + term % 20 };
             let start = self.source.len() as u64;
             let name = format!("n{}_{}", term, "x".repeat((term % 13) as usize));
@@ -1071,7 +1150,10 @@ mod tests {
             w.lay_aux(&aux).unwrap();
             assert!(w.lay_aux(&aux).is_err(), "laid once");
             let home = w.extent().to_vec();
-            let held: Box<dyn Fn(&[u8]) -> Result<(Vec<u8>, Vec<u8>, Option<Vec<u8>>), String>> = if z {
+            // A tape's bytes, its presence and its auxiliary index, as read back from its home.
+            type Parts = (Vec<u8>, Vec<u8>, Option<Vec<u8>>);
+            type Held = Box<dyn Fn(&[u8]) -> Result<Parts, String>>;
+            let held: Held = if z {
                 Box::new(|b| Tape16Z::from_bytes(crate::Vector::from(b)).map(|t| (t.as_bytes().to_vec(), t.presence_bytes().unwrap().to_vec(), t.aux_bytes().map(<[u8]>::to_vec))))
             } else {
                 Box::new(|b| Tape16::from_bytes(crate::Vector::from(b)).map(|t| (t.as_bytes().to_vec(), t.presence_bytes().unwrap().to_vec(), t.aux_bytes().map(<[u8]>::to_vec))))

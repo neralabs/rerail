@@ -1,4 +1,4 @@
-//! The operator cache's checks (*0686: Operations* §13, "the operator's cache"; P§11.3): a header left open, or naming
+//! The operator cache's checks (*0736: Operations* §13, "the operator's cache"; P§11.3): a header left open, or naming
 //! another state, reads as ∅; an order is the layer's ids sorted by its columns, and a second run builds no index the
 //! first built; the cache grows within its reservation, its bytes where they lie; two operations writing one cache
 //! block cannot run together; a cache is not a trace's layers. (L5, a run whose cache is dropped giving the same

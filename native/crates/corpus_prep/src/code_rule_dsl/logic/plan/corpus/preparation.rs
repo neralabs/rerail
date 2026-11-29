@@ -16,6 +16,8 @@ pub mod whole;
 pub mod lowering_tail;
 pub mod demand;
 pub mod magic;
+pub mod asks;
+pub mod callable;
 pub mod prune;
 pub mod rank;
 pub mod simplify;
@@ -97,22 +99,35 @@ pub fn head_bound(v: &Version) -> Result<(), String> {
 }
 
 /// An input no rule reads is never bound or measured: it is not an input of what runs (an output stays one). A node read
-/// (`typing::file_local::reads_a_node`) reads the long-text nodes' binding, though no atom names it.
+/// (`typing::file_local::reads_a_node`) reads the long-text nodes' binding, though no atom names it: declared an input
+/// here where a rule reads a node, whichever pass wrote the read (`lowering_tail::OrderNodes`' `@rr_node_order`
+/// declares none), so the cross-file part binds the batch its node reads read (`twice(f) :- field(p, f, a),
+/// field(p, f, b), a < b` read no key there, and made no row).
 pub struct InputsRead;
 
 impl ProgramPass for InputsRead {
     const NAME: &'static str = "the inputs the rules read";
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
+        use crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES;
         let v = cx.v();
         let mut read: HashSet<u32> = v.rules().flat_map(|r| r.body().filter_map(|l| l.atom()).map(|a| a.rel().0).collect::<Vec<_>>()).collect();
-        if let Some(long) = v.rel(crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES).filter(|_| v.rules().any(|r| crate::code_rule_dsl::typing::file_local::reads_a_node(v, r))) {
+        let reads_a_node = v.rules().any(|r| crate::code_rule_dsl::typing::file_local::reads_a_node(v, r));
+        if let Some(long) = v.rel(LONG_TEXT_NODES).filter(|_| reads_a_node) {
             read.insert(long.0);
         }
         let outputs: HashSet<&str> = v.outputs().map(|a| v.text(a)).collect();
         let inputs: Vec<&str> = v.inputs().map(|a| v.text(a)).collect();
-        let kept: Vec<&str> = inputs.iter().copied().filter(|i| v.rel(i).is_some_and(|r| read.contains(&r.0)) || outputs.contains(i)).collect();
-        if kept.len() != inputs.len() {
-            w.on()?.fields().set_inputs(&kept);
+        let mut kept: Vec<&str> = inputs.iter().copied().filter(|i| v.rel(i).is_some_and(|r| read.contains(&r.0)) || outputs.contains(i)).collect();
+        let declare = reads_a_node && !kept.contains(&LONG_TEXT_NODES);
+        if declare {
+            kept.push(LONG_TEXT_NODES);
+        }
+        if kept.len() != inputs.len() || declare {
+            let b = w.on()?;
+            if declare {
+                b.fields().declare(LONG_TEXT_NODES, &[("n", "node")]);
+            }
+            b.fields().set_inputs(&kept);
         }
         Ok(())
     }
@@ -340,11 +355,15 @@ pub(super) fn front_of(version: Arc<Version>, dialect: crate::code_rule_dsl::lan
         p.program(&mut own);
         if matches!(own.outcome, Some(Ok(_))) {
             p.program(&mut prune::Prune::default());
-            // A measurement aid: `RERAIL_DEMAND_DUMP=<file>` writes the rules as demand left them.
+            // A measurement aid: `RERAIL_DEMAND_DUMP=<file>` appends the rules as demand left them, each program
+            // under a line naming its outputs.
             if let Some(path) = std::env::var_os("RERAIL_DEMAND_DUMP")
                 && let Ok(v) = p.current()
+                && let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(path)
             {
-                let _ = std::fs::write(path, v.rules().map(|r| format!("{}\n", v.show_rule(r))).collect::<String>());
+                use std::io::Write as _;
+                let outputs: Vec<&str> = v.outputs().map(|o| v.text(o)).collect();
+                let _ = write!(out, "// ---- a program, its outputs: {}\n{}", outputs.join(", "), v.rules().map(|r| format!("{}\n", v.show_rule(r))).collect::<String>());
             }
         }
     }

@@ -9,7 +9,7 @@
 // Each header's layout is its Rust `structure!`'s (the offsets below; rerail-delta-device's `flat_tests` runs one
 // script of claims in Rust and here over copies of one region and compares the bytes). A claim that does not fit is
 // `UKL_NONE`, its failure recorded where the Rust form records it (an arena's header; a vector's length counting on),
-// so the owner sizes the room again and the phase runs again (*0686: Operations* §6).
+// so the owner sizes the room again and the phase runs again (*0736: Operations* §6).
 //
 // Only 32-bit atomics: every backend has them, and Metal has no 64-bit compare-and-swap. The Rust forms hold 32-bit
 // words alone for the same reason: a key wider than a word is claimed by its row's index, hashed and compared by the

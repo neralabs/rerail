@@ -1,12 +1,12 @@
 //! A loaded tape's one home (decision 0353 step 4a): the placer is the slabs' (`rerail_slabs::placed`, moved there in
-//! decision 0686, B4, so a crate below this one places a read as the engine does); a document's source read into it,
+//! decision 0736, B4, so a crate below this one places a read as the engine does); a document's source read into it,
 //! and a source in hand housed there, are this crate's.
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub use rerail_slabs::placed::{HomeOf, device, home_of, place, placer, slab_room};
+pub use rerail_slabs::placed::{HomeOf, device, home_of, place, place_in_room, placer, reads_tapes, rooms, slab_room};
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-pub use self::no_device::{HomeOf, home_of, place, placer};
+pub use self::no_device::{HomeOf, home_of, place, place_in_room, placer, reads_tapes, rooms};
 
 /// Where there is no device layer: every home a vector of its own.
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -28,7 +28,20 @@ mod no_device {
         let mut v = rerail_tape_format::Vector::with_capacity(len);
         v.resize(len, 0);
         fill(&mut v)?;
-        Ok(Home::Own(v))
+        Ok(Home::from(v))
+    }
+
+    pub fn place_in_room(len: usize, fill: impl FnOnce(&mut [u8]) -> std::io::Result<()>) -> std::io::Result<Option<Home>> {
+        let _ = (len, fill);
+        Ok(None)
+    }
+
+    pub fn reads_tapes() -> bool {
+        false
+    }
+
+    pub fn rooms() -> Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>> {
+        None
     }
 
     pub fn placer(len: usize, fill: &mut dyn FnMut(&mut [u8]) -> std::io::Result<()>) -> std::io::Result<Home> {
@@ -71,4 +84,20 @@ pub fn housed(source: std::sync::Arc<crate::code_rule_dsl::tape::Text>) -> std::
         }
     }
     source
+}
+
+/// `range` of `text`, read where it lies (decision 0353 step 4a): a room within `text`'s, where `text` is in a slab's
+/// room and `range` holds whole characters of it; else `None`.
+pub fn within(text: &crate::code_rule_dsl::tape::Text, range: std::ops::Range<usize>) -> Option<crate::code_rule_dsl::tape::Text> {
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    {
+        text.as_str().get(range.clone())?;
+        let room = rerail_slabs::placed::sub_room(text.home().room()?, range)?;
+        crate::code_rule_dsl::tape::Text::new(rerail_tape_format::home::Home::Placed(room)).ok()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        let _ = (text, range);
+        None
+    }
 }

@@ -89,7 +89,7 @@ impl ProgramPass for RetypeHelpers {
             for rel in helpers {
                 let width = decls[&rel].len();
                 for i in 0..width {
-                    if decls[&rel][i].1 != "sym" {
+                    if !matches!(decls[&rel][i].1.as_str(), "sym" | "symbol") {
                         continue;
                     }
                     let (mut found, mut symbol) = (None::<String>, false);
@@ -106,7 +106,9 @@ impl ProgramPass for RetypeHelpers {
                                         if t.var() != Some(x) {
                                             continue;
                                         }
-                                        let ty = if crate::code_rule_dsl::logic::front::is_axis(name) {
+                                        let ty = if crate::code_rule_dsl::logic::front::near_child(name).is_some() {
+                                            crate::code_rule_dsl::logic::front::NEAR_CHILD_TYPES.get(j).map(|t| (*t).to_owned())
+                                        } else if crate::code_rule_dsl::logic::front::is_axis(name) {
                                             Some("node".to_owned())
                                         } else {
                                             decls.get(name).and_then(|c| c.get(j)).map(|(_, t)| t.clone())

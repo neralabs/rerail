@@ -6,7 +6,7 @@
 #include "rust/rerail-engine.rerail"
 // Decision 0442: the engine is re-entrant and holds no global state; two runs in one process, on any threads, never
 // reach each other's state. What a run, a connection or the machine owns is on its object (the directory, the
-// runner, `Machine`). The 0686 crates were built without any: a twin "names no static, thread-local, Once/Lazy cell,
+// runner, `Machine`). The 0736 crates were built without any: a twin "names no static, thread-local, Once/Lazy cell,
 // lock or atomic" (B1), and the executor's state is its directory's. A constant static (a phase table, a signature)
 // passes. The rest of the engine lists its statics in scripts/check/global-state.txt (check_no_global_state.py) and
 // its thread-locals in run_state's STATE (check_thread_state.py); these crates have no entries there.

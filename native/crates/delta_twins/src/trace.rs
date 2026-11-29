@@ -1,4 +1,4 @@
-//! The trace's operations (decision 0686; *0686: Operations* §10): `consolidate` and `merge`.
+//! The trace's operations (decision 0736; *0736: Operations* §10): `consolidate` and `merge`.
 //!
 //! **consolidate** (scratch δ runs · write facts · rw control): a run's `(row, diff)` pairs into a layer in its own new
 //! block, over the trace's newest layer (`below`, reached through the descriptor table): the pairs sorted in the

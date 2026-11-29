@@ -1,10 +1,9 @@
 //! A sorted order's search, written once (t56 step 3): the ids of a relation sorted by some of its columns, and beside
 //! them, in the relation's block (`relation::Relation::try_add_order`, decision 0478 step 5b), the leading value of
-//! every `FENCE`th id (`fences`), or each id's 16-bit tag of it (`tags`, an order sorted by its lead's hash), and each
-//! id's 8-bit print of its whole key (`prints`, an order probed by whole keys). The set engine's runs
+//! every `FENCE`th id (`fences`), and each id's 8-bit print of its whole key (`prints`, an order probed by whole keys). The set engine's runs
 //! (`setfix::runs::Run`) and the batch's relations (`facts::vtab::Relation`) both search their orders here.
 //!
-//! A probe by a whole key reads the fences (or tags), then the span's prints, eight a word, and then only the rows
+//! A probe by a whole key reads the fences, then the span's prints, eight a word, and then only the rows
 //! whose print is the key's: about one row read a probe, where a bisection read about eight, each a decode of the
 //! row's sealed chunk.
 
@@ -39,14 +38,14 @@ mod tests {
         };
         for lead_key in -2..1210i64 {
             let key = [lead_key];
-            assert_eq!(find(n, &fences, &[], &[], 0, &key, cmp(&key)), span(&key), "fences, key {key:?}");
-            same(find(n, &fences, &[], &lead, 1, &key, cmp(&key)), span(&key), &format!("printed on the lead, key {key:?}"));
-            same(find(n, &fences, &[], &both, 2, &key, cmp(&key)), span(&key), &format!("printed on both, a lead key {key:?} (bisected)"));
+            assert_eq!(find(n, &fences, &[], 0, &key, cmp(&key)), span(&key), "fences, key {key:?}");
+            same(find(n, &fences, &lead, 1, &key, cmp(&key)), span(&key), &format!("printed on the lead, key {key:?}"));
+            same(find(n, &fences, &both, 2, &key, cmp(&key)), span(&key), &format!("printed on both, a lead key {key:?} (bisected)"));
             for j in [-1, 0, 2, 7, 160] {
                 let key = [lead_key, j];
-                assert_eq!(find(n, &fences, &[], &[], 0, &key, cmp(&key)), span(&key), "fences, key {key:?}");
-                same(find(n, &fences, &[], &lead, 1, &key, cmp(&key)), span(&key), &format!("printed on the lead, key {key:?}"));
-                same(find(n, &fences, &[], &both, 2, &key, cmp(&key)), span(&key), &format!("printed on both, key {key:?}"));
+                assert_eq!(find(n, &fences, &[], 0, &key, cmp(&key)), span(&key), "fences, key {key:?}");
+                same(find(n, &fences, &lead, 1, &key, cmp(&key)), span(&key), &format!("printed on the lead, key {key:?}"));
+                same(find(n, &fences, &both, 2, &key, cmp(&key)), span(&key), &format!("printed on both, key {key:?}"));
             }
         }
     }

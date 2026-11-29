@@ -23,6 +23,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 type R<T> = Result<T, Error>;
 
+/// A strided read's index (`Em::strided`): its first lane's, the step between lanes and the scale it is multiplied by.
+struct Stride<'a> {
+    first: &'a str,
+    stride: &'a str,
+    scale: u32,
+}
+
 fn err<T>(what: impl std::fmt::Display) -> R<T> {
     Err(Error(format!("the Rust of a kernel: {what}")))
 }
@@ -685,8 +692,8 @@ fn narrow_text() -> String {
     format!("/// The prelude at {NARROW} lanes, for a call that runs a chunk of {NARROW} at a time.\nconst LANE: [[u32; 4]; {p}] = [{}];\n{}", lane.join(", "), helpers(p, false))
 }
 
-/// `text` with each name the prelude at `NARROW` lanes (`prelude`) defines (`fn`, `const`) its `_n`'s, where it is not
-/// a method's or a path's, but those of registers' words.
+/// `text` with each name the prelude at `NARROW` lanes (`prelude`) defines (`fn`, `const`) its `_n`'s (a constant's
+/// `_N`), where it is not a method's or a path's, but those of registers' words.
 fn narrow_names(text: &str, prelude: &str) -> String {
     let defined: HashSet<&str> = prelude
         .lines()
@@ -708,7 +715,8 @@ fn narrow_names(text: &str, prelude: &str) -> String {
             let after_path = i > 0 && (b[i - 1] == b'.' || (i > 1 && &text[i - 2..i] == "::"));
             if !after_path && defined.contains(&text[i..j]) {
                 r.push_str(&text[copied..j]);
-                r.push_str("_n");
+                // A constant's name stays upper case (`LANE_N`).
+                r.push_str(if text[i..j].bytes().all(|c| !c.is_ascii_lowercase()) { "_N" } else { "_n" });
                 copied = j;
             }
             i = j;
@@ -6680,7 +6688,7 @@ impl Em<'_> {
                     // Lanes a stride apart: each lane's at its step from the first's.
                     i @ V::Lin(f, s) => {
                         let (base, i) = (base.clone(), i.clone());
-                        let g = self.strided(m, &base, f, s, 4, cx, |me| {
+                        let g = self.strided(m, &base, Stride { first: f, stride: s, scale: 4 }, cx, |me| {
                             let l = me.lanes(&i, M::U32)?;
                             Ok(if cx.full { me.gather_all(&base, &l) } else { me.gather(&base, &l, &cur) })
                         })?;
@@ -6764,7 +6772,9 @@ impl Em<'_> {
                 self.line(format!("let {f} = {b}.trailing_zeros() as usize % {w};"));
                 format!("(if {b} >> j & 1 != 0 {{ j }} else {{ {f} }})")
             };
-            self.line(format!("let {addr}: [usize; {w}] = core::array::from_fn(|j| {{ let j = {j}; (({hi}[j] as u64) << 32 | {lo}[j] as u64) as usize }});"));
+            // None running: `NO_LANE`'s zeros (`addrs`).
+            let none = if cx.full { String::new() } else { format!("if bits(&{}) == 0 {{ return NO_LANE.as_ptr() as usize; }} ", cx.cur) };
+            self.line(format!("let {addr}: [usize; {w}] = core::array::from_fn(|j| {{ {none}let j = {j}; (({hi}[j] as u64) << 32 | {lo}[j] as u64) as usize }});"));
         } else if cx.full {
             let at = (0..w).map(|j| format!("(({hi}[{j}] as u64) << 32 | {lo}[{j}] as u64) as usize")).collect::<Vec<_>>().join(", ");
             self.line(format!("let {addr}: [usize; {w}] = [{at}];"));
@@ -6772,9 +6782,10 @@ impl Em<'_> {
             let (b, f) = (self.tmp(), self.tmp());
             self.line(format!("let {b} = bits(&{});", cx.cur));
             self.line(format!("let {f} = {b}.trailing_zeros() as usize % {w};"));
-            // A lane that does not run: the first running one's address (its halves' select, before the pair).
+            // A lane that does not run: the first running one's address (its halves' select, before the pair); none
+            // running (a block entered under a uniform branch none of its lanes takes), `NO_LANE`'s zeros.
             let at = (0..w).map(|j| format!("{{ let j = if {b} >> {j} & 1 != 0 {{ {j} }} else {{ {f} }}; (({hi}[j] as u64) << 32 | {lo}[j] as u64) as usize }}")).collect::<Vec<_>>().join(", ");
-            self.line(format!("let {addr}: [usize; {w}] = [{at}];"));
+            self.line(format!("let {addr}: [usize; {w}] = if {b} == 0 {{ [NO_LANE.as_ptr() as usize; {w}] }} else {{ [{at}] }};"));
         }
         if let Some(k) = key {
             let d = self.ind;
@@ -6786,8 +6797,7 @@ impl Em<'_> {
     /// Each lane's `m` at `base` plus its index `first + j * stride` times `scale` (lane `j`'s), in a register's lanes
     /// one load each at a step of the stride's bytes, where every lane of `cx` runs and no lane's index wraps (as the
     /// program finds them); else `other`'s (each lane's index).
-    #[allow(clippy::too_many_arguments)] // an address's parts (`base`, `first`, `stride`, `scale`), as the program spells them
-    fn strided(&mut self, m: M, base: &str, first: &str, stride: &str, scale: u32, cx: &Cx, other: impl FnOnce(&mut Self) -> R<String>) -> R<String> {
+    fn strided(&mut self, m: M, base: &str, Stride { first, stride, scale }: Stride<'_>, cx: &Cx, other: impl FnOnce(&mut Self) -> R<String>) -> R<String> {
         let (e, p, w) = (m.bytes(), self.p, self.w);
         let n = if e == 8 { 2 * p } else { p };
         let t = self.tmp();
@@ -7170,7 +7180,7 @@ impl Em<'_> {
             self.line("} else {");
             self.ind += 1;
             let idx = idx.clone();
-            let g = self.strided(m, base, f, s, scale, cx, |me| {
+            let g = self.strided(m, base, Stride { first: f, stride: s, scale }, cx, |me| {
                 let l = me.lanes(&idx, M::U32)?;
                 let V::L(g, _) = me.load_elems(m, base, &V::L(l, M::U32), scale, cx)? else { unreachable!() };
                 Ok(g)
@@ -7185,7 +7195,7 @@ impl Em<'_> {
             && scale > 0
         {
             let idx = idx.clone();
-            let g = self.strided(m, base, f, s, scale, cx, |me| {
+            let g = self.strided(m, base, Stride { first: f, stride: s, scale }, cx, |me| {
                 let l = me.lanes(&idx, M::U32)?;
                 let V::L(g, _) = me.load_elems(m, base, &V::L(l, M::U32), scale, cx)? else { unreachable!() };
                 Ok(g)
@@ -7900,7 +7910,10 @@ fn each_prelude(p: u32, generic: bool) -> String {
             o.push_str(&format!("#[inline]\nunsafe fn stjf_{name}(v: [uint32x4_t; {n}], mut at: impl FnMut(usize) -> *mut u8) {{\n\tlet x = words{n}(v);\n\tfor j in 0..{} {{\n\t\t(at(j) as *mut {ty}).write_unaligned({val});\n\t}}\n}}\n", 4 * p));
         }
     }
-    o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's.\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; {p}], hi: [uint32x4_t; {p}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\tlet (l, h, b) = (words{p}(lo), words{p}(hi), bits(&k));\n\tlet f = b.trailing_zeros() as usize % {w};\n\tlet mut a = [0usize; {w}];\n\tfor j in 0..{w} {{\n\t\tlet i = if b >> j & 1 != 0 {{ j }} else {{ f }};\n\t\ta[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;\n\t}}\n\ta\n}}\n", w = 4 * p));
+    if generic {
+        o.push_str("/// Where a load reads when no lane of its mask runs (a block entered under a uniform branch none of its lanes\n/// takes): zeros, as a store's lanes that are off write to a sink. Its loads' constant offsets lie inside it.\nstatic NO_LANE: [u8; 4096] = [0; 4096];\n");
+    }
+    o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; {p}], hi: [uint32x4_t; {p}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\tlet (l, h, b) = (words{p}(lo), words{p}(hi), bits(&k));\n\tif b == 0 {{\n\t\treturn [NO_LANE.as_ptr() as usize; {w}];\n\t}}\n\tlet f = b.trailing_zeros() as usize % {w};\n\tlet mut a = [0usize; {w}];\n\tfor j in 0..{w} {{\n\t\tlet i = if b >> j & 1 != 0 {{ j }} else {{ f }};\n\t\ta[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;\n\t}}\n\ta\n}}\n", w = 4 * p));
     o.push_str(&format!("/// Each lane's address of its 64-bit value `a`'s halves (`addrs`).\n#[inline(always)]\nunsafe fn addrs_w(a: [uint32x4_t; {q}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\taddrs(lo(a), hi(a), k)\n}}\n", q = 2 * p, w = 4 * p));
     o.push_str(&format!("#[inline(always)]\nunsafe fn bsl_w(k: [uint32x4_t; {p}], a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| vbslq_u32(k[r % {p}], a[r], b[r]))\n}}\n", q = 2 * p));
     // A 64-bit value's sum (a carry out of the low halves where their sum is below an addend), difference (a

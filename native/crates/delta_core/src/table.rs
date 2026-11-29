@@ -1,4 +1,4 @@
-//! The descriptor table a launch reaches blocks through (*0686: Operations* §2, E2; moved from `rerail_blocks::gens`,
+//! The descriptor table a launch reaches blocks through (*0736: Operations* §2, E2; moved from `rerail_blocks::gens`,
 //! whose `Table` checks each row against the launch's pins): a row a block the operation can reach (its slots and
 //! what they refer to, transitively), by id ascending, with its address in the device's domain, length, kind and
 //! version. A reference is a block id and an offset, never a pointer; a read follows it through the table of the

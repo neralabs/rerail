@@ -51,8 +51,9 @@ structure! {
         /// key's tag (`mark_tag`) and `MARK_SAME`. Empty in a sorted order.
         pub marks: RelSpan<u32>,
         /// A sorted order's (`ORDER`, `ORDER_ROWS`; decision 0478 step 5b): the leading column's value at every
-        /// `FENCE`th row of the order, each row's tag (an order tagged by its lead's hash), each row's key print (an
-        /// order probed by whole keys). Empty when the order keeps none.
+        /// `FENCE`th row of the order, each row's key print (an order probed by whole keys). Empty when the order keeps
+        /// none. `tags` is always empty: orders sorted by their lead's hash are gone (decision 0187 P1), and the span
+        /// stays so an entry is laid out as kept files written before hold it.
         pub fences: RelSpan<i64>,
         pub tags: RelSpan<u16>,
         pub prints: RelSpan<u8>,
@@ -114,13 +115,150 @@ pub const ORDER: u32 = 2;
 /// `Index::ordered`: a sorted order of the rows `lo..hi` themselves, already in the key's order (`mask` holds
 /// `lo << 32 | hi`), so no list of them is kept.
 pub const ORDER_ROWS: u32 = 3;
-/// `Index::ordered`: a node-keyed index of one column (`try_add_node_bits`, decision 0694): `rows` its groups'
-/// directory, `fences` their bits, `mask` the rows it holds. No hashed index's or order's finder finds it.
+/// `Index::ordered`: a node-keyed index of one column (`Relation::try_add_node_index`, decision 0694): its values as
+/// bits (`NodeIndex`). `rows` is its chunk; no other field is its. No hashed index's or order's finder finds it.
 pub const NODE_BITS: u32 = 4;
+/// `Index::ordered`: a node-keyed index of one column with each value's rows (`NodeIndex::rows`): `rows` its bits'
+/// chunk, as `NODE_BITS`'s, and `offs` its rows' chunk. No other finder finds it.
+pub const NODE_ROWS: u32 = 5;
+
+/// A value's low bits within its `NodeIndex` group: below `ID_SPLIT` (a granule's index; by tape position, a place
+/// in a stretch of 2^18).
+#[inline]
+pub fn node_low(v: i64) -> u32 {
+    (v & ((1 << crate::packed::ID_SPLIT) - 1)) as u32
+}
+
+/// A node-keyed index's head, at the start of its bits' chunk.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NodeHead {
+    pub groups: u32,
+    pub words: u32,
+    /// Its distinct values (`NODE_ROWS`; 0 for `NODE_BITS`).
+    pub values: u32,
+    /// The relation's rows it holds, `0..rows`.
+    pub rows: u32,
+}
+
+/// A group of a node-keyed index: the values whose bits above `ID_SPLIT` are `key`, a bit each from `base` (the
+/// least one's low bits), in words from `start` to the next group's.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NodeGroup {
+    pub key: i64,
+    pub base: u32,
+    pub start: u32,
+}
+
+/// A node-keyed index read in place (`Relation::node_index`): its bits' chunk is its head, its groups by key, their
+/// words, and for `NODE_ROWS` each word's rank (the values before it); its rows' chunk is each value's first row's
+/// place and the end (`values + 1`), then the rows, by value, each value's in row order.
+#[derive(Clone, Copy)]
+pub struct NodeIndex<'a> {
+    pub head: &'a NodeHead,
+    pub groups: &'a [NodeGroup],
+    pub words: &'a [u64],
+    rank: &'a [u32],
+    offs: &'a [u32],
+    ids: &'a [u32],
+}
+
+impl<'a> NodeIndex<'a> {
+    /// The groups' place in the bits' chunk: past the head.
+    pub const GROUPS: usize = core::mem::size_of::<NodeHead>();
+
+    /// The bits' chunk's bytes: its head, groups, words, and their ranks where it keeps rows.
+    pub fn bits_bytes(groups: usize, words: usize, ranked: bool) -> usize {
+        Self::GROUPS + core::mem::size_of::<NodeGroup>() * groups + 8 * words + if ranked { 4 * words } else { 0 }
+    }
+
+    /// The groups' and words' places in a bits' chunk of `groups` and `words`.
+    pub fn places(groups: usize) -> (usize, usize) {
+        (Self::GROUPS, Self::GROUPS + core::mem::size_of::<NodeGroup>() * groups)
+    }
+
+    /// # Safety
+    /// `base` is a built node index's bits' chunk (`try_add_node_index`), 8-aligned, unchanged for `'a`; `rows` its
+    /// rows' chunk where it keeps rows.
+    unsafe fn at(base: *const u8, rows: Option<&'a [u32]>) -> Self {
+        // SAFETY: the caller's.
+        unsafe {
+            let head = &*base.cast::<NodeHead>();
+            let (g, w) = Self::places(head.groups as usize);
+            let groups = core::slice::from_raw_parts(base.add(g).cast::<NodeGroup>(), head.groups as usize);
+            let words = core::slice::from_raw_parts(base.add(w).cast::<u64>(), head.words as usize);
+            let (rank, offs, ids) = match rows {
+                Some(r) => {
+                    let rank = core::slice::from_raw_parts(base.add(w + 8 * head.words as usize).cast::<u32>(), head.words as usize);
+                    let (offs, ids) = r.split_at(head.values as usize + 1);
+                    (rank, offs, ids)
+                }
+                None => (&[][..], &[][..], &[][..]),
+            };
+            NodeIndex { head, groups, words, rank, offs, ids }
+        }
+    }
+
+    /// A bits' chunk made by `node_bits_chunk` (no rows), read in place.
+    ///
+    /// # Safety
+    /// `base` is such a chunk, 8-aligned, unchanged for `'a`.
+    #[inline]
+    pub unsafe fn in_chunk(base: *const u8) -> Self {
+        // SAFETY: the caller's.
+        unsafe { Self::at(base, None) }
+    }
+
+    /// Whether it holds `v`. `hint` is the group of the last probe: tried first, then the one after it, then searched.
+    #[inline]
+    pub fn has(&self, v: i64, hint: &mut u32) -> bool {
+        node_place(self.groups, self.words.len(), v, hint).is_some_and(|(w, b)| self.words[w] >> b & 1 != 0)
+    }
+
+    /// The rows whose column holds `v`, in row order (`NODE_ROWS`; none for `NODE_BITS`): its rank among the bits,
+    /// then its rows. `hint` as `has`'s.
+    #[inline]
+    pub fn rows(&self, v: i64, hint: &mut u32) -> &'a [u32] {
+        let Some((w, b)) = node_place(self.groups, self.words.len(), v, hint) else { return &[] };
+        let word = self.words[w];
+        if self.offs.is_empty() || word >> b & 1 == 0 {
+            return &[];
+        }
+        let x = (self.rank[w] + (word & ((1u64 << b) - 1)).count_ones()) as usize;
+        &self.ids[self.offs[x] as usize..self.offs[x + 1] as usize]
+    }
+}
+
+/// Where value `v`'s bit lies among `groups` and their `words` words: its word and bit; `None` where no group holds
+/// it. `hint` the last probe's group: tried first, then the one after it (probes in node order), then searched.
+#[inline]
+pub fn node_place(groups: &[NodeGroup], words: usize, v: i64, hint: &mut u32) -> Option<(usize, u32)> {
+    let key = v >> crate::packed::ID_SPLIT;
+    let h = *hint as usize;
+    let k = if groups.get(h).is_some_and(|g| g.key == key) {
+        h
+    } else if groups.get(h + 1).is_some_and(|g| g.key == key) {
+        h + 1
+    } else {
+        let k = groups.partition_point(|g| g.key < key);
+        if groups.get(k).is_none_or(|g| g.key != key) {
+            return None;
+        }
+        k
+    };
+    *hint = k as u32;
+    let g = groups[k];
+    let x = node_low(v).checked_sub(g.base)?;
+    let w = g.start as usize + x as usize / 64;
+    let end = groups.get(k + 1).map_or(words, |n| n.start as usize);
+    (w < end).then_some((w, x % 64))
+}
+
 /// `Index::ordered`: a membership filter on `key` (`try_add_filter`, decision 0706 E2): `fences` its words, in
 /// `bloom`'s format (decision 0488, the reads written once in CLIF), `mask` the rows it holds. A key it answers "no" for is in no row; one it answers
 /// "maybe" for is probed. No hashed index's or order's finder finds it.
-pub const FILTER: u32 = 5;
+pub const FILTER: u32 = 6;
 /// A membership filter's bits a row (`try_add_filter`): a power of two of `bloom`'s words at least this many bits a
 /// row, so about one absent key in 400 passes (`bloom::K` bits a key).
 pub const FILTER_BITS: usize = 16;
@@ -175,13 +313,13 @@ structure! {
         /// live base rows), ascending, each once. A change is read from these and its own rows alone, never from the
         /// base's liveness. Empty for a full relation, an open one, and a delta that kills nothing.
         ///
-        /// A trace's layer (`layer_write`, decision 0686 B2) keeps its kills here alone: rows of the layers below it
+        /// A trace's layer (`layer_write`, decision 0736 B2) keeps its kills here alone: rows of the layers below it
         /// that it kills, ascending, each live below. It keeps no dead bits (`dead` empty): a row is live in a state
         /// when no layer above its own, up to the state's, names it here.
         pub changed: RelSpan<u32>,
         /// A far base's block (`FAR_BASE`, `try_continue_far`): its block id, which a reader resolves through its
         /// launch's descriptor table, `base_off` being the base's descriptor's offset in it (a reference by block id
-        /// and offset, decision 0686 B1); `NO_BLOCK` for none.
+        /// and offset, decision 0736 B1); `NO_BLOCK` for none.
         pub base_block: u32,
         pub pad_far: u32,
         /// A trace's layer's statistics (P§11.2, O§10 "stats: each layer's sketch"): a directory of a `RelSpan<u8>` a
@@ -369,60 +507,29 @@ impl Relation {
         f[w] as u64 & mask == mask
     }
 
-    /// The node-keyed index on `col` over its rows `0..rows` (`try_add_node_bits`), built: its number.
-    pub fn find_node_bits(&self, col: u16, rows: u32) -> Option<usize> {
+    /// The node-keyed index of `kind` (`NODE_BITS`, `NODE_ROWS`) on `col` over its rows `0..rows`
+    /// (`try_add_node_index`), built: its number.
+    pub fn find_node_index(&self, kind: u32, col: u16, rows: u32) -> Option<usize> {
         let n = (self.nindex.load(Acquire) as usize).min(self.indexes.len());
         let ix = self.indexes.as_slice();
         // SAFETY: as `find_index`'s.
         let built = |i: usize| unsafe { core::ptr::read_volatile(&raw const ix[i].ncols) } as usize;
-        let found = (0..n).find(|&i| ix[i].ordered == NODE_BITS && built(i) == 1 && ix[i].key[0] == col && ix[i].mask == u64::from(rows));
-        core::sync::atomic::fence(Acquire);
-        found
+        (0..n).find(|&i| {
+            let found = ix[i].ordered == kind && built(i) == 1 && ix[i].key[0] == col;
+            // Its head read after it is seen built.
+            core::sync::atomic::fence(Acquire);
+            found && self.node_index(i).head.rows == rows
+        })
     }
 
-    /// Whether node-keyed index `i` (`find_node_bits`) holds value `v`: its document found (`hint` the last one, tried
-    /// first, then the one after it), and then its slot's entry and bit, or a search of its lows.
+    /// Node-keyed index `i` (`find_node_index`), read in place.
     #[inline]
-    pub fn node_bits_has(&self, i: usize, v: i64, hint: &mut u32) -> bool {
-        use crate::packed::ID_SPLIT;
-        let ix = self.index_at(i);
-        let dir = ix.rows.as_slice();
-        let (hi, low) = ((v >> 32) as u32, v as u32);
-        let docs = dir[0] as usize;
-        let at = |k: usize| 1 + 4 * k;
-        let h = *hint as usize;
-        let k = if h < docs && dir[at(h)] == hi {
-            h
-        } else if h + 1 < docs && dir[at(h + 1)] == hi {
-            h + 1
-        } else {
-            let (mut lo, mut top) = (0usize, docs);
-            loop {
-                if lo >= top {
-                    return false;
-                }
-                let mid = (lo + top) / 2;
-                match dir[at(mid)].cmp(&hi) {
-                    core::cmp::Ordering::Less => lo = mid + 1,
-                    core::cmp::Ordering::Greater => top = mid,
-                    core::cmp::Ordering::Equal => break mid,
-                }
-            }
-        };
-        *hint = k as u32;
-        let (first, second, start) = (dir[at(k) + 1], dir[at(k) + 2], dir[at(k) + 3] as usize);
-        if first == u32::MAX {
-            return dir[start..start + second as usize].binary_search(&low).is_ok();
-        }
-        let s = (low >> ID_SPLIT).wrapping_sub(first);
-        if s >= second {
-            return false;
-        }
-        let e = start + 2 * s as usize;
-        let (off, fw) = (dir[e], dir[e + 1]);
-        let x = low & ((1 << ID_SPLIT) - 1);
-        let word = (x / 64).wrapping_sub(fw >> 16);
-        word < fw & 0xffff && ix.fences.as_slice()[(off + word) as usize] >> (x % 64) & 1 != 0
+    pub fn node_index(&self, i: usize) -> NodeIndex<'_> {
+        let e = self.index_at(i);
+        let rows = (e.ordered == NODE_ROWS).then(|| e.offs.as_slice());
+        // SAFETY: a built node index's `rows` is its bits' chunk and `offs` its rows' (`try_add_node_index`),
+        // unchanged once built, as long as the relation.
+        unsafe { NodeIndex::at(e.rows.as_ptr().cast::<u8>(), rows) }
     }
 
     #[inline]
@@ -441,6 +548,14 @@ impl Relation {
         }
         let b = (h & ix.mask) as usize;
         &ix.rows.as_slice()[offs[b] as usize..offs[b + 1] as usize]
+    }
+
+    /// Index `i`'s buckets, each its rows before liveness and key equality (`group`'s, every one): none for an index
+    /// of no buckets.
+    pub fn buckets(&self, i: usize) -> impl Iterator<Item = &[u32]> + '_ {
+        let ix = self.index_at(i);
+        let (offs, rows) = (ix.offs.as_slice(), ix.rows.as_slice());
+        offs.windows(2).map(move |w| &rows[w[0] as usize..w[1] as usize])
     }
 
     /// The index whose key is `cols` over its rows `0..rows` (a hashed one: an ordered index holds no buckets), built.

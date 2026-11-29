@@ -13,10 +13,10 @@ typedef struct Args {
 UKL_REFLECT_STRUCT(Args, n, add)
 
 // Each word of the host's memory, read and written where it lies: `w[i] = w[i] * 2 + add`.
-DEFINE_KERNEL2(device_tests, d_in_place,
-               ARGS,     Args,     args, ,
-               RWBUFFER, uint32_t, w,    "[n]",
-               GID0,     uint32_t, i,    )
+UKL_DEFINE_KERNEL(device_tests, d_in_place,
+                  ARGS,     Args,     args, ,
+                  RWBUFFER, uint32_t, w,    "[n]",
+                  GID0,     uint32_t, i,    )
 {
     if (i < args.n)
         w[i] = w[i] * 2u + args.add;
@@ -102,10 +102,10 @@ UKL_REFLECT_STRUCT(Counts, n, pad)
 
 // The work before an indirect launch: the groups it takes, written on the device (`n` items, 32 a group, in x;
 // 2 in y; 1 in z), after 3 words of padding (the counts' offset).
-DEFINE_KERNEL2(device_tests, d_count,
-               ARGS,     Counts,   args,   ,
-               RWBUFFER, uint32_t, groups, "[6]",
-               GID0,     uint32_t, i,      )
+UKL_DEFINE_KERNEL(device_tests, d_count,
+                  ARGS,     Counts,   args,   ,
+                  RWBUFFER, uint32_t, groups, "[6]",
+                  GID0,     uint32_t, i,      )
 {
     if (i == 0u) {
         groups[3] = (args.n + 31u) / 32u;
@@ -115,15 +115,15 @@ DEFINE_KERNEL2(device_tests, d_count,
 }
 
 // Each thread of the indirect launch marks its item, with the grid's size and its group as it sees them.
-DEFINE_KERNEL2(device_tests, d_mark,
-               ARGS,     Counts,   args, ,
-               RWBUFFER, uint32_t, out,  "[n * 2]",
-               RWBUFFER, uint32_t, seen, "[4]",
-               GID0,     uint32_t, x,    ,
-               GID1,     uint32_t, y,    ,
-               GSZ0,     uint32_t, sx,   ,
-               GSZ1,     uint32_t, sy,   ,
-               TGID0,    uint32_t, g,    )
+UKL_DEFINE_KERNEL(device_tests, d_mark,
+                  ARGS,     Counts,   args, ,
+                  RWBUFFER, uint32_t, out,  "[n * 2]",
+                  RWBUFFER, uint32_t, seen, "[4]",
+                  GID0,     uint32_t, x,    ,
+                  GID1,     uint32_t, y,    ,
+                  GSZ0,     uint32_t, sx,   ,
+                  GSZ1,     uint32_t, sy,   ,
+                  TGID0,    uint32_t, g,    )
 {
     if (x == 0u && y == 0u) {
         seen[0] = sx;
@@ -181,10 +181,10 @@ typedef struct Table {
 } Table;
 
 // Thread `i` sums table `i`'s words, following the pointer the directory holds.
-DEFINE_KERNEL2(device_tests, d_follow,
-               ROBUFFER, Table,    dir, "[2]",
-               RWBUFFER, uint32_t, out, "[2]",
-               GID0,     uint32_t, i,   )
+UKL_DEFINE_KERNEL(device_tests, d_follow,
+                  ROBUFFER, Table,    dir, "[2]",
+                  RWBUFFER, uint32_t, out, "[2]",
+                  GID0,     uint32_t, i,   )
 {
     if (i < 2u) {
         uint32_t s = 0u;
@@ -222,9 +222,9 @@ const SPECIALIZED: &str = r#"
 #  error "a specialization: SCALE is defined by the program's caller"
 #endif
 
-DEFINE_KERNEL2(device_tests, d_scale,
-               RWBUFFER, uint32_t, out, "[32]",
-               GID0,     uint32_t, i,   )
+UKL_DEFINE_KERNEL(device_tests, d_scale,
+                  RWBUFFER, uint32_t, out, "[32]",
+                  GID0,     uint32_t, i,   )
 {
     out[i] = i * SCALE;
 }
@@ -442,10 +442,10 @@ typedef struct Slot {
 UKL_REFLECT_STRUCT(Slot, i, pad)
 
 // The device's clock (`ukl_clock_ns`), into the slot's two words, low first.
-DEFINE_KERNEL2(device_tests, d_clock,
-               ARGS,     Slot,     args, ,
-               RWBUFFER, uint32_t, t,    "[4]",
-               GID0,     uint32_t, g,    )
+UKL_DEFINE_KERNEL(device_tests, d_clock,
+                  ARGS,     Slot,     args, ,
+                  RWBUFFER, uint32_t, t,    "[4]",
+                  GID0,     uint32_t, g,    )
 {
     if (g == 0u) {
         uint64_t now = ukl_clock_ns();
@@ -456,8 +456,8 @@ DEFINE_KERNEL2(device_tests, d_clock,
 "#;
 
 /// The device's clock (`ukl_clock_ns`) counts nanoseconds: two launches a measured host sleep apart read times as far
-/// apart as the host's clock says, within the launches' own time. CUDA's and HIP's kernels have a clock; Metal's,
-/// OpenCL's and the CPU's read 0.
+/// apart as the host's clock says, within the launches' own time. CUDA's and HIP's kernels have a clock, as the CPU's
+/// have on arm64 (its virtual counter, `backend.h`); Metal's, OpenCL's and the CPU's elsewhere read 0.
 #[test]
 fn the_device_clock_counts_nanoseconds() {
     let Some(_) = crate::shared::get() else { return };
@@ -483,7 +483,8 @@ fn the_device_clock_counts_nanoseconds() {
     let host = start.elapsed().as_nanos() as u64;
     let w = read::<u32>(&t, 4);
     let (a, b) = (w[0] as u64 | (w[1] as u64) << 32, w[2] as u64 | (w[3] as u64) << 32);
-    if !matches!(crate::device::backend(), "CUDA" | "HIP") {
+    let clocked = matches!(crate::device::backend(), "CUDA" | "HIP") || (crate::device::backend() == "CPU" && cfg!(target_arch = "aarch64"));
+    if !clocked {
         assert_eq!((a, b), (0, 0), "{} has no kernel clock", crate::device::backend());
         return;
     }

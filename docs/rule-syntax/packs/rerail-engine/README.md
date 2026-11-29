@@ -1,6 +1,6 @@
 # The `rerail-engine` rules: the new engine's coding requirements
 
-Rules over the Rust of decision 0686's crates (`native/crates/{blocks,delta_core,delta_exec,delta_device,delta_twins}`),
+Rules over the Rust of decision 0736's crates (`native/crates/{blocks,delta_core,delta_exec,delta_device,delta_twins}`),
 each a requirement AGENTS.md, a decision or the user has set for that code, written as the syntax the old engine's
 rules read. The old engine runs them (`rerail-engine test-rr`, `run-policies`); `scripts/check/check_engine_rules.py`
 runs both:
@@ -31,7 +31,7 @@ comment's mark on a line or the line above.
 | `engine-no-language-labels` | No language knowledge in the generic layers (the user, 2026-11-26; REVIEW.md) | Steer | 0 |
 
 The counts are this tree's. Three rules logged at first (5 zeroed hand-outs, 7 host sorts, 2 global states) and steer
-since the code was fixed (decision 0686, "Three logged rules hold"). The copies rule logged 41 and steers since
+since the code was fixed (decision 0736, "Three logged rules hold"). The copies rule logged 41 and steers since
 2026-11-28 (below).
 
 One mark excuses a zeroing: `// zeroing: fresh memory (…)` on a fresh allocation's call (`alloc_zeroed`, `calloc`),
@@ -55,7 +55,7 @@ never excuses a `write_bytes` or `fill`.
     writes, as `SegmentBytes::made` and a segment's writer do): `journal::add` and `journal::put` are gone;
   - `Facts`' and `Program`'s own roll-ups are gone, and `blocks::program` with them (*Delta-first engine primitives*
     §13: "its own full/cumulative-delta roll-up goes", the program a trace): the roll-up is the trace's, geometric
-    (0686 O5).
+    (0736 O5).
 
   The sixth, `kept.rs`'s `KeptW::copy` (a merged kept file's rows into the merge's file), now runs only when the
   chain would hold more files than a launch binds (`kept::MAX_FILES`, 8) or its bytes are mostly replaced: rows

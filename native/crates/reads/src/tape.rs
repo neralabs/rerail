@@ -24,7 +24,7 @@ fn past() -> ! {
 
 /// Where a read's bytes lie: a slice, each load checked against it (a load past it is a corrupt tape, and panics),
 /// or a tape read where it lies (`InPlace`), its loads unchecked. The reads are one definition for both: a reader
-/// that holds a document's bytes, and the CPU's join program (`rerail_ukl_rust::join_run`), which reads its batch's
+/// that holds a document's bytes, and the CPU's join program (`rerail_ukl_rust::join_program`), which reads its batch's
 /// tapes where they lie, by address, as the kernels and the JIT read them.
 pub trait Src: Copy {
     /// The `N` bytes at `from`.

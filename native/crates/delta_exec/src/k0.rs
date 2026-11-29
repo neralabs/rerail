@@ -1,4 +1,4 @@
-//! `k0_pass` on the host (decision 0686, B6; *0686: Operations* §10: read tapes, facts · write facts · rw control ·
+//! `k0_pass` on the host (decision 0736, B6; *0736: Operations* §10: read tapes, facts · write facts · rw control ·
 //! emit): its signature, its twin registered as its reference (`rerail_delta_twins::k0`, today's walk, a statement
 //! an item), and the call that runs it, one launch over every document of a run, into L1's δ runs blocks, a K-form
 //! relation each. The documents are a docs block's entries (`docs_of`'s, the selection joined with the blobs' rows),

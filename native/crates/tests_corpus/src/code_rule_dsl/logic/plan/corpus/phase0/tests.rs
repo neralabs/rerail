@@ -41,7 +41,7 @@
         }
         // A text made from a program file keeps the graph a run of `bootstrap.rerail` would give it (`keep_text`).
         let programs = crate::source_tree::native().join("src/code_rule_dsl/typing/programs");
-        for file in [programs.join("calls_cx.rerail"), lib.join("python/conditions.rerail")] {
+        for file in [programs.join("calls_p3.rerail"), lib.join("python/conditions.rerail")] {
             let text = crate::code_rule_dsl::logic::settings::program_text(&file).unwrap();
             let seed = crate::code_rule_dsl::logic::rr::text_seed(&text).unwrap().expect("includes");
             let kept = super::graph(&seed).unwrap();
@@ -284,8 +284,22 @@
         let mut files: Vec<PathBuf> = std::fs::read_dir(lib.join("../packs/python")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rerail")).collect();
         files.sort();
         files.truncate(6);
-        files.push(native.join("src/code_rule_dsl/typing/programs/calls.rerail"));
+        files.push(native.join("src/code_rule_dsl/typing/programs/calls_p3.rerail"));
         files.push(native.join("src/code_rule_dsl/typing/programs/struct.rerail"));
+        // A program in T's shape: T's inputs declared by the program, and library modules without `core.rerail` (as
+        // the typing program `calls.rerail` was, before decision 0677 retired it).
+        let t_shape = crate::code_rule_dsl::fixtures::temp().with_extension("t-shape.rerail");
+        std::fs::write(
+            &t_shape,
+            ".decl doc(d: number, path: symbol, module: symbol)\n.decl node(d: number, n: node, kind: symbol, start: number, end: number)\n\
+             .decl child(p: node, c: node, i: number)\n.decl field(p: node, f: symbol, c: node)\n.decl text(n: node, s: symbol)\n\
+             .decl kind(n: node, k: symbol)\n.decl docof(n: node, d: number)\n.input doc, node, child, field, text, kind, docof\n\
+             .decl env(key: symbol, value: symbol)\n.decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n\
+             .decl file_line(path: symbol, i: number, text: symbol)\n.decl load(path: symbol, module: symbol, grammar: symbol)\n\
+             .decl loaded(path: symbol, module: symbol, grammar: symbol)\n#include \"python/modules.rerail\"\n#include \"python/conditions.rerail\"\n",
+        )
+        .unwrap();
+        files.push(t_shape.clone());
         let texts: Vec<String> = files.iter().map(|f| crate::code_rule_dsl::logic::settings::program_text(f).unwrap()).collect();
         let seeds: Vec<super::Seed> = texts.iter().map(|t| crate::code_rule_dsl::logic::rr::text_seed(t).unwrap().expect("includes")).collect();
         let hex = |d: &[u8; 32]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
@@ -322,6 +336,7 @@
         }
         assert!(bare > 0, "a program in T's shape among them");
         assert_eq!(keys.values().collect::<BTreeSet<_>>().len(), keys.len(), "a key a module");
+        let _ = std::fs::remove_file(&t_shape);
     }
 
     /// Phase 0 over every `.rerail` file of `RERAIL_P0_RULES` (a pack's directory), as a pack's run reads them
@@ -373,19 +388,23 @@
         }
     }
 
-    /// T4 (decision 0639 §3): a program's graph, derived in a store copied from the template, asks for no module's
-    /// lowering: the template's run of every library file lowered every module and kept its image. A program with a
-    /// module the store does not hold asks for that module alone, once.
+    /// T4 (decision 0639 §3): a module is lowered once in a process. The answer inside the waves reads no store
+    /// (decision 0104, aec6f2539e): it takes a module the process holds, else lowers it (deterministic, and cheap), and
+    /// keeps its image behind the run. So a program's graph derived again asks for no module's lowering, and a program
+    /// with a module the process does not hold asks for that module alone, once. (A store copied from the template
+    /// lowered nothing only where the template was made in the same process: under Relax, not under a process a test.)
     #[test]
     fn phase_0_lowers_each_module_its_store_does_not_hold() {
         let lib = dunce::canonicalize(crate::code_rule_dsl::logic::rr::library()).unwrap();
         let text = crate::code_rule_dsl::logic::settings::program_text(&lib.join("python/conditions.rerail")).unwrap();
         let seed = crate::code_rule_dsl::logic::rr::text_seed(&text).unwrap().expect("includes");
-        let before = crate::code_rule_dsl::logic::rr::planned_modules_lowered();
         let graph = super::derive(std::slice::from_ref(&seed)).unwrap().of(&seed, 0);
         assert!(!graph.plan.is_empty(), "{}", graph.describe());
         assert_eq!(graph.lowered.len(), graph.plan.len(), "every planned module lowered: {:?}", graph.lowered);
-        assert_eq!(crate::code_rule_dsl::logic::rr::planned_modules_lowered(), before, "the template's modules, lowered again");
+        let before = crate::code_rule_dsl::logic::rr::planned_modules_lowered();
+        let again = super::derive(std::slice::from_ref(&seed)).unwrap().of(&seed, 0);
+        assert_eq!(again.lowered, graph.lowered, "the same images");
+        assert_eq!(crate::code_rule_dsl::logic::rr::planned_modules_lowered(), before, "the process's modules, lowered again");
         // A module of the program's own directory, beside it: lowered once.
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("extra.rerail"), ".decl extra(x: number)\nextra(1).\n").unwrap();
@@ -475,4 +494,32 @@
         let mut without = (*graph).clone();
         without.lowered.insert(gone, "cd".repeat(32));
         assert!(!without.holds_now(), "a graph naming an image no store holds");
+    }
+
+    /// A graph a store keeps as facts (t33 step 2) reads back as the graph it was: its module plan (decision 0639 §1)
+    /// and its modules' images too. Kept without them, a graph read back planned no module, and a text that took it
+    /// found `core.rerail` in none ("in no module of phase 0's plan"): the test stores' template held no library.
+    #[test]
+    fn a_graph_kept_as_facts_keeps_its_plan() {
+        let lib = dunce::canonicalize(crate::code_rule_dsl::logic::rr::library()).unwrap();
+        let text = crate::code_rule_dsl::logic::settings::program_text(&lib.join("python/conditions.rerail")).unwrap();
+        let seed = crate::code_rule_dsl::logic::rr::text_seed(&text).unwrap().expect("includes");
+        let graph = super::graph(&seed).unwrap();
+        assert!(!graph.plan.is_empty(), "{}", graph.describe());
+        let back = graph.kept_and_read().expect("the graph read back from its facts");
+        assert_eq!(back.plan, graph.plan, "the module plan");
+        assert_eq!(back.lowered, graph.lowered, "the modules' images");
+        assert_eq!(back.digests, graph.digests, "the modules' digests");
+        // A rule file outside the library, including a pack's table beside it (`../packs/…`), as the bench's rules do.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("r.rerail"), "#include \"python/ruff-classes.rerail\"\n#include \"../packs/python/ruff-ruf013-implicit-optional.stdlib.rerail\"\n.decl k(m: symbol)\nk(m) :- stdlib_module(m).\n.output k\n").unwrap();
+        let seed = super::Seed::File(dunce::canonicalize(dir.path().join("r.rerail")).unwrap());
+        let graph = super::derive(std::slice::from_ref(&seed)).unwrap().of(&seed, 0);
+        let back = graph.kept_and_read().expect("the graph read back from its facts");
+        assert!(!graph.plan.is_empty(), "{}", graph.describe());
+        // The pack's table keeps its include's spelling here (`lib/../packs/…`, a module of the library, decision 0639
+        // §2), and is the program's canonical `packs/…` spelled once (`Library::scope`).
+        let table = lib.join("../packs/python/ruff-ruf013-implicit-optional.stdlib.rerail");
+        assert_eq!(crate::code_rule_dsl::logic::rr::one_spelling(&table), dunce::canonicalize(&table).unwrap(), "one spelling");
+        assert_eq!(format!("{back:#?}"), format!("{graph:#?}"), "the graph, as its facts keep it");
     }

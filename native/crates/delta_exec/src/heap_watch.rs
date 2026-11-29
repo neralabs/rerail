@@ -1,4 +1,4 @@
-//! The twins' heap watch (*0686: Operations* §2: an operation is a function of its blocks' bytes, run on a CPU or a
+//! The twins' heap watch (*0736: Operations* §2: an operation is a function of its blocks' bytes, run on a CPU or a
 //! GPU over the same blocks): in the crate's tests, every heap allocation made while a twin's phase runs (an item, a
 //! count, an `again`), its own code's or any blocks code it calls, fails the run, with where it was made. A device has
 //! no heap: what a phase holds is in its slots or in fixed working memory. Host versions (`Impl::Host`: the file

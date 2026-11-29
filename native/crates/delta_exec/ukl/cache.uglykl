@@ -49,7 +49,7 @@ UKL_INLINE bool by_cols(ByCols c, uint32_t x, uint32_t y) {
 // The entry of layer `layer`'s order by `c`'s columns: where it lies, by the cache's index, or NONE.
 UKL_INLINE uint32_t cache_order(CBlk h, uint32_t layer, ByCols c) { return cache_find(h, layer, c.n, c.cols); }
 
-// `order` as phases (decision 0686): the layer's own ids sorted by the columns into a new entry at the cache's
+// `order` as phases (decision 0736): the layer's own ids sorted by the columns into a new entry at the cache's
 // cursor, with their fences (every FENCE-th id's first column), unless the cache holds it (every phase's count 0).
 // The entry and what the sort works in: its header at the cursor, its ids, its fences; past them (not the cache's: the
 // cursor moves only to the fences' end) the sort's words and its second array, chosen so that its last pass ends in

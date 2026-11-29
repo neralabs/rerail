@@ -13,7 +13,7 @@
 //!   that some tape holds, found by value (never tested) and kept as any key's.
 //!
 //! Terms are the store's atoms, typed `s`.
-use super::super::kept_facts::{KeptPut, KeptSpace, chain_rows, sorted_put};
+use super::super::kept_facts::{KeptPut, KeptSpace, sorted_put};
 use super::super::{ContentStore, StoreError, StoreResult};
 use super::kept;
 use rerail_blocks::kept::{FactKey, Kept, KeptRead};
@@ -100,7 +100,7 @@ pub fn kept_terms<R: KeptRead + ?Sized>(view: &R, kind: i64, lang: i64, key: &st
 
 fn key_puts(kind: i64, lang: i64, key: &str, upto: i64, terms: &[i64]) -> StoreResult<Vec<KeptPut>> {
     let p = part(kind, lang, key);
-    let put = |rel: &str, types: &[u8], n: usize, fill: &mut dyn FnMut(&mut dyn FnMut(i64))| {
+    let put = |rel: &str, types: &[u8], n: usize, fill: &mut super::Fill<'_>| {
         sorted_put(rel, ident(rel), p, types, n, |push| {
             fill(push);
             Ok::<(), StoreError>(())
@@ -140,10 +140,7 @@ impl ContentStore {
         }
         let path = self.database_path.clone();
         let (out, written) = super::super::atoms::mapped(|| self.immediate_transaction(|t| {
-            let open = |space: &[u8; 32]| -> StoreResult<Option<KeptSpace>> {
-                let rows = chain_rows(t, space)?;
-                if rows.is_empty() { Ok(None) } else { KeptSpace::open(&path, space, &rows).map(Some) }
-            };
+            let open = |space: &[u8; 32]| -> StoreResult<Option<KeptSpace>> { KeptSpace::read(&path, t, space) };
             let (counts, kept) = (open(&kept::space())?, open(&space())?);
             let (mut out, from, found) = self.place(kind, lang, keys, literals, counts.as_ref(), kept.as_ref())?;
             let counts_view = counts.as_ref().map(KeptSpace::view);
@@ -182,7 +179,6 @@ impl ContentStore {
                 }
             }
             drop(sums);
-            drop(counts_view);
             let written = if puts.is_empty() { None } else { super::super::kept_facts::write_space(&path, t, &space(), puts, None)? };
             Ok((out.into_iter().map(Option::unwrap_or_default).collect::<Vec<_>>(), written))
         }))?;
@@ -199,11 +195,9 @@ impl ContentStore {
         let (mut from, mut found) = (Vec::new(), Vec::new());
         for (i, key) in keys.iter().enumerate() {
             let was = kept_view.as_ref().and_then(|v| kept_key(v, kind, lang, key));
-            if let Some((upto, terms)) = &was {
-                if *upto >= head {
-                    out[i] = Some(terms.clone());
-                    continue;
-                }
+            if let Some((upto, terms)) = &was && *upto >= head {
+                out[i] = Some(terms.clone());
+                continue;
             }
             if let Some(lits) = literals(key) {
                 let texts: Vec<&str> = lits.iter().map(String::as_str).collect();

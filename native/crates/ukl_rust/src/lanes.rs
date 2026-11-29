@@ -112,7 +112,7 @@ unsafe fn r64(p: *const u8, o: u64) -> u64 {
 unsafe fn r32(p: *const u8, o: u64) -> u32 {
     p.wrapping_add(o as usize).cast::<u32>().read_unaligned()
 }
-/// The address a floor span (`RelSpan<T>`, decision 0686 flat 9) at `p + o` names, `align` being `T`'s alignment: its
+/// The address a floor span (`RelSpan<T>`, decision 0736 flat 9) at `p + o` names, `align` being `T`'s alignment: its
 /// 32-bit offset counts `align`s from its own place rounded down to one (the CLIF's `follow_rel`).
 #[inline(always)]
 unsafe fn follow(p: *const u8, o: u64, align: usize) -> *const u8 {

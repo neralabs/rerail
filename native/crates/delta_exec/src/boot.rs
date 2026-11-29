@@ -1,4 +1,4 @@
-//! The boot's run, its first two lines (decision 0686, B6; B§8's `run`):
+//! The boot's run, its first two lines (decision 0736, B6; B§8's `run`):
 //!
 //! ```text
 //! pub fn run(l0: BlobId, globals: Facts, world: &dyn World, last: Option<&Pins>) -> Pins {
@@ -19,7 +19,7 @@
 //! nothing asks for any more is let go. A run is rounds of L1's step and the world's answers, ending at the first round
 //! that moves nothing.
 //!
-//! A trace has two states, the committed one and the run's open layer on it (0686, "B2's trace: two states"). So
+//! A trace has two states, the committed one and the run's open layer on it (0736, "B2's trace: two states"). So
 //! `Pins` are where the last run left each trace, and hold nothing back.
 //! - A cold run (`last = None`) has every bistate from ∅ (L2), and L1's traces are emptied first.
 //! - A later run is given the last run's pins (L3). Pins of any other state are refused.
@@ -409,7 +409,7 @@ pub struct Pins {
 }
 
 /// A kept pins block's first word.
-const PINS_MAGIC: i64 = i64::from_le_bytes(*b"PINS0686");
+const PINS_MAGIC: i64 = i64::from_le_bytes(*b"PINS0736");
 
 /// A kept pins block's words before its requests' and outputs' heads: the magic, the atoms' count, the outputs' and
 /// requests' counts, then the tape's, the world's three, the blobs' and the want's heads.
@@ -672,7 +672,7 @@ pub fn chain_versions() -> [String; 4] {
     [crate::L0.to_string(), crate::L0.to_string(), comments, added]
 }
 
-/// What a run of the boot chain must show (0686: Shape and Invariants, §3), whatever runs its launches: cold, ∅ → l0's
+/// What a run of the boot chain must show (0736: Shape and Invariants, §3), whatever runs its launches: cold, ∅ → l0's
 /// 14 rules (L2); unchanged, every trace where it was, the cache unchanged, no read and no launch (L4); comments only,
 /// a new source and tape and the same program by value (what leaves a module is judged by value, L9); a rule added,
 /// by value exactly that rule's rows added and none gone; and every run's K-form the plain function's on the document

@@ -1,4 +1,4 @@
-// bootstrap-l0 (decision 0686; Bootstrap from one tape, §4 and §5): the rules that read a K0 file's tape into
+// bootstrap-l0 (decision 0736; Bootstrap from one tape, §4 and §5): the rules that read a K0 file's tape into
 // K-form, and the rule that orders the bootstrap's modules. The K0 pass (L1, in Rust) reads this file into the
 // same rows these rules give when run over it: P2 reads P2.
 // A view's first column is its document; a K-form row's first column is its module, the document it was read from.

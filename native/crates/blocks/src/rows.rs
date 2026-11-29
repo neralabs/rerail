@@ -331,6 +331,14 @@ mod tests {
                 assert_eq!(r.get(i), want);
                 assert_eq!(back[i as usize], want);
             }
+            // Ranges from inside a chunk, across chunks' ends, to the last row (`read_range`).
+            for (from, len) in [(0u32, n), (1, 9), (63, 2), (1_000, 7_777), (n - 300, 300), (12_345, 1)] {
+                let mut got = vec![0i64; len as usize];
+                rows.read_range(c, from, &mut got);
+                for (j, &g) in got.iter().enumerate() {
+                    assert_eq!(g, col(c, i64::from(from) + j as i64), "row {} of column {c}, read from {from}", from as usize + j);
+                }
+            }
         }
         let vals: Vec<i64> = (0..n).map(|i| col(0, i64::from(i))).collect();
         for key in (-3..vals[vals.len() - 1] + 4).step_by(997) {

@@ -101,42 +101,7 @@ impl Names {
     }
 }
 
-/// A name in a table's text: `\\`, `\n`, `\r`, `\t` and `\0` escaped (C's and Go's tokens hold a newline and a NUL).
-fn escaped(name: &str) -> String {
-    let mut s = String::with_capacity(name.len());
-    for c in name.chars() {
-        match c {
-            '\\' => s.push_str("\\\\"),
-            '\n' => s.push_str("\\n"),
-            '\r' => s.push_str("\\r"),
-            '\t' => s.push_str("\\t"),
-            '\0' => s.push_str("\\0"),
-            c => s.push(c),
-        }
-    }
-    s
-}
-
-/// `escaped`'s inverse; `None` for an escape it does not write.
-fn unescaped(s: &str) -> Option<String> {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        out.push(match chars.next()? {
-            '\\' => '\\',
-            'n' => '\n',
-            'r' => '\r',
-            't' => '\t',
-            '0' => '\0',
-            _ => return None,
-        });
-    }
-    Some(out)
-}
+use crate::codes::escaped;
 
 impl Lang {
     /// `table` by number (the lab's: every code the grammar allows and no other, decision 0631, numbered by how often
@@ -244,34 +209,19 @@ impl Lang {
 
     /// The choices from their text (`to_text`).
     pub fn from_text(text: &str) -> Result<Self, String> {
+        use crate::codes::Line;
         let (mut revision, mut widths, mut entries, mut names) = (None, None, Vec::new(), Names::default());
         for (k, line) in text.lines().enumerate() {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let bad = || format!("line {}: {line}", k + 1);
-            let c: Vec<&str> = line.split('\t').collect();
-            let num = |s: &str| s.parse::<u64>().map_err(|_| bad());
-            match c[0] {
-                "revision" if c.len() == 2 => revision = Some(num(c[1])? as u8),
-                "widths" if c.len() == 4 => widths = Some([num(c[1])? as usize, num(c[2])? as usize, num(c[3])? as usize]),
-                "code" if c.len() == 6 => {
-                    let alias = match c[4] {
-                        "-" => None,
-                        a => {
-                            let (named, name) = a.split_once(':').ok_or_else(bad)?;
-                            Some((name.to_owned(), named == "1"))
-                        }
-                    };
-                    let classes = if c[5] == "-" { Vec::new() } else { c[5].split(',').map(|x| x.parse::<u16>().map_err(|_| bad())).collect::<Result<_, _>>()? };
-                    entries.push(Entry { kind: num(c[1])? as u16, field: num(c[2])? as u16, flags: num(c[3])? as u8, alias, classes });
-                }
-                "kind" if c.len() == 4 => names.kinds.push((num(c[1])? as u16, c[2] == "1", unescaped(c[3]).ok_or_else(bad)?)),
-                "lookup" if c.len() == 4 => names.lookups.push((c[1] == "1", unescaped(c[2]).ok_or_else(bad)?, num(c[3])? as u16)),
-                "field" if c.len() == 3 => names.fields.push((num(c[1])? as u16, unescaped(c[2]).ok_or_else(bad)?)),
-                "class" if c.len() == 3 => names.classes.push((num(c[1])? as u16, unescaped(c[2]).ok_or_else(bad)?)),
-                "supertype" if c.len() == 3 => names.supertypes.push((unescaped(c[1]).ok_or_else(bad)?, num(c[2])? as u16)),
-                _ => return Err(bad()),
+            match crate::codes::line(line).map_err(|line| format!("line {}: {line}", k + 1))? {
+                Line::Revision(r) => revision = Some(r),
+                Line::Widths(w) => widths = Some(w),
+                Line::Code { kind, field, flags, alias, classes } => entries.push(Entry { kind, field, flags, alias, classes }),
+                Line::Kind(id, named, name) => names.kinds.push((id, named, name)),
+                Line::Lookup(named, name, id) => names.lookups.push((named, name, id)),
+                Line::Field(id, name) => names.fields.push((id, name)),
+                Line::Class(id, name) => names.classes.push((id, name)),
+                Line::Supertype(name, id) => names.supertypes.push((name, id)),
+                Line::None(_) => {}
             }
         }
         Ok(Lang::new(CodeTable::new(entries), widths.ok_or("no widths")?, revision.ok_or("no revision")?)?.with_names(names))
@@ -480,7 +430,7 @@ impl Tape16 {
 }
 
 /// A stored tape's bytes where they lie, held by someone else (a block's, pinned by an operation that reads it), read
-/// with `lang`'s choices: `Tape16::reader` over bytes it does not hold (decision 0686: an operation's twin reads a
+/// with `lang`'s choices: `Tape16::reader` over bytes it does not hold (decision 0736: an operation's twin reads a
 /// tape in its slot, and nothing copies it).
 pub fn read_in_place<'a>(bytes: &'a [u8], lang: &'a Lang) -> Result<F16<'a>, String> {
     let p = placement(bytes)?;
@@ -777,13 +727,13 @@ typedef struct ReadArgs {
 } ReadArgs;
 UKL_REFLECT_STRUCT(ReadArgs, n, pad)
 
-DEFINE_KERNEL2(tests, t_reads,
-               ARGS,     ReadArgs, args,      ,
-               RWBUFFER, uint8_t,  tape,      "[bytes]",
-               ROBUFFER, uint32_t, view,      "[32]",
-               ROBUFFER, uint32_t, parentEnd, "[n]",
-               RWBUFFER, uint32_t, out,       "[n * 23]",
-               GID0,     uint32_t, i,         )
+UKL_DEFINE_KERNEL(tests, t_reads,
+                  ARGS,     ReadArgs, args,      ,
+                  RWBUFFER, uint8_t,  tape,      "[bytes]",
+                  ROBUFFER, uint32_t, view,      "[32]",
+                  ROBUFFER, uint32_t, parentEnd, "[n]",
+                  RWBUFFER, uint32_t, out,       "[n * 23]",
+                  GID0,     uint32_t, i,         )
 {
     if (i >= args.n)
         return;
@@ -813,13 +763,13 @@ UKL_REFLECT_STRUCT(RandomArgs, n, threads, rounds, cache)
 // Each thread's reads of `rounds` nodes at random (its code, start, end and parent, against `want`'s): how many were
 // wrong, and how many of those were wrong with no failure yet counted by the cache (at `cache` in the tape), in its
 // own two words (no counter shared by every thread).
-DEFINE_KERNEL2(tests, t_random,
-               ARGS,     RandomArgs, args,  ,
-               RWBUFFER, uint8_t,    tape,  "[bytes]",
-               ROBUFFER, uint32_t,   view,  "[32]",
-               ROBUFFER, uint32_t,   want,  "[n * 4]",
-               RWBUFFER, uint32_t,   out,   "[threads * 2]",
-               GID0,     uint32_t,   i,     )
+UKL_DEFINE_KERNEL(tests, t_random,
+                  ARGS,     RandomArgs, args,  ,
+                  RWBUFFER, uint8_t,    tape,  "[bytes]",
+                  ROBUFFER, uint32_t,   view,  "[32]",
+                  ROBUFFER, uint32_t,   want,  "[n * 4]",
+                  RWBUFFER, uint32_t,   out,   "[threads * 2]",
+                  GID0,     uint32_t,   i,     )
 {
     if (i >= args.threads)
         return;
@@ -918,6 +868,34 @@ impl<'a> StoredPresence<'a> {
 /// What a writer's `finish` gives: the tape, its presence laid in its home after it (decision 0434 §4, step 6).
 pub struct Finished {
     pub tape: Written,
+    /// Its nodes as its writer's ops were given them (`aux_index::Nodes`), what its auxiliary index is laid from;
+    /// `None` where they were not all given through them.
+    pub nodes: Option<crate::aux_index::Nodes>,
+    /// Its source's SHA-256, where its writer took it.
+    pub digest: Option<SourceDigest>,
+}
+
+/// The SHA-256 of the bytes a writer read (`Finished::digest`), and where they lay.
+#[derive(Clone, Copy, Debug)]
+pub struct SourceDigest {
+    pub sha256: [u8; 32],
+    at: (usize, usize),
+}
+
+impl SourceDigest {
+    /// The digest of `bytes`, read where they lie.
+    pub fn of(bytes: &[u8]) -> SourceDigest {
+        SourceDigest { sha256: sha2::Digest::finalize(sha2::Digest::chain_update(sha2::Sha256::default(), bytes)).into(), at: (bytes.as_ptr() as usize, bytes.len()) }
+    }
+    /// `sha256`, the digest its reader took of `bytes`, where they lie.
+    pub fn taken(sha256: [u8; 32], bytes: &[u8]) -> SourceDigest {
+        SourceDigest { sha256, at: (bytes.as_ptr() as usize, bytes.len()) }
+    }
+    /// The digest, where it was taken of `source` itself (the same bytes where they lie): a parser given another text
+    /// of the same length (a template's view) was given other bytes.
+    pub fn of_source(&self, source: &[u8]) -> Option<[u8; 32]> {
+        (self.at == (source.as_ptr() as usize, source.len())).then_some(self.sha256)
+    }
 }
 
 impl Written {
@@ -970,14 +948,11 @@ impl Written {
     /// Its bytes, where it owns them (a writer's tape, not a placed one): for the writer to write the next tape in
     /// (`ops::Writer::recycle`).
     pub fn into_own(self) -> Option<crate::Vector<u8>> {
-        let home = match self {
+        match self {
             Written::F16(t) => t.buf,
             Written::F16Z(t) => t.buf,
-        };
-        match home {
-            crate::home::Home::Own(v) => Some(v),
-            crate::home::Home::Placed(_) => None,
         }
+        .into_own()
     }
     pub fn extent(&self) -> &[u8] {
         match self {
@@ -1024,6 +999,13 @@ impl Written {
         Ok(())
     }
 }
+
+/// What builds a tape's auxiliary index (decision 0656 step 3), for its writer to lay in its home
+/// (`ops::Writer::finish_laid`): in its room before giving it out (0353 row 17), else in its own vector. It is given
+/// the tape as it lies (its header), the writer's record of its nodes, which the index is built from (the tape is never
+/// read back, decision 0703), and the source's digest the writer took. A tape without a presence is refused: every
+/// place is read in its index (0656 step 4).
+pub type LayAux<'a> = &'a dyn Fn(&Written, &crate::aux_index::Nodes, Option<&SourceDigest>) -> Result<Vec<u8>, String>;
 
 /// A tape's presence in its home (decision 0434 §4, step 6): after the tape, at its end rounded up to 8 bytes, a
 /// header of four u32s (its kinds' words, its fields' words, its presences, its faults), then the document's words
@@ -1085,7 +1067,7 @@ pub mod presence {
 
     /// The faults the presence `bytes` (`find`'s) lists: each ERROR or MISSING node's index, in preorder.
     pub fn faults(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
-        fault_bytes(bytes).chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().expect("4 bytes")))
+        fault_bytes(bytes).as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c))
     }
 
     /// `faults`, read where they lie: u32s at a multiple of 8 bytes into the home (`at`, `HEAD` and the words are),
@@ -1315,8 +1297,8 @@ pub(crate) fn write_with(mut w: impl WriterOps, n: usize, mut node: impl FnMut(u
 const NONE: u32 = u32::MAX;
 
 /// Format 16 (or 16z where `z`) written from the tree `t`, each node's code mapped to the language's number
-/// (`number`, by `t`'s code), in one pass (`write`): the tests' tapes (f16's, the auxiliary index's, the GPU's, through
-/// `test-hooks`).
+/// (`number`, by `t`'s code), in one pass (`write`): the tests' tapes (f16's, the auxiliary index's, the GPU's; other
+/// crates' tests' too, through `test-hooks`).
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn write_from<T: Tape>(lang: &Lang, t: &T, number: &[u32], source: &[u8], terminators: crate::newlines::Terminators, tag: u8, z: bool) -> Result<Written, String> {
     write(lang, t.len(), source, terminators, tag, z, nodes_of(t, number))
@@ -3479,20 +3461,20 @@ mod tests {
         let host_misses = counts(&c).misses;
         assert_eq!(host_misses as usize, z.block_count(), "the host decoded each block once: {:?}", counts(&c));
         let view = jit_view(&c);
-        for i in 0..n {
-            assert_eq!(jit(&view, i as u32), want[i], "node {i}, the JIT reading the host's entries");
+        for (i, w) in want.iter().enumerate().take(n) {
+            assert_eq!(&jit(&view, i as u32), w, "node {i}, the JIT reading the host's entries");
         }
         assert_eq!(counts(&c).misses, host_misses, "the JIT found every block the host decoded: {:?}", counts(&c));
         // JIT first: every block decoded by the JIT, then read by the host with no miss.
         let c = ZCache::host(z.block_count(), z.entry_size());
         let view = jit_view(&c);
-        for i in 0..n {
-            assert_eq!(jit(&view, i as u32), want[i], "node {i}, the JIT");
+        for (i, w) in want.iter().enumerate().take(n) {
+            assert_eq!(&jit(&view, i as u32), w, "node {i}, the JIT");
         }
         let jit_misses = counts(&c).misses;
         let t = z.reader(&lang, Some(&c)).unwrap();
-        for i in 0..n {
-            assert_eq!(answers(&t, i), want[i], "node {i}, the host reading the JIT's entries");
+        for (i, w) in want.iter().enumerate().take(n) {
+            assert_eq!(&answers(&t, i), w, "node {i}, the host reading the JIT's entries");
         }
         assert_eq!(counts(&c).misses, jit_misses, "the host found every block the JIT decoded: {:?}", counts(&c));
     }
@@ -3619,7 +3601,7 @@ mod tests {
             for b in 0..nodes.len().div_ceil(Z) {
                 let mut want = vec![0u64; p.kind_words + p.field_words];
                 for &(code, ..) in &nodes[b * Z..nodes.len().min((b + 1) * Z)] {
-                    let e = table.entry(code as u32);
+                    let e = table.entry(code);
                     want[usize::from(e.kind) / 64] |= 1 << (e.kind % 64);
                     want[p.kind_words + usize::from(e.field) / 64] |= 1 << (e.field % 64);
                 }
@@ -3701,12 +3683,22 @@ mod tests {
             while let Some((_, end)) = ends.pop() {
                 w.close(end);
             }
-            match w.finish().unwrap().tape {
-                Written::F16(t) => assert_eq!(t.as_bytes(), want.as_bytes(), "16 retagged"),
+            let f = w.finish().unwrap();
+            // The writer's nodes, its edits in them, lay the index the tape's read does; its digest is the source's.
+            let codes = crate::aux_index::CodeSets { named: crate::aux_index::named_codes(600, |c| c % 2 == 0), comments: crate::aux_index::named_codes(600, |c| c % 5 == 0) };
+            let all = crate::aux_index::Sections::ALL;
+            let laid = crate::aux_index::build_from(f.nodes.as_ref().expect("every node given through the ops"), &source, 7, &codes, all).unwrap();
+            assert_eq!(f.digest.and_then(|d| d.of_source(&source)), Some(sha2::Digest::finalize(sha2::Digest::chain_update(sha2::Sha256::default(), &source)).into()), "the source's digest");
+            match f.tape {
+                Written::F16(t) => {
+                    assert_eq!(t.as_bytes(), want.as_bytes(), "16 retagged");
+                    assert_eq!(laid, crate::aux_index::build(&t.reader(&lang).unwrap(), &source, 7, &codes, all).unwrap(), "16: the writer's index");
+                }
                 Written::F16Z(t) => {
                     let mut d = vec![0u8; t.decoded_len()];
                     t.decode_into(&mut d).unwrap();
                     assert_eq!(d, want.as_bytes(), "16z retagged");
+                    assert_eq!(laid, crate::aux_index::build(&t.reader(&lang, Some(&ZCache::of([&t]))).unwrap(), &source, 7, &codes, all).unwrap(), "16z: the writer's index");
                 }
             }
         }
@@ -3891,7 +3883,7 @@ mod tests {
             let w = match home.borrow_mut().take() {
                 Some(mut w) => {
                     used.set(used.get() + 1);
-                    w.begin(lang, source, crate::newlines::Terminators::Lf, 3, z, blocks, nodes / 3);
+                    w.begin(&crate::f16::Document::new(lang, source, 3, z, blocks, nodes / 3), crate::newlines::Terminators::Lf);
                     w
                 }
                 None => Writer::new(lang, source, crate::newlines::Terminators::Lf, 3, z, blocks, nodes / 3),
@@ -3916,11 +3908,155 @@ mod tests {
         let want = first.extent().to_vec();
         let at = first.extent().as_ptr();
         w.recycle(first);
-        w.begin(&lang, &source, crate::newlines::Terminators::Lf, 0, false, true, nodes.len());
+        w.begin(&crate::f16::Document::new(&lang, &source, 0, false, true, nodes.len()), crate::newlines::Terminators::Lf);
         by_ops(&mut w, &nodes, 1);
         let again = Writer::finish(&mut w).expect("the second tape").tape;
         assert_eq!(again.extent(), &want[..], "the tape written in the room given back");
         assert_eq!(again.extent().as_ptr(), at, "the tape is the room given back");
+    }
+
+    /// Test rooms (`home::Rooms`): regions of leaked memory, every `refuse`-th asked refused (0: none).
+    struct TestRooms {
+        asked: std::sync::atomic::AtomicUsize,
+        refuse: usize,
+    }
+
+    struct TestRegion(&'static mut [u8]);
+
+    #[derive(Debug)]
+    struct TestRoom(&'static [u8]);
+
+    impl crate::home::Room for TestRoom {
+        fn bytes(&self) -> &[u8] {
+            self.0
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    impl crate::home::Rooms for TestRooms {
+        fn region(&self, len: usize) -> Option<Box<dyn crate::home::Region>> {
+            let k = self.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if self.refuse != 0 && k.is_multiple_of(self.refuse) {
+                return None;
+            }
+            Some(Box::new(TestRegion(Box::leak(vec![0x5au8; len].into_boxed_slice()))))
+        }
+    }
+
+    impl crate::home::Region for TestRegion {
+        fn free(&mut self) -> &mut [u8] {
+            self.0
+        }
+        fn give(&mut self, len: usize) -> std::sync::Arc<dyn crate::home::Room> {
+            let (tape, rest) = std::mem::take(&mut self.0).split_at_mut(len);
+            self.0 = rest;
+            std::sync::Arc::new(TestRoom(tape))
+        }
+    }
+
+    fn test_rooms(refuse: usize) -> Option<std::sync::Arc<dyn crate::home::Rooms>> {
+        Some(std::sync::Arc::new(TestRooms { asked: Default::default(), refuse }))
+    }
+
+    /// Decision 0353 step 4a (row 17): a writer given rooms writes the reference writer's tape and presence in them,
+    /// R13's cases: its tape in a region from the start, the region grown as it fills (each case's hint a third of
+    /// its nodes), and a region refused in the middle of a tape leaving it in a vector of the writer's own.
+    #[test]
+    fn a_writer_with_rooms_writes_the_references_tape() {
+        for refuse in [0, 2, 3] {
+            writes_the_references_tape(|lang, source, z, blocks, nodes| {
+                let mut w = Writer::placing(test_rooms(refuse));
+                w.begin(&crate::f16::Document::new(lang, source, 3, z, blocks, nodes / 3), crate::newlines::Terminators::Lf);
+                w
+            });
+        }
+    }
+
+    /// A writer given rooms gives its tape out where it wrote it: placed, the bytes a writer without rooms writes, and
+    /// a writer used again writes the next tape in bytes of its own (the rest of its region, or a new one), the first
+    /// as it was.
+    #[test]
+    fn a_writer_with_rooms_gives_its_tape_out_where_it_lies() {
+        let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: k % 300, field: k % 7, flags: 0, alias: None, classes: Vec::new() }).collect();
+        let table = CodeTable::new(entries);
+        let lang = lang_of(&table);
+        let (nodes, pos) = escaped_nodes();
+        let source = source_of(pos + 2);
+        for z in [false, true] {
+            let mut own = Writer::new(&lang, &source, crate::newlines::Terminators::Lf, 0, z, true, nodes.len());
+            by_ops(&mut own, &nodes, 1);
+            let want = Writer::finish(&mut own).expect("the tape").tape;
+            let mut w = Writer::placing(test_rooms(0));
+            let mut tapes = Vec::new();
+            for _ in 0..2 {
+                w.begin(&crate::f16::Document::new(&lang, &source, 0, z, true, nodes.len()), crate::newlines::Terminators::Lf);
+                by_ops(&mut w, &nodes, 1);
+                tapes.push(Writer::finish(&mut w).expect("the tape").tape);
+            }
+            for t in &tapes {
+                let home = match t {
+                    Written::F16(t) => t.home(),
+                    Written::F16Z(t) => t.home(),
+                };
+                assert!(home.placed(), "z {z}: the tape given out of its region");
+                assert_eq!(t.extent(), want.extent(), "z {z}: the tape a writer without rooms writes");
+            }
+            let (a, b) = (tapes[0].extent().as_ptr_range(), tapes[1].extent().as_ptr_range());
+            assert!(b.start >= a.end || b.end <= a.start, "z {z}: the second tape in bytes of its own, the first kept");
+        }
+    }
+
+    /// Decision 0656 step 3 with 0353 row 17: a writer given rooms lays its tape's auxiliary index in the room after its
+    /// presence, before the room is given out (a room is never written after): the home a writer without rooms lays
+    /// (tape, presence, index), in one room; a region refused leaves the tape and its index in the writer's own bytes.
+    #[test]
+    fn a_writer_with_rooms_lays_its_auxiliary_index_in_the_room() {
+        let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: k % 300, field: k % 7, flags: 0, alias: None, classes: Vec::new() }).collect();
+        let table = CodeTable::new(entries);
+        let lang = lang_of(&table);
+        let (nodes, pos) = escaped_nodes();
+        let source = source_of(pos + 2);
+        let named = crate::aux_index::CodeSets { named: crate::aux_index::named_codes(600, |c| c % 2 == 0), comments: crate::aux_index::named_codes(600, |_| false) };
+        // The index from the writer's record of its nodes (decision 0703), held to the one built by reading the tape
+        // back (the oracle).
+        let lay = |t: &Written, record: &crate::aux_index::Nodes, _: Option<&SourceDigest>| -> Result<Vec<u8>, String> {
+            let all = crate::aux_index::Sections::ALL;
+            let built = crate::aux_index::build_from(record, &source, 7, &named, all)?;
+            let read_back = match t {
+                Written::F16(t) => crate::aux_index::build(&t.reader(&lang)?, &source, 7, &named, all)?,
+                Written::F16Z(t) => {
+                    let cache = ZCache::of([t]);
+                    crate::aux_index::build(&t.reader(&lang, Some(&cache))?, &source, 7, &named, all)?
+                }
+            };
+            assert_eq!(built, read_back, "the index from the record is the tape's");
+            Ok(built)
+        };
+        let home = |t: &Written| -> crate::home::Home {
+            match t {
+                Written::F16(t) => t.home().clone(),
+                Written::F16Z(t) => t.home().clone(),
+            }
+        };
+        for z in [false, true] {
+            let mut own = Writer::new(&lang, &source, crate::newlines::Terminators::Lf, 0, z, true, nodes.len());
+            by_ops(&mut own, &nodes, 1);
+            let want = Writer::finish_laid(&mut own, Some(&lay)).expect("the tape").tape;
+            assert!(want.aux_bytes().is_some(), "z {z}: a writer without rooms lays the index in its own bytes");
+            for refuse in [0, 1, 2] {
+                let mut w = Writer::placing(test_rooms(refuse));
+                w.begin(&crate::f16::Document::new(&lang, &source, 0, z, true, nodes.len()), crate::newlines::Terminators::Lf);
+                by_ops(&mut w, &nodes, 1);
+                let got = Writer::finish_laid(&mut w, Some(&lay)).expect("the tape").tape;
+                if refuse == 0 {
+                    assert!(home(&got).placed(), "z {z}: the tape, its presence and its index given out of the region");
+                }
+                assert_eq!(&*home(&got), &*home(&want), "z {z}, refuse {refuse}: the home a writer without rooms lays");
+                assert_eq!(got.aux_bytes(), want.aux_bytes(), "z {z}, refuse {refuse}: the index found where it lies");
+            }
+        }
     }
 
     /// Decision 0434 §6, R15: the writer's ops compiled by the JIT write the reference writer's tape and presence:
@@ -4353,8 +4489,10 @@ mod tests {
                     c.reserve_run(2 * ops.len(), 41);
                     c.final_as_written();
                     {
-                        // SAFETY: `c`'s state, its room reserved for every node and level, written by the cursor alone.
-                        let mut cur = unsafe { Cursor::<X>::begin(c.state_address()) };
+                        // SAFETY: `c`'s state and record, its room reserved for every node and level, written by the cursor
+                        // alone.
+                        let (state, record) = c.cursor_parts();
+                        let mut cur = unsafe { Cursor::<X>::recording(state, record, &[]) };
                         for &op in &ops {
                             // SAFETY: as `begin`'s; each close is an open's.
                             unsafe {
@@ -4371,6 +4509,8 @@ mod tests {
                     let (a, b, c) = (a.finish().unwrap(), b.finish().unwrap(), c.finish().unwrap());
                     assert!(a.tape.extent() == b.tape.extent(), "widths {widths:?}, seed {seed}, 16z {z}: the constant widths' bytes");
                     assert!(a.tape.extent() == c.tape.extent(), "widths {widths:?}, seed {seed}, 16z {z}: the cursor's bytes");
+                    // The cursor's record is the ops': its tape's auxiliary index is laid from it, not read back.
+                    assert!(c.nodes.is_some() && a.nodes == c.nodes, "widths {widths:?}, seed {seed}, 16z {z}: the cursor's record");
                 }
             }
             edges

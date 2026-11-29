@@ -1,4 +1,4 @@
-//! `drop_parts` on the host (decision 0686; P§3): its signature, its twin registered as its reference
+//! `drop_parts` on the host (decision 0736; P§3): its signature, its twin registered as its reference
 //! (`rerail_delta_twins::drop`), and the call that retracts a trace state's rows in some partitions into a δ runs
 //! block. L1 retracts a changed document's kept rows with it: read in its output trace, where they lie.
 

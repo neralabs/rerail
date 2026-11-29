@@ -13,7 +13,7 @@
 //!   `Document::module`).
 //!
 //! The symbols a view gives are the document's node → symbol facts, which `intern` wrote into its symbols block
-//! (decision 0686, B5): a view reads them there, and never writes the atoms.
+//! (decision 0736, B5): a view reads them there, and never writes the atoms.
 //!
 //! A `TapeView` is one view of one document's tape: a `Table` whose row ids are the tape's node ids. How the views
 //! of many documents are read as one relation, partitioned by document, comes with the traces (rebuild plan, M1 and

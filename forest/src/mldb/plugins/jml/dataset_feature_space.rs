@@ -351,7 +351,7 @@ impl ColumnInfo {
     pub fn from_column_device(column_name: &str, data: &ColumnData, max_num_buckets: i32) -> Result<ColumnInfo, String> {
         use crate::compute_kernel_grid::ComputeKernelArgument::{Buffer as B, Int};
         use crate::device::{alloc_uninitialized_array_sync, transfer_to_device_immutable, transfer_to_host_sync, ComputeQueue};
-        use crate::randomforest_kernels_grid::kernel;
+        use crate::randomforest_kernels_metal::kernel;
         let shared = crate::gpu::shared::get().ok_or("no Metal device")?;
         let device = &shared.device;
         let n = data.len();
@@ -376,7 +376,7 @@ impl ColumnInfo {
                 let split_keys: Vec<i64> = descriptions.numeric.splits.iter().map(|&s| order_key(s)).collect();
                 let d_keys = transfer_to_device_immutable(device, &keys);
                 let d_splits = transfer_to_device_immutable(device, &split_keys);
-                run(&queue, "numericBuckets", &[
+                run(&queue, "numericBucketsKernel", &[
                     ("numRows", Int(n as i64)),
                     ("numSplits", Int(split_keys.len() as i64)),
                     ("numericOffset", Int(descriptions.numeric.offset as i64)),
@@ -389,7 +389,7 @@ impl ColumnInfo {
                 let nc = names.len();
                 let d_codes = transfer_to_device_immutable(device, codes);
                 let present = transfer_to_device_immutable(device, &vec![0u32; nc + 1]);
-                run(&queue, "markCodes", &[("numRows", Int(n as i64)), ("numCodes", Int(nc as i64)), ("codes", B(&d_codes)), ("presentOut", B(&present))], n as u32)?;
+                run(&queue, "markCodesKernel", &[("numRows", Int(n as i64)), ("numCodes", Int(nc as i64)), ("codes", B(&d_codes)), ("presentOut", B(&present))], n as u32)?;
                 queue.flush().await_()?;
                 let present = transfer_to_host_sync::<u32>(&present, nc + 1);
                 let used: Vec<String> = (0..nc).filter(|&c| present[c] != 0).map(|c| names[c].clone()).collect();
@@ -399,14 +399,14 @@ impl ColumnInfo {
                     code_buckets[c] = descriptions.get_bucket(&crate::bucket::CellValue::String(names[c].clone()))?;
                 }
                 let d_code_buckets = transfer_to_device_immutable(device, &code_buckets);
-                run(&queue, "categoricalBuckets", &[("numRows", Int(n as i64)), ("numCodes", Int(nc as i64)), ("codes", B(&d_codes)), ("codeBuckets", B(&d_code_buckets)), ("bucketsOut", B(&buckets))], n as u32)?;
+                run(&queue, "categoricalBucketsKernel", &[("numRows", Int(n as i64)), ("numCodes", Int(nc as i64)), ("codes", B(&d_codes)), ("codeBuckets", B(&d_code_buckets)), ("bucketsOut", B(&buckets))], n as u32)?;
             }
         }
         let num_buckets = descriptions.num_buckets() as u32;
         let entry_bits = crate::bucket::highest_bit(num_buckets, 0) as u32 + 1;
         let num_words = crate::bucket::WritableBucketList::words_required(n, num_buckets);
         let words = alloc_uninitialized_array_sync::<u32>(device, num_words);
-        run(&queue, "packBuckets", &[
+        run(&queue, "packBucketsKernel", &[
             ("numRows", Int(n as i64)),
             ("entryBits", Int(entry_bits as i64)),
             ("numWords", Int(num_words as i64)),

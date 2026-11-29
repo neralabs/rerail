@@ -232,7 +232,7 @@ fn a_rows_chunk_is_col_ats() {
 /// `rerail_blocks`' own.
 #[test]
 fn the_scalar_reads_layouts_are_the_blocks() {
-    use crate::join_run::reads::atoms_at as a;
+    use crate::join_program::reads::atoms_at as a;
     use rerail_blocks::atoms::{AtomsArgs, AtomsDirRoot, DirEntry};
     use rerail_blocks::relation::Index;
     use rerail_blocks::rows::Rows;
@@ -253,7 +253,7 @@ fn the_scalar_reads_layouts_are_the_blocks() {
 }
 
 /// The scalar reads the join program makes outside its lanes (`one`, `rows_len`, `rows_put`, `rel_group_mark`, and
-/// the atoms' `join_run::reads::atoms_len`, `atoms_str`) answer as the compiled reads: every row of a relation with
+/// the atoms' `join_program::reads::atoms_len`, `atoms_str`) answer as the compiled reads: every row of a relation with
 /// an index and a delta over it, every place of its index's rows and marks, keys in a bloom filter and not; a write
 /// of every row and column and some past them into two relations alike, one by each, leaving the same rows and the
 /// same overflow count; every id of an atoms directory of two runs with a gap, id 0 and ids past them.
@@ -263,15 +263,21 @@ fn the_scalar_reads_are_the_compiled_reads() {
     use rerail_blocks::bloom::{self, Bloom};
     let reads = rerail_clif::jit::Reads::new();
     let f = |name: &str| reads.function(name);
-    // SAFETY: each read's signature: its descriptor's address, then its parameters.
-    let (get, dead, group, row, mark): (extern "C" fn(*const u8, u32, u32, *const u8) -> u64, extern "C" fn(*const u8, u32) -> u32, extern "C" fn(*const u8, u32, u64) -> u64, extern "C" fn(*const u8, u32, u32) -> u32, extern "C" fn(*const u8, u32, u32) -> u32) =
-        unsafe { (std::mem::transmute(f("rel_get")), std::mem::transmute(f("rel_dead")), std::mem::transmute(f("rel_group")), std::mem::transmute(f("rel_group_row")), std::mem::transmute(f("rel_group_mark"))) };
-    let (len, put, rows_get): (extern "C" fn(*const u8) -> u32, extern "C" fn(*const u8, u32, u32, u64) -> u32, extern "C" fn(*const u8, u32, u32) -> u64) =
-        unsafe { (std::mem::transmute(f("rows_len")), std::mem::transmute(f("rows_put")), std::mem::transmute(f("rows_get"))) };
-    let (mix, hash, may): (extern "C" fn(*const u8, u64, u64) -> u64, extern "C" fn(*const u8, u64) -> u64, extern "C" fn(*const u8, u64) -> u32) =
-        unsafe { (std::mem::transmute(f("rel_key_mix")), std::mem::transmute(f("bloom_hash")), std::mem::transmute(f("bloom_may"))) };
-    let (atoms_at, atoms_len): (extern "C" fn(*const u8, u32) -> u64, extern "C" fn(*const u8, u32) -> u32) = unsafe { (std::mem::transmute(f("atoms_at")), std::mem::transmute(f("atoms_len"))) };
-    let atoms_find: extern "C" fn(*const u8, u64, u32, u32) -> u32 = unsafe { std::mem::transmute(f("atoms_find")) };
+    // SAFETY (each): the read's signature: its descriptor's address, then its parameters.
+    let get = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8, u32, u32, *const u8) -> u64>(f("rel_get")) };
+    let dead = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8, u32) -> u32>(f("rel_dead")) };
+    let group = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8, u32, u64) -> u64>(f("rel_group")) };
+    let row = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8, u32, u32) -> u32>(f("rel_group_row")) };
+    let mark = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8, u32, u32) -> u32>(f("rel_group_mark")) };
+    let len = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8) -> u32>(f("rows_len")) };
+    let put = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8, u32, u32, u64) -> u32>(f("rows_put")) };
+    let rows_get = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8, u32, u32) -> u64>(f("rows_get")) };
+    let mix = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8, u64, u64) -> u64>(f("rel_key_mix")) };
+    let hash = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8, u64) -> u64>(f("bloom_hash")) };
+    let may = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8, u64) -> u32>(f("bloom_may")) };
+    let atoms_at = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8, u32) -> u64>(f("atoms_at")) };
+    let atoms_len = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8, u32) -> u32>(f("atoms_len")) };
+    let atoms_find = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u8, u64, u32, u32) -> u32>(f("atoms_find")) };
 
     let spec = Spec { widths: vec![8, 4], sort: Some(0), indexes: vec![vec![1]], min_log: 4 };
     let lock = Mutex::new(());
@@ -369,8 +375,8 @@ fn the_scalar_reads_are_the_compiled_reads() {
     for id in 0..=22u32 {
         // SAFETY: a host directory over blocks that live here.
         unsafe {
-            assert_eq!(crate::join_run::reads::atoms_len(root, id), atoms_len(root, id), "atoms_len {id}");
-            assert_eq!(crate::join_run::reads::atoms_str(root, id) as u64, atoms_at(root, id), "atoms_at {id}");
+            assert_eq!(crate::join_program::reads::atoms_len(root, id), atoms_len(root, id), "atoms_len {id}");
+            assert_eq!(crate::join_program::reads::atoms_str(root, id) as u64, atoms_at(root, id), "atoms_at {id}");
         }
     }
     // Each word's atoms by its hash (decision 0666's tables), the k-th of them and past them; a hash none has, a
@@ -379,7 +385,7 @@ fn the_scalar_reads_are_the_compiled_reads() {
     for (h, len) in finds {
         for k in 0..3 {
             // SAFETY: as above.
-            assert_eq!(unsafe { crate::join_run::reads::atoms_find(root, h, len, k) }, atoms_find(root, h, len, k), "atoms_find {h:#x} {len} {k}");
+            assert_eq!(unsafe { crate::join_program::reads::atoms_find(root, h, len, k) }, atoms_find(root, h, len, k), "atoms_find {h:#x} {len} {k}");
         }
     }
     assert!(tried > 3_000);
@@ -396,6 +402,6 @@ fn the_store_hash_is_the_stores() {
     for len in (0..=300).chain([383, 384, 385, 511, 512, 513, 700]) {
         let s = &text[..len];
         // SAFETY: the text's bytes, held here.
-        assert_eq!(unsafe { crate::join_run::store_hash(s.as_ptr(), len as u32) }, state.hash_one(s), "store_hash of {len} bytes");
+        assert_eq!(unsafe { crate::join_program::store_hash(s.as_ptr(), len as u32) }, state.hash_one(s), "store_hash of {len} bytes");
     }
 }

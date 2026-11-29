@@ -114,6 +114,15 @@ pub struct Report {
     /// Of the files the memo held, those read as partial hits (decision 0225 §2): their entries kept but the
     /// relations an edit changed, which their chunk derives again.
     pub memo_partial: usize,
+    /// The most rules a chunk of partial hits ran (its cone, decision 0225 §2): an asked phase's later round runs the
+    /// rules that read its asks, reading what they read from the entries (decision 0705).
+    pub memo_partial_rules: usize,
+    /// The chunk mixes whose constants this run measured (`corpus::Own::measure`), not read from an earlier chunk of
+    /// the mix or an earlier round of its asked phase (`phases::RoundsMeasured`).
+    pub constants_measured: usize,
+    /// The digest of the project's settings rows the run bound (decision 0665, `memo::SettingsDigests`): a source
+    /// file's edit leaves it, an edit of a configuration file changes it. `None`: the file-local part reads none.
+    pub settings: Option<[u8; 32]>,
     /// Of the files the memo held, those read for their outputs alone (decision 0117 step 1), and the values of
     /// their export and base rows decoded all the same: none, as the kept inputs hold those rows.
     pub memo_kept: (usize, usize),
@@ -175,9 +184,6 @@ pub struct Report {
     /// A session's run: the cross part's inputs that changed, and why its strata derived again were (each count).
     pub cross_changed: Vec<String>,
     pub cross_again: BTreeMap<&'static str, usize>,
-    /// With `RERAIL_CROSS_DELTA_COUNTS`: rows over-deleted, inserted and held by the maintained relations, the rows of
-    /// the deltas of their inputs, and the rows truly deleted and inserted.
-    pub cross_delta_counts: [usize; 6],
     /// What the run consulted, as (what, path, digest): each workspace document's bytes, and what its requests read
     /// (`world::World::consulted`). A run whose consulted things are as they were derives the same (`unchanged`).
     pub consulted: Vec<(String, String, String)>,
@@ -1394,7 +1400,11 @@ pub fn combine_linked_spliced<P: link::Part>(programs: &[&str], extra: &added::A
     }
     let _merging = crate::code_rule_dsl::logic::profile::span(|| "merge the programs".into());
     if parsed.len() == 1 {
-        let one = parsed.pop().expect("one program");
+        let mut one = parsed.pop().expect("one program");
+        let empty = link::extensible_unstated(one.head());
+        if !empty.is_empty() {
+            one.edit_head(&mut |f| empty.iter().for_each(|rel| f.set_facts(rel, &[])))?;
+        }
         return Ok((one.alone()?, Tail::One));
     }
     let mut all = link::Merged::new(P::fields());
@@ -1721,8 +1731,8 @@ pub fn own_names<P: link::Part>(part: &P, core: &BTreeSet<String>) -> BTreeSet<S
     // program's findings' nodes by clause (named by the clause), one rule refusing them and the placement it reads,
     // the same rules in every program, so a pack holds one of each, not one a program.
     let shared_outputs = |r: &str| {
-        use crate::code_rule_dsl::logic::rr::{FOUND_NODE, FOUND_THROUGH, PLACED_AT, PLACED_LINE, UNPLACED};
-        r == "violation" || [UNPLACED, FOUND_NODE, FOUND_THROUGH, PLACED_AT, PLACED_LINE].contains(&r) || crate::code_rule_dsl::logic::rr::is_diagnostic(r)
+        use crate::code_rule_dsl::logic::rr::{PLACED_LINE, PLACED_VALUE, UNPLACED, UNPLACED_DOC, UNPLACED_NODE, UNPLACED_THROUGH, UNPLACED_VALUE};
+        r == "violation" || [UNPLACED, UNPLACED_NODE, UNPLACED_THROUGH, UNPLACED_DOC, UNPLACED_VALUE, PLACED_VALUE, PLACED_LINE].contains(&r) || crate::code_rule_dsl::logic::rr::is_diagnostic(r)
     };
     let file_inputs = file_inputs(prog);
     let inputs = prog.input_names();
@@ -1876,6 +1886,9 @@ pub struct ThreadStore {
 impl ThreadStore {
     pub fn select(path: &Path, ownership: Option<(PathBuf, crate::content_store::analysis_scope::AnalysisOwner)>) -> Self {
         let path = (path != Path::new(":memory:")).then(|| path.to_owned());
+        // The owned root canonical, as a run names its root (`owner`): a root given through a link (macOS's `/tmp`,
+        // `/private/tmp`) is the same root.
+        let ownership = ownership.map(|(root, owner)| (dunce::canonicalize(&root).unwrap_or(root), owner));
         Self { _bound: crate::code_rule_dsl::logic::profile::bind(SelectedStore(Some(StoreSelection { path, ownership, git_reads: Arc::default() }))) }
     }
 
@@ -1897,7 +1910,8 @@ impl ThreadStore {
     pub fn owner(root: &Path) -> Option<crate::content_store::analysis_scope::AnalysisOwner> {
         Self::with(|store| {
             let (expected, owner) = store?.ownership.as_ref()?;
-            (expected == root).then(|| owner.clone())
+            // A caller may ask with its root as given (`run_policies`' `root`) or as the run canonicalized it.
+            (expected == root || dunce::canonicalize(root).is_ok_and(|root| &root == expected)).then(|| owner.clone())
         })
     }
 
@@ -1995,7 +2009,9 @@ pub fn default_store() -> &'static std::path::PathBuf {
 /// project) of several. Another build's files there, unused for a day, are removed (with their `-wal`, `-shm` and
 /// lock files, which start with the same name), unless a live process owns their store (`owner::remove_unowned`):
 /// looked for when this build's store there is new. Another build's files go stale when a new build comes, so its
-/// first store sweeps them; each run looked at every file there (510 in the images' directory, 18 ms a run).
+/// first store sweeps them; each run looked at every file there (510 in the images' directory, 18 ms a run). The
+/// sweep runs beside the caller: nothing it removes is this build's, and on the bench's first run of a new build it
+/// was 1.65 s of `remove_dir_all` on the main thread, in phase 0 (`sample`, the M1 Max).
 pub fn build_store(dir: &str, key: Option<&str>) -> std::path::PathBuf {
     use std::hash::{Hash, Hasher};
     let dir = std::env::temp_dir().join(dir);
@@ -2023,7 +2039,11 @@ pub fn build_store(dir: &str, key: Option<&str>) -> std::path::PathBuf {
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| !name.starts_with(build))
         .collect();
-    owner::remove_unowned(&dir, &old);
+    if !old.is_empty() {
+        let swept = dir.clone();
+        // Without a thread they are left for the next new build's first store.
+        let _ = rerail_accel::exec::service("rerail-sweep-builds", None, move || owner::remove_unowned(&swept, &old));
+    }
     path
 }
 
@@ -2229,7 +2249,7 @@ pub fn scoped(mut found: CorpusFiles, prog: &(impl ProgramFields + ?Sized), opti
 
 /// A digest as lowercase hex.
 pub fn hex(digest: &[u8]) -> String {
-    rerail_prof::code_rule_dsl::prof::lower_hex(&digest[..])
+    rerail_prof::code_rule_dsl::prof::lower_hex(digest)
 }
 
 /// A reader's refusal of one of a run's programs, named by the program's `.policy` (a run reads texts, not files).
@@ -2576,14 +2596,30 @@ pub fn walked(root: &Path, enters: fn(&str) -> bool) -> Result<Vec<String>> {
             o.preload(&real);
         }
     });
+    // Every directory's listing, a level of the tree at a time, each level's read at once on the pool: each entry
+    // with whether it is a file, as the directory's listing read it (one call a directory; a symbolic link, or a
+    // listing kept from an earlier run, by its own `stat`).
+    let mut lists: HashMap<PathBuf, Vec<(String, bool, bool)>> = HashMap::new();
+    let mut level = vec![root.to_path_buf()];
+    while !level.is_empty() {
+        let read = crate::content_store::observe::Observer::listings_all(|f| observe(|o| f(o)), &level);
+        let mut next = Vec::new();
+        for (dir, listing) in level.into_iter().zip(read) {
+            let listing = listing.ok_or_else(|| Error::Plan(format!("{}: not a readable directory", dir.display())))?;
+            next.extend(listing.iter().filter(|(name, is_dir, _)| *is_dir && enters(name)).map(|(name, ..)| dir.join(name)));
+            lists.insert(dir, listing);
+        }
+        level = next;
+    }
+    // The files in the walk's order: a directory's entries in its listing's, the directories last listed first.
     let (mut pending, mut out) = (vec![root.to_path_buf()], Vec::new());
     while let Some(dir) = pending.pop() {
-        let listing = observe(|o| o.listing(&dir)).ok_or_else(|| Error::Plan(format!("{}: not a readable directory", dir.display())))?;
-        for (name, is_dir) in listing.iter() {
+        let listing = lists.remove(&dir).ok_or_else(|| Error::Plan(format!("{}: not a readable directory", dir.display())))?;
+        for (name, is_dir, is_file) in &listing {
             let path = dir.join(name);
             if *is_dir {
                 pending.extend(enters(name).then_some(path));
-            } else if path.is_file() {
+            } else if *is_file {
                 // A document is named by its path in the repository, with `/` on Windows too: scopes' globs and
                 // findings read it.
                 out.push(slashed(path.strip_prefix(root).map_err(|e| Error::Plan(e.to_string()))?));
@@ -2641,9 +2677,9 @@ Hit(n) :- e(n).
 "#;
         let v = crate::code_rule_dsl::logic::rr::parse_version(text).unwrap();
         let heads: Vec<String> = v.rules().map(|r| v.rel_name(r.head().rel()).to_owned()).collect();
-        assert!(heads.iter().any(|h| h == crate::code_rule_dsl::logic::rr::FOUND_NODE), "the finding's node by its clause: {heads:?}");
+        assert!(heads.iter().any(|h| h == crate::code_rule_dsl::logic::rr::UNPLACED_NODE), "the nodes no file places: {heads:?}");
         let own = super::own_names(&super::super::link::Versioned::of_version(v).unwrap(), crate::code_rule_dsl::logic::rr::core_names());
-        for shared in [crate::code_rule_dsl::logic::rr::FOUND_NODE, crate::code_rule_dsl::logic::rr::FOUND_THROUGH, crate::code_rule_dsl::logic::rr::UNPLACED, crate::code_rule_dsl::logic::rr::PLACED_AT, crate::code_rule_dsl::logic::rr::PLACED_LINE] {
+        for shared in [crate::code_rule_dsl::logic::rr::UNPLACED_NODE, crate::code_rule_dsl::logic::rr::UNPLACED_THROUGH, crate::code_rule_dsl::logic::rr::UNPLACED_DOC, crate::code_rule_dsl::logic::rr::UNPLACED, crate::code_rule_dsl::logic::rr::UNPLACED_VALUE, crate::code_rule_dsl::logic::rr::PLACED_VALUE, crate::code_rule_dsl::logic::rr::PLACED_LINE] {
             assert!(!own.contains(shared), "{shared} is the pack's: {own:?}");
         }
         assert!(own.contains("Hit"), "the finding's relation is the program's own: {own:?}");

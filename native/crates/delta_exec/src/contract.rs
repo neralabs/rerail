@@ -1,4 +1,4 @@
-//! The operator contract (decision 0686, B3; P§2, P§12 item 7, P§11.3; *0686: Operations* §6.1).
+//! The operator contract (decision 0736, B3; P§2, P§12 item 7, P§11.3; *0736: Operations* §6.1).
 //!
 //! Every stage of a run is a **delta operator** (`DeltaOp`): it takes a bistate for every input port, the demand on
 //! its outputs and the cache its last run left, and writes its outputs' change and its asks of its inputs, reporting

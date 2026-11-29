@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The delta executor's shape checks (decision 0686, the rebuild plan's §5).
+"""The delta executor's shape checks (decision 0736, the rebuild plan's §5).
 
 Each milestone of the rebuild adds the mechanical checks it can make here: names the final shape has no place for,
 and forms the agreed design rules out. A milestone's commit runs this beside check_no_block_copies.py, and its
@@ -179,7 +179,7 @@ def b2(failures: list) -> None:
         failures.append("native/crates/blocks/src/trace.rs: a trace in one block (each layer is a block of its own)")
     layer = crates / "blocks/src/layer.rs"
     # A layer's format and reads, and a trace's state read through the descriptor table, are the floor's
-    # (delta_core, no_std and no alloc: 0686 step 2); blocks keeps the writes that take room. Each check of the layer
+    # (delta_core, no_std and no alloc: 0736 step 2); blocks keeps the writes that take room. Each check of the layer
     # reads both, as one definition.
     floor_layer, floor_trace = crates / "delta_core/src/layer.rs", crates / "delta_core/src/trace.rs"
     layer_text = lambda: layer.read_text() + "\n" + floor_layer.read_text()
@@ -282,7 +282,7 @@ def b2(failures: list) -> None:
         if path.name in ("files.rs", "files_tests.rs", "l1_tests.rs", "answer.rs", "answer_tests.rs"):
             allowed.add("rerail_observe")
         # The store's objects (sources and tapes by content, a tape by its grammar) and documents' places, kept as is
-        # (*0686: Operations* §5; the user, 2026-11-26: "the objects store, documents' places and the journal"), in
+        # (*0736: Operations* §5; the user, 2026-11-26: "the objects store, documents' places and the journal"), in
         # `files` alone.
         if path.name == "files.rs":
             allowed |= {"rerail_store", "rerail_store_base"}
@@ -461,7 +461,7 @@ def b4(failures: list) -> None:
                          (r"fn doc_of\((?:(?!\n\}\n).)*parse_sources\(", "a document in hand through the parse operation")):
         if not re.search(pattern, text, re.S):
             failures.append(f"files.rs: no {why}")
-    # Δanswer as operations (*0686: Operations* §10): answer_load (the file layer as it is) and parse (the rr parser),
+    # Δanswer as operations (*0736: Operations* §10): answer_load (the file layer as it is) and parse (the rr parser),
     # each declared with its slots and registered, as host versions, the one place the observer and parser are called.
     a = CRATE / "src/answer.rs"
     atext = strip_rust(a.read_text()) if a.exists() else ""
@@ -548,7 +548,7 @@ def b6(failures: list) -> None:
     k0_decl = re.search(r"DECLARE_KERNEL2\(delta_exec, k0_pass,(.*?)\)\s*$", ops_ukl, re.S | re.M)
     if not k0_decl or not re.search(r"RWBUFFER, ukl_cache_block, cache,", k0_decl.group(1)):
         failures.append("operations.uglykl: k0_pass has no read-write slot for L1's cache")
-    # The operations runner (0686, the runner's steps 2 and 3): one registry, the runner's, every twin registered in it
+    # The operations runner (0736, the runner's steps 2 and 3): one registry, the runner's, every twin registered in it
     # (`Runner::new`); nothing runs an operation but the runner (`run_cpu`, `run_on` are op.rs's, called by its tests).
     for src in sorted((CRATE / "src").glob("*.rs")):
         if src.name in ("op.rs", "op_tests.rs"):
@@ -587,14 +587,14 @@ def b6(failures: list) -> None:
         failures.append("l1.rs: L1's selection (its want, its asks of its tape port, P§7.1) is not the semi_change operation")
     if re.search(r"asks\.writer\(|\.push\(&\[d\]|Parts::write\(|fn (newly|dropped|moved|wanted)\(", strip_rust(l1)):
         failures.append("l1.rs: L1 selects on the host (the want read, asks pushed or parts written in Rust): the selection is semi_change's")
-    # Step 4 (0686): L1's delta holds no set or list of its own; the documents read are bound into the run's docs
+    # Step 4 (0736): L1's delta holds no set or list of its own; the documents read are bound into the run's docs
     # blocks as the selection's rows are read where they lie (`Docs`), which `k0_pass` reads in place.
     l1_code = strip_rust(l1)
     delta = l1_code[l1_code.find("fn delta("):l1_code.find("fn run(")]
     hits(l1, delta, r"\bBTree\w*|\bHash(Map|Set)\b|\bVec\b|vec!|collect::<|\.collect\(\)|want_rows\(", "a set or list of L1's delta's own (read the want in place; write the parts and docs blocks as found)", failures)
     if "self.select(cx" not in delta or "DocsIn::of_rows(cx.ops" not in delta or re.search(r"docs\.push\(|blobs\.get\(", delta):
         failures.append("l1.rs: L1's delta does not select by its operation and make its documents by docs_of")
-    # Step 5 (0686): demand is the want trace; a want is named (`WantRows`: each row, and whether it holds one), its
+    # Step 5 (0736): demand is the want trace; a want is named (`WantRows`: each row, and whether it holds one), its
     # change written into the trace's runs as found. The boot's run holds no set: its productions are every relation
     # at l0's key (`AtKey`), and the one document it names answered once (a flag).
     ccode = strip_rust((CRATE / "src/contract.rs").read_text())
@@ -661,7 +661,7 @@ def b6(failures: list) -> None:
 
 
 def reach(failures: list) -> None:
-    """The twins' rules reach the blocks code the twins call to write a layer (decision 0686): relation::layer_write,
+    """The twins' rules reach the blocks code the twins call to write a layer (decision 0736): relation::layer_write,
     where the twins' clippy lints are denied (blocks' clippy.toml lists the twins' paths, and the two lists agree),
     and which names no static, thread-local, Once/Lazy cell, lock, thread's scratch, or the world. Its unsafe is
     blocks' layout writing. The old freeze of a layer, one call over every row, is gone."""
@@ -802,7 +802,7 @@ def main() -> int:
     for f in failures:
         print(f)
     if failures:
-        print(f"{len(failures)} shape check(s) failed (decision 0686, the rebuild plan)")
+        print(f"{len(failures)} shape check(s) failed (decision 0736, the rebuild plan)")
         return 1
     print("delta_exec shape: every check holds (M0, B1, B2, axes, bounds, cache, contract, B4, B5, B6, reach, E1, kept)")
     return 0

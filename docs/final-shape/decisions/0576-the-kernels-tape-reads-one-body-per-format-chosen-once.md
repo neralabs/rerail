@@ -153,7 +153,7 @@ format 16's reads alone.
    called function, left the interpreter as it was (8.1 → 8.5 s, 9.3 → 9.3 s), though each emptied saved 0.6-1.1 s:
    Intel's compile of these kernels follows the code they reach, not the size of a function. A read inlined many
    times is the lever (§18, §19), and code that goes; the split was not kept.
-22. **Intel's compile cost is worked around on OpenCL alone; every kernel uses SIMD groups.** §9-§15 made about
+22. **Intel's compile cost is worked around on OpenCL alone; every kernel uses SIMD groups.** (On Metal, superseded by decision 0731, the user, 2026-11-29: `UKL_LARGE` is a call on every Metal GPU, `UKL_INLINE` and `UKL_SHARED` the compiler's to inline.) §9-§15 made about
    seventy hot bodies calls on every backend (`UKL_COLD`: every `tape_*` read, the `Node_*` reads, `node_next`, the
    interpreter's task and steps, its evaluators, the captures' lookups, the queue's insert, the arenas' reservations,
    the join stages' row helpers, the label walks' `scan_marks` and `micro_test`, 16z's block lookup), and §14 barred
@@ -162,7 +162,8 @@ format 16's reads alone.
    wrong. A device's gap is UKL's to work around, per backend: `ukl/backend.h` defines `UKL_SHARED` (a small read
    many places reach: the `tape_*` and `Node_*` reads, a relation's column) and `UKL_LARGE` (a large body many reach:
    the steps, the evaluators, the task, the join stages' row writers, the label walks' scans, 16z's block lookup) as
-   `UKL_INLINE` on Metal and the CPU, as these bodies were before §9; and as calls on CUDA and OpenCL, whose compilers
+   `UKL_INLINE` on Metal (but on the Apple G13, where they are calls: decision 0672) and the CPU, as these bodies were
+   before §9; and as calls on CUDA and OpenCL, whose compilers
    (NVRTC, IGC) compile each inlined copy apart. On CUDA the transducer's tests' interpreter and JIT kernels
    (`all_backends_execute_every_verified_instruction_and_mode`, `wildcard_and_missing_flags_…`) compiled in 40 s and
    26 s with both called, 187 s and 131 s with the reads inlined and the large bodies called, and over 240 s with

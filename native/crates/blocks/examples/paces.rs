@@ -17,7 +17,7 @@
 //! 2. **A memo-warm cold run.** Every document hits the memo: a hit is a range copied from a journal file
 //!    reopened (and checked) from disk.
 //! 3. **Maintained runs, one edit each.** Each edit makes a delta of every block, carried forward, cumulative.
-//!    A delta is never rolled up here: the roll-up is the trace's (decision 0686 O5), geometric, its layers
+//!    A delta is never rolled up here: the roll-up is the trace's (decision 0736 O5), geometric, its layers
 //!    merged as they fill and the rest read where they lie (`delta_exec::trace`).
 //!
 //! Every run is checked against a from-scratch run on the same documents: every relation's digest over its

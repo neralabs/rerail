@@ -754,10 +754,12 @@ impl Pass {
     /// The block or pooled lease `b` lies in (by its contents' address), held by this submission's fence until its
     /// work completes (decision 0491 step 2): what drops it meanwhile keeps it from the pool until then. A block's
     /// own region, while a handle holds it, is pinned as the kernel declares the argument, read or written (step 5). Every mapped
-    /// buffer a kernel binds is one: a test build fails on one that is not, which nothing would keep.
+    /// buffer a kernel binds is one, or a wrap of the binary's memory the device holds for its life
+    /// (`Shared::wrap_static`, the codes' directory of decision 0697): a test build fails on any other, which nothing
+    /// would keep.
     fn holds(&self, b: &Buffer, kernel: &'static str, arg: usize, write: bool) {
         let at = b.contents() as usize;
-        let known = at == 0 || rerail_blocks::region::bind_address(self.queue.fence(), at, write, kernel);
+        let known = at == 0 || rerail_device::shared::opened().is_some_and(|s| s.holds_static(at)) || rerail_blocks::region::bind_address(self.queue.fence(), at, write, kernel);
         #[cfg(any(test, feature = "test-hooks"))]
         assert!(known, "{kernel}'s buffer {arg} ({} bytes) lies in no block or pooled lease the ledger knows: nothing holds it while the work runs (decision 0491 step 2)", b.length());
         let _ = (known, kernel, arg);
@@ -987,12 +989,12 @@ UKL_INLINE void join_screen_add(UKL_GLOBAL uint8_t* f, uint32_t at, uint64_t key
 fn screen_source(key: Width) -> String {
     format!(
         r#"{COMMON}{reads}
-DEFINE_KERNEL2(join, screen_bloom,
-               ROBUFFER, {k}, rkeys, "[a.p0]",
-               ROBUFFER, uint32_t, nruns, "[1]",
-               RWBUFFER, uint8_t, f, "[screen]",
-               ARGS, JoinP, a, ,
-               GID0, uint32_t, r, )
+UKL_DEFINE_KERNEL(join, screen_bloom,
+                  ROBUFFER, {k}, rkeys, "[a.p0]",
+                  ROBUFFER, uint32_t, nruns, "[1]",
+                  RWBUFFER, uint8_t, f, "[screen]",
+                  ARGS, JoinP, a, ,
+                  GID0, uint32_t, r, )
 {{
   if (r >= a.p0 || r >= nruns[0]) return;
   join_screen_add(f, 0u, (uint64_t)rkeys[r] + (uint64_t)a.b0);
@@ -1431,7 +1433,7 @@ UKL_INLINE bool probe_find(uint64_t key, UKL_GLOBAL const {kt}* rkeys, uint32_t 
 }}
 
 // Each left row's pairs. p0: the left rows; p1: the screen's offset (`NO_SCREEN`: none).
-DEFINE_KERNEL2(join, probe_count,
+UKL_DEFINE_KERNEL(join, probe_count,
 {head}               RWBUFFER, uint32_t, counts, "[a.p0]",
                ARGS, JoinP, a, ,
                GID0, uint32_t, t, )
@@ -1446,7 +1448,7 @@ DEFINE_KERNEL2(join, probe_count,
 }}
 
 // Each left row's pairs at its offset, those within the space of p1 pairs. p0: the left rows; p2: the screen's offset.
-DEFINE_KERNEL2(join, probe_scatter,
+UKL_DEFINE_KERNEL(join, probe_scatter,
 {head}               ROBUFFER, uint32_t, offsets, "[a.p0]",
                RWBUFFER, uint32_t, out, "[2 * a.p1]",
                ARGS, JoinP, a, ,

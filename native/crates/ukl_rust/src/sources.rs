@@ -2,9 +2,4 @@
 //! with the kernels (`UKL_RS_WRITE=1`), and fail if they differ.
 
 /// `label_passes.uglykl` as the engine assembles it for a batch of format 16 (`label_parents_w8`, `label_leaves_w8`).
-pub const LABEL_PASSES_16: u64 = 0x001dbdc0fa40a3b5;
-
-/// `join_stages.uglykl` as the join program (`JOIN_PROGRAM`, decision 0603) for views of format 0 (several), 16 and
-/// 16z: `join_run`, written by hand (the oracle of rerail-ukl-vec's Rust of it), which reads the views' format as the
-/// compiled reads do, so one Rust for each.
-pub const JOIN_PROGRAM: [u64; 3] = [0xebf066b77b6067a6, 0xfc2b453ced8b1e7c, 0x0e675ba257262199];
+pub const LABEL_PASSES_16: u64 = 0x8dc5862513d472b7;

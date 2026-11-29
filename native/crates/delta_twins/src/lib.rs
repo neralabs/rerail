@@ -1,4 +1,4 @@
-//! The Rust twins of the delta executor's operations (decision 0686; *0686: Operations* §3).
+//! The Rust twins of the delta executor's operations (decision 0736; *0736: Operations* §3).
 //!
 //! An operation is a function of its blocks and its params: what it writes depends on them and on nothing else. Its
 //! twin is that function in plain Rust, registered as the operation's reference version, against which every other

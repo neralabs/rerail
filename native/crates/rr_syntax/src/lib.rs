@@ -32,7 +32,7 @@ pub fn tape(src: &str) -> Result<rerail_tape_format::f16::Tape16, String> {
     lean::tape(src)
 }
 
-/// The rr grammar's identity, as a store keys a tape by its content and its grammar (decision 0686, *Operations* §5:
+/// The rr grammar's identity, as a store keys a tape by its content and its grammar (decision 0736, *Operations* §5:
 /// "a tape by (content, grammar)"): its tag, its version and its tape format. The version is the parser's own sources
 /// (the lean parser, its scalar and micro-lexers, the tape's kinds and the syntax), hashed: an edit of any of them is
 /// another grammar, whose tapes are made again. The format is format 16's magic.
@@ -117,7 +117,7 @@ pub mod code_rule_dsl {
             #[allow(unused_imports)]
             pub(in crate::code_rule_dsl) use crate::code_rule_dsl::logic::front::name::Name;
             #[allow(unused_imports)]
-            pub(in crate::code_rule_dsl) use crate::code_rule_dsl::logic::front::ast::{AXIS, AggOp, DESCENDANTS, EVERY_KIND, GLOBAL, LIBRARY, LatticeDecl, NEAREST, Native, OPTION_GLOB, QUALIFIERS, RESERVED, SCOPE_NOT, SpanIn, Value, axis, globals, is_axis, is_transduced};
+            pub(in crate::code_rule_dsl) use crate::code_rule_dsl::logic::front::ast::{AXIS, AggOp, DESCENDANTS, EVERY_KIND, GLOBAL, LIBRARY, LatticeDecl, NEAREST, Native, OPTION_GLOB, QUALIFIERS, RESERVED, SCOPE_NOT, SpanIn, Value, axis, globals, is_axis, is_transduced, near_child, transduced_columns, NEAREST_CHILD, NEAR_CHILD_TYPES};
         }
     }
     #[allow(unused_imports)]

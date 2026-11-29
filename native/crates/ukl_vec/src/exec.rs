@@ -68,6 +68,10 @@ struct Sg {
     stack: Option<crate::fiber::Stack>,
 }
 
+/// The values each agreed decision took, by its node: the first SIMD group's in turn, and how many each group has
+/// made (`h_agree`, decision 0567 §3).
+type Agreed = HashMap<u32, (Vec<u64>, Vec<usize>)>;
+
 /// A resident group's slot.
 struct Slot {
     _frames: Vec<u128>,
@@ -80,9 +84,6 @@ struct Slot {
     busy: bool,
 }
 
-/// The values a group's SIMD groups must agree on (`h_agree`), by the deciding node: the values decided there, in
-/// order, and each SIMD group's count of its decisions there so far.
-type Agreed = HashMap<u32, (Vec<u64>, Vec<usize>)>;
 
 /// One launch's state, for the helpers.
 struct Cx<'p> {

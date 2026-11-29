@@ -1,4 +1,4 @@
-//! The delta executor's device (decision 0686, E3): `rerail_delta_exec::op::Kernels` on the process's device, any
+//! The delta executor's device (decision 0736, E3): `rerail_delta_exec::op::Kernels` on the process's device, any
 //! backend (`rerail_gpu::shared`: Metal, CUDA, HIP, OpenCL, or the CPU's, on its vector path with
 //! `RERAIL_CPU_EXEC=vec`). The executor pins a launch and drives its version's phases; this crate makes the launch's
 //! device descriptor table (E2), hands it to the launch's fence (E1), compiles the version's UKL once a program and

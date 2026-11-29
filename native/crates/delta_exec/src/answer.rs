@@ -1,4 +1,4 @@
-//! Δanswer as operations (*0686: Operations* §10): `answer_load` → `parse` → `intern`, each an operation with its
+//! Δanswer as operations (*0736: Operations* §10): `answer_load` → `parse` → `intern`, each an operation with its
 //! slots, run by the executor like the others.
 //!
 //! - **`answer_load`** (host): read plan (the load δ: the paths asked, each with its key and the source it was last

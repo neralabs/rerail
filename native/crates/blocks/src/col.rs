@@ -26,14 +26,14 @@ use crate::block::Block;
 // The format and its reads: the floor's one definition (`rerail_delta_core::col`).
 pub use rerail_delta_core::col::{CONST, DICT, Dec, GROUPS, IntCol, LINE, PACK, RUNS, TAG_NAMES};
 // The encoder: the floor's (*Flat Views and Lifecycles* step 4).
-pub use rerail_delta_core::flat::encode::{Choice, Line, RUNS_FOR_READS, Stats, Vals};
+pub use rerail_delta_core::flat::encode::{CHUNK, Choice, Line, RUNS_FOR_READS, Stats, Vals, each_in};
 use rerail_delta_core::flat::encode::{self as enc, Pieces, Serial};
 
 /// Values a piece of a parallel pass holds. A multiple of 64, so a piece's values pack into whole words of its own.
 pub(crate) const PIECE: usize = enc::PIECE;
 
 /// The pieces of `0..n`, each `PIECE` values (the last the rest), run by `f` in parallel when there are several and
-/// `par`; one after another when not (a caller whose own items are the parallel work: a twin's, decision 0686).
+/// `par`; one after another when not (a caller whose own items are the parallel work: a twin's, decision 0736).
 pub(crate) fn over_pieces<T: Send>(par: bool, n: usize, f: impl Fn(std::ops::Range<usize>) -> T + Sync) -> Vec<T> {
     let k = n.div_ceil(PIECE).max(1);
     if k == 1 {
@@ -360,8 +360,9 @@ mod tests {
                 let mut each = Vec::new();
                 col.for_each(|x| each.push(x));
                 assert_eq!(&each, v);
-                // A run of values decoded at once (`Dec::fill`), from the start and from within.
-                for lo in [0, 1, v.len() / 2] {
+                // A run of values decoded at once (`Dec::fill`, the packer's ranged read: a dictionary's codes, not read as a
+                // line), from the start, from within and its last.
+                for lo in [0, 1, v.len() / 2, v.len() - 1] {
                     let mut out = vec![0i64; (v.len() - lo).min(300)];
                     col.dec().fill(lo, &mut out);
                     assert_eq!(out, v[lo..lo + out.len()], "values {lo}.. filled");

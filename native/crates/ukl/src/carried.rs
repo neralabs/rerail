@@ -41,6 +41,8 @@ pub const LIBRARY: &[(&str, &str)] = &[
     // The flat layer's working forms in place (*Flat Views and Lifecycles* step 7: `rerail_delta_core::flat`).
     ("ukl/flat.h", include_str!("../lib/ukl/flat.h")),
     ("ukl/workqueue.h", include_str!("../lib/ukl/workqueue.h")),
+    // UglyCL's runtime on the device (decision 0731 §2): its gate, seed, launch by kind and segmented scan.
+    ("ukl/uglycl.h", include_str!("../lib/ukl/uglycl.h")),
     ("ukl/stages.h", include_str!("../lib/ukl/stages.h")),
     ("ukl/clif.h", include_str!("../lib/ukl/clif.h")),
     // The tape's reads for the kernels, written by hand (decisions 0524, 0576): each format's reads, the reads made of
@@ -59,11 +61,12 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/reads/relation.h", include_str!("../lib/ukl/reads/relation.h")),
     ("ukl/reads/ids.h", include_str!("../lib/ukl/reads/ids.h")),
     ("ukl/reads/lines.h", include_str!("../lib/ukl/reads/lines.h")),
+    ("ukl/reads/codes.h", include_str!("../lib/ukl/reads/codes.h")),
     ("ukl/reads/view.h", include_str!("../lib/ukl/reads/view.h")),
     ("ukl/body/view_reads.h", include_str!("../lib/ukl/body/view_reads.h")),
     // The tape's writer's ops for the kernels, written by hand (decisions 0434 §6, 0524).
     ("ukl/writer.h", include_str!("../lib/ukl/writer.h")),
-    // The delta operations' library (decision 0686): the twins' block layouts (generated from them) and what every
+    // The delta operations' library (decision 0736): the twins' block layouts (generated from them) and what every
     // operation's kernel shares; its kernels are `rerail-delta-exec`'s (`delta_exec/ukl/`).
     ("ukl/delta/layout.h", include_str!("../lib/ukl/delta/layout.h")),
     ("ukl/delta/op.h", include_str!("../lib/ukl/delta/op.h")),

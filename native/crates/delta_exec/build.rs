@@ -1,4 +1,4 @@
-//! The registry's table of interfaces (decision 0686, Operations §3): each operation's interface, read from its UKL
+//! The registry's table of interfaces (decision 0736, Operations §3): each operation's interface, read from its UKL
 //! declaration (`src/operations.uglykl`, `DECLARE_KERNEL2` of `<ukl/operation.h>`), written as Rust statics
 //! (`op::interfaces`). The declaration is the one definition: a slot is a buffer row (its access the slot's mode, its
 //! type its block's kind), and the `ARGS` row names the params' structure.

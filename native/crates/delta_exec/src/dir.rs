@@ -1,5 +1,5 @@
 //! The directory: block ids, references between generations, and a launch's pins and descriptor table (decision
-//! 0686; *0686: Operations* §2, E1, E2).
+//! 0736; *0736: Operations* §2, E1, E2).
 //!
 //! Host Rust, handles only: the directory hands out a block's id, keeps a handle of each block, and keeps a `Frozen`
 //! handle for each reference one block makes to another, so that a referenced generation lives while anything refers

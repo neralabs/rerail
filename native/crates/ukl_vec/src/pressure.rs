@@ -149,7 +149,7 @@ fn depths(f: &Func) -> (Vec<u32>, Vec<usize>) {
     }
     let mut depth = vec![0u32; nb];
     let mut inner = vec![(usize::MAX, usize::MAX); nb];
-    for (b, _) in idom.iter().enumerate().take(nb).filter(|(_, d)| **d != usize::MAX) {
+    for (b, _) in idom.iter().enumerate().filter(|&(_, &d)| d != usize::MAX) {
         for h in f.succs(b) {
             let h = h as usize;
             if !dominates(h, b) {
@@ -413,8 +413,8 @@ pub fn of_func(ssa: &Ssa, f: &Func) -> FuncPressure {
             if n > 0 {
                 let r = kept(&live);
                 fp.exchanges += freq[b] * f64::from(n);
-                for (kept, r) in fp.kept.iter_mut().zip(r) {
-                    *kept += freq[b] * f64::from(n) * r;
+                for (kept, rk) in fp.kept.iter_mut().zip(r) {
+                    *kept += freq[b] * f64::from(n) * rk;
                 }
             }
         }
@@ -426,8 +426,8 @@ pub fn of_func(ssa: &Ssa, f: &Func) -> FuncPressure {
             }
             let r = kept(&l);
             fp.exchanges += freq[b];
-            for (kept, r) in fp.kept.iter_mut().zip(r) {
-                *kept += freq[b] * r;
+            for (kept, rk) in fp.kept.iter_mut().zip(r) {
+                *kept += freq[b] * rk;
             }
         }
         fp.blocks.push((freq[b], inner[b], here));

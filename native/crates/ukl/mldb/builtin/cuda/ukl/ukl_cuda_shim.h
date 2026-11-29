@@ -279,7 +279,7 @@ static __device__ __forceinline__ uint32_t ukl_simdgroup_broadcast_first(uint32_
 
 #define GEN_INNER_PARAMETER_SHARED(Type) Type *
 
-#define GEN_INNER_PARAMETER2(Access, Type, Name, Bounds) CALL2_A(GEN_INNER_PARAMETER_, Access, Type) Name
+#define GEN_INNER_PARAMETER2(Access, Type, Name, Bounds) __UKL_UNLESS_FACT(Access)(CALL2_A(GEN_INNER_PARAMETER_, Access, Type) Name)
 
 #define PASS_INNER_ARG_RWBUFFER(Type, Name) Name
 #define PASS_INNER_ARG_ROBUFFER(Type, Name) Name
@@ -352,7 +352,7 @@ static __device__ __forceinline__ uint32_t ukl_simdgroup_broadcast_first(uint32_
 #define GEN_OUTER_PARAMETER2(Access, Type, Name, Bounds) CALL2_A(GEN_OUTER_PARAMETER_, Access, Type, Name)
 
 // What the host binds a kernel by (NVRTC has no reflection): beside each kernel, its rows as written
-// (`Name__ukl_params`, the text of DEFINE_KERNEL2's rows), and each row's type's size, alignment and kind
+// (`Name__ukl_params`, the text of UKL_DEFINE_KERNEL's rows), and each row's type's size, alignment and kind
 // (`Name__ukl_rows`, three numbers a row; the kind is ukl_type_code's). The host reads them from the module.
 template<typename T> struct ukl_type_code { static constexpr unsigned long long value = __is_class(T) ? 's' : 'u'; };
 template<> struct ukl_type_code<float> { static constexpr unsigned long long value = 'f'; };
@@ -387,8 +387,8 @@ template<> struct ukl_type_code<long long> { static constexpr unsigned long long
 
 // The rows expanded first: a kernel may give them as a macro (a grid's shared rows), which the body stringizes and
 // counts.
-#define DEFINE_KERNEL2(Library, Name, ...) __UKL_DEFINE_KERNEL2(Library, Name, __VA_ARGS__)
-#define __UKL_DEFINE_KERNEL2(Library, Name, ...) \
+#define UKL_DEFINE_KERNEL(Library, Name, ...) __UKL_DEFINE_KERNEL(Library, Name, __VA_ARGS__)
+#define __UKL_DEFINE_KERNEL(Library, Name, ...) \
     extern "C" __device__ const char Name ## __ukl_params[] = #__VA_ARGS__; \
     extern "C" __device__ const unsigned long long Name ## __ukl_rows[] = \
         { __UKL_FOREACH_QUAD(GEN_ROW_LAYOUT2, __VA_ARGS__) }; \

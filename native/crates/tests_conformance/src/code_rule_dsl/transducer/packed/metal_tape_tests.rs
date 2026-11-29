@@ -19,13 +19,13 @@ const KERNEL: &str = r#"
 UKL_INLINE uint32_t tape_global(DocView d,uint32_t i){return i==TAPE_NONE?TAPE_NONE:d.node_base+i;}
 typedef struct Conformance { uint32_t count; uint32_t pad; } Conformance;
 UKL_REFLECT_STRUCT(Conformance, count, pad)
-DEFINE_KERNEL2(tape_tests, tape_conformance,
-               ROBUFFER, DocView,  docs,    "[documents]",
-               ROBUFFER, uint32_t, nodeDoc, "[count]",
-               RWBUFFER, uint32_t, out,     "[count * 12]",
-               ROBUFFER, uint8_t,  chunk,   "[slab]",
-               ARGS,     Conformance, args, ,
-               GID0,     uint32_t, g,       )
+UKL_DEFINE_KERNEL(tape_tests, tape_conformance,
+                  ROBUFFER, DocView,  docs,    "[documents]",
+                  ROBUFFER, uint32_t, nodeDoc, "[count]",
+                  RWBUFFER, uint32_t, out,     "[count * 12]",
+                  ROBUFFER, uint8_t,  chunk,   "[slab]",
+                  ARGS,     Conformance, args, ,
+                  GID0,     uint32_t, g,       )
 {
  if(g>=args.count)return;
  UKL_GLOBAL const uint8_t* s=chunk;
@@ -72,12 +72,12 @@ fn the_device_reads_resident_tapes_as_the_packed_batch_records_them() {
     let (mut digests, mut tapes) = (Vec::new(), Vec::new());
     for (source, lang) in SOURCES {
         // The device reads full images in place; a tree-sitter tape is stored named-only
-        // (RER-131), so the store holds the document's restored image here.
+        // (decision 0161), so the store holds the document's restored image here.
         let (tape, _stored) = document(source, lang);
         let bytes = tape.resident_parts(None).unwrap().0;
         let source_id = store.put_source(source.as_bytes(), &[]).unwrap();
-        store.put_tape(source_id, i64::from(language::tape_tag(lang).unwrap()), 1, i64::from(crate::code_rule_dsl::tape::formats::stored_version()), &bytes).unwrap();
-        digests.push(crate::code_rule_dsl::tape::tape_identity(&Sha256::digest(source.as_bytes()).into(), &bytes));
+        store.put_tape(source_id, i64::from(language::tape_tag(lang).unwrap()), crate::code_rule_dsl::build_ids::grammar_version(), i64::from(crate::code_rule_dsl::tape::formats::stored_version()), &bytes).unwrap();
+        digests.push(tape.tape_digest().unwrap());
         tapes.push(tape);
     }
     let grammar = |id: i64| Grammar::new(u8::try_from(id).ok().and_then(language::from_tape_tag).ok_or("unknown grammar")?);
@@ -162,8 +162,8 @@ fn the_device_reads_resident_tapes_as_the_packed_batch_records_them() {
 /// `DEEP_WORDS` words (a define), so the driver gives it a stack of that size.
 const DIAG: &str = r#"
 #include <ukl/backend.h>
-DEFINE_KERNEL2(diag, touch, RWBUFFER, uint32_t, o, "[threads]", GID0, uint32_t, g, ) { o[g] = g; }
-DEFINE_KERNEL2(diag, deep, RWBUFFER, uint32_t, o, "[threads]", GID0, uint32_t, g, )
+UKL_DEFINE_KERNEL(diag, touch, RWBUFFER, uint32_t, o, "[threads]", GID0, uint32_t, g, ) { o[g] = g; }
+UKL_DEFINE_KERNEL(diag, deep, RWBUFFER, uint32_t, o, "[threads]", GID0, uint32_t, g, )
 {
     uint32_t s[DEEP_WORDS];
     for (uint32_t i = 0u; i < DEEP_WORDS; i++) s[(i * 7u + g) % DEEP_WORDS] = i ^ g;

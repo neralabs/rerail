@@ -1,4 +1,4 @@
-// ukl/delta/par.h: what a delta operation's phases share to run over the whole grid (decision 0686): a threadgroup's
+// ukl/delta/par.h: what a delta operation's phases share to run over the whole grid (decision 0736): a threadgroup's
 // scan of a block's words, and a sort as phases: each chunk of `DELTA_CHUNK` ids ranked, a lane an id (its place is
 // how many of its chunk are less), then merge passes of a lane an id (its place in the pair of runs it is merged into
 // is its place in its own run and how many of each other run are less: binary searches).

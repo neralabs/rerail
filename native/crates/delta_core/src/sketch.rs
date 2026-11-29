@@ -199,7 +199,7 @@ pub fn reading(bytes: &[u8]) -> Option<Reading> {
     (at == bytes.len()).then_some(Reading { rows, ndv, sq })
 }
 
-// ---- a sketch worked where its bytes lie (decision 0686: an operation's statistics, with no heap) ------------------
+// ---- a sketch worked where its bytes lie (decision 0736: an operation's statistics, with no heap) ------------------
 
 /// Slots of a label set at most, and at first (`rerail_blocks::sketch`'s `Sparse`: it doubles while its values pass
 /// half its slots).

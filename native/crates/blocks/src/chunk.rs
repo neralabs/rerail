@@ -2,7 +2,7 @@
 //! It is a `Facts` block of kind `CHUNK` whose root also holds `docs` and `hits`.
 //!
 //! A document's tape and a memo entry are read where they lie, never copied in. The chunk names each by a reference
-//! of two parts (decision 0686, *Block References Across Blocks*): the block it lies in, by its row in the table of
+//! of two parts (decision 0736, *Block References Across Blocks*): the block it lies in, by its row in the table of
 //! blocks the chunk's readers bind (`Bound`: its documents' tapes, the journals its hits are in), and a byte offset
 //! there. No address is in the block, so it reads the same wherever each block is placed.
 //!

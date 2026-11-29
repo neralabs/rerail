@@ -95,7 +95,7 @@ fn the_evaluator_is_ukl() {
     for rounds in ["px_drain", "PX_DRAIN", "px_item", "ukl_pool_", "<ukl/pool.h>", "PxList"] {
         assert!(!src.contains(rounds), "the rounds' `{rounds}` (decision 0588: the loop alone)");
     }
-    assert!(src.contains("DEFINE_KERNEL2(pp, pp_run") && src.contains("DEFINE_KERNEL2(pp, pp_rebase") && !src.contains("DEFINE_KERNEL2(pp, px_expand"), "the program's kernels are UKL's");
+    assert!(src.contains("UKL_DEFINE_KERNEL(pp, pp_run") && src.contains("UKL_DEFINE_KERNEL(pp, pp_rebase") && !src.contains("UKL_DEFINE_KERNEL(pp, px_expand"), "the program's kernels are UKL's");
     let arena = include_str!("../../../metal/src/pp_arena.rs");
     assert!(arena.contains("lane::Command") && !arena.contains("new_compute_command_encoder"), "launched through the lane");
 }
@@ -2512,6 +2512,10 @@ fn against_serial(langs: Vec<(Vec<String>, bool)>, dirs: Vec<(String, rerail_c_p
                     seen.push(x.run);
                     gpu.push(x.gpu_seconds);
                     batches.push(1);
+                    // `RERAIL_PP_RUN_TIMES`: each run's GPU time, by its first unit (its rung, its launches).
+                    if std::env::var_os("RERAIL_PP_RUN_TIMES").is_some() {
+                        eprintln!("RUN {:.1} ms rung {} launches {} {path}", x.gpu_seconds * 1e3, x.rung, x.launches);
+                    }
                 }
             }
             // Room counts only alone: with another refusal the unit is not rerun, and the other is why.

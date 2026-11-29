@@ -1,4 +1,4 @@
-//! The delta laws the boot's run and L1 keep, as drivers on any bench (0686: Shape and Invariants, §2 and §4), so the
+//! The delta laws the boot's run and L1 keep, as drivers on any bench (0736: Shape and Invariants, §2 and §4), so the
 //! CPU's tests and the device's run the same checks: L6 (composition and cutoff), L7 (partition), L8 (edits coalesce)
 //! and P1 (cost follows the deltas). Each returns what its test asserts on; a broken law is an error naming it.
 

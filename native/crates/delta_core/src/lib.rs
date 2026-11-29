@@ -1,4 +1,4 @@
-//! The floor under the delta executor (decision 0686): the block formats every reader and writer of a trace shares,
+//! The floor under the delta executor (decision 0736): the block formats every reader and writer of a trace shares,
 //! read and written where they lie. `no_std`, and no `alloc`: nothing here can allocate, so nothing built on it can hold
 //! a row on the heap. A format moves here from `rerail_blocks` (or `rerail_vector`) when the executor's code that
 //! reads or writes it moves onto this crate; the old paths re-export it, so it stays one definition.

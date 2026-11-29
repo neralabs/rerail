@@ -65,14 +65,14 @@ UKL_REFLECT_STRUCT(UklHashArgs, n, mask)
 
 // Row `i`'s key into the table: the key's first row (`first`, starting at `UKL_NONE`) and its count (from 0). A row
 // that finds the table full sets `full`.
-DEFINE_KERNEL2(ukl, ukl_hash_build_u32,
-               ARGS,     UklHashArgs, args,   ,
-               ROBUFFER, uint32_t,    rows,   "[n]",
-               RWBUFFER, uint32_t,    keys,   "[mask + 1]",
-               RWBUFFER, uint32_t,    first,  "[mask + 1]",
-               RWBUFFER, uint32_t,    counts, "[mask + 1]",
-               RWBUFFER, uint32_t,    full,   "[1]",
-               GID0,     uint32_t,    i,      )
+UKL_DEFINE_KERNEL(ukl, ukl_hash_build_u32,
+                  ARGS,     UklHashArgs, args,   ,
+                  ROBUFFER, uint32_t,    rows,   "[n]",
+                  RWBUFFER, uint32_t,    keys,   "[mask + 1]",
+                  RWBUFFER, uint32_t,    first,  "[mask + 1]",
+                  RWBUFFER, uint32_t,    counts, "[mask + 1]",
+                  RWBUFFER, uint32_t,    full,   "[1]",
+                  GID0,     uint32_t,    i,      )
 {
     if (i >= args.n)
         return;
@@ -86,13 +86,13 @@ DEFINE_KERNEL2(ukl, ukl_hash_build_u32,
 }
 
 // Query `i`'s key's slot's value (`values[slot]`), or `UKL_NONE` when the key is absent.
-DEFINE_KERNEL2(ukl, ukl_hash_probe_u32,
-               ARGS,     UklHashArgs, args,    ,
-               ROBUFFER, uint32_t,    queries, "[n]",
-               ROBUFFER, uint32_t,    keys,    "[mask + 1]",
-               ROBUFFER, uint32_t,    values,  "[mask + 1]",
-               RWBUFFER, uint32_t,    out,     "[n]",
-               GID0,     uint32_t,    i,       )
+UKL_DEFINE_KERNEL(ukl, ukl_hash_probe_u32,
+                  ARGS,     UklHashArgs, args,    ,
+                  ROBUFFER, uint32_t,    queries, "[n]",
+                  ROBUFFER, uint32_t,    keys,    "[mask + 1]",
+                  ROBUFFER, uint32_t,    values,  "[mask + 1]",
+                  RWBUFFER, uint32_t,    out,     "[n]",
+                  GID0,     uint32_t,    i,       )
 {
     if (i >= args.n)
         return;

@@ -1,4 +1,4 @@
-//! The symbols (decision 0686, B5): every string a program names (a relation, a variable, a kind, a string constant)
+//! The symbols (decision 0736, B5): every string a program names (a relation, a variable, a kind, a string constant)
 //! as an id, in one atoms block (decision 0401), the one program global every level shares: K-form rows and facts
 //! hold ids, and an id names the same string at every level and in every run.
 //!

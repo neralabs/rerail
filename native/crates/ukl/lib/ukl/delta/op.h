@@ -1,4 +1,4 @@
-// ukl/delta/op.h: what every kernel of a delta operation's UKL version shares (decision 0686): its head, its slots'
+// ukl/delta/op.h: what every kernel of a delta operation's UKL version shares (decision 0736): its head, its slots'
 // blocks, and a block's words, read and written where they lie. The layouts are the twins' (`<ukl/delta/layout.h>`,
 // generated from them). Included first by every `delta_exec/ukl/*.uglykl`.
 #pragma once
@@ -37,7 +37,7 @@ typedef CLIF_BLOCK_SPACE const uint8_t* CBlk;
 #define DELTA_SHARED 1024u
 
 #define DELTA_ARGS(name, ...)                                                                                       \
-    DEFINE_KERNEL2(delta_exec, name, ROBUFFER, uint8_t, t, "[table]", ROBUFFER, uint32_t, slots, "[table]",         \
+    UKL_DEFINE_KERNEL(delta_exec, name, ROBUFFER, uint8_t, t, "[table]", ROBUFFER, uint32_t, slots, "[table]",         \
                    ROBUFFER, uint8_t, p, "[table]", ARGS, PhaseP, ph, , RWBUFFER, uint32_t, ctl, "[ctl]",           \
                    RWBUFFER, uint32_t, meter, "[meter]", __VA_ARGS__)
 
@@ -213,7 +213,7 @@ UKL_INLINE void delta_touch(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
 
 // Whether slot `k`'s block holds `end` bytes from its start (its capacity, `meter[k]`); else what it needs recorded
 // (`meter[MAX_SLOTS + k]`), and the item writes nothing past the capacity: the executor grows the block within its
-// reservation and runs the phase, or the launch, again (decision 0686 D6, the twins' `Ctx::reach`).
+// reservation and runs the phase, or the launch, again (decision 0736 D6, the twins' `Ctx::reach`).
 UKL_INLINE bool reach(UKL_GLOBAL uint32_t* meter, uint32_t k, uint64_t end) {
     if (end <= meter[k]) return true;
     ukl_atomic_max(&meter[MAX_SLOTS + k], end > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)end);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The new engine's coding rules, run by the old engine (docs/rule-syntax/packs/rerail-engine/).
 
-Each rule is a `.rerail` policy over the Rust of decision 0686's crates (blocks, delta_core, delta_exec,
+Each rule is a `.rerail` policy over the Rust of decision 0736's crates (blocks, delta_core, delta_exec,
 delta_device, delta_twins): the requirements AGENTS.md, the decisions and the user's rules set for that code, as
 syntax the rule engine reads. This script runs them with the old engine's `rerail-engine`:
 

@@ -97,7 +97,7 @@ fn intern_names_only_identifiers_and_strings() {
     assert!(texts(&fx, &doc).iter().all(|(t, _)| !t.starts_with(['"', '1', '6'])), "no literal's text");
 }
 
-/// `intern` is *0686: Operations* §10's two phases, a hash build and then a scan: at every tiling of the hash phase
+/// `intern` is *0736: Operations* §10's two phases, a hash build and then a scan: at every tiling of the hash phase
 /// a document's symbols and the atoms are the same, and its new names take ids in node order.
 #[test]
 fn interns_hash_then_scan_alike_at_every_tiling_new_ids_in_node_order() {

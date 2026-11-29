@@ -28,7 +28,7 @@ fn render(src: &str, nodes: &[Node]) -> String {
     out
 }
 
-/// Decision 0061's example, on a named-only tape (RER-131): the tokens the grammar implies (`decl`, `(`, `,`, `:`,
+/// Decision 0061's example, on a named-only tape (decision 0161): the tokens the grammar implies (`decl`, `(`, `,`, `:`,
 /// `:-`, `!`, `)`, the clause's `.`) are left out (`docs/parser-generators/32-named-only-rr-tapes.md`). The
 /// declaration's `.` is stored: its modifiers may hold a `.`.
 #[test]
@@ -123,7 +123,7 @@ fn a_bad_statement_is_one_error_and_parsing_resumes() {
 
 /// Every `.rerail` file in the repository tapes. Its tape has an ERROR exactly when running it fails to parse, every
 /// node's span holds its children's, and the leaves and comments cover every byte but whitespace and the tokens the
-/// grammar implies, once (a named-only tape, RER-131).
+/// grammar implies, once (a named-only tape, decision 0161).
 #[test]
 fn every_rule_file_tapes_and_its_leaves_cover_it() {
     let root = crate::source_tree::native().join("../docs/rule-syntax");
@@ -275,6 +275,30 @@ errors(l, m) :- syntax_error(_, l, m).
     assert_eq!(errors[0][0], "2", "{errors:?}");
 }
 
+/// `op`'s names are the batch's vocabulary's (decision 0353 row 7): a text test of an operator, `glob("<*", o)`,
+/// finds the operators of that name, read through the `op` view and its names in each document's entry.
+#[test]
+fn a_text_test_of_an_operator_finds_its_name() {
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension("op-glob");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a.py"), "a = 1 < 2\nb = 3 >= 4\nc = 5 <= 6\n").unwrap();
+    let rule = r#".language python
+.decl ops(o: symbol)
+ops(o) :- node(_, n, "comparison_operator", _, _), op(n, o), glob("<*", o).
+.output ops
+"#;
+    let path = root.with_extension("rule.rerail");
+    std::fs::write(&path, rule).unwrap();
+    let program = print_version(&parse_file_version(&path).unwrap()).unwrap();
+    let out = root.join("out");
+    crate::code_rule_dsl::logic::plan::corpus::run(&program, &root, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let mut ops = crate::code_rule_dsl::logic::plan::output::shown(&out, "ops").unwrap_or_default();
+    ops.sort();
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(ops, [["<"], ["<="]]);
+}
+
 /// O105: a Python policy and an `rr` policy over one repository (`tools::run_policies`). Each reads its own
 /// language's documents through the one store, and the findings of both come back together.
 #[test]
@@ -374,6 +398,45 @@ fn a_batchs_policies_of_one_language_run_as_one_pack() {
     assert!(any(&w0, "\"ev\"") && !any(&w0, "\"ex\""), "{w0:?}");
     assert!(any(&w2, "\"ex\"") && !any(&w2, "\"ev\""), "{w2:?}");
     assert!(any(&w1, "rules/a.rerail"), "{w1:?}");
+}
+
+/// A policy whose text does not read (an `#include` of no file) runs alone, with its error, and the batch's others
+/// still pack (decision 0168): the batch's texts are read a text at a time when they do not read together. Read
+/// together only, one such policy sent each of the Python pack's 537 policies to a run of its own.
+#[test]
+fn a_policy_whose_text_does_not_read_leaves_the_others_packed() {
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension("batch-pack-bad-text");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("x.py"), "eval(\"1\")\nexec(\"2\")\n").unwrap();
+    let policy = |name: &str, head: &str, callee: &str| {
+        let path = root.with_extension(format!("{name}.rerail"));
+        std::fs::write(
+            &path,
+            format!(
+                ".policy \"t:{name}\" revision 1\n.language python\n{head}\
+                 .violation {name}_call(at: node) code \"{name}\" \"a call of {callee}\"\n\
+                 {name}_call(c) :- node(_, c, \"call\", _, _), field(c, \"function\", f), text(f, \"{callee}\").\n"
+            ),
+        )
+        .unwrap();
+        path
+    };
+    let paths = [
+        policy("ev", "#include \"python/calls.rerail\"\n", "eval"),
+        policy("bad", "#include \"no-such-module.rerail\"\n", "eval"),
+        policy("ex", "#include \"python/calls.rerail\"\n", "exec"),
+    ];
+    let batch = crate::code_rule_dsl::tools::run_policies(&paths, &root, &root.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    for p in &paths {
+        let _ = std::fs::remove_file(p);
+    }
+    let runs = batch["runs"].as_array().unwrap();
+    let together: Vec<u64> = runs.iter().map(|r| r["together"].as_u64().unwrap_or(0)).collect();
+    assert_eq!(together, [2, 0, 2], "{batch:#}");
+    assert!(runs[1]["error"].as_str().is_some_and(|e| e.contains("no-such-module.rerail")), "{batch:#}");
+    let codes: Vec<&str> = batch["diagnostics"].as_array().unwrap().iter().map(|d| d["code"].as_str().unwrap_or("")).collect();
+    assert_eq!(codes, ["ev", "ex"], "{batch:#}");
 }
 
 /// A policy's findings are its run alone's whatever else shares its pack (RUF060 beside C417; main's #923). `anns`
@@ -704,4 +767,95 @@ fn ruff_ruf013_finds_an_implicit_optional() {
     let _ = std::fs::remove_dir_all(&dir);
     let lines: Vector<u64> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["line"].as_u64().unwrap_or(0)).collect();
     assert_eq!(lines, [3], "{report:#}");
+}
+
+/// The library's rules read a node's nearest member and the member's child that holds it as one literal,
+/// `nearest_in_field(n, a, S, "F")` or `nearest(n, a, S, p)` (`rr_near_child_<set>`, one row a node), not as
+/// `nearest(n, a, S)`, `field(a, _, p)` (or `child(a, p, _)`) and `within(n, p)`: that chain lists every node under `p`
+/// (3 s of the joins' CPU of `all`). A lint over the library's text: each rule of the chain's shape is named, with the
+/// form to write.
+#[test]
+fn the_library_reads_a_nearest_members_child_as_one_literal() {
+    /// The positive top-level-or-grouped atoms of `body`: each `(relation, arguments)`, as written.
+    fn atoms(body: &str) -> Vec<(String, Vec<String>)> {
+        let (b, mut out, mut i) = (body.as_bytes(), Vec::new(), 0);
+        while i < b.len() {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            if i > start && i < b.len() && b[i] == b'(' && (start == 0 || b[start - 1] != b'!') {
+                let (name, mut depth, from) = (&body[start..i], 0, i + 1);
+                let mut args = Vec::new();
+                let mut arg = from;
+                while i < b.len() {
+                    match b[i] {
+                        b'(' => depth += 1,
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        b',' if depth == 1 => {
+                            args.push(body[arg..i].trim().to_owned());
+                            arg = i + 1;
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                args.push(body[arg..i.min(b.len())].trim().to_owned());
+                out.push((name.to_owned(), args));
+                i = from;
+            } else if i == start {
+                i += 1;
+            }
+        }
+        out
+    }
+    let lib = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docs/rule-syntax/lib");
+    let mut files = Vec::new();
+    let mut dirs = vec![lib.clone()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rerail") {
+                files.push(p);
+            }
+        }
+    }
+    assert!(files.len() > 20, "the library's rule files: {}", files.len());
+    let mut found = Vec::new();
+    for path in files {
+        let text: String = std::fs::read_to_string(&path).unwrap().lines().map(|l| l.split("//").next().unwrap_or("").trim_end()).collect::<Vec<_>>().join("\n");
+        for rule in text.split(".\n") {
+            let Some((head, body)) = rule.split_once(":-") else { continue };
+            let head = head.lines().last().unwrap_or(head);
+            let atoms = atoms(body);
+            let has = |rel: &str, a: &str, p: &str| atoms.iter().any(|(r, x)| r == rel && x.len() == 3 && ((rel == "field" && x[0] == a && x[2] == p) || (rel == "child" && x[0] == a && x[1] == p)));
+            for (rel, x) in &atoms {
+                // `nearest(n, a, S, p), field(a, "F", p)`: `nearest_in_field(n, a, S, "F")`, no field read.
+                if rel == "nearest" && x.len() == 4 && let Some((_, w)) = atoms.iter().find(|(r, w)| r == "field" && w.len() == 3 && w[0] == x[1] && w[2] == x[3] && w[1].starts_with('"')) {
+                    found.push(format!("{}: {}: write nearest_in_field({}, {}, {}, {}) for nearest(.., {}) and its field", path.strip_prefix(&lib).unwrap().display(), head.trim(), x[0], x[1], x[2], w[1], x[3]));
+                }
+                if rel != "nearest" || x.len() != 3 {
+                    continue;
+                }
+                let (n, a) = (&x[0], &x[1]);
+                if let Some((_, w)) = atoms.iter().find(|(r, w)| r == "within" && w.len() == 2 && &w[0] == n && w[1] != *n && (has("field", a, &w[1]) || has("child", a, &w[1]))) {
+                    let p = &w[1];
+                    let label = atoms.iter().find(|(r, f)| r == "field" && f.len() == 3 && &f[0] == a && &f[2] == p && f[1].starts_with('"')).map(|(_, f)| f[1].clone());
+                    let form = match label {
+                        Some(l) => format!("nearest_in_field({n}, {a}, {}, {l})", x[2]),
+                        None => format!("nearest({n}, {a}, {}, {p})", x[2]),
+                    };
+                    found.push(format!("{}: {}: write {form} for within({n}, {p})", path.strip_prefix(&lib).unwrap().display(), head.trim()));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "rules that list every node under a nearest member's child:\n{}", found.join("\n"));
 }

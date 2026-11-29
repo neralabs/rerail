@@ -285,12 +285,18 @@ fn open_library(lib: &std::path::Path) -> Result<crate::os::Lib, String> {
     crate::os::Lib::open(&[path.as_ref()], crate::os::Scope::Local).ok_or_else(|| format!("loading {}: {}", lib.display(), crate::os::Lib::error()))
 }
 
+/// A debugging aid: `RERAIL_CPU_SANITIZE`, flags the kernels' compile adds (`-fsanitize=undefined,bounds-strict`: a
+/// read or write past a fixed array, of a thread's or a group's, reported at its line). Its own libraries (the key).
+fn sanitize() -> Vec<String> {
+    std::env::var("RERAIL_CPU_SANITIZE").map(|v| v.split_whitespace().map(str::to_owned).collect()).unwrap_or_default()
+}
+
 impl CpuComputeFunctionLibrary {
     /// Compiles C++ (UKL preprocessed for the CPU) with the host's compiler into a shared object, and loads it.
     pub fn compile_from_source(_device: &CpuDevice, preprocessed_source: &str, file_name_to_appear_in_error_messages: &str) -> Result<Self, String> {
         let cxx = compiler()?;
         // The store's (`crate::store`), else the temporary directory's: the CPU's form is a file `dlopen` loads.
-        let k = crate::store::key(&[b"cpu", cxx.as_bytes(), compiler_version(cxx).as_bytes(), CXX_FLAGS.join(" ").as_bytes(), if strict_simd() { b"-O0" } else { b"" }, preprocessed_source.as_bytes()]);
+        let k = crate::store::key(&[b"cpu", cxx.as_bytes(), compiler_version(cxx).as_bytes(), CXX_FLAGS.join(" ").as_bytes(), if strict_simd() { b"-O0" } else { b"" }, sanitize().join(" ").as_bytes(), preprocessed_source.as_bytes()]);
         // The shipped library (`crate::store::shipped`), of this compiler: loaded in place.
         if let Some(shipped) = crate::store::shipped("cpu", &k, LIB_EXTENSION)
             && let Ok(opened) = open_library(&shipped)
@@ -333,6 +339,7 @@ impl CpuComputeFunctionLibrary {
             let o = std::process::Command::new(cxx)
                 .args(flags)
                 .args(strict_simd().then_some("-O0"))
+                .args(sanitize())
                 .args(out)
                 .arg(&tmp)
                 .arg(&src)
@@ -1008,6 +1015,8 @@ impl CpuBindContext<'_> {
         let params = std::mem::take(&mut self.params);
         self.params = vec![Vec::new(); params.len()];
         let keep = std::mem::take(&mut self.keep);
+        // The launching thread's stratum (`stage_prof`, a measurement aid): the tag the threads running its groups take.
+        let tag = rerail_ukl_rust::stage_prof::tag();
         self.queue.push(move |w| {
             let _keep = keep;
             let grid = match grid {
@@ -1043,7 +1052,9 @@ impl CpuBindContext<'_> {
                         let l = rerail_ukl_rust::Launch { group: [x, y, z], block, groups: grid };
                         // SAFETY: `argv` holds the kernel's arguments as its rows bound them (each buffer's address,
                         // each value's bytes), and the shim's two; it outlives the launch's groups.
+                        let was = rerail_ukl_rust::stage_prof::set_tag(tag);
                         unsafe { k(argv.0.as_ptr(), &l) };
+                        rerail_ukl_rust::stage_prof::set_tag(was);
                     };
                     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         // A launch of few groups on this thread: waking the pool's threads for it costs more than its
@@ -1127,14 +1138,14 @@ struct Args {
 UKL_REFLECT_STRUCT(Args, n)
 
 // Each thread's value through threadgroup memory and a barrier, then summed across its SIMD group by shuffles.
-DEFINE_KERNEL2(t, t_group,
-               ARGS,     Args,     args, ,
-               RWBUFFER, uint32_t, out,  "[n]",
-               RWLOCAL,  uint32_t, tmp,  "[64]",
-               LID0,     uint32_t, lid,  ,
-               LSZ0,     uint32_t, lsz,  ,
-               TGID0,    uint32_t, g,    ,
-               LANE,     uint32_t, lane, )
+UKL_DEFINE_KERNEL(t, t_group,
+                  ARGS,     Args,     args, ,
+                  RWBUFFER, uint32_t, out,  "[n]",
+                  RWLOCAL,  uint32_t, tmp,  "[64]",
+                  LID0,     uint32_t, lid,  ,
+                  LSZ0,     uint32_t, lsz,  ,
+                  TGID0,    uint32_t, g,    ,
+                  LANE,     uint32_t, lane, )
 {
     tmp[lid] = g * 1000u + lid;
     ukl_tg_barrier();
@@ -1146,9 +1157,9 @@ DEFINE_KERNEL2(t, t_group,
 
 // Lane 0 ends straight after a reduction: the CPU runs a group's lanes one after another, so the others read the
 // reduction's values after lane 0 is done, and it is in the reduction still.
-DEFINE_KERNEL2(t, t_ends_after,
-               RWBUFFER, uint32_t, out, "[32]",
-               LID0,     uint32_t, lid, )
+UKL_DEFINE_KERNEL(t, t_ends_after,
+                  RWBUFFER, uint32_t, out, "[32]",
+                  LID0,     uint32_t, lid, )
 {
     uint32_t m = ukl_sg_min(lid == 0u ? 7u : 100u + lid);
     if (lid == 0u)
@@ -1157,9 +1168,9 @@ DEFINE_KERNEL2(t, t_ends_after,
 }
 
 // A SIMD group split: half its lanes at a threadgroup barrier, half at a shuffle that needs them all.
-DEFINE_KERNEL2(t, t_divergent,
-               RWBUFFER, uint32_t, out, "[1]",
-               LID0,     uint32_t, lid, )
+UKL_DEFINE_KERNEL(t, t_divergent,
+                  RWBUFFER, uint32_t, out, "[1]",
+                  LID0,     uint32_t, lid, )
 {
     if (lid < 16u)
         ukl_tg_barrier();

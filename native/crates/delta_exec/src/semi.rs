@@ -1,4 +1,4 @@
-//! `semi_change` and `change_rows` on the host (decision 0686, B6): their signatures, their twins registered as their
+//! `semi_change` and `change_rows` on the host (decision 0736, B6): their signatures, their twins registered as their
 //! references (`rerail_delta_twins::semi`), and the calls that write a trace's change, under another trace's
 //! (`A ⋉ B`) or alone, into a δ runs block, the partitions it retracts into a parts block, and `B`'s keys' change into
 //! a second runs block. L1's selection is one of them: which documents it retracts, which it reads, and its asks.

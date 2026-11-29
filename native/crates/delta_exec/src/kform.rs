@@ -1,4 +1,4 @@
-//! K-form: a program as rows of eight relations (decision 0686; Bootstrap from one tape, §3). Each row's first column
+//! K-form: a program as rows of eight relations (decision 0736; Bootstrap from one tape, §3). Each row's first column
 //! is its module, the document its rules were read from: the partition column. Rule and term ids are that document's
 //! node ids, local to it (L9): they renumber on any edit, and the module is the grain.
 //!
@@ -55,7 +55,7 @@ impl std::fmt::Display for Refused {
 pub const ID_COLS: [&[usize]; 8] = [&[1], &[1], &[1, 5], &[1], &[1], &[1], &[1], &[]];
 
 /// K-form rows (by relation, in `RELATIONS`' order) read by value: each module's ids, which are its own and renumber
-/// on any edit (L9, 0686's O3), read as their place among the ids its rows hold, in order. Two programs with the same
+/// on any edit (L9, 0736's O3), read as their place among the ids its rows hold, in order. Two programs with the same
 /// rules, read in the same order, read the same whatever ids their tapes gave them (a test's reading: what leaves a
 /// module is judged by value).
 #[cfg(any(test, feature = "test-hooks"))]

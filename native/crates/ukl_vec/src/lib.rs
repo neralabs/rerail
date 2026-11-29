@@ -240,7 +240,7 @@ pub fn delta_files(programs: &[(String, String)]) -> Result<Vec<(String, String)
     files.extend(shared.into_iter().map(|(m, rust)| (format!("{m}.rs"), rust)));
     let n = index.lines().count();
     let index = format!(
-        "//! The delta operations' programs (decision 0686) as the CPU device runs them: each kernel rerail-ukl-vec's Rust of\n\
+        "//! The delta operations' programs (decision 0736) as the CPU device runs them: each kernel rerail-ukl-vec's Rust of\n\
          //! one SIMD group a group (`group_rust`), of its module's source as rerail-delta-device's `program_text` makes it\n\
          //! for groups of 32. Written by rerail-delta-device's tests: do not edit;\n\
          //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes them again.\n\

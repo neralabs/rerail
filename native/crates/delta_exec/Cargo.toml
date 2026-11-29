@@ -3,7 +3,7 @@ name = "rerail-delta-exec"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "A delta executor that loads itself from one tape (decision 0686): K-form programs run by the four delta operators, bootstrapped from bootstrap-l0.rerail."
+description = "A delta executor that loads itself from one tape (decision 0736): K-form programs run by the four delta operators, bootstrapped from bootstrap-l0.rerail."
 
 [features]
 default = []
@@ -21,7 +21,7 @@ rerail-rr-syntax = { path = "../rr_syntax" }
 # file once, placed (`read_placed`), into a room of the document's tape block.
 rerail-observe = { path = "../observe" }
 # The store's objects (sources and tapes by content, a tape by its grammar) and documents' places, kept as is
-# (*0686: Operations* §5).
+# (*0736: Operations* §5).
 rerail-store = { path = "../store" }
 rerail-store-base = { path = "../store_base" }
 # The residency's budget share, slab size and drop (`budget`), one definition with `rerail_slabs`.

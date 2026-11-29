@@ -1,4 +1,4 @@
-//! An operator's cache (P§2's contract, L5; P§11.3; *0686: Operations* §6.1): the blocks a delta operator takes from
+//! An operator's cache (P§2's contract, L5; P§11.3; *0736: Operations* §6.1): the blocks a delta operator takes from
 //! its last run and hands on, holding what it reads to go fast and could make again, such as a layer's row ids in
 //! another column order. A cache is not a trace: it is one state, mutated in place, never frozen, with no generations.
 //! Each of its blocks holds a header naming the state it describes, the digest of the inputs it was made from:

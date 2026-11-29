@@ -1,4 +1,4 @@
-//! A `.rerail` tape's reads (decision 0686): a node's kind, field, children, span and text, read where the tape and
+//! A `.rerail` tape's reads (decision 0736): a node's kind, field, children, span and text, read where the tape and
 //! its source lie, a slot's bytes in a twin, a document's home on the host. Format 16's reads (`read_in_place`,
 //! `F16`) with the rr language's table; nothing is copied.
 

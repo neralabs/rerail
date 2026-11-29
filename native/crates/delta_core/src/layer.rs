@@ -1,4 +1,4 @@
-//! A layer of a trace, read where it lies (decision 0686, P§12; moved from `rerail_blocks::layer`, whose writers lay a
+//! A layer of a trace, read where it lies (decision 0736, P§12; moved from `rerail_blocks::layer`, whose writers lay a
 //! layer out, consolidate and merge it): its block's header at `BODY_AT` (`LayerHead`), its three relations (its rows,
 //! the partitions it changed, its kills by partition), its own rows in its shape's encoding (`OwnRows`), and every
 //! read of one layer: a partition's rows and kills, a key's range by its order, its sorted orders, its packed
@@ -372,7 +372,7 @@ impl<'a> Layer<'a> {
         let ids = ix.rows.as_slice();
         // The order prints its whole key (`ix.ncols` columns): a key of them all is found by the prints.
         let cmp = |p: usize, m: usize| self.cmp_key(ids[p], &cols[..m], &key[..m]);
-        let (lo, hi) = crate::order::find(ids.len(), ix.fences.as_slice(), ix.tags.as_slice(), ix.prints.as_slice(), ix.ncols as usize, key, cmp);
+        let (lo, hi) = crate::order::find(ids.len(), ix.fences.as_slice(), ix.prints.as_slice(), ix.ncols as usize, key, cmp);
         Some(&ids[lo..hi])
     }
 

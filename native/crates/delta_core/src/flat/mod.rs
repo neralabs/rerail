@@ -1,5 +1,5 @@
 //! Structures in flat memory: fixed layouts read and written where they lie, through views that never allocate
-//! (*Flat Views and Lifecycles*, 0686). A twin on the CPU and a kernel on a GPU run the same structure over the same
+//! (*Flat Views and Lifecycles*, 0736). A twin on the CPU and a kernel on a GPU run the same structure over the same
 //! bytes.
 //!
 //! - [`offset`]: how a reference inside a region is stored. An [`Offset`] is a type parameter: its word (16, 32 or 64

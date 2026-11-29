@@ -1,4 +1,4 @@
-//! `intern` on the host (decision 0686, B5; *0686: Operations* §10): its signature, its twin registered as its
+//! `intern` on the host (decision 0736, B5; *0736: Operations* §10): its signature, its twin registered as its
 //! reference, and the call that runs it over a changed document. Its layout and its twin are
 //! `rerail_delta_twins::intern`.
 
@@ -13,7 +13,7 @@ use rerail_blocks::region::pin_block;
 use rerail_delta_twins::Params;
 use rerail_delta_twins::intern::{self as twin, InternP};
 
-/// *0686: Operations* §10's shape: a hash build (shape 18: an item a node, each name probed in the atoms' hash table,
+/// *0736: Operations* §10's shape: a hash build (shape 18: an item a node, each name probed in the atoms' hash table,
 /// found ids written in place), then a scan for new ids (shape 10: in node order, after the hash phase).
 static INTERN_PHASE: [Phase; 2] = [
     Phase { name: "hash", found: Found::Fixed, unit: Unit::Threadgroup, inside: Inside::Nothing, across: Across::Nothing, output: Output::InPlace, bounds: &[] },

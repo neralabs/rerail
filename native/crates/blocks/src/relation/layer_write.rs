@@ -1,4 +1,4 @@
-//! A trace's layer written and frozen in place, an item at a time (decision 0686; *0686: Operations* §4, §10): what the
+//! A trace's layer written and frozen in place, an item at a time (decision 0736; *0736: Operations* §4, §10): what the
 //! phases of `consolidate` and `merge` (`rerail_delta_twins::trace`) call to lay a layer's `Relation` out in its block,
 //! through the write pin of its slot. Each function is one item of a phase, independent of the phase's other items:
 //!

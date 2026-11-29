@@ -164,6 +164,8 @@ pub(super) fn run(files: usize, n: usize) -> Cost {
     let was = profile::on();
     profile::set(true);
     profile::reset();
+    // The rules' graph's cost (not W's Rust, the run's default).
+    let _rules = crate::code_rule_dsl::logic::rr::set_references_rules();
     crate::code_rule_dsl::logic::plan::corpus::run(PROGRAM, &dir, None, &out, "program", Binding::Cpu, 1 << 20).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let mut cost = Cost::default();
     {
@@ -525,12 +527,10 @@ fn crossing_or_constant(text: &str) -> (std::collections::HashSet<String>, std::
     let mut statements: Vec<String> = Vec::new();
     for line in text.lines() {
         let line = line.split("//").next().unwrap_or("");
-        if line.starts_with([' ', '\t']) && !line.trim().is_empty() {
-            if let Some(last) = statements.last_mut() {
-                last.push(' ');
-                last.push_str(line.trim());
-                continue;
-            }
+        if line.starts_with([' ', '\t']) && !line.trim().is_empty() && let Some(last) = statements.last_mut() {
+            last.push(' ');
+            last.push_str(line.trim());
+            continue;
         }
         if !line.trim().is_empty() {
             statements.push(line.trim().to_owned());
@@ -708,13 +708,16 @@ fn live_statistics_allocate_little() {
 fn the_matcher_wave_allocates_little() {
     let (c, names) = case();
     let a = c.allocated("ast matcher wave run");
-    assert!(a / names <= 128, "the AST matcher waves allocated {a} bytes, {} a name read", a / names);
+    let by: Vec<String> = c.alloc.iter().filter(|(p, _)| p.rsplit('/').next().is_some_and(|l| l.starts_with("ast matcher wave run"))).map(|(p, a)| format!("{} bytes in {p}", a.0)).collect();
+    assert!(a / names <= 128, "the AST matcher waves allocated {a} bytes, {} a name read:\n{}", a / names, by.join("\n"));
 }
 
 /// Blocks freed in the run go back to the system: at its end none wait on the free lists (`all`: 829 MB did at the
-/// peak).
+/// peak). On a machine of its own (decision 0442): the tests' machine counts the blocks of every test's run under way
+/// beside this one, whose free lists are still in use.
 #[test]
 fn freed_blocks_are_given_back() {
+    let _own = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::run::Shared::new());
     let (_c, _) = case();
     // What the free lists keep resident: their chunks whose pages went to the OS are no memory of the run's.
     let (held, free) = rerail_accel::blocks::host_held();

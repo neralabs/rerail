@@ -1,4 +1,4 @@
-//! A trace's blocks (decision 0686; *0686: Operations* §7 and §10; *Delta-first engine primitives* §11–§12): the
+//! A trace's blocks (decision 0736; *0736: Operations* §7 and §10; *Delta-first engine primitives* §11–§12): the
 //! run's δ runs, and the layers `consolidate` and `merge` write from them, each layer its own block.
 //!
 //! **A trace** is one relation's history: a chain of frozen layer blocks, newest first. The host holds only the newest

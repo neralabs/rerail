@@ -1,4 +1,4 @@
-//! `drop_parts` (decision 0686; P§3: "the file's last result is its output trace's before"): each live row of a
+//! `drop_parts` (decision 0736; P§3: "the file's last result is its output trace's before"): each live row of a
 //! trace's state in the partitions listed, emitted with a sign into a δ runs block. An operator whose input changed
 //! for a partition retracts what its output kept there, read where it lies, instead of reading its old input again.
 //! Its slots: the state's head layer (read; the layers below it reached by reference), the parts block (read: the

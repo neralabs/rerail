@@ -1,4 +1,4 @@
-//! A delta executor that loads itself from one tape (decision 0686), built beside the engine to the agreed design
+//! A delta executor that loads itself from one tape (decision 0736), built beside the engine to the agreed design
 //! (*Bootstrap from one tape*, *Delta-first engine primitives*), milestone by milestone as the rebuild plan sets
 //! them, each passing its checks before the next starts.
 //!
@@ -28,7 +28,7 @@
 //!
 //! Files are not read here: a document is answered through the engine's file layer (`files`: the observer, its
 //! placed read into the placer's home, the rr parser's tape written into a tape block, a blob named by its content),
-//! as *0686: Operations* §9 sets out. `text` makes a document of a source given in memory (tests).
+//! as *0736: Operations* §9 sets out. `text` makes a document of a source given in memory (tests).
 //!
 //! The milestones toward one boot operation, L1 (the rebuild plan's §4), come after: the operator contract (B3), l0's
 //! tape through the file layer (B4), symbols (B5) and L1 itself (B6).

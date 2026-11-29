@@ -1,4 +1,4 @@
-//! Decision 0328's spike: maintenance from the deltas alone, each relation a trace (decision 0686).
+//! Decision 0328's spike: maintenance from the deltas alone, each relation a trace (decision 0736).
 //!
 //! The question (the user, 2026-11-17): with immutable blocks and deltas, is anything needed beyond reading the
 //! deltas? Here a run keeps nothing but the relations themselves: no counts, no levels, no support relations, no

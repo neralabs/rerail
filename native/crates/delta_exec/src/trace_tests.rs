@@ -1,4 +1,4 @@
-//! B2's checks (*0686: Operations* §7, §10; P§1, P§11–§12): a trace of random runs against a brute-force set, its
+//! B2's checks (*0736: Operations* §7, §10; P§1, P§11–§12): a trace of random runs against a brute-force set, its
 //! states and changes read where the layers lie; the committed state readable while the next layer is written; a
 //! change's partitions in its size; compose and invert; the sketches; consolidate's refusals; a roll-up, and the
 //! merged generations let go (a referenced generation lives until its referrer is rolled up); the same layer at

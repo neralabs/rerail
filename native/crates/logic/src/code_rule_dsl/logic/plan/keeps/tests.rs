@@ -37,16 +37,21 @@
     }
 
     /// A positive read is one copy per rule; a negated one of a single atom with its own variable is that atom
-    /// negated with `_`; a negated one of literals over the head is their disjunction; a join is refused.
+    /// negated with `_`; a negated one of literals over the head is their disjunction; a join is refused. A def's
+    /// atom the reader holds as it is is false negated there: no alternative, so a negation of it and one atom is that
+    /// atom's (`rf_in`'s `!rf_in_body(n, g)` beside `rf_site(n)`).
     #[test]
     fn reads_unfold_into_their_readers() {
         assert_eq!(unfold("o(x) :- a(x), r(x).", 1, &["r(z) :- b(z, w), a(w)."], 1).unwrap(), ["o($x) :- a($x), b($x, $w_i1_1), a($w_i1_1)"]);
         assert_eq!(unfold("o(x) :- a(x), !r(x).", 1, &["r(z) :- b(z, w)."], 1).unwrap(), ["o($x) :- a($x), !b($x, _)"]);
-        assert_eq!(unfold("o(x) :- a(x), !r(x).", 1, &["r(z) :- a(z), z != 3."], 1).unwrap(), ["o($x) :- a($x), !a($x)", "o($x) :- a($x), $x = 3"]);
+        assert_eq!(unfold("o(x) :- a(x), !r(x).", 1, &["r(z) :- a(z), z != 3."], 1).unwrap(), ["o($x) :- a($x), $x = 3"]);
         assert!(unfold("o(x) :- a(x), !r(x).", 1, &["r(z) :- b(z, w), a(w)."], 1).is_none());
+        assert_eq!(unfold("o(x) :- a(x), b(x, y), !c(x, y).", 2, &["c(n, g) :- a(n), b(g, w)."], 1).unwrap(), ["o($x) :- a($x), b($x, $y), !b($y, _)"]);
+        // Held only as it is: `a(g)` is not the reader's `a(x)`, so the negation of a join is refused.
+        assert!(unfold("o(x) :- a(x), b(x, y), !c(x, y).", 2, &["c(n, g) :- a(g), b(n, w)."], 1).is_none());
         // A head variable named twice equates the read's terms, the reader's own variables as they are, though one of
-        // them has the name of the rule's.
-        assert_eq!(unfold("o(n) :- a(t), c(t, n).", 1, &["c(n, n) :- a(n)."], 1).unwrap(), ["o($n) :- a($t), a($t), $t = $n"]);
+        // them has the name of the rule's. The copy's `a(t)` is the reader's, written once.
+        assert_eq!(unfold("o(n) :- a(t), c(t, n).", 1, &["c(n, n) :- a(n)."], 1).unwrap(), ["o($n) :- a($t), $t = $n"]);
     }
 
     /// The copies a read unfolds into are counted without making them (`copies`): what `unfold` makes, or `None`
@@ -105,7 +110,7 @@
     fn a_head_variable_named_twice_equates_the_readers_terms() {
         let v = parse_version(".decl a(x: node)\n.decl b(x: node, y: node)\n.decl r(x: node)\n.decl o(x: node)\n.input a\n.input r\n.output o\no(t) :- a(t), b(t, n), r(n).\nb(n, n) :- a(n).\n").unwrap();
         let copies = inline::unfolded_shown(&v, of(&v, "o")[0], 1, &of(&v, "b"), 1).unwrap();
-        assert_eq!(copies[0], "o($t) :- a($t), a($t), $t = $n, r($n)");
+        assert_eq!(copies[0], "o($t) :- a($t), $t = $n, r($n)");
     }
 
     /// A body that meets only at a variable the head projects away splits there; a join through a head variable does
@@ -288,6 +293,36 @@
         let done = choose(&Placed::whole(prog), &mut model).unwrap().map(|(done, _)| done).unwrap_or_default();
         assert!(!(done.iter().any(|r| r == "s") && done.iter().any(|r| r == "r")), "both inlined: {done:?}");
         assert!(!done.is_empty(), "nothing inlined: the case does not choose");
+    }
+
+    /// A relation whose column is a call's value (`text(i, x)` lowered to `$x = @rr_node_text_any($i)`), read by a rule
+    /// that joins another atom on that column, is stored: a copy can only test the call against the join's rows,
+    /// never read them by the column (`rf_annot_head` in `rf_forward`, 15.2 M rows inlined, 0.2 M stored). The same
+    /// relation with the column taken from an atom stays a candidate; so does a reader that joins nothing on it.
+    #[test]
+    fn a_column_a_copy_only_tests_a_call_against_is_kept() {
+        let prog = parse_version(
+            ".decl a(i: number)\n.decl m(x: symbol, y: number)\n.decl t(i: number, x: symbol)\n.input a\n.input m\n.input t\n\
+             .decl h(i: number, x: symbol)\nh(i, x) :- a(i), x = @rr_node_text_any(i).\n\
+             .decl g(i: number, x: symbol)\ng(i, x) :- a(i), t(i, x).\n\
+             .decl o(i: number, y: number)\no(i, y) :- h(i, x), m(x, y).\n\
+             .decl p(i: number, y: number)\np(i, y) :- g(i, x), m(x, y).\n\
+             .decl q(i: number)\nq(i) :- h(i, _), a(i).\n.output o, p, q\n",
+        )
+        .unwrap();
+        let placed = Placed::whole(prog.clone());
+        let bodies: Vec<Body<'_>> = (0..placed.len()).map(|k| placed.body(k)).collect();
+        let lost = |reader: &str, read: &str| {
+            let k = (0..placed.len()).find(|&k| bodies[k].rel(bodies[k].head()) == reader).unwrap();
+            let i = (0..bodies[k].len()).find(|&l| read_at(&prog, placed.rule(k), l) == read).unwrap();
+            let defs: Vec<RuleId> = (0..placed.len()).filter(|&d| bodies[d].rel(bodies[d].head()) == read).map(|d| placed.id(d)).collect();
+            let (cv, made) = inline::copies(&prog, &[(placed.id(k), i)], &defs).unwrap();
+            let copies: Vec<Body<'_>> = made[0].iter().map(|&id| Body::of(&cv, cv.rule(id).unwrap())).collect();
+            key_lost(&bodies[k], i, &copies)
+        };
+        assert_eq!(lost("o", "h").as_deref(), Some("x"), "o joins m on h's x, a call's value");
+        assert_eq!(lost("p", "g"), None, "g's x comes from t: a copy reads t by it");
+        assert_eq!(lost("q", "h"), None, "q joins nothing on h's x");
     }
 
     /// An aggregate's demand, read first by the aggregate it restricts (`Body::demand_first`), is stored: inlined,

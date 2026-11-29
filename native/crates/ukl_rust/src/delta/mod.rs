@@ -1,4 +1,4 @@
-//! The delta operations' programs (decision 0686) as the CPU device runs them: each kernel rerail-ukl-vec's Rust of
+//! The delta operations' programs (decision 0736) as the CPU device runs them: each kernel rerail-ukl-vec's Rust of
 //! one SIMD group a group (`group_rust`), of its module's source as rerail-delta-device's `program_text` makes it
 //! for groups of 32. Written by rerail-delta-device's tests: do not edit;
 //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes them again.
@@ -142,7 +142,7 @@ mod cube_square_map;
 
 /// Each program's digest (`crate::digest` of its text, no defines).
 pub const PROGRAMS: [u64; 8] = [
-    0x7a2968dcb7202854, // cache
+    0x36394ee5dd8956ec, // cache
     0xf2bd496b83705757, // drop
     0xc4aee82bb94777a5, // semi
     0x9538e221d4992581, // k0
@@ -155,7 +155,7 @@ pub const PROGRAMS: [u64; 8] = [
 /// The kernels of the program of digest `d`, each its name and Rust; none for another.
 pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
     match d {
-        0x7a2968dcb7202854 => vec![
+        0x36394ee5dd8956ec => vec![
             ("cache_open_open_items", cache_cache_open_open_items::cache_open_open_items_w32 as Kernel),
             ("cache_open_open", cache_cache_open_open::cache_open_open_w32 as Kernel),
             ("cache_commit_commit_items", cache_cache_commit_commit_items::cache_commit_commit_items_w32 as Kernel),

@@ -116,7 +116,7 @@ pub(super) fn source(patterns: &[&PackedPattern], first: usize, format: u32) -> 
     let (lanes, per) = (LANES, 64 / LANES);
     let _ = write!(
         out,
-        r#"DEFINE_KERNEL2(label_patterns, {KERNEL},
+        r#"UKL_DEFINE_KERNEL(label_patterns, {KERNEL},
                ROBUFFER, DocView,  docs,        "[shape.fileCount]",
                ROBUFFER, uint32_t, head,        "[2 + labels * shape.words]",
                RWBUFFER, uint32_t, scratch,     "[rows * shape.words]",
@@ -253,7 +253,7 @@ fn emit(
                 .map(|child| if child.is_children_end() { "true" } else { "false" })
                 .collect::<Vec<_>>();
             // Goal tables: an ellipsis goal's variable (0xffffffff unnamed, 0xfffffffe not an
-            // ellipsis), whether a goal is trivial, and whether it is the end of children (RER-131).
+            // ellipsis), whether a goal is trivial, and whether it is the end of children (decision 0161).
             let _ = writeln!(
                 out,
                 "UKL_TABLE uint32_t E{index}_{id}[{count}]={{{}}};UKL_TABLE uint8_t T{index}_{id}[{count}]={{{}}};UKL_TABLE uint8_t D{index}_{id}[{count}]={{{}}};",

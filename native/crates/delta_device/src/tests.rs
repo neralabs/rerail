@@ -178,7 +178,7 @@ fn a_kernel_follows_references_through_the_device_table() {
     const KERNEL: &str = r#"
 typedef struct ProbeP { uint32_t n; uint32_t pad; } ProbeP;
 UKL_REFLECT_STRUCT(ProbeP, n, pad)
-DEFINE_KERNEL2(delta_exec_tests, desc_probe, ROBUFFER, uint8_t, t, "[table]", ROBUFFER, uint64_t, q, "[n * 2]", ARGS, ProbeP, p, ,
+UKL_DEFINE_KERNEL(delta_exec_tests, desc_probe, ROBUFFER, uint8_t, t, "[table]", ROBUFFER, uint64_t, q, "[n * 2]", ARGS, ProbeP, p, ,
                RWBUFFER, uint64_t, out, "[n * 3]", GID0, uint32_t, i, )
 {
     if (i >= p.n) return;
@@ -319,7 +319,7 @@ fn the_laws_hold_on_the_device_or_mixed() {
     assert!(cpu > 0 && dev > 0, "launches on both ({cpu} on the CPU, {dev} on the device)");
 }
 
-/// The boot chain (0686: Shape and Invariants, §3) on the tests' device and on three mixed runners: cold, unchanged,
+/// The boot chain (0736: Shape and Invariants, §3) on the tests' device and on three mixed runners: cold, unchanged,
 /// comments only and a rule added, each from the last run's pins. Every run shows what the CPU's must
 /// (`check_boot_chain`), and its K-form, its pins' changes and its launches are the CPU run's.
 #[test]

@@ -2,7 +2,7 @@
 // `try_create_cols`, `try_continue_far_cols`, `Rows::try_reserve`, `layer_write`'s `open`, `stat`, `index`, `seal`):
 // the same descriptor, column directories, chunks and hashed index, so every reader reads it as the host's writer
 // left it. Its room is claimed from the block's front (`claim`); a claim past the capacity returns false, and the
-// launch runs again over the grown block (decision 0686 D6). Values are written by the reads written once in CLIF
+// launch runs again over the grown block (decision 0736 D6). Values are written by the reads written once in CLIF
 // (`clif_rows_put`, decision 0310).
 #pragma once
 #include <ukl/delta/op.h>
