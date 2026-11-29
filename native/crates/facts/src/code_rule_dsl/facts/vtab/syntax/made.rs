@@ -292,7 +292,7 @@ impl Docs {
     /// where the cells are based and its document's ids are taken, by any batch of the growth (decision 0724 §9: a
     /// tape value's host may be another value's node); else itself. A span's and any other value as they are.
     pub(super) fn cell_of_located(&self, v: i64) -> i64 {
-        if !super::cells_based() || !rerail_blocks::located::is_located(v) {
+        if !rerail_blocks::located::is_located(v) {
             return v;
         }
         let at = rerail_blocks::located::Located(v);
@@ -596,13 +596,11 @@ impl Docs {
         self.slots[i].made.get_or_init(|| {
             self.made.fetch_add(1, Ordering::Relaxed);
             let made = self.project(i);
-            // Its cells' base where the batch's cells are based (decision 0724 §9): taken here, by its counts, so
-            // its makers give cells from the first (`Projected::set_cells`); `base` reads the same once taken.
-            if super::cells_based() {
-                let p = &made.p;
-                if let Some(b) = self.context.ids.base(&self.numbered[i], || (p.locs() + p.f().lines.count() as u32 + 1).max(p.f().len() as u32)) {
-                    p.set_cells(b);
-                }
+            // Its cells' base (decision 0724 §9): taken here, by its counts, so its makers give cells from the first
+            // (`Projected::set_cells`); `base` reads the same once taken.
+            let p = &made.p;
+            if let Some(b) = self.context.ids.base(&self.numbered[i], || (p.locs() + p.f().lines.count() as u32 + 1).max(p.f().len() as u32)) {
+                p.set_cells(b);
             }
             // Its counts as given (the documents' table's): the views' rows were placed by them.
             if let Some(given) = self.given(i)
@@ -639,12 +637,10 @@ impl Docs {
         if let Some(base) = self.context.ids.taken(d) {
             return base;
         }
-        // Where cells are based its making takes its base (`made_alone`, decision 0724 §9): made first, so its base is
+        // Its making takes its base (`made_alone`, decision 0724 §9): made first, so its base is
         // not asked for inside its own taking (a `OnceLock`'s init does not re-enter: a lookup by a cell of a document
         // not yet made hung).
-        if super::cells_based() {
-            let _ = self.made_alone(i);
-        }
+        let _ = self.made_alone(i);
         let base = self.context.ids.base(d, || {
             // Its local ids, and its tape's positions (a node's cell, decision 0724 §9, is its base and its tape
             // position): as many ids as the more of them.
@@ -1446,7 +1442,7 @@ impl ByDocument {
     fn document(self, value: i64, docs: &Docs) -> Option<u32> {
         match self {
             Self::Key(_) => u32::try_from(value).ok(),
-            Self::Id(_) | Self::Host(_) if super::cells_based() && rerail_blocks::located::is_based_cell(value) => docs.of_cell(value as u32).map(|(i, _)| docs.key(i)),
+            Self::Id(_) | Self::Host(_) if rerail_blocks::located::is_based_cell(value) => docs.of_cell(value as u32).map(|(i, _)| docs.key(i)),
             Self::Id(_) | Self::Host(_) => rerail_blocks::located::Located::key_of(value),
             Self::No => None,
         }
@@ -1629,9 +1625,8 @@ pub(super) enum ColKind {
 impl Batch {
     /// Bounds of what a column of `kind` of the batch's rows holds, its documents made or not (`Source::col_bounds`).
     /// A key: the least and greatest of its documents' keys and their files' (a program's document and nodes are its
-    /// file's, decision 0431 §4: `Docs::file`, a key that need not be the batch's). A node: every slot of the
-    /// least's to the greatest's, so one document's are 32 bits; where cells are based, from 0 (a node's cell) to the
-    /// greatest's keyed span. `[MAX, MIN]` with no documents.
+    /// file's, decision 0431 §4: `Docs::file`, a key that need not be the batch's). A node: from 0 (a node's cell,
+    /// decision 0724 §9) to the greatest's keyed span. `[MAX, MIN]` with no documents.
     pub(super) fn bounds_of(&self, kind: ColKind) -> [i64; 2] {
         let keys = (0..self.docs.len()).fold([i64::MAX, i64::MIN], |[lo, hi], i| {
             let (key, file) = (self.docs.key(i), self.docs.file(i));
@@ -1640,9 +1635,8 @@ impl Batch {
         match kind {
             ColKind::Key => keys,
             ColKind::Node if keys[0] > keys[1] => keys,
-            // Where cells are based (decision 0724 §9), a node's is below `1 << 32` and a span's keyed above.
-            ColKind::Node if super::cells_based() => [0, rerail_blocks::located::Located::range(keys[0], keys[1])[1]],
-            ColKind::Node => rerail_blocks::located::Located::range(keys[0], keys[1]),
+            // A node's cell is below `1 << 32` (decision 0724 §9), a span's keyed above.
+            ColKind::Node => [0, rerail_blocks::located::Located::range(keys[0], keys[1])[1]],
             ColKind::NodeOrNone if keys[0] > keys[1] => keys,
             ColKind::NodeOrNone => [-1, rerail_blocks::located::Located::range(keys[0], keys[1])[1]],
             ColKind::Atom | ColKind::U32 => [0, i64::from(u32::MAX)],
@@ -2749,7 +2743,7 @@ impl Source for MadeRows {
             && let (Some(first), Some(last)) = (self.by().document(lo, &self.batch.docs), self.by().document(hi, &self.batch.docs))
             // Based cells are in the order their documents were made, not their keys': a range of them names its
             // ends' documents alone where those are one (decision 0724 §9).
-            && (first == last || !super::cells_based())
+            && first == last
         {
             let keys = self.batch.docs.keys().filter(|k| (first..=last).contains(k));
             let groups = self.batch.groups_of(keys.collect::<Vec<_>>());

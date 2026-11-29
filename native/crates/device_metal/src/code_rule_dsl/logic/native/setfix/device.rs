@@ -2249,9 +2249,9 @@ impl<'p> Run<'p> {
             let s = &self.plan.stages[k];
             // A based cell's document is its page's in the node view's directory (decision 0724 §9): the chunk's,
             // over its values too (`Cells::node_view`). A stage that reads one with none bound read every cell's
-            // document as none. A stage that reads nodes' texts binds its own (the long-text nodes', the same).
-            if mj::reads_cell_documents(&s.desc) && !mj::reads_node_texts(&s.desc) && crate::code_rule_dsl::facts::vtab::syntax::cells_based() {
-                let cells = self.plan.cells.as_ref().ok_or("a cell's document with no node cells bound")?;
+            // document as none. A stage that reads nodes' texts binds its own (the long-text nodes', the same). With
+            // no cells (a program over no batch), a value's document is its high word, as the host's.
+            if mj::reads_cell_documents(&s.desc) && !mj::reads_node_texts(&s.desc) && let Some(cells) = self.plan.cells.as_ref() {
                 let view = cells.node_view(Arc::clone(cells) as Arc<dyn std::any::Any + Send + Sync>).ok_or("a cell's document with no node view in place (its batch's directory on no device)")?;
                 batch.node_texts(view).map_err(|e| format!("{e:?}: the node view"))?;
             }

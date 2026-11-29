@@ -524,10 +524,9 @@ impl AxisParams {
 /// run's block, not leased from the device's budget. `bits`: per kind atom a bit (`None`: every kind); `inside`: every
 /// ancestor in the set, else the nearest. A 16z directory whose caches fail while it reads is refused (the host
 /// solves).
-pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nodes: usize, block: &rerail_blocks::Block, dir_at: usize, bits: Option<&[u32]>, inside: bool)
+pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nodes: usize, block: &rerail_blocks::Block, bits: Option<&[u32]>, inside: bool)
                      -> Result<crate::code_rule_dsl::facts::nearest::SolvedOnDevice, String> {
     use crate::code_rule_dsl::facts::rows::Part;
-    use rerail_clif::view_reads::{ViewDir, ViewRow};
     const PAGE: usize = 16384;
     // A kind atom's bit: 256 tags of 1,024 slots (`facts::core::KIND_STRIDE`), the kernels' `[8192]`.
     const BIT_WORDS: usize = 8192;
@@ -577,36 +576,12 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
     }
     // SAFETY: the scan completed: its last value is the total.
     let total = unsafe { *block.ptr::<u32>(start_at + 4 * n) } as usize;
-    // Each document's first row where it has rows: the runs of its ids' keys (decision 0494 step 7), from the
-    // directory's rows (each one's key and first `node` row) and the scanned starts where they lie.
-    // SAFETY: the directory lies in `block` at `dir_at` (`views_in_place`), alive while the batch is; its rows are
-    // written once its views were.
-    // Its rows in its views' order (`ViewDir::order`: a row is a number of the growth).
-    let (dir, rows, order) = unsafe {
-        let d = &*block.ptr::<ViewDir>(dir_at);
-        (d, std::slice::from_raw_parts(block.ptr::<ViewRow>(d.rows as usize), d.span as usize), std::slice::from_raw_parts(block.ptr::<u32>(d.order as usize), d.ndocs as usize))
-    };
-    // SAFETY: the scanned starts, `n + 1` values.
-    let start = unsafe { std::slice::from_raw_parts(block.ptr::<u32>(start_at), n + 1) };
-    let runs_of = |put: &mut dyn FnMut(u32, u32)| {
-        for (i, r) in order.iter().map(|&o| &rows[o as usize]).enumerate() {
-            let end = order.get(i + 1).map_or(dir.ends[0], |&o| rows[o as usize].rows[0]) as usize;
-            let (from, to) = (start[r.rows[0] as usize], start[end.min(n)]);
-            if to > from {
-                put(from, r.key);
-            }
-        }
-    };
-    let mut runs = 0;
-    runs_of(&mut |_, _| runs += 1);
     // Alone in its block, with room for an index at every entry of its directory (`Part::over_key_runs`). Each column
-    // its ids' low bits, under the documents' keys.
-    let (out_rows, keys) = Part::over_key_runs(crate::code_rule_dsl::facts::rows::Life::Run, 2, total, runs);
-    let mut k = 0;
-    runs_of(&mut |first, key| {
-        keys.put(k, first, crate::code_rule_dsl::facts::vtab::syntax::run_key(key));
-        k += 1;
-    });
+    // its node cells, below `1 << 32` (decision 0724 §9): one run, of high bits 0.
+    let (out_rows, keys) = Part::over_key_runs(crate::code_rule_dsl::facts::rows::Life::Run, 2, total, usize::from(total > 0));
+    if total > 0 {
+        keys.put(0, 0, 0);
+    }
     if total > 0 {
         let needed = out_rows.rel().rows.needed.load(std::sync::atomic::Ordering::Relaxed);
         (params.rows_at, params.rows) = (out_rows.rows_at() as u64, total as u64);

@@ -173,11 +173,10 @@ UKL_SHARED int64_t rget(StageP s, RelB R, uint32_t r, uint32_t col) {
 
 // Node cell `v`'s document's key (decision 0724 §9, the host's `JoinRule::document`): a cell of its document's base
 // and its tape position (32 bits) by its page in the stage's directory (`v_dir`, `clif_dir_doc_of_cell`), -1 where it
-// names none or no directory is bound; a keyed cell's its high word.
+// names none; a keyed cell's its high word, and every value's where no directory is bound (no cells: the host's too).
 UKL_INLINE int64_t cell_doc(StageP s, int64_t v) {
-    if (v >= 0 && v < ((int64_t)1 << 32)) {
-        UKL_GLOBAL const ViewDir* d = s->v_dir;
-        if (d == 0) return -1;
+    UKL_GLOBAL const ViewDir* d = s->v_dir;
+    if (d != 0 && v >= 0 && v < ((int64_t)1 << 32)) {
         uint32_t a = clif_dir_doc_of_cell(view_block(d), d->at, (uint64_t)v, NONE);
         return a == NONE ? -1 : (int64_t)view_rows(d)[a].key;
     }

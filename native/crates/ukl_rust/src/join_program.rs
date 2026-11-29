@@ -3124,15 +3124,12 @@ unsafe fn fill_i64(dst: *mut i64, n: u32, v: i64) {
 }
 
 /// Node cell `v`'s document's key (decision 0724 §9, `join_stages`' `cell_doc`): a cell of its document's base and
-/// its tape position by its page in directory `d` (`ViewDir::doc_of_cell`), -1 where it names none or `d` is none; a
-/// keyed cell's its high word.
+/// its tape position by its page in directory `d` (`ViewDir::doc_of_cell`), -1 where it names none; a keyed cell's
+/// its high word, and every value's where `d` is none (no cells: the host's `JoinRule::document` too).
 #[inline]
 unsafe fn cell_doc(d: *const ViewDir, v: i64) -> i64 {
     // A based cell is 32 bits, not negative (`located::is_based_cell`).
-    if u32::try_from(v).is_ok() {
-        if d.is_null() {
-            return -1;
-        }
+    if !d.is_null() && u32::try_from(v).is_ok() {
         let a = ViewDir::doc_of_cell(d, v, NONE);
         return if a == NONE { -1 } else { i64::from((*view_rows(d).add(a as usize)).key) };
     }

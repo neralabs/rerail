@@ -1140,7 +1140,7 @@ fn contained_pairs_in(format: crate::code_rule_dsl::tape::formats::Format) {
                 use crate::code_rule_dsl::facts::vtab::Cells;
                 let mut docs = Vec::new();
                 within.documents_of(c, &mut |r, d| docs.push((r, d)));
-                let read: Vec<(usize, i64)> = (0..within.len()).map(|r| (r, within.value(r, c))).map(|(r, v)| (r, if cells_based() || v >= 1 << 32 { batch.document(v).unwrap_or(v) } else { v })).collect();
+                let read: Vec<(usize, i64)> = (0..within.len()).map(|r| (r, within.value(r, c))).map(|(r, v)| (r, batch.document(v).unwrap_or(v))).collect();
                 assert_eq!(docs, read, "column {c}: documents_of");
             }
             // Each node's containers are made once: the inner side's rows are exactly the pairs.
@@ -1937,38 +1937,29 @@ fn t_shape_node_reads_answer_the_rows_node_rows_makes() {
     }
 }
 
-/// Decision 0353 row 7: a document's `source` span's and its `src_line` spans' text is read off the source: every
-/// line, an empty one, a CRLF one and a last one with no terminator among them. Based, their `line_text` rows (a line
-/// is a type of its own, decision 0724 §3); keyed, the node read (`@rr_node_text_any`) gives their `text` rows.
+/// Decision 0353 row 7: a document's `source` span's and its `src_line` spans' text is read off the source, as their
+/// `line_text` rows hold it (a line is a type of its own, decision 0724 §3): every line, an empty one, a CRLF one and
+/// a last one with no terminator among them.
 #[test]
 fn a_line_spans_text_is_read_off_the_source_as_its_rows_give_it() {
     let store = ContentStore::open(&temp("line-span-text")).unwrap();
-    // Keyed, a line's id and a node's are one value (the source's and node 0's, line 2's and node 2's), and the
-    // node's read gives the line's text, as `text`'s rows hold it. Based, a line is a type of its own (decision 0724
-    // §3), its id its number (`Located::of(key, l)`, 0 the whole source), which a located node's can be too: only its
-    // column's type says it is a line, so a line's text is `line_text`'s, never a node read's.
-    let keyed = !cells_based();
-    let text = if keyed { "text" } else { "line_text" };
-    let reads: BTreeSet<String> = ["source", "src_line", text, crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES].map(str::to_owned).into_iter().collect();
+    // A line is a type of its own (decision 0724 §3), its id its number (`Located::of(key, l)`, 0 the whole source),
+    // which a located node's can be too: only its column's type says it is a line, so a line's text is `line_text`'s,
+    // never a node read's.
+    let reads: BTreeSet<String> = ["source", "src_line", "line_text"].map(str::to_owned).into_iter().collect();
     use crate::code_rule_dsl::logic::front::ast::SpanIn;
     let projection = Projection { reads: Some(reads), text_spans: Some([SpanIn::Source, SpanIn::Line].into_iter().collect()), ..Projection::core() };
     let texts = [(1u32, "m.py", "import os\n\nx = 1\r\ny = 'z'"), (2, "e.py", ""), (3, "n.py", "a\n")];
     let docs = texts.iter().map(|&(k, path, s)| document(k, path, "python", s)).collect();
     let sources = shaped(&store, docs, &projection).unwrap();
     let source = |name: &str| Arc::clone(&sources.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no {name}")).1);
-    let (lines_text, long) = (source(text), source(crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES));
+    let lines_text = source("line_text");
     let rows: HashMap<i64, String> = (0..lines_text.len()).map(|r| (lines_text.value(r, 0), store.atom_value(lines_text.value(r, 1) as u32).unwrap().unwrap())).collect();
     let mut spans: Vec<i64> = Vec::new();
     let (src, lines) = (source("source"), source("src_line"));
     spans.extend((0..src.len()).map(|r| src.value(r, 1)));
     spans.extend((0..lines.len()).map(|r| lines.value(r, 2)));
     assert!(spans.len() >= 9, "{} spans", spans.len());
-    if keyed {
-        for sp in spans {
-            assert_eq!(read_text(long.node_read("rr_node_text_any", sp, &[])), rows.get(&sp).cloned(), "span {sp}");
-        }
-        return;
-    }
     // Each document's source, then its lines from 1, each without its terminator (`\n`, or `\r\n`).
     let want: HashMap<i64, String> = texts
         .iter()

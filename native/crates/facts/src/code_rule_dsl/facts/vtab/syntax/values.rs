@@ -1067,11 +1067,9 @@ impl Source for Layered {
         let keys = [1, (1i64 << 31) - 1];
         let [alo, ahi] = match kind {
             ColKind::Key => keys,
-            // Where cells are based (decision 0724 §9), a node's is below `1 << 32` (a value's among them, in the
-            // growth's ids) and a span's keyed above: from 0, as the batch's (`Batch::bounds_of`). The join program
-            // packs a column to its lower bound: keyed, a cell came back as its key above it.
-            ColKind::Node if super::cells_based() => [0, rerail_blocks::located::Located::range(keys[0], keys[1])[1]],
-            ColKind::Node => rerail_blocks::located::Located::range(keys[0], keys[1]),
+            // A node's cell is below `1 << 32` (decision 0724 §9; a value's among them, in the growth's ids) and a
+            // span's keyed above: from 0, as the batch's (`Batch::bounds_of`).
+            ColKind::Node => [0, rerail_blocks::located::Located::range(keys[0], keys[1])[1]],
             ColKind::NodeOrNone => [-1, rerail_blocks::located::Located::range(keys[0], keys[1])[1]],
             ColKind::Atom | ColKind::U32 => [0, i64::from(u32::MAX)],
         };

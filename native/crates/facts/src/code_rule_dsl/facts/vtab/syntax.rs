@@ -1887,13 +1887,6 @@ struct DefIds {
 use granules::INDEX_BITS;
 pub use ranks::Item;
 
-/// The high bits of the ids of document of key `key` under key runs (`Part::over_key_runs`: an axis's solve, its
-/// columns 4 bytes of ids' low bits): its key, or 0 where cells are based (decision 0724 §9: a node's cell is its
-/// base and tape position, below `1 << 32`).
-pub fn run_key(key: u32) -> u32 {
-    if cells_based() { 0 } else { key }
-}
-
 /// A walked node's or token's id (`node_ids`, `token_ids`): under tape ids its cell where the cells are based
 /// (`cells`: the base and tape position `x`), else `key` (the document's key above 0) and its low bits.
 #[inline]
@@ -1902,13 +1895,6 @@ fn cell_or_keyed(tape: bool, cells: Option<u32>, key: i64, x: u32, low: u32) -> 
         Some(b) if tape => i64::from(b + x),
         _ => key | i64::from(if tape { x } else { low }),
     }
-}
-
-/// Whether a node's cell is its document's base in the growth and its tape position, 32 bits (decision 0724 §9), the
-/// default, not its document's key above its position (`RERAIL_CELLS=keyed`, kept to compare until the keyed form is
-/// removed). A cell of the key's form (`1 << 32` or more) reads as before either way.
-pub fn cells_based() -> bool {
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| crate::code_rule_dsl::logic::profile::var("RERAIL_CELLS").as_deref() != Ok("keyed"))
 }
 
 /// Whether this process numbers nodes per definition (`RERAIL_NODE_IDS=definition`); by default ids are tape positions
@@ -5394,7 +5380,7 @@ impl Batch {
         if n < 0 {
             return None;
         }
-        if cells_based() && rerail_blocks::located::is_based_cell(n) {
+        if rerail_blocks::located::is_based_cell(n) {
             return self.docs.of_cell(n as u32);
         }
         let doc = self.doc(rerail_blocks::located::Located::key_wide(n), memo)?;
@@ -5405,7 +5391,7 @@ impl Batch {
         if n < 0 {
             return None;
         }
-        if cells_based() && rerail_blocks::located::is_based_cell(n) {
+        if rerail_blocks::located::is_based_cell(n) {
             return self.docs.of_cell(n as u32);
         }
         let doc = self.doc_near(rerail_blocks::located::Located::key_wide(n), hint)?;
@@ -5669,41 +5655,16 @@ impl Batch {
         let mut rows = rerail_blocks::vector::Vector::new();
         // Cells (decision 0724 §9): each document's are its base and up, its bases in no order of its keys. The
         // documents whose cells meet the range, their ids that fall in it.
-        if cells_based() {
-            for doc in 0..self.docs.len() {
-                let Some(first) = self.docs.node_cell(doc, 0) else { continue };
-                let p = &self.docs[doc];
-                if first + p.f().len() as i64 <= lo || first > hi {
-                    continue;
-                }
-                let ids: Box<dyn Iterator<Item = (u32, i64)>> = if matches!(view, View::Loc(_) | View::Text) { Box::new(p.loc_ids()) } else { Box::new(p.node_ids().map(|(l, _, n)| (l, n))) };
-                let mut locals: Vector<u32> = ids.filter(|&(_, n)| (lo..=hi).contains(&n)).map(|(l, _)| l).collect();
-                locals.sort_unstable();
-                rows.extend(locals.into_iter().filter_map(|local| self.row(view, doc, local)));
-            }
-            return rows;
-        }
-        let lo_key = rerail_blocks::located::Located::key_wide(lo);
-        let first = if lo_key <= 0 { 0 } else if lo_key > i64::from(u32::MAX) { self.docs.len() } else { self.docs.first_from(lo_key as u32) };
-        for doc in first..self.docs.len() {
-            let base = rerail_blocks::located::Located::new(self.docs.key(doc), 0).0;
-            if base > hi {
-                break;
-            }
+        for doc in 0..self.docs.len() {
+            let Some(first) = self.docs.node_cell(doc, 0) else { continue };
             let p = &self.docs[doc];
-            // Ids by definition are not in local order, and tape positions are not local ids: the locals whose ids fall
-            // in the range.
-            if p.defs.is_some() || p.tape_ids() {
-                let ids: Box<dyn Iterator<Item = (u32, i64)>> = if matches!(view, View::Loc(_) | View::Text) { Box::new(p.loc_ids()) } else { Box::new(p.node_ids().map(|(l, _, n)| (l, n))) };
-                let mut locals: Vector<u32> = ids.filter(|&(_, n)| (lo..=hi).contains(&n)).map(|(l, _)| l).collect();
-                locals.sort_unstable();
-                rows.extend(locals.into_iter().filter_map(|local| self.row(view, doc, local)));
+            if first + p.f().len() as i64 <= lo || first > hi {
                 continue;
             }
-            let start = (lo.max(base) - base) as u32;
-            let count = if matches!(view, View::Loc(_) | View::Text) { p.locs() } else { p.len() };
-            let end = ((hi - base).min(i64::from(count) - 1) + 1).max(0) as u32;
-            rows.extend((start..end.max(start)).filter_map(|local| self.row(view, doc, local)));
+            let ids: Box<dyn Iterator<Item = (u32, i64)>> = if matches!(view, View::Loc(_) | View::Text) { Box::new(p.loc_ids()) } else { Box::new(p.node_ids().map(|(l, _, n)| (l, n))) };
+            let mut locals: Vector<u32> = ids.filter(|&(_, n)| (lo..=hi).contains(&n)).map(|(l, _)| l).collect();
+            locals.sort_unstable();
+            rows.extend(locals.into_iter().filter_map(|local| self.row(view, doc, local)));
         }
         rows
     }
@@ -7611,7 +7572,7 @@ impl crate::code_rule_dsl::facts::vtab::Cells for Batch {
         }
     }
     fn cell_of(&self, v: i64) -> i64 {
-        if !cells_based() || !rerail_blocks::located::is_located(v) {
+        if !rerail_blocks::located::is_located(v) {
             return v;
         }
         let at = rerail_blocks::located::Located(v);
@@ -7621,9 +7582,6 @@ impl crate::code_rule_dsl::facts::vtab::Cells for Batch {
         self.docs.position(at.key()).and_then(|i| self.docs.node_cell(i, at.low())).unwrap_or(v)
     }
     fn range(&self, doc: i64) -> Option<[i64; 2]> {
-        if !cells_based() {
-            return Some([rerail_blocks::located::Located::of(doc, 0).0, rerail_blocks::located::Located::of(doc + 1, 0).0]);
-        }
         let i = self.docs.position(u32::try_from(doc).ok()?)?;
         let first = self.docs.node_cell(i, 0)?;
         Some([first, first + self.docs[i].f().len() as i64])
