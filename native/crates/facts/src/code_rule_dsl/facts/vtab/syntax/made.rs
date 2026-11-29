@@ -529,11 +529,6 @@ impl Docs {
     pub fn guest(&self, i: usize) -> Option<super::GuestOf<'_>> {
         self.slots[i].input.guest()
     }
-    /// Document `i` as it was given (made, or made when first read), for a batch of some of these documents that
-    /// shares their made projections (`unit_sources`).
-    pub fn given_input(&self, i: usize) -> super::Input {
-        self.slots[i].input.clone()
-    }
     /// Document `i`'s file (decision 0431 §4): a program's is its file's, any other document's its own key.
     pub fn file(&self, i: usize) -> u32 {
         Guest::file_key(self.guest(i), self.key(i))

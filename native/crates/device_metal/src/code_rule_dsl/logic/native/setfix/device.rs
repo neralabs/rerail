@@ -2742,141 +2742,6 @@ pub(in crate::code_rule_dsl) fn submit(rules: &[(&Plan, &JoinRule, usize)], stor
     submit_(rules, store, names)
 }
 
-/// Decision 0724 §9: the seed joins of a component's units (each unit's rules over its own store), encoded into this
-/// thread's wave together, level-major (`encode_levels`): every unit's stage at a depth launches with the others', so
-/// the units cost the launches of one stratum's depths, not a launch each. A ticket per unit, each finished by
-/// `resume` as a stratum's; `None` when they cannot all wait in the wave (each then runs as its own stratum).
-/// `now`: the device's host form, whose work runs as it is flushed: the units go in a batch of their own, run before it
-/// returns, and are finished as a wave's strata are (`resume`).
-pub(in crate::code_rule_dsl) fn submit_units(units: &[(&[(&Plan, &JoinRule, usize)], &Store)], names: &Interner, now: bool) -> Result<Option<Vec<u64>>, String> {
-    let _in = in_device();
-    let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins of a component's units (to the wave)".into());
-    // The wave's headroom is the thread's wave's: the host form's batch is its own, admitted past the budget as a
-    // warning (`admit`, decision 0728), not its units run apart (a stratum each, 656 components of 200 files).
-    if !now && mj::device_bytes_left() < headroom() {
-        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units run apart: the wave's budget was spent", 1);
-        return Ok(None);
-    }
-    let lives: Vec<Vector<usize>> = units.iter().map(|(rules, _)| live(rules)).collect();
-    let somes: Vec<Vec<(&Plan, &JoinRule, usize)>> = units.iter().zip(&lives).map(|((rules, _), live)| live.iter().map(|&k| rules[k]).collect()).collect();
-    let each: Vec<usize> = somes.iter().map(|rules| rules.iter().map(|r| r.0.expected().0).sum()).collect();
-    let expected: usize = each.iter().sum();
-    // Every unit's tables in one submission, or none: a part of the units in the wave would leave the others' stages
-    // a launch of their own. The host form's batch is its own: its units past one submission's space go in groups,
-    // each a batch that fits it (a chunk of 57 files' units ran a stratum a unit, 595 components of 200 files).
-    if expected > batch_max() {
-        if !now || each.iter().any(|&e| e > batch_max()) {
-            crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units run apart: past one submission's space", 1);
-            return Ok(None);
-        }
-        let mut tickets = Vec::with_capacity(units.len());
-        let mut from = 0;
-        while from < units.len() {
-            let mut to = from;
-            let mut sum = 0;
-            while to < units.len() && (to == from || sum + each[to] <= batch_max()) {
-                sum += each[to];
-                to += 1;
-            }
-            match submit_units(&units[from..to], names, now)? {
-                Some(t) => tickets.extend(t),
-                // A group declined (the budget spent): its units and the rest run apart, the groups before waiting
-                // for their batches' runs, which are done.
-                None => {
-                    for t in &tickets {
-                        if let Some(w) = SUSPENDED.with_borrow_mut(|s| s.remove(t)).map(|v| v.1) {
-                            FLUSHED.with_borrow_mut(|f| f.remove(&w));
-                        }
-                    }
-                    return Ok(None);
-                }
-            }
-            from = to;
-        }
-        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units in groups of batches", 1);
-        return Ok(Some(tickets));
-    }
-    let c0 = thread_cpu();
-    for rules in &somes {
-        made_before_encoding(rules);
-    }
-    let _room = rerail_accel::gpu::shared::admit(expected);
-    use crate::code_rule_dsl::logic::lanes::wave::with_open;
-    // The host form's batch, its own, or the thread's wave.
-    let mut own: Option<Wave> = None;
-    if now {
-        let n = WAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let mut batch = mj::Batch::new().map_err(|e| format!("{e:?}"))?;
-        batch.arena_reserved(true);
-        own = Some((n, batch));
-    } else {
-        open_wave()?;
-    }
-    let encode = |w: &mut Option<Wave>| {
-        let (n, batch) = w.as_mut().expect("the open wave");
-        let mut rep = Report::default();
-        let runs = rerail_accel::gpu::shared::within_budget(|| -> Result<Vec<Vec<Run<'static>>>, String> {
-            let _h = crate::code_rule_dsl::logic::lanes::prof::host("device join (decision 0095)", "encode: uploads, sorts, stages");
-            let mut all: Vec<Vec<Run<'static>>> = Vec::with_capacity(somes.len());
-            let mut slab = mj::WordsSlab::new();
-            for (rules, (_, store)) in somes.iter().zip(units) {
-                let mut runs = rules.iter().map(|(plan, _, _)| Run::new(plan, &mut slab)).collect::<Result<Vec<Run<'static>>, String>>()?;
-                let bounds = head_bounds(rules, store);
-                for (r, (plan, _, h)) in runs.iter_mut().zip(rules.iter()) {
-                    r.key = bounds.get(h).and_then(|b| run_key(plan, &r.uniq_cols, &store.rels[*h], b));
-                }
-                all.push(runs);
-            }
-            let mut levels: Vec<(&mut Run<'static>, usize)> = all.iter_mut().flatten().map(|r| (r, 0)).collect();
-            encode_levels(&mut levels, batch, &mut rep, &mut Own::default(), names)?;
-            Ok(all)
-        });
-        if runs.is_err() {
-            batch.spoil();
-        }
-        let placed: Result<Vec<Option<PrePlaced>>, String> = match &runs {
-            Err(e) => Err(e.clone()),
-            Ok(all) => {
-                let fresh: Vec<Vec<Fresh>> = units.iter().map(|(_, store)| vec![Fresh::default(); store.rels.len()]).collect();
-                let each: Vec<PlaceUnit<'_, '_>> = all.iter().zip(&somes).zip(units).zip(&fresh).map(|(((runs, rules), (_, store)), fresh)| (runs.as_slice(), rules.as_slice(), &**store, fresh.as_slice())).collect();
-                encode_place_units(&each, &mut Report::default(), batch)
-            }
-        };
-        let committed = batch.commit_open().map_err(|e| format!("{e:?}"));
-        match (runs, placed) {
-            (Ok(runs), Ok(pre)) => committed.map(|()| (*n, runs, pre, rep)),
-            (Err(e), _) | (_, Err(e)) => Err(e),
-        }
-    };
-    let encoded = if now { encode(&mut own) } else { with_open::<Wave, _>(encode) }?;
-    let (wave, runs, pre, rep) = encoded;
-    // The host form's batch run now, kept as a flushed wave's for its units' `resume`.
-    if let Some((n, mut batch)) = own {
-        let done = on_lane("stratum joins (a component's units)", 1, || batch.finish().map_err(|e| format!("{e:?}")));
-        FLUSHED.with_borrow_mut(|f| f.insert(n, done.map(|d| {
-            let full = if d.arena_full { d.arena_wanted.max(1) } else { 0 };
-            let stopped = d.stopped;
-            (Some(d), full, stopped)
-        })));
-    }
-    let mut tickets = Vec::with_capacity(units.len());
-    let encode_cpu = (thread_cpu() - c0) / units.len().max(1) as f64;
-    // The shared encode's report (its uploads, sorts and stages) is the first unit's.
-    let mut shared = Some(rep);
-    for (((runs, pre), live), rules) in runs.into_iter().zip(pre).zip(lives).zip(&somes) {
-        let mut r = shared.take().unwrap_or_default();
-        (r.rules, r.stages, r.encode_cpu) = (rules.len() as u32, rules.iter().map(|r| r.0.stages.len() as u32).sum(), encode_cpu);
-        let t = TICKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        SUSPENDED.with_borrow_mut(|s| s.insert(t, (runs, wave, r, live, pre)));
-        tickets.push(t);
-    }
-    if !now {
-        crate::code_rule_dsl::logic::lanes::wave::joined();
-    }
-    crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units in one wave", units.len() as u64);
-    Ok(Some(tickets))
-}
-
 /// This thread's device wave, opened where none is (`submit`): a batch its strata encode into, flushed once when the
 /// level's strata have all submitted (`lanes::wave::defer`).
 fn open_wave() -> Result<(), String> {
@@ -3536,9 +3401,9 @@ fn encode_place(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], stor
 /// One unit's runs, rules, store and fresh rooms, as `encode_place` takes them.
 type PlaceUnit<'a, 'p> = (&'a [Run<'static>], &'a [(&'p Plan, &'p JoinRule, usize)], &'a Store, &'a [Fresh]);
 
-/// `encode_place` for each of a wave's units (decision 0724 §9), level-major: every unit's unions, then their
-/// distinct rows, then each less the rows its head holds, one gate of every unit's checks, then every unit's rows
-/// placed. A unit at a time, each unit's gate alone in its levels gave a wave as many levels as units.
+/// `encode_place` for each of `units` (a stratum's runs over its store), level-major: every one's unions, then their
+/// distinct rows, then each less the rows its head holds, one gate of every one's checks, then every one's rows
+/// placed.
 fn encode_place_units(units: &[PlaceUnit<'_, '_>], rep: &mut Report, b: &mut mj::Batch) -> Result<Vec<Option<PrePlaced>>, String> {
     fn e(e: impl std::fmt::Debug) -> String {
         format!("{e:?}")
@@ -3915,23 +3780,6 @@ impl Own {
 }
 
 /// Whether `plan` reads the component's own relations (a delta probe's plan).
-/// `plan` over a store whose component relations lie `by` past its own: a component's units' relations held in one
-/// store (decision 0724 §9), their fixpoints one program of rounds (`fixpoint`).
-pub(in crate::code_rule_dsl) fn rebased(plan: &Plan, by: usize) -> Plan {
-    let mut p = plan.clone();
-    for s in &mut p.stages {
-        if let Kind::Own { rel, .. } = &mut s.kind {
-            *rel += by;
-        }
-    }
-    for h in p.head_from.iter_mut().flatten() {
-        if let HeadFrom::Own(r, _) = h {
-            *r += by;
-        }
-    }
-    p
-}
-
 pub(in crate::code_rule_dsl) fn reads_own(plan: &Plan) -> bool {
     plan.stages.iter().any(|s| matches!(s.kind, Kind::Own { .. }))
 }
@@ -4651,9 +4499,8 @@ fn device_rounds<'p>(seeds: &[(&'p Plan, &JoinRule, usize)], deltas: &[(&'p Plan
     let mut seed_runs: Option<Vec<Option<Run<'p>>>> = None;
     // Each head's relation (made where an earlier run of the component left none) and its deltas.
     let mut live: HashMap<usize, LiveHead> = HashMap::new();
-    // The heads' relations made now lie in one block, the first's (`Part::for_writes_beside`): a component's units'
-    // fixpoints run as one (decision 0724 §9), and each relation closed by unit is then its units' parts in one block,
-    // which the device reads as one (`Rows::links`). A head each a block made such a relation one no stage reads.
+    // The heads' relations made now lie in one block, the first's (`Part::for_writes_beside`), which the device reads
+    // as one (`Rows::links`).
     let mut beside: Option<Part> = None;
     for &h in heads {
         let k = store.rels[h].k;

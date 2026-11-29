@@ -1067,7 +1067,7 @@ impl<'a> Run<'a, '_> {
             Some([first, rest @ ..]) if rest.iter().all(|r| r == first) => *first,
             _ => src.len() as i64,
         };
-        super::native::component::hold_view_in_place_of(self.db, rel, Some(base), Arc::clone(src), cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), types);
+        super::native::component::hold_view_in_place(self.db, rel, Arc::clone(src), cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), types);
         if let Some(live) = self.view_stats_held(base, &names, cols, n, batch.is_some()) {
             self.model.stats.lazy.0.remove(rel);
             live_stats(&mut self.model, rel, live);
@@ -1312,18 +1312,9 @@ impl<'a> Run<'a, '_> {
             (0..s.len()).map(|r| (0..w).map(|k| s.value(r, k)).collect()).collect()
         };
         let types = vec![b'i'; self.fields().width(rel)];
-        // While a chunk's units are bound, a rank of a unit's rows is its unit's (decision 0724 §9: one document an
-        // evaluation): made a unit at a time where either relation is by unit, and held by unit, so its readers run
-        // by unit too. Held whole, every component that read it ran over the chunk whole.
-        let by_unit = |r: &str| if self.native_rels.contains(r) || self.fields().is_input(r) { component::unit_sources(self.db, r) } else { None };
-        if let (Some((qs, qu)), Some((cs, cu))) = (by_unit(query), by_unit(counted)) && (qu || cu) {
-            let each = qs.iter().zip(&cs).map(|(q, c)| super::native::rank::rank(&rows(q.as_ref()), &rows(c.as_ref()), group, op)).collect();
-            component::retain_by_unit(self.db, rel, each, types)?;
-        } else {
-            let (Some(q), Some(c)) = (held(self, query), held(self, counted)) else { return Ok(None) };
-            let values = super::native::rank::rank(&rows(q.as_ref()), &rows(c.as_ref()), group, op);
-            component::retain(self.db, rel, values, types)?;
-        }
+        let (Some(q), Some(c)) = (held(self, query), held(self, counted)) else { return Ok(None) };
+        let values = super::native::rank::rank(&rows(q.as_ref()), &rows(c.as_ref()), group, op);
+        component::retain(self.db, rel, values, types)?;
         self.native_rels.insert(rel.to_owned());
         let source = component::derived(self.db, rel).expect("just retained");
         let stats = source.statistics().expect("retained relations own their statistics");

@@ -172,3 +172,17 @@ The user's choices for the 4-byte node columns, superseding §1's slot bits and 
 - **A cell is branded.** A node column's bits in a file's part are a `NodeCell` (`blocks::node_id`): `node()` gives
   the `NodeId`, and `document()` panics, so no reader takes a document from a cell's bits. A node that leaves its file
   is a `Located` (§6), made with the active document's key.
+
+**As built (2026-11-29, Claude's approach).** The chunk's per-file program runs over the whole chunk in one instance
+per component. A node column holds the node's cell: its document's base in the chunk plus its tape position, 32 bits,
+and a cell's document is read from the chunk's cells' directory (`vtab::Cells`), not from its bits. Files never join
+there because of the file-local split (`typing::file_local`, `FileLocal`). The split admits a rule only when every
+relation it reads, positive, negated or aggregated, has a location (a node or a document), with those locations joined
+only within one component through location-joining atoms. A string two atoms share is not such a join, so a rule
+joining by one is cross-file. The work is then one launch over every file's rows. Host setup grows with rules, stages
+and relations, not files.
+
+From 2026-11-28 a component ran one file at a time instead (`UnitLoop`, each file's batch of its own, per-file
+templates and instances, `submit_units`). On 40 Rust files it gave the same 286 relations as the whole run, and on 40
+Python files every relation the same, at 3.0 s user against 2.2 s. It was removed on 2026-11-29: the split already
+keeps files apart, so the loop added only cost.

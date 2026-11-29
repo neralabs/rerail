@@ -34,14 +34,6 @@ pub trait SolverDevice: Device {
     /// once the wave ran: the ticket, or `None` when they cannot wait in it (they then run by `run_joins`). `store`:
     /// the relations, as `resume` will find them (its heads' rows placed by the same program).
     fn submit(&self, rules: &[(&JoinPlan, &JoinRule, usize)], store: &Store, names: &Interner) -> Result<Option<u64>, String>;
-    /// Decision 0724 §9: the seed joins of a component's units, each unit's `rules` over its own `store`, encoded into
-    /// this thread's device wave together, level-major, so the units cost one stratum's launches: a ticket per unit,
-    /// each finished by `resume`, or `None` when they cannot all wait in it.
-    /// `now`: the device's host form, its work run as it is flushed: the units' batch is its own, run before it returns.
-    fn submit_units(&self, units: &[(&[(&JoinPlan, &JoinRule, usize)], &Store)], names: &Interner, now: bool) -> Result<Option<Vec<u64>>, String> {
-        let _ = (units, names, now);
-        Ok(None)
-    }
     /// Finishes the joins `submit` sent with ticket `ticket`: their rows into `fresh`, per rule the rows made.
     fn resume(&self, ticket: u64, rules: &[(&JoinPlan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<Vector<u64>, String>;
     /// The indexes the stages of `plans` probe their relations by, built in one batch of their own, done before it
@@ -49,12 +41,6 @@ pub trait SolverDevice: Device {
     fn build_indexes(&self, plans: &[&JoinPlan]) -> Result<usize, String>;
     /// Whether the plan reads its own component's relations (a delta join of a recursive component).
     fn reads_own(&self, plan: &JoinPlan) -> bool;
-    /// `plan` over a store whose component relations lie `by` past its own (decision 0724 §9: a component's units'
-    /// relations in one store, their fixpoints one `fixpoint`); `None` where the device cannot.
-    fn rebased(&self, plan: &JoinPlan, by: usize) -> Option<JoinPlan> {
-        let _ = (plan, by);
-        None
-    }
     /// A recursive component's fixpoint on the device: the `seeds` once, then the `deltas` round by round until no
     /// head in `heads` grows, every row into `fresh`. Per rule (seeds, then deltas), the rows made, and whether the
     /// device reached the fixpoint: where a round was too narrow for it, it hands the component back (decision 0657),
