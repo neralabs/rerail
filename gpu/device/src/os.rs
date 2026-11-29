@@ -14,6 +14,11 @@ pub fn own_image() -> Option<std::path::PathBuf> {
     sys::loaded_from(own_image as *const c_void)
 }
 
+/// The file the code or data at `address` was loaded from (a library a backend opened: where its toolkit lies).
+pub fn image_of(address: *const c_void) -> Option<std::path::PathBuf> {
+    sys::loaded_from(address)
+}
+
 /// A library this process has open. It stays open for the process's life: the backends keep its functions.
 #[derive(Clone, Copy)]
 pub struct Lib(*mut c_void);

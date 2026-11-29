@@ -343,8 +343,9 @@ static __device__ __forceinline__ uint32_t ukl_simdgroup_broadcast_first(uint32_
 #define GEN_OUTER_PARAMETER_SHARED(Type, Name)
 #define GEN_SHARED_DECL_SHARED(Type, Name, Bounds) __shared__ Type Name[Bounds];
 // An indirect launch's group counts (0 for a direct launch), a parameter after the rows' that no row names
-// (decision 0440 step B). CUDA has no indirect launch: the re-dispatcher (decision 0674). The host launches a fixed
-// number of groups, and each runs the virtual groups `blockIdx.x`, `blockIdx.x + gridDim.x`, … below the counts'
+// (decision 0440 step B). CUDA has no indirect launch: a device-side enqueue where the device runs one
+// (`__UKL_ENQUEUE`), else the re-dispatcher (decision 0674). The host launches the groups the device holds at once,
+// and each runs the virtual groups `blockIdx.x`, `blockIdx.x + gridDim.x`, … below the counts'
 // (none for a count of 0, all of a count past the groups launched), its barrier between two, so a kernel sees the
 // grid Metal's indirect dispatch gives.
 #define GEN_OUTER_PARAMETER_GROUPS(Type, Name) const Type * __restrict__ Name
@@ -385,6 +386,44 @@ template<> struct ukl_type_code<long long> { static constexpr unsigned long long
             __ukl_out[__ukl_i] = __ukl_l[__ukl_i]; \
     }
 
+// Device-side enqueue of an indirect launch (decision 0731; `UKL_HAS_DEVICE_ENQUEUE`, a feature of the SASS targets,
+// `sm_<N>`, whose relocatable code is linked as it loads): beside each kernel, a one-thread kernel (`Name__ukl_enqueue`) that
+// reads the launch's counts where the device wrote them and launches the kernel at exactly that grid, as a tail launch
+// (`cudaStreamTailLaunch`: it runs once its launcher has ended, and the stream's next work waits for it). The host
+// gives it the kernel's parameters as they lie in its parameter buffer (`cuFuncGetParamInfo`), and the kernel's own
+// counts parameter (`__ukl_groups`) none: the grid is the counts'. Its two calls are the device runtime's where the
+// host links it, else a stub's whose module never launches the trampoline (`NO_DEVRT`).
+#if defined(UKL_HAS_DEVICE_ENQUEUE)
+#define UKL_ENQUEUE_BYTES 3968u
+typedef struct __UklEnqueue {
+    unsigned long long counts;
+    unsigned block[3];
+    unsigned shared;
+    unsigned size;
+    unsigned pad;
+    unsigned char params[UKL_ENQUEUE_BYTES];
+} __UklEnqueue;
+__device__ __forceinline__ void __ukl_enqueue_launch(void* f, const __UklEnqueue& e)
+{
+    const uint32_t* c = (const uint32_t*)e.counts;
+    if (c[0] == 0u || c[1] == 0u || c[2] == 0u)
+        return;
+    // CDP2's launch by a buffer that names the kernel and its grid (the `V2` pair: on a GB10 with CUDA 13.0,
+    // `cudaLaunchDevice` refuses every launch, `cudaErrorInvalidValue`).
+    void* p = cudaGetParameterBufferV2(f, dim3(c[0], c[1], c[2]), dim3(e.block[0], e.block[1], e.block[2]), e.shared);
+    if (p == nullptr)
+        __trap();
+    memcpy(p, e.params, e.size);
+    if (cudaLaunchDeviceV2(p, cudaStreamTailLaunch) != cudaSuccess)
+        __trap();
+}
+#define __UKL_ENQUEUE(Name, ...) \
+    extern "C" __global__ void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint32_t, __ukl_groups, ) ); \
+    extern "C" __global__ void Name ## __ukl_enqueue(const __UklEnqueue __ukl_e) { __ukl_enqueue_launch((void*)&Name, __ukl_e); }
+#else
+#define __UKL_ENQUEUE(Name, ...)
+#endif
+
 // The rows expanded first: a kernel may give them as a macro (a grid's shared rows), which the body stringizes and
 // counts.
 #define UKL_DEFINE_KERNEL(Library, Name, ...) __UKL_DEFINE_KERNEL(Library, Name, __VA_ARGS__)
@@ -393,6 +432,7 @@ template<> struct ukl_type_code<long long> { static constexpr unsigned long long
     extern "C" __device__ const unsigned long long Name ## __ukl_rows[] = \
         { __UKL_FOREACH_QUAD(GEN_ROW_LAYOUT2, __VA_ARGS__) }; \
     __device__ __forceinline__ void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) ); \
+    __UKL_ENQUEUE(Name, __VA_ARGS__) \
     extern "C" __global__ void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint32_t, __ukl_groups, ) ) \
     { \
         if (__ukl_groups && (blockIdx.y >= __ukl_groups[1] || blockIdx.z >= __ukl_groups[2])) \

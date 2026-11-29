@@ -380,3 +380,63 @@ On the M3, the program's GPU time (`measure_one_program_against_a_launch_a_level
 - The six `setfix::device` tests red on the M3 (the three `parity_*`, `a_views_index_is_in_its_block_for_every_thread`,
   `text_functions_on_the_device_are_the_cpus`, `text_tests_on_the_device_are_the_cpus`) fail with the calls and
   without them.
+
+**An indirect launch where the device has none: a device-side enqueue, else the re-dispatcher** (the user,
+2026-11-29, first "cuda has indirect dispatch, why aren't we using it?", then: "nope / we need both option 1 and 2 /
+device-side enqueue should work where it is supported by the device and the shape; tail-call enqueue is a special case
+that can be called out specifically / otherwise it should fall back / this should be entirely framework-provided").
+
+CUDA's driver has no indirect launch from the host. The earlier form launched the caller's bound (4,096 groups for a
+phase), and the groups past the counts returned. Both ways are now the framework's, inside `launch_indirect`; no
+caller changed:
+
+- **Device-side enqueue (CUDA).** On an `sm_<N>` target each kernel has a one-thread trampoline beside it
+  (`Name__ukl_enqueue`, the shim's `__UKL_ENQUEUE`; the target's `UKL_HAS_DEVICE_ENQUEUE`, so shipped text and the
+  device's own are the same). The host gives it the counts' address and the kernel's parameters as they lie in its
+  buffer (`cuFuncGetParamInfo`). It launches the kernel at exactly the counts' grid as a **tail launch**
+  (`cudaStreamTailLaunch`): that is the shape a host's indirect launch has, a launch that replaces its launcher, and
+  the stream's next work waits for it. The calls are CDP2's buffer pair (`cudaGetParameterBufferV2`,
+  `cudaLaunchDeviceV2`): on the GB10 with CUDA 13.0, `cudaLaunchDevice` refused every launch (`cudaErrorInvalidValue`),
+  in the engine and in a plain nvcc program alike. The relocatable cubin is linked as it loads with the device runtime
+  (`cudadevrt`, found beside the NVRTC the process opened, or `CUDA_HOME`'s/`CUDA_PATH`'s). Without it (a machine with
+  the driver alone, or `RERAIL_NO_CUDADEVRT`), with a PTX stub of the runtime's two functions (`NO_DEVRT`), which the
+  driver compiles: then the module's enqueues are never launched.
+- **Otherwise the re-dispatcher (decision 0674).** CUDA and HIP launch the groups the device holds at once (the
+  multiprocessors times `cuOccupancyMaxActiveBlocksPerMultiprocessor` at the launch's block and shared memory, at most
+  the bound), and each runs the virtual groups `blockIdx.x`, `+ gridDim.x`, … below the counts (the shim's loop, which
+  was already there). OpenCL, which has no occupancy query, launches its compute units times 2,048 threads' groups (at
+  most 32 a unit). HIP has no device-side launch. Metal's indirect dispatch and the CPU device's read of the counts are
+  exact already.
+- `rerail_device::device::indirect()` picks the way, `RERAIL_INDIRECT=redispatch` or `set_indirect` for a test or a
+  measure.
+
+Checked:
+
+- `an_indirect_launch_runs_the_groups_its_counts_give` now runs 3,125 groups under a bound of 64, under both ways,
+  with a launch after it that reads every mark. 9 of 9 `device_tests` pass on CUDA (both ways, and with no
+  `cudadevrt`), on OpenCL (the GB10's), on Metal (the M3) and on the CPU device.
+- The join program's 16 tests and `rerail-ukl`'s 20 pass on CUDA. `setfix::device`: 52 pass, and the same 6 fail
+  under both ways and at HEAD on CUDA (the six red on the M3 too).
+
+The program's GPU time on the GB10 (`measure_one_program_against_a_launch_a_level`, 5 runs; the bound's at 4,096
+from before):
+
+| | Bound of 4,096 | Re-dispatcher, resident | Device-side enqueue |
+|---|---|---|---|
+| seeds ×10 | 324.4 ms | 344.7 ms | 309.0 ms |
+| closure | 112.0 ms | 85.1 ms | 85.5 ms |
+| leveled reach | 62.6 ms | 21.1 ms | 24.1 ms |
+| leveled dist (min) | 225.4 ms | 168.7 ms | 188.9 ms |
+
+- The rows are the same both ways. The enqueue is not faster than the re-dispatcher at these sizes: its trampoline is
+  one more launch a phase.
+- `join_phase` compiles cold in 4.15 s on the GB10, at a load of 15 (2.9 s before, at another load; not measured at
+  the same load). Its load and link take 0.24–0.31 s with `cudadevrt` and without it.
+
+Open:
+
+- OpenCL 2.x device enqueue (`enqueue_kernel`) is not built. Its shim is OpenCL C 1.2, and no device it ran on was
+  checked for one: NVIDIA's OpenCL has no device queue, and the runs on the two Windows PCs did not finish (one host's
+  rustc died with an illegal instruction; the other's run failed after 849 s with nothing printed).
+- A kernel's own tail call (a finisher launching the next phase, 0674) is not offered as a primitive in UKL.
+- Where CUDA's gap to the M3 lies is still not profiled.

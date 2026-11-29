@@ -67,6 +67,10 @@ dispatches share one encoder. `Pass::dispatches` counts a chain once, as the led
   `max_groups` and dropped the rest). A group's barriers are its own, so a virtual group is a group. CUDA's
   device-side launch (a tail launch from the finisher, dynamic parallelism) is the faster re-dispatch where the
   device has it; measured before it is made the CUDA path.
+  *Since 0731 (2026-11-29):* the host's launches are the device's resident groups (its occupancy), not a fixed
+  count, and CUDA runs an indirect launch as a device-side tail launch where the module is linked with the device
+  runtime (0731, "An indirect launch where the device has none"). Measured there: it is not faster than the
+  re-dispatcher at the join program's sizes on the GB10, and it is the default.
 
 ## The join program on chains (step 2's design)
 

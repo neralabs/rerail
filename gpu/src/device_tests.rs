@@ -133,13 +133,35 @@ UKL_DEFINE_KERNEL(device_tests, d_mark,
     if (x < args.n)
         out[y * args.n + x] += 1u;
 }
+
+// A direct launch after it: the marks it reads are all the indirect launch's (a device-side enqueue's tail launch
+// ends before the stream's next work).
+UKL_DEFINE_KERNEL(device_tests, d_after,
+                  ARGS,     Counts,   args, ,
+                  ROBUFFER, uint32_t, out,  "[n * 2]",
+                  RWBUFFER, uint32_t, seen, "[4]",
+                  GID0,     uint32_t, i,    )
+{
+    if (i < 2u * args.n)
+        ukl_atomic_add(&seen[3], out[i]);
+}
 "#;
 
 /// An indirect launch takes as many groups as its counts say when it runs, written by the work before it on the
 /// device, whatever bound the caller gives: each item of the grid the counts give is marked once, nothing past it,
-/// and the kernel sees the counts' grid size (on CUDA and OpenCL the bound's other groups return first).
+/// and the kernel sees the counts' grid size; the launch after it reads every mark. Both ways a device without an
+/// indirect launch runs one (decision 0731): its device-side enqueue (where it has one) and the re-dispatcher,
+/// whose groups (the bound's 64 here, fewer than the counts' 3,125) each run several of the counts' groups.
 #[test]
 fn an_indirect_launch_runs_the_groups_its_counts_give() {
+    for way in [rerail_device::device::Indirect::Enqueue, rerail_device::device::Indirect::Redispatch] {
+        rerail_device::device::set_indirect(way);
+        indirect_launch_runs_the_counts_groups(way);
+    }
+    rerail_device::device::set_indirect(rerail_device::device::Indirect::Enqueue);
+}
+
+fn indirect_launch_runs_the_counts_groups(way: rerail_device::device::Indirect) {
     let Some(shared) = crate::shared::get() else { return };
     let p = program("device_tests_indirect.uglykl", INDIRECT).unwrap_or_else(|e| panic!("{e}"));
     #[repr(C)]
@@ -149,7 +171,7 @@ fn an_indirect_launch_runs_the_groups_its_counts_give() {
         pad: u32,
     }
     unsafe impl crate::Pod for Counts {}
-    const N: u32 = 1000;
+    const N: u32 = 100_000;
     let groups = crate::kernels::buffer_of(&[0u32; 6]).unwrap();
     let out = crate::kernels::buffer_of(&vec![0u32; 2 * N as usize]).unwrap();
     let seen = crate::kernels::buffer_of(&[0u32; 4]).unwrap();
@@ -161,12 +183,14 @@ fn an_indirect_launch_runs_the_groups_its_counts_give() {
         .buffer("seen", &seen)
         .run_indirect(&groups, 12, &[64, 4, 1], &[32, 1, 1])
         .unwrap_or_else(|e| panic!("{e}"));
+    launch(&q, p.function("d_after").unwrap()).value("args", &Counts { n: N, pad: 0 }).buffer("out", &out).buffer("seen", &seen).run(&[(2 * N).div_ceil(64) as u64], &[64]).unwrap();
     q.flush().await_().unwrap();
     let marks: Vec<u32> = read(&out, 2 * N as usize);
-    assert!(marks.iter().all(|&m| m == 1), "every item of the counts' grid once: {:?}", marks.iter().enumerate().filter(|(_, m)| **m != 1).take(4).collect::<Vec<_>>());
+    assert!(marks.iter().all(|&m| m == 1), "{way:?}: every item of the counts' grid once: {:?}", marks.iter().enumerate().filter(|(_, m)| **m != 1).take(4).collect::<Vec<_>>());
     let s: Vec<u32> = read(&seen, 4);
-    assert_eq!((s[0], s[1]), (N.div_ceil(32) * 32, 2), "the grid's size is the counts'");
-    assert_eq!(s[2], N.div_ceil(32) - 1, "no group past the counts ran");
+    assert_eq!((s[0], s[1]), (N.div_ceil(32) * 32, 2), "{way:?}: the grid's size is the counts'");
+    assert_eq!(s[2], N.div_ceil(32) - 1, "{way:?}: no group past the counts ran");
+    assert_eq!(s[3], 2 * N, "{way:?}: the launch after it read every mark");
 }
 
 const POINTERS: &str = r#"

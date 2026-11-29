@@ -133,10 +133,35 @@ pub fn on_device(device: &Device, b: &Buffer) -> Buffer {
     }
 }
 
-/// Whether the process's device is Metal's (Apple's GPUs), where a join program's kernels are compiled call-free
-/// (decision 0641: on the M3, an indirect dispatch of a pipeline that makes calls hung the GPU).
-pub fn is_metal() -> bool {
-    cfg!(target_os = "macos") && matches!(crate::shared::get().map(|s| &s.device), Some(Device::Native(_)))
+/// How a backend without an indirect launch (CUDA, HIP, OpenCL) runs one (decision 0731): a device-side enqueue
+/// where the device and the kernel have one, else the re-dispatcher (decision 0674). Metal's indirect dispatch and
+/// the CPU's read of the counts as the launch runs are exact already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Indirect {
+    Enqueue,
+    Redispatch,
+}
+
+static INDIRECT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+
+/// The way indirect launches run (`Indirect`): `Enqueue` unless `RERAIL_INDIRECT=redispatch` or `set_indirect` says
+/// otherwise.
+pub fn indirect() -> Indirect {
+    use std::sync::atomic::Ordering::Relaxed;
+    match INDIRECT.load(Relaxed) {
+        0 => Indirect::Enqueue,
+        1 => Indirect::Redispatch,
+        _ => {
+            let way = if std::env::var("RERAIL_INDIRECT").is_ok_and(|v| v == "redispatch") { Indirect::Redispatch } else { Indirect::Enqueue };
+            INDIRECT.store(way as u8, Relaxed);
+            way
+        }
+    }
+}
+
+/// The way the process's indirect launches run from now on (a test's, a measurement's).
+pub fn set_indirect(way: Indirect) {
+    INDIRECT.store(way as u8, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn other() -> ! {
