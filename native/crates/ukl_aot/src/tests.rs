@@ -339,14 +339,15 @@ fn the_label_passes_parents_are_the_hosts() {
 
 /// The label passes' parents as rerail-ukl-vec's Rust do not grow slower (decision 0567 step 3): the thread's
 /// instructions a node, the fewest of 5 runs, at most a tenth over what it took when its lowering was last made
-/// faster (2026-11-23: 98.1, 117.3, 103.3; the CPU device's c++ of the same UKL took 111.7, 157.0, 118.7), and
+/// faster (2026-11-28: 88.0, 102.4, 99.7, a phase keeping only the locals it writes and `up` a bit's entries side by
+/// side; 2026-11-23: 98.1, 117.3, 103.3; the CPU device's c++ of the same UKL took 111.7, 157.0, 118.7), and
 /// under the host's read of each node's parent (`parent::scalar`). A lowering that makes it faster lowers these.
 /// Where the thread's counter is not read (`counts::instructions`), only its parents are checked.
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn the_label_passes_parents_take_no_more_instructions() {
     let lang = crate::parent::json_lang();
-    for (kind, most) in [("records", 108.0), ("numbers", 129.0), ("random", 114.0)] {
+    for (kind, most) in [("records", 96.8), ("numbers", 112.6), ("random", 109.7)] {
         let text = match kind {
             "numbers" => format!("[{}]", (0..100_000).map(|k| k.to_string()).collect::<Vec<_>>().join(",")),
             "random" => {
@@ -373,6 +374,7 @@ fn the_label_passes_parents_take_no_more_instructions() {
         };
         let host = crate::counts::fewest(5, || drop(std::hint::black_box(crate::parent::scalar(&d)))).unwrap_or(u64::MAX);
         let (rust, host) = (rust as f64 / n, host as f64 / n);
+        eprintln!("{kind}: {rust:.1} instructions a node (at most {most}; the host read's {host:.1})");
         assert!(rust <= most && rust < host, "{kind}: {rust:.1} instructions a node (at most {most}, and under the host read's {host:.1})");
     }
 }

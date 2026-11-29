@@ -469,6 +469,10 @@ pub fn build(vt: &Tape, names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> b
     Ok(s)
 }
 
+/// An instruction made once in the entry block (`in_entry`): its operation, its sub-operation, its type and its four
+/// operands.
+type EntryKey = (O, u8, u32, u32, u32, u32, u32);
+
 /// A function's builder.
 struct Fb<'a, 't> {
     v: &'a View<'t>,
@@ -504,7 +508,7 @@ struct Fb<'a, 't> {
     /// The uniform addresses of read-only bytes (`bytes_at`'s, and offsets into them), made in the entry block.
     read_only: std::collections::HashSet<V>,
     /// The values made once in the entry block past its constants and arguments (`in_entry`), by instruction.
-    entry_vals: HashMap<(O, u8, u32, u32, u32, u32, u32), V>,
+    entry_vals: HashMap<EntryKey, V>,
     entry_made: std::collections::HashSet<V>,
     /// The node being made is an operand of an operation in lanes (`expr`): its value is the lanes', not made once.
     lanes_parent: bool,
@@ -766,6 +770,7 @@ impl<'a, 't> Fb<'a, 't> {
         self.push(Inst::new(op, m, a, b, c, d))
     }
 
+    #[allow(clippy::too_many_arguments)] // an instruction's fields, as `Inst` holds them
     fn ins_sub(&mut self, op: O, sub: u32, m: M, a: u32, b: u32, c: u32, d: u32) -> V {
         let mut i = Inst::new(op, m, a, b, c, d);
         i.sub = sub as u8;
@@ -1156,6 +1161,7 @@ impl<'a, 't> Fb<'a, 't> {
 
     // The function.
 
+    #[allow(clippy::too_many_arguments)] // a function's own parts, as `Func` holds them
     fn function(mut self, k: u32, name: String, region: u32, args: &[(u32, M)], uni: &[bool], ret: M, root: usize) -> R<Func> {
         self.region = region;
         let b0 = self.block();
@@ -2426,11 +2432,8 @@ impl<'a, 't> Fb<'a, 't> {
         let pure = |op: O| matches!(op, O::Const | O::Arg | O::Entry | O::NoLanes | O::Undef | O::Param | O::Bin | O::Un | O::Cast | O::Select | O::First | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Global | O::Shared | O::FrameAddr | O::Lid | O::Gid | O::Lane | O::GroupInfo | O::LaneOp | O::Load);
         let mut used = vec![false; self.insts.len()];
         let mut work: Vec<V> = Vec::new();
-        for b in 0..nb {
-            if !reach[b] {
-                continue;
-            }
-            for &x in &self.blocks[b].insts {
+        for (blk, _) in self.blocks.iter().zip(&reach).take(nb).filter(|(_, r)| **r) {
+            for &x in &blk.insts {
                 if self.repl.contains_key(&x) {
                     continue;
                 }
@@ -2453,13 +2456,12 @@ impl<'a, 't> Fb<'a, 't> {
                     work.push(self.resolve(self.extra[e as usize]));
                 }
             }
-            if i.op == O::Param {
-                if let Some(ph) = self.phis.get(&x) {
+            if i.op == O::Param
+                && let Some(ph) = self.phis.get(&x) {
                     for &o in &ph.ops {
                         work.push(self.resolve(o));
                     }
                 }
-            }
             // A jump uses its target's live parameters' operands: added below as they are found live.
         }
         // Parameters live only through a jump to their block are used (above, by `Param`'s operands, once a use of

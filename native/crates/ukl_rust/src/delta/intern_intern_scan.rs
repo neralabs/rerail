@@ -5465,7 +5465,6 @@ unsafe fn b38_llp7_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t;
 unsafe fn b39_ll_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 8], x1: [uint32x4_t; 8]) -> [uint32x4_t; 8] {
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b55_ll_p(l, lid0, live, x0, x1);
 	res = t0;
 	return res;
@@ -6830,7 +6829,6 @@ unsafe fn b45_lp7_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 
 unsafe fn b46_l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 8]) -> u32 {
 	let mut live = k;
 	let mut res: u32 = 0;
-	if !any(&live) { return res; }
 	let t0 = b60_l_p(l, lid0, live, x0);
 	res = t0;
 	return res;
@@ -7126,7 +7124,6 @@ unsafe fn b49_ai24p7_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0b: *const u8
 unsafe fn b50_ai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0b: *const u8, x0i: u32, x1: [uint32x4_t; 8]) -> [uint32x4_t; 8] {
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b65_ai168l_p(l, lid0, live, x0b, x0i, x1);
 	let t1 = splat(65535u32);
 	let t2 = and_r(t0, t1);
@@ -7336,7 +7333,6 @@ unsafe fn b55_ll_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], mut x0: [uint32x4_
 	let mut x3 = [Z; 8];
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	x2 = 1u32;
 	loop {
 		// Rounds of one condition: every lane goes on.
@@ -8178,7 +8174,6 @@ unsafe fn b67_lai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4
 unsafe fn b68_ai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0b: *const u8, x0i: u32, x1: [uint32x4_t; 8]) -> [uint32x4_t; 8] {
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b65_ai168l_p(l, lid0, live, x0b, x0i, x1);
 	let t1 = splat(2147483648u32);
 	let t2 = and_r(t0, t1);
@@ -8193,7 +8188,6 @@ unsafe fn b68_ai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0b: *const u8
 unsafe fn b69_lai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1b: *const u8, x1i: u32, x2: [uint32x4_t; 8]) -> [uint32x4_t; 8] {
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b80_lai168l_p(l, lid0, live, x0, x1b, x1i, x2);
 	let t1 = splat(1u32);
 	let t2 = cgt_r(t0, t1);
@@ -8333,7 +8327,6 @@ unsafe fn b75_lai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4
 	let mut x5 = [Z; 8];
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0: [uint32x4_t; 8] = core::array::from_fn(|r| vshlq_u32(x2[r], vnegq_s32(vdupq_n_s32(((10u32) & 31) as i32))));
 	let t1 = b82_lai168sl_p(l, lid0, live, x0, x1b, x1i, 0u32, t0);
 	let t2 = splat(1023u32);
@@ -8381,7 +8374,6 @@ unsafe fn b77_lai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4
 	let mut x12 = [Z; 8];
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0: [uint32x4_t; 8] = core::array::from_fn(|r| vshlq_u32(x2[r], vnegq_s32(vdupq_n_s32(((3u32) & 31) as i32))));
 	x3 = t0;
 	let t1 = b85_lai168l_p(l, lid0, live, x0, x1b, x1i, x3);
@@ -8578,7 +8570,6 @@ unsafe fn b78_ll_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 8
 unsafe fn b79_lai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1b: *const u8, x1i: u32, x2: [uint32x4_t; 8]) -> [uint32x4_t; 8] {
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b77_lai168l_p(l, lid0, live, x0, x1b, x1i, x2);
 	let t1 = b88_lai168l_p(l, lid0, live, x0, x1b, x1i, x2);
 	let t2 = add_r(t0, t1);
@@ -8592,7 +8583,6 @@ unsafe fn b80_lai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4
 	let mut x3 = [Z; 16];
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b89_lai168l_p(l, lid0, live, x0, x1b, x1i, x2);
 	x3 = t0;
 	let t1: u64 = 1u64;
@@ -8642,7 +8632,6 @@ unsafe fn b80_lai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4
 unsafe fn b81_lai168lls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1b: *const u8, x1i: u32, x2: [uint32x4_t; 8], x3: [uint32x4_t; 8], x4: u32) -> [uint32x4_t; 16] {
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b91_llls_p(l, lid0, live, x0, x2, x3, x4);
 	res = t0;
 	return res;
@@ -8655,7 +8644,6 @@ unsafe fn b82_lai168sl_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x
 	let mut x5 = [Z; 8];
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b83_lai168s_p(l, lid0, live, x0, x1b, x1i, 40u32);
 	let t1 = mul_r(x3, t0);
 	let t2 = b92_lai168s_p(l, lid0, live, x0, x1b, x1i, 0u32);
@@ -8728,7 +8716,6 @@ unsafe fn b84_lssl_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t;
 	let mut x26 = [Z; 8];
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b83_lss_p(l, lid0, live, x0, x1, (44u32).wrapping_add((4u32).wrapping_mul(x2)));
 	x4 = t0;
 	let t1 = b83_lss_p(l, lid0, live, x0, x1, (60u32).wrapping_add((4u32).wrapping_mul(x2)));
@@ -8943,7 +8930,6 @@ unsafe fn b84_lai168sl_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x
 	let mut x26 = [Z; 8];
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b83_lai168s_p(l, lid0, live, x0, x1b, x1i, (44u32).wrapping_add((4u32).wrapping_mul(x2)));
 	x4 = t0;
 	let t1 = b83_lai168s_p(l, lid0, live, x0, x1b, x1i, (60u32).wrapping_add((4u32).wrapping_mul(x2)));
@@ -9137,7 +9123,6 @@ unsafe fn b85_lai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4
 	let mut x4 = [Z; 8];
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b86_lai168s_p(l, lid0, live, x0, x1b, x1i, 3u32);
 	x3 = t0;
 	let t1: [uint32x4_t; 8] = core::array::from_fn(|r| vshlq_u32(x2[r], vnegq_s32(vdupq_n_s32(((7u32) & 31) as i32))));
@@ -9160,7 +9145,6 @@ unsafe fn b85_lai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4
 unsafe fn b86_lai168s_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1b: *const u8, x1i: u32, x2: u32) -> [uint32x4_t; 8] {
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b83_lai168s_p(l, lid0, live, x0, x1b, x1i, 16u32);
 	let t1: [uint32x4_t; 8] = core::array::from_fn(|r| vshlq_u32(t0[r], vnegq_s32(vdupq_n_s32((((4u32).wrapping_mul(x2)) & 31) as i32))));
 	let t2 = splat(15u32);
@@ -9178,7 +9162,6 @@ unsafe fn b87_lai168sl_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x
 	let mut x7 = [Z; 16];
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b86_lai168s_p(l, lid0, live, x0, x1b, x1i, x2);
 	x4 = t0;
 	let t1: [uint32x4_t; 8] = core::array::from_fn(|r| vshlq_u32(x3[r], vnegq_s32(vdupq_n_s32(((10u32) & 31) as i32))));
@@ -9234,7 +9217,6 @@ unsafe fn b87_lai168sl_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x
 unsafe fn b88_lai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1b: *const u8, x1i: u32, x2: [uint32x4_t; 8]) -> [uint32x4_t; 8] {
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b87_lai168sl_p(l, lid0, live, x0, x1b, x1i, 2u32, x2);
 	let t1: [uint32x4_t; 8] = lo(t0);
 	res = t1;
@@ -9246,7 +9228,6 @@ unsafe fn b88_lai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4
 unsafe fn b89_lai168l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1b: *const u8, x1i: u32, x2: [uint32x4_t; 8]) -> [uint32x4_t; 16] {
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b87_lai168sl_p(l, lid0, live, x0, x1b, x1i, 0u32, x2);
 	res = t0;
 	return res;
@@ -9294,7 +9275,6 @@ unsafe fn b91_llls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t;
 	let mut x4 = [Z; 16];
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = add_r(x1, x2);
 	let t1 = clt_r(t0, x1);
 	let t2: [uint32x4_t; 8] = core::array::from_fn(|r| vshrq_n_u32::<31>(t1[r]));
@@ -9323,7 +9303,6 @@ unsafe fn b91_llls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t;
 unsafe fn b92_lai168s_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1b: *const u8, x1i: u32, x2: u32) -> [uint32x4_t; 8] {
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b83_lai168s_p(l, lid0, live, x0, x1b, x1i, (20u32).wrapping_add((4u32).wrapping_mul(x2)));
 	res = t0;
 	return res;
@@ -9334,7 +9313,6 @@ unsafe fn b92_lai168s_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4
 unsafe fn b93_lssls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1: *const u8, x2: u32, x3: [uint32x4_t; 8], x4: u32) -> [uint32x4_t; 16] {
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b99_lsls_p(l, lid0, live, x0, x2, x3, x4);
 	res = t0;
 	return res;
@@ -9779,7 +9757,6 @@ unsafe fn b99_lsls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t;
 	let mut x4 = [Z; 16];
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b97_lal1s_p(l, lid0, live, x0, ((((x1) as u64)) as usize as *const u8), x2, x3);
 	x4 = t0;
 	let t1: [uint32x4_t; 16];

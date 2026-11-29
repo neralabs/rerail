@@ -1165,7 +1165,6 @@ unsafe fn b13_sl_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: *const u8, x1:
 	let mut x2 = [[0u8; 16]; 32];
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = words8(live);
 	for j in 0..32 { if t0[j] != 0 { core::ptr::write_bytes(((x2.as_mut_ptr() as *const u8) as *const u8).wrapping_add((((0u32).wrapping_add(j as u32)) as usize).wrapping_mul(16)) as *mut u8, 0, 16); } }
 	let t1 = [Z; 8];

@@ -1348,7 +1348,6 @@ unsafe fn b14_s_f(l: &Launch, lid0: u32, x0: *const u8) -> u32 {
 unsafe fn b15_s_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: *const u8) -> u32 {
 	let mut live = k;
 	let mut res: u32 = 0;
-	if !any(&live) { return res; }
 	let t0 = b14_s_p(l, lid0, live, x0);
 	let t1 = b17_ss_p(l, lid0, live, x0, 0u64);
 	res = (t0).wrapping_add(t1);
@@ -1421,7 +1420,6 @@ unsafe fn b17_ss_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: *const u8, x1:
 	let mut x4: u32 = 0;
 	let mut live = k;
 	let mut res: u32 = 0;
-	if !any(&live) { return res; }
 	x2 = 0u64;
 	x2 = x1;
 	x3 = (x2).wrapping_add(40u64);

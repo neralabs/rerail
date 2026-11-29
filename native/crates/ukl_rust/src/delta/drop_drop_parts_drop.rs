@@ -2254,7 +2254,6 @@ unsafe fn b19_ai4160lll_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0b: *const
 	let mut x4: u32 = 0;
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	x4 = 0u32;
 	let mut t0 = live;
 	loop {
@@ -2525,7 +2524,6 @@ unsafe fn b32_l_f(l: &Launch, lid0: u32, x0: [uint32x4_t; 16]) -> [uint32x4_t; 8
 unsafe fn b33_l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16]) -> [uint32x4_t; 8] {
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b32_l_p(l, lid0, live, x0);
 	let t1 = b46_ls_p(l, lid0, live, x0, 0u64);
 	let t2 = add_r(t0, t1);
@@ -2704,7 +2702,6 @@ unsafe fn b35_ai4160l_f(l: &Launch, lid0: u32, x0b: *const u8, x0i: u32, x1: [ui
 unsafe fn b36_lls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1: [uint32x4_t; 8], x2: u32) -> [uint32x4_t; 16] {
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = splat(x2);
 	let t1 = b47_lslls_p(l, lid0, live, x0, 0u64, x1, t0, 0u64);
 	res = t1;
@@ -2716,7 +2713,6 @@ unsafe fn b36_lls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 
 unsafe fn b36_lll_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1: [uint32x4_t; 8], x2: [uint32x4_t; 8]) -> [uint32x4_t; 16] {
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b47_lslls_p(l, lid0, live, x0, 0u64, x1, x2, 0u64);
 	res = t0;
 	return res;
@@ -2830,7 +2826,6 @@ unsafe fn b38_ai4160ll_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0b: *const 
 #[inline(always)]
 unsafe fn b39_ls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1: u32) {
 	let mut live = k;
-	if !any(&live) { return; }
 	let t0: u64 = 0u64;
 	let t1 = splat((t0) as u32);
 	let t2: [uint32x4_t; 8] = core::array::from_fn(|r| veq64q_u32(x0[r], x0[(r + 8)], t1[r], Z));
@@ -2891,7 +2886,6 @@ unsafe fn b46_ls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 1
 	let mut x4 = [Z; 8];
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	x2 = 0u64;
 	x2 = x1;
 	x3 = (x2).wrapping_add(40u64);
@@ -3219,7 +3213,6 @@ unsafe fn b47_lslls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t
 #[inline(always)]
 unsafe fn b48_ls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1: u32) {
 	let mut live = k;
-	if !any(&live) { return; }
 	let t0: u64 = 0u64;
 	let t1 = splat((t0) as u32);
 	let t2: [uint32x4_t; 8] = core::array::from_fn(|r| veq64q_u32(x0[r], x0[(r + 8)], t1[r], Z));

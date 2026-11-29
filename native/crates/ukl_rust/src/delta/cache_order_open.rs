@@ -1163,7 +1163,6 @@ unsafe fn b6_l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16]
 	let mut x1 = [Z; 8];
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b14_l_p(l, lid0, live, x0);
 	let t1 = splat(2u32);
 	let t2 = mul_r(t1, t0);
@@ -2110,7 +2109,6 @@ unsafe fn b18_l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16
 unsafe fn b19_l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16]) -> [uint32x4_t; 8] {
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b18_l_p(l, lid0, live, x0);
 	let t1 = b25_ls_p(l, lid0, live, x0, 0u64);
 	let t2 = add_r(t0, t1);
@@ -2441,7 +2439,6 @@ unsafe fn b25_ls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 1
 	let mut x4 = [Z; 8];
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	x2 = 0u64;
 	x2 = x1;
 	x3 = (x2).wrapping_add(40u64);

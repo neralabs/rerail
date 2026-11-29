@@ -669,7 +669,7 @@ impl Em<'_> {
             }
         }
         let r = if self.rolled() { splats(&r, self.p) } else { r };
-        self.line_at(&untyped(&r))
+        self.line_at(untyped(&r))
     }
 
     fn line_at(&mut self, s: impl AsRef<str>) {
@@ -1408,8 +1408,9 @@ impl Em<'_> {
         };
         // An instance of some lanes called where none runs (a side that rejoins runs whether or not a lane takes it,
         // `sides`) does nothing: its loads and stores of one value would run, at addresses no lane has (`sk_vput`'s
-        // through a null block, under `sk_group_emit`'s `if (b != 0 && lid == 0)` in its counting pass).
-        if !full && phases.is_none() && self.reads_out(n) {
+        // through a null block, under `sk_group_emit`'s `if (b != 0 && lid == 0)` in its counting pass). Only its own:
+        // a function it calls returns so itself.
+        if !full && phases.is_none() && self.reads_out_here(n) {
             let any = self.any("live");
             self.line(format!("if !{any} {{ return{}; }}", if res.is_some() { " res" } else { "" }));
         }
@@ -1417,21 +1418,22 @@ impl Em<'_> {
         self.risky = false;
         if let Some(phases) = phases {
             // Its phases, between its barriers: the one the kernel runs now, its state the last phase's.
+            // Each phase reads back the locals its own code names, and keeps those it writes that a later phase names
+            // (phase 0: every one a later phase names, so a local first read there reads its start). The state lies
+            // where it is between phases, so a local a phase does not write keeps the value it was kept with.
             let slot = self.slot();
             let p = self.p;
             self.line("if phase > 0 {");
             self.ind += 1;
             self.line(format!("live = (st as *const [uint32x4_t; {p}]).read_unaligned();"));
-            for (j, var) in locals.iter().enumerate() {
-                let t = self.ty(var.m, var.lanes)?;
-                self.line(format!("{} = (st.add({}) as *const {t}).read_unaligned();", var.name, (j + 1) * slot));
-            }
             self.line(format!("if !{} {{ return; }}", self.any("live")));
             self.ind -= 1;
             self.line("}");
+            let mut blocks: Vec<(usize, usize, usize)> = Vec::new();
             for (j, stmts) in phases.iter().enumerate() {
                 self.line(format!("if phase == {j} {{"));
                 self.ind += 1;
+                let reads_at = self.out.len();
                 self.line("'phase: {");
                 self.ind += 1;
                 // A later phase's lanes are those that went on: a mask, whatever the instance's.
@@ -1467,18 +1469,40 @@ impl Em<'_> {
                 }
                 self.ind -= 1;
                 self.line("}");
+                let keeps_at = self.out.len();
                 self.ind -= 1;
                 self.line("}");
+                blocks.push((reads_at, keeps_at, self.ind + 1));
             }
-            self.line(format!("if phase + 1 < {} {{", phases.len()));
-            self.ind += 1;
-            self.line(format!("(st as *mut [uint32x4_t; {p}]).write_unaligned(live);"));
-            for (j, var) in locals.iter().enumerate() {
-                let t = self.ty(var.m, var.lanes)?;
-                self.line(format!("(st.add({}) as *mut {t}).write_unaligned({});", (j + 1) * slot, var.name));
+            // Which locals each phase's code names, then its reads and keeps written in, the last phase's first.
+            let named: Vec<Vec<bool>> = blocks.iter().map(|&(a, b, _)| locals.iter().map(|v| names(&self.out[a..b], &v.name)).collect()).collect();
+            let written: Vec<Vec<bool>> = blocks.iter().map(|&(a, b, _)| locals.iter().map(|v| writes(&self.out[a..b], &v.name)).collect()).collect();
+            let ind = self.ind;
+            for (j, &(reads_at, keeps_at, at)) in blocks.iter().enumerate().rev() {
+                self.ind = at;
+                let mark = self.out.len();
+                if j + 1 < blocks.len() {
+                    self.line(format!("(st as *mut [uint32x4_t; {p}]).write_unaligned(live);"));
+                    for (i, var) in locals.iter().enumerate() {
+                        if named[j + 1..].iter().any(|n| n[i]) && (j == 0 || written[j][i]) {
+                            let t = self.ty(var.m, var.lanes)?;
+                            self.line(format!("(st.add({}) as *mut {t}).write_unaligned({});", (i + 1) * slot, var.name));
+                        }
+                    }
+                }
+                let keeps = self.out.split_off(mark);
+                self.out.insert_str(keeps_at, &keeps);
+                let mark = self.out.len();
+                if j > 0 {
+                    for (i, var) in locals.iter().enumerate().filter(|&(i, _)| named[j][i]) {
+                        let t = self.ty(var.m, var.lanes)?;
+                        self.line(format!("{} = (st.add({}) as *const {t}).read_unaligned();", var.name, (i + 1) * slot));
+                    }
+                }
+                let reads = self.out.split_off(mark);
+                self.out.insert_str(reads_at, &reads);
             }
-            self.ind -= 1;
-            self.line("}");
+            self.ind = ind;
         } else {
             self.stmt(self.v.child(n, 0), &cx)?;
         }
@@ -3152,20 +3176,9 @@ impl Em<'_> {
             )
     }
 
-    /// Whether statement `n` reads or writes past its function's variables (a load or store through an address, a
-    /// call, an atomic or a sync point): where no lane runs it, its addresses are none of a lane's. A statement of
-    /// variables alone, or of values the builtins make of them, is blended.
-    fn reads_out(&self, n: usize) -> bool {
-        (n..n + self.v.size(n)).any(|i| match self.v.kind(i) {
-            Kind::Call | Kind::Inline => true,
-            Kind::Builtin => self.builtin_reaches(i),
-            Kind::Load | Kind::Store | Kind::Update => self.v.kind(self.v.child(i, 0)) != Kind::Local,
-            Kind::Copy => self.v.kind(self.v.child(i, 0)) != Kind::Local || self.v.kind(self.v.child(i, 1)) != Kind::Local,
-            _ => false,
-        })
-    }
-
-    /// `reads_out`, but for a call of a function: an instance of some lanes returns where none runs (`body`).
+    /// Whether expression `n` reads or writes memory itself (a load, a store, a copy that is not a local's, a builtin
+    /// that reaches memory, a call inlined here), not through a function it calls: an instance of some lanes returns
+    /// where none runs (`body`) where this holds.
     fn reads_out_here(&self, n: usize) -> bool {
         (n..n + self.v.size(n)).any(|i| match self.v.kind(i) {
             Kind::Inline => true,
@@ -5319,6 +5332,7 @@ impl Em<'_> {
     /// Each lane's `m` at `base` plus its index `first + j * stride` times `scale` (lane `j`'s), in a register's lanes
     /// one load each at a step of the stride's bytes, where every lane of `cx` runs and no lane's index wraps (as the
     /// program finds them); else `other`'s (each lane's index).
+    #[allow(clippy::too_many_arguments)] // an address's parts (`base`, `first`, `stride`, `scale`), as the program spells them
     fn strided(&mut self, m: M, base: &str, first: &str, stride: &str, scale: u32, cx: &Cx, other: impl FnOnce(&mut Self) -> R<String>) -> R<String> {
         let (e, p, w) = (m.bytes(), self.p, self.w);
         let n = if e == 8 { 2 * p } else { p };
@@ -6717,6 +6731,38 @@ fn scalar(m: M) -> R<&'static str> {
 }
 
 /// Constant `x` of `m` as a Rust literal.
+/// Whether Rust text `text` may write the local `name`: an assignment to it or to an element of it, or a mutable
+/// borrow of it (a value passed to a call is not one).
+fn writes(text: &str, name: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let before = &text[..at];
+        if before.chars().next_back().is_some_and(ident) {
+            return false;
+        }
+        let mut rest = &text[at + name.len()..];
+        if rest.starts_with(|c: char| ident(c)) {
+            return false;
+        }
+        if before.ends_with("&mut ") || before.ends_with("&raw mut ") {
+            return true;
+        }
+        while let Some(r) = rest.strip_prefix('[') {
+            let Some(end) = r.find(']') else { return true };
+            rest = &r[end + 1..];
+        }
+        rest.starts_with(" = ") || rest.starts_with(" += ") || rest.starts_with(" -= ") || rest.starts_with(" |= ") || rest.starts_with(" &= ")
+    })
+}
+
+/// Whether Rust text `text` names the identifier `name`: a use of it, not of a longer name it begins or ends.
+fn names(text: &str, name: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        !text[..at].chars().next_back().is_some_and(ident) && !text[at + name.len()..].chars().next().is_some_and(ident)
+    })
+}
+
 fn literal(m: M, x: u64) -> R<String> {
     Ok(match m {
         M::B => (x != 0).to_string(),

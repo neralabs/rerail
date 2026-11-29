@@ -2203,7 +2203,6 @@ unsafe fn b20_lsll_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t;
 	let mut x4 = [Z; 8];
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b32_lslls_p(l, lid0, live, x0, x1, x2, x3, ((1i32) != 0));
 	x4 = t0;
 	let t1 = mvn_r(x4);
@@ -2660,7 +2659,6 @@ unsafe fn b22_lls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 
 unsafe fn b23_ssss_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: *const u8, x1: u32, x2: u32, x3: u32) -> [uint32x4_t; 16] {
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b48_ssss_p(l, lid0, live, x0, (((x1).wrapping_add(40u32)) as u64), x2, x3);
 	res = t0;
 	return res;
@@ -2681,7 +2679,6 @@ unsafe fn b23_ssss_f(l: &Launch, lid0: u32, x0: *const u8, x1: u32, x2: u32, x3:
 unsafe fn b23_sssl_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: *const u8, x1: u32, x2: u32, x3: [uint32x4_t; 8]) -> [uint32x4_t; 16] {
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b48_sssl_p(l, lid0, live, x0, (((x1).wrapping_add(40u32)) as u64), x2, x3);
 	res = t0;
 	return res;
@@ -3523,7 +3520,6 @@ unsafe fn b24_lls_f(l: &Launch, lid0: u32, x0: [uint32x4_t; 16], x1: [uint32x4_t
 unsafe fn b25_ssll_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: *const u8, x1: u32, x2: [uint32x4_t; 8], x3: [uint32x4_t; 8]) -> [uint32x4_t; 16] {
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b54_ssl_p(l, lid0, live, x0, x1, x2);
 	let t1 = b10_sl_p(l, lid0, live, x0, t0);
 	let t2 = b53_ai64ll_p(l, lid0, live, (t1.as_ptr() as *const u8), 0u32, x2, x3);
@@ -4755,7 +4751,6 @@ unsafe fn b29_l_f(l: &Launch, lid0: u32, x0: [uint32x4_t; 16]) -> [uint32x4_t; 8
 unsafe fn b30_s_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: *const u8) -> u32 {
 	let mut live = k;
 	let mut res: u32 = 0;
-	if !any(&live) { return res; }
 	let t0 = b29_s_p(l, lid0, live, x0);
 	let t1 = b69_ss_p(l, lid0, live, x0, 0u64);
 	res = (t0).wrapping_add(t1);
@@ -4778,7 +4773,6 @@ unsafe fn b30_s_f(l: &Launch, lid0: u32, x0: *const u8) -> u32 {
 unsafe fn b30_l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16]) -> [uint32x4_t; 8] {
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	let t0 = b29_l_p(l, lid0, live, x0);
 	let t1 = b69_ls_p(l, lid0, live, x0, 0u64);
 	let t2 = add_r(t0, t1);
@@ -5444,7 +5438,6 @@ unsafe fn b32_lslls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t
 unsafe fn b33_l_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16]) -> [uint32x4_t; 16] {
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b73_ssl_p(l, lid0, live, ((0u64) as u64 as usize as *const u8), 0u64, x0);
 	res = t0;
 	return res;
@@ -10160,7 +10153,6 @@ unsafe fn b69_ss_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: *const u8, x1:
 	let mut x4: u32 = 0;
 	let mut live = k;
 	let mut res: u32 = 0;
-	if !any(&live) { return res; }
 	x2 = 0u64;
 	x2 = x1;
 	x3 = (x2).wrapping_add(40u64);
@@ -10195,7 +10187,6 @@ unsafe fn b69_ls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 1
 	let mut x4 = [Z; 8];
 	let mut live = k;
 	let mut res = [Z; 8];
-	if !any(&live) { return res; }
 	x2 = 0u64;
 	x2 = x1;
 	x3 = (x2).wrapping_add(40u64);
@@ -12151,7 +12142,6 @@ unsafe fn b80_llll_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t;
 #[inline(always)]
 unsafe fn b81_ls_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1: u32) {
 	let mut live = k;
-	if !any(&live) { return; }
 	let t0: u64 = 0u64;
 	let t1 = splat((t0) as u32);
 	let t2: [uint32x4_t; 8] = core::array::from_fn(|r| veq64q_u32(x0[r], x0[(r + 8)], t1[r], Z));
@@ -12180,7 +12170,6 @@ unsafe fn b81_ls_f(l: &Launch, lid0: u32, x0: [uint32x4_t; 16], x1: u32) {
 unsafe fn b82_lll_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: [uint32x4_t; 16], x1: [uint32x4_t; 8], x2: [uint32x4_t; 8]) -> [uint32x4_t; 16] {
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = b97_lslls_p(l, lid0, live, x0, 0u64, x1, x2, 0u64);
 	res = t0;
 	return res;

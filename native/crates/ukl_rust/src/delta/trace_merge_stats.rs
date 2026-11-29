@@ -1519,7 +1519,6 @@ unsafe fn b21_sl_f(l: &Launch, lid0: u32, x0: *const u8, x1: [uint32x4_t; 8]) ->
 unsafe fn b22_slll_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: *const u8, x1: [uint32x4_t; 8], x2: [uint32x4_t; 8], x3: [uint32x4_t; 8]) -> [uint32x4_t; 16] {
 	let mut live = k;
 	let mut res = [Z; 16];
-	if !any(&live) { return res; }
 	let t0 = splat(40u32);
 	let t1 = add_r(x1, t0);
 	let t2 = b30_sal1ll_p(l, lid0, live, x0, core::ptr::null::<u8>(), t1, x2, x3);

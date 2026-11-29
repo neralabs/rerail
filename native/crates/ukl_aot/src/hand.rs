@@ -233,8 +233,8 @@ impl<'a> Slots<'a> {
                 vst1q_u32(nodes.as_mut_ptr().add(4), at[1]);
                 vst1q_u32(need.as_mut_ptr(), esc[0]);
                 vst1q_u32(need.as_mut_ptr().add(4), esc[1]);
-                for r in 0..4 {
-                    vst1q_u64(s8.as_mut_ptr().add(2 * r), s[r]);
+                for (r, &v) in s.iter().enumerate() {
+                    vst1q_u64(s8.as_mut_ptr().add(2 * r), v);
                 }
                 let mut any = 0;
                 for k in 0..8 {
@@ -516,10 +516,10 @@ pub unsafe fn slots_all(t: &[u8], v: &rerail_clif::view::TapeView, out: &mut [u6
             let on = [vcltq_u32(at[0], vdupq_n_u32(n)), vcltq_u32(at[1], vdupq_n_u32(n))];
             // A lane past the end reads node 0's.
             let at = [vandq_u32(at[0], on[0]), vandq_u32(at[1], on[1])];
-            let s = slots.read(&at, &on, Some(c).filter(|_| c + 8 <= n));
+            let s = slots.read(&at, &on, (c + 8 <= n).then_some(c));
             let mut s8 = [0u64; 8];
-            for r in 0..4 {
-                vst1q_u64(s8.as_mut_ptr().add(2 * r), s[r]);
+            for (r, &v) in s.iter().enumerate() {
+                vst1q_u64(s8.as_mut_ptr().add(2 * r), v);
             }
             let k = (n - c).min(8) as usize;
             out[c as usize..c as usize + k].copy_from_slice(&s8[..k]);

@@ -2153,7 +2153,6 @@ unsafe fn b35_ss_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], x0: u32, x1: u32) 
 	let mut x2: u32 = 0;
 	let mut live = k;
 	let mut res: u64 = 0;
-	if !any(&live) { return res; }
 	x2 = (x0).checked_div(4u32).unwrap_or(0);
 	let t0 = b36_ss_p(l, lid0, live, x0, x1);
 	res = ((((1u64).wrapping_shl((((x2) as u64)) as u32)).wrapping_sub(1u64)).wrapping_shl((((x1) as u64)) as u32)).wrapping_add(((((x0).checked_rem(4u32).unwrap_or(0)) as u64)).wrapping_mul(t0));
