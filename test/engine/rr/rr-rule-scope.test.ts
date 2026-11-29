@@ -1,15 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import type { RerailRuleEntry, RerailRunDocument } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { takes } from "../../../src/engine/rr/rr-rule-scope.js";
 
-/** A Python rule on everywhere, with the scope the engine's describe reports for it. */
-function rule(scope: Partial<RerailRuleEntry["scope"]>): RerailRuleEntry {
+/** A Python rule on everywhere, with the scope the engine's describe reports for it, and `parts`: its other documents. */
+function rule(scope: Partial<RerailRunDocument["scope"]>, parts: readonly RerailRunDocument[] = []): RerailRuleEntry {
   return {
     id: "rr-scoped",
-    path: "/packs/rr/rules/rr-scoped.rerail",
+    documents: [{ path: "/packs/rr/rules/rr-scoped.rerail", scope: { include: [], exclude: [], text: [], ...scope }, language: "python" }, ...parts],
     placement: [{ folder: "", mode: "steer" }],
-    scope: { include: [], exclude: [], text: [], ...scope },
-    language: "python",
     files: [],
     config: null,
     provenance: {
@@ -39,5 +37,16 @@ describe("which writes a .rerail rule takes, by its .scope", () => {
     expect(takes(templates, "shop/templates/.draft.html")).toBe(false);
     expect(takes(templates, "docs/index.html")).toBe(false);
     expect(takes(templates, "shop/notes.md")).toBe(false);
+  });
+
+  it("takes a file any of its documents takes, each by its own language and scope (decision 0721)", () => {
+    const php = { path: "/packs/rr/rules/rr-scoped.php.rerail", scope: { include: ["app/**/*.php"], exclude: [], text: [] }, language: "php" };
+    const shell = { path: "/packs/rr/rules/rr-scoped.shell.rerail", scope: { include: ["bin/**/*.sh"], exclude: [], text: ["bin/**/*.sh"] }, language: null };
+    const several = rule({ include: ["app/**/*.py"] }, [php, shell]);
+    expect(takes(several, "app/views.py")).toBe(true);
+    expect(takes(several, "app/views.php")).toBe(true);
+    expect(takes(several, "bin/regen.sh")).toBe(true);
+    expect(takes(several, "bin/views.py")).toBe(false);
+    expect(takes(several, "lib/views.php")).toBe(false);
   });
 });

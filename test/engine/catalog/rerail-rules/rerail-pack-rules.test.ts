@@ -227,15 +227,15 @@ describe("the checkout catalog's .rerail rules", { timeout: CHILD_TIMEOUT }, () 
     try {
       const catalog = catalogs.catalog(root);
       expect(catalog.snapshot().codeRules).toEqual([]);
-      expect(catalog.snapshot().rerailRules.map(({ id, path, scope, language, placement }) => ({ id, path, scope, language, placement }))).toEqual([
-        { id: "rr-sample-assert", path: join(installed, "rules", "rr-sample-assert.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python", placement: [{ folder: "", mode: "steer" }] },
-        { id: "rr-sample-deprecated-call", path: join(installed, "rules", "rr-sample-deprecated-call.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python", placement: [{ folder: "", mode: "steer" }] },
-        { id: "rr-sample-print-call", path: join(installed, "rules", "rr-sample-print-call.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python", placement: [{ folder: "", mode: "steer" }] },
+      expect(catalog.snapshot().rerailRules.map(({ id, documents, placement }) => ({ id, documents, placement }))).toEqual([
+        { id: "rr-sample-assert", documents: [{ path: join(installed, "rules", "rr-sample-assert.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }], placement: [{ folder: "", mode: "steer" }] },
+        { id: "rr-sample-deprecated-call", documents: [{ path: join(installed, "rules", "rr-sample-deprecated-call.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }], placement: [{ folder: "", mode: "steer" }] },
+        { id: "rr-sample-print-call", documents: [{ path: join(installed, "rules", "rr-sample-print-call.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }], placement: [{ folder: "", mode: "steer" }] },
       ]);
       expect(catalog.status.ruleCount).toBe(3);
       const printCall = catalog.snapshot().rerailRules.find(entry => entry.id === "rr-sample-print-call")!;
       const printCallFile = join(installed, "rules", "rr-sample-print-call.rerail");
-      expect(printCall.files[0]).toEqual({ path: printCall.path, sha256: createHash("sha256").update(readFileSync(printCallFile)).digest("hex") });
+      expect(printCall.files[0]).toEqual({ path: printCall.documents[0]!.path, sha256: createHash("sha256").update(readFileSync(printCallFile)).digest("hex") });
       expect(printCall.files.map(file => file.path)).toContain(realpathSync(join(installed, LIBRARY)));
 
       setRuleSetting(database, { owner: { kind: "repository", repositoryKey: key }, folder: "legacy", targetKind: "rule", targetId: "rr-sample-assert", on: null, mode: "log" });

@@ -4,7 +4,8 @@
 //!
 //! A run's options are its policies' option values (`facts::repository::options`, the `option` facts), beside the
 //! run's own settings (`RUN_SETTINGS`). The request gives each policy its values (decision 0720): the policies given
-//! the same values run together, in a run of their own.
+//! the same values run together, in a run of their own. The request's tool calls (`toolCalls`, decision 0721) are
+//! given to every group's run: a `.scope tool_calls` policy reads them, and its findings are at a call.
 
 use super::findings;
 use serde::Deserialize;
@@ -26,6 +27,9 @@ struct Request {
     /// Root-relative paths: the run reads these files alone (`run_policies`' `inputFiles`).
     #[serde(default)]
     input_files: Option<Vec<String>>,
+    /// The tool calls the run is given (`[{"id", "tool", "input"}]`, the `toolCalls` setting: `corpus::added`).
+    #[serde(default)]
+    tool_calls: Option<Value>,
     /// Option values by policy (its path, as in `policies`); a policy not named takes its declared defaults.
     #[serde(default)]
     options: BTreeMap<PathBuf, Map<String, Value>>,
@@ -90,10 +94,13 @@ fn refused(request: &Request, policy: &Path) -> Option<Value> {
     Some(json!({"policy": policy, "message": format!("{}: it is given a value for {name}, a run's own setting, which no option takes", policy.display())}))
 }
 
-/// The options of a run of one group: the group's option values, and the request's files to read.
+/// The options of a run of one group: the group's option values, and the request's files to read and tool calls.
 fn run_options(request: &Request, mut options: Map<String, Value>) -> Value {
     if let Some(files) = &request.input_files {
         options.insert("inputFiles".to_owned(), json!(files));
+    }
+    if let Some(calls) = &request.tool_calls {
+        options.insert("toolCalls".to_owned(), calls.clone());
     }
     if options.is_empty() { Value::Null } else { Value::Object(options) }
 }

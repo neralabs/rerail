@@ -5,12 +5,12 @@
  * run past a budget is reported `killed`, never thrown.
  */
 import { resolve } from "node:path";
-import type { RrDescription, RrFinding, RrRunRequest, RrRunResult } from "../native/native.js";
+import type { RrDescription, RrFinding, RrRunRequest, RrRunResult, RrToolCall } from "../native/native.js";
 import { PACKAGE_ROOT } from "../package-root.js";
 import { describeBudgets, RR_DESCRIBE_DEADLINE, type RrBudgets, rrBudgets } from "./rr-budgets.js";
 import { type RrChildOutcome, type RrKillReason, runChild, runChildSync } from "./rr-child-process.js";
 
-export type { RrDescription, RrFinding, RrRunRequest } from "../native/native.js";
+export type { RrDescription, RrFinding, RrRunRequest, RrToolCall } from "../native/native.js";
 export type { RrKillReason } from "./rr-child-process.js";
 export type { RrBudgets } from "./rr-budgets.js";
 
@@ -22,14 +22,27 @@ export interface RrRun {
   inputFiles?: string[];
   /** Option values by policy (as in `policies`); a policy not named runs with no option set. */
   options?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** The tool calls a `.scope tool_calls` policy reads; omitted: none. */
+  toolCalls?: readonly RrToolCall[];
   /** This run's deadline, in place of the default; `RERAIL_RR_DEADLINE_MS`, when set, still wins (`rrBudgets`). */
   deadlineMs?: number;
   signal?: AbortSignal;
 }
 
-/** The option values of the `rules` a repository sets any for, by rule file: a run's `options`. */
-export function rrRunOptions(rules: readonly { readonly path: string; readonly config: Readonly<Record<string, unknown>> | null }[]): Record<string, Readonly<Record<string, unknown>>> {
-  return Object.fromEntries(rules.flatMap(rule => (rule.config === null ? [] : [[rule.path, rule.config]])));
+/** A rule as a run takes it: its documents' files (a rule may be several, one a language: decision 0721) and its option values. */
+interface RunRule {
+  readonly documents: readonly { readonly path: string }[];
+  readonly config: Readonly<Record<string, unknown>> | null;
+}
+
+/** The policies of `rules`: every document of each, in order. */
+export function rrRunPolicies(rules: readonly RunRule[]): string[] {
+  return rules.flatMap(rule => rule.documents.map(document => document.path));
+}
+
+/** The option values of the `rules` a repository sets any for, by rule file, each document of a rule given its values: a run's `options`. */
+export function rrRunOptions(rules: readonly RunRule[]): Record<string, Readonly<Record<string, unknown>>> {
+  return Object.fromEntries(rules.flatMap(({ documents, config }) => (config === null ? [] : documents.map(document => [document.path, config] as const))));
 }
 
 export type RrRunOutcome =
@@ -105,6 +118,7 @@ function runRequest(run: RrRun): (out: string) => { kind: "run"; run: RrRunReque
   const request = {
     root: resolve(run.root), policies: run.policies.map(path => resolve(path)),
     ...(run.inputFiles === undefined ? {} : { inputFiles: run.inputFiles }),
+    ...(run.toolCalls === undefined ? {} : { toolCalls: [...run.toolCalls] }),
     ...(options.length === 0 ? {} : { options: Object.fromEntries(options) }),
   };
   return out => ({ kind: "run", run: { ...request, out } });

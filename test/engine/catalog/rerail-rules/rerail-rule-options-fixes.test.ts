@@ -49,8 +49,8 @@ function folder(files: Readonly<Record<string, string>>): string {
 /** The rule as the checkout catalog places it, everywhere in steer, with the repository's option values `config`. */
 function entry(config: RuleConfig | null): RerailRuleEntry {
   return {
-    id: RULE, path: RULE_FILE, placement: [{ folder: "", mode: "steer" }], scope: { include: ["**/*"], exclude: [], text: [] },
-    language: "typescript", files: [], config,
+    id: RULE, documents: [{ path: RULE_FILE, scope: { include: ["**/*"], exclude: [], text: [] }, language: "typescript" }],
+    placement: [{ folder: "", mode: "steer" }], files: [], config,
     provenance: { ruleId: RULE, revision: 3, payloadHash: "hash", source: { kind: "pack", id: "rr-curly", packId: "rr-curly" }, repositoryKey: "repository", checkoutPath: "/repo", placement: [] },
   };
 }

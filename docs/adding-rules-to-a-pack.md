@@ -120,8 +120,10 @@ The pull request says what the examples show and what they leave out.
 - A rule written in `.rerail` proves itself twice: its `pack.json` examples run through the `.rerail` runner, and its
   own `.test` blocks (at least one) must pass (`rerail rules test packs/<id>/rules/<rule>.rerail`). It needs no `own`
   entry: the gates count it as the pack's own. A rule that only fires across files gives its example the other files
-  it reads with `with`. A library file only the pack's rules include goes under `rules/lib/`. Block mode,
-  `.scope tool_calls`, fixes and options are not supported yet for it.
+  it reads with `with`. A library file only the pack's rules include goes under `rules/lib/`. A rule that reads
+  several languages is one `.rerail` file a language, all of one id, listed as its `document` and `parts`; one that
+  reads tool calls takes commands as examples ([Rules written in .rerail](pack-format.md#rules-written-in-rerail)).
+  Block mode is not supported yet for it.
 
 </details>
 

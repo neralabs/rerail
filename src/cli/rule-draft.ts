@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, type Dirent } from "node:fs";
 import { opendir, readFile, stat } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { resolveModelPath } from "../runtime/session-paths.js";
 import { z } from "zod";
 import { libraryUpsertBodySchema } from "../api/repository-contracts.js";
@@ -36,7 +36,7 @@ import { ConversationRuleRegistry } from "../engine/catalog/registry.js";
 import { repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import { folderContains, normalizeFolder, type CheckoutContext, type EffectiveRule, type LibraryRule, type RuleCatalog } from "../engine/catalog/repository-model.js";
 import type { JsonRuleDocument } from "../engine/catalog/rule-store.js";
-import type { RerailRule } from "../engine/catalog/rerail-rules/rerail-rule.js";
+import { rerailRuleDocuments, type RerailRule } from "../engine/catalog/rerail-rules/rerail-rule.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage } from "../engine/experimental-features.js";
 import { checkoutStatus, followsGitignore, lookupCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
@@ -984,12 +984,16 @@ function rerailRuleShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bun
   return { draft: runningDocument(running, bundled), notes: [rerailRuleNote(id, name, presences)] };
 }
 
-/** A pack's rule written in `.rerail`, shown as its file's text: `rules add` cannot store a copy of one yet. */
+/**
+ * A pack's rule written in `.rerail`, shown as its file's text, or each of its files' (its parts too), each after a
+ * comment naming it: `rules add` cannot store a copy of one yet.
+ */
 function rerailFileShown(rule: RerailRule, ruleCatalog: RuleCatalog): ShownRule {
   const packId = ruleCatalog.packOf.get(rule.id);
   const pack = packId === undefined ? undefined : ruleCatalog.packs.get(packId);
+  const source = rule.parts.length === 0 ? rule.source : rerailRuleDocuments(rule).map(document => `// ${basename(document.path)}\n${document.source}`).join("\n");
   return {
-    source: rule.source,
+    source,
     notes: [`${rule.id} is written in .rerail and ships in the rule pack ${pack?.name ?? packId}. Rules created by you are JSON, so rules add cannot store a copy of it yet; turn it on or off, or change its mode, in the dashboard.`],
   };
 }

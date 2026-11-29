@@ -390,6 +390,13 @@ export type RrDescription =
     }
   | { path: string; ok: false; error: string };
 
+/** A coding agent's tool call as a `.rerail` run is given it: its id, the tool's name and its arguments. */
+export interface RrToolCall {
+  id: string;
+  tool: string;
+  input: Record<string, unknown>;
+}
+
 /** A `runRr` request: the policies (absolute paths) over the corpus at `root`, written into the empty directory `out`. */
 export interface RrRunRequest {
   root: string;
@@ -399,6 +406,8 @@ export interface RrRunRequest {
   inputFiles?: string[];
   /** Option values by policy (its absolute path, as in `policies`): a policy not named runs with no option set. */
   options?: Record<string, Record<string, unknown>>;
+  /** The tool calls a `.scope tool_calls` policy reads (decision 0721); a finding of one is at its call, in no file. */
+  toolCalls?: RrToolCall[];
 }
 
 /** A finding of a `.rerail` run. `span` has `CodeRuleViolation.span`'s bases; null only for a finding in no file. */

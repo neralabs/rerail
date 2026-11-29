@@ -15,6 +15,7 @@ import {
   parseJsonWithoutDuplicateKeys,
   loadNativeBinding,
   type NativeCompiledCodeRuleDsl,
+  listedDocumentPaths,
   rulePackFileSchema,
   rulePackPackageName,
   rulePackPackageSchema,
@@ -133,9 +134,18 @@ const documentSchema = z.object({
 type Compiled =
   | { kind: "compiled"; compiled: NativeCompiledCodeRuleDsl; codes: ReadonlySet<string> }
   | { kind: "conversation"; rule: ConversationRule }
-  | { kind: "rerail"; described: RerailDescription }
+  /** A rule written in `.rerail`: the engine's reading of its document, and of each of its parts. */
+  | { kind: "rerail"; described: RerailDescription; parts: readonly RerailDescription[] }
   | { kind: "not-supported-yet"; reason: string }
   | { kind: "failed"; message: string };
+
+/** The engine's reading of each document of a `.rerail` rule: its document, then its parts. */
+const rerailDocumentsOf = (result: Extract<Compiled, { kind: "rerail" }>): [RerailDescription, ...RerailDescription[]] => [result.described, ...result.parts];
+
+/** A `.rerail` rule read as one description: its document's, with the violations of every document of it. */
+function wholeRerailRule(result: Extract<Compiled, { kind: "rerail" }>): RerailDescription {
+  return { ...result.described, violations: rerailDocumentsOf(result).flatMap(described => described.violations) };
+}
 
 /**
  * Check 3 on one rule's example pair: each path is in the rule's scope and the engine evaluates it, the caught example
@@ -914,16 +924,18 @@ function readPackJson({ directory, fail }: Validation): Pick<ReadPack, "pack" | 
   return { pack: undefined, packJson };
 }
 
-/** Each listed rule by its document, failing a rule listed twice or a document listed for two rules. */
+/** Each listed document (a rule's parts among them) by its rule, failing a rule listed twice or a document listed for two rules. */
 function listedDocuments({ fail }: Validation, pack: RulePackFile): ReadonlyMap<string, string> {
   const byDocument = new Map<string, string>();
   const seen = new Set<string>();
   for (const rule of pack.rules) {
     if (seen.has(rule.id)) fail("rules", `${rule.id}: listed twice`, rule.id);
     seen.add(rule.id);
-    const other = byDocument.get(rule.document);
-    if (other !== undefined) fail("rules", `${rule.id}: ${rule.document} is also ${other}'s document`, rule.id);
-    byDocument.set(rule.document, rule.id);
+    for (const document of listedDocumentPaths(rule)) {
+      const other = byDocument.get(document);
+      if (other !== undefined) fail("rules", `${rule.id}: ${document} is also ${other}'s document`, rule.id);
+      byDocument.set(document, rule.id);
+    }
   }
   return byDocument;
 }
@@ -947,8 +959,25 @@ function compileJsonListed({ fail }: Validation, rule: ListedRule, text: string)
 }
 
 /**
+ * Check 1 on a listed `.rerail` rule: each of its parts is named `rules/<id>.<part>.rerail` and exists, and its document
+ * and each part are ones the engine reads and checks (`described`, by path), of the rule (`rerailListed`).
+ */
+function rerailCompiled({ directory, fail }: Validation, rule: ListedRule, described: ReadonlyMap<string, RrDescription>): Compiled | undefined {
+  for (const part of rule.parts ?? []) {
+    if (!basename(part).startsWith(`${rule.id}.`)) fail("rules", `${rule.id}: its part is ${part}; name it rules/${rule.id}.<part>.rerail`, rule.id);
+  }
+  const missing = (rule.parts ?? []).filter(part => !existsSync(join(directory, part)));
+  for (const part of missing) fail("rules", `${rule.id}: ${part} does not exist`, rule.id);
+  if (missing.length > 0) return undefined;
+  const result = rerailListed(rule.id, listedDocumentPaths(rule).map(document => ({ document, row: described.get(join(directory, document)) })), rule.mode);
+  if (result.kind === "failed") fail("rules", `${rule.id}: ${result.message}`, rule.id);
+  return result;
+}
+
+/**
  * Check 1 on one listed rule: its document is named for its id, exists, carries the id and compiles (one written in
- * `.rerail`: the engine reads and checks it, `described`, by path); undefined when it is missing.
+ * `.rerail`: the engine reads and checks it and each of its parts, `described`, by path); undefined when one is
+ * missing.
  */
 function compileListed(validation: Validation, rule: ListedRule, described: ReadonlyMap<string, RrDescription>): Compiled | undefined {
   const { directory, fail } = validation;
@@ -959,16 +988,17 @@ function compileListed(validation: Validation, rule: ListedRule, described: Read
     fail("rules", `${rule.id}: ${rule.document} does not exist`, rule.id);
     return undefined;
   }
-  const result = extension === RERAIL_DOCUMENT_EXTENSION ? rerailListed(rule.id, described.get(path), rule.mode) : compileJsonListed(validation, rule, readFileSync(path, "utf8"));
+  if (extension === RERAIL_DOCUMENT_EXTENSION) return rerailCompiled(validation, rule, described);
+  const result = compileJsonListed(validation, rule, readFileSync(path, "utf8"));
   if (result.kind === "failed") fail("rules", `${rule.id}: ${rule.document} ${result.message}`, rule.id);
   return result;
 }
 
-/** The engine's reading of every listed `.rerail` document that exists, by its path. */
+/** The engine's reading of every listed `.rerail` document that exists, a rule's parts among them, by its path. */
 function describeRerailDocuments(directory: string, pack: RulePackFile): ReadonlyMap<string, RrDescription> {
   const paths = pack.rules
     .filter(rule => extname(rule.document) === RERAIL_DOCUMENT_EXTENSION)
-    .map(rule => join(directory, rule.document))
+    .flatMap(rule => listedDocumentPaths(rule).map(document => join(directory, document)))
     .filter(path => existsSync(path));
   return paths.length === 0 ? new Map() : describeListed(paths);
 }
@@ -1081,17 +1111,29 @@ function portOfDocument(loaded: LoadedPack | undefined, document: string): Rerai
 }
 
 /**
- * Checks 2 and 3 on the rules written in `.rerail`: it sets `suppress` lines only as a port of the tool whose comments
- * they are, and carries a `.test` block; its examples, run through the `.rerail` runner, catch and pass as they say;
- * and its `.test` blocks pass.
+ * Each document of `rule`, a `.rerail` rule (`result`), with the engine's reading of it, its path in the pack and the
+ * name its failures go by: the rule's id for its document, as for a rule of one file, and the id with the file for a part.
+ */
+function rerailDocumentsNamed(rule: ListedRule, result: Extract<Compiled, { kind: "rerail" }>): { described: RerailDescription; document: string; name: string }[] {
+  const documents = listedDocumentPaths(rule);
+  return rerailDocumentsOf(result).map((described, at) => ({ described, document: documents[at]!, name: at === 0 ? rule.id : `${rule.id} (${documents[at]!})` }));
+}
+
+/**
+ * Checks 2 and 3 on the rules written in `.rerail`: each document of one sets `suppress` lines only as a port of the
+ * tool whose comments they are, and carries a `.test` block; its examples, run through the `.rerail` runner with every
+ * document of the rule, catch and pass as they say; and every document's `.test` blocks pass.
  */
 async function checkRerailRules({ directory, fail }: Validation, { pack, compiled }: ReadPack, loaded: LoadedPack | undefined): Promise<void> {
   for (const rule of pack?.rules ?? []) {
     const result = compiled.get(rule.id);
     if (result?.kind !== "rerail") continue;
-    for (const failure of rerailProofFailures(rule.id, result.described, portOfDocument(loaded, rule.document))) fail("proof", failure, rule.id);
-    const examples = rule.examples === undefined ? [] : await rerailExamplePairFailures(rule.id, result.described, rule.examples);
-    for (const failure of [...examples, ...rerailTestFailures(rule.id, join(directory, rule.document))]) fail("examples", failure, rule.id);
+    const port = portOfDocument(loaded, rule.document);
+    const documents = rerailDocumentsNamed(rule, result);
+    for (const failure of documents.flatMap(({ name, described }) => rerailProofFailures(name, described, port))) fail("proof", failure, rule.id);
+    const examples = rule.examples === undefined ? [] : await rerailExamplePairFailures(rule.id, rerailDocumentsOf(result), rule.examples);
+    const tests = documents.flatMap(({ name, document }) => rerailTestFailures(name, join(directory, document)));
+    for (const failure of [...examples, ...tests]) fail("examples", failure, rule.id);
   }
 }
 
@@ -1235,7 +1277,7 @@ async function checkPorts(validation: Validation, read: ReadPack, loaded: Loaded
   for (const port of loaded.pack.rules) {
     const owner = ports.ruleOfPort.get(port.id);
     const shipped = owner === undefined ? undefined : read.compiled.get(owner);
-    checkPortSuppression(validation, port, exempt.has(port.id), owner, shipped?.kind === "rerail" ? shipped.described : undefined);
+    checkPortSuppression(validation, port, exempt.has(port.id), owner, shipped?.kind === "rerail" ? wholeRerailRule(shipped) : undefined);
   }
 }
 
@@ -1303,15 +1345,16 @@ export function statedCoreRangeFailure(range: string, stated: string | undefined
 
 /**
  * Why a pack's package.json states too old a core (`stated`, its `rerail.core`) for its rules written in `.rerail`
- * (`described`, by rule id), or undefined: a rule that offers a fix or names a linter's comments needs
- * `RERAIL_RULE_FEATURES_SINCE`, the release that first runs them. A rule that reads options needs none: an older core
- * runs it with no option set, as it did.
+ * (`rules`, each rule's documents by its id: its document, then its parts), or undefined: a rule that offers a fix,
+ * names a linter's comments, reads tool calls or is several documents needs `RERAIL_RULE_FEATURES_SINCE`, the release
+ * that first runs them. A rule that reads options needs none: an older core runs it with no option set, as it did.
  */
-export function rerailFeaturesCoreFailure(stated: string | undefined, described: ReadonlyMap<string, RerailDescription>): string | undefined {
-  const uses = (rule: RerailDescription): boolean => rule.violations.some(violation => violation.suppress.length > 0 || violation.fixes.length > 0);
-  const using = [...described].filter(([, rule]) => uses(rule)).map(([id]) => id);
+export function rerailFeaturesCoreFailure(stated: string | undefined, rules: ReadonlyMap<string, readonly RerailDescription[]>): string | undefined {
+  const uses = (document: RerailDescription): boolean =>
+    document.scope.toolCalls || document.violations.some(violation => violation.suppress.length > 0 || violation.fixes.length > 0);
+  const using = [...rules].filter(([, documents]) => documents.length > 1 || documents.some(uses)).map(([id]) => id);
   if (using.length === 0 || (stated !== undefined && semver.gte(stated, RERAIL_RULE_FEATURES_SINCE))) return undefined;
-  return `package.json: rerail.core is ${stated ?? "not set to a release version"}, and Rerail runs the fixes and linters' comments of ${using.join(", ")} from ${RERAIL_RULE_FEATURES_SINCE}; set rerail.core to ${RERAIL_RULE_FEATURES_SINCE} or later`;
+  return `package.json: rerail.core is ${stated ?? "not set to a release version"}, and Rerail runs the fixes, linters' comments, tool calls and parts of ${using.join(", ")} from ${RERAIL_RULE_FEATURES_SINCE}; set rerail.core to ${RERAIL_RULE_FEATURES_SINCE} or later`;
 }
 
 /** package.json's `rerail`, which core never reads: the core the pack's `.rerail` rules need, a release version. */
@@ -1324,9 +1367,9 @@ function rerailFieldFailure(manifest: PackPackage): string | undefined {
   return parsed === undefined || parsed.success ? undefined : `package.json: rerail: ${z.prettifyError(parsed.error)}`;
 }
 
-/** The engine's reading of each rule of the pack written in `.rerail`, by its id. */
-function rerailDescriptions(compiled: ReadonlyMap<string, Compiled>): ReadonlyMap<string, RerailDescription> {
-  return new Map([...compiled].flatMap(([id, result]) => (result.kind === "rerail" ? [[id, result.described] as const] : [])));
+/** The engine's reading of each document of each rule of the pack written in `.rerail` (its document, then its parts), by its id. */
+function rerailDescriptions(compiled: ReadonlyMap<string, Compiled>): ReadonlyMap<string, readonly RerailDescription[]> {
+  return new Map([...compiled].flatMap(([id, result]) => (result.kind === "rerail" ? [[id, rerailDocumentsOf(result)] as const] : [])));
 }
 
 /**
@@ -1426,6 +1469,14 @@ function checkManifest({ directory, options, fail }: Validation, packJson: unkno
 }
 
 /**
+ * Check 8 on a `.rerail` rule's `.description`, read from `file`. A rule that reads tool calls is a conversation rule,
+ * which carries no description, as a JSON one's schema has none: it needs none, and one it gives is checked.
+ */
+function rerailTextFailures(file: string, described: RerailDescription): string[] {
+  return described.scope.toolCalls && described.description === null ? [] : descriptionFailures(file, described.description);
+}
+
+/**
  * Check 8: text. Every rule document's description, shipped and candidate, meets the parts of the description
  * criteria a machine can check; violation messages are left to review. Probes are facts the ports are built on, read
  * by no one, so are left out.
@@ -1436,7 +1487,7 @@ function checkText({ directory, fail }: Validation, { pack, compiled }: Pick<Rea
   for (const file of documents) {
     const id = listedBy.get(file);
     const result = id === undefined ? undefined : compiled.get(id);
-    const failures = result?.kind === "rerail" ? descriptionFailures(file, result.described.description) : textFailures(file, readFileSync(join(directory, file), "utf8"));
+    const failures = result?.kind === "rerail" ? rerailTextFailures(file, result.described) : textFailures(file, readFileSync(join(directory, file), "utf8"));
     for (const failure of failures) fail("text", failure, id);
   }
 }

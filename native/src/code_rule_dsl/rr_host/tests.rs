@@ -463,3 +463,27 @@ fn a_policy_given_a_run_settings_name_as_an_option_does_not_run() {
     let policies: Vec<&Value> = result["findings"].as_array().unwrap().iter().map(|finding| &finding["policy"]).collect();
     assert_eq!(policies, [&json!("rr-host-shout")], "{result:#}");
 }
+
+/// Decision 0721: a request's tool calls reach every run of it, and a `.scope tool_calls` policy's finding is at its
+/// call: in no file, with no span, whatever files the root holds. A policy given option values runs apart and is given
+/// the calls too.
+#[test]
+fn a_requests_tool_calls_reach_a_tool_call_policy() {
+    let root = folder("rr-host-calls", &[("notes.txt", "git push\n")]);
+    let push = ".policy \"rr-host-push\" revision 1\n.scope tool_calls\n.violation Push(at: symbol) code \"no-push\" \"a push\"\nPush(c) :- tool_input(c, \"command\", s), match(\"(?s:.*)(?:git push)(?s:.*)\", s).\n";
+    let rules = folder("rr-host-calls-rules", &[("push.rerail", push), ("again.rerail", &push.replace("rr-host-push", "rr-host-push-again"))]);
+    let out = root.with_extension("out");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let calls = json!([{"id": "e1", "tool": "Bash", "input": {"command": "git push"}}, {"id": "e2", "tool": "Bash", "input": {"command": "ls"}}]);
+    let options = json!({rules.join("again.rerail").display().to_string(): {"strict": "true"}});
+    let request = json!({"root": root, "policies": [rules.join("push.rerail"), rules.join("again.rerail")], "out": out, "toolCalls": calls, "options": options});
+    let result: Value = serde_json::from_str(&run::run(&request.to_string()).unwrap()).unwrap();
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules), std::fs::remove_dir_all(&out));
+    assert_eq!(result["failures"], json!([]), "{result:#}");
+    let found: Vec<(Value, Value, Value, Value)> = result["findings"].as_array().unwrap().iter().map(|f| (f["policy"].clone(), f["code"].clone(), f["path"].clone(), f["span"].clone())).collect();
+    assert_eq!(found, [
+        (json!("rr-host-push"), json!("no-push"), json!(""), Value::Null),
+        (json!("rr-host-push-again"), json!("no-push"), json!(""), Value::Null),
+    ], "{result:#}");
+}

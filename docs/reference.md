@@ -838,6 +838,7 @@ run at different times from JSON rules.
 | --- | --- | --- |
 | A session writes a file in the scope of a `.rerail` rule | Once the checkout has had no write for 10 seconds, or the agent's turn ends, the rules that take the written files run over the whole checkout. | An audit of its own (`ongoing`), separate from the edit's JSON audit. |
 | `rerail scan`, an audit request, the first repository audit | Every active `.rerail` rule, beside the JSON rules. | The same audit as the JSON rules; it finishes when both have. |
+| A session's tool call, where conversation rules run | The session's `.rerail` rules that read tool calls (`.scope tool_calls`), over that call alone, before the call's answer. | A delivery at the call, as a JSON tool-call rule's match is; no audit. |
 
 - **Steering.** An edit's check never waits for its `.rerail` run. The run's findings are selected as the session's
   scope says (`ai-output`: lines written since the file's last run; `touched-files`: the whole written files) and
@@ -866,6 +867,13 @@ run at different times from JSON rules.
 - **Options and fixes.** A rule runs with the values the repository's settings give the options it reads; rules given
   the same values share one run, and each other set of values takes a run of its own in the same process. A finding of a rule that offers a fix carries it, and its steer shows it as a suggested fix, as a JSON
   rule's does.
+- **Rules of several documents.** A rule written as several `.rerail` files of one id, one a language (its `parts`),
+  runs each of them in the same run; a write starts a run when any of them takes the file, and every finding is the
+  rule's, under its id, mode and settings.
+- **Tool calls.** A rule that reads tool calls runs at each call of a session where conversation rules run, in a
+  process of its own that reads no file of the checkout, within 30 seconds (`RERAIL_RR_DEADLINE_MS` replaces it). It
+  waits for no other `.rerail` run. Each finding steers at the call, every time; a run that fails steers nothing and
+  says why in the daemon's log.
 
 #### Command reference
 

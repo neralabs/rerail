@@ -1,9 +1,11 @@
 /**
- * A pack rule written in `.rerail` (docs/pack-format.md, "Rules written in .rerail"): the file is the rule. The engine
- * reads it with every file it includes and states what it says (`describeRerailRules`): its id and revision, mode,
+ * A pack rule written in `.rerail` (docs/pack-format.md, "Rules written in .rerail"): the file is the rule, or the
+ * files are, one a language, when a rule is several documents of one `.policy` id (`parts`, decision 0721). The engine
+ * reads each with every file it includes and states what it says (`describeRerailRules`): its id and revision, mode,
  * description, language, scope, violation codes, the options its rules read and each violation's `suppress` and `fix`
  * lines, none of which `pack.json` restates. Such a rule runs through the `.rerail` runner (`src/engine/rr/`), never
- * through the JSON engine; a repository's values for its options reach the run as `option` facts (decision 0720).
+ * through the JSON engine; a repository's values for its options reach the run as `option` facts (decision 0720). One
+ * that reads the coding agent's tool calls (`.scope tool_calls`) is a conversation rule, run at each call.
  */
 import { describeRerailPoliciesSync, type RrDescription } from "../../rr/rr-runner.js";
 import type { RuleMode } from "../rule-mode.js";
@@ -46,36 +48,56 @@ export const RERAIL_SUPPRESS_KEYS: Readonly<Record<string, "eslint" | "noqa" | "
   phpstan: "phpstan", psalm: "psalm", phpcs: "phpcs", clippy: "clippy", sqlfluff: "sqlfluff",
 };
 
-export interface RerailRule {
-  /** The file's `.policy` id, which is also its file name in the pack. */
-  readonly id: string;
-  readonly revision: number;
-  /** The mode the file's `.mode` names; an effective rule carries the mode its settings give it instead. */
-  readonly mode: RuleMode;
-  readonly description: string | null;
+/** One `.rerail` file of a rule, as the engine read it. */
+export interface RerailRuleDocument {
   readonly language: string | null;
   readonly scope: RerailScope;
-  /** The violation codes the file's own `.violation`s report. */
-  readonly codes: readonly string[];
-  /**
-   * The options the rule takes: the names its rules, and those of the files it includes, read `option` and
-   * `option_item` by. Nothing declares them; the rule says what an option left unset means.
-   */
-  readonly options: readonly string[];
-  /** Whether it reads an option by a name the engine cannot list (a variable no fact of its own gives): it takes any name. */
-  readonly anyOption: boolean;
-  /** The names of a run's own settings (`inputFiles`, `dialect`, …), which no option takes, as the engine names them. */
-  readonly runSettings: readonly string[];
-  /** The file's `.violation`s and those of the files it includes. */
-  readonly violations: readonly RerailViolation[];
   /** The file's text. */
   readonly source: string;
   /** The absolute path of the installed file. */
   readonly path: string;
   /** The SHA-256 (hex) of the file's bytes as the engine read them. */
   readonly sha256: string;
-  /** Every file the rule includes, directly or not, as the engine resolved it: a pack's own, or core's library. */
+  /** Every file it includes, directly or not, as the engine resolved it: a pack's own, or core's library. */
   readonly includes: readonly RerailRuleFile[];
+}
+
+/** A `.rerail` rule: its first document's file (`rules/<id>.rerail`), and its other documents (`parts`), one rule. */
+export interface RerailRule extends RerailRuleDocument {
+  /** The `.policy` id every document of it carries, which is also its file name in the pack. */
+  readonly id: string;
+  readonly revision: number;
+  /** The mode its documents' `.mode` names; an effective rule carries the mode its settings give it instead. */
+  readonly mode: RuleMode;
+  readonly description: string | null;
+  /** Whether it reads the coding agent's tool calls (`.scope tool_calls`): a conversation rule, run at each call. */
+  readonly toolCalls: boolean;
+  /** The violation codes its documents' own `.violation`s report, sorted. */
+  readonly codes: readonly string[];
+  /**
+   * The options the rule takes: the names its documents' rules, and those of the files they include, read `option`
+   * and `option_item` by, sorted. Nothing declares them; the rule says what an option left unset means.
+   */
+  readonly options: readonly string[];
+  /** Whether it reads an option by a name the engine cannot list (a variable no fact of its own gives): it takes any name. */
+  readonly anyOption: boolean;
+  /** The names of a run's own settings (`inputFiles`, `dialect`, …), which no option takes, as the engine names them. */
+  readonly runSettings: readonly string[];
+  /** Its documents' `.violation`s and those of the files they include. */
+  readonly violations: readonly RerailViolation[];
+  /** Its other documents, as `pack.json` lists them (`parts`): each its own language, all run as this rule. */
+  readonly parts: readonly RerailRuleDocument[];
+}
+
+/** Every document of `rule`: its first file, then its parts. */
+export function rerailRuleDocuments(rule: RerailRule): readonly RerailRuleDocument[] {
+  return [rule, ...rule.parts];
+}
+
+/** Every file `rule` was read from, each once: each document, then the files it includes. */
+export function rerailRuleFiles(rule: RerailRule): readonly RerailRuleFile[] {
+  const files = rerailRuleDocuments(rule).flatMap(document => [{ path: document.path, sha256: document.sha256 }, ...document.includes]);
+  return [...new Map(files.map(file => [file.path, file])).values()];
 }
 
 /** The engine's reading of a `.rerail` file it accepts. */
@@ -93,28 +115,53 @@ export const describeRerailRules: RerailDescriber = paths => (paths.length === 0
  */
 export function unsupportedRerailRule(described: RerailDescription, entryMode: RuleMode | undefined): string | undefined {
   if (described.mode === "block" || entryMode === "block") return "block mode is not supported yet for a .rerail rule; use steer or log";
-  if (described.scope.toolCalls) return "a .rerail rule that reads tool calls (.scope tool_calls) is not supported yet in a pack";
   return undefined;
 }
 
-/** The rule `described` states, read from `source`, the text of the file at `described.path`. */
-export function rerailRuleOf(described: RerailDescription, source: string): RerailRule {
+/**
+ * Why `part`, a document of the rule whose first document is `first`, cannot be part of it, or undefined: a rule's
+ * documents are one rule, so each carries its id, revision and mode, and all read files or all read tool calls.
+ */
+export function rerailPartMismatch(first: RerailDescription, part: RerailDescription): string | undefined {
+  if (part.id !== first.id) return `has id ${part.id}; every document of a rule carries the rule's id, ${first.id}`;
+  if (part.revision !== first.revision) return `is revision ${part.revision} and the rule's first document ${first.revision}; a rule's documents carry one revision`;
+  if (part.mode !== first.mode) return `is on .mode ${part.mode} and the rule's first document on ${first.mode}; a rule's documents carry one mode`;
+  if (part.scope.toolCalls !== first.scope.toolCalls) return "reads tool calls where the rule's first document does not, or the other way; a rule's documents all read files or all read tool calls";
+  return undefined;
+}
+
+/** One document of a rule as the engine read it, with its text. */
+export interface ReadRerailDocument {
+  readonly described: RerailDescription;
+  readonly source: string;
+}
+
+/** `described` as one of a rule's documents, from `source`, its text. */
+function documentOf({ described, source }: ReadRerailDocument): RerailRuleDocument {
+  const { include, exclude, text } = described.scope;
+  // The engine lists the rule file first, then every file it included.
+  return { language: described.language, scope: { include, exclude, text }, source, path: described.path, sha256: described.files[0]!.sha256, includes: described.files.slice(1) };
+}
+
+/**
+ * The rule `documents` state, read by the engine: the first is its file `rules/<id>.rerail`, whose id, revision, mode
+ * and description are the rule's; its codes, options and violations are every document's.
+ */
+export function rerailRuleOf(documents: readonly [ReadRerailDocument, ...ReadRerailDocument[]]): RerailRule {
+  const [first, ...parts] = documents;
+  const all = documents.map(document => document.described);
   return {
-    id: described.id,
-    revision: described.revision,
-    mode: described.mode,
-    description: described.description,
-    language: described.language,
-    scope: { include: described.scope.include, exclude: described.scope.exclude, text: described.scope.text },
-    codes: described.codes,
-    options: described.options,
-    anyOption: described.anyOption,
-    runSettings: described.runSettings,
-    violations: described.violations,
-    source,
-    path: described.path,
-    // The engine lists the rule file first, then every file it included.
-    sha256: described.files[0]!.sha256,
-    includes: described.files.slice(1),
+    ...documentOf(first),
+    id: first.described.id,
+    revision: first.described.revision,
+    mode: first.described.mode,
+    description: first.described.description,
+    toolCalls: first.described.scope.toolCalls,
+    codes: [...new Set(all.flatMap(described => described.codes))].sort(),
+    options: [...new Set(all.flatMap(described => described.options))].sort(),
+    anyOption: all.some(described => described.anyOption),
+    runSettings: first.described.runSettings,
+    violations: all.flatMap(described => described.violations),
+    parts: parts.map(documentOf),
   };
 }

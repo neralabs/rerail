@@ -61,6 +61,7 @@ export {
 export { getLibraryRule, listLibraryRules, upsertLibraryRule, writeLibraryRule } from "./catalog/rule-library.js";
 export { BLOCK_STEERS_NOTE, RULE_MODES, type RuleMode } from "./catalog/rule-mode.js";
 export {
+  listedDocumentPaths,
   loadRulePacks,
   RULE_PACK_RULE_ID,
   type RulePack,
@@ -78,11 +79,13 @@ export {
   describeRerailRules,
   RERAIL_DOCUMENT_EXTENSION,
   RERAIL_SUPPRESS_KEYS,
+  rerailPartMismatch,
   unsupportedRerailRule,
   type RerailDescription,
   type RerailRule,
 } from "./catalog/rerail-rules/rerail-rule.js";
-export { runRerailPolicies, type RrDescription, type RrFinding, type RrRunOutcome } from "./rr/rr-runner.js";
+export { runRerailPolicies, type RrDescription, type RrFinding, type RrRunOutcome, type RrToolCall } from "./rr/rr-runner.js";
+export { rerailToolCallFindings, type RerailToolCallRule } from "./rr/rr-tool-calls.js";
 export { CodeRuleBridge } from "./code-rule/code-rule-bridge.js";
 export { RepositoryWorktreeWalks } from "./code-rule/worktree-walks.js";
 export {

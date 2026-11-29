@@ -67,9 +67,9 @@ function ruleFailure(rule: RerailRuleEntry | undefined, code: AuditFailure["code
   return { ...(rule === undefined ? {} : { ruleId: rule.id }), clauseId: RUN_CLAUSE, code, message, stage };
 }
 
-/** The failures a completed run reported: each policy it could not run (named by its file), with the engine's reason. */
+/** The failures a completed run reported: each policy it could not run (named by its file, one of a rule's documents), with the engine's reason. */
 export function rrRunFailures(failures: readonly { policy: string | null; message: string }[], rules: readonly RerailRuleEntry[]): AuditFailure[] {
-  const byPath = new Map(rules.map(rule => [rule.path, rule]));
+  const byPath = new Map(rules.flatMap(rule => rule.documents.map(document => [document.path, rule] as const)));
   return failures.map(failure =>
     ruleFailure(failure.policy === null ? undefined : byPath.get(failure.policy), "adapter-error", `The .rerail engine could not run this rule: ${failure.message}`, "evaluate"));
 }

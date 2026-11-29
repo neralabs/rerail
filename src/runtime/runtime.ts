@@ -61,6 +61,9 @@ import { RepositoryStartWatch } from "./repository-start.js";
 import { cosineSimilarity, NativeSemanticEmbedder, SemanticWorkspace } from "../engine/native/semantic-primitives.js";
 import { ConversationRuleRegistry, type RuleMatch } from "../engine/catalog/registry.js";
 import { LiveConversationRules } from "../engine/catalog/conversation-rule-sync.js";
+import type { RuleMode } from "../engine/catalog/rule-mode.js";
+import { rerailToolCallFindings } from "../engine/rr/rr-tool-calls.js";
+import type { RrToolCall } from "../engine/rr/rr-runner.js";
 import { parseSampleSource, SAMPLE_BOUNDARIES } from "../engine/catalog/rule-schema.js";
 import { restorableRule, type DroppedEvents, type LostEvent, type RuleMutation } from "./session-state.js";
 import { SessionLanes } from "./session-lanes.js";
@@ -264,6 +267,18 @@ function effectiveSteerStrategy(settings: Pick<CheckoutAuditSettings, "steerStra
 /** The tool a sample came from (`tool:<name>`); undefined for the conversation's own text. */
 function sampleTool(source: AdapterSample["source"]): string | undefined {
   return source.startsWith("tool:") ? source.slice("tool:".length) : undefined;
+}
+
+/**
+ * `sample` as the tool call a `.rerail` run is given (decision 0721): a call's sample, with its arguments (`input`),
+ * by its event's id; undefined for any other sample, a call's result among them.
+ */
+function sampleToolCall(sample: AdapterSample): RrToolCall | undefined {
+  const tool = sampleTool(sample.source);
+  if (sample.boundary !== "tool-call" || sample.input === undefined || tool === undefined) return undefined;
+  const input: unknown = JSON.parse(sample.input);
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined;
+  return { id: sample.eventId, tool, input: input as Record<string, unknown> };
 }
 
 function sampleOwner(source: AdapterSample["source"]): "user" | "assistant" | "tool" {
@@ -2438,7 +2453,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     return {
       repositoryId,
       ownerCheckoutPaths: this.#catalogs.ownerCheckoutPaths(root),
-      activeRuleCount: (state.registry?.count ?? 0) + catalog.status.ruleCount,
+      activeRuleCount: (state.registry?.count ?? 0) + (state.ruleSync?.toolCallRules.length ?? 0) + catalog.status.ruleCount,
       ruleSignature: (synchronized ? configurationSignatureOf(loaded) : undefined) ?? "",
     };
   }
@@ -3301,31 +3316,47 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // Internal testing: no conversation rule is checked while they are off, a session's own included.
     if (registry === undefined || !conversationRulesEnabled()) return;
     const matches = registry.match(sample, { turn: state.turn });
-
-    if (matches.length === 0) return;
-    await this.#deliverMatches(state, sample, registry, matches);
+    if (matches.length > 0) await this.#deliverMatches(state, sample, registry, matches);
+    await this.#deliverToolCallFindings(state, sample);
   }
 
   /** A delivery for each of `matches` on `sample`, recorded and kept for the sample's event. */
   async #deliverMatches(state: RuntimeSessionState, sample: AdapterSample, registry: ConversationRuleRegistry, matches: readonly RuleMatch[]): Promise<void> {
-    const deliveries = state.eventDeliveries.get(sample.eventId) ?? [];
     for (const match of matches) {
       registry.markDelivered([match.ruleId], state.turn);
       await this.#append(state, { type: "rule-match", ruleId: match.ruleId, turn: state.turn });
       this.#nativeSession?.onMatch(match, sample, state.turn);
-      const findings = [{ ruleId: match.ruleId, mode: match.mode, message: match.action.content }];
-      const delivery: AdapterDelivery = {
-        sessionId: sample.sessionId,
-        requested: match.mode,
-        mechanism: ADAPTER_CAPABILITIES[state.descriptor.host].delivery[match.mode],
-        content: steerBlock({ kind: "tool", tool: sampleTool(sample.source) }, findings, steerShell(state.descriptor.host)),
-        ruleIds: [match.ruleId],
-        rules: steerRules(findings, steerOrigin, ruleId => steerTitle(ruleId, undefined, match.title)),
-      };
-      await this.#append(state, { type: "delivery", delivery });
-      deliveries.push(delivery);
+      await this.#deliverFinding(state, sample, { ruleId: match.ruleId, mode: match.mode, message: match.action.content }, match.title);
     }
-    state.eventDeliveries.set(sample.eventId, deliveries);
+  }
+
+  /**
+   * The session's rules written in `.rerail` that read tool calls, run at `sample` when it is a call (decision 0721): a
+   * delivery for each finding, as for a JSON tool-call rule's match. Such a rule keeps no repeat state: it steers at
+   * every call it finds. A run that fails steers nothing, and says why on stderr, as a `.rerail` steer not delivered does.
+   */
+  async #deliverToolCallFindings(state: RuntimeSessionState, sample: AdapterSample): Promise<void> {
+    const rules = state.ruleSync?.toolCallRules ?? [];
+    const call = sampleToolCall(sample);
+    if (rules.length === 0 || call === undefined) return;
+    const outcome = await rerailToolCallFindings(rules, call);
+    for (const failure of outcome.failures) process.stderr.write(`rerail: ${failure}\n`);
+    for (const finding of outcome.findings) await this.#deliverFinding(state, sample, finding);
+  }
+
+  /** The delivery of `finding`, a conversation rule's on `sample` (`title`: the rule's own, where it has one), recorded and kept for the sample's event. */
+  async #deliverFinding(state: RuntimeSessionState, sample: AdapterSample, finding: { ruleId: string; mode: RuleMode; message: string }, title?: string): Promise<void> {
+    const findings = [{ ruleId: finding.ruleId, mode: finding.mode, message: finding.message }];
+    const delivery: AdapterDelivery = {
+      sessionId: sample.sessionId,
+      requested: finding.mode,
+      mechanism: ADAPTER_CAPABILITIES[state.descriptor.host].delivery[finding.mode],
+      content: steerBlock({ kind: "tool", tool: sampleTool(sample.source) }, findings, steerShell(state.descriptor.host)),
+      ruleIds: [finding.ruleId],
+      rules: steerRules(findings, steerOrigin, ruleId => steerTitle(ruleId, undefined, title)),
+    };
+    await this.#append(state, { type: "delivery", delivery });
+    state.eventDeliveries.set(sample.eventId, [...state.eventDeliveries.get(sample.eventId) ?? [], delivery]);
   }
 
   /**

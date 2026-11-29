@@ -1,7 +1,7 @@
 /**
  * The validation contract's checks on a pack's rules written in `.rerail` (docs/pack-format.md, "Rules written in
- * .rerail"): the engine's reading of each rule file (check 1), its proof (check 2), and its examples and `.test` blocks
- * run (check 3). pack-validation.ts calls these beside its checks on JSON rules.
+ * .rerail"): the engine's reading of each rule file and of each of its parts (check 1), its proof (check 2), and its
+ * examples and `.test` blocks run (check 3). pack-validation.ts calls these beside its checks on JSON rules.
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +10,8 @@ import {
   describeRerailRules,
   loadNativeBinding,
   RERAIL_SUPPRESS_KEYS,
+  rerailPartMismatch,
+  rerailToolCallFindings,
   runRerailPolicies,
   unsupportedRerailRule,
   type RerailDescription,
@@ -24,8 +26,13 @@ export interface RerailExample {
   readonly with?: readonly { readonly path: string; readonly text: string }[] | undefined;
 }
 
-/** What check 1 makes of a listed `.rerail` document: the engine's reading of it, or why the pack cannot ship it. */
-export type RerailListed = { readonly kind: "rerail"; readonly described: RerailDescription } | { readonly kind: "failed"; readonly message: string };
+/**
+ * What check 1 makes of a listed `.rerail` rule: the engine's reading of its document and of each of its parts, or why
+ * the pack cannot ship it.
+ */
+export type RerailListed =
+  | { readonly kind: "rerail"; readonly described: RerailDescription; readonly parts: readonly RerailDescription[] }
+  | { readonly kind: "failed"; readonly message: string };
 
 /** The engine's reading of each listed `.rerail` document, by its path (absolute), in one engine call for the pack. */
 export function describeListed(paths: readonly string[]): ReadonlyMap<string, RrDescription> {
@@ -34,15 +41,34 @@ export function describeListed(paths: readonly string[]): ReadonlyMap<string, Rr
 }
 
 /**
- * Check 1 on a listed `.rerail` document, from the engine's reading `row`: the engine reads and checks it, its
- * `.policy` id is the listed `id`, and it does nothing a pack's `.rerail` rule cannot do yet. `entryMode` is the mode
- * pack.json starts it in, where it names one.
+ * The engine's reading `row` of a document of rule `id`, or why it cannot be one: the engine reads and checks it, it is
+ * of the rule (its `.policy` id is `id`, and a part agrees with `first`, the rule's first document:
+ * `rerailPartMismatch`), and it does nothing a pack's `.rerail` rule cannot do yet.
  */
-export function rerailListed(id: string, row: RrDescription | undefined, entryMode: RuleMode | undefined): RerailListed {
-  if (row === undefined || !row.ok) return { kind: "failed", message: `is refused by the engine: ${row?.error ?? "it was not read"}` };
-  if (row.id !== id) return { kind: "failed", message: `has id ${row.id}` };
+function listedReading(id: string, row: RrDescription | undefined, entryMode: RuleMode | undefined, first: RerailDescription | undefined): RerailDescription | string {
+  if (row === undefined || !row.ok) return `is refused by the engine: ${row?.error ?? "it was not read"}`;
+  const mismatch = first === undefined ? (row.id === id ? undefined : `has id ${row.id}`) : rerailPartMismatch(first, row);
+  if (mismatch !== undefined) return mismatch;
   const unsupported = unsupportedRerailRule(row, entryMode);
-  return unsupported === undefined ? { kind: "rerail", described: row } : { kind: "failed", message: `cannot ship in a pack yet: ${unsupported}` };
+  return unsupported === undefined ? row : `cannot ship in a pack yet: ${unsupported}`;
+}
+
+/**
+ * Check 1 on a listed `.rerail` rule, from the engine's reading `row` of each of its `documents` (pack-relative), its
+ * document first, then its parts: each is one the pack can ship, of the listed `id` ({@link listedReading}). A
+ * failure's message starts with the document it is of. `entryMode` is the mode pack.json starts it in, where it names
+ * one.
+ */
+export function rerailListed(id: string, documents: readonly { readonly document: string; readonly row: RrDescription | undefined }[], entryMode: RuleMode | undefined): RerailListed {
+  const read: RerailDescription[] = [];
+  for (const { document, row } of documents) {
+    const reading = listedReading(id, row, entryMode, read[0]);
+    if (typeof reading === "string") return { kind: "failed", message: `${document} ${reading}` };
+    read.push(reading);
+  }
+  const [described, ...parts] = read;
+  if (described === undefined) return { kind: "failed", message: "lists no document" };
+  return { kind: "rerail", described, parts };
 }
 
 /**
@@ -107,10 +133,13 @@ export function rerailProofFailures(id: string, described: RerailDescription, po
   ];
 }
 
-/** Whether `path` is in the scope the engine read from the rule: some include glob (any path when none) and no exclude glob. */
-function inScope(described: RerailDescription, path: string): boolean {
-  const { include, exclude } = described.scope;
-  return (include.length === 0 || include.some(glob => matchesGlob(path, glob))) && !exclude.some(glob => matchesGlob(path, glob));
+/**
+ * Whether `path` is in the scope the engine read from one of the rule's `documents`: some include glob (any path when
+ * none) and no exclude glob.
+ */
+function inScope(documents: readonly RerailDescription[], path: string): boolean {
+  return documents.some(({ scope: { include, exclude } }) =>
+    (include.length === 0 || include.some(glob => matchesGlob(path, glob))) && !exclude.some(glob => matchesGlob(path, glob)));
 }
 
 /**
@@ -134,43 +163,70 @@ function writeCorpus(path: string, example: RerailExample): string {
   }
 }
 
-/** The codes of the rule's findings on `path` in the example's repository, or why the run gave none to judge. */
-async function findingsOn(described: RerailDescription, path: string, example: RerailExample): Promise<{ codes: string[] } | { failure: string }> {
+/**
+ * The codes of the rule's findings on `path` in the example's repository, every document of the rule (`documents`) run
+ * over it, or why the run gave none to judge.
+ */
+async function findingsOn(documents: readonly [RerailDescription, ...RerailDescription[]], path: string, example: RerailExample): Promise<{ codes: string[] } | { failure: string }> {
   const root = writeCorpus(path, example);
   try {
-    const outcome = await runRerailPolicies({ root, policies: [described.path] });
+    const outcome = await runRerailPolicies({ root, policies: documents.map(document => document.path) });
     if (outcome.status === "failed") return { failure: `the run failed: ${outcome.message}` };
     if (outcome.status === "killed") return { failure: `the run was stopped (${outcome.reason}) after ${outcome.wallMs} ms` };
     if (outcome.failures.length > 0) return { failure: `the run failed: ${outcome.failures.map(failure => failure.message).join("; ")}` };
-    return { codes: outcome.findings.filter(finding => finding.policy === described.id && finding.path === path).map(finding => finding.code) };
+    return { codes: outcome.findings.filter(finding => finding.policy === documents[0].id && finding.path === path).map(finding => finding.code) };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-/** Check 3's judgement of one example from the codes of the rule's findings on its file: caught has one of the rule's codes, passes none. */
-function judged(id: string, described: RerailDescription, side: "caught" | "passes", path: string, codes: readonly string[]): string[] {
-  if (side === "passes") return codes.length > 0 ? [`${id}: the passes example (${path}) produces ${codes.join(", ")}`] : [];
-  return codes.some(code => described.codes.includes(code)) ? [] : [`${id}: the caught example (${path}) produces no ${described.codes.join("/")} finding`];
+/**
+ * Check 3's judgement of one example (`seen`: its path, or a tool call's command) from the codes of the rule's findings
+ * there: caught has one of the rule's codes (`codes`), passes none.
+ */
+function judged(id: string, codes: readonly string[], side: "caught" | "passes", seen: string, found: readonly string[]): string[] {
+  if (side === "passes") return found.length > 0 ? [`${id}: the passes example (${seen}) produces ${found.join(", ")}`] : [];
+  return found.some(code => codes.includes(code)) ? [] : [`${id}: the caught example (${seen}) produces no ${codes.join("/")} finding`];
 }
 
-/** Check 3 on one example of a `.rerail` rule: in scope, run, and judged on its own file only. */
-async function rerailExampleFailures(id: string, described: RerailDescription, side: "caught" | "passes", example: RerailExample): Promise<string[]> {
+/** A `.rerail` rule (`documents`: its document, then its parts) whose examples check 3 runs, and the codes it reports. */
+interface ExampleRule {
+  readonly id: string;
+  readonly documents: readonly [RerailDescription, ...RerailDescription[]];
+  readonly codes: readonly string[];
+}
+
+/** Check 3 on one example of a `.rerail` rule that reads files: in scope, run, and judged on its own file only. */
+async function fileExampleFailures({ id, documents, codes }: ExampleRule, side: "caught" | "passes", example: RerailExample): Promise<string[]> {
   const path = example.path;
   if (path === undefined) return [`${id}: the ${side} example has no path`];
-  if (!inScope(described, path)) return [`${id}: the ${side} example's path ${path} is outside the rule's scope`];
-  const found = await findingsOn(described, path, example);
-  return "failure" in found ? [`${id}: the ${side} example (${path}): ${found.failure}`] : judged(id, described, side, path, found.codes);
+  if (!inScope(documents, path)) return [`${id}: the ${side} example's path ${path} is outside the rule's scope`];
+  const found = await findingsOn(documents, path, example);
+  return "failure" in found ? [`${id}: the ${side} example (${path}): ${found.failure}`] : judged(id, codes, side, path, found.codes);
 }
 
 /**
- * Check 3 on a `.rerail` rule's example pair, each run through the `.rerail` runner on a repository of its own file
- * (and the files `with` names): the caught example gives a finding of this rule on its file, with one of its codes,
- * and the passes example none.
+ * Check 3 on one example of a `.rerail` rule that reads tool calls: its text is the command a coding agent runs, read
+ * as a Bash call (as a JSON `tool:*` rule's example is), run as a session's call is (`rerailToolCallFindings`).
  */
-export async function rerailExamplePairFailures(id: string, described: RerailDescription, examples: Record<"caught" | "passes", RerailExample>): Promise<string[]> {
-  const caught = await rerailExampleFailures(id, described, "caught", examples.caught);
-  return [...caught, ...await rerailExampleFailures(id, described, "passes", examples.passes)];
+async function toolCallExampleFailures({ id, documents, codes }: ExampleRule, side: "caught" | "passes", example: RerailExample): Promise<string[]> {
+  if (example.path !== undefined || example.with !== undefined) return [`${id}: the ${side} example has a path or other files; a tool-call rule's example is a command alone`];
+  const rule = { id: documents[0].id, mode: "steer" as const, documents: documents.map(({ path }) => ({ path })), files: [], config: null };
+  const outcome = await rerailToolCallFindings([rule], { id: side, tool: "Bash", input: { command: example.text } });
+  if (outcome.failures.length > 0) return [`${id}: the ${side} example (${example.text}): ${outcome.failures.join("; ")}`];
+  return judged(id, codes, side, example.text, outcome.findings.map(finding => finding.code));
+}
+
+/**
+ * Check 3 on a `.rerail` rule's example pair, each run through the `.rerail` runner with every document of the rule
+ * (`documents`: its document, then its parts): one that reads files on a repository of the example's own file (and the
+ * files `with` names), one that reads tool calls at the call the example is. The caught example gives a finding of
+ * this rule, on its file or at its call, with one of its codes, and the passes example none.
+ */
+export async function rerailExamplePairFailures(id: string, documents: readonly [RerailDescription, ...RerailDescription[]], examples: Record<"caught" | "passes", RerailExample>): Promise<string[]> {
+  const rule = { id, documents, codes: [...new Set(documents.flatMap(document => document.codes))] };
+  const failures = documents[0].scope.toolCalls ? toolCallExampleFailures : fileExampleFailures;
+  return [...await failures(rule, "caught", examples.caught), ...await failures(rule, "passes", examples.passes)];
 }
 
 /** Check 3 on a `.rerail` rule file's own `.test` blocks, each run by the engine (`rerail rules test <file>`): every one passes. */
