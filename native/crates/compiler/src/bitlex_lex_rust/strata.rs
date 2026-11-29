@@ -792,17 +792,14 @@ fn stratum3(out: &mut String, ms: &mut Masks<'_>, stmts: &[Stmt]) -> Result<(), 
     for (_, up, down, _) in &counts {
         ups.push((ms.val(up, "q")?, ms.val(down, "q")?));
     }
-    let _ = writeln!(out, "\n    /// Stratum 3 of the text whose strata 1 and 2 are `b` and `r`, a block each, and whether a count passes its bound\n    /// (the file is refused).\n    pub fn counts(n: usize, b: &[B], r: &[R]) -> (Vec<C>, bool) {{\n        let m = &M {{ n, b, r, c: &[], f: &[] }};\n        let mut over = false;");
-    for (name, ..) in &counts {
-        let _ = writeln!(out, "        let mut k_{} = 0i8;", ident(name));
-    }
-    let _ = writeln!(out, "        let c = (0..b.len())\n            .map(|q| {{");
-    for ((name, _, _, max), (up, down)) in counts.iter().zip(&ups) {
+    let _ = writeln!(out, "\n    /// Stratum 3 of the text whose strata 1 and 2 are `b` and `r`, a block each, and whether a count passes its bound\n    /// (the file is refused).\n    pub fn counts(n: usize, b: &[B], r: &[R]) -> (Vec<C>, bool) {{\n        let mut c = Vec::with_capacity(b.len());\n        let over = counts_in(&M {{ n, b, r, c: &[], f: &[] }}, 0, b.len(), &mut [0; COUNTS], &mut c);\n        (c, over)\n    }}\n\n    /// Stratum 3 of blocks `from..to` after `out`'s, from the counts `k` before them (left as those after them), and\n    /// whether a count passes its bound.\n    pub fn counts_in(m: &M, from: usize, to: usize, k: &mut [i8; COUNTS], out: &mut Vec<C>) -> bool {{\n        let mut over = false;\n        for q in from..to {{");
+    for (i, ((name, _, _, max), (up, down))) in counts.iter().zip(&ups).enumerate() {
         let k = ident(name);
-        let _ = writeln!(out, "                // `{name}`\n                let (z_{k}, c_{k}, o_{k}) = count_block({up}, {down}, k_{k}, {max});\n                k_{k} = c_{k};\n                over |= o_{k};");
+        let _ = writeln!(out, "            // `{name}`\n            let (z_{k}, c_{k}, o_{k}) = count_block({up}, {down}, k[{i}], {max});\n            k[{i}] = c_{k};\n            over |= o_{k};");
     }
     let fields: Vec<String> = counts.iter().map(|(name, ..)| format!("{k}0: z_{k} & m.lv(q)", k = ident(name))).collect();
-    let _ = writeln!(out, "                C {{ {} }}\n            }})\n            .collect();\n        (c, over)\n    }}", fields.join(", "));
+    let _ = writeln!(out, "            out.push(C {{ {} }});\n        }}\n        over\n    }}", fields.join(", "));
+    let _ = writeln!(out, "\n    /// Each count's bound.\n    pub const MAXES: [i8; COUNTS] = [{}];\n\n    /// Each count's run over blocks `from..to` (their blocks' composed).\n    pub fn run_in(m: &M, from: usize, to: usize) -> [Run; COUNTS] {{\n        let mut x = [Run::NONE; COUNTS];\n        for q in from..to {{\n            let r = [{}];\n            for i in 0..COUNTS {{\n                x[i] = x[i].then(r[i]);\n            }}\n        }}\n        x\n    }}", counts.iter().map(|c| c.3.to_string()).collect::<Vec<_>>().join(", "), ups.iter().map(|(u, d)| format!("count_run({u}, {d})")).collect::<Vec<_>>().join(", "));
     let _ = writeln!(out, "\n    /// The counts, in the grammar's order: {}.\n    pub const COUNTS: usize = {};\n\n    /// Each block's run of each count (`Run`), from strata 1 and 2.\n    pub fn runs(n: usize, b: &[B], r: &[R]) -> Vec<[Run; COUNTS]> {{\n        let m = &M {{ n, b, r, c: &[], f: &[] }};\n        (0..b.len()).map(|q| [{}]).collect()\n    }}", counts.iter().map(|c| format!("`{}`", c.0)).collect::<Vec<_>>().join(", "), counts.len(), ups.iter().map(|(u, d)| format!("count_run({u}, {d})")).collect::<Vec<_>>().join(", "));
     Ok(())
 }
@@ -828,7 +825,7 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
     let fit = rd.quotes.len() == 2 && rd.triple && comments.len() == 1 && rd.interpolation.is_some();
     let names = |e: &Expr| matches!(e, Expr::Name(_));
     if !fit || !names(&comments[0].1.opener) || !names(&comments[0].1.closer) {
-        let _ = writeln!(out, "\n    /// Stratum 2 of the text whose stratum 1 is `b` (variant B: none written for this grammar, so variant A).\n    pub fn regions_b(n: usize, b: &[B]) -> (Vec<R>, usize) {{\n        (regions(n, b), 0)\n    }}");
+        let _ = writeln!(out, "\n    /// Stratum 2 of the text whose stratum 1 is `b` (variant B: none written for this grammar, so variant A).\n    pub fn regions_b(n: usize, b: &[B]) -> (Vec<R>, usize) {{\n        (regions(n, b), 0)\n    }}\n\n    /// Stratum 2 by chunks (none written for this grammar: read serially), and whether the chunks read it.\n    pub fn regions_chunked(n: usize, b: &[B], _blocks: usize) -> (Vec<R>, bool) {{\n        (regions(n, b), false)\n    }}");
         return Ok(());
     }
     let kind = |name: String| r.kinds.iter().position(|k| k.kind == name).ok_or(format!("no kind `{name}`"));
@@ -1093,6 +1090,71 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
         }}
         (r, by_b)
     }}
+
+    /// The values of variant B's carries a chunk can be entered with, a lane each (item 100): the triples' machine's
+    /// state (3), the one-line strings' (3), the comment's carry, the triple closer's taken bits (4), the triple's and
+    /// the string's flags.
+    pub const LANES: usize = 288;
+
+    /// The lane B's reading is wrong in: it stays there.
+    const WRONG: u16 = LANES as u16;
+
+    /// Lane `l`'s carries.
+    pub fn lane_rb(l: usize) -> RB {{
+        let l = l as u64;
+        RB {{ t0: (l / 96) as u8, s0: (l / 32 % 3) as u8, cc: l / 16 & 1, taken: l / 4 & 3, tf: l / 2 & 1, sf: l & 1 }}
+    }}
+
+    /// The lane of carries `k`.
+    pub fn rb_lane(k: &RB) -> usize {{
+        debug_assert!(k.t0 < 3 && k.s0 < 3 && k.cc < 2 && k.taken < 4 && k.tf < 2 && k.sf < 2, "a lane's carries");
+        usize::from(k.t0) * 96 + usize::from(k.s0) * 32 + (k.cc * 16 + k.taken * 4 + k.tf * 2 + k.sf) as usize
+    }}
+
+    /// Pass 1 of chunk `from..to` (blocks of the text whose stratum 1 is `b`): from each lane, the lane it leaves in,
+    /// `WRONG` where B's reading from it is wrong (the text's last chunk: or a region is open at its end).
+    pub fn summary(n: usize, b: &[B], from: usize, to: usize) -> [u16; LANES] {{
+        let m = M {{ n, b, r: &[], c: &[], f: &[] }};
+        core::array::from_fn(|l| {{
+            let mut k = lane_rb(l);
+            let mut x = R::default();
+            for q in from..to {{
+                if !b_block(&m, q, !0, &mut k, &mut x) {{
+                    return WRONG;
+                }}
+            }}
+            if to == b.len() && k != RB::default() {{
+                return WRONG;
+            }}
+            rb_lane(&k) as u16
+        }})
+    }}
+
+    /// Stratum 2 by chunks of `blocks` blocks: each chunk's map over the lanes (pass 1), each chunk's entry by
+    /// look-back over the maps from the first's zero lane (pass 3), each chunk's regions from its entry (pass 2); where
+    /// B's reading is wrong, the text's regions read serially (`regions_b`, its variant A where B's is wrong), as the
+    /// reference spike's `NotB`. Whether the chunks read it.
+    pub fn regions_chunked(n: usize, b: &[B], blocks: usize) -> (Vec<R>, bool) {{
+        let nb = b.len();
+        let chunks: Vec<(usize, usize)> = (0..nb).step_by(blocks.max(1)).map(|f| (f, (f + blocks.max(1)).min(nb))).collect();
+        let sums: Vec<[u16; LANES]> = chunks.iter().map(|&(f, t)| summary(n, b, f, t)).collect();
+        let mut e = 0u16;
+        let mut entries = Vec::with_capacity(chunks.len());
+        for s in &sums {{
+            entries.push(e);
+            e = s[usize::from(e)];
+            if e == WRONG {{
+                return (regions_b(n, b).0, false);
+            }}
+        }}
+        let mut r = vec![R::default(); nb];
+        for (&(f, t), &e) in chunks.iter().zip(&entries) {{
+            let mut k = lane_rb(usize::from(e));
+            let read = regions_b_in(n, b, f, t, &mut k, &mut r[f..t]);
+            debug_assert!(read, "a lane the map read");
+        }}
+        (r, true)
+    }}
 "#,
         esc_q = vesc("q"),
         esc_n = vesc("q + 1"),
@@ -1124,15 +1186,30 @@ fn carried(out: &mut String, ms: &Masks<'_>) {
     /// Stratum 4 of the text whose strata 1 to 3 are `b`, `r` and `c`: each carried mask's blocks in turn.
     pub fn carried(n: usize, b: &[B], r: &[R], c: &[C]) -> Vec<u64> {{
         let nb = b.len();
-        let mut f: Vec<u64> = Vec::with_capacity(CARRIED * nb);"#,
+        let mut f: Vec<u64> = Vec::with_capacity(CARRIED * nb);
+        for i in 0..CARRIED {{
+            let mut k = 0u64;
+            for q in 0..nb {{
+                let w = carried_word(&M {{ n, b, r, c, f: &f }}, i, q, &mut k);
+                f.push(w);
+            }}
+        }}
+        f
+    }}
+
+    /// Carried mask `i` at block `q` of the text whose strata are `m` (its masks before `i` made), from the carry `k`
+    /// into the block (left as the one out of it).
+    #[inline(always)]
+    pub fn carried_word(m: &M, i: usize, q: usize, k: &mut u64) -> u64 {{
+        let w = match i {{"#,
         n = ms.carried.len()
     );
-    for (key, call, args) in &ms.carried {
-        let step = if *call == "fill" { format!("fill_step({}, {}, &mut k)", args[0], args[1]) } else { format!("super::escaped_step({}, &mut k)", args[0]) };
+    for (i, (key, call, args)) in ms.carried.iter().enumerate() {
+        let step = if *call == "fill" { format!("fill_step({}, {}, k)", args[0], args[1]) } else { format!("super::escaped_step({}, k)", args[0]) };
         let short: String = key.chars().take(100).collect();
-        let _ = writeln!(out, "        // `{}`.\n        let mut k = 0u64;\n        for q in 0..nb {{\n            let w = {{\n                let m = &M {{ n, b, r, c, f: &f }};\n                {step} & m.lv(q)\n            }};\n            f.push(w);\n        }}", short.replace('`', "'"));
+        let _ = writeln!(out, "            // `{}`.\n            {i} => {step},", short.replace('`', "'"));
     }
-    out.push_str("        f\n    }\n");
+    out.push_str("            _ => unreachable!(),\n        };\n        w & m.lv(q)\n    }\n");
 }
 
 /// Stratum 5: each token statement's starts and its end (`last`, `through`), as masks of the strata below, and the walk
@@ -1167,7 +1244,7 @@ fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dy
     let nt = toks.len();
     let _ = writeln!(
         out,
-        "\n    /// The token statements, in the grammar's order.\n    pub const TOKENS: usize = {nt};\n\n    /// Each token statement's starts at block `q`.\n    #[inline(always)]\n    fn starts(m: &M, q: usize) -> [u64; TOKENS] {{\n        [{}]\n    }}\n\n    /// Each token of the text whose strata 1 to 4 are `b`, `r`, `c` and `f`: its kind (before a keyword names it), its\n    /// first byte and the byte past its last; and whether two statements' starts hold at a byte (the file is refused).\n    pub fn tokens(n: usize, b: &[B], r: &[R], c: &[C], f: &[u64]) -> (Vec<Tok>, bool) {{\n        let m = &M {{ n, b, r, c, f }};\n        let st: Vec<[u64; TOKENS]> = (0..b.len()).map(|q| starts(m, q)).collect();\n        let any = |q: usize| st.get(q).map_or(0, |s| s.iter().fold(0, |a, w| a | w));\n        let mut out = Vec::new();\n        let mut both = false;\n        for q in 0..b.len() {{\n            let mut seen = 0u64;\n            for w in &st[q] {{\n                both |= seen & w != 0;\n                seen |= w;\n            }}\n            let mut bits = any(q);\n            while bits != 0 {{\n                let bit = bits.trailing_zeros() as usize;\n                bits &= bits - 1;\n                let i = 64 * q + bit;\n                let k = (0..TOKENS).rev().find(|&k| st[q][k] >> bit & 1 == 1).expect(\"a start\");\n                let (end, kind) = end_of(m, k, i, &any);\n                out.push(Tok {{ k, kind, start: i, end }});\n            }}\n        }}\n        (out, both)\n    }}\n\n    /// The byte past token statement `k`'s token from byte `i`, and its kind.\n    fn end_of(m: &M, k: usize, i: usize, any: &dyn Fn(usize) -> u64) -> (usize, &'static str) {{\n        let n = m.n;\n        let _ = any;\n        match k {{\n{}\n            _ => unreachable!(),\n        }}\n    }}",
+        "\n    /// The token statements, in the grammar's order.\n    pub const TOKENS: usize = {nt};\n\n    /// Each token statement's starts at block `q`.\n    #[inline(always)]\n    fn starts(m: &M, q: usize) -> [u64; TOKENS] {{\n        [{}]\n    }}\n\n    /// Each token of the text whose strata 1 to 4 are `b`, `r`, `c` and `f`: its kind (before a keyword names it), its\n    /// first byte and the byte past its last; and whether two statements' starts hold at a byte (the file is refused).\n    pub fn tokens(n: usize, b: &[B], r: &[R], c: &[C], f: &[u64]) -> (Vec<Tok>, bool) {{\n        let mut out = Vec::new();\n        let both = tokens_in(&M {{ n, b, r, c, f }}, 0, b.len(), &mut out);\n        (out, both)\n    }}\n\n    /// The tokens that start in blocks `from..to` of the text whose strata are `m`, after `out`'s: each start is a token\n    /// whatever the tokens before it, so a range of blocks needs no entry; and whether two statements' starts hold at a\n    /// byte.\n    pub fn tokens_in(m: &M, from: usize, to: usize, out: &mut Vec<Tok>) -> bool {{\n        let any = |q: usize| starts(m, q).iter().fold(0, |a, w| a | w);\n        let mut both = false;\n        for q in from..to {{\n            let st = starts(m, q);\n            let mut seen = 0u64;\n            for w in &st {{\n                both |= seen & w != 0;\n                seen |= w;\n            }}\n            let mut bits = seen;\n            while bits != 0 {{\n                let bit = bits.trailing_zeros() as usize;\n                bits &= bits - 1;\n                let i = 64 * q + bit;\n                let k = (0..TOKENS).rev().find(|&k| st[k] >> bit & 1 == 1).expect(\"a start\");\n                let (end, kind) = end_of(m, k, i, &any);\n                out.push(Tok {{ k, kind, start: i, end }});\n            }}\n        }}\n        both\n    }}\n\n    /// The byte past token statement `k`'s token from byte `i`, and its kind.\n    fn end_of(m: &M, k: usize, i: usize, any: &dyn Fn(usize) -> u64) -> (usize, &'static str) {{\n        let n = m.n;\n        let _ = any;\n        match k {{\n{}\n            _ => unreachable!(),\n        }}\n    }}",
         starts.join(",\n         "),
         ends.join("\n")
     );
@@ -1303,17 +1380,41 @@ fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dy
     /// Tier 1's records of the tokens `ts` of the text whose strata are `m` (its source `src`, padded): each a grammar
     /// token's, an extra's apart, with its marks.
     pub fn records(src: &[u8], m: &M, ts: &[Tok], over: bool) -> super::Lexed {{
-        let mut recs = Vec::with_capacity(ts.len());
-        let mut extras = Vec::new();
-        // Refused: past a count's bound, two starts at a byte (`over`), or an error's or an escape's mask.
-        let mut refused = over
-            || (0..m.b.len()).any(|q| {{
-                ({errors}) != 0
-            }});
-        // The byte past the tokens before.
-        let mut past = 0usize;
-        // Past the grammar token before, past the token before, and the token tests' bits for the next grammar token.
-        let (mut lo, mut gap, mut pending) = (0usize, 0usize, 0u32);
+        let mut out = super::Lexed {{ recs: Vec::with_capacity(ts.len()), extras: Vec::new(), refused: over || refused_in(m, 0, m.b.len()) }};
+        let mut w = Walk::default();
+        records_in(src, m, ts, &mut w, &mut out);
+        records_end(m, &w, &mut out);
+        out
+    }}
+
+    /// Whether an error's or an escape's mask holds in blocks `from..to`.
+    pub fn refused_in(m: &M, from: usize, to: usize) -> bool {{
+        (from..to).any(|q| {{
+            ({errors}) != 0
+        }})
+    }}
+
+    /// What the records' writer carries from a token to the next: the byte past the tokens before, past the grammar
+    /// token before's first, past the token before, and the token tests' bits for the next grammar token.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Walk {{
+        pub past: usize,
+        pub lo: usize,
+        pub gap: usize,
+        pub pending: u32,
+    }}
+
+    /// The bytes after the last token: none outside `skip` (else the file is refused).
+    pub fn records_end(m: &M, w: &Walk, out: &mut super::Lexed) {{
+        if first(w.past, m.n, |q| {gap}).is_some() {{
+            out.refused = true;
+        }}
+    }}
+
+    /// The records of the tokens `ts` after `out`'s, from the writer's state `w` (left as it is after them).
+    pub fn records_in(src: &[u8], m: &M, ts: &[Tok], w: &mut Walk, out: &mut super::Lexed) {{
+        let Walk {{ mut past, mut lo, mut gap, mut pending }} = *w;
+        let mut refused = false;
         for t in ts {{
             let (mut marks, mut hits) = (0u32, 0u32);
 {checks}            if EXTRA[t.k] != 0 {{
@@ -1337,15 +1438,13 @@ fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dy
 {tests}
             let rec = super::Rec {{ start: t.start as u32, last: (t.end - 1) as u32, code: u32::from(kind) | word << 8 | (EXTRA[t.k] | marks & !{unrecorded}) << 16 }};
             if EXTRA[t.k] != 0 {{
-                extras.push(rec);
+                out.extras.push(rec);
             }} else {{
-                recs.push(rec);
+                out.recs.push(rec);
             }}
         }}
-        if first(past, m.n, |q| {gap}).is_some() {{
-            refused = true;
-        }}
-        super::Lexed {{ recs, extras, refused }}
+        out.refused |= refused;
+        *w = Walk {{ past, lo, gap, pending }};
     }}"#,
         kind_of = kind_of.join(", "),
         checks = checks,
@@ -1359,5 +1458,79 @@ fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dy
         extra = extra.join(", "),
         worded = worded.join(", ")
     );
+    out.push_str(LEX_CHUNKED);
     Ok(())
 }
+
+/// The strata by chunks (items 97, 98, 118, 124, 125): each stratum's chunks from their entries, each entry found by
+/// look-back over the chunks before (their maps or runs), every stratum's masks made once for the text and read by
+/// the passes above.
+const LEX_CHUNKED: &str = r#"
+    /// Tier 1's records of `src[..n]` (padded) by chunks of `blocks` blocks, and whether stratum 2's chunks read it.
+    pub fn lex_chunked(src: &[u8], n: usize, blocks: usize) -> (super::Lexed, bool) {
+        let nb = n.div_ceil(64);
+        let chunks: Vec<(usize, usize)> = (0..nb).step_by(blocks.max(1)).map(|f| (f, (f + blocks.max(1)).min(nb))).collect();
+        // Stratum 1: each chunk from its carries read from the bytes below it.
+        let mut b = Vec::with_capacity(nb);
+        for &(f, t) in &chunks {
+            let mut k = s1_at(src, f);
+            for q in f..t {
+                b.push(class_block(src, n, 64 * q, &mut k));
+            }
+        }
+        // Stratum 2.
+        let (r, by_chunks) = regions_chunked(n, &b, blocks);
+        // Stratum 3: each chunk's run (pass 1), the counts before each by look-back over the runs (pass 3), each
+        // chunk's from them (pass 2).
+        let m = M { n, b: &b, r: &r, c: &[], f: &[] };
+        let mut c = Vec::with_capacity(nb);
+        let (mut x, mut over) = ([0i32; COUNTS], false);
+        for &(f, t) in &chunks {
+            let run = run_in(&m, f, t);
+            let mut k: [i8; COUNTS] = core::array::from_fn(|i| x[i].min(i32::from(MAXES[i]) + 1) as i8);
+            over |= counts_in(&m, f, t, &mut k, &mut c);
+            for i in 0..COUNTS {
+                x[i] = run[i].apply(x[i]).0;
+            }
+        }
+        // Stratum 4: each carried mask in turn; each chunk's carry out from either carry in (pass 1), the carry into
+        // each by look-back (pass 3), each chunk's words from it (pass 2).
+        let mut fw: Vec<u64> = Vec::with_capacity(CARRIED * nb);
+        for i in 0..CARRIED {
+            let outs: Vec<[u64; 2]> = chunks
+                .iter()
+                .map(|&(f, t)| {
+                    let m = M { n, b: &b, r: &r, c: &c, f: &fw };
+                    core::array::from_fn(|c0| {
+                        let mut k = c0 as u64;
+                        for q in f..t {
+                            carried_word(&m, i, q, &mut k);
+                        }
+                        k
+                    })
+                })
+                .collect();
+            let mut k = 0u64;
+            for (&(f, t), o) in chunks.iter().zip(&outs) {
+                let after = o[k as usize];
+                for q in f..t {
+                    let w = carried_word(&M { n, b: &b, r: &r, c: &c, f: &fw }, i, q, &mut k);
+                    fw.push(w);
+                }
+                debug_assert_eq!(k, after, "a chunk's carry out of its lane");
+            }
+        }
+        // Stratum 5: each chunk's tokens (a start is a token whatever is before it), its refusals' masks, its records
+        // from the writer's state the chunk before leaves.
+        let m = M { n, b: &b, r: &r, c: &c, f: &fw };
+        let mut out = super::Lexed { recs: Vec::new(), extras: Vec::new(), refused: over };
+        let (mut w, mut ts) = (Walk::default(), Vec::new());
+        for &(f, t) in &chunks {
+            ts.clear();
+            out.refused |= tokens_in(&m, f, t, &mut ts) || refused_in(&m, f, t);
+            records_in(src, &m, &ts, &mut w, &mut out);
+        }
+        records_end(&m, &w, &mut out);
+        (out, by_chunks)
+    }
+"#;

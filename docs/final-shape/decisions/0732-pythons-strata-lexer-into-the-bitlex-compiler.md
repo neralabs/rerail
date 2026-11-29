@@ -148,3 +148,22 @@ tests' cases and the corpus.
     bound, two starts at a byte, a token inside the one before, a byte in no token nor `skip`, a `check` its token
     fails (tier 1's `check_K`), a required keyword that is none. Tier 1's whole output (records, extras, refusal)
     is the token loop's on all 1614 cases and 1644 corpus files.
+11. **The strata by chunks** (items 97, 98, 100, 108, 118, 124, 125; `lex_chunked`): each stratum's chunks from
+    their entries, every stratum's masks made once for the text and read by the strata above. Stratum 1 from the
+    carries read below each chunk (`s1_at`). Stratum 2's pass 1 a chunk's map over B's 288 lanes (the triples' and
+    strings' machines' states, the comment's carry, the closer's taken bits, the two flags), each lane run in turn;
+    its entries by look-back over the maps; a text whose B reading is wrong somewhere read serially (`regions_b`), as
+    the spike's `NotB`. Stratum 3's entries by the chunks' composed runs (`run_in`, `counts_in`); stratum 4's by each
+    carried mask's two lanes (carry 0, carry 1); stratum 5's tokens need no entry (each start is a token), its records
+    the writer's few values the chunk before leaves (`Walk`). `the_strata_by_chunks_are_the_loop` compares the whole
+    output with `rerail_python_aot::lex` at 1, 2, 16 and 256 blocks a chunk: none different on the 1614 cases and the
+    1644 corpus files; stratum 2 is read by chunks on 422 cases and 1032 corpus files.
+
+    Not built yet: pass 1's layers made once for every lane (item 100's layer-by-layer map, items 114–116's sets and
+    tracks: here each lane is run in turn), the look-back in waves (`IN_FLIGHT`, items 118 and 125: here in order), a
+    chunk B reads wrongly read from the chunk before alone (item 108: here the whole text), the measuring stages
+    (item 113).
+
+    The spike's walk state (items 99, 107, 109–112, 117, 119–123, 126, 127: the indents' stack, the layout's events
+    and lanes) has no counterpart here: the walk generated from the grammar crosses a chunk's start with no layout
+    state, as tier 1's records hold only the gap's mark bits (the indents are tier 2's, `DERIVED`).

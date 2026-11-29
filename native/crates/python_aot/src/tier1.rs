@@ -4455,6 +4455,71 @@ pub mod strata {
         (r, by_b)
     }
 
+    /// The values of variant B's carries a chunk can be entered with, a lane each (item 100): the triples' machine's
+    /// state (3), the one-line strings' (3), the comment's carry, the triple closer's taken bits (4), the triple's and
+    /// the string's flags.
+    pub const LANES: usize = 288;
+
+    /// The lane B's reading is wrong in: it stays there.
+    const WRONG: u16 = LANES as u16;
+
+    /// Lane `l`'s carries.
+    pub fn lane_rb(l: usize) -> RB {
+        let l = l as u64;
+        RB { t0: (l / 96) as u8, s0: (l / 32 % 3) as u8, cc: l / 16 & 1, taken: l / 4 & 3, tf: l / 2 & 1, sf: l & 1 }
+    }
+
+    /// The lane of carries `k`.
+    pub fn rb_lane(k: &RB) -> usize {
+        debug_assert!(k.t0 < 3 && k.s0 < 3 && k.cc < 2 && k.taken < 4 && k.tf < 2 && k.sf < 2, "a lane's carries");
+        usize::from(k.t0) * 96 + usize::from(k.s0) * 32 + (k.cc * 16 + k.taken * 4 + k.tf * 2 + k.sf) as usize
+    }
+
+    /// Pass 1 of chunk `from..to` (blocks of the text whose stratum 1 is `b`): from each lane, the lane it leaves in,
+    /// `WRONG` where B's reading from it is wrong (the text's last chunk: or a region is open at its end).
+    pub fn summary(n: usize, b: &[B], from: usize, to: usize) -> [u16; LANES] {
+        let m = M { n, b, r: &[], c: &[], f: &[] };
+        core::array::from_fn(|l| {
+            let mut k = lane_rb(l);
+            let mut x = R::default();
+            for q in from..to {
+                if !b_block(&m, q, !0, &mut k, &mut x) {
+                    return WRONG;
+                }
+            }
+            if to == b.len() && k != RB::default() {
+                return WRONG;
+            }
+            rb_lane(&k) as u16
+        })
+    }
+
+    /// Stratum 2 by chunks of `blocks` blocks: each chunk's map over the lanes (pass 1), each chunk's entry by
+    /// look-back over the maps from the first's zero lane (pass 3), each chunk's regions from its entry (pass 2); where
+    /// B's reading is wrong, the text's regions read serially (`regions_b`, its variant A where B's is wrong), as the
+    /// reference spike's `NotB`. Whether the chunks read it.
+    pub fn regions_chunked(n: usize, b: &[B], blocks: usize) -> (Vec<R>, bool) {
+        let nb = b.len();
+        let chunks: Vec<(usize, usize)> = (0..nb).step_by(blocks.max(1)).map(|f| (f, (f + blocks.max(1)).min(nb))).collect();
+        let sums: Vec<[u16; LANES]> = chunks.iter().map(|&(f, t)| summary(n, b, f, t)).collect();
+        let mut e = 0u16;
+        let mut entries = Vec::with_capacity(chunks.len());
+        for s in &sums {
+            entries.push(e);
+            e = s[usize::from(e)];
+            if e == WRONG {
+                return (regions_b(n, b).0, false);
+            }
+        }
+        let mut r = vec![R::default(); nb];
+        for (&(f, t), &e) in chunks.iter().zip(&entries) {
+            let mut k = lane_rb(usize::from(e));
+            let read = regions_b_in(n, b, f, t, &mut k, &mut r[f..t]);
+            debug_assert!(read, "a lane the map read");
+        }
+        (r, true)
+    }
+
     /// Stratum 3 of a block: where each count is 0 after the byte.
     #[derive(Clone, Copy, Default)]
     pub struct C {
@@ -4583,19 +4648,38 @@ pub mod strata {
     /// Stratum 3 of the text whose strata 1 and 2 are `b` and `r`, a block each, and whether a count passes its bound
     /// (the file is refused).
     pub fn counts(n: usize, b: &[B], r: &[R]) -> (Vec<C>, bool) {
-        let m = &M { n, b, r, c: &[], f: &[] };
-        let mut over = false;
-        let mut k_depth = 0i8;
-        let c = (0..b.len())
-            .map(|q| {
-                // `depth`
-                let (z_depth, c_depth, o_depth) = count_block(((m_code(m, q) & m.b.get(q).map_or(0, |b| b.opens)) | m_i_at(m, q)), ((m_code(m, q) & m.b.get(q).map_or(0, |b| b.closes)) | m_o_t(m, q)), k_depth, 31);
-                k_depth = c_depth;
-                over |= o_depth;
-                C { depth0: z_depth & m.lv(q) }
-            })
-            .collect();
+        let mut c = Vec::with_capacity(b.len());
+        let over = counts_in(&M { n, b, r, c: &[], f: &[] }, 0, b.len(), &mut [0; COUNTS], &mut c);
         (c, over)
+    }
+
+    /// Stratum 3 of blocks `from..to` after `out`'s, from the counts `k` before them (left as those after them), and
+    /// whether a count passes its bound.
+    pub fn counts_in(m: &M, from: usize, to: usize, k: &mut [i8; COUNTS], out: &mut Vec<C>) -> bool {
+        let mut over = false;
+        for q in from..to {
+            // `depth`
+            let (z_depth, c_depth, o_depth) = count_block(((m_code(m, q) & m.b.get(q).map_or(0, |b| b.opens)) | m_i_at(m, q)), ((m_code(m, q) & m.b.get(q).map_or(0, |b| b.closes)) | m_o_t(m, q)), k[0], 31);
+            k[0] = c_depth;
+            over |= o_depth;
+            out.push(C { depth0: z_depth & m.lv(q) });
+        }
+        over
+    }
+
+    /// Each count's bound.
+    pub const MAXES: [i8; COUNTS] = [31];
+
+    /// Each count's run over blocks `from..to` (their blocks' composed).
+    pub fn run_in(m: &M, from: usize, to: usize) -> [Run; COUNTS] {
+        let mut x = [Run::NONE; COUNTS];
+        for q in from..to {
+            let r = [count_run(((m_code(m, q) & m.b.get(q).map_or(0, |b| b.opens)) | m_i_at(m, q)), ((m_code(m, q) & m.b.get(q).map_or(0, |b| b.closes)) | m_o_t(m, q)))];
+            for i in 0..COUNTS {
+                x[i] = x[i].then(r[i]);
+            }
+        }
+        x
     }
 
     /// The counts, in the grammar's order: `depth`.
@@ -4743,28 +4827,35 @@ pub mod strata {
     /// Each token of the text whose strata 1 to 4 are `b`, `r`, `c` and `f`: its kind (before a keyword names it), its
     /// first byte and the byte past its last; and whether two statements' starts hold at a byte (the file is refused).
     pub fn tokens(n: usize, b: &[B], r: &[R], c: &[C], f: &[u64]) -> (Vec<Tok>, bool) {
-        let m = &M { n, b, r, c, f };
-        let st: Vec<[u64; TOKENS]> = (0..b.len()).map(|q| starts(m, q)).collect();
-        let any = |q: usize| st.get(q).map_or(0, |s| s.iter().fold(0, |a, w| a | w));
         let mut out = Vec::new();
+        let both = tokens_in(&M { n, b, r, c, f }, 0, b.len(), &mut out);
+        (out, both)
+    }
+
+    /// The tokens that start in blocks `from..to` of the text whose strata are `m`, after `out`'s: each start is a token
+    /// whatever the tokens before it, so a range of blocks needs no entry; and whether two statements' starts hold at a
+    /// byte.
+    pub fn tokens_in(m: &M, from: usize, to: usize, out: &mut Vec<Tok>) -> bool {
+        let any = |q: usize| starts(m, q).iter().fold(0, |a, w| a | w);
         let mut both = false;
-        for q in 0..b.len() {
+        for q in from..to {
+            let st = starts(m, q);
             let mut seen = 0u64;
-            for w in &st[q] {
+            for w in &st {
                 both |= seen & w != 0;
                 seen |= w;
             }
-            let mut bits = any(q);
+            let mut bits = seen;
             while bits != 0 {
                 let bit = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
                 let i = 64 * q + bit;
-                let k = (0..TOKENS).rev().find(|&k| st[q][k] >> bit & 1 == 1).expect("a start");
+                let k = (0..TOKENS).rev().find(|&k| st[k] >> bit & 1 == 1).expect("a start");
                 let (end, kind) = end_of(m, k, i, &any);
                 out.push(Tok { k, kind, start: i, end });
             }
         }
-        (out, both)
+        both
     }
 
     /// The byte past token statement `k`'s token from byte `i`, and its kind.
@@ -5312,12 +5403,17 @@ pub mod strata {
     /// Tier 1's records of the tokens `ts` of the text whose strata are `m` (its source `src`, padded): each a grammar
     /// token's, an extra's apart, with its marks.
     pub fn records(src: &[u8], m: &M, ts: &[Tok], over: bool) -> super::Lexed {
-        let mut recs = Vec::with_capacity(ts.len());
-        let mut extras = Vec::new();
-        // Refused: past a count's bound, two starts at a byte (`over`), or an error's or an escape's mask.
-        let mut refused = over
-            || (0..m.b.len()).any(|q| {
-                ((m_o_str(m, q) & m_template_q(m, q))
+        let mut out = super::Lexed { recs: Vec::with_capacity(ts.len()), extras: Vec::new(), refused: over || refused_in(m, 0, m.b.len()) };
+        let mut w = Walk::default();
+        records_in(src, m, ts, &mut w, &mut out);
+        records_end(m, &w, &mut out);
+        out
+    }
+
+    /// Whether an error's or an escape's mask holds in blocks `from..to`.
+    pub fn refused_in(m: &M, from: usize, to: usize) -> bool {
+        (from..to).any(|q| {
+            ((m_o_str(m, q) & m_template_q(m, q))
                 | (m_f_str(m, q) & (!((!0u64 & m.lv(q)) >> 1 | (!0u64 & m.lv(q.wrapping_add(1))) << 63) & m.lv(q)))
                 | ((((((m.r.get(q).map_or(0, |r| r.f[1]) | m.r.get(q).map_or(0, |r| r.f[2])) | m.r.get(q).map_or(0, |r| r.f[5])) | m.r.get(q).map_or(0, |r| r.f[6])) | m.r.get(q).map_or(0, |r| r.f[9])) | m.r.get(q).map_or(0, |r| r.f[10])) & (m.b.get(q).map_or(0, |b| b.lf) & (!m.b.get(q).map_or(0, |b| b.esc_bslash) & m.lv(q))))
                 | (m_f_str(m, q) & m.b.get(q).map_or(0, |b| b.cr))
@@ -5339,11 +5435,30 @@ pub mod strata {
                 | (m.b.get(q).map_or(0, |b| b.tab_ff) & m.fw(28, q))
                 | (m.b.get(q).map_or(0, |b| b.tab_ff) & (!((!0u64 & m.lv(q)) << 1 | (!0u64 & m.lv(q.wrapping_sub(1))) >> 63) & m.lv(q)))
                 | ((m_p_start(m, q) & m_two_start_three(m, q)) & (m_two_start_two(m, q) >> 2 | m_two_start_two(m, q.wrapping_add(1)) << 62))) != 0
-            });
-        // The byte past the tokens before.
-        let mut past = 0usize;
-        // Past the grammar token before, past the token before, and the token tests' bits for the next grammar token.
-        let (mut lo, mut gap, mut pending) = (0usize, 0usize, 0u32);
+        })
+    }
+
+    /// What the records' writer carries from a token to the next: the byte past the tokens before, past the grammar
+    /// token before's first, past the token before, and the token tests' bits for the next grammar token.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Walk {
+        pub past: usize,
+        pub lo: usize,
+        pub gap: usize,
+        pub pending: u32,
+    }
+
+    /// The bytes after the last token: none outside `skip` (else the file is refused).
+    pub fn records_end(m: &M, w: &Walk, out: &mut super::Lexed) {
+        if first(w.past, m.n, |q| !(m.b.get(q).map_or(0, |b| b.ws)) & m.lv(q)).is_some() {
+            out.refused = true;
+        }
+    }
+
+    /// The records of the tokens `ts` after `out`'s, from the writer's state `w` (left as it is after them).
+    pub fn records_in(src: &[u8], m: &M, ts: &[Tok], w: &mut Walk, out: &mut super::Lexed) {
+        let Walk { mut past, mut lo, mut gap, mut pending } = *w;
+        let mut refused = false;
         for t in ts {
             let (mut marks, mut hits) = (0u32, 0u32);
             if t.kind == "integer" && count(t.start, t.end, |q| ((m.b.get(q).map_or(0, |b| b.dot) & m_number(m, q)) | ((m.b.get(q).map_or(0, |b| b.exp_l) & m_number(m, q)) & (!m_based_n(m, q) & m.lv(q))))) >= 1 {
@@ -5397,15 +5512,81 @@ pub mod strata {
 
             let rec = super::Rec { start: t.start as u32, last: (t.end - 1) as u32, code: u32::from(kind) | word << 8 | (EXTRA[t.k] | marks & !super::UNRECORDED) << 16 };
             if EXTRA[t.k] != 0 {
-                extras.push(rec);
+                out.extras.push(rec);
             } else {
-                recs.push(rec);
+                out.recs.push(rec);
             }
         }
-        if first(past, m.n, |q| !(m.b.get(q).map_or(0, |b| b.ws)) & m.lv(q)).is_some() {
-            refused = true;
+        out.refused |= refused;
+        *w = Walk { past, lo, gap, pending };
+    }
+
+    /// Tier 1's records of `src[..n]` (padded) by chunks of `blocks` blocks, and whether stratum 2's chunks read it.
+    pub fn lex_chunked(src: &[u8], n: usize, blocks: usize) -> (super::Lexed, bool) {
+        let nb = n.div_ceil(64);
+        let chunks: Vec<(usize, usize)> = (0..nb).step_by(blocks.max(1)).map(|f| (f, (f + blocks.max(1)).min(nb))).collect();
+        // Stratum 1: each chunk from its carries read from the bytes below it.
+        let mut b = Vec::with_capacity(nb);
+        for &(f, t) in &chunks {
+            let mut k = s1_at(src, f);
+            for q in f..t {
+                b.push(class_block(src, n, 64 * q, &mut k));
+            }
         }
-        super::Lexed { recs, extras, refused }
+        // Stratum 2.
+        let (r, by_chunks) = regions_chunked(n, &b, blocks);
+        // Stratum 3: each chunk's run (pass 1), the counts before each by look-back over the runs (pass 3), each
+        // chunk's from them (pass 2).
+        let m = M { n, b: &b, r: &r, c: &[], f: &[] };
+        let mut c = Vec::with_capacity(nb);
+        let (mut x, mut over) = ([0i32; COUNTS], false);
+        for &(f, t) in &chunks {
+            let run = run_in(&m, f, t);
+            let mut k: [i8; COUNTS] = core::array::from_fn(|i| x[i].min(i32::from(MAXES[i]) + 1) as i8);
+            over |= counts_in(&m, f, t, &mut k, &mut c);
+            for i in 0..COUNTS {
+                x[i] = run[i].apply(x[i]).0;
+            }
+        }
+        // Stratum 4: each carried mask in turn; each chunk's carry out from either carry in (pass 1), the carry into
+        // each by look-back (pass 3), each chunk's words from it (pass 2).
+        let mut fw: Vec<u64> = Vec::with_capacity(CARRIED * nb);
+        for i in 0..CARRIED {
+            let outs: Vec<[u64; 2]> = chunks
+                .iter()
+                .map(|&(f, t)| {
+                    let m = M { n, b: &b, r: &r, c: &c, f: &fw };
+                    core::array::from_fn(|c0| {
+                        let mut k = c0 as u64;
+                        for q in f..t {
+                            carried_word(&m, i, q, &mut k);
+                        }
+                        k
+                    })
+                })
+                .collect();
+            let mut k = 0u64;
+            for (&(f, t), o) in chunks.iter().zip(&outs) {
+                let after = o[k as usize];
+                for q in f..t {
+                    let w = carried_word(&M { n, b: &b, r: &r, c: &c, f: &fw }, i, q, &mut k);
+                    fw.push(w);
+                }
+                debug_assert_eq!(k, after, "a chunk's carry out of its lane");
+            }
+        }
+        // Stratum 5: each chunk's tokens (a start is a token whatever is before it), its refusals' masks, its records
+        // from the writer's state the chunk before leaves.
+        let m = M { n, b: &b, r: &r, c: &c, f: &fw };
+        let mut out = super::Lexed { recs: Vec::new(), extras: Vec::new(), refused: over };
+        let (mut w, mut ts) = (Walk::default(), Vec::new());
+        for &(f, t) in &chunks {
+            ts.clear();
+            out.refused |= tokens_in(&m, f, t, &mut ts) || refused_in(&m, f, t);
+            records_in(src, &m, &ts, &mut w, &mut out);
+        }
+        records_end(&m, &w, &mut out);
+        (out, by_chunks)
     }
 
     /// `fill(s, e)` at a block from the carry `c` into it (left as the one out of it): each bit of `s`, and each bit after
@@ -5426,277 +5607,84 @@ pub mod strata {
     pub fn carried(n: usize, b: &[B], r: &[R], c: &[C]) -> Vec<u64> {
         let nb = b.len();
         let mut f: Vec<u64> = Vec::with_capacity(CARRIED * nb);
-        // `Call("fill", [E(Name("num0")), E(Not(Name("w")))])`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(m_num0(m, q), (!m_w(m, q) & m.lv(q)), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(Or(Or(Name("based_at"), Name("int_start")), Name("dot_start"))), E(Not(Name("num_run`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_based_at(m, q) | m_int_start(m, q)) | m_dot_start(m, q)), (!m_num_run(m, q) & m.lv(q)), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(Call("prev", [E(Name("word_start"))]), Name("word"))), E(Not(Name("word")))])`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_word_start(m, q) << 1 | m_word_start(m, q.wrapping_sub(1)) >> 63) & m.b.get(q).map_or(0, |b| b.word)), (!m.b.get(q).map_or(0, |b| b.word) & m.lv(q)), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(Call("prev", [E(Name("based_at"))]), Name("word"))), E(Not(Name("word")))])`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_based_at(m, q) << 1 | m_based_at(m, q.wrapping_sub(1)) >> 63) & m.b.get(q).map_or(0, |b| b.word)), (!m.b.get(q).map_or(0, |b| b.word) & m.lv(q)), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(Call("prev", [E(Or(Name("int_start"), Name("dot_start")))]), Name("num_run"))), `.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step((((m_int_start(m, q) | m_dot_start(m, q)) << 1 | (m_int_start(m, q.wrapping_sub(1)) | m_dot_start(m, q.wrapping_sub(1))) >> 63) & m_num_run(m, q)), (!m_num_run(m, q) & m.lv(q)), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("escaped", [E(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(And(Name("pair_byte_2a")`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                super::escaped_step(((((((((((((((((((((m.b.get(q).map_or(0, |b| b.pair_byte_2a) & (m.b.get(q).map_or(0, |b| b.pair_byte_2a) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_2a) << 63)) | (m.b.get(q).map_or(0, |b| b.pair_byte_2f) & (m.b.get(q).map_or(0, |b| b.pair_byte_2f) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_2f) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3d) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_21) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3c) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3e) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3c) & (m.b.get(q).map_or(0, |b| b.pair_byte_3c) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3c) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3e) & (m.b.get(q).map_or(0, |b| b.pair_byte_3e) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3e) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2d) & (m.b.get(q).map_or(0, |b| b.pair_byte_3e) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3e) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2b) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2d) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2a) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2f) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_25) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_26) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_7c) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_5e) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_40) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3a) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3c) & (m.b.get(q).map_or(0, |b| b.pair_byte_3e) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3e) << 63))), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(Name("ell_at")), E(Not(Name("dot")))])`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(m_ell_at(m, q), (!m.b.get(q).map_or(0, |b| b.dot) & m.lv(q)), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(Call("prev", [E(Name("ell_at"))]), Name("dot"))), E(Not(Name("dot")))])`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_ell_at(m, q) << 1 | m_ell_at(m, q.wrapping_sub(1)) >> 63) & m.b.get(q).map_or(0, |b| b.dot)), (!m.b.get(q).map_or(0, |b| b.dot) & m.lv(q)), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(Name("raw_q"), Name("o_str"))), E(Not(Name("f_str")))])`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step((m_raw_q(m, q) & m_o_str(m, q)), (!m_f_str(m, q) & m.lv(q)), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(Name("raw_q"), Name("o_f"))), E(And(Name("o_f"), Not(Name("raw_q"))))])`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step((m_raw_q(m, q) & m_o_f(m, q)), (m_o_f(m, q) & (!m_raw_q(m, q) & m.lv(q))), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_s1"), Not(Name("o_s1")`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[1]) & (!m.r.get(q).map_or(0, |r| r.o[1]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("escaped", [E(Name("lb_t"))])`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                super::escaped_step(m_lb_t(m, q), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("escaped", [E(Name("rb_t"))])`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                super::escaped_step(m_rb_t(m, q), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_d1"), Not(Name("o_d1")`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[2]) & (!m.r.get(q).map_or(0, |r| r.o[2]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_s3"), Not(Name("o_s3")`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[3]) & (!m.r.get(q).map_or(0, |r| r.o[3]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_d3"), Not(Name("o_d3")`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[4]) & (!m.r.get(q).map_or(0, |r| r.o[4]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_fs1"), Not(Name("o_fs1`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[5]) & (!m.r.get(q).map_or(0, |r| r.o[5]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_fd1"), Not(Name("o_fd1`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[6]) & (!m.r.get(q).map_or(0, |r| r.o[6]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_fs3"), Not(Name("o_fs3`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[7]) & (!m.r.get(q).map_or(0, |r| r.o[7]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_fd3"), Not(Name("o_fd3`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[8]) & (!m.r.get(q).map_or(0, |r| r.o[8]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_ts1"), Not(Or(Or(Or(Na`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[9]) & (!(((m.r.get(q).map_or(0, |r| r.o[9]) | m.r.get(q).map_or(0, |r| r.o[10])) | m.r.get(q).map_or(0, |r| r.o[11])) | m.r.get(q).map_or(0, |r| r.o[12])) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_td1"), Not(Or(Or(Or(Na`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[10]) & (!(((m.r.get(q).map_or(0, |r| r.o[9]) | m.r.get(q).map_or(0, |r| r.o[10])) | m.r.get(q).map_or(0, |r| r.o[11])) | m.r.get(q).map_or(0, |r| r.o[12])) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_ts3"), Not(Or(Or(Or(Na`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[11]) & (!(((m.r.get(q).map_or(0, |r| r.o[9]) | m.r.get(q).map_or(0, |r| r.o[10])) | m.r.get(q).map_or(0, |r| r.o[11])) | m.r.get(q).map_or(0, |r| r.o[12])) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_td3"), Not(Or(Or(Or(Na`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[12]) & (!(((m.r.get(q).map_or(0, |r| r.o[9]) | m.r.get(q).map_or(0, |r| r.o[10])) | m.r.get(q).map_or(0, |r| r.o[11])) | m.r.get(q).map_or(0, |r| r.o[12])) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(Call("prev", [E(Name("conv_at"))]), Call("prev", [E(Name("conv_at"))]))), E(Not(`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_conv_at(m, q) << 1 | m_conv_at(m, q.wrapping_sub(1)) >> 63) & (m_conv_at(m, q) << 1 | m_conv_at(m, q.wrapping_sub(1)) >> 63)), (!(m_conv_at(m, q) << 1 | m_conv_at(m, q.wrapping_sub(1)) >> 63) & m.lv(q)), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(Name("bytes_q")), E(Not(Name("f_str")))])`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(m_bytes_q(m, q), (!m_f_str(m, q) & m.lv(q)), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(And(And(Name("r_body"), Not(Call("prev", [E(Name("r_body"))]))), Not(Name("r_plain")`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(((m_r_body(m, q) & (!(m_r_body(m, q) << 1 | m_r_body(m, q.wrapping_sub(1)) >> 63) & m.lv(q))) & (!m_r_plain(m, q) & m.lv(q))), (m_r_plain(m, q) | (!m_r_body(m, q) & m.lv(q))), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(Call("prev", [E(Name("i_at"))])), E(Or(Name("o_t"), Name("o_spec")))])`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step((m_i_at(m, q) << 1 | m_i_at(m, q.wrapping_sub(1)) >> 63), (m_o_t(m, q) | m.r.get(q).map_or(0, |r| r.o[13])), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(Call("prev", [E(Name("lf"))])), E(Not(Name("blank")))])`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step((m.b.get(q).map_or(0, |b| b.lf) << 1 | m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.lf) >> 63), (!m.b.get(q).map_or(0, |b| b.blank) & m.lv(q)), &mut k) & m.lv(q)
-            };
-            f.push(w);
-        }
-        // `Call("fill", [E(Name("based_at")), E(Not(Name("word")))])`.
-        let mut k = 0u64;
-        for q in 0..nb {
-            let w = {
-                let m = &M { n, b, r, c, f: &f };
-                fill_step(m_based_at(m, q), (!m.b.get(q).map_or(0, |b| b.word) & m.lv(q)), &mut k) & m.lv(q)
-            };
-            f.push(w);
+        for i in 0..CARRIED {
+            let mut k = 0u64;
+            for q in 0..nb {
+                let w = carried_word(&M { n, b, r, c, f: &f }, i, q, &mut k);
+                f.push(w);
+            }
         }
         f
+    }
+
+    /// Carried mask `i` at block `q` of the text whose strata are `m` (its masks before `i` made), from the carry `k`
+    /// into the block (left as the one out of it).
+    #[inline(always)]
+    pub fn carried_word(m: &M, i: usize, q: usize, k: &mut u64) -> u64 {
+        let w = match i {
+            // `Call("fill", [E(Name("num0")), E(Not(Name("w")))])`.
+            0 => fill_step(m_num0(m, q), (!m_w(m, q) & m.lv(q)), k),
+            // `Call("fill", [E(Or(Or(Name("based_at"), Name("int_start")), Name("dot_start"))), E(Not(Name("num_run`.
+            1 => fill_step(((m_based_at(m, q) | m_int_start(m, q)) | m_dot_start(m, q)), (!m_num_run(m, q) & m.lv(q)), k),
+            // `Call("fill", [E(And(Call("prev", [E(Name("word_start"))]), Name("word"))), E(Not(Name("word")))])`.
+            2 => fill_step(((m_word_start(m, q) << 1 | m_word_start(m, q.wrapping_sub(1)) >> 63) & m.b.get(q).map_or(0, |b| b.word)), (!m.b.get(q).map_or(0, |b| b.word) & m.lv(q)), k),
+            // `Call("fill", [E(And(Call("prev", [E(Name("based_at"))]), Name("word"))), E(Not(Name("word")))])`.
+            3 => fill_step(((m_based_at(m, q) << 1 | m_based_at(m, q.wrapping_sub(1)) >> 63) & m.b.get(q).map_or(0, |b| b.word)), (!m.b.get(q).map_or(0, |b| b.word) & m.lv(q)), k),
+            // `Call("fill", [E(And(Call("prev", [E(Or(Name("int_start"), Name("dot_start")))]), Name("num_run"))), `.
+            4 => fill_step((((m_int_start(m, q) | m_dot_start(m, q)) << 1 | (m_int_start(m, q.wrapping_sub(1)) | m_dot_start(m, q.wrapping_sub(1))) >> 63) & m_num_run(m, q)), (!m_num_run(m, q) & m.lv(q)), k),
+            // `Call("escaped", [E(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(Or(And(Name("pair_byte_2a")`.
+            5 => super::escaped_step(((((((((((((((((((((m.b.get(q).map_or(0, |b| b.pair_byte_2a) & (m.b.get(q).map_or(0, |b| b.pair_byte_2a) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_2a) << 63)) | (m.b.get(q).map_or(0, |b| b.pair_byte_2f) & (m.b.get(q).map_or(0, |b| b.pair_byte_2f) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_2f) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3d) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_21) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3c) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3e) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3c) & (m.b.get(q).map_or(0, |b| b.pair_byte_3c) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3c) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3e) & (m.b.get(q).map_or(0, |b| b.pair_byte_3e) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3e) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2d) & (m.b.get(q).map_or(0, |b| b.pair_byte_3e) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3e) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2b) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2d) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2a) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_2f) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_25) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_26) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_7c) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_5e) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_40) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3a) & (m.b.get(q).map_or(0, |b| b.pair_byte_3d) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3d) << 63))) | (m.b.get(q).map_or(0, |b| b.pair_byte_3c) & (m.b.get(q).map_or(0, |b| b.pair_byte_3e) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pair_byte_3e) << 63))), k),
+            // `Call("fill", [E(Name("ell_at")), E(Not(Name("dot")))])`.
+            6 => fill_step(m_ell_at(m, q), (!m.b.get(q).map_or(0, |b| b.dot) & m.lv(q)), k),
+            // `Call("fill", [E(And(Call("prev", [E(Name("ell_at"))]), Name("dot"))), E(Not(Name("dot")))])`.
+            7 => fill_step(((m_ell_at(m, q) << 1 | m_ell_at(m, q.wrapping_sub(1)) >> 63) & m.b.get(q).map_or(0, |b| b.dot)), (!m.b.get(q).map_or(0, |b| b.dot) & m.lv(q)), k),
+            // `Call("fill", [E(And(Name("raw_q"), Name("o_str"))), E(Not(Name("f_str")))])`.
+            8 => fill_step((m_raw_q(m, q) & m_o_str(m, q)), (!m_f_str(m, q) & m.lv(q)), k),
+            // `Call("fill", [E(And(Name("raw_q"), Name("o_f"))), E(And(Name("o_f"), Not(Name("raw_q"))))])`.
+            9 => fill_step((m_raw_q(m, q) & m_o_f(m, q)), (m_o_f(m, q) & (!m_raw_q(m, q) & m.lv(q))), k),
+            // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_s1"), Not(Name("o_s1")`.
+            10 => fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[1]) & (!m.r.get(q).map_or(0, |r| r.o[1]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), k),
+            // `Call("escaped", [E(Name("lb_t"))])`.
+            11 => super::escaped_step(m_lb_t(m, q), k),
+            // `Call("escaped", [E(Name("rb_t"))])`.
+            12 => super::escaped_step(m_rb_t(m, q), k),
+            // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_d1"), Not(Name("o_d1")`.
+            13 => fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[2]) & (!m.r.get(q).map_or(0, |r| r.o[2]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), k),
+            // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_s3"), Not(Name("o_s3")`.
+            14 => fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[3]) & (!m.r.get(q).map_or(0, |r| r.o[3]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), k),
+            // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_d3"), Not(Name("o_d3")`.
+            15 => fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[4]) & (!m.r.get(q).map_or(0, |r| r.o[4]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), k),
+            // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_fs1"), Not(Name("o_fs1`.
+            16 => fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[5]) & (!m.r.get(q).map_or(0, |r| r.o[5]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), k),
+            // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_fd1"), Not(Name("o_fd1`.
+            17 => fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[6]) & (!m.r.get(q).map_or(0, |r| r.o[6]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), k),
+            // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_fs3"), Not(Name("o_fs3`.
+            18 => fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[7]) & (!m.r.get(q).map_or(0, |r| r.o[7]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), k),
+            // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_fd3"), Not(Name("o_fd3`.
+            19 => fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[8]) & (!m.r.get(q).map_or(0, |r| r.o[8]) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), k),
+            // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_ts1"), Not(Or(Or(Or(Na`.
+            20 => fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[9]) & (!(((m.r.get(q).map_or(0, |r| r.o[9]) | m.r.get(q).map_or(0, |r| r.o[10])) | m.r.get(q).map_or(0, |r| r.o[11])) | m.r.get(q).map_or(0, |r| r.o[12])) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), k),
+            // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_td1"), Not(Or(Or(Or(Na`.
+            21 => fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[10]) & (!(((m.r.get(q).map_or(0, |r| r.o[9]) | m.r.get(q).map_or(0, |r| r.o[10])) | m.r.get(q).map_or(0, |r| r.o[11])) | m.r.get(q).map_or(0, |r| r.o[12])) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), k),
+            // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_ts3"), Not(Or(Or(Or(Na`.
+            22 => fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[11]) & (!(((m.r.get(q).map_or(0, |r| r.o[9]) | m.r.get(q).map_or(0, |r| r.o[10])) | m.r.get(q).map_or(0, |r| r.o[11])) | m.r.get(q).map_or(0, |r| r.o[12])) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), k),
+            // `Call("fill", [E(And(And(Name("esc"), Name("escape_sequence_ok")), And(Name("f_td3"), Not(Or(Or(Or(Na`.
+            23 => fill_step(((m_esc(m, q) & m_escape_sequence_ok(m, q)) & (m.r.get(q).map_or(0, |r| r.f[12]) & (!(((m.r.get(q).map_or(0, |r| r.o[9]) | m.r.get(q).map_or(0, |r| r.o[10])) | m.r.get(q).map_or(0, |r| r.o[11])) | m.r.get(q).map_or(0, |r| r.o[12])) & m.lv(q)))), (m_escape_sequence_last(m, q) << 1 | m_escape_sequence_last(m, q.wrapping_sub(1)) >> 63), k),
+            // `Call("fill", [E(And(Call("prev", [E(Name("conv_at"))]), Call("prev", [E(Name("conv_at"))]))), E(Not(`.
+            24 => fill_step(((m_conv_at(m, q) << 1 | m_conv_at(m, q.wrapping_sub(1)) >> 63) & (m_conv_at(m, q) << 1 | m_conv_at(m, q.wrapping_sub(1)) >> 63)), (!(m_conv_at(m, q) << 1 | m_conv_at(m, q.wrapping_sub(1)) >> 63) & m.lv(q)), k),
+            // `Call("fill", [E(Name("bytes_q")), E(Not(Name("f_str")))])`.
+            25 => fill_step(m_bytes_q(m, q), (!m_f_str(m, q) & m.lv(q)), k),
+            // `Call("fill", [E(And(And(Name("r_body"), Not(Call("prev", [E(Name("r_body"))]))), Not(Name("r_plain")`.
+            26 => fill_step(((m_r_body(m, q) & (!(m_r_body(m, q) << 1 | m_r_body(m, q.wrapping_sub(1)) >> 63) & m.lv(q))) & (!m_r_plain(m, q) & m.lv(q))), (m_r_plain(m, q) | (!m_r_body(m, q) & m.lv(q))), k),
+            // `Call("fill", [E(Call("prev", [E(Name("i_at"))])), E(Or(Name("o_t"), Name("o_spec")))])`.
+            27 => fill_step((m_i_at(m, q) << 1 | m_i_at(m, q.wrapping_sub(1)) >> 63), (m_o_t(m, q) | m.r.get(q).map_or(0, |r| r.o[13])), k),
+            // `Call("fill", [E(Call("prev", [E(Name("lf"))])), E(Not(Name("blank")))])`.
+            28 => fill_step((m.b.get(q).map_or(0, |b| b.lf) << 1 | m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.lf) >> 63), (!m.b.get(q).map_or(0, |b| b.blank) & m.lv(q)), k),
+            // `Call("fill", [E(Name("based_at")), E(Not(Name("word")))])`.
+            29 => fill_step(m_based_at(m, q), (!m.b.get(q).map_or(0, |b| b.word) & m.lv(q)), k),
+            _ => unreachable!(),
+        };
+        w & m.lv(q)
     }
 
     /// Mask `sq3` at block `q` (none past the text).
