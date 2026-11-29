@@ -26,7 +26,7 @@ fn files() -> Vec<Vec<u8>> {
 }
 
 /// Tier 1 and the token pass on the device from the file's bytes alone (`Lex`: `json_t1_carry`, `json_t1_count` and
-/// `json_t1_write`, or `json_t1_write_g` for the writes, `<ukl/lex_run.h>`, and `json_t2_tokens`) are their Rust's: the refusal, and where the file is not
+/// `json_t1_write`, `json_t1_write_g` or `json_t1_write_l` for the writes, `<ukl/lex_run.h>`, and `json_t2_tokens`) are their Rust's: the refusal, and where the file is not
 /// refused the records, each type's records and every record's token (`lex_typed`,
 /// `middle::tokens`), for the tier 1 cases and the token errors (numbers, words, surrogate pairs, bad escapes), in
 /// spans of 1, 3 and 16 blocks.
@@ -46,7 +46,7 @@ fn json_tier1_as_ukl_is_its_rust() {
     all.push(b"[1, -0, 0.5, 1e9, -12.75E-3, 01, 1., -, 1e, true, false, null, tru, nul, \"\\ud83d\\ude00\", \"\\ud83d\", \"\\ude00\", \"\\u12\", \"\\x\", \"\"]".to_vec());
     all.push(b"{\"k\": 3truex}".to_vec());
     let (mut spans_run, mut records, mut tokens_refused, mut refusals) = (0usize, 0usize, 0usize, 0usize);
-    for (k, f) in all.iter().enumerate().flat_map(|kf| [(kf, 0u8), (kf, 1)]).map(|(kf, g)| {
+    for (k, f) in all.iter().enumerate().flat_map(|kf| [(kf, 0u8), (kf, 1), (kf, 3)]).map(|(kf, g)| {
         T1_WRITE_G.store(g, std::sync::atomic::Ordering::Relaxed);
         kf
     }) {
@@ -439,7 +439,7 @@ fn json_batch_timings() {
     let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
     eprintln!("{}, {} groups; the CPU's {cores} threads", crate::device::backend(), groups());
     // Each kernel's most threads a group (Metal's: below 1,024, its registers bound how many a core holds).
-    for (prog, name) in [(p1, "json_t1_carry"), (p1, "json_t1_count"), (p1, "json_t1_write"), (p1, "json_t1_write_g"), (p, "json_t2_tokens"), (p, "json_t2_phases"), (p, "json_t2_zphases")] {
+    for (prog, name) in [(p1, "json_t1_carry"), (p1, "json_t1_count"), (p1, "json_t1_write"), (p1, "json_t1_write_g"), (p1, "json_t1_write_l"), (p, "json_t2_tokens"), (p, "json_t2_phases"), (p, "json_t2_zphases")] {
         let f = prog.function(name).unwrap();
         eprintln!("  {name}: at most {:?} threads a group, {} bytes of threadgroup memory", f.max_threads_per_group(), f.threadgroup_bytes());
     }
@@ -1039,16 +1039,22 @@ impl Lexes {
 
 /// Tier 1's three phases (its carries, its counts, its writes) and the token pass.
 const LEX_PHASES: u32 = 4;
-/// Tier 1's kernels, a phase each: its WRITE a span a lane (`json_t1_write`) or the SIMD group's, a block a lane
-/// (`json_t1_write_g`), by `T1_WRITE_G` (`RERAIL_T1_WRITE=g`).
+/// Tier 1's kernels, a phase each: its WRITE a span a lane (`json_t1_write`), the SIMD group's, a block a lane
+/// (`json_t1_write_g`), or a span a lane through its ring (`json_t1_write_l`), by `T1_WRITE_G` (0, 1, 3;
+/// `RERAIL_T1_WRITE=g` or `l`).
 const T1_KERNELS: [&str; 3] = ["json_t1_carry", "json_t1_count", "json_t1_write"];
 static T1_WRITE_G: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
 fn t1_kernel(phase: usize) -> &'static str {
     use std::sync::atomic::Ordering::Relaxed;
     if T1_WRITE_G.load(Relaxed) == 2 {
-        T1_WRITE_G.store(u8::from(std::env::var("RERAIL_T1_WRITE").is_ok_and(|v| v == "g")), Relaxed);
+        let w = std::env::var("RERAIL_T1_WRITE").unwrap_or_default();
+        T1_WRITE_G.store(if w == "g" { 1 } else if w == "l" { 3 } else { 0 }, Relaxed);
     }
-    if phase == 2 && T1_WRITE_G.load(Relaxed) == 1 { "json_t1_write_g" } else { T1_KERNELS[phase] }
+    match (phase, T1_WRITE_G.load(Relaxed)) {
+        (2, 1) => "json_t1_write_g",
+        (2, 3) => "json_t1_write_l",
+        _ => T1_KERNELS[phase],
+    }
 }
 
 /// The token pass's arguments: the threads, the records' room.

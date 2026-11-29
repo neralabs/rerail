@@ -7,6 +7,10 @@
 #include <ukl/simd.h>
 #include <ukl/lane.h>
 
+// A thread's ring in threadgroup memory (`stage1_from_l`'s records, a word `k` at `k` modulo it): a block's records at
+// most.
+#define UKL_LEX_RING 64u
+
 // The warp's lanes.
 UKL_INLINE uint32_t ukl_w_width(void) { return 1u; }
 

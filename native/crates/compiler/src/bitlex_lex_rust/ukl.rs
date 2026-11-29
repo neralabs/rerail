@@ -687,6 +687,9 @@ impl Fx<'_> {
                     }
                     "is_some" => format!("({x} != UKL_NONE)"),
                     "is_none" => format!("({x} == UKL_NONE)"),
+                    // A lane's ring in threadgroup memory (`stage1_from_l`'s records): its word `k` at `k` modulo its
+                    // room (`UKL_LEX_RING`, a power of two).
+                    "add" if matches!(self.ty(a), Ty::Ptr(t) if t.starts_with("UKL_LOCAL")) => format!("({x} + (({}) & (UKL_LEX_RING - 1u)))", arg(0)?),
                     "add" => format!("({x} + {})", arg(0)?),
                     "get_unchecked" => format!("(&{x}[{}])", arg(0)?),
                     // `(a..=b).contains(&x)`.
@@ -759,7 +762,6 @@ fn param_ty_of(t: &str, out: &str) -> Result<Ty, String> {
         "u8" => Ty::U32,
         _ if t.starts_with("[u32; ") => Ty::Ptr("UKL_PRIVATE const uint32_t*".into()),
         "*mut u32" => Ty::Ptr("UKL_GLOBAL uint32_t*".into()),
-        // A warp's stage (`rerail_simd8::warp::Staged`): its threadgroup room.
         // A tree's record words (`<ukl/lex_run.h>`'s): what other groups of the launch read, coherent.
         "&[Rec]" => Ty::Ptr("UKL_COHERENT const uint32_t*".into()),
         "*mut Rec" => Ty::Ptr("UKL_COHERENT uint32_t*".into()),
@@ -1341,9 +1343,14 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
     // A lane's bytes (`rerail_simd8::lane16`'s `BYTES` and the like): `<ukl/lane.h>`'s, by `UKL_LANE_BITS`.
     names.insert("BYTES".into(), "UKL_LANE_BYTES".into());
     returns.insert("lane_carries".into(), Ty::Carries);
-    // Pass 2 twice: a thread's span's (`stage1_from_w`, the counts), and the SIMD group's (`stage1_from_g`, the writes, a
-    // block a lane).
-    for (f, fname, warp) in wanted.iter().map(|&f| (f, f, "ukl_w_")).chain([("stage1_from_w", "stage1_from_g", "ukl_g_")]) {
+    // Pass 2 three times: a thread's span's (`stage1_from_w`, the counts and the writes), the SIMD group's
+    // (`stage1_from_g`, the writes, a block a lane), and a thread's span's with its records into its ring in threadgroup
+    // memory (`stage1_from_l`, `write_exact_l`: `<ukl/lex_run.h>` writes the group's rings out together).
+    let mut names_l = names.clone();
+    names_l.insert("write_exact".into(), format!("{p}write_exact_l"));
+    let variants = [("stage1_from_w", "stage1_from_g", "ukl_g_"), ("write_exact", "write_exact_l", "ukl_w_"), ("stage1_from_w", "stage1_from_l", "ukl_w_")];
+    for (f, fname, warp) in wanted.iter().map(|&f| (f, f, "ukl_w_")).chain(variants) {
+        let local = fname.ends_with("_l");
         let at = lines
             .iter()
             .position(|l| (l.starts_with("fn ") || l.starts_with("pub fn ") || l.starts_with("unsafe fn ") || l.starts_with("pub unsafe fn ")) && l.contains(&format!("fn {f}(")))
@@ -1388,7 +1395,8 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
             let part = part.trim();
             let part = part.strip_prefix("mut ").unwrap_or(part);
             let (n, t) = part.split_once(": ").ok_or_else(|| format!("tier 1 as UKL: a parameter `{part}`"))?;
-            params.push((n.into(), param_ty(t)?));
+            let ty = if local && (n == "si" || n == "starts") { Ty::Ptr("UKL_LOCAL uint32_t*".into()) } else { param_ty(t)? };
+            params.push((n.into(), ty));
         }
         let (cret, kind) = match rett {
             None => ("void".to_string(), "void"),
@@ -1406,7 +1414,7 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
         let _ = writeln!(out, "UKL_INLINE {cret} {p}{fname}({plist})\n{{");
         let lane = f == "stage1_carry_w" || f == "stage1_from_w";
-        let mut fx = Fx { p, names: &names, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane, warp };
+        let mut fx = Fx { p, names: if local { &names_l } else { &names }, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane, warp };
         let mut text = String::new();
         body(&mut fx, item(&lines, at)?, kind, &mut text)?;
         out.push_str(&text);
@@ -1419,7 +1427,22 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         out,
         r#"#define UKL_LEX_LANES {p}LANES
 #define UKL_LEX_TYPES {p}TYPES
+#define UKL_LEX_CARRIES {p}Carries
 #include <ukl/lex_run.h>
+
+// Entry lane `lane`'s carries (`lane_carries`).
+UKL_INLINE {c} ukl_lex_entry(uint32_t lane) {{ return {p}lane_carries(lane); }}
+
+// Pass 2 (`stage1_from_l`) of blocks `from..to` from carries `e` (its end there after): its records into this thread's
+// ring `ring` (`UKL_LEX_RING` words), each type's records' numbers at `types`; whether it refuses.
+UKL_INLINE bool ukl_lex_from_l(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, UKL_PRIVATE {c}* e, UKL_PRIVATE uint32_t* at,
+                               UKL_LOCAL uint32_t* ring, UKL_GLOBAL uint32_t* types, UKL_GLOBAL uint32_t* lines, UKL_PRIVATE const uint32_t* shape)
+{{
+    {c} end;
+    bool refused = {p}stage1_from_l(src, n, from, to, 0u, *e, at, ring, types, true, lines, shape, &end);
+    *e = end;
+    return refused;
+}}
 
 // The carries' pass (`stage1_carry_w`) of a span (blocks `from..to`): its map, each entry lane's end lane (`lane_of`),
 // 4 bits an entry lane.
@@ -1460,7 +1483,7 @@ typedef struct {p}LArgs {{
 UKL_REFLECT_STRUCT({p}LArgs, n, phase)
 
 // Tier 1 from the bytes (`<ukl/lex_run.h>`) of a batch's files, a kernel a phase (CARRY, COUNT, and WRITE a span a
-// lane or WRITE_G a block a lane): a SIMD group
+// lane, WRITE_G a block a lane or WRITE_L a span a lane through its ring): a SIMD group
 // a chunk, a lane a span of it, the grid the widest file's chunks' lanes by the files. File `f`'s row of `files` is
 // where its parts lie in the buffers: its source (bytes), then its pool, records, types, tokens and arrivals (words).
 // (`args.phase` is the kernel's own.)
@@ -1529,6 +1552,26 @@ DEFINE_KERNEL2(tier1, {p}write_g,
 {{
     UklLex r;
     ukl_lex_file(&r, files + 6u * file, src, pool, starts, types, tokens, meet, UKL_LEX_PH_WRITE_G);
+    ukl_lex_thread(&r, gid __UKL_ARGS);
+}}
+
+DEFINE_KERNEL2(tier1, {p}write_l,
+               ARGS,     {p}LArgs, args,   ,
+               ROBUFFER, uint8_t,  src,    "[n + 64]",
+               RWBUFFER, uint32_t, pool,   "[pool]",
+               RWBUFFER, uint32_t, starts, "[room + 3]",
+               RWBUFFER, uint32_t, types,  "[room]",
+               RWBUFFER, uint32_t, tokens, "[room * 5]",
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               SHARED,   uint32_t, stage,  UKL_LEX_STAGE,
+               GID0,     uint32_t, gid,    ,
+               GID1,     uint32_t, file,   ,
+               LID0,     uint32_t, lid,    )
+{{
+    UklLex r;
+    ukl_lex_file(&r, files + 6u * file, src, pool, starts, types, tokens, meet, UKL_LEX_PH_WRITE_L);
+    r.stage = stage + lid * UKL_LEX_RING;
     ukl_lex_thread(&r, gid __UKL_ARGS);
 }}
 "#
