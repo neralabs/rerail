@@ -399,16 +399,13 @@ pub struct ProjectionParts {
 pub struct LongTexts {
     nodes: Arc<dyn Source>,
     batch: Arc<Batch>,
-    /// Each document key's place in `batch.docs`.
-    docs: HashMap<u32, usize>,
     /// Its rows, counted on the tape (`statistics`).
     counted: std::sync::OnceLock<usize>,
 }
 
 impl LongTexts {
     fn new(nodes: Arc<dyn Source>, batch: &Arc<Batch>) -> Self {
-        let docs = batch.docs.keys().enumerate().map(|(i, k)| (k, i)).collect();
-        Self { nodes, batch: Arc::clone(batch), docs, counted: std::sync::OnceLock::new() }
+        Self { nodes, batch: Arc::clone(batch), counted: std::sync::OnceLock::new() }
     }
 
     /// Whether its nodes' rows are made (a source not made by `MadeRows` always is).
@@ -452,8 +449,8 @@ impl LongTexts {
 
     /// `long_text`, lent from the tape.
     fn long_text_ref(&self, n: i64) -> Option<&str> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+        let p = &self.batch.docs[doc];
         let local = p.local_of(low)?;
         let core = p.ranks().select(Item::Node, local)?;
         let text = p.f().text(core);
@@ -465,11 +462,11 @@ impl LongTexts {
     /// whole source (`source`'s) all of them; a comment no node is, its text (`text_any`). None for another span (a
     /// match's) or an id of no document of the batch.
     fn in_source<R>(&self, n: i64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
         if granules::comment_of(low).is_some() {
             return self.text_any(n).map(|t| f(t.as_bytes()));
         }
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let p = &self.batch.docs[doc];
         let source = p.facts.source.as_bytes();
         let [a, b] = match granules::line_of(low) {
             Some(0) => [0, source.len() as u32],
@@ -496,9 +493,8 @@ impl LongTexts {
     /// (`tape_rows::TreeDigest`), the text made only for the node asked; none for a node of a document not in the
     /// batch. The digest's 64-bit value, `@tree_digest`'s, is its first 16 digits (`core_rr::digest_value`).
     pub fn digest_hex(&self, n: i64) -> Option<String> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let doc = *self.docs.get(&key)?;
-        let p = &self.batch.docs[doc];
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+                let p = &self.batch.docs[doc];
         let local = p.local_of(low).filter(|&l| l < p.len())?;
         let at = tape_rows::At { batch: &self.batch, doc };
         Some(core_rr::hex(&tape_rows::TreeDigest::hashes(&at)[local as usize]))
@@ -515,8 +511,8 @@ impl LongTexts {
 
     /// `text_any`, lent from the tape.
     fn text_any_ref(&self, n: i64) -> Option<&str> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+        let p = &self.batch.docs[doc];
         let f = p.f();
         if let Some(l) = granules::line_of(low) {
             let facts: &Facts = f.facts;
@@ -557,11 +553,11 @@ impl LongTexts {
     /// 7.6 M reads of an idc run took 282 ns each, a text made and then looked up among the atoms.
     pub fn text_atom_any(&self, n: i64, make: bool, held: &dyn Fn(&str) -> Option<i64>) -> Option<i64> {
         use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
         if granules::comment_of(low).is_some() {
             return None;
         }
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let p = &self.batch.docs[doc];
         let x = p.ranks().select(Item::Node, p.local_of(low)?)?;
         let f = p.f();
         let index = f.index();
@@ -587,8 +583,8 @@ impl LongTexts {
     /// value, a document of a language W reads no values of (its literals are `rr_value_lit`'s), or one not in the
     /// batch. It answers `value`'s requests (decision 0174).
     pub fn value_any(&self, n: i64) -> Option<String> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let i = *self.docs.get(&key)?;
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+        let i = doc;
         let p = &self.batch.docs[i];
         let valued = self.batch.valued.get(i)?.as_ref()?;
         let local = p.local_of(low)?;
@@ -610,18 +606,18 @@ impl LongTexts {
     /// Node `n`'s preorder key, `node_order(n, k)`'s `k` (`view_reads::Doc::order_row`): its document's key and its
     /// order key in the document. None for a span or a document not in the batch.
     pub fn order_any(&self, n: i64) -> Option<i64> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+        let p = &self.batch.docs[doc];
         let local = p.local_of(low).filter(|&l| l < p.len())?;
-        Some(rerail_blocks::located::Located::new(key, p.order(local)).0)
+        Some(self.batch.cell(doc, p.order(local)))
     }
 
     /// Node `n`'s string literal's content, as the batch's shape states `str(n, s)`: `core.rerail`'s literal reading
     /// (`core_rr::node_str`), or T's (a string node's content between its quotes, `NodeRows`). It answers `str`'s
     /// requests (decisions 0174, 0353 step 3): only the nodes a rule asks for are read and interned.
     pub fn str_any(&self, n: i64) -> Option<String> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+        let p = &self.batch.docs[doc];
         let local = p.local_of(low)?;
         let x = p.ranks().select(Item::Node, local)?;
         let dialect = self.batch.dialects.get(p.tag())?;
@@ -644,8 +640,8 @@ impl LongTexts {
     }
     /// Node `n`'s projection, tape node and grammar, in either shape.
     fn node_at(&self, n: i64) -> Option<(&Projected, u32, &Dialect)> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+        let p = &self.batch.docs[doc];
         let x = p.ranks().select(Item::Node, p.local_of(low)?)?;
         Some((p, x, self.batch.dialects.get(p.tag())?))
     }
@@ -3147,8 +3143,7 @@ impl Batch {
 
     /// `node_path`'s word, made: node `n` found by its located key and low bits (no id is decoded by a shift).
     fn node_path_made(&self, n: i64) -> Option<i64> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let i = self.docs.position(key)?;
+        let (i, low) = self.cell_at(n, &mut 0)?;
         let p = &self.docs[i];
         let x = p.ranks().select(Item::Node, p.local_of(low)?)?;
         let made = self.node_paths(i)?;
@@ -5308,6 +5303,28 @@ impl Batch {
         let at = self.programs.partition_point(|&[f, _]| f < file);
         self.programs[at..].iter().take_while(move |&&[f, _]| f == file).map(|&[_, d]| d as usize)
     }
+    /// Cell `n`'s document in the batch and its low bits (a node's, a stored token's or a span's id; decision 0724
+    /// §9): the one read of a cell's document on the host, `memo` the document tried first. `None` for a negative
+    /// cell or one of no document of the batch.
+    pub fn cell_at(&self, n: i64, memo: &mut u32) -> Option<(usize, u32)> {
+        if n < 0 {
+            return None;
+        }
+        let doc = self.doc(rerail_blocks::located::Located::key_wide(n), memo)?;
+        Some((doc, rerail_blocks::located::Located(n).low()))
+    }
+    /// `cell_at`, its document found from `hint` (`doc_near`).
+    fn cell_near(&self, n: i64, hint: &mut u32) -> Option<(usize, u32)> {
+        if n < 0 {
+            return None;
+        }
+        let doc = self.doc_near(rerail_blocks::located::Located::key_wide(n), hint)?;
+        Some((doc, rerail_blocks::located::Located(n).low()))
+    }
+    /// The cell of low bits `low` of document `doc` of the batch (`cell_at`'s inverse).
+    pub fn cell(&self, doc: usize, low: u32) -> i64 {
+        rerail_blocks::located::Located::new(self.docs.key(doc), low).0
+    }
     /// The document of key `d`, by index: the directory's search (`ViewDir::doc_of_key`), `memo` the caller's, as
     /// `locate`'s.
     fn doc(&self, d: i64, memo: &mut u32) -> Option<usize> {
@@ -5336,15 +5353,15 @@ impl Batch {
     }
     /// `node_near`, the id's slot entry first looked for at `slot` (`Projected::local_of_near`), checked there.
     fn node_nearer(&self, n: i64, hint: &mut u32, slot: &mut u32) -> Option<(usize, u32)> {
-        let doc = self.doc_near(rerail_blocks::located::Located::key_wide(n), hint)?;
-        let local = self.docs[doc].local_of_near((n & 0xffff_ffff) as u32, slot)?;
-        (n >= 0 && local < self.docs[doc].len()).then_some((doc, local))
+        let (doc, low) = self.cell_near(n, hint)?;
+        let local = self.docs[doc].local_of_near(low, slot)?;
+        (local < self.docs[doc].len()).then_some((doc, local))
     }
     /// The document index and node of id `n`.
     pub fn node(&self, n: i64, memo: &mut u32) -> Option<(usize, u32)> {
-        let doc = self.doc(rerail_blocks::located::Located::key_wide(n), memo)?;
-        let local = self.docs[doc].local_of((n & 0xffff_ffff) as u32)?;
-        (n >= 0 && local < self.docs[doc].len()).then_some((doc, local))
+        let (doc, low) = self.cell_at(n, memo)?;
+        let local = self.docs[doc].local_of(low)?;
+        (local < self.docs[doc].len()).then_some((doc, local))
     }
     /// `node_near`, and the node's tape node (`Projected::node`) where it is known: a rule's body probes several views
     /// by the same node in turn (`kind(n, k)`, `text(n, s)`, `docof(n, d)`), and each probe searched the id's granule
@@ -5477,9 +5494,9 @@ impl Batch {
     }
     /// The document index and node or span of id `n`.
     fn loc(&self, n: i64, memo: &mut u32) -> Option<(usize, u32)> {
-        let doc = self.doc(rerail_blocks::located::Located::key_wide(n), memo)?;
-        let local = self.docs[doc].local_of((n & 0xffff_ffff) as u32)?;
-        (n >= 0 && (local < self.docs[doc].len() || local < self.docs[doc].locs())).then_some((doc, local))
+        let (doc, low) = self.cell_at(n, memo)?;
+        let local = self.docs[doc].local_of(low)?;
+        (local < self.docs[doc].len() || local < self.docs[doc].locs()).then_some((doc, local))
     }
     /// The view's row of node `local` of document `doc`, if it has one.
     fn row(&self, view: View, doc: usize, local: u32) -> Option<usize> {
