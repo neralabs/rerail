@@ -20,11 +20,11 @@ pub struct Directives;
 
 const RELATIONS: &[&str] = &["c_directive", "c_define", "c_undef", "c_include", "c_cond", "c_cond_next", "c_cond_parent", "c_pragma", "c_line", "c_text", "c_guard", "c_pp_problem"];
 
-/// How a file's directives are read: a `.c` file (and an UglyKL kernel, `.uglykl`, read as C) as C23 with GNU's
-/// extensions, every other (a header could be either) as C++26 with them. The two differ only where C++ has a token C
-/// lacks (a raw string, `::` before C23).
+/// How a file's directives are read: a `.c` file as C23 with GNU's extensions, every other (a header could be either;
+/// an UglyKL kernel, `.uglykl`, is C++ to the preprocessor, `rerail_ukl`) as C++26 with them. The two differ only where
+/// C++ has a token C lacks (a raw string, `::` before C23).
 pub fn options_for(path: &str) -> Options {
-    if path.ends_with(".c") || path.ends_with(".m") || path.ends_with(".uglykl") { Options::c(23, true) } else { Options::cpp(26, true) }
+    if path.ends_with(".c") || path.ends_with(".m") { Options::c(23, true) } else { Options::cpp(26, true) }
 }
 
 fn text(b: &[u8]) -> Cell {

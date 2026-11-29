@@ -6102,6 +6102,7 @@ dependencies = [
  "ast-grep-language",
  "rerail-blocks",
  "rerail-c-lean",
+ "rerail-c-pp",
  "rerail-csharp-lean",
  "rerail-css-lean",
  "rerail-ecma-lean",
@@ -6119,6 +6120,7 @@ dependencies = [
  "rerail-scala-lean",
  "rerail-sql-lean",
  "rerail-swift-lean",
+ "rerail-ukl",
  "rerail-vue-lean",
 ]
 

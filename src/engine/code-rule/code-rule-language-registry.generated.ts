@@ -861,6 +861,14 @@ export const LANGUAGE_REGISTRY = /* registry */ [
         "suffixes": [
           ".uglykl"
         ],
+        "parser": "literal",
+        "grammar": "native:c-pp",
+        "tapeTag": 36
+      },
+      {
+        "label": "uglykl-expanded",
+        "variant": "UglyklExpanded",
+        "suffixes": [],
         "parser": "tree-sitter",
         "grammar": "ast-grep:C",
         "tapeTag": 35
@@ -874,7 +882,16 @@ export const LANGUAGE_REGISTRY = /* registry */ [
       "calls": "not-supported-yet",
       "formatArgs": "not-supported-yet"
     },
-    "suppressions": []
+    "suppressions": [],
+    "embeds": [
+      {
+        "language": "uglykl",
+        "via": "preprocessed",
+        "dialects": [
+          "uglykl-expanded"
+        ]
+      }
+    ]
   }
 ] /* end registry */ as const;
 

@@ -33,6 +33,7 @@ pub fn text(tag: u8) -> Option<&'static str> {
         33 => Some(include_str!("33.tsv")),
         34 => Some(include_str!("34.tsv")),
         35 => Some(include_str!("35.tsv")),
+        36 => Some(include_str!("36.tsv")),
         250 => Some(include_str!("250.tsv")),
         _ => None,
     }

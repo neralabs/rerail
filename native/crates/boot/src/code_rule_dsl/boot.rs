@@ -149,6 +149,8 @@ pub fn install_languages(tests: bool) {
     embed::install_embedders(vec![
         #[cfg(feature = "lang-blade")]
         (language::Via::CompiledView, &embed::compiled_view::CompiledView),
+        #[cfg(feature = "lang-c")]
+        (language::Via::Preprocessed, &tape::uglykl::Preprocessed),
         #[cfg(feature = "lang-html")]
         (language::Via::RawText, &embed::raw_text::RawText),
         #[cfg(all(feature = "lang-html", feature = "lang-python"))]
@@ -357,8 +359,10 @@ pub fn install_languages(tests: bool) {
             // The lean C parser (`tape::c_lean`, decision 0317); a file it refuses goes to
             // tree-sitter-c.
             parsers.push(tape::ParserImpl { dialect: language::GrammarDialect::C, name: "lean C parser", rank: 0, runs: true, parser: &tape::c_lean::Lean });
-            // UglyKL (`languages/uglykl.json`, built with C) is read by the same parser as C, as a language of its own.
-            parsers.push(tape::ParserImpl { dialect: language::GrammarDialect::Uglykl, name: "lean UglyKL parser", rank: 0, runs: true, parser: &tape::c_lean::Lean });
+            // UglyKL (`languages/uglykl.json`, built with C): a kernel's own tape is the preprocessor's (`tape::uglykl`),
+            // and its expansion, the program it embeds, is read by the same parser as C.
+            parsers.push(tape::ParserImpl { dialect: language::GrammarDialect::Uglykl, name: "UglyKL kernels (the C preprocessor's tape)", rank: 0, runs: true, parser: &tape::uglykl::Kernel });
+            parsers.push(tape::ParserImpl { dialect: language::GrammarDialect::UglyklExpanded, name: "lean UglyKL parser", rank: 0, runs: true, parser: &tape::c_lean::Lean });
         }
         if cfg!(feature = "lang-cpp") {
             // The lean C++ parser (`tape::c_lean`, decision 0317); a file it refuses goes to

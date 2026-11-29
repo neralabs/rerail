@@ -57,7 +57,8 @@ pub fn language(tag: u8) -> &'static str {
         32 => "html-element",
         33 => "regex",
         34 => "python-pattern",
-        35 => "uglykl",
+        35 => "uglykl-expanded",
+        36 => "uglykl",
         250 => "test-html",
         _ => "other",
     }
