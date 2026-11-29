@@ -1823,10 +1823,14 @@ chained_probed(n, k) :- pair(n, p), up(p, g), kinds(g, k).
 /// Decision 0706 E1: a kind test after the first step (`kind(n, K)` and `!kind(n, K)`, the node bound) is tested a
 /// batch of rows at a time, by the source's batch test, and gives the rows each row's test gives: the call children
 /// that are identifiers (every line of `a.py` calls one, and lines 2 and 4 of `b.py`), and the statements' children
-/// that are not calls (`a.py`'s assignments, its odd lines).
+/// that are not calls (`a.py`'s assignments, its odd lines). Without row programs: a rule keyed by its document (0729
+/// rule 2) walks from `doc`, and its node steps after it are fused into one, whose kind tests the row program reads
+/// (`a_kind_test_of_a_node_the_atom_bound_is_read_in_its_row_program`); here they are the walk's steps.
 #[test]
 fn kind_tests_in_batches_give_each_rows_rows() {
     on_the_cpu_walk();
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe { std::env::set_var("RERAIL_NO_ROW_PROGRAMS", "1") };
     use crate::code_rule_dsl::logic::native::component::{kind_batched_rows, kind_batches_forced};
     let body: String = (0..400).map(|i| format!("x{i} = f{i}(a{i}, b{i}) + g(c{i})\nprint(x{i})\n")).collect();
     let files = [("a.py", body.as_str()), ("b.py", "def h(q):\n    return q(1, 2)\n\nh(len)\n")];
@@ -2110,12 +2114,16 @@ far(n, g) :- owner(n, f), pair(f, g), n < g, !seen(n, g).
     assert_eq!(sets(&on), sets(&off));
 }
 
-/// Keeps the test's strata on the CPU walk (`RERAIL_DEVICE_JOINS=off`): a test of the walk's batches, row programs
-/// or term reads counts what the walk did, and a per-file stratum (decision 0729 rule 2) may be placed on the device,
-/// where none of it runs.
+/// Keeps the test's strata on the CPU walk: a test of the walk's batches, row programs or term reads counts what the
+/// walk did. A per-file stratum (decision 0729 rule 2) may be placed on the device (`RERAIL_DEVICE_JOINS=off` keeps it
+/// off), and a CPU-bound one runs the device's join program on the host (`placement::host_joins`;
+/// `RERAIL_CPU_JOINS=scalar` keeps it on the walk): in neither does any of it run.
 fn on_the_cpu_walk() {
     // SAFETY: nextest runs each test in a process of its own.
-    unsafe { std::env::set_var("RERAIL_DEVICE_JOINS", "off") };
+    unsafe {
+        std::env::set_var("RERAIL_DEVICE_JOINS", "off");
+        std::env::set_var("RERAIL_CPU_JOINS", "scalar");
+    }
 }
 
 /// Decision 0706 E5: `within(n, f)` with both nodes bound, and its negation, is asked a batch of pairs at a time
