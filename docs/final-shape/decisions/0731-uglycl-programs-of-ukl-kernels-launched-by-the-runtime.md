@@ -97,3 +97,48 @@ rows. The rows had 30 bounds that differed from the registrations, which are the
 parameters: each takes its kernel's declared rows, each buffer and threadgroup row by name and bound, and each field
 of its `ARGS` structures (138 `add_parameter` calls removed). A registration still holds its dimensions, tuneables,
 constraints and grid expression.
+
+**The contract rows (Order step 1).** A kernel's launch facts are rows of its `UKL_DEFINE_KERNEL`, in the rows'
+four-field form: `DOMAIN, T, name, "[extent]"` (a dimension and the program's extent it takes), `TUNE, T, name,
+default` (a tuneable; its default an expression over the launch's other knowns), `SOLVE, T, name, "expr"` (the
+solver learns `name == expr`), and `GRID, T, groups, "[..]"` and `GRID, T, threads, "[..]"` (the launch's groups
+and a group's threads). The buffer roles `OUTBUF`, `ROOM`, `WORD` and `SCRATCH` are read-write buffers, and `LOCAL`
+is threadgroup memory, on every backend (`ukl_macros.h`; `rows.rs` and the OpenCL and Vec runtimes read them). A
+fact is no parameter: each shim's inner parameter wrapper drops its row whole (`__UKL_UNLESS_FACT`). The engine's
+23 kernel sources preprocess to the same text as before on Metal, CUDA, the CPU, OpenCL and Vec.
+
+- The grid runtime makes a kernel's template from its rows (`GridComputeKernelTemplate::from_declared`), and a
+  launch takes the program's host scalars as knowns (`plan_with`): no grid vector. A tuneable's default yields to
+  `RERAIL_TUNE_<name>` (`RF_LOCAL_BUCKET_MEM` is `RERAIL_TUNE_localBucketMem`). The declarations' static types are
+  `rerail-ukl-rows`, a crate with no dependencies, since `rerail-device` is below `rerail-ukl`.
+- Before the registrations were deleted, a test held each of the 17 to the template from its kernel's rows:
+  dimensions, parameters, tuneables' values, constraints, grid and block, all equal.
+- `randomforest_kernels_grid.rs` is deleted. Kernels are named by their functions (`decompressRowsKernel`, not
+  `decodeRows`), and `randomforest_kernels_metal::kernel` makes each from its rows. The prediction group's threads
+  are `predictForestKernel`'s `threadsPerGroup` row. Its device tests are `testing/randomforest_device_test.rs`.
+
+**UglyCL text, the checker and the interpreted lowering (Order step 2).** `rerail-uglycl` parses a program (its
+host scalars, its buffers as `in`, `out`, `inout` or `word` of an element type, a launch bound, and a body of
+launches, `for`, `if` on host scalars and `break`). It checks the program against the kernels' declared rows:
+every buffer row of each launch is the program's, of its type, and not written where the program has it `in`; a
+`WORD` row is a word; each launch fact's names are known from the host scalars, the loop variables, the tuneables
+and the solver's rows; and a condition reads host scalars only (decision 1). `run` walks the program and hands
+each launch to a `Launcher`, and a run past the launch bound is an error.
+
+- The forest's levels are `randomforest_train.uglycl` (`train_levels`, `launches <= 7 * levels`), run by the
+  interpreter in `schedule_training`, in place of the hand-written depth loop. Its launcher binds each kernel's
+  buffer rows to the program's buffers by name, and plans each site once per tree's scalars, as the loop's plans were.
+- Binding by name needs one name a buffer, so the training kernels' rows that named a buffer with `Out`
+  (`bucketsOut`, `wAllOut`, `featurePartitionSplitsOut`, `allPartitionSplitsOut`, `partitionIndexesOut`,
+  `partitionInfoOut`, `smallSideIndexesOut`, `smallSideIndexToPartitionOut`) take the buffer's name, and the
+  `DOMAIN` and `GRID` rows say `numActiveFeatures` and `numRows`, as the buffers' bounds do.
+- The static declarations' commit (6e8e323978) put the CPU shim's `UKL_DECLARATIONS` block inside
+  `__UKL_DEFINE_KERNEL`'s definition, so every kernel built for the CPU lost its entry (`rerail-device`'s CPU runtime
+  tests: "no t_ends_after"). The block is after the macro again, and those tests pass on macOS and Linux.
+- The forest's tests (43, the two benchmarks aside), UglyCL's (5) and UKL's (19) pass on Metal (the M3, from an empty kernel store) and on CUDA
+  (a Linux host), the device's trees equal to the host trainers'.
+
+Where this differs from the design page (§1, §2) is on its own page, for review
+(https://claude.ai/artifact/KziAgo79XMjfH7rdYc3zZR): the rows' four-field form, the `GRID` and `SOLVE` kinds, and the
+program's buffers as its parameters. §2's constructs the training program does not use are not built: `loop until`, `if`
+on a word, `over` a word, words and rooms declared in the body, `launch ... by kind`, queues, library operators and `call`.

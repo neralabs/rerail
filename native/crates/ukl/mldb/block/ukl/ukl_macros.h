@@ -203,3 +203,77 @@
 #define GEN_SHARED_DECL_LANE(Type, Name, Bounds)
 #define GEN_SHARED_DECL_NLANES(Type, Name, Bounds)
 #define GEN_SHARED_DECL2(Access, Type, Name, Bounds) CALL2_A(GEN_SHARED_DECL_, Access, Type, Name, Bounds)
+// The kernel contract's rows (decision 0731), in every backend: each row is `Kind, Type, Name, Bounds`.
+// - Bound to the program's names, as the buffers they are: `OUTBUF` (an output), `ROOM` (an output whose capacity the
+//   runtime chooses), `WORD` (a device scalar: one element), `SCRATCH` (the run's, never the caller's): each a
+//   read-write buffer. `LOCAL` is threadgroup memory, as `RWLOCAL`.
+// - Launch facts, no parameter: `DOMAIN, T, name, "[range]"` (a dimension of the launch: its name and the program's
+//   extent it takes), `TUNE, T, name, default` (a tuneable and its default, an expression), `GRID, T, groups, "[..]"`
+//   and `GRID, T, threads, "[..]"` (the launch's groups and a group's threads, expressions), `SOLVE, T, name,
+//   "expr"` (the solver learns `name == expr`, and `expr`'s name from `name` when it is one name).
+// Each is defined through the kinds it is, lazily, so it is right in every shim.
+#define GEN_INNER_PARAMETER_OUTBUF(...) GEN_INNER_PARAMETER_RWBUFFER(__VA_ARGS__)
+#define GEN_INNER_PARAMETER_ROOM(...) GEN_INNER_PARAMETER_RWBUFFER(__VA_ARGS__)
+#define GEN_INNER_PARAMETER_WORD(...) GEN_INNER_PARAMETER_RWBUFFER(__VA_ARGS__)
+#define GEN_INNER_PARAMETER_SCRATCH(...) GEN_INNER_PARAMETER_RWBUFFER(__VA_ARGS__)
+#define GEN_INNER_PARAMETER_LOCAL(...) GEN_INNER_PARAMETER_RWLOCAL(__VA_ARGS__)
+// The inner parameter wrapper (each shim's `GEN_INNER_PARAMETER2`) writes a row's name after its kind's expansion,
+// so it drops a launch fact's row whole: `__UKL_UNLESS_FACT(Access)(...)` is its argument for any other row, and
+// nothing for a fact (`__UKL_FACT_<kind>` is defined for the facts alone).
+#define __UKL_FACT_DOMAIN ~, 1
+#define __UKL_FACT_TUNE ~, 1
+#define __UKL_FACT_GRID ~, 1
+#define __UKL_FACT_SOLVE ~, 1
+#define __UKL_SECOND_(a, b, ...) b
+#define __UKL_IS_FACT_(...) __UKL_SECOND_(__VA_ARGS__, 0, ~)
+#define __UKL_IS_FACT(Access) __UKL_IS_FACT_(__UKL_FACT_ ## Access)
+#define __UKL_FACT_CAT_(a, b) a ## b
+#define __UKL_FACT_CAT(a, b) __UKL_FACT_CAT_(a, b)
+#define __UKL_UNLESS_FACT(Access) __UKL_FACT_CAT(__UKL_UNLESS_FACT_, __UKL_IS_FACT(Access))
+#define __UKL_UNLESS_FACT_0(...) __VA_ARGS__
+#define __UKL_UNLESS_FACT_1(...)
+#define PASS_INNER_ARG_OUTBUF(...) PASS_INNER_ARG_RWBUFFER(__VA_ARGS__)
+#define PASS_INNER_ARG_ROOM(...) PASS_INNER_ARG_RWBUFFER(__VA_ARGS__)
+#define PASS_INNER_ARG_WORD(...) PASS_INNER_ARG_RWBUFFER(__VA_ARGS__)
+#define PASS_INNER_ARG_SCRATCH(...) PASS_INNER_ARG_RWBUFFER(__VA_ARGS__)
+#define PASS_INNER_ARG_LOCAL(...) PASS_INNER_ARG_RWLOCAL(__VA_ARGS__)
+#define PASS_INNER_ARG_DOMAIN(...)
+#define PASS_INNER_ARG_TUNE(...)
+#define PASS_INNER_ARG_GRID(...)
+#define PASS_INNER_ARG_SOLVE(...)
+#define GEN_OUTER_PARAMETER_OUTBUF(...) GEN_OUTER_PARAMETER_RWBUFFER(__VA_ARGS__)
+#define GEN_OUTER_PARAMETER_ROOM(...) GEN_OUTER_PARAMETER_RWBUFFER(__VA_ARGS__)
+#define GEN_OUTER_PARAMETER_WORD(...) GEN_OUTER_PARAMETER_RWBUFFER(__VA_ARGS__)
+#define GEN_OUTER_PARAMETER_SCRATCH(...) GEN_OUTER_PARAMETER_RWBUFFER(__VA_ARGS__)
+#define GEN_OUTER_PARAMETER_LOCAL(...) GEN_OUTER_PARAMETER_RWLOCAL(__VA_ARGS__)
+#define GEN_OUTER_PARAMETER_DOMAIN(...)
+#define GEN_OUTER_PARAMETER_TUNE(...)
+#define GEN_OUTER_PARAMETER_GRID(...)
+#define GEN_OUTER_PARAMETER_SOLVE(...)
+#define GEN_OUTER_LOAD_OUTBUF(...) GEN_OUTER_LOAD_RWBUFFER(__VA_ARGS__)
+#define GEN_OUTER_LOAD_ROOM(...) GEN_OUTER_LOAD_RWBUFFER(__VA_ARGS__)
+#define GEN_OUTER_LOAD_WORD(...) GEN_OUTER_LOAD_RWBUFFER(__VA_ARGS__)
+#define GEN_OUTER_LOAD_SCRATCH(...) GEN_OUTER_LOAD_RWBUFFER(__VA_ARGS__)
+#define GEN_OUTER_LOAD_LOCAL(...) GEN_OUTER_LOAD_RWLOCAL(__VA_ARGS__)
+#define GEN_OUTER_LOAD_DOMAIN(...)
+#define GEN_OUTER_LOAD_TUNE(...)
+#define GEN_OUTER_LOAD_GRID(...)
+#define GEN_OUTER_LOAD_SOLVE(...)
+#define GEN_ARG_INFO_OUTBUF(...) GEN_ARG_INFO_RWBUFFER(__VA_ARGS__)
+#define GEN_ARG_INFO_ROOM(...) GEN_ARG_INFO_RWBUFFER(__VA_ARGS__)
+#define GEN_ARG_INFO_WORD(...) GEN_ARG_INFO_RWBUFFER(__VA_ARGS__)
+#define GEN_ARG_INFO_SCRATCH(...) GEN_ARG_INFO_RWBUFFER(__VA_ARGS__)
+#define GEN_ARG_INFO_LOCAL(...) GEN_ARG_INFO_RWLOCAL(__VA_ARGS__)
+#define GEN_ARG_INFO_DOMAIN(...)
+#define GEN_ARG_INFO_TUNE(...)
+#define GEN_ARG_INFO_GRID(...)
+#define GEN_ARG_INFO_SOLVE(...)
+#define GEN_SHARED_DECL_OUTBUF(...) GEN_SHARED_DECL_RWBUFFER(__VA_ARGS__)
+#define GEN_SHARED_DECL_ROOM(...) GEN_SHARED_DECL_RWBUFFER(__VA_ARGS__)
+#define GEN_SHARED_DECL_WORD(...) GEN_SHARED_DECL_RWBUFFER(__VA_ARGS__)
+#define GEN_SHARED_DECL_SCRATCH(...) GEN_SHARED_DECL_RWBUFFER(__VA_ARGS__)
+#define GEN_SHARED_DECL_LOCAL(...) GEN_SHARED_DECL_RWLOCAL(__VA_ARGS__)
+#define GEN_SHARED_DECL_DOMAIN(...)
+#define GEN_SHARED_DECL_TUNE(...)
+#define GEN_SHARED_DECL_GRID(...)
+#define GEN_SHARED_DECL_SOLVE(...)

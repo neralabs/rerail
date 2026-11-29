@@ -40,36 +40,7 @@ pub struct Declarations {
     pub structs: Vec<Struct>,
 }
 
-/// A structure's declaration as a build step writes it into the program (`rust`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeclaredStruct {
-    pub name: &'static str,
-    pub fields: &'static [&'static str],
-}
-
-/// A kernel's declaration as a build step writes it into the program (`rust`): static, read in place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Declared {
-    pub library: &'static str,
-    pub name: &'static str,
-    pub rows: &'static [DeclaredRow],
-}
-
-/// A row of a `Declared` kernel, as `Row`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeclaredRow {
-    pub access: &'static str,
-    pub ty: &'static str,
-    pub name: &'static str,
-    pub bounds: &'static str,
-}
-
-impl Declared {
-    /// The row named `name`.
-    pub fn row(&self, name: &str) -> Option<&'static DeclaredRow> {
-        self.rows.iter().find(|r| r.name == name)
-    }
-}
+pub use rerail_ukl_rows::{Declared, DeclaredRow, DeclaredStruct};
 
 /// `d` as Rust items, `pub static KERNELS: &[Declared]` and `pub static STRUCTS: &[DeclaredStruct]`, for a build
 /// step's output (`include!`).
@@ -132,7 +103,7 @@ pub fn read(text: &str) -> Result<Declarations, String> {
         }
         let [library, name, rows]: [String; 3] = args.try_into().expect("three arguments");
         let fields = split_top(&rows);
-        if fields.len() % 4 != 0 {
+        if !fields.len().is_multiple_of(4) {
             return Err(format!("kernel {name}: {} row fields, not four a row", fields.len()));
         }
         let rows = fields
@@ -254,5 +225,57 @@ mod tests {
                 Kernel { library: "lib".into(), name: "second".into(), rows: vec![row("SHARED", "uint32_t", "tile", "2"), row("RWLOCAL", "float", "w", "[threads]")] },
             ]
         );
+    }
+
+    /// The contract's rows (decision 0731) on every backend: the bound ones are the kernel's parameters, the launch
+    /// facts are none, and every row is declared.
+    #[test]
+    fn the_contract_rows_preprocess_on_every_backend() {
+        let src = "#include <ukl>\n\
+                   UKL_DEFINE_KERNEL(lib, contract,\n\
+                   DOMAIN,   uint32_t, t,       \"[n]\",\n\
+                   ROBUFFER, uint32_t, keys,    \"[n]\",\n\
+                   OUTBUF,   uint32_t, starts,  \"[n + 1]\",\n\
+                   ROOM,     uint32_t, rkeys,   \"[runs]\",\n\
+                   WORD,     uint32_t, runs,    \"[1]\",\n\
+                   SCRATCH,  uint32_t, heads,   \"[n]\",\n\
+                   LOCAL,    uint32_t, tile,    \"[threads]\",\n\
+                   TUNE,     uint32_t, threads, 256,\n\
+                   GRID,     uint32_t, groups,  \"[ceilDiv(n, threads)]\",\n\
+                   GRID,     uint32_t, threads, \"[threads]\",\n\
+                   SOLVE,    uint32_t, m,       \"n + 1\",\n\
+                   GID0,     uint32_t, id,      )\n\
+                   { if (id < keys[0]) starts[id] = rkeys[id] + runs[0] + heads[id] + tile[0]; }\n";
+        for backend in [Backend::Metal { version: 310 }, Backend::Cuda { sm: 90 }, Backend::Hip { wave: 32 }, Backend::Cpu, Backend::OpenCl, Backend::Vec] {
+            let mut p = Preprocess::new(backend).file("/k/main.ukl", src);
+            if backend.is_c() {
+                p = p.define("UKL_SIMD_WIDTH", Some("32u"));
+            }
+            let text = p.run("/k/main.ukl").unwrap_or_else(|e| panic!("{backend:?}: {e}"));
+            let body = &text[text.rfind("contract").map_or(0, |i| i.saturating_sub(4000))..];
+            for kind in ["DOMAIN", "OUTBUF", "ROOM", "WORD", "SCRATCH", "LOCAL", "TUNE", "GRID", "SOLVE"] {
+                assert!(!body.contains(&format!("_{kind}(")), "{backend:?}: a {kind} row not expanded:\n{body}");
+            }
+            for name in ["keys", "starts", "rkeys", "runs", "heads", "tile"] {
+                assert!(body.contains(name), "{backend:?}: no parameter {name}");
+            }
+            // A launch fact is no parameter: every list of the kernel's inner parameters names none of them.
+            let mut at = 0;
+            while let Some(i) = body[at..].find("contract_inner(") {
+                let start = at + i + "contract_inner(".len();
+                let end = start + body[start..].find(')').unwrap();
+                let names: Vec<&str> = body[start..end].split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).collect();
+                for fact in ["t", "groups", "threads", "m"] {
+                    assert!(!names.contains(&fact), "{backend:?}: the fact {fact} is a parameter: {}", &body[start..end]);
+                }
+                at = end;
+            }
+            assert!(at > 0, "{backend:?}: no contract_inner");
+        }
+        let d = Preprocess::new(Backend::Cpu).define("UKL_DECLARATIONS", None).file("/k/main.ukl", src).run("/k/main.ukl").unwrap();
+        let k = &read(&d).unwrap().kernels[0];
+        let kinds: Vec<&str> = k.rows.iter().map(|r| r.access.as_str()).collect();
+        assert_eq!(kinds, ["DOMAIN", "ROBUFFER", "OUTBUF", "ROOM", "WORD", "SCRATCH", "LOCAL", "TUNE", "GRID", "GRID", "SOLVE", "GID0"]);
+        assert_eq!((k.rows[7].bounds.as_str(), k.rows[8].bounds.as_str()), ("256", "[ceilDiv(n, threads)]"));
     }
 }

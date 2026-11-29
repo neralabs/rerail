@@ -163,7 +163,7 @@ static inline uint32_t __ukl_vec_lid(void)
 #define GEN_INNER_PARAMETER_NLANES(Type) const Type
 #define GEN_INNER_PARAMETER_SHARED(Type) Type *
 
-#define GEN_INNER_PARAMETER2(Access, Type, Name, Bounds) CALL2_A(GEN_INNER_PARAMETER_, Access, Type) Name
+#define GEN_INNER_PARAMETER2(Access, Type, Name, Bounds) __UKL_UNLESS_FACT(Access)(CALL2_A(GEN_INNER_PARAMETER_, Access, Type) Name)
 
 #define PASS_INNER_ARG_RWBUFFER(Type, Name) Name
 #define PASS_INNER_ARG_ROBUFFER(Type, Name) Name

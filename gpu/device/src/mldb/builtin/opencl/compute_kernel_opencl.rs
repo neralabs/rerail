@@ -1040,7 +1040,7 @@ impl ClComputeFunctionLibrary {
         // An `RWLOCAL` row is a `__local` argument here, sized at the launch, not an offset.
         let local: Vec<bool> = {
             let fields = crate::rows::split_top(&text);
-            fields.chunks(4).filter(|r| matches!(r[0], "ROBUFFER" | "CONSTBUFFER" | "RWBUFFER" | "WOBUFFER" | "ARGS" | "LITERAL" | "TUNEABLE" | "RWLOCAL")).map(|r| r[0] == "RWLOCAL").collect()
+            fields.chunks(4).filter(|r| matches!(r[0], "ROBUFFER" | "CONSTBUFFER" | "RWBUFFER" | "WOBUFFER" | "OUTBUF" | "ROOM" | "WORD" | "SCRATCH" | "ARGS" | "LITERAL" | "TUNEABLE" | "RWLOCAL" | "LOCAL")).map(|r| matches!(r[0], "RWLOCAL" | "LOCAL")).collect()
         };
         Ok(ClComputeFunction {
             kernel: Arc::new(Mutex::new(kernel)),

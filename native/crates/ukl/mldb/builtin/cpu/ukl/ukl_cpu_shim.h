@@ -961,7 +961,7 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 #define GEN_INNER_PARAMETER_NLANES(Type) const Type
 #define GEN_INNER_PARAMETER_SHARED(Type) Type *
 
-#define GEN_INNER_PARAMETER2(Access, Type, Name, Bounds) CALL2_A(GEN_INNER_PARAMETER_, Access, Type) Name
+#define GEN_INNER_PARAMETER2(Access, Type, Name, Bounds) __UKL_UNLESS_FACT(Access)(CALL2_A(GEN_INNER_PARAMETER_, Access, Type) Name)
 
 #define PASS_INNER_ARG_RWBUFFER(Type, Name) Name
 #define PASS_INNER_ARG_ROBUFFER(Type, Name) Name
@@ -1064,7 +1064,20 @@ template<> struct ukl_type_code<long long> { static constexpr unsigned long long
     extern "C" __UKL_EXPORT const char Name ## __ukl_params[] = #__VA_ARGS__; \
     extern "C" __UKL_EXPORT const unsigned long long Name ## __ukl_rows[] = \
         { __UKL_FOREACH_QUAD(GEN_ROW_LAYOUT2, __VA_ARGS__) }; \
+    static inline void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) ); \
+    extern "C" __UKL_EXPORT int Name (void * const * __ukl_args, const __ukl_cpu_launch * __ukl_L) \
+    { \
+        unsigned __ukl_k = 0; \
+        (void)__ukl_k; \
+        __UKL_FOREACH_QUAD_NOSEP(GEN_OUTER_LOAD2, __VA_ARGS__) \
+        return __ukl_cpu_run(__ukl_L, [&](__ukl_cpu_sched * __ukl_s) { \
+            __UKL_FOREACH_QUAD_NOSEP(GEN_SHARED_DECL2, __VA_ARGS__) \
+            auto __ukl_body = [&]() { Name ## _inner ( __UKL_FOREACH_QUAD(PASS_INNER_ARG2, __VA_ARGS__)); }; \
+            return __ukl_cpu_group(__ukl_s, __ukl_body); \
+        }); \
+    } \
     static inline void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) )
+
 
 // The kernels as static declarations (MLDB's `Name_ArgInfo` and its registration, decision 0731): with
 // `UKL_DECLARATIONS` defined, a kernel is one marker with its library, its name and its rows, expanded and written
@@ -1079,16 +1092,4 @@ template<> struct ukl_type_code<long long> { static constexpr unsigned long long
     static inline void Name ## __ukl_declared_body()
 #undef UKL_REFLECT_STRUCT
 #define UKL_REFLECT_STRUCT(Type, ...) __ukl_declared_struct(#Type, #__VA_ARGS__);
-#endif; \
-    extern "C" __UKL_EXPORT int Name (void * const * __ukl_args, const __ukl_cpu_launch * __ukl_L) \
-    { \
-        unsigned __ukl_k = 0; \
-        (void)__ukl_k; \
-        __UKL_FOREACH_QUAD_NOSEP(GEN_OUTER_LOAD2, __VA_ARGS__) \
-        return __ukl_cpu_run(__ukl_L, [&](__ukl_cpu_sched * __ukl_s) { \
-            __UKL_FOREACH_QUAD_NOSEP(GEN_SHARED_DECL2, __VA_ARGS__) \
-            auto __ukl_body = [&]() { Name ## _inner ( __UKL_FOREACH_QUAD(PASS_INNER_ARG2, __VA_ARGS__)); }; \
-            return __ukl_cpu_group(__ukl_s, __ukl_body); \
-        }); \
-    } \
-    static inline void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) )
+#endif

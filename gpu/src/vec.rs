@@ -85,7 +85,7 @@ fn code(p: &Program, t: &Ty) -> [u64; 3] {
 /// Whether a row of `access` is an argument (`rows::arguments`): its buffers, its `ARGS`, literals and threadgroup
 /// rows.
 fn is_argument(access: &str) -> bool {
-    matches!(access, "ROBUFFER" | "CONSTBUFFER" | "RWBUFFER" | "WOBUFFER" | "ARGS" | "LITERAL" | "TUNEABLE" | "RWLOCAL")
+    matches!(access, "ROBUFFER" | "CONSTBUFFER" | "RWBUFFER" | "WOBUFFER" | "OUTBUF" | "ROOM" | "WORD" | "SCRATCH" | "ARGS" | "LITERAL" | "TUNEABLE" | "RWLOCAL" | "LOCAL")
 }
 
 impl Interpreted {
@@ -130,7 +130,7 @@ impl CpuInterpreter for Interpreted {
                 continue;
             }
             let words = params.get(at).ok_or_else(|| format!("{kernel}: argument {at} not given"))?;
-            args.push(if row[0] == "RWLOCAL" { Arg::Local(words[0]) } else { Arg::Bytes(words.iter().flat_map(|w| w.to_le_bytes()).collect()) });
+            args.push(if matches!(row[0], "RWLOCAL" | "LOCAL") { Arg::Local(words[0]) } else { Arg::Bytes(words.iter().flat_map(|w| w.to_le_bytes()).collect()) });
             at += 1;
         }
         // The entry's indirect counts (`__ukl_groups`, `__ukl_groups_at`): none, the device read them (`launch_indirect`).

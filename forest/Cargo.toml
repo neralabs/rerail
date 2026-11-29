@@ -15,6 +15,8 @@ libc = "0.2.189"
 rerail-gpu = { path = "../gpu" }
 # The kernels preprocessed at run time for the CUDA device's architecture (decision 0440 §4).
 rerail-ukl = { path = "../native/crates/ukl" }
+# A tree's levels as an UglyCL program (`randomforest_train.uglycl`), checked and run by its interpreter (decision 0731).
+rerail-uglycl = { path = "../native/crates/uglycl" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 metal = "0.33.0"

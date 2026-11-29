@@ -21,6 +21,10 @@
 
 #include "mldb/plugins/jml/randomforest_kernels_common.h"
 
+// The kernels' `TUNE` rows size threadgroup buckets from a byte budget (`localBucketMem`): `maxLocalBuckets` is
+// `localBucketMem / 12` (sizeof(W)), `wLocalSize` is `localBucketMem / 16` (sizeof(WIndexed)); the forest's
+// tests hold the sizes.
+
 // Take a bit-compressed representation of rows, and turn it into a decompressed version with two floats per
 // row: its weights to false and true (a label's side has the weight; a regression row's target t, by example,
 // gives w (1 - t) and w t). Upstream had one float, the sign giving the label and the magnitude the weight.
@@ -45,7 +49,12 @@ UKL_DEFINE_KERNEL(randomforest_kernels, decompressRowsKernel,
                   ROBUFFER, float,                    targets,        "[targetsLength]",
                   RWBUFFER, float,                    decodedRowsOut, "[numRows * 2]",
                   GID0,     uint32_t,                 id,             ,
-                  GSZ0,     uint32_t,                 n,              )
+                  GSZ0,     uint32_t,                 n,              ,
+                  DOMAIN, uint32_t, r,               "[numRows]",
+                  TUNE,   uint32_t, threadsPerBlock, 256,
+                  TUNE,   uint32_t, blocksPerGrid,   16,
+                  GRID,   uint32_t, groups,          "[blocksPerGrid]",
+                  GRID,   uint32_t, threads,         "[threadsPerBlock]")
 {
     decompressRowsImpl(rowData, args.rowDataLength, args.weightBits, args.exampleNumBits, args.numRows,
                        args.weightFormat, args.weightMultiplier, weightData, args.numTargets, targets,
@@ -73,7 +82,15 @@ UKL_DEFINE_KERNEL(randomforest_kernels, testFeatureKernel,
                   GID1,     uint32_t,        gid1,              ,
                   GSZ1,     uint32_t,        gsz1,              ,
                   LID1,     uint32_t,        lid1,              ,
-                  LSZ1,     uint32_t,        lsz1,              )
+                  LSZ1,     uint32_t,        lsz1,              ,
+                  DOMAIN, uint32_t, fidx,            "[numActiveFeatures]",
+                  DOMAIN, uint32_t, rowNum,          "[numRows]",
+                  TUNE,   uint32_t, localBucketMem,  5500,
+                  TUNE,   uint32_t, maxLocalBuckets, "localBucketMem / 12",
+                  TUNE,   uint32_t, threadsPerBlock, 256,
+                  TUNE,   uint32_t, blocksPerGrid,   32,
+                  GRID,   uint32_t, groups,          "[numActiveFeatures,blocksPerGrid]",
+                  GRID,   uint32_t, threads,         "[1,threadsPerBlock]")
 {
     testFeatureImpl(decodedRows, args.numRows, bucketData, bucketDataOffsets, bucketNumbers,
                     bucketEntryBits, activeFeatureList, w, args.maxLocalBuckets, partitionBuckets,
@@ -95,7 +112,7 @@ UKL_DEFINE_KERNEL(randomforest_kernels, getPartitionSplitsKernel,
                   ROBUFFER, uint32_t,               featureIsOrdinal,          "[nf]",
                   ROBUFFER, W,                      buckets,                   "[numActiveBuckets * nap]",
                   ROBUFFER, W,                      wAll,                      "[nap]",
-                  RWBUFFER, PartitionSplit,         featurePartitionSplitsOut, "[nap * naf]",
+                  RWBUFFER, PartitionSplit,         featurePartitionSplits, "[nap * naf]",
                   ROBUFFER, TreeDepthInfo,          treeDepthInfo,             "[1]",
                   RWLOCAL,  WIndexed,               wLocal,                    "[wLocalSize]",
                   SHARED,   WIndexed,               wStartBest,                2,
@@ -106,10 +123,16 @@ UKL_DEFINE_KERNEL(randomforest_kernels, getPartitionSplitsKernel,
                   LID0,     uint32_t,               lid0,                      ,
                   LSZ0,     uint32_t,               lsz0,                      ,
                   GID2,     uint32_t,               gid2,                      ,
-                  GSZ2,     uint32_t,               gsz2,                      )
+                  GSZ2,     uint32_t,               gsz2,                      ,
+                  DOMAIN, uint32_t, fidx,                    "[numActiveFeatures]",
+                  TUNE,   uint32_t, localBucketMem,          5500,
+                  TUNE,   uint32_t, numPartitionsInParallel, 256,
+                  TUNE,   uint32_t, wLocalSize,              "localBucketMem / 16",
+                  GRID,   uint32_t, groups,                  "[1,numActiveFeatures,numPartitionsInParallel]",
+                  GRID,   uint32_t, threads,                 "[64,1,1]")
 {
     getPartitionSplitsImpl(treeTrainingInfo, bucketNumbers, activeFeatureList, featureIsOrdinal,
-                           buckets, wAll, featurePartitionSplitsOut,
+                           buckets, wAll, featurePartitionSplits,
                            treeDepthInfo, wLocal, args.wLocalSize, wStartBest, wRanked, ranked,
                            gid1, gsz1, lid0, lsz0, gid2, gsz2);
 }
@@ -121,12 +144,15 @@ UKL_DEFINE_KERNEL(randomforest_kernels, bestPartitionSplitKernel,
                   ROBUFFER, uint32_t,              activeFeatureList,      "[numActiveFeatures]",
                   ROBUFFER, PartitionSplit,        featurePartitionSplits, "[numActivePartitions * numActiveFeatures]",
                   ROBUFFER, PartitionIndex,        partitionIndexes,       "[npi]",
-                  RWBUFFER, IndexedPartitionSplit, allPartitionSplitsOut,  "[maxPartitions]",
+                  RWBUFFER, IndexedPartitionSplit, allPartitionSplits,  "[maxPartitions]",
                   GID0,     uint32_t,              gid0,                   ,
-                  GSZ0,     uint32_t,              gsz0,                   )
+                  GSZ0,     uint32_t,              gsz0,                   ,
+                  TUNE, uint32_t, numPartitionsAtOnce, 256,
+                  GRID, uint32_t, groups,              "[numPartitionsAtOnce]",
+                  GRID, uint32_t, threads,             "[1]")
 {
     bestPartitionSplitImpl(treeTrainingInfo, treeDepthInfo, activeFeatureList,
-                           featurePartitionSplits, partitionIndexes, allPartitionSplitsOut,
+                           featurePartitionSplits, partitionIndexes, allPartitionSplits,
                            gid0, gsz0);
 }
 
@@ -140,17 +166,19 @@ UKL_DEFINE_KERNEL(randomforest_kernels, assignPartitionNumbersKernel,
                   CONSTBUFFER, TreeTrainingInfo,                  treeTrainingInfo,             "[1]",
                   RWBUFFER, TreeDepthInfo,                    treeDepthInfo,                "[1]",
                   ROBUFFER, IndexedPartitionSplit,            allPartitionSplits,           "[np]",
-                  RWBUFFER, PartitionIndex,                   partitionIndexesOut,          "[maxActivePartitions]",
-                  RWBUFFER, PartitionInfo,                    partitionInfoOut,             "[numActivePartitions]",
-                  RWBUFFER, uint8_t,                          smallSideIndexesOut,          "[maxActivePartitions]",
-                  RWBUFFER, uint16_t,                         smallSideIndexToPartitionOut, "[256]",
+                  RWBUFFER, PartitionIndex,                   partitionIndexes,          "[maxActivePartitions]",
+                  RWBUFFER, PartitionInfo,                    partitionInfo,             "[numActivePartitions]",
+                  RWBUFFER, uint8_t,                          smallSideIndexes,          "[maxActivePartitions]",
+                  RWBUFFER, uint16_t,                         smallSideIndexToPartition, "[256]",
                   SHARED,   AssignPartitionNumbersLocalState, localState,                   1,
                   LANE,     uint16_t,                         lane_id,                      ,
-                  NLANES,   uint16_t,                         num_lanes,                    )
+                  NLANES,   uint16_t,                         num_lanes,                    ,
+                  GRID, uint32_t, groups,  "[1]",
+                  GRID, uint32_t, threads, "[32]")
 {
     assignPartitionNumbersImpl(treeTrainingInfo, treeDepthInfo, allPartitionSplits,
-                               partitionIndexesOut, partitionInfoOut,
-                               smallSideIndexesOut, smallSideIndexToPartitionOut,
+                               partitionIndexes, partitionInfo,
+                               smallSideIndexes, smallSideIndexToPartition,
                                localState, lane_id, num_lanes);
 }
 
@@ -158,15 +186,20 @@ UKL_DEFINE_KERNEL(randomforest_kernels, assignPartitionNumbersKernel,
 UKL_DEFINE_KERNEL(randomforest_kernels, clearBucketsKernel,
                   CONSTBUFFER, TreeTrainingInfo,  treeTrainingInfo,           "[1]",
                   ROBUFFER,    TreeDepthInfo,    treeDepthInfo,              "[1]",
-                  RWBUFFER,    W,                bucketsOut,                 "[numActiveBuckets * numActivePartitions]",
-                  RWBUFFER,    W,                wAllOut,                    "[numActivePartitions]",
+                  RWBUFFER,    W,                buckets,                 "[numActiveBuckets * numActivePartitions]",
+                  RWBUFFER,    W,                wAll,                    "[numActivePartitions]",
                   RWBUFFER,    uint32_t,         numNonZeroDirectionIndices, "[1]",
                   CONSTBUFFER, uint8_t,          smallSideIndexes,           "[numActivePartitions]",
                   GID0,        uint32_t,         gid0,                       ,
                   GSZ0,        uint32_t,         gsz0,                       ,
-                  GID1,        uint32_t,         gid1,                       )
+                  GID1,        uint32_t,         gid1,                       ,
+                  DOMAIN, uint32_t, bucket,              "[numActiveBuckets]",
+                  TUNE,   uint32_t, gridBlockSize,       64,
+                  TUNE,   uint32_t, numPartitionsAtOnce, 256,
+                  GRID,   uint32_t, groups,              "[numPartitionsAtOnce,ceilDiv(numActiveBuckets,gridBlockSize)]",
+                  GRID,   uint32_t, threads,             "[1,gridBlockSize]")
 {
-    clearBucketsImpl(treeTrainingInfo, treeDepthInfo, bucketsOut, wAllOut, numNonZeroDirectionIndices,
+    clearBucketsImpl(treeTrainingInfo, treeDepthInfo, buckets, wAll, numNonZeroDirectionIndices,
                      smallSideIndexes, gid0, gsz0, gid1);
 }
 
@@ -191,7 +224,12 @@ UKL_DEFINE_KERNEL(randomforest_kernels, updatePartitionNumbersKernel,
                   GID0,        uint32_t,                         gid0,                       ,
                   GSZ0,        uint32_t,                         gsz0,                       ,
                   LID0,        uint32_t,                         lid0,                       ,
-                  LSZ0,        uint32_t,                         lsz0,                       )
+                  LSZ0,        uint32_t,                         lsz0,                       ,
+                  DOMAIN, uint32_t, r,               "[numRows]",
+                  TUNE,   uint32_t, threadsPerBlock, 256,
+                  TUNE,   uint32_t, blocksPerGrid,   96,
+                  GRID,   uint32_t, groups,          "[blocksPerGrid]",
+                  GRID,   uint32_t, threads,         "[threadsPerBlock]")
 {
     updatePartitionNumbersImpl(treeTrainingInfo, treeDepthInfo, partitions, directions,
                                numNonZeroDirectionIndices, nonZeroDirectionIndices, smallSideIndexes,
@@ -233,7 +271,17 @@ UKL_DEFINE_KERNEL(randomforest_kernels, updateBucketsKernel,
                   GSZ0,        uint32_t,                gsz0,                       ,
                   GID1,        uint32_t,                gid1,                       ,
                   LID0,        uint32_t,                lid0,                       ,
-                  LSZ0,        uint32_t,                lsz0,                       )
+                  LSZ0,        uint32_t,                lsz0,                       ,
+                  DOMAIN, uint32_t, r,                 "[numRows]",
+                  DOMAIN, uint32_t, fidx_plus_1,       "[naf_plus_1]",
+                  TUNE,   uint32_t, localBucketMem,    5500,
+                  TUNE,   uint32_t, maxLocalBuckets,   "localBucketMem / 12",
+                  TUNE,   uint32_t, threadsPerBlock,   256,
+                  TUNE,   uint32_t, blocksPerGrid,     32,
+                  SOLVE,  uint32_t, naf_plus_1,        "numActiveFeatures + 1",
+                  SOLVE,  uint32_t, numActiveFeatures, "naf_plus_1 - 1",
+                  GRID,   uint32_t, groups,            "[blocksPerGrid,numActiveFeatures+1]",
+                  GRID,   uint32_t, threads,           "[threadsPerBlock,1]")
 {
     updateBucketsImpl(treeTrainingInfo, treeDepthInfo, partitions, directions,
                       numNonZeroDirectionIndices, nonZeroDirectionIndices, buckets, wAll,
@@ -259,7 +307,12 @@ UKL_DEFINE_KERNEL(randomforest_kernels, fixupBucketsKernel,
                   ROBUFFER, uint8_t,          smallSideIndexes, "[newNumPartitions]",
                   GID0,     uint32_t,         gid0,             ,
                   GSZ0,     uint32_t,         gsz0,             ,
-                  GID1,     uint32_t,         gid1,             )
+                  GID1,     uint32_t,         gid1,             ,
+                  DOMAIN, uint32_t, bucket,              "[numActiveBuckets]",
+                  TUNE,   uint32_t, gridBlockSize,       64,
+                  TUNE,   uint32_t, numPartitionsAtOnce, 256,
+                  GRID,   uint32_t, groups,              "[numPartitionsAtOnce,ceilDiv(numActiveBuckets,gridBlockSize)]",
+                  GRID,   uint32_t, threads,             "[1,gridBlockSize]")
 {
     fixupBucketsImpl(treeTrainingInfo, treeDepthInfo, buckets, wAll, partitionInfo, smallSideIndexes,
                      gid1, gid0, gsz0);
@@ -289,7 +342,11 @@ UKL_DEFINE_KERNEL(randomforest_kernels, predictForestKernel,
                   RWLOCAL,  float,             partials,        "[threadsPerGroup * 2]",
                   TGID0,    uint32_t,          group,           ,
                   LID0,     uint32_t,          tid,             ,
-                  LSZ0,     uint32_t,          ntid,            )
+                  LSZ0,     uint32_t,          ntid,            ,
+                  DOMAIN, uint32_t, r,               "[numItems]",
+                  TUNE,   uint32_t, threadsPerGroup, 128,
+                  GRID,   uint32_t, groups,          "[ceilDiv(numItems,threadsPerGroup / lanesPerRow)]",
+                  GRID,   uint32_t, threads,         "[threadsPerGroup]")
 {
     predictForestImpl(args.numItems, args.numForests, args.maxDepth, args.lanesPerRow, args.columnStride,
                       bucketData, nodes, subsets, forestTreeStart, treeRoots, treeWeights, leafPreds,
@@ -310,7 +367,11 @@ UKL_DEFINE_KERNEL(randomforest_kernels, numericBucketsKernel,
                   ROBUFFER, int64_t,            keys,       "[numRows]",
                   ROBUFFER, int64_t,            splitKeys,  "[numSplitKeys]",
                   RWBUFFER, uint32_t,           bucketsOut, "[numRows]",
-                  GID0,     uint32_t,           id,         )
+                  GID0,     uint32_t,           id,         ,
+                  DOMAIN, uint32_t, r,               "[numRows]",
+                  TUNE,   uint32_t, threadsPerBlock, 256,
+                  GRID,   uint32_t, groups,          "[ceilDiv(numRows,threadsPerBlock)]",
+                  GRID,   uint32_t, threads,         "[threadsPerBlock]")
 {
     numericBucketsImpl(args.numRows, keys, splitKeys, args.numSplits, args.numericOffset, bucketsOut, id);
 }
@@ -327,7 +388,11 @@ UKL_DEFINE_KERNEL(randomforest_kernels, markCodesKernel,
                   ARGS,     CodesArgs, args,       ,
                   ROBUFFER, uint32_t,  codes,      "[numRows]",
                   RWBUFFER, uint32_t,  presentOut, "[numCodes + 1]",
-                  GID0,     uint32_t,  id,         )
+                  GID0,     uint32_t,  id,         ,
+                  DOMAIN, uint32_t, r,               "[numRows]",
+                  TUNE,   uint32_t, threadsPerBlock, 256,
+                  GRID,   uint32_t, groups,          "[ceilDiv(numRows,threadsPerBlock)]",
+                  GRID,   uint32_t, threads,         "[threadsPerBlock]")
 {
     markCodesImpl(args.numRows, args.numCodes, codes, presentOut, id);
 }
@@ -338,7 +403,11 @@ UKL_DEFINE_KERNEL(randomforest_kernels, categoricalBucketsKernel,
                   ROBUFFER, uint32_t,  codes,       "[numRows]",
                   ROBUFFER, uint32_t,  codeBuckets, "[numCodes + 1]",
                   RWBUFFER, uint32_t,  bucketsOut,  "[numRows]",
-                  GID0,     uint32_t,  id,          )
+                  GID0,     uint32_t,  id,          ,
+                  DOMAIN, uint32_t, r,               "[numRows]",
+                  TUNE,   uint32_t, threadsPerBlock, 256,
+                  GRID,   uint32_t, groups,          "[ceilDiv(numRows,threadsPerBlock)]",
+                  GRID,   uint32_t, threads,         "[threadsPerBlock]")
 {
     categoricalBucketsImpl(args.numRows, args.numCodes, codes, codeBuckets, bucketsOut, id);
 }
@@ -360,7 +429,11 @@ UKL_DEFINE_KERNEL(randomforest_kernels, rowBucketsKernel,
                   ROBUFFER, int64_t,        splitKeys,     "[numSplitKeys]",
                   ROBUFFER, uint32_t,       codeTables,    "[numTableEntries]",
                   RWBUFFER, uint32_t,       bucketDataOut, "[numColumns * columnStride]",
-                  GID0,     uint32_t,       id,            )
+                  GID0,     uint32_t,       id,            ,
+                  DOMAIN, uint32_t, i,               "[numColumnWords]",
+                  TUNE,   uint32_t, threadsPerBlock, 256,
+                  GRID,   uint32_t, groups,          "[ceilDiv(numColumns * columnStride,threadsPerBlock)]",
+                  GRID,   uint32_t, threads,         "[threadsPerBlock]")
 {
     rowBucketsImpl(args.numRows, args.numColumns, args.columnStride, columns, numbers, codes, splitKeys,
                    codeTables, bucketDataOut, id);
@@ -379,7 +452,11 @@ UKL_DEFINE_KERNEL(randomforest_kernels, packBucketsKernel,
                   ARGS,     PackBucketsArgs, args,     ,
                   ROBUFFER, uint32_t,        buckets,  "[numRows]",
                   RWBUFFER, uint32_t,        wordsOut, "[numWords]",
-                  GID0,     uint32_t,        id,       )
+                  GID0,     uint32_t,        id,       ,
+                  DOMAIN, uint32_t, w,               "[numWords]",
+                  TUNE,   uint32_t, threadsPerBlock, 256,
+                  GRID,   uint32_t, groups,          "[ceilDiv(numWords,threadsPerBlock)]",
+                  GRID,   uint32_t, threads,         "[threadsPerBlock]")
 {
     packBucketsImpl(args.numRows, args.entryBits, args.numWords, buckets, wordsOut, id);
 }
@@ -399,7 +476,11 @@ UKL_DEFINE_KERNEL(randomforest_kernels, bagRowsKernel,
                   ARGS,     BagRowsArgs, args,           ,
                   ROBUFFER, float,       baseRows,       "[numExamples * 2]",
                   RWBUFFER, float,       decodedRowsOut, "[numExamples * 2]",
-                  GID0,     uint32_t,    id,             )
+                  GID0,     uint32_t,    id,             ,
+                  DOMAIN, uint32_t, e,               "[numExamples]",
+                  TUNE,   uint32_t, threadsPerBlock, 256,
+                  GRID,   uint32_t, groups,          "[ceilDiv(numExamples,threadsPerBlock)]",
+                  GRID,   uint32_t, threads,         "[threadsPerBlock]")
 {
     bagRowsImpl(args.numExamples, args.seed, args.keep24, args.sample, args.scale, baseRows, decodedRowsOut, id);
 }
@@ -411,7 +492,10 @@ UKL_DEFINE_KERNEL(randomforest_kernels, rootWeightsKernel,
                   ROBUFFER, W,        partitionBuckets,  "[numBuckets]",
                   RWBUFFER, W,        wAllOut,           "[1]",
                   GID0,     uint32_t, id,                ,
-                  GSZ0,     uint32_t, n,                 )
+                  GSZ0,     uint32_t, n,                 ,
+                  TUNE, uint32_t, threadsPerBlock, 256,
+                  GRID, uint32_t, groups,          "[1]",
+                  GRID, uint32_t, threads,         "[threadsPerBlock]")
 {
     rootWeightsImpl(bucketNumbers, activeFeatureList, partitionBuckets, wAllOut, id, n);
 }
