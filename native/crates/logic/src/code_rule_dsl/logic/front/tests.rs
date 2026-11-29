@@ -30,7 +30,10 @@ fn body(v: &Version, k: usize) -> Vec<Lit<'_>> {
 fn t_programs_match_t_front_end() {
     type Expected = (usize, usize, usize, usize, &'static [&'static str], usize, usize, usize, usize, usize, usize, usize);
     let golden: [(&str, Expected); 5] = [
-        ("calls.rerail", (99, 221, 160, 0, &[], 3, 8, 7, 76, 7, 221, 76)),
+        // T's front end reports 99 relations and 8 inputs: they count `node_order`, which T declares as an input to
+        // read a comparison of two nodes through. The engine reads such a comparison's preorder keys in place, with no
+        // `node_order` (d51f7862d0, the `OrderNodes` pass removed).
+        ("calls.rerail", (98, 221, 160, 0, &[], 3, 7, 7, 76, 7, 221, 76)),
         ("calls_rust.rerail", (61, 147, 9, 0, &[], 5, 6, 4, 45, 8, 146, 44)),
         ("workload.rerail", (42, 63, 35, 1, &[], 1, 7, 3, 29, 2, 63, 29)),
         (
