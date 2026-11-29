@@ -2924,8 +2924,8 @@ impl Batch {
         let n = left.room() + 1;
         let dummy = self.dummy.buffer.clone();
         let mut job = Job::new(JobKind::Witness, format, stage);
-        job.write = Some(write);
-        job.probes = Some(probes);
+        job.write = Some(Box::new(write));
+        job.probes = Some(Box::new(probes));
         let mut caps = vec![(0, CAP_IN), (1, CAP_IN)];
         caps.extend((0..rest.len()).map(|k| (2, CAP_IN.past((std::mem::size_of::<Stage>() * k) as u64))));
         job.reads_placed(left, &caps);
@@ -5970,8 +5970,10 @@ struct Job {
     desc: JobDesc,
     /// Its parameter blocks: its stage, its scatter's (a witness's write), its probes, its dedup's, its row's words.
     stage: Stage,
-    write: Option<Stage>,
-    probes: Option<[Stage; WITNESS_PROBES]>,
+    /// Boxed: a stage is 2.4 KB, and a job was 12.8 KB with them in place, moved whole at each step of its queueing
+    /// (a wave of a chunk's units queues hundreds of thousands, decision 0724 §9).
+    write: Option<Box<Stage>>,
+    probes: Option<Box<[Stage; WITNESS_PROBES]>>,
     dedup: Option<[u32; 32]>,
     /// Its parameters read through `P`: a row's words, a copy's, an index's.
     p: Option<Vec<u8>>,
