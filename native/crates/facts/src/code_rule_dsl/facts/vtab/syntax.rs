@@ -1853,8 +1853,6 @@ pub struct Projected {
     anchored: bool,
     /// `core.rerail`'s lines and spans; `None` in T's shape.
     pub extra: Option<Box<Locs>>,
-    /// Node ids numbered per definition (`DefIds`), when the run asks for them; else a node's id is its preorder.
-    defs: Option<DefIds>,
     /// Node and token ids are their tape positions (`NodeIds::Tape`): no granule table, and spans in their top slots.
     tape: bool,
     /// Under tape ids, the granules node paths are read by (`path_table`, decision 0722): numbered when a path is first
@@ -1867,33 +1865,13 @@ pub struct Projected {
     term_atoms: OnceLock<Box<[std::sync::atomic::AtomicU32]>>,
 }
 
-/// Node ids per definition (decisions 0083 §3, 0094 §2; `granules`): a node's id is `document << 32 | slot << 18 |
-/// index`, its granule's slot and its index there. An edit renumbers the granules it touches and no other's.
-/// Spans that are positions (a document's text, its lines, its tokens) are in the top slots, in order; `Extra`'s spans
-/// in the slots below them (`granules::ExtraSpan`), so a node by definition is never read as one of those spans, nor
-/// one of them as a node.
-///
-/// An id is computed in place: the granule table (`granules::Table`), with the projection's rank index, answers a tape
-/// node's id, an id's tape node, and a node's order key (decision 0353, "Node identity"). No array by node.
-struct DefIds {
-    table: granules::Table,
-}
 
 use granules::INDEX_BITS;
 pub use ranks::Item;
 
-/// Whether this process numbers nodes per definition (`RERAIL_NODE_IDS=definition`); by default ids are tape positions
-/// (`NodeIds::Tape`), and `RERAIL_NODE_IDS=preorder` numbers them in preorder, to compare.
-pub fn definition_ids() -> bool {
-    node_ids() == NodeIds::Definition
-}
-
 /// How a node id's low 32 bits are numbered (`RERAIL_NODE_IDS`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NodeIds {
-    /// Per definition (`granules`, `definition`): a node's id survives edits to other definitions of its file. No
-    /// longer the default: the file is the grain, so its ids may renumber freely (0677, 0727).
-    Definition,
     /// The node's preorder index among the projection's nodes (`preorder`), to compare.
     Preorder,
     /// The node's position on its document's tape (`tape`): a view reads the node there with no select of a rank, and
@@ -1906,30 +1884,13 @@ pub enum NodeIds {
 pub fn node_ids() -> NodeIds {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| match crate::code_rule_dsl::logic::profile::var("RERAIL_NODE_IDS").as_deref() {
         Ok("preorder") => NodeIds::Preorder,
-        Ok("definition") => NodeIds::Definition,
         _ => NodeIds::Tape,
     })
 }
 
-/// How an output shows a node id's low 32 bits: its preorder index, or by definition `slot.index` (`DefIds`). A
-/// memoised document is never parsed in a run, so the way back to preorder is not kept: the form by definition is
-/// the stable one, and a finding keyed by it survives edits to other definitions.
+/// How an output shows a node id's low 32 bits: its tape position (or preorder index).
 pub fn shown_local(low: i64) -> String {
-    if definition_ids() {
-        format!("{}.{}", low >> INDEX_BITS, low & ((1 << INDEX_BITS) - 1))
-    } else {
-        low.to_string()
-    }
-}
-
-impl DefIds {
-    /// The ids of `p`'s nodes, and of `tokens` (each token's node, in order), by definition: the granule table.
-    fn new(p: &Projected, dialect: &Dialect, tokens: &[u32]) -> Self {
-        let _span = crate::code_rule_dsl::logic::profile::span(|| "granules".into());
-        let table = granules::number(p, dialect, tokens, None);
-        table.describe(p.ranks());
-        DefIds { table }
-    }
+    low.to_string()
 }
 
 /// A document's lines, and its spans past its nodes (`Shape::Core`'s): from local id `len()`, its anonymous tokens
@@ -2235,7 +2196,6 @@ impl Projected {
             place: if shape == Shape::T { PlaceAmong::PastComments } else { PlaceAmong::Named },
             anchored: ranges.len() > 1,
             extra: None,
-            defs: None,
             tape: node_ids() == NodeIds::Tape,
             path_granules: OnceLock::new(),
             facts: Arc::clone(&facts),
@@ -2246,20 +2206,10 @@ impl Projected {
         drop(identity_span);
         if shape == Shape::Core {
             let lines = Arc::clone(&f.lines);
-            let _ids_span = crate::code_rule_dsl::logic::profile::span(|| "definition ids".into());
-            if definition_ids() && let Some(dialect) = dialect {
-                // Each token's node, in preorder of the tokens (`token_order`).
-                let owners: Vector<u32> = p.token_order().into_iter().map(|(_, l)| l).collect();
-                debug_assert_eq!(owners.len(), tokens as usize);
-                p.defs = Some(DefIds::new(&p, dialect, &owners));
-            }
             // Raw file text remains valid when its tree is withheld. Guests have no own text spans.
             let own_text = guest.is_none();
             let host = guest.filter(|(g, _)| matches!(g.made, Made::Host | Made::File)).map(|(g, lines)| (lines, g.in_file.clone()));
             p.extra = Some(Box::new(Locs { lines, tokens, ends: 0, own_text, host }));
-        } else if definition_ids() && let Some(dialect) = dialect {
-            // T's shape has no token spans: its nodes alone are numbered per definition.
-            p.defs = Some(DefIds::new(&p, dialect, &[]));
         }
         p
     }
@@ -2641,17 +2591,9 @@ impl Projected {
         let f = self.f();
         self.ranks.iter(Item::Token).map(|(_, x)| (x, f.parent(x).map_or(0, |q| self.local_of_node(q)))).collect()
     }
-    /// The granule table, where ids are by definition (decision 0353 step 2).
-    pub fn table(&self) -> Option<&granules::Table> {
-        self.defs.as_ref().map(|d| &d.table)
-    }
-    /// The granules node paths are read by (decision 0722): the ids' table where ids are by definition; under tape
-    /// ids, the granules numbered the first time a path is asked for (a derived fact, written once in the projection).
-    /// `None` under preorder ids.
+    /// The granules node paths are read by (decision 0722): numbered the first time a path is asked for (a derived
+    /// fact, written once in the projection). `None` under preorder ids.
     pub fn path_table(&self, dialect: &Dialect) -> Option<&granules::Table> {
-        if let Some(t) = self.table() {
-            return Some(t);
-        }
         self.tape.then(|| self.path_granules.get_or_init(|| granules::number(self, dialect, &[], None)))
     }
     /// The ids' low bits (nodes, then tokens) and the order keys as arrays, numbered again: the reference the table is
@@ -2704,11 +2646,11 @@ impl Projected {
     pub fn len(&self) -> u32 {
         self.ranks.count(Item::Node)
     }
-    /// Node or span `local`'s id: `key << 32 |` its low bits, by definition from the granule table (a select and
-    /// the table's read), else its local id.
+    /// Node or span `local`'s id: `key << 32 |` its low bits, its tape position (a span's top slot), else its local
+    /// id.
     pub fn global(&self, local: u32) -> i64 {
-        let low = match &self.defs {
-            None if self.tape => {
+        let low = match () {
+            () if self.tape => {
                 let (nodes, tokens) = (self.len(), self.ranks.count(Item::Token));
                 if local < nodes {
                     return self.node_id(local).located(rerail_blocks::located::DocKey(self.key())).0;
@@ -2718,26 +2660,15 @@ impl Projected {
                     granules::span_low(local - nodes - tokens)
                 }
             }
-            None => local,
-            Some(d) => {
-                let (nodes, tokens) = (self.len(), self.ranks.count(Item::Token));
-                if local < nodes {
-                    d.table.low_of(&self.ranks, Item::Node, local).expect("a numbered node")
-                } else if local < nodes + tokens {
-                    d.table.low_of(&self.ranks, Item::Token, local - nodes).expect("a numbered token")
-                } else {
-                    granules::span_low(local - nodes - tokens)
-                }
-            }
+            () => local,
         };
         rerail_blocks::located::Located::new(self.key(), low).0
     }
-    /// `global` of a node, its granule searched from `hint` (`granules::Table::low_of_near`): a probe's matches, and
-    /// probes in key order, read ids near each other.
+    /// `global` of a node, its tape node searched from `hint` (`node_near`): a probe's matches, and probes in key
+    /// order, read ids near each other.
     pub fn global_near(&self, local: u32, hint: &mut u32) -> i64 {
-        match &self.defs {
-            Some(d) if local < self.len() => rerail_blocks::located::Located::new(self.key(), d.table.low_of_near(&self.ranks, Item::Node, local, hint).expect("a numbered node")).0,
-            None if self.tape && local < self.len() => self.node_id_near(local, hint).located(rerail_blocks::located::DocKey(self.key())).0,
+        match () {
+            () if self.tape && local < self.len() => self.node_id_near(local, hint).located(rerail_blocks::located::DocKey(self.key())).0,
             _ => self.global(local),
         }
     }
@@ -2754,12 +2685,12 @@ impl Projected {
     /// Every node in order with its id: `(local id, tape node, id)`. One walk (`granules::ids`), no point read.
     pub fn node_ids(&self) -> impl Iterator<Item = (u32, u32, i64)> + '_ {
         let (key, tape) = (rerail_blocks::located::Located::new(self.key(), 0).0, self.tape);
-        granules::ids(self.table(), &self.ranks, Item::Node, self.len()).map(move |(l, x, low)| (l, x, key | i64::from(if tape { x } else { low })))
+        granules::ids(&self.ranks, Item::Node, self.len()).map(move |(l, x, low)| (l, x, key | i64::from(if tape { x } else { low })))
     }
     /// Every token in order with its id: `(local id, tape node, id)`, the local ids from `len()`.
     pub fn token_ids(&self) -> impl Iterator<Item = (u32, u32, i64)> + '_ {
         let (key, n, tape) = (rerail_blocks::located::Located::new(self.key(), 0).0, self.len(), self.tape);
-        granules::ids(self.table(), &self.ranks, Item::Token, n).map(move |(k, x, low)| (n + k, x, key | i64::from(if tape { x } else { low })))
+        granules::ids(&self.ranks, Item::Token, n).map(move |(k, x, low)| (n + k, x, key | i64::from(if tape { x } else { low })))
     }
     /// Every node, token and span in local order with its id: `(local id, id)` (`node_ids`, `token_ids`, then the
     /// spans', which are their positions).
@@ -2767,36 +2698,22 @@ impl Projected {
         let past = self.len() + self.ranks.count(Item::Token);
         self.node_ids().chain(self.token_ids()).map(|(l, _, n)| (l, n)).chain((past..self.locs()).map(|l| (l, self.global(l))))
     }
-    /// Node `local`'s order key: `node_order`'s low 32 bits (`granules::Table::order_of`, from its number; its
-    /// preorder index without `DefIds`).
+    /// Node `local`'s order key: `node_order`'s low 32 bits, its tape node (its preorder index under preorder ids).
     pub fn order(&self, local: u32) -> u32 {
-        match &self.defs {
-            Some(d) => d.table.order_of(&self.ranks, local).expect("a node's order key"),
-            None if self.tape => self.node(local),
-            None => local,
-        }
+        if self.tape { self.node(local) } else { local }
     }
     /// The node whose order key (`node_order`'s low 32 bits) is `key`.
     pub fn local_of_order(&self, key: u32) -> Option<u32> {
-        match &self.defs {
-            Some(d) => d.table.number_of_order(&self.ranks, key),
-            None if self.tape => self.ranks.local(Item::Node, key),
-            None => (key < self.len()).then_some(key),
-        }
+        if self.tape { self.ranks.local(Item::Node, key) } else { (key < self.len()).then_some(key) }
     }
     /// The node or span whose id's low 32 bits are `low` (`global`'s inverse): from the table's numbers, no select.
     pub fn local_of(&self, low: u32) -> Option<u32> {
         self.local_of_near(low, &mut { rerail_clif::ids::NONE })
     }
-    /// `local_of`, the slot's entry first looked for at `hint` (`granules::Table::number_of_near`): probes in key order.
-    pub fn local_of_near(&self, low: u32, hint: &mut u32) -> Option<u32> {
+    /// `local_of` (`hint` unused: a rank finds it).
+    pub fn local_of_near(&self, low: u32, _hint: &mut u32) -> Option<u32> {
         let _kind = rerail_prof::work::doing(rerail_prof::work::NODE);
-        match &self.defs {
-            Some(_) if granules::span_of(low).is_some() => granules::span_of(low).map(|i| self.len() + self.ranks.count(Item::Token) + i),
-            Some(d) => d.table.number_of_near(&self.ranks, low, hint).map(|(item, k)| if item == Item::Node { k } else { self.len() + k }),
-            None if self.tape => self.tape_local(low),
-            None => Some(low),
-        }
+        if self.tape { self.tape_local(low) } else { Some(low) }
     }
     /// The node, token or span whose id's low bits are `low`, where ids are tape positions: a rank, no select.
     #[inline]
@@ -3143,7 +3060,7 @@ impl Batch {
             return made.clone();
         }
         let p = &self.docs[i];
-        let own = !p.anchored && p.extra.is_some() && p.len() > 0 && (p.table().is_some() || p.tape);
+        let own = !p.anchored && p.extra.is_some() && p.len() > 0 && p.tape;
         let whole = if own { None } else { Some(self.docs.whole(i)?) };
         let q = whole.as_ref().unwrap_or(p);
         let made = self.dialects.get(q.tag()).and_then(|d| paths::DocPaths::new(q, d, &self.path_root(i))).map(|paths| Arc::new(NodePaths { paths, whole }));
@@ -5583,7 +5500,7 @@ impl Batch {
             let p = &self.docs[doc];
             // Ids by definition are not in local order, and tape positions are not local ids: the locals whose ids fall
             // in the range.
-            if p.defs.is_some() || p.tape_ids() {
+            if p.tape_ids() {
                 let ids: Box<dyn Iterator<Item = (u32, i64)>> = if matches!(view, View::Loc(_) | View::Text) { Box::new(p.loc_ids()) } else { Box::new(p.node_ids().map(|(l, _, n)| (l, n))) };
                 let mut locals: Vector<u32> = ids.filter(|&(_, n)| (lo..=hi).contains(&n)).map(|(l, _)| l).collect();
                 locals.sort_unstable();

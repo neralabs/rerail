@@ -13,7 +13,7 @@ pub struct ViewDoc {
     pub key: u32,
     /// Its dialect's tape tag.
     pub tag: u32,
-    /// How ids are numbered: 0 by definition (the granule table), 1 local ids (`RERAIL_NODE_IDS=preorder`), `IDS_TAPE`
+    /// How ids are numbered: 1 local ids (`RERAIL_NODE_IDS=preorder`), `IDS_TAPE`
     /// tape positions (`RERAIL_NODE_IDS=tape`: a node's or token's id is its tape node, a span's in the top slots).
     pub preorder: u32,
     /// The projection's numbered nodes.

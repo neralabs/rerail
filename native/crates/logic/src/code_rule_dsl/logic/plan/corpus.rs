@@ -10207,7 +10207,7 @@ fn run_observed_within(
     // only what changed is written: an overlay of each output's rows gone and added, an output whole where most of
     // it changed, nothing where none did. Otherwise, or at the stack's depth, a base of them all.
     {
-        let flags = if own { output::flags::OWN } else { 0 } | if syntax::definition_ids() { output::flags::DEFINITION_IDS } else { 0 };
+        let flags = if own { output::flags::OWN } else { 0 };
         // A session's stack here, as its file holds it.
         let held: Option<session::Stack> = (in_session && !capturing).then(|| session::Stack::read(out)).flatten();
         let mut image = output::Builder::new(flags, false);

@@ -91,7 +91,7 @@ impl ViewEntry {
         });
         // The packed map (`rerail_clif::packed`, about 1.25 bytes an entry): a numbered node's tape node by number.
         let node_x = (p.len() > 0).then(|| {
-            let xs: Vec<u32> = super::granules::ids(p.table(), p.ranks(), super::ranks::Item::Node, p.len()).map(|(_, x, _)| x).collect();
+            let xs: Vec<u32> = super::granules::ids(p.ranks(), super::ranks::Item::Node, p.len()).map(|(_, x, _)| x).collect();
             // copy: derived (the numbering's answers, computed once from it, a byte an entry)
             Cells::build(block, rerail_clif::packed::words(xs.len()), |out: &mut [u32]| rerail_clif::packed::build(&xs, out).0)
                 .expect("a batch's block holds its entries")
@@ -100,7 +100,7 @@ impl ViewEntry {
         // SAFETY: the entry is written by this alone (inside its projection's `OnceLock`), and its runs point at cells
         // of the same block (the numbering's descriptor among them), which live as long as it.
         unsafe {
-            (*d).preorder = if p.tape_ids() { rerail_clif::view_reads::IDS_TAPE } else { u32::from(p.defs.is_none()) };
+            (*d).preorder = if p.tape_ids() { rerail_clif::view_reads::IDS_TAPE } else { 1 };
             (*d).nodes = p.len();
             // Every numbered node's tape parent numbered (its root's too): the root's children walked as any parent's.
             (*d).parented = u32::from(p.parented() == p.len());
