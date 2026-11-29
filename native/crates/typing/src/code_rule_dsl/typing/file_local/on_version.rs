@@ -117,6 +117,23 @@ impl PartialEq for FileLocal {
 }
 
 impl FileLocal {
+    /// What the split says of `rel`, every field of it: two splits that say the same of a relation place it alike
+    /// (`maintain`'s cutoff).
+    #[allow(clippy::type_complexity)]
+    fn place_of<'a>(&'a self, rel: &str) -> (
+        [bool; 6],
+        [Option<&'a Vector<usize>>; 6],
+        [Option<&'a String>; 2],
+        Option<&'a BTreeSet<String>>,
+    ) {
+        (
+            [self.local.contains(rel), self.constants.contains(rel), self.filters.contains(rel), self.moved_unions.contains(rel), self.relayed_views.contains(rel), self.covered.contains(rel)],
+            [self.locations.get(rel), self.same_doc.get(rel), self.nullable.get(rel), self.row_documents.get(rel), self.path_keys.get(rel), self.paths.get(rel)],
+            [self.causes.get(rel), self.crossings.get(rel)],
+            self.cover_deps.get(rel),
+        )
+    }
+
     /// A derived relation's columns that place its row's document (decision 0665): its locations and its path keys.
     pub fn placing(&self, rel: &str) -> Vector<usize> {
         let mut c: Vector<usize> = self.locations.get(rel).into_iter().flat_map(|c| c.iter()).chain(self.path_keys.get(rel).into_iter().flatten()).copied().collect();
@@ -407,6 +424,7 @@ impl Analysis for FileLocal {
         // An edit of half the rules or more (a part, a new base) reaches past half the relations: split whole, with no
         // digest of every rule first.
         if delta.rebuilt || 2 * (delta.removed.len() + delta.added.len()) >= cx.v().size() {
+            crate::code_rule_dsl::logic::profile::decision("the file-local split made whole, not carried across an edit", || format!("{} rules removed and {} added of {} (rebuilt: {})", delta.removed.len(), delta.added.len(), cx.v().size(), delta.rebuilt));
             return None;
         }
         let d = cx.get::<FieldsData>().ok()?;
@@ -419,50 +437,88 @@ impl Analysis for FileLocal {
         }
         .unwrap_or_else(|| p.keys());
         if keys.global != self.keys.global {
+            crate::code_rule_dsl::logic::profile::decision("the file-local split made whole, not carried across an edit", || "what every relation's place reads besides rules changed (the inputs, facts, outputs or `.about` rows)".to_owned());
             return None;
         }
         let mut changed: Vec<&str> = keys.heads.iter().filter(|(rel, k)| self.keys.heads.get(*rel) != Some(*k)).map(|(rel, _)| rel.as_str()).collect();
         changed.extend(self.keys.heads.keys().filter(|rel| !keys.heads.contains_key(*rel)).map(String::as_str));
         if changed.is_empty() {
+            crate::code_rule_dsl::logic::profile::decision("the file-local split carried across an edit", || "no relation's rules or declaration changed: each keeps its place".to_owned());
             return Some(p.finish(self.clone(), keys));
         }
-        let mut cone: BTreeSet<u32> = BTreeSet::new();
-        let mut work: Vector<u32> = changed.iter().filter_map(|r| p.v.rel(r)).map(|r| r.0).collect();
-        // A covered view whose readers changed, or one of the readers that placed it went (`cover_deps`), is asked again.
-        work.extend(self.cover_deps.iter().filter(|(_, d)| changed.iter().any(|c| d.contains(*c))).filter_map(|(v, _)| p.v.rel(v)).map(|r| r.0));
-        cone.extend(work.iter().copied().filter(|&r| p.rels.is_derived(r)));
-        // A view its readers may cover (decision 0652) is placed by its readers as well: one read by a rule of the cone,
-        // covered before or not file-local, is in it, with its readers.
+        // The relations split again, in waves (an early cutoff): first those whose rules or declaration changed (a
+        // base relation's, its readers), then, after each wave, every relation whose place the wave changed, and its
+        // readers. A relation left out has its rules and its reads' places as they were, so its place in each fixpoint
+        // is too. Each relation goes in with its whole component (a fixpoint starts from the top for all of one), and
+        // with the views of values its rules read (decision 0652: a view its readers may cover is placed by them too).
+        // The transitive cone of the changed relations' readers was past half the relations on every round of the
+        // push (`points_to`'s: 456 of 669, 132 changed), and the split was made whole, where few places changed.
+        let comp = p.components();
+        let mut members: std::collections::HashMap<u32, Vector<u32>> = std::collections::HashMap::new();
+        for r in 0..p.rels.n as u32 {
+            if p.rels.is_derived(r) {
+                members.entry(comp[r as usize]).or_default().push(r);
+            }
+        }
         let valueless = |r: u32| {
             let rel = p.name(r);
             p.rels.is_derived(r) && !self.nullable.contains_key(rel) && (self.covered.contains(rel) || !self.local.contains(rel) || self.placing(rel).is_empty())
         };
-        while let Some(r) = work.pop() {
-            for &k in p.rels.reading(r) {
-                let h = p.rels.head[k];
-                if cone.insert(h) {
-                    work.push(h);
-                }
+        let readers_of = |r: u32| -> Vector<u32> { p.rels.reading(r).iter().map(|&k| p.rels.head[k]).collect() };
+        let mut scope: BTreeSet<u32> = BTreeSet::new();
+        let mut seed: Vector<u32> = Vector::new();
+        for r in changed.iter().filter_map(|r| p.v.rel(r)).map(|r| r.0) {
+            if p.rels.is_derived(r) {
+                seed.push(r);
+            } else {
+                seed.extend(readers_of(r));
             }
-            for &k in &p.rels.rules[r as usize] {
-                for a in p.rules[k].reads() {
-                    let x = a.rel().0;
-                    if valueless(x) && cone.insert(x) {
-                        work.push(x);
+        }
+        // A covered view whose readers changed, or one of the readers that placed it went (`cover_deps`), is asked again.
+        seed.extend(self.cover_deps.iter().filter(|(_, d)| changed.iter().any(|c| d.contains(*c))).filter_map(|(v, _)| p.v.rel(v)).map(|r| r.0));
+        let mut waves = 0usize;
+        loop {
+            // Into the scope: each with its component and the views of values its rules read.
+            while let Some(r) = seed.pop() {
+                if !p.rels.is_derived(r) {
+                    continue;
+                }
+                for &m in members.get(&comp[r as usize]).map_or(&[][..], |m| m.as_slice()) {
+                    if scope.insert(m) {
+                        for &k in &p.rels.rules[m as usize] {
+                            seed.extend(p.rules[k].reads().map(|a| a.rel().0).filter(|&x| valueless(x) && !scope.contains(&x)));
+                        }
                     }
                 }
             }
+            if scope.len() * 2 > p.rels.derived_count {
+                crate::code_rule_dsl::logic::profile::decision("the file-local split made whole, not carried across an edit", || format!("the relations whose places the edit changes, with their readers, {} of {} relations after {waves} waves ({} changed)", scope.len(), p.rels.derived_count, changed.len()));
+                return None;
+            }
+            waves += 1;
+            let split = {
+                let _span = crate::code_rule_dsl::logic::profile::span(|| format!("split: {} of {} relations again", scope.len(), p.rels.derived_count));
+                p.split(Some(&scope), Some(self))
+            };
+            // The relations whose place this wave changed: those out of the scope go in, with the readers of each.
+            for r in (0..p.rels.n as u32).filter(|&r| p.rels.is_derived(r)) {
+                let rel = p.name(r);
+                if split.place_of(rel) != self.place_of(rel) {
+                    if !scope.contains(&r) {
+                        seed.push(r);
+                    }
+                    seed.extend(readers_of(r).into_iter().filter(|h| !scope.contains(h)));
+                }
+            }
+            if seed.is_empty() {
+                crate::code_rule_dsl::logic::profile::decision("the file-local split carried across an edit", || format!("{} of {} relations split again, in {waves} waves ({} changed)", scope.len(), p.rels.derived_count, changed.len()));
+                if std::env::var_os("RERAIL_SPLIT_CHECK").is_some() {
+                    let whole = p.split(None, None);
+                    assert_eq!((&split.constants, &split.locations, &split.filters, &split.local), (&whole.constants, &whole.locations, &whole.filters, &whole.local), "a split of its cone differs from a whole split");
+                }
+                return Some(split);
+            }
         }
-        if cone.len() * 2 > p.rels.derived_count {
-            return None;
-        }
-        let _span = crate::code_rule_dsl::logic::profile::span(|| format!("split: {} of {} relations again", cone.len(), p.rels.derived_count));
-        let split = p.split(Some(&cone), Some(self));
-        if std::env::var_os("RERAIL_SPLIT_CHECK").is_some() {
-            let whole = p.split(None, None);
-            assert_eq!((&split.constants, &split.locations, &split.filters, &split.local), (&whole.constants, &whole.locations, &whole.filters, &whole.local), "a split of its cone differs from a whole split");
-        }
-        Some(split)
     }
 }
 
