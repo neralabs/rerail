@@ -284,6 +284,7 @@ fn text_function(name: &str) -> Option<(u32, usize, usize)> {
         JoinNonempty => mj::TEXTFN_JOIN_NONEMPTY,
         Nfkc => mj::TEXTFN_NFKC,
         NodeName => mj::TEXTFN_NODE_NAME,
+        NodeOpAt => mj::TEXTFN_NODE_OP_AT,
         Trim => mj::TEXTFN_TRIM,
         LTrim => mj::TEXTFN_LTRIM,
         TrimSet => mj::TEXTFN_TRIM_SET,
@@ -1434,7 +1435,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 d.bind_slot[0] = target as u32;
                 // A node's text: read through the run's binding of the nodes (`texts`), whose batch's `node` view the
                 // stage reads it by (decision 0287 §2).
-                let node_text = matches!(f, mj::TEXTFN_NODE_TEXT_ANY | mj::TEXTFN_NODE_TEXT | mj::TEXTFN_NODE_NAME);
+                let node_text = matches!(f, mj::TEXTFN_NODE_TEXT_ANY | mj::TEXTFN_NODE_TEXT | mj::TEXTFN_NODE_NAME | mj::TEXTFN_NODE_OP_AT);
                 let nodes = if node_text {
                     let nodes = texts.as_ref().and_then(|h| match &**j.plan.bound(h) {
                         super::NodeTexts::Held(n) => Some(Arc::clone(n)),

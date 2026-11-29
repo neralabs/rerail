@@ -52,8 +52,8 @@ pub struct ViewDoc {
     /// `text`'s rows' atoms as `view_text` reads them (u32s, by row), interned once where its program reads `text`
     /// (`tape_rows::texts`); empty before. A row's node or position is read, not held (`text_nodes`).
     pub texts: Run,
-    /// By tape code (`tape_number`), the code's granule flags (`granules::kind_flags`: `UNIT_DEF`, `UNIT_WRAPPER`),
-    /// a byte each: its language's one table in its batch's block (`tape_rows::unit_flags`), which `view_unit` climbs
+    /// By tape code (`tape_number`), the code's flags (`granules::kind_flags`: `UNIT_DEF`, `UNIT_WRAPPER`, …, `name`'s
+    /// `KIND_NAME`, `KIND_VARIABLE`; `KIND_OPERATOR` of its field), two bytes each: its language's one table in its batch's block (`tape_rows::unit_flags`), which `view_unit` climbs
     /// by. Empty where its program reads no `def_unit`.
     pub unit_flags: Run,
     /// By the tape's code (`tape_number`), the atom of its kind's name (u32s): the `op` view's `s` of an anonymous
@@ -617,8 +617,13 @@ pub const UNIT_WRAPPER: u8 = 2;
 /// name is its text of name characters, less its spaces; a kind whose name is its text whole (rr's `variable`).
 pub const KIND_NAME: u8 = 64;
 pub const KIND_VARIABLE: u8 = 128;
+/// `ViewDoc::unit_flags`' bit of a code in its language's `operator` or `operators` field (`tree::node_operators`):
+/// `op_at`'s operators.
+pub const KIND_OPERATOR: u16 = 256;
 /// `view_kind_flags`' answer where the entry holds no flags of the node's code: its stratum is the host's.
-pub const KIND_UNHELD: u32 = 0x100;
+pub const KIND_UNHELD: u32 = 0x10000;
+/// `view_op_at`'s answer where the entry holds no flags or names of a child's code: its stratum is the host's.
+pub const OP_UNHELD: u32 = u32::MAX - 1;
 
 /// A field's byte offset in the entry.
 pub mod at {

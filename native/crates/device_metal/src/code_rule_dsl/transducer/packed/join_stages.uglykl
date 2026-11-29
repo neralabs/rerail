@@ -1075,7 +1075,7 @@ UKL_INLINE Txt node_txt(StageP s, JSPACE const uint8_t* D, int64_t key, bool lin
 // `views::KIND_NAME`, `KIND_VARIABLE`, `KIND_UNHELD` (`view_kind_flags`' answers; `metal_join`'s asserts hold them).
 #define KIND_NAME 64u
 #define KIND_VARIABLE 128u
-#define KIND_UNHELD 0x100u
+#define KIND_UNHELD 0x10000u
 
 // Node `key`'s text as `@rr_node_name` reads it (`TEXTFN_NODE_NAME`, `join_program::node_name_txt`): as `node_txt`'s,
 // with its kind's flags (`clif_view_kind_flags`): `whole` for a `KIND_VARIABLE` kind's; `none` (no row) for a line's
@@ -1108,6 +1108,42 @@ UKL_INLINE Txt node_name_txt(StageP s, JSPACE const uint8_t* D, int64_t key, UKL
     uint32_t from = (uint32_t)(span >> 32), to = (uint32_t)span;
     x.a = (JSPACE const uint8_t*)view_source(d, e) + from;
     x.al = to >= from ? to - from : 0u;
+    return x;
+}
+
+// `views::OP_UNHELD`, `NO_ROW` (`view_op_at`'s answers).
+#define OP_UNHELD 0xfffffffeu
+
+// Node `key`'s operator at place `i` as `@rr_node_op_at` reads it (`TEXTFN_NODE_OP_AT`, `join_program::node_op_txt`):
+// its name's bytes through the atoms directory D (`clif_view_op_at`'s atom), empty past its last (or at a place below
+// 0), as the host's ""; `none` (no row) for a line's span; `unheld` (the host's) for a node the directory does not
+// hold, an entry with no flags or names, or a name no atom of D is.
+UKL_INLINE Txt node_op_txt(StageP s, JSPACE const uint8_t* D, int64_t key, int64_t i, UKL_PRIVATE bool* unheld, UKL_PRIVATE bool* none) {
+    Txt x;
+    x.a = D;
+    x.al = 0;
+    x.b = D;
+    x.bl = 0;
+    x.dot = 0;
+    UKL_GLOBAL const ViewDir* d = s->v_dir;
+    if (key < 0 || d == 0 || d->ndocs == 0u) { *unheld = true; return x; }
+    uint32_t m = clif_dir_doc_of_key(view_block(d), d->at, (uint32_t)((uint64_t)key >> 32), NONE);
+    if (m == NONE) { *unheld = true; return x; }
+    if (i < 0 || i > (int64_t)0xffffffffu) return x;
+    UKL_GLOBAL const ViewRow* e = &view_rows(d)[m];
+    UKL_GLOBAL const uint8_t* ch = view_block(d);
+    UKL_GLOBAL const uint8_t* t = view_tape(d, e);
+    UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
+    uint32_t low = (uint32_t)((uint64_t)key & 0xfffffffful);
+    if (clif_view_line_span(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), low) != ~(uint64_t)0) { *none = true; return x; }
+    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), low);
+    if (l == NONE) { *unheld = true; return x; }
+    uint32_t atom = clif_view_op_at(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), l, (uint32_t)i);
+    if (atom == OP_UNHELD) { *unheld = true; return x; }
+    if (atom == NONE) return x;
+    uint32_t len;
+    x.a = sym_text(D, (int64_t)atom, &len, unheld);
+    x.al = len;
     return x;
 }
 
@@ -1989,10 +2025,12 @@ UKL_INLINE void row_text_one(Longs L, JSPACE uint32_t* A, JSPACE const uint32_t*
     // 5's node's, read where its source lies.
     uint32_t fn = (s->agg[0] >> 16) & 255;
     bool node_name = op == 4 && fn == 24u;
-    bool node_text = op == 4 && (fn == 15u || fn == 16u || fn == 24u);
+    bool node_op = op == 4 && fn == 25u;
+    bool node_text = op == 4 && (fn == 15u || fn == 16u || fn == 24u || fn == 25u);
     for (uint32_t row = sg; row < n; row += groups) {
         bool unheld = false, none = false, whole = false, spaced = false;
         Txt x = node_name ? node_name_txt(s, D, key_value(s, L, row, 5), &whole, &unheld, &none)
+              : node_op ? node_op_txt(s, D, key_value(s, L, row, 5), key_value(s, L, row, 6), &unheld, &none)
               : node_text ? node_txt(s, D, key_value(s, L, row, 5), fn == 15u, &unheld, &none) : txt_of(s, L, row, D, A, 0, s->agg[1] & 15, &unheld);
         if (none) {
             // No row: a line's span read by the long-text twin.

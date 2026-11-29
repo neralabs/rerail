@@ -79,12 +79,16 @@ pub(super) fn unit_flags(batch: &Batch, doc: usize) -> bool {
         let Some(d) = batch.dialects.get(tag) else { return false };
         let Some((_, table)) = batch.unit_flags.iter().find(|(t, _)| *t == tag) else { return false };
         let table = table.get_or_init(|| {
-            let kinds = rerail_tape_format::codes_dir::kinds(tag);
+            let (kinds, fields) = (rerail_tape_format::codes_dir::kinds(tag), rerail_tape_format::codes_dir::fields(tag));
+            // The language's `operator` and `operators` fields' atoms (`tree::node_operators`' fields).
+            let operator: Vec<u32> = [d.operator, d.operators].into_iter().flatten().map(|f| rerail_tape_format::codes::field_atom(tag, f)).collect();
             (!kinds.is_empty()).then(|| {
-                // copy: derived (each code's granule flags, by its kind's name: the tape holds the codes)
-                Cells::build(&batch.block, kinds.len(), |out: &mut [u8]| {
-                    for (o, &atom) in out.iter_mut().zip(kinds) {
-                        *o = d.granule_kind(crate::code_rule_dsl::facts::core::kind_code(atom));
+                // copy: derived (each code's granule and name flags, by its kind's name, and whether its field is an
+                // operator's: the tape holds the codes)
+                Cells::build(&batch.block, kinds.len(), |out: &mut [u16]| {
+                    for (k, (o, &atom)) in out.iter_mut().zip(kinds).enumerate() {
+                        let op = fields.get(k).is_some_and(|f| operator.contains(f));
+                        *o = u16::from(d.granule_kind(crate::code_rule_dsl::facts::core::kind_code(atom))) | if op { rerail_clif::view_reads::KIND_OPERATOR } else { 0 };
                     }
                     kinds.len()
                 })
@@ -586,9 +590,9 @@ pub(super) fn derive(batch: &Batch, doc: usize) {
     if batch.shape == Shape::Core && wants("text") {
         texts(batch, doc);
     }
-    // `def_unit`'s granule flags, read in place (`view_unit`), and `name`'s kinds (`view_kind_flags`, `@rr_node_name`
-    // on the device): its language's one table.
-    if wants("def_unit") || wants("name") {
+    // `def_unit`'s granule flags, read in place (`view_unit`), `name`'s kinds (`view_kind_flags`, `@rr_node_name` on
+    // the device) and `op_at`'s fields (`view_op_at`): its language's one table.
+    if wants("def_unit") || wants("name") || wants("op_at") {
         unit_flags(batch, doc);
     }
     // `doc`'s row, read in place (`view_doc`): its atoms in its entry, a file's alone (a tape value has none).

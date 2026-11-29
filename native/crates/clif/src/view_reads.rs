@@ -16,7 +16,7 @@ use crate::reads::B;
 use cranelift_codegen::ir::{
     InstBuilder, Value,
     condcodes::IntCC,
-    types::{I8, I32, I64},
+    types::{I8, I16, I32, I64},
 };
 
 /// The entry in UKL: `struct ViewDoc`, each field's offset and the size asserted against this definition's.
@@ -1167,10 +1167,65 @@ pub fn kind_flags(b: &mut B<'_, '_>) -> Value {
     let held = b.f.ins().icmp(IntCC::UnsignedLessThan, code64, len);
     b.either(I32, held, |b| {
         let items = b.follow(b.tape, at::UNIT_FLAGS);
-        let p = b.item(items, code, 1);
-        let v = b.word_at(I8, p, 0);
+        let p = b.item(items, code, 2);
+        let v = b.word_at(I16, p, 0);
         b.f.ins().uextend(I32, v)
     }, |b| b.c32(i64::from(KIND_UNHELD)))
+}
+
+/// `view_op_at(l, i)`: the name atom (`ViewDoc::names`) of numbered node `l`'s `i`-th tape child in its language's
+/// `operator` or `operators` field (`KIND_OPERATOR` in `ViewDoc::unit_flags`, `tree::node_operators`): `op_at`'s
+/// operator; `NO_ROW` past its last; `OP_UNHELD` where the entry holds no flags or names of a child's code. The walk
+/// ends: each child is after the last, and the node's subtree ends.
+#[cfg(feature = "ir")]
+pub fn op_at(b: &mut B<'_, '_>) -> Value {
+    let (l, i) = (b.arg(0), b.arg(1));
+    let x = b.tape_node(l);
+    let end = b.call_tape("tape_end_of", &[x]);
+    let first = b.call_tape("tape_first_child", &[x]);
+    let len_at = std::mem::offset_of!(rerail_reads::ids::Run, len) as i32;
+    let flags_len = b.word_at(I64, b.tape, at::UNIT_FLAGS + len_at);
+    let names_len = b.word_at(I64, b.tape, at::NAMES + len_at);
+    let (head, test, step, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block());
+    b.f.append_block_param(head, I32);
+    b.f.append_block_param(head, I32);
+    b.f.append_block_param(done, I32);
+    let zero = b.c32(0);
+    b.f.ins().jump(head, &[first.into(), zero.into()]);
+    b.f.switch_to_block(head);
+    let (c, k) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
+    let past = b.f.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, c, end);
+    let no = b.c32(i64::from(NO_ROW));
+    b.f.ins().brif(past, done, &[no.into()], test, &[]);
+    b.f.switch_to_block(test);
+    let code = b.call_tape("tape_number", &[c]);
+    let code64 = b.f.ins().uextend(I64, code);
+    let in_flags = b.f.ins().icmp(IntCC::UnsignedLessThan, code64, flags_len);
+    let in_names = b.f.ins().icmp(IntCC::UnsignedLessThan, code64, names_len);
+    let held = b.f.ins().band(in_flags, in_names);
+    let unheld = b.c32(i64::from(OP_UNHELD));
+    let read = b.f.create_block();
+    b.f.ins().brif(held, read, &[], done, &[unheld.into()]);
+    b.f.switch_to_block(read);
+    let items = b.follow(b.tape, at::UNIT_FLAGS);
+    let p = b.item(items, code, 2);
+    let f = b.word_at(I16, p, 0);
+    let f = b.f.ins().uextend(I32, f);
+    let op = b.f.ins().band_imm(f, i64::from(KIND_OPERATOR));
+    let op = b.f.ins().icmp_imm(IntCC::NotEqual, op, 0);
+    let at_i = b.f.ins().icmp(IntCC::Equal, k, i);
+    let hit = b.f.ins().band(op, at_i);
+    let names = b.follow(b.tape, at::NAMES);
+    let q = b.item(names, code, 4);
+    let atom = b.word_at(I32, q, 0);
+    b.f.ins().brif(hit, done, &[atom.into()], step, &[]);
+    b.f.switch_to_block(step);
+    let one = b.f.ins().uextend(I32, op);
+    let k2 = b.f.ins().iadd(k, one);
+    let c2 = b.call_tape("tape_next_in", &[c, end]);
+    b.f.ins().jump(head, &[c2.into(), k2.into()]);
+    b.f.switch_to_block(done);
+    b.f.block_params(done)[0]
 }
 
 /// `view_text_span(l)`: numbered node `l`'s text as its bytes' range in its document's own source, `start << 32 | end`
@@ -1359,8 +1414,8 @@ impl B<'_, '_> {
     fn unit_flag_of(&mut self, x: Value, flag: u8) -> Value {
         let code = self.call_tape("tape_number", &[x]);
         let items = self.follow(self.tape, at::UNIT_FLAGS);
-        let p = self.item(items, code, 1);
-        let v = self.word_at(I8, p, 0);
+        let p = self.item(items, code, 2);
+        let v = self.word_at(I16, p, 0);
         let v = self.f.ins().band_imm(v, i64::from(flag));
         self.f.ins().icmp_imm(IntCC::NotEqual, v, 0)
     }

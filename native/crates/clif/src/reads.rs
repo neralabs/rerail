@@ -220,6 +220,9 @@ pub const READS: &[Read] = &[
     // A numbered node's kind flags (`granules::kind_flags`: a unit's, `name`'s), its code's byte in its language's
     // table in its entry's `unit_flags`: what `@rr_node_name` reads of its kind. Last, so no other read's number moves.
     Read { family: Family::View, name: "view_kind_flags", params: &[I32], ret: I32, hot: false, body: crate::view_reads::kind_flags },
+    // A numbered node's operator at a place (`op_at`'s, `@rr_node_op_at` on the device): a walk of its tape children by
+    // their codes' `KIND_OPERATOR`, its name atom. Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_op_at", params: &[I32, I32], ret: I32, hot: false, body: crate::view_reads::op_at },
 ];
 
 /// The reads of format 16 alone: a side list's value, and a node's slot (16z's parent steps read it block by

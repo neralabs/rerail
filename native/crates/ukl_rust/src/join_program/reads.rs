@@ -107,6 +107,21 @@ pub unsafe fn node_name_span(d: *const ViewDir, m: u32, low: u32) -> Option<(*co
     Some((source.add(from as usize), to.saturating_sub(from), doc.kind_flags(l)))
 }
 
+/// Node `low`'s operator at place `i` in directory `d`'s document `m` (`@rr_node_op_at`, `TEXTFN_NODE_OP_AT`): its name
+/// atom (`Doc::op_at`), `NO_ROW` past its last, `OP_UNHELD` where the entry holds none; `Err(true)` for a line's span
+/// (no node: no row), `Err(false)` for a node the document does not number.
+pub unsafe fn node_op_at(d: *const ViewDir, m: u32, low: u32, i: u32) -> Result<u32, bool> {
+    let doc = doc(d, m);
+    if doc.line_span(low) != u64::MAX {
+        return Err(true);
+    }
+    let l = doc.number(low);
+    if l == rerail_reads::views::NO_ROW {
+        return Err(false);
+    }
+    Ok(doc.op_at(l, i))
+}
+
 /// Node `low`'s preorder key in directory `d`'s document `m` (`@rr_node_order`, `ARITH_NODE_ORDER`; the `order`
 /// view's column 1, `Doc::order_row`): none for a node the document does not number, as the host's
 /// (`LongTexts::order_any`).

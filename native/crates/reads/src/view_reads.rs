@@ -882,8 +882,31 @@ impl<'a> Doc<'a> {
     #[inline]
     pub fn kind_flags(&self, l: u32) -> u32 {
         // SAFETY: the entry's run of its language's flags by tape code, in its batch's block (`tape_rows::unit_flags`).
-        let flags = unsafe { self.entry.unit_flags.as_slice::<u8>() };
+        let flags = unsafe { self.entry.unit_flags.as_slice::<u16>() };
         flags.get(self.tape.number(self.tape_node(l)) as usize).map_or(crate::views::KIND_UNHELD, |&f| u32::from(f))
+    }
+    /// `view_op_at(l, i)`: the name atom of numbered node `l`'s `i`-th tape child whose code is `KIND_OPERATOR`'s (its
+    /// language's `operator` or `operators` field); `NO_ROW` past its last; `OP_UNHELD` where the entry holds no flags
+    /// or names of a child's code.
+    pub fn op_at(&self, l: u32, i: u32) -> u32 {
+        use crate::views::{KIND_OPERATOR, NO_ROW, OP_UNHELD};
+        // SAFETY: the entry's runs of its language's flags and names by tape code, in its batch's block.
+        let (flags, names) = unsafe { (self.entry.unit_flags.as_slice::<u16>(), self.entry.names.as_slice::<u32>()) };
+        let x = self.tape_node(l);
+        let end = self.tape.end_of(x);
+        let (mut c, mut k) = (self.tape.first_child(x), 0);
+        while c < end {
+            let code = self.tape.number(c) as usize;
+            let (Some(&f), Some(&atom)) = (flags.get(code), names.get(code)) else { return OP_UNHELD };
+            if f & KIND_OPERATOR != 0 {
+                if k == i {
+                    return atom;
+                }
+                k += 1;
+            }
+            c = self.tape.next_in(c, end);
+        }
+        NO_ROW
     }
     /// `view_text_span(l)`: numbered node `l`'s bytes' range in its document's own source, `start << 32 | end`.
     #[inline]
@@ -957,8 +980,8 @@ impl crate::units::UnitTree for Doc<'_> {
     #[inline]
     fn flags(&self, l: u32) -> u8 {
         // SAFETY: the entry's run of its language's flags by tape code, in its batch's block (`tape_rows::unit_flags`).
-        let flags = unsafe { self.entry.unit_flags.as_slice::<u8>() };
-        flags[self.tape.number(self.tape_node(l)) as usize]
+        let flags = unsafe { self.entry.unit_flags.as_slice::<u16>() };
+        flags[self.tape.number(self.tape_node(l)) as usize] as u8
     }
     #[inline]
     fn first_child(&self, l: u32, mut f: impl FnMut(u32) -> bool) -> u32 {

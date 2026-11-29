@@ -189,8 +189,13 @@ pub(in crate::code_rule_dsl) const TEXTFN_NFKC: u32 = 23;
 /// for another kind, a line, or a text of other bytes; past ASCII the host's (`TEXTFN_HOST`), entries with no flags too
 /// (`TEXTFN_UNHELD`).
 pub(in crate::code_rule_dsl) const TEXTFN_NODE_NAME: u32 = 24;
+/// `rr_node_op_at(n, i)`: key 5's node's operator at place key 6 (`tree::node_operators`), its name atom read in its
+/// entry (`view_op_at`: its tape children by their codes' `KIND_OPERATOR`) and its bytes in the atoms directory; empty
+/// past its last; no row for a line; the host's where the entry holds no flags or names (`TEXTFN_UNHELD`).
+pub(in crate::code_rule_dsl) const TEXTFN_NODE_OP_AT: u32 = 25;
+const _: () = assert!(rerail_reads::views::OP_UNHELD == 0xffff_fffe && rerail_reads::views::NO_ROW == u32::MAX);
 // `join_stages.uglykl`'s `KIND_NAME`, `KIND_VARIABLE`, `KIND_UNHELD`.
-const _: () = assert!(rerail_reads::views::KIND_NAME == 64 && rerail_reads::views::KIND_VARIABLE == 128 && rerail_reads::views::KIND_UNHELD == 0x100);
+const _: () = assert!(rerail_reads::views::KIND_NAME == 64 && rerail_reads::views::KIND_VARIABLE == 128 && rerail_reads::views::KIND_UNHELD == 0x10000 && rerail_reads::views::KIND_OPERATOR == 256);
 pub(in crate::code_rule_dsl) const TEXTFN_HOST: u32 = 2;
 /// A `ROW_VERDICT` stage met a symbol the atoms directory does not hold: the stratum runs on the host.
 pub(in crate::code_rule_dsl) const TEXTFN_UNHELD: u32 = 4;

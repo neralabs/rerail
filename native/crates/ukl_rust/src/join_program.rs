@@ -1832,6 +1832,33 @@ unsafe fn node_name_txt(s: &Stage, key: i64) -> Result<(Txt, bool), NoText> {
     }
 }
 
+/// Node `key`'s operator at place `i` as `@rr_node_op_at` reads it (`TEXTFN_NODE_OP_AT`, `reads::node_op_at`): its name's
+/// bytes through the atoms directory `d`, empty past its last (or at a place below 0), as the host's `""`; `NoText::Line`
+/// (no row) for a line's span; `NoText::Unheld` (the host's) for a node the directory does not hold, an entry with no
+/// flags or names, or a name no atom of `d` is.
+unsafe fn node_op_txt(s: &Stage, d: *const u8, key: i64, i: i64) -> Result<Txt, NoText> {
+    use rerail_reads::views::{NO_ROW, OP_UNHELD};
+    let v = s.v_dir;
+    if key < 0 || v.is_null() || (*v).ndocs == 0 {
+        return Err(NoText::Unheld);
+    }
+    let m = ViewDir::doc_of_key(v, ((key as u64) >> 32) as u32, NONE);
+    if m == NONE {
+        return Err(NoText::Unheld);
+    }
+    let Ok(i) = u32::try_from(i) else { return Ok(Txt::raw(d, 0)) };
+    match reads::node_op_at(v, m, key as u64 as u32, i) {
+        Err(true) => Err(NoText::Line),
+        Err(false) | Ok(OP_UNHELD) => Err(NoText::Unheld),
+        Ok(NO_ROW) => Ok(Txt::raw(d, 0)),
+        Ok(atom) => {
+            let mut unheld = false;
+            let (p, n) = sym_text(d, i64::from(atom), &mut unheld);
+            if unheld { Err(NoText::Unheld) } else { Ok(Txt::raw(p, n)) }
+        }
+    }
+}
+
 /// A byte of a name (`core_rr::name_of_text`, ASCII's): a letter or digit, `_`, `$`, `.`, `:`, `\\`.
 fn name_byte(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$' | b'.' | b':' | b'\\')
@@ -4190,7 +4217,8 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
     // 5's node's, read where its source lies.
     let fnk = (s.agg[0] >> 16) & 255;
     let node_name = op == 4 && fnk == 24;
-    let node_text = op == 4 && (fnk == 15 || fnk == 16 || fnk == 24);
+    let node_op = op == 4 && fnk == 25;
+    let node_text = op == 4 && (fnk == 15 || fnk == 16 || fnk == 24 || fnk == 25);
     let mut row = sg;
     while row < n {
         let r = row;
@@ -4214,7 +4242,8 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                 }
             }
         } else if node_text {
-            match node_txt(s, st.key_value(r, 5), fnk == 15) {
+            let read = if node_op { node_op_txt(s, d, st.key_value(r, 5), st.key_value(r, 6)) } else { node_txt(s, st.key_value(r, 5), fnk == 15) };
+            match read {
                 Ok(x) => x,
                 Err(NoText::Unheld) => {
                     unheld = true;

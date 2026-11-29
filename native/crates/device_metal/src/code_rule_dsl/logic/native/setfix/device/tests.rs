@@ -3556,6 +3556,92 @@ use rerail_blocks::vector::Vector;
         }
     }
 
+    /// A node's operator at a place (`@rr_node_op_at`, `tree::node_operators`) is read by the device on its tape: its
+    /// children by their codes' `KIND_OPERATOR` (its language's `operator` and `operators` fields), each its kind's
+    /// name, `""` past its last. Every node's and line's id at places 0 to 2: the CPU's rows are the host's reads, and
+    /// the device's rows and counts per step are the CPU's (binary, unary, boolean, comparison chains, `not in`, `is
+    /// not`, augmented assignment).
+    #[test]
+    fn a_nodes_operators_on_the_device_are_the_hosts() {
+        use crate::code_rule_dsl::facts::core::{self, Built};
+        use crate::code_rule_dsl::facts::vtab::Source as _;
+        use crate::code_rule_dsl::facts::vtab::syntax::{Document, Projection, shaped};
+        use crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES;
+        use crate::code_rule_dsl::model::FileInput;
+        use std::sync::Arc;
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        crate::test_languages();
+        let sources = ["x = -a + b * c\nif a < b <= c and not d:\n    pass\n", "y = p not in q or r is not s\nz += 1\nw = a if b else c\n"];
+        let docs: Vec<Document> = sources.iter().enumerate().map(|(at, source)| {
+            let path = format!("d{at}.py");
+            let text = crate::code_rule_dsl::tape::placed::housed(Arc::new(source.to_string().into()));
+            let file = FileInput::new(path.clone(), "python".to_owned(), text, None, None, "core").unwrap();
+            let facts = match core::build(&file).unwrap() { Built::Facts(f) => Arc::new(f), Built::Unparsed => panic!("{path}") };
+            Document { key: (3 + 4 * at) as u32, core: format!("/w#core:{path}"), digest: core::digest(&facts), path, facts, tape: None, guest: None, module: None, unpackaged: false }
+        }).collect();
+        let line_ids: Vec<i64> = docs.iter().flat_map(|d| {
+            let (key, count) = (i64::from(d.key), d.facts.lines.count() as u32);
+            (0..=count).map(move |l| key << 32 | i64::from(rerail_clif::ids::LINE_SLOT << rerail_clif::ids::INDEX_BITS | l))
+        }).collect();
+        // One store, as a run's: the batch's codes' names are interned in the atoms its run's directory holds.
+        let store = crate::code_rule_dsl::fixtures::temp();
+        let content = crate::content_store::ContentStore::open(&store).unwrap();
+        let all = shaped(&content, docs, &Projection::core()).unwrap();
+        let nodes = Arc::clone(&all.iter().find(|(n, _)| *n == LONG_TEXT_NODES).expect("the long-text nodes").1);
+        let ids: Vec<i64> = all.iter().filter(|(n, _)| *n == "node").flat_map(|(_, s)| (0..s.len()).map(|r| s.value(r, 1)).collect::<Vec<_>>()).chain(line_ids.iter().copied()).collect();
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        db.execute_batch("CREATE TEMP TABLE q (c0);").unwrap();
+        for &id in &ids {
+            db.execute("INSERT INTO q VALUES (?1)", [id]).unwrap();
+        }
+        let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
+        modules.bind(&db, LONG_TEXT_NODES, Arc::clone(&nodes)).unwrap();
+        let q = format!("t:x:{}:{}:i", hex("temp.q"), hex("c0"));
+        for i in 0..3i64 {
+            let mut want: Vec<(String, i64)> = ids.iter().filter_map(|&id| nodes.node_read("rr_node_op_at", id, &[i]).and_then(|v| match v { rusqlite::types::Value::Text(t) => Some((t, id)), _ => None })).collect();
+            want.sort_unstable();
+            if i == 0 {
+                // (`not d`'s `not` is in no operator field in Python's grammar: no operator of it.)
+                for op in ["-", "+", "*", "<", "and", "not in", "or", "is not", "+="] {
+                    assert!(want.iter().any(|(t, _)| t == op), "the host's operators hold {op}: {want:?}");
+                }
+            }
+            if i == 1 {
+                assert!(want.iter().any(|(t, _)| t == "<="), "a comparison chain's second operator: {want:?}");
+            }
+            let rule = format!("pos {q} v0\nfunc rr_node_op_at v1 v0 i:{i}\nhead v1 v0");
+            let mut got = Vec::new();
+            for device in [false, true] {
+                db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+                let mut spec = vec!["name node_op".to_owned()];
+                if device {
+                    spec.push("device".into());
+                }
+                spec.push("rel h0 si empty".into());
+                spec.push(format!("seed 0 {}", hex(&rule)));
+                super::super::open(&db, &spec.join("\n")).unwrap();
+                super::super::run(&db, "node_op", 0).unwrap();
+                let report = super::take_report();
+                if device {
+                    let r = report.as_ref().expect("a device run");
+                    assert!(r.refused.is_none(), "place {i}: on the device: {r:?}");
+                }
+                let counts = super::super::step_counts(&db, "node_op").unwrap();
+                super::super::close(&db, "node_op").unwrap();
+                let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                rows.sort_unstable();
+                got.push((rows, counts));
+            }
+            assert_eq!(got[0].0, want, "place {i}: the CPU's rows are the host's reads");
+            assert_eq!(got[1].0, got[0].0, "place {i}: the device's rows are the CPU's");
+            assert_eq!(got[1].1, got[0].1, "place {i}: the device's counts per step are the CPU's");
+        }
+    }
+
     /// `child` probed by its parent is walked on the tape (`by_parent`) over a chunk's documents and the tape values
     /// admitted after them (decision 0431 §8), whose directory is in row order: the chunk's documents, then the
     /// values', so not in key order where a value's key is below the chunk's. A parent's document is found by its key

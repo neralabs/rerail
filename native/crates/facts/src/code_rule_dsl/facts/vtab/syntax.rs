@@ -2798,8 +2798,10 @@ pub struct Batch {
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     kind_table: OnceLock<u64>,
     /// For each tape tag of `kinds`, its codes' granule flags by tape code, a byte each, in the batch's block, made where
-    /// its program reads `def_unit` (`tape_rows::unit_flags`): every document's entry of the tag points at them.
-    unit_flags: Vec<(u8, OnceLock<Option<Cells<u8>>>)>,
+    /// its program reads `def_unit`, `name` or `op_at` (`tape_rows::unit_flags`): every document's entry of the tag
+    /// points at them. Two bytes a code: its kind's granule and `name` flags, and `KIND_OPERATOR` for a code of its
+    /// language's `operator` or `operators` field.
+    unit_flags: Vec<(u8, OnceLock<Option<Cells<u16>>>)>,
     /// The `field` view's rows by field (decision 0706 E4), built ahead of the seed scans of a field (`field(_, #f, _)`)
     /// in one walk of every document's fielded nodes, when the run has seen a chunk's scans walk them for several
     /// fields (`Source::build_value_index`). None until then: a scan walks the field column (`filter_eq`).
@@ -4553,7 +4555,7 @@ impl Batch {
             host: grown.host.clone(),
             lines_of: Arc::clone(&grown.lines_of),
             failure: Default::default(),
-            names: projection.wants("op").then(|| store.atoms_handle()),
+            names: (projection.wants("op") || projection.wants("op_at")).then(|| store.atoms_handle()),
             ids: Arc::clone(grown.ids.get_or_insert_with(|| Arc::new(made::Ids::new(&block)))),
         };
         let mut renewed_at: Option<Vec<Option<usize>>> = None;
