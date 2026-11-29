@@ -350,6 +350,54 @@ tag(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A phase that reads another is prepared ahead, while the one it reads runs (decision 0734): its run takes that
+    /// program, prepared with the relations it reads and none of their rows. A phase that reads none starts at once
+    /// and prepares its own. With `RERAIL_PREPARE_AHEAD=off`, each prepares its own: the same rows.
+    #[test]
+    fn a_phase_that_reads_another_is_prepared_while_that_one_runs() {
+        let dir = crate::code_rule_dsl::fixtures::temp().with_extension("phases-ahead");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (src, phases) = (dir.join("src"), dir.join("phases"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&phases).unwrap();
+        std::fs::write(src.join("a.py"), "class A:\n    pass\n\nclass B(A):\n    pass\n\nclass C(B):\n    pass\n").unwrap();
+        std::fs::write(phases.join("p1.rerail"), r#"
+#include "core.rerail"
+.phase p1
+.export base
+.decl base(s: symbol, b: symbol)
+base(x, b) :- kind(n, "class_definition"), field(n, "name", i), text(i, x), field(n, "superclasses", l), child(l, e, _), text(e, b).
+"#).unwrap();
+        std::fs::write(phases.join("p2.rerail"), r#"
+.phase p2
+.export anc
+.decl p1__base(s: symbol, b: symbol)
+.decl anc(s: symbol, a: symbol)
+anc(s, a) :- p1__base(s, a).
+anc(s, a) :- anc(s, b), p1__base(b, a).
+"#).unwrap();
+        crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+        let options = serde_json::json!({ "phase_dir": phases.to_string_lossy() });
+        let reader = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_version("#include \"core.rerail\"\n.decl p2__anc(s: symbol, a: symbol)\n.decl r(s: symbol, a: symbol)\nr(s, a) :- p2__anc(s, a).\n.output r\n").unwrap()).unwrap();
+        let run = |out: &std::path::Path| {
+            let report = crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[&reader], &src, None, out, "program", Binding::Cpu, 1 << 18, &Default::default(), &options).unwrap();
+            let mut rows: Vec<Vec<String>> = crate::code_rule_dsl::logic::plan::output::shown(out, "r").unwrap();
+            rows.sort();
+            (report, rows)
+        };
+        let want = [["B", "A"], ["C", "A"], ["C", "B"]];
+        let (report, rows) = run(&dir.join("out"));
+        assert_eq!(rows, want);
+        let ahead = |r: &crate::code_rule_dsl::logic::plan::corpus::Report, name: &str| r.phase_runs.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name} ran")).prepared_ahead;
+        assert!(ahead(&report, "p2"), "p2 waits for p1, and is prepared meanwhile, on the test's store (its atoms the run's)");
+        assert!(!ahead(&report, "p1"), "p1 starts at once");
+        let _off = crate::code_rule_dsl::logic::profile::bind(crate::code_rule_dsl::logic::profile::Switches(std::sync::Arc::new(vec![("RERAIL_PREPARE_AHEAD".to_owned(), "off".to_owned())])));
+        let (off, rows) = run(&dir.join("out-off"));
+        assert_eq!(rows, want, "each phase prepared as its run starts: the same rows");
+        assert!(off.phase_runs.iter().all(|p| !p.prepared_ahead));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A reader with a constant of its own (made from the run's settings alone, folded first by `constants`) reads a
     /// phase: the constants' run starts no phase, so the phase runs once, as itself, and writes its exports.
     #[test]

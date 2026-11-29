@@ -2590,7 +2590,12 @@ fn run_observed_within(
         })
     };
     drop(section.take()); section = Some(crate::code_rule_dsl::logic::profile::span(|| "the prepared program, kept or stored".into()));
-    let kept = with_prepared(|kept| kept.get(&prepared_key).and_then(|all| all.iter().find(|p| holds(p)).cloned()));
+    // A phase's program prepared ahead, while the phases it reads ran (decision 0734): waited for, if under way.
+    // Where that one's preparation found it (`origin`, the report's): kept by this process, read from the store, or
+    // prepared.
+    let ahead = phases::Ahead::take(&prepared_key, &holds);
+    let ahead_from: Option<&'static str> = ahead.as_ref().map(|(_, from)| *from);
+    let kept = ahead.map(|(p, _)| p).or_else(|| with_prepared(|kept| kept.get(&prepared_key).and_then(|all| all.iter().find(|p| holds(p)).cloned())));
     // Kept across processes in the persistent store, under the programs' text (decision 0073); T's run keeps it in
     // memory only.
     // `Some(None)`: kept, under a source the store does not hold yet, which the store's writer stores with the
@@ -3024,7 +3029,12 @@ fn run_observed_within(
             prepared
         }
     };
-    let origin = if reused { from } else { "prepared" };
+    // A preparation ahead (decision 0734) ends here: its phase's run takes the program (`Ahead::take`).
+    if phases::Ahead::only() {
+        phases::Ahead::prepared(prepared_key, Arc::clone(&prepared), if reused { from } else { "prepared" });
+        return Ok(Report::default());
+    }
+    let origin = ahead_from.unwrap_or(if reused { from } else { "prepared" });
     crate::code_rule_dsl::logic::profile::decision("program prepared", || match (reused, from) {
         (true, "store") => "read from the store: an earlier process prepared the same program and additions (decision 0073)".to_owned(),
         (true, _) => "reused: this process prepared the same program and additions before".to_owned(),
