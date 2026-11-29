@@ -69,7 +69,11 @@ opt(k, v) :- option(j, v), k = @replace_all(j, "/", "."), k != j.
 // where a comment outside the object would go.
 to_pattern(n, "object") :- read(n, "VariableDeclarator", l, m), kind(l, "identifier"), kind(m, "member_expression"),
     field(m, "property", p), text(p, x), text(l, x), field(m, "object", o), !lost_comment(n, o), text(o, t),
-    deparen(o, s), (kind(s, "sequence_expression"), !kind(o, "parenthesized_expression"), u = cat("(", cat(t, ")")) ;
-    !(kind(s, "sequence_expression"), !kind(o, "parenthesized_expression")), u = t) => replace(n, `{$x} = $u`).
+    (bare_sequence(o), u = cat("(", cat(t, ")")) ; !bare_sequence(o), u = t) => replace(n, `{$x} = $u`).
+// bare_sequence(o): the object is a sequence in no parentheses of its own, which `{x} = o` would split. A relation of
+// its own, keyed by the object, so the fix's rule reads no negated conjunction, whose helper the split would place
+// in the cross-file part.
+.decl bare_sequence(o: node)
+bare_sequence(o) :- deparen(o, s), kind(s, "sequence_expression"), !kind(o, "parenthesized_expression").
 .decl lost_comment(n: node, o: node)
 lost_comment(n, o) :- read(n, _, _, m), field(m, "object", o), has(n, c, "comment"), !within(c, o).
