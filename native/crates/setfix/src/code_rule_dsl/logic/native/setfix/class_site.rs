@@ -265,6 +265,9 @@ enum Form<'a> {
     /// A view's source's rows of the key by its index of the key's `lead`th column, those that pass the view's
     /// filters (`View::find_keyed_into`); the step checks every key.
     Source(&'a View, &'a [usize], usize, RefCell<Vector<u32>>),
+    /// An input's rows of its one key column's value by its value-keyed index in the rows' block (`Csr::by_value`, the
+    /// walk's read of a key no order, keyed column or block index finds): none where it has none.
+    ByValue(&'a InRel, &'a Csr),
     /// No index and no rows.
     None,
 }
@@ -359,6 +362,14 @@ impl Probed for Ordered<'_> {
                     buf.clear();
                     v.find_keyed_into(cols, &key[..nkeys], *lead, &mut buf);
                     self.push_ids(j as u16, &buf, spans);
+                }
+            }
+            &Form::ByValue(rel, ix) => {
+                let mut hints = self.hints.borrow_mut();
+                for j in 0..n {
+                    if let Some(ids) = ix.by_value(rel, kv[j], &mut hints[0]) {
+                        self.push_ids(j as u16, ids, spans);
+                    }
                 }
             }
             Form::None => {}
@@ -478,7 +489,7 @@ fn binds_of(step: &Step) -> Vec<usize> {
     match step {
         Step::Atom { binds, .. } => binds.iter().map(|&(_, s)| s).collect(),
         Step::Let { a, .. } => vec![*a],
-        Step::DocOf { out, bind: true, .. } => vec![*out],
+        Step::DocOf { out, bind: true, .. } | Step::Func { out, bind: true, .. } => vec![*out],
         _ => Vec::new(),
     }
 }
@@ -604,7 +615,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
                         if rel.view.is_some() && rel.ndead > 0 {
                             return Err("a view with dead rows");
                         }
-                        if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && rel.len() > 0 {
+                        if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && !(keys.len() == 1 && ix.by_value_kind()) && rel.len() > 0 {
                             return Err("an input's probe by another index");
                         }
                     }
@@ -639,12 +650,18 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
                 fits(&f, true)?;
                 (Kind::Filter, f.steps, Some(f))
             }
+            Step::Func { args, bind: true, .. } if i > 0 && arith_of(step).is_some() => {
+                if args.iter().any(|a| matches!(a, Key::Slot(x) if !bound.contains(x))) {
+                    return Err("a function of an unbound slot");
+                }
+                (Kind::Filter, 1, None)
+            }
             Step::Let { .. } | Step::DocOf { bind: true, .. } if i > 0 => {
                 // Consecutive binds of slots: one map, as many as a record binds.
                 let n = steps[i..].iter().take(RECORD_MOST).take_while(|s| matches!(s, Step::Let { .. } | Step::DocOf { bind: true, .. })).count();
                 (Kind::Map, n, None)
             }
-            _ => return Err("a step other than an atom, a filter or a bind"),
+            _ => return Err(unparted(step)),
         };
         for s in &steps[i..i + span] {
             bound.extend(binds_of(s));
@@ -668,6 +685,43 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         _ => None,
     };
     Ok(c)
+}
+
+/// Step `step`'s integer arithmetic, where it is one the device's filter computes (`caps::device_fn`'s): its
+/// operation (`RowProg::arith`'s), as the walk's `strings::functions` computes it (none: its row dropped).
+fn arith_of(step: &Step) -> Option<u32> {
+    use crate::code_rule_dsl::logic::device::caps::{self, Arith, DeviceFn};
+    use crate::code_rule_dsl::logic::strings::functions::Kind as Of;
+    let Step::Func { name, kinds, args, bind: true, .. } = step else { return None };
+    let Some(DeviceFn::Arith(op)) = caps::device_fn(name) else { return None };
+    if args.len() != 2 || !kinds.iter().all(|k| *k == Of::Number) {
+        return None;
+    }
+    Some(match op {
+        Arith::Add => 0,
+        Arith::Sub => 1,
+        Arith::Mul => 2,
+        Arith::Div => 3,
+        Arith::Mod => 4,
+        Arith::Max => 5,
+        Arith::Min => 6,
+    })
+}
+
+/// Why no part is of `step`.
+fn unparted(step: &Step) -> &'static str {
+    match step {
+        Step::Unused { .. } => "an unused step",
+        Step::Atom { .. } => "an atom",
+        Step::Cat { .. } => "a cat",
+        Step::Split { .. } => "a split",
+        Step::Scalar { .. } => "an aggregate",
+        Step::Func { .. } => "a function",
+        Step::Test { .. } => "a text test",
+        Step::StrJoin { .. } => "a string join",
+        Step::In { set, .. } if set.len() > 64 => "a set test of more than 64",
+        Step::Eq { .. } | Step::Ne { .. } | Step::Lt { .. } | Step::Doc { .. } | Step::DocOf { .. } | Step::In { .. } | Step::Let { .. } => "a first step not an atom",
+    }
 }
 
 /// The parts of `j`'s class as its walk offers its rows (`chain`'s `cut`), built or not: the name it maps its shape
@@ -807,6 +861,8 @@ fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
                 Form::Keyed(rel, ix.lead)
             } else if let Some((ib, i)) = &ix.block {
                 Form::Group(ib.relation(), *i)
+            } else if kcols.len() == 1 && ix.by_value_kind() {
+                Form::ByValue(rel, ix)
             } else {
                 Form::None
             }
@@ -994,6 +1050,31 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         let (kind, before, fused) = (kinds[q], &plan.before[q + shift], plan.fused[q + shift].as_ref());
         let step = &j.steps[i];
         match kind {
+            Kind::Filter if fused.is_none() => {
+                // An arithmetic filter (the device's): its value bound into its slot, a row where it has none dropped.
+                let (Some(op), Step::Func { args, out, .. }) = (arith_of(step), step) else { unreachable!("a filter's program or arithmetic") };
+                let mut prog = RowProg::default();
+                let mut sources = 0u32;
+                let mut at = [0u32; 2];
+                for (k, &a) in args.iter().enumerate() {
+                    match val(a) {
+                        Val::Slot(x) => {
+                            prog.cols.push(Read { src: Col::Slot(x), doc: false });
+                            at[k] = (prog.cols.len() - 1) as u32;
+                        }
+                        Val::Const(v) => {
+                            prog.pars.push(Read { src: Col::Const(v), doc: false });
+                            at[k] = (prog.pars.len() - 1) as u32;
+                            sources |= 1 << k;
+                        }
+                    }
+                }
+                prog.arith.push([op, at[0], at[1], sources]);
+                prog.binds.push((Bind::Arith(0), *out));
+                prog.passed.push(None);
+                parts.push(Part::Filter(FilterSetup::new(prog)));
+                continue;
+            }
             Kind::Filter => {
                 // Its columns the bindings' slots (the device's `LEFT`), its parameters the preset values or slots.
                 let mut prog = RowProg::default();

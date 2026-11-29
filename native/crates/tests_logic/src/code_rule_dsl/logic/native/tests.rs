@@ -830,7 +830,8 @@ fn every_executor_and_shape_has_an_oracle_case() {
 /// run by its walk, by its class, and checked (both, their rows, rows made and counts asserted equal inside the run),
 /// makes the same rows with the same step counts, and its class ran where it was asked to. The shapes: a scan and
 /// two probes, the last a witness past the tail; a first step keyed by a constant; a probe narrowed by a later
-/// comparison's range; an anti-join; a comparison of two slots; a semi-join.
+/// comparison's range; an anti-join; a comparison of two slots (fused into the scan, as the device fuses it); a
+/// semi-join; an arithmetic function and a comparison of its value (two filters, the device's).
 #[test]
 fn setfix_join_classes_make_the_walks_rows_and_counts() {
     let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
@@ -851,6 +852,7 @@ fn setfix_join_classes_make_the_walks_rows_and_counts() {
         ("anti", 1, format!("pos {d} v0 v1\nneg {f} v1 i:4\nhead v0")),
         ("cmp", 1, format!("pos {p} v0 v1 v2\nne v1 v2\nhead v0")),
         ("semi", 1, format!("pos {d} v0 v1\npos {p} _ v0 _\nhead v0")),
+        ("arith", 2, format!("pos {d} v0 v1\nfunc rr_add v2 v0 i:3\nlt v2 i:9\nhead v0 v2")),
     ];
     for (shape, width, join) in &shapes {
         let mut runs = Vec::new();
