@@ -2088,6 +2088,37 @@ struct Retyped<'a> {
     v: &'a Version,
     columns: &'a BTreeMap<(String, usize), BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
     types: BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
+    /// The rule's variables' atoms, by slot: what a retyped call's argument is written with.
+    vars: BTreeMap<Slot, AtomId>,
+}
+
+/// The function a call `t` of a node's measure (`@text_len(x)`, `@indent(x)`) is written by, where its argument's
+/// type has one of its own (`facts::core::typed_function`), and that argument's slot; `types` its rule's variables'.
+fn retyped_call(
+    v: &Version,
+    t: TermRef<'_>,
+    types: &BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
+) -> Option<(&'static str, Slot)> {
+    let TermRef::Call(f, mut args) = t else { return None };
+    let (Some(TermRef::Var(s)), None) = (args.next(), args.next()) else { return None };
+    let [ty] = types.get(&s)?.iter().copied().collect::<Vec<_>>()[..] else { return None };
+    Some((crate::code_rule_dsl::facts::core::typed_function(ty, v.text(f))?, s))
+}
+
+/// Whether term `t`, or a term inside it, is a call `retyped_call` writes by its argument's type.
+fn holds_retyped_call(v: &Version, t: TermRef<'_>, types: &BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>) -> bool {
+    retyped_call(v, t, types).is_some() || matches!(t, TermRef::Call(_, args) if args.into_iter().any(|a| holds_retyped_call(v, a, types)))
+}
+
+/// Whether rule `r` calls a node's measure of a value of another type (`retyped_call`): in its head, an atom of its
+/// body, or a comparison.
+fn calls_retyped(v: &Version, r: crate::code_rule_dsl::logic::program_image::RuleRef<'_>, types: &BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>) -> bool {
+    r.head().args().any(|t| holds_retyped_call(v, t, types))
+        || r.body().any(|l| match l.view() {
+            L::Atom(a) | L::Agg { atom: a, .. } => a.args().any(|t| holds_retyped_call(v, t, types)),
+            L::Cmp { l, r, .. } => holds_retyped_call(v, l, types) || holds_retyped_call(v, r, types),
+            _ => false,
+        })
 }
 
 /// The read atom `a` is written by, where its subject's type has a read of its own; `types` its rule's variables'.
@@ -2108,7 +2139,12 @@ fn retyped(
 impl crate::code_rule_dsl::logic::program_image::build::Rewrite for Retyped<'_> {
     fn begin(&mut self, r: crate::code_rule_dsl::logic::program_image::RuleRef<'_>) -> bool {
         self.types = var_types(self.v, r, self.columns);
-        r.body().any(|l| matches!(l.view(), L::Atom(a) | L::Agg { atom: a, .. } if retyped(self.v, a, &self.types).is_some()))
+        self.vars = self.types.keys().map(|&s| (s, r.var(s))).collect();
+        r.body().any(|l| matches!(l.view(), L::Atom(a) | L::Agg { atom: a, .. } if retyped(self.v, a, &self.types).is_some())) || calls_retyped(self.v, r, &self.types)
+    }
+    fn term(&mut self, _site: crate::code_rule_dsl::logic::program_image::build::Site<'_>, t: TermRef<'_>) -> Option<T<'static>> {
+        let (f, s) = retyped_call(self.v, t, &self.types)?;
+        Some(T::Call(f, vec![T::VarAtom(*self.vars.get(&s)?)]))
     }
     fn atom_as(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>) -> Option<(String, bool, bool)> {
         retyped(self.v, a, &self.types).map(|r| (r.to_owned(), a.neg(), a.gated()))
@@ -2151,7 +2187,9 @@ impl ProgramPass for TypedReads {
                 }
             }
         }
-        if reads.is_empty() {
+        // A line's measures (`@text_len`, `@indent` of a line) are its own functions, no input to declare.
+        let calls = v.rules().any(|r| calls_retyped(v, r, &var_types(v, r, &columns)));
+        if reads.is_empty() && !calls {
             return Ok(());
         }
         let input = std::sync::Arc::clone(w.input());
@@ -2174,7 +2212,7 @@ impl ProgramPass for TypedReads {
             }
         }
         b.fields().set_inputs(&inputs);
-        b.rewrite_all(&input, &mut Retyped { v: &input, columns: &columns, types: BTreeMap::new() })?;
+        b.rewrite_all(&input, &mut Retyped { v: &input, columns: &columns, types: BTreeMap::new(), vars: BTreeMap::new() })?;
         Ok(())
     }
 }

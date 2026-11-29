@@ -405,6 +405,16 @@ pub struct LongTexts {
     counted: std::sync::OnceLock<usize>,
 }
 
+/// `bytes`' characters: the bytes that begin one (`@text_len`).
+fn chars(bytes: &[u8]) -> i64 {
+    bytes.iter().filter(|&&c| (c as i8) >= -0x40).count() as i64
+}
+
+/// The spaces, tabs and form feeds `bytes` start with (`@indent`).
+fn indent_of(bytes: &[u8]) -> i64 {
+    bytes.iter().take_while(|&&c| matches!(c, b' ' | b'\t' | 0x0c)).count() as i64
+}
+
 impl LongTexts {
     fn new(nodes: Arc<dyn Source>, batch: &Arc<Batch>) -> Self {
         let docs = batch.docs.keys().enumerate().map(|(i, k)| (k, i)).collect();
@@ -483,13 +493,28 @@ impl LongTexts {
     /// The length in characters of node, token or span `n`'s text (`@text_len`): strlen of its text, counted in its
     /// bytes where they lie (`in_source`: the bytes that begin a character).
     pub fn text_len(&self, n: i64) -> Option<i64> {
-        self.in_source(n, |bytes| bytes.iter().filter(|&&c| (c as i8) >= -0x40).count() as i64)
+        self.in_source(n, chars)
     }
 
     /// How many spaces, tabs and form feeds node, token or span `n`'s text starts with (`@indent`), counted in its
     /// bytes where they lie (`in_source`): a line's whitespace before column k is `@indent(line) >= k`.
     pub fn indent(&self, n: i64) -> Option<i64> {
-        self.in_source(n, |bytes| bytes.iter().take_while(|&&c| matches!(c, b' ' | b'\t' | 0x0c)).count() as i64)
+        self.in_source(n, indent_of)
+    }
+
+    /// `f` of line `n`'s bytes where its document's source holds them (`line_text_len`, `line_indent`): a line's id is
+    /// its number in its document (decision 0724 §3), 0 the whole source (`source`'s), else its line in the
+    /// document's lines (`LineTable::text_of`). None past its last line or for a document not in the batch.
+    fn in_line<R>(&self, n: i64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        let (key, l) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
+        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let source = p.facts.source.as_bytes();
+        let [a, b] = match l {
+            0 => [0, source.len() as u32],
+            l if (l as usize) <= p.f().lines.count() => p.f().lines.text_of(l as usize, source),
+            _ => return None,
+        };
+        source.get(a as usize..b as usize).map(f)
     }
 
     /// Node `n`'s structural digest's 64 hex digits (`@tree_digest_hex`), read in its projection's hashes
@@ -728,6 +753,8 @@ impl Source for LongTexts {
             "tree_digest_hex" => self.digest_hex(n).map(Value::Text),
             "text_len" => self.text_len(n).map(Value::Integer),
             "indent" => self.indent(n).map(Value::Integer),
+            "line_text_len" => self.in_line(n, chars).map(Value::Integer),
+            "line_indent" => self.in_line(n, indent_of).map(Value::Integer),
             "node_path" => self.batch.node_path(n).map(Value::Integer),
             "path_node" => self.batch.path_node(n).map(Value::Integer),
             "path_unit" => self.batch.path_unit(n).map(Value::Integer),

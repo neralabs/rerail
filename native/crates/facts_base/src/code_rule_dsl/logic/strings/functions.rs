@@ -146,6 +146,8 @@ const FUNCTIONS: &[(&str, &[Kind], Kind)] = &[
     // How many spaces, tabs and form feeds a node's, token's or span's text starts with (`LongTexts::indent`), counted
     // in its source: `@indent(n)`.
     ("indent", &[Number], Number),
+    ("line_text_len", &[Number], Number),
+    ("line_indent", &[Number], Number),
     // Node paths (decision 0722, the syntax table's `Batch::node_path`): a node's name across files, its granule's key
     // atom in the high 32 bits and its steps below; the node a path names in its document; its granule's own path.
     ("node_path", &[Number], Number),

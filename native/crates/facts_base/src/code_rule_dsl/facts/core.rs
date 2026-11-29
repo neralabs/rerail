@@ -1320,6 +1320,18 @@ pub fn counterpart(rel: &str) -> &str {
     typed(rel).map_or(rel, |(_, n)| n)
 }
 
+/// A place's measures read by its own type (decision 0724 §3): `@text_len` and `@indent` of a line are its own
+/// functions, which read the line by its number (a line's id is its number in its document, as a node's local id is:
+/// the id alone cannot say which it is). The lowering writes a call of the node's by its value's type
+/// (`lowering_tail::TypedReads`, `typed_function`).
+pub const TYPED_FUNCTIONS: [(&str, PlaceType, &str); 2] = [("line_text_len", PlaceType::Line, "text_len"), ("line_indent", PlaceType::Line, "indent")];
+
+/// The function of type `ty` whose node counterpart is `node_fn` (`TYPED_FUNCTIONS`); `None` for a node's, or a type
+/// with none of its own.
+pub fn typed_function(ty: PlaceType, node_fn: &str) -> Option<&'static str> {
+    TYPED_FUNCTIONS.iter().find(|(_, t, n)| *t == ty && *n == node_fn).map(|&(f, _, _)| f)
+}
+
 /// The read of type `ty` whose node counterpart is `node_read`; `None` where that type has none (a line's column).
 pub fn typed_read(ty: PlaceType, node_read: &str) -> Option<&'static str> {
     if ty == PlaceType::Node {

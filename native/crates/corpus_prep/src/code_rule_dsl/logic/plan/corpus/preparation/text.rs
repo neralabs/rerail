@@ -1413,7 +1413,7 @@ fn vocabulary_columns(v: &Version) -> (HashMap<String, HashSet<usize>>, HashSet<
                         .filter_map(|l| l.atom())
                         .filter(|a| !a.neg())
                         .flat_map(|atom| {
-                            let rel = v.rel_name(atom.rel());
+                            let rel = read_name(v.rel_name(atom.rel()));
                             let a = args(atom);
                             columns.get(rel).into_iter().flatten().filter(move |&&col| a.get(col).is_some_and(|t| t.var() == Some(value))).map(|&col| answered.contains(&(rel.to_owned(), col))).collect::<Vec<_>>()
                         })
@@ -1502,7 +1502,8 @@ impl RulePass for TextRelations {
                 if a.neg() {
                     continue;
                 }
-                let rel = v.rel_name(a.rel());
+                // A typed reader of a place's text (`place_text`, `token_text`) is `text` here, as the lowering reads it.
+                let rel = read_name(v.rel_name(a.rel()));
                 let a = args(a);
                 for &c in vocabulary_columns.get(rel).into_iter().flatten() {
                     let Some(TermRef::Var(x)) = a.get(c) else { continue };

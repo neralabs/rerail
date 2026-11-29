@@ -431,6 +431,10 @@ pub fn run(version: Arc<Version>, factorize: bool, last: Option<Run>, bound: imp
         crate::code_rule_dsl::logic::profile::decision("export demand", || line.clone());
     }
     let located = crate::code_rule_dsl::typing::file_local::locate_all(&mut p, &mut pushed);
+    // A located rule reads its document by `docof` of the place it binds (`Locate`'s `Doc::Through`), written after the
+    // reads were written by their values' types: a match's or a line's `docof` read as its own type's (decision 0724
+    // §3), or it has no row (a match's located rows were none: `match_all` over a node's text gave no finding).
+    p.program(&mut lowering_tail::TypedReads);
     let mut merge = MergeIdentical::default();
     let mut repeats = DropRepeated::default();
     if std::env::var("RERAIL_SAME").is_ok_and(|v| v == "off") {
