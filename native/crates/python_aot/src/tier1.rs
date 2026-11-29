@@ -3493,3 +3493,471 @@ pub fn chunk_starts(n: usize, blocks: usize) -> Vec<usize> {
     (0..n.div_ceil(64).max(1)).step_by(blocks.max(1)).collect()
 }
 
+
+/// The lexer of strata (decisions 0698 and 0732): tier 1's records made in layers of masks, each read from the
+/// ones below it.
+pub mod strata {
+    #[allow(unused_imports)]
+    use super::s;
+
+    /// Stratum 1 of a block: each class the masks read, a bit a byte (none past the file's end), and the bytes an odd
+    /// run of each class an `escaped` reads escapes (simdjson's odd-run trick).
+    #[derive(Clone, Copy, Default)]
+    pub struct B {
+        /// Class `blank`.
+        pub blank: u64,
+        /// Class `lf`.
+        pub lf: u64,
+        /// Class `ws`.
+        pub ws: u64,
+        /// Class `hash`.
+        pub hash: u64,
+        /// Class `word`.
+        pub word: u64,
+        /// Class `alpha`.
+        pub alpha: u64,
+        /// Class `digit`.
+        pub digit: u64,
+        /// Class `dot`.
+        pub dot: u64,
+        /// Class `opens`.
+        pub opens: u64,
+        /// Class `closes`.
+        pub closes: u64,
+        /// Class `quote`.
+        pub quote: u64,
+        /// Class `bslash`.
+        pub bslash: u64,
+        /// Class `high`.
+        pub high: u64,
+        /// Class `tab_ff`.
+        pub tab_ff: u64,
+        /// Class `sq`.
+        pub sq: u64,
+        /// Class `dq`.
+        pub dq: u64,
+        /// Class `cr`.
+        pub cr: u64,
+        /// Class `pfx`.
+        pub pfx: u64,
+        /// Class `raw_l`.
+        pub raw_l: u64,
+        /// Class `bytes_l`.
+        pub bytes_l: u64,
+        /// Class `f_l`.
+        pub f_l: u64,
+        /// Class `t_l`.
+        pub t_l: u64,
+        /// Class `lbrace`.
+        pub lbrace: u64,
+        /// Class `rbrace`.
+        pub rbrace: u64,
+        /// Class `colon`.
+        pub colon: u64,
+        /// Class `bang`.
+        pub bang: u64,
+        /// Class `eq`.
+        pub eq: u64,
+        /// Class `lt_gt`.
+        pub lt_gt: u64,
+        /// Class `conv_l`.
+        pub conv_l: u64,
+        /// Class `esc_one`.
+        pub esc_one: u64,
+        /// Class `hex`.
+        pub hex: u64,
+        /// Class `x_l`.
+        pub x_l: u64,
+        /// Class `u_l`.
+        pub u_l: u64,
+        /// Class `uu_l`.
+        pub uu_l: u64,
+        /// Class `nn_l`.
+        pub nn_l: u64,
+        /// Class `bytes_esc`.
+        pub bytes_esc: u64,
+        /// Class `sign`.
+        pub sign: u64,
+        /// Class `zero`.
+        pub zero: u64,
+        /// Class `x_any`.
+        pub x_any: u64,
+        /// Class `o_any`.
+        pub o_any: u64,
+        /// Class `b_any`.
+        pub b_any: u64,
+        /// Class `exp_l`.
+        pub exp_l: u64,
+        /// Class `punct`.
+        pub punct: u64,
+        /// Class `junk`.
+        pub junk: u64,
+        /// Class `pair_byte_2a`.
+        pub pair_byte_2a: u64,
+        /// Class `pair_byte_2f`.
+        pub pair_byte_2f: u64,
+        /// Class `pair_byte_3d`.
+        pub pair_byte_3d: u64,
+        /// Class `pair_byte_21`.
+        pub pair_byte_21: u64,
+        /// Class `pair_byte_3c`.
+        pub pair_byte_3c: u64,
+        /// Class `pair_byte_3e`.
+        pub pair_byte_3e: u64,
+        /// Class `pair_byte_2d`.
+        pub pair_byte_2d: u64,
+        /// Class `pair_byte_2b`.
+        pub pair_byte_2b: u64,
+        /// Class `pair_byte_25`.
+        pub pair_byte_25: u64,
+        /// Class `pair_byte_26`.
+        pub pair_byte_26: u64,
+        /// Class `pair_byte_7c`.
+        pub pair_byte_7c: u64,
+        /// Class `pair_byte_5e`.
+        pub pair_byte_5e: u64,
+        /// Class `pair_byte_40`.
+        pub pair_byte_40: u64,
+        /// Class `pair_byte_3a`.
+        pub pair_byte_3a: u64,
+        /// Class `pair_byte_5c`.
+        pub pair_byte_5c: u64,
+        /// `escaped(bslash)`.
+        pub esc_bslash: u64,
+        /// `escaped(lbrace)`.
+        pub esc_lbrace: u64,
+    }
+
+    /// Stratum 1's nibble tables, pair 0 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit
+    /// `b`'s high and low nibbles.
+    static LO_0: [u8; 16] = [0x6a, 0x78, 0xf8, 0x78, 0x78, 0x78, 0x78, 0xf8, 0x78, 0x7d, 0x74, 0x10, 0x15, 0x15, 0x10, 0x30];
+    static HI_0: [u8; 16] = [0x05, 0x00, 0x82, 0x08, 0x10, 0x20, 0x10, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+
+    /// Stratum 1's nibble tables, pair 1 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit
+    /// `b`'s high and low nibbles.
+    static LO_1: [u8; 16] = [0x10, 0x10, 0xd0, 0x10, 0x90, 0x90, 0x50, 0x10, 0x11, 0x34, 0x10, 0x12, 0x30, 0x18, 0x10, 0x10];
+    static HI_1: [u8; 16] = [0x20, 0x00, 0x05, 0x00, 0x40, 0x8a, 0x40, 0x8a, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10];
+
+    /// Stratum 1's nibble tables, pair 2 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit
+    /// `b`'s high and low nibbles.
+    static LO_2: [u8; 16] = [0x00, 0x20, 0x43, 0x40, 0x08, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x80, 0x10, 0x80, 0x10, 0x00];
+    static HI_2: [u8; 16] = [0x00, 0x00, 0x80, 0x10, 0x06, 0x09, 0x26, 0x49, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+
+    /// Stratum 1's nibble tables, pair 3 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit
+    /// `b`'s high and low nibbles.
+    static LO_3: [u8; 16] = [0x20, 0x68, 0x7a, 0x60, 0x70, 0x60, 0x78, 0x22, 0xa0, 0x20, 0x01, 0x00, 0x04, 0x00, 0x08, 0x00];
+    static HI_3: [u8; 16] = [0x01, 0x00, 0x02, 0x20, 0x40, 0x84, 0x48, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+
+    /// Stratum 1's nibble tables, pair 4 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit
+    /// `b`'s high and low nibbles.
+    static LO_4: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04];
+    static HI_4: [u8; 16] = [0x00, 0x00, 0x00, 0x00, 0x0d, 0x02, 0x0c, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+
+    /// Stratum 1's nibble tables, pair 5 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit
+    /// `b`'s high and low nibbles.
+    static LO_5: [u8; 16] = [0x04, 0x01, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x01, 0x01, 0x03, 0x1b, 0x13, 0x1b, 0x1b, 0x01];
+    static HI_5: [u8; 16] = [0x00, 0x00, 0x01, 0x02, 0x04, 0x08, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+
+    /// Stratum 1's nibble tables, pair 6 (simdjson's `classify`): a byte's bit `b` is set in both where it is of bit
+    /// `b`'s high and low nibbles.
+    static LO_6: [u8; 16] = [0x23, 0x03, 0x03, 0x03, 0x07, 0x03, 0x03, 0x03, 0x03, 0x02, 0x02, 0x03, 0x12, 0x02, 0x03, 0x0b];
+    static HI_6: [u8; 16] = [0x01, 0x02, 0x04, 0x08, 0x00, 0x10, 0x20, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+
+    /// Stratum 1's carries into a block: of each `escaped`, whether the block's first byte is escaped by the run before.
+    #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+    pub struct S1 {
+        pub bslash: u64,
+        pub lbrace: u64,
+    }
+
+    /// Stratum 1 of the block at `base` (the source padded: its 64 bytes loaded where they are), from the carries `k`
+    /// into it (left as those out of it).
+    #[inline(always)]
+    fn class_block(src: &[u8], n: usize, base: usize, k: &mut S1) -> B {
+        let block: &[u8; 64] = src[base..base + 64].try_into().expect("the padded source");
+        let lv = super::valid(n, base as isize);
+        let v = s::load(block);
+        let c0 = s::classify(v, &LO_0, &HI_0);
+        let c1 = s::classify(v, &LO_1, &HI_1);
+        let c2 = s::classify(v, &LO_2, &HI_2);
+        let c3 = s::classify(v, &LO_3, &HI_3);
+        let c4 = s::classify(v, &LO_4, &HI_4);
+        let c5 = s::classify(v, &LO_5, &HI_5);
+        let c6 = s::classify(v, &LO_6, &HI_6);
+        let blank = s::to_bitmask(s::test(c0, s::splat(0x03))) & lv;
+        let lf = s::eq_mask(v, 0x0a) & lv;
+        let ws = s::to_bitmask(s::test(c0, s::splat(0x06))) & lv;
+        let hash = s::eq_mask(v, 0x23) & lv;
+        let word = s::to_bitmask(s::test(c0, s::splat(0x78))) & lv;
+        let alpha = s::to_bitmask(s::test(c0, s::splat(0x70))) & lv;
+        let digit = s::to_bitmask(s::test(c0, s::splat(0x08))) & lv;
+        let dot = s::eq_mask(v, 0x2e) & lv;
+        let opens = s::to_bitmask(s::test(c1, s::splat(0x03))) & lv;
+        let closes = s::to_bitmask(s::test(c1, s::splat(0x0c))) & lv;
+        let quote = s::to_bitmask(s::test(c0, s::splat(0x80))) & lv;
+        let bslash = s::eq_mask(v, 0x5c) & lv;
+        let high = s::to_bitmask(s::test(c1, s::splat(0x10))) & lv;
+        let tab_ff = s::to_bitmask(s::test(c1, s::splat(0x20))) & lv;
+        let sq = s::eq_mask(v, 0x27) & lv;
+        let dq = s::eq_mask(v, 0x22) & lv;
+        let cr = s::eq_mask(v, 0x0d) & lv;
+        let pfx = s::to_bitmask(s::test(c1, s::splat(0xc0))) & lv;
+        let raw_l = s::to_bitmask(s::test(c2, s::splat(0x01))) & lv;
+        let bytes_l = s::to_bitmask(s::test(c2, s::splat(0x02))) & lv;
+        let f_l = s::to_bitmask(s::test(c2, s::splat(0x04))) & lv;
+        let t_l = s::to_bitmask(s::test(c2, s::splat(0x08))) & lv;
+        let lbrace = s::eq_mask(v, 0x7b) & lv;
+        let rbrace = s::eq_mask(v, 0x7d) & lv;
+        let colon = s::eq_mask(v, 0x3a) & lv;
+        let bang = s::eq_mask(v, 0x21) & lv;
+        let eq = s::eq_mask(v, 0x3d) & lv;
+        let lt_gt = s::to_bitmask(s::test(c2, s::splat(0x10))) & lv;
+        let conv_l = s::to_bitmask(s::test(c2, s::splat(0x60))) & lv;
+        let esc_one = s::to_bitmask(s::test(c3, s::splat(0x1f))) & lv;
+        let hex = s::to_bitmask(s::test(c3, s::splat(0x60))) & lv;
+        let x_l = s::eq_mask(v, 0x78) & lv;
+        let u_l = s::eq_mask(v, 0x75) & lv;
+        let uu_l = s::eq_mask(v, 0x55) & lv;
+        let nn_l = s::eq_mask(v, 0x4e) & lv;
+        let bytes_esc = s::to_bitmask(s::test(c4, s::splat(0x03))) & lv;
+        let sign = s::to_bitmask(s::test(c2, s::splat(0x80))) & lv;
+        let zero = s::eq_mask(v, 0x30) & lv;
+        let x_any = s::to_bitmask(s::test(c3, s::splat(0x80))) & lv;
+        let o_any = s::to_bitmask(s::test(c4, s::splat(0x04))) & lv;
+        let b_any = s::to_bitmask(s::test(c2, s::splat(0x02))) & lv;
+        let exp_l = s::to_bitmask(s::test(c4, s::splat(0x08))) & lv;
+        let punct = s::to_bitmask(s::test(c5, s::splat(0x1f))) & lv;
+        let junk = s::to_bitmask(s::test(c6, s::splat(0x3f))) & lv;
+        let pair_byte_2a = s::eq_mask(v, 0x2a) & lv;
+        let pair_byte_2f = s::eq_mask(v, 0x2f) & lv;
+        let pair_byte_3d = s::eq_mask(v, 0x3d) & lv;
+        let pair_byte_21 = s::eq_mask(v, 0x21) & lv;
+        let pair_byte_3c = s::eq_mask(v, 0x3c) & lv;
+        let pair_byte_3e = s::eq_mask(v, 0x3e) & lv;
+        let pair_byte_2d = s::eq_mask(v, 0x2d) & lv;
+        let pair_byte_2b = s::eq_mask(v, 0x2b) & lv;
+        let pair_byte_25 = s::eq_mask(v, 0x25) & lv;
+        let pair_byte_26 = s::eq_mask(v, 0x26) & lv;
+        let pair_byte_7c = s::eq_mask(v, 0x7c) & lv;
+        let pair_byte_5e = s::eq_mask(v, 0x5e) & lv;
+        let pair_byte_40 = s::eq_mask(v, 0x40) & lv;
+        let pair_byte_3a = s::eq_mask(v, 0x3a) & lv;
+        let pair_byte_5c = s::eq_mask(v, 0x5c) & lv;
+        let esc_bslash = super::escaped_step(bslash, &mut k.bslash);
+        let esc_lbrace = super::escaped_step(lbrace, &mut k.lbrace);
+        B { blank, lf, ws, hash, word, alpha, digit, dot, opens, closes, quote, bslash, high, tab_ff, sq, dq, cr, pfx, raw_l, bytes_l, f_l, t_l, lbrace, rbrace, colon, bang, eq, lt_gt, conv_l, esc_one, hex, x_l, u_l, uu_l, nn_l, bytes_esc, sign, zero, x_any, o_any, b_any, exp_l, punct, junk, pair_byte_2a, pair_byte_2f, pair_byte_3d, pair_byte_21, pair_byte_3c, pair_byte_3e, pair_byte_2d, pair_byte_2b, pair_byte_25, pair_byte_26, pair_byte_7c, pair_byte_5e, pair_byte_40, pair_byte_3a, pair_byte_5c, esc_bslash, esc_lbrace }
+    }
+
+    /// Blocks `from..from + out.len()`'s stratum 1 written in `out`, from the carries `c` into block `from` (left as
+    /// those out of its last): a text's blocks each written once, in place.
+    pub fn classes_into(src: &[u8], n: usize, from: usize, c: &mut S1, out: &mut [B]) {
+        for (j, b) in out.iter_mut().enumerate() {
+            *b = class_block(src, n, 64 * (from + j), c);
+        }
+    }
+
+    /// Stratum 1 of `buf[..n]` (padded, as `lex` reads it), a block each, made once for the text in one pass (one
+    /// reservation, a write a block).
+    pub fn classes(buf: &[u8], n: usize) -> Vec<B> {
+        let mut c = S1::default();
+        (0..n.div_ceil(64)).map(|q| class_block(buf, n, 64 * q, &mut c)).collect()
+    }
+
+    /// Where stratum 1 of `buf[..n]` is not its bytes' classes and escapes, byte by byte (a test build's check).
+    #[cfg(feature = "test-hooks")]
+    pub fn classes_differ(buf: &[u8], n: usize) -> Option<String> {
+        let bs = classes(buf, n);
+        for i in 0..n {
+            let (b, bit) = (&bs[i / 64], i % 64);
+            let c = buf[i];
+            if (b.blank >> bit & 1 == 1) != matches!(c, 0x09 | 0x0c..=0x0d | 0x20) {
+                return Some(format!("class `blank` at byte {i}"));
+            }
+            if (b.lf >> bit & 1 == 1) != matches!(c, 0x0a) {
+                return Some(format!("class `lf` at byte {i}"));
+            }
+            if (b.ws >> bit & 1 == 1) != matches!(c, 0x09..=0x0a | 0x0c..=0x0d | 0x20) {
+                return Some(format!("class `ws` at byte {i}"));
+            }
+            if (b.hash >> bit & 1 == 1) != matches!(c, 0x23) {
+                return Some(format!("class `hash` at byte {i}"));
+            }
+            if (b.word >> bit & 1 == 1) != matches!(c, 0x30..=0x39 | 0x41..=0x5a | 0x5f | 0x61..=0x7a) {
+                return Some(format!("class `word` at byte {i}"));
+            }
+            if (b.alpha >> bit & 1 == 1) != matches!(c, 0x41..=0x5a | 0x5f | 0x61..=0x7a) {
+                return Some(format!("class `alpha` at byte {i}"));
+            }
+            if (b.digit >> bit & 1 == 1) != matches!(c, 0x30..=0x39) {
+                return Some(format!("class `digit` at byte {i}"));
+            }
+            if (b.dot >> bit & 1 == 1) != matches!(c, 0x2e) {
+                return Some(format!("class `dot` at byte {i}"));
+            }
+            if (b.opens >> bit & 1 == 1) != matches!(c, 0x28 | 0x5b | 0x7b) {
+                return Some(format!("class `opens` at byte {i}"));
+            }
+            if (b.closes >> bit & 1 == 1) != matches!(c, 0x29 | 0x5d | 0x7d) {
+                return Some(format!("class `closes` at byte {i}"));
+            }
+            if (b.quote >> bit & 1 == 1) != matches!(c, 0x22 | 0x27) {
+                return Some(format!("class `quote` at byte {i}"));
+            }
+            if (b.bslash >> bit & 1 == 1) != matches!(c, 0x5c) {
+                return Some(format!("class `bslash` at byte {i}"));
+            }
+            if (b.high >> bit & 1 == 1) != matches!(c, 0x80..=0xff) {
+                return Some(format!("class `high` at byte {i}"));
+            }
+            if (b.tab_ff >> bit & 1 == 1) != matches!(c, 0x09 | 0x0c) {
+                return Some(format!("class `tab_ff` at byte {i}"));
+            }
+            if (b.sq >> bit & 1 == 1) != matches!(c, 0x27) {
+                return Some(format!("class `sq` at byte {i}"));
+            }
+            if (b.dq >> bit & 1 == 1) != matches!(c, 0x22) {
+                return Some(format!("class `dq` at byte {i}"));
+            }
+            if (b.cr >> bit & 1 == 1) != matches!(c, 0x0d) {
+                return Some(format!("class `cr` at byte {i}"));
+            }
+            if (b.pfx >> bit & 1 == 1) != matches!(c, 0x42 | 0x46 | 0x52 | 0x54..=0x55 | 0x62 | 0x66 | 0x72 | 0x74..=0x75) {
+                return Some(format!("class `pfx` at byte {i}"));
+            }
+            if (b.raw_l >> bit & 1 == 1) != matches!(c, 0x52 | 0x72) {
+                return Some(format!("class `raw_l` at byte {i}"));
+            }
+            if (b.bytes_l >> bit & 1 == 1) != matches!(c, 0x42 | 0x62) {
+                return Some(format!("class `bytes_l` at byte {i}"));
+            }
+            if (b.f_l >> bit & 1 == 1) != matches!(c, 0x46 | 0x66) {
+                return Some(format!("class `f_l` at byte {i}"));
+            }
+            if (b.t_l >> bit & 1 == 1) != matches!(c, 0x54 | 0x74) {
+                return Some(format!("class `t_l` at byte {i}"));
+            }
+            if (b.lbrace >> bit & 1 == 1) != matches!(c, 0x7b) {
+                return Some(format!("class `lbrace` at byte {i}"));
+            }
+            if (b.rbrace >> bit & 1 == 1) != matches!(c, 0x7d) {
+                return Some(format!("class `rbrace` at byte {i}"));
+            }
+            if (b.colon >> bit & 1 == 1) != matches!(c, 0x3a) {
+                return Some(format!("class `colon` at byte {i}"));
+            }
+            if (b.bang >> bit & 1 == 1) != matches!(c, 0x21) {
+                return Some(format!("class `bang` at byte {i}"));
+            }
+            if (b.eq >> bit & 1 == 1) != matches!(c, 0x3d) {
+                return Some(format!("class `eq` at byte {i}"));
+            }
+            if (b.lt_gt >> bit & 1 == 1) != matches!(c, 0x3c | 0x3e) {
+                return Some(format!("class `lt_gt` at byte {i}"));
+            }
+            if (b.conv_l >> bit & 1 == 1) != matches!(c, 0x61 | 0x72..=0x73) {
+                return Some(format!("class `conv_l` at byte {i}"));
+            }
+            if (b.esc_one >> bit & 1 == 1) != matches!(c, 0x0a | 0x22 | 0x27 | 0x5c | 0x61..=0x62 | 0x66 | 0x6e | 0x72 | 0x74 | 0x76) {
+                return Some(format!("class `esc_one` at byte {i}"));
+            }
+            if (b.hex >> bit & 1 == 1) != matches!(c, 0x30..=0x39 | 0x41..=0x46 | 0x61..=0x66) {
+                return Some(format!("class `hex` at byte {i}"));
+            }
+            if (b.x_l >> bit & 1 == 1) != matches!(c, 0x78) {
+                return Some(format!("class `x_l` at byte {i}"));
+            }
+            if (b.u_l >> bit & 1 == 1) != matches!(c, 0x75) {
+                return Some(format!("class `u_l` at byte {i}"));
+            }
+            if (b.uu_l >> bit & 1 == 1) != matches!(c, 0x55) {
+                return Some(format!("class `uu_l` at byte {i}"));
+            }
+            if (b.nn_l >> bit & 1 == 1) != matches!(c, 0x4e) {
+                return Some(format!("class `nn_l` at byte {i}"));
+            }
+            if (b.bytes_esc >> bit & 1 == 1) != matches!(c, 0x4e | 0x55 | 0x75) {
+                return Some(format!("class `bytes_esc` at byte {i}"));
+            }
+            if (b.sign >> bit & 1 == 1) != matches!(c, 0x2b | 0x2d) {
+                return Some(format!("class `sign` at byte {i}"));
+            }
+            if (b.zero >> bit & 1 == 1) != matches!(c, 0x30) {
+                return Some(format!("class `zero` at byte {i}"));
+            }
+            if (b.x_any >> bit & 1 == 1) != matches!(c, 0x58 | 0x78) {
+                return Some(format!("class `x_any` at byte {i}"));
+            }
+            if (b.o_any >> bit & 1 == 1) != matches!(c, 0x4f | 0x6f) {
+                return Some(format!("class `o_any` at byte {i}"));
+            }
+            if (b.b_any >> bit & 1 == 1) != matches!(c, 0x42 | 0x62) {
+                return Some(format!("class `b_any` at byte {i}"));
+            }
+            if (b.exp_l >> bit & 1 == 1) != matches!(c, 0x45 | 0x65) {
+                return Some(format!("class `exp_l` at byte {i}"));
+            }
+            if (b.punct >> bit & 1 == 1) != matches!(c, 0x21 | 0x25..=0x26 | 0x28..=0x2f | 0x3a..=0x3e | 0x40 | 0x5b | 0x5d..=0x5e | 0x7b..=0x7e) {
+                return Some(format!("class `punct` at byte {i}"));
+            }
+            if (b.junk >> bit & 1 == 1) != matches!(c, 0x00..=0x08 | 0x0b | 0x0e..=0x1f | 0x24 | 0x3f | 0x5c | 0x60 | 0x7f) {
+                return Some(format!("class `junk` at byte {i}"));
+            }
+            if (b.pair_byte_2a >> bit & 1 == 1) != matches!(c, 0x2a) {
+                return Some(format!("class `pair_byte_2a` at byte {i}"));
+            }
+            if (b.pair_byte_2f >> bit & 1 == 1) != matches!(c, 0x2f) {
+                return Some(format!("class `pair_byte_2f` at byte {i}"));
+            }
+            if (b.pair_byte_3d >> bit & 1 == 1) != matches!(c, 0x3d) {
+                return Some(format!("class `pair_byte_3d` at byte {i}"));
+            }
+            if (b.pair_byte_21 >> bit & 1 == 1) != matches!(c, 0x21) {
+                return Some(format!("class `pair_byte_21` at byte {i}"));
+            }
+            if (b.pair_byte_3c >> bit & 1 == 1) != matches!(c, 0x3c) {
+                return Some(format!("class `pair_byte_3c` at byte {i}"));
+            }
+            if (b.pair_byte_3e >> bit & 1 == 1) != matches!(c, 0x3e) {
+                return Some(format!("class `pair_byte_3e` at byte {i}"));
+            }
+            if (b.pair_byte_2d >> bit & 1 == 1) != matches!(c, 0x2d) {
+                return Some(format!("class `pair_byte_2d` at byte {i}"));
+            }
+            if (b.pair_byte_2b >> bit & 1 == 1) != matches!(c, 0x2b) {
+                return Some(format!("class `pair_byte_2b` at byte {i}"));
+            }
+            if (b.pair_byte_25 >> bit & 1 == 1) != matches!(c, 0x25) {
+                return Some(format!("class `pair_byte_25` at byte {i}"));
+            }
+            if (b.pair_byte_26 >> bit & 1 == 1) != matches!(c, 0x26) {
+                return Some(format!("class `pair_byte_26` at byte {i}"));
+            }
+            if (b.pair_byte_7c >> bit & 1 == 1) != matches!(c, 0x7c) {
+                return Some(format!("class `pair_byte_7c` at byte {i}"));
+            }
+            if (b.pair_byte_5e >> bit & 1 == 1) != matches!(c, 0x5e) {
+                return Some(format!("class `pair_byte_5e` at byte {i}"));
+            }
+            if (b.pair_byte_40 >> bit & 1 == 1) != matches!(c, 0x40) {
+                return Some(format!("class `pair_byte_40` at byte {i}"));
+            }
+            if (b.pair_byte_3a >> bit & 1 == 1) != matches!(c, 0x3a) {
+                return Some(format!("class `pair_byte_3a` at byte {i}"));
+            }
+            if (b.pair_byte_5c >> bit & 1 == 1) != matches!(c, 0x5c) {
+                return Some(format!("class `pair_byte_5c` at byte {i}"));
+            }
+            // `escaped(bslash)`: after an odd run of the class.
+            let run = (0..i).rev().take_while(|&j| matches!(buf[j], 0x5c)).count();
+            if (b.esc_bslash >> bit & 1 == 1) != (run % 2 == 1) {
+                return Some(format!("`escaped(bslash)` at byte {i}"));
+            }
+            // `escaped(lbrace)`: after an odd run of the class.
+            let run = (0..i).rev().take_while(|&j| matches!(buf[j], 0x7b)).count();
+            if (b.esc_lbrace >> bit & 1 == 1) != (run % 2 == 1) {
+                return Some(format!("`escaped(lbrace)` at byte {i}"));
+            }
+        }
+        None
+    }
+}

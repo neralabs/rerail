@@ -75,3 +75,21 @@ classes (96, 101, 128), the regions (95, 97) and the depth (95, 98), then the wa
 120, 122, 126), its layout (107, 109, 117, 121, 123, 127), and the passes (98 to 100, 108, 110, 111, 113 to 116, 118,
 124, 125). Each is checked against the hand-written reference: the generated tier 1's records against the serial
 lexer's on the test texts and the 1644-file corpus, and its code against the reference's, part by part.
+
+## Built
+
+The compiler writes the strata in `bitlex_lex_rust/strata.rs`, as `pub mod strata` at the end of tier 1 (`tier1.rs`'s
+`strata`), for a lexer whose regions have a string reader with a `level` (0698's design of a template's code; Kotlin's
+`nests`, 0621's, gets none). Its masks are the grammar's own: a stratum is written from the statements, never from
+Python's names. `rerail-python-parser`'s `strata_tests` check each stratum against what it is made of, on the chunked
+tests' cases and the corpus.
+
+1. **Stratum 1** (items 96, 101, 128): `B`, a block's classes (each class a mask expression reads) and the bytes each
+   `escaped(C)` of a class escapes; `S1`, the escapes' carry bits; `classes`, a text's blocks in one pass, a write a
+   block; `classes_into`, a range of blocks from their carries. The classes by the generator's nibble tables
+   (`class_code`), a union of classes one bit test (128); each mask in every block, no test of whether the block has
+   one; each block loaded where it is, the source padded (`PADDING`), so no block is copied and no text needs a
+   short path (101). Checked byte by byte against the classes' bytes and the runs before each escape
+   (`classes_differ`): the cases and the corpus's 1644 files agree. Item 96's other two changes are the walk's (its
+   starts one by one, a name's keyword by the perfect hash the generator writes, `WORDS`): with the walk, below.
+   Stratum 1 holds every class a mask names (58); the passes' reads choose which are kept per block (item 124).

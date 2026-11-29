@@ -25,7 +25,7 @@ assert {r["name"] for r in response["results"]} == {"asdf", "qwerty"}
 "#;
 
 /// The cases: the kinds of strings, interpolations, brackets and comments, and each cut by chunk edges at every offset.
-fn files() -> Vec<String> {
+pub(crate) fn files() -> Vec<String> {
     let mut out: Vec<String> = vec![
         "def main():\n    print(f\"hi {name}!\")\n".to_owned(),
         "s = f\"a{ g(f'b{x}c') }d\"\nt = 1\n".to_owned(),
@@ -137,6 +137,25 @@ fn summaries_compose_in_any_order() {
 #[test]
 #[ignore = "reads RERAIL_PYTHON_CORPUS, a folder of .py files"]
 fn corpus_chunked_is_the_serial_lexer() {
+    let files = corpus();
+    let bytes: usize = files.iter().map(String::len).sum();
+    let (mut again, mut chunks, mut most, mut over, mut waits) = ([0usize; 4], [0usize; 4], [0usize; 4], [0usize; 4], [0usize; 4]);
+    for f in &files {
+        for (i, blocks) in [1, 2, 16, 256].into_iter().enumerate() {
+            again[i] += same(f, blocks);
+            chunks[i] += f.len().div_ceil(64 * blocks).max(1);
+            let (m, o, w) = lanes(f, blocks);
+            most[i] = most[i].max(m);
+            over[i] += o;
+            waits[i] += w;
+        }
+    }
+    eprintln!("{} files, {:.1} MB: the serial lexer's records in chunks of 1, 2, 16 and 256 blocks", files.len(), bytes as f64 / 1e6);
+    eprintln!("  chunks {chunks:?}; entered again {again:?}; the most lanes a chunk {most:?}; chunks past L {over:?}; pass 3's waits ({IN_FLIGHT} in flight) {waits:?}");
+}
+
+/// The corpus's files (`RERAIL_PYTHON_CORPUS`, the first `RERAIL_PYTHON_CORPUS_FILES` of them by path).
+pub(crate) fn corpus() -> Vec<String> {
     let dir = std::env::var("RERAIL_PYTHON_CORPUS").expect("set RERAIL_PYTHON_CORPUS");
     let mut paths = Vec::new();
     let mut todo = vec![std::path::PathBuf::from(dir)];
@@ -152,21 +171,7 @@ fn corpus_chunked_is_the_serial_lexer() {
     }
     paths.sort();
     let k: usize = std::env::var("RERAIL_PYTHON_CORPUS_FILES").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
-    let files: Vec<String> = paths.iter().take(k).filter_map(|p| std::fs::read_to_string(p).ok()).collect();
-    let bytes: usize = files.iter().map(String::len).sum();
-    let (mut again, mut chunks, mut most, mut over, mut waits) = ([0usize; 4], [0usize; 4], [0usize; 4], [0usize; 4], [0usize; 4]);
-    for f in &files {
-        for (i, blocks) in [1, 2, 16, 256].into_iter().enumerate() {
-            again[i] += same(f, blocks);
-            chunks[i] += f.len().div_ceil(64 * blocks).max(1);
-            let (m, o, w) = lanes(f, blocks);
-            most[i] = most[i].max(m);
-            over[i] += o;
-            waits[i] += w;
-        }
-    }
-    eprintln!("{} files, {:.1} MB: the serial lexer's records in chunks of 1, 2, 16 and 256 blocks", files.len(), bytes as f64 / 1e6);
-    eprintln!("  chunks {chunks:?}; entered again {again:?}; the most lanes a chunk {most:?}; chunks past L {over:?}; pass 3's waits ({IN_FLIGHT} in flight) {waits:?}");
+    paths.iter().take(k).filter_map(|p| std::fs::read_to_string(p).ok()).collect()
 }
 
 /// Where pass 3's entry is not the serial lexer's: none given, or the fields that differ, counted over the cases.

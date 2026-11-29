@@ -16,6 +16,8 @@ mod tier1;
 mod tier2;
 
 pub use tier1::{DERIVED, Entry, IN_FLIGHT, Lexed, PADDING, Rec, SPANNED, Summary, UNRECORDED, apply, carried, code_at, compose, derived, entries, entries_waits, lex, lex_chunked, serial_entries, spanned, summaries};
+/// The lexer of strata (decisions 0698, 0732), written by the compiler as tier 1's records in layers of masks.
+pub use tier1::strata;
 /// The supertypes a key's class bits name (`rerail_tape_format::Writer::classes`), ascending.
 pub use tier2::SUPERS;
 
