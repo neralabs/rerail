@@ -7063,7 +7063,10 @@ pub fn hold_maintained(conn: impl Scoped, table: &str, rel: Arc<InRel>) {
     crate::code_rule_dsl::logic::run::shape::held(table);
     let conn = conn.db();
     forgotten_on_close();
-    held_while_units(conn, table, rel.n);
+    // A relation whose rows lie by unit (a component's closed by unit), or a view of a bound source, is read by unit
+    // under any name: a unit reads its own rows of it.
+    let by_unit = matches!(rel.units, UnitRows::Starts(_) | UnitRows::View(_));
+    held_while_units(conn, table, if by_unit { 0 } else { rel.n });
     on(conn).derived.lock().insert(table.to_owned(), rel);
 }
 
@@ -7112,6 +7115,59 @@ pub fn retain(conn: impl Scoped, table: &str, mut rows: Vec<Vector<i64>>, types:
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
     held_while_units(conn, table, rel.n);
+    on(conn).derived.lock().insert(table.to_owned(), rel);
+    Ok(())
+}
+
+/// Each unit's rows of `table` as `conn`'s run holds or binds it while a chunk's units are bound (decision 0724 §9),
+/// and whether any unit's are its own (else every unit reads all of it): a relation closed by unit
+/// (`UnitRows::Starts`), a table of the units' documents bound for each unit, or rows every unit reads whole (a
+/// program's facts, a table of no document). `None` where it lies otherwise: rows of the chunk's documents not by unit,
+/// a view, or no units bound.
+pub fn unit_sources(conn: impl Scoped, table: &str) -> Option<(Vec<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>, bool)> {
+    let conn = conn.db();
+    let units = crate::code_rule_dsl::facts::vtab::units_of(conn)?;
+    let n = units.count();
+    let on = on(conn);
+    let held = on.derived.lock().get(table).cloned();
+    match held {
+        Some(rel) => match &rel.units {
+            _ if rel.view.is_some() => None,
+            UnitRows::Starts(s) if s.units() == n => {
+                let each = (0..n).map(|u| Derived::source(Arc::clone(s.slices[u].get_or_init(|| rel.slice(s.starts[u], s.starts[u + 1]))), None)).collect();
+                Some((each, true))
+            }
+            UnitRows::Whole if !on.held_mixed.lock().contains(table) => Some(((0..n).map(|_| Derived::source(Arc::clone(&rel), None)).collect(), false)),
+            _ => None,
+        },
+        None if units.per_unit(table) => (0..n).map(|u| units.source(u, table)).collect::<Option<Vec<_>>>().map(|each| (each, true)),
+        None => {
+            let whole = crate::code_rule_dsl::facts::vtab::bound_source(conn, table)?;
+            Some(((0..n).map(|_| Arc::clone(&whole)).collect(), false))
+        }
+    }
+}
+
+/// `retain` of rows made a unit at a time (`unit_sources`): each unit's sorted and made distinct, the relation's rows
+/// each unit's run of them (`UnitRows::Starts`), read by unit.
+pub fn retain_by_unit(conn: impl Scoped, table: &str, each: Vec<Vec<Vector<i64>>>, types: Vec<u8>) -> Result<()> {
+    let conn = conn.db();
+    let mut units = Vec::with_capacity(each.len());
+    for mut rows in each {
+        if rows.iter().any(|r| r.len() != types.len()) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
+        rows.sort_unstable();
+        rows.dedup();
+        let mut rel = Arc::into_inner(InRel::flat(&rows, types.clone())).expect("a relation just made");
+        rel.stored = 0;
+        units.push(Some(rel));
+    }
+    if units.is_empty() {
+        return retain(conn, table, Vec::new(), types);
+    }
+    let rel = Arc::new(InRel::of_units(units, Some(table.to_owned())));
+    forgotten_on_close();
+    crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
+    held_while_units(conn, table, 0);
     on(conn).derived.lock().insert(table.to_owned(), rel);
     Ok(())
 }
