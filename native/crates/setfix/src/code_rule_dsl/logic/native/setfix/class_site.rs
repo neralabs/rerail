@@ -9,7 +9,7 @@
 use std::cell::{Cell, RefCell};
 
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::parts::{At, EmitSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
+use rerail_join_classes::parts::{At, CmpSetup, EmitSetup, MapSetup, Op, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
 use rerail_join_classes::{CHUNK, Chunk};
 
@@ -192,6 +192,32 @@ pub(super) struct Ordered<'a> {
     dead: Dead<'a>,
     some_dead: bool,
     hints: RefCell<[u32; runs::HINTS]>,
+    /// The range a later comparison sets on a column its order holds after the key's (`Ranged`, `Rel::probe_at`):
+    /// each key's candidates narrowed to it (`Found::within`), as the walk's probe narrows them. A `Runs` form's alone.
+    range: Option<Range>,
+}
+
+/// A probe's range (`Ranged`) as the class reads it: the column, and each end's place among the probe's `ends`
+/// (`ProbeSetup::bounded`) with whether it is inclusive; a document's (`doc`) both ends from its one value.
+#[derive(Clone, Copy)]
+pub(super) struct Range {
+    col: usize,
+    lo: Option<(usize, bool)>,
+    hi: Option<(usize, bool)>,
+    doc: bool,
+}
+
+impl Range {
+    /// The ends of row `j` of a chunk, its `nkeys` keys' values then the ends' in `kv`, as `Ranged::within` reads them.
+    #[inline(always)]
+    fn ends(&self, nkeys: usize, kv: &[i64], j: usize) -> (runs::End, runs::End) {
+        let v = |e: usize| kv[(nkeys + e) * CHUNK + j];
+        if self.doc {
+            let d = v(0);
+            return (Some((rerail_blocks::located::Located::of(d, 0).0, true)), Some((rerail_blocks::located::Located::of(d + 1, 0).0, false)));
+        }
+        (self.lo.map(|(e, eq)| (v(e), eq)), self.hi.map(|(e, eq)| (v(e), eq)))
+    }
 }
 
 /// Where a probe finds a key's candidates.
@@ -259,7 +285,11 @@ impl Probed for Ordered<'_> {
                         key[t] = kv[q * CHUNK + j];
                     }
                     let Data::Rows(data) = self.data else { unreachable!("an order of a relation's own rows") };
-                    let found = order.find_at(data, self.k, &key[..perm.len()], *wave, &mut hints);
+                    let mut found = order.find_at(data, self.k, &key[..perm.len()], *wave, &mut hints);
+                    if let Some(r) = &self.range {
+                        let (lo, hi) = r.ends(nkeys, kv, j);
+                        found = found.within(data, self.k, r.col, lo, hi);
+                    }
                     for part in found.parts() {
                         match part {
                             runs::Part::Rows(lo, hi) => self.push_range(j as u16, lo, hi, spans),
@@ -376,6 +406,10 @@ enum Kind {
     Probe,
     Anti,
     Semi,
+    /// A comparison of two keys (`Eq`, `Ne`, `Lt`).
+    Cmp,
+    /// A slot set to a key (`Let`).
+    Map,
 }
 
 impl Kind {
@@ -385,6 +419,8 @@ impl Kind {
             Kind::Probe => "Probe",
             Kind::Anti => "Anti",
             Kind::Semi => "Semi",
+            Kind::Cmp => "Cmp",
+            Kind::Map => "Map",
         }
     }
 }
@@ -399,12 +435,12 @@ pub(super) struct Plan {
 }
 
 /// The slots `step` binds.
-fn binds_of(step: &Step) -> impl Iterator<Item = usize> + '_ {
-    let b = match step {
-        Step::Atom { binds, .. } => &binds[..],
-        _ => &[][..],
-    };
-    b.iter().map(|&(_, s)| s)
+fn binds_of(step: &Step) -> Vec<usize> {
+    match step {
+        Step::Atom { binds, .. } => binds.iter().map(|&(_, s)| s).collect(),
+        Step::Let { a, .. } => vec![*a],
+        _ => Vec::new(),
+    }
 }
 
 /// The class of `j`, where its shape has one: every step an atom of a component relation or of an input held as
@@ -424,7 +460,21 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     let mut before = Vec::with_capacity(steps.len());
     let mut bound: Vec<usize> = Vec::new();
     for (i, step) in steps.iter().enumerate() {
-        let Step::Atom { src, neg, keys, .. } = step else { return Err("a step other than an atom") };
+        let (src, neg, keys) = match step {
+            Step::Atom { src, neg, keys, .. } => (src, neg, keys),
+            Step::Eq { .. } | Step::Ne { .. } | Step::Lt { .. } if i > 0 => {
+                kinds.push(Kind::Cmp);
+                before.push(bound.clone());
+                continue;
+            }
+            Step::Let { .. } if i > 0 => {
+                kinds.push(Kind::Map);
+                before.push(bound.clone());
+                bound.extend(binds_of(step));
+                continue;
+            }
+            _ => return Err("a step other than an atom"),
+        };
         match src {
             Src::Delta(_) | Src::Full(_) => {}
             Src::In(rel, ix) => {
@@ -449,7 +499,11 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     }
     let built = |kinds: Vec<Kind>| {
         let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
-        rerail_join_classes::class::built(&names).then_some(kinds)
+        let built = rerail_join_classes::class::built(&names);
+        if !built && crate::code_rule_dsl::prof::on() {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: chain not built: {}", names.join(",")), 1);
+        }
+        built.then_some(kinds)
     };
     // Past the tail one witness: a last step there a semi-join; more steps past it, or a first, walk.
     let cut = match cut {
@@ -540,7 +594,7 @@ fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src) -> (Data<'a>, us
 /// The probe of step `src` by keys of the columns `kcols`, as the walk's probe takes them (`cands::candidates`):
 /// a component relation's best order and the rows no order holds (`Rel::probe_at`); an input's order or chain
 /// (`Csr::runs`), keyed column, or block index (`Csr::get`).
-fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>) -> Ordered<'a> {
+fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>) -> Ordered<'a> {
     let (data, k, lo, hi, dead, wave, comp) = rows_of(j, store, src);
     let some_dead = dead.any();
     let perm = |ix: &Index, m: usize| -> Vec<usize> { ix.cols[..m].iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect() };
@@ -575,7 +629,12 @@ fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
         },
         _ => unreachable!("a component's source has its relation"),
     };
-    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]) }
+    // The range narrows a key's rows where the order holds its column after the key's: the walk's (`probe_at`).
+    let range = range.filter(|r| match &form {
+        Form::Runs { order, perm, .. } => perm.len() == kcols.len() && order.cols.get(perm.len()) == Some(&r.col),
+        _ => false,
+    });
+    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), range }
 }
 
 /// What a class's run made: its rows (`n`), each step's bindings in and out as the walk counts them (`arrive_at`),
@@ -625,8 +684,35 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
     };
     let mut parts: Vec<Part<'_, SetfixSite>> = Vec::with_capacity(kinds.len());
-    for ((step, &kind), before) in j.steps.iter().zip(kinds).zip(&plan.before) {
-        let Step::Atom { src, keys, binds, tests, .. } = step else { unreachable!("a class's steps are atoms") };
+    let side = |k: Key| match val(k) {
+        Val::Slot(s) => Ok(s),
+        Val::Const(v) => Err(v),
+    };
+    for (i, ((step, &kind), before)) in j.steps.iter().zip(kinds).zip(&plan.before).enumerate() {
+        let (src, keys, binds, tests) = match step {
+            Step::Atom { src, keys, binds, tests, .. } => (src, keys, binds, tests),
+            &Step::Eq { a, b } => {
+                parts.push(Part::Cmp(CmpSetup { op: Op::Eq, a: side(a), b: side(b) }));
+                continue;
+            }
+            &Step::Ne { a, b } => {
+                parts.push(Part::Cmp(CmpSetup { op: Op::Ne, a: side(a), b: side(b) }));
+                continue;
+            }
+            &Step::Lt { a, b, or_eq } => {
+                parts.push(Part::Cmp(CmpSetup { op: if or_eq { Op::Le } else { Op::Lt }, a: side(a), b: side(b) }));
+                continue;
+            }
+            &Step::Let { a, b } => {
+                let src = match side(b) {
+                    Ok(s) => Col::Slot(s),
+                    Err(v) => Col::Const(v),
+                };
+                parts.push(Part::Map(MapSetup { binds: vec![(Read { src, doc: false }, a)] }));
+                continue;
+            }
+            _ => unreachable!("a class's steps are atoms, comparisons and lets"),
+        };
         let (cols, prog) = prog_of(keys, binds, tests);
         if kind == Kind::Scan {
             let (data, _, lo, hi, dead, _, _) = rows_of(j, store, src);
@@ -642,12 +728,24 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         }
         let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
         let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(i, &(_, k))| (val(k), i)).collect();
-        let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols), kv, prog);
+        // A later comparison's range of a column it binds (`Ranged`), its ends handed after the keys.
+        let mut ends = Vec::new();
+        let mut end = |k: Key| {
+            ends.push(val(k));
+            ends.len() - 1
+        };
+        let range = j.ranges.get(i).copied().flatten().map(|r| Range {
+            col: r.col,
+            lo: r.lo.map(|(k, eq)| (end(k), eq)),
+            hi: if r.doc { None } else { r.hi.map(|(k, eq)| (end(k), eq)) },
+            doc: r.doc,
+        });
+        let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, range), kv, prog).bounded(ends);
         parts.push(match kind {
             Kind::Probe => Part::Probe(probe.carrying(before.iter().copied().filter(|&s| preset_of(s).is_none()).collect())),
             Kind::Anti => Part::Anti(probe),
             Kind::Semi => Part::Semi(probe),
-            Kind::Scan => unreachable!(),
+            Kind::Scan | Kind::Cmp | Kind::Map => unreachable!("an atom's part"),
         });
     }
     let terms = j.out.iter().map(|t| match *t {

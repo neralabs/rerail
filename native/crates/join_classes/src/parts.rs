@@ -145,12 +145,11 @@ pub enum Op {
     Le,
 }
 
-/// A test of slot `a` against slot `b` or a constant, at its comparison point: rows it fails are no longer live.
+/// A test of `a` against `b`, each a slot or a constant, at its comparison point: rows it fails are no longer live.
 pub struct Cmp;
 pub struct CmpSetup {
     pub op: Op,
-    pub a: usize,
-    /// The other side: a slot, or a constant.
+    pub a: Result<usize, i64>,
     pub b: Result<usize, i64>,
 }
 
@@ -159,16 +158,16 @@ impl<const S: usize> Step<S> for Cmp {
     #[inline(always)]
     fn run<N: FnMut(&mut Chunk<S>)>(s: &CmpSetup, c: &mut Chunk<S>, next: &mut N) {
         let words = c.n.div_ceil(64);
-        let a = &c.cols[s.a];
         // A word of verdicts at a time, ANDed into the live mask; the loop over a word's 64 rows has no branch.
         for k in 0..words {
             let mut keep = 0u64;
             for i in 0..64 {
                 let r = k * 64 + i;
-                let (x, y) = (a[r], match s.b {
-                    Ok(b) => c.cols[b][r],
+                let side = |x: Result<usize, i64>| match x {
+                    Ok(a) => c.cols[a][r],
                     Err(v) => v,
-                });
+                };
+                let (x, y) = (side(s.a), side(s.b));
                 let t = match s.op {
                     Op::Eq => x == y,
                     Op::Ne => x != y,
@@ -729,7 +728,8 @@ pub trait Probed: At {
     const EXACT: bool;
     /// Whether it holds no row.
     fn empty(&self) -> bool;
-    /// Each of the `n` rows' candidate places (their keys' values key by key in `kv`, `CHUNK` a key), as
+    /// Each of the `n` rows' candidate places (their keys' values key by key in `kv`, `CHUNK` a key, then the
+    /// probe's `ends`' values likewise), as
     /// `(row's place in the n, first place, past the last)`, in the rows' order, into `spans`.
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>);
 }
@@ -826,6 +826,9 @@ impl Probed for InPlace<'_> {
 pub struct ProbeSetup<'a, const S: usize, D: Site = Program> {
     pub probed: D::Probed<'a>,
     pub keys: Vec<(Val, usize)>,
+    /// Values its probed reads after the keys' (`kv` past them, `CHUNK` a value): the ends of a range it narrows
+    /// each key's candidates to (`bounded`). Empty: none.
+    pub ends: Vec<Val>,
     /// Its row program: its tests, operations and binds of a match.
     pub prog: RowProg,
     /// The slots a match carries from its row: those bound before it (every slot, unless `carrying` says).
@@ -888,7 +891,14 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
             _ => unreachable!("a plain program's binds are columns"),
         }).collect());
         let passed = vec![0; 1 + prog.passed.len()];
-        ProbeSetup { probed, keys, prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), passed: core::cell::RefCell::new(passed) }
+        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), passed: core::cell::RefCell::new(passed) }
+    }
+
+    /// It, its probed handed the values `ends` after the keys' (`Probed::spans`'s `kv`, past `nkeys`): a range's ends.
+    pub fn bounded(mut self, ends: Vec<Val>) -> Self {
+        self.kv.get_mut().resize((self.keys.len() + ends.len()) * CHUNK, 0);
+        self.ends = ends;
+        self
     }
 
     /// It, its matches carrying only `slots` of their rows (those bound before it: the rest are bound after, or
@@ -908,7 +918,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
             return 0;
         }
         let dense = n == c.n;
-        for (i, &(v, _)) in self.keys.iter().enumerate() {
+        for (i, v) in self.keys.iter().map(|k| k.0).chain(self.ends.iter().copied()).enumerate() {
             let vals = &mut kv[i * CHUNK..i * CHUNK + n];
             match v {
                 Val::Slot(k) if dense => vals.copy_from_slice(&c.cols[k][..n]),
@@ -1337,8 +1347,8 @@ mod tests {
         let r = rel(&block, n);
         let out = Out::new(2, 16);
         let scan = ScanSetup::binding(r, &[(0, 0), (1, 1), (2, 2)]);
-        let eq = CmpSetup { op: Op::Eq, a: 1, b: Err(3) };
-        let lt = CmpSetup { op: Op::Lt, a: 2, b: Ok(1) };
+        let eq = CmpSetup { op: Op::Eq, a: Ok(1), b: Err(3) };
+        let lt = CmpSetup { op: Op::Lt, a: Ok(2), b: Ok(1) };
         let emit = EmitSetup { slots: vec![0, 2], out: &out };
         Join::<(Scan, Cmp, Cmp, Emit)>::run::<3>(&scan, &eq, &lt, &emit);
         drop(emit);
