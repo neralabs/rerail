@@ -8,6 +8,8 @@
 //! holds what it left to what the engine's launch left.
 
 pub mod catalogue;
+pub mod chain;
+pub mod class;
 pub mod counters;
 #[cfg(feature = "metal")]
 pub mod metal;
@@ -483,6 +485,11 @@ impl Loaded {
         }
     }
 
+    /// `join_run`'s first nine arguments: the addresses of its buffers' addresses.
+    pub(crate) fn binds_argv(&self) -> Vec<*const u8> {
+        self.binds.iter().map(|b| (b as *const u64).cast::<u8>()).collect()
+    }
+
     /// Its chain through `join_run`, as the CPU device runs it: each dispatch's groups the three words at its offset
     /// of the control words, which the phases before it wrote; its groups one after another on this thread.
     pub fn run(&mut self) -> Ran {
@@ -497,7 +504,7 @@ impl Loaded {
         let prog = self.wave.args;
         // The shim's two arguments past the kernel's: no groups' counts, and the first group's position 0.
         let (counts, first): (*const u32, u32) = (std::ptr::null(), 0);
-        let mut argv: Vec<*const u8> = self.binds.iter().map(|b| (b as *const u64).cast::<u8>()).collect();
+        let mut argv = self.binds_argv();
         argv.push(prog.as_ptr().cast::<u8>());
         argv.extend([(&raw const counts).cast::<u8>(), (&raw const first).cast::<u8>()]);
         let start = std::time::Instant::now();

@@ -80,59 +80,60 @@ const PK_SIZE: u32 = 29;
 
 // ---- The records, as the source lays them out (its sizes and offsets asserted there, and here). ----
 
+/// A stage's record, as the host lays it out (`metal_join::Stage`): read by the join lab through `records`.
 #[repr(C)]
-struct Stage {
-    key_const: [i64; 8],
-    par_const: [i64; 16],
-    r_at: u64,
-    r_dead: u64,
-    ops: [[u32; 4]; 64],
-    mode: u32,
-    nslots: u32,
-    cap_in: u32,
-    cap_out: u32,
-    in_slot: u32,
-    out_slot: u32,
-    nr: u32,
-    nkeys: u32,
-    r_index: u32,
-    ntests: u32,
-    nops: u32,
-    nparams: u32,
-    nbinds: u32,
-    npassed: u32,
-    last: u32,
-    counter: u32,
-    key_kind: [u32; 8],
-    key_slot: [u32; 8],
-    key_rcol: [u32; 8],
-    test_a: [u32; 8],
-    test_b: [u32; 8],
-    col_kind: [u32; 16],
-    col_idx: [u32; 16],
-    col_doc: [u32; 16],
-    par_kind: [u32; 16],
-    par_slot: [u32; 16],
-    par_doc: [u32; 16],
-    bind_slot: [u32; 16],
-    bind_kind: [u32; 16],
-    bind_idx: [u32; 16],
-    passed: [u32; 16],
-    outputs: [u32; 16],
-    noutputs: u32,
-    ncols: u32,
-    agg: [u32; 2],
-    arith: [[u32; 4]; 8],
-    v_dir: *const ViewDir,
-    r_view: u32,
-    v_parent: u32,
-    screen: u32,
-    screen_at: u32,
-    v_set: *const i64,
-    v_has: u32,
-    v_nset: u32,
-    r_from: u32,
-    r_len: u32,
+pub struct Stage {
+    pub key_const: [i64; 8],
+    pub par_const: [i64; 16],
+    pub r_at: u64,
+    pub r_dead: u64,
+    pub ops: [[u32; 4]; 64],
+    pub mode: u32,
+    pub nslots: u32,
+    pub cap_in: u32,
+    pub cap_out: u32,
+    pub in_slot: u32,
+    pub out_slot: u32,
+    pub nr: u32,
+    pub nkeys: u32,
+    pub r_index: u32,
+    pub ntests: u32,
+    pub nops: u32,
+    pub nparams: u32,
+    pub nbinds: u32,
+    pub npassed: u32,
+    pub last: u32,
+    pub counter: u32,
+    pub key_kind: [u32; 8],
+    pub key_slot: [u32; 8],
+    pub key_rcol: [u32; 8],
+    pub test_a: [u32; 8],
+    pub test_b: [u32; 8],
+    pub col_kind: [u32; 16],
+    pub col_idx: [u32; 16],
+    pub col_doc: [u32; 16],
+    pub par_kind: [u32; 16],
+    pub par_slot: [u32; 16],
+    pub par_doc: [u32; 16],
+    pub bind_slot: [u32; 16],
+    pub bind_kind: [u32; 16],
+    pub bind_idx: [u32; 16],
+    pub passed: [u32; 16],
+    pub outputs: [u32; 16],
+    pub noutputs: u32,
+    pub ncols: u32,
+    pub agg: [u32; 2],
+    pub arith: [[u32; 4]; 8],
+    pub v_dir: *const ViewDir,
+    pub r_view: u32,
+    pub v_parent: u32,
+    pub screen: u32,
+    pub screen_at: u32,
+    pub v_set: *const i64,
+    pub v_has: u32,
+    pub v_nset: u32,
+    pub r_from: u32,
+    pub r_len: u32,
 }
 const _: () = assert!(size_of::<Stage>() == 2352 && core::mem::offset_of!(Stage, ops) == 208);
 const _: () = assert!(core::mem::offset_of!(Stage, arith) == 2176 && core::mem::offset_of!(Stage, v_dir) == 2304);
@@ -4500,4 +4501,55 @@ pub unsafe fn join_run_timed(argv: *const *const u8, l: &Launch, clock: *mut Ite
     };
     // Its groups run one after another on one thread (the CPU device's), each as the kernel's group.
     prog.group(l.group[0]);
+}
+
+/// A stage's record in a launch, and the buffers its job reaches there (`Prog::item`'s `Bufs`): what the join lab
+/// sets a class's parts up from, read in place.
+pub struct Record {
+    /// The kind of its job's items (`item_kind_name`'s): a stage's count, a scan's, a witness's, a row text's, a map's.
+    pub kind: u32,
+    /// Its job's place in the launch's jobs.
+    pub job: u32,
+    pub stage: *const Stage,
+    /// Its left rows (its `in_slot`'s table) and its rows out (its `out_slot`'s), each a column `cap_in` (`cap_out`)
+    /// rows long.
+    pub l: *const i64,
+    pub o: *const i64,
+    /// The relation it probes: its block, where `Stage::r_at` places its descriptor, and its chain's far base's.
+    pub r: *const u8,
+    pub rf: *const u8,
+    /// The launch's tables' row counts, by slot.
+    pub totals: *const u32,
+    /// Its texts' symbols, arena and atoms (`Job::d`, `a`, `f`).
+    pub d: *const u8,
+    pub a: *const u32,
+    pub f: *const u8,
+}
+
+/// The stage records of the launch whose buffers `argv` holds (`join_run`'s), each once, in its jobs' order: the jobs
+/// of the first `items` items whose kind is a stage's.
+///
+/// # Safety
+///
+/// As `join_run`'s: `argv` the kernel's arguments, its items buffer at least `items` long.
+pub unsafe fn records(argv: *const *const u8, items: usize) -> Vec<Record> {
+    let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
+    let (jobs, its, counts) = (buf(0) as *const Job, buf(1) as *const Item, buf(8) as *mut u32);
+    let mut seen = std::collections::BTreeMap::new();
+    for i in 0..items {
+        let it = *its.add(i);
+        let (kind, x) = (it.what >> 24, it.what & 0xff_ffff);
+        if matches!(kind, PK_STAGE_COUNT | PK_SCAN_COUNT | PK_WITNESS_COUNT | PK_ROW_TEXT | PK_MAP) {
+            seen.entry(x).or_insert(kind);
+        }
+    }
+    let arena = counts as *mut i64;
+    seen.into_iter()
+        .map(|(x, kind)| {
+            let j = &*jobs.add(x as usize);
+            let jw = |k: usize| core::ptr::addr_of!(j.at).cast::<u32>().add(k).read_volatile();
+            let pick = |at: u32, own: *mut i64| if at != 0 { arena.add(at as usize - 1) } else { own };
+            Record { kind, job: x, stage: j.s, l: pick(jw(4), j.l as *mut i64), o: pick(jw(5), j.o), r: j.r as *const u8, rf: j.rf, totals: j.totals, d: j.d, a: j.a, f: j.f }
+        })
+        .collect()
 }

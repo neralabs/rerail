@@ -13,4 +13,4 @@ pub mod chunk;
 pub mod parts;
 
 pub use chunk::{CHUNK, Chunk};
-pub use parts::{Cmp, Emit, Join, Op, Scan, Source, Step};
+pub use parts::{Anti, Cmp, Emit, Join, Op, Probe, ProbeSetup, Scan, Source, Step, TextLen, Val};

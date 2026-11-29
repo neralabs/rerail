@@ -18,13 +18,16 @@
 //!   the first dispatch after which their regions differ, the phase it ran and its items' kinds.
 //! - `join-lab script <capture> --engine e [--upto K] [--only <text>]`: each launch's size script as the engine's
 //!   load binds it (after its first K dispatches ran), each address placed in the region that holds it (or none).
+//! - `join-lab class <capture> [--upto K] [--repeat N] [--only <text>]`: each run's class of its first K stages,
+//!   held to the program's rows and timed.
+//! - `join-lab chains <capture> [--only <text>]`: each launch's runs' chains of stage records, as the program ran them.
 //! - `join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html`: the page of a profile's results.
 
 use rerail_join_lab::{Engine, Wave};
 use std::path::Path;
 
 fn usage() -> ! {
-    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine program,scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine program,scalar,metal] [--repeat N] [--core N] [--sample] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
+    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine program,scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine program,scalar,metal] [--repeat N] [--core N] [--sample] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab class <capture> [--upto K] [--repeat N] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
     std::process::exit(2);
 }
 
@@ -191,6 +194,83 @@ fn main() {
                     Ok(None) => println!("{:<16} agree", w.name()),
                     Ok(Some(d)) => println!("{:<16} {}", w.name(), d.line()),
                     Err(err) => println!("{:<16} FAILED {err}", w.name()),
+                }
+            }
+        }
+        "class" => {
+            // Each launch's runs' classes, set up from their first `--upto K` stage records (6 by default), held to the
+            // rows the program left in stage K's table, and timed against the program's launch (`--repeat N`, the
+            // best of N).
+            let upto = flag(&args, "--upto").and_then(|k| k.parse::<usize>().ok()).unwrap_or(6);
+            let repeat = flag(&args, "--repeat").and_then(|k| k.parse::<usize>().ok()).unwrap_or(1).max(1);
+            for w in waves(target, only) {
+                let mut l = match w.load() {
+                    Ok(l) => l,
+                    Err(e) => {
+                        println!("{}: {e}", w.name());
+                        continue;
+                    }
+                };
+                let ran = l.run();
+                for (i, c) in l.chains().iter().enumerate() {
+                    if c.records.len() < upto {
+                        println!("{} chain {i}: {} records, fewer than {upto}", w.name(), c.records.len());
+                        continue;
+                    }
+                    let slots = c.bound(upto);
+                    let (width, rows) = c.rows_of(upto - 1);
+                    let want: Vec<i64> = rows.chunks(width.max(1)).flat_map(|r| slots.iter().map(move |&k| r[k])).collect();
+                    let mut best = f64::INFINITY;
+                    let mut made = None;
+                    for _ in 0..repeat {
+                        let t = std::time::Instant::now();
+                        let m = rerail_join_lab::class::run(c, upto, &slots);
+                        best = best.min(t.elapsed().as_secs_f64());
+                        made = Some(m);
+                    }
+                    match made.expect("one run") {
+                        Err(e) => println!("{} chain {i}: {e}", w.name()),
+                        Ok(m) => {
+                            let n = slots.len();
+                            let first = m.rows.chunks(n).zip(want.chunks(n)).position(|(a, b)| a != b);
+                            println!(
+                                "{} chain {i}: {:?} slots {slots:?}: class {} rows, program {} rows{}; unheld {}; class {:.3} ms, program's launch {:.3} ms",
+                                w.name(), rerail_join_lab::class::parts(c, upto), m.rows.len() / n, want.len() / n,
+                                if m.rows == want { ", the same".to_owned() } else { format!(", DIFFERENT from row {first:?}: class {:?} program {:?}", first.map(|f| &m.rows[f * n..(f + 1) * n]), first.map(|f| &want[f * n..(f + 1) * n])) },
+                                m.unheld, best * 1e3, ran.seconds * 1e3
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        "chains" => {
+            // Each launch's runs' chains of stage records, and the rows the program left in each one's last table.
+            for w in waves(target, only) {
+                let mut l = match w.load() {
+                    Ok(l) => l,
+                    Err(e) => {
+                        println!("{}: {e}", w.name());
+                        continue;
+                    }
+                };
+                let totals = |l: &rerail_join_lab::Loaded| -> Vec<u32> {
+                    l.records().iter().map(|r| unsafe { *r.totals.add((*r.stage).out_slot as usize) }).collect()
+                };
+                let before = totals(&l);
+                let ran = l.run();
+                let ctl = l.mems[l.wave.regions.iter().position(|r| r.role == "ctl").expect("ctl")].base() as *const u32;
+                let ctl: Vec<String> = (0..12).map(|i| format!("{:x}", unsafe { *ctl.add(i) })).collect();
+                println!("{}: ran {} dispatches; tables' rows before {before:?}, after {:?}; ctl {}", w.name(), ran.dispatches, totals(&l), ctl.join(" "));
+                let chains = l.chains();
+                println!("{}: {} labels, {} chains", w.name(), w.labels.len(), chains.len());
+                for (i, c) in chains.iter().enumerate() {
+                    let label = (w.labels.len() == chains.len()).then(|| &w.labels[i]);
+                    let (width, rows) = c.out_rows();
+                    println!("chain {i}: {} records{} -> {} rows of {width}", c.records.len(), label.map_or(String::new(), |l| format!(" ({} {}, label's {})", l.shape, l.rule, l.records)), rows.len() / width.max(1));
+                    for r in &c.records {
+                        println!("  {}", rerail_join_lab::chain::line(r));
+                    }
                 }
             }
         }

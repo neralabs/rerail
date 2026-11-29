@@ -4386,6 +4386,7 @@ dependencies = [
  "rerail-device",
  "rerail-device-metal",
  "rerail-engine",
+ "rerail-join-classes",
  "rerail-join-lab",
  "rerail-join-shapes",
  "rerail-reads",
