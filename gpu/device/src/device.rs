@@ -939,7 +939,9 @@ pub fn reserve_grows(device: &Device) -> bool {
 
 /// Whether mapping `reserve`'s pages commits real memory at once: Metal's (a sparse buffer's tiles, a wrap's wired
 /// pages), and Windows' (its pages committed as they are mapped). The CPU backend's on Unix is a count, its pages
-/// committed only as they are touched.
+/// committed only as they are touched. So is CUDA's pageable memory, as a block's rooms are: a head's rows mapped to
+/// their bound cost only the pages written. A reservation's mapped pages are populated there all the same
+/// (`populates`): a program's arena and tables are written whole, and faulted in by the GPU they cost 7 times more.
 pub fn map_commits(device: &Device) -> bool {
     match device {
         #[cfg(target_os = "macos")]
@@ -949,6 +951,29 @@ pub fn map_commits(device: &Device) -> bool {
         Device::Native(d) => !d.pageable,
         Device::Cpu(_) => cfg!(windows),
         _ => true,
+    }
+}
+
+/// Whether `device` reads the host's pageable memory through the host's page tables (a GB10's ATS), so that a page it
+/// is the first to touch is faulted in by the GPU, some 7 µs a 4 KB page (1.7 ms a MB: a program's fresh arena and
+/// tables were most of a round's time, decision 0731): its memory is populated as it is mapped for it (`populate`).
+pub fn populates(device: &Device) -> bool {
+    match device {
+        #[cfg(not(target_os = "macos"))]
+        Device::Native(d) => d.pageable,
+        _ => false,
+    }
+}
+
+/// `[at, at + len)` of the host's memory, about to be mapped for `device`, made real now where `device` would fault
+/// its pages in itself (`populates`); else nothing.
+///
+/// # Safety
+/// The range lies in one mapping of this process's.
+pub unsafe fn populate(device: &Device, at: *mut u8, len: usize) {
+    if populates(device) {
+        // SAFETY: the caller's.
+        unsafe { crate::os::populate(at, len) };
     }
 }
 
@@ -967,6 +992,8 @@ pub fn reserve(device: &Device, bytes: usize, mapped: usize, host_reads: bool) -
         if !unsafe { crate::os::commit(ptr, first) } {
             return Err(format!("{first} bytes of a reservation not committed"));
         }
+        // SAFETY: the first `first` bytes of the range `reserve` gave.
+        unsafe { populate(device, ptr, first) };
         // SAFETY: the pages outlive every wrap: `Reserved` drops its wraps before them (field order), and a clone a
         // queue's work holds is let go before its `Reserved` (the engine holds both together).
         let buffer = unsafe { wrap_host_memory(device, ptr, first)? };
@@ -1064,7 +1091,8 @@ impl Reserved {
     }
 
     /// Its first `bytes` mapped, when no work that uses it is running: false where it cannot be (past its address
-    /// space, or an allocation that cannot grow).
+    /// space, or an allocation that cannot grow). Where its device faults in a page it touches first (`populates`),
+    /// the pages it maps are made real now.
     pub fn map(&self, bytes: usize) -> Result<bool, String> {
         if bytes <= self.mapped() {
             return Ok(true);
@@ -1087,6 +1115,10 @@ impl Reserved {
                 if !unsafe { crate::os::commit(p.ptr, len) } {
                     return Ok(false);
                 }
+                // Its pages past the last wrap's, made real where the device would fault them in.
+                let had = w.lock().expect("the wraps").last().map_or(0, |x| x.1);
+                // SAFETY: within the range `reserve` gave.
+                unsafe { populate(d, p.ptr.add(had), len - had) };
                 // SAFETY: as `reserve`'s first wrap: the pages outlive it.
                 let b = unsafe { wrap_host_memory(d, p.ptr, len)? };
                 w.lock().expect("the wraps").push((b, len));

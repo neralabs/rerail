@@ -90,6 +90,28 @@ pub unsafe fn commit(at: *mut u8, len: usize) -> bool {
     unsafe { sys::commit(at, len) }
 }
 
+/// `[at, at + len)` of a mapping made real now, in one call (Linux's `MADV_POPULATE_WRITE`), not page by page as it
+/// is first touched: for a device that would fault each page in itself (a GB10's ATS: some 7 µs a 4 KB page from the
+/// GPU, against some 1 µs here). Nothing is written but what the system writes into a new page anyway. Elsewhere, and
+/// on a kernel without it (before 5.14), nothing: the pages are committed as they are touched, as before.
+///
+/// # Safety
+/// The range lies in one mapping of this process's.
+pub unsafe fn populate(at: *mut u8, len: usize) {
+    #[cfg(target_os = "linux")]
+    {
+        let page = page_bytes();
+        let start = (at as usize) & !(page - 1);
+        let end = (at as usize + len).next_multiple_of(page);
+        if end > start {
+            // SAFETY: whole pages of the caller's mapping; the advice only makes them present.
+            let _ = unsafe { libc::madvise(start as *mut libc::c_void, end - start, 23 /* MADV_POPULATE_WRITE */) };
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (at, len);
+}
+
 /// Gives back memory [`map_zeroed`] gave.
 ///
 /// # Safety

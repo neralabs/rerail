@@ -541,3 +541,45 @@ An `nsys` trace of decision 0603's measure (`measure_one_program_against_a_launc
   `join_phase` takes 238 registers (one group of 256 a multiprocessor); capped at 96 (`--maxrregcount`, two groups),
   `closure` took 87.0 ms, at 128 80.7, uncapped 79.7: occupancy does not bound them. The GB10 gives no GPU counters, so
   what does is not measured yet.
+
+### CUDA's `closure`: a GPU's first touch of fresh memory (2026-11-29)
+
+The user: "address these" (1: CUDA's `closure` gap; 2: `seeds ×10` against the M3; 4: OpenCL device enqueue; 5: the
+`rerail-observe` clippy error and 0641's cause).
+
+`closure`'s 13 slow phase dispatches a run cover real rows (230,000 for its copies, 470,000 for its dedup's keys: the
+candidates of its two recursive rules before dedup), the M3's the same; no bound behind them. A copy of 3.7 MB took
+~1.1 ms of them, 3.3 GB/s. A standalone measure on the GB10 (CUDA 13.0, 4 KB pages):
+
+| 3.7 MB copied by one kernel | ms |
+|---|---|
+| into `malloc` memory touched before (by the host or a kernel) | 0.03 |
+| into fresh `malloc` or `mmap` memory, the GPU first to touch it | 6.0-7.5 |
+| into fresh `mmap` memory populated first (`MADV_POPULATE_WRITE`, 0.87 ms on the host) | 0.04 |
+
+The GPU faults a pageable page in itself, ~1.7 ms a MB; the host's kernel populates one ~7 times faster. A program's
+arena and its tables are fresh address space (`device::reserve`) and written whole, so every program paid it. Now
+`device::populates` (a CUDA device that reads pageable memory through the host's page tables) has a reservation's
+mapped pages, first and as it grows, populated where they are mapped (`device::populate`, `os::populate`). The OS fills
+a new page whichever touches it first: nothing more is written.
+
+Mapping commits memory there now only for reservations. A block's rooms stay committed as touched (`map_commits` false):
+mapping them as reached as well (rooms grown by their gates, as on Metal) took `closure` 11 launches, each walked again
+by the host (49,734 `cuLaunchKernel` in 5 runs), 217 ms of wall; populating a block's wrap was that and more.
+
+| GB10, ms (median of 5) | device before | device after | wall before | wall after |
+|---|---|---|---|---|
+| closure | 86.9 | 21.4 | 113.4 | 81.8 |
+| seeds | 34.6 | 13.9 | 60.1 | 41.4 |
+| seeds ×10 | 318.3 | 138.7 | 553.6 | 408.3 |
+| leveled reach | 19.6 | 18.2 | 54.5 | 64.3 |
+| leveled dist (min) | 18.6 | 18.1 | 63.9 | 80.8 |
+
+`closure`'s device time is now under the M3's (~38 ms). `dist` and `reach` pay their arena's guess populated: `dist`'s
+is 64 MB for 81 rows (many jobs' guesses, doubled; Metal maps and commits the same), 14 ms a run on the host. A first
+try populating only the guess and mapping the floor past it unpopulated took `closure` back to 78 ms (its claims reach
+past its guess), so the arena is populated whole.
+
+`native_code` (a test's PTX of a kernel) compiles relocatable (`-rdc=true`), as the library's cubin does: its source,
+preprocessed for the device's `sm_`, declares its kernels' device-side launches, which NVRTC gives only relocatable
+code (`matrix_native_forms_take_the_units_instruction` was red since ddbb4acece).

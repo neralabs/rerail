@@ -1475,7 +1475,9 @@ impl CudaComputeFunctionLibrary {
             return Ok(None);
         }
         let a = device.current();
-        let mut options = vec![format!("--gpu-architecture=compute_{}", device.sm), "-std=c++20".to_owned(), "-default-device".to_owned()];
+        // Relocatable, as the library's cubin is (`options_for`): the source was preprocessed for the device's `sm_`,
+        // its kernels' device-side launches (`UKL_HAS_DEVICE_ENQUEUE`) declared only to relocatable code.
+        let mut options = vec![format!("--gpu-architecture=compute_{}", device.sm), "-std=c++20".to_owned(), "-default-device".to_owned(), "-rdc=true".to_owned()];
         options.extend(std::env::var("RERAIL_CUDA_OPTIONS").unwrap_or_default().split_whitespace().map(str::to_owned));
         let src = CString::new(preprocessed_source).map_err(|e| e.to_string())?;
         let name = CString::new(file_name_to_appear_in_error_messages).map_err(|e| e.to_string())?;
