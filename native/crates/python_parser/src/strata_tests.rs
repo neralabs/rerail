@@ -498,3 +498,22 @@ fn corpus_the_levels_are_the_lean_lexers_layout() {
     eprintln!("the layout compared on {} of {} texts, {} places it opens or closes; {} differ", LAYOUT_TEXTS.load(std::sync::atomic::Ordering::Relaxed), texts.len(), LAYOUT_TOKENS.load(std::sync::atomic::Ordering::Relaxed), bad.len());
     assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
 }
+
+/// Item 112: a string in an interpolation's code, its brackets, a conversion and a format spec read by B's layers
+/// (`b_segments`), over a text of many chunks: the records the loop's at every chunk size, and B's map read for every
+/// chunk but those entered in the code with a string of the code open (`WHY_LANE`: B has a lane for the code, none
+/// for its strings, each of which costs every chunk's first block).
+#[test]
+fn b_reads_strings_in_an_interpolations_code() {
+    let text = "x = f\"{d['k']} {y!r:>8} {g('a', [1, {2: 3}])}\" + f'{z!s}'\n".repeat(3000);
+    let (buf, n) = (padded(text.as_bytes()), text.len());
+    let want = rerail_python_aot::lex(&buf, n);
+    assert!(!want.refused, "the loop refuses the text");
+    for blocks in [1, 2, 16] {
+        let (got, counts) = strata::lex_chunked(&buf, n, blocks);
+        assert!(!got.refused && got.recs.len() == want.recs.len() && got.recs.iter().zip(&want.recs).all(|(a, b)| (a.start, a.last, a.code) == (b.start, b.last, b.code)), "chunks of {blocks}: the records");
+        assert!(counts.by_maps + counts.waits == counts.chunks && counts.waits == counts.why[usize::from(strata::WHY_LANE)], "chunks of {blocks}: {counts:?}");
+        // Each line's interpolations hold strings: 14% of the chunks start in one at every chunk size.
+        assert!(5 * counts.waits < counts.chunks, "chunks of {blocks}: too few by maps: {counts:?}");
+    }
+}
