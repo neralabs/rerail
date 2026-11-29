@@ -1829,6 +1829,9 @@ pub(in crate::code_rule_dsl) struct Batch {
     pass: Option<Pass>,
     /// The level's jobs, not in its program yet (`queue`).
     queued: Vec<Job>,
+    /// What they read and write, by phase, and the memory they reach (`Queued`): a job's order against them is found
+    /// by lookups, not a read of every one (a wave of a chunk's units queues hundreds a level).
+    queued_ix: Queued,
     /// What the jobs queued since the program was last built reach, held from their queueing until its kit holds them
     /// (`Kit::held`, decision 0491 step 2): the submission open at their queueing commits before it launches.
     queued_held: Arc<rerail_blocks::ledger::Fence>,
@@ -1957,6 +1960,7 @@ impl Batch {
         Ok(Batch {
             pass: None,
             queued: Vec::new(),
+            queued_ix: Queued::default(),
             queued_held: rerail_blocks::ledger::Fence::new(),
             program: Program::default(),
             spoiled: false,
@@ -2624,15 +2628,15 @@ impl Batch {
 
     /// Whether the open program (its jobs queued, and those in its program) reaches `b`'s memory through another wrap
     /// of it (another device address).
-    fn reached_otherwise(&self, b: &Buffer) -> Result<bool, Error> {
+    fn reached_otherwise(&mut self, b: &Buffer) -> Result<bool, Error> {
         let at = address(b)?;
-        let others = self.program.uses.iter().chain(self.queued.iter().flat_map(|j| j.uses.iter()));
-        for (u, _) in others {
-            if u.contents() == b.contents() && address(u)? != at {
-                return Ok(true);
-            }
+        let prog = &mut self.program;
+        for (u, _) in &prog.uses[prog.wraps.seen..] {
+            prog.wraps.note(u)?;
         }
-        Ok(false)
+        prog.wraps.seen = prog.uses.len();
+        let mem = b.contents() as usize;
+        Ok(prog.wraps.other_than(mem, at) || self.queued_ix.wraps.other_than(mem, at))
     }
 
     /// An index's build into its room (`room`, in the block `buffer` binds), queued in the batch's level: every index of
@@ -3478,20 +3482,21 @@ impl Batch {
     /// A sorted dedup whose key, ranked with those of the level's queued ones, passes 64 bits (`flush`'s wide sort)
     /// ends the level too: each group's keys sort apart, every one's under its rank.
     fn queue(&mut self, job: Job) -> Result<(), Error> {
-        let wider = job.wide > 0 && {
-            let (n, bits) = self.queued.iter().filter(|q| q.wide > 0).fold((1, job.key_bits), |(n, b), q| (n + 1, b.max(q.key_bits)));
-            bits + rank_bits(n) > 64
-        };
-        let after = wider || self.queued.iter().any(|q| {
-            if q.kind.phase() < job.kind.phase() {
-                return false;
-            }
-            let apart = q.kind == JobKind::Copy && job.kind == JobKind::Copy && match (q.span, job.span) {
-                (Some((a, a0, a1)), Some((b, b0, b1))) => a != b || a1 <= b0 || b1 <= a0,
-                _ => false,
-            };
-            let waw = job.writes.iter().any(|a| q.writes.contains(a)) && !apart;
-            waw || job.reads.iter().any(|a| q.writes.contains(a)) || job.writes.iter().any(|a| q.reads.contains(a))
+        let ix = &self.queued_ix;
+        let wider = job.wide > 0 && job.key_bits.max(ix.wide_bits) + rank_bits(ix.wide + 1) > 64;
+        // Its order against a job of its phase or a later one: a write after its write (but two copies' apart spans of
+        // one table), or a read of its write, or a write of its read.
+        let after = wider || (job.kind.phase()..PHASES).any(|p| {
+            let (writes, reads) = (&ix.writes[p as usize], &ix.reads[p as usize]);
+            let waw = job.writes.iter().any(|a| writes.get(a).is_some_and(|qs| qs.iter().any(|&q| {
+                let q = &self.queued[q as usize];
+                let apart = q.kind == JobKind::Copy && job.kind == JobKind::Copy && match (q.span, job.span) {
+                    (Some((a, a0, a1)), Some((b, b0, b1))) => a != b || a1 <= b0 || b1 <= a0,
+                    _ => false,
+                };
+                !apart
+            })));
+            waw || job.reads.iter().any(|a| writes.contains_key(a)) || job.writes.iter().any(|a| reads.contains(a))
         });
         if after {
             self.flush()?;
@@ -3501,8 +3506,11 @@ impl Batch {
         // candidates found after them (`PK_SCAN_PREP`'s late phase), its counts its relation's rows', zeros past them.
         let mut job = job;
         let probes_index = job.stage.nkeys != 0 && job.stage.v_parent == 0 && job.stage.v_has == 0;
+        let ix = &self.queued_ix;
         if job.kind == JobKind::Scan
-            && self.queued.iter().any(|q| (q.kind == JobKind::Index && probes_index) || (q.kind.phase() < job.kind.phase() && job.reads.iter().any(|a| q.writes.contains(a) || q.reads.contains(a) && q.kind == JobKind::Index)))
+            && ((ix.indexes > 0 && probes_index)
+                || (0..job.kind.phase()).any(|p| job.reads.iter().any(|a| ix.writes[p as usize].contains_key(a)))
+                || (JobKind::Index.phase() < job.kind.phase() && job.reads.iter().any(|a| ix.index_reads.contains(a))))
         {
             job.prep_late = true;
             job.m.0 = job.m_late;
@@ -3534,6 +3542,7 @@ impl Batch {
                 self.queued_held.uses_address(b.contents() as usize);
             }
         }
+        self.queued_ix.add(self.queued.len(), &job)?;
         self.queued.push(job);
         Ok(())
     }
@@ -3546,6 +3555,7 @@ impl Batch {
     fn flush(&mut self) -> Result<(), Error> {
         if self.spoiled {
             self.queued.clear();
+            self.queued_ix = Queued::default();
             return Err(Error::BackendCapacity);
         }
         let flushed = self.flush_level();
@@ -3562,6 +3572,7 @@ impl Batch {
     pub(in crate::code_rule_dsl) fn spoil(&mut self) {
         self.spoiled = true;
         self.queued.clear();
+        self.queued_ix = Queued::default();
         let top = self.program.top.take();
         self.program = Program { top, ..Program::default() };
     }
@@ -3572,6 +3583,7 @@ impl Batch {
             return Ok(());
         }
         let mut jobs = std::mem::take(&mut self.queued);
+        self.queued_ix = Queued::default();
         // The level's sorted dedups (t58 increment A): one wide sort of all their keys, each one's under its rank in
         // the level, above the widest key's bits (`HeadKeyP::rank_shift`, `rank`).
         let wide_jobs: Vec<usize> = (0..jobs.len()).filter(|&i| jobs[i].wide > 0).collect();
@@ -5140,6 +5152,69 @@ const HK_TOTAL: WordAt = WordAt::word(68);
 const HK_ODD: WordAt = WordAt::word(69);
 
 /// The bits that rank `n` sorted dedups in one wide sort (`Batch::flush`): none for one.
+/// A job's phases (`JobKind::phase`): copies, indexes, the rest.
+const PHASES: u8 = 3;
+
+/// The memory buffers reach (`contents`), each with the device address it is reached through: `u64::MAX` where it is
+/// reached through two (`Batch::reached_otherwise`). `seen`: a program's uses noted so far.
+#[derive(Default)]
+struct Wraps {
+    by: rustc_hash::FxHashMap<usize, u64>,
+    seen: usize,
+}
+
+impl Wraps {
+    fn note(&mut self, b: &Buffer) -> Result<(), Error> {
+        let at = address(b)?;
+        let e = self.by.entry(b.contents() as usize).or_insert(at);
+        if *e != at {
+            *e = u64::MAX;
+        }
+        Ok(())
+    }
+
+    /// Whether memory `mem` is reached through another address than `at`.
+    fn other_than(&self, mem: usize, at: u64) -> bool {
+        self.by.get(&mem).is_some_and(|&a| a != at)
+    }
+}
+
+/// A level's queued jobs (`Batch::queue`) by what they reach: per phase, the tables they write (each with the jobs
+/// that do) and read; the tables index jobs read; the sorted dedups' count and widest key; the memory they reach.
+#[derive(Default)]
+struct Queued {
+    writes: [rustc_hash::FxHashMap<u64, Vec<u32>>; PHASES as usize],
+    reads: [rustc_hash::FxHashSet<u64>; PHASES as usize],
+    index_reads: rustc_hash::FxHashSet<u64>,
+    indexes: usize,
+    wide: usize,
+    wide_bits: u32,
+    wraps: Wraps,
+}
+
+impl Queued {
+    /// Job `job`, the level's `i`th.
+    fn add(&mut self, i: usize, job: &Job) -> Result<(), Error> {
+        let p = job.kind.phase() as usize;
+        for &a in &job.writes {
+            self.writes[p].entry(a).or_default().push(i as u32);
+        }
+        self.reads[p].extend(job.reads.iter().copied());
+        if job.kind == JobKind::Index {
+            self.indexes += 1;
+            self.index_reads.extend(job.reads.iter().copied());
+        }
+        if job.wide > 0 {
+            self.wide += 1;
+            self.wide_bits = self.wide_bits.max(job.key_bits);
+        }
+        for (b, _) in &job.uses {
+            self.wraps.note(b)?;
+        }
+        Ok(())
+    }
+}
+
 fn rank_bits(n: usize) -> u32 {
     usize::BITS - n.saturating_sub(1).leading_zeros()
 }
@@ -5248,6 +5323,8 @@ const SEG_EMPTY: u32 = 1 << 31;
 /// before it set them, a chain of them a launch (decision 0674). A phase reads what the phases before it wrote.
 #[derive(Default)]
 struct Program {
+    /// The memory its uses reach, with the address it reaches each through (`Batch::reached_otherwise`).
+    wraps: Wraps,
     /// It goes on from a program before it (`Batch::cut`, or an index that one builds): its jobs read what that one's
     /// wrote, so it runs once that one is whole (`Batch::held`).
     continues: bool,
