@@ -8819,6 +8819,12 @@ impl std::fmt::Debug for NodeTexts {
 /// Whether a scan's walk may run in morsels (`run_join_in_each`'s `morsels`): `RERAIL_MORSELS=off` walks every join
 /// on its caller's thread, as before (to compare).
 /// Not under `walks_whole`.
+/// Runs `f` with each rule whose shape has a join class run by its class (`class`) or by its walk, over the run's
+/// setting (`RERAIL_SETFIX_CLASS`): the relational lab's walk-or-class switch.
+pub fn with_join_classes<R>(class: bool, f: impl FnOnce() -> R) -> R {
+    class_site::with_mode(if class { class_site::Mode::On } else { class_site::Mode::Off }, f)
+}
+
 fn morsels_on() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_MORSELS").map_or(true, |v| v != "off")) && !rerail_prof::code_rule_dsl::logic::profile::bound::<WalksWhole>().0
 }
@@ -9869,6 +9875,10 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             Ok(_) => "past the tail, more than its last step",
         };
         crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks with no class: {why}"), 1);
+        if why == "a step other than an atom" || why == "no class of its parts built" {
+            let steps: Vec<String> = j.steps.iter().map(shape_token).collect();
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: {why}: {}", steps.join(" , ")), 1);
+        }
     }
     struct Ctx<'a, 'c> { j: &'a JoinRule, head: usize, store: &'a Store, syms: &'a mut Interner, fresh: &'a mut [Fresh], n: u64,
                      /// Per step, `Some` where a min or max is joined back at its extreme by the next step (the design's

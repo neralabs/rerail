@@ -124,6 +124,39 @@ use rerail_blocks::vector::Vector;
                 }
                 load(&db, true);
             }
+            // The stratum by its rules' walks, then with each rule whose shape has a join class run by it (the design
+            // "Drop-in Join Classes"): each the best of `RERAIL_RELATIONAL_LAB_REPEAT` runs (default 3) from the
+            // relations as they were, its rows against the run's.
+            let repeat: usize = std::env::var("RERAIL_RELATIONAL_LAB_REPEAT").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+            println!("  {}", path.file_name().unwrap().to_string_lossy());
+            // The walk's rows, which the class's must be, whether or not the replay gives the run's.
+            let mut walked: Option<Vec<Vec<String>>> = None;
+            for (label, class) in [("walk", false), ("class", true)] {
+                let (mut best, mut best_p) = (f64::INFINITY, f64::INFINITY);
+                let mut same = Vec::new();
+                for _ in 0..repeat {
+                    load(&db, true);
+                    super::super::open(&db, &spec).unwrap();
+                    let c0 = thread_cpu();
+                    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                    let p0 = process_cpu();
+                    super::super::with_join_classes(class, || super::super::run(&db, &name, 0)).unwrap();
+                    best = best.min((thread_cpu() - c0) * 1e3);
+                    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                    {
+                        best_p = best_p.min((process_cpu() - p0) * 1e3);
+                    }
+                    super::super::close(&db, &name).unwrap();
+                    same.push(outs.iter().all(|out| rows(&db, "temp", &format!("r{}", &out[3..])) == rows(&db, "cap", out)));
+                    let made: Vec<Vec<String>> = outs.iter().map(|out| rows(&db, "temp", &format!("r{}", &out[3..]))).collect();
+                    match &walked {
+                        None => walked = Some(made),
+                        Some(w) => assert!(*w == made, "the stratum's rows by its {label}s differ from its walks'"),
+                    }
+                }
+                println!("    {label:<5} {best:>9.1} ms thread CPU, {best_p:>9.1} ms process CPU, best of {repeat}: rows as the run's {same:?}, as the walk's");
+            }
+            load(&db, true);
             super::super::open(&db, &spec).unwrap();
             // `RERAIL_RELATIONAL_LAB_HOST_ONLY`: the captures alone, no device work (the run's own CPU and memory).
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]

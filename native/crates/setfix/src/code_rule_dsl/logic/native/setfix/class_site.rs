@@ -26,6 +26,25 @@ impl Site for SetfixSite {
     type Sink<'a> = Heads<'a>;
 }
 
+/// Where a relation's rows lie: its own rows (a component relation's, an input's), or a view's source, whose
+/// places are the source's rows (a whole view's rows are its source's).
+#[derive(Clone, Copy)]
+enum Data<'a> {
+    Rows(&'a FactRows),
+    View(&'a View),
+}
+
+impl Data<'_> {
+    /// Column `c` of the row at place `p`.
+    #[inline(always)]
+    fn get(self, p: u32, c: usize) -> i64 {
+        match self {
+            Data::Rows(r) => r.get(p, c),
+            Data::View(v) => v.src.value(p as usize, v.cols[c]),
+        }
+    }
+}
+
 /// Which rows of a relation are dead, as its walk reads them (`cands::Rows::dead`).
 #[derive(Clone, Copy)]
 enum Dead<'a> {
@@ -33,6 +52,8 @@ enum Dead<'a> {
     Comp(&'a Rel),
     /// An input's dead bits.
     In(&'a [u64]),
+    /// None dead (a view of no dead rows).
+    None,
 }
 
 impl Dead<'_> {
@@ -41,6 +62,7 @@ impl Dead<'_> {
         match self {
             Dead::Comp(r) => r.dead(id),
             Dead::In(d) => is_dead(d, id),
+            Dead::None => false,
         }
     }
     /// Whether any row is dead (a relation of none reads no bit).
@@ -48,6 +70,7 @@ impl Dead<'_> {
         match self {
             Dead::Comp(r) => r.ndead > 0 || r.cap != u32::MAX,
             Dead::In(d) => d.iter().any(|&w| w != 0),
+            Dead::None => false,
         }
     }
 }
@@ -56,7 +79,11 @@ impl Dead<'_> {
 /// all), or those of them a cut left (`ids`, in the order to read them). A run reads a window of them at a time
 /// (`from..to`, places among them): all at once, or a chunk at a time under a budget.
 pub(super) struct Scanned<'a> {
-    data: &'a FactRows,
+    data: Data<'a>,
+    /// The relation's columns the scan reads, and a view's chunk of them read at once (its first place, then a
+    /// column of `CHUNK` each): a view's source reads a row's columns together (`Source::for_rows_in`).
+    cols: Vec<usize>,
+    read: RefCell<(u32, Vec<i64>)>,
     lo: u32,
     hi: u32,
     ids: Option<Vec<u32>>,
@@ -79,6 +106,33 @@ impl Scanned<'_> {
             None => self.lo + p,
         }
     }
+    /// A view's rows from place `at` (up to a chunk, to the window's end), each of its columns, read where its source
+    /// holds them: a whole view's range in one walk of its source (`for_rows_in`, as the walk's scan reads it); else
+    /// a row at a time (`row_at`).
+    fn read_view(&self, v: &View, at: u32, buf: &mut Vec<i64>) {
+        let n = (self.to.get() - at).min(CHUNK as u32) as usize;
+        let src: Vec<usize> = self.cols.iter().map(|&c| v.cols[c]).collect();
+        buf.resize(self.cols.len() * CHUNK, 0);
+        let row_of = |id: u32| v.ids().map_or(id, |ids| ids[id as usize]) as usize;
+        if self.ids.is_none() && v.whole() {
+            let first = (self.lo + at) as usize;
+            v.src.for_rows_in(first..first + n, &src, &mut |row, got| {
+                let k = row - first;
+                for (i, &g) in got.iter().enumerate() {
+                    buf[i * CHUNK + k] = g;
+                }
+                true
+            });
+        } else {
+            let mut vals = vec![0i64; src.len()];
+            for k in 0..n {
+                v.src.row_at(row_of(self.id(at + k as u32)), &src, &mut vals);
+                for (i, &g) in vals.iter().enumerate() {
+                    buf[i * CHUNK + k] = g;
+                }
+            }
+        }
+    }
 }
 
 impl RelRows for Scanned<'_> {
@@ -89,12 +143,22 @@ impl RelRows for Scanned<'_> {
     #[inline(always)]
     fn read_range(&self, c: usize, from: u32, out: &mut [i64]) {
         let at = self.from.get() + from;
-        match &self.ids {
-            None => self.data.read_range(c, self.lo + at, out),
-            Some(ids) => {
+        match (self.data, &self.ids) {
+            (Data::Rows(r), None) => r.read_range(c, self.lo + at, out),
+            (Data::Rows(r), Some(ids)) => {
                 for (o, &id) in out.iter_mut().zip(&ids[at as usize..]) {
-                    *o = self.data.get(id, c);
+                    *o = r.get(id, c);
                 }
+            }
+            (Data::View(v), _) => {
+                let mut read = self.read.borrow_mut();
+                let (first, buf) = &mut *read;
+                if *first != at || buf.is_empty() {
+                    self.read_view(v, at, buf);
+                    *first = at;
+                }
+                let i = self.cols.iter().position(|&x| x == c).expect("a column the scan reads");
+                out.copy_from_slice(&buf[i * CHUNK..i * CHUNK + out.len()]);
             }
         }
     }
@@ -120,7 +184,7 @@ impl RelRows for Scanned<'_> {
 /// relation's own index (`Form`), each candidate's keys checked by the probe (not `EXACT`), as the walk checks them;
 /// dead rows are none. A place is a row id.
 pub(super) struct Ordered<'a> {
-    data: &'a FactRows,
+    data: Data<'a>,
     k: usize,
     /// The relation's columns the probe reads (its keys', then its binds' and tests').
     cols: Vec<usize>,
@@ -141,6 +205,9 @@ enum Form<'a> {
     Keyed(&'a InRel, usize),
     /// A hashed index in the rows' block relation (`Csr::block`): the key's bucket.
     Group(&'a rerail_blocks::relation::Relation, usize),
+    /// A view's source's rows of the key by its index of the key's `lead`th column, those that pass the view's
+    /// filters (`View::find_keyed_into`); the step checks every key.
+    Source(&'a View, &'a [usize], usize, RefCell<Vector<u32>>),
     /// No index and no rows.
     None,
 }
@@ -191,7 +258,8 @@ impl Probed for Ordered<'_> {
                     for (t, &q) in perm.iter().enumerate() {
                         key[t] = kv[q * CHUNK + j];
                     }
-                    let found = order.find_at(self.data, self.k, &key[..perm.len()], *wave, &mut hints);
+                    let Data::Rows(data) = self.data else { unreachable!("an order of a relation's own rows") };
+                    let found = order.find_at(data, self.k, &key[..perm.len()], *wave, &mut hints);
                     for part in found.parts() {
                         match part {
                             runs::Part::Rows(lo, hi) => self.push_range(j as u16, lo, hi, spans),
@@ -218,6 +286,18 @@ impl Probed for Ordered<'_> {
                 for j in 0..n {
                     let h = (0..nkeys).fold(rerail_blocks::SEED, |h, q| rerail_blocks::mix(h, kv[q * CHUNK + j]));
                     self.push_ids(j as u16, rel.group(i, h), spans);
+                }
+            }
+            Form::Source(v, cols, lead, buf) => {
+                let mut buf = buf.borrow_mut();
+                let mut key = [0i64; MAX_KEY];
+                for j in 0..n {
+                    for (q, k) in key[..nkeys].iter_mut().enumerate() {
+                        *k = kv[q * CHUNK + j];
+                    }
+                    buf.clear();
+                    v.find_keyed_into(cols, &key[..nkeys], *lead, &mut buf);
+                    self.push_ids(j as u16, &buf, spans);
                 }
             }
             Form::None => {}
@@ -349,10 +429,10 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
             Src::Delta(_) | Src::Full(_) => {}
             Src::In(rel, ix) => {
                 let (rel, ix) = j.src_in(rel, ix);
-                if rel.view.is_some() {
-                    return Err("a view");
+                if rel.view.is_some() && rel.ndead > 0 {
+                    return Err("a view with dead rows");
                 }
-                if !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && rel.len() > 0 {
+                if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && rel.len() > 0 {
                     return Err("an input's probe by another index");
                 }
             }
@@ -436,19 +516,22 @@ pub(super) fn fits(plan: &Plan, collect: bool) -> bool {
 }
 
 /// The rows source `src` reads, a delta's or all, with their dead rows.
-fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src) -> (&'a FactRows, usize, u32, u32, Dead<'a>, Option<u32>, Option<&'a Rel>) {
+fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src) -> (Data<'a>, usize, u32, u32, Dead<'a>, Option<u32>, Option<&'a Rel>) {
     match src {
         Src::Delta(r) => {
             let rel = &store.rels[*r];
-            (&rel.data, rel.k, rel.lo as u32, rel.hi as u32, Dead::Comp(rel), Some(rel.wave), Some(rel))
+            (Data::Rows(&rel.data), rel.k, rel.lo as u32, rel.hi as u32, Dead::Comp(rel), Some(rel.wave), Some(rel))
         }
         Src::Full(r) => {
             let rel = &store.rels[*r];
-            (&rel.data, rel.k, 0, rel.n as u32, Dead::Comp(rel), None, Some(rel))
+            (Data::Rows(&rel.data), rel.k, 0, rel.n as u32, Dead::Comp(rel), None, Some(rel))
         }
         Src::In(rel, _) => {
             let rel = j.bound(rel);
-            (&rel.rows, rel.k, 0, rel.len() as u32, Dead::In(&rel.dead), None, None)
+            match &rel.view {
+                Some(v) => (Data::View(v), rel.k, 0, rel.len() as u32, Dead::None, None, None),
+                None => (Data::Rows(&rel.rows), rel.k, 0, rel.len() as u32, Dead::In(&rel.dead), None, None),
+            }
         }
         Src::FullMulti(..) => unreachable!("no class reads a relation by several orders"),
     }
@@ -463,6 +546,13 @@ fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
     let perm = |ix: &Index, m: usize| -> Vec<usize> { ix.cols[..m].iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect() };
     let form = match (src, comp) {
         _ if kcols.is_empty() => Form::All(lo, hi),
+        (Src::In(r, x), _) if let (rel, ix) = j.src_in(r, x) && let Some(v) = &rel.view => {
+            match &ix.block {
+                // A whole view's rows are its source's: an index of them in a block holds the source's rows.
+                Some((ib, i)) if v.whole() => Form::Group(ib.relation(), *i),
+                _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new(Vector::new())),
+            }
+        }
         (Src::In(rel, ix), _) => {
             let (rel, ix) = j.src_in(rel, ix);
             if let Some(index) = ix.runs(rel) {
@@ -546,7 +636,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 Some(order) => order.iter().copied().filter(|id| (lo..hi).contains(id)).collect(),
                 None => (lo..hi).filter(|&id| o.has(id)).collect::<Vec<u32>>(),
             });
-            let rows = Scanned { data, lo, hi, ids, from: Cell::new(0), to: Cell::new(0), dead, some_dead: dead.any() };
+            let rows = Scanned { data, cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo, hi, ids, from: Cell::new(0), to: Cell::new(0), dead, some_dead: dead.any() };
             parts.push(Part::Scan(ScanSetup::over(rows, cols, prog)));
             continue;
         }
@@ -624,7 +714,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
 /// How rules whose shape has a class run (`RERAIL_SETFIX_CLASS`), the run's setting: by the walk (`off`, the
 /// default), by their class (`on`), or both (`check`: the class's rows kept aside, the walk's offered, and the two
 /// compared: rows, rows made and counts).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mode {
     Off,
     On,
@@ -632,11 +722,24 @@ pub(super) enum Mode {
 }
 
 pub(super) fn mode() -> Mode {
+    if let Some(m) = rerail_prof::code_rule_dsl::logic::profile::bound::<Forced>().0 {
+        return m;
+    }
     rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_SETFIX_CLASS").as_deref() {
         Ok("on") => Mode::On,
         Ok("check") => Mode::Check,
         _ => Mode::Off,
     })
+}
+
+/// The mode bound for a run's scope (`with_mode`), over the run's setting: the relational lab's walk-or-class switch.
+#[derive(Clone, Copy, Default)]
+struct Forced(Option<Mode>);
+
+/// Runs `f` with rules whose shape has a class run in mode `m`, in its jobs too (the run's context).
+pub(super) fn with_mode<R>(m: Mode, f: impl FnOnce() -> R) -> R {
+    let _bound = rerail_prof::code_rule_dsl::logic::profile::bind(Forced(Some(m)));
+    f()
 }
 
 /// A walk checked against its class (`Mode::Check`): the class's run, and the walk's rows as `emit_head` makes them.
