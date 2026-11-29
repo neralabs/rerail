@@ -4783,7 +4783,7 @@ impl Batch {
             .map(|(m, _)| m.node_columns())
             .unwrap_or_default()
             .into_iter()
-            .chain(guests::OWN_NODES.iter().map(|&(name, cols)| (name.to_owned(), cols.to_vec())))
+            .chain(guests::OWN_NODES.iter().chain(tree::OWN_NODES).map(|&(name, cols)| (name.to_owned(), cols.to_vec())))
             .collect();
         batch.rows = made::Rows::new(n, names, template, statics, prior.as_ref().map(|(whole, at)| (whole, at.clone())), &node_columns);
         if let (Some(h), Some(at)) = (&renew, &renewed_at) {
