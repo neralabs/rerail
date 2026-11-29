@@ -557,7 +557,7 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
     let starts = unsafe { rerail_device::device::wrap_host_memory(device, block.ptr::<u8>(start_at), start_bytes)? };
     let scan = Scan::owned(n)?;
     {
-        let p = Held::of(params.bytes().iter().copied()).map_err(|e| format!("{e:?}"))?;
+        let p = Held::of_bytes(params.bytes()).map_err(|e| format!("{e:?}"))?;
         let mut batch = Batch::new().map_err(|e| format!("{e:?}"))?;
         let pass = batch.pass().map_err(|e| format!("{e:?}"))?;
         resident(pass);
@@ -604,7 +604,7 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
         let needed = out_rows.rel().rows.needed.load(std::sync::atomic::Ordering::Relaxed);
         (params.rows_at, params.rows) = (out_rows.rows_at() as u64, total as u64);
         let out = out_rows.facts().block.device_buffer(device)?;
-        let p = Held::of(params.bytes().iter().copied()).map_err(|e| format!("{e:?}"))?;
+        let p = Held::of_bytes(params.bytes()).map_err(|e| format!("{e:?}"))?;
         let mut batch = Batch::new().map_err(|e| format!("{e:?}"))?;
         let pass = batch.pass().map_err(|e| format!("{e:?}"))?;
         resident(pass);
@@ -2091,7 +2091,7 @@ impl Batch {
     /// own parameters hold on every backend. A launch that binds it holds it until its work completes (decision 0491
     /// step 2), so its holder may drop it once the launch is encoded.
     fn block(&mut self, bytes: &[u8]) -> Result<Held, Error> {
-        Held::of(bytes.iter().copied()).map_err(|_| Error::BackendCapacity)
+        Held::of_bytes(bytes).map_err(|_| Error::BackendCapacity)
     }
 
     /// Commits the open submission (`Pass::commit`, checked against the launch budget).
@@ -4001,7 +4001,7 @@ impl Batch {
             })
             .collect();
         // Each in a buffer of its own (an empty one of a few bytes: a buffer is never empty).
-        let bytes = |v: &[u8]| -> Result<Held, Error> { Held::of(if v.is_empty() { vec![0u8; 16] } else { v.to_vec() }.into_iter()).map_err(|_| Error::BackendCapacity) };
+        let bytes = |v: &[u8]| -> Result<Held, Error> { Held::of_bytes(if v.is_empty() { &[0u8; 16] } else { v }).map_err(|_| Error::BackendCapacity) };
         let descs = bytes(as_bytes(&prog.descs))?;
         let items = bytes(as_bytes(&prog.items))?;
         let phases = bytes(as_bytes(&prog.phases))?;
@@ -4710,7 +4710,7 @@ impl Kit {
         let ca = address(&counts.buffer)?;
         let (da, sa, xa) = self.rebase.at;
         let script: Vec<SizeOp> = self.rebase.ops.iter().map(|o| SizeOp { w: o.w.at(da, sa, xa, ca), c: o.c.at(da, sa, xa, ca), op: o.op, k: o.k, x: o.x, y: o.y }).collect();
-        self.script = Held::of(if script.is_empty() { vec![0u8; 16] } else { as_bytes(&script).to_vec() }.into_iter()).map_err(|_| Error::BackendCapacity)?;
+        self.script = Held::of_bytes(if script.is_empty() { &[0u8; 16] } else { as_bytes(&script) }).map_err(|_| Error::BackendCapacity)?;
         let levels = self.scans.buffer.contents().cast::<ScanLevel>();
         for &(i, data, sums) in &self.rebase.scans {
             // SAFETY: level `i` of the levels this buffer was made of; no work of the program runs between launches.

@@ -2241,7 +2241,7 @@ struct UnitLoop {
     deps: Vec<UnitDep>,
     /// The units opened together (`together`), each with its instance, in order, not yet run: the component's own
     /// instance is `at`'s.
-    held: Vec<(usize, Component)>,
+    held: std::collections::VecDeque<(usize, Component)>,
     /// Its units run together (a component placed on the device): every unit opened at once, their seed joins
     /// encoded into one wave level-major (`SolverDevice::submit_units`), so the units cost one stratum's launches.
     together: bool,
@@ -2256,7 +2256,7 @@ struct UnitLoop {
 
 impl UnitLoop {
     fn new(spec: Spec, units: usize, deps: Vec<UnitDep>, together: bool, templates: Templates) -> UnitLoop {
-        UnitLoop { spec, units, at: 0, done: (0..units).map(|_| None).collect(), deps, held: Vec::new(), together, submitted: false, templates, reprobes: Vec::new() }
+        UnitLoop { spec, units, at: 0, done: (0..units).map(|_| None).collect(), deps, held: Default::default(), together, submitted: false, templates, reprobes: Vec::new() }
     }
 
     /// Whether unit `u` has none of the rows its component reads by unit: it derives nothing, and is not opened.
@@ -2927,7 +2927,7 @@ fn open_spec_within(conn: impl Scoped, section: &Spec) -> Result<String> {
                     for u in 1..n {
                         if !units.empty(sources.as_deref(), u) {
                             let inst = open_unit(conn, &name, section, u, &units.templates, &[])?;
-                            units.held.push((u, inst));
+                            units.held.push_back((u, inst));
                         }
                     }
                 }
@@ -3544,7 +3544,8 @@ fn run_together(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String>
             c.units = Some(units);
             return Ok(total.shown("1"));
         }
-        let (u, mut next) = units.held.remove(0);
+        // The next unit's from the front: a vector's `remove(0)` moved every instance held after it.
+        let (u, mut next) = units.held.pop_front().expect("a held unit");
         let rels = std::mem::take(&mut c.store.write().unwrap().rels);
         units.done[units.at] = Some(rels.into_iter().map(InRel::moved).collect());
         units.at = u;
@@ -3561,7 +3562,7 @@ fn submit_together(c: &mut Component) -> bool {
     let Some(dev) = solver() else { return false };
     // The host form runs its units' batch at once; a device's waits in the level's wave.
     let now = c.device_host;
-    if !now && (!crate::code_rule_dsl::logic::lanes::wave::can_wait() || std::env::var("RERAIL_DEVICE_WAVES").is_ok_and(|v| v == "off")) {
+    if !now && (!crate::code_rule_dsl::logic::lanes::wave::can_wait() || crate::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_DEVICE_WAVES").is_ok_and(|v| v == "off"))) {
         return false;
     }
     let _host = c.device_host.then(rerail_accel::gpu::shared::on_host);
@@ -3674,7 +3675,7 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
     let cpu_timed = crate::code_rule_dsl::logic::profile::on();
     let cpu_now = || if cpu_timed { crate::code_rule_dsl::logic::profile::now() } else { 0.0 };
     let mut row: Vector<i64> = rerail_blocks::vector::Vector::new();
-    let wave_trace = std::env::var_os("RDL_WAVE_TRACE").is_some();
+    let wave_trace = crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RDL_WAVE_TRACE").is_some());
     // Whole-plan probes can start at a selective external input. Maintenance's delta-only probes cannot:
     // their order depends on the delta's measured domain. Watch the existing index counts, without scanning
     // rows or computing full statistics on every wave. Unbounded callers retain run-to-fixpoint semantics.
@@ -3843,7 +3844,7 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
         && let Some(dev) = solver()
         && let Some(plans) = comp.device.as_ref()
         && !plans.iter().any(|(_, p)| dev.reads_own(p))
-        && std::env::var("RERAIL_DEVICE_WAVES").map_or(true, |v| v != "off")
+        && crate::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_DEVICE_WAVES").map_or(true, |v| v != "off"))
     {
         let rules: Vec<(&JoinPlan, &JoinRule, usize)> = plans.iter().map(|(pi, plan)| match &comp.probes[*pi].body {
             Body::Join(j) => (plan, &**j, comp.probes[*pi].head),
@@ -4155,7 +4156,7 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
         seeded = true;
         let mut any = false;
         let mut lo_of = vec![0; nrels];
-        let counting = std::env::var_os("RERAIL_SPIKE_DERIVATIONS").is_some();
+        let counting = crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_SPIKE_DERIVATIONS").is_some());
         for (r, f) in fresh.into_iter().enumerate() {
             let rel = &mut store.rels[r];
             let lo = rel.n;
@@ -5678,6 +5679,8 @@ thread_local! {
     static TEMPLATES: std::cell::RefCell<Option<Templates>> = const { std::cell::RefCell::new(None) };
     /// The inputs bound by unit while a template is made (`TRACK`): each relation's spec, to bind it for a unit.
     static TRACKED: std::cell::RefCell<Vec<(usize, spec::InputKey)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The indexes a template wants of inputs read by unit (`tracked_index`), as it is made.
+    static WANTED: std::cell::RefCell<Vec<Arc<Csr>>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The units of the connection a unit's instance is opened over (`InUnit::enter`), for `unit_rel`.
     static UNIT_SOURCES: std::cell::RefCell<Option<Arc<dyn crate::code_rule_dsl::facts::vtab::UnitSources>>> = const { std::cell::RefCell::new(None) };
     /// The first input that set `UNIT_MIXED`, for `RERAIL_UNITS_TRACE`.
@@ -5708,6 +5711,19 @@ impl UnitDep {
     }
 }
 
+/// The index on `cols` of `rel`, an input of a join rule: where a template is made (`TRACK`) and `rel` is read by
+/// unit (`UNIT_READ` set by its binding), none: an index over the chunk's rows no unit reads (a template's made the
+/// chunk's whole relations' indexes, about a twelfth of a chunk's CPU at a unit a time: decision 0724 §9, 200 Rust
+/// files, 2026-11-28). It is `unindexed`'s, recorded (`WANTED`): each unit's rule gets the unit's own.
+fn tracked_index(rel: &Arc<InRel>, cols: &[usize], unindexed: &dyn Fn(&[usize]) -> Arc<Csr>) -> Arc<Csr> {
+    if UNIT.get() == Some(TRACK) && UNIT_READ.get() {
+        let ix = unindexed(cols);
+        WANTED.with_borrow_mut(|w| w.push(Arc::clone(&ix)));
+        return ix;
+    }
+    rel.index(cols)
+}
+
 /// The unit a template is made for (`TRACK` as `UNIT`): its inputs bound whole, the chunk's, and what of them is read
 /// by unit recorded (`UNIT_READ`, `UNIT_DEPS`, `TRACKED`), as a unit's would be.
 const TRACK: usize = usize::MAX;
@@ -5726,6 +5742,9 @@ struct Template {
     deps: Vec<UnitDep>,
     /// Its inputs bound by unit, by their relation's address in `plan`, and their specs.
     inputs: Vec<(usize, spec::InputKey)>,
+    /// The indexes it asked of inputs read by unit, not made over the chunk's rows (`tracked_index`): each unit's
+    /// rule has the unit's of them.
+    wanted: Vec<Arc<Csr>>,
 }
 
 impl Template {
@@ -5748,14 +5767,19 @@ impl Template {
                 Some((_, key)) => input_of(conn, key, syms)?,
                 None => unit_rel(Arc::clone(&rel.0)),
             };
+            let old = &ix.0;
+            let wanted = self.wanted.iter().any(|w| Arc::ptr_eq(w, old));
             if Arc::ptr_eq(&unit, &rel.0) {
+                // The chunk's relation itself: the index the template did not make, made now.
+                if wanted {
+                    *ix = rerail_section::Bound(unit.index_in_order(&old.cols));
+                }
                 continue;
             }
-            let old = &ix.0;
-            let indexed = rel.0.idx.lock().unwrap().values().any(|x| Arc::ptr_eq(x, old));
+            let indexed = wanted || rel.0.idx.lock().unwrap().values().any(|x| Arc::ptr_eq(x, old));
             let new_ix = match old.then {
                 Some(c) => unit.index_then(&old.cols, c),
-                None if indexed => unit.index(&old.cols),
+                None if indexed => unit.index_in_order(&old.cols),
                 None => Arc::clone(old),
             };
             *rel = rerail_section::Bound(unit);
@@ -8832,7 +8856,22 @@ impl InRel {
     fn index(&self, cols: &[usize]) -> Arc<Csr> {
         let mask = cols.iter().fold(0u64, |m, &c| m | 1 << c);
         let mut idx = self.idx.lock().unwrap();
-        idx.entry(mask).or_insert_with(|| {
+        idx.entry(mask).or_insert_with(|| self.made_index(cols)).clone()
+    }
+
+    /// `index` in the column order `cols` gives: the one kept for their set where it is in that order, else one made
+    /// in it, not kept. A unit's rule takes its template's key order (decision 0724 §9), which an earlier rule's
+    /// index of the same set may not have: its keys are read in the index's order.
+    fn index_in_order(&self, cols: &[usize]) -> Arc<Csr> {
+        let ix = self.index(cols);
+        if ix.cols.iter().eq(cols.iter()) {
+            return ix;
+        }
+        self.made_index(cols)
+    }
+
+    fn made_index(&self, cols: &[usize]) -> Arc<Csr> {
+        {
             let base = self.base;
             let _index = crate::code_rule_dsl::logic::profile::span(move || (if base { "open: index of a base input" } else { "open: index of a derived input" }).into());
             let (t0, c0) = (Instant::now(), thread_cpu());
@@ -8918,7 +8957,7 @@ impl InRel {
                 eprintln!("      index on {cols:?} of {} rows in {:.1} ms", self.len(), t0.elapsed().as_secs_f64() * 1e3);
             }
             Arc::new(m)
-        }).clone()
+        }
     }
 }
 // Input relations loaded for joins (`OnConn::inputs`), by spec, for the run that loaded them: the base relations are
@@ -9970,6 +10009,7 @@ fn join_rule_bound(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                 let (mixed, read) = (UNIT_MIXED.replace(false), UNIT_READ.replace(false));
                 let deps_at = UNIT_DEPS.with_borrow(Vec::len);
                 TRACKED.with_borrow_mut(Vec::clear);
+                WANTED.with_borrow_mut(Vec::clear);
                 UNIT.set(Some(TRACK));
                 let made = join_rule_whole(conn, spec, syms, index, pre, skip);
                 UNIT.set(Some(u));
@@ -9983,6 +10023,7 @@ fn join_rule_bound(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                     read: UNIT_READ.get(),
                     deps: UNIT_DEPS.with_borrow_mut(|d| d.split_off(deps_at)),
                     inputs: TRACKED.with_borrow_mut(std::mem::take),
+                    wanted: WANTED.with_borrow_mut(std::mem::take),
                 });
                 UNIT_MIXED.set(mixed);
                 UNIT_READ.set(read);
@@ -10094,7 +10135,7 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                         }
                         let rel = unit_rel(on(conn).derived.lock().get(table.as_str()).cloned().ok_or_else(|| err(format!("no native relation {table}")))?);
                         let cols: Vector<usize> = keys.iter().map(|&(c, _)| c).collect();
-                        let ix = if index { rel.index(&cols) } else { unindexed(&cols) };
+                        let ix = if index { tracked_index(&rel, &cols, &unindexed) } else { unindexed(&cols) };
                         Src::In(Bound(rel), Bound(ix))
                     }
                     // A held relation's version (decision 0364): a maintained stratum's removal and add joins read
@@ -10126,7 +10167,7 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                     Source::Input(key) => {
                         let cols: Vector<usize> = keys.iter().map(|&(c, _)| c).collect();
                         let rel = input_of(conn, &key.owned(), syms)?;
-                        let ix = if index { rel.index(&cols) } else { unindexed(&cols) };
+                        let ix = if index { tracked_index(&rel, &cols, &unindexed) } else { unindexed(&cols) };
                         Src::In(Bound(rel), Bound(ix))
                     }
                 };
