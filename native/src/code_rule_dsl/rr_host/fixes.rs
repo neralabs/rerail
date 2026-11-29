@@ -15,9 +15,12 @@
 //!
 //! A list is a node's parent whose named children are separated by commas, or whose kind is a list's (`LISTS`), where
 //! one child shows no comma. A span target (a token, a regex group) is in no list. A replaced or inserted text is
-//! padded as the applier pads it: where it would start or end with an identifier character beside one outside the
-//! edit, a space goes between. It is not reindented. Two edits that are the same are one; a fix whose edits overlap
-//! (two texts for one node among them) or reach another file is not offered.
+//! reindented to where it lands, as ast-grep's fix does: a node's source put in for a placeholder loses, on its lines
+//! after the first, the indentation of the line it starts on, and the text's lines after its first take the
+//! indentation of the line the target starts on (an empty line stays empty). It is padded as the applier pads it:
+//! where it would start or end with an identifier character beside one outside the edit, a space goes between. Two
+//! edits that are the same are one; a fix whose edits overlap (two texts for one node among them) or reach another
+//! file is not offered.
 
 use super::spans::FileSpans;
 use crate::code_rule_dsl::logic::plan::output::{self, Node, Outputs, Row};
@@ -198,7 +201,7 @@ pub fn compose(file: &FileSpans, path: &str, edits: &[&Edit]) -> Option<Value> {
 /// placeholder's node is not one of `file`'s (at `path`) that the run's tree holds.
 fn placed(file: &FileSpans, path: &str, edit: &Edit) -> Option<(usize, usize, String)> {
     let [start, end] = target_range(file, path, edit)?;
-    let text = filled(file, path, edit)?;
+    let text = filled(file, path, edit, start)?;
     let source = file.source();
     Some(match edit.kind {
         Kind::Replace => (start, end, padded(source, start, end, text)),
@@ -211,8 +214,9 @@ fn placed(file: &FileSpans, path: &str, edit: &Edit) -> Option<(usize, usize, St
     })
 }
 
-/// An edit's text with its placeholders filled.
-fn filled(file: &FileSpans, path: &str, edit: &Edit) -> Option<String> {
+/// An edit's text with its placeholders filled, reindented to the line of `start`, where its target starts (the
+/// module doc).
+fn filled(file: &FileSpans, path: &str, edit: &Edit, start: usize) -> Option<String> {
     let mut text = String::new();
     for part in &edit.parts {
         match part {
@@ -220,7 +224,30 @@ fn filled(file: &FileSpans, path: &str, edit: &Edit) -> Option<String> {
             Part::Hole(name) => text.push_str(&hole_text(file, path, edit.holes.iter().find(|(hole, _)| hole == name).map(|(_, cell)| cell)?)?),
         }
     }
-    Some(text)
+    Some(indented(&text, line_indent(file.source(), start)))
+}
+
+/// The blanks that start the line of `source` holding byte `at`.
+fn line_indent(source: &str, at: usize) -> &str {
+    let line = &source[source[..at].rfind('\n').map_or(0, |i| i + 1)..];
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+}
+
+/// `text` with `indent` before each of its lines after the first that is not empty.
+fn indented(text: &str, indent: &str) -> String {
+    let mut lines = text.split('\n');
+    let first = lines.next().unwrap_or_default().to_owned();
+    lines.fold(first, |out, line| if line.is_empty() { format!("{out}\n") } else { format!("{out}\n{indent}{line}") })
+}
+
+/// `text` with each of its lines after the first less up to `width` blanks at its start.
+fn dedented(text: &str, width: usize) -> String {
+    let mut lines = text.split('\n');
+    let first = lines.next().unwrap_or_default().to_owned();
+    lines.fold(first, |out, line| {
+        let blanks = line.len() - line.trim_start_matches([' ', '\t']).len();
+        format!("{out}\n{}", &line[blanks.min(width)..])
+    })
 }
 
 /// The bytes of an edit's target in `file`, at `path`: a node's from the tree, a span's from its line, column and
@@ -242,14 +269,16 @@ fn node_range(file: &FileSpans, path: &str, cell: &Cell) -> Option<[usize; 2]> {
     Some([start as usize, end as usize])
 }
 
-/// A placeholder's text: a node's source, a symbol, a number.
+/// A placeholder's text: a node's source (its lines after the first less its first line's indentation), a symbol, a
+/// number.
 fn hole_text(file: &FileSpans, path: &str, cell: &Cell) -> Option<String> {
     match cell {
         Cell::Text(t) => Some(t.clone()),
         Cell::Int(n) => Some(n.to_string()),
         Cell::Node(..) => {
             let [start, end] = node_range(file, path, cell)?;
-            file.source().get(start..end).map(str::to_owned)
+            let source = file.source();
+            Some(dedented(source.get(start..end)?, line_indent(source, start).len()))
         }
         Cell::Other => None,
     }
@@ -337,7 +366,7 @@ fn comma(source: &str, from: usize, to: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{own_lines, padded};
+    use super::{dedented, indented, line_indent, own_lines, padded};
 
     #[test]
     fn a_text_that_would_join_a_word_outside_it_is_padded() {
@@ -353,5 +382,17 @@ mod tests {
         assert_eq!(own_lines(source, b, b + "b(\n  );".len()), Some(([5, 15], "  ")));
         let d = source.find("d()").unwrap();
         assert_eq!(own_lines(source, d, d + 4), None);
+    }
+
+    /// ESLint's arrow-body-style case: `{ return {…}; }` unbraced at the arrow, its object's lines moved from the
+    /// return's indentation (4) to the declaration's (2).
+    #[test]
+    fn a_moved_text_is_reindented_to_where_it_lands() {
+        let source = "  var f = () => {\n    return {\n      a: 1\n    };\n  };\n";
+        let object = source.find("{\n      a").unwrap();
+        let value = dedented("{\n      a: 1\n    }", line_indent(source, object).len());
+        assert_eq!(value, "{\n  a: 1\n}");
+        assert_eq!(indented(&format!("({value})"), line_indent(source, source.find("{\n    return").unwrap())), "({\n    a: 1\n  })");
+        assert_eq!(indented("a\n\nb", "  "), "a\n\n  b");
     }
 }

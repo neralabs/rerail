@@ -346,8 +346,9 @@ tool_calls`) is a conversation rule (below).
   are core.rerail's `replace`, `delete`, `insert_before` and `insert_after`, and a library's `.edit` relations, made of
   those. `delete` takes an item of a list with one comma, and a statement alone on its lines with those lines; an
   insertion goes into a list with a comma, and beside a statement alone on its lines on a line of its own at its
-  indentation. A replaced or inserted text is padded with a space where it would join an identifier outside the edit,
-  and is not reindented.
+  indentation. A replaced or inserted text is reindented to where it lands, as ast-grep's fix does (a node's source
+  moved from one indentation to another keeps its shape), and padded with a space where it would join an identifier
+  outside the edit.
 - **Linters' comments.** A rule that ports an upstream tool's rule (a `conformance.json` port entry whose `policy` is
   its file) names the comments that silence the tool's findings, one `suppress` line per tool on each violation, as a
   JSON port's `violation.suppress` does: `suppress eslint "curly"`, `suppress oxlint "curly"`, `suppress biome

@@ -73,10 +73,12 @@ the one floor the release scripts knew for them.
    it: `delete` takes, in a list (a node's parent whose children are separated by commas, or of a list's kind), one
    comma with the item, and for a target alone on its lines those lines; an insertion goes, in a list, with a comma,
    and beside a target alone on its lines on a line of its own at its indentation. A replaced or inserted text is
-   padded where it would join an identifier, and not reindented. The edits, all in the finding's file and none
-   overlapping, are composed into one replacement `{span, text}`. That is the shape a JSON rule's violation carries
-   (`CodeRuleViolationFix`): the audit records it and the steer shows it as a suggested fix, which Rerail never
-   applies.
+   reindented to where it lands, as core.rerail's applier says, after ast-grep's fix: a node's source put in for a
+   placeholder loses, on its lines after the first, the indentation of the line it starts on, and the text's lines
+   after its first take that of the line the target starts on. It is padded where it would join an identifier. The
+   edits, all in the finding's file and none overlapping, are composed into one replacement `{span, text}`. That is
+   the shape a JSON rule's violation carries (`CodeRuleViolationFix`): the audit records it and the steer shows it as
+   a suggested fix, which Rerail never applies.
 4. **A pack's rule names only the comments of the tool it ports.** A rule is a port when the pack's
    `conformance.json` has a port entry whose `policy` is its file. Check 2 lets a port's violations carry `suppress`
    lines for its tool's comments alone (ESLint's family: `eslint`, `oxlint`, `biome`; Ruff: `ruff`, `noqa`, `flake8`;
