@@ -365,6 +365,10 @@ pub const CHECK: u16 = 32;
 /// Its subtree has an effect or reads its lanes as a whole (a store, an atomic, a SIMD-group operation, an inlined
 /// call): a uniform value of one without is computed once for its SIMD group.
 pub const EFFECT: u16 = 64;
+/// A variable's node (`Local`) whose bytes are one value wherever a lane holds them: every write of it (its bytes'
+/// levels, joined with the control, the address and the returns it is under) is of one value. A thread's structure
+/// held in memory (its address passed, an array in it) is then one copy, not one a lane (rerail-ukl-vec's `rs`).
+pub const ONE: u16 = 128;
 
 /// A value's uniformity (decision 0567 §2.4), in order: the same in every thread of the group; the same by the
 /// kernel's protocol (an atomic that leaves its word as it is, at a uniform address: the same in a SIMD group, and
@@ -536,11 +540,16 @@ impl<'t> View<'t> {
     /// Node `i`'s field (a vector tape's bits).
     #[inline(always)]
     pub fn field(&self, i: usize) -> u16 {
-        (self.nodes[i][0] >> KIND_BITS) as u16 & 0x7f
+        (self.nodes[i][0] >> KIND_BITS) as u16 & 0xff
     }
 
     pub fn level(&self, i: usize) -> Level {
         Level::of(self.field(i))
+    }
+
+    /// Whether variable node `i` is one value wherever a lane holds it (`ONE`).
+    pub fn one(&self, i: usize) -> bool {
+        self.field(i) & ONE != 0
     }
 
     /// Whether node `i` runs for its whole group at once (`GSYNC`).

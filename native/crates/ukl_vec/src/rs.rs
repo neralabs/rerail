@@ -388,8 +388,10 @@ struct Em<'a> {
     /// A thread's structures held as their fields (`fields`), by instance and variable: each field's byte and type.
     structs: HashMap<(u32, u32), Vec<(u32, M)>>,
     /// A thread's structures held in memory of the chunk's (`mem`), by instance and variable: the Rust name of their
-    /// bytes, a row a lane (`[[u8; size]; W]`), and the size.
+    /// bytes, a row a lane (`[[u8; size]; W]`), and the size. Those of one value wherever a lane holds them (the
+    /// analysis's `ONE`, at each of their nodes) are one copy (`[u8; size]`), at one address (`mem_one`).
     mems: HashMap<(u32, u32), (String, u32)>,
+    mem_one: HashSet<(u32, u32)>,
     /// The function being written's parameters of consecutive lanes: of a chunk known to cross no `2^K`
     /// (`Sh::Run`), each one's `K`; of any (`Sh::Iota`), each one's function and parameter number.
     runs: HashMap<String, u32>,
@@ -547,7 +549,7 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
             bodies.insert(v.w(i, 0), i);
         }
     }
-    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / 4, bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, store_at: None, again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new(), narrow: HashSet::new(), mw: w, sites: prog.sites.clone(), site: None, wide_ops: Default::default(), cold: prog.funcs.iter().map(|f| f.cold).collect(), one_side: false, one_lane: HashSet::new() };
+    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / 4, bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), mem_one: HashSet::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, store_at: None, again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new(), narrow: HashSet::new(), mw: w, sites: prog.sites.clone(), site: None, wide_ops: Default::default(), cold: prog.funcs.iter().map(|f| f.cold).collect(), one_side: false, one_lane: HashSet::new() };
     if sharing && w == 32 {
         e.narrow = narrow_calls(prog, &k.tape);
     }
@@ -2718,7 +2720,14 @@ impl Em<'_> {
             let inner = (i..end).any(|j| self.v.kind(j) == Kind::Local && self.vid(j) == off && self.v.w(j, 2) != 0);
             if (self.v.w(i, 1) > 8 || inner) && !self.aliasable(n, off) {
                 let (name, size) = (format!("x{off}"), self.v.w(i, 1));
-                self.line(format!("let mut {name} = [[0u8; {size}]; {}];", self.w));
+                // One copy where every write of it is of one value (`ONE`): its bytes are the same in every lane.
+                if (i..end).all(|j| self.v.kind(j) != Kind::Local || self.vid(j) != off || self.v.one(j)) {
+                    self.line(format!("let mut {name} = [0u8; {size}];"));
+                    self.mem_one.insert((ctx, off));
+                } else {
+                    self.line(format!("let mut {name} = [[0u8; {size}]; {}];", self.w));
+                    self.mem_one.remove(&(ctx, off));
+                }
                 self.mems.insert((ctx, off), (name, size));
                 arrays.insert(off);
                 continue;
@@ -4549,6 +4558,9 @@ impl Em<'_> {
             // A structure in memory, not an alias: each lane's row, plus the byte.
             Kind::Local if self.mems.contains_key(&(cx.ctx, self.vid(n))) && !self.aliases.contains(&(cx.ctx, self.vid(n))) => {
                 let (name, size) = self.mems[&(cx.ctx, self.vid(n))].clone();
+                if self.mem_one.contains(&(cx.ctx, self.vid(n))) {
+                    return self.at_byte(V::S(format!("({name}.as_mut_ptr() as *const u8)"), M::PTR), p[2]);
+                }
                 let a = V::At { base: format!("({name}.as_mut_ptr() as *const u8)"), idx: Box::new(V::Iota("0u32".into(), M::U32)), scale: size };
                 return self.at_byte(a, p[2]);
             }

@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 
 use crate::Error;
-use crate::k::{Builder, Builtin, CHECK, EFFECT, GSYNC, Kind, Level, M, NO_SLOT, Op, SYNC, Tape, View};
+use crate::k::{Builder, Builtin, CHECK, EFFECT, GSYNC, Kind, Level, M, NO_SLOT, ONE, Op, SYNC, Tape, View};
 use crate::lower::Program;
 
 /// A kernel's vector tape: its root a `Func` (`[id, frame, shared, return type, parameters, (offset, type)...]`), its
@@ -631,6 +631,9 @@ struct Analysis {
     /// lane reaches). A read or write through them is one of those variables'.
     pts: HashMap<u32, Vec<Target>>,
     changed: bool,
+    /// Each variable's writes' most varying level: their bytes', joined with the control, the address and the returns
+    /// they are under (`ONE`).
+    written: HashMap<u32, Level>,
     /// The worklist (`run`): the instances to walk again (the kernel's 0, a body's its number plus 1), because what
     /// their walk reads changed; the instances that read each variable of another's (its levels or its pointers),
     /// and the callers of each body (which read its effects and writes).
@@ -781,7 +784,7 @@ impl Analysis {
             wanted: HashMap::new(),
             returns: Vec::new(),
             lev: vec![Level::Uniform; n],
-            vars: HashMap::new(), pts: HashMap::new(), changed: false, dirty: Default::default(), readers: HashMap::new(), reads: Default::default(), callers: HashMap::new(), regions: vec![(0, Level::Uniform)], sync, gsync, effect, bodies, called: HashMap::new(), pending: HashMap::new(), contexts: HashMap::new() }
+            vars: HashMap::new(), pts: HashMap::new(), changed: false, written: HashMap::new(), dirty: Default::default(), readers: HashMap::new(), reads: Default::default(), callers: HashMap::new(), regions: vec![(0, Level::Uniform)], sync, gsync, effect, bodies, called: HashMap::new(), pending: HashMap::new(), contexts: HashMap::new() }
     }
 
     /// The level of bytes `at` (`off..end`) of variable `v`, or of all of it: its body's state's, where the walk is,
@@ -1151,6 +1154,9 @@ impl Analysis {
         let ret = self.regions.last().map_or(Level::Uniform, |r| r.1);
         for (v, off, o) in ps {
             let r = if v >> 20 == self.cur { Level::Uniform } else { ret };
+            let w = most.join(o).join(ctl).join(r);
+            let e = self.written.entry(v).or_insert(Level::Uniform);
+            *e = e.join(w);
             if trace_var() == Some(v) {
                 eprintln!("write {v:#x} at {a} in {} under {ctl:?}: address {o:?}, returns {r:?}, one place {one}, off {off:?}, cells {:?}", self.cur, cells.iter().map(|c| c.l).collect::<Vec<_>>());
             }
@@ -1669,6 +1675,9 @@ impl Analysis {
         let mut fields = vec![0u16; n];
         for (i, f) in fields.iter_mut().enumerate() {
             *f = self.lev[i] as u16 | if self.sync[i] { SYNC } else { 0 } | if self.gsync[i] { GSYNC } else { 0 } | if self.effect[i] { EFFECT } else { 0 };
+            if kind(b, i) == Kind::Local && self.written.get(&b.word(i, 3)).is_none_or(|&l| l <= Level::Agreed) {
+                *f |= ONE;
+            }
         }
         for i in checks {
             fields[i] |= CHECK;

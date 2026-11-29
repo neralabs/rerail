@@ -1859,6 +1859,23 @@ fn instances_of<'a>(rust: &'a str, f: &str) -> Vec<&'a str> {
 /// a cold function (`UKL_COLD`) are each running lane's call of the function's scalar version (its instance of one
 /// value) in turn: no instance of the function takes the lanes' registers. A call of a function written as a call
 /// where the lanes are apart, with no hint, is the scalar version's where few lanes run and the lanes' otherwise.
+/// A thread's structure its address passed (a function fills it): one copy where every write of it is of one value
+/// (the analysis's `ONE`), a row a lane where a lane's own value is written in it.
+#[test]
+fn a_structure_of_one_value_is_one_copy() {
+    let at = |w: u32, pre: &str, body: &str| group_rust_at(pre, "LID0,     uint32_t, lid, ", body, w).unwrap_or_else(|e| panic!("{w} lanes: {e}"));
+    let pre = "typedef struct Ks { uint32_t n, k[6]; } Ks;\n\
+               UKL_INLINE uint32_t fill(UKL_GLOBAL const uint32_t* in, UKL_PRIVATE uint32_t* k, uint32_t v) { uint32_t n = in[0] & 3u; for (uint32_t t = 0u; t < n; t++) k[t] = in[1u + t] + v; return n; }\n\
+               UKL_INLINE Ks keys(UKL_GLOBAL const uint32_t* in, uint32_t v) { Ks s; s.n = 0u; for (uint32_t x = 0u; x < 2u; x++) s.n += fill(in, s.k + 3u * x, v); return s; }\n";
+    for w in [8, 32] {
+        let one = at(w, pre, "    Ks s = keys(out, 5u);\n    out[64u + lid] = s.k[lid % 6u] + s.n;");
+        let f = instances_of(&one, "keys");
+        assert!(!f.is_empty() && f.iter().all(|h| !h.contains("R<") && !h.contains("; 8]") && !h.contains("; 32]")), "{w} lanes: `keys` of one value, its result one copy: {f:?}\n{one}");
+        let lanes = at(w, pre, "    Ks s = keys(out, lid);\n    out[64u + lid] = s.k[lid % 6u] + s.n;");
+        assert!(lanes.contains(&format!("]; {w}]")), "{w} lanes: `keys` of each lane's value, a row a lane:\n{lanes}");
+    }
+}
+
 #[test]
 fn a_cold_call_is_its_scalar_version_once_a_lane() {
     let at = |w: u32, pre: &str, body: &str| group_rust_at(pre, "LID0,     uint32_t, lid, ", body, w).unwrap_or_else(|e| panic!("{w} lanes: {e}"));

@@ -87,6 +87,53 @@ The delta Rust is 2.10 MB. What is left is mostly the relation reads (`clif_col_
 64-bit values or byte offsets per lane in the kept formats. A text's hash (`atom_hash`, the host's `hash_bytes`) stays
 64 bits: changing it changes the format.
 
+## 5. The user's rules for what is left (2026-11-29)
+
+1. "for uglykl, it should respect the types. int64_t and int32_t are easy to distinguish."
+2. "for blocks, yes. The blocks can be 4GB and the generated code should be 32 bit offsets. If we arrange for
+   alignment on the items, we can have more."
+
+So a kernel source's `int64_t` and `uint64_t` are 64 bits as written: the generator infers no narrower range for
+them. A row's values, a digest and a hash stay 64 bits; a count or an offset is narrowed in the source, where it is
+declared.
+
+**The block reads (rerail-clif's `ukl.rs`).** A block is at most 4 GiB. The demanded-bits pass (`low_words`), which
+made the tape's offsets 32-bit, now runs for every read that stays in one block (`reads::one_block`): every read of
+a block's family but the atoms' and the caches'. In those reads:
+
+- every address is an offset in the block: a load's, a store's and an atomic's;
+- a call's descriptor is one;
+- the descriptor offset a read takes (`a0`, the lines' `la`) is a `uint32_t`;
+- the offset that `rows_col`, `col_at` and `rows_at` return is a `uint32_t` (`reads::OFFSET_RESULTS`).
+
+A 64-bit value whose every use reads only its low word is a `uint32_t`, with the same low bits, and a 64-bit word
+read only for its low half is its 32-bit load. A comparison, a right shift, a division and a value returned read the
+whole value, and stay 64 bits.
+
+The atoms' reads keep 64 bits, because they hold the launch's blocks' addresses (decision 0478). So do the caches'
+(`verdict_*`, `text_*`, `cache_*`), because a cache may lie anywhere from its base (decision 0353 step 4b). Making
+them 32-bit at first made the device refuse every stratum that reads a text ("a text read of a symbol the atoms
+directory does not hold"): an atoms run's address is not an offset in the directory's block.
+
+**One copy of a thread's structure of one value (rerail-ukl-vec).** A thread's structure is held in memory when its
+address is passed or an array is in it. Such a structure was one row a lane, even when every lane holds the same
+bytes. Every pointer read from it was then each lane's 64-bit value, and so was every address computed from it. The
+trace program's `keys_of`, `sw_of` and `ix_of` were three such structures. Now:
+
+- the analysis records each variable's writes' most varying level, joined with the control, the address and the
+  returns they are under;
+- a variable's node whose writes are all of one value is marked `ONE`;
+- the generator writes such a structure as one copy (`[u8; size]`), at one address.
+
+**Counts.** The block reads and the one-copy structures took the count from 701 to 549.
+
+What is left is mostly 64 bits by type:
+- a row's values (`int64_t`);
+- the sketch's varints (`sk_decode_in`, its stored format's);
+- the digests and hashes;
+- the tape's reads of 64-bit words;
+- the atoms' and caches' addresses.
+
 ## Prior work
 
 No index in `prior-work/` covers vector code generation. Decision 0567 (UKL as Rust) is the generator's own

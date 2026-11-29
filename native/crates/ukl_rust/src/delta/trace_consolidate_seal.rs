@@ -45,7 +45,7 @@ pub unsafe fn consolidate_seal_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i643749325934b552(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i6471d97bba3d9774(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }
