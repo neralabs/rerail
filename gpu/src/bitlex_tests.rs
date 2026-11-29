@@ -291,6 +291,9 @@ fn json_tier1_warp_of_one_lane_is_its_passes() {
                         // SAFETY: a padded source; the warp of one lane its only lane.
                         let (ea, eb) = unsafe { (rerail_json_aot::stage1_sum_best(&buf, n, from, to, &mut a), rerail_json_aot::$w::stage1_sum_w(&buf, n, from, to, 0, &mut b)) };
                         assert!(ea == eb && a == b, "{}: file {k}, blocks {blocks}, chunk {c}: pass 1", stringify!($w));
+                        // SAFETY: as pass 1's.
+                        let ec = unsafe { rerail_json_aot::$w::stage1_carry_w(&buf, n, from, to, 0) };
+                        assert!(ec == ea, "{}: file {k}, blocks {blocks}, chunk {c}: the carries' pass", stringify!($w));
                         for l in 0..LANES {
                             let e = rerail_json_aot::lane_carries(l);
                             let room = 64 * blocks + 64;

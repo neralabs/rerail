@@ -749,6 +749,272 @@ rerail_simd8::kernel! {
 /// Tier 1's warp passes, in a lane's word `M` and its block of `BYTES` bytes (`s`): each width's module's.
 macro_rules! warp_passes {
     () => {
+/// `stage1_sum`'s carries alone, as a warp's, lane `lane` of it: each entry lane's end lane, no count made.
+///
+/// # Safety
+/// Every lane of the warp runs it, with the same arguments but `lane`.
+#[inline(always)]
+pub unsafe fn stage1_carry_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize) -> [Carries; LANES] {
+    const RUN: usize = 4;
+    let off = if src.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
+    let nw = (n - off).div_ceil(BYTES);
+    let from = from * (64 / BYTES);
+    let to = (to * (64 / BYTES)).min(nw);
+
+    let mut c_m_escaped = [0 as M; RUN];
+    let mut c_m_in_string = [0 as M; RUN];
+    for l in 0..RUN {
+        c_m_escaped[l] = (l >> 0 & 1) as M;
+        c_m_in_string[l] = (l >> 1 & 1) as M;
+    }
+    let mut met: [Option<usize>; RUN] = [None; RUN];
+    if from > 0 && from - 1 < to {
+        let q = from - 1;
+        let b: &[u8; BYTES] = src[off + BYTES * q..off + BYTES * q + BYTES].try_into().expect("a padded block");
+        let v = s::load(b);
+        let c0 = s::classify(v, &LO_0, &HI_0);
+        // class quote
+        let v_m_quote = s::eq_mask(v, 0x22);
+        // class backslash
+        let v_m_backslash = s::eq_mask(v, 0x5c);
+    }
+    let width = w::width();
+    let mut q0 = from;
+    while q0 < to {
+        // This lane's block (a lane past the chunk reads its last, and counts and writes nothing), and the step's last
+        // lane in the chunk.
+        let q = q0 + lane;
+        let live = q < to;
+        let lm = if live { !(0 as M) } else { 0 as M };
+        let qb = if live { q } else { to - 1 };
+        let last = (to - 1 - q0).min(width - 1);
+        let b: &[u8; BYTES] = src[off + BYTES * qb..off + BYTES * qb + BYTES].try_into().expect("a padded block");
+        let v = s::load(b);
+        let c0 = s::classify(v, &LO_0, &HI_0);
+        // class quote
+        let v_m_quote = s::eq_mask(v, 0x22);
+        // class backslash
+        let v_m_backslash = s::eq_mask(v, 0x5c);
+        // m_escaped: its outs from an in of 0 and of 1, and the lanes' as ballots.
+        let mut w0_m_escaped = 0 as M;
+        let f0_m_escaped = {
+                const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
+                let bs = v_m_backslash;
+                let potential = bs & !w0_m_escaped;
+                let series = ((potential << 1) | ODD).wrapping_sub(potential);
+                let escape_and_terminal = series ^ ODD;
+                let escaped = escape_and_terminal ^ (bs | w0_m_escaped);
+                w0_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
+                escaped
+            };
+        let mut w1_m_escaped = 1 as M;
+        let f1_m_escaped = {
+                const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
+                let bs = v_m_backslash;
+                let potential = bs & !w1_m_escaped;
+                let series = ((potential << 1) | ODD).wrapping_sub(potential);
+                let escape_and_terminal = series ^ ODD;
+                let escaped = escape_and_terminal ^ (bs | w1_m_escaped);
+                w1_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
+                escaped
+            };
+        let b0_m_escaped = w::ballot(w0_m_escaped);
+        let b1_m_escaped = w::ballot(w1_m_escaped);
+        {
+            let l = 0;
+            if met[l].is_none() {
+                // mask escaped = escaped(backslash)
+                let wl_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+                c_m_escaped[l] = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], last + 1);
+                let v_m_escaped = if wl_m_escaped != 0 { f1_m_escaped } else { f0_m_escaped };
+                // mask q = quote & ~escaped
+                let v_m_q = v_m_quote & !v_m_escaped;
+                // in_string: the region `str`'s opener to its closer, `toggle(q)`
+                // m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+                let mut w0_m_in_string = 0 as M;
+                let f0_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                        w0_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let mut w1_m_in_string = 1 as M;
+                let f1_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                        w1_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let b0_m_in_string = w::ballot(w0_m_in_string);
+                let b1_m_in_string = w::ballot(w1_m_in_string);
+                let wl_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+                c_m_in_string[l] = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], last + 1);
+                let v_m_in_string = if wl_m_in_string != 0 { f1_m_in_string } else { f0_m_in_string };
+            }
+        }
+        {
+            let l = 1;
+            if met[l].is_none() {
+                // mask escaped = escaped(backslash)
+                let wl_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+                c_m_escaped[l] = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], last + 1);
+                let v_m_escaped = if wl_m_escaped != 0 { f1_m_escaped } else { f0_m_escaped };
+                // mask q = quote & ~escaped
+                let v_m_q = v_m_quote & !v_m_escaped;
+                // in_string: the region `str`'s opener to its closer, `toggle(q)`
+                // m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+                let mut w0_m_in_string = 0 as M;
+                let f0_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                        w0_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let mut w1_m_in_string = 1 as M;
+                let f1_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                        w1_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let b0_m_in_string = w::ballot(w0_m_in_string);
+                let b1_m_in_string = w::ballot(w1_m_in_string);
+                let wl_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+                c_m_in_string[l] = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], last + 1);
+                let v_m_in_string = if wl_m_in_string != 0 { f1_m_in_string } else { f0_m_in_string };
+            }
+        }
+        {
+            let l = 2;
+            if met[l].is_none() {
+                // mask escaped = escaped(backslash)
+                let wl_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+                c_m_escaped[l] = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], last + 1);
+                let v_m_escaped = if wl_m_escaped != 0 { f1_m_escaped } else { f0_m_escaped };
+                // mask q = quote & ~escaped
+                let v_m_q = v_m_quote & !v_m_escaped;
+                // in_string: the region `str`'s opener to its closer, `toggle(q)`
+                // m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+                let mut w0_m_in_string = 0 as M;
+                let f0_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                        w0_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let mut w1_m_in_string = 1 as M;
+                let f1_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                        w1_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let b0_m_in_string = w::ballot(w0_m_in_string);
+                let b1_m_in_string = w::ballot(w1_m_in_string);
+                let wl_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+                c_m_in_string[l] = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], last + 1);
+                let v_m_in_string = if wl_m_in_string != 0 { f1_m_in_string } else { f0_m_in_string };
+            }
+        }
+        {
+            let l = 3;
+            if met[l].is_none() {
+                // mask escaped = escaped(backslash)
+                let wl_m_escaped = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+                c_m_escaped[l] = w::carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], last + 1);
+                let v_m_escaped = if wl_m_escaped != 0 { f1_m_escaped } else { f0_m_escaped };
+                // mask q = quote & ~escaped
+                let v_m_q = v_m_quote & !v_m_escaped;
+                // in_string: the region `str`'s opener to its closer, `toggle(q)`
+                // m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
+                let mut w0_m_in_string = 0 as M;
+                let f0_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                        w0_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let mut w1_m_in_string = 1 as M;
+                let f1_m_in_string = {
+                        let mut x = v_m_q;
+                        let mut k = 1;
+                        while k < M::BITS {
+                            x ^= x << k;
+                            k *= 2;
+                        }
+                        let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                        w1_m_in_string = x >> (M::BITS - 1);
+                        x
+                    };
+                let b0_m_in_string = w::ballot(w0_m_in_string);
+                let b1_m_in_string = w::ballot(w1_m_in_string);
+                let wl_m_in_string = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+                c_m_in_string[l] = w::carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], last + 1);
+                let v_m_in_string = if wl_m_in_string != 0 { f1_m_in_string } else { f0_m_in_string };
+            }
+        }
+        // A lane whose carries are an earlier lane's at the step's end: from here on it is that lane.
+        for l in 1..RUN {
+            for j in 0..l {
+                if met[l].is_none() && met[j].is_none() && c_m_escaped[j] == c_m_escaped[l] && c_m_in_string[j] == c_m_in_string[l] {
+                    met[l] = Some(j);
+                }
+            }
+        }
+        q0 += width;
+    }
+    // A met lane's ends its root's (the lane it met already its root's).
+    for l in 1..RUN {
+        for j in 0..l {
+            if met[l] == Some(j) {
+                c_m_escaped[l] = c_m_escaped[j];
+                c_m_in_string[l] = c_m_in_string[j];
+            }
+        }
+    }
+    core::array::from_fn(|l| {
+        Carries {
+            m_escaped: c_m_escaped[l] as u64,
+            m_in_string: c_m_in_string[l] as u64,
+        }
+    })
+}
+
 /// `stage1_sum` as a warp's, lane `lane` of it: a block a lane, every lane given the warp's ends and counts.
 ///
 /// # Safety

@@ -2827,9 +2827,9 @@ impl Gen<'_> {
         };
         let base_of = if self.prefix.is_some() { "off + BYTES * qb" } else { "BYTES * qb" };
         // The block before the chunk, every lane's the same: the words of the bytes alone it leaves the first lane.
-        let warm = |out: &mut String| {
+        let warm = |out: &mut String, keep: &dyn Fn(usize) -> bool| {
             wload(out, "        ", "q");
-            for i in (0..self.nodes.len()).filter(|&i| live[i] && !lane[i]) {
+            for i in (0..self.nodes.len()).filter(|&i| live[i] && !lane[i] && keep(i)) {
                 let n = &self.nodes[i];
                 if needs_p[i] {
                     let _ = writeln!(out, "        let p_{0} = last_{0};", n.name);
@@ -2856,6 +2856,55 @@ impl Gen<'_> {
         // The passes once, as a macro's items: each width's module (`w16`, `w32`, `w64`) has them in its lane's word
         // and block (`M`, `BYTES`, `s` its `rerail_simd8::lane16` and the like).
         out.push_str("/// Tier 1's warp passes, in a lane's word `M` and its block of `BYTES` bytes (`s`): each width's module's.\nmacro_rules! warp_passes {\n    () => {\n");
+        // The lines a carry reads, itself among them, transitively: the carries' pass's lines alone.
+        let mut cneed = vec![false; self.nodes.len()];
+        for i in (0..self.nodes.len()).rev() {
+            if live[i] && (self.nodes[i].carry || cneed[i]) {
+                cneed[i] = true;
+                for (x, _) in ring_reads(&codes[i], &by_name) {
+                    cneed[x] = true;
+                }
+            }
+        }
+        // Pass 0: the carries alone, from every entry lane: each lane's end lane, the chunk's map of its entry lanes.
+        let clasts: String = (0..self.nodes.len()).filter(|&i| live[i] && needs_p[i] && cneed[i]).map(|i| format!("    let mut last_{} = 0 as M;\n", self.nodes[i].name)).collect();
+        let _ = writeln!(
+            out,
+            "/// `stage1_sum`'s carries alone, as a warp's, lane `lane` of it: each entry lane's end lane, no count made.\n///\n/// # Safety\n/// Every lane of the warp runs it, with the same arguments but `lane`.\n#[inline(always)]\npub unsafe fn stage1_carry_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize) -> [Carries; LANES] {{\n    const RUN: usize = {nl};\n{off_line}    let to = (to * (64 / BYTES)).min(nw);\n{clasts}"
+        );
+        for c in &carries {
+            let _ = writeln!(out, "    let mut c_{c} = [0 as M; RUN];");
+        }
+        let _ = writeln!(
+            out,
+            "    for l in 0..RUN {{\n{}    }}\n    let mut met: [Option<usize>; RUN] = [None; RUN];\n    if from > 0 && from - 1 < to {{\n        let q = from - 1;",
+            carries.iter().enumerate().map(|(k, c)| format!("        c_{c}[l] = (l >> {k} & 1) as M;\n")).collect::<String>(),
+        );
+        warm(&mut out, &|i| cneed[i]);
+        out.push_str("    }\n");
+        out.push_str(step);
+        wload(&mut out, "        ", "qb");
+        for i in (0..self.nodes.len()).filter(|&i| live[i] && !lane[i] && cneed[i]) {
+            wline(i, "", &mut out, "        ", false);
+        }
+        for i in (0..self.nodes.len()).filter(|&i| live[i] && lane[i] && cneed[i] && shared(i)) {
+            wouts(i, &mut out, "        ");
+        }
+        for l in 0..nl {
+            let _ = writeln!(out, "        {{\n            let l = {l};\n            if met[l].is_none() {{");
+            for i in (0..self.nodes.len()).filter(|&i| live[i] && lane[i] && cneed[i]) {
+                let chunk = format!("c_{}[l]", self.nodes[i].name);
+                wline(i, &chunk, &mut out, "                ", true);
+            }
+            out.push_str("            }\n        }\n");
+        }
+        let _ = writeln!(
+            out,
+            "        // A lane whose carries are an earlier lane's at the step's end: from here on it is that lane.\n        for l in 1..RUN {{\n            for j in 0..l {{\n                if met[l].is_none() && met[j].is_none() && {} {{\n                    met[l] = Some(j);\n                }}\n            }}\n        }}\n        q0 += width;\n    }}\n    // A met lane's ends its root's (the lane it met already its root's).\n    for l in 1..RUN {{\n        for j in 0..l {{\n            if met[l] == Some(j) {{\n{}            }}\n        }}\n    }}\n    core::array::from_fn(|l| {{\n        Carries {{\n{}        }}\n    }})\n}}\n",
+            same.join(" && "),
+            carries.iter().map(|c| format!("                c_{c}[l] = c_{c}[j];\n")).collect::<String>(),
+            carries.iter().map(|c| format!("            {c}: c_{c}[l] as u64,\n")).collect::<String>()
+        );
         // Pass 1.
         let _ = writeln!(
             out,
@@ -2870,7 +2919,7 @@ impl Gen<'_> {
             "    for l in 0..RUN {{\n{}    }}\n    let mut met: [Option<usize>; RUN] = [None; RUN];\n    // Each lane's counts (this lane's part); a lane that met another, its own less that lane's when it met it,\n    // wrapping, that lane's totals added at the end: no copy of the met lane's counts held.\n    for x in 0..RUN * K {{\n        cnt[x] = 0;\n    }}\n    let mut nl = 0usize;\n    if from > 0 && from - 1 < to {{\n        let q = from - 1;",
             carries.iter().enumerate().map(|(k, c)| format!("        c_{c}[l] = (l >> {k} & 1) as M;\n")).collect::<String>(),
         );
-        warm(&mut out);
+        warm(&mut out, &|_| true);
         out.push_str("    }\n");
         out.push_str(step);
         wload(&mut out, "        ", "qb");
@@ -2925,7 +2974,7 @@ impl Gen<'_> {
             let _ = writeln!(out, "    let mut end_{} = 0 as M;", self.nodes[*id].name);
         }
         out.push_str("    if from > 0 {\n        let q = from - 1;\n");
-        warm(&mut out);
+        warm(&mut out, &|_| true);
         out.push_str("    }\n");
         out.push_str(step);
         wload(&mut out, "        ", "qb");
