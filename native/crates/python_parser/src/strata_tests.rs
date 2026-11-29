@@ -31,7 +31,7 @@ fn regions_differ(stmts: &[::bitlex::syntax::Stmt], text: &str) -> Option<String
     let b = strata::classes(&buf, text.len());
     let (ra, (rb, by_b)) = (strata::regions(text.len(), &b), strata::regions_b(text.len(), &b));
     B_BLOCKS.fetch_add(by_b, std::sync::atomic::Ordering::Relaxed);
-    ALL_BLOCKS.fetch_add(b.len(), std::sync::atomic::Ordering::Relaxed);
+    ALL_BLOCKS.fetch_add(strata::text(&b).len(), std::sync::atomic::Ordering::Relaxed);
     for (variant, r) in [("A", &ra), ("B", &rb)] {
         if let Some(w) = masks_differ(&ev, text, r) {
             return Some(format!("variant {variant}: {w}"));
@@ -109,7 +109,7 @@ fn counts_differ(stmts: &[::bitlex::syntax::Stmt], text: &str) -> Option<String>
         return None;
     }
     for (i, &d) in depth.iter().enumerate() {
-        if (c[i / 64].depth0 >> (i % 64) & 1 == 1) != (d == 0) {
+        if (strata::text(&c)[i / 64].depth0 >> (i % 64) & 1 == 1) != (d == 0) {
             return Some(format!("`depth.eq(0)` at byte {i} ({:?}): the evaluator's depth {d}", String::from_utf8_lossy(&text.as_bytes()[i.saturating_sub(10)..(i + 10).min(text.len())])));
         }
     }
@@ -146,7 +146,7 @@ fn corpus_stratum_3_is_the_evaluators_counts() {
 fn carries_differ(text: &str) -> Option<String> {
     let (buf, n) = (padded(text.as_bytes()), text.len());
     let b = strata::classes(&buf, n);
-    let nb = b.len();
+    let nb = strata::text(&b).len();
     // Stratum 1's carries, at every block.
     let mut c = strata::S1::default();
     for q in 0..nb {
@@ -165,11 +165,11 @@ fn carries_differ(text: &str) -> Option<String> {
     }
     RUN_TEXTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut acc = strata::Run::NONE;
-    for q in 0..nb {
-        acc = acc.then(runs[q][0]);
+    for (q, (run, c)) in runs.iter().zip(strata::text(&cs)).enumerate() {
+        acc = acc.then(run[0]);
         let (after, _) = acc.apply(0);
         let last = (64 * q + 63).min(n - 1);
-        let zero = cs[q].depth0 >> (last % 64) & 1 == 1;
+        let zero = c.depth0 >> (last % 64) & 1 == 1;
         if (after == 0) != zero {
             return Some(format!("the count's runs after block {q}: {after}, the serial count's zero {zero}"));
         }
@@ -183,7 +183,7 @@ fn carries_differ(text: &str) -> Option<String> {
     }
     SPLIT_TEXTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let same = |x: &[strata::R], y: &[strata::R]| x.iter().zip(y).all(|(p, q)| p.o == q.o && p.f == q.f && p.hidden == q.hidden && p.deep == q.deep);
-    if k == strata::RB::default() && !same(&whole, &r) {
+    if k == strata::RB::default() && !same(&whole, strata::text(&r)) {
         return Some("variant B in one range is not variant A".into());
     }
     for s in 1..nb {
@@ -295,7 +295,7 @@ fn records_differ(text: &str) -> Option<String> {
     let (c, over) = strata::counts(n, &b, &r);
     let f = strata::carried(n, &b, &r, &c);
     let (ts, both) = strata::tokens(n, &b, &r, &c, &f);
-    let got = strata::records(&buf, &strata::M { n, b: &b, r: &r, c: &c, f: &f, d: &[] }, &ts, over || both);
+    let got = strata::records(&buf, &strata::M::new(n, &b, &r, &c, &f, &[]), &ts, over || both);
     if got.refused != want.refused {
         return Some(format!("refused {}, the loop {}", got.refused, want.refused));
     }
