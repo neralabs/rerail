@@ -1453,12 +1453,17 @@ static STREAMS_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 pub struct CudaQueueRoot {
     device: CudaDevice,
     stream: Ptr,
-    /// HIP's copies and fills, as kernels (`Blit`); `None` on CUDA, whose driver's are fast.
+    /// Copies and fills as kernels (`Blit`): HIP's, and a pageable device's; `None` on a CUDA device of pinned buffers,
+    /// whose driver's are fast and queued.
     blit: Option<Arc<Blit>>,
 }
 
-/// Copies and fills as kernels, for HIP: its runtime's own (`hipMemcpyDtoDAsync`, `hipMemsetD8Async`) are slow on
-/// host memory, which every buffer here is. Measured on a Radeon 680M, 1 MB: a copy 0.25 ms (a kernel's 0.1), a fill
+/// Copies and fills as kernels, for HIP and for a device that reads the host's pageable memory (`CudaDevice::pageable`,
+/// a GB10). HIP's runtime's own (`hipMemcpyDtoDAsync`, `hipMemsetD8Async`) are slow on host memory, which every buffer
+/// here is. CUDA's driver runs a copy or fill of pageable memory synchronously: `cuMemcpyAsync` waited on the device
+/// with `ISSUE` held, the device's other stream held by an armed prediction (`wait_for_event`) until a host thread
+/// fired it, and that thread waited on `ISSUE` (the forest's tests on a GB10, every thread stopped). A kernel launch is
+/// queued and returns. Measured on a Radeon 680M, 1 MB: a copy 0.25 ms (a kernel's 0.1), a fill
 /// 2.7 ms; 16 MB, a fill 31 ms (0.5 in device memory). OpenCL's driver copies and fills by kernels, and the grid's
 /// sort and scan, which fill and copy between their passes, ran 4 to 15 times OpenCL's time (0440, "HIP's copies and
 /// fills"). Each kernel moves elements of its width (16, 4 or 1 bytes): the widest that divides both addresses and the
@@ -1476,15 +1481,20 @@ unsafe impl Sync for Blit {}
 const BLIT_SOURCE: &str = r#"
 typedef unsigned int u32;
 typedef unsigned long long u64;
+typedef unsigned char u8;
+#if defined(__HIP__)
 typedef u32 u32x4 __attribute__((ext_vector_type(4)));
+#else
+typedef uint4 u32x4;
+#endif
 #define BLIT(W, T) \
 extern "C" __global__ void rerail_copy##W(T* d, const T* s, u64 n) { \
     for (u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (u64)gridDim.x * blockDim.x) d[i] = s[i]; } \
 extern "C" __global__ void rerail_fill##W(T* d, u64 n) { \
-    for (u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (u64)gridDim.x * blockDim.x) d[i] = (T)0; }
+    for (u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (u64)gridDim.x * blockDim.x) d[i] = T{}; }
 BLIT(16, u32x4)
 BLIT(4, u32)
-BLIT(1, unsigned char)
+BLIT(1, u8)
 "#;
 
 /// The threads of a blit's group, and the most groups a blit launches (each thread strides past the grid).
@@ -1493,7 +1503,7 @@ const BLIT_GROUPS: u64 = 4096;
 
 impl Blit {
     fn new(device: &CudaDevice) -> Blit {
-        let library = CudaComputeFunctionLibrary::compile_from_source(device, BLIT_SOURCE, "rerail_blit.hip").unwrap_or_else(|e| panic!("HIP's copy and fill kernels: {e}"));
+        let library = CudaComputeFunctionLibrary::compile_from_source(device, BLIT_SOURCE, "rerail_blit.cu").unwrap_or_else(|e| panic!("the copy and fill kernels: {e}"));
         let f = |name: String| library.function_handle(&name).unwrap_or_else(|e| panic!("{e}"));
         let widths = [16, 4, 1];
         Blit { copy: widths.map(|w| f(format!("rerail_copy{w}"))), fill: widths.map(|w| f(format!("rerail_fill{w}"))), _library: library }
@@ -1550,7 +1560,7 @@ impl CudaQueueRoot {
         let a = device.current();
         let mut stream = std::ptr::null_mut();
         must(unsafe { (a.cu_stream_create)(&mut stream, CU_STREAM_NON_BLOCKING) }, "cuStreamCreate");
-        let blit = (device.vendor == Vendor::Hip).then(|| Arc::new(Blit::new(&device)));
+        let blit = (device.vendor == Vendor::Hip || device.pageable).then(|| Arc::new(Blit::new(&device)));
         CudaQueueRoot { device, stream, blit }
     }
 }
@@ -1679,7 +1689,7 @@ impl CudaComputeQueue {
     }
 }
 
-/// One operation onto `stream`: copies and fills by `blit`'s kernels where it is given (HIP's).
+/// One operation onto `stream`: copies and fills by `blit`'s kernels where it is given (HIP's, a pageable device's).
 fn issue(a: &Api, stream: Ptr, blit: Option<&Blit>, op: Op) -> Result<(), String> {
     match op {
         Op::Launch { func, grid, block, shared, mut params, name } => {
