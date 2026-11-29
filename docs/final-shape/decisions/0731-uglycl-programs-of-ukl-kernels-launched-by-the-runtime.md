@@ -332,3 +332,23 @@ The join program stays call-free on Metal (decision 0641).
   buffer, which nothing here changes). `rerail-gpu`'s library, 47, passes on CUDA. The transducer's
   `all_backends_execute_every_verified_instruction_and_mode` fails on CUDA (the device JIT answers
   `BackendCapacity`), with the cubin relocatable or not.
+
+**Metal's calls** (the user, 2026-11-29: "switch to calls / and as much as possible, let the Metal compiler decide
+inlining itself"). On Metal `UKL_LARGE` is a call on every GPU (`UKL_ONCE`), as it was on the G13 alone; `UKL_INLINE`
+and `UKL_SHARED` are `static`, no hint, the compiler's to inline or call (`unused`: a header's functions a kernel does
+not call are not warned of). `UKL_COLD` and `UKL_ONCE` stay calls by force (inlined, 16z's block decode once took 387 s
+in Metal's back end). The join program stays call-free (decision 0641): its text defines the four as `static inline`
+before its includes, and its code is as before.
+
+| M3 Max, cold, one at a time | Before | After |
+|---|---|---|
+| interpreter, resident interpreter | 8.9 to 9.7 s | 1.6 to 1.9 s |
+| label sweep | 11.2 s, 13.2 s | 1.9 s, 1.7 s |
+| label passes | 1.8 to 2.4 s | 2.2 to 2.4 s |
+| every fixed kernel | about 82 s | 17.8 s |
+
+- Tests on the M3: `rerail-gpu`'s 47, the join program's 16, `rerail-metal`'s 11 pass. The transducer's tests: 51 pass
+  and the same 4 fail with the change and without it (`all_backends_execute_every_verified_instruction_and_mode`,
+  `cpu_jit_and_metal_anchor_scan_match_anchored_interpreter`, `production_corpus_executes_all_files_in_one_packed_grid`,
+  `sqlite_virtual_table_drives_batched_matching_and_relational_composition`).
+- The kernels' run time with the calls is not measured.

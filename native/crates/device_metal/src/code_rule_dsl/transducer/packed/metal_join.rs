@@ -440,7 +440,12 @@ fn program_pipes(format: u32) -> Result<[Arc<rerail_accel_gpu::gpu::join::Pipe>;
 /// The program's text for views of `format`, on Metal (`metal`: call-free, decision 0641) or another device: what
 /// `program_pipes` compiles, and on the CPU what `rerail_ukl_rust::join_program` must be written from (its digest).
 fn program_source(metal: bool, format: u32) -> String {
-    let inline = if metal { "#define UKL_COLD static inline\n#define UKL_ONCE static inline\n" } else { "" };
+    // Every function inlined, by the hint the compiler took before Metal's own choice (decision 0731).
+    let inline = if metal {
+        "#define UKL_INLINE static inline\n#define UKL_SHARED static inline\n#define UKL_COLD static inline\n#define UKL_ONCE static inline\n"
+    } else {
+        ""
+    };
     format!("{inline}#define JOIN_PROGRAM 1\n{}", view_source(format))
 }
 
