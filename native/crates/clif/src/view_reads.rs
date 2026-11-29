@@ -170,8 +170,9 @@ impl B<'_, '_> {
     /// Tape position `x`'s cell where the batch's cells are based and `pos` (`TapeView::cells`, decision 0724 §9:
     /// its document's base and `x`), else `keyed`.
     fn cell_or(&mut self, x: Value, keyed: Value, pos: Value) -> Value {
-        let (_, view) = self.doc_tape.expect("a view read");
-        let cells = self.word_at(I32, view, crate::view::at::CELLS);
+        // Through the tape's read (`tape_cells`): a kernel's view read takes the view only as its tape reads' `v`, and
+        // a load of it here read the block at its offset.
+        let cells = self.call_tape("tape_cells", &[]);
         let set = self.f.ins().icmp_imm(IntCC::NotEqual, cells, 0);
         let pos = self.f.ins().icmp_imm(IntCC::NotEqual, pos, 0);
         let based = self.f.ins().band(set, pos);

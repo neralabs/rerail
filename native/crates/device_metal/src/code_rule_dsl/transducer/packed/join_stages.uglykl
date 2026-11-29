@@ -655,7 +655,9 @@ UKL_INLINE bool in_range(StageP s, RelB R, uint32_t r, UKL_PRIVATE const int64_t
     if (g == 0u) return true;
     int64_t x = rget(s, R, r, s->rng_col);
     uint32_t at = s->nkeys;
-    if ((g & 16u) != 0u) { int64_t d = kv[at & 7u]; return x >= (int64_t)((uint64_t)d << 32) && x < (int64_t)((uint64_t)(d + 1) << 32); }
+    // A document's nodes: a cell's document is read by its page (`cell_doc`, decision 0724 §9), a keyed one's is its
+    // high word.
+    if ((g & 16u) != 0u) { int64_t d = kv[at & 7u]; return d >= 0 && cell_doc(s, x) == d; }
     if ((g & 1u) != 0u) { int64_t a = kv[at & 7u]; at++; if ((g & 2u) != 0u ? x < a : x <= a) return false; }
     if ((g & 4u) != 0u) { int64_t b = kv[at & 7u]; if ((g & 8u) != 0u ? x > b : x >= b) return false; }
     return true;

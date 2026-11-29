@@ -321,7 +321,19 @@ impl Lanes<'_> {
     {
         let (s, k) = (self.st.s, k as usize);
         let v = if s.col_kind[k] == 0 { row.get(s.col_idx[k]) } else { b.slot(s.col_idx[k]) };
-        if s.col_doc[k] != 0 { v >> si(32) } else { v }
+        if s.col_doc[k] != 0 { self.docs(v) } else { v }
+    }
+
+    /// Each lane's node cell's document's key (`super::cell_doc`, decision 0724 §9: a based cell's by its page in the
+    /// stage's directory, a keyed one's its high word).
+    #[inline(always)]
+    fn docs<const N: usize>(&self, v: I<N>) -> I<N>
+    where
+        LaneCount<N>: SupportedLaneCount,
+    {
+        let d = self.st.s.v_dir;
+        // SAFETY: the stage's directory, bound for the stage's run (or none: `cell_doc` reads none of a null one).
+        Simd::from_array(v.to_array().map(|x| unsafe { super::cell_doc(d, x) }))
     }
 
     #[inline(always)]
@@ -331,7 +343,7 @@ impl Lanes<'_> {
     {
         let (s, k) = (self.st.s, k as usize);
         let v = if s.par_kind[k] == 0 { si(s.par_const[k]) } else { b.slot(s.par_slot[k]) };
-        if s.par_doc[k] != 0 { v >> si(32) } else { v }
+        if s.par_doc[k] != 0 { self.docs(v) } else { v }
     }
 
     #[inline(always)]
@@ -352,9 +364,10 @@ impl Lanes<'_> {
     {
         let s = self.st.s;
         let (x, at) = (row.get(s.rng_col), s.nkeys);
+        // A document's nodes: those whose cells' document is the lane's (`docs`).
         if s.rng & RNG_DOC != 0 {
             let d = self.key(b, at);
-            return x.simd_ge(d << si(32)) & x.simd_lt((d + si(1)) << si(32));
+            return d.simd_ge(si(0)) & self.docs(x).simd_eq(d);
         }
         let mut m = W::<N>::splat(true);
         let mut k = at;

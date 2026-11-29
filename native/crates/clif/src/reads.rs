@@ -92,6 +92,7 @@ pub const READS: &[Read] = &[
     Read { family: Family::Tape, name: "tape_line", params: &[I32], ret: I32, hot: true, body: line },
     Read { family: Family::Tape, name: "tape_line_start", params: &[I32], ret: I32, hot: true, body: line_start },
     Read { family: Family::Tape, name: "tape_has_kind", params: &[I32, I32], ret: I32, hot: true, body: has_kind },
+    Read { family: Family::Tape, name: "tape_cells", params: &[], ret: I32, hot: true, body: cells },
     Read { family: Family::Relation, name: "rows_col", params: &[I32], ret: I64, hot: true, body: crate::relation::rows_col },
     Read { family: Family::Relation, name: "col_at", params: &[I32, I32], ret: I64, hot: true, body: crate::relation::col_at },
     Read { family: Family::Relation, name: "col_get", params: &[I32, I32], ret: I64, hot: true, body: crate::relation::col_get },
@@ -1018,6 +1019,12 @@ fn f16_side_of(b: &mut B<'_, '_>, k: Value, i: Value) -> Value {
 }
 
 /// The node's subtree's size (itself and its descendants).
+/// The view's node cells' base and one where the batch's cells are based, else 0 (`TapeView::cells`, decision 0724
+/// §9): a view's read reaches the view through the tape's reads, which take it where it lies (a kernel's `v`).
+fn cells(b: &mut B<'_, '_>) -> Value {
+    b.view(at::CELLS)
+}
+
 fn size(b: &mut B<'_, '_>) -> Value {
     b.by_format(
         I32,
@@ -3036,6 +3043,7 @@ mod ukl_header {
             ("LINES", off(at::LINES)),
             ("LINE_COUNT", off(at::LINE_COUNT)),
             ("PRESENCE", off(at::PRESENCE)),
+            ("CELLS", off(at::CELLS)),
             ("NONE", super::NONE as u64),
             ("F16Z_FORMAT", F16Z_FORMAT.into()),
             ("K", F16_K.into()),

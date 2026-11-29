@@ -571,14 +571,10 @@ fn key_vals(s: &Stage) -> u32 {
 /// A range's end: its value, and whether it is in the range.
 type End = (i64, bool);
 
-/// The stage's range's ends, each a value and whether it is in, from the binding's values past its keys (`kv`): a
-/// document `d`'s nodes `[d << 32, (d + 1) << 32)`.
+/// The stage's range's ends, each a value and whether it is in, from the binding's values past its keys (`kv`). A
+/// document's nodes (`RNG_DOC`) are no range of values: `St::in_range` reads each one's document.
 fn range_ends(s: &Stage, kv: &[i64; 8]) -> (Option<End>, Option<End>) {
     let at = s.nkeys as usize & 7;
-    if s.rng & RNG_DOC != 0 {
-        let d = kv[at];
-        return (Some((((d as u64) << 32) as i64, true)), Some(((((d + 1) as u64) << 32) as i64, false)));
-    }
     let lo = (s.rng & RNG_LO != 0).then(|| (kv[at], s.rng & RNG_LO_IN != 0));
     let hi = (s.rng & RNG_HI != 0).then(|| (kv[(at + usize::from(lo.is_some())) & 7], s.rng & RNG_HI_IN != 0));
     (lo, hi)
@@ -823,6 +819,11 @@ impl St<'_> {
             return true;
         }
         let x = self.rget(r, s.rng_col);
+        // A document's nodes: those whose cell's document is `d` (`cell_doc`, decision 0724 §9).
+        if s.rng & RNG_DOC != 0 {
+            let d = kv[s.nkeys as usize & 7];
+            return d >= 0 && cell_doc(s.v_dir, x) == d;
+        }
         let (lo, hi) = range_ends(s, kv);
         lo.is_none_or(|(a, eq)| if eq { x >= a } else { x > a }) && hi.is_none_or(|(b, eq)| if eq { x <= b } else { x < b })
     }
