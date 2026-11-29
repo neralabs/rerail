@@ -883,7 +883,7 @@ impl DevRel {
     }
 
     /// Its relation's descriptor.
-    fn relation(&self) -> &rerail_blocks::relation::Relation {
+    pub(in crate::code_rule_dsl) fn relation(&self) -> &rerail_blocks::relation::Relation {
         let home = self.home.as_ref().expect("a relation, not words");
         // SAFETY: `at` is a relation's descriptor in `home`'s block, which `home` keeps.
         unsafe { &*home.block.ptr::<rerail_blocks::relation::Relation>(self.at as usize) }

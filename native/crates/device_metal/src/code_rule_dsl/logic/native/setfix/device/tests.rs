@@ -2058,6 +2058,103 @@ use rerail_blocks::vector::Vector;
         }
     }
 
+    /// The join lab's design, §4: on the CPU device a run whose stages are a built class's parts runs by the class, not
+    /// the program's stages (`Run::class_inputs`, `run_classes`): its rows and its steps' counts are the CPU's, and the
+    /// program's (the classes off). The shape is `public_candidate`'s (s-3b1dfa1126dc106e): a scan, a name's length,
+    /// two joins, an anti-join, a join by a constant, an anti-join, and a name's first character tested.
+    #[test]
+    fn a_run_by_its_shapes_class_is_the_cpus_and_the_programs() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() || !rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let mut x = 11u64;
+        let mut next = |m: u64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (x >> 33) % m
+        };
+        let names = ["_init", "get", "set", "_x", "Foo", "bar", "αβ", "__eq", "run", "é", "a_b", "Bar"];
+        db.execute_batch("CREATE TEMP TABLE h (c0, c1, c2); CREATE TEMP TABLE d (c0, c1, c2, c3, c4); CREATE TEMP TABLE k (c0, c1); CREATE TEMP TABLE p (c0); CREATE TEMP TABLE e (c0);").unwrap();
+        let name = |i: u64| -> String { if i % 17 == 0 { format!("{}{}", names[(i % 12) as usize], names[((i / 12) % 12) as usize]) } else { names[(i % 12) as usize].to_owned() } };
+        for k in 0..600u64 {
+            db.execute("INSERT INTO h VALUES (?1, ?2, ?3)", rusqlite::params![k as i64, next(40) as i64, name(next(200))]).unwrap();
+        }
+        for k in 0..400u64 {
+            let kind = if next(3) == 0 { "field" } else { "method" };
+            db.execute("INSERT INTO d VALUES (?1, ?2, ?3, ?4, ?5)", rusqlite::params![(k % 120) as i64, next(13) as i64, name(next(200)), kind, next(4) as i64]).unwrap();
+        }
+        for k in 0..300u64 {
+            db.execute("INSERT INTO k VALUES (?1, ?2)", rusqlite::params![next(120) as i64, name(k)]).unwrap();
+        }
+        for k in 0..20i64 {
+            db.execute("INSERT INTO p VALUES (?1)", rusqlite::params![k * 5]).unwrap();
+        }
+        for n in ["run", "Foo"] {
+            db.execute("INSERT INTO e VALUES (?1)", rusqlite::params![n]).unwrap();
+        }
+        let h = format!("t:x:{}:{}:iis", hex("temp.h"), hex("c0, c1, c2"));
+        let d = format!("t:x:{}:{}:iissi", hex("temp.d"), hex("c0, c1, c2, c3, c4"));
+        let k = format!("t:x:{}:{}:is", hex("temp.k"), hex("c0, c1"));
+        let p = format!("t:x:{}:{}:i", hex("temp.p"), hex("c0"));
+        let e = format!("t:x:{}:{}:s", hex("temp.e"), hex("c0"));
+        let sym = |t: &str| format!("x:{}", hex(t));
+        let rule = format!(
+            "pos {h} v0 v1 v2\nfunc rr_strlen v3 v2\npos {d} v1 _ v4 _ v5\npos {k} v6 v4\nneg {p} v6\npos {d} v6 _ v7 {} v5\nneg {e} v7\nfunc rr_substr v8 v7 i:0 i:1\nne v8 {}\nhead v0 v7 v6 v3",
+            sym("method"),
+            sym("_")
+        );
+        let mut got = Vec::new();
+        for (device, classes) in [(false, None), (true, Some(true)), (true, Some(false))] {
+            // The classes off in this test's runs alone (its context's switch, `RERAIL_JOIN_CLASSES`).
+            let _off = (classes == Some(false)).then(|| {
+                use crate::code_rule_dsl::logic::profile;
+                let mut now = (*profile::bound::<profile::Switches>().0).clone();
+                now.push(("RERAIL_JOIN_CLASSES".to_owned(), "off".to_owned()));
+                profile::bind(profile::Switches(std::sync::Arc::new(now)))
+            });
+            db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1, c2, c3);").unwrap();
+            let mut spec = vec!["name dev_class".to_owned()];
+            if device {
+                spec.push("device".into());
+            }
+            spec.push("rel h0 isii empty".into());
+            spec.push(format!("seed 0 {}", hex(&rule)));
+            super::super::open(&db, &spec.join("\n")).unwrap();
+            super::super::run(&db, "dev_class", 0).unwrap();
+            let report = super::take_report();
+            if device {
+                let r = report.as_ref().expect("a device report");
+                assert!(r.refused.is_none(), "classes {classes:?}: {r:?}");
+                assert_eq!(r.classed > 0, classes == Some(true), "classes {classes:?}: the run by its class: {r:?}");
+            }
+            let counts = super::super::step_counts(&db, "dev_class").unwrap();
+            let ranged = super::super::step_ranged(&db, "dev_class").unwrap();
+            super::super::close(&db, "dev_class").unwrap();
+            let mut rows: Vec<(i64, String, i64, i64)> = db
+                .prepare("SELECT c0, sym_text(c1), c2, c3 FROM temp.h0")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            rows.sort_unstable();
+            got.push((rows, counts, ranged));
+        }
+        assert!(got[0].0.len() > 100, "{} rows", got[0].0.len());
+        assert!(got[0].0.iter().all(|r| !r.1.starts_with('_')), "a name's first character tested");
+        assert_eq!(got[1].0, got[0].0, "the class's rows are the CPU's");
+        assert_eq!(got[2].0, got[0].0, "the program's rows are the CPU's");
+        for (who, g) in [("the class's", &got[1]), ("the program's", &got[2])] {
+            if let Err(e) = counts_agree(&g.1, &got[0].1, &g.2) {
+                panic!("{who} counts per step are the CPU's: {e}");
+            }
+        }
+    }
+
     /// Decision 0325 step 3: a whole view of a source whose rows are in a block (the vtab's `Relation`) is bound
     /// where they lie, nothing uploaded, every source column at its own place; the device's reads of it (its column
     /// statistics, through the generated `clif_rel_get`) are the host's values.

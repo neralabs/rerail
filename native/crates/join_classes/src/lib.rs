@@ -10,9 +10,10 @@
 //! is set up with (its columns, slots, constants) is its `Setup`, made once a run.
 
 pub mod chunk;
+pub mod class;
 pub mod parts;
 pub mod text;
 
 pub use chunk::{CHUNK, Chunk};
-pub use parts::{Anti, Cmp, Emit, Join, Op, Probe, ProbeSetup, Scan, Source, Step, TextLen, Val};
+pub use parts::{Anti, Cmp, Emit, Join, Op, Probe, ProbeSetup, STEPS_MOST, Scan, Source, Step, TextLen, Val};
 pub use text::{SubText, TextIs};

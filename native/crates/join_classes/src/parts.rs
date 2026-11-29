@@ -354,27 +354,49 @@ macro_rules! join {
                 $src: Source<S>,
                 $($step: Step<S>,)*
             {
+                let counts: [core::cell::Cell<u64>; STEPS_MOST] = Default::default();
+                Self::run_counted::<S>(&counts, $src, $($step),*)
+            }
+
+            /// `run`, the live rows each step takes added to `counts` (its first step's at 0): the rows out of the part
+            /// before it, as the program's stage counts them.
+            pub fn run_counted<const S: usize>(counts: &[core::cell::Cell<u64>; STEPS_MOST], $src: &<$src as Source<S>>::Setup<'_>, $($step: &<$step as Step<S>>::Setup<'_>),*)
+            where
+                $src: Source<S>,
+                $($step: Step<S>,)*
+            {
                 let mut c = Chunk::<S>::boxed();
-                join!(@chain $src, c; $($step),*);
-                join!(@ends; $($step),*);
+                let counts = &counts[..];
+                join!(@chain $src, c, counts; $($step),*);
+                join!(@ends counts; $($step),*);
             }
         }
     };
-    (@chain $src:ident, $c:ident; $($step:ident),*) => {
-        <$src as Source<S>>::each($src, &mut $c, &mut |c: &mut Chunk<S>| join!(@steps c; $($step),*));
+    (@chain $src:ident, $c:ident, $n:ident; $($step:ident),*) => {
+        <$src as Source<S>>::each($src, &mut $c, &mut |c: &mut Chunk<S>| join!(@steps c, $n; $($step),*));
     };
-    (@ends; ) => {};
-    (@ends; $first:ident $(, $rest:ident)*) => {
-        <$first as Step<S>>::end($first, &mut |c: &mut Chunk<S>| { join!(@steps c; $($rest),*); });
-        join!(@ends; $($rest),*);
+    (@ends $n:ident; ) => {};
+    (@ends $n:ident; $first:ident $(, $rest:ident)*) => {
+        {
+            let next = &$n[1..];
+            <$first as Step<S>>::end($first, &mut |c: &mut Chunk<S>| { join!(@steps c, next; $($rest),*); });
+            join!(@ends next; $($rest),*);
+        }
     };
-    (@steps $c:ident; ) => {
-        let _ = $c;
+    (@steps $c:ident, $n:ident; ) => {
+        let _ = ($c, $n);
     };
-    (@steps $c:ident; $first:ident $(, $rest:ident)*) => {
-        <$first as Step<S>>::run($first, $c, &mut |c: &mut Chunk<S>| { join!(@steps c; $($rest),*); })
+    (@steps $c:ident, $n:ident; $first:ident $(, $rest:ident)*) => {
+        {
+            $n[0].set($n[0].get() + $c.live_count() as u64);
+            let next = &$n[1..];
+            <$first as Step<S>>::run($first, $c, &mut |c: &mut Chunk<S>| { join!(@steps c, next; $($rest),*); })
+        }
     };
 }
+
+/// The most steps a class has (`Join::run_counted`'s counts).
+pub const STEPS_MOST: usize = 16;
 
 join!(A, B);
 join!(A, B, C);
@@ -383,6 +405,10 @@ join!(A, B, C, D, E);
 join!(A, B, C, D, E, F);
 join!(A, B, C, D, E, F, G);
 join!(A, B, C, D, E, F, G, H);
+join!(A, B, C, D, E, F, G, H, I);
+join!(A, B, C, D, E, F, G, H, I, J);
+join!(A, B, C, D, E, F, G, H, I, J, K);
+join!(A, B, C, D, E, F, G, H, I, J, K, L);
 
 #[cfg(test)]
 mod tests {

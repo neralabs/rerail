@@ -3421,6 +3421,8 @@ pub struct Report {
     pub maps_grown: u32,
     /// Its programs: one a stratum (a wave's first stratum's report, its wave's).
     pub programs: u32,
+    /// Its runs by their shapes' classes (the join lab's design, §4), not the program's stages (`setfix::device`).
+    pub classed: u32,
     /// Runs again from an overflowing stage.
     pub reruns: u32,
     pub gpu_seconds: f64,

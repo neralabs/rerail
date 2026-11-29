@@ -217,7 +217,8 @@ fn main() {
                         println!("{} chain {i}: {} records, fewer than {upto}", w.name(), c.records.len());
                         continue;
                     }
-                    let slots = c.bound(upto);
+                    // Its bound slots, less a made text's (a class's is a range of its atom, which only its test reads).
+                    let slots: Vec<usize> = c.bound(upto).into_iter().filter(|&k| !(0..upto).any(|j| c.stage(j).mode == 10 && c.stage(j).bind_slot[0] as usize == k)).collect();
                     let (width, rows) = c.rows_of(upto - 1);
                     let want: Vec<i64> = rows.chunks(width.max(1)).flat_map(|r| slots.iter().map(move |&k| r[k])).collect();
                     let mut best = f64::INFINITY;
@@ -258,14 +259,13 @@ fn main() {
                         Err(e) => println!("{} chain {i}: {e}", w.name()),
                         Ok(m) => {
                             let n = slots.len();
-                            let m = (m.rows(), m.unheld);
-                            let m = rerail_join_lab::class::Rows { rows: m.0, unheld: m.1 };
-                            let first = m.rows.chunks(n).zip(want.chunks(n)).position(|(a, b)| a != b);
+                            let (rows, unheld) = (m.rows(), m.unheld);
+                            let first = rows.chunks(n).zip(want.chunks(n)).position(|(a, b)| a != b);
                             println!(
                                 "{} chain {i}: {:?} slots {slots:?}: class {} rows, program {} rows{}; unheld {}; class {:.3} ms CPU, the program's first {lo} of {} dispatches {:.3} ms CPU",
-                                w.name(), rerail_join_lab::class::parts(c, upto), m.rows.len() / n, want.len() / n,
-                                if m.rows == want { ", the same".to_owned() } else { format!(", DIFFERENT from row {first:?}: class {:?} program {:?}", first.map(|f| &m.rows[f * n..(f + 1) * n]), first.map(|f| &want[f * n..(f + 1) * n])) },
-                                m.unheld, best * 1e3, w.offsets.len(), program * 1e3
+                                w.name(), rerail_join_lab::class::parts(c, upto, &slots).unwrap_or_default(), rows.len() / n, want.len() / n,
+                                if rows == want { ", the same".to_owned() } else { format!(", DIFFERENT from row {first:?}: class {:?} program {:?}", first.map(|f| &rows[f * n..(f + 1) * n]), first.map(|f| &want[f * n..(f + 1) * n])) },
+                                unheld, best * 1e3, w.offsets.len(), program * 1e3
                             );
                         }
                     }
