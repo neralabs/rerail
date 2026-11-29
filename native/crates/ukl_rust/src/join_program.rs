@@ -1,5 +1,5 @@
 //! The join program (`join_stages.uglykl` with `JOIN_PROGRAM`, decisions 0603, 0648: its kernels `join_grid`,
-//! `join_phase` and `join_chain`), written by hand in Rust: the oracle the Rust that rerail-ukl-vec writes from the
+//! `join_phase`, which runs a chain of phases too), written by hand in Rust: the oracle the Rust that rerail-ukl-vec writes from the
 //! same source is held to (decision 0567), in results and in the shape of its code.
 //!
 //! Its shape is the source's, read as a CPU runs it. A group is `JOIN_TG` (256) threads, and an item's work is a
@@ -31,6 +31,8 @@ const PHASE_GROUPS: u32 = 1 << 12;
 const SEG_EMPTY: u32 = 1 << 31;
 /// A phase's groups at most that a chain runs (`CHAIN_GROUPS`, decision 0647).
 const CHAIN_GROUPS: u32 = 4;
+/// `PhaseP::list` asking `join_phase` for a chain of phases (decision 0647), not a phase's dispatch (0) or a list's (1).
+const PHASE_CHAIN: u32 = 2;
 /// The program's flags that stop it (a gate, past its rounds, handed back, no new rows, parked), and with them those
 /// that park it (a text arena full, a gate's room).
 const STOPS: u32 = 2 | 4 | 8 | 16 | 32;
@@ -4227,7 +4229,7 @@ unsafe fn buf(argv: *const *const u8, i: usize) -> *mut u8 {
     (*argv.add(i) as *const *mut u8).read_unaligned()
 }
 
-/// `join_phase`'s and `join_chain`'s buffers, as their arguments list them, and their `PhaseP` (argument 11).
+/// `join_phase`'s buffers, as its arguments list them, and their `PhaseP` (argument 11).
 unsafe fn prog(argv: *const *const u8, l: &Launch, name: &str) -> (Prog, *const u32, PhaseP) {
     let threads = l.block[0] * l.block[1] * l.block[2];
     assert!(threads == TG, "{name}: a group of {TG} threads, not {threads}");
@@ -4261,7 +4263,7 @@ pub unsafe fn join_grid(argv: *const *const u8, l: &Launch) {
     let a = (*argv.add(4) as *const PhaseP).read_unaligned();
     let p = Prog { jobs: core::ptr::null_mut(), items: core::ptr::null(), phases, segs, scans: core::ptr::null_mut(), sorts: core::ptr::null(), script: core::ptr::null(), ctl, slots: core::ptr::null_mut(), counts: core::ptr::null_mut() };
     let n = if a.q < ctl_at(ctl, 13).load(SeqCst) {
-        // Run by its chain (`join_chain`): nothing left.
+        // Run by its chain (`join_phase`'s, `PHASE_CHAIN`): nothing left.
         0
     } else {
         if begin(ctl, a.q, ctl_at(ctl, 6).load(SeqCst)) { p.phase_groups(a.q) } else { 0 }
@@ -4279,6 +4281,9 @@ pub unsafe fn join_grid(argv: *const *const u8, l: &Launch) {
 /// them.
 pub unsafe fn join_phase(argv: *const *const u8, l: &Launch) {
     let (p, grids, a) = prog(argv, l, "join_phase");
+    if a.list == PHASE_CHAIN {
+        return chain(&p, a);
+    }
     let gid = l.group[0];
     if a.list == 0 && a.slot == NONE {
         if a.q < ctl_at(p.ctl, 13).load(SeqCst) || !phase_begins(p.ctl, a.q, a.at) {
@@ -4315,14 +4320,10 @@ unsafe fn phase_begins(ctl: *mut u32, q: u32, seq: u32) -> bool {
     flags & (STOPS | PARKS) == 0
 }
 
-/// A run of a round's phases in one group (`join_chain`, decision 0647): from phase `q`, its next `at`, each while
-/// its groups are `CHAIN_GROUPS` at most, one after another; the first it does not run in `ctl[13]`.
-///
-/// # Safety
-///
-/// As `join_phase`'s.
-pub unsafe fn join_chain(argv: *const *const u8, l: &Launch) {
-    let (p, _, a) = prog(argv, l, "join_chain");
+/// A run of a round's phases in one group (`join_phase` with `list` `PHASE_CHAIN`, decision 0647): from phase `q`, its
+/// next `at`, each while its groups are `CHAIN_GROUPS` at most, one after another; the first it does not run in
+/// `ctl[13]`.
+unsafe fn chain(p: &Prog, a: PhaseP) {
     let (mut q, end) = (a.q, a.q + a.at);
     while q < end {
         if ctl_at(p.ctl, 6).load(SeqCst) & (STOPS | PARKS) != 0 {

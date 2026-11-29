@@ -301,3 +301,34 @@ scratch
 - Tests: `rerail-uglycl` 26; `rerail-gpu`'s `uglycl_tests` 9 (a phase that comes up short and runs again from its
   defaults: a buffer from 7 bumped once, a word from 9 counted down once) on CUDA, Metal and the CPU device; the
   forest's 27 on CUDA.
+
+**The compile bound, again** (item 6). Measured on a GB10 (CUDA 13.0) and an M3 Max, each kernel's compile cold and alone.
+On CUDA the join program's unit was 21.6 s. Its two kernels (`join_phase`, `join_chain`) each took 11 s alone; with
+one item kind's body kept, each kind cost 0.25 to 2.5 s, adding up to the whole: no one kind, but every kind's body
+compiled twice. ptxas compiles a kernel with every function it calls, again for each kernel (the cubin holds
+`$join_phase$`, `$join_chain$`, `$axis_count$` copies of the same reads), and analyses them together.
+
+- `join_chain` is `join_phase` (`PhaseP::list` `PHASE_CHAIN`): one kernel, `prog_item` called at one site; the
+  CPU device's Rust (`rerail_ukl_rust::join_program`) and its digests likewise.
+- The item kinds' bodies are `UKL_LARGE` (calls on CUDA and OpenCL; inlined on Metal and the CPU, as before).
+- A cubin is relocatable (`-rdc=true`), its functions compiled once each and in parallel (ptxas's
+  `--split-compile=0`, dropped where a toolkit refuses it), linked by the driver as it loads (`cuLink*`, a shipped
+  cubin too). PTX stays whole.
+
+| CUDA | Before | After |
+|---|---|---|
+| `join join_phase` | 21.6 s | 2.9 s (9.7 s folded and called, 3.8 s relocatable, 2.9 s in parallel) |
+| `label sweep` | 2.8 s | 1.1 s |
+| every fixed kernel, one at a time | 40.6 s | 15.5 s (slowest unit 2.9 s) |
+
+On Metal the fold alone took `join join_phase` from 14.7 s to 7.8 s. `MTLCompileOptions.optimizationLevel = .size`
+did not help (8.7 s). The Metal units past that are the interpreter's and the sweep's (9 to 13 s), whose `UKL_LARGE`
+bodies Metal inlines (§22 of decision 0576, for run time). Compiled as the G13 compiles them (calls, decision 0672),
+on the M3 they take 2.1 to 2.4 s. That form on every Metal GPU is not built: it trades the run time 0576 §22 chose.
+The join program stays call-free on Metal (decision 0641).
+
+- Tests: the join program's 16 (`metal_join::tests`) pass on CUDA and Metal, and 15 on the CPU device. The 16th,
+  `the_devices_index_of_a_relation_is_the_hosts`, fails its case's own setup (an index's place against its relation's
+  buffer, which nothing here changes). `rerail-gpu`'s library, 47, passes on CUDA. The transducer's
+  `all_backends_execute_every_verified_instruction_and_mode` fails on CUDA (the device JIT answers
+  `BackendCapacity`), with the cubin relocatable or not.

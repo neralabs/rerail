@@ -428,13 +428,13 @@ pub(in crate::code_rule_dsl) fn run_view_format() -> u32 {
 /// On Metal both are call-free: their rare and once-only bodies (`UKL_COLD`, `UKL_ONCE`) inlined, not called. On the
 /// M3, an indirect dispatch of a pipeline that makes calls (a call stack) hung the GPU at its second group, even when
 /// every thread returned first (decision 0641). Inlined, the phase runs indirectly, as on every backend.
-fn program_pipes(format: u32) -> Result<[Arc<rerail_accel_gpu::gpu::join::Pipe>; 3], String> {
+fn program_pipes(format: u32) -> Result<[Arc<rerail_accel_gpu::gpu::join::Pipe>; 2], String> {
     // Metal's text where its kernels are made for Metal: on the host (`on_host`, the CPU device's on a Mac), the one
     // `join_program` was written from, as `pipeline` makes the host's kernels apart (its key's "host").
     let metal = rerail_device::device::is_metal() && !rerail_accel::gpu::shared::is_on_host();
     let source = || program_source(metal, format);
     let name = format!("joinprog{format}");
-    Ok([pipeline(&name, "join_grid", source)?, pipeline(&name, "join_phase", source)?, pipeline(&name, "join_chain", source)?])
+    Ok([pipeline(&name, "join_grid", source)?, pipeline(&name, "join_phase", source)?])
 }
 
 /// The program's text for views of `format`, on Metal (`metal`: call-free, decision 0641) or another device: what
@@ -4039,7 +4039,7 @@ impl Batch {
                 }
             }
         }
-        let [grid, phase, chain] = program_pipes(kit.format)?;
+        let [grid, phase] = program_pipes(kit.format)?;
         if let Some(t) = &kit.top {
             let room = kit.reserved.as_ref().map_or(kit.counts.buffer.length() as usize, |a| a.mapped());
             t.set(1, u32::try_from(room / 16).map_err(|_| Error::BackendCapacity)?);
@@ -4099,14 +4099,15 @@ impl Batch {
             if n == most {
                 break;
             }
-            // A run of its phases in one group first (`join_chain`, decision 0647): up to `chained` along the walk,
+            // A run of its phases in one group first (`join_phase` as a chain, `PHASE_CHAIN`, decision 0647): up to
+            // `chained` along the walk,
             // to a round's end at most; its phases' own dispatches after it pass over what it ran.
             if left == 0 && chained > 0 {
                 let mut len = 1u32;
                 while len < chained && n + (len as usize) < most && !kit.jumps.iter().any(|j| j.0 == q + len - 1) && walk_next(&kit.jumps, kit.last, nphases, q + len - 1) == Some(q + len) {
                     len += 1;
                 }
-                pass.run_bytes_at(&chain, &bufs, &args(q, 0, len, NONE), 1);
+                pass.run_bytes_at(&phase, &bufs, &args(q, PHASE_CHAIN, len, NONE), 1);
                 left = len;
             }
             left = left.saturating_sub(1);
@@ -5534,7 +5535,10 @@ struct Ran {
 /// A stack's phases at most (decision 0648): its grids' room.
 const STACK_PHASES: usize = 1024;
 
-/// A chain's phases at most (`join_chain`, decision 0647); `RERAIL_CHAIN_PHASES` sets it for a measure, 0 none.
+/// `PhaseP::list` asking `join_phase` for a chain of phases (decision 0647, `join_stages.uglykl`'s `PHASE_CHAIN`).
+const PHASE_CHAIN: u32 = 2;
+
+/// A chain's phases at most (`join_phase` as a chain, decision 0647); `RERAIL_CHAIN_PHASES` sets it for a measure, 0 none.
 fn chain_phases() -> u32 {
     std::env::var("RERAIL_CHAIN_PHASES").ok().and_then(|v| v.parse().ok()).unwrap_or(16)
 }

@@ -18,11 +18,11 @@ mod sort_merge_spike;
 pub use sources::*;
 
 /// The digests of `join_stages.uglykl` as the join program (`JOIN_PROGRAM`, decisions 0603, 0648) for views of format
-/// 0 (several), 16 and 16z, on a device other than Metal (`metal_join::program_pipes`): `join_grid`, `join_phase` and
-/// `join_chain`, written by hand (`join_program`), which read the views' format as the compiled reads do, so one Rust
+/// 0 (several), 16 and 16z, on a device other than Metal (`metal_join::program_pipes`): `join_grid` and `join_phase`
+/// (which runs a chain of phases too), written by hand (`join_program`), which read the views' format as the compiled reads do, so one Rust
 /// for each. Not `sources.rs`, which rerail-ukl-vec's tests write: device-metal's test (`join_rust`) holds these to
 /// the source.
-pub const JOIN_PROGRAM: [u64; 3] = [0x709b97187abe2d51, 0xff8e370397a7a897, 0x14cc497c75c2feae];
+pub const JOIN_PROGRAM: [u64; 3] = [0x19fe220e34f609ac, 0xa32fae6d5b704826, 0x2ea0f51d8b20a655];
 
 /// A group's launch, as a kernel's Rust reads it: its group's position, its threads' (each dimension's), and the
 /// groups'.
@@ -68,7 +68,7 @@ pub fn digest(text: &str, defines: &[(&str, &str)]) -> u64 {
 
 /// The join program's kernels (decision 0648): on the CPU they run only as their SIMD Rust (`join_program`), never their
 /// UKL's build, until the user says otherwise. Every other kernel runs its Rust where it has it, else its UKL.
-pub const JOIN_KERNELS: [&str; 3] = ["join_grid", "join_phase", "join_chain"];
+pub const JOIN_KERNELS: [&str; 2] = ["join_grid", "join_phase"];
 
 /// Whether `text`, specialized by `defines`, is the join program (`JOIN_PROGRAM` defined, its kernels compiled).
 pub fn is_join_program(text: &str, defines: &[(&str, &str)]) -> bool {
@@ -88,7 +88,7 @@ pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str
         out.push(("label_parents", label_parents_w8::label_parents_w8));
     }
     if JOIN_PROGRAM.contains(&d) {
-        out.extend([("join_grid", join_program::join_grid as Kernel), ("join_phase", join_program::join_phase), ("join_chain", join_program::join_chain)]);
+        out.extend([("join_grid", join_program::join_grid as Kernel), ("join_phase", join_program::join_phase)]);
     } else if is_join_program(text, defines) {
         return Err(format!(
             "the join program's Rust (rerail_ukl_rust::join_program) was not written from this source (digest {d:#018x}): \

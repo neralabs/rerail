@@ -66,6 +66,21 @@ fn main() {
         let mut n = 0;
         cubin_size(prog, &mut n);
         println!("nvc {label}: {r} in {s:.2} s, cubin {n} bytes");
+        // `NVC_CUBIN=<file>`: the cubin written there (its functions' sizes in its symbols); `NVC_LOG=1`: the whole log
+        // (`--ptxas-options=-v`'s registers and stack of each function).
+        if let Some(out) = std::env::var_os("NVC_CUBIN").filter(|_| r == 0) {
+            let get: unsafe extern "C" fn(Ptr, *mut c_char) -> i32 = std::mem::transmute(sym("nvrtcGetCUBIN"));
+            let mut v = vec![0u8; n];
+            get(prog, v.as_mut_ptr().cast());
+            std::fs::write(out, v).unwrap();
+        }
+        if std::env::var_os("NVC_LOG").is_some() {
+            let mut n = 0;
+            log_size(prog, &mut n);
+            let mut v = vec![0u8; n.max(1)];
+            log(prog, v.as_mut_ptr().cast());
+            print!("{}", String::from_utf8_lossy(&v));
+        }
         if r != 0 {
             let mut n = 0;
             log_size(prog, &mut n);
