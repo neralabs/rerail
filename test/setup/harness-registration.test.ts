@@ -709,6 +709,10 @@ describe("Claude Code settings.json", () => {
     vi.stubEnv("PATH", dirname(process.execPath));
     const settings = await readJson(join(home, ".claude", "settings.json"));
     const [{ hooks: [entry] }] = (settings.hooks as { SessionStart: [{ hooks: [{ command: string; args: string[] }] }] }).SessionStart;
+    // Every install these cases start is set up here, so each one checks that set-up wrote the cmd.exe entry whatever
+    // the install holds: a `node` entry gives the same results in several of them.
+    expect(entry.command).toMatch(/cmd\.exe$/iu);
+    expect(entry.args).toEqual(cmdEntry(launcherPath, nodePath, hookPath).args);
     const start = () => spawnSync(entry.command, entry.args, { cwd: repository, input: "{}", encoding: "utf8", windowsHide: true });
     return { entry, nodePath, start };
   }
@@ -752,8 +756,7 @@ describe("Claude Code settings.json", () => {
   it.runIf(process.platform === "win32")("fails a Windows hook open where the recorded node cannot start or ends in a native crash, and shows a missing node.exe or launcher", async () => {
     // A hook that ends in a native crash once it has read the event, as an out-of-memory abort does.
     const crash = 'import { readFileSync } from "node:fs";\nreadFileSync(0);\nprocess.abort();\n';
-    const { entry, start } = await windowsHookEntry(crash);
-    expect(entry.command).toMatch(/cmd\.exe$/iu);
+    const { start } = await windowsHookEntry(crash);
     // A `node` entry's launcher, on another node, starts the recorded node as a child and answers each failure below
     // with exit 0: no hook error under every tool call. Claude Code goes on after an empty answer as after `{}`.
     const failedOpen = (run: ReturnType<typeof start>) => expect({ status: run.status, stdout: run.stdout }, run.stderr).toEqual({ status: 0, stdout: "" });
