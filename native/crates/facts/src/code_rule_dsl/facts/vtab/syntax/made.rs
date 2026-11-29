@@ -1650,6 +1650,10 @@ impl Batch {
             by_file.entry(self.docs.file(i)).or_default().push(i);
         }
         self.rows.by_file.store(true, std::sync::atomic::Ordering::Relaxed);
+        // The matcher wave once over every file; each file's group makes its rows from its own roots.
+        if let Err(why) = self.wave_ahead() {
+            self.docs.fail(why.to_string());
+        }
         for docs in by_file.into_values() {
             self.ensure_group(&docs, false);
         }

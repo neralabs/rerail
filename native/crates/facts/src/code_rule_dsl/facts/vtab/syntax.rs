@@ -2823,6 +2823,9 @@ pub struct Batch {
     metal: bool,
     atoms: Arc<dyn crate::content_store::AtomTable>,
     wave: Option<(Matchers, crate::code_rule_dsl::facts::nearest::Binding)>,
+    /// Its matcher wave's roots over every file, run once ahead (`make_every_by_file`), by document: each group's
+    /// rows are made from its documents' roots.
+    roots_ahead: parking_lot::Mutex<Option<(HashMap<usize, usize>, WaveRoots)>>,
     /// The rows made, by group (decision 0494).
     rows: made::Rows,
     /// Each registered family's relation's rows as its kept statistics count them (`give_totals`, decision 0494), in
@@ -4621,6 +4624,7 @@ impl Batch {
             metal,
             atoms: store.atoms_handle(),
             wave,
+            roots_ahead: Default::default(),
             rows: made::Rows::new(n, Vec::new(), Vec::new(), Vec::new(), None, &HashMap::new()),
             given_rows: OnceLock::new(),
             given_passed: Default::default(),
@@ -5085,9 +5089,18 @@ impl Batch {
                 let tapes: Vec<(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)> =
                     held.iter().map(|&i| self.docs.input(i)).filter_map(|d| Some((Arc::clone(&d.facts), in_batch(&d.tape.as_ref()?.0, self.docs.cache()), d.path.clone()))).collect();
                 let at: Vec<Option<&Projected>> = held.iter().map(|&i| Some(&self.docs[i])).collect();
-                match &matchers.0 {
-                    Some(wave) => wave.matched(&tapes, &at, *binding, &*self.atoms)?,
-                    None => Vec::new(),
+                // Its documents' roots, where the wave ran over the chunk's every file ahead (`wave_ahead`).
+                let ahead = {
+                    let mut r = self.roots_ahead.lock();
+                    r.as_mut().and_then(|(by, roots)| {
+                        let of: Option<Vec<usize>> = held.iter().map(|i| by.get(i).copied()).collect();
+                        of.filter(|_| tapes.len() == held.len()).map(|of| roots.take(&of))
+                    })
+                };
+                match (&matchers.0, ahead) {
+                    (Some(wave), Some(roots)) => wave.matched_from(&tapes, &at, *binding, &*self.atoms, roots)?,
+                    (Some(wave), None) => wave.matched(&tapes, &at, *binding, &*self.atoms)?,
+                    (None, _) => Vec::new(),
                 }
             }
             _ => Vec::new(),
@@ -7387,10 +7400,72 @@ pub trait AstWave: Send + Sync {
         binding: crate::code_rule_dsl::facts::nearest::Binding,
         atoms: &dyn crate::content_store::AtomTable,
     ) -> StoreResult<Vec<(String, Relation)>>;
+    /// The wave's roots over `tapes` (every one's projection in `at`), its launch alone: a chunk made a file at a time
+    /// (`Batch::make_every_by_file`) runs it once over all its files, and each file's group's rows are made from its
+    /// tapes' roots (`matched_from`), not a wave of their own. `None` where the wave has no such split.
+    fn roots(
+        &self,
+        _tapes: &[(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)],
+        _at: &[Option<&Projected>],
+        _binding: crate::code_rule_dsl::facts::nearest::Binding,
+    ) -> StoreResult<Option<WaveRoots>> {
+        Ok(None)
+    }
+    /// `matched`, its roots `roots` (`roots`' of these tapes, in their order), no wave run.
+    fn matched_from(
+        &self,
+        tapes: &[(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)],
+        at: &[Option<&Projected>],
+        binding: crate::code_rule_dsl::facts::nearest::Binding,
+        atoms: &dyn crate::content_store::AtomTable,
+        roots: WaveRoots,
+    ) -> StoreResult<Vec<(String, Relation)>> {
+        let _ = roots;
+        self.matched(tapes, at, binding, atoms)
+    }
     /// Each matcher's relation and its columns past `n` that hold a node of the row's own document (its node
     /// captures, not a `transform`'s text): a probe of one makes the documents its values name (decision 0494).
     fn node_columns(&self) -> Vec<(String, Vec<usize>)> {
         Vec::new()
+    }
+}
+
+/// A matcher wave's roots (`AstWave::roots`): per matcher, each tape's matched nodes (tape preorder), and the
+/// (matcher, tape) pairs whose program outran the work limit, which W confirms at every candidate root.
+#[derive(Default)]
+pub struct WaveRoots {
+    pub found: Vec<Vec<std::collections::BTreeSet<u32>>>,
+    pub limited: Vec<(usize, usize)>,
+}
+
+impl WaveRoots {
+    /// The roots of tapes `of` (their places among these roots' tapes), in that order, taken out: each group of a
+    /// chunk's files takes its own once.
+    pub fn take(&mut self, of: &[usize]) -> WaveRoots {
+        let found = self.found.iter_mut().map(|per| of.iter().map(|&t| std::mem::take(&mut per[t])).collect()).collect();
+        let limited = self.limited.iter().filter_map(|&(m, t)| of.iter().position(|&x| x == t).map(|k| (m, k))).collect();
+        WaveRoots { found, limited }
+    }
+}
+
+impl Batch {
+    /// Its matcher wave run once over every file with a tape (`AstWave::roots`), its roots kept by document for the
+    /// groups made after (`make_every_by_file`): a wave a file was a launch a file (6,084 on all, 6.7 s against 2.8 s).
+    pub(super) fn wave_ahead(&self) -> StoreResult<()> {
+        let Some((matchers, binding)) = &self.wave else { return Ok(()) };
+        let Some(wave) = matchers.0.as_ref().filter(|_| !matchers.is_empty()) else { return Ok(()) };
+        let held: Vec<usize> = (0..self.docs.len()).filter(|&i| self.docs.input(i).guest.is_none() && self.docs.input(i).tape.is_some()).collect();
+        let tapes: Vec<(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)> =
+            held.iter().map(|&i| self.docs.input(i)).filter_map(|d| Some((Arc::clone(&d.facts), in_batch(&d.tape.as_ref()?.0, self.docs.cache()), d.path.clone()))).collect();
+        if tapes.len() != held.len() {
+            return Ok(());
+        }
+        let at: Vec<Option<&Projected>> = held.iter().map(|&i| Some(&self.docs[i])).collect();
+        if let Some(roots) = wave.roots(&tapes, &at, *binding)? {
+            let by: HashMap<usize, usize> = held.iter().enumerate().map(|(t, &i)| (i, t)).collect();
+            *self.roots_ahead.lock() = Some((by, roots));
+        }
+        Ok(())
     }
 }
 
