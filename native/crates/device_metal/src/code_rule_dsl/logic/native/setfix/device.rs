@@ -3083,10 +3083,12 @@ fn encode_runs(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batch, rep: 
 fn encode_runs_bounded(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batch, rep: &mut Report, names: &Interner, store: &Store) -> Result<Vec<Run<'static>>, String> {
     let _h = crate::code_rule_dsl::logic::lanes::prof::host("device join (decision 0095)", "encode: uploads, sorts, stages");
     // The rules whose tables' expected bytes (`Plan::expected`, as `admitted` reserves them) fit one submission's
-    // space, encoded together, level-major: their stages at each depth launch together (decision 0601).
+    // space, encoded together, level-major: their stages at each depth launch together (decision 0601). Not the
+    // device's budget: past it is a warning (decision 0728), and a stratum's rules in groups were programs of their
+    // own, past one launch (decision 0603: a run at a 256 MB budget failed the check, units or none).
     let (mut take, mut bytes) = (0, 0);
     for (plan, _, _) in rules {
-        if take > 0 && (bytes > batch_max() || mj::device_bytes_left() < headroom()) {
+        if take > 0 && bytes > batch_max() {
             break;
         }
         bytes += plan.expected().0;
