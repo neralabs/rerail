@@ -20,7 +20,6 @@ import {
   filePlacementInputs,
   forgetGoneConfigs,
   gitEntryFacts,
-  holdsNoGitEntry,
   linkedWorktreeFromFiles,
   lookupEnvironment,
   placementInputs,
@@ -163,12 +162,12 @@ function placed(requested: string, lastAnswer: boolean): RepositoryIdentityLocat
 }
 
 /**
- * Git's acceptance of `requested`, a folder holding no `.git` entry, kept for the worktree registry ({@link
- * keepAcceptance}), taken for a placement too while it stands ({@link standingBelowTop}) and the top level it names is
- * placed as Git placed it, with the same common Git folder ({@link heldTop}). Git's search up from the folder reads the
- * folders the acceptance's stamp holds, then the top level's own files, under which that top level's answer is held, its
- * config among them: a config that names another folder as the work tree, or makes the repository bare, moves them.
- * Undefined where Git is to be asked.
+ * Git's acceptance of `requested`, a folder below a top level, kept for the worktree registry ({@link keepAcceptance}),
+ * taken for a placement too while it stands and Git's search found nothing below that top level ({@link
+ * standingBelowTop}), and the top level is placed as Git placed it, with the same common Git folder ({@link heldTop}).
+ * Git's search up from the folder reads the folders the acceptance's stamp holds, then the top level's own files, under
+ * which that top level's answer is held, its config among them: a config that names another folder as the work tree, or
+ * makes the repository bare, moves them. Undefined where Git is to be asked.
  */
 function keptBelowTop(requested: string): RepositoryIdentityLocation | undefined {
   const acceptance = standingBelowTop(requested);
@@ -177,14 +176,24 @@ function keptBelowTop(requested: string): RepositoryIdentityLocation | undefined
 }
 
 /**
- * Git's acceptance of `requested` while the facts it was kept under stand ({@link keptForRegistry}), for a folder that
- * holds no `.git` entry: a folder that holds one, even one Git passes over, is placed as before. Undefined otherwise,
+ * Git's acceptance of `requested` while the facts it was kept under stand ({@link keptForRegistry}), where Git's search
+ * up from the folder passed nothing it reads before the top level ({@link searchedPastNothing}). Undefined otherwise,
  * and for an acceptance kept with no stamp.
  */
 function standingBelowTop(requested: string): GitAcceptance | undefined {
   const acceptance = gitAcceptances.get(requested);
-  if (acceptance?.stamp === undefined || !holdsNoGitEntry(requested)) return undefined;
+  if (acceptance?.stamp === undefined || !searchedPastNothing(requested, acceptance.searched)) return undefined;
   return keptForRegistry(requested) === undefined ? undefined : acceptance;
+}
+
+/**
+ * Whether no folder Git's search passed on its way up from `requested` holds one of {@link GIT_MARKERS}, read now: the
+ * folder itself and each of `searched`, the folders the acceptance's stamp holds, but the last, where the search ended.
+ * The stamp does not read behind a `.git` link Git passes over, nor what makes a folder holding a `HEAD` a Git folder,
+ * so `git init` through such a link moves Git's answer and no fact the stamp holds: a folder below one is asked of Git.
+ */
+function searchedPastNothing(requested: string, searched: readonly string[]): boolean {
+  return [requested, ...searched.slice(0, -1)].every(holdsNoMarker);
 }
 
 /**
@@ -478,9 +487,14 @@ export function outsideGit(folder: string): boolean {
 /** Whether no folder from `start` up to its root holds one of {@link GIT_MARKERS}, or an entry that cannot be read. */
 function noMarkerUpFrom(start: string): boolean {
   for (let current = start; ; current = dirname(current)) {
-    if (GIT_MARKERS.some(name => entryMayBeThere(join(current, name)))) return false;
+    if (!holdsNoMarker(current)) return false;
     if (dirname(current) === current) return true;
   }
+}
+
+/** Whether `folder` holds none of {@link GIT_MARKERS}; false where an entry cannot be read. */
+function holdsNoMarker(folder: string): boolean {
+  return !GIT_MARKERS.some(name => entryMayBeThere(join(folder, name)));
 }
 
 /** Whether `path` names an entry of any kind, a broken link included; true when it cannot be read either way. */

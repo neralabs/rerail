@@ -483,6 +483,22 @@ describe("a folder below a checkout's top level keeps Git's answer while what Gi
     expect(expectGitsAnswers(emptyGitFolder, emptyGitFolder, linkedGitFolder, linkedGitFolder)).toBe(4);
     expect(expectGitsAnswers(top)).toBe(0);
   });
+
+  it("asks Git at every ask below a folder between whose .git link Git passes over, and answers as Git once `git init` fills what the link names", async () => {
+    const { root, top } = await placedTop();
+    const middle = join(top, "middle");
+    const inner = join(middle, "inner");
+    mkdirSync(inner, { recursive: true });
+    mkdirSync(join(root, "middle.git"));
+    linkFolder(join(root, "middle.git"), join(middle, ".git"));
+    expect(gitsAnswer(inner).workspaceRoot).toBe(top);
+    expect(expectGitsAnswers(inner, inner)).toBe(2);
+
+    // `git init` fills the folder behind the link: the link itself, and every fact Git's search read in front of it, stay.
+    git(middle, "init", "--quiet");
+    expect(expectGitsAnswers(inner)).toBe(1);
+    expect(gitsAnswer(inner).workspaceRoot).toBe(middle);
+  });
 });
 
 describe("a placement asked without blocking the caller's thread", () => {
