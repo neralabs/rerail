@@ -649,6 +649,42 @@ impl Scan {
     }
 }
 
+/// A layered binding's node cells (decision 0724 §9): the chunk batch's, then each admitted value's batch's. A value's
+/// batch shares the growth's pages but has its own directory, so the chunk's batch names none of its documents.
+struct LayeredCells {
+    base: Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>,
+    /// The chunk's batch, which the values' directory is made over (`Values::dir`).
+    batch: Option<Arc<super::Batch>>,
+    values: Arc<Values>,
+}
+
+impl crate::code_rule_dsl::facts::vtab::Cells for LayeredCells {
+    fn document(&self, cell: i64) -> Option<i64> {
+        use crate::code_rule_dsl::facts::vtab::Cells as _;
+        self.base.document(cell).or_else(|| self.values.batches.read().iter().find_map(|b| b.document(cell)))
+    }
+    fn range(&self, doc: i64) -> Option<[i64; 2]> {
+        use crate::code_rule_dsl::facts::vtab::Cells as _;
+        self.base.range(doc).or_else(|| self.values.batches.read().iter().find_map(|b| b.range(doc)))
+    }
+    fn located(&self, cell: i64) -> i64 {
+        use crate::code_rule_dsl::facts::vtab::Cells as _;
+        if !rerail_blocks::located::is_based_cell(cell) || self.base.document(cell).is_some() {
+            return self.base.located(cell);
+        }
+        self.values.batches.read().iter().find(|b| b.document(cell).is_some()).map_or(cell, |b| b.located(cell))
+    }
+    /// The directory over the chunk's batch and its values (`Values::dir`), as `Layered::node_texts_in_place`'s.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn node_view(&self, _: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::ViewInPlace> {
+        let dir = self.values.dir(self.batch.as_deref()?)?;
+        if !super::device_chunk::ViewsInPlace::read_on_host() && !dir.views.sources {
+            return None;
+        }
+        dir.views.read_of(super::device_chunk::VIEW_NODE, Arc::clone(&dir) as Arc<dyn std::any::Any + Send + Sync>)
+    }
+}
+
 /// A chunk's source of relation `name`: the batch's (`base`), and the values admitted since, past its rows.
 pub struct Layered {
     name: String,
@@ -914,6 +950,10 @@ impl Layered {
 impl Source for Layered {
     fn syntax_batch(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         self.base.syntax_batch()
+    }
+    fn cells(&self) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>> {
+        let base = self.base.cells()?;
+        Some(Arc::new(LayeredCells { base, batch: self.base.python_batch(), values: Arc::clone(&self.values) }))
     }
     /// A chunk's layered binding (decision 0431 §8): a node is read through the batch that holds its document, the
     /// chunk's or a tape value's. A value's parts are keyed by their hosts' keys too, so a host file's

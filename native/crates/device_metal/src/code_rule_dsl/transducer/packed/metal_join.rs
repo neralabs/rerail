@@ -604,7 +604,7 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
     let (out_rows, keys) = Part::over_key_runs(crate::code_rule_dsl::facts::rows::Life::Run, 2, total, runs);
     let mut k = 0;
     runs_of(&mut |first, key| {
-        keys.put(k, first, key);
+        keys.put(k, first, crate::code_rule_dsl::facts::vtab::syntax::run_key(key));
         k += 1;
     });
     if total > 0 {
@@ -3635,6 +3635,8 @@ impl Batch {
         stage.cap_out = table.room() as u32;
         stage.in_slot = in_slot as u32;
         stage.nslots = table.slots as u32;
+        // A bind of a cell's document reads it through the node view's directory (`cell_doc`).
+        self.bind_node_texts(&mut stage)?;
         let mut job = Job::new(JobKind::Map, 0, stage);
         // A placed table mapped in place: read where its producer placed it.
         job.reads_placed(table, &[(0, CAP_IN), (0, CAP_OUT)]);

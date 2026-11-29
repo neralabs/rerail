@@ -328,6 +328,9 @@ pub trait Source: Send + Sync {
     /// The syntax batch it reads (the syntax table's `Batch`, rerail-facts'), which its readers take as their own
     /// type (`syntax::PythonBatch`).
     fn syntax_batch(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> { None }
+    /// The node cells of the batch it reads (`Cells`, decision 0724 §9): bound on the connection it is bound on
+    /// (`Modules::bind`), so a rule reads its cells' documents whichever phase binds the batch.
+    fn cells(&self) -> Option<Arc<dyn Cells>> { None }
     /// Node `n`'s text, value or order as the function `name` reads it (`NODE_READS`), its further arguments `more`
     /// (`op_at`'s place), for a binding of `LONG_TEXT_NODES` (the syntax table's `LongTexts`); none for another source
     /// or function.
@@ -912,15 +915,21 @@ struct OnVtab {
 /// A chunk's node cells (decision 0724 §9): every cell of its per-file program's rows is a node of one of its
 /// documents, in its growth, so its batch's directory names the document of each, whichever unit's evaluation made
 /// it. The one read of a cell's document a reader without the batch makes (the evaluator's `docof`, a document test).
-pub trait Cells: Send + Sync {
+pub trait Cells: Send + Sync + std::any::Any {
     /// The key of the document of cell `cell`: a based cell's from its page, a keyed one's its key; `None` for a
     /// negative value or a based one in no page of the chunk's.
     fn document(&self, cell: i64) -> Option<i64>;
     /// The cells of the nodes of the document of key `doc`, as the batch makes them: `[first, past)`. `None` for a
     /// document not the chunk's.
     fn range(&self, doc: i64) -> Option<[i64; 2]>;
-    /// The chunk batch's directory (a `ViewDir`), in its block, for the device's reads of a cell's document.
-    fn directory(&self) -> *const u8;
+    /// Cell `cell` as it leaves the chunk (decision 0724 §9: a node leaves its file as `Located`): a based cell its
+    /// document's key above its tape position; any other value as it is.
+    fn located(&self, cell: i64) -> i64;
+    /// The `node` view a device stage reads a cell's document through (the join program's `cell_doc`, by its page in
+    /// the view's directory): the chunk batch's, or the directory over it and its admitted values. `keep`: what the
+    /// view holds alive (these cells). `None` where the batch's directory is on no device.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn node_view(&self, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<ViewInPlace>;
 }
 
 /// A chunk's units (decision 0724 §9): a file and its guests, the documents one evaluation has active. Each unit's
@@ -985,6 +994,10 @@ impl Modules {
         Ok(())
     }
     fn bind_inner(&self, db:&Connection, name:&str, source:Arc<dyn Source>, restored:bool)->Result<()> {
+        // Its batch's node cells, the connection's (`Source::cells`).
+        if let Some(cells) = source.cells() {
+            bind_cells(db, Some(cells));
+        }
         let mut bindings = self.bindings.borrow_mut();
         if let Some(binding) = bindings.get(name) {
             return binding.set(source);

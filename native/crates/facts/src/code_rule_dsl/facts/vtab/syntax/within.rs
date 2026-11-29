@@ -509,7 +509,7 @@ impl Within {
         let runs = (0..self.batch.docs.len()).filter(|&d| has_rows(d)).count();
         let (rows, keys) = Part::over_key_runs(crate::code_rule_dsl::facts::rows::Life::Run, 2, len as usize, runs);
         for (k, (doc, key)) in self.batch.docs.keys().enumerate().filter(|&(d, _)| has_rows(d)).enumerate() {
-            keys.put(k, first(doc), key);
+            keys.put(k, first(doc), super::run_key(key));
         }
         let mut at = 0u32;
         for v in 0..n {
@@ -652,7 +652,7 @@ impl Within {
             for (doc, key) in w.batch.docs.keys().enumerate() {
                 let first = start[offsets.at(doc)];
                 if start[offsets.at(doc + 1)] > first {
-                    keys.put(k, first, key);
+                    keys.put(k, first, super::run_key(key));
                     k += 1;
                 }
             }

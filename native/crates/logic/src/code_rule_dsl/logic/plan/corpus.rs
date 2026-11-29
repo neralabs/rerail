@@ -658,6 +658,26 @@ impl crate::code_rule_dsl::facts::vtab::UnitSources for UnitSet {
     }
 }
 
+/// A relation's rows as they leave the chunk (decision 0724 §9: a node leaves its file as `Located`, made with its
+/// document's key): where its node columns (by its declaration, `types`) hold based cells, the relation made once with
+/// each of them located by the chunk's cells (`Cells::located`), the chunk's own then forgotten; else `rows` itself.
+fn located_rows(cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>, types: &[&str], rows: Arc<dyn crate::code_rule_dsl::facts::vtab::Source>) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
+    let Some(cells) = cells else { return rows };
+    let nodes: Vec<usize> = types.iter().enumerate().filter(|(_, t)| **t == "node").map(|(c, _)| c).collect();
+    let n = rows.len();
+    if nodes.is_empty() || n == 0 || !(0..n).any(|r| nodes.iter().any(|&c| rerail_blocks::located::is_based_cell(rows.value(r, c)))) {
+        return rows;
+    }
+    let names = rows.columns();
+    let values = (0..names.len())
+        .map(|c| {
+            let node = nodes.contains(&c);
+            Some((0..n).map(|r| if node { cells.located(rows.value(r, c)) } else { rows.value(r, c) }).collect::<Vector<i64>>())
+        })
+        .collect();
+    crate::code_rule_dsl::logic::native::component::columns_source(names, values)
+}
+
 /// The chunk's units unbound from its connection as its evaluation ends.
 struct Unbound<'a>(&'a Connection);
 
@@ -5847,8 +5867,9 @@ fn run_observed_within(
         // values (`values`), nor for a chunk of partial hits (its cone's projection).
         let _units = {
             let batch = sources.iter().find_map(|(_, s)| s.python_batch());
-            // The chunk's node cells' documents (decision 0724 §9): its batch's, whether its units are bound or not.
-            crate::code_rule_dsl::facts::vtab::bind_cells(db, batch.clone().map(|b| b as Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>));
+            // The chunk's node cells' documents (decision 0724 §9): its sources', whether its units are bound or not:
+            // its batch's, and where the fixpoint admits tape values its values' batches' too (`Layered::cells`).
+            crate::code_rule_dsl::facts::vtab::bind_cells(db, sources.iter().find_map(|(_, s)| s.cells()).or_else(|| batch.clone().map(|b| b as Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>)));
             let units = match batch {
                 Some(batch) if values.is_none() && cone.is_none() && units_wanted() => {
                     let _u = crate::code_rule_dsl::logic::profile::span(|| "the chunk's units".into());
@@ -6056,9 +6077,16 @@ fn run_observed_within(
             let mut given_rows: BTreeMap<String, Vec<Vector<i64>>> = given.iter().map(|g| (g.clone(), Vec::new())).collect();
             // Every row's value asked, answered (`made.admit`), then all of them admitted at once (`admit_values`).
             let mut admitted: Vec<(u32, Option<u32>, bool)> = Vec::new();
+            // A request's node leaves the chunk for the guests (decision 0724 §9): located by the chunk's cells.
+            let cells = crate::code_rule_dsl::facts::vtab::cells_of(db);
+            let located = |v: i64| cells.as_deref().map_or(v, |c| c.located(v));
             for row in rows.iter() {
                 // The value asked, the keys of the nodes its rows hold (its own, and its place's or its node's
                 // document's, `Values::add`), and whether it was made here.
+                let row: Vec<i64> = match req {
+                    guests::DEMAND | guests::PARSE | guests::SPLICE => row.iter().enumerate().map(|(c, &v)| if c == 0 { located(v) } else { v }).collect(),
+                    _ => row.to_vec(),
+                };
                 let entry = match (req, &row[..]) {
                     (guests::DEMAND, &[at, g]) => {
                         let Some(grammar) = text(g)? else { continue };
@@ -6124,6 +6152,7 @@ fn run_observed_within(
                     }
                     let _span = crate::code_rule_dsl::logic::profile::span(|| "hand off an export (copy, statistics)".into());
                     let rows = crate::code_rule_dsl::logic::native::component::derived(db, rel).ok_or_else(|| Error::Plan(format!("{rel} is not held")))?;
+                    let rows = located_rows(crate::code_rule_dsl::facts::vtab::cells_of(db).as_deref(), &pf.types(rel), rows);
                     if held_semijoin {
                         held_values(rows.as_ref(), &mut handed_nodes);
                     }
@@ -6162,6 +6191,7 @@ fn run_observed_within(
                 None if got.kept.contains(rel) => return Err(Error::Plan(format!("{rel} is not held"))),
                 None => Arc::new(Rows::of(db, rel, &format!("temp.{}", crate::code_rule_dsl::logic::sql::ident(rel)))?),
             };
+            let rows = located_rows(crate::code_rule_dsl::facts::vtab::cells_of(db).as_deref(), &pf.types(rel), rows);
             export_rows.push((rel.clone(), rows));
         }
         // An asked phase's held relations (decision 0705), for the entries alone, read as the exports are: a chunk
@@ -6171,6 +6201,7 @@ fn run_observed_within(
             for rel in asked_held_rels.iter() {
                 let rows: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> = crate::code_rule_dsl::logic::native::component::derived(db, rel)
                     .or_else(|| Rows::of(db, rel, &format!("temp.{}", crate::code_rule_dsl::logic::sql::ident(rel))).ok().map(|r| Arc::new(r) as Arc<dyn crate::code_rule_dsl::facts::vtab::Source>));
+                let rows = rows.map(|r| located_rows(crate::code_rule_dsl::facts::vtab::cells_of(db).as_deref(), &pf.types(rel), r));
                 held_rows.push((rel.clone(), rows));
             }
         }

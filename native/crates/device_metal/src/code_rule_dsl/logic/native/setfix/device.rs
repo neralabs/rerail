@@ -348,6 +348,9 @@ pub(in crate::code_rule_dsl) struct Plan {
     /// The run's binding of the long-text nodes its nodes' texts are read through (`mj::OPND_NODE`), where a stage
     /// reads one.
     nodes: Option<Arc<super::NodeTexts>>,
+    /// The chunk's node cells (`JoinRule::cells`, decision 0724 §9): the node view a stage reads a based cell's
+    /// document through (`Cells::node_view`).
+    cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>,
 }
 
 fn step_name(s: &Step) -> &'static str {
@@ -1493,7 +1496,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
         h.finish()
     };
     let est = stages.iter().map(|s| j.from.get(s.first + s.span.max(1) - 1).and_then(|&p| j.est.get(p)).copied().filter(|e| e.is_finite() && *e >= 0.0)).collect();
-    Ok(Plan { stages, head, head_slots, head_from, arena, nslots, nsteps: j.steps.len(), key, est, nodes })
+    Ok(Plan { stages, head, head_slots, head_from, arena, nslots, nsteps: j.steps.len(), key, est, nodes, cells: j.cells.clone() })
 }
 
 /// Whether `step` binds slot `x`.
@@ -2244,6 +2247,14 @@ impl<'p> Run<'p> {
     fn encode_stage(&mut self, k: usize, batch: &mut mj::Batch, rep: &mut Report, own: &mut Own, names: &Interner) -> Result<(), String> {
         {
             let s = &self.plan.stages[k];
+            // A based cell's document is its page's in the node view's directory (decision 0724 §9): the chunk's,
+            // over its values too (`Cells::node_view`). A stage that reads one with none bound read every cell's
+            // document as none. A stage that reads nodes' texts binds its own (the long-text nodes', the same).
+            if mj::reads_cell_documents(&s.desc) && !mj::reads_node_texts(&s.desc) && crate::code_rule_dsl::facts::vtab::syntax::cells_based() {
+                let cells = self.plan.cells.as_ref().ok_or("a cell's document with no node cells bound")?;
+                let view = cells.node_view(Arc::clone(cells) as Arc<dyn std::any::Any + Send + Sync>).ok_or("a cell's document with no node view in place (its batch's directory on no device)")?;
+                batch.node_texts(view).map_err(|e| format!("{e:?}: the node view"))?;
+            }
             let (i, o) = self.io[k];
             match &s.kind {
                 Kind::Pass => {}

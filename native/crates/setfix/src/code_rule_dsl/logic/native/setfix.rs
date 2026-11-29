@@ -5985,12 +5985,16 @@ impl Template {
         }
         // Its fused tests read the unit's sources: the template's programs, each view test's source the unit's, where
         // every one's step reads a view as the template's did; else made again from its rebound steps.
-        if rebind_view_tests(&mut plan) {
+        let mut j = if rebind_view_tests(&mut plan) {
             let s = plan.encode();
             scalars::register(&s, None);
-            return Ok(JoinRule::encoded(s));
-        }
-        Ok(JoinRule::encoded(fused_tail(plan, !env_set!("RERAIL_NO_ROW_PROGRAMS"))))
+            JoinRule::encoded(s)
+        } else {
+            JoinRule::encoded(fused_tail(plan, !env_set!("RERAIL_NO_ROW_PROGRAMS")))
+        };
+        // The chunk's node cells (decision 0724 §9), as `join_rule_bound` gives every join made on a connection.
+        j.cells = crate::code_rule_dsl::facts::vtab::cells_of(conn);
+        Ok(j)
     }
 }
 

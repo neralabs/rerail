@@ -146,7 +146,7 @@ pub(super) trait TapeRows: Send + Sync + 'static {
         let Some((doc, _)) = batch.cell_at(value, &mut 0) else { return };
         let at = At { batch, doc };
         let p = at.p();
-        let Some(local) = p.local_of((value & 0xffff_ffff) as u32) else { return };
+        let Some(local) = p.local_of(p.position_of(value)) else { return };
         if column == self.own() {
             let x = p.place_node(local);
             if x != NONE {
@@ -248,6 +248,9 @@ impl<R: TapeRows> RowsView<R> {
 
 impl<R: TapeRows> Source for RowsView<R> {
     fn syntax_batch(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        Some(Arc::clone(&self.batch) as _)
+    }
+    fn cells(&self) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>> {
         Some(Arc::clone(&self.batch) as _)
     }
     /// Its rows read in place through the batch's views' directory (decision 0353 step 4), as a view's
