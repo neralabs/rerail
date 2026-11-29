@@ -219,3 +219,67 @@ fn the_strata_run_from_their_carries() {
     assert!(2 * runs > texts.len() && splits >= 140, "too few texts checked: runs {runs}, B in ranges {splits}");
     assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
 }
+
+/// Where the strata's tokens (stratum 5, before a keyword names them) are not the reference evaluator's: the first
+/// that differs. None where the evaluator refuses the text, or a count passes its bound.
+fn tokens_differ(stmts: &[::bitlex::syntax::Stmt], keyworded: &[String], text: &str) -> Option<String> {
+    let tables = std::collections::HashMap::new();
+    let ev = ::bitlex::eval::Ev::run(stmts, text.as_bytes(), &tables).ok()?;
+    let (buf, n) = (padded(text.as_bytes()), text.len());
+    let b = strata::classes(&buf, n);
+    let r = strata::regions(n, &b);
+    let (c, over) = strata::counts(n, &b, &r);
+    if over {
+        return None;
+    }
+    let f = strata::carried(n, &b, &r, &c);
+    let got = strata::tokens(n, &b, &r, &c, &f);
+    let want: Vec<&::bitlex::eval::Token> = ev.tokens.iter().filter(|t| !t.mark).collect();
+    TOKENS_SEEN.fetch_add(want.len(), std::sync::atomic::Ordering::Relaxed);
+    for (j, w) in want.iter().enumerate() {
+        let Some(&(kind, s, e)) = got.get(j) else { return Some(format!("token {j} ({} at {}): none", w.kind, w.start)) };
+        if (s, e) != (w.start, w.end) || (kind != w.kind && !keyworded.iter().any(|k| k == kind)) {
+            let at = &text.as_bytes()[w.start.min(s)..w.end.max(e).min(n)];
+            return Some(format!("token {j}: {kind} {s}..{e}, the evaluator's {} {}..{} ({:?})", w.kind, w.start, w.end, String::from_utf8_lossy(at)));
+        }
+    }
+    (got.len() != want.len()).then(|| format!("{} tokens, the evaluator's {}", got.len(), want.len()))
+}
+
+/// The texts whose tokens were compared, and their tokens.
+static TOKENS_SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static TOKEN_TEXTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn tokens_bad(texts: &[String]) -> Vec<String> {
+    let stmts = ::bitlex::syntax::parse(crate::GRAMMAR).expect("the grammar");
+    let keyworded: Vec<String> = stmts.iter().filter_map(|s| if let ::bitlex::syntax::Stmt::Keywords { kind, .. } = s { Some(kind.clone()) } else { None }).collect();
+    texts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| {
+            let tables = std::collections::HashMap::new();
+            if ::bitlex::eval::Ev::run(&stmts, t.as_bytes(), &tables).is_ok() {
+                TOKEN_TEXTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            tokens_differ(&stmts, &keyworded, t).map(|w| format!("text {i}: {w}"))
+        })
+        .collect()
+}
+
+#[test]
+fn stratum_5_is_the_evaluators_tokens() {
+    let texts = files();
+    let bad = tokens_bad(&texts);
+    let read = TOKEN_TEXTS.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!("{} tokens compared on {read} of {} texts; {} differ", TOKENS_SEEN.load(std::sync::atomic::Ordering::Relaxed), texts.len(), bad.len());
+    assert!(2 * read > texts.len(), "the evaluator read too few texts: {read}");
+    assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
+}
+
+#[test]
+fn corpus_stratum_5_is_the_evaluators_tokens() {
+    let texts = corpus();
+    let bad = tokens_bad(&texts);
+    eprintln!("{} tokens compared on {} of {} texts; {} differ", TOKENS_SEEN.load(std::sync::atomic::Ordering::Relaxed), TOKEN_TEXTS.load(std::sync::atomic::Ordering::Relaxed), texts.len(), bad.len());
+    assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
+}

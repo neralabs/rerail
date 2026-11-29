@@ -124,3 +124,13 @@ tests' cases and the corpus.
    it `max(x, lo) + add`, its highest `max(x + p, q)`), one a block by the lanes' prefix sums (`count_run`), runs
    composed (`then`). `the_strata_run_from_their_carries` checks each against the serial strata: `s1_at` at every
    block, the runs composed at every block, B split at every block.
+7. **Stratum 4, the carried masks** (items 102, 103): each `fill(s, e)` and each `escaped` of a mask the tokens read,
+   one pass over the blocks a mask, a carry bit from block to block (`fill_step`: one addition; `escaped_step`), in the
+   order the masks read them, an inner one's pass first. Each is written once, in one vector of the passes' words;
+   the masks' functions read it (`M::fw`).
+8. **Stratum 5, the tokens** (items 102–104): each token statement's start and end (`last`, `through`, a region's
+   `open K` at the file's end) compiled from the grammar's masks over strata 1–4, and the walk the reference
+   evaluator's `finish` is: each start a token of the last statement whose start holds it. The numbers' runs, the
+   operators' pairs and threes, the strings' parts, the interpolations' and the comments' are the grammar's masks,
+   not code of their own. `stratum_5_is_the_evaluators_tokens` compares every token's kind and bytes with
+   `bitlex::eval`'s: 28657 tokens on the 1614 cases and 2093499 on the 1644 corpus files, none different.

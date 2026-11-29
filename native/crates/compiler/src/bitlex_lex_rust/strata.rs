@@ -148,6 +148,10 @@ fn strata(stmts: &[Stmt]) -> Option<String> {
     if let Err(e) = stratum3(&mut out, &mut ms, stmts) {
         panic!("the strata's stratum 3: {e}");
     }
+    if let Err(e) = stratum5(&mut out, &mut ms, stmts) {
+        panic!("the strata's token starts: {e}");
+    }
+    carried(&mut out, &ms);
     out.push_str(&ms.functions);
     Some(format!(
         "\n/// The lexer of strata (decisions 0698 and 0732): tier 1's records made in layers of masks, each read from the\n/// ones below it.\npub mod strata {{\n    #[allow(unused_imports)]\n    use super::s;\n    #[allow(unused_imports)]\n    use rerail_simd::prelude::*;\n    #[allow(unused_imports)]\n    use rerail_simd::Simd;\n{out}}}\n"
@@ -263,6 +267,10 @@ struct Masks<'a> {
     /// The masks written as functions, and their text.
     written: BTreeSet<String>,
     functions: String,
+    /// The carried masks (`fill`, `escaped` of a mask): each one's key, its call, and its arguments' code at block `q`,
+    /// inner ones first; and each key's index.
+    carried: Vec<(String, &'static str, Vec<String>)>,
+    carried_at: HashMap<String, usize>,
 }
 
 impl<'a> Masks<'a> {
@@ -287,7 +295,7 @@ impl<'a> Masks<'a> {
             }
         }
         let counts = stmts.iter().filter_map(|s| if let Stmt::Count { name, .. } = s { Some(name.clone()) } else { None }).collect();
-        Masks { defs, classes: s1.iter().map(|(c, _)| (*c).to_owned()).collect(), escaped: esc.iter().map(|c| (*c).to_owned()).collect(), region, counts, written: BTreeSet::new(), functions: String::new() }
+        Masks { defs, classes: s1.iter().map(|(c, _)| (*c).to_owned()).collect(), escaped: esc.iter().map(|c| (*c).to_owned()).collect(), region, counts, written: BTreeSet::new(), functions: String::new(), carried: Vec::new(), carried_at: HashMap::new() }
     }
 
     /// `e`'s value at block `q`.
@@ -322,10 +330,31 @@ impl<'a> Masks<'a> {
                 let k = shift(args)?;
                 format!("({} >> {k} | {} << {})", self.val(x, q)?, self.val(x, &format!("{q}.wrapping_add(1)"))?, 64 - k)
             }
-            Expr::Call(f, args) if f == "escaped" => match args.first() {
-                Some(Arg::E(Expr::Name(c))) if self.escaped.contains(c) => format!("m.b.get({q}).map_or(0, |b| b.esc_{})", ident(c)),
-                a => return Err(format!("escaped({a:?}) of no class")),
-            },
+            Expr::Call(f, args) if f == "escaped" && matches!(args.first(), Some(Arg::E(Expr::Name(c))) if self.escaped.contains(c)) => {
+                let Some(Arg::E(Expr::Name(c))) = args.first() else { unreachable!() };
+                format!("m.b.get({q}).map_or(0, |b| b.esc_{})", ident(c))
+            }
+            Expr::Call(f, args) if f == "escaped" || f == "fill" => {
+                let key = format!("{e:?}");
+                let i = match self.carried_at.get(&key) {
+                    Some(&i) => i,
+                    None => {
+                        let want = if f == "fill" { 2 } else { 1 };
+                        let mut code = Vec::new();
+                        for a in args {
+                            let Arg::E(x) = a else { return Err(format!("{f}'s argument {a:?}")) };
+                            code.push(self.val(x, "q")?);
+                        }
+                        if code.len() != want {
+                            return Err(format!("{f} of {} arguments", code.len()));
+                        }
+                        self.carried.push((key.clone(), if f == "fill" { "fill" } else { "escaped" }, code));
+                        self.carried_at.insert(key, self.carried.len() - 1);
+                        self.carried.len() - 1
+                    }
+                };
+                format!("m.fw({i}, {q})")
+            }
             Expr::Test { target, method, k, other: None, .. } if self.counts.contains(target) && method == "eq" && k.unwrap_or(0) == 0 => format!("m.c.get({q}).map_or(0, |c| c.{}0)", ident(target)),
             e => return Err(format!("not yet a stratum's: {e:?}")),
         })
@@ -389,9 +418,17 @@ fn stratum2(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), Str
         pub b: &'a [B],
         pub r: &'a [R],
         pub c: &'a [C],
+        /// The carried masks (`carried`), each one's blocks in turn.
+        pub f: &'a [u64],
     }}
 
     impl M<'_> {{
+        /// Carried mask `i` at block `q` (none past the text, nor before its pass).
+        #[inline(always)]
+        fn fw(&self, i: usize, q: usize) -> u64 {{
+            if q < self.b.len() {{ self.f.get(i * self.b.len() + q).copied().unwrap_or(0) }} else {{ 0 }}
+        }}
+
         /// The bits of block `q` inside the text.
         #[inline(always)]
         fn lv(&self, q: usize) -> u64 {{
@@ -471,7 +508,7 @@ fn stratum2(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), Str
 
     /// Stratum 2 of the text whose stratum 1 is `b`: the regions walked left to right (variant A).
     pub fn regions(n: usize, b: &[B]) -> Vec<R> {{
-        let m = M {{ n, b, r: &[], c: &[] }};
+        let m = M {{ n, b, r: &[], c: &[], f: &[] }};
         let e: Vec<Ends> = (0..b.len()).map(|q| ends(&m, q)).collect();
         let mut r = vec![R::default(); b.len()];
         walk(&e, &mut r, n, 0, usize::MAX);
@@ -752,7 +789,7 @@ fn stratum3(out: &mut String, ms: &mut Masks<'_>, stmts: &[Stmt]) -> Result<(), 
     for (_, up, down, _) in &counts {
         ups.push((ms.val(up, "q")?, ms.val(down, "q")?));
     }
-    let _ = writeln!(out, "\n    /// Stratum 3 of the text whose strata 1 and 2 are `b` and `r`, a block each, and whether a count passes its bound\n    /// (the file is refused).\n    pub fn counts(n: usize, b: &[B], r: &[R]) -> (Vec<C>, bool) {{\n        let m = &M {{ n, b, r, c: &[] }};\n        let mut over = false;");
+    let _ = writeln!(out, "\n    /// Stratum 3 of the text whose strata 1 and 2 are `b` and `r`, a block each, and whether a count passes its bound\n    /// (the file is refused).\n    pub fn counts(n: usize, b: &[B], r: &[R]) -> (Vec<C>, bool) {{\n        let m = &M {{ n, b, r, c: &[], f: &[] }};\n        let mut over = false;");
     for (name, ..) in &counts {
         let _ = writeln!(out, "        let mut k_{} = 0i8;", ident(name));
     }
@@ -763,7 +800,7 @@ fn stratum3(out: &mut String, ms: &mut Masks<'_>, stmts: &[Stmt]) -> Result<(), 
     }
     let fields: Vec<String> = counts.iter().map(|(name, ..)| format!("{k}0: z_{k} & m.lv(q)", k = ident(name))).collect();
     let _ = writeln!(out, "                C {{ {} }}\n            }})\n            .collect();\n        (c, over)\n    }}", fields.join(", "));
-    let _ = writeln!(out, "\n    /// The counts, in the grammar's order: {}.\n    pub const COUNTS: usize = {};\n\n    /// Each block's run of each count (`Run`), from strata 1 and 2.\n    pub fn runs(n: usize, b: &[B], r: &[R]) -> Vec<[Run; COUNTS]> {{\n        let m = &M {{ n, b, r, c: &[] }};\n        (0..b.len()).map(|q| [{}]).collect()\n    }}", counts.iter().map(|c| format!("`{}`", c.0)).collect::<Vec<_>>().join(", "), counts.len(), ups.iter().map(|(u, d)| format!("count_run({u}, {d})")).collect::<Vec<_>>().join(", "));
+    let _ = writeln!(out, "\n    /// The counts, in the grammar's order: {}.\n    pub const COUNTS: usize = {};\n\n    /// Each block's run of each count (`Run`), from strata 1 and 2.\n    pub fn runs(n: usize, b: &[B], r: &[R]) -> Vec<[Run; COUNTS]> {{\n        let m = &M {{ n, b, r, c: &[], f: &[] }};\n        (0..b.len()).map(|q| [{}]).collect()\n    }}", counts.iter().map(|c| format!("`{}`", c.0)).collect::<Vec<_>>().join(", "), counts.len(), ups.iter().map(|(u, d)| format!("count_run({u}, {d})")).collect::<Vec<_>>().join(", "));
     Ok(())
 }
 
@@ -993,7 +1030,7 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
     /// (left as those out of block `to - 1`): each stratum run over a range of blocks from its carries (item 97). False
     /// where B's reading is wrong.
     pub fn regions_b_in(n: usize, b: &[B], from: usize, to: usize, k: &mut RB, r: &mut [R]) -> bool {{
-        let m = M {{ n, b, r: &[], c: &[] }};
+        let m = M {{ n, b, r: &[], c: &[], f: &[] }};
         for q in from..to {{
             let mut x = R::default();
             if !b_block(&m, q, !0, k, &mut x) {{
@@ -1023,7 +1060,7 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
     /// Stratum 2 of the text whose stratum 1 is `b`, by variant B where it reads the regions and variant A where it does
     /// not: the blocks, and how many B read.
     pub fn regions_b(n: usize, b: &[B]) -> (Vec<R>, usize) {{
-        let m = M {{ n, b, r: &[], c: &[] }};
+        let m = M {{ n, b, r: &[], c: &[], f: &[] }};
         let nb = b.len();
         let mut r = vec![R::default(); nb];
         let mut e: Vec<Ends> = Vec::new();
@@ -1057,6 +1094,76 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
         esc_q = vesc("q"),
         esc_n = vesc("q + 1"),
         esc_p = vesc("q.wrapping_sub(1)"),
+    );
+    Ok(())
+}
+
+/// Stratum 4: the carried masks (`fill`, an `escaped` of a mask): each one pass over the blocks, a carry from block to
+/// block, in the order the masks read them (an inner one's pass before the one that reads it).
+fn carried(out: &mut String, ms: &Masks<'_>) {
+    let _ = writeln!(
+        out,
+        r#"
+    /// `fill(s, e)` at a block from the carry `c` into it (left as the one out of it): each bit of `s`, and each bit after
+    /// one it sets where `e` does not hold.
+    #[inline(always)]
+    fn fill_step(s: u64, e: u64, c: &mut u64) -> u64 {{
+        let b = !e | s;
+        let carries = s.wrapping_add(b).wrapping_add(*c) ^ s ^ b;
+        let f = s | (!e & carries);
+        *c = f >> 63;
+        f
+    }}
+
+    /// The carried masks, in the order they are made: {n}.
+    pub const CARRIED: usize = {n};
+
+    /// Stratum 4 of the text whose strata 1 to 3 are `b`, `r` and `c`: each carried mask's blocks in turn.
+    pub fn carried(n: usize, b: &[B], r: &[R], c: &[C]) -> Vec<u64> {{
+        let nb = b.len();
+        let mut f: Vec<u64> = Vec::with_capacity(CARRIED * nb);"#,
+        n = ms.carried.len()
+    );
+    for (key, call, args) in &ms.carried {
+        let step = if *call == "fill" { format!("fill_step({}, {}, &mut k)", args[0], args[1]) } else { format!("super::escaped_step({}, &mut k)", args[0]) };
+        let short: String = key.chars().take(100).collect();
+        let _ = writeln!(out, "        // `{}`.\n        let mut k = 0u64;\n        for q in 0..nb {{\n            let w = {{\n                let m = &M {{ n, b, r, c, f: &f }};\n                {step} & m.lv(q)\n            }};\n            f.push(w);\n        }}", short.replace('`', "'"));
+    }
+    out.push_str("        f\n    }\n");
+}
+
+/// Stratum 5: each token statement's starts and its end (`last`, `through`), as masks of the strata below, and the walk
+/// that reads them, as the reference evaluator's (`bitlex::eval`'s `finish`): each start a token of the last statement
+/// whose start holds it, its end the first bit of its `last` at or after it, or the run of its `through`.
+fn stratum5(out: &mut String, ms: &mut Masks<'_>, stmts: &[Stmt]) -> Result<(), String> {
+    let toks: Vec<_> = stmts
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Token { kind, start, through, last, rule } => Some((kind, start, through, last, rule.as_ref().map(|r| r.open_ends()).unwrap_or_default())),
+            _ => None,
+        })
+        .collect();
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    for (k, (kind, start, through, last, opens)) in toks.iter().enumerate() {
+        starts.push(ms.val(start, "q")?);
+        let open = opens
+            .iter()
+            .map(|(o, e)| Ok(format!("if end == n && ({}) >> ((n - 1) % 64) & 1 == 1 {{ {o:?} }} else ", ms.val(e, "((n - 1) / 64)")?)))
+            .collect::<Result<String, String>>()?;
+        let end = match (through, last) {
+            (Some(t), _) => format!("first(i + 1, n, |q| !({}) & m.lv(q) | any(q)).unwrap_or(n)", ms.val(t, "q")?),
+            (None, Some(l)) => format!("first(i, n, |q| {}).map_or(n, |e| e + 1)", ms.val(l, "q")?),
+            (None, None) => "i + 1".to_owned(),
+        };
+        ends.push(format!("            {k} => {{\n                let end = {end};\n                (end, {open}{kind:?})\n            }}"));
+    }
+    let nt = toks.len();
+    let _ = writeln!(
+        out,
+        "\n    /// The token statements, in the grammar's order.\n    pub const TOKENS: usize = {nt};\n\n    /// Each token statement's starts at block `q`.\n    #[inline(always)]\n    fn starts(m: &M, q: usize) -> [u64; TOKENS] {{\n        [{}]\n    }}\n\n    /// Each token of the text whose strata 1 to 4 are `b`, `r`, `c` and `f`: its kind (before a keyword names it), its\n    /// first byte and the byte past its last.\n    pub fn tokens(n: usize, b: &[B], r: &[R], c: &[C], f: &[u64]) -> Vec<(&'static str, usize, usize)> {{\n        let m = &M {{ n, b, r, c, f }};\n        let st: Vec<[u64; TOKENS]> = (0..b.len()).map(|q| starts(m, q)).collect();\n        let any = |q: usize| st.get(q).map_or(0, |s| s.iter().fold(0, |a, w| a | w));\n        let mut out = Vec::new();\n        for q in 0..b.len() {{\n            let mut bits = any(q);\n            while bits != 0 {{\n                let bit = bits.trailing_zeros() as usize;\n                bits &= bits - 1;\n                let i = 64 * q + bit;\n                let k = (0..TOKENS).rev().find(|&k| st[q][k] >> bit & 1 == 1).expect(\"a start\");\n                let (end, kind) = end_of(m, k, i, &any);\n                out.push((kind, i, end));\n            }}\n        }}\n        out\n    }}\n\n    /// The byte past token statement `k`'s token from byte `i`, and its kind.\n    fn end_of(m: &M, k: usize, i: usize, any: &dyn Fn(usize) -> u64) -> (usize, &'static str) {{\n        let n = m.n;\n        let _ = any;\n        match k {{\n{}\n            _ => unreachable!(),\n        }}\n    }}",
+        starts.join(",\n         "),
+        ends.join("\n")
     );
     Ok(())
 }
