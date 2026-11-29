@@ -1,5 +1,5 @@
 // ukl/lane.h: a warp lane's block as tier 1's warp passes take it (decision 0726): `UKL_LANE_BITS` bytes a lane (16,
-// 32 or 64, 64 where unset), its masks a word of that many bits (`ukl_lm`), the operations of `rerail_simd8::lane16`,
+// 32 or 64; 16 where unset, the fastest measured), its masks a word of that many bits (`ukl_lm`), the operations of `rerail_simd8::lane16`,
 // `lane32` and `lane64` (`s::` in a grammar's `w16`, `w32` and `w64`), so the passes printed as UKL
 // (`bitlex_lex_rust::ukl`) compute what their Rust computes at that width, bit for bit.
 //
@@ -12,7 +12,7 @@
 #include <ukl/memory.h>
 
 #ifndef UKL_LANE_BITS
-#define UKL_LANE_BITS 64
+#define UKL_LANE_BITS 16
 #endif
 
 #if UKL_LANE_BITS == 16

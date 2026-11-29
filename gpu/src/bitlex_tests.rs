@@ -260,9 +260,9 @@ fn json_tier2_timings() {
 const PHASE_GROUPS: [(&str, usize, usize); 9] = [("B", 0, 2), ("Part 1", 2, 3), ("Part 2a", 3, 4), ("Part 2b", 4, 5), ("Part 2c", 5, 6), ("F1", 6, 7), ("F2 + Z1", 7, 8), ("Z2", 8, 9), ("16z", 9, 12)];
 
 /// Tier 1's program at the lane's width `RERAIL_T1_BITS` (16, 32 or 64 bytes a lane, `<ukl/lane.h>`'s
-/// `UKL_LANE_BITS`; 64 where unset).
+/// `UKL_LANE_BITS`; 16 where unset).
 fn tier1_program() -> Result<&'static crate::kernels::Program, String> {
-    let bits = std::env::var("RERAIL_T1_BITS").unwrap_or_else(|_| "64".into());
+    let bits = std::env::var("RERAIL_T1_BITS").unwrap_or_else(|_| "16".into());
     crate::kernels::program_with("json_tier1.uglykl", rerail_json_aot::TIER1_UKL, &[("UKL_LANE_BITS", &bits)])
 }
 
