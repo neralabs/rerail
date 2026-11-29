@@ -3114,16 +3114,29 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
     let atoms: Vec<rerail_blocks::atoms::Run> = names.atoms.runs().iter().map(|(r, _)| *r).collect();
     let dir = rerail_blocks::atoms::AtomsDir::host(&atoms);
     for r in runs.iter_mut().filter(|r| r.class) {
-        let made = {
-            let descs = r.descs();
-            let parts = rerail_join_classes::class::parts(&descs, dir.root(), names.atoms.kept().cache(), &r.uniq_cols)?;
-            rep.class_views += rerail_join_classes::class::names(&parts).iter().filter(|n| n.starts_with("View")).count() as u32;
-            rep.class_node_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "NodeText").count() as u32;
-            rep.class_made_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "MadeText").count() as u32;
-            rep.class_text_cmps += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "TextCmp").count() as u32;
-            rep.class_text_tests += rerail_join_classes::class::names(&parts).iter().filter(|&&n| matches!(n, "TextTest" | "TextOp")).count() as u32;
-            rerail_join_classes::class::run(&parts, &r.uniq_cols, r.class_rows())?
-        };
+        // Its distinct rows written once, as its last part makes them, straight into the table its head's rows are
+        // read from and placed from (`uniq`), as the program's would be: the first of each in order, made distinct
+        // while their chunk is in cache (`Out::distinct`). Its room the rows guessed; rows past it go on in the
+        // class's own chunks, and the table is made again at their count (the guess's miss, its one copy).
+        let (w, guess) = (r.uniq_cols.len(), r.class_rows());
+        let mut made = None;
+        let uniq = mj::Table::written(w, guess, |dst, cap| {
+            made = Some((|| {
+                let descs = r.descs();
+                let parts = rerail_join_classes::class::parts(&descs, dir.root(), names.atoms.kept().cache(), &r.uniq_cols)?;
+                rep.class_views += rerail_join_classes::class::names(&parts).iter().filter(|n| n.starts_with("View")).count() as u32;
+                rep.class_node_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "NodeText").count() as u32;
+                rep.class_made_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "MadeText").count() as u32;
+                rep.class_text_cmps += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "TextCmp").count() as u32;
+                rep.class_text_tests += rerail_join_classes::class::names(&parts).iter().filter(|&&n| matches!(n, "TextTest" | "TextOp")).count() as u32;
+                // SAFETY: `dst` holds `w` columns of `cap` rows (`Table::written`'s, `slots.max(1) * cap` values),
+                // which only this class writes while `made`'s rows are taken.
+                let out = unsafe { rerail_join_classes::parts::Out::into(w, dst.as_mut_ptr(), cap) }.distinct(guess);
+                rerail_join_classes::class::run_into(&parts, &r.uniq_cols, out)
+            })());
+        })
+        .map_err(|e| format!("{e:?}: a class's table of {guess} rows"))?;
+        let made = made.ok_or("a class's table never written")??;
         if made.unheld > 0 {
             return Err("a text read of a symbol the atoms directory does not hold".to_owned());
         }
@@ -3143,46 +3156,18 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
                 }
             }
         }
-        // Its distinct rows, the first of each kept in order, into the table its head's rows are read from and placed
-        // from (`uniq`), as the program's would be. Its rows read where they lie a chunk at a time, a column at a
-        // time: their hashes a column a pass (`mix_lanes`, a vector of rows), then each row kept unless a row kept
-        // before with its hash (the chain of them, `first` and `next`) has its values in the table written so far.
-        let out = &made.out;
-        let (w, n) = (out.width(), out.len());
-        let mut distinct = 0;
-        let uniq = mj::Table::written(w, n, |dst, cap| {
-            if w == 0 {
-                distinct = usize::from(n > 0);
-                return;
-            }
-            const CH: usize = rerail_join_classes::chunk::CHUNK;
-            let (mut first, mut next) = (HashMap::<u64, u32>::with_capacity(n), Vec::<u32>::with_capacity(n));
-            let mut vals = vec![0i64; w * CH];
-            let mut h = [rerail_blocks::SEED; CH];
-            for from in (0..n).step_by(CH) {
-                let m = CH.min(n - from);
-                h[..m].fill(rerail_blocks::SEED);
+        let distinct = made.out.len();
+        let uniq = if made.out.past() == 0 {
+            uniq
+        } else {
+            let out = &made.out;
+            mj::Table::written(w, distinct, |dst, cap| {
                 for c in 0..w {
-                    let col = &mut vals[c * CH..c * CH + m];
-                    out.read(c, from, col);
-                    rerail_join_classes::parts::mix_lanes(&mut h[..m], col);
+                    out.read(c, 0, &mut dst[c * cap..c * cap + distinct]);
                 }
-                for t in 0..m {
-                    let mut at = first.get(&h[t]).copied().unwrap_or(u32::MAX);
-                    while at != u32::MAX && !(0..w).all(|c| dst[c * cap + at as usize] == vals[c * CH + t]) {
-                        at = next[at as usize];
-                    }
-                    if at == u32::MAX {
-                        for c in 0..w {
-                            dst[c * cap + distinct] = vals[c * CH + t];
-                        }
-                        next.push(first.insert(h[t], distinct as u32).unwrap_or(u32::MAX));
-                        distinct += 1;
-                    }
-                }
-            }
-        })
-        .map_err(|e| format!("{e:?}: a class's {n} rows"))?;
+            })
+            .map_err(|e| format!("{e:?}: a class's {distinct} rows"))?
+        };
         r.totals.set(r.totals.len - 1, word(distinct as u64)?);
         r.uniq = Some(uniq);
         rep.classed += 1;

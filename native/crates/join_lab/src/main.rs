@@ -263,7 +263,14 @@ fn main() {
                         continue;
                     }
                     let (width, rows) = c.rows_of(upto - 1);
-                    let want: Vec<i64> = rows.chunks(width.max(1)).flat_map(|r| slots.iter().map(move |&k| r[k])).collect();
+                    let mut want: Vec<i64> = rows.chunks(width.max(1)).flat_map(|r| slots.iter().map(move |&k| r[k])).collect();
+                    // `--distinct`: the class's rows made distinct as the device's consumer takes them; the program's
+                    // then the first of each.
+                    let distinct = args.iter().any(|a| a == "--distinct");
+                    if distinct {
+                        let mut seen = std::collections::HashSet::new();
+                        want = want.chunks(slots.len()).filter(|r| seen.insert(r.to_vec())).flatten().copied().collect();
+                    }
                     let mut best = f64::INFINITY;
                     let mut made = None;
                     // `--sample`: the class's runs sampled each 100 µs, their leaves by line and by part.
@@ -274,7 +281,7 @@ fn main() {
                             s.tag(1);
                         }
                         let t = rerail_join_lab::thread_cpu();
-                        let m = rerail_join_lab::class::run(c, upto, &slots);
+                        let m = rerail_join_lab::class::run(c, upto, &slots, distinct);
                         best = best.min(rerail_join_lab::thread_cpu() - t);
                         if let Some(s) = &sampler {
                             s.tag(0);
@@ -337,7 +344,7 @@ fn main() {
                     }
                     match made.expect("one run") {
                         Err(e) => println!("{} chain {i}: {e}", w.name()),
-                        Ok(m) => {
+                        Ok((m, _table)) => {
                             let n = slots.len();
                             let (rows, unheld) = (m.rows(), m.unheld);
                             let first = rows.chunks(n).zip(want.chunks(n)).position(|(a, b)| a != b);

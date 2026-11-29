@@ -802,7 +802,11 @@ pub fn built(names: &[&str]) -> bool {
 /// last stage's rows: `Run::class_rows`, a stage's `cap_out`). The classes built are the generator's (`classes`, each
 /// `Join<..>` a type of its own); other parts are an error naming them.
 pub fn run(parts: &[Part], out: &[usize], rows: usize) -> Result<Made, String> {
-    let made = Out::new(out.len(), rows);
+    run_into(parts, out, Out::new(out.len(), rows))
+}
+
+/// `run`, its rows written to `made` (into its consumer's table, made distinct, as it was made: `Out`).
+pub fn run_into(parts: &[Part], out: &[usize], made: Out) -> Result<Made, String> {
     let emit = EmitSetup { slots: out.to_vec(), out: &made };
     let counts: [core::cell::Cell<u64>; STEPS_MOST] = Default::default();
     if !crate::classes::run(parts, &counts, &emit) {

@@ -64,9 +64,21 @@ pub fn parts(chain: &Chain, upto: usize, slots: &[usize]) -> Result<Vec<&'static
 
 /// The class of a chain's first `upto` records, run: its rows' `slots`, room made for as many as the program
 /// guessed its last of them makes (its table's rows, `cap_out`).
-pub fn run(chain: &Chain, upto: usize, slots: &[usize]) -> Result<Made, String> {
+///
+/// `distinct`: its rows made distinct as it writes them, into a table of the rows guessed as the device's consumer
+/// gives it (`setfix::device::run_classes`); the table returned beside them, which their first rows lie in.
+pub fn run(chain: &Chain, upto: usize, slots: &[usize], distinct: bool) -> Result<(Made, Vec<i64>), String> {
     let d = descs(chain, upto);
     let parts = class::parts(&d, atoms(chain), cache(chain), slots)?;
     let guess = chain.records[..upto.min(chain.records.len())].last().map_or(1, |r| stage(r).cap_out as usize);
-    class::run(&parts, slots, guess)
+    if !distinct {
+        return Ok((class::run(&parts, slots, guess)?, Vec::new()));
+    }
+    let cap = guess.max(1);
+    // Written before read: its rows' room, never zeroed (the consumer's table, as a fresh buffer is).
+    let mut table: Vec<i64> = Vec::with_capacity(slots.len().max(1) * cap);
+    // SAFETY: `table`'s buffer holds `slots.len() * cap` values, written only by the class; it is returned beside
+    // the rows, its buffer unmoved (a `Vec`'s heap).
+    let out = unsafe { rerail_join_classes::parts::Out::into(slots.len(), table.as_mut_ptr(), cap) }.distinct(guess);
+    Ok((class::run_into(&parts, slots, out)?, table))
 }

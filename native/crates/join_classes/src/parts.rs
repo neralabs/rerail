@@ -300,33 +300,107 @@ const OUT_RESERVE: usize = 1 << 32;
 #[cfg(not(any(unix, windows)))]
 const OUT_RESERVE: usize = 256 << 20;
 
-/// A class's rows: a relation of its own, a column a slot of its rows, in chunks that grow by quarter steps
-/// (`rerail_blocks::rows`), reserved at once for the rows the program guesses (`Out::new`'s `rows`): rows past the
-/// guess grow its chunks (no column copied), and rows short of it leave room unwritten (never resident).
+/// A class's rows: written into the table its consumer reads them from (`Out::into`: column-major, a column's room
+/// `cap` rows after another's), past its room into a relation of its own; or into that relation alone (`Out::new`).
+/// Its relation holds a column a slot of its rows, in chunks that grow by quarter steps (`rerail_blocks::rows`),
+/// reserved for the rows the program guesses when its first rows are claimed: rows past the guess grow its chunks (no
+/// column copied), and rows short of it leave room unwritten (never resident). Made distinct (`Out::distinct`), it
+/// holds each row once, the first of its rows equal in its slots, in order.
 pub struct Out {
+    width: usize,
+    /// The consumer's table: column `c`'s row `r` at `dst + c * cap + r`; null, none.
+    dst: *mut i64,
+    cap: usize,
+    /// Its rows in the consumer's table: rows `[0, held)`; rows past them, `held..`, its own relation's from its first.
+    held: core::cell::Cell<usize>,
+    own: core::cell::OnceCell<Own>,
+    /// The rows its own relation reserves when made.
+    guess: usize,
+    distinct: Option<core::cell::RefCell<Distinct>>,
+}
+
+/// A class's own relation: its rows past the consumer's table (all its rows, with none).
+struct Own {
     block: rerail_blocks::block::Block,
     rel: *const Relation,
     /// The relation's lock, which a claim past the rows reserved makes chunks under (`Rows::claim`).
     lock: std::sync::Mutex<()>,
-    width: usize,
+}
+
+/// The rows an `Out` holds, each by its hash: an open-addressed table of `(hash's high 32 bits) << 32 | row + 1`
+/// (0 empty), its bucket the hash's high bits, grown at half full (its entries placed again by their own bits).
+struct Distinct {
+    slots: Vec<u64>,
+    n: usize,
+}
+
+impl Distinct {
+    fn new(rows: usize) -> Distinct {
+        // Empty buckets are 0: the allocator's fresh pages (`calloc`), never a reused buffer set.
+        Distinct { slots: vec![0; rows.max(512).next_power_of_two() * 2], n: 0 }
+    }
+
+    fn grow(&mut self) {
+        let mut slots = vec![0u64; self.slots.len() * 2];
+        let mask = slots.len() - 1;
+        for &e in self.slots.iter().filter(|&&e| e != 0) {
+            let mut i = (e >> 32) as usize & mask;
+            while slots[i] != 0 {
+                i = (i + 1) & mask;
+            }
+            slots[i] = e;
+        }
+        self.slots = slots;
+    }
 }
 
 impl Out {
-    /// Room for a class's rows of `width` slots: chunks for `rows` of them made now.
+    /// Room for a class's rows of `width` slots, its own: chunks for `rows` of them made when first claimed.
     pub fn new(width: usize, rows: usize) -> Out {
-        let block = rerail_blocks::block::Block::anon(rerail_blocks::block::kind::FACTS, OUT_RESERVE);
-        // A class of no slots counts its rows (a column held, never written).
-        let spec = rerail_blocks::relation::Spec { widths: vec![8; width.max(1)], order: Vec::new(), indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG };
-        let rel: *const Relation = Relation::create(&block, &spec, None);
-        // SAFETY: the relation lies in `block`, which `Out` holds (its mapping never moves).
-        unsafe { &*rel }.rows.reserve(&block, rows.max(1) as u64);
-        Out { block, rel, lock: std::sync::Mutex::new(()), width }
+        Out { width, dst: core::ptr::null_mut(), cap: 0, held: core::cell::Cell::new(0), own: core::cell::OnceCell::new(), guess: rows, distinct: None }
     }
 
-    /// Its rows' columns.
-    pub fn rows(&self) -> &rerail_blocks::rows::Rows {
-        // SAFETY: as `new`'s: the relation lies in the block it holds.
-        unsafe { &(*self.rel).rows }
+    /// A class's rows of `width` slots written into its consumer's table at `dst` (column-major, `cap` rows a
+    /// column), past its room into its own relation (`Out::new`'s, reserving `cap` rows).
+    ///
+    /// # Safety
+    /// `dst` holds `width * cap` values, written by nothing else while the `Out` lives.
+    pub unsafe fn into(width: usize, dst: *mut i64, cap: usize) -> Out {
+        Out { dst, cap, ..Out::new(width, cap) }
+    }
+
+    /// The same, its rows made distinct as they are written: a row equal in its slots to one written before is not.
+    /// `rows`: the rows it guesses it holds.
+    pub fn distinct(self, rows: usize) -> Out {
+        Out { distinct: Some(core::cell::RefCell::new(Distinct::new(rows))), ..self }
+    }
+
+    fn own(&self) -> &Own {
+        self.own.get_or_init(|| {
+            let block = rerail_blocks::block::Block::anon(rerail_blocks::block::kind::FACTS, OUT_RESERVE);
+            // A class of no slots counts its rows (a column held, never written).
+            let spec = rerail_blocks::relation::Spec { widths: vec![8; self.width.max(1)], order: Vec::new(), indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG };
+            let rel: *const Relation = Relation::create(&block, &spec, None);
+            // SAFETY: the relation lies in `block`, which `Own` holds (its mapping never moves).
+            unsafe { &*rel }.rows.reserve(&block, self.guess.max(1) as u64);
+            Own { block, rel, lock: std::sync::Mutex::new(()) }
+        })
+    }
+
+    /// Its own relation's rows (its rows past the consumer's table), where made.
+    fn spilled(&self) -> Option<&rerail_blocks::rows::Rows> {
+        // SAFETY: as `own`'s: the relation lies in the block it holds.
+        self.own.get().map(|o| unsafe { &(*o.rel).rows })
+    }
+
+    /// Its rows past its consumer's table (all of them, with none): rows `held()..len()`.
+    pub fn past(&self) -> usize {
+        self.spilled().map_or(0, |r| r.len() as usize)
+    }
+
+    /// Its rows in its consumer's table: rows `[0, held)`.
+    pub fn held(&self) -> usize {
+        self.held.get()
     }
 
     /// Its slots a row.
@@ -336,7 +410,7 @@ impl Out {
 
     /// Its rows.
     pub fn len(&self) -> usize {
-        self.rows().len() as usize
+        self.held() + self.past()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -345,12 +419,26 @@ impl Out {
 
     /// Row `i`'s slot `c`.
     pub fn get(&self, i: usize, c: usize) -> i64 {
-        self.rows().get(i as u32, c)
+        let h = self.held();
+        if i < h {
+            // SAFETY: row `i` of the consumer's table, within its room and written (`i < held`).
+            unsafe { *self.dst.add(c * self.cap + i) }
+        } else {
+            self.spilled().expect("a row past its table's").get((i - h) as u32, c)
+        }
     }
 
     /// Column `c`'s rows `from..from + out.len()`, a chunk at a time.
     pub fn read(&self, c: usize, from: usize, out: &mut [i64]) {
-        self.rows().read_range(c, from as u32, out);
+        let h = self.held();
+        let mid = h.saturating_sub(from).min(out.len());
+        if mid > 0 {
+            // SAFETY: rows `[from, from + mid)` of the consumer's table, within `[0, held)`.
+            out[..mid].copy_from_slice(unsafe { core::slice::from_raw_parts(self.dst.add(c * self.cap + from), mid) });
+        }
+        if mid < out.len() {
+            self.spilled().expect("rows past its table's").read_range(c, (from + mid - h) as u32, &mut out[mid..]);
+        }
     }
 
     /// Its columns, each whole (a test's or the lab's comparison).
@@ -364,13 +452,62 @@ impl Out {
             .collect()
     }
 
-    /// `n` rows claimed (one add; chunks made past the reserved rows, under its lock): their first.
-    fn claim(&self, n: usize) -> u32 {
-        self.rows().claim(&self.block, &self.lock, n as u32)
+    /// `n` rows' room claimed, each column's written by `write(column, first, room)`: its rows `first..` of the
+    /// `n`, as many as `room` holds. Into the consumer's table as far as its room, none past it before; the rest at
+    /// the end of its own relation.
+    fn put(&self, n: usize, mut write: impl FnMut(usize, usize, &mut [core::mem::MaybeUninit<i64>])) {
+        let h = self.held();
+        let fit = if self.dst.is_null() || self.own.get().is_some() { 0 } else { n.min(self.cap - h) };
+        if fit > 0 {
+            for c in 0..self.width {
+                // SAFETY: rows `[h, h + fit)` of column `c` lie in the consumer's table (`h + fit <= cap`), which only
+                // this `Out` writes (`into`'s contract); nothing reads them before they are written.
+                write(c, 0, unsafe { core::slice::from_raw_parts_mut(self.dst.add(c * self.cap + h).cast(), fit) });
+            }
+            self.held.set(h + fit);
+        }
+        if fit == n {
+            return;
+        }
+        let own = self.own();
+        // SAFETY: as `own`'s: the relation lies in the block it holds.
+        let rows = unsafe { &(*own.rel).rows };
+        let first = rows.claim(&own.block, &own.lock, (n - fit) as u32);
+        let mut buf = [core::mem::MaybeUninit::<i64>::uninit(); CHUNK];
+        for c in 0..self.width {
+            write(c, fit, &mut buf[..n - fit]);
+            // SAFETY: `write` wrote `buf[..n - fit]` just above.
+            rows.write_range(c, first, unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<i64>(), n - fit) });
+        }
+    }
+
+    /// `put`, each column's `n` values `col(column)` as they lie (a chunk's column all live).
+    fn put_cols<'c>(&self, n: usize, col: impl Fn(usize) -> &'c [i64]) {
+        let h = self.held();
+        let fit = if self.dst.is_null() || self.own.get().is_some() { 0 } else { n.min(self.cap - h) };
+        if fit > 0 {
+            for c in 0..self.width {
+                // SAFETY: as `put`'s.
+                unsafe { core::slice::from_raw_parts_mut(self.dst.add(c * self.cap + h), fit) }.copy_from_slice(&col(c)[..fit]);
+            }
+            self.held.set(h + fit);
+        }
+        if fit == n {
+            return;
+        }
+        let own = self.own();
+        // SAFETY: as `own`'s: the relation lies in the block it holds.
+        let rows = unsafe { &(*own.rel).rows };
+        let first = rows.claim(&own.block, &own.lock, (n - fit) as u32);
+        for c in 0..self.width {
+            rows.write_range(c, first, &col(c)[fit..n]);
+        }
     }
 }
 
-/// A class's rows: its live rows' slots `slots`, in order, each slot's written to its column of `out`.
+/// A class's rows: its live rows' slots `slots`, in order, each slot's written to its column of `out`; of rows equal
+/// in them, the first alone where `out` is made distinct (each row's hash over its slots a column at a time, a
+/// vector of rows, `mix_lanes`; then each looked up among the rows written before, and this chunk's kept before it).
 pub struct Emit;
 pub struct EmitSetup<'o> {
     pub slots: Vec<usize>,
@@ -382,29 +519,91 @@ impl<const S: usize> Step<S> for Emit {
     #[inline(always)]
     fn run<N: FnMut(&mut Chunk<S>)>(s: &EmitSetup<'_>, c: &mut Chunk<S>, _next: &mut N) {
         let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
+        let mut n = c.live_rows(&mut at);
         if n == 0 {
             return;
         }
-        let (out, first) = (s.out, s.out.claim(n));
-        // A column at a time, into its claimed rows where they lie: a chunk all live, its column written as it is;
-        // else its live rows gathered first.
-        // Written before read (never zeroed): the gathered rows `[0, n)`.
-        let mut buf = [core::mem::MaybeUninit::<i64>::uninit(); CHUNK];
-        for (k, &slot) in s.slots.iter().enumerate() {
-            let col = &c.cols[slot];
-            if n == c.n {
-                out.rows().write_range(k, first, &col[..n]);
-            } else {
-                for (x, &r) in buf[..n].iter_mut().zip(&at[..n]) {
-                    x.write(col[r as usize & (CHUNK - 1)]);
-                }
-                // SAFETY: `buf[..n]` is written just above.
-                let vals = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<i64>(), n) };
-                out.rows().write_range(k, first, vals);
+        let out = s.out;
+        if let Some(d) = &out.distinct {
+            n = distinct(&mut d.borrow_mut(), out, &s.slots, c, &mut at, n);
+            if n == 0 {
+                return;
             }
         }
+        // A column at a time, into its room where it lies: a chunk all live (and kept), its column written as it
+        // is; else its live rows gathered. Written before read (never zeroed): each room's `[0, n)`.
+        if n == c.n {
+            out.put_cols(n, |k| &c.cols[s.slots[k]][..n]);
+        } else {
+            out.put(n, |k, first, room| {
+                let col = &c.cols[s.slots[k]];
+                for (x, &r) in room.iter_mut().zip(&at[first..n]) {
+                    x.write(col[r as usize & (CHUNK - 1)]);
+                }
+            });
+        }
     }
+}
+
+/// The chunk's live rows `at[..n]` less those equal in `slots` to a row `out` holds or one kept before them: the
+/// rows kept, in order, in `at[..m]`; `m`. Each kept row entered in `d` as the row it is written as.
+#[inline(never)]
+fn distinct<const S: usize>(d: &mut Distinct, out: &Out, slots: &[usize], c: &Chunk<S>, at: &mut [u16; CHUNK], n: usize) -> usize {
+    let mut h = [rerail_blocks::SEED; CHUNK];
+    let mut vals = [0i64; CHUNK];
+    for &slot in slots {
+        let col = &c.cols[slot];
+        // A chunk all live hashes its column as it lies; else its live rows gathered.
+        if n == c.n {
+            mix_lanes(&mut h[..n], &col[..n]);
+            continue;
+        }
+        for (v, &r) in vals[..n].iter_mut().zip(&at[..n]) {
+            *v = col[r as usize & (CHUNK - 1)];
+        }
+        mix_lanes(&mut h[..n], &vals[..n]);
+    }
+    let base = out.len();
+    // Room for the chunk's rows at once (grown before, never within the chunk), then each row's bucket read ahead
+    // of the probes: their loads independent of each other, their misses overlap (a plain load, no target's
+    // prefetch), and the probes find them in cache.
+    while 2 * (d.n + n) > d.slots.len() {
+        d.grow();
+    }
+    let mask = d.slots.len() - 1;
+    let mut m = 0;
+    for t in 0..n {
+        let tag = h[t] >> 32;
+        let row = at[t] as usize & (CHUNK - 1);
+        let mut i = tag as usize & mask;
+        let found = loop {
+            let e = d.slots[i];
+            if e == 0 {
+                break false;
+            }
+            if e >> 32 == tag {
+                let r = (e as u32 - 1) as usize;
+                // A row written before is read where it lies; one of this chunk's kept, from the chunk.
+                let same = if r >= base {
+                    let k = at[r - base] as usize & (CHUNK - 1);
+                    slots.iter().all(|&s| c.cols[s][k] == c.cols[s][row])
+                } else {
+                    slots.iter().enumerate().all(|(x, &s)| out.get(r, x) == c.cols[s][row])
+                };
+                if same {
+                    break true;
+                }
+            }
+            i = (i + 1) & mask;
+        };
+        if !found {
+            d.slots[i] = tag << 32 | (base + m + 1) as u64;
+            d.n += 1;
+            at[m] = at[t];
+            m += 1;
+        }
+    }
+    m
 }
 
 /// Slot `to` of each live row: the characters of the atom slot `from` names (`strlen` of a symbol, the program's
@@ -1115,6 +1314,34 @@ mod tests {
         let want: Vec<i64> = (0..n).filter(|i| i % 7 == 3 && i % 5 < i % 7).flat_map(|i| [i, i % 5]).collect();
         assert_eq!((out.len(), out[..8.min(out.len())].to_vec()), (want.len(), want[..8].to_vec()));
         assert!(out == want);
+    }
+
+    /// `Emit` into its consumer's table, made distinct: each row once, the first of its equals, in order; the rows
+    /// past the table's room in its own relation, read on from the table's.
+    #[test]
+    fn a_distinct_emit_writes_each_row_once_into_its_table_and_past_it() {
+        let block = Block::anon(kind::FACTS, 16 << 20);
+        let n = 5_000;
+        let r = rel(&block, n);
+        let scan = ScanSetup::binding(r, &[(0, 0), (1, 1), (2, 2)]);
+        let (cap, mut table) = (20, vec![-1i64; 2 * 20]);
+        // SAFETY: `table` holds 2 columns of `cap` rows and outlives `out`; nothing else writes it.
+        let out = unsafe { Out::into(2, table.as_mut_ptr(), cap) }.distinct(8);
+        let emit = EmitSetup { slots: vec![1, 2], out: &out };
+        Join::<(Scan, Emit)>::run::<3>(&scan, &emit);
+        drop(emit);
+        // (i % 7, i % 5) differ for i in 0..35 and repeat after.
+        let want: Vec<i64> = (0..35).flat_map(|i| [i % 7, i % 5]).collect();
+        assert_eq!((out.held(), out.past()), (cap, 35 - cap));
+        assert!(rows(&out) == want);
+        drop(out);
+        assert_eq!(table[..cap].to_vec(), (0..20).map(|i| i % 7).collect::<Vec<i64>>());
+        // A class of no slots: one row, the rows' existence.
+        let none = Out::new(0, 4).distinct(4);
+        let emit = EmitSetup { slots: vec![], out: &none };
+        Join::<(Scan, Emit)>::run::<3>(&scan, &emit);
+        drop(emit);
+        assert_eq!(none.len(), 1);
     }
 
     /// A relation of `rows`, its hashed index on its column 0 built (`node_keyed`'s tests').
