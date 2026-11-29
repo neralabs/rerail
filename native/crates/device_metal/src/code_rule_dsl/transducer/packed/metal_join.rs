@@ -1633,15 +1633,87 @@ fn text_arena_max() -> usize {
 /// found at its host address (`rerail_blocks::ledger::Tracked`). A submission that binds it holds it, so what drops it
 /// while queued work reads it (an arena, a room, a sort's) lets it go only once that work completes; and a job's
 /// buffers in it are ones the ledger knows (`Pass::hold_for_later`'s check), as a block's and a lease's are.
-type Reservation = rerail_blocks::ledger::Tracked<rerail_device::device::Reserved>;
+type Reservation = rerail_blocks::ledger::Tracked<Recycled>;
+
+/// A reservation that, let go (once the work that read it completed: `Tracked`), waits for the next of its size
+/// (`IDLE_RESERVED`) instead of being unmapped: a batch's arena was 4 GB of address space reserved, mapped and
+/// unmapped each batch, about 0.36 s of the head's on-CPU 52.5 s on m3's `all` (2026-11-28). Its pages hold what
+/// its last user wrote: nothing reads a reservation's bytes before it writes them (a header, a claim's counts and
+/// tables, a canonical table, a sort's histogram: each written or cleared by its own setup or kernels). Checked so
+/// (2026-11-29): each reused one's mapped bytes filled with 0xA5, this crate's tests passed and the head's findings on
+/// m3's `all` were the same rows.
+pub(in crate::code_rule_dsl) struct Recycled {
+    reserved: Option<rerail_device::device::Reserved>,
+    key: IdleKey,
+}
+
+/// What an idle reservation is taken for: its address space's bytes, whether the host reads it, and its device's
+/// backend. A test's join device may be Metal for one batch and the CPU for the next: a Metal reservation's address is
+/// a GPU address, which the CPU's kernels cannot follow (one was taken by a CPU batch, whose scan wrote at it).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IdleKey {
+    bytes: usize,
+    host_reads: bool,
+    device: std::mem::Discriminant<rerail_device::device::Device>,
+}
+
+impl std::ops::Deref for Recycled {
+    type Target = rerail_device::device::Reserved;
+    fn deref(&self) -> &rerail_device::device::Reserved {
+        self.reserved.as_ref().expect("a reservation until dropped")
+    }
+}
+
+impl Drop for Recycled {
+    fn drop(&mut self) {
+        let Some(r) = self.reserved.take() else { return };
+        let mut idle = IDLE_RESERVED.lock().expect("the idle reservations");
+        let held: usize = idle.iter().map(|(_, r)| r.mapped()).sum();
+        if idle.len() < IDLE_RESERVED_MAX && held + r.mapped() <= IDLE_RESERVED_BYTES {
+            idle.push((self.key, r));
+        }
+    }
+}
+
+/// Reservations let go, the last let go last: the next `reserve` of the same (`IdleKey`) takes one (a batch's arena, a
+/// text arena, a sort's room).
+// state: bookkeeping (address space the process keeps mapped between batches, as a device pool's idle buffers)
+static IDLE_RESERVED: std::sync::Mutex<Vec<(IdleKey, rerail_device::device::Reserved)>> = std::sync::Mutex::new(Vec::new());
+/// At most this many idle reservations, and this many of their mapped bytes.
+const IDLE_RESERVED_MAX: usize = 16;
+const IDLE_RESERVED_BYTES: usize = 256 << 20;
+
+/// Unmaps the idle reservation let go first (`rerail_accel::gpu::shared::set_evictor`): whether there was one. Never
+/// waits for the lock (an evictor is called from inside allocations).
+fn evict_idle_reserved() -> bool {
+    let Ok(mut idle) = IDLE_RESERVED.try_lock() else { return false };
+    if idle.is_empty() {
+        return false;
+    }
+    let gone = idle.remove(0);
+    drop(idle);
+    drop(gone);
+    true
+}
 
 /// `rerail_device::device::reserve`, its `bytes` of address space tracked from its first byte (a buffer the host
-/// cannot read is found by no address: nothing binds it by one).
+/// cannot read is found by no address: nothing binds it by one): an idle one of the same (`Recycled`), mapped to
+/// `mapped` at least, where there is one.
 fn reserve(device: &rerail_device::device::Device, bytes: usize, mapped: usize, host_reads: bool) -> Result<Reservation, Error> {
-    let r = rerail_device::device::reserve(device, bytes, mapped, host_reads).map_err(|_| Error::BackendCapacity)?;
+    static EVICTOR: std::sync::Once = std::sync::Once::new();
+    EVICTOR.call_once(|| rerail_accel::gpu::shared::set_evictor(evict_idle_reserved));
+    let key = IdleKey { bytes, host_reads, device: std::mem::discriminant(device) };
+    let idle = {
+        let mut idle = IDLE_RESERVED.lock().expect("the idle reservations");
+        idle.iter().rposition(|(k, _)| *k == key).map(|i| idle.remove(i).1)
+    };
+    let r = match idle {
+        Some(r) if r.map(mapped).map_err(|_| Error::BackendCapacity)? => r,
+        _ => rerail_device::device::reserve(device, bytes, mapped, host_reads).map_err(|_| Error::BackendCapacity)?,
+    };
     let base = r.buffer().contents().cast::<u8>();
     let len = if base.is_null() { 1 } else { bytes };
-    Ok(rerail_blocks::ledger::Tracked::new(r, base, len))
+    Ok(rerail_blocks::ledger::Tracked::new(Recycled { reserved: Some(r), key }, base, len))
 }
 
 impl Arena {
