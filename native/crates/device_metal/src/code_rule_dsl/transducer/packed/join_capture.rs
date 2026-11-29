@@ -187,13 +187,16 @@ fn choose(cfg: &Config, labels: &[Label]) -> Option<u64> {
         crate::code_rule_dsl::logic::profile::decision("a join capture refused: past its size budget (RERAIL_JOIN_CAPTURE_MB)", || format!("{} MB written", st.bytes >> 20));
         return None;
     }
-    // Each shape once, at its most work in this launch (two runs of a launch may share a shape).
-    let mut most: HashMap<&str, u64> = HashMap::new();
+    // Each shape once a count of stage records, at its most work in this launch (two runs of a launch may share a
+    // shape): a run again from a later stage (an overflow's, an arena's, `complete`) has fewer records, so the stages
+    // its first launch did not finish are captured too. Of launches of equal work, the last: one that parks gives way
+    // to the one after it that finishes.
+    let mut most: HashMap<String, u64> = HashMap::new();
     for l in labels.iter().filter(|l| l.work >= cfg.min) {
-        let w = most.entry(l.shape.as_str()).or_default();
+        let w = most.entry(format!("{} {}", l.shape, l.records)).or_default();
         *w = (*w).max(l.work);
     }
-    let wins: Vec<(&str, u64)> = most.into_iter().filter(|(s, w)| st.best.get(*s).is_none_or(|b| *w > b.0)).collect();
+    let wins: Vec<(String, u64)> = most.into_iter().filter(|(s, w)| st.best.get(s).is_none_or(|b| *w >= b.0)).collect();
     if wins.is_empty() {
         return None;
     }
@@ -201,7 +204,7 @@ fn choose(cfg: &Config, labels: &[Label]) -> Option<u64> {
     st.next += 1;
     let mut gone = Vec::new();
     for (shape, work) in wins {
-        if let Some((_, old)) = st.best.insert(shape.to_owned(), (work, id)) {
+        if let Some((_, old)) = st.best.insert(shape, (work, id)) {
             let n = st.holds.get_mut(&old).expect("a capture's count");
             *n -= 1;
             if *n == 0 {
