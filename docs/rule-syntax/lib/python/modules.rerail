@@ -120,8 +120,9 @@ py_file_at(q, l, d, x) :- py_try(q, l, b, top), py_qlast(q, pt, x), d = cat(b, "
 py_file_at(q, l, b, top) :- py_try(q, l, b, top), !contains(".", q).
 
 // Each candidate directory is listed. Asked here, by the directory alone: in the rules below the entry's name is
-// computed from what also gives the directory, so their reads ask for nothing (`rr::lower`'s world demand).
-.decl py_listed(d: symbol)
+// computed from what also gives the directory, so their reads ask for nothing (`rr::lower`'s world demand). A listing
+// is the run's, no document's: the cross part's (decision 0729 rule 3).
+.decl py_listed(d: symbol) cross_file
 py_listed(d) :- py_file_at(_, _, d, _), dir_entry(d, _, _).
 
 // py_at(q, f, layer): a file of q in that layer.

@@ -58,10 +58,12 @@ rr_kind_function_definition("function_definition").
 .decl ofc_top(s: node, x: node)
 .decl oir_any(k: number)
 .decl oir_at(n: node, p: symbol, l: number)
-.decl oir_cited(v: symbol)
-.decl oir_code(v: symbol)
-.decl oir_doc(d: number)
-.decl oir_doc_code(c: symbol)
+.decl oir_cited(v: symbol) cross_file staged
+.decl oir_code(v: symbol) cross_file staged
+// One file's facts (the design doc's, the verifier's) read in another's rules: every file's rows, made by a stage
+// (decision 0729, RR324).
+.decl oir_doc(d: number) cross_file staged
+.decl oir_doc_code(c: symbol) cross_file staged
 .decl oir_mode(m: symbol)
 .decl oir_registered(n: node, v: symbol)
 .decl oir_run(k: number)

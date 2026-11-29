@@ -76,8 +76,10 @@ conditional_type_kinds("type").
 .decl conditional_fn(n: node, f: node)
 .decl conditional_from_module(i: node, m: symbol)
 .decl conditional_gate(d: number)
-.decl conditional_has_class(qn: symbol)
-.decl conditional_has_function(qn: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl conditional_has_class(qn: symbol) cross_file staged
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl conditional_has_function(qn: symbol) cross_file staged
 .decl conditional_if_raises(x: node)
 .decl conditional_impl_prefixes(s: symbol)
 .decl conditional_import_alias(d: number, s: number, local: symbol, origin: symbol)

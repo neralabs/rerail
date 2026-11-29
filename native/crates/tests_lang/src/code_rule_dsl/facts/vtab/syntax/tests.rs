@@ -1802,7 +1802,8 @@ fn text_of_a_bound_node_is_read_in_place() {
         ("out(t) :- kind(n, \"call\"), text(n, t).", 1),
         ("out(t) :- field(_, \"attribute\", n), text(n, t), text(n, \"x\").", 2),
         (".decl t_call(n: node)\nt_call(n) :- kind(n, \"call\").\nout(t) :- t_call(n), text(n, t).", 1),
-        (".decl t_name(x: symbol)\nt_name(x) :- kind(n, \"identifier\"), text(n, x).\n.decl t_used(n: node)\nt_used(n) :- kind(n, \"call\"), field(n, \"function\", f), text(f, x), t_name(x).\nout(t) :- t_used(n), text(n, t).", 2),
+        // `t_used` joins one file's names (decision 0729 rule 2): each of the three reads is of a bound node.
+        (".decl t_name(x: symbol)\nt_name(x) :- kind(n, \"identifier\"), text(n, x).\n.decl t_used(n: node)\nt_used(n) :- kind(n, \"call\"), field(n, \"function\", f), text(f, x), t_name(x).\nout(t) :- t_used(n), text(n, t).", 3),
         ("out(\"x\") :- text(n, \"x\"), kind(n, \"identifier\").", 1),
         // A column a rule fills with the empty value (FAST002's `fast_param` of an unannotated parameter).
         (".decl t_ann(p: node, a: loc)\nt_ann(p, a) :- kind(p, \"typed_parameter\"), field(p, \"type\", a).\nt_ann(p, a) :- kind(p, \"identifier\"), unset(a).\nout(t) :- t_ann(_, a), text(a, t).", 1),
@@ -1943,7 +1944,8 @@ fn per_node_values_of_a_bound_node_are_read_in_place() {
 }
 
 /// A `text` atom left as rows says why its node is not known to be one (`text_rows_kept`, the decision's line): the
-/// atoms that bind it, each with the reason its column holds no node alone, a cross-file one with its root cause.
+/// atoms that bind it, each with the reason its column holds no node alone. No cross-file relation holds a node
+/// (decision 0729, RR321): a program with one is refused at load.
 #[test]
 fn a_text_read_left_as_rows_says_why_its_node_is_not_known() {
     let prelude = std::fs::read_to_string(crate::code_rule_dsl::logic::rr::library().join("core.rerail")).unwrap();
@@ -1953,11 +1955,6 @@ fn a_text_read_left_as_rows_says_why_its_node_is_not_known() {
         ("out(s) :- kind(n, k), text(k, s).", "kind[1]: not every rule of it fills column 1 with a node"),
         // A union of one file's rows is per-file (decision 0680): its second rule fills the column with a kind.
         (".decl d(x: node)\nd(x) :- kind(x, \"call\").\nd(x) :- kind(_, x).\nout(s) :- d(n), text(n, s).", "d[0]: not every rule of it fills column 0 with a node"),
-        (".decl d(x: node)\nd(x) :- kind(x, \"call\"), name(x, s), kind(y, \"def\"), name(y, s).\nout(s) :- d(n), text(n, s).", "d[0]: cross-file: d: joins 2 documents"),
-        (
-            ".decl def(s: symbol)\ndef(s) :- kind(d, \"function_definition\"), name(d, s).\n.decl call(c: node) cross_file\ncall(c) :- kind(c, \"call\"), name(c, s), def(s).\nout(s) :- call(n), text(n, s).",
-            "call[0]: cross-file: call",
-        ),
     ] {
         let program = crate::code_rule_dsl::logic::rr::parse_version(&format!("{prelude}\n.decl out(t: symbol)\n{rules}\n.output out\n")).unwrap();
         let kept = crate::code_rule_dsl::logic::plan::corpus::preparation::text::text_rows_kept(program, Default::default()).unwrap();
@@ -1978,6 +1975,7 @@ fn a_node_test_and_an_alias_are_read_in_place() {
     for (rules, read, has, lacks) in [
         (format!("{test}out(\"x\") :- kind(n, \"call\"), c(n)."), 1, vec!["@rr_node_text_any(", "< 100"], vec!["c(n)", "text(n"]),
         ("out(t) :- kind(a, \"call\"), n = a, text(n, t).".to_owned(), 1, vec!["@rr_node_text_any("], vec!["text(n", "text(a"]),
+        // A node's text is `place_text` once read as rows (decision 0724 step 2).
         (format!("{test}out(\"x\") :- kind(n, \"call\"), !c(n)."), 0, vec!["c(e) :- place_text(e, _)", "!c(n)"], vec!["@rr_node_"]),
         (format!("{test}out(\"x\") :- name(n, \"y\"), c(n)."), 0, vec!["text(n, _)", "n < 100"], vec!["c(n)", "@rr_node_"]),
     ] {
@@ -2185,10 +2183,10 @@ fn node_text_answered_on_request() {
     // Decision 0291. A reader that pairs nodes by kind, read only with its first node bound: the request for that node
     // also joins what its reader binds it by (`rr_node_text_req_by_pair_0`). The request for the other loses the
     // witness `v` and the atoms the rest already holds (`node(_, _, k, _, _)` beside `node(_, e, k, _, _)`): it was
-    // every same-kind pair.
-    one(".decl pair(v: node, e: node)\npair(v, e) :- node(_, e, \"string\", _, _), node(_, v, k, _, _), node(_, e, k, _, _), node_text(v, s), node_text(e, s).\nout(t) :- field(_, \"right\", v), pair(v, _), t = \"x\".", &[
+    // every same-kind pair. Its nodes are one document's (decision 0729 rule 2, RR303).
+    one(".decl pair(v: node, e: node)\npair(v, e) :- node(d, e, \"string\", _, _), node(d, v, k, _, _), node(d, e, k, _, _), node_text(v, s), node_text(e, s).\nout(t) :- field(_, \"right\", v), pair(v, _), t = \"x\".", &[
         "rr_node_text_req(e) :- node(_, e, \"string\", _, _).",
-        "rr_node_text_req(v) :- node(_, e, \"string\", _, _), node(_, v, k, _, _), node(_, e, k, _, _), rr_node_text_req_by_pair_0(v).",
+        "rr_node_text_req(v) :- node(d, e, \"string\", _, _), node(d, v, k, _, _), node(d, e, k, _, _), rr_node_text_req_by_pair_0(v).",
         "rr_node_text_req_by_pair_0(rr_dn) :- field(_, \"right\", rr_dn).",
     ]);
     // A node bound by a relation that reads node_text: through its widened copy, on the columns it binds without it.

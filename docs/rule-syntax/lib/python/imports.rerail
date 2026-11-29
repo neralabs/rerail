@@ -11,8 +11,10 @@
 // Layering: built on lib/core.rerail (doc, pkg, kind, field, child, text, nearest, within). It also reads relations
 // defined in python/scopes (def_name, qualname, type_checking_block, rotgt) and scopes reads ribind/rifrom/star from
 // here: the two modules are one mutually dependent unit, loaded together via scopes' `#include "python/imports.rerail"`.
-// Module resolution (exports, resolve_export, public_name) is cross-file and holds no node. Rules read it through the
-// phase py_names (python/names), never directly: a per-file rule joined to it would carry a node across files (0677).
+// Module resolution (exports, exported, resolve_export, public_name, star_from, dunder_all, has_all) is cross-file and
+// holds no node: each is declared `cross_file staged`, a relation of names over every file made before the program
+// (decision 0729 rule 4), read by a file as an input. Rules read it through the phase py_names (python/names), never
+// directly: a per-file rule joined to it would carry a node across files (0677).
 //
 // Python background
 //   `import a.b.c` binds only `a` in the current scope, but loads a, a.b and a.b.c.
@@ -150,7 +152,7 @@ reaches(a, c) :- reaches(a, b), runs(b, c).
 // Rule 3: `from m2 import *` in m exposes every public name of m2.
 // e.g. pkg/__init__.py: `from .core import App` gives exports("pkg", "App", "pkg.core.App").
 // Recursive: exports -> resolve_export -> exports, so a chain of re-exports is followed to the end.
-.decl exports(m: symbol, x: symbol, q: symbol)
+.decl exports(m: symbol, x: symbol, q: symbol) cross_file staged
 exports(m, x, q) :- module_of(f, m), def_name(f, x), nearest(f, s, scope), kind(s, "module"), qualname(f, q).
 exports(m, l, q) :- export_from(t, l, m), resolve_export(t, q).
 exports(m, x, q) :- star_from(m, m2), exports(m2, x, q), public_name(m2, x).
@@ -160,20 +162,20 @@ exports(m, x, q) :- star_from(m, m2), exports(m2, x, q), public_name(m2, x).
 .decl export_from(t: symbol, l: symbol, m: symbol) staged
 export_from(@dot(m2, x), l, m) :- import_alias(i, _, m2, x, l), import_time(i), module_of(i, m), x != "".
 // star_from(m, m2): module m has `from m2 import *`.
-.decl star_from(m: symbol, m2: symbol)
+.decl star_from(m: symbol, m2: symbol) cross_file staged
 star_from(m, m2) :- kind(i, "import_from_statement"), child(i, w, _), kind(w, "wildcard_import"),
     module_text(i, m2), module_of(i, m).
 // exported(m, x): module m exports a name x, whatever it denotes. The same three cases as exports, without
 // following anything: whether m exports x never depends on where x resolves. resolve_export negates this, not
 // exports, so the negation is outside the recursion and the program is stratified, as Soufflé requires.
-.decl exported(m: symbol, x: symbol)
+.decl exported(m: symbol, x: symbol) cross_file staged
 exported(m, x) :- module_of(f, m), def_name(f, x), nearest(f, s, scope), kind(s, "module").
 exported(m, l) :- import_alias(i, _, _, x, l), import_time(i), module_of(i, m), x != "".
 exported(m, x) :- star_from(m, m2), exported(m2, x), public_name(m2, x).
 // resolve_export(q, r): the qualified name q ("m.x") is really r, after following m's exports. If m exports no x
 // (an external module, or x defined nowhere we can see), r = q unchanged. split_dot(q, m, x) splits q at its
 // last dot.
-.decl resolve_export(q: symbol, r: symbol)  // follow re-exports to the definition; outside the workspace, q itself
+.decl resolve_export(q: symbol, r: symbol) cross_file staged  // follow re-exports to the definition; outside the workspace, q itself
 // A name defined in m itself resolves to its own qualname (r = q): `from impl.q import read` where impl/q.py
 // defines read gives resolve_export("impl.q.read", "impl.q.read").
 resolve_export(@dot(m, x), r) :- exports(m, x, r).
@@ -184,16 +186,16 @@ resolve_export(q, q) :- export_query(q), count : { split_dot(q, m, x), exported(
 .decl export_query(q: symbol) staged
 export_query(@dot(m2, x)) :- import_alias(_, _, m2, x, _), x != "".
 // dunder_all(m, x): module m's top-level `__all__ = [...]` (or a tuple) lists the string x.
-.decl dunder_all(m: symbol, x: symbol)
+.decl dunder_all(m: symbol, x: symbol) cross_file staged
 dunder_all(m, x) :- kind(a, "assignment"), field(a, "left", l), text(l, "__all__"), field(a, "right", r),
     child(r, s, _), value(s, x), module_of(a, m), nearest(a, sc, scope), kind(sc, "module").
 // public_name(m, x): x is part of m's public interface: listed in `__all__` when m assigns one; otherwise any exported
 // name not starting with an underscore. This is also what `from m import *` copies.
-.decl public_name(m: symbol, x: symbol)
+.decl public_name(m: symbol, x: symbol) cross_file staged
 public_name(m, x) :- dunder_all(m, x).
 public_name(m, x) :- exported(m, x), !has_all(m), !prefix("_", x).
 // has_all(m): module m assigns `__all__` at top level, even an empty one (`__all__ = []` exports nothing).
-.decl has_all(m: symbol)
+.decl has_all(m: symbol) cross_file staged
 has_all(m) :- kind(a, "assignment"), field(a, "left", l), text(l, "__all__"), module_of(a, m), nearest(a, sc, scope),
     kind(sc, "module").
 

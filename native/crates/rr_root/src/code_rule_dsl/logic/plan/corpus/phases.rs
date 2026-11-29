@@ -744,8 +744,8 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
     }
     // A guest's answer (`parsed`, `sub_tape`: decision 0055) is asked through a demand no staged rule reads
     // (`rr_embed_req`, which the lowering derives beside the read): a stage reading one holds the demands' rules too, and
-    // asks for its guests itself, as the program would (decision 0727: a relation of names over a quoted annotation's
-    // code, `rr_pass_quoted_ann_ident`, is staged).
+    // asks for its guests itself, as the program would (decision 0727: a relation declared `staged` over a quoted
+    // annotation's code).
     let guests_read = v.rules().filter(|r| below.contains(v.rel_name(r.head().rel()))).any(|r| r.reads().any(|a| matches!(v.rel_name(a.rel()), "parsed" | "sub_tape")));
     if guests_read {
         let mut todo: Vec<String> = crate::code_rule_dsl::logic::rr::lower::DEMANDS.iter().filter(|d| v.rules().any(|q| v.rel_name(q.head().rel()) == **d)).map(|d| (*d).to_owned()).collect();
@@ -830,6 +830,9 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
         let f = crate::code_rule_dsl::logic::plan::fields::Fields::over(v, &d);
         let mut set: BTreeSet<&str> = f.outputs().filter_map(|o| v.rel(o).map(|r| v.rel_name(r))).collect();
         set.extend(v.rules().filter(|r| !below.contains(v.rel_name(r.head().rel()))).flat_map(|r| r.reads().map(|a| v.rel_name(a.rel()))));
+        // The guest requests (`rr_embed_req`) are read by the run, not a rule: a stage that reads a guest asks for its
+        // own, and the program keeps its own asks too (a context's roots, `quoted_root`, read through no staged rule).
+        set.extend(crate::code_rule_dsl::logic::rr::lower::DEMANDS.iter().filter_map(|d| v.rel(d).map(|r| v.rel_name(r))));
         loop {
             let before = set.len();
             for r in v.rules().filter(|r| set.contains(v.rel_name(r.head().rel())) && !staging.staged.contains(v.rel_name(r.head().rel()))).collect::<Vec<_>>() {

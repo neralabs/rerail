@@ -1458,15 +1458,16 @@ fn a_demanded_relation_read_with_constants_alone() {
     let program = r#"
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .decl text(n: place, s: symbol)
-.decl ident(s: symbol)
-ident(s) :- node(_, n, "identifier", _, _), text(n, s).
+.decl ident(d: doc, s: symbol)
+ident(d, s) :- node(d, n, "identifier", _, _), text(n, s).
 .decl other(s: symbol)
 other("f").
-.decl missing(s: symbol)
-missing("f") :- !ident("f").
-missing("g") :- !ident("g").
-missing("h") :- !other("h"), !ident("h").
-missing("x") :- !other("x"), !ident("x").
+// No file's identifier: every file's rows, the cross part's (decision 0729, RR324).
+.decl missing(s: symbol) cross_file
+missing("f") :- !ident(_, "f").
+missing("g") :- !ident(_, "g").
+missing("h") :- !other("h"), !ident(_, "h").
+missing("x") :- !other("x"), !ident(_, "x").
 .output missing
 "#;
     let got = run(&dir, program, &["missing"]);

@@ -564,6 +564,25 @@ fn crossing_shown_with(source: Option<&str>, rel: &str, why: &str) -> String {
     format!("  {rel}{of}: {why}")
 }
 
+/// Whether `rel` is one a context's pass made (decision 0597, `.pass <name> of <host> roots …`): an instance of one of
+/// its relations (`rr_pass_<name>_…`), its fresh or kept roots (`rr_fresh_roots_<name>`, `rr_kept_roots_<name>`), or
+/// the host's read of a frontier relation (`rr_read_<name>_…`, rule 8), under any prefix. Each is the pass's, over its
+/// guests' documents or its host's file, whatever reads it: no reader's placement is its (decision 0729 rule 3).
+fn of_a_pass(passes: &[String], rel: &str) -> bool {
+    passes.iter().any(|p| {
+        rel.contains(&format!("rr_pass_{p}_"))
+            || rel.contains(&format!("rr_read_{p}_"))
+            || rel.ends_with(&format!("rr_fresh_roots_{p}"))
+            || rel.ends_with(&format!("rr_kept_roots_{p}"))
+    })
+}
+
+/// The names of the passes program `v` was made into (its `.pass` settings, as `passes_made::made` reads them).
+fn pass_names(v: &crate::code_rule_dsl::logic::program_image::Version) -> Vec<String> {
+    use crate::code_rule_dsl::logic::program_image::fields::ProgramFields as _;
+    v.setting_values("pass").iter().filter_map(|t| t.split_whitespace().next().map(str::to_owned)).collect()
+}
+
 /// For a relation the lowering made (`rr_…`, under a program's prefix), the first relation, reader by reader, that it
 /// did not make; `None` for a relation of the source.
 fn lowering_source(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str) -> Option<String> {

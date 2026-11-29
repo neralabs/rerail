@@ -48,7 +48,11 @@ p0_lib(l) :- env("rerail.lib", l).
 load(f, f, "rr") :- p0_file(f).
 // A load returns its canonical path. Its module column preserves the path the include requested.
 // Resolve children once per canonical document and report the edges for every spelling used to reach it.
-.decl p0_alias(canonical: symbol, requested: symbol)
+// The request cone is the cross part's (decision 0065 §2a): what a load answers (`loaded`, `dir_entry`, `file_digest`,
+// `file_interface`, a module's lowering) lies there alone, and each relation read from it, or asked of it, is declared
+// `cross_file` (decision 0729, RR323). A document's own facts are read per document (`p0_doc`, `p0_names`,
+// `p0_declares_doc`, `p0_decl`), and what the cross part reads of them by path is staged (`p0_from`).
+.decl p0_alias(canonical: symbol, requested: symbol) cross_file
 p0_alias(f, p) :- loaded(f, p, "rr"), !env("rerail.windows_paths", "1"), f != p.
 p0_alias(f, p) :- loaded(native, p, "rr"), env("rerail.windows_paths", "1"), f = @replace_all(native, "\\\\", "/"), f != p.
 .decl p0_doc(d: doc, path: symbol)
@@ -76,25 +80,25 @@ p0_from(f, -1, "core.rerail") :- p0_file(f), loaded(_, f, "rr"), !p0_file_t_shap
 p0_from(f, at, n) :- p0_names(_, f, at, n).
 
 // The candidates, in order: the library, then (for a module) the file's own directory.
-.decl p0_cand(from: symbol, at: number, name: symbol, rank: number, path: symbol)
+.decl p0_cand(from: symbol, at: number, name: symbol, rank: number, path: symbol) cross_file
 p0_cand(f, at, n, 1, c) :- p0_from(f, at, n), p0_lib(l), c = cat(l, "/", n).
 // A module's path is the engine's, so its directory ends at either separator (Windows names it with `\`).
 p0_cand(f, at, n, 2, c) :- p0_from(f, at, n), !p0_text(f), f != "engine", match("(?<dir>.*)[/\\\\][^/\\\\]*", f), c = cat(dir, "/", n).
 
 // Each candidate's directory is listed, asked by the directory alone (`rr::lower`'s world demand).
-.decl p0_split(c: symbol, dir: symbol, base: symbol)
+.decl p0_split(c: symbol, dir: symbol, base: symbol) cross_file
 p0_split(c, dir, base) :- p0_cand(_, _, _, _, c), match("(?<dir>.*)/(?<base>[^/]*)", c).
-.decl p0_listed(dir: symbol)
+.decl p0_listed(dir: symbol) cross_file
 p0_listed(dir) :- p0_split(_, dir, _), dir_entry(dir, _, _).
-.decl p0_exists(c: symbol)
+.decl p0_exists(c: symbol) cross_file
 p0_exists(c) :- p0_split(c, dir, base), dir_entry(dir, base, 0).
 
 // The first candidate that exists.
-.decl p0_before(from: symbol, at: number, name: symbol, rank: number)
+.decl p0_before(from: symbol, at: number, name: symbol, rank: number) cross_file
 p0_before(f, at, n, r) :- p0_cand(f, at, n, q, c), p0_exists(c), p0_cand(f, at, n, r, _), q < r.
-.decl p0_resolved(from: symbol, at: number, name: symbol, path: symbol)
+.decl p0_resolved(from: symbol, at: number, name: symbol, path: symbol) cross_file
 p0_resolved(f, at, n, c) :- p0_cand(f, at, n, r, c), p0_exists(c), !p0_before(f, at, n, r).
-.decl p0_found(from: symbol, at: number, name: symbol)
+.decl p0_found(from: symbol, at: number, name: symbol) cross_file
 p0_found(f, at, n) :- p0_resolved(f, at, n, _).
 load(c, c, "rr") :- p0_resolved(_, _, _, c).
 
@@ -109,22 +113,22 @@ p0_phase_named(f, p) :- p0_decl(_, f, s), match("(?<p>[^_]+(?:_[^_]+)*)__.+", s)
 p0_phase_named(t, p) :- p0_text_phase(t, p).
 .decl p0_phase_lib(dir: symbol)
 p0_phase_lib(l) :- env("rerail.phase_lib", l).
-.decl p0_phase_cand(from: symbol, phase: symbol, path: symbol)
+.decl p0_phase_cand(from: symbol, phase: symbol, path: symbol) cross_file
 p0_phase_cand(f, p, c) :- p0_phase_named(f, p), p0_phase_lib(l), c = cat(l, "/", p, ".rerail").
 p0_split(c, dir, base) :- p0_phase_cand(_, _, c), match("(?<dir>.*)/(?<base>[^/]*)", c).
 load(c, c, "rr") :- p0_phase_cand(_, _, c), p0_exists(c).
-.decl p0_phase(from: symbol, phase: symbol, path: symbol)
+.decl p0_phase(from: symbol, phase: symbol, path: symbol) cross_file
 p0_phase(f, p, c) :- p0_phase_cand(f, p, c).
 p0_phase(a, p, c) :- p0_alias(f, a), p0_phase_cand(f, p, c).
 
 // The outputs, once the loads are done.
-.decl p0_include(from: symbol, at: number, name: symbol, path: symbol)
+.decl p0_include(from: symbol, at: number, name: symbol, path: symbol) cross_file
 p0_include(f, at, n, c) :- p0_resolved(f, at, n, c).
 p0_include(a, at, n, c) :- p0_alias(f, a), p0_resolved(f, at, n, c).
-.decl p0_missing(from: symbol, at: number, name: symbol)
+.decl p0_missing(from: symbol, at: number, name: symbol) cross_file
 p0_missing(f, at, n) :- p0_from(f, at, n), !p0_found(f, at, n).
 p0_missing(a, at, n) :- p0_alias(f, a), p0_from(f, at, n), !p0_found(f, at, n).
-.decl p0_absent(path: symbol)
+.decl p0_absent(path: symbol) cross_file
 p0_absent(c) :- p0_split(c, _, _), !p0_exists(c).
 
 // The module plan (decision 0639 §1): which files form each module, its scope, its rank and its key, derived from
@@ -134,13 +138,13 @@ p0_absent(c) :- p0_split(c, _, _), !p0_exists(c).
 // A module of a program outside T's shape has `core.rerail` in its scope, though no file names it (a file is read
 // with `core.rerail` first). A program in T's shape declares `doc` itself and reads its files without it. So each file
 // reached is planned in the variant of the seeds that reach it, `core` or `bare`, and a module's name says which.
-.decl p0_canon(requested: symbol, canonical: symbol)
+.decl p0_canon(requested: symbol, canonical: symbol) cross_file
 p0_canon(c, f) :- loaded(f, c, "rr"), !env("rerail.windows_paths", "1").
 p0_canon(c, f) :- loaded(native, c, "rr"), env("rerail.windows_paths", "1"), f = @replace_all(native, "\\\\", "/").
 // A file's includes, between canonical paths.
-.decl p0_includes(a: symbol, b: symbol)
+.decl p0_includes(a: symbol, b: symbol) cross_file
 p0_includes(a, b) :- p0_resolved(a, _, _, c), p0_canon(c, b), a != b.
-.decl p0_seed_variant(s: symbol, w: symbol)
+.decl p0_seed_variant(s: symbol, w: symbol) cross_file
 p0_seed_variant(t, "core") :- p0_text(t), !p0_t_shape(t).
 p0_seed_variant(t, "bare") :- p0_text(t), p0_t_shape(t).
 p0_seed_variant(f, "core") :- p0_file(f), !p0_file_t_shape(f).
@@ -151,72 +155,72 @@ p0_seed_variant(f, "core") :- p0_file(f), p0_core(f).
 // The files a seed reaches by its includes, and a file seed of the library or the phase programs itself: it is a
 // module of the programs that include it (a store's template plans them all). A program file of the run's own is a
 // program's text, no module (decision 0639 §2).
-.decl p0_seed_reaches(s: symbol, f: symbol)
+.decl p0_seed_reaches(s: symbol, f: symbol) cross_file
 p0_seed_reaches(f, f) :- p0_file(f), loaded(_, f, "rr"), p0_lib(l), d = cat(l, "/"), prefix(d, f).
 p0_seed_reaches(f, f) :- p0_file(f), loaded(_, f, "rr"), p0_phase_lib(l), d = cat(l, "/"), prefix(d, f).
 p0_seed_reaches(s, f) :- p0_seed_variant(s, _), p0_resolved(s, _, _, c), p0_canon(c, f).
 p0_seed_reaches(s, b) :- p0_seed_reaches(s, a), p0_includes(a, b).
-.decl p0_variant(w: symbol, f: symbol)
+.decl p0_variant(w: symbol, f: symbol) cross_file
 p0_variant(w, f) :- p0_seed_variant(s, w), p0_seed_reaches(s, f).
-.decl p0_digest(f: symbol, d: symbol)
+.decl p0_digest(f: symbol, d: symbol) cross_file
 p0_digest(f, d) :- p0_variant(_, f), file_digest(f, d).
-.decl p0_core(f: symbol)
+.decl p0_core(f: symbol) cross_file
 p0_core(f) :- p0_lib(l), c = cat(l, "/core.rerail"), p0_canon(c, f).
-.decl p0_edge(w: symbol, a: symbol, b: symbol)
+.decl p0_edge(w: symbol, a: symbol, b: symbol) cross_file
 p0_edge(w, a, b) :- p0_variant(w, a), p0_includes(a, b), p0_digest(b, _).
 p0_edge("core", a, k) :- p0_variant("core", a), p0_core(k), p0_digest(k, _), a != k.
-.decl p0_reaches(w: symbol, a: symbol, b: symbol)
+.decl p0_reaches(w: symbol, a: symbol, b: symbol) cross_file
 p0_reaches(w, a, b) :- p0_edge(w, a, b).
 p0_reaches(w, a, c) :- p0_reaches(w, a, b), p0_edge(w, b, c).
 // A module: a file with the files that reach it and that it reaches. Its name is its variant and its members'
 // digests, in order.
-.decl p0_member(w: symbol, p: symbol, q: symbol)
+.decl p0_member(w: symbol, p: symbol, q: symbol) cross_file
 p0_member(w, p, p) :- p0_variant(w, p), p0_digest(p, _).
 p0_member(w, p, q) :- p0_reaches(w, p, q), p0_reaches(w, q, p).
-.decl p0_module_of(w: symbol, p: symbol, m: symbol)
+.decl p0_module_of(w: symbol, p: symbol, m: symbol) cross_file
 p0_module_of(w, p, m) :- p0_variant(w, p), p0_digest(p, _), j = join d by d sep "+" : { p0_member(w, p, q), p0_digest(q, d) }, m = cat(w, ":", j).
 // Its closure: its own files and every file they reach.
-.decl p0_closure(w: symbol, m: symbol, q: symbol)
+.decl p0_closure(w: symbol, m: symbol, q: symbol) cross_file
 p0_closure(w, m, q) :- p0_module_of(w, p, m), p0_member(w, p, q).
 p0_closure(w, m, q) :- p0_module_of(w, p, m), p0_reaches(w, p, q).
-.decl p0_scope(m: symbol, s: symbol)
+.decl p0_scope(m: symbol, s: symbol) cross_file
 p0_scope(m, s) :- p0_closure(w, m, q), p0_module_of(w, q, s), s != m.
 // Its rank: the files of its closure. A module ranks above every module in its scope.
-.decl p0_module_rank(m: symbol, reached: number)
+.decl p0_module_rank(m: symbol, reached: number) cross_file
 p0_module_rank(m, k) :- p0_module_of(w, _, m), k = count : { p0_closure(w, m, _) }.
 // A scope's file by its interface (decision 0639 §4, `core.rerail`'s `file_interface`, the file system's answer): its
 // statements less its rules' bodies and its includes, all a module lowered against it reads of it (T9).
 // Each file of a module's closure as its key names it: its own files by their bytes, its scope's by their interface,
 // so an edit of a rule's body in its scope leaves its key, and its image, as they were.
-.decl p0_key_digest(m: symbol, q: symbol, d: symbol)
+.decl p0_key_digest(m: symbol, q: symbol, d: symbol) cross_file
 p0_key_digest(m, q, d) :- p0_closure(w, m, q), p0_module_of(w, q, m), p0_digest(q, d).
 p0_key_digest(m, q, d) :- p0_closure(w, m, q), p0_module_of(w, q, s), s != m, file_interface(q, d).
 // Its key: the engine's build, its name, and its closure's digests and edges, each in order. A key reads digests, not
 // other keys, so no recursion runs through an aggregate.
-.decl p0_closure_digests(m: symbol, ds: symbol)
+.decl p0_closure_digests(m: symbol, ds: symbol) cross_file
 p0_closure_digests(m, ds) :- p0_module_rank(m, _), ds = join d by d sep "," : { p0_key_digest(m, _, d) }.
-.decl p0_edge_text(m: symbol, e: symbol)
+.decl p0_edge_text(m: symbol, e: symbol) cross_file
 p0_edge_text(m, e) :- p0_closure(w, m, a), p0_edge(w, a, b), p0_key_digest(m, a, da), p0_key_digest(m, b, db), e = cat(da, ">", db).
-.decl p0_closure_edges(m: symbol, es: symbol)
+.decl p0_closure_edges(m: symbol, es: symbol) cross_file
 p0_closure_edges(m, es) :- p0_module_rank(m, _), es = join e by e sep "," : { p0_edge_text(m, e) }.
-.decl p0_module_key(m: symbol, key: symbol)
+.decl p0_module_key(m: symbol, key: symbol) cross_file
 p0_module_key(m, @sha256(cat(b, "|", m, "|", ds, "|", es))) :- env("rerail.build", b), p0_closure_digests(m, ds), p0_closure_edges(m, es).
 
 // Each module's lowering, asked of the engine (decision 0639 §3): its key, its rank, its files by path in its name's
 // order, its scope's keys and its scope's files. The engine answers a wave's requests in rank order, each against the
 // images of its scope, which rank below it: so every module is asked at once, and one pause of the fixpoint answers
 // them all. The answer is the digest of the module's image, kept in the image store under the module's key.
-.decl p0_module_files(m: symbol, fs: symbol)
+.decl p0_module_files(m: symbol, fs: symbol) cross_file
 p0_module_files(m, fs) :- p0_module_rank(m, _), fs = join f by d sep "\n" : { p0_module_of(_, f, m), p0_digest(f, d) }.
-.decl p0_scope_keys(m: symbol, ks: symbol)
+.decl p0_scope_keys(m: symbol, ks: symbol) cross_file
 p0_scope_keys(m, ks) :- p0_module_rank(m, _), ks = join k by k sep "," : { p0_scope(m, s), p0_module_key(s, k) }.
 // The files its scope's modules hold, by path: a file adds no rules or facts to their relations but the `extensible`
 // ones (decision 0263), which the engine checks of the module's files against theirs.
-.decl p0_scope_file(m: symbol, f: symbol, d: symbol)
+.decl p0_scope_file(m: symbol, f: symbol, d: symbol) cross_file
 p0_scope_file(m, f, d) :- p0_closure(w, m, f), p0_module_of(w, f, s), s != m, p0_digest(f, d).
-.decl p0_scope_files(m: symbol, fs: symbol)
+.decl p0_scope_files(m: symbol, fs: symbol) cross_file
 p0_scope_files(m, fs) :- p0_module_rank(m, _), fs = join f by d sep "\n" : { p0_scope_file(m, f, d) }.
-.decl p0_lower_req(key: symbol, rank: number, files: symbol, scope: symbol, reached: symbol)
+.decl p0_lower_req(key: symbol, rank: number, files: symbol, scope: symbol, reached: symbol) cross_file
 p0_lower_req(k, r, fs, ks, rs) :- p0_module_key(m, k), p0_module_rank(m, r), p0_module_files(m, fs), p0_scope_keys(m, ks), p0_scope_files(m, rs).
 .decl p0_module_lowered(key: symbol, image: symbol)
 .answer p0_lower_req -> p0_module_lowered
@@ -227,15 +231,15 @@ p0_lower_req(k, r, fs, ks, rs) :- p0_module_key(m, k), p0_module_rank(m, r), p0_
 // rule's body in its scope tails it again, and lowers nothing again. Its request holds its lowering's, so the engine
 // lowers it first where its lowering is not yet answered, its scope's tail keys, and its scope's keys in link order
 // (by rank, then name), which its tail links them in as a whole library's tail does. It answers in rank order.
-.decl p0_scope_digests(m: symbol, ds: symbol)
+.decl p0_scope_digests(m: symbol, ds: symbol) cross_file
 p0_scope_digests(m, ds) :- p0_module_rank(m, _), ds = join d by d sep "," : { p0_scope_file(m, _, d) }.
-.decl p0_tail_key(m: symbol, t: symbol)
+.decl p0_tail_key(m: symbol, t: symbol) cross_file
 p0_tail_key(m, @sha256(cat("tail|", k, "|", ds))) :- p0_module_key(m, k), p0_scope_digests(m, ds).
-.decl p0_scope_tails(m: symbol, ts: symbol)
+.decl p0_scope_tails(m: symbol, ts: symbol) cross_file
 p0_scope_tails(m, ts) :- p0_module_rank(m, _), ts = join t by t sep "," : { p0_scope(m, s), p0_tail_key(s, t) }.
-.decl p0_scope_order(m: symbol, ks: symbol)
+.decl p0_scope_order(m: symbol, ks: symbol) cross_file
 p0_scope_order(m, ks) :- p0_module_rank(m, _), ks = join k by (r, s) sep "," : { p0_scope(m, s), p0_module_rank(s, r), p0_module_key(s, k) }.
-.decl p0_tail_req(tail: symbol, rank: number, key: symbol, files: symbol, scope: symbol, reached: symbol, scope_tails: symbol, linked: symbol)
+.decl p0_tail_req(tail: symbol, rank: number, key: symbol, files: symbol, scope: symbol, reached: symbol, scope_tails: symbol, linked: symbol) cross_file
 p0_tail_req(t, r, k, fs, ks, rs, ts, os) :- p0_tail_key(m, t), p0_module_key(m, k), p0_lower_req(k, r, fs, ks, rs), p0_scope_tails(m, ts), p0_scope_order(m, os).
 .decl p0_module_tailed(tail: symbol, image: symbol)
 .answer p0_tail_req -> p0_module_tailed

@@ -210,7 +210,8 @@ POSTOP201(@place("l2070_batching/post_op.py", 1)) :- !allow_status("pos_surface"
 // POSTOP001 / POSTOP002: every PostOpKind / PostOpBehavior member (of post_op.py or post_op_specs.py) has a fate.
 // The signed record is "member=fate" for every member, signed as "post_op_side_effects". A member without an
 // override is audit_required. When the record does not verify, no override is trusted.
-.decl pos_enum_member(m: symbol)
+// A finding at a path that negates it binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl pos_enum_member(m: symbol) cross_file staged
 pos_enum_member(m) :- pos_member(r, e, m), (r = "post_op" ; r = "specs"), (e = "PostOpKind" ; e = "PostOpBehavior").
 // POST_OP_FATE_OVERRIDES, or the option fateOverrides ("member=fate" items).
 .decl pos_override(m: symbol, fate: symbol)

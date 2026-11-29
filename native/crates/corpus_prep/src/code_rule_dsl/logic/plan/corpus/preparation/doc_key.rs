@@ -162,6 +162,8 @@ struct Each<'k> {
     inside: bool,
     head: Option<String>,
     ties: BTreeSet<(u32, usize)>,
+    /// The keyed atoms over another document's places (`Ties::apart`): read at any document, not the rule's.
+    apart: BTreeSet<u32>,
     /// The place columns left `_` that a tie names (body literal, column, the variable's name).
     named: BTreeMap<(u32, usize), &'static str>,
     names: &'k dyn Fn(AtomRef<'_>) -> String,
@@ -179,11 +181,11 @@ impl Rewrite for Each<'_> {
     fn prefix(&mut self, a: AtomRef<'_>, out: &mut Vec<T<'static>>) {
         let rel = (self.names)(a);
         if self.keyed.contains(&rel) && !self.own.contains_key(&rel) {
-            out.push(if self.inside { T::Var(DOC) } else { T::Wild });
+            out.push(if self.inside && !self.apart.contains(&a.node()) { T::Var(DOC) } else { T::Wild });
         }
     }
     fn arg(&mut self, a: AtomRef<'_>, c: usize, t: TermRef<'_>) -> Option<T<'static>> {
-        if !self.inside || !matches!(t, TermRef::Wild) {
+        if !self.inside || !matches!(t, TermRef::Wild) || self.apart.contains(&a.node()) {
             return None;
         }
         if self.ties.contains(&(a.node(), c)) || self.own.get(&(self.names)(a)) == Some(&c) {
@@ -203,6 +205,9 @@ struct Ties {
     equal: Vec<String>,
     through: Vec<String>,
     every: bool,
+    /// The keyed atoms every place of which is another document's (a guest's nodes, reached through a link): their
+    /// rows are keyed by that document, which the host's part holds, so they are read at any (`_`), and tie nothing.
+    apart: BTreeSet<u32>,
 }
 
 /// The ties of keyed rule `r` (decision 0729 rule 2): its positive document facts grouped by the variables their
@@ -258,13 +263,30 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
                     foreign.extend(vs);
                 }
             }
+            // `nearest(n, a, set)`: a node and its ancestor, one document's (a guest's, from a node within its root).
+            if let L::Nearest { n, a, .. } = l.view()
+                && (foreign.contains(&n) || foreign.contains(&a))
+            {
+                foreign.extend([n, a]);
+            }
         }
         if foreign.len() == before {
             break;
         }
     }
     for l in r.body() {
+        if let L::Atom(a) = l.view()
+            && keyed.contains(v.rel_name(a.rel()))
+        {
+            let vs = place_vars(a);
+            if !vs.is_empty() && vs.iter().all(|x| foreign.contains(x)) {
+                t.apart.insert(a.node());
+            }
+        }
+    }
+    for l in r.body() {
         match l.view() {
+            L::Atom(a) if t.apart.contains(&a.node()) => {}
             L::Atom(a) if !a.neg() && LINKS.iter().any(|(n, _)| *n == v.rel_name(a.rel())) => {
                 let host = HOSTS.iter().find(|(n, _)| *n == v.rel_name(a.rel())).and_then(|&(_, c)| var_at(a, c));
                 if let Some(h) = host.filter(|h| !foreign.contains(h)) {
@@ -296,6 +318,7 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
             }
             L::Ast { document, node, .. } if foreign.contains(&document) || foreign.contains(&node) => {}
             L::Ast { document, node, .. } => facts.push(Fact { doc: Some((l.node(), usize::MAX, Some(document))), places: vec![node], wild: None }),
+            L::Nearest { n, a, .. } if foreign.contains(&n) || foreign.contains(&a) => {}
             L::Nearest { n, a, .. } => facts.push(Fact { doc: None, places: vec![n, a], wild: None }),
             _ => {}
         }
@@ -413,7 +436,7 @@ impl ProgramPass for DocKey {
         for r in v.rules() {
             let head = v.rel_name(r.head().rel());
             if let Some(t) = ties_of.remove(&r.id().0) {
-                let mut each = Each { keyed: &keyed, own: &own, inside: true, head: None, ties: t.wild.clone(), named: t.named.clone(), names: &names };
+                let mut each = Each { keyed: &keyed, own: &own, inside: true, head: None, ties: t.wild.clone(), apart: t.apart.clone(), named: t.named.clone(), names: &names };
                 let mut rb = b.rewrite(v, r, &mut each);
                 for x in &t.equal {
                     rb = rb.cmp(T::Var(DOC), CmpOp::Eq, T::Var(x.as_str()));
@@ -433,7 +456,7 @@ impl ProgramPass for DocKey {
                 b.keep(v, r);
                 continue;
             }
-            let mut each = Each { keyed: &keyed, own: &own, inside: false, head: None, ties: BTreeSet::new(), named: BTreeMap::new(), names: &names };
+            let mut each = Each { keyed: &keyed, own: &own, inside: false, head: None, ties: BTreeSet::new(), apart: BTreeSet::new(), named: BTreeMap::new(), names: &names };
             b.rewrite(v, r, &mut each).finish()?;
         }
         for rel in keyed.iter().filter(|r| !own.contains_key(*r)) {

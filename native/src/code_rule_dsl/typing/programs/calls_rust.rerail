@@ -266,26 +266,29 @@ tbase(t, b) :- kind(t, "generic_type"), field(t, "type", u), tbase(u, b).
 // Associated items: impl blocks of the type (inherent and trait impls), the trait's default methods it does not
 // override, enum variants; a trait's own methods are `traitfn`. Each file states its impls' type and trait paths,
 // their functions, its traits' functions (`function_item` a default one) and its enums' variants.
-.decl impl_ty(i: symbol, b: symbol)
+.decl impl_ty(i: symbol, b: symbol) staged
 impl_ty(is, bt) :- kind(i, "impl_item"), field(i, "type", tn), tbase(tn, b), rs_ss(i, is), rs_tm(b, bt).
-.decl impl_tr(i: symbol, b: symbol)
+.decl impl_tr(i: symbol, b: symbol) staged
 impl_tr(is, bt) :- kind(i, "impl_item"), field(i, "trait", tn), tbase(tn, b), rs_ss(i, is), rs_tm(b, bt).
-.decl impl_fn(i: symbol, y: symbol, f: symbol)
+.decl impl_fn(i: symbol, y: symbol, f: symbol) staged
 impl_fn(is, y, fs) :- kind(i, "impl_item"), field(i, "body", b), child(b, f, _), kind(f, "function_item"), nm(f, y),
     rs_ss(i, is), rs_ss(f, fs).
 .decl traitfnk(kind: symbol)
 traitfnk("function_item"). traitfnk("function_signature_item").
-.decl trait_fn(tr: symbol, y: symbol, f: symbol, k: symbol)
+.decl trait_fn(tr: symbol, y: symbol, f: symbol, k: symbol) staged
 trait_fn(ts, y, fs, k) :- kind(tr, "trait_item"), field(tr, "body", b), child(b, f, _), kind(f, k), traitfnk(k), nm(f, y),
     rs_ss(tr, ts), rs_ss(f, fs).
 .decl variant(e: symbol, y: symbol, v: symbol) staged
 variant(es, y, vs) :- kind(e, "enum_item"), field(e, "body", b), child(b, v, _), kind(v, "enum_variant"), nm(v, y),
     rs_ss(e, es), rs_ss(v, vs).
-.decl impl_of(i: symbol, t: symbol)
+// An impl's type and trait, and a type's associated items, are resolved with `res` and in its recursion (`member`
+// reads `assoc`): cross-file, made by its stage (decision 0729 rules 3 and 4), over the files' impl and trait items,
+// relations of names each file's rows give the stage.
+.decl impl_of(i: symbol, t: symbol) cross_file staged
 impl_of(i, t) :- impl_ty(i, b), res(b, k, t), tyk(k).
-.decl impl_trait(i: symbol, tr: symbol)
+.decl impl_trait(i: symbol, tr: symbol) cross_file staged
 impl_trait(i, tr) :- impl_tr(i, b), res(b, "trait", tr).
-.decl assoc(t: symbol, y: symbol, k: symbol, v: symbol)
+.decl assoc(t: symbol, y: symbol, k: symbol, v: symbol) cross_file staged
 assoc(t, y, "fn", f) :- impl_of(i, t), impl_fn(i, y, f).
 assoc(t, y, "fn", f) :- impl_of(i, t), impl_trait(i, tr), trait_fn(tr, y, f, "function_item"), !impl_fn(i, y, _).
 assoc(e, y, "variant", v) :- variant(e, y, v).

@@ -98,6 +98,12 @@ pub(super) fn test_of(rel: &str) -> Option<&'static str> {
 /// walks, the dotted-name split.
 pub(super) const BUILT_INS: &[&str] = &["match_all", "match_group", "nearest", "nearest_in_field", "inside", "has", "within", "within_stop", "precedes_stop", "split_dot", "ast", "unset"];
 
+/// Whether `rel` is one of the engine's built-ins (`BUILT_INS`): a function of strings or an axis, evaluated where it
+/// is read, no relation of rows the run holds.
+pub fn built_in(rel: &str) -> bool {
+    BUILT_INS.contains(&rel)
+}
+
 pub(super) const RELATION_ARG: [(&str, &[usize]); 14] = [
     ("within_stop", &[2]),
     ("nearest", &[2]),

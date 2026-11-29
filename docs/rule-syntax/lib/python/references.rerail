@@ -553,7 +553,8 @@ rf_hit(q, p, r, h) :- rf_walk(q, p, h), rf_binder(_, p), r = substr(q, strlen(p)
 // declaration), a definition, or a module.
 .decl rf_alias_target(d: doc, p: symbol, t: symbol)
 rf_alias_target(d, p, t) :- rf_member_import(d, p, t), t != p, !rf_module_alias(t).
-.decl rf_module_alias(t: symbol)
+// A member import of a module some file names: two files' rows (decision 0729, RR303), every file's, staged.
+.decl rf_module_alias(t: symbol) cross_file staged
 rf_module_alias(t) :- rf_member_import(_, _, t), rf_module_name(_, t), !rf_any_named(_, t).
 .decl rf_aliased(d: doc, p: symbol)
 rf_aliased(d, p) :- rf_alias_target(d, p, _).

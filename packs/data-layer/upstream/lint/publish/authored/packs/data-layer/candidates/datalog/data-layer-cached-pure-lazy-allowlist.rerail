@@ -23,7 +23,8 @@
 .decl cached_default_k(k: symbol)
 .decl cached_dunder(m: symbol)
 .decl cached_eff(n: node, fq: symbol, bh: symbol, sh: symbol)
-.decl cached_effn(fq: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl cached_effn(fq: symbol) cross_file staged
 .decl cached_el(v: node, el: node, s: number)
 .decl cached_elpos(v: node, s: number, i: number)
 .decl cached_err(n: node, e: symbol)
@@ -143,7 +144,8 @@
 .decl memo_bound(f: node, kv: node, m: symbol)
 .decl memo_default(i: symbol, r: symbol, v: symbol)
 .decl memo_eff(n: node, kv: node, fq: symbol, bh: symbol, sh: symbol, m: symbol)
-.decl memo_effn(fq: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl memo_effn(fq: symbol) cross_file staged
 .decl memo_err(n: node, e: symbol)
 .decl memo_gate(d: number)
 .decl memo_gate_re(re: symbol)
@@ -185,7 +187,8 @@
 .decl runtime_entry_pair(c: node, x: symbol, lj: symbol, p: symbol)
 .decl runtime_gate(d: number, p: symbol)
 .decl runtime_has_kw(c: node)
-.decl runtime_has_meta(x: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl runtime_has_meta(x: symbol) cross_file staged
 .decl runtime_hash(h: symbol)
 .decl runtime_issue(s: symbol)
 .decl runtime_message(m: symbol)
@@ -197,11 +200,13 @@
 .decl runtime_protected(label: symbol, path: symbol, name: symbol)
 .decl runtime_render(x: symbol, out: symbol)
 .decl runtime_symbol_missing(lj: symbol)
-.decl runtime_symbols_ok(x: number)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl runtime_symbols_ok(x: number) cross_file staged
 .decl runtime_symjson(s: symbol)
 .decl runtime_text(lj: symbol, s: symbol)
 .decl runtime_top(n: node)
-.decl runtime_valid(x: number)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl runtime_valid(x: number) cross_file staged
 .decl runtime_value(v: symbol, k: number)
 .decl runtime_value_q(v: symbol, k: number, q: symbol)
 .decl signature_sha256(f: node, h: symbol)

@@ -320,9 +320,10 @@ fn listing_program(dir: &str) -> String {
     format!(
         r#"
 .decl dir_entry(dir: symbol, name: symbol, is_dir: number)
-.decl defined(d: node, x: symbol)
-defined(d, x) :- kind(d, "function_definition"), field(d, "name", n), text(n, x).
-.decl listed(n: symbol, x: symbol)
+// Each file's functions by its document, read by the cross-file rule by that column (decision 0729 rule 3).
+.decl defined(d: doc, x: symbol)
+defined(d, x) :- kind(f, "function_definition"), field(f, "name", n), text(n, x), docof(f, d).
+.decl listed(n: symbol, x: symbol) cross_file
 listed(n, x) :- defined(_, x), {dir}.
 .output listed
 "#
