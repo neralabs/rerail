@@ -3425,6 +3425,9 @@ pub struct Report {
     pub classed: u32,
     /// Of the runs, those whose class ran beside their program and made its rows (`RERAIL_JOIN_CLASSES=check`).
     pub class_checked: u32,
+    /// A program of rounds' rules run by their shapes' classes inside the program (`setfix::device::class_item`): its
+    /// round templates' class items.
+    pub class_items: u32,
     /// The distinct rows class runs made (read back to the store, not placed: `place` would be a launch of its own).
     pub class_rows: u64,
     /// The view parts of the class runs (`rerail_join_classes::view`): stages that read a view in place by a class.

@@ -308,9 +308,10 @@ const OUT_RESERVE: usize = 256 << 20;
 /// holds each row once, the first of its rows equal in its slots, in order.
 pub struct Out {
     width: usize,
-    /// The consumer's table: column `c`'s row `r` at `dst + c * cap + r`; null, none.
+    /// The consumer's table: column `c`'s row `r` at `dst + at[c] * cap + r`; null, none.
     dst: *mut i64,
     cap: usize,
+    at: Vec<usize>,
     /// Its rows in the consumer's table: rows `[0, held)`; rows past them, `held..`, its own relation's from its first.
     held: core::cell::Cell<usize>,
     own: core::cell::OnceCell<Own>,
@@ -357,7 +358,7 @@ impl Distinct {
 impl Out {
     /// Room for a class's rows of `width` slots, its own: chunks for `rows` of them made when first claimed.
     pub fn new(width: usize, rows: usize) -> Out {
-        Out { width, dst: core::ptr::null_mut(), cap: 0, held: core::cell::Cell::new(0), own: core::cell::OnceCell::new(), guess: rows, distinct: None }
+        Out { width, dst: core::ptr::null_mut(), cap: 0, at: Vec::new(), held: core::cell::Cell::new(0), own: core::cell::OnceCell::new(), guess: rows, distinct: None }
     }
 
     /// A class's rows of `width` slots written into its consumer's table at `dst` (column-major, `cap` rows a
@@ -366,7 +367,15 @@ impl Out {
     /// # Safety
     /// `dst` holds `width * cap` values, written by nothing else while the `Out` lives.
     pub unsafe fn into(width: usize, dst: *mut i64, cap: usize) -> Out {
-        Out { dst, cap, ..Out::new(width, cap) }
+        Out { dst, cap, at: (0..width).collect(), ..Out::new(width, cap) }
+    }
+
+    /// `into`, its column `c` the table's column `at[c]` (a stage's table, a column a slot: its rows' slots `at`).
+    ///
+    /// # Safety
+    /// `dst` holds `(max(at) + 1) * cap` values, its columns `at` written by nothing else while the `Out` lives.
+    pub unsafe fn into_cols(at: &[usize], dst: *mut i64, cap: usize) -> Out {
+        Out { dst, cap, at: at.to_vec(), ..Out::new(at.len(), cap) }
     }
 
     /// The same, its rows made distinct as they are written: a row equal in its slots to one written before is not.
@@ -422,7 +431,7 @@ impl Out {
         let h = self.held();
         if i < h {
             // SAFETY: row `i` of the consumer's table, within its room and written (`i < held`).
-            unsafe { *self.dst.add(c * self.cap + i) }
+            unsafe { *self.dst.add(self.at[c] * self.cap + i) }
         } else {
             self.spilled().expect("a row past its table's").get((i - h) as u32, c)
         }
@@ -434,7 +443,7 @@ impl Out {
         let mid = h.saturating_sub(from).min(out.len());
         if mid > 0 {
             // SAFETY: rows `[from, from + mid)` of the consumer's table, within `[0, held)`.
-            out[..mid].copy_from_slice(unsafe { core::slice::from_raw_parts(self.dst.add(c * self.cap + from), mid) });
+            out[..mid].copy_from_slice(unsafe { core::slice::from_raw_parts(self.dst.add(self.at[c] * self.cap + from), mid) });
         }
         if mid < out.len() {
             self.spilled().expect("rows past its table's").read_range(c, (from + mid - h) as u32, &mut out[mid..]);
@@ -462,7 +471,7 @@ impl Out {
             for c in 0..self.width {
                 // SAFETY: rows `[h, h + fit)` of column `c` lie in the consumer's table (`h + fit <= cap`), which only
                 // this `Out` writes (`into`'s contract); nothing reads them before they are written.
-                write(c, 0, unsafe { core::slice::from_raw_parts_mut(self.dst.add(c * self.cap + h).cast(), fit) });
+                write(c, 0, unsafe { core::slice::from_raw_parts_mut(self.dst.add(self.at[c] * self.cap + h).cast(), fit) });
             }
             self.held.set(h + fit);
         }
@@ -488,7 +497,7 @@ impl Out {
         if fit > 0 {
             for c in 0..self.width {
                 // SAFETY: as `put`'s.
-                unsafe { core::slice::from_raw_parts_mut(self.dst.add(c * self.cap + h), fit) }.copy_from_slice(&col(c)[..fit]);
+                unsafe { core::slice::from_raw_parts_mut(self.dst.add(self.at[c] * self.cap + h), fit) }.copy_from_slice(&col(c)[..fit]);
             }
             self.held.set(h + fit);
         }

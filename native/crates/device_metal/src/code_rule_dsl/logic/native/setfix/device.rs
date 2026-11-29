@@ -1797,6 +1797,8 @@ struct Run<'p> {
     class: bool,
     /// Its class runs beside its program, and the two are held to one another's rows (`RERAIL_JOIN_CLASSES=check`).
     check: bool,
+    /// A round's rule run by its shape's class inside its program (`class_item`): its stages are the item's.
+    item: Option<Box<class_item::ClassItem>>,
 }
 
 /// `rel`'s rows where they lie in a block, and the columns there: a flat relation's (its dead rows marked by its
@@ -2122,7 +2124,7 @@ impl<'p> Run<'p> {
         if uniq_cols.len() > 16 {
             return Err("a head of more than 16 slots".into());
         }
-        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], autos: (0..plan.stages.len()).map(|_| None).collect(), made: None, witness: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false })
+        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], autos: (0..plan.stages.len()).map(|_| None).collect(), made: None, witness: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false, item: None })
     }
 
     /// The space for stage `k`'s rows out, from its input's space.
@@ -2304,6 +2306,11 @@ impl<'p> Run<'p> {
                         let own = ix.as_ref().is_none_or(|ix| ix.walk() == 0 && std::ptr::eq(ix.of(dev), &**dev));
                         own.then(|| (dev.relation(), ix.as_ref().map_or(0, |ix| ix.index))).filter(|(r, _)| !r.continues())
                     }
+                    // A round's own delta (a class item's first stage), its rows its block's relation's as the round
+                    // left them.
+                    (Kind::Own { delta: true, .. }, Some((dev, None))) if dev.view.is_none() && !dev.is_axis() && dev.dead == 0 && dev.from == 0 => {
+                        Some((dev.relation(), 0)).filter(|(r, _)| !r.continues())
+                    }
                     _ => None,
                 };
                 let form = match &s.kind {
@@ -2370,15 +2377,34 @@ impl<'p> Run<'p> {
     /// (`class::fits`): its head's made texts a class's (`NodeText`'s, read from it, `Run::made`). Its stages'
     /// relations are made resident first, as its stages would make them (their indexes built in `batch`): a run no
     /// class fits is then encoded as before.
-    fn class_inputs(&mut self, batch: &mut mj::Batch, rep: &mut Report, names: &Interner) -> Result<bool, String> {
-        if self.raw || !classes_on() {
+    ///
+    /// `own`: a round's (a program of rounds', `round_runs`): the run's first stage its own relation's delta, scanned,
+    /// and no other of its own; its class then runs inside the program, as its item (`class_item`), its rows its last
+    /// table's.
+    fn class_inputs(&mut self, batch: &mut mj::Batch, rep: &mut Report, names: &Interner, mut own: Option<&mut Own>) -> Result<bool, String> {
+        if (self.raw && own.is_none()) || !classes_on() {
             return Ok(false);
         }
-        if !self.plan.stages.iter().all(|s| matches!(&s.kind, Kind::Atom { .. } | Kind::Names | Kind::RowText { .. } | Kind::Verdict { .. } | Kind::Pass | Kind::Map | Kind::Filter | Kind::Witness { .. })) {
+        let rounds = own.is_some();
+        // A capture records its stages (the join lab replays them): a captured round runs them.
+        if rounds && (class_item::off() || classes_checked() || batch.capturing() || self.plan.arena.iter().any(|&a| a)) {
+            return Ok(false);
+        }
+        if !self.plan.stages.iter().enumerate().all(|(k, s)| match &s.kind {
+            Kind::Atom { .. } | Kind::Names | Kind::RowText { .. } | Kind::Verdict { .. } | Kind::Pass | Kind::Map | Kind::Filter | Kind::Witness { .. } => true,
+            Kind::Own { delta: true, .. } => rounds && k == 0,
+            _ => false,
+        }) {
             return Ok(false);
         }
         for k in 0..self.plan.stages.len() {
             let s = &self.plan.stages[k];
+            // Its own relation's delta, as the round binds it (`Own::delta`: its rows the round's when it runs).
+            if let (Kind::Own { rel, delta, cols }, None, Some(own)) = (&s.kind, &self.rels[k], own.as_deref_mut()) {
+                let Some(d) = own.get(*rel, *delta, cols, batch, rep)? else { return Ok(false) };
+                self.rels[k] = Some(d);
+                continue;
+            }
             // A row text's automaton, where the automata block holds it, with `row_automaton`'s numbers: a test's
             // table, a verdict's, a replacement's (one naming a group has no device form: no class).
             let auto = match &s.kind {
@@ -2448,6 +2474,10 @@ impl<'p> Run<'p> {
             rep.class_unfit.get_or_insert(why);
             return Ok(false);
         }
+        if rounds {
+            self.class_item(own.expect("a round's"), names)?;
+            return Ok(true);
+        }
         if classes_checked() {
             // Run as before, and its class beside it once it is done (`check_classes`).
             self.check = true;
@@ -2455,6 +2485,55 @@ impl<'p> Run<'p> {
         }
         self.class = true;
         Ok(true)
+    }
+
+    /// Its class item (`class_item`): its stages' tables guessed as a round's stages guess them (`encode_stage`), its
+    /// last's its rows'.
+    fn class_item(&mut self, own: &Own, names: &Interner) -> Result<(), String> {
+        for k in 0..self.plan.stages.len() {
+            let (i, o) = self.io[k];
+            if i == o || self.caps[o] > 0 {
+                continue;
+            }
+            let s = &self.plan.stages[k];
+            let nr = match &s.kind {
+                Kind::Atom { rel, .. } | Kind::Witness { rel, .. } if !self.consts[k].is_empty() => Some(rel.len()),
+                Kind::Own { rel, delta, .. } => own.now.get(&(*rel, *delta)).copied(),
+                _ => None,
+            };
+            let right = self.rels[k].as_ref().map_or(0, |(r, _)| r.rows);
+            self.caps[o] = self.guess(k, self.caps[i].max(1), nr.unwrap_or(right), &own.growth);
+        }
+        let last = self.io.last().map_or(0, |io| io.1);
+        let held: Vec<Rc<mj::DevRel>> = self.rels.iter().flatten().map(|(r, _)| r.clone()).collect();
+        // The atoms' directory for its text reads, as `run_classes` makes it: the store's runs now.
+        let atoms: Vec<rerail_blocks::atoms::Run> = names.atoms.runs().iter().map(|(r, _)| *r).collect();
+        // SAFETY: what its descriptions point at is the run's (its views' records, automata and relations: `held`), and
+        // the run holds the item; its program is done before the run is dropped. The rolling cache is the store's.
+        let item = unsafe { class_item::ClassItem::new(self.descs(), &atoms, names.atoms.kept().cache(), &self.uniq_cols, &self.io, &self.counter, self.caps[last], held) };
+        self.item = Some(Box::new(item));
+        Ok(())
+    }
+
+    /// Encodes its class item into its first level (`encode_levels`): its last table, placed by its count (or its
+    /// room the rows guessed, where it grows), and the item.
+    fn encode_item(&mut self, batch: &mut mj::Batch, rep: &mut Report) -> Result<(), String> {
+        let last = self.io.last().map_or(0, |io| io.1);
+        let cap = self.caps[last].max(1);
+        let grow = class_item::grows();
+        let out = if grow { mj::Table::new(self.plan.nslots, cap) } else { batch.table(self.plan.nslots, cap) }.map_err(|e| format!("{e:?}: a class item's table of {cap} rows"))?;
+        for (k, s) in self.plan.stages.iter().enumerate() {
+            if let Some(c) = self.counter[k] {
+                for w in c..c + 1 + if s.desc.mode == mj::AGG || reads_names(s.desc.mode) { 0 } else { s.npassed } {
+                    self.counters.set(w, 0);
+                }
+            }
+        }
+        let p = self.item.as_ref().expect("its item").params();
+        batch.class_item(&p, &[], last, &self.totals, &self.counters, &out, grow).map_err(|e| format!("{e:?}: a class item"))?;
+        self.tables[last] = Some(out);
+        rep.class_items += 1;
+        Ok(())
     }
 
     /// Encodes its head's rows made distinct, as the store keeps them (fewer rows back to the host), after its last
@@ -2489,20 +2568,25 @@ fn encode_levels(runs: &mut [(&mut Run<'_>, usize)], batch: &mut mj::Batch, rep:
     let mut records = vec![0usize; runs.len()];
     for k in 0..depth {
         for (x, (r, from)) in runs.iter_mut().enumerate() {
-            if k >= *from && k < r.plan.stages.len() && !r.class {
+            if k == 0 && r.item.is_some() {
+                r.encode_item(batch, rep)?;
+                continue;
+            }
+            if k >= *from && k < r.plan.stages.len() && !r.class && r.item.is_none() {
                 let before = batch.records;
                 r.encode_stage(k, batch, rep, own, names)?;
                 records[x] += batch.records - before;
             }
         }
     }
+    // A class item's head made distinct from its last table as its stages' would be (a lattice head's rule's).
     for (r, _) in runs.iter_mut().filter(|(r, _)| !r.class) {
         r.encode_head(batch)?;
     }
     // The join lab's captures (`join_capture`): each run's shape, rule, work (its inputs' rows) and stage records,
     // named on the launch that runs it.
     if batch.capturing() {
-        for (x, (r, _)) in runs.iter().enumerate().filter(|(_, (r, _))| !r.class) {
+        for (x, (r, _)) in runs.iter().enumerate().filter(|(_, (r, _))| !r.class && r.item.is_none()) {
             let work = r.rels.iter().flatten().map(|(rel, _)| rel.rows as u64).sum::<u64>().max(1);
             let shape = r.shape.get_or_init(|| shape_of(r, &r.plan).name()).clone();
             batch.label(mj_capture::Label { shape, rule: format!("rule {:016x}", r.plan.key), work, stratum: r.stratum, records: records[x] });
@@ -2526,6 +2610,9 @@ impl<'p> Run<'p> {
 
     /// Why its rows are not the CPU's, once it ran: an aggregate's sum past 64 bits (the CPU's fold holds 128).
     fn failed(&self) -> Option<String> {
+        if let Some(why) = self.item.as_ref().and_then(|it| it.failed.borrow().clone()) {
+            return Some(why);
+        }
         let set = |mode| self.plan.stages.iter().zip(&self.counter).any(|(s, c)| s.desc.mode == mode && c.is_some_and(|c| self.counters.get(c) != 0));
         if set(mj::AGG) {
             return Some("an aggregate's sum past 64 bits".to_owned());
@@ -3009,7 +3096,7 @@ fn encode_runs_bounded(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batc
     }
     // A run its shape's class runs: only the indexes its stages probe built in the batch (`Run::class_inputs`).
     for r in &mut runs {
-        if r.class_inputs(batch, rep, names)? {
+        if r.class_inputs(batch, rep, names, None)? {
             crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "runs by their shapes' classes", 1);
         }
     }
@@ -3983,6 +4070,10 @@ fn round_runs<'p>(rules: &[(&'p Plan, &JoinRule, usize)], own: &mut Own, names: 
                 *c = n;
             }
         }
+        // Its class, as its round's item, where its shape's fits (`class_item`).
+        if r.class_inputs(batch, rep, names, Some(own))? {
+            crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "round rules by their shapes' class items", 1);
+        }
         runs.push(Some(r));
     }
     // The round's rules level-major, their stages at each depth launched together (decision 0601).
@@ -4043,7 +4134,10 @@ fn round_gate(runs: &[Option<Run<'_>>], batch: &mut mj::Batch) -> Result<(), Str
     let checks: Vec<(mj::At<'_>, Option<mj::At<'_>>, usize)> = runs
         .iter()
         .flatten()
-        .flat_map(|r| r.io.iter().filter(|(i, o)| i != o && !r.tables[*o].as_ref().is_some_and(mj::Table::placed)).map(move |&(_, o)| (mj::At::Word(&r.totals, o), None, r.caps[o])))
+        // A class item's stages but its last have no tables (the class holds their rows).
+        .flat_map(|r| {
+            r.io.iter().filter(|(i, o)| i != o && (r.item.is_none() || r.tables[*o].is_some()) && !r.tables[*o].as_ref().is_some_and(mj::Table::placed)).map(move |&(_, o)| (mj::At::Word(&r.totals, o), None, r.caps[o]))
+        })
         .collect();
     batch.gate(&checks).map_err(|e| format!("{e:?}"))
 }
@@ -5416,5 +5510,6 @@ fn counted(r: &Run<'_>, plan: &Plan, j: &JoinRule, rep: &mut Report) -> Vec<(usi
 
 #[cfg(test)]
 pub mod tests;
+mod class_item;
 #[cfg(test)]
 mod parity;

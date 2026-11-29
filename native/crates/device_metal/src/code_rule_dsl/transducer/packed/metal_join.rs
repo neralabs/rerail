@@ -2759,6 +2759,42 @@ impl Batch {
         self.queue(job)
     }
 
+    /// A class item (CPU device only): a generated class, its parameters `class` (`join_program::ClassP`'s bytes,
+    /// their functions and state its maker's, held while the batch's programs run), run over its input as it lies
+    /// when its level runs; its rows into `out`, their count slot `out_slot` of `totals`, its stages' counts and
+    /// counters into `totals` and `counters`. Counted, then copied into `out` as its count placed it (`out` placed,
+    /// as a scan's is); or, `grow`, written straight into `out`'s room (not placed), which the gate holds its rows to.
+    /// `reads`: the addresses of what it reads that its level's jobs may write, which order it after them.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::code_rule_dsl) fn class_item(&mut self, class: &[u8], reads: &[u64], out_slot: usize, totals: &Words, counters: &Words, out: &Table, grow: bool) -> Result<(), Error> {
+        assert_eq!(out.placed(), !grow, "a class item's table placed by its count, or its room fixed where it grows");
+        let stage = Stage { cap_in: 1, cap_out: out.room() as u32, in_slot: 0, out_slot: out_slot as u32, counter: NONE, nslots: out.slots as u32, ..Stage::default() };
+        let mut job = Job::new(if grow { JobKind::ClassGrow } else { JobKind::Class }, 0, stage);
+        job.p = Some(class.to_vec());
+        job.makes_placed(out, &[(0, CAP_OUT)]);
+        let dummy = self.dummy.buffer.clone();
+        job.desc.l = job.reach(&dummy, 0, false)?;
+        job.desc.r = job.desc.l;
+        job.desc.a = job.desc.l;
+        job.desc.f = job.desc.l;
+        job.desc.d = job.desc.l;
+        job.desc.totals = job.reach(&totals.buffer.buffer, 0, true)?;
+        job.desc.counters = job.reach(&counters.buffer.buffer, 0, true)?;
+        job.desc.o = out.reach_by(&mut job, true)?;
+        // Its count's thread and its counts' end; its rows the first's (`m`). Grown, one thread and no counts.
+        if grow {
+            (job.n, job.count, job.scatter) = (0, 1, 0);
+        } else {
+            (job.n, job.count, job.scatter) = (2, 2, 2);
+            job.m = (None, 1);
+        }
+        let o = out.key(job.desc.o);
+        let mut r = reads.to_vec();
+        r.push(job.desc.totals);
+        job.order(&r, &[o, job.desc.totals, job.desc.counters]);
+        self.queue(job)
+    }
+
     /// A witness stage (`WITNESS`, decision 0277) from `left` into `out`: per binding, the candidates of `right` in
     /// order until one that each of `rest`'s probes (semi- or anti-joins, at most `WITNESS_PROBES`) passes; then the
     /// bindings that have one, as a semi-join writes them. `stage`'s sizes, and the probes', are set here.
@@ -3855,6 +3891,8 @@ impl Batch {
         job_phase(prog, &[
             (JobKind::Stage, PK_STAGE_COUNT, |j| j.count),
             (JobKind::Scan, PK_SCAN_COUNT, |j| j.count),
+            (JobKind::Class, PK_CLASS_COUNT, |j| j.count),
+            (JobKind::ClassGrow, PK_CLASS_GROW, |j| j.count),
             (JobKind::Witness, PK_WITNESS_COUNT, |j| j.count),
             (JobKind::Row, PK_ROW_TEXT, |j| j.count),
             (JobKind::Dedup, PK_DEDUP_MARK, |j| j.count),
@@ -3872,6 +3910,7 @@ impl Batch {
                 (JobKind::Stage, PK_STAGE_SCATTER, |j| j.scatter),
                 (JobKind::Witness, PK_STAGE_SCATTER, |j| j.scatter),
                 (JobKind::Scan, PK_SCAN_SCATTER, |j| j.scatter),
+                (JobKind::Class, PK_CLASS_SCATTER, |j| j.scatter),
                 (JobKind::Row, PK_ROW_SCATTER, |j| j.scatter),
                 (JobKind::Dedup, PK_DEDUP_SCATTER, |j| j.scatter),
             ]);
@@ -5271,6 +5310,9 @@ const PK_ROUND: u32 = 28;
 const PK_SIZE: u32 = 29;
 const PK_IX_OFFS: u32 = 30;
 const PK_IX_MARK: u32 = 31;
+const PK_CLASS_COUNT: u32 = 34;
+const PK_CLASS_SCATTER: u32 = 35;
+const PK_CLASS_GROW: u32 = 36;
 /// The phases whose items are their jobs' rows' (`Job::rows_word`): each kernel's threads past its rows do nothing.
 /// Not a row's text (its SIMD groups stride its rows), an index (its sort is of every key), a clear, a fold's map or
 /// places, a scan's or a sort's tiles.
@@ -5813,6 +5855,11 @@ enum JobKind {
     /// A placed table its level's size script places (`Job::o_rows`): no items of its own (a union's, its rows its
     /// sources' total: `Batch::append_rows`).
     Place,
+    /// A class item (`Batch::class_item`): its class counted (`PK_CLASS_COUNT`, its count the level's scan's), then
+    /// its rows copied where its count placed its table (`PK_CLASS_SCATTER`).
+    Class,
+    /// A class item run straight into its table's room (`PK_CLASS_GROW`), the gate holding it to that room.
+    ClassGrow,
 }
 
 impl JobKind {

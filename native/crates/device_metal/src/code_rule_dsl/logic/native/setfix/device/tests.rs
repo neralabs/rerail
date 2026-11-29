@@ -356,6 +356,90 @@ use rerail_blocks::vector::Vector;
         assert!(gpu_jobs() > jobs0, "the device's rounds are a job on the GPU lane's scoreboard");
     }
 
+    /// A program of rounds' rules run by their shapes' classes inside the program (`class_item`): a closure whose
+    /// rules scan their head's delta, then probe a base relation (and keep the rows an anti-join passes), counted
+    /// then copied, and grown into their tables' room; the rows and each rule's counts those of its stages (items
+    /// off) and the CPU's.
+    #[test]
+    fn a_rounds_rules_run_by_their_class_items_are_the_cpus_fixpoint() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let mut x = 5u64;
+        let mut next = |m: i64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((x >> 33) as i64).rem_euclid(m)
+        };
+        db.execute_batch("CREATE TEMP TABLE e (c0, c1); CREATE TEMP TABLE c (c0);").unwrap();
+        // Chains with jumps: the closure takes many rounds, each a delta's rows probing `e`.
+        for v in 0..300 {
+            db.execute("INSERT INTO e VALUES (?1, ?2)", [v, v + 1]).unwrap();
+            if next(4) == 0 {
+                db.execute("INSERT INTO e VALUES (?1, ?2)", [v, next(300)]).unwrap();
+            }
+        }
+        for k in 0..30i64 {
+            db.execute("INSERT INTO c VALUES (?1)", [k * 11]).unwrap();
+        }
+        let e = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let c = format!("t:x:{}:{}:i", hex("temp.c"), hex("c0"));
+        // h0(x, y) :- e(x, y).   h0(x, z) :- h0Δ(x, y), e(y, z), !c(z).   h0(x, z) :- h0Δ(x, y), e(y, z), z < x.
+        let seed = format!("pos {e} v0 v1\nhead v0 v1");
+        let anti = format!("pos d0 v0 v1\npos {e} v1 v2\nneg {c} v2\nhead v0 v2");
+        let back = format!("pos d0 v0 v1\npos {e} v1 v2\nlt v2 v0\nhead v0 v2");
+        let mut got = Vec::new();
+        for (device, items) in [(false, None), (true, Some("off")), (true, Some("count")), (true, Some("grow"))] {
+            let _switch = items.map(|m| {
+                use crate::code_rule_dsl::logic::profile;
+                let mut now = (*profile::bound::<profile::Switches>().0).clone();
+                now.push(("RERAIL_CLASS_ITEM".to_owned(), m.to_owned()));
+                // Grown into its rows guessed, a round past them stops its program and its component runs again at
+                // its exact size: more than one launch, by design.
+                if m == "grow" {
+                    now.push(("RERAIL_ONE_LAUNCH_CHECK".to_owned(), "log".to_owned()));
+                }
+                profile::bind(profile::Switches(std::sync::Arc::new(now)))
+            });
+            db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+            let mut spec = vec!["name dev_items".to_owned()];
+            if device {
+                spec.push("device".into());
+            }
+            spec.push("rel h0 ii empty".into());
+            spec.push(format!("seed 0 {}", hex(&seed)));
+            spec.push(format!("join 0 0 {}", hex(&anti)));
+            spec.push(format!("join 0 0 {}", hex(&back)));
+            super::super::open(&db, &spec.join("\n")).unwrap();
+            super::super::run(&db, "dev_items", 0).unwrap();
+            let report = super::take_report();
+            if device {
+                let r = report.as_ref().expect("a device report");
+                assert!(r.refused.is_none(), "items {items:?}: {r:?}");
+                assert!(r.rounds > 5, "items {items:?}: the closure takes rounds: {r:?}");
+                assert_eq!(r.class_items > 0, items != Some("off"), "items {items:?}: the rounds' rules by their class items: {r:?}");
+                // Counted then copied, its tables are placed by its counts: no round stops for room.
+                if items == Some("count") {
+                    assert_eq!(r.reruns, 0, "items {items:?}: {r:?}");
+                }
+            }
+            let counts = super::super::step_counts(&db, "dev_items").unwrap();
+            super::super::close(&db, "dev_items").unwrap();
+            let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            rows.sort_unstable();
+            got.push((rows, device.then_some(counts)));
+        }
+        assert!(got[0].0.len() > 1000, "{} rows", got[0].0.len());
+        for (k, (rows, counts)) in got.iter().enumerate().skip(1) {
+            assert_eq!(rows, &got[0].0, "mode {k}: the device's fixpoint is the CPU's");
+            assert_eq!(counts, &got[1].1, "mode {k}: each rule's counts its stages'");
+        }
+    }
+
     /// Decision 0647's test: a sized scan whose first level's tiles are past those that add the sums before them
     /// themselves scans its sums as levels of their own. With every scan of two tiles past them (its levels' counts
     /// and its sorts' histograms), the closure's rows are the CPU's.
