@@ -45,7 +45,7 @@ pub unsafe fn consolidate_ranges_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i65cfb76baac4ae8e(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			ieaf271d94d1d2e72(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

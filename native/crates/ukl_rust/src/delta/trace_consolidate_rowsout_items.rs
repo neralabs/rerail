@@ -45,7 +45,7 @@ pub unsafe fn consolidate_rowsout_items_w32(argv: *const *const u8, l: &Launch) 
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i5f1c3f940c67b50b(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			ic54da77b1227bccb(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

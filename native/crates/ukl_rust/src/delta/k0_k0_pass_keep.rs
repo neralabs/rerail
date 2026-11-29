@@ -45,7 +45,7 @@ pub unsafe fn k0_pass_keep_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i1c7ed86cf6e488a8(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			iff78fa2c3639feab(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

@@ -45,7 +45,7 @@ pub unsafe fn drop_parts_drop_items_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ic543c273ae21c84a(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			ia4c5d109d17ab7f9(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

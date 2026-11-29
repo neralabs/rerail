@@ -2108,11 +2108,17 @@ impl Em<'_> {
         if !self.out[gid_end..].contains(GID) {
             self.out.replace_range(gid..gid_end, "");
         }
-        // Of the kernels of groups (`one`), an instance of more than `INLINE_LINES` lines is a call, compiled once: inlined,
-        // each caller compiled its copy (the delta operations' kernels: LLVM's passes the most of a build of minutes).
+        // Of the kernels whose instances are shared (`sharing`, the delta operations'), whether a call is inlined is
+        // Rust's: a function the source declares a call (`noinline`: `UKL_SHARED`, `UKL_LARGE`, `UKL_COLD`) one,
+        // `#[inline(never)]`; another (`UKL_INLINE`) of `INLINE_LINES` lines or fewer `#[inline]`, a longer one no
+        // hint. Of other kernels, an instance is inlined, but one the source declares a call past `CALLED_LINES`.
         let lines = self.out[body..].matches('\n').count();
-        if called && lines > CALLED_LINES || self.sharing && lines > INLINE_LINES {
-            self.out.replace_range(attr..body, &format!("{}#[inline(never)]\n", "    ".repeat(self.ind)));
+        let ind = "    ".repeat(self.ind);
+        if self.sharing {
+            let hint = if called { format!("{ind}#[inline(never)]\n") } else if lines <= INLINE_LINES { format!("{ind}#[inline]\n") } else { String::new() };
+            self.out.replace_range(attr..body, &hint);
+        } else if called && lines > CALLED_LINES {
+            self.out.replace_range(attr..body, &format!("{ind}#[inline(never)]\n"));
         }
         Ok(())
     }

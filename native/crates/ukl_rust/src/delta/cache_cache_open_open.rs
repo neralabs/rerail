@@ -45,7 +45,7 @@ pub unsafe fn cache_open_open_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			iad8094aa99f05621(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i9d0de1ac1dba4a36(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }
