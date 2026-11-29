@@ -104,7 +104,7 @@ describe("clone identity files", () => {
     const malformed = folder();
     mkdirSync(join(malformed, ".rerail"));
     writeFileSync(join(malformed, ".rerail", "repository-id"), "../../etc\n");
-    expect(readCloneId(malformed)).toBeUndefined();
+    expect(() => readCloneId(malformed)).toThrow(/malformed/u);
     expect(() => resolveCloneId(malformed)).toThrow(/malformed/u);
 
     const linkedDirectory = folder();
@@ -116,7 +116,7 @@ describe("clone identity files", () => {
     const linkedFile = folder();
     mkdirSync(join(linkedFile, ".rerail"));
     symlinkOrSkip(context, join(outside, "secret"), join(linkedFile, ".rerail", "repository-id"));
-    expect(readCloneId(linkedFile)).toBeUndefined();
+    expect(() => readCloneId(linkedFile)).toThrow(/not a regular file/u);
     expect(() => resolveCloneId(linkedFile)).toThrow(/not a regular file/u);
     expect(readdirSync(outside)).toEqual(["secret"]);
   });

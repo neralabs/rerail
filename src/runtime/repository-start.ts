@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import { and, asc, eq, getTableName, inArray, sql } from "drizzle-orm";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { rerailRunsIn, type CheckoutContext, type EffectiveRule, type RepositoryKey, type RepositoryStartState, type RepositoryStatus } from "../engine/catalog/repository-model.js";
-import { repositoryFolderName, repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
+import { idRefusedNotice, readCloneIdAt, repositoryFolderName, repositoryIdentityLocation, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
 import {
   checkoutStatus,
   createCheckoutResolver,
@@ -79,6 +79,18 @@ export function workspaceSetUp(workspace: string, databasePath = defaultRerailDa
   } finally {
     database.$client.close();
   }
+}
+
+/**
+ * What `rerail status` says of the checkout at `location`, named `name` and read in start state `state`, where its clone
+ * id file is one Rerail refuses, in the refusal's own words: whether Rerail runs there as recorded, and what the file
+ * costs until it holds the clone's id again. Undefined where the file holds an id or is not there.
+ */
+export function idRefusedStatus(location: RepositoryIdentityLocation, name: string, state: RepositoryStartState): string | undefined {
+  const read = readCloneIdAt(location.identityPath);
+  if (read.kind !== "refused") return undefined;
+  const on = state === "stopped" ? "" : `Rerail is on in ${name}, as recorded for this checkout.\n`;
+  return `${on}${idRefusedNotice(read.reason)}\n`;
 }
 
 /**

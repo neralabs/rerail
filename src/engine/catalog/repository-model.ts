@@ -60,6 +60,12 @@ export interface CheckoutContext {
    * start or stop they saved for it stays. Absent where the two keys agree.
    */
   readonly earlierCheckoutPath?: string;
+  /**
+   * Set only by a lookup, where the clone id file there is one Rerail refuses (empty, damaged, cut off, no regular file,
+   * not readable): its words. The checkout is then the one recorded at its path, and nothing new is recorded for it
+   * until the file holds an id again.
+   */
+  readonly idRefused?: string;
 }
 
 /** `not-set-up`: started, but the repository has no configuration, so nothing runs. */

@@ -926,49 +926,113 @@ function errorCode(error: unknown): string | undefined {
   return typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
 }
 
-/** The clone id `workspace` already has, without creating one; passive readers use it. */
+/**
+ * The clone id `workspace` already has, without creating one; undefined before one is created. Throws the refusal's
+ * words ({@link CloneIdRead}) for an id file Rerail refuses, which names no clone and is no missing one either.
+ */
 export function readCloneId(workspace: string): string | undefined {
-  return readCloneIdAt(repositoryIdentityLocation(workspace).identityPath);
+  return idOrThrow(readCloneIdAt(repositoryIdentityLocation(workspace).identityPath));
 }
 
 /**
- * A clone id: `git:<uuid>` or `<uuid>` today; ids written before (and `rerail.repository-id` config values) are
- * short tokens of letters, digits, `.`, `_`, `:` and `-`. Anything else is refused rather than trusted.
+ * A clone id of the form ids were first written in, and `rerail.repository-id` config values: a short token of
+ * letters, digits, `.`, `_`, `:` and `-`. Anything else is refused rather than trusted.
  */
 const CLONE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
+/** The start of an id Rerail makes, `git:<uuid>` in Git and `<uuid>` outside it: `git:`, or a UUID's first group and its dash. */
+const MADE_ID_START = /^(?:git:|[0-9a-f]{8}-)/iu;
+/** An id Rerail makes, whole. */
+const MADE_ID = /^(?:git:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const MAX_IDENTITY_BYTES = 128;
 
 /**
- * The identity file's id, read without following a symlink, only from a regular file, and at most
- * {@link MAX_IDENTITY_BYTES}; undefined when it does not exist. Throws on a symlink, a non-file or a malformed id.
+ * Whether `text` is a clone id. Text that starts as an id Rerail makes is one only whole, since a write cut short
+ * leaves such a start, which another clone's id would otherwise be read from; any other text keeps the earlier form.
  */
-function readIdentityFile(identityPath: string): string | undefined {
+function isCloneId(text: string): boolean {
+  return MADE_ID_START.test(text) ? MADE_ID.test(text) : CLONE_ID.test(text);
+}
+
+/**
+ * What a clone's id file gives: its id; nothing, where no file is there yet (a clone never recorded, or one removed and
+ * made again at its path); or a file Rerail refuses, with the words every reader and writer names it by: it names no
+ * clone, and no missing one either.
+ */
+export type CloneIdRead =
+  | { readonly kind: "id"; readonly cloneId: string }
+  | { readonly kind: "absent" }
+  | { readonly kind: "refused"; readonly reason: string };
+
+const NO_ID_FILE: CloneIdRead = { kind: "absent" };
+/** The open errors that mean no file is there: none at the path, or a folder on the way to it that is no folder. */
+const NO_FILE_CODES: ReadonlySet<string | undefined> = new Set(["ENOENT", "ENOTDIR"]);
+
+/**
+ * Why Rerail refuses the id file at `identityPath`, in the words status, the dashboard, a hook's failure and `rerail
+ * start` all give: its text is no clone id, it is no regular file, or it could not be read (`code`, the system's).
+ */
+function refusal(identityPath: string, why: "malformed" | "not a file" | { readonly code: string | undefined }): CloneIdRead {
+  if (why === "malformed") return { kind: "refused", reason: `malformed Rerail repository identity at ${identityPath}` };
+  if (why === "not a file") return { kind: "refused", reason: `Rerail repository identity at ${identityPath} is not a regular file` };
+  const cause = why.code === "EACCES" || why.code === "EPERM" ? "permission denied" : why.code ?? "the read failed";
+  return { kind: "refused", reason: `Rerail repository identity at ${identityPath} cannot be read: ${cause}` };
+}
+
+/**
+ * What `rerail status` and the dashboard tell the person of a refused id file (`reason`, {@link refusal}'s words): the
+ * file, why, and what it costs until it holds the clone's id again.
+ */
+export function idRefusedNotice(reason: string): string {
+  return `Rerail cannot read this clone's id: ${reason}. Until that file holds the clone's id again, a session started here is not checked and nothing new is recorded here.`;
+}
+
+/**
+ * A refused open of the id file: a permission refusal as one; any other, a link included (`ELOOP`, refused by
+ * {@link openNoFollowSync}) and a folder on Windows, as no regular file, as before.
+ */
+function openRefusal(identityPath: string, error: unknown): CloneIdRead {
+  const code = errorCode(error);
+  return code === "EACCES" || code === "EPERM" ? refusal(identityPath, { code }) : refusal(identityPath, "not a file");
+}
+
+/**
+ * The identity file at `identityPath`, read without following a symlink, only from a regular file, and at most
+ * {@link MAX_IDENTITY_BYTES}: its id, no file, or a refusal ({@link CloneIdRead}).
+ */
+export function readCloneIdAt(identityPath: string): CloneIdRead {
   let descriptor: number;
   try {
     descriptor = openNoFollowSync(identityPath, fsConstants.O_RDONLY);
   } catch (error) {
-    if (errorCode(error) === "ENOENT") return undefined;
-    throw new Error(`Rerail repository identity at ${identityPath} is not a regular file`);
+    return NO_FILE_CODES.has(errorCode(error)) ? NO_ID_FILE : openRefusal(identityPath, error);
   }
   try {
-    if (!fstatSync(descriptor).isFile()) throw new Error(`Rerail repository identity at ${identityPath} is not a regular file`);
-    const buffer = Buffer.alloc(MAX_IDENTITY_BYTES);
-    const length = readSync(descriptor, buffer, 0, MAX_IDENTITY_BYTES, 0);
-    const cloneId = buffer.subarray(0, length).toString("utf8").trim();
-    if (!CLONE_ID.test(cloneId)) throw new Error(`malformed Rerail repository identity at ${identityPath}`);
-    return cloneId;
+    return idInFile(identityPath, descriptor);
+  } catch (error) {
+    return refusal(identityPath, { code: errorCode(error) });
   } finally {
     closeSync(descriptor);
   }
 }
 
-/** The clone id stored at `identityPath`, or undefined before one is created or when the file can't be trusted. */
-export function readCloneIdAt(identityPath: string): string | undefined {
-  try {
-    return readIdentityFile(identityPath);
-  } catch {
-    return undefined;
-  }
+/** The clone id in the id file open at `descriptor`, refused where it is no regular file or holds no whole id ({@link isCloneId}). */
+function idInFile(identityPath: string, descriptor: number): CloneIdRead {
+  if (!fstatSync(descriptor).isFile()) return refusal(identityPath, "not a file");
+  const buffer = Buffer.alloc(MAX_IDENTITY_BYTES);
+  const length = readSync(descriptor, buffer, 0, MAX_IDENTITY_BYTES, 0);
+  const cloneId = buffer.subarray(0, length).toString("utf8").trim();
+  return isCloneId(cloneId) ? { kind: "id", cloneId } : refusal(identityPath, "malformed");
+}
+
+/** `read`'s id, undefined with no file; the refusal's words thrown, for a reader or writer that cannot go on without an id. */
+function idOrThrow(read: CloneIdRead): string | undefined {
+  if (read.kind === "refused") throw new Error(read.reason);
+  return read.kind === "id" ? read.cloneId : undefined;
+}
+
+/** The id file's id, undefined when there is none; throws the refusal of one Rerail refuses ({@link readCloneIdAt}). */
+function readIdentityFile(identityPath: string): string | undefined {
+  return idOrThrow(readCloneIdAt(identityPath));
 }
 
 /** Publish complete identity bytes with an atomic no-clobber link; `candidate` is asked only when no id file is there. */
@@ -1002,7 +1066,7 @@ function gitCloneId(location: RepositoryIdentityLocation): string {
   const existing = readIdentityFile(location.identityPath);
   if (existing !== undefined) return existing;
   const legacyId = legacyIdAnswer(location.workspaceRoot, runGit(location.workspaceRoot, LEGACY_ID_ARGS));
-  return readOrCreateIdentity(location.identityPath, () => CLONE_ID.test(legacyId) ? legacyId : `git:${randomUUID()}`);
+  return readOrCreateIdentity(location.identityPath, () => isCloneId(legacyId) ? legacyId : `git:${randomUUID()}`);
 }
 
 /**

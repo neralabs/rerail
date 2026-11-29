@@ -1,0 +1,1 @@
+`rerail status` and the dashboard name a clone's id file (`.git/rerail-repository-id`) that Rerail cannot read (empty, damaged, cut short, no regular file, not readable) and say why, while that checkout's rules go on being checked as recorded; `rerail start` says why before asking anything. An id cut short is no longer read as another clone's.

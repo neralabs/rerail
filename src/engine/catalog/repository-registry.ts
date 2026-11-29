@@ -24,6 +24,7 @@ import {
   repositoryIdentityLocation,
   resolveCloneId,
   WorktreeRegistryPass,
+  type CloneIdRead,
   type RemoteAnswer,
   type RepositoryIdentityLocation,
 } from "./repository-identity.js";
@@ -340,8 +341,9 @@ export function recordStartedWorktree(
   location: RepositoryIdentityLocation,
   registries: WorktreeRegistryPass = new WorktreeRegistryPass(),
 ): boolean {
-  const cloneId = readCloneIdAt(location.identityPath);
-  if (!location.git || cloneId === undefined || physicalPath(location.workspaceRoot) !== root) return false;
+  const read = readCloneIdAt(location.identityPath);
+  if (!location.git || read.kind !== "id" || physicalPath(location.workspaceRoot) !== root) return false;
+  const { cloneId } = read;
   const commonDirectory = physicalPath(dirname(location.identityPath));
   const recorded = db.select({ path: checkouts.checkoutPath, key: checkouts.repositoryKey }).from(checkouts).where(eq(checkouts.cloneId, cloneId)).all();
   // A gone folder lists nothing. A caller recording many worktrees passes one pass for all, which reads each registry once.
@@ -384,35 +386,43 @@ function lookupAt(
   db: FileReader,
   location: RepositoryIdentityLocation,
   remoteKey: () => RepositoryKey | undefined,
-  readId: string | undefined,
+  read: CloneIdRead,
 ): CheckoutContext | undefined {
-  const cloneId = readId ?? null;
+  const cloneId = read.kind === "id" ? read.cloneId : null;
   const checkoutPath = physicalPath(location.workspaceRoot);
-  const repositoryKey = recordedRepositoryAt(db, location, checkoutPath, cloneId)
+  const repositoryKey = recordedRepositoryAt(db, location, checkoutPath, read)
     ?? (cloneId === null ? undefined : cloneRepository(db, cloneId))
     ?? remoteRepository(db, location, remoteKey);
-  return repositoryKey === undefined ? undefined : contextOf(location, checkoutPath, repositoryKey, cloneId);
+  return repositoryKey === undefined ? undefined : withRefusal(contextOf(location, checkoutPath, repositoryKey, cloneId), read);
+}
+
+/** `context` with the words of the id file refusal `read` gives, where it gives one ({@link CheckoutContext.idRefused}). */
+function withRefusal(context: CheckoutContext, read: CloneIdRead): CheckoutContext {
+  return read.kind === "refused" ? { ...context, idRefused: read.reason } : context;
 }
 
 /** The repository of the row recorded at `checkoutPath` when that row is the checkout's own ({@link isOwnRow}). */
-function recordedRepositoryAt(db: Reader, location: RepositoryIdentityLocation, checkoutPath: string, cloneId: string | null): RepositoryKey | undefined {
+function recordedRepositoryAt(db: Reader, location: RepositoryIdentityLocation, checkoutPath: string, read: CloneIdRead): RepositoryKey | undefined {
   const recorded = db.select({ key: checkouts.repositoryKey, cloneId: checkouts.cloneId }).from(checkouts)
     .where(eq(checkouts.checkoutPath, checkoutPath)).get();
-  return recorded !== undefined && isOwnRow(recorded.cloneId, { location, cloneId: cloneId ?? undefined }) ? recorded.key : undefined;
+  return recorded !== undefined && isOwnRow(recorded.cloneId, { location, id: read }) ? recorded.key : undefined;
 }
 
 /**
  * Whether the row recorded at a checkout's path with clone id `rowCloneId` is the checkout's own, the checkout being as
- * `placed` read it: its clone id is the one read there; a different id is a re-clone. Two folders have no id this read
- * can find and the row still names them: a linked worktree whose Git folder is gone, as {@link refusedCheckoutCloneId}
- * takes it when recording, and a folder whose Git gave no answer to where its repository is
- * ({@link RepositoryIdentityLocation.unanswered}), read as outside Git for that ask alone. Any other folder without an id
- * file was not recorded, since recording writes the id: a row at its path is a removed clone's, which
+ * `placed` read it: its clone id is the one read there; a different id is a re-clone. An id file Rerail refuses names
+ * no clone, neither another one nor a missing one, so the row stays the checkout's own: its rules go on being checked,
+ * and each writer, which needs the id, fails with the refusal's words and records nothing new. Two folders have no id
+ * this read can find and the row still names them: a linked worktree whose Git folder is gone, as
+ * {@link refusedCheckoutCloneId} takes it when recording, and a folder whose Git gave no answer to where its repository
+ * is ({@link RepositoryIdentityLocation.unanswered}), read as outside Git for that ask alone. Any other folder without
+ * an id file was not recorded, since recording writes the id: a row at its path is a removed clone's, which
  * {@link recordCheckout} records over as a re-clone.
  */
-export function isOwnRow(rowCloneId: string, placed: Pick<KeptLocation, "location" | "cloneId">): boolean {
-  const { location, cloneId } = placed;
-  if (cloneId !== undefined) return rowCloneId === cloneId;
+export function isOwnRow(rowCloneId: string, placed: Pick<KeptLocation, "location" | "id">): boolean {
+  const { location, id } = placed;
+  if (id.kind === "id") return rowCloneId === id.cloneId;
+  if (id.kind === "refused") return true;
   return location.gitFolderGone === true || location.unanswered !== undefined;
 }
 
@@ -445,7 +455,8 @@ interface KeptRemote {
  */
 export interface KeptLocation {
   readonly location: RepositoryIdentityLocation;
-  readonly cloneId: string | undefined;
+  /** What the clone id file at its identity path gave: an id, no file, or a refusal. */
+  readonly id: CloneIdRead;
   readonly gitEntry: string | undefined;
   /** The folders between the workspace and its top level ({@link foldersBelowTop}); undefined where they could not be read. */
   readonly below: readonly FolderBelowTop[] | undefined;
@@ -505,10 +516,16 @@ function servingRemote(kept: KeptLocation, text: string): KeptRemote | undefined
  */
 export function stillPlaces(kept: KeptLocation): boolean {
   const { location } = kept;
-  if (readCloneIdAt(location.identityPath) !== kept.cloneId || !noneBecameRepository(kept.below)) return false;
+  if (!sameRead(readCloneIdAt(location.identityPath), kept.id) || !noneBecameRepository(kept.below)) return false;
   const ownGitFolder = join(location.workspaceRoot, ".git");
-  if (location.main && kept.cloneId !== undefined && dirname(location.identityPath) === ownGitFolder) return true;
+  if (location.main && kept.id.kind === "id" && dirname(location.identityPath) === ownGitFolder) return true;
   return folderIdentity(ownGitFolder) === kept.gitEntry;
+}
+
+/** Whether two reads of a clone id file gave the same: one id, no file both times, or one refusal. */
+function sameRead(now: CloneIdRead, kept: CloneIdRead): boolean {
+  if (now.kind === "id") return kept.kind === "id" && kept.cloneId === now.cloneId;
+  return now.kind === "refused" ? kept.kind === "refused" && kept.reason === now.reason : kept.kind === "absent";
 }
 
 /**
@@ -519,7 +536,7 @@ export function locationNow(workspace: string): KeptLocation {
   const location = repositoryIdentityLocation(workspace);
   const gitEntry = location.git ? folderIdentity(join(location.workspaceRoot, ".git")) : undefined;
   const below = location.git ? foldersBelowTop(workspace, location.workspaceRoot) : [];
-  return { location, cloneId: readCloneIdAt(location.identityPath), gitEntry, below };
+  return { location, id: readCloneIdAt(location.identityPath), gitEntry, below };
 }
 
 /** {@link locationNow}, kept in `located` when it is in Git. */
@@ -550,7 +567,7 @@ export function createCheckoutResolver(db: FileReader): (workspace: string) => C
     }
     const known = located.get(workspace);
     const kept = known !== undefined && stillPlaces(known) ? known : locatedAfresh(located, workspace);
-    return lookupAt(db, kept.location, () => keptRemoteKey(kept), kept.cloneId);
+    return lookupAt(db, kept.location, () => keptRemoteKey(kept), kept.id);
   };
   resolverLocations.set(resolve, located);
   return resolve;

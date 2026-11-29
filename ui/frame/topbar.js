@@ -86,6 +86,9 @@ function modelStatus() {
 function repoStatus() {
   if (ui.scope === null) return { cls: "", dot: false, text: "No repo selected", title: "Open the dashboard from a session, or pick a repo." };
   if (data.missing) return { cls: "warn", text: "Repo not found", title: "The daemon has no record of this checkout. Run /rerail-start in a session there, or pick another repo." };
+  if (data.checkout?.idRefused) {
+    return { cls: "warn", text: "Clone id unreadable", title: data.checkout.idRefused };
+  }
   if (data.repository?.setUp === false) {
     return { cls: "warn", text: "Not set up", title: "No rule packs chosen, so no rules run here. Run /rerail-start in a session here." };
   }
