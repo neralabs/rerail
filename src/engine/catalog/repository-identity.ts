@@ -158,30 +158,7 @@ function placed(requested: string, lastAnswer: boolean): RepositoryIdentityLocat
   const kept = lastAnswer ? keptForRegistry(requested) : undefined;
   if (kept !== undefined) return kept;
   const inputs = placementInputs(requested);
-  return inputs === undefined ? placedBelowTop(requested) : placedFromInputs(requested, inputs, lastAnswer);
-}
-
-/**
- * {@link placed} for a folder whose placement inputs cannot be read: the kept answer below its top level ({@link
- * keptBelowTop}), once the top level a standing acceptance names is placed where it was not ({@link topToPlace}), else
- * Git's. Placing that top level asks Git at most once, in place of the Git this placement would start.
- */
-function placedBelowTop(requested: string): RepositoryIdentityLocation {
-  const kept = keptBelowTop(requested);
-  if (kept !== undefined) return kept;
-  const top = topToPlace(requested);
-  if (top !== undefined) placed(top, false);
-  return (top === undefined ? undefined : keptBelowTop(requested)) ?? acceptedByGit(requested);
-}
-
-/**
- * The physical path of the top level a standing acceptance of `requested` names ({@link standingBelowTop}), where that top
- * level holds placement inputs: placing it lets the folder take the acceptance. Undefined otherwise.
- */
-function topToPlace(requested: string): string | undefined {
-  const acceptance = standingBelowTop(requested);
-  const top = acceptance === undefined ? undefined : physicalTop(acceptance.location.workspaceRoot);
-  return top === undefined || placementInputs(top) === undefined ? undefined : top;
+  return inputs === undefined ? (keptBelowTop(requested) ?? acceptedByGit(requested)) : placedFromInputs(requested, inputs, lastAnswer);
 }
 
 /**
@@ -311,14 +288,15 @@ async function acceptedWithoutBlocking(requested: string, options: GitReadOption
 }
 
 /**
- * {@link keptBelowTop} once the top level a standing acceptance of `requested` names is placed without blocking
- * ({@link topToPlace}): a session's first placements of a folder below its checkout's top level come before the top
- * level's own, which the session's placement makes next, so placing it first starts no Git the session would not start.
- * Undefined where no acceptance stands, and where Git is still to be asked once the top level is placed.
+ * {@link keptBelowTop} once the top level a standing acceptance of `requested` names is placed without blocking, where
+ * that top level holds placement inputs: a session's first placements of a folder below its checkout's top level come
+ * before the top level's own, which the session's placement makes next, so placing it first starts no Git the session
+ * would not start. Undefined where no acceptance stands, and where Git is still to be asked once the top level is placed.
  */
 async function keptOnceTopPlaced(requested: string, options: GitReadOptions): Promise<RepositoryIdentityLocation | undefined> {
-  const top = topToPlace(requested);
-  if (top === undefined) return undefined;
+  const acceptance = standingBelowTop(requested);
+  const top = acceptance === undefined ? undefined : physicalTop(acceptance.location.workspaceRoot);
+  if (top === undefined || placementInputs(top) === undefined) return undefined;
   await placeWithoutBlocking(top, options).catch(() => undefined);
   return keptBelowTop(requested);
 }
