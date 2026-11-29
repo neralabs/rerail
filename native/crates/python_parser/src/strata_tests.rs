@@ -295,7 +295,7 @@ fn records_differ(text: &str) -> Option<String> {
     let (c, over) = strata::counts(n, &b, &r);
     let f = strata::carried(n, &b, &r, &c);
     let (ts, both) = strata::tokens(n, &b, &r, &c, &f);
-    let got = strata::records(&buf, &strata::M { n, b: &b, r: &r, c: &c, f: &f }, &ts, over || both);
+    let got = strata::records(&buf, &strata::M { n, b: &b, r: &r, c: &c, f: &f, d: &[] }, &ts, over || both);
     if got.refused != want.refused {
         return Some(format!("refused {}, the loop {}", got.refused, want.refused));
     }

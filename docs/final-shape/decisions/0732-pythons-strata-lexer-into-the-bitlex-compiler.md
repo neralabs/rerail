@@ -205,3 +205,9 @@ tests' cases and the corpus.
     (11676), 2055 of 2069 at 256 (1168); the waits left are a chunk left in code with a string open (136 at 1 block,
     none at 256), 10 interpolations left to A, 2 runs of four quotes, 2 guesses. Equal to the loop on the cases and
     the corpus.
+17. **The masks stratum 5 reads, made once a block** (items 119, 120, 124): every mask a token's start or stop, a
+    record's mark, an error or the layout names (36 for Python) is made once a block from strata 1 to 4
+    (`derived_into`, `DERIVED`), by chunks each chunk's once, and stratum 5's code reads its word (`m.dw`), its
+    neighbours' too, as it reads the carried masks'. Before, each read made the mask again: `m_t_open` alone was
+    written 341 times into stratum 5's code, the block's and its neighbours'. A carried mask's arguments are made in
+    its own pass, before these. Equal to the loop on the cases and the corpus.
