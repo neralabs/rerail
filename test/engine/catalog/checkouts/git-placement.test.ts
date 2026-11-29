@@ -359,6 +359,132 @@ describe("every other folder, and every worktree whose files Git might read othe
   });
 });
 
+/** A checkout whose top level is placed, and its folder `packages/web`, two below it. */
+async function placedTop(): Promise<{ readonly root: string; readonly top: string; readonly web: string }> {
+  const root = await temporaryRoot();
+  const top = repository(join(root, "top"));
+  const web = join(top, "packages", "web");
+  mkdirSync(web, { recursive: true });
+  expect(expectGitsAnswers(top)).toBe(1);
+  return { root, top, web };
+}
+
+/** How many Git processes run off the thread placed `folder`. */
+function locateCallsWithoutBlocking(folder: string): number {
+  return vi.mocked(runGitAsync).mock.calls.filter(([cwd, args]) => cwd === resolve(folder) && args.includes("--show-toplevel")).length;
+}
+
+describe("a folder below a checkout's top level keeps Git's answer while what Git read to give it stands", () => {
+  it("asks Git once for a folder two below the top level and none at the next ask, the top level's own included", async () => {
+    const { top, web } = await placedTop();
+    expect(expectGitsAnswers(web)).toBe(1);
+    expect(expectGitsAnswers(web, web, top)).toBe(0);
+  });
+
+  it("placed without blocking after a first ask, places the top level by Git, the folder by its kept answer, and keeps both", async () => {
+    const root = await temporaryRoot();
+    const top = repository(join(root, "top"));
+    const web = join(top, "packages", "web");
+    mkdirSync(web, { recursive: true });
+    expect(expectGitsAnswers(web)).toBe(1);
+
+    const before = { web: locateCallsWithoutBlocking(web), top: locateCallsWithoutBlocking(top) };
+    expect(await placeWithoutBlocking(web)).toEqual(gitsAnswer(web));
+    expect(await placeWithoutBlocking(top)).toEqual(gitsAnswer(top));
+    expect({ web: locateCallsWithoutBlocking(web) - before.web, top: locateCallsWithoutBlocking(top) - before.top }).toEqual({ web: 0, top: 1 });
+    expect(expectGitsAnswers(web, top)).toBe(0);
+  });
+
+  it("asks Git again once `git init` makes the folder a repository of its own", async () => {
+    const { web } = await placedTop();
+    expect(expectGitsAnswers(web, web)).toBe(1);
+    git(web, "init", "--quiet");
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  it("asks Git again once `git init` makes a folder between a repository", async () => {
+    const { top, web } = await placedTop();
+    expect(expectGitsAnswers(web, web)).toBe(1);
+    git(join(top, "packages"), "init", "--quiet");
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  it("asks Git again once the checkout is moved away and another checkout is moved into its place", async () => {
+    const { root, top, web } = await placedTop();
+    expect(expectGitsAnswers(web, web)).toBe(1);
+    const other = repository(join(root, "other"));
+    mkdirSync(join(other, "packages", "web"), { recursive: true });
+    await rename(top, join(root, "moved"));
+    await rename(other, top);
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  it("asks Git again once the checkout is removed", async () => {
+    const { top, web } = await placedTop();
+    expect(expectGitsAnswers(web, web)).toBe(1);
+    await removeFolder(top);
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  it("asks Git again once the top level's config names another folder as its work tree", async () => {
+    const { root, top, web } = await placedTop();
+    expect(expectGitsAnswers(web, web)).toBe(1);
+    mkdirSync(join(root, "elsewhere"));
+    git(top, "config", "core.worktree", join(root, "elsewhere"));
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  it("asks Git again once the top level's config makes the repository bare", async () => {
+    const { top, web } = await placedTop();
+    expect(expectGitsAnswers(web, web)).toBe(1);
+    git(top, "config", "core.bare", "true");
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
+  it("asks Git at every ask while the folder's checkout names another checkout's top level as its work tree", async () => {
+    const root = await temporaryRoot();
+    const other = repository(join(root, "other"));
+    const top = repository(join(root, "top"));
+    const web = join(top, "packages", "web");
+    mkdirSync(web, { recursive: true });
+    git(top, "config", "core.worktree", other);
+    expect(expectGitsAnswers(other)).toBe(1);
+    // Git names the other checkout's top level with this repository's common Git folder: no answer held there says so.
+    expect(expectGitsAnswers(web, web)).toBe(2);
+  });
+
+  it("asks Git at every ask while a lookup variable is set, under each one Rerail reads", async () => {
+    const { top, web } = await placedTop();
+    const variables: Array<[string, string]> = [
+      ["GIT_DIR", join(top, ".git")],
+      ["GIT_WORK_TREE", top],
+      ["GIT_COMMON_DIR", join(top, ".git")],
+      ["GIT_OBJECT_DIRECTORY", join(top, ".git", "objects")],
+      ["GIT_IMPLICIT_WORK_TREE", "1"],
+      ["GIT_TEST_ASSUME_DIFFERENT_OWNER", "0"],
+    ];
+    for (const [name, value] of variables) {
+      vi.unstubAllEnvs();
+      vi.stubEnv(name, value);
+      expect(expectGitsAnswers(web, web), `${name}=${value}`).toBe(2);
+    }
+  });
+
+  it("asks Git at every ask for a folder below the top level holding a .git Git passes over, as for any folder holding one", async () => {
+    const { root, top } = await placedTop();
+    const emptyGitFolder = join(top, "packages", "empty");
+    mkdirSync(join(emptyGitFolder, ".git"), { recursive: true });
+    const linkedGitFolder = join(top, "packages", "linked");
+    mkdirSync(linkedGitFolder, { recursive: true });
+    mkdirSync(join(root, "not-a-git-folder"));
+    linkFolder(join(root, "not-a-git-folder"), join(linkedGitFolder, ".git"));
+    expect(gitsAnswer(linkedGitFolder).workspaceRoot).toBe(top);
+
+    expect(expectGitsAnswers(emptyGitFolder, emptyGitFolder, linkedGitFolder, linkedGitFolder)).toBe(4);
+    expect(expectGitsAnswers(top)).toBe(0);
+  });
+});
+
 describe("a placement asked without blocking the caller's thread", () => {
   it("asks Git as a process no thread waits on, shares one ask per folder, and holds its answer for the placements after it", async () => {
     const root = await temporaryRoot();

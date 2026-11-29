@@ -1,0 +1,1 @@
+A session started in a folder below its checkout's top, such as one package of a monorepo, has the daemon ask Git where that folder is once, not six times, and later sessions there ask none while what Git read to answer is unchanged, so other sessions' hooks wait less on the daemon.
