@@ -103,8 +103,23 @@ UKL_INLINE uint32_t ukl_g_sum(uint32_t x __UKL_PARAMS) { return ukl_sg_sum(x __U
 // Whether `b` holds at any lane.
 UKL_INLINE bool ukl_g_any(bool b __UKL_PARAMS) { return ukl_sg_ballot(b __UKL_ARGS) != 0u; }
 
-// A one-bit carry's in at lane `lane` of the group (`ukl_w_carry_pick`'s: no call across the lanes).
-UKL_INLINE ukl_lm ukl_g_carry_pick(uint64_t b0, uint64_t b1, ukl_lm cin, uint32_t lane) { return ukl_w_carry_pick(b0, b1, cin, lane); }
+// A one-bit carry's in at lane `lane` of the group (`ukl_w_carry_pick`'s: no call across the lanes). A group of 32
+// lanes or fewer: its ballots in 32 bits and no branch (64-bit words are two of a GPU's; WRITE_G's two carries were 134
+// of its step's instructions on CUDA). `~0u >> clz` is the bits to the highest fixed lane, its own included.
+UKL_INLINE ukl_lm ukl_g_carry_pick(uint64_t b0w, uint64_t b1w, ukl_lm cin, uint32_t lane)
+{
+#if defined(UKL_SIMD_WIDTH) && UKL_SIMD_WIDTH <= 32
+    uint32_t b0 = (uint32_t)b0w, b1 = (uint32_t)b1w;
+    uint32_t below = lane >= 32u ? ~0u : (1u << lane) - 1u;
+    uint32_t fixed = ~(b0 ^ b1) & below;
+    uint32_t z = ukl_clz32(fixed);
+    uint32_t upto = fixed != 0u ? ~0u >> z : 0u;
+    uint32_t v = fixed != 0u ? (b0 >> (31u - z)) & 1u : (uint32_t)cin;
+    return (ukl_lm)(v ^ (ukl_popcount32(b0 & ~b1 & below & ~upto) & 1u));
+#else
+    return ukl_w_carry_pick(b0w, b1w, cin, lane);
+#endif
+}
 
 // The records' stores (`rerail_simd8::warp`'s `put_exact`, `put_numbers`): the lane's records' starts (`base` plus each
 // bit of `bits`, numbered from `first`), or of records `all` those of `mine` as their numbers (from `place` in the list),
