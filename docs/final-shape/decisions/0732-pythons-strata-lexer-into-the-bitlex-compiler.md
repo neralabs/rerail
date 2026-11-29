@@ -93,3 +93,19 @@ tests' cases and the corpus.
    (`classes_differ`): the cases and the corpus's 1644 files agree. Item 96's other two changes are the walk's (its
    starts one by one, a name's keyword by the perfect hash the generator writes, `WORDS`): with the walk, below.
    Stratum 1 holds every class a mask names (58); the passes' reads choose which are kept per block (item 124).
+2. **The masks' compiler**: a mask expression's value at a block, each name a stratum's field or a function of the
+   masks the grammar defines (`m_NAME`, written once as it is read): `prev` and `next` read the block beside, `~` is
+   cut to the text, `escaped(C)` of a class is stratum 1's. The masks the syntax makes of a reader (`pw`, `p1`, `p2`,
+   the flags' `F_q`, each quote's `Q3`, `Q_c`, `Q3_c`, `i_open`) are written so, from their statements.
+3. **Stratum 2, variant A** (item 95): the regions walked left to right as the reference evaluator walks them
+   (`bitlex::eval`'s `walk_regions`), over the masks a block at a time: each kind's openers, closers and second
+   closers and the level's brackets made once a block (`Ends`), each region's opener the lowest bit past the last
+   region of the kinds that may open there, its closer one search of its closers' mask; the template's level and
+   nest kept as the evaluator keeps them. Out come a block's `o_K` and `f_K` of each kind, the hidden bytes, the
+   level's deep bytes and the nest's depth bits (`R`). Checked against the evaluator's masks by name: the 1614 cases
+   and the corpus's 1644 files agree.
+4. **Stratum 3** (items 95, 98): each count (`scan C = count(U, D) max N`) a block at a time, a prefix sum over its 64
+   lanes in four registers of 16 (each four shifted adds, the count carried in added first), clamped at 0 by a prefix
+   minimum where the sum goes below it (one test skips it), past `N` a refusal; a block with neither `U` nor `D` one
+   test. Out comes `C.eq(0)` (`C`'s `depth0`). Checked against the evaluator's count: the cases (with a text past the
+   bound, closes with none open, a run of brackets) and the corpus agree.

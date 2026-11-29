@@ -3499,6 +3499,10 @@ pub fn chunk_starts(n: usize, blocks: usize) -> Vec<usize> {
 pub mod strata {
     #[allow(unused_imports)]
     use super::s;
+    #[allow(unused_imports)]
+    use rerail_simd::prelude::*;
+    #[allow(unused_imports)]
+    use rerail_simd::Simd;
 
     /// Stratum 1 of a block: each class the masks read, a bit a byte (none past the file's end), and the bytes an odd
     /// run of each class an `escaped` reads escapes (simdjson's odd-run trick).
@@ -3959,5 +3963,474 @@ pub mod strata {
             }
         }
         None
+    }
+
+    /// The text's strata as the masks' functions read them: stratum 1's blocks, stratum 2's and 3's (none before each
+    /// is made).
+    pub struct M<'a> {
+        pub n: usize,
+        pub b: &'a [B],
+        pub r: &'a [R],
+        pub c: &'a [C],
+    }
+
+    impl M<'_> {
+        /// The bits of block `q` inside the text.
+        #[inline(always)]
+        fn lv(&self, q: usize) -> u64 {
+            if q < self.b.len() { super::valid(self.n, (64 * q) as isize) } else { 0 }
+        }
+    }
+
+    /// The regions' kinds, in the grammar's order: `cmt`, `s1`, `d1`, `s3`, `d3`, `fs1`, `fd1`, `fs3`, `fd3`, `ts1`, `td1`, `ts3`, `td3`, `spec`.
+    pub const KINDS: usize = 14;
+    /// Each kind's name.
+    pub const KIND_NAMES: [&str; KINDS] = ["cmt", "s1", "d1", "s3", "d3", "fs1", "fd1", "fs3", "fd3", "ts1", "td1", "ts3", "td3", "spec"];
+    /// The kinds each kind opens only after (its region closed at their second closer before it: a tail's string).
+    const AFTER: [&[usize]; KINDS] = [&[], &[], &[], &[], &[], &[], &[], &[], &[], &[5], &[6], &[7], &[8], &[5, 6, 7, 8]];
+    /// Each kind resumes the token whose template it closes (a tail).
+    const RESUMES: [bool; KINDS] = [false, false, false, false, false, false, false, false, false, true, true, true, true, false];
+    /// Its closer is not its own (a line comment's line end).
+    const OUTSIDE: [bool; KINDS] = [true, false, false, false, false, false, false, false, false, false, false, false, false, false];
+    /// Its closer's bytes, and its second closer's (0: none).
+    const BYTES: [usize; KINDS] = [1, 1, 1, 3, 3, 1, 1, 3, 3, 1, 1, 3, 3, 1];
+    const OR_BYTES: [usize; KINDS] = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0];
+    /// The level's bound, and how many templates nest.
+    const MAX: u8 = 7;
+    const NEST: usize = 4;
+
+    /// Stratum 2 of a block: each kind's openers taken (`o`) and its regions' fills (`f`), the bytes the regions hide,
+    /// the level's deep bytes (`deep`), and the depth bits at each region's opener (`d0`, `d1`).
+    #[derive(Clone, Copy, Default)]
+    pub struct R {
+        pub o: [u64; KINDS],
+        pub f: [u64; KINDS],
+        pub hidden: u64,
+        pub deep: u64,
+        pub d0: u64,
+        pub d1: u64,
+    }
+
+    /// A block's openers, closers (either closer) and second closers of each kind, and the level's opens and closes.
+    struct Ends {
+        ins: [u64; KINDS],
+        all: [u64; KINDS],
+        second: [u64; KINDS],
+        opens: u64,
+        closes: u64,
+    }
+
+    #[inline(always)]
+    fn ends(m: &M, q: usize) -> Ends {
+        Ends { ins: [m.b.get(q).map_or(0, |b| b.hash), ((m.b.get(q).map_or(0, |b| b.sq) & (!m_sq3(m, q) & m.lv(q))) & (!m_format_q(m, q) & m.lv(q))), ((m.b.get(q).map_or(0, |b| b.dq) & (!m_dq3(m, q) & m.lv(q))) & (!m_format_q(m, q) & m.lv(q))), (m_sq3(m, q) & (!m_format_q(m, q) & m.lv(q))), (m_dq3(m, q) & (!m_format_q(m, q) & m.lv(q))), ((m.b.get(q).map_or(0, |b| b.sq) & (!m_sq3(m, q) & m.lv(q))) & m_format_q(m, q)), ((m.b.get(q).map_or(0, |b| b.dq) & (!m_dq3(m, q) & m.lv(q))) & m_format_q(m, q)), (m_sq3(m, q) & m_format_q(m, q)), (m_dq3(m, q) & m_format_q(m, q)), m.b.get(q).map_or(0, |b| b.rbrace), m.b.get(q).map_or(0, |b| b.rbrace), m.b.get(q).map_or(0, |b| b.rbrace), m.b.get(q).map_or(0, |b| b.rbrace), m.b.get(q).map_or(0, |b| b.colon)], all: [m.b.get(q).map_or(0, |b| b.lf), m_sq_c(m, q), m_dq_c(m, q), m_sq3_c(m, q), m_dq3_c(m, q), m_sq_c(m, q) | m_i_open(m, q), m_dq_c(m, q) | m_i_open(m, q), m_sq3_c(m, q) | m_i_open(m, q), m_dq3_c(m, q) | m_i_open(m, q), m_sq_c(m, q) | m_i_open(m, q), m_dq_c(m, q) | m_i_open(m, q), m_sq3_c(m, q) | m_i_open(m, q), m_dq3_c(m, q) | m_i_open(m, q), (m.b.get(q).map_or(0, |b| b.rbrace) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.rbrace) << 63)], second: [0u64, 0u64, 0u64, 0u64, 0u64, m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), m_i_open(m, q), 0u64], opens: m.b.get(q).map_or(0, |b| b.opens), closes: m.b.get(q).map_or(0, |b| b.closes) }
+    }
+
+    /// The first bit in `from..to` of the mask whose block `q` is `w(q)`.
+    #[inline(always)]
+    fn first(from: usize, to: usize, w: impl Fn(usize) -> u64) -> Option<usize> {
+        let mut i = from;
+        while i < to {
+            let bits = w(i / 64) >> (i % 64);
+            if bits != 0 {
+                return Some(i + bits.trailing_zeros() as usize).filter(|&b| b < to);
+            }
+            i = (i / 64 + 1) * 64;
+        }
+        None
+    }
+
+    /// Bits `a..b` set of the field `f` picks of each block.
+    #[inline(always)]
+    fn set(r: &mut [R], a: usize, b: usize, f: impl Fn(&mut R) -> &mut u64) {
+        let mut i = a;
+        while i < b {
+            let (q, o) = (i / 64, i % 64);
+            let k = (b - i).min(64 - o);
+            let bits = if k == 64 { !0 } else { ((1u64 << k) - 1) << o };
+            *f(&mut r[q]) |= bits;
+            i += k;
+        }
+    }
+
+    /// Stratum 2 of the text whose stratum 1 is `b`: the regions walked left to right.
+    pub fn regions(n: usize, b: &[B]) -> Vec<R> {
+        let m = M { n, b, r: &[], c: &[] };
+        let e: Vec<Ends> = (0..b.len()).map(|q| ends(&m, q)).collect();
+        let mut r = vec![R::default(); b.len()];
+        let (mut resume, mut last, mut lv) = (0usize, None::<usize>, 0u8);
+        let mut around: Vec<(Option<usize>, u8)> = Vec::with_capacity(NEST);
+        // The frames open in templates' code, the templates' and the brackets': `MAX` bounds them.
+        let mut total = 0u8;
+        loop {
+            // The lowest opener past `resume` of the kinds that may open there.
+            let mut best: Option<(usize, usize)> = None;
+            for k in 0..KINDS {
+                if !AFTER[k].is_empty() && !(lv == 0 && last.is_some_and(|l| AFTER[k].contains(&l))) {
+                    continue;
+                }
+                if let Some(t) = first(resume, best.map_or(n, |b| b.0), |q| e[q].ins[k]) {
+                    best = Some((t, k));
+                }
+            }
+            if last.is_some() {
+                // In a template's code: its brackets before the opener.
+                let limit = best.map_or(n, |b| b.0);
+                let (o, c) = (first(resume, limit, |q| e[q].opens), first(resume, limit, |q| e[q].closes));
+                if let Some(at) = o.into_iter().chain(c).min() {
+                    if o == Some(at) {
+                        if total == MAX {
+                            set(&mut r, at, at + 1, |x| &mut x.deep);
+                        } else {
+                            lv += 1;
+                            total += 1;
+                        }
+                    } else if lv == 0 {
+                        // A close with a template's frame on top.
+                        set(&mut r, at, at + 1, |x| &mut x.deep);
+                    } else {
+                        lv -= 1;
+                        total -= 1;
+                    }
+                    resume = at + 1;
+                    continue;
+                }
+            }
+            let Some((t, k)) = best else { break };
+            let closer = first(t + 1, n, |q| e[q].all[k]);
+            set(&mut r, t, t + 1, |x| &mut x.o[k]);
+            if NEST > 1 {
+                let depth = if RESUMES[k] { around.len() } else if last.is_some() { around.len() + 1 } else { 0 };
+                if depth & 1 != 0 {
+                    set(&mut r, t, t + 1, |x| &mut x.d0);
+                }
+                if depth & 2 != 0 {
+                    set(&mut r, t, t + 1, |x| &mut x.d1);
+                }
+            }
+            let Some(c) = closer else {
+                set(&mut r, t, n, |x| &mut x.f[k]);
+                set(&mut r, t + 1, n, |x| &mut x.hidden);
+                break;
+            };
+            set(&mut r, t, c, |x| &mut x.f[k]);
+            let wide = (OR_BYTES[k] != 0 && e[c / 64].second[k] >> (c % 64) & 1 == 1).then_some(OR_BYTES[k]);
+            if AFTER[k].is_empty() && wide.is_some() {
+                // A template opens at its second closer.
+                if last.is_some() {
+                    if around.len() + 1 < NEST {
+                        around.push((last, lv));
+                    } else {
+                        set(&mut r, c, c + 1, |x| &mut x.deep);
+                    }
+                }
+                if total == MAX {
+                    set(&mut r, c, c + 1, |x| &mut x.deep);
+                } else {
+                    total += 1;
+                }
+                (last, lv) = (Some(k), 0);
+            }
+            if RESUMES[k] && wide.is_none() {
+                // Its string ends: the template around it goes on.
+                (last, lv) = around.pop().unwrap_or((None, 0));
+                total = total.saturating_sub(1);
+            }
+            let to = if OUTSIDE[k] { c } else { c + wide.unwrap_or(BYTES[k]) };
+            set(&mut r, t + 1, to.min(n), |x| &mut x.hidden);
+            resume = to.max(t + 1);
+        }
+        r
+    }
+
+    /// Stratum 2's mask of a name the regions make (`o_K`, `f_K`, the hidden bytes, the level's), a block each.
+    pub fn region_mask(r: &[R], name: &str) -> Option<Vec<u64>> {
+        let pick: fn(&R) -> u64 = match name {
+            "f_cmt" => |r| r.f[0],
+            "f_d1" => |r| r.f[2],
+            "f_d3" => |r| r.f[4],
+            "f_fd1" => |r| r.f[6],
+            "f_fd3" => |r| r.f[8],
+            "f_fs1" => |r| r.f[5],
+            "f_fs3" => |r| r.f[7],
+            "f_s1" => |r| r.f[1],
+            "f_s3" => |r| r.f[3],
+            "f_spec" => |r| r.f[13],
+            "f_td1" => |r| r.f[10],
+            "f_td3" => |r| r.f[12],
+            "f_ts1" => |r| r.f[9],
+            "f_ts3" => |r| r.f[11],
+            "hidden" => |r| r.hidden,
+            "i_d0" => |r| r.d0,
+            "i_d1" => |r| r.d1,
+            "i_deep" => |r| r.deep,
+            "o_cmt" => |r| r.o[0],
+            "o_d1" => |r| r.o[2],
+            "o_d3" => |r| r.o[4],
+            "o_fd1" => |r| r.o[6],
+            "o_fd3" => |r| r.o[8],
+            "o_fs1" => |r| r.o[5],
+            "o_fs3" => |r| r.o[7],
+            "o_s1" => |r| r.o[1],
+            "o_s3" => |r| r.o[3],
+            "o_spec" => |r| r.o[13],
+            "o_td1" => |r| r.o[10],
+            "o_td3" => |r| r.o[12],
+            "o_ts1" => |r| r.o[9],
+            "o_ts3" => |r| r.o[11],
+            _ => return None,
+        };
+        Some(r.iter().map(pick).collect())
+    }
+
+
+    /// Stratum 3 of a block: where each count is 0 after the byte.
+    #[derive(Clone, Copy, Default)]
+    pub struct C {
+        /// `depth.eq(0)`.
+        pub depth0: u64,
+    }
+
+    type L = Simd<u8, 16>;
+    type D = Simd<i8, 16>;
+
+    /// A block's mask as its 64 lanes, four registers of 16: -1 where the bit is set, else 0. Each byte of the mask is
+    /// spread over 8 lanes by one table lookup, and each lane keeps its own bit.
+    #[inline(always)]
+    fn lanes(m: u64) -> [D; 4] {
+        let b = m.to_le_bytes();
+        let t = L::from_array([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], 0, 0, 0, 0, 0, 0, 0, 0]);
+        let bit = L::from_array([1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128]);
+        let r = |k: u8| {
+            let ix = L::from_array([2 * k, 2 * k, 2 * k, 2 * k, 2 * k, 2 * k, 2 * k, 2 * k, 2 * k + 1, 2 * k + 1, 2 * k + 1, 2 * k + 1, 2 * k + 1, 2 * k + 1, 2 * k + 1, 2 * k + 1]);
+            (t.swizzle_dyn(ix) & bit).simd_ne(L::splat(0)).to_int()
+        };
+        [r(0), r(1), r(2), r(3)]
+    }
+
+    /// A register's inclusive prefix sum: four shifted adds.
+    #[inline(always)]
+    fn prefix_sum(x: D) -> D {
+        let x = x + x.shift_elements_right::<1>(0);
+        let x = x + x.shift_elements_right::<2>(0);
+        let x = x + x.shift_elements_right::<4>(0);
+        x + x.shift_elements_right::<8>(0)
+    }
+
+    /// A register's inclusive prefix minimum: four shifted minimums.
+    #[inline(always)]
+    fn prefix_min(x: D) -> D {
+        let x = x.simd_min(x.shift_elements_right::<1>(i8::MAX));
+        let x = x.simd_min(x.shift_elements_right::<2>(i8::MAX));
+        let x = x.simd_min(x.shift_elements_right::<4>(i8::MAX));
+        x.simd_min(x.shift_elements_right::<8>(i8::MAX))
+    }
+
+    /// One block of a count from `carry` (`up` adds one, else `down` takes one away, none below 0): the bits where it
+    /// is 0 after the byte, the count carried out (at most `max + 1`), and whether it passes `max`. A block with
+    /// neither is one test.
+    #[inline(always)]
+    fn count_block(up: u64, down: u64, carry: i8, max: i8) -> (u64, i8, bool) {
+        if up | down == 0 {
+            return (if carry == 0 { !0 } else { 0 }, carry, false);
+        }
+        let (u, d) = (lanes(up), lanes(down & !up));
+        let mut s = [D::splat(0); 4];
+        let mut c = D::splat(carry);
+        for k in 0..4 {
+            s[k] = prefix_sum(d[k] - u[k]) + c;
+            c = D::splat(s[k][15]);
+        }
+        let neg = (s[0].simd_min(s[1]).simd_min(s[2].simd_min(s[3]))).simd_lt(D::splat(0)).any();
+        if neg {
+            let mut m = D::splat(0);
+            for x in &mut s {
+                let pm = prefix_min(*x).simd_min(m);
+                m = D::splat(pm[15]);
+                *x -= pm;
+            }
+        }
+        let over = (s[0].simd_max(s[1]).simd_max(s[2].simd_max(s[3]))).simd_gt(D::splat(max)).any();
+        let z = |x: D| x.simd_eq(D::splat(0)).to_bitmask() as u64 & 0xffff;
+        (z(s[0]) | z(s[1]) << 16 | z(s[2]) << 32 | z(s[3]) << 48, s[3][15].min(max + 1), over)
+    }
+
+    /// Stratum 3 of the text whose strata 1 and 2 are `b` and `r`, a block each, and whether a count passes its bound
+    /// (the file is refused).
+    pub fn counts(n: usize, b: &[B], r: &[R]) -> (Vec<C>, bool) {
+        let m = &M { n, b, r, c: &[] };
+        let mut over = false;
+        let mut k_depth = 0i8;
+        let c = (0..b.len())
+            .map(|q| {
+                // `depth`
+                let (z_depth, c_depth, o_depth) = count_block(((m_code(m, q) & m.b.get(q).map_or(0, |b| b.opens)) | m_i_at(m, q)), ((m_code(m, q) & m.b.get(q).map_or(0, |b| b.closes)) | m_o_t(m, q)), k_depth, 31);
+                k_depth = c_depth;
+                over |= o_depth;
+                C { depth0: z_depth & m.lv(q) }
+            })
+            .collect();
+        (c, over)
+    }
+
+    /// Mask `sq3` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_sq3(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        ((m.b.get(q).map_or(0, |b| b.sq) & (m.b.get(q).map_or(0, |b| b.sq) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.sq) << 63)) & (m.b.get(q).map_or(0, |b| b.sq) >> 2 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.sq) << 62))
+    }
+
+    /// Mask `pw` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_pw(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        (m.b.get(q).map_or(0, |b| b.pfx) & (!(m.b.get(q).map_or(0, |b| b.word) << 1 | m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.word) >> 63) & m.lv(q)))
+    }
+
+    /// Mask `p1` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_p1(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        (m_pw(m, q) & ((m.b.get(q).map_or(0, |b| b.sq) | m.b.get(q).map_or(0, |b| b.dq)) >> 1 | (m.b.get(q.wrapping_add(1)).map_or(0, |b| b.sq) | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.dq)) << 63))
+    }
+
+    /// Mask `p2` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_p2(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        ((m_pw(m, q) & (m.b.get(q).map_or(0, |b| b.pfx) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.pfx) << 63)) & ((m.b.get(q).map_or(0, |b| b.sq) | m.b.get(q).map_or(0, |b| b.dq)) >> 2 | (m.b.get(q.wrapping_add(1)).map_or(0, |b| b.sq) | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.dq)) << 62))
+    }
+
+    /// Mask `format_q` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_format_q(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        ((m.b.get(q).map_or(0, |b| b.sq) | m.b.get(q).map_or(0, |b| b.dq)) & ((((m_p1(m, q) & m.b.get(q).map_or(0, |b| b.f_l)) << 1 | (m_p1(m, q.wrapping_sub(1)) & m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.f_l)) >> 63) | ((m_p2(m, q) & m.b.get(q).map_or(0, |b| b.f_l)) << 2 | (m_p2(m, q.wrapping_sub(1)) & m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.f_l)) >> 62)) | ((m.b.get(q).map_or(0, |b| b.f_l) & (m_p2(m, q) << 1 | m_p2(m, q.wrapping_sub(1)) >> 63)) << 1 | (m.b.get(q.wrapping_sub(1)).map_or(0, |b| b.f_l) & (m_p2(m, q.wrapping_sub(1)) << 1 | m_p2(m, q.wrapping_sub(1).wrapping_sub(1)) >> 63)) >> 63)))
+    }
+
+    /// Mask `sq_c` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_sq_c(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        (m.b.get(q).map_or(0, |b| b.sq) & (!m.b.get(q).map_or(0, |b| b.esc_bslash) & m.lv(q)))
+    }
+
+    /// Mask `dq3` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_dq3(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        ((m.b.get(q).map_or(0, |b| b.dq) & (m.b.get(q).map_or(0, |b| b.dq) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.dq) << 63)) & (m.b.get(q).map_or(0, |b| b.dq) >> 2 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.dq) << 62))
+    }
+
+    /// Mask `dq_c` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_dq_c(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        (m.b.get(q).map_or(0, |b| b.dq) & (!m.b.get(q).map_or(0, |b| b.esc_bslash) & m.lv(q)))
+    }
+
+    /// Mask `sq3_c` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_sq3_c(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        ((m_sq3(m, q) & (!(m.b.get(q).map_or(0, |b| b.sq) >> 3 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.sq) << 61) & m.lv(q))) & (!m.b.get(q).map_or(0, |b| b.esc_bslash) & m.lv(q)))
+    }
+
+    /// Mask `dq3_c` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_dq3_c(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        ((m_dq3(m, q) & (!(m.b.get(q).map_or(0, |b| b.dq) >> 3 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.dq) << 61) & m.lv(q))) & (!m.b.get(q).map_or(0, |b| b.esc_bslash) & m.lv(q)))
+    }
+
+    /// Mask `i_open` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_i_open(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        ((m.b.get(q).map_or(0, |b| b.lbrace) & (!(m.b.get(q).map_or(0, |b| b.lbrace) >> 1 | m.b.get(q.wrapping_add(1)).map_or(0, |b| b.lbrace) << 63) & m.lv(q))) & (!m.b.get(q).map_or(0, |b| b.esc_lbrace) & m.lv(q)))
+    }
+
+    /// Mask `o_f` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_o_f(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        (((m.r.get(q).map_or(0, |r| r.o[5]) | m.r.get(q).map_or(0, |r| r.o[6])) | m.r.get(q).map_or(0, |r| r.o[7])) | m.r.get(q).map_or(0, |r| r.o[8]))
+    }
+
+    /// Mask `o_str` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_o_str(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        ((((m.r.get(q).map_or(0, |r| r.o[1]) | m.r.get(q).map_or(0, |r| r.o[2])) | m.r.get(q).map_or(0, |r| r.o[3])) | m.r.get(q).map_or(0, |r| r.o[4])) | m_o_f(m, q))
+    }
+
+    /// Mask `o_t` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_o_t(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        (((m.r.get(q).map_or(0, |r| r.o[9]) | m.r.get(q).map_or(0, |r| r.o[10])) | m.r.get(q).map_or(0, |r| r.o[11])) | m.r.get(q).map_or(0, |r| r.o[12]))
+    }
+
+    /// Mask `code` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_code(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        (((((!m.r.get(q).map_or(0, |r| r.hidden) & m.lv(q)) & (!m.r.get(q).map_or(0, |r| r.o[0]) & m.lv(q))) & (!m_o_str(m, q) & m.lv(q))) & (!m_o_t(m, q) & m.lv(q))) & (!m.r.get(q).map_or(0, |r| r.o[13]) & m.lv(q)))
+    }
+
+    /// Mask `f_f` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_f_f(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        (((m.r.get(q).map_or(0, |r| r.f[5]) | m.r.get(q).map_or(0, |r| r.f[6])) | m.r.get(q).map_or(0, |r| r.f[7])) | m.r.get(q).map_or(0, |r| r.f[8]))
+    }
+
+    /// Mask `f_t` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_f_t(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        (((m.r.get(q).map_or(0, |r| r.f[9]) | m.r.get(q).map_or(0, |r| r.f[10])) | m.r.get(q).map_or(0, |r| r.f[11])) | m.r.get(q).map_or(0, |r| r.f[12]))
+    }
+
+    /// Mask `i_at` at block `q` (none past the text).
+    #[inline(always)]
+    fn m_i_at(m: &M, q: usize) -> u64 {
+        if q >= m.b.len() {
+            return 0;
+        }
+        (m_i_open(m, q) & ((m_f_f(m, q) | m_f_t(m, q)) << 1 | (m_f_f(m, q.wrapping_sub(1)) | m_f_t(m, q.wrapping_sub(1))) >> 63))
     }
 }
