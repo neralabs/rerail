@@ -2008,6 +2008,10 @@ use rerail_blocks::vector::Vector;
             // `rx_extract`: a group by its number, 0 the whole match; no row where the regex does not match.
             format!("pos {n} v0 v1\nfunc rx_extract v2 v0 {} i:0\nhead v2 v1", sym("^[^.]+")),
             format!("pos {n} v0 v1\nfunc rx_extract v2 v0 {} i:1\nhead v2 v1", sym("^_?\\s*([^\\s(]+)")),
+            // A first atom keyed by a constant (read by the program's reader, as a view's is), its number made a text;
+            // a name ordered against a constant (`str_cmp`), and found in one (`instr` of a name).
+            format!("pos {n} {} v1\nfunc rr_to_string v2 v1\nhead v2 v1", sym("foo")),
+            format!("pos {n} v0 v1\nfunc str_cmp v2 v0 {}\nlt i:0 v2\nhead v0 v1", sym("foo")),
         ];
         // A trim of characters past ASCII is the host's (its characters, not its bytes).
         let lowered = [format!("pos {n} v0 v1\nfunc lower v2 v0\nhead v2 v1"), format!("pos {n} v0 v1\nfunc sql_trim2 v2 v0 {}\nhead v2 v1", sym("é"))];
@@ -2033,7 +2037,7 @@ use rerail_blocks::vector::Vector;
         // texts held to the arena's by their bytes), by the program alone (`off`), then on the CPU. The device first: a
         // text the host makes (a lower past ASCII) is kept for the runs after it (the rolling cache), so only the
         // first run is refused.
-        let mut made_by_classes = 0;
+        let (mut made_by_classes, mut views_by_classes, mut cmps_by_classes) = (0, 0, 0);
         for (case, rules, on_device) in [("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("made keys", &keyed[..], true)] {
             let mut got = Vec::new();
             for (device, classes) in [(true, Some("on")), (true, Some("check")), (true, Some("off")), (false, None)] {
@@ -2060,6 +2064,8 @@ use rerail_blocks::vector::Vector;
                     }
                     if classes == Some("on") {
                         made_by_classes += r.class_made_texts;
+                        views_by_classes += r.class_views;
+                        cmps_by_classes += r.class_text_cmps;
                     }
                     if case == "arena" && classes == Some("off") {
                         assert!(r.made > 2000 && r.arena_reruns == 0 && r.remaps >= 1, "{case}: texts made in an arena that grew in place: {r:?}");
@@ -2095,6 +2101,8 @@ use rerail_blocks::vector::Vector;
             }
         }
         assert!(made_by_classes > 0, "texts made by the classes' parts");
+        assert!(views_by_classes > 0, "a first atom keyed by a constant read by the program's reader");
+        assert!(cmps_by_classes > 0, "names ordered and found by the classes' parts");
     }
 
     /// The join lab's design, §4: on the CPU device a run whose stages are a built class's parts runs by the class, not

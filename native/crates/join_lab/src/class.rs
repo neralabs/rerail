@@ -28,12 +28,14 @@ fn rel(r: &Record) -> Option<&Relation> {
 fn descs(chain: &Chain, upto: usize) -> Vec<Desc<'_>> {
     chain.records[..upto]
         .iter()
-        .map(|r| {
+        .enumerate()
+        .map(|(k, r)| {
             let s = stage(r);
             // A view's stage, or a row text's that reads nodes' texts through its node view (`v_dir`).
             // A witness reads its first atom and its probes through the program's readers, a relation or a view alike.
             let witness = s.mode == 11;
-            let view = (witness || s.r_view != 0 || s.v_has != 0 || (s.mode == 10 && !s.v_dir.is_null())).then_some(rerail_join_classes::view::BoundStage { stage: s, r: r.r, rf: r.rf });
+            let by_consts = k == 0 && rerail_join_classes::class::first_by_consts(s.mode, s.nkeys, &s.key_kind);
+            let view = (witness || by_consts || s.r_view != 0 || s.v_has != 0 || (s.mode == 10 && !s.v_dir.is_null())).then_some(rerail_join_classes::view::BoundStage { stage: s, r: r.r, rf: r.rf });
             let mut d = rerail_join_classes::desc!(s, rel(r), s.r_index, rerail_join_classes::class::Form::Stage, view);
             // SAFETY: a probe's record, in the launch's buffers, which its `Loaded` holds.
             d.witness = r.witness.iter().map(|&(b, w, wf)| rerail_join_classes::view::BoundStage { stage: unsafe { &*b }, r: w, rf: wf }).collect();

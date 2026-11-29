@@ -133,7 +133,11 @@ pub fn parts_of(e: &Entry) -> Result<Vec<&'static str>, String> {
     if e.slots as usize > SLOTS {
         return Err(format!("{} slots, past a class's {SLOTS}", e.slots));
     }
-    let d = e.stages.iter().map(desc).collect::<Result<Vec<_>, String>>()?;
+    let mut d = e.stages.iter().map(desc).collect::<Result<Vec<_>, String>>()?;
+    // A first join keyed by constants alone is read by the program's reader, as a view's is.
+    if let Some(f) = d.first_mut().filter(|f| f.form == Form::Stage && rerail_join_classes::class::first_by_consts(f.mode, f.nkeys, &f.key_kind)) {
+        f.viewed = true;
+    }
     if d.len() + 1 > rerail_join_classes::STEPS_MOST {
         return Err(format!("{} stages, past a class's {}", d.len(), rerail_join_classes::STEPS_MOST - 1));
     }

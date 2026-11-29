@@ -5,7 +5,7 @@
 use crate::parts::{EmitSetup, ProbeSetup, STEPS_MOST, ScanSetup, TextLenSetup, Val};
 use crate::parts::{AggSetup, FilterSetup, MapSetup};
 use crate::rowprog::{Bind, Read, RowProg, Src};
-use crate::text::{Make, MadeTextSetup, Opnd, SubTextSetup, TextIsSetup, Texts};
+use crate::text::{Make, MadeTextSetup, Opnd, SubTextSetup, TextCmpSetup, TextIsSetup, Texts};
 use crate::view::{BoundStage, NodeTextSetup, ViewSetup, WKey, WitnessSetup};
 use rerail_blocks::relation::Relation;
 
@@ -158,6 +158,7 @@ pub enum Part<'a> {
     ViewAnti(ViewSetup<'a, SLOTS>),
     NodeText(NodeTextSetup<'a>),
     MadeText(MadeTextSetup),
+    TextCmp(TextCmpSetup),
     Witness(WitnessSetup<'a>),
 }
 
@@ -181,6 +182,7 @@ impl Part<'_> {
             Part::ViewAnti(_) => "ViewAnti",
             Part::NodeText(_) => "NodeText",
             Part::MadeText(_) => "MadeText",
+            Part::TextCmp(_) => "TextCmp",
             Part::Witness(_) => "Witness",
         }
     }
@@ -207,6 +209,7 @@ impl Part<'_> {
             Part::TextIs(s) => s.unheld.get(),
             Part::NodeText(s) => s.unheld.get(),
             Part::MadeText(s) => s.unheld.get(),
+            Part::TextCmp(s) => s.unheld.get(),
             _ => 0,
         }
     }
@@ -214,6 +217,13 @@ impl Part<'_> {
 
 fn slot(x: u32) -> Result<usize, String> {
     if (x as usize) < SLOTS { Ok(x as usize) } else { Err(format!("slot {x} past a class's {SLOTS}")) }
+}
+
+/// Whether a run's first stage of `mode`, `nkeys` keys of kinds `key_kind`, is a join keyed by constants alone: its
+/// matches the program's reader's (its index's group of the keys, `StageReader::scan`), so it is bound as a view's
+/// (`ViewScan`) wherever its relation lies.
+pub fn first_by_consts(mode: u32, nkeys: u32, key_kind: &[u32; 8]) -> bool {
+    mode == JOIN && nkeys > 0 && key_kind[..nkeys.min(8) as usize].iter().all(|&k| k != KEY_SLOT)
 }
 
 /// Whether row-text stage `s` makes a text a `MadeText` part makes (`specs`'s rule).
@@ -226,6 +236,15 @@ fn made_text(s: &Desc) -> bool {
         _ => false,
     };
     made && kinds_ok(s.agg[1] & 15) && s.agg[0] & (7 << 9) == 0
+}
+
+/// A text operand of kind `kind` (`txt_of`'s: a symbol, a cat of two, dotted or not, a made text) at key `k`.
+fn opnd(s: &Desc, kind: u32, k: usize) -> Result<Opnd, String> {
+    Ok(match kind {
+        0 => Opnd::Sym(key(s, k)?),
+        1 | 2 => Opnd::Cat(key(s, k)?, key(s, k + 1)?, kind == 1),
+        _ => Opnd::Made(key(s, k)?),
+    })
 }
 
 fn key(d: &Desc, k: usize) -> Result<Val, String> {
@@ -326,6 +345,7 @@ enum Spec {
     View { mode: u32, first: bool, keys: Vec<Val>, cols: Vec<usize>, prog: RowProg, carry: Vec<usize> },
     NodeText { from: usize, to: usize },
     MadeText { x: Opnd, make: Make, to: usize },
+    TextCmp { f: u32, x: Opnd, y: Opnd, to: usize },
     Witness { keys: Vec<Val>, probes: Vec<(Vec<WKey>, bool)> },
 }
 
@@ -349,6 +369,7 @@ impl Spec {
             Spec::View { .. } => "ViewAnti",
             Spec::NodeText { .. } => "NodeText",
             Spec::MadeText { .. } => "MadeText",
+            Spec::TextCmp { .. } => "TextCmp",
             Spec::Witness { .. } => "Witness",
         }
     }
@@ -491,6 +512,18 @@ fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
             }
             // `strlen` of a symbol (`strcmp_value`'s `agg[0] == 1`, X a symbol).
             STRCMP if s.agg[0] == 1 && s.agg[1] & 15 == 0 && s.key_kind[0] == KEY_SLOT => Spec::TextLen { from: slot(s.key_slot[0]).map_err(at)?, to: slot(s.bind_slot[0]).map_err(at)? },
+            // `str_cmp` (`agg[0]` 0) or `instr` (2) of operands of a symbol, a cat of two or a made text
+            // (`strcmp_value`'s; a catalogue's record, which holds no keys, any).
+            STRCMP if matches!(s.agg[0], 0 | 2) && s.agg[1] & 15 <= 3 && s.agg[1] >> 4 <= 3 => {
+                if forms && s.nkeys == 0 {
+                    let o = Opnd::Sym(Val::Const(0));
+                    Spec::TextCmp { f: s.agg[0], x: o, y: o, to: 0 }
+                } else {
+                    let x = opnd(s, s.agg[1] & 15, 0).map_err(at)?;
+                    let y = opnd(s, s.agg[1] >> 4, 2).map_err(at)?;
+                    Spec::TextCmp { f: s.agg[0], x, y, to: slot(s.bind_slot[0]).map_err(at)? }
+                }
+            }
             // A substring of a symbol (`row_text`'s op 4, `text_range`'s f 3, 4 or 7), its value read only by the test
             // after it: neither found among the atoms nor kept where none is (bits 10, 11).
             ROWTEXT if s.agg[0] & 15 == 4 && matches!((s.agg[0] >> 16) & 255, 3 | 4 | 7) && s.agg[1] & 15 == 0 && s.key_kind[0] == KEY_SLOT && s.agg[0] & (3 << 10) == 0 => {
@@ -531,13 +564,7 @@ fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
                     Spec::MadeText { x: o, make: Make::Copy, to: 0 }
                 } else {
                     let to = slot(s.bind_slot[0]).map_err(at)?;
-                    let opnd = |kind: u32, k: usize| -> Result<Opnd, String> {
-                        Ok(match kind {
-                            0 => Opnd::Sym(key(s, k)?),
-                            1 | 2 => Opnd::Cat(key(s, k)?, key(s, k + 1)?, kind == 1),
-                            _ => Opnd::Made(key(s, k)?),
-                        })
-                    };
+                    let opnd = |kind: u32, k: usize| opnd(s, kind, k);
                     let x = opnd(s.agg[1] & 15, 0).map_err(at)?;
                     let make = match (s.agg[0] & 15, (s.agg[0] >> 16) & 255) {
                         (op @ (0 | 1), _) => Make::Cat { dot: op == 0, y: opnd((s.agg[1] >> 4) & 15, 2).map_err(at)? },
@@ -549,6 +576,7 @@ fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
                     let as_operand = |n: &Desc, q: usize| {
                         (n.mode == ROWTEXT && made_text(n) && ((q == 0 && n.agg[1] & 15 == 3) || (q == 2 && n.agg[0] & 15 <= 1 && (n.agg[1] >> 4) & 15 == 3)))
                             || (n.mode == TEXTOP && q == 0 && n.agg[0] & 32 == 0 && n.agg[1] & 15 == 3 && (n.agg[1] >> 4) & 15 == 0)
+                            || (n.mode == STRCMP && matches!(n.agg[0], 0 | 2) && ((q == 0 && n.agg[1] & 15 == 3) || (q == 2 && n.agg[1] >> 4 == 3)))
                     };
                     let misread = d[k + 1..].iter().any(|n| {
                         (0..n.nkeys.min(8) as usize).any(|q| n.key_kind[q] == KEY_SLOT && n.key_slot[q] as usize == to && !as_operand(n, q))
@@ -631,6 +659,7 @@ pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, out: &[usize]) -> Result<Vec<
                 }
                 Spec::NodeText { from, to } => Part::NodeText(NodeTextSetup::new(s.view.expect("a bound node view"), from, to, book.clone())),
                 Spec::MadeText { x, make, to } => Part::MadeText(MadeTextSetup::new(atoms, book.clone(), x, make, to)),
+                Spec::TextCmp { f, x, y, to } => Part::TextCmp(TextCmpSetup { atoms, book: book.clone(), f, x, y, to, unheld: Default::default() }),
                 Spec::View { mode, first, keys, cols, prog, carry } => {
                     // SAFETY: the view a stage's record binds is live while its run is (the caller's buffers).
                     let v = unsafe { ViewSetup::new(s.view.expect("a bound view"), keys, cols, prog, carry) };

@@ -3434,6 +3434,8 @@ pub struct Report {
     /// The made-text parts of the class runs (`rerail_join_classes::text::MadeText`): cats, copies, digits, texts
     /// between two, each into the run's book.
     pub class_made_texts: u32,
+    /// The text-order parts of the class runs (`rerail_join_classes::text::TextCmp`): `str_cmp`s and `instr`s.
+    pub class_text_cmps: u32,
     /// The first run whose stages no built class fits, and why (`class::fits`'s error).
     pub class_unfit: Option<String>,
     /// Runs again from an overflowing stage.

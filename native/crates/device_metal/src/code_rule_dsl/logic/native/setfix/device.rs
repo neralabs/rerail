@@ -2386,9 +2386,11 @@ impl<'p> Run<'p> {
                 (d.v_dir, d.r_view) = (view.dir, 0);
                 self.views[k] = Some((Box::new(d), 0, 0));
             }
-            // A view read in place: its record bound as its stage's would be.
+            // A view read in place, or a first join keyed by constants alone (read by the program's reader, as a view's
+            // is): its record bound as its stage's would be.
+            let by_consts = k == 0 && matches!(s.kind, Kind::Atom { .. }) && rerail_join_classes::class::first_by_consts(s.desc.mode, s.desc.nkeys, &s.desc.key_kind);
             if let (Kind::Atom { .. } | Kind::RowText { nodes: Some(_), .. }, Some((dev, ix))) = (&s.kind, &self.rels[k])
-                && (dev.view.is_some() || dev.is_axis())
+                && (dev.view.is_some() || dev.is_axis() || by_consts)
             {
                 let d = with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k]);
                 let (st, r, rf) = mj::bound_right(d, dev, ix.as_deref()).map_err(|e| format!("{e:?}: a view's record bound"))?;
@@ -3071,6 +3073,7 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
             rep.class_views += rerail_join_classes::class::names(&parts).iter().filter(|n| n.starts_with("View")).count() as u32;
             rep.class_node_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "NodeText").count() as u32;
             rep.class_made_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "MadeText").count() as u32;
+            rep.class_text_cmps += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "TextCmp").count() as u32;
             rerail_join_classes::class::run(&parts, &r.uniq_cols)?
         };
         if made.unheld > 0 {

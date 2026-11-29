@@ -372,9 +372,16 @@ impl MadeTextSetup {
         MadeTextSetup { atoms, book, x, make, to, unheld: Default::default(), buf: Default::default() }
     }
 
-    /// Operand `o` of row `r`, its bytes put after `out`'s; whether every symbol it reads is held.
     fn put<const S: usize>(&self, o: Opnd, c: &Chunk<S>, r: usize, out: &mut Vec<u8>) -> bool {
-        let sym = |v: Val, out: &mut Vec<u8>| match atom(self.atoms, val(v, c, r)) {
+        opnd_bytes(self.atoms, &self.book, o, c, r, out)
+    }
+}
+
+/// Operand `o` of row `r`, its bytes put after `out`'s (a made text's from `book`); whether every symbol it reads is
+/// held (one that is not reads as none, as the program's `sym_text`).
+fn opnd_bytes<const S: usize>(atoms: *const u8, book: &Texts, o: Opnd, c: &Chunk<S>, r: usize, out: &mut Vec<u8>) -> bool {
+    {
+        let sym = |v: Val, out: &mut Vec<u8>| match atom(atoms, val(v, c, r)) {
             Some(b) => {
                 out.extend_from_slice(b);
                 true
@@ -393,7 +400,7 @@ impl MadeTextSetup {
             }
             Opnd::Made(v) => {
                 // SAFETY: the book's texts are live while its run is (`Book::get`'s).
-                if let Some(b) = unsafe { self.book.borrow().get(val(v, c, r)) } {
+                if let Some(b) = unsafe { book.borrow().get(val(v, c, r)) } {
                     out.extend_from_slice(b);
                 }
                 true
@@ -459,6 +466,47 @@ impl<const S: usize> Step<S> for MadeText {
                 s.unheld.set(s.unheld.get() + 1);
             }
             c.cols[s.to][r] = s.book.borrow_mut().made(&buf);
+        }
+        next(c);
+    }
+}
+
+/// Slot `to` of each live row: `str_cmp` of X and Y (`f` 0: -1, 0 or 1, by their bytes, then their lengths) or `instr`
+/// (`f` 2: where Y first is in X, in characters from 1; 0 where it is not), as the program's `strcmp_value`. A symbol
+/// no run holds reads as none and is counted `unheld` (the program's flag: its stratum is then the host's).
+pub struct TextCmp;
+pub struct TextCmpSetup {
+    pub atoms: *const u8,
+    pub book: Texts,
+    pub f: u32,
+    pub x: Opnd,
+    pub y: Opnd,
+    pub to: usize,
+    pub unheld: core::cell::Cell<u64>,
+}
+
+impl<const S: usize> Step<S> for TextCmp {
+    type Setup<'a> = TextCmpSetup;
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextCmpSetup, c: &mut Chunk<S>, next: &mut N) {
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        let (mut x, mut y) = (Vec::new(), Vec::new());
+        for &r in &at[..n] {
+            let r = r as usize;
+            x.clear();
+            y.clear();
+            let held = opnd_bytes(s.atoms, &s.book, s.x, c, r, &mut x) & opnd_bytes(s.atoms, &s.book, s.y, c, r, &mut y);
+            if !held {
+                s.unheld.set(s.unheld.get() + 1);
+            }
+            c.cols[s.to][r] = if s.f == 2 {
+                // An empty Y is at 0 (the program's first place tried).
+                let at = if y.is_empty() { Some(0) } else { x.windows(y.len()).position(|w| w == &y[..]) };
+                at.map_or(0, |at| x[..at].iter().filter(|&&b| b & 0xc0 != 0x80).count() as i64 + 1)
+            } else {
+                x.cmp(&y) as i64
+            };
         }
         next(c);
     }
