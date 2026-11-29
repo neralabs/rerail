@@ -99,6 +99,27 @@ struct Item {
     state: ItemState,
     /// The components gated on it.
     waiters: Vector<usize>,
+    /// For `RERAIL_STRATA_TRACE`: whether it is a planning (`Board::plan`), its estimate, and when it was submitted,
+    /// started, ended (its job's) and was taken as built (`built`), since the run's start.
+    planning: bool,
+    estimate: f64,
+    times: std::sync::Arc<std::sync::Mutex<[f64; 4]>>,
+}
+
+/// An item's times (`Item::times`), its submission's now.
+fn item_times(t0: Instant) -> std::sync::Arc<std::sync::Mutex<[f64; 4]>> {
+    std::sync::Arc::new(std::sync::Mutex::new([(Instant::now() - t0).as_secs_f64(), -1.0, -1.0, -1.0]))
+}
+
+/// `f`, its start and end written in `times` (`Item::times`).
+fn timed<R>(times: std::sync::Arc<std::sync::Mutex<[f64; 4]>>, t0: Instant, f: impl FnOnce() -> R) -> R {
+    let a = (Instant::now() - t0).as_secs_f64();
+    let r = f();
+    let b = (Instant::now() - t0).as_secs_f64();
+    let mut t = times.lock().unwrap_or_else(|p| p.into_inner());
+    t[1] = a;
+    t[2] = b;
+    r
 }
 
 enum ItemState {
@@ -182,18 +203,36 @@ struct Trace {
     submitted: Vector<f64>,
     /// Each stratum run in a component's job: its running segments' wall, own CPU and helped CPU (`MemberTime`).
     segs: Vec<[f64; 3]>,
+    /// When each stratum became ready (its last producer retired; 0 for one ready at the start) and when its component
+    /// was made (`issue`), or -1.
+    ready_at: Vector<f64>,
+    issued_at: Vector<f64>,
     /// The stream's counts at the run's end (`drain`).
     stream: Option<rerail_accel::stream::StreamCounts>,
     /// Why a stratum ran on the loop's thread, if it was looked at.
     why: std::cell::RefCell<Vec<&'static str>>,
     /// The loop thread's seconds by what it did (`SPENT`), for the trace's `loop` lines.
     spent: std::cell::RefCell<[f64; 12]>,
+    /// Each of those intervals: its `SPENT` index, start and end since the run's start (kept where
+    /// `RERAIL_STRATA_TRACE` is set: `log`).
+    intervals: std::cell::RefCell<Vec<(u8, f64, f64)>>,
+    log: bool,
 }
 
 const SPENT: [&str; 12] = ["issue: pack", "issue: statistics", "issue: offer", "issue: submit", "collect", "help", "pause", "retire: wait or run", "issue: seed specs", "issue: item plans", "issue: joins wave", "collect: a group's wave flushed"];
 
 fn env_f(name: &str, or: f64) -> f64 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
+}
+
+/// The loop's thread helping the stream while it waits. `RERAIL_LOOP_HELP=off` (an experiment): it runs a job only
+/// while no worker serves the stream, else it sleeps until a job ends.
+fn loop_help(stream: &Stream<'_, '_>) -> bool {
+    let off = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_LOOP_HELP").is_ok_and(|v| v == "off"));
+    if off && stream.serving() > 0 {
+        return false;
+    }
+    stream.help()
 }
 
 /// Whether strata are issued ahead at all (`RERAIL_STRANDS=off`: the serial loop).
@@ -216,6 +255,7 @@ impl<'a> Board<'a> {
             producers.push(from.into_iter().collect());
         }
         let ready = (0..sccs.len()).filter(|&j| pending[j] == 0).collect();
+        let ready_at: Vector<f64> = (0..sccs.len()).map(|j| if pending[j] == 0 { 0.0 } else { -1.0 }).collect();
         let merge = !matches!(std::env::var("RERAIL_STRATA_MERGE").as_deref(), Ok("off"));
         Board {
             pending,
@@ -238,7 +278,7 @@ impl<'a> Board<'a> {
             level: rerail_blocks::vector::Vector::new(),
             // Always kept (a few words a stratum): the run's measured critical path reads it (decision 0208), and
             // `RERAIL_STRATA_TRACE` writes it.
-            trace: Some(Trace { t0: Instant::now(), at: None, by_component: false, rows: vec![None; sccs.len()], submitted: rerail_blocks::vector![-1.0; sccs.len()], segs: vec![[-1.0; 3]; sccs.len()], stream: None, why: std::cell::RefCell::new(vec![""; sccs.len()]), spent: Default::default() }),
+            trace: Some(Trace { t0: Instant::now(), at: None, by_component: false, rows: vec![None; sccs.len()], submitted: rerail_blocks::vector![-1.0; sccs.len()], segs: vec![[-1.0; 3]; sccs.len()], ready_at, issued_at: rerail_blocks::vector![-1.0; sccs.len()], stream: None, why: std::cell::RefCell::new(vec![""; sccs.len()]), spent: Default::default(), intervals: Default::default(), log: std::env::var_os("RERAIL_STRATA_TRACE").is_some() }),
             loaded: 0,
             items: Vec::new(),
             by_key: HashMap::new(),
@@ -295,10 +335,22 @@ impl<'a> Board<'a> {
             let from: Vec<String> = self.from[j].iter().map(usize::to_string).collect();
             let why = t.why.borrow()[j];
             let why = if why.is_empty() && comp < 0 { "not offered" } else { why };
-            out.push_str(&format!("s\t{j}\t{}\t{a:.7}\t{b:.7}\t{w}\t{comp}\t{}\t{}\t{why}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\n", level_of[j], from.join(","), sccs[j].first().unwrap_or(""), t.submitted[j], t.segs[j][0], t.segs[j][1], t.segs[j][2]));
+            out.push_str(&format!("s\t{j}\t{}\t{a:.7}\t{b:.7}\t{w}\t{comp}\t{}\t{}\t{why}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\n", level_of[j], from.join(","), sccs[j].first().unwrap_or(""), t.submitted[j], t.segs[j][0], t.segs[j][1], t.segs[j][2], t.ready_at[j], t.issued_at[j]));
+        }
+        for (i, it) in self.items.iter().enumerate() {
+            let x = *it.times.lock().unwrap_or_else(|p| p.into_inner());
+            out.push_str(&format!("i\t{i}\t{}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\n", u8::from(it.planning), it.estimate, x[0], x[1], x[2], x[3]));
+        }
+        for (j, n) in self.needs.iter().enumerate() {
+            if !n.is_empty() {
+                out.push_str(&format!("n\t{j}\t{}\n", n.iter().map(usize::to_string).collect::<Vec<_>>().join(",")));
+            }
         }
         if let Some(c) = &t.stream {
-            out.push_str(&format!("stream\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", c.by_caller, c.by_workers, c.workers, c.peak, c.nested, c.held_cores, c.held_floor));
+            out.push_str(&format!("stream\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.7}\t{:.7}\t{:.7}\n", c.by_caller, c.by_workers, c.workers, c.peak, c.nested, c.held_cores, c.held_floor, c.floor_mean, c.queued_mean, c.latency));
+        }
+        for &(k, a, b) in t.intervals.borrow().iter() {
+            out.push_str(&format!("l\t{k}\t{a:.7}\t{b:.7}\n"));
         }
         for (k, s) in t.spent.borrow().iter().enumerate() {
             out.push_str(&format!("loop\t{}\t{s:.7}\n", SPENT[k]));
@@ -311,6 +363,9 @@ impl<'a> Board<'a> {
         let now = Instant::now();
         if let Some(tr) = &self.trace {
             tr.spent.borrow_mut()[k] += (now - t).as_secs_f64();
+            if tr.log {
+                tr.intervals.borrow_mut().push((k as u8, (t - tr.t0).as_secs_f64(), (now - tr.t0).as_secs_f64()));
+            }
         }
         now
     }
@@ -322,6 +377,9 @@ impl<'a> Board<'a> {
         for k in 0..self.readers[p].len() {
             let r = self.readers[p][k];
             self.pending[r] -= 1;
+            if self.pending[r] == 0 && let Some(t) = self.trace.as_mut() {
+                t.ready_at[r] = (Instant::now() - t.t0).as_secs_f64();
+            }
             if self.pending[r] == 0 && self.member_of[r].is_none() {
                 self.ready.insert(r);
             }
@@ -453,6 +511,10 @@ impl<'a> Board<'a> {
             for &m in &members {
                 self.member_of[m] = Some(c);
             }
+            if let Some(t) = self.trace.as_mut() {
+                let now = (Instant::now() - t.t0).as_secs_f64();
+                members.iter().for_each(|&m| t.issued_at[m] = now);
+            }
             self.in_flight += members.len();
             self.counts.components += 1;
             self.counts.members += members.len();
@@ -536,13 +598,16 @@ impl<'a> Board<'a> {
         }
         let job = super::items_job(db, reads, wants, specs, device);
         let rank = self.level.get(j).copied().unwrap_or(0.0);
+        let t0 = self.trace.as_ref().map_or_else(Instant::now, |t| t.t0);
+        let times = item_times(t0);
+        let at = std::sync::Arc::clone(&times);
         let h = stream.submit_ranked(1e-4, rank, move || {
             let _in = ambient.enter();
-            job()
+            timed(at, t0, job)
         });
         let i = self.items.len();
         self.needs[j].push(i);
-        self.items.push(Item { state: ItemState::Planning(h, j), waiters: rerail_blocks::vector::Vector::new() });
+        self.items.push(Item { state: ItemState::Planning(h, j), waiters: rerail_blocks::vector::Vector::new(), planning: true, estimate: 1e-4, times });
         self.building.push(i);
         Ok(())
     }
@@ -570,14 +635,17 @@ impl<'a> Board<'a> {
             if !self.parallel {
                 build().map_err(Error::Plan)?;
                 self.ahead.0 += 1;
-                self.items.push(Item { state: ItemState::Built, waiters: rerail_blocks::vector::Vector::new() });
+                self.items.push(Item { state: ItemState::Built, waiters: rerail_blocks::vector::Vector::new(), planning: false, estimate: item.seconds, times: item_times(Instant::now()) });
                 continue;
             }
+            let t0 = self.trace.as_ref().map_or_else(Instant::now, |t| t.t0);
+            let times = item_times(t0);
+            let at = std::sync::Arc::clone(&times);
             let h = stream.submit_ranked(item.seconds, rank, move || {
                 let _in = ambient.enter();
-                build()
+                timed(at, t0, build)
             });
-            self.items.push(Item { state: ItemState::Building(h), waiters: rerail_blocks::vector::Vector::new() });
+            self.items.push(Item { state: ItemState::Building(h), waiters: rerail_blocks::vector::Vector::new(), planning: false, estimate: item.seconds, times });
             self.building.push(i);
         }
         Ok(())
@@ -602,6 +670,9 @@ impl<'a> Board<'a> {
                 continue;
             }
             self.building.swap_remove(k);
+            if let Some(t) = &self.trace {
+                self.items[i].times.lock().unwrap_or_else(|p| p.into_inner())[3] = (Instant::now() - t.t0).as_secs_f64();
+            }
             match std::mem::replace(&mut self.items[i].state, ItemState::Built) {
                 ItemState::Building(h) => {
                     stream.wait(h).map_err(Error::Plan)?.map_err(Error::Plan)?;
@@ -671,7 +742,7 @@ impl<'a> Board<'a> {
                 break;
             }
             let t = Instant::now();
-            if stream.help() {
+            if loop_help(stream) {
                 self.spend(5, t);
                 nap = 20e-6;
                 continue;
@@ -695,7 +766,7 @@ impl<'a> Board<'a> {
             if !matches!(self.comps[c].state, State::Gated(..)) {
                 break;
             }
-            if !stream.help() {
+            if !loop_help(stream) {
                 stream.pause(seen, nap);
                 nap = (nap * 2.0).min(1e-3);
             }
@@ -1005,7 +1076,7 @@ impl<'a> Board<'a> {
                 continue;
             }
             let t = Instant::now();
-            let helped = stream.help();
+            let helped = loop_help(stream);
             let t = self.spend(5, t);
             if helped {
                 nap = 20e-6;

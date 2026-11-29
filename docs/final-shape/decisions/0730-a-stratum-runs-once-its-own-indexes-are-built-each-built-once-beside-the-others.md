@@ -19,7 +19,7 @@ of them was handed to the stream:
 The loop did this at a level's first stratum (`plan.rs`, the level's wave) and at each look-ahead that issued
 components (`issue::Board::issue`). Only then were the components submitted.
 
-Measured on the rules run over `all` (m3, the CPU device, 107 runs of the planner): no stratum ran for 6.6 s of the
+Measured on the rules run over `all` (an M3 Max, the CPU device, 107 runs of the planner): no stratum ran for 6.6 s of the
 runs' 34.1 s, and the loop's thread spent 11.8 s in "issue: device waves". Of the profile's spans, "device wave
 (indexes)" took 7.9 s of CPU, 5.8 s of it its own. In a typical run the critical path through the strata's producers
 was 0.26–0.29 s of a 1.05–1.33 s span, and levels 16 to 21 each spanned 0.87 s while their strata ran 0.01 s in all.
@@ -49,7 +49,7 @@ was 0.26–0.29 s of a 1.05–1.33 s span, and levels 16 to 21 each spanned 0.87
 
 ## Measured
 
-On the rules run over `all` (m1max, the CPU device, 107 runs of the planner; `RERAIL_STRATA_TRACE`):
+On the rules run over `all` (an M1 Max, the CPU device, 107 runs of the planner; `RERAIL_STRATA_TRACE`):
 
 | | before 0730 | items planned on the loop | items planned by jobs |
 |---|---|---|---|
@@ -64,7 +64,7 @@ now built as items (4.1 s, against 7.9 s of the device's index waves). The plann
 ### The strata's time, on an idle host
 
 The strata's summed time (each from its start to its end) rose from 64.8 s to 87.7 s in the runs above. That was the
-host's load, not the strata: m1max runs other checkouts' commands, at loads of 8 to 28. On an idle host (spark1, load
+host's load, not the strata: the M1 Max runs other checkouts' commands, at loads of 8 to 28. On an idle host (spark1, load
 under 5; `RERAIL_STRATA_TRACE`'s new columns, `MemberTime`):
 
 | | before 0730 | 0730 | 0730, waves flushed as their groups park |
