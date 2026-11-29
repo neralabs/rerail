@@ -4311,6 +4311,34 @@ pub mod strata {
     /// those out of it): its regions' bits ORed into `r`. False where B's reading is wrong (nothing written).
     #[inline(always)]
     fn b_block(m: &M, q: usize, live: u64, k: &mut RB, r: &mut R) -> bool {
+        match b_shared(m, q, live) {
+            Some(z) => b_lane(&z, k, r),
+            None => false,
+        }
+    }
+
+    /// What variant B reads of block `q`'s bytes `live` whatever its carries (item 100's shared layers, made once a
+    /// block for every lane): the quotes no escape escapes and their runs of three, the triples' machine, the line
+    /// ends, the comments' openers, the escaped quotes, the flag and the interpolations' openers. None where a run of
+    /// four quotes or more is in it (B's reading is wrong).
+    #[derive(Clone, Copy)]
+    pub struct Sh {
+        qx: u64,
+        qy: u64,
+        r3x: u64,
+        r3y: u64,
+        m3: [[u64; 2]; 3],
+        close: u64,
+        rr: u64,
+        esc: u64,
+        open: u64,
+        qesc: u64,
+        fq: u64,
+        iopen: u64,
+    }
+
+    #[inline(always)]
+    fn b_shared(m: &M, q: usize, live: u64) -> Option<Sh> {
         let whole = live == !0;
         // The quotes no escape escapes, and the block's and its neighbours' (none below `live`).
         let (qx, qy) = ((m.b.get(q).map_or(0, |b| b.sq)) & !(m.b.get(q).map_or(0, |b| b.esc_bslash)) & live, (m.b.get(q).map_or(0, |b| b.dq)) & !(m.b.get(q).map_or(0, |b| b.esc_bslash)) & live);
@@ -4323,25 +4351,46 @@ pub mod strata {
         let (r3x, r4x) = runs(qx, nx, px);
         let (r3y, r4y) = runs(qy, ny, py);
         if r4x | r4y != 0 {
-            return false;
+            return None;
         }
+        let r3 = r3x | r3y;
+        let close = (m.b.get(q).map_or(0, |b| b.lf)) & live;
+        Some(Sh {
+            qx,
+            qy,
+            r3x,
+            r3y,
+            m3: if r3 == 0 { [[0; 2]; 3] } else { machine(r3x, r3y, 0) },
+            close,
+            rr: close & !(m.b.get(q).map_or(0, |b| b.esc_bslash)),
+            esc: m.b.get(q).map_or(0, |b| b.esc_bslash),
+            open: (m.b.get(q).map_or(0, |b| b.hash)) & live,
+            qesc: ((m.b.get(q).map_or(0, |b| b.sq)) | (m.b.get(q).map_or(0, |b| b.dq))) & (m.b.get(q).map_or(0, |b| b.esc_bslash)) & live,
+            fq: m_format_q(m, q),
+            iopen: (m_i_open(m, q)) & live,
+        })
+    }
+
+    /// Variant B's layers over a block from what it reads whatever its carries (`z`), from the carries `k` (left as
+    /// those out of it): its regions' bits ORed into `r`. False where B's reading is wrong.
+    #[inline(always)]
+    fn b_lane(z: &Sh, k: &mut RB, r: &mut R) -> bool {
+        let Sh { qx, qy, r3x, r3y, close, rr, .. } = *z;
         // 1. Triples.
         let r3 = r3x | r3y;
-        let (tl, th, t1) = if r3 == 0 { hold(k.t0, 0) } else { run_from(&machine(r3x, r3y, 0), k.t0) };
+        let (tl, th, t1) = if r3 == 0 { hold(k.t0, 0) } else { run_from(&z.m3, k.t0) };
         let ta = tl | th;
         let tb = ta << 1 | u64::from(k.t0 != 0);
         let t_close = r3 & tb & !ta;
         let t_open = r3 & !tb;
         let tr = tb | ta | t_close << 1 | t_close << 2 | k.taken;
         // 2. One-line strings, outside the triples; a line end no escape escapes ends one.
-        let close = (m.b.get(q).map_or(0, |b| b.lf)) & live;
-        let rr = close & !(m.b.get(q).map_or(0, |b| b.esc_bslash));
         let (ex, ey) = (qx & !tr, qy & !tr);
         let (sl, sh, s1) = if ex | ey == 0 { hold(k.s0, rr) } else { by_parity(ex, ey, rr, k.s0).unwrap_or_else(|| run_from(&machine(ex, ey, rr), k.s0)) };
         let sa = sl | sh;
         let sb = sa << 1 | u64::from(k.s0 != 0);
         // 3. Comments: an opener in none outside the strings generates, every byte but a closer propagates.
-        let g = (m.b.get(q).map_or(0, |b| b.hash)) & live & !tr & !sb;
+        let g = z.open & !tr & !sb;
         let a = !close | g;
         let (x, o1) = a.overflowing_add(g);
         let (x, o2) = x.overflowing_add(k.cc);
@@ -4350,12 +4399,12 @@ pub mod strata {
         let cstart = g & !(comment << 1 | cin);
         let lend = comment << 1 | cin;
         // The layers' guesses, checked.
-        let wrong = (t_open & (sb | comment)) | (rr & sb & !tr & !lend) | (close & (m.b.get(q).map_or(0, |b| b.esc_bslash)) & sb & lend) | (((m.b.get(q).map_or(0, |b| b.sq)) | (m.b.get(q).map_or(0, |b| b.dq))) & (m.b.get(q).map_or(0, |b| b.esc_bslash)) & live & !tr & !sb & !comment);
+        let wrong = (t_open & (sb | comment)) | (rr & sb & !tr & !lend) | (close & z.esc & sb & lend) | (z.qesc & !tr & !sb & !comment);
         if wrong != 0 {
             return false;
         }
         // Each region's kind, at its opener: of the flag or not, filled over its run.
-        let fq = m_format_q(m, q);
+        let fq = z.fq;
         let (mut tf, mut sf) = (k.tf, k.sf);
         let ft = run_fill(t_open & fq, ta, &mut tf);
         let s_open = (ex | ey) & !sb & !comment;
@@ -4363,7 +4412,7 @@ pub mod strata {
         let fs = run_fill(s_open & fq, in1, &mut sf);
         let (sl, sh) = (sl & !comment, sh & !comment);
         // A string of the flag that holds an interpolation's opener: variant A's.
-        if (m_i_open(m, q)) & live & ((ft & ta & !t_open) | (fs & in1 & !s_open)) != 0 {
+        if z.iopen & ((ft & ta & !t_open) | (fs & in1 & !s_open)) != 0 {
             return false;
         }
         let s_close = (ex | ey) & sb & !sa & !comment;
@@ -4497,21 +4546,44 @@ pub mod strata {
 
     /// Pass 1 of chunk `from..to` (blocks of the text whose stratum 1 is `b`): from each lane, the lane it leaves in,
     /// `WRONG` where B's reading from it is wrong (the text's last chunk: or a region is open at its end).
-    pub fn summary(n: usize, b: &[B], from: usize, to: usize) -> [u16; LANES] {
+    pub fn summary(n: usize, b: &[B], from: usize, to: usize) -> ([u16; LANES], usize) {
         let m = M { n, b, r: &[], c: &[], f: &[] };
-        core::array::from_fn(|l| {
-            let mut k = lane_rb(l);
-            let mut x = R::default();
-            for q in from..to {
-                if !b_block(&m, q, !0, &mut k, &mut x) {
-                    return WRONG;
+        // The lanes on tracks (item 116): each lane's track, the tracks' carries, each read once a block; tracks that
+        // meet are one; a track B reads wrongly on is `WRONG`'s.
+        let mut track: [u16; LANES] = core::array::from_fn(|l| l as u16);
+        let mut ks: Vec<RB> = (0..LANES).map(lane_rb).collect();
+        let mut x = R::default();
+        let mut runs = 0usize;
+        for q in from..to {
+            let z = b_shared(&m, q, !0);
+            runs += ks.len();
+            let mut next: Vec<RB> = Vec::with_capacity(ks.len());
+            let mut to_next: Vec<u16> = Vec::with_capacity(ks.len());
+            for k in &ks {
+                let mut k = *k;
+                if !z.as_ref().is_some_and(|z| b_lane(z, &mut k, &mut x)) {
+                    to_next.push(WRONG);
+                    continue;
+                }
+                let at = next.iter().position(|j| *j == k).unwrap_or_else(|| {
+                    next.push(k);
+                    next.len() - 1
+                });
+                to_next.push(at as u16);
+            }
+            for t in &mut track {
+                if *t != WRONG {
+                    *t = to_next[usize::from(*t)];
                 }
             }
-            if to == b.len() && k != RB::default() {
-                return WRONG;
-            }
-            rb_lane(&k) as u16
-        })
+            ks = next;
+        }
+        let map = core::array::from_fn(|l| match track[l] {
+            WRONG => WRONG,
+            t if to == b.len() && ks[usize::from(t)] != RB::default() => WRONG,
+            t => rb_lane(&ks[usize::from(t)]) as u16,
+        });
+        (map, runs)
     }
 
     /// Stratum 2 by chunks of `blocks` blocks: each chunk's map over the lanes (pass 1); each chunk's entry by
@@ -4519,32 +4591,42 @@ pub mod strata {
     /// (pass 2). A chunk whose map is wrong from its entry waits for the one before: it is read serially (`serial_to`,
     /// variant A where B's reading is wrong), to the first chunk after it entered with B's carries known. How many
     /// chunks the maps read.
-    pub fn regions_chunked(n: usize, b: &[B], blocks: usize) -> (Vec<R>, usize) {
+    pub fn regions_chunked(n: usize, b: &[B], blocks: usize, counts: &mut Counts) -> Vec<R> {
         let (nb, step) = (b.len(), blocks.max(1));
         let m = M { n, b, r: &[], c: &[], f: &[] };
         let chunks: Vec<(usize, usize)> = (0..nb).step_by(step).map(|f| (f, (f + step).min(nb))).collect();
-        let sums: Vec<[u16; LANES]> = chunks.iter().map(|&(f, t)| summary(n, b, f, t)).collect();
         let mut r = vec![R::default(); nb];
-        let (mut s, mut e, mut by_maps) = (Serial::default(), Vec::new(), 0usize);
-        for (&(f, t), sum) in chunks.iter().zip(&sums) {
-            if s.q > f {
-                continue;
+        let (mut s, mut e) = (Serial::default(), Vec::new());
+        // In waves of `IN_FLIGHT` chunks (items 118, 125): each wave's maps, then its chunks in order.
+        let mut sums: Vec<[u16; LANES]> = Vec::with_capacity(IN_FLIGHT);
+        for wave in chunks.chunks(IN_FLIGHT) {
+            sums.clear();
+            for &(f, t) in wave {
+                let (map, runs) = summary(n, b, f, t);
+                counts.track_runs += runs;
+                sums.push(map);
             }
-            if sum[rb_lane(&s.k)] == WRONG {
-                serial_to(&m, &mut e, &mut r, &mut s, t, step);
-                continue;
-            }
-            for q in f..t {
-                if s.k == RB::default() {
-                    s.safe = 64 * q;
+            for (&(f, t), sum) in wave.iter().zip(&sums) {
+                if s.q > f {
+                    continue;
                 }
-                let read = b_block(&m, q, !0, &mut s.k, &mut r[q]);
-                debug_assert!(read, "a lane the map read");
+                if sum[rb_lane(&s.k)] == WRONG {
+                    serial_to(&m, &mut e, &mut r, &mut s, t, step);
+                    counts.waits += 1;
+                    continue;
+                }
+                for q in f..t {
+                    if s.k == RB::default() {
+                        s.safe = 64 * q;
+                    }
+                    let read = b_block(&m, q, !0, &mut s.k, &mut r[q]);
+                    debug_assert!(read, "a lane the map read");
+                }
+                (s.q, s.live_from) = (t, 64 * t);
+                counts.by_maps += 1;
             }
-            (s.q, s.live_from) = (t, 64 * t);
-            by_maps += 1;
         }
-        (r, by_maps)
+        r
     }
 
     /// Stratum 3 of a block: where each count is 0 after the byte.
@@ -5579,10 +5661,42 @@ pub mod strata {
         *w = Walk { past, gap, pending };
     }
 
-    /// Tier 1's records of `src[..n]` (padded) by chunks of `blocks` blocks, and how many chunks stratum 2's maps read.
-    pub fn lex_chunked(src: &[u8], n: usize, blocks: usize) -> (super::Lexed, usize) {
+    /// The chunks a wave's maps are made for before its chunks are read in order (items 118, 125).
+    pub const IN_FLIGHT: usize = 32;
+
+    /// What the strata by chunks did (item 113): the chunks; those stratum 2's maps read, and those read serially (a
+    /// chunk whose map is wrong from its entry: it waits for the one before); the runs of B's lanes' tracks over the
+    /// blocks of the maps.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Counts {
+        pub chunks: usize,
+        pub by_maps: usize,
+        pub waits: usize,
+        pub track_runs: usize,
+    }
+
+    /// The strata's passes, in order, for a run stopped after one (item 113's `Stage`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub enum Stage {
+        Classes,
+        Regions,
+        Counts,
+        Carried,
+        Layout,
+        Records,
+    }
+
+    /// Tier 1's records of `src[..n]` (padded) by chunks of `blocks` blocks, and what the chunks did.
+    pub fn lex_chunked(src: &[u8], n: usize, blocks: usize) -> (super::Lexed, Counts) {
+        lex_chunked_to(src, n, blocks, Stage::Records)
+    }
+
+    /// `lex_chunked` stopped after stage `to` (the records none before `Records`).
+    pub fn lex_chunked_to(src: &[u8], n: usize, blocks: usize, to: Stage) -> (super::Lexed, Counts) {
         let nb = n.div_ceil(64);
         let chunks: Vec<(usize, usize)> = (0..nb).step_by(blocks.max(1)).map(|f| (f, (f + blocks.max(1)).min(nb))).collect();
+        let mut counts = Counts { chunks: chunks.len(), ..Counts::default() };
+        let stopped = |counts: Counts| (super::Lexed { recs: Vec::new(), extras: Vec::new(), refused: false }, counts);
         // Stratum 1: each chunk from its carries read from the bytes below it.
         let mut b = Vec::with_capacity(nb);
         for &(f, t) in &chunks {
@@ -5591,70 +5705,91 @@ pub mod strata {
                 b.push(class_block(src, n, 64 * q, &mut k));
             }
         }
+        if to == Stage::Classes {
+            return stopped(counts);
+        }
         // Stratum 2.
-        let (r, by_chunks) = regions_chunked(n, &b, blocks);
+        let r = regions_chunked(n, &b, blocks, &mut counts);
+        if to == Stage::Regions {
+            return stopped(counts);
+        }
         // Stratum 3: each chunk's run (pass 1), the counts before each by look-back over the runs (pass 3), each
         // chunk's from them (pass 2).
         let m = M { n, b: &b, r: &r, c: &[], f: &[] };
         let mut c = Vec::with_capacity(nb);
         let (mut x, mut over) = ([0i32; COUNTS], false);
-        for &(f, t) in &chunks {
-            let run = run_in(&m, f, t);
-            let mut k: [i8; COUNTS] = core::array::from_fn(|i| x[i].min(i32::from(MAXES[i]) + 1) as i8);
-            over |= counts_in(&m, f, t, &mut k, &mut c);
-            for i in 0..COUNTS {
-                x[i] = run[i].apply(x[i]).0;
+        for wave in chunks.chunks(IN_FLIGHT) {
+            let runs: Vec<[Run; COUNTS]> = wave.iter().map(|&(f, t)| run_in(&m, f, t)).collect();
+            for (&(f, t), run) in wave.iter().zip(&runs) {
+                let mut k: [i8; COUNTS] = core::array::from_fn(|i| x[i].min(i32::from(MAXES[i]) + 1) as i8);
+                over |= counts_in(&m, f, t, &mut k, &mut c);
+                for i in 0..COUNTS {
+                    x[i] = run[i].apply(x[i]).0;
+                }
             }
+        }
+        if to == Stage::Counts {
+            return stopped(counts);
         }
         // Stratum 4: each carried mask in turn; each chunk's carry out from either carry in (pass 1), the carry into
         // each by look-back (pass 3), each chunk's words from it (pass 2).
         let mut fw: Vec<u64> = Vec::with_capacity(CARRIED * nb);
         for i in 0..CARRIED {
-            let outs: Vec<[u64; 2]> = chunks
-                .iter()
-                .map(|&(f, t)| {
-                    let m = M { n, b: &b, r: &r, c: &c, f: &fw };
-                    core::array::from_fn(|c0| {
-                        let mut k = c0 as u64;
-                        for q in f..t {
-                            carried_word(&m, i, q, &mut k);
-                        }
-                        k
-                    })
-                })
-                .collect();
             let mut k = 0u64;
-            for (&(f, t), o) in chunks.iter().zip(&outs) {
-                let after = o[k as usize];
-                for q in f..t {
-                    let w = carried_word(&M { n, b: &b, r: &r, c: &c, f: &fw }, i, q, &mut k);
-                    fw.push(w);
+            for wave in chunks.chunks(IN_FLIGHT) {
+                let outs: Vec<[u64; 2]> = wave
+                    .iter()
+                    .map(|&(f, t)| {
+                        let m = M { n, b: &b, r: &r, c: &c, f: &fw };
+                        core::array::from_fn(|c0| {
+                            let mut k = c0 as u64;
+                            for q in f..t {
+                                carried_word(&m, i, q, &mut k);
+                            }
+                            k
+                        })
+                    })
+                    .collect();
+                for (&(f, t), o) in wave.iter().zip(&outs) {
+                    let after = o[k as usize];
+                    for q in f..t {
+                        let w = carried_word(&M { n, b: &b, r: &r, c: &c, f: &fw }, i, q, &mut k);
+                        fw.push(w);
+                    }
+                    debug_assert_eq!(k, after, "a chunk's carry out of its lane");
                 }
-                debug_assert_eq!(k, after, "a chunk's carry out of its lane");
             }
+        }
+        if to == Stage::Carried {
+            return stopped(counts);
         }
         // Stratum 5: each chunk's tokens (a start is a token whatever is before it), its refusals' masks, its records
         // from the writer's state the chunk before leaves.
         let m = M { n, b: &b, r: &r, c: &c, f: &fw };
         // The layout: each chunk's carries out from either carry in, of every mask at once (pass 1), the carries into
         // each by look-back (pass 3), each chunk's words from them (pass 2).
-        let outs: Vec<[[u64; LAYOUT]; 2]> = chunks
-            .iter()
-            .map(|&(f, t)| {
-                core::array::from_fn(|c0| {
-                    let mut k = [c0 as u64; LAYOUT];
-                    for q in f..t {
-                        layout_word(&m, q, &mut k);
-                    }
-                    k
-                })
-            })
-            .collect();
         let (mut lay, mut k) = (Vec::with_capacity(nb), [0u64; LAYOUT]);
-        for (&(f, t), o) in chunks.iter().zip(&outs) {
-            let after: [u64; LAYOUT] = core::array::from_fn(|i| o[k[i] as usize][i]);
-            layout_in(&m, f, t, &mut k, &mut lay);
-            debug_assert_eq!(k, after, "a chunk's layout carries out of its lanes");
+        for wave in chunks.chunks(IN_FLIGHT) {
+            let outs: Vec<[[u64; LAYOUT]; 2]> = wave
+                .iter()
+                .map(|&(f, t)| {
+                    core::array::from_fn(|c0| {
+                        let mut k = [c0 as u64; LAYOUT];
+                        for q in f..t {
+                            layout_word(&m, q, &mut k);
+                        }
+                        k
+                    })
+                })
+                .collect();
+            for (&(f, t), o) in wave.iter().zip(&outs) {
+                let after: [u64; LAYOUT] = core::array::from_fn(|i| o[k[i] as usize][i]);
+                layout_in(&m, f, t, &mut k, &mut lay);
+                debug_assert_eq!(k, after, "a chunk's layout carries out of its lanes");
+            }
+        }
+        if to == Stage::Layout {
+            return stopped(counts);
         }
         let mut out = super::Lexed { recs: Vec::new(), extras: Vec::new(), refused: over };
         let (mut w, mut ts) = (Walk::default(), Vec::new());
@@ -5664,7 +5799,7 @@ pub mod strata {
             records_in(src, &m, &lay, &ts, &mut w, &mut out);
         }
         records_end(&m, &w, &mut out);
-        (out, by_chunks)
+        (out, counts)
     }
 
     /// `fill(s, e)` at a block from the carry `c` into it (left as the one out of it): each bit of `s`, and each bit after

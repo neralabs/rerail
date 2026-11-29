@@ -161,10 +161,6 @@ tests' cases and the corpus.
     1644 corpus files. On the corpus the maps read 215933 of its 230843 chunks of one block, 106257 of 115811 of two,
     11676 of 15160 of 16, 1168 of 2069 of 256.
 
-    Not built yet: pass 1's layers made once for every lane (item 100's layer-by-layer map, items 114–116's sets and
-    tracks: here each lane is run in turn), the look-back in waves (`IN_FLIGHT`, items 118 and 125: here in order), the
-    measuring stages (item 113).
-
 12. **The layout by masks** (items 107, 109, 117, 121, 123, 127): the layout's marks a block at a time, one carry bit
     a mask, as stratum 4's: each distinct mask `A` of the marks the records hold a bit of (`newline` and `indent`
     share one), its bits at the grammar tokens' starts `G` where it holds since the grammar token before,
@@ -173,3 +169,14 @@ tests' cases and the corpus.
     writer carries no layout from a token to the next, only the byte past the tokens before and the token tests'
     bits. Tier 1's records hold only these bits: the indents' levels, the spike's stack (`Sym`), are tier 2's
     (`DERIVED`). Equal to the loop on the cases and the corpus, serially and by chunks.
+13. **Pass 1 superposed, the waves, the measures** (items 100, 116, 118, 125, 113): B's block split in two, what it
+    reads whatever its carries (`b_shared`: the quotes no escape escapes and their runs, the triples' machine, the
+    line ends, the comments' openers, the escaped quotes, the flag, the interpolations' openers), made once a block
+    for every lane, and its layers from the carries (`b_lane`). A chunk's map reads its lanes on tracks: every lane at
+    its first block, then one track for each distinct carries its lanes are in, tracks that meet one (`summary`). On
+    a text of 2512 blocks in chunks of 16, 54588 runs of a track, against 723456 of the lanes alone. Each stratum's
+    look-back in waves of `IN_FLIGHT` (32) chunks: a wave's maps (or runs, or carries out) made, then its chunks
+    read in order from their entries. `Counts` (the chunks, those the maps read, those that waited, the tracks'
+    runs) and `lex_chunked_to`, stopped after a `Stage`.
+
+    Not built: the tracks' sets chosen by compares in vectors (items 114, 115).

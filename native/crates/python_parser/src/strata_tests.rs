@@ -345,7 +345,17 @@ fn corpus_stratum_5_is_the_loops_records() {
 fn chunked_differs(text: &str, blocks: usize) -> (Option<String>, usize) {
     let (buf, n) = (padded(text.as_bytes()), text.len());
     let want = rerail_python_aot::lex(&buf, n);
-    let (got, by_chunks) = strata::lex_chunked(&buf, n, blocks);
+    let (got, counts) = strata::lex_chunked(&buf, n, blocks);
+    let by_chunks = counts.by_maps;
+    assert_eq!(counts.chunks, n.div_ceil(64).div_ceil(blocks), "the chunks counted");
+    // At chunks of 2 blocks, each stage's stop runs, and the counts are stratum 2's alone.
+    if blocks == 2 {
+        for stage in [strata::Stage::Classes, strata::Stage::Regions, strata::Stage::Counts, strata::Stage::Carried, strata::Stage::Layout] {
+            let (_, c) = strata::lex_chunked_to(&buf, n, blocks, stage);
+            let want = if stage == strata::Stage::Classes { strata::Counts { chunks: counts.chunks, ..Default::default() } } else { counts };
+            assert_eq!(c, want, "the counts stopped after {stage:?}");
+        }
+    }
     if got.refused != want.refused {
         return (Some(format!("refused {}, the loop {}", got.refused, want.refused)), by_chunks);
     }
@@ -385,6 +395,16 @@ fn the_strata_by_chunks_are_the_loop() {
     let (bad, by, all) = chunked_bad(&texts);
     eprintln!("{} texts; stratum 2's maps read {by:?} of {all:?} chunks of 1, 2, 16, 256 blocks", texts.len());
     assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
+    // A text of many waves that B reads whole: every chunk by its map, the lanes' tracks met.
+    let long = "x = 'a' + \"b\"  # c\ny = '''t\n'''\n".repeat(5000);
+    let (buf, n) = (padded(long.as_bytes()), long.len());
+    let (got, counts) = strata::lex_chunked(&buf, n, 16);
+    let want = rerail_python_aot::lex(&buf, n);
+    assert!(!want.refused && !got.refused && got.recs.len() == want.recs.len(), "the long text");
+    assert!(counts.chunks > 4 * strata::IN_FLIGHT && counts.by_maps == counts.chunks && counts.waits == 0, "the long text's chunks: {counts:?}");
+    eprintln!("the long text: {counts:?}");
+    // Every lane at a chunk's first block, few tracks after it (each lane alone: `LANES` a block).
+    assert!(counts.track_runs < (strata::LANES + 8 * 16) * counts.chunks, "the tracks meet: {counts:?}");
     // The cases are short, most of one chunk and many of f-strings B leaves to variant A: the bound at one block a chunk.
     assert!(2 * by[0] > all[0], "too few chunks read by maps: {by:?} of {all:?}");
 }
