@@ -2343,8 +2343,8 @@ impl<'p> Run<'p> {
             .collect()
     }
 
-    /// Its class item's head and stages as a capture records them (`mj::ClassRecord`, read by
-    /// `rerail_join_classes::item::records`): its rows' slots, its stages' tables and counters, its last's guess; each
+    /// Its class job's head and stages as its records hold them (`mj::ClassRecord`, read by
+    /// `rerail_join_classes::item::records`, which each call of the job makes its class from): its rows' slots, its stages' tables and counters, its last's guess; each
     /// stage's record bound as its part reads it (its view's, else bound to its relation), its flags from its
     /// description (`descs`).
     fn records(&self) -> Result<(Vec<u64>, Vec<mj::ClassRecord>), String> {
@@ -2374,7 +2374,8 @@ impl<'p> Run<'p> {
                 (None, None) => (bare, 0, 0),
             };
             let witness = self.witness[k].iter().map(|(st, r, rf)| (**st, *r, *rf)).collect();
-            recs.push(mj::ClassRecord { flags, index: d.index as u64, stage, r, rf, cache: d.cache_id.map_or(NO_CACHE, u64::from), witness });
+            let auto = d.auto.map_or((0, [0; 4]), |(g, n)| (g as u64, n));
+            recs.push(mj::ClassRecord { flags, index: d.index as u64, stage, r, rf, cache: d.cache_id.map_or(NO_CACHE, u64::from), auto, witness });
         }
         Ok((head, recs))
     }
@@ -2546,13 +2547,12 @@ impl<'p> Run<'p> {
             let right = self.rels[k].as_ref().map_or(0, |(r, _)| r.rows);
             self.caps[o] = self.guess(k, self.caps[i].max(1), nr.unwrap_or(right), &own.growth);
         }
-        let last = self.io.last().map_or(0, |io| io.1);
         let held: Vec<Rc<mj::DevRel>> = self.rels.iter().flatten().map(|(r, _)| r.clone()).collect();
         // The atoms' directory for its text reads, as `run_classes` makes it: the store's runs now.
         let atoms: Vec<rerail_blocks::atoms::Run> = names.atoms.runs().iter().map(|(r, _)| *r).collect();
-        // SAFETY: what its descriptions point at is the run's (its views' records, automata and relations: `held`), and
-        // the run holds the item; its program is done before the run is dropped. The rolling cache is the store's.
-        let item = unsafe { class_item::ClassItem::new(self.descs(), &atoms, names.atoms.kept().cache(), &self.uniq_cols, &self.io, &self.counter, self.caps[last], held) };
+        // SAFETY: what its records point at is the run's (its views' records, automata and relations: `held`), and the
+        // run holds the item; its program is done before the run is dropped. The rolling cache is the store's.
+        let item = unsafe { class_item::ClassItem::new(&atoms, names.atoms.kept().cache(), held) };
         self.item = Some(Box::new(item));
         Ok(())
     }
@@ -2572,9 +2572,9 @@ impl<'p> Run<'p> {
             }
         }
         let p = self.item.as_ref().expect("its item").params();
-        // A capture's: what the join lab makes the item again from (`rerail_join_classes::item::records`).
-        let recs = if batch.capturing() { Some(self.records()?) } else { None };
-        batch.class_item(&p, recs.as_ref().map(|(h, r)| (&h[..], &r[..])), &[], last, &self.totals, &self.counters, &out, grow).map_err(|e| format!("{e:?}: a class item"))?;
+        // The chain's stage records, which each call of the job makes its class from (`rerail_join_classes::item`).
+        let (head, recs) = self.records()?;
+        batch.class_item(&p, (&head, &recs), &[], last, &self.totals, &self.counters, &out, grow).map_err(|e| format!("{e:?}: a class item"))?;
         self.tables[last] = Some(out);
         rep.class_items += 1;
         Ok(())

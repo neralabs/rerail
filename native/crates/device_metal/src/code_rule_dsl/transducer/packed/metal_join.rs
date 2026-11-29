@@ -1178,9 +1178,10 @@ pub(in crate::code_rule_dsl) fn bound_right(mut stage: Stage, rel: &DevRel, inde
     Ok((stage, r, rf))
 }
 
-/// A class item's stage as a capture records it (`Batch::class_item`, `rerail_join_classes::item::Rec`): its flags
+/// A class job's stage as its records hold it (`Batch::class_item`, `rerail_join_classes::item::Rec`): its flags
 /// (`item::VIEW`, …), its index's number, its record as its part reads it, the addresses of its relation's block and
-/// its far base's (0: none), its id in the rolling cache (`item::NO_CACHE`: none), a witness's probes bound.
+/// its far base's (0: none), its id in the rolling cache (`item::NO_CACHE`: none), its row text's automaton, a
+/// witness's probes bound.
 pub(in crate::code_rule_dsl) struct ClassRecord {
     pub(in crate::code_rule_dsl) flags: u64,
     pub(in crate::code_rule_dsl) index: u64,
@@ -1188,6 +1189,8 @@ pub(in crate::code_rule_dsl) struct ClassRecord {
     pub(in crate::code_rule_dsl) r: u64,
     pub(in crate::code_rule_dsl) rf: u64,
     pub(in crate::code_rule_dsl) cache: u64,
+    /// A row text's automaton's address (0: none) and its numbers.
+    pub(in crate::code_rule_dsl) auto: (u64, [u32; 4]),
     pub(in crate::code_rule_dsl) witness: Vec<(Stage, u64, u64)>,
 }
 
@@ -2781,28 +2784,29 @@ impl Batch {
         self.queue(job)
     }
 
-    /// A class item (CPU device only): a generated class, its parameters `class` (`join_program::ClassP`'s bytes,
-    /// their functions and state its maker's, held while the batch's programs run), run over its input as it lies
-    /// when its level runs; its rows into `out`, their count slot `out_slot` of `totals`, its stages' counts and
-    /// counters into `totals` and `counters`. Counted, then copied into `out` as its count placed it (`out` placed,
-    /// as a scan's is); or, `grow`, written straight into `out`'s room (not placed), which the gate holds its rows to.
-    /// `reads`: the addresses of what it reads that its level's jobs may write, which order it after them.
-    ///
-    /// `records`, where the batch captures (`capturing`): the words of the item's head and its stages' records
-    /// (`rerail_join_classes::item::records`), written after its `ClassP`, their addresses named, so a capture binds
-    /// them again and the join lab makes the item again from them.
+    /// A class job (CPU device only): a run's stages run by its shape's generated class, its parameters `class`
+    /// (`join_program::ClassP`'s bytes, their functions and environment its maker's, held while the batch's programs
+    /// run) and after them `records`: the words of the job's head and the chain's stage records
+    /// (`rerail_join_classes::item::records`), their addresses named, which each call makes the class from (and a
+    /// capture binds again). Run over its input as it lies when its level runs; its rows into `out`, their count slot
+    /// `out_slot` of `totals`, its stages' counts and counters into `totals` and `counters`. Counted, then run again
+    /// into `out` as its count placed it (`out` placed, as a scan's is); or, `grow`, written straight into `out`'s
+    /// room (not placed), which the gate holds its rows to. `reads`: the addresses of what it reads that its level's
+    /// jobs may write, which order it after them.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::code_rule_dsl) fn class_item(&mut self, class: &[u8], records: Option<(&[u64], &[ClassRecord])>, reads: &[u64], out_slot: usize, totals: &Words, counters: &Words, out: &Table, grow: bool) -> Result<(), Error> {
+    pub(in crate::code_rule_dsl) fn class_item(&mut self, class: &[u8], records: (&[u64], &[ClassRecord]), reads: &[u64], out_slot: usize, totals: &Words, counters: &Words, out: &Table, grow: bool) -> Result<(), Error> {
         assert_eq!(out.placed(), !grow, "a class item's table placed by its count, or its room fixed where it grows");
         let stage = Stage { cap_in: 1, cap_out: out.room() as u32, in_slot: 0, out_slot: out_slot as u32, counter: NONE, nslots: out.slots as u32, ..Stage::default() };
         let mut job = Job::new(if grow { JobKind::ClassGrow } else { JobKind::Class }, 0, stage);
         let mut p = class.to_vec();
-        if let Some((head, recs)) = records {
+        {
+            let (head, recs) = records;
             let named = |job: &mut Job, a: u64| if a == 0 { 0 } else { job.names(a) };
             p.extend(head.iter().flat_map(|w| w.to_ne_bytes()));
             for r in recs {
                 let (rr, rf) = (named(&mut job, r.r), named(&mut job, r.rf));
-                for w in [r.flags, r.index, rr, rf, r.cache, r.witness.len() as u64] {
+                let g = named(&mut job, r.auto.0);
+                for w in [r.flags, r.index, rr, rf, r.cache, g].into_iter().chain(r.auto.1.map(u64::from)).chain([r.witness.len() as u64]) {
                     p.extend(w.to_ne_bytes());
                 }
                 p.extend_from_slice(r.stage.bytes());

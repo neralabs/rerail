@@ -444,7 +444,7 @@ impl Drop for Mem {
 pub struct Loaded {
     /// Its class items (`items::bind`), each one's functions and state in its parameters: dropped first, before the
     /// regions they read.
-    pub items: Vec<Box<rerail_join_classes::item::Item>>,
+    pub items: Vec<Box<rerail_join_classes::item::Env>>,
     /// Where each one's `ClassP` lies (its parameters' first bytes): the lab's functions and state, not compared.
     item_params: Vec<usize>,
     /// Its regions' wraps for the device (the `metal` engine's): released before the memory they wrap, as a field

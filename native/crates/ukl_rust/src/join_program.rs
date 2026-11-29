@@ -77,25 +77,29 @@ const PK_SUM: u32 = 26;
 const PK_GATE: u32 = 27;
 const PK_ROUND: u32 = 28;
 const PK_SIZE: u32 = 29;
-/// A class item (CPU device only, `ClassP`): its class run over its input as it lies, its rows counted; then copied
-/// into the table its count placed. Or run straight into its table's room (`PK_CLASS_GROW`), the gate catching more.
+/// A class job (CPU device only, `ClassP`): a run's stages run by its shape's class, made from the stages' records its
+/// parameters hold, over its input as it lies, its rows counted; then run again into the table its count placed. Or
+/// run straight into its table's room (`PK_CLASS_GROW`), the gate catching more.
 const PK_CLASS_COUNT: u32 = 34;
 const PK_CLASS_SCATTER: u32 = 35;
 const PK_CLASS_GROW: u32 = 36;
 
-/// A class item's parameters (`P`): a generated class (`rerail_join_classes`) its maker set up, run on the host
-/// CPU through the maker's functions, `ctx` theirs. The program holds the maker's state for its life.
+/// A class job's parameters' head (`P`, the chain's stage records after it): a generated class
+/// (`rerail_join_classes::item`) made from those records each call, run on the host CPU through its maker's
+/// functions, `ctx` their environment. The program holds the maker's environment for its life. `p`: the job's
+/// parameters, this head first.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ClassP {
     /// Runs the class over its input as it lies now: its stages' row counts into `totals` and their counters into
-    /// `counters` (the last stage's not: its scatter's), its rows held; their count.
-    pub count: unsafe extern "C" fn(ctx: *const u8, totals: *mut u32, counters: *mut u32) -> u64,
-    /// The rows its count holds into a table: slot `k`'s column at `o + k * cap`, from row `at`.
-    pub scatter: unsafe extern "C" fn(ctx: *const u8, o: *mut i64, cap: u32, at: u32),
+    /// `counters` (the last stage's not: its scatter's), its rows counted, none held; their count.
+    pub count: unsafe extern "C" fn(ctx: *const u8, p: *const u8, totals: *mut u32, counters: *mut u32) -> u64,
+    /// Runs the class again, its rows into the table its count placed: slot `k`'s column at `o + k * cap`, from row
+    /// `at`.
+    pub scatter: unsafe extern "C" fn(ctx: *const u8, p: *const u8, o: *mut i64, cap: u32, at: u32),
     /// Runs the class straight into a table of room `cap` (slot `k`'s column at `o + k * cap`), its stages' counts
     /// and counters written (its last stage's too, past its room where it made more); its rows.
-    pub grow: unsafe extern "C" fn(ctx: *const u8, totals: *mut u32, counters: *mut u32, o: *mut i64, cap: u32) -> u64,
+    pub grow: unsafe extern "C" fn(ctx: *const u8, p: *const u8, totals: *mut u32, counters: *mut u32, o: *mut i64, cap: u32) -> u64,
     pub ctx: *const u8,
 }
 
@@ -4571,7 +4575,7 @@ impl Prog {
             PK_CLASS_COUNT => {
                 let p = &*(j.p as *const ClassP);
                 if t0 == 0 && t1 > 0 {
-                    *b.c = u32::try_from((p.count)(p.ctx, j.totals, j.counters)).unwrap_or(u32::MAX);
+                    *b.c = u32::try_from((p.count)(p.ctx, j.p as *const u8, j.totals, j.counters)).unwrap_or(u32::MAX);
                 }
                 if t0 <= 1 && t1 > 1 {
                     *b.c.add(1) = 0;
@@ -4582,11 +4586,11 @@ impl Prog {
                 let cap = core::ptr::addr_of!((*s).cap_out).read_volatile();
                 let n = (*b.c.add(1)).wrapping_sub(*b.c);
                 *j.totals.add((*s).out_slot as usize) = n;
-                (p.scatter)(p.ctx, b.o, cap, 0);
+                (p.scatter)(p.ctx, j.p as *const u8, b.o, cap, 0);
             }
             PK_CLASS_GROW if t0 == 0 && t1 > 0 => {
                 let (p, s) = (&*(j.p as *const ClassP), j.s);
-                let n = (p.grow)(p.ctx, j.totals, j.counters, b.o, (*s).cap_out);
+                let n = (p.grow)(p.ctx, j.p as *const u8, j.totals, j.counters, b.o, (*s).cap_out);
                 *j.totals.add((*s).out_slot as usize) = u32::try_from(n).unwrap_or(u32::MAX);
             }
             PK_CLASS_SCATTER | PK_CLASS_GROW => {}

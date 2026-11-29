@@ -319,8 +319,12 @@ pub struct Out {
     width: usize,
     /// The consumer's table: column `c`'s row `r` at `dst + at[c] * cap + r`; null, none.
     dst: *mut i64,
+    /// The consumer's table's rows a column (`cap`), and those of them it may write from `dst` (`room`).
     cap: usize,
+    room: usize,
     at: Vec<usize>,
+    /// It counts its rows and holds none (`counting`): a class job's count phase.
+    count_only: bool,
     /// Its rows in the consumer's table: rows `[0, held)`; rows past them, `held..`, its own relation's from its first.
     held: core::cell::Cell<usize>,
     own: core::cell::OnceCell<Own>,
@@ -367,7 +371,13 @@ impl Distinct {
 impl Out {
     /// Room for a class's rows of `width` slots, its own: chunks for `rows` of them made when first claimed.
     pub fn new(width: usize, rows: usize) -> Out {
-        Out { width, dst: core::ptr::null_mut(), cap: 0, at: Vec::new(), held: core::cell::Cell::new(0), own: core::cell::OnceCell::new(), guess: rows, distinct: None }
+        Out { width, dst: core::ptr::null_mut(), cap: 0, room: 0, at: Vec::new(), count_only: false, held: core::cell::Cell::new(0), own: core::cell::OnceCell::new(), guess: rows, distinct: None }
+    }
+
+    /// A class's rows of `width` slots counted, none held (its `len` their count): a class job's count, whose scatter
+    /// writes them where the count placed its table (`into_cols_from`).
+    pub fn counting(width: usize) -> Out {
+        Out { count_only: true, ..Out::new(width, 0) }
     }
 
     /// A class's rows of `width` slots written into its consumer's table at `dst` (column-major, `cap` rows a
@@ -376,7 +386,7 @@ impl Out {
     /// # Safety
     /// `dst` holds `width * cap` values, written by nothing else while the `Out` lives.
     pub unsafe fn into(width: usize, dst: *mut i64, cap: usize) -> Out {
-        Out { dst, cap, at: (0..width).collect(), ..Out::new(width, cap) }
+        Out { dst, cap, room: cap, at: (0..width).collect(), ..Out::new(width, cap) }
     }
 
     /// `into`, its column `c` the table's column `at[c]` (a stage's table, a column a slot: its rows' slots `at`).
@@ -384,7 +394,18 @@ impl Out {
     /// # Safety
     /// `dst` holds `(max(at) + 1) * cap` values, its columns `at` written by nothing else while the `Out` lives.
     pub unsafe fn into_cols(at: &[usize], dst: *mut i64, cap: usize) -> Out {
-        Out { dst, cap, at: at.to_vec(), ..Out::new(at.len(), cap) }
+        Out { dst, cap, room: cap, at: at.to_vec(), ..Out::new(at.len(), cap) }
+    }
+
+    /// `into_cols`, its rows from row `from` of the table (`cap` rows a column): a class job's scatter, where its
+    /// count placed it.
+    ///
+    /// # Safety
+    /// As `into_cols`'s, its rows `from..cap` of columns `at` written by nothing else while the `Out` lives.
+    pub unsafe fn into_cols_from(at: &[usize], dst: *mut i64, cap: usize, from: usize) -> Out {
+        let from = from.min(cap);
+        // SAFETY: the caller's: `dst` holds `cap` rows a column, `from` of them within.
+        Out { dst: unsafe { dst.add(from) }, cap, room: cap - from, at: at.to_vec(), ..Out::new(at.len(), cap - from) }
     }
 
     /// The same, its rows made distinct as they are written: a row equal in its slots to one written before is not.
@@ -475,7 +496,7 @@ impl Out {
     /// the end of its own relation.
     fn put(&self, n: usize, mut write: impl FnMut(usize, usize, &mut [core::mem::MaybeUninit<i64>])) {
         let h = self.held();
-        let fit = if self.dst.is_null() || self.own.get().is_some() { 0 } else { n.min(self.cap - h) };
+        let fit = if self.dst.is_null() || self.own.get().is_some() { 0 } else { n.min(self.room - h) };
         if fit > 0 {
             for c in 0..self.width {
                 // SAFETY: rows `[h, h + fit)` of column `c` lie in the consumer's table (`h + fit <= cap`), which only
@@ -502,7 +523,7 @@ impl Out {
     /// `put`, each column's `n` values `col(column)` as they lie (a chunk's column all live).
     fn put_cols<'c>(&self, n: usize, col: impl Fn(usize) -> &'c [i64]) {
         let h = self.held();
-        let fit = if self.dst.is_null() || self.own.get().is_some() { 0 } else { n.min(self.cap - h) };
+        let fit = if self.dst.is_null() || self.own.get().is_some() { 0 } else { n.min(self.room - h) };
         if fit > 0 {
             for c in 0..self.width {
                 // SAFETY: as `put`'s.
@@ -561,6 +582,10 @@ impl Sink for Out {
             if n == 0 {
                 return;
             }
+        }
+        if out.count_only {
+            out.held.set(out.held.get() + n);
+            return;
         }
         // A column at a time, into its room where it lies: a chunk all live (and kept), its column written as it
         // is; else its live rows gathered. Written before read (never zeroed): each room's `[0, n)`.
