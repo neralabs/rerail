@@ -74,6 +74,8 @@ pub struct FileSpans {
     errors: bool,
     /// The file's tree as the matchers read it (`read_with_tree`), from the same parse.
     tree: Option<TapeDoc>,
+    /// The dialect the file was parsed in, which names its nodes' kinds; `None` for a file read as text.
+    dialect: Option<Dialect>,
 }
 
 impl FileSpans {
@@ -101,12 +103,33 @@ impl FileSpans {
             extra.ends = projected.core.len() as u32;
         }
         let errors = !facts.errors().is_empty();
-        Some(FileSpans { facts, projected, errors, tree })
+        Some(FileSpans { facts, projected, errors, tree, dialect })
     }
 
     /// The file's tree as the matchers read it, where `read_with_tree` read one (a file of no grammar has none).
     pub fn tree(&self) -> Option<&TapeDoc> {
         self.tree.as_ref()
+    }
+
+    /// The byte where line `line` (1-based, as the run counts lines) starts.
+    pub fn line_start(&self, line: i64) -> Option<usize> {
+        let lines = self.lines()?;
+        let line = usize::try_from(line).ok().filter(|&l| l >= 1 && l <= lines.count())?;
+        Some(lines.span(line)[0] as usize)
+    }
+
+    /// The named children (comments among them) of the parent of the file's node `node` (`doc << 32 | low`), each as
+    /// its bytes, the node's index among them, and the parent's kind; `None` for a position that is no node, and the
+    /// root.
+    pub fn siblings(&self, node: i64) -> Option<(Vec<[usize; 2]>, usize, &'static str)> {
+        let p = &self.projected;
+        let local = p.local_of((node & 0xffff_ffff) as u32).filter(|&local| local < p.len())?;
+        let (f, id) = (&self.facts, p.core[local as usize]);
+        let parent = f.parent(id)?;
+        let named: Vec<u32> = f.children(parent).into_iter().filter(|&c| f.named(c)).collect();
+        let at = named.iter().position(|&c| c == id)?;
+        let bytes = named.iter().map(|&c| [f.start(c) as usize, f.end(c) as usize]).collect();
+        Some((bytes, at, self.dialect.as_ref().map_or("", |d| d.name(f, parent))))
     }
 
     /// The span of the finding at line `line` (1-based; 0 for the file as a whole) whose `at` is the file's node or

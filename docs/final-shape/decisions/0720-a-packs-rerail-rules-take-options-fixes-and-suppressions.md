@@ -52,18 +52,31 @@ the one floor the release scripts knew for them.
    still carry `.options {…}` defaults, which the engine's own tools read as before; `describeRr` refuses a rule that
    carries one, so no pack ships one and a run's groups need not tell their defaults apart.
 3. **A fix is lowered to rows of its edits, and composed into the JSON rule's fix.** For each `fix` line of a
-   `.violation` V and each rule of its relation F in the same file, each ``replace(target, `text`)`` edit becomes an
-   output relation (`lower::fixes`, `rr_fixedit_<digest>`), joined with V's rows through F's head: per finding, the
-   finding's columns, the target, and the value of each `$x` placeholder of the text, after constant columns naming
-   the fix, rule and edit. Column types are those of the atoms that bind each variable; an edit whose target or
-   placeholder no positive atom types, or whose rule does not lower, gives no rows, and the policy's own rules are
-   lowered as before. The host reads the rows back with the findings (`rr_host::fixes`): a finding takes its first
-   fix, by `fix` line then by rule, whose every edit has one row; each edit's text is filled from the file (a node's
-   source, a symbol, a number) and padded where it would join an identifier, and the edits, all in the finding's
-   file and none overlapping, are composed into one replacement `{span, text}`. That is the shape a JSON rule's
-   violation carries (`CodeRuleViolationFix`): the audit records it and the steer shows it as a suggested fix, which
-   Rerail never applies. `delete`, `insert_before`, `insert_after` and a library's `.edit` relation are not run
-   (their separators, lines and expansion are the applier's, not built): such a fix is not offered, not refused.
+   `.violation` V and each rule of its relation F in the same file, each of core.rerail's four built-in edits,
+   ``replace(target, `text`)``, `delete(target)`, ``insert_before(target, `text`)`` and
+   ``insert_after(target, `text`)``, becomes an output relation (`lower::fixes`, `rr_fixedit_<digest>`), joined with
+   V's rows through F's head: per finding, the finding's columns, the target, and the value of each `$x` placeholder
+   of the text, after constant columns naming the fix, rule and edit and what the edit does. An edit of a library's
+   `.edit` relation (`unbrace(b)`, `remove_alias(a)`, `ensure_import(d, m, x)`) is expanded before lowering
+   (`lower::edits`): F's rule becomes one rule for each of the relation's rules, the edit's arguments bound to its
+   head (a text argument stands for its parameter in the relation's edits), its body added to F's and its edits in
+   place of the call, expanded again up to eight relations deep, its variables (its regexes' named groups among them)
+   renamed apart. Column types are those of the atoms that bind each variable; a target or placeholder that is a span
+   (a column written `span` or `loc`, or a regex group of a `match` over a node) also has its line, column and text in
+   the row, as the run makes such spans and the host cannot number them. A rule one of whose edits is not run (a
+   list placeholder `$$$X`), whose target or placeholder no positive atom types, or which does not lower, gives no
+   rows for any of its edits, and the policy's own rules are lowered as before. The host reads the rows back with the
+   findings (`rr_host::fixes`): a fix's edits are those of every rule of it that has rows for the finding, as
+   core.rerail's rules derive a fix's edits (a rule's only where each of its edits has a row, the same edit twice
+   being one), and a finding takes its first fix, by `fix` line, whose edits compose. Each edit's text is filled from
+   the file (a node's source, a span's text, a symbol, a number) and placed as core.rerail says the applier places
+   it: `delete` takes, in a list (a node's parent whose children are separated by commas, or of a list's kind), one
+   comma with the item, and for a target alone on its lines those lines; an insertion goes, in a list, with a comma,
+   and beside a target alone on its lines on a line of its own at its indentation. A replaced or inserted text is
+   padded where it would join an identifier, and not reindented. The edits, all in the finding's file and none
+   overlapping, are composed into one replacement `{span, text}`. That is the shape a JSON rule's violation carries
+   (`CodeRuleViolationFix`): the audit records it and the steer shows it as a suggested fix, which Rerail never
+   applies.
 4. **A pack's rule names only the comments of the tool it ports.** A rule is a port when the pack's
    `conformance.json` has a port entry whose `policy` is its file. Check 2 lets a port's violations carry `suppress`
    lines for its tool's comments alone (ESLint's family: `eslint`, `oxlint`, `biome`; Ruff: `ruff`, `noqa`, `flake8`;
@@ -80,5 +93,6 @@ the one floor the release scripts knew for them.
    missing or older. A rule that reads options needs no newer core: an older one runs it with none set.
 
 `fixtures/packs/rr-curly` ships the translation of ESLint's curly as it is written and proves the path end
-to end (`test/engine/catalog/rerail-rules/rerail-rule-options-fixes.test.ts`); `rr_host::tests` proves option values
-per policy and a two-edit fix in the engine.
+to end (`test/engine/catalog/rerail-rules/rerail-rule-options-fixes.test.ts`), its braces dropped through the
+library's `.edit unbrace`; `rr_host::tests` proves option values per policy, a two-edit fix, each built-in edit in
+and out of a list, a library's `.edit` relation and a fix whose edits overlap, in the engine.

@@ -4544,3 +4544,63 @@ fn a_settings_placement_is_declared_on_its_decl() {
     let refused = super::parse(".decl r(path: symbol) by_path 3\n.input r\n").expect_err("column 3 of a relation of one");
     assert!(refused.to_string().contains("names no column"), "{refused}");
 }
+
+/// A library's `.edit` relations expanded (`lower::edits`): the clauses of `f` in `text` once expanded, each one's body
+/// and edits, as written.
+fn edits_expanded(text: &str) -> Vec<(Vec<syntax::Lit>, Vec<syntax::Term>)> {
+    let statements = super::from_tape::statements(text, &super::nodes(text)).unwrap();
+    let rules = lower::edits::rules(&statements);
+    let expanded = lower::edits::expand(statements, &rules).into_iter().filter_map(|(item, _)| match item {
+        syntax::Item::Clause { heads, body, edits } if heads[0].rel == "f" => Some((body, edits)),
+        _ => None,
+    });
+    expanded.collect()
+}
+
+/// An edit of a library's `.edit` relation is each of the relation's rules, its head bound to the edit's arguments,
+/// its variables renamed apart, a regex's named groups with them.
+#[test]
+fn a_library_edit_is_each_of_its_rules_with_its_head_bound_and_its_variables_renamed_apart() {
+    let text = ".edit unbrace(b: node)\n\
+        unbrace(b) :- match(\"(?<o>[{]).*(?<c>[}])\", b), !glued(b) => replace(o, \"\"), replace(c, \"\").\n\
+        unbrace(b) :- match(\"(?<o>[{]).*(?<c>[}])\", b), glued(b) => replace(o, ` `), replace(c, \"\").\n\
+        f(x, o) :- g(x, o) => unbrace(x).\n";
+    let ways = edits_expanded(text);
+    assert_eq!(ways.len(), 2);
+    let var = |v: &str| syntax::Term::Var(v.to_owned());
+    let call = |name: &str, args: Vec<syntax::Term>| syntax::Term::Call { name: name.to_owned(), functor: false, args };
+    let (tick, empty) = (|t: &str| syntax::Term::Tick(t.to_owned()), syntax::Term::Str(String::new()));
+    assert_eq!(ways[0].1, [call("replace", vec![var("rr_e1_o"), empty.clone()]), call("replace", vec![var("rr_e1_c"), empty])]);
+    assert_eq!(ways[1].1[0], call("replace", vec![var("rr_e2_o"), tick(" ")]));
+    let syntax::Lit::Atom { rel, args, .. } = &ways[0].0[1] else { panic!("{:?}", ways[0].0) };
+    assert_eq!((rel.as_str(), &args[0], &args[1]), ("match", &syntax::Term::Str("(?<rr_e1_o>[{]).*(?<rr_e1_c>[}])".to_owned()), &var("x")));
+}
+
+/// A text argument stands for its parameter in the relation's edits, and a constant in a rule's head is an equality
+/// with the argument (none where the argument is another constant).
+#[test]
+fn a_text_argument_stands_for_its_parameter_and_a_constant_head_is_an_equality() {
+    let text = ".edit add_top(d: number, text: symbol)\n\
+        add_top(d, t) :- last_import(d, i) => insert_after(i, t).\n\
+        .edit ensure(d: number, m: symbol, x: symbol)\n\
+        ensure(d, m, \"\") :- !has(d, m) => add_top(d, `import $m`).\n\
+        f(n, d, m) :- g(n, d, m) => ensure(d, m, \"\").\n\
+        f(n, d, m) :- g(n, d, m) => ensure(d, m, \"x\").\n";
+    let ways = edits_expanded(text);
+    assert_eq!(ways.len(), 1, "{ways:?}");
+    let (body, edits) = &ways[0];
+    // `ensure`'s own rule is expanded first, its `add_top` renamed 1; in the fix's, `ensure` is renamed 2 and `add_top` 3.
+    let args = vec![syntax::Term::Var("rr_e3_i".to_owned()), syntax::Term::Tick("import $m".to_owned())];
+    assert_eq!(edits, &[syntax::Term::Call { name: "insert_after".to_owned(), functor: false, args }]);
+    assert!(matches!(&body[1], syntax::Lit::Atom { rel, neg: true, .. } if rel == "has"), "{body:?}");
+}
+
+/// A rule of a `.edit` relation that reads a text argument in its body gives no rule, and neither does an edit more
+/// relations deep than the expansion goes.
+#[test]
+fn a_text_read_in_a_body_or_an_edit_too_deep_gives_no_rule() {
+    let text = ".edit put(n: node, t: symbol)\nput(n, t) :- text(n, t) => replace(n, t).\nf(n) :- g(n) => put(n, `x`).\n";
+    assert!(edits_expanded(text).is_empty());
+    let text = ".edit again(n: node)\nagain(n) :- g(n) => again(n).\nf(n) :- g(n) => again(n).\n";
+    assert!(edits_expanded(text).is_empty());
+}

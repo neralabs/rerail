@@ -294,7 +294,7 @@ impl Text {
         let reads_core = files.first().is_some_and(|(path, _, _)| path.ends_with("core.rerail"));
         check_names(&vec![(PathBuf::from("<program>"), checked)], reads_core)?;
         closed_program(&files, &own)?;
-        let own: Vec<syntax::Statement> = own.into_iter().filter(|(item, _)| !matches!(item, syntax::Item::Include(_))).collect();
+        let own = expanded_edits(&files, own.into_iter().filter(|(item, _)| !matches!(item, syntax::Item::Include(_))).collect());
         let m = lower::lower_module_seeded(own, &scoped.seeds)?;
         let mut program = lower::link_seeded(m, &scoped.seeds, core_names(), Some((&library.program, &library.spans)))?;
         // A text that adds to library relations asks of the library (decision 0089 §3): its request's cone, the library
@@ -356,7 +356,7 @@ impl Text {
             _ => true,
         };
         let mut statements: Vec<syntax::Statement> = files.iter().flat_map(|(_, _, statements)| statements.iter().filter(|(item, _)| kept(item)).cloned()).collect();
-        statements.extend(own);
+        statements.extend(expanded_edits(&files, own));
         lower::lower(statements)
     }
 }
@@ -548,6 +548,13 @@ fn closed_program(files: &[(PathBuf, [u8; 32], std::sync::Arc<Vec<syntax::Statem
         }
     }
     closed_heads("the program", own, &open)
+}
+
+/// A program's own statements, its fixes' library edits expanded by the `.edit` relations of the library files it
+/// includes and its own (`lower::edits`).
+fn expanded_edits(files: &[(PathBuf, [u8; 32], std::sync::Arc<Vec<syntax::Statement>>)], own: Vec<syntax::Statement>) -> Vec<syntax::Statement> {
+    let rules = lower::edits::rules(files.iter().flat_map(|(_, _, statements)| statements.iter()).chain(&own));
+    lower::edits::expand(own, &rules)
 }
 
 /// `library_modules`, with each module's files and its key; their images read from and kept in `store` (decision

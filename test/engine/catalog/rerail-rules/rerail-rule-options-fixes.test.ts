@@ -115,10 +115,15 @@ describe("a pack's .rerail rule with options, fixes and suppression comments", {
     });
     expect(renderSteer(all)).toContain("Suggested fix: replace 2:11–2:18 with `{stop();}`");
     // "multi": braces only where they are needed, so the braced body is reported instead. Its fix removes braces
-    // through the library's `.edit unbrace`, which is not run: the finding offers no fix.
+    // through the library's `.edit unbrace`, expanded to its two edits: each brace replaced by nothing, the block's
+    // inside kept as it is.
     const multi = await run({ option: "multi" });
     expect(multi.map(({ code, message, span }) => [code, message, span?.startLine])).toEqual([["curly", "Unnecessary { after 'if' condition.", 0]]);
-    expect(multi[0]?.fix).toBeUndefined();
+    const block = SOURCE.indexOf("{");
+    expect(multi[0]?.fix).toEqual({
+      span: { startByte: block, endByte: block + "{ start(); }".length, startLine: 0, startColumn: block, endLine: 0, endColumn: block + "{ start(); }".length },
+      text: " start(); ",
+    });
   });
 
   it("may carry suppress lines as a port of ESLint's curly, and only those of the tools ESLint's family reads", () => {

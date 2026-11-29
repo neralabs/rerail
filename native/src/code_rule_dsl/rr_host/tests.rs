@@ -368,8 +368,9 @@ fn a_policy_runs_with_its_own_options_and_its_findings_carry_their_fixes() {
     assert_eq!([&describe[0]["violations"], &describe[0]["options"]], [&fixes, &json!(["loud"])]);
 }
 
-/// Calls of shout() with three fixes, the first two not offered: two edits that overlap (the call, and its function
-/// inside it), and a deletion, which is not run. The third renames the function.
+/// Calls of shout() with three fixes, the first two not offered: two rules whose edits overlap (the call, and its
+/// function inside it), and a deletion of the call beside an insertion after its function, inside the call. The third
+/// is two rules, which rename the function and empty the arguments together.
 const UNFIXABLE: &str = ".policy \"rr-host-unfixable\" revision 1
 .language python
 .mode log
@@ -382,23 +383,98 @@ const UNFIXABLE: &str = ".policy \"rr-host-unfixable\" revision 1
     fix removal \"Remove the call\"
     fix rename \"Call whisper() instead\"
 Shout(c) :- shout_call(c).
-overlapping(c) :- field(c, \"function\", f) => replace(c, `quiet()`), replace(f, `quiet`).
-removal(c) => delete(c).
+overlapping(c) => replace(c, `quiet()`).
+overlapping(c) :- field(c, \"function\", f) => replace(f, `quiet`).
+removal(c) :- field(c, \"function\", f) => delete(c), insert_after(f, `_now`).
 rename(c) :- field(c, \"function\", f) => replace(f, `whisper`).
+rename(c) :- field(c, \"arguments\", a) => replace(a, `()`).
 ";
 
-/// Decision 0720: a finding carries its first fix whose edits all apply: not one whose edits overlap, nor one with an
-/// edit that is not run.
+/// Decision 0720: a fix's edits are those of every rule of it that holds, as core.rerail's rules derive them, and a
+/// finding carries its first fix whose edits all apply: not one whose edits overlap, whatever the edits are.
 #[test]
-fn a_finding_offers_no_fix_whose_edits_overlap_or_are_not_run() {
+fn a_fix_is_its_rules_edits_together_and_none_whose_edits_overlap_is_offered() {
     let root = folder("rr-host-unfixable", &[("a.py", "shout(1)\n")]);
     let rules = folder("rr-host-unfixable-rules", &[("lib/calls.rerail", CALLS), ("unfixable.rerail", UNFIXABLE)]);
     let result = run_over(&root, &[rules.join("unfixable.rerail")]);
     let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
     let findings = result["findings"].as_array().unwrap();
     assert_eq!(findings.len(), 1, "{result:#}");
-    let span = json!({"startByte": 0, "endByte": 5, "startLine": 0, "startColumn": 0, "endLine": 0, "endColumn": 5});
-    assert_eq!((&findings[0]["code"], &findings[0]["fix"]), (&json!("Shout"), &json!({"span": span, "text": "whisper"})), "{result:#}");
+    let span = json!({"startByte": 0, "endByte": 8, "startLine": 0, "startColumn": 0, "endLine": 0, "endColumn": 8});
+    assert_eq!((&findings[0]["code"], &findings[0]["fix"]), (&json!("Shout"), &json!({"span": span, "text": "whisper()"})), "{result:#}");
+}
+
+/// `text` with a finding's fix applied: its span's bytes replaced by its text.
+fn applied(text: &str, fix: &Value) -> String {
+    let byte = |key: &str| usize::try_from(fix["span"][key].as_u64().unwrap_or_else(|| panic!("no fix: {fix}"))).unwrap();
+    format!("{}{}{}", &text[..byte("startByte")], fix["text"].as_str().unwrap(), &text[byte("endByte")..])
+}
+
+/// Each finding of `result`'s `policy` by its line, with its fix applied to `text`.
+fn fixed_by_line(result: &Value, policy: &str, text: &str) -> Vec<(i64, String)> {
+    let findings = result["findings"].as_array().unwrap().iter().filter(|finding| finding["policy"] == policy);
+    let mut fixed: Vec<(i64, String)> = findings.map(|finding| (finding["line"].as_i64().unwrap(), applied(text, &finding["fix"]))).collect();
+    fixed.sort();
+    fixed
+}
+
+/// A policy over the calls of shout() whose one fix is `edit`, a rule of `fixed`, including `include` beside the calls.
+fn shout_fixed(id: &str, include: &str, edit: &str) -> String {
+    format!(".policy \"{id}\" revision 1\n.language python\n.mode log\n.scope include \"**/*.py\"\n\n#include \"lib/calls.rerail\"\n{include}\n.violation Shout(at: node) \"shout() is called here\"\n    fix fixed \"Fix the call\"\nShout(c) :- shout_call(c).\n{edit}\n")
+}
+
+/// core.rerail's `delete`: an item of a list takes one comma with it (the one after it, or for the last item the one
+/// before it), and a statement alone on its line takes the line.
+#[test]
+fn a_deletion_takes_one_separator_in_a_list_and_a_lone_statements_lines() {
+    let text = "f(shout(1), 2)\ng(1, shout(2))\nshout(3)\n";
+    let root = folder("rr-host-delete", &[("a.py", text)]);
+    let rules = folder("rr-host-delete-rules", &[("lib/calls.rerail", CALLS), ("drop.rerail", &shout_fixed("rr-host-drop", "", "fixed(c) => delete(c)."))]);
+    let result = run_over(&root, &[rules.join("drop.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let expected = [(1, "f(2)\ng(1, shout(2))\nshout(3)\n"), (2, "f(shout(1), 2)\ng(1)\nshout(3)\n"), (3, "f(shout(1), 2)\ng(1, shout(2))\n")];
+    assert_eq!(fixed_by_line(&result, "rr-host-drop", text), expected.map(|(line, fixed)| (line, fixed.to_owned())), "{result:#}");
+}
+
+/// core.rerail's `insert_before` and `insert_after`: beside a statement alone on its line, the text goes on a line of
+/// its own at the statement's indentation; beside an item of a list (one alone too), with a comma.
+#[test]
+fn an_insertion_goes_on_its_own_line_beside_a_statement_and_with_a_separator_in_a_list() {
+    let text = "def f():\n    shout(1)\n    g(shout(2))\n";
+    let root = folder("rr-host-insert", &[("a.py", text)]);
+    let before = shout_fixed("rr-host-before", "", "fixed(c) => insert_before(c, `log()`).");
+    let after = shout_fixed("rr-host-after", "", "fixed(c) => insert_after(c, `log()`).");
+    let rules = folder("rr-host-insert-rules", &[("lib/calls.rerail", CALLS), ("before.rerail", &before), ("after.rerail", &after)]);
+    let result = run_over(&root, &[rules.join("before.rerail"), rules.join("after.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let expect = |fixed: [(i64, &str); 2]| fixed.map(|(line, fixed)| (line, fixed.to_owned())).to_vec();
+    let before = expect([(2, "def f():\n    log()\n    shout(1)\n    g(shout(2))\n"), (3, "def f():\n    shout(1)\n    g(log(), shout(2))\n")]);
+    let after = expect([(2, "def f():\n    shout(1)\n    log()\n    g(shout(2))\n"), (3, "def f():\n    shout(1)\n    g(shout(2), log())\n")]);
+    assert_eq!(fixed_by_line(&result, "rr-host-before", text), before, "{result:#}");
+    assert_eq!(fixed_by_line(&result, "rr-host-after", text), after, "{result:#}");
+}
+
+/// A library's `.edit` relations: `hush` is two rules, the first never holding for a shout() call; the second
+/// renames the function and calls `unparen`, whose edits replace two regex groups of the call's text, spans the run
+/// makes.
+const HUSH: &str = ".edit unparen(c: node)
+unparen(c) :- match(\"[a-z_]+(?<o>[(]).*(?<e>[)])\", c) => replace(o, ` `), replace(e, \"\").
+.edit hush(c: node)
+hush(c) :- field(c, \"function\", f), text(f, \"never\") => replace(f, `x`).
+hush(c) :- field(c, \"function\", f) => replace(f, `whisper`), unparen(c).
+";
+
+/// A fix through a library's `.edit` relation is offered as the built-in edits it expands to, its rule's variables
+/// apart from the fix's (`f` in both), a regex group's span a target.
+#[test]
+fn a_library_edit_is_offered_as_the_built_in_edits_it_expands_to() {
+    let text = "x = 1\nshout(1)\n";
+    let root = folder("rr-host-library-edit", &[("a.py", text)]);
+    let policy = shout_fixed("rr-host-hush", "#include \"lib/hush.rerail\"\n", "fixed(c) :- field(c, \"arguments\", f) => hush(c).");
+    let rules = folder("rr-host-library-edit-rules", &[("lib/calls.rerail", CALLS), ("lib/hush.rerail", HUSH), ("hush.rerail", &policy)]);
+    let result = run_over(&root, &[rules.join("hush.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    assert_eq!(fixed_by_line(&result, "rr-host-hush", text), [(2, "x = 1\nwhisper 1\n".to_owned())], "{result:#}");
 }
 
 /// An option takes no name the run's own settings have: the run reads its values from the same object.

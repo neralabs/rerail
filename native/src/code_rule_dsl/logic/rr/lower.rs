@@ -33,8 +33,9 @@
 //!   `code "X"`, or the `code {c}` column. `suppress TOOL "rule", … [over {c}]`, `code {c} in "re"` and
 //!   `fix [safe] F "title"` are kept as the settings `suppress V …`, `code_in V …` and `fix V …` for the findings
 //!   layer, which applies them;
-//! - a rule ending in `=> edits` defines a fix: each `replace` edit of a fix a `.violation` offers is an output
-//!   relation joined with V's rows (`fixes`, decision 0720), and the rule itself is not run;
+//! - a rule ending in `=> edits` defines a fix: each built-in edit (`replace`, `delete`, `insert_before`,
+//!   `insert_after`) of a fix a `.violation` offers is an output relation joined with V's rows (`fixes`, decision
+//!   0720), a library's `.edit` relation expanded into them first (`edits`), and the rule itself is not run;
 //! - `.input r(IO=…, filename="…")` is an input, its parameters kept as the setting `input`;
 //! - core.rerail is the prelude (`rr::program` reads it before every file): the program keeps the core relations it reads
 //!   (a relation read and not declared takes its declaration there); `next_sibling`, `precedes`, `earlier` and
@@ -67,6 +68,7 @@ use crate::code_rule_dsl::logic::front::{AXIS, AggOp, Atom, DESCENDANTS, Error, 
 use crate::code_rule_dsl::facts::vtab::syntax::GUEST_POLICY;
 use crate::code_rule_dsl::logic::strings::SET;
 pub mod findings;
+pub mod edits;
 pub mod fixes;
 
 /// The text tests: their `.rerail` names and the engine's.
@@ -383,9 +385,11 @@ fn scope_report_globs(settings: &[(String, String)]) -> Vec<String> {
     scope_list(settings, &["report", "dirs"]).into_iter().map(|d| format!("{}/**", d.trim_end_matches('/'))).collect()
 }
 
-/// `statements` lowered: one module (`lower_module`), linked alone (`link`).
+/// `statements` lowered: one module (`lower_module`), linked alone (`link`). Its fixes' library edits are expanded
+/// first, by the `.edit` relations the statements hold (`edits`).
 pub fn lower(statements: Vec<Statement>) -> Result<Program, Error> {
-    link(vec![lower_module(statements)?])
+    let rules = edits::rules(&statements);
+    link(vec![lower_module(edits::expand(statements, &rules))?])
 }
 
 /// A rule file lowered alone (decision 0246 §1): each clause rewritten to the core rules it lowers to, its
@@ -501,7 +505,10 @@ pub fn lower_module_seeded(statements: Vec<Statement>, seeds: &Seeds) -> Result<
     for (heads, body, _, line) in clauses {
         l.clause(&heads, &body).map_err(at_line(line))?;
     }
-    l.fix_outputs(&fixes);
+    if !fixes.is_empty() {
+        let types: fixes::Written = seeds.given.iter().chain(&written).map(|(rel, types)| (rel.as_str(), types.as_slice())).collect();
+        l.fix_outputs(&fixes, &types);
+    }
     l.check_shapes(read.shapes)?;
     drop(rules);
     let places = l.unseed(seeded);

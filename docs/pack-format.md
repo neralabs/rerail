@@ -339,12 +339,15 @@ tool_calls`) is a conversation rule (below).
   it decides what a value it does not expect means. No option takes the name of a run's own setting (`inputFiles`,
   `dialect`, `toolCalls`, …): the engine refuses the file.
 - **Fixes.** `fix [safe] F "title"` under a `.violation` offers fix F, whose rules end in edits:
-  ``F(b, _) => replace(b, `{$b}`).`` A finding carries its first fix, in the order of the `fix` lines, one of whose rules
-  gives each of its edits once, composed into one replacement, as a JSON rule's violation carries its `fix`: a steer
-  shows it as a suggested fix, and Rerail never applies it. `$x` in an edit's text is variable x's value: a node's
-  source text, or a symbol. The text is padded with a space where it would join an identifier outside the edit, and
-  is not reindented. Only `replace` is run: a fix that deletes or inserts text, or that edits through a `.edit`
-  relation of a library, is not offered.
+  ``F(b, _) => replace(b, `{$b}`).`` A fix's edits are those of every rule of it that holds for the finding, and a
+  finding carries its first fix, in the order of the `fix` lines, whose edits do not overlap, composed into one
+  replacement, as a JSON rule's violation carries its `fix`: a steer shows it as a suggested fix, and Rerail never
+  applies it. `$x` in an edit's text is variable x's value: a node's source text, a span's text, or a symbol. The edits
+  are core.rerail's `replace`, `delete`, `insert_before` and `insert_after`, and a library's `.edit` relations, made of
+  those. `delete` takes an item of a list with one comma, and a statement alone on its lines with those lines; an
+  insertion goes into a list with a comma, and beside a statement alone on its lines on a line of its own at its
+  indentation. A replaced or inserted text is padded with a space where it would join an identifier outside the edit,
+  and is not reindented.
 - **Linters' comments.** A rule that ports an upstream tool's rule (a `conformance.json` port entry whose `policy` is
   its file) names the comments that silence the tool's findings, one `suppress` line per tool on each violation, as a
   JSON port's `violation.suppress` does: `suppress eslint "curly"`, `suppress oxlint "curly"`, `suppress biome
