@@ -6443,6 +6443,7 @@ dependencies = [
  "rerail-compiler",
  "rerail-context",
  "rerail-facts",
+ "rerail-join-classes",
  "rerail-lang",
  "rerail-logic-core",
  "rerail-observe",

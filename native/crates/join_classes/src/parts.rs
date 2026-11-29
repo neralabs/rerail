@@ -88,7 +88,6 @@ impl<const S: usize, D: Site> Source<S> for Scan<D> {
     fn each<N: FnMut(&mut Chunk<S>)>(s: &ScanSetup<'_, D>, c: &mut Chunk<S>, next: &mut N) {
         let rows = &s.rel;
         let n = rows.len();
-        let dead = rows.dead();
         let mut scratch = s.scratch.borrow_mut();
         let mut at = 0usize;
         while at < n {
@@ -109,9 +108,7 @@ impl<const S: usize, D: Site> Source<S> for Scan<D> {
             // Its dead rows' bits, a word at a time (`at` is a multiple of 64: CHUNK is).
             let first = at / 64;
             for k in 0..len.div_ceil(64).min(WORDS) {
-                if let Some(&d) = dead.get(first + k) {
-                    c.live[k] &= !d;
-                }
+                c.live[k] &= !rows.dead_word(first + k);
             }
             if s.plain.is_none() {
                 let r = Scanned { cols: &scratch };
@@ -751,8 +748,8 @@ pub trait RelRows {
     fn len(&self) -> usize;
     /// Column `c` of rows `from..from + out.len()`.
     fn read_range(&self, c: usize, from: u32, out: &mut [i64]);
-    /// Its dead rows, a bit a row from its first (none past its words).
-    fn dead(&self) -> &[u64];
+    /// Its dead rows `64 w..64 w + 64`, a bit a row from its first (0 past its words).
+    fn dead_word(&self, w: usize) -> u64;
 }
 
 impl RelRows for &Relation {
@@ -765,8 +762,8 @@ impl RelRows for &Relation {
         self.rows.read_range(c, from, out);
     }
     #[inline(always)]
-    fn dead(&self) -> &[u64] {
-        self.own_dead()
+    fn dead_word(&self, w: usize) -> u64 {
+        self.own_dead().get(w).copied().unwrap_or(0)
     }
 }
 

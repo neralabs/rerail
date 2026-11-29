@@ -805,6 +805,12 @@ pub fn run(parts: &[Part], out: &[usize], rows: usize) -> Result<Made, String> {
     run_into(parts, out, Out::new(out.len(), rows))
 }
 
+/// The class of `parts` run at its own site (`Site`): its rows taken by `emit`'s sink, each step's rows in added to
+/// `counts` (the step after the source's at 0). False where no class of those parts is built.
+pub fn run_site<D: Site>(parts: &[Part<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], emit: &EmitSetup<'_, D>) -> bool {
+    crate::classes::run(parts, counts, emit)
+}
+
 /// `run`, its rows written to `made` (into its consumer's table, made distinct, as it was made: `Out`).
 pub fn run_into(parts: &[Part], out: &[usize], made: Out) -> Result<Made, String> {
     let emit = EmitSetup { slots: out.to_vec(), out: &made };

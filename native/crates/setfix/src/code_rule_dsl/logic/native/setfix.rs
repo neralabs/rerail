@@ -113,6 +113,7 @@ mod forms;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use forms::executor_names;
 mod cands;
+mod class_site;
 mod kinds;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use kinds::{batched_rows_for_tests as kind_batched_rows, force_for_tests as kind_batches_forced};
@@ -8673,6 +8674,8 @@ pub struct JoinRule {
     /// The rows the planner expects after each plan step, every row walked (`JoinSpec::est`); empty where it did not
     /// price the rule.
     pub est: Vector<f64>,
+    /// Its join class at setfix's site (`class_site::plan`), chosen at its first run: `None`, it walks.
+    class: OnceLock<std::result::Result<class_site::Plan, &'static str>>,
 }
 
 impl std::ops::Deref for JoinRule {
@@ -8694,6 +8697,7 @@ impl JoinRule {
             shapes: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
             work_id: OnceLock::new(),
             est: Vector::new(),
+            class: OnceLock::new(),
             plan,
         }
     }
@@ -9838,6 +9842,34 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         }
         return Ok(0);
     }
+    // The rule's join class, where its shape has one (the design "Drop-in Join Classes"): run in place of the walk,
+    // over the same rows, into the same fresh rows. A walk for each value, from a level's pairs, or under a limit
+    // walks.
+    // Checked (`class_site::Mode::Check`), the class runs aside first and the walk after it, its rows compared.
+    let mut check = None;
+    let mode = class_site::mode();
+    if mode != class_site::Mode::Off && each.is_none() && paired.is_none() && class_site::takes(limit.as_ref())
+        && let Some(plan) = j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| class_site::fits(p, collect.is_some()))
+    {
+        if mode == class_site::Mode::On {
+            return class_site::run(plan, class_site::Args { j, head, store, fresh, preset, collect }, limit.as_ref(), limited);
+        }
+        // Checked, the class runs aside over the rows the walk reads (a cut's left, `only`), its budget unspent: a
+        // walk that cuts makes some of them, and is not compared.
+        let only = limit.as_ref().and_then(|l| l.only.as_ref()).map(|o| &o.1);
+        let class = class_site::run_aside(plan, class_site::Args { j, head, store, fresh: &mut [], preset, collect: None }, collect.is_some(), only)?;
+        check = Some(Box::new(class_site::Check { class, walked: Vec::new() }));
+    } else if mode == class_site::Mode::Check && crate::code_rule_dsl::prof::on() {
+        let why = match j.class.get_or_init(|| class_site::plan(j)) {
+            Err(why) => why,
+            Ok(_) if each.is_some() => "a walk for each value",
+            Ok(_) if paired.is_some() => "a walk of a level's pairs",
+            Ok(_) if !class_site::takes(limit.as_ref()) => "a walk whose later step's rows a cut restricts",
+            Ok(_) if collect.is_some() => "a collecting walk's form",
+            Ok(_) => "past the tail, more than its last step",
+        };
+        crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks with no class: {why}"), 1);
+    }
     struct Ctx<'a, 'c> { j: &'a JoinRule, head: usize, store: &'a Store, syms: &'a mut Interner, fresh: &'a mut [Fresh], n: u64,
                      /// Per step, `Some` where a min or max is joined back at its extreme by the next step (the design's
                      /// S5, `back_at_extreme`): the ids of its group's rows at the extreme, which that step's rows are.
@@ -9904,7 +9936,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                      /// it stopped in), in place of those from one row of `list0` on.
                      left0: Option<Vector<u32>>,
                      /// Profiled: the CPU per step (`StepClock`).
-                     clock: Option<Box<StepClock>> }
+                     clock: Option<Box<StepClock>>,
+                     /// Checked against its class (`class_site::Check`): the rows the walk makes, kept.
+                     check: Option<Box<class_site::Check>> }
     fn val(slots: &[i64], k: Key) -> i64 { match k { Key::Slot(s) => slots[s], Key::Const(c) => c } }
     use self::cands::Rows;
     /// The rows of step `i`'s scan (`cands`, a range of at least `SCAN_SORTED` rows) in the order of the key step
@@ -10477,6 +10511,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             cx.row.push(v);
         }
         cx.n += 1;
+        if let Some(c) = &mut cx.check { c.walked.extend_from_slice(&cx.row); }
         if let Some(c) = &mut cx.collect { c.extend_from_slice(&cx.row); return; }
         // Decision 0462: no relation past the width cap. Its rows and those this walk made (an upper bound: some
         // may repeat) stop at it; the run stops or cuts the probe (`width`), never fills memory.
@@ -11226,8 +11261,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         const MORSEL_ROWS: usize = 4096;
         const MORSELS_PER_THREAD: usize = 4;
         let threads = crate::threads::max();
-        // Rows restricted at a later step than the first are read there, by one walk.
-        if threads < 2 || (cx.only.is_some() && cx.only_step != 0) || table::at_once() {
+        // Rows restricted at a later step than the first are read there, by one walk; a walk checked against its
+        // class is one walk, its rows all seen.
+        if threads < 2 || (cx.only.is_some() && cx.only_step != 0) || table::at_once() || cx.check.is_some() {
             return false;
         }
         let (j, store) = (cx.j, cx.store);
@@ -11304,7 +11340,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                       factor, screen, batch: kinds::batches(j, share == u64::MAX || !collecting, screen.map(|f| f.step), None), screening: Default::default(), tally: [0; 10], failed, snap: rerail_blocks::vector::Vector::new(), skipped: 0, deep: 0, work: 0, budget: share, stop: false,
                                       only_step: usize::MAX, only: None, list0: None, cut_from,
                                       counts: j.counts.iter().map(|_| Default::default()).collect(), first: Some((rows_of_first(j, src, store), first)),
-                                      left0: None, clock: StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table)), extreme: extremes(j) };
+                                      left0: None, clock: StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table)), extreme: extremes(j), check: None };
                     let mut slots = slots.to_vec();
                     go(&mut w, 0, &mut slots);
                     flush_batches(&mut w);
@@ -11509,7 +11545,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                        work: 0, budget: limit.as_ref().map_or(u64::MAX, |l| l.budget), stop: false,
                        only_step: limit.as_ref().and_then(|l| l.only.as_ref()).map_or(usize::MAX, |o| o.0), only: limit.and_then(|l| l.only).map(|o| o.1), list0: None,
                        cut_from: usize::MAX, counts: j.counts.iter().map(|_| Default::default()).collect(), first: None, left0: None,
-                       clock: StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table)), extreme: extremes(j) };
+                       clock: StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table)), extreme: extremes(j), check };
     if cx.collect.is_none() { cx.cut_from = tail(j); }
     let t_setup = t_call.map(|t| t.elapsed());
     let mut slots = vec![0i64; j.nslots];
@@ -11561,6 +11597,10 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     }
     // The walk's counts, into the join's, and its CPU by step.
     for (c, l) in j.counts.iter().zip(&cx.counts) { c[0].add(l[0].get()); c[1].add(l[1].get()); }
+    if let Some(c) = cx.check.take() && cx.error.is_none() && !cx.stop {
+        let counts: Vec<[u64; 2]> = cx.counts.iter().map(|l| [l[0].get(), l[1].get()]).collect();
+        c.compare(j, cx.n, &counts);
+    }
     if let Some(f) = cx.screen { f.record(&cx.screening); }
     if let Some(clock) = cx.clock.take() { clock.end(j); }
     scalars::explain(j,store);
