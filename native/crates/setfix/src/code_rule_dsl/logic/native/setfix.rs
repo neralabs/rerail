@@ -5846,9 +5846,53 @@ impl Template {
             *rel = rerail_section::Bound(unit);
             *ix = rerail_section::Bound(new_ix);
         }
-        // Its fused tests read the unit's sources, made again from its rebound steps.
+        // Its fused tests read the unit's sources: the template's programs, each view test's source the unit's, where
+        // every one's step reads a view as the template's did; else made again from its rebound steps.
+        if rebind_view_tests(&mut plan) {
+            let s = plan.encode();
+            scalars::register(&s, None);
+            return Ok(JoinRule::encoded(s));
+        }
         Ok(JoinRule::encoded(fused_tail(plan, !env_set!("RERAIL_NO_ROW_PROGRAMS"))))
     }
+}
+
+/// A template's fused programs (`rowcode::fuse`) for a unit's rebound steps (`Template::bound_for`): each view test
+/// (`rowcode::ViewTest`) reading its step's view's source, the unit's. A unit's fusion is the template's: a lookup, a
+/// test fused or not, is decided by the steps and their views' kinds, not their rows; a view's own source answers its
+/// tests. False, nothing changed, where a test's step no longer reads a whole view (`fused_tail`'s `view`), or its
+/// source has no batch test of the program's kind: the unit's rule is fused again (a twelfth of a unit's opening
+/// went to fusing and encoding its rules twice, 200 Rust files, 2026-11-28).
+fn rebind_view_tests(plan: &mut steps::Plan) -> bool {
+    let src_of = |st: &steps::Step| -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
+        let steps::Step::Atom { src: steps::Src::In(rel, _), .. } = st else { return None };
+        let v = rel.0.view.as_ref()?;
+        (v.ids.is_none() && v.eqs.is_empty() && rel.0.ndead == 0 && view_tests_on()).then(|| Arc::clone(&v.src))
+    };
+    let mut fused = plan.fused.clone();
+    for (i, f) in fused.iter_mut().enumerate() {
+        let Some(f) = f else { continue };
+        if f.0.tests.iter().all(|t| t.view.is_none()) {
+            continue;
+        }
+        let mut nf = (*f.0).clone();
+        for t in &mut nf.tests {
+            let Some(vt) = &mut t.view else { continue };
+            let Some(src) = plan.steps.get(i + 1 + t.at).and_then(src_of) else { return false };
+            let tests = if vt.pair.is_some() {
+                src.holds_batch([vt.by, vt.col], &[], &mut [])
+            } else {
+                src.read_own_batch(vt.by, &[], &[], &mut [], &mut [], &mut crate::code_rule_dsl::facts::vtab::ProbeCursor::default())
+            };
+            if !tests {
+                return false;
+            }
+            vt.src = src;
+        }
+        *f = rerail_section::Bound(Arc::new(nf));
+    }
+    plan.fused = fused;
+    true
 }
 
 /// While it lives, this thread binds a component's inputs to unit `u`'s rows (decision 0724 §9).
