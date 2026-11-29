@@ -57,7 +57,9 @@ levels, 9 to 14 copy levels, 6 to 12 index sorts and 59 to 120 library launches 
 
 - The setfix device tests on the CPU backend and on Metal, each stratum within the budget: the three recursive ones
   included, with no test changed.
-- A program's launches: one stratum, one launch and its budget's relaunches, whatever its rules and rounds.
+- A program's launches: one stratum, one launch and its budget's relaunches, whatever its rules and rounds, and
+  any retries for capacity (a stage run again from its exact count, an arena that filled, heads past their guessed
+  room placed by a program of their own). A retry grows a room to what was measured; it is not a breach.
 
 ## Done (2026-11-22): steps 1 and 2
 
@@ -427,8 +429,12 @@ room sized from the reach is real memory there. The rooms and the first arena ar
 (`REACH_BYTES`, `ARENA_REACH_BYTES`), not mapped page by page with a launch for each.
 
 - **The check covers every stratum** (`one_launch`, at each stratum's report, in a test build): its launches are its
-  programs (`Report::programs`, one a stratum), their budget's relaunches and their arena's remaps, with no rerun,
-  and the relaunches at most the items over a launch's budget. A recursive stratum's breach panics. A wave's first
+  program (`Report::programs`, one a stratum), its budget's relaunches and its arena's remaps, and the relaunches
+  at most the items over a launch's budget, per program and retry. Retries for capacity are accepted: reruns from a
+  stage's exact count, an arena that filled, and heads past their guessed room placed by a further program. The
+  check refuses only what is a fault of the design: a runaway (past 32 retries), a launch outside the ledger where
+  nothing was retried, relaunches past the budget. How well a room was guessed is not its business (the user,
+  2026-11-29). A breach panics. A wave's first
   stratum's report holds the wave's programs, one a stratum.
 - **A non-recursive stratum's heads are placed in its own program** (`encode_place`). Before, its joins were one
   program and `place` a second, because the host read the joins' counts to size the heads' union. Now the union
