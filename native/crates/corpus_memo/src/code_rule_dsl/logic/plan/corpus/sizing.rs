@@ -174,6 +174,11 @@ impl Schedule {
         (self.cut, self.filed)
     }
 
+    /// The bytes the filed chunks hold, against the room (`Decided::room` is what is left of it).
+    pub fn held(&self) -> (usize, usize) {
+        (self.held, self.room)
+    }
+
     /// As many chunks as may evaluate at once now.
     pub fn at_once(&self) -> usize {
         self.at_once

@@ -4910,11 +4910,20 @@ fn run_observed_within(
         /// An outer sequencer leaves parser jobs to the pool. Nested sequencers can occupy every
         /// worker simultaneously, so each helps the pool while waiting for its own chunk.
         fn main_wait<T>(&self, site: &'static str, poll: impl FnMut() -> Option<T>) -> T {
-            if crate::threads::max() >= 2 && runs_under_way() <= 1 {
+            // A timeline (dev, `RERAIL_TIMELINE`): what the main thread waits for, and for how long.
+            let timeline = crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some());
+            if timeline {
+                crate::code_rule_dsl::logic::profile::timeline_mark(&format!("main waits: {site}"));
+            }
+            let got = if crate::threads::max() >= 2 && runs_under_way() <= 1 {
                 self.bell.wait_as(site, poll)
             } else {
                 rerail_accel::exec::help_until_as(site, poll)
+            };
+            if timeline {
+                crate::code_rule_dsl::logic::profile::timeline_mark(&format!("main waited: {site}"));
             }
+            got
         }
 
         /// The main thread's next message: a chunk, a batch's end (`None`) or an error; `Err` once the builder has
@@ -5253,6 +5262,15 @@ fn run_observed_within(
     // (`sizing`, decision 0435 §4). The chunks in flight together stay within it: 8 chunks each sized to the whole
     // headroom took a cold run at 300 files to 2.3 GB.
     let at_once_allowed = std::sync::atomic::AtomicUsize::new(1);
+    // A timeline (dev, `RERAIL_TIMELINE`): each chunk's size decided, and the room that set how many evaluate at once.
+    let sized_mark = |d: &sizing::Decided, (held, room): (usize, usize), m: &sizing::Measured| {
+        if crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some()) {
+            crate::code_rule_dsl::logic::profile::timeline_mark(&format!(
+                "sized chunk {} nodes {} at_once {} by {:?} per_node {:.0} room_left {} fit {} held {} room {} spread {:?} chunk_held {} chunk_bytes {}",
+                d.chunk, d.nodes, d.at_once, d.by, d.per_node, d.room, d.fit, held, room, d.spread, m.held, m.bytes
+            ));
+        }
+    };
     let builders = crate::threads::max().max(2);
     // A file read for its programs is its text's document and its tree, a guest of it (decision 0512).
     let split_host = |d: syntax::Document| if guests::unsplit_host(&d, &host) { guests::file_and_tree(d, &guest_keys).to_vec() } else { vec![d] };
@@ -5966,7 +5984,9 @@ fn run_observed_within(
                     if chunk_nodes_built > 0 {
                         let mut s = schedule.lock();
                         let n = s.counts().1;
-                        let d = s.file(n, sizing::Measured { nodes: chunk_nodes_built, files: chunk_docs.len(), ..Default::default() });
+                        let m = sizing::Measured { nodes: chunk_nodes_built, files: chunk_docs.len(), ..Default::default() };
+                        let d = s.file(n, m);
+                        sized_mark(&d, s.held(), &m);
                         at_once_allowed.store(d.at_once, std::sync::atomic::Ordering::Relaxed);
                     }
                     phase("local", statements.count());
@@ -6054,7 +6074,10 @@ fn run_observed_within(
             let d = {
                 let mut s = schedule.lock();
                 let n = s.counts().1;
-                s.file(n, sizing::Measured { nodes: chunk_nodes_built, bytes: written.measure(), held: written.held, files: chunk_docs.len() })
+                let m = sizing::Measured { nodes: chunk_nodes_built, bytes: written.measure(), held: written.held, files: chunk_docs.len() };
+                let d = s.file(n, m);
+                sized_mark(&d, s.held(), &m);
+                d
             };
             at_once_allowed.store(d.at_once, std::sync::atomic::Ordering::Relaxed);
             // What the chunk's own work held at its most (`rows::Chunk::held_most`, Q203 item 3): a report beside what its
@@ -6433,6 +6456,9 @@ fn run_observed_within(
             let (ctx, slot) = flight.pop_front().expect("a chunk in flight");
             main_doing.set("wait for a chunk evaluated");
             let (ev, made) = builder.main_wait("the main thread: a chunk evaluated", || slot.lock().take());
+            if crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some()) {
+                crate::code_rule_dsl::logic::profile::timeline_mark(&format!("chunk filed, {} in flight", flight.len()));
+            }
             if let Some(o) = ordered.as_mut() {
                 o.file(made);
             }
@@ -6462,6 +6488,12 @@ fn run_observed_within(
             let Some((mut task, ctx)) = process(Step::Begin(Box::new(chunk), flight.len() + 1))? else { continue };
             task.seq = chunk_seq.get();
             chunk_seq.set(task.seq + 1);
+            // A timeline (dev, `RERAIL_TIMELINE`): each chunk begun, evaluated and filed, and the flight then.
+            let seq = task.seq;
+            let timeline = crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some());
+            if timeline {
+                crate::code_rule_dsl::logic::profile::timeline_mark(&format!("chunk {seq} begun, {} in flight, at most {k}", flight.len() + 1));
+            }
             task.view = ordered.as_mut().map(|o| o.next_view());
             if k == 1 {
                 let (ev, made) = if memoised {
@@ -6479,6 +6511,9 @@ fn run_observed_within(
             let into = Arc::clone(&slot);
             let (evaluate, open_worker, worker_conns, bell) = (&evaluate, &open_worker, &worker_conns, &builder.bell);
             jobs.spawn("a chunk evaluated", move |_| {
+                if timeline {
+                    crate::code_rule_dsl::logic::profile::timeline_mark(&format!("chunk {seq} evaluating"));
+                }
                 let taken = worker_conns.lock().pop();
                 // A panic is the chunk's error: the main thread waits for its slot.
                 let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match taken.map_or_else(open_worker, Ok) {
@@ -6495,6 +6530,9 @@ fn run_observed_within(
                     (Err(Error::Plan("a chunk's evaluation panicked".to_owned())), Default::default())
                 });
                 *into.lock() = Some(got);
+                if timeline {
+                    crate::code_rule_dsl::logic::profile::timeline_mark(&format!("chunk {seq} evaluated"));
+                }
                 bell.ring();
             });
             flight.push_back((ctx, slot));
