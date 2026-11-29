@@ -416,11 +416,39 @@ mod faults {
             // SAFETY: the kernel's siginfo for a fault, which names its address.
             write(hex(unsafe { (*info).si_addr() } as usize, &mut buf));
         }
+        // An address's symbol and image, where the loader knows it (`dladdr`: not async-signal-safe, but the process
+        // ends on this fault): a fault in the binary's own code is named, one in JIT code is not.
+        let symbol = |at: usize, buf: &mut [u8; 18]| {
+            // SAFETY: `dladdr` fills `info` for an address of a loaded image; its strings are the loader's.
+            unsafe {
+                let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
+                if libc::dladdr(at as *const libc::c_void, info.as_mut_ptr()) == 0 {
+                    return;
+                }
+                // SAFETY: `dladdr` wrote every field where it found the address.
+                let info = info.assume_init();
+                write(b" (");
+                if info.dli_sname.is_null() {
+                    write(b"?");
+                } else {
+                    write(std::slice::from_raw_parts(info.dli_sname.cast::<u8>(), libc::strlen(info.dli_sname)));
+                    write(b" +");
+                    write(hex(at - info.dli_saddr as usize, buf));
+                }
+                if !info.dli_fname.is_null() {
+                    write(b" in ");
+                    write(std::slice::from_raw_parts(info.dli_fname.cast::<u8>(), libc::strlen(info.dli_fname)));
+                }
+                write(b")");
+            }
+        };
         if let Some((pc, lr)) = pc_lr(ctx) {
             write(b", instruction ");
             write(hex(pc, &mut buf));
+            symbol(pc, &mut buf);
             write(b", return address ");
             write(hex(lr, &mut buf));
+            symbol(lr, &mut buf);
         }
         write(b"; the tests running:\n");
         let len = LEN.load(std::sync::atomic::Ordering::Acquire);
