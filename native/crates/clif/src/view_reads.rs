@@ -162,8 +162,24 @@ impl B<'_, '_> {
                 b.call_at("num_low_of", numbering, &[node, l])
             })
         });
-        let low = self.f.ins().uextend(I64, low);
-        self.f.ins().bor(high, low)
+        let wide = self.f.ins().uextend(I64, low);
+        let keyed = self.f.ins().bor(high, wide);
+        let yes = self.c32(1);
+        self.cell_or(low, keyed, yes)
+    }
+    /// Tape position `x`'s cell where the batch's cells are based and `pos` (`TapeView::cells`, decision 0724 §9:
+    /// its document's base and `x`), else `keyed`.
+    fn cell_or(&mut self, x: Value, keyed: Value, pos: Value) -> Value {
+        let (_, view) = self.doc_tape.expect("a view read");
+        let cells = self.word_at(I32, view, crate::view::at::CELLS);
+        let set = self.f.ins().icmp_imm(IntCC::NotEqual, cells, 0);
+        let pos = self.f.ins().icmp_imm(IntCC::NotEqual, pos, 0);
+        let based = self.f.ins().band(set, pos);
+        let base = self.f.ins().iadd_imm(cells, -1);
+        let base = self.f.ins().uextend(I64, base);
+        let x = self.f.ins().uextend(I64, x);
+        let cell = self.f.ins().iadd(base, x);
+        self.f.ins().select(based, cell, keyed)
     }
     /// Whether the document's ids are tape positions (`IDS_TAPE`).
     fn ids_tape(&mut self) -> Value {
@@ -369,8 +385,15 @@ impl B<'_, '_> {
                 })
             })
         });
-        let low = self.f.ins().uextend(I64, low);
-        self.f.ins().bor(high, low)
+        let wide = self.f.ins().uextend(I64, low);
+        let keyed = self.f.ins().bor(high, wide);
+        // A node's or a stored token's (a position below the nodes and tokens) based; a span's keyed.
+        let nodes = self.word_at(I32, self.tape, at::NODES);
+        let tokens = self.word_at(I32, self.tape, at::TOKENS);
+        let past = self.f.ins().iadd(nodes, tokens);
+        let pos = self.f.ins().icmp(IntCC::UnsignedLessThan, l, past);
+        let pos = self.f.ins().uextend(I32, pos);
+        self.cell_or(low, keyed, pos)
     }
     /// The document's lines (`lines_count`), read off its line index at the view's lines' base: the one definition
     /// of a line and a place (decision 0612); a guest's are its host's.

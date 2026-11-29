@@ -505,7 +505,7 @@ pub struct B<'a, 'c> {
     /// The tape's view (the tape's family alone).
     view: Option<Value>,
     /// A view read's tape: its base and its view (the view's family alone).
-    doc_tape: Option<(Value, Value)>,
+    pub(crate) doc_tape: Option<(Value, Value)>,
     /// A view read's lines' base (the view's family alone).
     lines: Option<Value>,
     /// A view read's codes' directory (the view's family alone).

@@ -3375,6 +3375,19 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
                         })
                         .collect();
                     assert_eq!(rust, want, "{at}: the Rust reads' rows");
+                    // Where the batch's cells are based (decision 0724 §9, `TapeView::cells`): a node's id is its
+                    // document's base and its low bits (its tape position), the JIT's and the Rust reads' alike.
+                    {
+                        let mut based = *rv;
+                        based.cells = 1001;
+                        let bv = &raw const based;
+                        let bdoc = Doc::new(entry, Tape::new(tape, &based, zc), &words, source.as_bytes(), (rerail_tape_format::codes_dir::kinds(entry.tag as u8), rerail_tape_format::codes_dir::fields(entry.tag as u8)));
+                        for l in 0..n {
+                            let cell = 1000 + (p.global(l) & 0xffff_ffff);
+                            assert_eq!((node(e, t, bv, ll, cd, l, 1), bdoc.node(l, 1)), (cell, cell), "{at}: node {l}'s based cell");
+                            assert_eq!(bdoc.loc_id(l), cell, "{at}: node {l}'s based Loc cell");
+                        }
+                    }
                     // A parent's first child, a child's next, a node by its id's low bits: the JIT's.
                     // SAFETY: each read's signature: the entry, the tape's base, its view, the lines' base, the codes'
                     // directory, its argument.

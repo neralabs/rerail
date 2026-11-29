@@ -226,6 +226,13 @@ impl Docs {
         if dialect.is_none() && nodes {
             return Err("views.refused.no_dialect");
         }
+        // Its node cells' base where the batch's cells are based (decision 0724 §9): the makers' reads give a node's
+        // cell as it and its tape position (`TapeView::cells`, plus one; 0 keyed).
+        view.cells = if crate::code_rule_dsl::facts::vtab::syntax::cells_based() {
+            self.base(i).map_or(0, |b| b + 1)
+        } else {
+            0
+        };
         let entry = ViewEntry::new(b, p, dialect, self.names());
         let dir = self.dir().cast_mut();
         // SAFETY: row `i` and its homes `3i` to `3i + 2`, in the batch's block: the reads layer's fields, which only
