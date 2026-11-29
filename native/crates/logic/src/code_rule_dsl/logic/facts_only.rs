@@ -41,8 +41,6 @@ const FACT_STORE: &[&str] = &[
     // bookkeeping its capacity check reads in one row, as `store_state` is.
     "store_bytes",
     "guest_keys",
-    // The sum of the bytes of the files the rows above and the kept facts' name (the disk budget's, kept by triggers).
-    "store_bytes",
     "push_pending",
     "rows",
     "git_alias",
@@ -178,14 +176,6 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/device/binding.rs", "Device"),
     // Profiling: the placements a recording run made, and the writer's jobs by kind.
     ("code_rule_dsl/logic/plan/placement.rs", "Recording"),
-    // Profiling (`RERAIL_PROF`): the join walker's plans' calls and steps' rows, summed over the run for its report
-    // (`walk_report`), and the walk's caller, set before it and taken by it. Measurements, not results kept.
-    ("code_rule_dsl/logic/native/setfix.rs", "WALK_PLANS"),
-    ("code_rule_dsl/logic/native/setfix.rs", "WALK_ENTRY"),
-    // The run's `RERAIL_KIND_BATCH` setting (decision 0706 E1), read once; and the open file of the join shapes'
-    // spike (`RERAIL_SPIKE_SHAPES`), where its lines are written. Settings and an open thing, not results kept.
-    ("code_rule_dsl/logic/native/setfix/kinds.rs", "MODE"),
-    ("code_rule_dsl/logic/plan.rs", "FILE"),
     // The coverage check's census of the shipped rule files, read once by a test process.
     // A rule's pattern compiled on this thread (decision 0161's group patterns, where `GROUPS` was): the in-memory form of
     // the rule's own text, made again from it; compiling a regex is cheap, so nothing is written (t33 step 7).
@@ -214,6 +204,13 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/native/setfix/device.rs", "FLUSHED"),
     ("code_rule_dsl/logic/native/setfix/device.rs", "SUSPENDED"),
     ("code_rule_dsl/logic/native/setfix/device.rs", "ARENA"),
+    // As `ARENA`: the slots of the rule this thread is compiling, scratch of `compile`, not a result kept.
+    ("code_rule_dsl/logic/native/setfix/device.rs", "OWN_SYMS"),
+    ("code_rule_dsl/logic/native/setfix/device.rs", "NODE_TEXT_OF"),
+    // A test hook's record of the indexes a stratum's own batch built (decision 0730): what tests read, not a result kept.
+    ("code_rule_dsl/logic/native/setfix/device.rs", "STRATUM_BUILDS"),
+    // The join lab's watch of a replay's strata on this thread: a measuring aid's callback, not a result kept.
+    ("code_rule_dsl/logic/native/setfix/replay.rs", "WATCH"),
     // The job's open device submission its strata share (`lanes::open`): an open thing, as `WAVE`.
     ("code_rule_dsl/logic/lanes.rs", "OPEN"),
     ("code_rule_dsl/logic/lanes.rs", "DONE"),
@@ -228,6 +225,8 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/native/setfix/device.rs", "LAST"),
     // core.rerail's declarations (decision 0161), read once from the engine's own library text: not a result kept.
     ("code_rule_dsl/logic/rr/lower/core.rs", "DECLS"),
+    // core.rerail's declarations' column types (`place_type::core_decls`), read once from the library text: not a result kept.
+    ("code_rule_dsl/logic/rr/place_type.rs", "DECLS"),
     // This thread's zstd decompression context (decision 0161): an open thing, not a result.
     ("content_store/compression.rs", "DECODER"),
     // The store handles open in this process, by path (decision 0161): a registry of open things.
