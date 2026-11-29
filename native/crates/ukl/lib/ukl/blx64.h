@@ -195,13 +195,28 @@ UKL_INLINE UklB64 ukl_b64_gt_bits(UklB64 a, UklB64 b)
 // Bit `8 * j + k` from each byte's high bit (`high`: only high bits set).
 UKL_INLINE uint64_t ukl_b64_gather_high(UklB64 high)
 {
+    // Each word's 8 high bits by one multiply: bit `8k` (byte `k`'s high bit, shifted down) moved to bit `56 + k`.
     uint64_t m = 0u;
-    for (uint32_t j = 0u; j < 8u; j++) {
-        uint64_t x = high.w[j & 7u];
-        for (uint32_t k = 0u; k < 8u; k++)
-            m |= ((x >> (8u * k + 7u)) & 1u) << (8u * j + k);
-    }
+    for (uint32_t j = 0u; j < 8u; j++)
+        m |= ((((high.w[j & 7u] >> 7) & UKL_B64_ONES) * 0x0102040810204080ull) >> 56) << (8u * j);
     return m;
+}
+
+// The high bit of each byte of `x` that is `c`.
+UKL_INLINE uint64_t ukl_swar_eq(uint64_t x, uint32_t c) { return ukl_b64_nonzero_high(x ^ ((uint64_t)(c & 255u) * UKL_B64_ONES)) ^ UKL_B64_HIGH; }
+
+// The high bit of each byte of `x` below `c` (at most 0x80) among those below 0x80.
+UKL_INLINE uint64_t ukl_swar_lt7(uint64_t x, uint32_t c)
+{
+    return ~((((x & UKL_B64_LOW7) + (uint64_t)(0x80u - c) * UKL_B64_ONES)) | x) & UKL_B64_HIGH;
+}
+
+// The high bit of each byte of `x` from `a` to `b`, both below 0x80 or both from it.
+UKL_INLINE uint64_t ukl_swar_in(uint64_t x, uint32_t a, uint32_t b)
+{
+    uint32_t h = a & 0x80u;
+    uint64_t y = x ^ ((uint64_t)h * UKL_B64_ONES);
+    return ukl_swar_lt7(y, b + 1u - h) & ~ukl_swar_lt7(y, a - h);
 }
 
 // Bit `i`: byte `i` is `x`.

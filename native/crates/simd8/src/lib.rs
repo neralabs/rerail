@@ -21,6 +21,7 @@ pub mod blocks;
 pub mod micro;
 pub mod portable;
 pub mod swar;
+pub mod warp;
 pub mod words;
 
 /// A backend: the 64-byte vector type and its operations.

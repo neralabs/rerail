@@ -3,6 +3,7 @@
 
 use crate::kernels::{alloc, launch, program, read};
 use crate::Pod;
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 use rerail_json_aot::layout::{O_ANTI, O_AT, O_FRAMES, O_OPENS};
 
 /// JSON files for tier 1: lists of objects (several chunks), strings with escapes and multibyte text, a byte-order
@@ -101,6 +102,7 @@ fn json_tier1_as_ukl_is_its_rust() {
     eprintln!("{}: tier 1 and the token pass from the bytes, {chunks_run} chunks in chunks of 1, 3 and 16 blocks ({refusals} runs refused): each chunk's sum from every entry and its prefix Rust's; {records} records, their types and their tokens ({tokens_refused} refused) lex_typed's and tokens'", crate::device::backend());
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Timings of tier 2 as phases on the device against the CPU's tiers, on a synthetic file of about 2 MB (objects with
 /// strings, numbers, booleans and arrays, a nest every 50th), warm, the best of 5: tier 1 (`lex`), the token pass,
 /// tier 2's serial walk into the writer (`parse_lexed`), its finish, and `z_of`, on the CPU; the device's GPU time
@@ -257,6 +259,147 @@ fn json_tier2_timings() {
 /// The program's phases (`<ukl/t2_phases.h>`'s numbers) by the page's names: each name's first and past-last phase.
 const PHASE_GROUPS: [(&str, usize, usize); 9] = [("B", 0, 2), ("Part 1", 2, 3), ("Part 2a", 3, 4), ("Part 2b", 4, 5), ("Part 2c", 5, 6), ("F1", 6, 7), ("F2 + Z1", 7, 8), ("Z2", 8, 9), ("16z", 9, 12)];
 
+/// Tier 1's warp passes (`stage1_sum_w`, `stage1_from_w`) with the CPU's warp of one lane are its passes: each
+/// chunk's ends and counts, and its records, types, verdict and end, `stage1_sum`'s and `stage1_from`'s.
+#[test]
+fn json_tier1_warp_of_one_lane_is_its_passes() {
+    use rerail_json_aot::{Carries, LANES, SUM_K, TYPES};
+    for (k, f) in [json_of(300_000, 7), br#"{"a\\":"x\"y", "b" : [1, 2.5e3, true, null, "\\\\"]}"#.to_vec()].iter().enumerate() {
+        let buf = rerail_json_aot::padded(f);
+        let n = f.len();
+        for blocks in [1usize, 3, 256] {
+            let chunks = n.div_ceil(64).div_ceil(blocks);
+            for c in 0..chunks {
+                let (from, to) = (c * blocks, c * blocks + blocks);
+                let (mut a, mut b) = ([0usize; LANES * SUM_K], [0usize; LANES * SUM_K]);
+                // SAFETY: a padded source; the warp of one lane its only lane.
+                let (ea, eb) = unsafe { (rerail_json_aot::stage1_sum_best(&buf, n, from, to, &mut a), rerail_json_aot::stage1_sum_w(&buf, n, from, to, 0, &mut b)) };
+                assert!(ea == eb && a == b, "file {k}, blocks {blocks}, chunk {c}: pass 1");
+                for l in 0..LANES {
+                    let e = rerail_json_aot::lane_carries(l);
+                    let room = 64 * blocks + 64;
+                    let (mut sa, mut sb) = (vec![0u32; room], vec![0u32; room]);
+                    let (mut ta, mut tb) = (vec![0u32; TYPES * room], vec![0u32; TYPES * room]);
+                    let pa: [*mut u32; TYPES] = core::array::from_fn(|t| ta[t * room..].as_mut_ptr());
+                    let pb: [*mut u32; TYPES] = core::array::from_fn(|t| tb[t * room..].as_mut_ptr());
+                    let (mut ata, mut atb) = ([0usize; TYPES + 2], [0usize; TYPES + 2]);
+                    // SAFETY: each list has room for a chunk's records.
+                    let (ra, rb): ((bool, Carries), (bool, Carries)) = unsafe {
+                        (
+                            rerail_json_aot::stage1_from_best(&buf, n, from, to, e, &mut ata, sa.as_mut_ptr(), pa, true, core::ptr::null_mut(), [0; 4]),
+                            rerail_json_aot::stage1_from_w(&buf, n, from, to, 0, e, &mut atb, sb.as_mut_ptr(), pb, true, core::ptr::null_mut(), [0; 4]),
+                        )
+                    };
+                    assert!(ra == rb && ata == atb && sa == sb && ta == tb, "file {k}, blocks {blocks}, chunk {c}, lane {l}: pass 2");
+                }
+            }
+        }
+    }
+}
+
+/// Tier 1 alone (`json_t1_lex`'s two launches, SUM then WRITE) on a batch of files of 2 MB at once
+/// (`RERAIL_T1_FILES`, 128 by default), against the CPU's tier 1 (`lex_typed`, chunks of 16 blocks: the records and
+/// each type's) on every core, a file a thread at a time. Every file's records and types the CPU's. The device's
+/// rooms sized by a first round; then the best of 3 rounds of each: wall (the device's split into the sources'
+/// upload and the launches), the device's GPU time, and MB/s. Run by name: `--ignored json_tier1_batch_timings`.
+#[test]
+#[ignore]
+fn json_tier1_batch_timings() {
+    let Some(shared) = crate::shared::get() else { return };
+    let mut q = crate::device::ComputeQueue::new(&shared.queue);
+    let p1 = program("json_tier1.uglykl", rerail_json_aot::TIER1_UKL).unwrap();
+    let count: usize = std::env::var("RERAIL_T1_FILES").ok().and_then(|v| v.parse().ok()).unwrap_or(128);
+    let fs: Vec<Vec<u8>> = (0..count).map(|k| json_of(2 << 20, 1000 * k)).collect();
+    let inputs: Vec<Vec<u8>> = fs.iter().map(|f| rerail_json_aot::padded(f)).collect();
+    let total: usize = fs.iter().map(Vec::len).sum();
+    let mbs = |secs: f64| total as f64 / secs / 1e6;
+    let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
+    let f = p1.function("json_t1_lex").unwrap();
+    eprintln!("{}: {count} files, {} MB; json_t1_lex at most {:?} threads a group; the CPU's {cores} threads", crate::device::backend(), total >> 20, f.max_threads_per_group());
+
+    // The CPU: every core, a file a thread at a time; the first round not counted.
+    let mut cpu = f64::MAX;
+    for round in 0..4 {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let t = std::time::Instant::now();
+        std::thread::scope(|sc| {
+            for _ in 0..cores.min(count) {
+                let (next, fs, inputs) = (&next, &fs, &inputs);
+                sc.spawn(move || {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= count {
+                            break;
+                        }
+                        std::hint::black_box(rerail_json_aot::lex_typed(&inputs[i], fs[i].len(), LEX_BLOCKS));
+                    }
+                });
+            }
+        });
+        if round > 0 {
+            cpu = cpu.min(t.elapsed().as_secs_f64());
+        }
+    }
+
+    // The device: one batch, each launch every file's. A first round sizes the rooms (a file past its room runs
+    // the batch again with what it says it needs).
+    q.set_concurrent(true);
+    let mut kept = Kept::default();
+    let mut rooms: Vec<usize> = fs.iter().map(|f| kept.records_room(f.len())).collect();
+    let (mut wall, mut up, mut gpu) = (f64::MAX, f64::MAX, f64::MAX);
+    let mut phases = [f64::MAX; 2];
+    let mut round = 0;
+    let all = loop {
+        let specs: Vec<(&[u8], usize, usize)> = inputs.iter().zip(&fs).zip(&rooms).map(|((b, f), &r)| (&b[..], f.len(), r)).collect();
+        let (g0, t) = (crate::device::gpu_seconds_awaited(), std::time::Instant::now());
+        let all = Lexes::lay(&mut kept, LEX_BATCH, &specs, LEX_BLOCKS);
+        let laid = t.elapsed().as_secs_f64();
+        // Tier 1's two launches (the token pass's program, phase 2's, is not used), each its own command buffer to time
+        // it apart.
+        let mut each = [0.0; 2];
+        for (phase, e) in each.iter_mut().enumerate() {
+            let g = crate::device::gpu_seconds_awaited();
+            all.launch(&mut q, p1, p1, phase as u32);
+            q.flush().await_().unwrap();
+            *e = crate::device::gpu_seconds_awaited() - g;
+        }
+        let (w, g) = (t.elapsed().as_secs_f64(), crate::device::gpu_seconds_awaited() - g0);
+        let mut again = false;
+        for (i, l) in all.files.iter().enumerate() {
+            if let Some(need) = l.done(&mut kept) {
+                rooms[i] = need;
+                again = true;
+            }
+        }
+        if again {
+            continue;
+        }
+        if round > 0 {
+            (wall, up, gpu) = (wall.min(w), up.min(laid), gpu.min(g));
+            phases = [phases[0].min(each[0]), phases[1].min(each[1])];
+        }
+        round += 1;
+        if round == 4 {
+            break all;
+        }
+    };
+    q.set_concurrent(false);
+
+    eprintln!("  the device's launches apart: SUM {:.2} ms, WRITE {:.2} ms (GPU)", 1e3 * phases[0], 1e3 * phases[1]);
+    // Every file's records and types the CPU's.
+    for (i, l) in all.files.iter().enumerate() {
+        let want = rerail_json_aot::lex_typed(&inputs[i], fs[i].len(), LEX_BLOCKS);
+        let (refused, n, typed) = l.said();
+        assert!(!refused && n == want.lexed.count, "file {i}: {n} records, the CPU's {}", want.lexed.count);
+        assert!(l.starts_words(n) == want.lexed.starts[..n], "file {i}: the records' starts");
+        let types: Vec<u32> = want.types.concat();
+        assert!(typed == types.len() && l.types_words(typed) == types, "file {i}: the types' records");
+    }
+    eprintln!("  the device: wall {:.2} ms ({:.0} MB/s): the sources' upload {:.2} ms, the launches {:.2} ms; GPU {:.2} ms ({:.0} MB/s); buffers held {} MB", 1e3 * wall, mbs(wall), 1e3 * up, 1e3 * (wall - up), 1e3 * gpu, mbs(gpu), kept.bytes >> 20);
+    eprintln!("  the CPU's {cores} threads: {:.2} ms ({:.0} MB/s)", 1e3 * cpu, mbs(cpu));
+    eprintln!("  every file's records and types the CPU's");
+}
+
 /// A JSON file of at least `bytes` bytes: a list of objects (numbers, strings, lists, a nest every 50), its numbers
 /// from `seed`.
 pub(crate) fn json_of(bytes: usize, seed: usize) -> Vec<u8> {
@@ -272,6 +415,7 @@ pub(crate) fn json_of(bytes: usize, seed: usize) -> Vec<u8> {
     f
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Batches of files on the device at once (`batch`), from the bytes to 16z, against Bitlex's CPU path to 16z on
 /// every core (a file a thread at a time, each thread its writer kept): 1 to 16 files of 2 MB, 32 to 256 of 64 KB.
 /// Each the best of 3 rounds: wall, the device's GPU time, and MB/s. Run by name: `--ignored json_batch_timings`.
@@ -397,6 +541,7 @@ fn json_16z_match_finders() {
     }
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Each of tier 2's kernels compiled cold, its time: the program's text salted in its code (a comment's salt finds the
 /// device's cache), each kernel's pipeline made by `function`. Run by name: `--ignored json_tier2_compile_times`.
 #[test]
@@ -432,6 +577,7 @@ pub(crate) fn json_writer(lang: &rerail_tape_format::f16::Lang, f: &[u8]) -> rer
     rerail_tape_format::f16::Writer::new(lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, false, true, f.len() / 2 + 16)
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Files' chains from the bytes on the device at once (`files`, each padded, and its length), each phase one launch
 /// of every file (its grid by the files), a barrier between phases; each file its own writer (begun), its rooms from
 /// its averages (`kept`, a slot a file), the batch's buffers the first slot's. Tier 1 and the token pass of every
@@ -485,6 +631,7 @@ fn batch(q: &mut crate::device::ComputeQueue, kept: &mut [Kept], p1: &crate::ker
     (out, launches)
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// A batch of files (`batch`) on the device at once gives each file its own tape and 16z, the serial walk's and the
 /// CPU phases' (with the device's encoder) byte for byte: every test file at once, then again (the kept buffers holding
 /// the last batch's bytes).
@@ -532,6 +679,7 @@ fn json_batch_gives_each_files_tape() {
     eprintln!("{}: {} files at once, twice: each file's tape and 16z its own", crate::device::backend(), inputs.len());
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The launches are a fixed count, whatever the file (decision 0726's four functions, version 4, step 5): the
 /// smallest file (`[]`, one leaf) and the largest of the tests (2 MB), each alone and the two at once, from the bytes
 /// to 16z, each in `LEX_PHASES + Ph::PHASES` launches (tier 1's two and the token pass, tier 2's twelve), each file's
@@ -606,8 +754,8 @@ struct Lexes {
     table: crate::device::Buffer,
 }
 
-/// Tier 1's chunks: `LEX_BLOCKS` blocks of 64 bytes (`lex_typed`'s 16).
-const LEX_BLOCKS: usize = 16;
+/// Tier 1's chunks: `LEX_BLOCKS` blocks of 64 bytes, a SIMD group's (a block a lane, its width of blocks a step).
+const LEX_BLOCKS: usize = 256;
 
 /// The device's buffers kept from file to file, as the CPU's writer is: each made once and grown (by a quarter more)
 /// only when a file needs more room than it has, so a file that fits makes none. A run sets again only the words it
@@ -849,7 +997,7 @@ impl Lexes {
                 .buffer("tokens", &l.tokens)
                 .buffer("meet", &l.meet)
                 .buffer("files", &self.table)
-                .run(&[widest.div_ceil(64) as u64, self.files.len() as u64], &[64, 1])
+                .run(&[(widest * crate::device::simd_width() as usize).div_ceil(64) as u64, self.files.len() as u64], &[64, 1])
                 .unwrap();
             return;
         }
@@ -913,12 +1061,14 @@ fn nested() -> Vec<Vec<u8>> {
     v
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct T2PArgs {
     phase: u32,
     pad: u32,
 }
+#[cfg(any())]
 unsafe impl Pod for T2PArgs {}
 
 /// The runner's header and the program's (`<ukl/phases_run.h>`, `<ukl/t2_phases.h>`).
@@ -926,6 +1076,7 @@ const PH_H: usize = 200;
 const T2_H: usize = PH_H + 80;
 
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// `file`'s 16z by the CPU's phases (`parse_phases`, then `finish_by_phases_with`) with the device's encoder
 /// (`lz4_greedy`), where it parses: what the device's 16z by phases is.
 fn phases_z(lang: &rerail_tape_format::f16::Lang, file: &[u8]) -> Option<Vec<u8>> {
@@ -942,6 +1093,7 @@ fn phases_z(lang: &rerail_tape_format::f16::Lang, file: &[u8]) -> Option<Vec<u8>
     Some(zw.finish_by_phases_with(&rerail_tape_format::phases::in_order, Some(&rerail_tape_format::f16::lz4_greedy)).expect("the 16z tape by phases").tape.as_bytes().to_vec())
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// A file's tier 2 as phases on the device (`<ukl/t2_phases.h>`: `json_t2_phases`, and `json_t2_zphases` for 16z's
 /// phases of group items), its parts in its batch's buffers (`Phs`), from tier 1's records and the token pass's
 /// answers: its rooms from the records' bound, the writer's region handed over, the tape finished there and stored as
@@ -961,6 +1113,7 @@ struct Ph {
     lay: [u32; 3],
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// A batch's files' tier 2 (`Phs::lay`): each file's parts where its row of `table` says (the kernels' `files`), its
 /// tier 1's where its row of tier 1's table says, the same row; each phase launched once for every file, the grid the
 /// widest file's items by the files.
@@ -976,6 +1129,7 @@ struct Phs {
     groups: [u64; 2],
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 impl Ph {
     /// The program's phases (`UKL_T2_PHASES`), and those of group items (16z's three).
     const PHASES: u32 = 12;
@@ -1030,6 +1184,7 @@ impl Ph {
     }
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 impl Phs {
     /// The rooms of each of `lexes`' files (one batch's, in its rows' order) in chunks of `size` records, from its
     /// records' bound, at its own places (256-byte aligned) in `kept`'s buffers; each writer of `ms` (begun) hands its
@@ -1194,6 +1349,7 @@ DEFINE_KERNEL2(tier2, json_t2_test_frames,
 }
 "#;
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The frame walk on the device for the CPU's phases `ph` (`rc` chunks) as the device ran them (`dev`): every live
 /// chunk's frames at its start, the CPU's walk's (`Phases::frames_at`). The frames checked.
 fn f_on_the_device(q: &mut crate::device::ComputeQueue, kept: &mut Kept, ph: &rerail_json_aot::middle::Phases, rc: usize, dev: &Ph, at: &dyn Fn(&str) -> String) -> usize {
@@ -1234,6 +1390,7 @@ fn f_on_the_device(q: &mut crate::device::ComputeQueue, kept: &mut Kept, ph: &re
     want.len()
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// B on the device for a file in chunks of `size` (its pool `m`, its arrays `arr`): its tree's nodes and its pushed
 /// kinds are the CPU's phases' (`ph`), and the walk on the device gives every chunk's every level the CPU's walk does.
 /// The levels checked.
@@ -1289,6 +1446,7 @@ fn b_on_the_device(q: &mut crate::device::ComputeQueue, kept: &mut Kept, ph: &re
     want.len()
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Tier 2 as phases on the device (`json_t2_phases`, `<ukl/t2_phases.h>`) from tier 1's records on the device, for
 /// the files, the nested trees and a file of like pieces, in chunks of 1, 7 and 64 records: B's tree and pushes, Part
 /// 1's tree, each chunk's sum and the frames pushed (Part 2a) are the CPU phases' (`Phases::run`) word for word, the
