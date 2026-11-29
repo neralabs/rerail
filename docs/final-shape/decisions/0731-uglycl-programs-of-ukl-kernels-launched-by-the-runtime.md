@@ -493,3 +493,22 @@ the define dropped by a switch for the measure): no difference. Its load and lin
 or the stub. A CUDA compile time taken without the cache off may be a hit.
 
 Still open: OpenCL 2.x device enqueue (above).
+
+### The six red `setfix::device` tests (2026-11-29)
+
+The user: "do 1 and 2" (1: the six `setfix::device` tests red on CUDA and on Metal; 2: profile CUDA's gap to the M3).
+They were red on the CPU device too, so none was a backend's. Two causes, both from main:
+
+- **An integer bind of `i64::MIN`.** A typed slot holds NULL as `i64::MIN` (`output::NULL`), and the CPU's function then
+  ends the row's branch; the join program kept the row (`rr_add` of `i64::MIN + 1` and -1). Its `arith` now has no value
+  there, in the UglyCL and in its Rust alike (`join_program.rs`; `JOIN_PROGRAM` digests updated).
+- **The CPU fuses an atom's input tests into its row program** (main's 2026-11-28 work: 96a6387a04, 351cc3d3a3,
+  424486ca61, 0c7c51b7eb), so its counts per step are those of a run of plan steps walked as one; the device asks those
+  tests a step each (`device::fused_at`). `counts_agree` now compares such a run (`unwalked_steps`) as one step: its first
+  rows in, its last rows out, and only its rows in where the head's step cuts it (`step_tails`). The two text tests
+  compare their counts through it too. Rows are compared whole, as before.
+- **`a_views_index_is_in_its_block_for_every_thread`** probed the `node` view by its kind, which since 6b4dcc7634 reads
+  the batches' kind lists and builds no index: it probes the fourth column now, which is indexed.
+
+58 of 58 `setfix::device` tests pass on CUDA (GB10) and on the CPU device; on the M3 those, the join tests and the join
+program's digest test, 74 of 74; the join tests on CUDA, 16 of 16.

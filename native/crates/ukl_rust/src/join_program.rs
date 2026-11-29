@@ -618,6 +618,7 @@ impl St<'_> {
         let a = &self.s.arith[j as usize];
         let x = if a[3] & 1 != 0 { self.parval(a[1], t) } else { self.colval(a[1], t, r) };
         let y = if a[3] & 2 != 0 { self.parval(a[2], t) } else { self.colval(a[2], t, r) };
+        // i64::MIN is a typed slot's NULL (`output::NULL`): no value, as the CPU's function's NULL ends the branch.
         match a[0] {
             0 => x.checked_add(y),
             1 => x.checked_sub(y),
@@ -628,6 +629,7 @@ impl St<'_> {
             6 => Some(x.min(y)),
             _ => node_order(self.s.v_dir, x, &mut { NONE }),
         }
+        .filter(|&v| v != i64::MIN)
     }
 
     unsafe fn defined(&self, t: u32, r: u32) -> bool {

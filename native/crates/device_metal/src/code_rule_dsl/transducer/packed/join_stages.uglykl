@@ -192,7 +192,9 @@ UKL_INLINE bool node_order(StageP s, int64_t v, UKL_PRIVATE int64_t* out) {
 }
 
 // Arithmetic bind j's value for one row, as the CPU's checked arithmetic gives it: false where it has none (an
-// overflow, a zero divisor). Wrapping operations on uint64_t, then the overflow tested, so nothing is undefined.
+// overflow, a zero divisor, or a value of i64::MIN, which a typed slot holds as NULL (`output::NULL`): the CPU's
+// function then ends the row's branch). Wrapping operations on uint64_t, then the overflow tested, so nothing is
+// undefined.
 UKL_INLINE bool arith(StageP s, uint32_t j, Longs L, uint32_t t, RelB R, uint32_t r, UKL_PRIVATE int64_t* out) {
     JSPACE const uint32_t* a = s->arith[j];
     int64_t x = (a[3] & 1u) != 0 ? parval(s, a[1], L, t) : colval(s, a[1], L, t, R, r);
@@ -224,7 +226,7 @@ UKL_INLINE bool arith(StageP s, uint32_t j, Longs L, uint32_t t, RelB R, uint32_
         ok = node_order(s, x, &v);
     }
     *out = v;
-    return ok;
+    return ok && v != (int64_t)0x8000000000000000ul;
 }
 
 // Whether every arithmetic bind of the stage has a value for this row.
