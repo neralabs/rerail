@@ -111,6 +111,38 @@ fn a_callable_relation_is_answered_in_its_readers_join() {
     assert_eq!(called, [["run", "f0", "f2", "x"], ["run", "f2", "f0", "x"]]);
 }
 
+/// A callable read negated is a test of its row among the answers to its key: asked by the rule's positive literals
+/// as a positive read is, answered in the stratum below, and the reader keeps the pairs a function calls together
+/// that touch no name in common. The findings are those of the relation made whole; a negated read with a column no
+/// positive literal binds is refused.
+#[test]
+fn a_callable_read_negated_tests_its_row_among_the_answers() {
+    let program = PROGRAM
+        .replace(".callable same_globals bbbf\n", "")
+        .replace(
+            ".decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol)\nunsafe_pair(b, f, g, v) :- runs_in(b, d, f), runs_in(b, d, g), same_globals(d, f, g, v).\n.output unsafe_pair\n",
+            ".decl shares(d: number, f: symbol, g: symbol)\n.callable shares bbb\nshares(d, f, g) :- touches(d, f, v), touches(d, g, v), f != g.\n.decl unsafe_pair(b: symbol, f: symbol, g: symbol)\nunsafe_pair(b, f, g) :- runs_in(b, d, f), runs_in(b, d, g), f != g, !shares(d, f, g).\n.output unsafe_pair\n",
+        );
+    assert!(program.contains("!shares(d, f, g)"), "the program rewritten");
+    let files = [("a.py", A), ("b.py", B), ("c.py", C)];
+    let dir = corpus("callable-negated", &files);
+    let prof = dir.join("prof");
+    crate::code_rule_dsl::logic::profile::set(true);
+    crate::code_rule_dsl::logic::profile::set_directory(&prof);
+    let called = findings(&program, &dir);
+    let calls = decided(&prof, &["callable relations' calls"]);
+    assert!(calls.iter().any(|l| !l.contains("batches, 0 requests") && l.contains("requests")), "the negated reads were asked as calls: {calls:?}");
+    let made = findings(&program.replace(".callable shares bbb\n", ""), &corpus("callable-negated-whole", &files));
+    assert_eq!(called, made);
+    assert!(called.iter().any(|r| r[..] == ["run", "f0", "f4"]), "f0 and f4 touch no name in common: {called:?}");
+    assert!(!called.iter().any(|r| r[..] == ["run", "f0", "f2"]), "f0 and f2 both touch x: {called:?}");
+    let unbound = program.replace("!shares(d, f, g)", "!shares(d, f, z)");
+    let out = corpus("callable-negated-unbound", &files);
+    let err = crate::code_rule_dsl::logic::plan::corpus::run(&unbound, &out, None, &out.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).err().expect("a negated call with a column unbound");
+    // The program's grounding check refuses it first; the split refuses it too where that check would not.
+    assert!((err.to_string().contains("ungrounded") || err.to_string().contains("negated")) && err.to_string().contains('z'), "{err}");
+}
+
 /// A callable asked by name is answered in the file its router reads off the key (`by qhome`): the findings are those
 /// of `qsame` made whole, and those of the program keyed by file.
 #[test]

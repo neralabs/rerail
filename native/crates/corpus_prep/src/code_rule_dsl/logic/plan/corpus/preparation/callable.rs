@@ -28,7 +28,8 @@
 //!
 //! Refused at load, each naming what it refuses: a pattern of the wrong length or letters; column 0 unbound (it names
 //! the file) where no H routes; an H or `H__ask` of other columns than the key's; a column of type `node` (a call's answer is values: no node crosses, decision 0677); a callable with no
-//! rules, or an input; a reader that does not bind a bound column before its call, or binds two by parts of its body
+//! rules, or an input; a negated read with a column its rule's positive literals do not bind (a negated read is a
+//! test of a row among the answers to its key, so it is asked as a positive one is); a reader that does not bind a bound column before its call, or binds two by parts of its body
 //! that share no variable (its request would be their cross product); and a callable whose rules read a
 //! callable, or a relation made from calls' answers (its file's state would not stand while it answers).
 
@@ -539,11 +540,21 @@ pub fn split(v: &Arc<Version>) -> Result<Option<Split>, String> {
         for (i, l) in lits.iter().enumerate() {
             let Lit::Atom(a) = l.view() else { continue };
             let Some(c) = by_name.get(v.rel_name(a.rel())) else { continue };
-            if a.neg() {
-                return Err(format!("`{}`: callable {} is negated: a call is asked for with its columns {} bound, and answers rows", v.show_rule(r), c.rel, c.pattern()));
-            }
             let (kept, bound) = request_body(v, &lits, i, &c.rel);
             let args: Vec<TermRef<'_>> = a.args().collect();
+            // A negated read is a test of its row among the answers to its key: the request is asked as a positive
+            // read's is, by the rule's other positive literals, and the answers are the callable's every row of that
+            // key, made in the stratum below the reader's. So each of its columns is bound before it, as a negation's
+            // are.
+            if a.neg()
+                && let Some((k, _)) = args.iter().enumerate().find(|(_, t)| {
+                    let mut vs = VarSet::new();
+                    term_vars(**t, &mut vs);
+                    !vs.is_subset(&bound)
+                })
+            {
+                return Err(format!("`{}`: callable {} is negated, and no positive literal of the rule binds its column {k}: a negated call tests a row, every column bound", v.show_rule(r), c.rel));
+            }
             for &k in &c.bound {
                 let ok = match args[k] {
                     TermRef::Wild | TermRef::Top => false,

@@ -395,3 +395,23 @@ each of a few thousand units of work at most (`pt_tm_file_up__by_pt_vopen_l_8` 8
 steps are small: the held relations written into their files' entries 0.027 s, the callables asked 0.018 s, the
 memo's program 0.005 s. No step is a hot spot: the cost is the fixed cost of the 34 strata and 44 runs the call adds
 (each planned, opened, measured and indexed), and up to 0.3% more join work.
+
+**A callable read negated** (2026-11-29). The split refused a negated read of a callable. A negated read is a test of
+its row among the answers to its key: the request is asked by the rule's other positive literals, as a positive
+read's is, and the answers are the callable's every row of that key, made in the stratum below the reader's. So it
+is allowed now. Each of its columns must be bound by the rule's positive literals, as a negation's are; the program's
+grounding check refuses one that is not, and the split refuses it too. A negated read whose request would read its
+own answers through a recursion is a cycle through a negation, which stratification refuses (`pt_bound_in_t`, read
+negated by `pt_found`'s recursion, and positively with nothing bound, stays whole). Test:
+`callable_tests::a_callable_read_negated_tests_its_row_among_the_answers` (the findings those of the relation made
+whole, and the negated reads asked as calls).
+`pt_rbound_t`, refused before as negated, declared `.callable pt_rbound_t bb by pt_tm_file` on a copy of the
+library: PostHog's 291 files, get-handler-writes, cold: the same 5 findings; 4 batches, 10,890 requests, 605 files
+asked, 10 holders entered, 4,375 answer rows, 57 ms; the cross part's `pt_rbound_t` 2,701 rows of answers against
+25,162 made whole; 484.9 G instructions against 485.3 G with the three declared callables, within the runs' spread.
+The library keeps its three.
+The Bloom filter as a file's "certainly absent" test for a negated call: a file still makes each callable's export
+`R_at` whole (`pt_rbound_t_at`: 75,486 units of work over the files), so a filter over it would stand beside rows
+the file already keys, which answer the test exactly; and a call's cost is the holders it enters (10 here, 5.7 ms
+each), which a filter skips only where every request into a holder misses. Inside a run, a negated step already
+reads its probe side's kept filter first (decision 0488, `join_filter`).
