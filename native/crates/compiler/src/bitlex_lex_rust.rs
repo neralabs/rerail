@@ -2850,9 +2850,8 @@ impl Gen<'_> {
         }
         let _ = writeln!(
             out,
-            "    for l in 0..RUN {{\n{}    }}\n    let mut met: [Option<usize>; RUN] = [None; RUN];\n    // Each lane's met lane's counts when it met it (this lane's part).\n    let mut at_met = [0usize; {}];\n    for x in 0..RUN * K {{\n        cnt[x] = 0;\n        at_met[x] = 0;\n    }}\n    let mut nl = 0usize;\n    if from > 0 && from - 1 < to {{\n        let q = from - 1;",
+            "    for l in 0..RUN {{\n{}    }}\n    let mut met: [Option<usize>; RUN] = [None; RUN];\n    // Each lane's counts (this lane's part); a lane that met another, its own less that lane's when it met it,\n    // wrapping, that lane's totals added at the end: no copy of the met lane's counts held.\n    for x in 0..RUN * K {{\n        cnt[x] = 0;\n    }}\n    let mut nl = 0usize;\n    if from > 0 && from - 1 < to {{\n        let q = from - 1;",
             carries.iter().enumerate().map(|(k, c)| format!("        c_{c}[l] = (l >> {k} & 1) as M;\n")).collect::<String>(),
-            nl * sk
         );
         warm(&mut out);
         out.push_str("    }\n");
@@ -2880,7 +2879,7 @@ impl Gen<'_> {
         }
         let _ = writeln!(
             out,
-            "        // A lane whose carries are an earlier lane's at the step's end: from here on it is that lane.\n        for l in 1..RUN {{\n            for j in 0..l {{\n                if met[l].is_none() && met[j].is_none() && {} {{\n                    met[l] = Some(j);\n                    for x in 0..K {{\n                        at_met[l * K + x] = cnt[j * K + x];\n                    }}\n                }}\n            }}\n        }}\n        q0 += width;\n    }}\n    // The warp's counts, its lanes' added.\n    for x in 0..RUN * K {{\n        cnt[x] = w::sum(cnt[x]);\n        at_met[x] = w::sum(at_met[x]);\n    }}\n    nl = w::sum(nl);\n    // A lane that met another: that lane's counts past the meeting, after its own (each met lane's before it).\n    for l in 1..RUN {{\n        for j in 0..l {{\n            if met[l] == Some(j) {{\n                for x in 0..K {{\n                    cnt[l * K + x] = cnt[l * K + x] + cnt[j * K + x] - at_met[l * K + x];\n                }}\n            }}\n        }}\n    }}\n    for l in 0..RUN {{\n        cnt[l * K + K - 1] = nl;\n    }}\n    core::array::from_fn(|l| {{\n        let mut k = l;\n        while let Some(j) = met[k] {{\n            k = j;\n        }}\n        Carries {{\n{}        }}\n    }})\n}}\n",
+            "        // A lane whose carries are an earlier lane's at the step's end: from here on it is that lane.\n        for l in 1..RUN {{\n            for j in 0..l {{\n                if met[l].is_none() && met[j].is_none() && {} {{\n                    met[l] = Some(j);\n                    for x in 0..K {{\n                        cnt[l * K + x] = cnt[l * K + x].wrapping_sub(cnt[j * K + x]);\n                    }}\n                }}\n            }}\n        }}\n        q0 += width;\n    }}\n    // The warp's counts, its lanes' added.\n    for x in 0..RUN * K {{\n        cnt[x] = w::sum(cnt[x]);\n    }}\n    nl = w::sum(nl);\n    // A lane that met another: that lane's counts past the meeting, after its own (each met lane's before it).\n    for l in 1..RUN {{\n        for j in 0..l {{\n            if met[l] == Some(j) {{\n                for x in 0..K {{\n                    cnt[l * K + x] = cnt[l * K + x].wrapping_add(cnt[j * K + x]);\n                }}\n            }}\n        }}\n    }}\n    for l in 0..RUN {{\n        cnt[l * K + K - 1] = nl;\n    }}\n    core::array::from_fn(|l| {{\n        let mut k = l;\n        while let Some(j) = met[k] {{\n            k = j;\n        }}\n        Carries {{\n{}        }}\n    }})\n}}\n",
             same.join(" && "),
             carries.iter().map(|c| format!("            {c}: c_{c}[k] as u64,\n")).collect::<String>()
         );

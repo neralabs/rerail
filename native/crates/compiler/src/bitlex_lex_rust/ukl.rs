@@ -1454,12 +1454,38 @@ typedef struct {p}LArgs {{
 }} {p}LArgs;
 UKL_REFLECT_STRUCT({p}LArgs, n, phase)
 
-// Tier 1 from the bytes (`<ukl/lex_run.h>`) of a batch's files, its phase `args.phase`: a SIMD group a chunk, the
-// grid the widest file's chunks' lanes by the files. File `f`'s row of `files` is where its parts lie in the buffers: its source
-// (bytes), then its pool, records, types, tokens and arrivals (words). Its pool's header is the host's layout and what
-// the phases say (the records, the refusal, the room they need past their room); its records take their three words
-// after, its types each type's records' numbers, its tokens each record's token none; its arrivals the tree's.
-DEFINE_KERNEL2(tier1, {p}lex,
+// Tier 1 from the bytes (`<ukl/lex_run.h>`) of a batch's files, a kernel a phase (SUM, WRITE: each its own registers,
+// none held for the other's code): a SIMD group a chunk, the grid the widest file's chunks' lanes by the files. File
+// `f`'s row of `files` is where its parts lie in the buffers: its source (bytes), then its pool, records, types, tokens
+// and arrivals (words). Its pool's header is the host's layout and what the phases say (the records, the refusal, the
+// room they need past their room); its records take their three words after, its types each type's records' numbers,
+// its tokens each record's token none; its arrivals the tree's. (`args.phase` is the kernel's own.)
+DEFINE_KERNEL2(tier1, {p}sum,
+               ARGS,     {p}LArgs, args,   ,
+               ROBUFFER, uint8_t,  src,    "[n + 64]",
+               RWBUFFER, uint32_t, pool,   "[pool]",
+               RWBUFFER, uint32_t, starts, "[room + 3]",
+               RWBUFFER, uint32_t, types,  "[room]",
+               RWBUFFER, uint32_t, tokens, "[room * 5]",
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, gid,    ,
+               GID1,     uint32_t, file,   )
+{{
+    UKL_GLOBAL const uint32_t* at = files + 6u * file;
+    UklLex r;
+    r.src = src + at[0];
+    r.m = (UklLexPool)(pool + at[1]);
+    r.starts = starts + at[2];
+    r.types = types + at[3];
+    r.tokens = tokens + at[4];
+    r.meet = meet + at[5];
+    r.stage = (UKL_LOCAL uint32_t*)0;
+    r.phase = UKL_LEX_PH_SUM;
+    ukl_lex_thread(&r, gid);
+}}
+
+DEFINE_KERNEL2(tier1, {p}write,
                ARGS,     {p}LArgs, args,   ,
                ROBUFFER, uint8_t,  src,    "[n + 64]",
                RWBUFFER, uint32_t, pool,   "[pool]",
@@ -1482,7 +1508,7 @@ DEFINE_KERNEL2(tier1, {p}lex,
     r.tokens = tokens + at[4];
     r.meet = meet + at[5];
     r.stage = stage + (lid / UKL_SIMD_WIDTH) * UKL_SIMD_WIDTH * UKL_LANE_BYTES;
-    r.phase = args.phase;
+    r.phase = UKL_LEX_PH_WRITE;
     ukl_lex_thread(&r, gid);
 }}
 "#

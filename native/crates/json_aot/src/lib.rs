@@ -17,7 +17,7 @@ pub use tier1::{Carries, LANES, Lexed, PADDING, Rec, SUM_K, SUM_W, TYPE_NAMES, T
 /// The code table tier 2's numbers are of: each number's kind, field and supertypes.
 pub use tier2::{ENTRIES, WIDTHS};
 /// Tier 1's passes as UKL, printed from its Rust (decision 0726; `bitlex_lex_rust::ukl`, held by `json_rust_is_current`):
-/// kernel `json_t1_lex`, its two phases (`<ukl/lex_run.h>`).
+/// kernels `json_t1_sum` and `json_t1_write`, its two phases (`<ukl/lex_run.h>`).
 pub const TIER1_UKL: &str = include_str!("tier1.uglykl");
 /// Tier 2's passes as UKL, printed from its Rust (decision 0726): kernel `json_t2_tokens`.
 pub const TIER2_UKL: &str = include_str!("tier2.uglykl");

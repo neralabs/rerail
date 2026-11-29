@@ -25,7 +25,7 @@ fn files() -> Vec<Vec<u8>> {
     v
 }
 
-/// Tier 1 and the token pass on the device from the file's bytes alone (`Lex`: `json_t1_lex`, `<ukl/lex_run.h>`, and
+/// Tier 1 and the token pass on the device from the file's bytes alone (`Lex`: `json_t1_sum` and `json_t1_write`, `<ukl/lex_run.h>`, and
 /// `json_t2_tokens`) are their Rust's: each chunk's sum from every entry lane (`stage1_sum`) and its prefix (the
 /// sums before it, by `sum_merge`), the refusal, and
 /// where the file is not refused the records, each type's records and every record's token (`lex_typed`,
@@ -322,7 +322,7 @@ fn json_tier1_warp_of_one_lane_is_its_passes() {
     assert!(rerail_json_aot::lex_typed(&rerail_json_aot::padded(&files[3]), files[3].len(), 16).lexed.refused, "the broken UTF-8 refused");
 }
 
-/// Tier 1 alone (`json_t1_lex`'s two launches, SUM then WRITE) on a batch of files of 2 MB at once
+/// Tier 1 alone (`json_t1_sum` then `json_t1_write`) on a batch of files of 2 MB at once
 /// (`RERAIL_T1_FILES`, 128 by default), against the CPU's tier 1 (`lex_typed`, chunks of 16 blocks: the records and
 /// each type's) on every core, a file a thread at a time. Every file's records and types the CPU's. The device's
 /// rooms sized by a first round; then the best of 3 rounds of each: wall (the device's split into the sources'
@@ -339,8 +339,8 @@ fn json_tier1_batch_timings() {
     let total: usize = fs.iter().map(Vec::len).sum();
     let mbs = |secs: f64| total as f64 / secs / 1e6;
     let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
-    let f = p1.function("json_t1_lex").unwrap();
-    eprintln!("{}: {count} files, {} MB; json_t1_lex at most {:?} threads a group; the CPU's {cores} threads", crate::device::backend(), total >> 20, f.max_threads_per_group());
+    let (fs1, fw) = (p1.function("json_t1_sum").unwrap(), p1.function("json_t1_write").unwrap());
+    eprintln!("{}: {count} files, {} MB; json_t1_sum at most {:?} threads a group, json_t1_write {:?}; the CPU's {cores} threads", crate::device::backend(), total >> 20, fs1.max_threads_per_group(), fw.max_threads_per_group());
 
     // The CPU: every core, a file a thread at a time; the first round not counted.
     let mut cpu = f64::MAX;
@@ -456,7 +456,7 @@ fn json_batch_timings() {
     let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
     eprintln!("{}, {} groups; the CPU's {cores} threads", crate::device::backend(), groups());
     // Each kernel's most threads a group (Metal's: below 1,024, its registers bound how many a core holds).
-    for (prog, name) in [(p1, "json_t1_lex"), (p, "json_t2_tokens"), (p, "json_t2_phases"), (p, "json_t2_zphases")] {
+    for (prog, name) in [(p1, "json_t1_sum"), (p1, "json_t1_write"), (p, "json_t2_tokens"), (p, "json_t2_phases"), (p, "json_t2_zphases")] {
         let f = prog.function(name).unwrap();
         eprintln!("  {name}: at most {:?} threads a group, {} bytes of threadgroup memory", f.max_threads_per_group(), f.threadgroup_bytes());
     }
@@ -748,7 +748,7 @@ fn groups() -> u64 {
     std::env::var("RERAIL_T2_GROUPS").ok().and_then(|v| v.parse().ok()).unwrap_or(512)
 }
 
-/// Tier 1 and the token pass on the device from the file's bytes alone (`json_t1_lex`, `<ukl/lex_run.h>`, then
+/// Tier 1 and the token pass on the device from the file's bytes alone (`json_t1_sum`, `json_t1_write`, `<ukl/lex_run.h>`, then
 /// `json_t2_tokens`): its pool (the header's layout, and what the phases said), the source, the records (`starts`),
 /// each type's records (`types`, one list after another), each record's token, and the source's length. Every buffer
 /// is sized by the length: a file of `n` bytes has at most `n + 1` records.
@@ -773,7 +773,7 @@ struct Lex {
 }
 
 /// A batch's files' tier 1, in shared buffers (`Lexes::lay`): each file's parts where its row of `table` says
-/// (`json_t1_lex`'s `files`), launched as one grid of the widest file's chunks by the files.
+/// (the tier 1 kernels' `files`), launched as one grid of the widest file's chunks by the files.
 struct Lexes {
     files: Vec<Lex>,
     table: crate::device::Buffer,
@@ -1006,14 +1006,14 @@ impl Lexes {
         Lexes { files: out, table }
     }
 
-    /// Phase `phase`: tier 1's two (`json_t1_lex`), each one launch of every file (a thread a chunk, the grid the
+    /// Phase `phase`: tier 1's two (`json_t1_sum`, `json_t1_write`), each one launch of every file (a thread a chunk, the grid the
     /// widest file's chunks by the files); then the token pass, one launch of every file (a thread a typed record, at
     /// most the widest room's, 64 a group, the grid by the files).
     fn launch(&self, q: &mut crate::device::ComputeQueue, p1: &crate::kernels::Program, p2: &crate::kernels::Program, phase: u32) {
         if phase < 2 {
             let l = &self.files[0];
             let widest = self.files.iter().map(|f| f.chunks).max().unwrap_or(1);
-            launch(q, p1.function("json_t1_lex").unwrap())
+            launch(q, p1.function(if phase == 0 { "json_t1_sum" } else { "json_t1_write" }).unwrap())
                 .value("args", &T1LArgs { n: l.n as u32, phase })
                 .buffer("src", &l.src)
                 .buffer("pool", &l.pool)

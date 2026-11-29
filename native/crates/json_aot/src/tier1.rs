@@ -770,11 +770,10 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
         c_m_in_string[l] = (l >> 1 & 1) as M;
     }
     let mut met: [Option<usize>; RUN] = [None; RUN];
-    // Each lane's met lane's counts when it met it (this lane's part).
-    let mut at_met = [0usize; 20];
+    // Each lane's counts (this lane's part); a lane that met another, its own less that lane's when it met it,
+    // wrapping, that lane's totals added at the end: no copy of the met lane's counts held.
     for x in 0..RUN * K {
         cnt[x] = 0;
-        at_met[x] = 0;
     }
     let mut nl = 0usize;
     if from > 0 && from - 1 < to {
@@ -1266,7 +1265,7 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
                 if met[l].is_none() && met[j].is_none() && c_m_escaped[j] == c_m_escaped[l] && c_m_in_string[j] == c_m_in_string[l] {
                     met[l] = Some(j);
                     for x in 0..K {
-                        at_met[l * K + x] = cnt[j * K + x];
+                        cnt[l * K + x] = cnt[l * K + x].wrapping_sub(cnt[j * K + x]);
                     }
                 }
             }
@@ -1276,7 +1275,6 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
     // The warp's counts, its lanes' added.
     for x in 0..RUN * K {
         cnt[x] = w::sum(cnt[x]);
-        at_met[x] = w::sum(at_met[x]);
     }
     nl = w::sum(nl);
     // A lane that met another: that lane's counts past the meeting, after its own (each met lane's before it).
@@ -1284,7 +1282,7 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
         for j in 0..l {
             if met[l] == Some(j) {
                 for x in 0..K {
-                    cnt[l * K + x] = cnt[l * K + x] + cnt[j * K + x] - at_met[l * K + x];
+                    cnt[l * K + x] = cnt[l * K + x].wrapping_add(cnt[j * K + x]);
                 }
             }
         }
