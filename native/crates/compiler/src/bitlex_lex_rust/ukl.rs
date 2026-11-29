@@ -553,9 +553,10 @@ impl Fx<'_> {
                     format!("(~{})", self.c(a)?)
                 }
             }
-            // A table's address is the table; a local's is its address.
+            // A table's address is the table, a local array's the array (its first word's); a local's is its address.
             E::Un("&", a) => match &**a {
                 E::Id(n) if self.names.contains_key(n) => self.name(n),
+                E::Id(_) if matches!(self.ty(a), Ty::Arr(_)) => self.c(a)?,
                 E::Slice(..) => self.c(a)?,
                 _ => format!("(&{})", self.c(a)?),
             },
@@ -724,7 +725,7 @@ fn param_ty_of(t: &str, out: &str) -> Result<Ty, String> {
         "&[Rec]" => Ty::Ptr("UKL_COHERENT const uint32_t*".into()),
         "*mut Rec" => Ty::Ptr("UKL_COHERENT uint32_t*".into()),
         "&mut usize" => Ty::Ptr("UKL_PRIVATE uint32_t*".into()),
-        _ if t.starts_with("&mut [usize;") => Ty::Ptr("UKL_PRIVATE uint32_t*".into()),
+        _ if t.starts_with("&mut [usize;") || t.starts_with("&mut [u32; ") => Ty::Ptr("UKL_PRIVATE uint32_t*".into()),
         _ if t.starts_with("[*mut u32;") => Ty::Lists,
         _ => return Err(format!("a parameter type the printer does not take: `{t}`")),
     })
@@ -1507,7 +1508,7 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
     };
     let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
     let _ = writeln!(out, "UKL_INLINE {cret} {name}({plist})\n{{");
-    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ev"), out: out_c.to_string() };
+    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ev") || out_c.ends_with("Ln"), out: out_c.to_string() };
     body(&mut fx, item(lines, at)?, kind, out).map_err(|e| format!("`{f}`: {e}"))?;
     // Past the walk's loop, which every way out of returns from.
     if kind == "stop" {
@@ -1622,7 +1623,7 @@ UKL_INLINE void {p}Tok_leaf_in(UKL_PRIVATE {p}Tok* d, uint32_t number, uint32_t 
 }}
 UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
 
-// The phases' walk's `Out` (`Walk`, P4 and P5): each writer event folded into the chunk's shape `s` (`SHAPE_W` words,
+// The phases' walk's `Out` (`Walk`, P5): each writer event folded into the chunk's shape `s` (`SHAPE_W` words,
 // as `shape_merge` takes them: nodes, events, items, the frames' change and lowest, biased; the last node's start and
 // whether), and where `write` (P5b) each event (8 words: what, frame depth, node, nodes, start, last) written at its
 // number, with its items (level, event, head), from the chunk's sum `at`. It reads the token pass's answers.
@@ -1680,26 +1681,38 @@ UKL_INLINE void {p}Ev_open(UKL_PRIVATE {p}Ev* d, uint32_t number, uint64_t start
 UKL_INLINE void {p}Ev_leaf(UKL_PRIVATE {p}Ev* d, uint32_t number, uint64_t start, uint64_t end) {{ {p}Ev_event(d, 2u, 1u, start, start); }}
 UKL_INLINE void {p}Ev_leaf_in(UKL_PRIVATE {p}Ev* d, uint32_t number, uint32_t child, uint64_t start, uint64_t cs, uint64_t ce, uint64_t end) {{ {p}Ev_event(d, 2u, 2u, start, cs); }}
 UKL_INLINE void {p}Ev_close(UKL_PRIVATE {p}Ev* d, uint64_t end) {{ {p}Ev_event(d, 3u, 0u, 0ull, 0ull); }}
-// The token pass's answer at record `*ip` (`known`, then `skip`): where it has one, the token's event (a child of its
-// nodes), the record past, and its end or the byte it is refused at in `*k`.
-UKL_INLINE bool {p}Ev_known(UKL_PRIVATE {p}Ev* d, UKL_GLOBAL const uint32_t* starts, UKL_PRIVATE uint32_t* ip, UKL_PRIVATE {p}R* k)
+// Part 1's and Part 2a's walk's `Out` (`Lanes`): each writer event folded into the lane `s` (`lane_event`), and where
+// `push` (Part 2a) its frames pushed first (`frame_push`, its words `w`: the chunk's lowest frame depth and pushes,
+// its sum's nodes and pushes; the pushes at `frames`). It reads the token pass's answers.
+UKL_INLINE void {p}lane_event(UKL_PRIVATE uint32_t* s, uint32_t what, uint32_t nodes, uint32_t last);
+UKL_INLINE void {p}frame_push(UKL_PRIVATE const uint32_t* s, uint32_t what, uint32_t start, uint32_t low, uint32_t fo, uint32_t nodes0, uint32_t fo0, UKL_GLOBAL uint32_t* frames);
+typedef struct {p}Ln {{
+    UKL_GLOBAL const uint32_t* toks;
+    uint32_t ntoks;
+    UKL_PRIVATE uint32_t* s;
+    bool push;
+    uint32_t w[4];
+    UKL_GLOBAL uint32_t* frames;
+}} {p}Ln;
+UKL_INLINE void {p}Ln_event(UKL_PRIVATE {p}Ln* d, uint32_t what, uint32_t nodes, uint64_t start, uint64_t last)
 {{
-    uint32_t i = *ip;
-    if (i >= d->ntoks)
-        return false;
-    UKL_GLOBAL const uint32_t* t = d->toks + 5u * i;
-    if (t[4] != {p}NONE) {{
-        *ip = i + 1u;
-        *k = {p}err(t[4]);
-        return true;
-    }}
-    if (t[1] == {p}NONE)
-        return false;
-    {p}Ev_event(d, 2u, t[2], (uint64_t)starts[i], (uint64_t)t[3]);
-    *ip = i + 1u;
-    *k = {p}ok(t[0]);
-    return true;
+    if (d->push)
+        {p}frame_push(d->s, what, (uint32_t)start, d->w[0], d->w[1], d->w[2], d->w[3], d->frames);
+    {p}lane_event(d->s, what, nodes, (uint32_t)last);
 }}
+UKL_INLINE void {p}Ln_open(UKL_PRIVATE {p}Ln* d, uint32_t number, uint64_t start) {{ {p}Ln_event(d, 1u, 1u, start, start); }}
+UKL_INLINE void {p}Ln_leaf(UKL_PRIVATE {p}Ln* d, uint32_t number, uint64_t start, uint64_t end) {{ {p}Ln_event(d, 2u, 1u, start, start); }}
+UKL_INLINE void {p}Ln_leaf_in(UKL_PRIVATE {p}Ln* d, uint32_t number, uint32_t child, uint64_t start, uint64_t cs, uint64_t ce, uint64_t end) {{ {p}Ln_event(d, 2u, 2u, start, cs); }}
+UKL_INLINE void {p}Ln_close(UKL_PRIVATE {p}Ln* d, uint64_t end) {{ {p}Ln_event(d, 3u, 0u, 0ull, 0ull); }}
+"#
+    );
+    // The token pass's answer for each walk that reads it (`known`, then `skip`).
+    for o in ["Ev", "Ln"] {
+        known_of(&mut out, p, o);
+    }
+    let _ = write!(
+        out,
+        r#"
 
 // Tier 1's records: their starts (then the index's three last entries), their count, the file's length.
 typedef struct {p}Lx {{
@@ -1771,13 +1784,21 @@ UKL_INLINE {p}Stop {p}stop_err(uint32_t x) {{ return {p}stop_of(3u, 0u, 0u, 0u, 
     for f in walk.iter().chain(&["run_step"]) {
         print_fn(&lines, f, &format!("{p}{f}_Mid"), "UklWMid", p, &mid, &returns, &mut out)?;
     }
-    // The phases' walk (P4, P5): the walk helpers and the walk from a place, on the phases' events.
+    // The phases' walk (P5): the walk helpers and the walk from a place, on the phases' events.
     let mut evn = names.clone();
     for f in walk.iter().chain(&["run_step"]) {
         evn.insert((*f).into(), format!("{p}{f}_Ev"));
     }
     for f in walk.iter().chain(&["run_step"]) {
         print_fn(&lines, f, &format!("{p}{f}_Ev"), &format!("{p}Ev"), p, &evn, &returns, &mut out)?;
+    }
+    // Part 1's and Part 2a's walk: the walk helpers and the walk from a place, on the lanes.
+    let mut lnn = names.clone();
+    for f in walk.iter().chain(&["run_step"]) {
+        lnn.insert((*f).into(), format!("{p}{f}_Ln"));
+    }
+    for f in walk.iter().chain(&["run_step"]) {
+        print_fn(&lines, f, &format!("{p}{f}_Ln"), &format!("{p}Ln"), p, &lnn, &returns, &mut out)?;
     }
     // Each level kind's return place (its count is the root's kind), and the walk's step's, as functions of their
     // index.
@@ -1886,16 +1907,16 @@ DEFINE_KERNEL2(tier2, {p}tokens,
     for f in PHASE_FNS {
         ph.insert((*f).into(), format!("{p}{f}"));
     }
-    // The layout's words (`t2_layout`'s `LAY_*`).
+    // The phases' named words: the layout's (`LAY_*`), its trees and arrays (`T_*`, `O_*`), B's record's and Part 1's
+    // lanes' (`B_W`, `L_*`, `LANE_W`), each a number.
     for l in lines.iter() {
-        if let Some((n, v)) = l.strip_prefix("pub const LAY_").and_then(|r| r.strip_suffix(';')).and_then(|r| r.split_once(": u32 = ")) {
-            ph.insert(format!("LAY_{n}"), format!("{p}LAY_{n}"));
-            let _ = writeln!(out, "#define {p}LAY_{n} {v}u");
-        }
-        // B's record's words.
-        if let Some(v) = l.strip_prefix("pub const B_W: usize = ").and_then(|r| r.strip_suffix(';')) {
-            ph.insert("B_W".into(), format!("{p}B_W"));
-            let _ = writeln!(out, "#define {p}B_W {v}u");
+        let Some((n, v)) = l.strip_prefix("pub const ").and_then(|r| r.strip_suffix(';')).and_then(|r| r.split_once(": ")).and_then(|(n, r)| r.split_once(" = ").map(|(_, v)| (n, v))) else { continue };
+        if ["LAY_", "T_", "O_", "L_"].iter().any(|x| n.starts_with(x)) || ["B_W", "LANE_W"].contains(&n) {
+            if !v.chars().all(|ch| ch.is_ascii_digit()) {
+                return Err(format!("as UKL: `{n}` is not a number"));
+            }
+            ph.insert(n.into(), format!("{p}{n}"));
+            let _ = writeln!(out, "#define {p}{n} {v}u");
         }
     }
     let places = lines
@@ -1915,8 +1936,8 @@ DEFINE_KERNEL2(tier2, {p}tokens,
         {p}p1_merge(a, b, out);
     else if (op == UKL_T2_OP_LAST)
         {p}last_merge(a, b, out);
-    else if (op == UKL_T2_OP_PLACES)
-        {p}places_merge_w(a, b, out);
+    else if (op == UKL_T2_OP_PART1)
+        {p}part1_merge(a, b, out);
     else if (op == UKL_T2_OP_SHAPE)
         {p}shape_merge(a, b, out);
     else if (op == UKL_T2_OP_KIDS)
@@ -1930,8 +1951,8 @@ UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_COHERENT uint32_t* out)
         {p}p1_unit(out);
     else if (op == UKL_T2_OP_LAST)
         {p}last_unit(out);
-    else if (op == UKL_T2_OP_PLACES)
-        {p}places_unit_w(out);
+    else if (op == UKL_T2_OP_PART1)
+        {p}part1_unit(out);
     else if (op == UKL_T2_OP_SHAPE)
         {p}shape_unit(out);
     else if (op == UKL_T2_OP_KIDS)
@@ -1987,8 +2008,7 @@ UKL_INLINE uint32_t ukl_t2_lay_tree(void) {{ return {p}LAY_TREES; }}
 UKL_INLINE uint32_t ukl_t2_lay_arrays(void) {{ return {p}LAY_ARRAYS; }}
 UKL_INLINE uint32_t ukl_t2_lay_widths(void) {{ return {p}LAY_WIDTHS; }}
 UKL_INLINE uint32_t ukl_t2_depth(void) {{ return {p}DEPTH; }}
-UKL_INLINE uint32_t ukl_t2_walk_refused(void) {{ return {p}STEP_REFUSED; }}
-// P4 and P5: chunk `a..b` walked from place `pl` (`Phases::walk`), its known levels (`known_rets`, P1's lowest depth
+// P5: chunk `a..b` walked from place `pl` (`Phases::walk`), its known levels (`known_rets`, P1's lowest depth
 // `low`, P3's containers) in its row of levels `ret`, each event folded into its shape `s` (`SHAPE_W` words) and where
 // `write` written from its sum `at` (`<{p}Ev>`): its place past it, `STEP_REFUSED` or `STEP_ENDS`; the last token's
 // end in its shape where it stops at a place.
@@ -2032,13 +2052,126 @@ UKL_INLINE uint32_t ukl_t2_walk(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const 
     return x.kind == 2u ? {p}STEP_ENDS : {p}STEP_REFUSED;
 }}
 UKL_INLINE void ukl_t2_p1_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_GLOBAL uint32_t* depth, UKL_GLOBAL uint32_t* items, UKL_GLOBAL uint32_t* head_at) {{ {p}p1_write(src, starts, n, a, b, sum, depth, items, head_at); }}
+// Part 1 and Part 2a: chunk `c` (records `a..b`) walked from place `pl` (`Phases::lane`), its levels B's (`b_depth`,
+// `b_rets` from its sum `bsum`, its own record `bown`, B's tree `bnodes` of `leaves` leaves and its opens) in its row
+// of levels `ret`, each event folded into its lane `s` (`LANE_W` words) and where `push` its frames pushed (`<{p}Ln>`,
+// `frame_push`'s words `w`): its place past it, `STEP_REFUSED` or `STEP_ENDS`, its last token's end, its pushes.
+UKL_INLINE void ukl_t2_lane(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t len, UKL_GLOBAL const uint32_t* toks,
+                            uint32_t c, uint32_t a, uint32_t b, uint32_t pl, UKL_COHERENT const uint32_t* bsum, UKL_COHERENT const uint32_t* bown,
+                            UKL_GLOBAL const uint32_t* bnodes, uint32_t leaves, UKL_GLOBAL const uint32_t* opens, UKL_GLOBAL uint8_t* ret,
+                            UKL_PRIVATE uint32_t* s, bool push, UKL_PRIVATE const uint32_t* w, UKL_GLOBAL uint32_t* frames)
+{{
+    {p}lane_unit(s, pl);
+    uint32_t wd = {p}b_depth(src, starts, n, a, bsum);
+    // Deeper than the walk's levels: refused (the serial walk refuses at the bracket that passes them).
+    if (wd > {p}STEP_DEPTH) {{
+        s[{p}L_END] = {p}STEP_REFUSED;
+        return;
+    }}
+    uint32_t low = {p}b_rets(src, starts, n, a, bsum, bown, bnodes, leaves, c, opens, wd, ret);
+    {p}Lx lx;
+    lx.starts = starts;
+    lx.count = n;
+    lx.len = len;
+    {p}Ln d;
+    d.toks = toks;
+    d.ntoks = n;
+    d.s = s;
+    d.push = push;
+    for (uint32_t k = 0u; k < 4u; k++)
+        d.w[k] = push ? w[k] : 0u;
+    d.frames = frames;
+    {p}Entry en;
+    en.i = a;
+    en.e = {p}NONE;
+    en.depth = wd;
+    en.st = pl;
+    {p}Stop x = {p}run_step_Ln(src, lx, &d, en, ret, low, b);
+    if (x.kind == 0u && x.en.i >= b) {{
+        if (x.en.e != {p}NONE)
+            s[{p}L_E] = x.en.e;
+        s[{p}L_END] = x.en.st;
+    }} else {{
+        s[{p}L_END] = x.kind == 2u ? {p}STEP_ENDS : {p}STEP_REFUSED;
+    }}
+    s[{p}L_FO] = s[{p}L_NET] - s[{p}L_LOW];
+}}
+// Part 1 of chunk `c`: walked from every place, its lanes into its leaf `leaf` of Part 1's tree.
+UKL_INLINE void ukl_t2_part1(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t len, UKL_GLOBAL const uint32_t* toks,
+                             uint32_t c, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* bsum, UKL_COHERENT const uint32_t* bown,
+                             UKL_GLOBAL const uint32_t* bnodes, uint32_t leaves, UKL_GLOBAL const uint32_t* opens, UKL_GLOBAL uint8_t* ret,
+                             UKL_GLOBAL uint32_t* frames, UKL_COHERENT uint32_t* leaf)
+{{
+    uint32_t s[{p}LANE_W];
+    for (uint32_t p = 0u; p < {p}STEP_PLACES; p++) {{
+        ukl_t2_lane(src, starts, n, len, toks, c, a, b, p, bsum, bown, bnodes, leaves, opens, ret, s, false, s, frames);
+        for (uint32_t k = 0u; k < {p}LANE_W; k++)
+            leaf[{p}LANE_W * p + k] = s[k];
+    }}
+}}
+// Part 2a of chunk `c`: its sum on Part 1's tree `nodes` (`part1_sum`) at `at`, and from its place its frames pushed at
+// `frames`. Whether it is refused at its place (its own lane there ends refused).
+UKL_INLINE bool ukl_t2_part2a(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t len, UKL_GLOBAL const uint32_t* toks,
+                              uint32_t c, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* bsum, UKL_COHERENT const uint32_t* bown,
+                              UKL_GLOBAL const uint32_t* bnodes, uint32_t leaves, UKL_GLOBAL const uint32_t* opens, UKL_GLOBAL uint8_t* ret,
+                              UKL_GLOBAL const uint32_t* nodes, UKL_GLOBAL uint32_t* at, UKL_GLOBAL uint32_t* frames)
+{{
+    uint32_t sum[{p}LANE_W], own[{p}LANE_W], s[{p}LANE_W];
+    {p}part1_sum(nodes, leaves, c, sum);
+    for (uint32_t k = 0u; k < {p}LANE_W; k++)
+        at[{p}LANE_W * c + k] = sum[k];
+    uint32_t pl = sum[{p}L_END];
+    if (pl >= {p}STEP_PLACES)
+        return false;
+    {p}part1_lane(nodes, c, pl, own);
+    if (own[{p}L_END] == {p}STEP_REFUSED)
+        return true;
+    uint32_t w[4];
+    w[0] = own[{p}L_LOW];
+    w[1] = own[{p}L_FO];
+    w[2] = sum[{p}L_NODES];
+    w[3] = sum[{p}L_FO];
+    ukl_t2_lane(src, starts, n, len, toks, c, a, b, pl, bsum, bown, bnodes, leaves, opens, ret, s, true, w, frames);
+    return false;
+}}
+// Chunk `c`'s place at its start (its sum's lane's end), from the chunks' sums `at`.
+UKL_INLINE uint32_t ukl_t2_place(UKL_GLOBAL const uint32_t* at, uint32_t c) {{ return at[{p}LANE_W * c + {p}L_END]; }}
 "#
     );
     Ok(out)
 }
 
+/// The token pass's answer at record `*ip` for walk `Out` `{p}{o}` (`known`, then `skip`): where it has one, the
+/// token's event (a child of its nodes), the record past, and its end or the byte it is refused at in `*k`.
+fn known_of(out: &mut String, p: &str, o: &str) {
+    let _ = write!(
+        out,
+        r#"// The token pass's answer at record `*ip` (`known`, then `skip`): where it has one, the token's event (a child of its
+// nodes), the record past, and its end or the byte it is refused at in `*k`.
+UKL_INLINE bool {p}{o}_known(UKL_PRIVATE {p}{o}* d, UKL_GLOBAL const uint32_t* starts, UKL_PRIVATE uint32_t* ip, UKL_PRIVATE {p}R* k)
+{{
+    uint32_t i = *ip;
+    if (i >= d->ntoks)
+        return false;
+    UKL_GLOBAL const uint32_t* t = d->toks + 5u * i;
+    if (t[4] != {p}NONE) {{
+        *ip = i + 1u;
+        *k = {p}err(t[4]);
+        return true;
+    }}
+    if (t[1] == {p}NONE)
+        return false;
+    {p}{o}_event(d, 2u, t[2], (uint64_t)starts[i], (uint64_t)t[3]);
+    *ip = i + 1u;
+    *k = {p}ok(t[0]);
+    return true;
+}}
+"#
+    );
+}
+
 /// The phases' block operators the printer prints, in order (each after the ones it calls).
-const PHASE_FNS: &[&str] = &["bracket_code", "empty_close_at", "p1_unit", "p1_run", "p1_merge", "p1_write", "starts_level", "last_unit", "last_merge", "p3_run", "p3_write", "step_cont", "walk_depth_at", "known_rets", "places_unit_w", "places_merge_w", "shape_unit", "shape_merge", "p8a_write", "kids_unit", "kids_merge", "p8b_run", "p8b_write", "chunk_frames", "t2_layout", "b_unit", "b_merge", "b_kind", "b_meets", "b_run", "b_write", "tree_level", "b_find", "b_check"];
+const PHASE_FNS: &[&str] = &["bracket_code", "empty_close_at", "p1_unit", "p1_run", "p1_merge", "p1_write", "starts_level", "last_unit", "last_merge", "p3_run", "p3_write", "step_cont", "walk_depth_at", "known_rets", "shape_unit", "shape_merge", "p8a_write", "kids_unit", "kids_merge", "p8b_run", "p8b_write", "chunk_frames", "lay_count", "lay_leaves", "lay_width", "lay_array", "t2_layout", "b_unit", "b_merge", "b_kind", "b_meets", "b_run", "b_write", "tree_level", "b_find", "b_check", "b_depth", "b_rets", "lane_unit", "lane_cat", "lane_event", "frame_push", "part1_unit", "part1_merge", "part1_lane", "part1_sum", "f_find"];
 
 /// Tier 2 as phases as UKL kernels (decision 0726), launched a phase at a time in order: `{p}phases` the program's
 /// phases, each lane its item, and `{p}zphases` those of group items (16z's).

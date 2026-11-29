@@ -579,6 +579,40 @@ and random cuts, in order and at random: 54,764 chunks' 16.8 million levels the 
 serial one, the merge associative). `rerail-gpu`'s `json_tier2_phases_are_the_cpus` on the M1 Max: B's tree and pushes
 the CPU's word for word, and the printed walk on the device gives 119,711 levels the CPU's walk's.
 
+### 17. Version 4, step 2: Part 1's lanes and Part 2a's frames (2026-11-28)
+
+Two corrections to the four functions page, agreed with the user (page versions 4 and 5):
+
+- Part 1 cannot push the frames in its own launch: which frames a chunk leaves open, and their nodes, depend on its
+  start place, known only from Part 1's sum. So Part 2 is two launches, Part 2a pushing each chunk's frames from its
+  resolved place, Part 2b writing the rows.
+- Part 1 cannot count the side-list entries: whether a row escapes depends on its value, a distance to its parent or
+  last sibling by which side of `K` the parent's children are, from other chunks' frames. So Part 2b marks each
+  entry's row in its block's list's mask and keeps the entry, and Part 2c places each at its rank. About 14
+  launches.
+
+Step 2 is built, in `phases.in.rs` and printed into `tier2.uglykl`. Part 1 walks each chunk from every place, its
+levels from B (`b_depth`, `b_rets`, by `b_find`: no P1 or P3), each writer event folded into a lane (`lane_event`): its
+place past it, nodes, the frames' change and lowest, the children of the frame at that lowest and the last one's node,
+the frames it leaves open, its last start and last token's end. Lanes compose by `lane_cat`, the record of a lane a
+place by `part1_merge`. Part 2a takes each chunk's sum on the tree (`part1_sum`, one lane down the tree as the
+runner's sums walk), and from its place pushes the frames it leaves open (`frame_push`) at its sum's pushes plus the
+frame's height above its lowest. `f_find` reads a level's frame at a chunk's start by a walk on Part 1's tree: the
+latest chunk whose frames go below the level pushed it, and the spans between add their children at that level. Part
+1 and Part 2a replace P4 on both sides (its place maps are removed); P5 and P6 read each chunk's place from Part 2a's
+sums until step 3 removes them.
+
+`t2_layout` is table-driven now: each tree's leaves and width and each array's size by a function, the trees and
+arrays named (`T_*`, `O_*`) as the device program names them, held equal by
+`the_device_programs_numbers_are_the_layouts`.
+
+Tests: `part1_gives_each_chunk_its_state` (410 files at chunks of 1, 2, 3 and 16 records, in order and at random:
+31,180 chunks' first node, frame depth, last start and last token's end, and 45,240 frames, by Part 1 and Part 2a,
+those P5 and P8 give, which `tier2_by_phases_is_the_serial_tape` holds to the serial tape); the lanes' merges
+associative. On the M1 Max (`json_tier2_phases_are_the_cpus`), Part 1's tree, each chunk's sum and the frames pushed
+are the CPU's word for word, the frame walk on the device gives 96,827 frames the CPU walk's, and every tape is still
+the serial one.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

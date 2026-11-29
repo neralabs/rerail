@@ -3,6 +3,7 @@
 
 use crate::kernels::{alloc, launch, program, read};
 use crate::Pod;
+use rerail_json_aot::layout::{O_ANTI, O_AT, O_CONTAINER, O_DEPTH, O_EITEMS, O_EVENTS, O_FRAMES, O_FRAME_OF, O_HEAD_AT, O_ITEMS, O_KIDS, O_OPENS, O_SHAPE_AT};
 
 /// JSON files for tier 1: lists of objects (several chunks), strings with escapes and multibyte text, a byte-order
 /// mark, and the refusals (a control byte in a string, bad UTF-8, a string open at the end).
@@ -919,8 +920,8 @@ impl Ph {
         let most_blocks = most.div_ceil(1024).max(1);
         // The layout the phases compute (`t2_layout`), from the records' room and the blocks'.
         let lay = [size as u32, lex.records as u32, most_blocks as u32];
-        let at = |k: u32| rerail_json_aot::t2_layout(lay[0], lay[1], lay[2], k) as usize;
-        let (room, aroom, ms) = (at(rerail_json_aot::LAY_ROOM), at(rerail_json_aot::LAY_AROOM), at(rerail_json_aot::LAY_MS));
+        let at = |k: u32| rerail_json_aot::layout::t2_layout(lay[0], lay[1], lay[2], k) as usize;
+        let (room, aroom, ms) = (at(rerail_json_aot::layout::LAY_ROOM), at(rerail_json_aot::layout::LAY_AROOM), at(rerail_json_aot::layout::LAY_MS));
         // The writer's region, with room for the nodes the records and their tokens can make.
         mw.reserve_run(most, (1024 + 1) * 3 + 1);
         mw.final_as_written();
@@ -956,7 +957,7 @@ impl Ph {
 
     /// Array `x`'s offset in the arrays (`t2_layout`'s, `<ukl/t2_phases.h>`'s `ukl_t2_at`).
     fn at(&self, x: u32) -> usize {
-        rerail_json_aot::t2_layout(self.lay[0], self.lay[1], self.lay[2], rerail_json_aot::LAY_ARRAYS + x) as usize
+        rerail_json_aot::layout::t2_layout(self.lay[0], self.lay[1], self.lay[2], rerail_json_aot::layout::LAY_ARRAYS + x) as usize
     }
 
     /// Phase `phase`'s launch.
@@ -1058,48 +1059,86 @@ DEFINE_KERNEL2(tier2, json_t2_test_levels,
 }
 "#;
 
-/// B on the device for `lex`'s file in chunks of `size` (its pool `m`, its arrays `arr`): its tree's nodes and its
-/// pushed kinds are the CPU's B's, and the walk on the device gives every chunk's every level the CPU's walk does. The
-/// levels checked.
-fn b_on_the_device(q: &mut crate::device::ComputeQueue, kept: &mut Kept, buf: &[u8], lx: &rerail_json_aot::Lexed, size: usize, dev: &Ph, m: &[u32], arr: &[u32], at: &dyn Fn(&str) -> String) -> usize {
-    use rerail_json_aot::middle::phases::{B_W, b_find, b_merge, b_run, b_unit, b_write, tree_of};
-    type R = [u32; B_W];
-    let (n, st) = (lx.count, &lx.starts[..]);
-    let merge = |a: &R, b: &R| {
-        let mut o = [0u32; B_W];
-        unsafe { b_merge(a, b, o.as_mut_ptr()) };
-        o
-    };
-    let mut unit = [0u32; B_W];
-    unsafe { b_unit(unit.as_mut_ptr()) };
-    let cut: Vec<(usize, usize)> = (0..(n + 1).div_ceil(size)).map(|c| (c * size, ((c + 1) * size).min(n + 1))).collect();
-    let outs: Vec<R> = cut
-        .iter()
-        .map(|&(a, b)| {
-            let mut o = [0u32; B_W];
-            unsafe { b_run(buf, st, n, a, b, o.as_mut_ptr()) };
-            o
-        })
-        .collect();
-    let sums = rerail_json_aot::middle::prefix(&outs, unit, &rerail_json_aot::middle::in_order, merge);
-    let total = merge(sums.last().unwrap(), outs.last().unwrap());
-    let (mut anti, mut opens) = (vec![0u32; total[2] as usize], vec![0u32; total[3] as usize]);
-    for c in 0..cut.len() {
-        unsafe { b_write(buf, st, n, cut[c].0, cut[c].1, &sums[c], &outs[c], anti.as_mut_ptr(), opens.as_mut_ptr()) };
+/// The frame walk on Part 1's tree (`f_find`, printed), a thread a query: query `j`'s chunk, level, leaves, the
+/// tree's offset in the pool, the sums' and the frames' in the arrays in; the frame's words (`FRAME_W`) and the walk's
+/// answer (0: found) out.
+const F_LEVELS_UKL: &str = r#"
+DEFINE_KERNEL2(tier2, json_t2_test_frames,
+               ROBUFFER, uint32_t, pool,   "[pool]",
+               ROBUFFER, uint32_t, arrays, "[arrays]",
+               RWBUFFER, uint32_t, q,      "[8 * n + 1]",
+               GID0,     uint32_t, j,      )
+{
+    if (j >= q[0])
+        return;
+    UKL_GLOBAL uint32_t* x = q + 1u + 8u * j;
+    uint32_t c = x[0], l = x[1], leaves = x[2], to = x[3], oa = x[4], of = x[5];
+    x[5] = json_t2_f_find(pool + to, leaves, arrays + oa, arrays + of, c, l, x);
+}
+"#;
+
+/// The frame walk on the device for the CPU's phases `ph` (`rc` chunks) as the device ran them (`dev`): every live
+/// chunk's frames at its start, the CPU's walk's (`Phases::frames_at`). The frames checked.
+fn f_on_the_device(q: &mut crate::device::ComputeQueue, kept: &mut Kept, ph: &rerail_json_aot::middle::Phases, rc: usize, dev: &Ph, at: &dyn Fn(&str) -> String) -> usize {
+    use rerail_json_aot::layout::{LAY_TREES, T_PART1, t2_layout};
+    use rerail_json_aot::middle;
+    let to = t2_layout(dev.lay[0], dev.lay[1], dev.lay[2], LAY_TREES + 2 * T_PART1);
+    let (mut qs, mut want) = (vec![0u32], Vec::new());
+    for c in 0..rc {
+        if ph.place(c) >= middle::STEP_PLACES {
+            continue;
+        }
+        for (l, f) in ph.frame_levels(c).zip(ph.frames_at(c)) {
+            if want.len() >= 1 << 20 {
+                break;
+            }
+            qs.extend_from_slice(&[c as u32, l, rc as u32, to, dev.at(O_AT) as u32, dev.at(O_FRAMES) as u32, 0, 0]);
+            want.push((c, l, [f.node, f.kids, f.last, f.start as u32, (f.start >> 32) as u32, 0]));
+        }
     }
-    let words: Vec<u32> = outs.iter().flatten().copied().collect();
-    let nodes = tree_of(&words, B_W, |a, b, o| unsafe { b_merge(a, b, o.as_mut_ptr()) });
-    let lay = |k: u32| rerail_json_aot::t2_layout(dev.lay[0], dev.lay[1], dev.lay[2], k) as usize;
-    let to = lay(rerail_json_aot::LAY_TREES + 18);
+    if want.is_empty() {
+        return 0;
+    }
+    qs[0] = want.len() as u32;
+    let p = program("json_tier2_frames.uglykl", &format!("{}{}", rerail_json_aot::TIER2_UKL, F_LEVELS_UKL)).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+    let qb = kept.get("the frame walk's queries", 4 * qs.len());
+    words_of(&qb, qs.len()).copy_from_slice(&qs);
+    launch(q, p.function("json_t2_test_frames").unwrap())
+        .buffer("pool", &dev.pb)
+        .buffer("arrays", &dev.ab)
+        .buffer("q", &qb)
+        .run(&[want.len().div_ceil(64) as u64], &[64])
+        .unwrap();
+    q.flush().await_().unwrap();
+    let got: Vec<u32> = read::<u32>(&qb, qs.len());
+    for (j, (c, l, w)) in want.iter().enumerate() {
+        assert_eq!(&got[1 + 8 * j..7 + 8 * j], &w[..], "{}", at(&format!("chunk {c}'s frame {l} by the frame walk on the device")));
+    }
+    want.len()
+}
+
+/// B on the device for a file in chunks of `size` (its pool `m`, its arrays `arr`): its tree's nodes and its pushed
+/// kinds are the CPU's phases' (`ph`), and the walk on the device gives every chunk's every level the CPU's walk does.
+/// The levels checked.
+fn b_on_the_device(q: &mut crate::device::ComputeQueue, kept: &mut Kept, ph: &rerail_json_aot::middle::Phases, dev: &Ph, m: &[u32], arr: &[u32], at: &dyn Fn(&str) -> String) -> usize {
+    use rerail_json_aot::middle::phases::{B_W, b_find, b_merge};
+    let (sums, outs) = (&ph.b_sums, &ph.b_outs);
+    let mut total = [0u32; B_W];
+    // SAFETY: `B_W` words each.
+    unsafe { b_merge(sums.last().unwrap(), outs.last().unwrap(), total.as_mut_ptr()) };
+    let (nodes, anti, opens) = (&ph.b_nodes, &ph.anti, &ph.opens);
+    let lay = |k: u32| rerail_json_aot::layout::t2_layout(dev.lay[0], dev.lay[1], dev.lay[2], k) as usize;
+    let to = lay(rerail_json_aot::layout::LAY_TREES + 2 * rerail_json_aot::layout::T_BR);
     assert!(m[to..to + nodes.len()] == nodes[..], "{}", at("B's tree"));
-    let (oa, oo) = (dev.at(23), dev.at(24));
+    let (oa, oo) = (dev.at(O_ANTI), dev.at(O_OPENS));
     assert!(arr[oa..oa + anti.len()] == anti[..], "{}", at("B's anti-opens' kinds"));
     assert!(arr[oo..oo + opens.len()] == opens[..], "{}", at("B's opens' kinds"));
+    let size = dev.lay[0] as usize;
     // Every chunk's every level at its start, by the walk on the device, up to a refusal.
     let mut qs = vec![0u32];
     let mut want = Vec::new();
-    for c in 0..cut.len() {
-        if total[4] != u32::MAX && cut[c].0 as u32 >= total[4] || sums[c][0] != 0 {
+    for c in 0..outs.len() {
+        if total[4] != u32::MAX && (c * size) as u32 >= total[4] || sums[c][0] != 0 {
             break;
         }
         let (dc, noc) = (sums[c][1], sums[c][3]);
@@ -1107,8 +1146,8 @@ fn b_on_the_device(q: &mut crate::device::ComputeQueue, kept: &mut Kept, buf: &[
             if want.len() >= 1 << 20 {
                 break;
             }
-            qs.extend_from_slice(&[c as u32, dc, noc, l, cut.len() as u32, to as u32, oo as u32]);
-            let p = b_find(&nodes, cut.len(), c, dc, noc, l);
+            qs.extend_from_slice(&[c as u32, dc, noc, l, outs.len() as u32, to as u32, oo as u32]);
+            let p = b_find(nodes, outs.len(), c, dc, noc, l);
             want.push(if p == u32::MAX { p } else { opens[p as usize] });
         }
     }
@@ -1146,7 +1185,7 @@ fn json_tier2_phases_are_the_cpus() {
     let p1 = program("json_tier1.uglykl", rerail_json_aot::TIER1_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let p2 = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let (mut runs, mut records, mut refusals, mut events, mut tapes, mut bytes, mut zbytes, mut repeats) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
-    let mut brackets = 0usize;
+    let (mut brackets, mut frames) = (0usize, 0usize);
     let lang = json_lang();
     // And an array of one value 30,000 times: its blocks' pieces repeat (16z's repeats).
     let alike = {
@@ -1176,60 +1215,69 @@ fn json_tier2_phases_are_the_cpus() {
             let mut mw = json_writer(&lang, &file);
             let dev = Ph::go(&mut q, &mut kept, p2, &lex, size, &mut mw);
             let (room, aroom, region, zroom) = (dev.room, dev.aroom, dev.region, dev.zroom);
+            let lay = |k: u32| rerail_json_aot::layout::t2_layout(dev.lay[0], dev.lay[1], dev.lay[2], k) as usize;
             let m: Vec<u32> = read(&dev.pb, room);
             let arr: Vec<u32> = read(&dev.ab, aroom);
-            // B: its tree and its pushes the CPU's, word for word; the walk on the device the CPU's walk.
-            brackets += b_on_the_device(&mut q, &mut kept, &buf, &typed.lexed, size, &dev, &m, &arr, &at);
             let ph = middle::Phases::run(&buf, &typed.lexed, &toks, size, &middle::in_order);
-            let od = dev.at(0);
+            // B: its tree and its pushes the CPU's, word for word; the walk on the device the CPU's walk.
+            brackets += b_on_the_device(&mut q, &mut kept, &ph, &dev, &m, &arr, &at);
+            let od = dev.at(O_DEPTH);
             let depth: Vec<i64> = arr[od..od + count + 1].iter().map(|&d| i64::from(d) - (1i64 << 30)).collect();
             if let Some(r) = (0..depth.len().max(ph.depth.len())).find(|&r| depth.get(r) != ph.depth.get(r)) {
                 let lo = r.saturating_sub(3);
                 panic!("{}", at(&format!("record {r}'s depth of {}: {:?}, the CPU's {:?}", count + 1, &depth[lo..(r + 3).min(depth.len())], &ph.depth[lo..(r + 3).min(ph.depth.len())])));
             }
-            let (oi, ni) = (dev.at(1), m[PH_H + 7] as usize);
+            let (oi, ni) = (dev.at(O_ITEMS), m[PH_H + 7] as usize);
             let items: Vec<middle::phases::Item> = arr[oi..oi + 3 * ni].chunks_exact(3).map(|w| middle::phases::Item { level: w[0], record: w[1], head: w[2] != 0 }).collect();
             assert_eq!(items.len(), ph.items.len(), "{}", at("the items"));
             if let Some(x) = (0..ni).find(|&x| items[x] != ph.items[x]) {
                 panic!("{}", at(&format!("item {x} of {ni} by level: {:?}, the CPU's {:?}", items[x], ph.items[x])));
             }
-            for (what, o, want) in [("container", dev.at(2), &ph.container), ("head item", dev.at(3), &ph.head_at)] {
+            for (what, o, want) in [("container", dev.at(O_CONTAINER), &ph.container), ("head item", dev.at(O_HEAD_AT), &ph.head_at)] {
                 if let Some(r) = (0..count + 1).find(|&r| arr[o + r] != want[r]) {
                     panic!("{}", at(&format!("record {r}'s {what}: {}, the CPU's {}", arr[o + r], want[r])));
                 }
             }
-            // P4: each chunk's place, and the first refused.
+            // Part 1 and Part 2a: Part 1's tree, each chunk's sum and the frames pushed the CPU's, word for word, and the
+            // first chunk refused; the frame walk on the device the CPU's.
             let rc = (count + 1).div_ceil(size);
-            let op = dev.at(4);
-            for c in 0..rc {
-                assert_eq!(arr[op + c], u32::from(ph.place[c]), "{}", at(&format!("chunk {c}'s place")));
+            let tp = lay(rerail_json_aot::layout::LAY_TREES + 2 * rerail_json_aot::layout::T_PART1);
+            if let Some(x) = (0..ph.part1.len()).find(|&x| m[tp + x] != ph.part1[x]) {
+                panic!("{}", at(&format!("Part 1's tree's word {x} of {}: {}, the CPU's {}", ph.part1.len(), m[tp + x], ph.part1[x])));
             }
+            let oat = dev.at(O_AT);
+            assert!(arr[oat..oat + ph.at.len()] == ph.at[..], "{}", at("each chunk's sum (Part 2a's)"));
             let refused_at = m[PH_H + 18];
             assert_eq!(refused_at, ph.refused.map_or(u32::MAX, |c| c as u32), "{}", at("the chunk refused"));
+            if ph.refused.is_none() {
+                let of = dev.at(O_FRAMES);
+                assert!(arr[of..of + ph.frames.len()] == ph.frames[..], "{}", at("the frames pushed (Part 2a's)"));
+                frames += f_on_the_device(&mut q, &mut kept, &ph, rc, &dev, &at);
+            }
             if ph.refused.is_some() {
                 refusals += 1;
                 runs += 1;
                 continue;
             }
             // P5: each chunk's sum, the events and their items (in frame order as P7 orders them).
-            let os = dev.at(5);
+            let os = dev.at(O_SHAPE_AT);
             for c in 0..rc {
                 let want = middle::phases::shape_words(&ph.shape_at[c]);
                 assert_eq!(&arr[os + 10 * c..os + 10 * c + 10], &want[..], "{}", at(&format!("chunk {c}'s shape before it")));
             }
             let (ne, nei) = (m[PH_H + 19] as usize, m[PH_H + 20] as usize);
             assert_eq!(ne, ph.events.len(), "{}", at("the events"));
-            let oe = dev.at(6);
+            let oe = dev.at(O_EVENTS);
             for (g, w) in ph.events.iter().enumerate() {
                 let e = &arr[oe + 8 * g..oe + 8 * g + 8];
                 let have = (e[0] as u8, e[1], e[2], e[3], u64::from(e[4]) | (u64::from(e[5]) << 32), u64::from(e[6]) | (u64::from(e[7]) << 32));
                 assert_eq!(have, (w.what, w.f, w.node, w.nodes, w.start, w.last), "{}", at(&format!("event {g}")));
             }
             // P7, P8: the events' items in frame order, each one's frame and its frame's children so far.
-            let oei = dev.at(7);
+            let oei = dev.at(O_EITEMS);
             let eitems: Vec<middle::phases::Item> = arr[oei..oei + 3 * nei].chunks_exact(3).map(|w| middle::phases::Item { level: w[0], record: w[1], head: w[2] != 0 }).collect();
             assert!(eitems == ph.eitems, "{}", at("the events' items in frame order"));
-            let (of, ok) = (dev.at(8), dev.at(9));
+            let (of, ok) = (dev.at(O_FRAME_OF), dev.at(O_KIDS));
             assert!(arr[of..of + nei] == ph.frame_of[..], "{}", at("each event item's frame"));
             for (x, kd) in ph.kids.iter().enumerate() {
                 assert_eq!(&arr[ok + 3 * x..ok + 3 * x + 3], &[u32::from(kd.reset), kd.count, kd.last], "{}", at(&format!("event item {x}'s frame's children")));
@@ -1264,5 +1312,6 @@ fn json_tier2_phases_are_the_cpus() {
     assert!(repeats > 0, "{}: no piece repeated", crate::device::backend());
     assert!(kept.bails.iter().any(|b| b.0 == "tier 1's records"), "{}: tier 1 never ran past its room: {:?}", crate::device::backend(), kept.bails);
     eprintln!("{}: B's tree and pushes the CPU's, {brackets} chunks' levels by the walk on the device the CPU's walk's", crate::device::backend());
+    eprintln!("{}: Part 1's tree, each chunk's sum and the frames pushed the CPU's, {frames} chunks' frames by the frame walk on the device the CPU's", crate::device::backend());
     eprintln!("{}: tier 2 as phases, P1-P8, P6 and the finish on the device: {runs} runs ({refusals} refused at a chunk's place), {records} records' depths, items in level order, containers, heads and places, {events} events, their items in frame order, frames and children the CPU phases'; {tapes} tapes finished on the device, the serial walk's, {bytes} bytes; stored as 16z by phases, the CPU phases' with the device's encoder, {zbytes} bytes, {repeats} pieces repeats", crate::device::backend());
 }

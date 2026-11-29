@@ -10,8 +10,12 @@
 // - P2 the level sort: two phases of keyed counts (an 8-bit digit of the level a phase, 256 counts a chunk, merged
 //   elementwise), each item scattered at its digit's offset.
 // - P3a containers: over the items in level order, a segmented last-value of the heads: each record's container.
-// - P4 places: each chunk's map over the split loop's places; a pop below its start reads the return place of its
-//   containers' kinds (P3a): known, so nothing forks.
+// - B brackets: each chunk's bracket word (its anti-opens and opens left, merged by cancelling); each chunk's
+//   anti-opens' and opens' kinds pushed at its sum's places, a level's kind read by a walk on B's tree.
+// - Part 1 lanes: each chunk walked from every split loop's place, its levels B's: a lane a place (its place past
+//   it, nodes, frame summary, pushes, last start and token end), merged lane by lane.
+// - Part 2a frames: each chunk's sum on Part 1's tree, and from its place the frames it leaves open pushed at the
+//   sum's places, a frame read later by a walk on Part 1's tree.
 // - P5a shape: each chunk from its place: its writer events, nodes, and its change of frame depth and lowest frame
 //   depth below its start (the writer's frames are a stack of their own: a JSON object opens its node and a pair).
 // - P5b events: each chunk again, each event written at its number (P5a's sum), with its frame depth and its items (an
@@ -21,9 +25,9 @@
 //   item's frame) and the segmented count and last-value of the children's nodes.
 // - P6 rows: each chunk from its state (P1-P8), by `write_step`.
 
-/// A place map's refusal.
+/// A lane's refusal (its walk refused).
 pub const STEP_REFUSED: u8 = 255;
-/// A place map's end of the file.
+/// A lane's end of the file (the root ended before it).
 pub const STEP_ENDS: u8 = 254;
 /// No record.
 const NO: u32 = u32::MAX;
@@ -145,27 +149,6 @@ impl Shape {
     }
 }
 
-/// A place map: each of the split loop's places at a chunk's start to its place past it, or `STEP_REFUSED` or
-/// `STEP_ENDS`. `a · b` maps through `a`, then `b`.
-pub type Places = [u8; 32];
-
-pub fn places_merge(a: &Places, b: &Places) -> Places {
-    let mut out = [STEP_REFUSED; 32];
-    for p in 0..STEP_PLACES {
-        out[p] = if (a[p] as usize) < STEP_PLACES { b[a[p] as usize] } else { a[p] };
-    }
-    out
-}
-
-/// The identity place map.
-pub fn places_unit() -> Places {
-    let mut out = [STEP_REFUSED; 32];
-    for (p, o) in out.iter_mut().enumerate().take(STEP_PLACES) {
-        *o = p as u8;
-    }
-    out
-}
-
 /// What a walk writes, through the token pass's answers: nothing (`events: None`), or each event.
 struct Walk<'a> {
     toks: &'a [Token],
@@ -206,6 +189,53 @@ impl Out for Walk<'_> {
     }
 }
 
+/// Part 1's and Part 2a's walk (`Out`): each writer event folded into the lane `s` (`lane_event`), through the token
+/// pass's answers; with `push` (Part 2a: `frame_push`'s words, the pushes' room) each one's frames pushed first.
+struct Lanes<'a> {
+    toks: &'a [Token],
+    s: [u32; LANE_W],
+    push: Option<([u32; 4], *mut u32)>,
+}
+
+impl Lanes<'_> {
+    fn event(&mut self, what: u32, nodes: u32, start: u64, last: u64) {
+        if let Some((w, frames)) = self.push {
+            // SAFETY: the pushes' room is the walk's caller's.
+            unsafe { frame_push(self.s, what, start as u32, w[0], w[1], w[2], w[3], frames) };
+        }
+        lane_event(&mut self.s, what, nodes, last as u32);
+    }
+}
+
+impl Out for Lanes<'_> {
+    fn known(&self, i: usize) -> Option<Result<Token, u32>> {
+        let t = *self.toks.get(i)?;
+        if t.err != NONE {
+            Some(Err(t.err))
+        } else if t.kind == NONE {
+            None
+        } else {
+            Some(Ok(t))
+        }
+    }
+    unsafe fn skip(&mut self, start: u64, t: Token) -> usize {
+        self.event(2, t.nodes, start, u64::from(t.last));
+        t.end as usize
+    }
+    unsafe fn open(&mut self, _: u32, start: u64) {
+        self.event(1, 1, start, start);
+    }
+    unsafe fn leaf(&mut self, _: u32, start: u64, _: u64) {
+        self.event(2, 1, start, start);
+    }
+    unsafe fn leaf_in(&mut self, _: u32, _: u32, start: u64, cs: u64, _: u64, _: u64) {
+        self.event(2, 2, start, cs);
+    }
+    unsafe fn close(&mut self, _: u64) {
+        self.event(3, 0, 0, 0);
+    }
+}
+
 /// The phases' arrays and sums for one file: what P1-P5 give, from which each chunk's state is read.
 pub struct Phases {
     /// Records `0..=n`, the last the file's end.
@@ -222,8 +252,19 @@ pub struct Phases {
     pub head_at: Vec<u32>,
     /// Each record's container: the opener of the level its item is in (P3a; `NO`: the root's level).
     pub container: Vec<u32>,
-    /// Each chunk's place at its start (P4's sum at place 0), and the chunk it is refused in.
-    pub place: Vec<u8>,
+    /// B's: each chunk's bracket word and its sum, B's tree (its leaves first), its anti-opens' and opens' kinds
+    /// pushed.
+    pub b_outs: Vec<[u32; B_W]>,
+    pub b_sums: Vec<[u32; B_W]>,
+    pub b_nodes: Vec<u32>,
+    pub anti: Vec<u32>,
+    pub opens: Vec<u32>,
+    /// Part 1's tree (its leaves first: each chunk's lanes, `LANE_W * STEP_PLACES` words), each chunk's sum (Part
+    /// 2a's: the file's first place's lane through the chunks before it, `LANE_W` words), the frames pushed (Part 2a's,
+    /// `FRAME_W` words each), and the chunk refused at its place.
+    pub part1: Vec<u32>,
+    pub at: Vec<u32>,
+    pub frames: Vec<u32>,
     pub refused: Option<usize>,
     /// Each chunk's shape and its sum (P5a); the events in file order (P5b).
     pub shapes: Vec<Shape>,
@@ -252,270 +293,235 @@ pub const MOST_RECORDS: usize = 1 << 29;
 /// A word of a phase's record: a chunk's output, a sum (a tree's node on the device, `<ukl/phases_run.h>`).
 pub type Rec = u32;
 
-/// The device program's layout (`<ukl/t2_phases.h>`), word `k` of it: a pure function of what the run is given
-/// (`size` records a chunk, `recs` the records' room, `most` the tape's blocks at most), which every phase computes
-/// where it reads it and the host sizes its buffers by. Nothing lays it out before the phases. Words `LAY_TREES..`: each tree's values and its sums in the
-/// pool, two words a tree (P1, P3, P4, P5, P8a, P8b, B, ZH, Z3), at its leaves' bound; `LAY_ROOM` the pool's words;
-/// `LAY_ARRAYS..` each array's offset in `arrays`, in the order the phases name them; `LAY_AROOM` the arrays' words;
-/// `LAY_MS` the most nodes of any tree (the arrivals' stride).
-pub fn t2_layout(size: u32, recs: u32, most: u32, k: u32) -> u32 {
-    let chunks = (recs + 1 + size - 1) / size;
-    let items = 2 * (recs + 1);
-    let ichunks = (items + size - 1) / size;
-    let most_ev = 2 * (recs + 1) + 2;
-    let echunks = (2 * most_ev + size - 1) / size;
-    let zp = 4 * most;
-    let zchunks = (zp + size - 1) / size;
-    // The trees (P1, P3, P4, P5, P8a, P8b, B the blocks', ZH, Z3, B the brackets'), each at its leaves' bound, `w` words a
-    // node: its nodes (each level half the one below, rounded up), then two sum records a leaf.
-    let mut at = 280;
-    let mut ms = 0;
-    if k == 0 {
-        return at;
-    }
-    at += (2 * chunks + 40) * 3;
-    if k == 1 {
-        return at;
-    }
-    at += 2 * chunks * 3;
-    ms = if 2 * chunks + 40 > ms { 2 * chunks + 40 } else { ms };
-    if k == 2 {
-        return at;
-    }
-    at += (2 * ichunks + 40) * 2;
-    if k == 3 {
-        return at;
-    }
-    at += 2 * ichunks * 2;
-    ms = if 2 * ichunks + 40 > ms { 2 * ichunks + 40 } else { ms };
-    if k == 4 {
-        return at;
-    }
-    at += (2 * chunks + 40) * 32;
-    if k == 5 {
-        return at;
-    }
-    at += 2 * chunks * 32;
-    ms = if 2 * chunks + 40 > ms { 2 * chunks + 40 } else { ms };
-    if k == 6 {
-        return at;
-    }
-    at += (2 * chunks + 40) * 10;
-    if k == 7 {
-        return at;
-    }
-    at += 2 * chunks * 10;
-    ms = if 2 * chunks + 40 > ms { 2 * chunks + 40 } else { ms };
-    if k == 8 {
-        return at;
-    }
-    at += (2 * echunks + 40) * 2;
-    if k == 9 {
-        return at;
-    }
-    at += 2 * echunks * 2;
-    ms = if 2 * echunks + 40 > ms { 2 * echunks + 40 } else { ms };
-    if k == 10 {
-        return at;
-    }
-    at += (2 * echunks + 40) * 3;
-    if k == 11 {
-        return at;
-    }
-    at += 2 * echunks * 3;
-    ms = if 2 * echunks + 40 > ms { 2 * echunks + 40 } else { ms };
-    if k == 12 {
-        return at;
-    }
-    at += (2 * most + 40) * 5;
-    if k == 13 {
-        return at;
-    }
-    at += 2 * most * 5;
-    ms = if 2 * most + 40 > ms { 2 * most + 40 } else { ms };
-    if k == 14 {
-        return at;
-    }
-    at += (2 * zchunks + 40) * 2;
-    if k == 15 {
-        return at;
-    }
-    at += 2 * zchunks * 2;
-    ms = if 2 * zchunks + 40 > ms { 2 * zchunks + 40 } else { ms };
-    if k == 16 {
-        return at;
-    }
-    at += (2 * zchunks + 40) * 1;
-    if k == 17 {
-        return at;
-    }
-    at += 2 * zchunks * 1;
-    ms = if 2 * zchunks + 40 > ms { 2 * zchunks + 40 } else { ms };
-    if k == 18 {
-        return at;
-    }
-    at += (2 * chunks + 40) * 5;
-    if k == 19 {
-        return at;
-    }
-    at += 2 * chunks * 5;
-    ms = if 2 * chunks + 40 > ms { 2 * chunks + 40 } else { ms };
-    if k == 20 {
-        return at;
-    }
-    if k == 47 {
-        return ms;
-    }
-    // Each tree's width (`LAY_WIDTHS + t`).
-    if k == 48 {
-        return 3;
-    }
-    if k == 49 {
-        return 2;
-    }
-    if k == 50 {
-        return 32;
-    }
-    if k == 51 {
-        return 10;
-    }
-    if k == 52 {
-        return 2;
-    }
-    if k == 53 {
-        return 3;
-    }
-    if k == 54 {
-        return 5;
-    }
-    if k == 55 {
-        return 2;
-    }
-    if k == 56 {
-        return 1;
-    }
-    if k == 57 {
-        return 5;
-    }
-    // The arrays, each at its bound.
-    let mut aw = 0;
-    if k == 21 {
-        return aw;
-    }
-    aw += recs + 1;
-    if k == 22 {
-        return aw;
-    }
-    aw += 3 * items;
-    if k == 23 {
-        return aw;
-    }
-    aw += recs + 1;
-    if k == 24 {
-        return aw;
-    }
-    aw += recs + 1;
-    if k == 25 {
-        return aw;
-    }
-    aw += chunks;
-    if k == 26 {
-        return aw;
-    }
-    aw += 10 * chunks;
-    if k == 27 {
-        return aw;
-    }
-    aw += 8 * most_ev;
-    if k == 28 {
-        return aw;
-    }
-    aw += 6 * most_ev;
-    if k == 29 {
-        return aw;
-    }
-    aw += 2 * most_ev;
-    if k == 30 {
-        return aw;
-    }
-    aw += 6 * most_ev;
-    if k == 31 {
-        return aw;
-    }
-    aw += zp;
-    if k == 32 {
-        return aw;
-    }
-    aw += zp;
-    if k == 33 {
-        return aw;
-    }
-    aw += 3 * zp;
-    // The sorts' buffers (the library's sort of rows, `<ukl/stages.h>`), for the most rows of the three: its keys at
-    // even words; its histograms (`UKL_SORT_ROWS_HIST`) and its tiles' sums. Then 16z's pieces' repeats, stored
-    // bytes, starts and kinds. Then B's pushes: the anti-opens' kinds and the opens'.
-    let ns0 = if items > 2 * most_ev { items } else { 2 * most_ev };
-    let ns = if ns0 > zp { ns0 } else { zp };
-    aw += aw & 1;
-    if k == 34 {
-        return aw;
-    }
-    aw += 2 * ns;
-    if k == 35 {
-        return aw;
-    }
-    aw += 2 * ns;
-    if k == 36 {
-        return aw;
-    }
-    aw += ns;
-    if k == 37 {
-        return aw;
-    }
-    aw += ns;
-    if k == 38 {
-        return aw;
-    }
-    aw += 256 * ((ns + 1023) / 1024) + 1;
-    if k == 39 {
-        return aw;
-    }
-    aw += 1024 + 1;
-    if k == 40 {
-        return aw;
-    }
-    aw += zp;
-    if k == 41 {
-        return aw;
-    }
-    aw += zp;
-    if k == 42 {
-        return aw;
-    }
-    aw += zp;
-    if k == 43 {
-        return aw;
-    }
-    aw += zp;
-    if k == 44 {
-        return aw;
-    }
-    aw += recs + 1;
-    if k == 45 {
-        return aw;
-    }
-    aw += recs + 1;
-    aw
-}
+/// The device program's trees (`<ukl/t2_phases.h>`'s `UKL_T2_T*`, the same names and numbers, held by
+/// `the_device_programs_numbers_are_the_layouts`), in the layout's order: P1's depths, P3's last heads, Part 1's
+/// lanes, P5's shapes, P8's frames and children, the blocks' laid bytes (F), 16z's heads and stored bytes, and B's
+/// brackets.
+pub const T_P1: u32 = 0;
+pub const T_P3: u32 = 1;
+pub const T_PART1: u32 = 2;
+pub const T_P5: u32 = 3;
+pub const T_P8A: u32 = 4;
+pub const T_P8B: u32 = 5;
+pub const T_B: u32 = 6;
+pub const T_ZH: u32 = 7;
+pub const T_Z3: u32 = 8;
+pub const T_BR: u32 = 9;
+pub const LAY_NT: u32 = 10;
 
-/// `t2_layout`'s words: the trees' (two a tree), the pool's room, the arrays' (`LAY_ARRAYS + x`), their room, the
-/// arrivals' stride, the trees' widths (`LAY_WIDTHS + t`).
+/// The device program's arrays (`UKL_T2_O_*`, the same names and numbers), in the layout's order: what later phases
+/// read.
+pub const O_DEPTH: u32 = 0;
+pub const O_ITEMS: u32 = 1;
+pub const O_CONTAINER: u32 = 2;
+pub const O_HEAD_AT: u32 = 3;
+pub const O_AT: u32 = 4;
+pub const O_SHAPE_AT: u32 = 5;
+pub const O_EVENTS: u32 = 6;
+pub const O_EITEMS: u32 = 7;
+pub const O_FRAME_OF: u32 = 8;
+pub const O_KIDS: u32 = 9;
+pub const O_ZR: u32 = 10;
+pub const O_ZL: u32 = 11;
+pub const O_ZITEMS: u32 = 12;
+pub const O_SK1: u32 = 13;
+pub const O_SK2: u32 = 14;
+pub const O_SV1: u32 = 15;
+pub const O_SV2: u32 = 16;
+pub const O_SHIST: u32 = 17;
+pub const O_SSUMS: u32 = 18;
+pub const O_ZREP: u32 = 19;
+pub const O_ZSTORED: u32 = 20;
+pub const O_ZSTART: u32 = 21;
+pub const O_ZKIND: u32 = 22;
+pub const O_ANTI: u32 = 23;
+pub const O_OPENS: u32 = 24;
+pub const O_FRAMES: u32 = 25;
+pub const LAY_NA: u32 = 26;
+
+/// `t2_layout`'s words: each tree's values and sums (`LAY_TREES + 2t`, `+ 2t + 1`), the pool's room (`2 LAY_NT`),
+/// each array's offset (`LAY_ARRAYS + x`), the arrays' room (`LAY_ARRAYS + LAY_NA`), the arrivals' stride, each tree's
+/// width (`LAY_WIDTHS + t`).
 pub const LAY_TREES: u32 = 0;
 pub const LAY_ROOM: u32 = 20;
 pub const LAY_ARRAYS: u32 = 21;
-pub const LAY_AROOM: u32 = 46;
-pub const LAY_MS: u32 = 47;
-pub const LAY_WIDTHS: u32 = 48;
+pub const LAY_AROOM: u32 = 47;
+pub const LAY_MS: u32 = 48;
+pub const LAY_WIDTHS: u32 = 49;
+/// The pool's words before the trees: the runner's header and the program's.
+pub const LAY_HEAD: u32 = 280;
+
+/// A count the layout sizes by, from what the host gives (`size` records a chunk, `recs` the records' room, `most` the
+/// tape's blocks at most): 0 the chunks of records (and the end), 1 of the records' items, 2 of the events' items, 3
+/// the blocks, 4 16z's chunks of pieces, 5 the records and the end, 6 the records' items, 7 the events, 8 16z's
+/// pieces, 9 the sorts' rows (the most of the three sorts'), 10 their histograms' words, 11 their tiles' sums'.
+pub fn lay_count(kind: u32, size: u32, recs: u32, most: u32) -> u32 {
+    let items = 2 * (recs + 1);
+    let events = 2 * (recs + 1) + 2;
+    let zp = 4 * most;
+    let rows0 = if items > 2 * events { items } else { 2 * events };
+    let rows = if rows0 > zp { rows0 } else { zp };
+    if kind == 0 {
+        return (recs + 1 + size - 1) / size;
+    }
+    if kind == 1 {
+        return (items + size - 1) / size;
+    }
+    if kind == 2 {
+        return (2 * events + size - 1) / size;
+    }
+    if kind == 3 {
+        return most;
+    }
+    if kind == 4 {
+        return (zp + size - 1) / size;
+    }
+    if kind == 5 {
+        return recs + 1;
+    }
+    if kind == 6 {
+        return items;
+    }
+    if kind == 7 {
+        return events;
+    }
+    if kind == 8 {
+        return zp;
+    }
+    if kind == 9 {
+        return rows;
+    }
+    if kind == 10 {
+        return 256 * ((rows + 1023) / 1024) + 1;
+    }
+    1024 + 1
+}
+
+/// Tree `t`'s leaves (`lay_count`'s kind): the chunks of records, of the items, of the events' items, the blocks or
+/// 16z's chunks.
+pub fn lay_leaves(t: u32) -> u32 {
+    if t == T_P3 {
+        return 1;
+    }
+    if t == T_P8A || t == T_P8B {
+        return 2;
+    }
+    if t == T_B {
+        return 3;
+    }
+    if t == T_ZH || t == T_Z3 {
+        return 4;
+    }
+    0
+}
+
+/// Tree `t`'s width: its record's words.
+pub fn lay_width(t: u32) -> u32 {
+    if t == T_P1 || t == T_P8B {
+        return 3;
+    }
+    if t == T_PART1 {
+        return (LANE_W * STEP_PLACES) as u32;
+    }
+    if t == T_P5 {
+        return SHAPE_W as u32;
+    }
+    if t == T_B {
+        return 5;
+    }
+    if t == T_BR {
+        return B_W as u32;
+    }
+    if t == T_Z3 {
+        return 1;
+    }
+    2
+}
+
+/// Array `x`'s words at its bound: its count (`lay_count`'s) times its words an entry.
+pub fn lay_array(x: u32, size: u32, recs: u32, most: u32) -> u32 {
+    let mut kind = 8;
+    let mut w = 1;
+    if x == O_DEPTH || x == O_CONTAINER || x == O_HEAD_AT || x == O_ANTI || x == O_OPENS {
+        kind = 5;
+    } else if x == O_ITEMS {
+        kind = 6;
+        w = 3;
+    } else if x == O_AT {
+        kind = 0;
+        w = LANE_W as u32;
+    } else if x == O_SHAPE_AT {
+        kind = 0;
+        w = SHAPE_W as u32;
+    } else if x == O_EVENTS {
+        kind = 7;
+        w = 8;
+    } else if x == O_EITEMS || x == O_KIDS {
+        kind = 7;
+        w = 6;
+    } else if x == O_FRAME_OF {
+        kind = 7;
+        w = 2;
+    } else if x == O_FRAMES {
+        kind = 7;
+        w = FRAME_W as u32;
+    } else if x == O_ZITEMS {
+        w = 3;
+    } else if x == O_SK1 || x == O_SK2 {
+        kind = 9;
+        w = 2;
+    } else if x == O_SV1 || x == O_SV2 {
+        kind = 9;
+    } else if x == O_SHIST {
+        kind = 10;
+    } else if x == O_SSUMS {
+        kind = 11;
+    }
+    w * lay_count(kind, size, recs, most)
+}
+
+/// The device program's layout (`<ukl/t2_phases.h>`), word `k` of it (`LAY_*`): a pure function of what the run is
+/// given (`size` records a chunk, `recs` the records' room, `most` the tape's blocks at most), which every phase
+/// computes where it reads it and the host sizes its buffers by. Nothing lays it out before the phases. Each tree at
+/// its leaves' bound, `w` words a node: its nodes (each level half the one below, rounded up), then two sum records a
+/// leaf; each array at its bound, the sorts' 64-bit keys at even words.
+pub fn t2_layout(size: u32, recs: u32, most: u32, k: u32) -> u32 {
+    if k >= LAY_WIDTHS {
+        return lay_width(k - LAY_WIDTHS);
+    }
+    if k <= LAY_ROOM || k == LAY_MS {
+        let mut at = LAY_HEAD;
+        let mut ms = 0;
+        for q in 0..2 * LAY_NT {
+            if q == k {
+                return at;
+            }
+            let t = q / 2;
+            let n = lay_count(lay_leaves(t), size, recs, most);
+            if q % 2 == 0 {
+                at += (2 * n + 40) * lay_width(t);
+                ms = if 2 * n + 40 > ms { 2 * n + 40 } else { ms };
+            } else {
+                at += 2 * n * lay_width(t);
+            }
+        }
+        if k == LAY_MS {
+            return ms;
+        }
+        return at;
+    }
+    let mut aw = 0;
+    for x in 0..LAY_NA {
+        if x == O_SK1 {
+            aw += aw & 1;
+        }
+        if LAY_ARRAYS + x == k {
+            return aw;
+        }
+        aw += lay_array(x, size, recs, most);
+    }
+    aw
+}
 
 /// Record `r`'s bracket code (`n` the file's records; `n` its end, none): twice its kind, plus one where it opens;
 /// `NONE` for none.
@@ -839,6 +845,312 @@ pub fn b_check(src: &[u8], starts: &[u32], n: usize, a: usize, b: usize, sum: &[
         }
     }
     NONE
+}
+
+/// Chunk `c`'s walk depth at its start (its first record `a`): B's start depth (its sum `sum`'s opens) less an empty
+/// container's closer at `a` (a level the walk never opens); `STEP_DEPTH + 1` where a closer before it met no open
+/// (the file is refused before it).
+pub fn b_depth(src: &[u8], starts: &[u32], n: usize, a: usize, sum: &[Rec]) -> usize {
+    let e = if empty_close_at(src, starts, n, a) { 1 } else { 0 };
+    if sum[0] != 0 || sum[1] < e {
+        return STEP_DEPTH + 1;
+    }
+    (sum[1] - e) as usize
+}
+
+/// Chunk `c`'s known levels at walk depth `wd` (`b_depth`'s): the return places of the levels it closes below its
+/// start (its own anti-opens `own`, less an empty container's closer at `a`), at `ret[low..wd]`, each by the kind of
+/// the level that holds it (`b_find` on B's tree `nodes` of `leaves` leaves, its opens `opens`; the root's under the
+/// first). `low`.
+pub fn b_rets(src: &[u8], starts: &[u32], n: usize, a: usize, sum: &[Rec], own: &[Rec], nodes: &[u32], leaves: usize, c: usize, opens: &[u32], wd: usize, ret: &mut [u8; DEPTH]) -> usize {
+    let e = if empty_close_at(src, starts, n, a) { 1 } else { 0 };
+    let closes = if own[0] >= e { (own[0] - e) as usize } else { 0 };
+    let len = if closes < wd { closes } else { wd };
+    for i in 1..len + 1 {
+        let lv = wd - i;
+        let mut k = ROOT as u32;
+        if lv > 0 {
+            let at = b_find(nodes, leaves, c, sum[1], sum[3], lv as u32);
+            if at != NONE {
+                k = opens[at as usize];
+            }
+        }
+        ret[lv] = step_cont(k as usize) as u8;
+    }
+    wd - len
+}
+
+// ---- Part 1 and Part 2a (decision 0726's four functions, version 4) ----
+
+/// Part 1's lane (`LANE_W` words): a chunk walked from one place. Its place past it (`STEP_REFUSED`, `STEP_ENDS`),
+/// its nodes; the writer's frames' change and their lowest below its start (biased by `D0`); the children of the
+/// frame open at that lowest and the last one's node (from the chunk's first node; `NONE`); the frames it leaves open
+/// (its pushes, added); its last node's start and its last token's end (`NONE` for none; last-values). Its record is
+/// a lane a place (`STEP_PLACES` of them), each lane `b`'s at the place `a`'s ends at.
+pub const L_END: usize = 0;
+pub const L_NODES: usize = 1;
+pub const L_NET: usize = 2;
+pub const L_LOW: usize = 3;
+pub const L_N: usize = 4;
+pub const L_LAST: usize = 5;
+pub const L_FO: usize = 6;
+pub const L_START: usize = 7;
+pub const L_E: usize = 8;
+pub const LANE_W: usize = 9;
+
+/// Place `p`'s lane over no records.
+pub fn lane_unit(out: &mut [u32; LANE_W], p: u32) {
+    out[L_END] = p;
+    out[L_NODES] = 0;
+    out[L_NET] = D0;
+    out[L_LOW] = D0;
+    out[L_N] = 0;
+    out[L_LAST] = NONE;
+    out[L_FO] = 0;
+    out[L_START] = NONE;
+    out[L_E] = NONE;
+}
+
+/// Lane `a`, then lane `b` from the place `a` ends at, into `out`; `a` where it ends at no place (refused, or past the
+/// file's end: nothing after it is walked).
+pub fn lane_cat(a: [u32; LANE_W], b: [u32; LANE_W], out: &mut [u32; LANE_W]) {
+    if a[L_END] as usize >= STEP_PLACES {
+        for k in 0..LANE_W {
+            out[k] = a[k];
+        }
+        return;
+    }
+    let lb = a[L_NET] + b[L_LOW] - D0;
+    out[L_END] = b[L_END];
+    out[L_NODES] = a[L_NODES] + b[L_NODES];
+    out[L_NET] = a[L_NET] + b[L_NET] - D0;
+    out[L_LOW] = if lb < a[L_LOW] { lb } else { a[L_LOW] };
+    let mut kids = a[L_N];
+    let mut last = a[L_LAST];
+    if lb < a[L_LOW] {
+        kids = 0;
+        last = NONE;
+    }
+    if lb <= a[L_LOW] {
+        kids += b[L_N];
+        if b[L_LAST] != NONE {
+            last = a[L_NODES] + b[L_LAST];
+        }
+    }
+    out[L_N] = kids;
+    out[L_LAST] = last;
+    out[L_FO] = a[L_FO] + b[L_FO];
+    out[L_START] = if b[L_START] != NONE { b[L_START] } else { a[L_START] };
+    out[L_E] = if b[L_E] != NONE { b[L_E] } else { a[L_E] };
+}
+
+/// One writer event folded into lane `s`: `what` 1 a node opened (a child of the frame open, and a frame), 2 a child
+/// of `nodes` nodes, the last starting at `last`, 3 a frame closed.
+pub fn lane_event(s: &mut [u32; LANE_W], what: u32, nodes: u32, last: u32) {
+    if what == 3 {
+        s[L_NET] -= 1;
+        if s[L_NET] < s[L_LOW] {
+            s[L_LOW] = s[L_NET];
+            s[L_N] = 0;
+            s[L_LAST] = NONE;
+        }
+        return;
+    }
+    if s[L_NET] == s[L_LOW] {
+        s[L_N] += 1;
+        s[L_LAST] = s[L_NODES];
+    }
+    s[L_NODES] += nodes;
+    s[L_START] = last;
+    if what == 1 {
+        s[L_NET] += 1;
+    }
+}
+
+/// Part 2a: event `what` (`lane_event`'s, of a node starting at `start`) of a chunk whose lowest frame depth is `low`
+/// and which leaves `fo` frames open, before it is folded into the chunk's lane `s`: its frames pushed at `frames`
+/// (`FRAME_W` words each: node, children, last child, start), the chunk's from `fo0` (its sum's pushes), its nodes
+/// from `nodes0` (its sum's). A frame opened at height `h` above `low` is pushed at `fo0 + h - 1` (its node, none
+/// yet, none last), a child counted in its frame's; only the heights it leaves open, a later open of a height writing
+/// over an earlier, so the last state of each is the one left.
+pub unsafe fn frame_push(s: [u32; LANE_W], what: u32, start: u32, low: u32, fo: u32, nodes0: u32, fo0: u32, frames: *mut u32) {
+    if what == 3 {
+        return;
+    }
+    let h = s[L_NET] - low;
+    if h >= 1 && h <= fo {
+        let f = FRAME_W * (fo0 + h - 1) as usize;
+        unsafe { *frames.add(f + 1) = *frames.add(f + 1) + 1 };
+        unsafe { *frames.add(f + 2) = nodes0 + s[L_NODES] };
+    }
+    if what == 1 && h < fo {
+        let f = FRAME_W * (fo0 + h) as usize;
+        unsafe { *frames.add(f) = nodes0 + s[L_NODES] };
+        unsafe { *frames.add(f + 1) = 0 };
+        unsafe { *frames.add(f + 2) = NONE };
+        unsafe { *frames.add(f + 3) = start };
+        unsafe { *frames.add(f + 4) = 0 };
+    }
+}
+
+/// Part 1's record over no records: each place's lane its unit.
+///
+/// # Safety
+/// `out` has room for `LANE_W * STEP_PLACES` words.
+pub unsafe fn part1_unit(out: *mut Rec) {
+    let mut l = [0u32; LANE_W];
+    for p in 0..STEP_PLACES {
+        lane_unit(&mut l, p as u32);
+        for k in 0..LANE_W {
+            unsafe { *out.add(LANE_W * p + k) = l[k] };
+        }
+    }
+}
+
+/// Part 1's merge: each place's lane `a`'s, then `b`'s at the place it ends at (`lane_cat`).
+///
+/// # Safety
+/// `a` and `b` hold `LANE_W * STEP_PLACES` words each, `out` has room for as many.
+pub unsafe fn part1_merge(a: &[Rec], b: &[Rec], out: *mut Rec) {
+    let mut x = [0u32; LANE_W];
+    let mut y = [0u32; LANE_W];
+    let mut o = [0u32; LANE_W];
+    for p in 0..STEP_PLACES {
+        let m = a[LANE_W * p + L_END] as usize;
+        for k in 0..LANE_W {
+            x[k] = a[LANE_W * p + k];
+            y[k] = if m < STEP_PLACES { b[LANE_W * m + k] } else { 0 };
+        }
+        lane_cat(x, y, &mut o);
+        for k in 0..LANE_W {
+            unsafe { *out.add(LANE_W * p + k) = o[k] };
+        }
+    }
+}
+
+/// Node `y` of Part 1's tree `nodes`: its lane at place `p`, into `out`.
+pub fn part1_lane(nodes: &[u32], y: usize, p: usize, out: &mut [u32; LANE_W]) {
+    for k in 0..LANE_W {
+        out[k] = nodes[LANE_W * STEP_PLACES * y + LANE_W * p + k];
+    }
+}
+
+/// Chunk `c`'s sum on Part 1's tree `nodes` (`leaves` leaves): the file's first place's lane through every chunk
+/// before it, at `out`. The left siblings on its way down from the root, in file order, as the runner's sums walk
+/// (`<ukl/phases_run.h>`'s `ukl_ph_sum`), one lane each.
+pub fn part1_sum(nodes: &[u32], leaves: usize, c: usize, out: &mut [u32; LANE_W]) {
+    let mut levels = 0;
+    let mut lv = leaves;
+    while lv > 1 {
+        levels += 1;
+        lv = (lv + 1) / 2;
+    }
+    let mut s = [0u32; LANE_W];
+    let mut y = [0u32; LANE_W];
+    lane_unit(&mut s, 0);
+    let mut l = levels;
+    while l > 0 {
+        let x = c >> (l - 1);
+        if x % 2 == 1 {
+            let m = s[L_END] as usize;
+            if m < STEP_PLACES {
+                part1_lane(nodes, tree_level(leaves, l - 1) + x - 1, m, &mut y);
+            }
+            lane_cat(s, y, out);
+            for k in 0..LANE_W {
+                s[k] = out[k];
+            }
+        }
+        l -= 1;
+    }
+    for k in 0..LANE_W {
+        out[k] = s[k];
+    }
+}
+
+/// The frame of level `l` (the writer's frames, 1-based) at chunk `c`'s start, by a walk on Part 1's tree `nodes`
+/// (`leaves` leaves), each span's lane at its first chunk's place (`at`, the chunks' sums, `LANE_W` words each): the
+/// latest chunk `e` before `c` whose frames go below `l` opened it and pushed it (`frames`, at its sum's pushes and
+/// the frame's height above its lowest); its children since are the spans' between whose lowest is `l` (the last
+/// from the latest). Its words (`FRAME_W`: node, children, last child, start) at `out`; `NONE` where no chunk opened
+/// it, else 0.
+pub unsafe fn f_find(nodes: &[u32], leaves: usize, at: &[u32], frames: &[u32], c: usize, l: u32, out: *mut u32) -> u32 {
+    // The walk's left edge: its frame depth, nodes and pushes before it; the children it passed and the last one's.
+    let mut f = at[LANE_W * c + L_NET] - D0;
+    let mut nd = at[LANE_W * c + L_NODES];
+    let mut fo = at[LANE_W * c + L_FO];
+    let mut kids = 0u32;
+    let mut last = NONE;
+    let mut y = [0u32; LANE_W];
+    let mut lv = leaves;
+    let mut base = 0;
+    let mut x = c;
+    let mut k = 0;
+    let mut s = NONE as usize;
+    while lv > 1 {
+        if x % 2 == 1 {
+            part1_lane(nodes, base + x - 1, at[LANE_W * ((x - 1) << k) + L_END] as usize, &mut y);
+            let f0 = f + D0 - y[L_NET];
+            if f0 + y[L_LOW] - D0 < l {
+                s = x - 1;
+                break;
+            }
+            if f0 + y[L_LOW] - D0 == l {
+                kids += y[L_N];
+                if last == NONE && y[L_LAST] != NONE {
+                    last = nd - y[L_NODES] + y[L_LAST];
+                }
+            }
+            f = f0;
+            nd -= y[L_NODES];
+            fo -= y[L_FO];
+        }
+        base += lv;
+        lv = (lv + 1) / 2;
+        x = x / 2;
+        k += 1;
+    }
+    if s == NONE as usize {
+        return NONE;
+    }
+    // Down to the latest leaf under `s` whose lowest is below `l`, past the right children that stay at or above it.
+    while k > 0 {
+        k -= 1;
+        let mut len = leaves;
+        for _q in 0..k {
+            len = (len + 1) / 2;
+        }
+        let r = 2 * s + 1;
+        if r < len {
+            part1_lane(nodes, tree_level(leaves, k) + r, at[LANE_W * (r << k) + L_END] as usize, &mut y);
+            let f0 = f + D0 - y[L_NET];
+            if f0 + y[L_LOW] - D0 < l {
+                s = r;
+                continue;
+            }
+            if f0 + y[L_LOW] - D0 == l {
+                kids += y[L_N];
+                if last == NONE && y[L_LAST] != NONE {
+                    last = nd - y[L_NODES] + y[L_LAST];
+                }
+            }
+            f = f0;
+            nd -= y[L_NODES];
+            fo -= y[L_FO];
+        }
+        s = 2 * s;
+    }
+    // Chunk `s` pushed it: at its pushes' start and the frame's height above its lowest.
+    part1_lane(nodes, s, at[LANE_W * s + L_END] as usize, &mut y);
+    let f0 = f + D0 - y[L_NET];
+    let h = l - (f0 + y[L_LOW] - D0);
+    let g = FRAME_W * (fo - y[L_FO] + h - 1) as usize;
+    unsafe { *out.add(0) = frames[g] };
+    unsafe { *out.add(1) = frames[g + 1] + kids };
+    unsafe { *out.add(2) = if last != NONE { last } else { frames[g + 2] } };
+    unsafe { *out.add(3) = frames[g + 3] };
+    unsafe { *out.add(4) = frames[g + 4] };
+    0
 }
 
 /// A scan's tree as the device lays it (`<ukl/phases_run.h>`): the leaves `outs` (`w` words each), then each level
@@ -1181,27 +1493,6 @@ pub fn known_rets(src: &[u8], starts: &[u32], n: usize, depth: &[u32], container
     len
 }
 
-/// The identity place map, a word a place.
-///
-/// # Safety
-/// `out` has room for `STEP_PLACES` words.
-pub unsafe fn places_unit_w(out: *mut Rec) {
-    for p in 0..STEP_PLACES {
-        unsafe { *out.add(p) = p as u32 };
-    }
-}
-
-/// `a · b`: each place through `a`, then `b` (`STEP_REFUSED`, `STEP_ENDS` kept).
-///
-/// # Safety
-/// `a` and `b` hold `STEP_PLACES` words each, `out` has room for as many.
-pub unsafe fn places_merge_w(a: &[Rec], b: &[Rec], out: *mut Rec) {
-    for p in 0..STEP_PLACES {
-        let x = a[p];
-        unsafe { *out.add(p) = if x < STEP_PLACES as u32 { b[x as usize] } else { x } };
-    }
-}
-
 /// A shape's words (`Shape`): nodes, events, items, the frames' change and lowest (biased), the last node's start
 /// (two words) and whether, the last token's end and whether.
 pub const SHAPE_W: usize = 10;
@@ -1341,40 +1632,77 @@ impl Phases {
             // SAFETY: each record's item in one chunk only; its head in one.
             unsafe { p3_write(&iw, ic[c].0, ic[c].1, &p3_at[c], cp, hp) };
         });
-        let mut ph = Phases { n, size, depth, depth_w: dw, p1, items, head_at, container, place: Vec::new(), refused: None, shapes: Vec::new(), shape_at: Vec::new(), events: Vec::new(), eitems: Vec::new(), frame_of: Vec::new(), kids: Vec::new(), eitems_w: Vec::new(), kids_w: Vec::new(), events_w: Vec::new() };
-        // P4: each chunk's place map, its pops below its start reading its containers' return places.
-        let maps: Vec<Places> = each(rc.len(), order, |c| {
-            let mut m = [STEP_REFUSED; 32];
-            for (p, o) in m.iter_mut().enumerate().take(STEP_PLACES) {
-                *o = ph.walk(src, lx, toks, rc[c], p as u8, None);
-            }
-            m
-        });
-        let maps_w: Vec<[u32; STEP_PLACES]> = maps.iter().map(|m| core::array::from_fn(|p| u32::from(m[p]))).collect();
-        let pmerge = |a: &[u32; STEP_PLACES], b: &[u32; STEP_PLACES]| {
-            let mut w = [0u32; STEP_PLACES];
-            // SAFETY: `STEP_PLACES` words each.
-            unsafe { places_merge_w(a, b, w.as_mut_ptr()) };
+        let mut ph = Phases { n, size, depth, depth_w: dw, p1, items, head_at, container, b_outs: Vec::new(), b_sums: Vec::new(), b_nodes: Vec::new(), anti: Vec::new(), opens: Vec::new(), part1: Vec::new(), at: Vec::new(), frames: Vec::new(), refused: None, shapes: Vec::new(), shape_at: Vec::new(), events: Vec::new(), eitems: Vec::new(), frame_of: Vec::new(), kids: Vec::new(), eitems_w: Vec::new(), kids_w: Vec::new(), events_w: Vec::new() };
+        // B: each chunk's bracket word (`b_run`), their prefix sum (`b_merge`), each chunk's anti-opens' and opens'
+        // kinds pushed from its sum (`b_write`); B's tree as the device lays it, for the walk (`b_find`).
+        let bmerge = |a: &[u32; B_W], b: &[u32; B_W]| {
+            let mut w = [0u32; B_W];
+            // SAFETY: `B_W` words each.
+            unsafe { b_merge(a, b, w.as_mut_ptr()) };
             w
         };
-        let mut punit = [0u32; STEP_PLACES];
-        // SAFETY: `STEP_PLACES` words.
-        unsafe { places_unit_w(punit.as_mut_ptr()) };
-        let at = prefix(&maps_w, punit, order, pmerge);
-        ph.place = each(rc.len(), order, |c| at[c][0] as u8);
-        // The first chunk refused at its place: a min over the chunks.
-        ph.refused = (0..rc.len()).filter(|&c| (ph.place[c] as usize) < STEP_PLACES && maps[c][ph.place[c] as usize] == STEP_REFUSED).min();
+        let mut bunit = [0u32; B_W];
+        // SAFETY: `B_W` words.
+        unsafe { b_unit(bunit.as_mut_ptr()) };
+        ph.b_outs = each(rc.len(), order, |c| {
+            let mut w = [0u32; B_W];
+            // SAFETY: `B_W` words; the chunk's records.
+            unsafe { b_run(src, st, n, rc[c].0, rc[c].1, w.as_mut_ptr()) };
+            w
+        });
+        ph.b_sums = prefix(&ph.b_outs, bunit, order, bmerge);
+        let bt = bmerge(&ph.b_sums[rc.len() - 1], &ph.b_outs[rc.len() - 1]);
+        ph.anti = vec![0u32; bt[2] as usize];
+        ph.opens = vec![0u32; bt[3] as usize];
+        let (ap, op) = (ph.anti.as_mut_ptr(), ph.opens.as_mut_ptr());
+        each(rc.len(), order, |c| {
+            // SAFETY: each chunk its own pushes, at its sum's.
+            unsafe { b_write(src, st, n, rc[c].0, rc[c].1, &ph.b_sums[c], &ph.b_outs[c], ap, op) };
+        });
+        let bw: Vec<u32> = ph.b_outs.iter().flatten().copied().collect();
+        ph.b_nodes = tree_of(&bw, B_W, |a, b, o| {
+            // SAFETY: `B_W` words each.
+            unsafe { b_merge(a, b, o.as_mut_ptr()) }
+        });
+        // Part 1: each chunk walked from every place, its levels B's: its lanes, a leaf of Part 1's tree
+        // (`part1_merge`).
+        let lanes: Vec<[[u32; LANE_W]; STEP_PLACES]> = each(rc.len(), order, |c| core::array::from_fn(|p| ph.lane(src, lx, toks, c, p as u8, None)));
+        let lw: Vec<u32> = lanes.iter().flatten().flatten().copied().collect();
+        ph.part1 = tree_of(&lw, LANE_W * STEP_PLACES, |a, b, o| {
+            // SAFETY: a lane a place each.
+            unsafe { part1_merge(a, b, o.as_mut_ptr()) }
+        });
+        // Part 2a: each chunk's sum on the tree (`part1_sum`), the first chunk refused at its place (a min), and each
+        // chunk's frames pushed from its place (`frame_push`).
+        let sums: Vec<[u32; LANE_W]> = each(rc.len(), order, |c| {
+            let mut s = [0u32; LANE_W];
+            part1_sum(&ph.part1, rc.len(), c, &mut s);
+            s
+        });
+        ph.at = sums.iter().flatten().copied().collect();
+        let own = |c: usize| lanes[c][(sums[c][L_END] as usize).min(STEP_PLACES - 1)];
+        ph.refused = (0..rc.len()).filter(|&c| ph.place(c) < STEP_PLACES && own(c)[L_END] == u32::from(STEP_REFUSED)).min();
         if ph.refused.is_some() {
             return ph;
         }
+        let last = rc.len() - 1;
+        let pushes = if ph.place(last) < STEP_PLACES { sums[last][L_FO] + own(last)[L_FO] } else { sums[last][L_FO] };
+        ph.frames = vec![0u32; FRAME_W * pushes as usize];
+        let fp = ph.frames.as_mut_ptr();
+        each(rc.len(), order, |c| {
+            if ph.place(c) < STEP_PLACES {
+                let w = [own(c)[L_LOW], own(c)[L_FO], sums[c][L_NODES], sums[c][L_FO]];
+                ph.lane(src, lx, toks, c, ph.place(c) as u8, Some((w, fp)));
+            }
+        });
         // P5a: each chunk from its place: its shape.
         let shape_of = |c: usize| -> (Shape, Vec<Event>) {
             // A chunk after the file's end (its place `STEP_ENDS`: the root ended before it) writes nothing.
-            if ph.place[c] as usize >= STEP_PLACES {
+            if ph.place(c) >= STEP_PLACES {
                 return (Shape::UNIT, Vec::new());
             }
             let mut w = (Vec::new(), None);
-            ph.walk(src, lx, toks, rc[c], ph.place[c], Some(&mut w));
+            ph.walk(src, lx, toks, rc[c], ph.place(c) as u8, Some(&mut w));
             let mut s = Shape::UNIT;
             let mut evs = Vec::new();
             for ev in w.0 {
@@ -1480,6 +1808,73 @@ impl Phases {
         ph
     }
 
+    /// Chunk `c`'s place at its start: its sum's lane's end (`STEP_REFUSED`, `STEP_ENDS`: none).
+    pub fn place(&self, c: usize) -> usize {
+        self.at[LANE_W * c + L_END] as usize
+    }
+
+    /// Chunk `c`'s records.
+    fn cut(&self, c: usize) -> (usize, usize) {
+        let a = c * self.size.max(1);
+        (a, (a + self.size.max(1)).min(self.n + 1))
+    }
+
+    /// Chunk `c` walked from place `p` (Part 1), its levels B's (`b_depth`, `b_rets`): its lane. With `push` (Part
+    /// 2a: the chunk's lowest frame depth and pushes, its sum's nodes and pushes; the pushes' room) its frames pushed.
+    fn lane(&self, src: &[u8], lx: &crate::tier1::Lexed, toks: &[Token], c: usize, p: u8, push: Option<([u32; 4], *mut u32)>) -> [u32; LANE_W] {
+        let (a, b) = self.cut(c);
+        let st = &lx.starts[..];
+        let mut s = [0u32; LANE_W];
+        lane_unit(&mut s, u32::from(p));
+        let wd = b_depth(src, st, lx.count, a, &self.b_sums[c]);
+        // Deeper than the walk's levels: refused (the serial walk refuses at the bracket that passes them).
+        if wd > STEP_DEPTH {
+            s[L_END] = u32::from(STEP_REFUSED);
+            return s;
+        }
+        let mut ret = [0u8; DEPTH];
+        let low = b_rets(src, st, lx.count, a, &self.b_sums[c], &self.b_outs[c], &self.b_nodes, self.b_outs.len(), c, &self.opens, wd, &mut ret);
+        let mut d = Lanes { toks, s, push };
+        // SAFETY: `ret` holds the levels from `low` the walk reads; the pushes' room is the caller's.
+        let x = unsafe { run_step(src, lx, &mut d, Entry { i: a, e: usize::MAX, depth: wd, st: p }, &mut ret, low, b) };
+        let mut s = d.s;
+        s[L_END] = u32::from(match x {
+            Stop::At(x) if x.i >= b => {
+                if x.e != usize::MAX {
+                    s[L_E] = x.e as u32;
+                }
+                x.st
+            }
+            Stop::Done(Ok(())) => STEP_ENDS,
+            _ => STEP_REFUSED,
+        });
+        s[L_FO] = s[L_NET] - s[L_LOW];
+        s
+    }
+
+    /// The levels of the frames chunk `c` writes into (1-based): from its lowest frame depth's (its own lane's at its
+    /// place) to its start's (its sum's), the root's level 0 none.
+    pub fn frame_levels(&self, c: usize) -> core::ops::RangeInclusive<u32> {
+        let low = self.part1[LANE_W * STEP_PLACES * c + LANE_W * self.place(c) + L_LOW];
+        let fd = self.at[LANE_W * c + L_NET] - D0;
+        let need = (D0 + 1 - low).min(fd);
+        fd - need + 1..=fd
+    }
+
+    /// Chunk `c`'s frames at its start by the frame walk on Part 1's tree (`f_find`), outermost first: those it writes
+    /// into (from its lowest frame depth's to the innermost).
+    pub fn frames_at(&self, c: usize) -> Vec<Frame> {
+        self.frame_levels(c)
+            .map(|l| {
+                let mut f = [0u32; FRAME_W];
+                // SAFETY: `FRAME_W` words.
+                let r = unsafe { f_find(&self.part1, self.b_outs.len(), &self.at, &self.frames, c, l, f.as_mut_ptr()) };
+                assert_eq!(r, 0, "chunk {c}'s frame {l} found");
+                Frame { node: f[0], kids: f[1], last: f[2], start: u64::from(f[3]) | (u64::from(f[4]) << 32) }
+            })
+            .collect()
+    }
+
     /// Record `r`'s walk depth: its depth less an empty container's closer.
     fn walk_depth(&self, src: &[u8], lx: &crate::tier1::Lexed, r: usize) -> usize {
         (self.depth[r] - i64::from(r < lx.count && empty_close(src, lx, r))).max(0) as usize
@@ -1538,7 +1933,7 @@ impl Phases {
         let nf = unsafe { chunk_frames(ew, ew.len() / 3, &self.frame_of, kw, evw, &at_w, low, fw.as_mut_ptr()) };
         let frames = fw[..FRAME_W * nf].chunks_exact(FRAME_W).map(|f| Frame { node: f[0], kids: f[1], last: f[2], start: u64::from(f[3]) | (u64::from(f[4]) << 32) }).collect();
         let s = self.shape_at[c];
-        At { entry: Entry { i: a, e: s.e.unwrap_or(0), depth, st: self.place[c] }, ret, nodes: s.nodes, end: None, frames, prev_start: s.last_start.unwrap_or(0) }
+        At { entry: Entry { i: a, e: s.e.unwrap_or(0), depth, st: self.place(c) as u8 }, ret, nodes: s.nodes, end: None, frames, prev_start: s.last_start.unwrap_or(0) }
     }
 }
 
@@ -1621,9 +2016,9 @@ pub fn parse_phases(src: &[u8], lx: &crate::tier1::Lexed, types: &[Vec<u32>], w:
     w.final_as_written();
     w.make_blocks(total.nodes as usize).map_err(|_| u32::MAX)?;
     let state = w.state_address();
-    let ats: Vec<At> = each(rc.len(), order, |c| if (ph.place[c] as usize) < STEP_PLACES { ph.at(src, lx, c) } else { At::start() });
+    let ats: Vec<At> = each(rc.len(), order, |c| if ph.place(c) < STEP_PLACES { ph.at(src, lx, c) } else { At::start() });
     // The chunks the walk reaches: those before the file's end.
-    let live = |c: usize| (ph.place[c] as usize) < STEP_PLACES;
+    let live = |c: usize| ph.place(c) < STEP_PLACES;
     for count in [true, false] {
         for c in order(rc.len()) {
             if !live(c) {
@@ -1649,6 +2044,6 @@ impl Phases {
     fn at_place(&self, src: &[u8], lx: &crate::tier1::Lexed, c: usize) -> At {
         let a = c * self.size.max(1);
         let (ret, depth) = self.rets(src, lx, c, a);
-        At { entry: Entry { i: a, e: 0, depth, st: self.place[c] }, ret, nodes: 0, end: None, frames: Vec::new(), prev_start: 0 }
+        At { entry: Entry { i: a, e: 0, depth, st: self.place(c) as u8 }, ret, nodes: 0, end: None, frames: Vec::new(), prev_start: 0 }
     }
 }

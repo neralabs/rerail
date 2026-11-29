@@ -355,11 +355,11 @@ fn tier2_by_phases_is_the_serial_tape() {
                 if !serial.is_empty() {
                     let toks = crate::middle::tokens(&buf, &lx, &types, order);
                     let ph = crate::middle::Phases::run(&buf, &lx, &toks, size, order);
-                    let last = ph.refused.unwrap_or(ph.place.len());
+                    let last = ph.refused.unwrap_or((lx.count + 1).div_ceil(size));
                     for c in 0..last {
                         let r = c * size;
                         if r < serial.len() {
-                            assert_eq!(ph.place[c], serial[r], "file {k}, chunks of {size}, order {seed}: chunk {c}'s place");
+                            assert_eq!(ph.place(c), usize::from(serial[r]), "file {k}, chunks of {size}, order {seed}: chunk {c}'s place");
                             places += 1;
                         }
                     }
@@ -390,10 +390,97 @@ fn tier2_by_phases_is_the_serial_tape() {
     eprintln!("{tapes} tapes by phases, each the serial tape byte for byte; {refused} refusals, each at the serial byte; {places} chunks' places, each the serial walk's");
 }
 
+/// Part 1 and Part 2a (decision 0726's four functions, version 4, step 2): at chunks of 1, 2, 3 and 16 records, in
+/// order and at random, each chunk's sum on Part 1's tree (its first node, its frame depth, its last node's start,
+/// its last token's end) and its frames by the frame walk on Part 2a's pushes (`f_find`) are those P5's shapes and
+/// P8's frames give it (`Phases::at`, which `tier2_by_phases_is_the_serial_tape` holds to the serial tape), and the
+/// refusals are theirs.
+#[test]
+fn part1_gives_each_chunk_its_state() {
+    use crate::middle::phases::{LANE_W, L_E, L_NET, L_NODES, L_START};
+    let all: Vec<Vec<u8>> = files().into_iter().chain(trees()).collect();
+    let (mut chunks, mut frames, mut refusals) = (0usize, 0usize, 0usize);
+    for (k, f) in all.iter().enumerate() {
+        let buf = padded(f);
+        let lx = lex(&buf, f.len());
+        if lx.refused || lx.count == 0 {
+            continue;
+        }
+        let types = crate::lex_typed(&buf, f.len(), 16).types;
+        let serial = serial_places(&buf, &lx);
+        for size in [1, 2, 3, 16] {
+            for seed in [0u64, 1] {
+                let random = shuffled((k * 13 + size) as u64 * 5 + seed);
+                let order: crate::middle::Order<'_> = if seed == 0 { &crate::middle::in_order } else { &random };
+                let toks = crate::middle::tokens(&buf, &lx, &types, order);
+                let ph = crate::middle::Phases::run(&buf, &lx, &toks, size, order);
+                let n = (lx.count + 1).div_ceil(size);
+                // The serial walk's refusal: in the chunk of the record it stops at, if it stops before the end.
+                if let Some(c) = ph.refused {
+                    assert!(c * size < serial.len(), "file {k}, chunks of {size}: chunk {c} refused past the serial walk's end");
+                    refusals += 1;
+                    continue;
+                }
+                for c in 0..n {
+                    if ph.place(c) >= crate::middle::STEP_PLACES {
+                        continue;
+                    }
+                    let at = &ph.at[LANE_W * c..LANE_W * (c + 1)];
+                    let s = ph.shape_at[c];
+                    let what = |w: &str| format!("file {k}, chunks of {size}, order {seed}: chunk {c}'s {w}");
+                    assert_eq!(at[L_NODES], s.nodes, "{}", what("first node"));
+                    assert_eq!(i64::from(at[L_NET]) - (1i64 << 30), s.net, "{}", what("frame depth"));
+                    assert_eq!((at[L_START] != u32::MAX).then_some(u64::from(at[L_START])), s.last_start, "{}", what("last node's start"));
+                    assert_eq!((at[L_E] != u32::MAX).then_some(at[L_E] as usize), s.e, "{}", what("last token's end"));
+                    let want = ph.at(&buf, &lx, c).frames;
+                    assert_eq!(ph.frames_at(c), want, "{}", what("frames"));
+                    frames += want.len();
+                    chunks += 1;
+                }
+            }
+        }
+    }
+    eprintln!("{} files, chunks of 1, 2, 3 and 16 records, in order and at random: {chunks} chunks' first node, frame depth, last start, last token's end and {frames} frames by Part 1 and Part 2a those of P5 and P8; {refusals} refusals", all.len());
+}
+
+/// The device program's trees and arrays (`<ukl/t2_phases.h>`'s `UKL_T2_T*` and `UKL_T2_O_*`) are the layout's
+/// (`t2_layout`'s `T_*` and `O_*`), name for name and number for number, and the layout's words lie in order.
+#[test]
+fn the_device_programs_numbers_are_the_layouts() {
+    use crate::layout::*;
+    let header = include_str!("../../ukl/lib/ukl/t2_phases.h");
+    let defined = |name: &str| -> Option<u32> {
+        header.lines().find_map(|l| l.strip_prefix(&format!("#define {name} "))).map(|v| v.trim().trim_end_matches('u').parse().expect("a number"))
+    };
+    let trees = [("P1", T_P1), ("P3", T_P3), ("PART1", T_PART1), ("P5", T_P5), ("P8A", T_P8A), ("P8B", T_P8B), ("B", T_B), ("ZH", T_ZH), ("Z3", T_Z3), ("BR", T_BR)];
+    assert_eq!(trees.len() as u32, LAY_NT);
+    for (n, t) in trees {
+        assert_eq!(defined(&format!("UKL_T2_T{n}")), Some(t), "tree {n}");
+    }
+    let arrays = [
+        ("DEPTH", O_DEPTH), ("ITEMS", O_ITEMS), ("CONTAINER", O_CONTAINER), ("HEAD_AT", O_HEAD_AT), ("AT", O_AT), ("SHAPE_AT", O_SHAPE_AT), ("EVENTS", O_EVENTS), ("EITEMS", O_EITEMS),
+        ("FRAME_OF", O_FRAME_OF), ("KIDS", O_KIDS), ("ZR", O_ZR), ("ZL", O_ZL), ("ZITEMS", O_ZITEMS), ("SK1", O_SK1), ("SK2", O_SK2), ("SV1", O_SV1), ("SV2", O_SV2),
+        ("SHIST", O_SHIST), ("SSUMS", O_SSUMS), ("ZREP", O_ZREP), ("ZSTORED", O_ZSTORED), ("ZSTART", O_ZSTART), ("ZKIND", O_ZKIND), ("ANTI", O_ANTI), ("OPENS", O_OPENS), ("FRAMES", O_FRAMES),
+    ];
+    assert_eq!(arrays.len() as u32, LAY_NA);
+    for (n, x) in arrays {
+        assert_eq!(defined(&format!("UKL_T2_O_{n}")), Some(x), "array {n}");
+    }
+    assert_eq!((LAY_ROOM, LAY_ARRAYS, LAY_AROOM, LAY_MS, LAY_WIDTHS), (LAY_TREES + 2 * LAY_NT, LAY_TREES + 2 * LAY_NT + 1, LAY_TREES + 2 * LAY_NT + 1 + LAY_NA, LAY_TREES + 2 * LAY_NT + 2 + LAY_NA, LAY_TREES + 2 * LAY_NT + 3 + LAY_NA));
+    for (size, recs, most) in [(1, 1, 1), (16, 1000, 3), (64, 123_456, 200)] {
+        let at = |k: u32| t2_layout(size, recs, most, k);
+        assert!((LAY_TREES..LAY_ROOM).all(|k| at(k) < at(k + 1)), "the trees in order");
+        assert!((LAY_ARRAYS..LAY_AROOM).all(|k| at(k) <= at(k + 1)), "the arrays in order");
+        assert_eq!(at(LAY_ARRAYS + O_SK1) % 2, 0, "the sorts' keys at even words");
+    }
+}
+
 /// Every phase's merge is associative, on random triples (and its unit an identity).
 #[test]
 fn tier2_phase_merges_are_associative() {
-    use crate::middle::phases::{Depth, Kids, Last, Shape, places_merge, places_unit, STEP_ENDS, STEP_REFUSED};
+    use crate::middle::phases::{Depth, Kids, LANE_W, L_END, L_E, L_FO, L_LAST, L_LOW, L_N, L_NET, L_NODES, L_START, Last, Shape, lane_cat, lane_unit, part1_merge, part1_unit, STEP_ENDS, STEP_REFUSED};
+    use crate::middle::STEP_PLACES;
+    const D0: u32 = 1 << 30;
     let mut x = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = |m: u64| {
         x ^= x << 13;
@@ -419,19 +506,52 @@ fn tier2_phase_merges_are_associative() {
             })
             .collect();
         assert_eq!(Shape::merge(&Shape::merge(&s[0], &s[1]), &s[2]), Shape::merge(&s[0], &Shape::merge(&s[1], &s[2])));
-        let p: Vec<[u8; 32]> = (0..3).map(|_| {
-            let mut m = places_unit();
-            for q in m.iter_mut().take(crate::middle::STEP_PLACES) {
-                *q = match next(20) {
-                    0 => STEP_REFUSED,
-                    1 => STEP_ENDS,
-                    _ => next(crate::middle::STEP_PLACES as u64) as u8,
-                };
-            }
-            m
-        }).collect();
-        assert_eq!(places_merge(&places_merge(&p[0], &p[1]), &p[2]), places_merge(&p[0], &places_merge(&p[1], &p[2])));
-        assert_eq!(places_merge(&places_unit(), &p[0]), p[0]);
+        // Part 1's lanes and its record of a lane a place: each lane's end refused, past the file's end or a place.
+        let mut lane = || {
+            let mut l = [0u32; LANE_W];
+            let net = next(7) as u32 + D0 - 3;
+            let low = net.min(D0) - next(3) as u32;
+            l[L_END] = match next(10) {
+                0 => u32::from(STEP_REFUSED),
+                1 => u32::from(STEP_ENDS),
+                _ => next(STEP_PLACES as u64) as u32,
+            };
+            l[L_NODES] = next(9) as u32;
+            l[L_NET] = net;
+            l[L_LOW] = low;
+            l[L_N] = next(4) as u32;
+            l[L_LAST] = if l[L_N] == 0 { u32::MAX } else { next(u64::from(l[L_NODES]) + 1) as u32 };
+            l[L_FO] = net - low;
+            l[L_START] = if next(2) == 0 { u32::MAX } else { next(100) as u32 };
+            l[L_E] = if next(2) == 0 { u32::MAX } else { next(100) as u32 };
+            l
+        };
+        let cat = |a: [u32; LANE_W], b: [u32; LANE_W]| {
+            let mut o = [0u32; LANE_W];
+            lane_cat(a, b, &mut o);
+            o
+        };
+        let unit_at = |p: u32| {
+            let mut u = [0u32; LANE_W];
+            lane_unit(&mut u, p);
+            u
+        };
+        let (x, y, z) = (lane(), lane(), lane());
+        assert_eq!(cat(cat(x, y), z), cat(x, cat(y, z)), "{x:?} {y:?} {z:?}");
+        assert_eq!(cat(unit_at(0), x), x);
+        assert_eq!(cat(x, unit_at(x[L_END] % STEP_PLACES as u32)), x);
+        let mut rec = || -> Vec<u32> { (0..STEP_PLACES).flat_map(|_| lane()).collect() };
+        let (ra, rb, rc) = (rec(), rec(), rec());
+        let merge = |a: &[u32], b: &[u32]| {
+            let mut o = vec![0u32; LANE_W * STEP_PLACES];
+            unsafe { part1_merge(a, b, o.as_mut_ptr()) };
+            o
+        };
+        assert_eq!(merge(&merge(&ra, &rb), &rc), merge(&ra, &merge(&rb, &rc)));
+        let mut unit = vec![0u32; LANE_W * STEP_PLACES];
+        unsafe { part1_unit(unit.as_mut_ptr()) };
+        assert_eq!(merge(&unit, &ra), ra);
+        assert_eq!(merge(&ra, &unit), ra);
     }
 }
 
