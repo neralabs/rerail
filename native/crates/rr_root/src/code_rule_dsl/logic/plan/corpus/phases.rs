@@ -1080,9 +1080,28 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
     // read them from its entries instead of deriving them again (decision 0734). One read only inside them is not.
     let both: BTreeSet<&str> = below.iter().map(String::as_str).filter(|r| !staging.staged.contains(*r) && left.rules().any(|q| left.rel_name(q.head().rel()) == *r)).collect();
     let outputs: BTreeSet<&str> = left.outputs().map(|o| left.text(o)).collect();
+    // A relation each rule of which reads one input alone (`kind(n, k) :- node(_, n, k, _, _)`) is a read of the tape (a
+    // view, decision 0353): the program reads it there, never from an entry that would hold its rows a second time.
+    let derived_in_left = |rel: &str| left.rules().any(|q| left.rel_name(q.head().rel()) == rel);
+    let view_read = |rel: &str| {
+        left.rules().filter(|q| left.rel_name(q.head().rel()) == rel).all(|q| {
+            let mut body = q.body();
+            matches!((body.next().map(|l| l.view()), body.next()), (Some(crate::code_rule_dsl::logic::program_image::Lit::Atom(a)), None) if !a.neg() && !derived_in_left(left.rel_name(a.rel())))
+        })
+    };
+    // A relation one of whose rules has an `ast` atom (decision 0106; its matcher's rows once prepared): held, so the
+    // program, where its split puts the relation per file, reads it from the entries and runs not that matcher again.
+    // The program's split is made after the stage has run; a relation the program's cross part derives (`param` from
+    // `raw_parameter`) leaves the relations under it read by its file-local part, and the matcher readers are where
+    // that part reaches the tape. One the stage's preparation narrows (a column no stage rule reads) is the program's
+    // own (`calls::SharedInner::held`'s columns).
+    let reads_matcher = |rel: &str| {
+        left.rules().filter(|q| left.rel_name(q.head().rel()) == rel).any(|q| q.body().any(|l| matches!(l.view(), crate::code_rule_dsl::logic::program_image::Lit::Ast { .. })))
+    };
     let shared: BTreeSet<String> = both
         .iter()
-        .filter(|r| outputs.contains(**r) || left.rules().any(|q| !both.contains(left.rel_name(q.head().rel())) && q.reads().any(|a| left.rel_name(a.rel()) == **r)))
+        .filter(|r| !view_read(r))
+        .filter(|r| reads_matcher(r) || outputs.contains(**r) || left.rules().any(|q| !both.contains(left.rel_name(q.head().rel())) && q.reads().any(|a| left.rel_name(a.rel()) == **r)))
         .map(|r| (*r).to_owned())
         .collect();
     Ok(Some((left, Staged { _bound: bound, name, exports, probes, whole, shared })))

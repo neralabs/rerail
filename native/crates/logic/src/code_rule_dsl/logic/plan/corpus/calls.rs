@@ -370,8 +370,9 @@ pub struct Shared {
 
 #[derive(Default)]
 pub struct SharedInner {
-    /// Those the stage's run held: per file, with a location column, in its file-local part.
-    pub held: BTreeSet<String>,
+    /// Those the stage's run held: per file, with a location column, in its file-local part; each with its columns
+    /// there, which the stage's preparation may have narrowed under the relation's name.
+    pub held: std::collections::BTreeMap<String, Option<Vec<(String, String)>>>,
     /// Whether the stage's run has begun: a run of the stage's phase after it (one nested in it) is not the stage's.
     pub started: bool,
     /// The stage's memo program, whose entries the program's chunks read; set only where the stage's run was memoised.
@@ -379,6 +380,8 @@ pub struct SharedInner {
     /// Whether each of the stage's chunks wrote its files' entries (or read them from the memo): a chunk's rows not
     /// attributable to its files left none, and the program then derives every relation itself.
     pub complete: bool,
+    /// The stage's run's `ast` matchers, by their patterns: one the program runs too is matched twice.
+    pub matchers: BTreeSet<String>,
 }
 
 /// The run's `Shared`, bound where its stage is cut, for the stage's run and the program's.

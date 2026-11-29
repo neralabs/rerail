@@ -2275,6 +2275,9 @@ fn every_switch_lowering_reads_is_classified() {
         "RERAIL_SPLIT_DUMP",
         "RERAIL_DEMAND_DUMP",
         "RERAIL_PREPARED_TRACE",
+        // Whether the program reads the relations its stage derives from the stage's entries (decision 0734): the cut
+        // of the run's file-local part, made after the program is prepared; the prepared program is the same.
+        "RERAIL_STAGE_SHARED",
         // How the combine's link is made (decision 0373): spliced into the last one, linked whole, or both and compared;
         // the program is the same (`check` asserts it).
         "RERAIL_COMBINE_LINK",
