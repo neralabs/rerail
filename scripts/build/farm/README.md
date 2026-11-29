@@ -577,6 +577,17 @@ cargo on the host (`test-remote`) then rebuilds what a file changed, however lat
 arrived and however old its mtime here. The file keeps this machine's mtime and size in an
 extended attribute, and the mirror compares those.
 
+A command's target directory there is its checkout's, and only its checkout's workspace builds in
+it (farm 66). cargo names a workspace crate, and keys its fingerprint, by its path relative to the
+workspace root, so a second workspace in the same target directory (an A/B's old tree sent with
+`--tree tmp/old` and built with `cd ../tmp/old/native && cargo test`) replaces the checkout's
+crates under the same file names. The checkout's next build then takes the other's crate as fresh
+whenever its own sources are older than that build: on 2026-11-29 the M3 linked an old tree's
+`rerail-ukl-rust`, and two tests failed on its constant. The agent puts a `cargo` of its own first on
+the command's PATH (`CARGO_SHIM`), which builds any other workspace in `ws-<key of its root>` inside
+the command's target directory: under its lock, cleaned with it. A `CARGO_TARGET_DIR` the command
+sets itself is left as it is.
+
 ### The hosts' backups and indexing
 
 `~/Library/Caches` is not backed up by default; `host-privacy` (run by `setup`) excludes the farm's
