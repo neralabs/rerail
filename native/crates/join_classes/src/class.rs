@@ -148,7 +148,7 @@ macro_rules! desc {
 
 /// A part set up.
 pub enum Part<'a> {
-    Scan(ScanSetup<'a>),
+    Scan(ScanSetup<'a, crate::parts::Program>),
     TextLen(TextLenSetup),
     Probe(ProbeSetup<'a, SLOTS>),
     Anti(ProbeSetup<'a, SLOTS>),

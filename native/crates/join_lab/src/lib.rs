@@ -9,7 +9,6 @@
 
 pub mod catalogue;
 pub mod chain;
-pub mod class;
 pub mod counters;
 pub mod generate;
 mod items;

@@ -19,5 +19,5 @@ pub mod text;
 pub mod view;
 
 pub use chunk::{CHUNK, Chunk};
-pub use parts::{Anti, Cmp, Emit, Filter, Map, Pass, Join, Op, Probe, ProbeSetup, STEPS_MOST, Scan, Semi, Source, Step, TextLen, Val};
+pub use parts::{Anti, At, Cmp, Emit, Filter, InPlace, Map, Pass, Join, Op, Probe, ProbeSetup, Probed, Program, STEPS_MOST, Scan, Semi, Site, Source, Step, TextLen, Val};
 pub use text::{SubText, TextIs};
