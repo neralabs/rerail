@@ -138,3 +138,45 @@ fn segments(x: &rerail_c_pp::tokens::Expanded, main: u32, source: &str) -> Segme
     }
     map
 }
+
+#[cfg(test)]
+mod tests {
+    /// Every UglyKL kernel in the tree, expanded as its program is (`Preprocessed`), reads with the lean parser: none
+    /// falls back to tree-sitter's. A refusal names the kernel and the expansion's text where it stopped.
+    #[test]
+    fn every_kernel_in_the_tree_reads_with_the_lean_parser() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+        let mut kernels = Vec::new();
+        let mut dirs = vec![std::path::PathBuf::from(root)];
+        while let Some(d) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&d) else { continue };
+            for e in entries.flatten() {
+                let (p, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+                if name.starts_with('.') || ["target", "node_modules", "tmp", "vendor"].contains(&name.as_str()) {
+                    continue;
+                }
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    dirs.push(p);
+                } else if name.ends_with(".uglykl") {
+                    kernels.push(p);
+                }
+            }
+        }
+        kernels.sort();
+        assert!(kernels.len() > 20, "the tree's kernels: {}", kernels.len());
+        let mut refused = Vec::new();
+        for k in &kernels {
+            let source = std::fs::read_to_string(k).unwrap();
+            let Ok((x, _)) = rerail_ukl::Preprocess::vector().file(super::MAIN, source.as_str()).expanded(super::MAIN) else { continue };
+            if let Err(r) = rerail_c_lean::tape_of_tokens(&x.text, &x.toks, rerail_c_lean::Dialect::C) {
+                let at = match r {
+                    rerail_c_lean::Refusal::Parse(p) | rerail_c_lean::Refusal::Lex(p) => p as usize,
+                    rerail_c_lean::Refusal::TooLarge => 0,
+                };
+                let text = String::from_utf8_lossy(&x.text[at.saturating_sub(160)..(at + 80).min(x.text.len())]).into_owned();
+                refused.push(format!("{}: {r:?}\n  ...{}", k.display(), text.replace('\n', "\n  ")));
+            }
+        }
+        assert!(refused.is_empty(), "{} of {} kernels the lean parser refuses:\n{}", refused.len(), kernels.len(), refused.join("\n"));
+    }
+}
