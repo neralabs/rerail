@@ -196,6 +196,12 @@ impl Wave {
     /// `load`, for engine `e`: its addresses those its kernels reach the regions by (the device's for `metal`, its
     /// wraps', a view's home's host word the host's).
     pub fn load_on(&self, e: Engine) -> io::Result<Loaded> {
+        self.load_in(e, false)
+    }
+
+    /// `load_on`, every region in memory of the lab's where `writable` (none mapped from its file): for an experiment
+    /// that writes the blocks the launch only reads (`sealed::unseal`).
+    pub fn load_in(&self, e: Engine, writable: bool) -> io::Result<Loaded> {
         if !self.done {
             return Err(bad(format!("{}: its capture did not finish (no after-images): the engine's launch never completed", self.dir.display())));
         }
@@ -211,7 +217,7 @@ impl Wave {
                 let m = Mem::reserve(r.len);
                 read_runs(&path, |at, bytes| m.write(at, bytes))?;
                 m
-            } else if !written.contains(r.name.as_str()) && !bound_in.contains(&mems.len()) {
+            } else if !writable && !written.contains(r.name.as_str()) && !bound_in.contains(&mems.len()) {
                 // A block the launch only reads: mapped from its file, read-only.
                 let b = Block::map_file(&path, r.kind, false).map_err(|e| bad(format!("{}: {e}", r.name)))?;
                 Mem::Mapped(b)
@@ -1096,12 +1102,24 @@ impl Profile {
 /// CPU time of its median run, and whether its last run left what the engine's launch left. On the program, one run
 /// more gives its items' time by kind. Its runs (not its loads) are `sampler`'s, tagged `tag`, where it is given.
 pub fn profile(w: &Wave, e: Engine, repeat: usize, sampler: Option<(&sample::Sampler, u32)>) -> io::Result<Profile> {
+    profile_unsealed(w, e, repeat, sampler, false)
+}
+
+/// `profile`, with each load's sealed chunks decoded first where `unseal` (`sealed::unseal`, untimed): the program's
+/// time where its joins read raw chunks only.
+pub fn profile_unsealed(w: &Wave, e: Engine, repeat: usize, sampler: Option<(&sample::Sampler, u32)>, unseal: bool) -> io::Result<Profile> {
     let counters = counters::Counters::open();
     let count = || counters.as_ref().map_or(counters::Counts::default(), counters::Counters::read);
     let mut times = Vec::with_capacity(repeat);
     let mut last = None;
     for _ in 0..repeat.max(1) {
-        let mut l = w.load_on(e)?;
+        let mut l = w.load_in(e, unseal)?;
+        let mut words = Vec::new();
+        if unseal {
+            let secs;
+            (words, secs) = sealed::unseal(&l.records());
+            eprintln!("join-lab: {} sealed chunks decoded in {:.2} ms", words.len(), secs * 1e3);
+        }
         if let Some((s, t)) = sampler {
             s.tag(t);
         }
@@ -1112,11 +1130,20 @@ pub fn profile(w: &Wave, e: Engine, repeat: usize, sampler: Option<(&sample::Sam
             s.tag(0);
         }
         let ran = ran?;
+        // SAFETY: the words `unseal` rewrote, in `l`'s memory, held here.
+        unsafe { sealed::reseal(&words) };
         times.push((ran.seconds, cpu, c));
         last = Some((ran, l));
     }
     let (ran, l) = last.expect("a run");
-    let same = l.compare(!w.exact_on(e))?.iter().all(|d| d.differ == 0);
+    let diffs = l.compare(!w.exact_on(e))?;
+    let same = diffs.iter().all(|d| d.differ == 0);
+    if unseal {
+        for d in diffs.iter().filter(|d| d.differ > 0) {
+            let words: Vec<String> = d.words.iter().map(|(o, g, w)| format!("{o:#x}: {g:#x} want {w:#x}")).collect();
+            eprintln!("join-lab: {} differs in {} of {} bytes: {}", d.region, d.differ, d.compared, words.join(", "));
+        }
+    }
     drop(l);
     let kinds = if e == Engine::Program { w.load()?.run_timed(true).kinds } else { ran.kinds.clone() };
     let mut sorted = times.clone();

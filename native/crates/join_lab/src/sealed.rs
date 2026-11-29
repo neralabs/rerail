@@ -137,3 +137,72 @@ pub fn time(by: &BTreeMap<&'static str, Vec<(*const u8, u32)>>, repeat: usize, r
         })
         .collect()
 }
+
+/// The records' relations with every sealed chunk decoded (in the lab's copy of the launch's memory): each chunk's
+/// values, by the blocks' read (`IntCol::get`), written raw at the column's width into a buffer of their own (held
+/// for the process), its directory word pointed at it as a raw chunk's (its offset a multiple of 64). The program's
+/// reads of them are then raw: what a decoding of each sealed chunk once a launch would leave its joins to read.
+/// Returns the directory words rewritten (each its word and its sealed value, for `reseal` after the run) and the
+/// time the decoding took.
+pub fn unseal(records: &[Record]) -> (Vec<(*const std::sync::atomic::AtomicI64, i64)>, f64) {
+    let t = std::time::Instant::now();
+    let mut seen = std::collections::HashSet::new();
+    let mut done = Vec::new();
+    for r in records {
+        // SAFETY: as `census`'s; the lab's own copy of the launch's memory, written by no one else while it runs.
+        let s = unsafe { &*r.stage };
+        if r.r.is_null() || s.r_view != 0 || s.v_has != 0 {
+            continue;
+        }
+        let d = unsafe { r.r.add(s.r_at as usize) };
+        if !seen.insert(d as usize) {
+            continue;
+        }
+        let rows = unsafe { &(*(d as *const Relation)).rows };
+        let len = u64::from(rows.len());
+        let nchunks = rows.nchunks.load(std::sync::atomic::Ordering::Relaxed) as usize;
+        for c in 0..rows.ncols as usize {
+            let dir = rows.col(c);
+            let width = dir.width as usize;
+            let mut first = 0u64;
+            for k in 0..nchunks {
+                if first >= len {
+                    break;
+                }
+                let cap = chunk_rows(k, rows.min_log) as usize;
+                let n = (cap as u64).min(len - first) as usize;
+                if let Some(ic) = dir.sealed(k) {
+                    let layout = std::alloc::Layout::from_size_align(cap * width + 128, 64).expect("a chunk's layout");
+                    // SAFETY: a fresh allocation, leaked: the program reads it for the rest of the process.
+                    let buf = unsafe { std::alloc::alloc_zeroed(layout) };
+                    let at = std::ptr::from_ref(dir) as usize;
+                    let start = buf as usize + (at.wrapping_sub(buf as usize) % 64);
+                    for i in 0..n {
+                        let v = ic.get(i);
+                        let p = (start + i * width) as *mut u8;
+                        // SAFETY: within the buffer, `cap * width` bytes past `start`.
+                        unsafe {
+                            if width == 4 { p.cast::<u32>().write_unaligned(v as u32) } else { p.cast::<i64>().write_unaligned(v) }
+                        }
+                    }
+                    let word = &dir.chunk[k];
+                    done.push((std::ptr::from_ref(word), word.swap(start.wrapping_sub(at) as i64, std::sync::atomic::Ordering::Relaxed)));
+                }
+                first += cap as u64;
+            }
+        }
+    }
+    (done, t.elapsed().as_secs_f64())
+}
+
+/// `unseal`'s directory words given their sealed values again, after the run: the launch's memory as the engine's
+/// but for what the run wrote, for its compare.
+///
+/// # Safety
+/// Each word in the memory of the `Loaded` that `unseal` decoded, still held.
+pub unsafe fn reseal(words: &[(*const std::sync::atomic::AtomicI64, i64)]) {
+    for &(w, v) in words {
+        // SAFETY: the caller's.
+        unsafe { (*w).store(v, std::sync::atomic::Ordering::Relaxed) };
+    }
+}

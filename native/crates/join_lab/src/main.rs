@@ -27,7 +27,7 @@ use rerail_join_lab::{Engine, Wave};
 use std::path::Path;
 
 fn usage() -> ! {
-    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine program,scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine program,scalar,metal] [--repeat N] [--core N] [--sample] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab class <capture> [--upto K] [--repeat N] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
+    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine program,scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine program,scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab class <capture> [--upto K] [--repeat N] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
     std::process::exit(2);
 }
 
@@ -381,7 +381,7 @@ fn main() {
                         }
                         continue;
                     }
-                    match rerail_join_lab::profile(&w, e, repeat, sampler.as_ref().map(|s| (s, i as u32 + 1))) {
+                    match rerail_join_lab::profile_unsealed(&w, e, repeat, sampler.as_ref().map(|s| (s, i as u32 + 1)), args.iter().any(|a| a == "--unsealed")) {
                         Ok(p) => {
                             println!("{}", p.line());
                             rows.push(p.tsv());
