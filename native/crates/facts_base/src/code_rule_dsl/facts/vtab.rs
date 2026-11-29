@@ -905,6 +905,19 @@ struct OnVtab {
     /// The units a chunk's per-file program is evaluated one at a time over (decision 0724 §9), where bound
     /// (`bind_units`): each unit's sources, by table.
     units: parking_lot::Mutex<Option<Arc<dyn UnitSources>>>,
+    /// The chunk's node cells' documents (`bind_cells`), where bound.
+    cells: parking_lot::Mutex<Option<Arc<dyn Cells>>>,
+}
+
+/// A chunk's node cells (decision 0724 §9): every cell of its per-file program's rows is a node of one of its
+/// documents, in its growth, so its batch's directory names the document of each, whichever unit's evaluation made
+/// it. The one read of a cell's document a reader without the batch makes (the evaluator's `docof`, a document test).
+pub trait Cells: Send + Sync {
+    /// The key of the document of cell `cell`: a based cell's from its page, a keyed one's its key; `None` for a
+    /// negative value or a based one in no page of the chunk's.
+    fn document(&self, cell: i64) -> Option<i64>;
+    /// The chunk batch's directory (a `ViewDir`), in its block, for the device's reads of a cell's document.
+    fn directory(&self) -> *const u8;
 }
 
 /// A chunk's units (decision 0724 §9): a file and its guests, the documents one evaluation has active. Each unit's
@@ -931,6 +944,16 @@ pub fn next_units_id() -> u64 {
 /// Binds the units `db`'s per-file program runs over (`UnitSources`), or none.
 pub fn bind_units(db: &Connection, units: Option<Arc<dyn UnitSources>>) {
     *on(db).units.lock() = units;
+}
+
+/// Binds the node cells of the chunk `db`'s per-file program runs over (`Cells`), or none.
+pub fn bind_cells(db: &Connection, cells: Option<Arc<dyn Cells>>) {
+    *on(db).cells.lock() = cells;
+}
+
+/// The node cells bound on `db` (`bind_cells`).
+pub fn cells_of(db: impl Scoped) -> Option<Arc<dyn Cells>> {
+    db.db().data().get_if_any::<OnVtab>()?.cells.lock().clone()
 }
 
 /// The units bound on `db` (`bind_units`).

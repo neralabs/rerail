@@ -4620,10 +4620,10 @@ pub fn scans(conn: &Connection, name: &str) -> Result<Vec<ScanCase>> {
                 keys.iter().zip(&key).all(|(&(c, _), &v)| row.at(c) == v) && tests.iter().all(|&(c, c0)| row.at(c) == row.at(c0))
             }).collect();
             let gathered: Vec<(usize, Vector<i64>)> = f.gather.iter().map(|&(_, c)| (c, keep.iter().map(|&id| rel.at(id as usize).read().at(c)).collect())).collect();
-            let params: Vector<i64> = f.params.iter().map(|p| { let Key::Const(v) = p.key else { unreachable!("constants") }; if p.doc { rerail_blocks::located::Located::key_wide(v) } else { v } }).collect();
+            let params: Vector<i64> = f.params.iter().map(|p| { let Key::Const(v) = p.key else { unreachable!("constants") }; if p.doc { j.document(v) } else { v } }).collect();
             // The CPU: the chunks as the run takes them.
             let c0 = thread_cpu();
-            let mut s = rowcode::Scratch { columns: vec![rerail_blocks::vector::Vector::new(); f.columns.len()], params: params.clone(), ..Default::default() };
+            let mut s = rowcode::Scratch { columns: vec![rerail_blocks::vector::Vector::new(); f.columns.len()], params: params.clone(), cells: j.cells.clone(), ..Default::default() };
             let mut passed = rerail_blocks::vector::Vector::new();
             for start in (0..keep.len()).step_by(rowcode::CHUNK) {
                 let end = (start + rowcode::CHUNK).min(keep.len());
@@ -9789,6 +9789,9 @@ pub struct JoinRule {
     /// The rows the planner expects after each plan step, every row walked (`JoinSpec::est`); empty where it did not
     /// price the rule.
     pub est: Vector<f64>,
+    /// The node cells of the chunk the rule is made in (`vtab::cells_of`, decision 0724 §9): what its document
+    /// tests and `docof` read a cell's document by (`document`).
+    pub cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>,
 }
 
 impl std::ops::Deref for JoinRule {
@@ -9811,6 +9814,16 @@ impl JoinRule {
             work_id: OnceLock::new(),
             est: Vector::new(),
             plan,
+            cells: None,
+        }
+    }
+    /// The document of node cell `v` (`Step::Doc`, `Step::DocOf`, a fused test's `doc` columns and parameters): the
+    /// chunk's cells' (`cells`), the one read of a cell's document in the evaluator. A cell's key where none is bound.
+    #[inline]
+    pub(super) fn document(&self, v: i64) -> i64 {
+        match &self.cells {
+            Some(c) if (0..1 << 32).contains(&v) => c.document(v).unwrap_or(-1),
+            _ => rerail_blocks::located::Located::key_wide(v),
         }
     }
 
@@ -9846,7 +9859,9 @@ impl JoinRule {
     pub(super) fn edited(&self, mut f: impl FnMut(&mut steps::Step)) -> JoinRule {
         let mut plan = steps::Plan::decoded(&self.plan);
         plan.steps.iter_mut().for_each(&mut f);
-        JoinRule::encoded(plan.encode())
+        let mut j = JoinRule::encoded(plan.encode());
+        j.cells = self.cells.clone();
+        j
     }
 }
 
@@ -10303,6 +10318,13 @@ fn join_rule_with(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Interne
 /// that names one probes by it, and the caller presets them (`run_join_collect`). `skip`: an item read as if it were
 /// not in the spec (a maintain-mode driver's delta atom, its slots bound before the first step).
 fn join_rule_bound(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Interner, index: bool, pre: &[usize], skip: Option<usize>) -> Result<JoinRule> {
+    let conn = conn.db();
+    let mut j = join_rule_bound_in(conn, spec, syms, index, pre, skip)?;
+    j.cells = crate::code_rule_dsl::facts::vtab::cells_of(conn);
+    Ok(j)
+}
+
+fn join_rule_bound_in(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Interner, index: bool, pre: &[usize], skip: Option<usize>) -> Result<JoinRule> {
     let conn = conn.db();
     // Opened for a unit (decision 0724 §9): its rule the component's template, analysed once over the chunk's
     // inputs, its inputs rebound to the unit's.
@@ -11462,7 +11484,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     s.columns.iter_mut().for_each(|c| c.clear());
                     // A spanning fusion's parameters are constants: every slot bound before it is a column.
                     s.params.clear();
-                    s.params.extend(f.params.iter().map(|p| { let v = val(&slots, p.key); if p.doc { node_document(v) } else { v } }));
+                    s.params.extend(f.params.iter().map(|p| { let v = val(&slots, p.key); if p.doc { cx.j.document(v) } else { v } }));
                     (s.rows, s.from) = (0, rerail_blocks::vector::Vector::new());
                     let mut out = vec![0i64; w];
                     for r in order {
@@ -11482,7 +11504,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                             if held.dead(id) { return false; }
                             if !keys.iter().all(|&(c, k)| exact >> c & 1 != 0 || row.at(c) == val(&slots, k)) || !tests.iter().all(|&(c, c0)| row.at(c) == row.at(c0)) { return false; }
                             for &(k, c) in &f.gather { s.columns[k].push(row.at(c)); }
-                            for &(k, slot, doc) in &f.bound { let v = slots[slot]; s.columns[k].push(if doc { node_document(v) } else { v }); }
+                            for &(k, slot, doc) in &f.bound { let v = slots[slot]; s.columns[k].push(if doc { cx.j.document(v) } else { v }); }
                             s.from.push(r as u32);
                             s.rows += 1;
                             if s.rows == rowcode::CHUNK { span_flush(cx, i, f, &mut s, &rows, w, &mut out); }
@@ -11806,7 +11828,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     let mut s = std::mem::take(&mut cx.scratch[i]);
                     s.columns.resize_with(f.columns.len(), rerail_blocks::vector::Vector::new);
                     s.params.clear();
-                    s.params.extend(f.params.iter().map(|p| { let v = val(slots, p.key); if p.doc { rerail_blocks::located::Located::key_wide(v) } else { v } }));
+                    s.params.extend(f.params.iter().map(|p| { let v = val(slots, p.key); if p.doc { cx.j.document(v) } else { v } }));
                     // Past the tail (`cut_from`), the first row made ends the step's loop, as the row-by-row path
                     // ends it: a chunk's rows after it, and the candidates not yet gathered, would make the same head
                     // row again. Without it a fused step read every candidate past the head's last binding, and a
@@ -12342,9 +12364,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 go(cx, i + 1, slots);
                 cx.texts.truncate(mark);
             }
-            Step::Doc { a, b, eq } => if (rerail_blocks::located::Located::key_wide(val(slots, *a)) == rerail_blocks::located::Located::key_wide(val(slots, *b))) == *eq { go(cx, i + 1, slots) },
+            Step::Doc { a, b, eq } => if (cx.j.document(val(slots, *a)) == cx.j.document(val(slots, *b))) == *eq { go(cx, i + 1, slots) },
             Step::DocOf { out, n, bind } => {
-                let d = rerail_blocks::located::Located::key_wide(val(slots, *n));
+                let d = cx.j.document(val(slots, *n));
                 if *bind { slots[*out] = d } else if slots[*out] != d { return }
                 go(cx, i + 1, slots);
             }
@@ -12472,7 +12494,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     let factor = factored(j);
                     let failed = factor.iter().map(|_| Default::default()).collect();
                     let mut w = Ctx { j, head, store, syms: &mut syms, fresh: &mut fresh, n: 0, key: rerail_blocks::vector::Vector::new(), row: rerail_blocks::vector::Vector::new(), error: None, cap, pending: Vec::new(),
-                                      scratch: j.steps.iter().map(|_| rowcode::Scratch::default()).collect(), texts: Vec::new(),
+                                      scratch: j.steps.iter().map(|_| rowcode::Scratch { cells: j.cells.clone(), ..Default::default() }).collect(), texts: Vec::new(),
                                       collect: if collecting { Some(&mut rows) } else { None }, at0: 0, seen0: false, hints: vec![[0; runs::HINTS]; j.steps.len()], vbits: vec![None; j.steps.len()], last: LastProbe::for_steps(j.steps.len()),
                                       factor, screen, batch: kinds::batches(j, share == u64::MAX || !collecting, screen.map(|f| f.step), None), screening: Default::default(), tally: [0; 10], failed, snap: rerail_blocks::vector::Vector::new(), skipped: 0, deep: 0, work: 0, budget: share, stop: false,
                                       only_step: usize::MAX, only: None, list0: None, cut_from,
@@ -12670,7 +12692,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let mut hints = [0; runs::HINTS];
         candidates_of(j, src, store, &mut hints).0
     }
-    let scratch = j.steps.iter().map(|_| rowcode::Scratch::default()).collect();
+    let scratch = j.steps.iter().map(|_| rowcode::Scratch { cells: j.cells.clone(), ..Default::default() }).collect();
     let factor = factored(j);
     let failed = factor.iter().map(|_| Default::default()).collect();
     let screen = if limit.is_none() && each.is_none() && paired.is_none() && preset.is_empty() {
@@ -12813,14 +12835,6 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
 }
 
 /// The slots step `st` binds.
-/// The document of node cell `v` as a fused test reads it (`Step::Doc`, `Step::DocOf`, a spanning fusion's `doc`
-/// parameters): the one read of a cell's document on the host's fused path, so the active unit's documents
-/// (decision 0724 §9) replace it in one place. A cell is its document's key above its tape position until then.
-#[inline]
-fn node_document(v: i64) -> i64 {
-    rerail_blocks::located::Located::key_wide(v)
-}
-
 /// A probed atom's range on a column it binds: `col`, after the values `lo` and before `hi` (each with whether it is
 /// in the range), which comparisons later in the body test against what is bound before the atom.
 /// A probe's range of one column, its ends' values (`Ranged` with its ends read).

@@ -7487,6 +7487,23 @@ pub fn compile_matchers(matchers: &[(String, String, Vec<String>)], demand: &[Op
     }
 }
 
+/// A chunk's batch names the document of each of its node cells (decision 0724 §9).
+impl crate::code_rule_dsl::facts::vtab::Cells for Batch {
+    fn document(&self, cell: i64) -> Option<i64> {
+        if cell < 0 {
+            return None;
+        }
+        if cell >= 1 << 32 {
+            return Some(rerail_blocks::located::Located::key_wide(cell));
+        }
+        let (doc, _) = self.cell_at(cell, &mut 0)?;
+        Some(i64::from(self.docs.key(doc)))
+    }
+    fn directory(&self) -> *const u8 {
+        self.docs.dir().cast()
+    }
+}
+
 /// A batch's documents as given, made or pending (`Input`).
 fn inputs(documents: Vec<impl Into<Input>>) -> Vec<Input> {
     documents.into_iter().map(Into::into).collect()

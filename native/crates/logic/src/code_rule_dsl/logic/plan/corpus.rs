@@ -664,6 +664,7 @@ struct Unbound<'a>(&'a Connection);
 impl Drop for Unbound<'_> {
     fn drop(&mut self) {
         crate::code_rule_dsl::facts::vtab::bind_units(self.0, None);
+        crate::code_rule_dsl::facts::vtab::bind_cells(self.0, None);
     }
 }
 
@@ -5846,6 +5847,8 @@ fn run_observed_within(
         // values (`values`), nor for a chunk of partial hits (its cone's projection).
         let _units = {
             let batch = sources.iter().find_map(|(_, s)| s.python_batch());
+            // The chunk's node cells' documents (decision 0724 §9): its batch's, whether its units are bound or not.
+            crate::code_rule_dsl::facts::vtab::bind_cells(db, batch.clone().map(|b| b as Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>));
             let units = match batch {
                 Some(batch) if values.is_none() && cone.is_none() && units_wanted() => {
                     let _u = crate::code_rule_dsl::logic::profile::span(|| "the chunk's units".into());
