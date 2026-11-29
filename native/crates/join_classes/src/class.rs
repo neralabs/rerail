@@ -5,8 +5,8 @@
 use crate::parts::{EmitSetup, ProbeSetup, STEPS_MOST, ScanSetup, TextLenSetup, Val};
 use crate::parts::{AggSetup, FilterSetup, MapSetup};
 use crate::rowprog::{Bind, Read, RowProg, Src};
-use crate::text::{SubTextSetup, TextIsSetup};
-use crate::view::{BoundStage, NodeTextSetup, TEXT_PART_SHIFT, ViewSetup, WKey, WitnessSetup};
+use crate::text::{Make, MadeTextSetup, Opnd, SubTextSetup, TextIsSetup, Texts};
+use crate::view::{BoundStage, NodeTextSetup, ViewSetup, WKey, WitnessSetup};
 use rerail_blocks::relation::Relation;
 
 /// The slots a class's chunks hold (`Chunk`'s columns): a run whose stages reach a slot past them has no class.
@@ -157,6 +157,7 @@ pub enum Part<'a> {
     ViewSemi(ViewSetup<'a, SLOTS>),
     ViewAnti(ViewSetup<'a, SLOTS>),
     NodeText(NodeTextSetup<'a>),
+    MadeText(MadeTextSetup),
     Witness(WitnessSetup<'a>),
 }
 
@@ -179,6 +180,7 @@ impl Part<'_> {
             Part::ViewSemi(_) => "ViewSemi",
             Part::ViewAnti(_) => "ViewAnti",
             Part::NodeText(_) => "NodeText",
+            Part::MadeText(_) => "MadeText",
             Part::Witness(_) => "Witness",
         }
     }
@@ -204,6 +206,7 @@ impl Part<'_> {
             Part::SubText(s) => s.unheld.get(),
             Part::TextIs(s) => s.unheld.get(),
             Part::NodeText(s) => s.unheld.get(),
+            Part::MadeText(s) => s.unheld.get(),
             _ => 0,
         }
     }
@@ -211,6 +214,18 @@ impl Part<'_> {
 
 fn slot(x: u32) -> Result<usize, String> {
     if (x as usize) < SLOTS { Ok(x as usize) } else { Err(format!("slot {x} past a class's {SLOTS}")) }
+}
+
+/// Whether row-text stage `s` makes a text a `MadeText` part makes (`specs`'s rule).
+fn made_text(s: &Desc) -> bool {
+    let (op, f) = (s.agg[0] & 15, (s.agg[0] >> 16) & 255);
+    let kinds_ok = |k: u32| k <= 3;
+    let made = match op {
+        0 | 1 => kinds_ok((s.agg[1] >> 4) & 15),
+        4 => matches!(f, 5 | 10 | 11) || (f == 12 && kinds_ok((s.agg[1] >> 4) & 15) && kinds_ok((s.agg[1] >> 8) & 15)),
+        _ => false,
+    };
+    made && kinds_ok(s.agg[1] & 15) && s.agg[0] & (7 << 9) == 0
 }
 
 fn key(d: &Desc, k: usize) -> Result<Val, String> {
@@ -306,10 +321,11 @@ enum Spec {
     Pass,
     Agg { keys: Vec<(Val, usize)>, cols: Vec<usize>, prog: RowProg, kind: u32, col: Option<usize>, bind: bool, slot: usize },
     SubText { f: u32, from: usize, n0: Val, n1: Val, to: usize },
-    TextIs { src: usize, range: usize, y: Val, op: u32, keep: bool },
+    TextIs { src: usize, range: usize, y: Val, op: u32, keep: bool, made: bool },
     /// A view's part (`view`): its keys' values, the view's columns its program reads, its program; a join's carry.
     View { mode: u32, first: bool, keys: Vec<Val>, cols: Vec<usize>, prog: RowProg, carry: Vec<usize> },
     NodeText { from: usize, to: usize },
+    MadeText { x: Opnd, make: Make, to: usize },
     Witness { keys: Vec<Val>, probes: Vec<(Vec<WKey>, bool)> },
 }
 
@@ -332,6 +348,7 @@ impl Spec {
             Spec::View { mode: SEMI, .. } => "ViewSemi",
             Spec::View { .. } => "ViewAnti",
             Spec::NodeText { .. } => "NodeText",
+            Spec::MadeText { .. } => "MadeText",
             Spec::Witness { .. } => "Witness",
         }
     }
@@ -504,9 +521,53 @@ fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
                 }
                 Spec::NodeText { from: slot(s.key_slot[0]).map_err(at)?, to }
             }
+            // A made text (`row_text`'s): a cat (op 0, dotted; op 1, `str_concat`), X whole (op 4, function 10), a
+            // number's digits (functions 5 and 11), X between two texts (function 12) of operands of a symbol, a cat of two or a made text; neither kept,
+            // found among the atoms nor kept where none is (bits 9 to 11), its value read only as a later made text's
+            // operand or in the head.
+            ROWTEXT if made_text(s) => {
+                if forms && s.nkeys == 0 {
+                    let o = Opnd::Sym(Val::Const(0));
+                    Spec::MadeText { x: o, make: Make::Copy, to: 0 }
+                } else {
+                    let to = slot(s.bind_slot[0]).map_err(at)?;
+                    let opnd = |kind: u32, k: usize| -> Result<Opnd, String> {
+                        Ok(match kind {
+                            0 => Opnd::Sym(key(s, k)?),
+                            1 | 2 => Opnd::Cat(key(s, k)?, key(s, k + 1)?, kind == 1),
+                            _ => Opnd::Made(key(s, k)?),
+                        })
+                    };
+                    let x = opnd(s.agg[1] & 15, 0).map_err(at)?;
+                    let make = match (s.agg[0] & 15, (s.agg[0] >> 16) & 255) {
+                        (op @ (0 | 1), _) => Make::Cat { dot: op == 0, y: opnd((s.agg[1] >> 4) & 15, 2).map_err(at)? },
+                        (_, 10) => Make::Copy,
+                        (_, 12) => Make::Between { y: opnd((s.agg[1] >> 4) & 15, 2).map_err(at)?, z: opnd((s.agg[1] >> 8) & 15, 4).map_err(at)? },
+                        (_, f) => Make::Digits { n: key(s, 5).map_err(at)?, width: if f == 11 { Some(key(s, 6).map_err(at)?) } else { None } },
+                    };
+                    // Read later only as a made text's operand: X (key 0) or Y (key 2) of an arena text's kind.
+                    let as_operand = |n: &Desc, q: usize| {
+                        (n.mode == ROWTEXT && made_text(n) && ((q == 0 && n.agg[1] & 15 == 3) || (q == 2 && n.agg[0] & 15 <= 1 && (n.agg[1] >> 4) & 15 == 3)))
+                            || (n.mode == TEXTOP && q == 0 && n.agg[0] & 32 == 0 && n.agg[1] & 15 == 3 && (n.agg[1] >> 4) & 15 == 0)
+                    };
+                    let misread = d[k + 1..].iter().any(|n| {
+                        (0..n.nkeys.min(8) as usize).any(|q| n.key_kind[q] == KEY_SLOT && n.key_slot[q] as usize == to && !as_operand(n, q))
+                            || (0..n.ncols.min(16) as usize).any(|q| n.col_kind[q] != 0 && n.col_idx[q] as usize == to)
+                            || (0..n.nparams.min(16) as usize).any(|q| n.par_kind[q] != 0 && n.par_slot[q] as usize == to)
+                    });
+                    if misread {
+                        return Err(at("a made text read by a later stage otherwise than as a made text's operand".into()));
+                    }
+                    Spec::MadeText { x, make, to }
+                }
+            }
             // A made text tested against a symbol (`textop_pass`: one pattern, no set of them).
             TEXTOP if s.agg[0] & 32 == 0 && s.agg[1] & 15 == 3 && (s.agg[1] >> 4) & 15 == 0 => match specs.last() {
-                Some(&Spec::SubText { from, to, .. }) => Spec::TextIs { src: from, range: to, y: key(s, 2).map_err(at)?, op: (s.agg[0] >> 1) & 3, keep: s.agg[0] & 1 != 0 },
+                Some(&Spec::SubText { from, to, .. }) => Spec::TextIs { src: from, range: to, y: key(s, 2).map_err(at)?, op: (s.agg[0] >> 1) & 3, keep: s.agg[0] & 1 != 0, made: false },
+                // A `MadeText`'s value (in a catalogue's record, which holds no keys, any).
+                Some(&Spec::MadeText { to, .. }) if forms || (s.key_kind[0] == KEY_SLOT && s.key_slot[0] as usize == to) => {
+                    Spec::TextIs { src: to, range: to, y: key(s, 2).map_err(at)?, op: (s.agg[0] >> 1) & 3, keep: s.agg[0] & 1 != 0, made: true }
+                }
                 _ => return Err(at("a text test of no made text before it".into())),
             },
             _ => return Err(at(format!("no part of it (agg {:?})", s.agg))),
@@ -540,11 +601,11 @@ pub fn fits(d: &[Desc], out: &[usize]) -> Result<Vec<&'static str>, String> {
 /// (`specs`), each probe's relation's columns read.
 pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, out: &[usize]) -> Result<Vec<Part<'a>>, String> {
     let specs = specs(d, out, false)?;
+    let book: Texts = Default::default();
     Ok(specs
         .into_iter()
         .zip(d)
-        .enumerate()
-        .map(|(k, (p, s))| {
+        .map(|(p, s)| {
             let rel = || s.rel.expect("its relation");
             match p {
                 Spec::Scan { cols, prog } => Part::Scan(ScanSetup::new(rel(), cols, prog)),
@@ -559,13 +620,17 @@ pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, out: &[usize]) -> Result<Vec<
                     Part::Agg(AggSetup { probe: ProbeSetup::new(rel(), s.index, keys, cols, prog), kind, col, bind, slot, over: Default::default() })
                 }
                 Spec::SubText { f, from, n0, n1, to } => Part::SubText(SubTextSetup { atoms, f, from, n0, n1, to, unheld: Default::default() }),
-                Spec::TextIs { src, range, y, op, keep } => Part::TextIs(TextIsSetup::new(atoms, src, range, y, op, keep)),
+                Spec::TextIs { src, range, y, op, keep, made } => {
+                    let t = TextIsSetup::new(atoms, src, range, y, op, keep);
+                    Part::TextIs(if made { t.of_book(book.clone()) } else { t })
+                }
                 Spec::Witness { keys, probes } => {
                     // SAFETY: the relations a witness's records bind are live while its run is (the caller's buffers).
                     let probes = probes.into_iter().zip(&s.witness).map(|((k, anti), b)| (*b, k, anti)).collect();
                     Part::Witness(unsafe { WitnessSetup::new(s.view.expect("a bound witness"), keys, probes) })
                 }
-                Spec::NodeText { from, to } => Part::NodeText(NodeTextSetup::new(s.view.expect("a bound node view"), from, to, k)),
+                Spec::NodeText { from, to } => Part::NodeText(NodeTextSetup::new(s.view.expect("a bound node view"), from, to, book.clone())),
+                Spec::MadeText { x, make, to } => Part::MadeText(MadeTextSetup::new(atoms, book.clone(), x, make, to)),
                 Spec::View { mode, first, keys, cols, prog, carry } => {
                     // SAFETY: the view a stage's record binds is live while its run is (the caller's buffers).
                     let v = unsafe { ViewSetup::new(s.view.expect("a bound view"), keys, cols, prog, carry) };
@@ -589,8 +654,9 @@ pub struct Made {
     /// Each stage's counters (`Part::passed`): its matches, then each passed count (none for a stage of none).
     pub passed: Vec<Vec<u64>>,
     pub unheld: u64,
-    /// Each part's made texts (`NodeText`'s, by its number: none for another), each where its source lies.
-    pub texts: Vec<Vec<(*const u8, usize)>>,
+    /// Its made texts (`NodeText`'s and `MadeText`'s), each where its source lies or held: none where no part made
+    /// one.
+    pub texts: Option<Texts>,
 }
 
 impl Made {
@@ -600,9 +666,8 @@ impl Made {
     ///
     /// The sources its texts lie in are live (its run's views').
     pub unsafe fn text(&self, v: i64) -> Option<&[u8]> {
-        let (part, at) = ((v >> TEXT_PART_SHIFT) as usize, (v & ((1 << TEXT_PART_SHIFT) - 1)) as usize);
-        let &(p, n) = self.texts.get(part)?.get(at)?;
-        Some(if n == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p, n) } })
+        // SAFETY: as this function's.
+        unsafe { self.texts.as_ref()?.borrow().get(v) }
     }
 
     /// Its rows, row by row.
@@ -631,9 +696,10 @@ pub fn run(parts: &[Part], out: &[usize]) -> Result<Made, String> {
         return Err(format!("no class of the parts {:?}", names(parts)));
     }
     drop(emit);
-    let texts = parts.iter().map(|p| match p {
-        Part::NodeText(s) => s.texts().iter().map(|b| (b.as_ptr(), b.len())).collect(),
-        _ => Vec::new(),
-    }).collect();
+    let texts = parts.iter().find_map(|p| match p {
+        Part::NodeText(s) => Some(s.book()),
+        Part::MadeText(s) => Some(s.book.clone()),
+        _ => None,
+    });
     Ok(Made { cols, counts: counts[..parts.len()].iter().map(core::cell::Cell::get).collect(), passed: parts.iter().map(Part::passed).collect(), unheld: parts.iter().map(Part::unheld).sum(), texts })
 }

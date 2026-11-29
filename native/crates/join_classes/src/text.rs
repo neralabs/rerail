@@ -159,6 +159,8 @@ pub struct TextIsSetup {
     pub op: u32,
     pub keep: bool,
     pub unheld: core::cell::Cell<u64>,
+    /// Where `range` holds a `MadeText`'s value: the book it is a place in (else `SubText`'s packed bytes).
+    pub book: Option<Texts>,
     /// A constant `y`'s bytes (its address and length; `None` where no run holds it), read once.
     y_text: Option<Option<(*const u8, usize)>>,
 }
@@ -169,7 +171,13 @@ impl TextIsSetup {
             Val::Const(v) => Some(atom(atoms, v).map(|t| (t.as_ptr(), t.len()))),
             Val::Slot(_) => None,
         };
-        TextIsSetup { atoms, src, range, y, op, keep, unheld: Default::default(), y_text }
+        TextIsSetup { atoms, src, range, y, op, keep, unheld: Default::default(), book: None, y_text }
+    }
+
+    /// Its made text a `MadeText`'s value in `book`.
+    pub fn of_book(mut self, book: Texts) -> Self {
+        self.book = Some(book);
+        self
     }
 }
 
@@ -187,7 +195,11 @@ impl<const S: usize> Step<S> for TextIs {
                 None => atom(s.atoms, val(s.y, c, r)),
             };
             let m = c.cols[s.range][r];
-            let x = if m >= 0 {
+            let book = s.book.as_ref().map(|b| b.borrow());
+            let x = if let Some(b) = &book {
+                // SAFETY: the book's texts are live while its run is (`Book::get`'s).
+                Some(unsafe { b.get(m) }.unwrap_or(&[]))
+            } else if m >= 0 {
                 // SAFETY: `SubText`'s bytes of an atom, where its blocks are mapped while the class runs.
                 Some(unsafe { core::slice::from_raw_parts((m >> 16) as usize as *const u8, (m & SHORT as i64) as usize) })
             } else {
@@ -261,5 +273,193 @@ mod tests {
         assert!(m >= 0 && (m & SHORT as i64) == 7);
         let m = packed(&x, 3, 69_000);
         assert!(m < 0 && ((m >> 31) & ((1 << 31) - 1)) == 3 && (m & ((1 << 31) - 1)) == 68_997);
+    }
+}
+
+/// A class run's made texts, one value a content (as the program's canonical arena keeps them, decision 0659): a
+/// text's value is its place here; its bytes where its source lies (a node's text, `lying`) or held here (`made`).
+#[derive(Default)]
+pub struct Book {
+    texts: Vec<(*const u8, usize)>,
+    held: Vec<Box<[u8]>>,
+    by_text: std::collections::HashMap<&'static [u8], i64>,
+}
+
+/// The book a class's text parts share (`class::parts` makes one a run).
+pub type Texts = std::rc::Rc<core::cell::RefCell<Book>>;
+
+impl Book {
+    fn put(&mut self, b: &'static [u8]) -> i64 {
+        let v = self.texts.len() as i64;
+        self.texts.push((b.as_ptr(), b.len()));
+        self.by_text.insert(b, v);
+        v
+    }
+
+    /// The value of text `b`, which lies where it stays while the book is read.
+    ///
+    /// # Safety
+    ///
+    /// `b`'s bytes are live, unchanged, while the book is (its run's views').
+    pub unsafe fn lying(&mut self, b: &[u8]) -> i64 {
+        // SAFETY: as this function's.
+        let b: &'static [u8] = unsafe { core::slice::from_raw_parts(b.as_ptr(), b.len()) };
+        match self.by_text.get(b) {
+            Some(&v) => v,
+            None => self.put(b),
+        }
+    }
+
+    /// The value of text `b`, its bytes held here where no text of them is yet.
+    pub fn made(&mut self, b: &[u8]) -> i64 {
+        if let Some(&v) = self.by_text.get(b) {
+            return v;
+        }
+        let h: Box<[u8]> = b.into();
+        // SAFETY: a held text's bytes are boxed: they stay where they are while the book holds them.
+        let s: &'static [u8] = unsafe { core::slice::from_raw_parts(h.as_ptr(), h.len()) };
+        self.held.push(h);
+        self.put(s)
+    }
+
+    /// The bytes of text `v`: none for a value it holds no text of.
+    ///
+    /// # Safety
+    ///
+    /// The sources its texts lie in are live (`lying`'s).
+    pub unsafe fn get<'a>(&self, v: i64) -> Option<&'a [u8]> {
+        let &(p, n) = self.texts.get(usize::try_from(v).ok()?)?;
+        // SAFETY: as this function's; a held text's are the book's own.
+        Some(if n == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p, n) } })
+    }
+}
+
+/// A made text's operand (`txt_of`'s kinds): a symbol (0), a cat of two, dotted (1) or not (2), or a made text (3).
+#[derive(Clone, Copy, Debug)]
+pub enum Opnd {
+    Sym(Val),
+    Cat(Val, Val, bool),
+    Made(Val),
+}
+
+/// How a made text is made of its X (`row_text`'s): a cat of X and Y, dotted where X is not empty (op 0) or not
+/// (op 1, `str_concat`); X whole (`TEXTFN_COPY`); a number's digits (`to_string`), zero-padded to a width
+/// (`zero_pad`, 0 to 64), the sign first; X less prefix Y and suffix Z (`str_between`), no row where X has not both.
+#[derive(Clone, Copy, Debug)]
+pub enum Make {
+    Cat { dot: bool, y: Opnd },
+    Copy,
+    Between { y: Opnd, z: Opnd },
+    Digits { n: Val, width: Option<Val> },
+}
+
+/// Slot `to` of each live row: the text made of its X (`make`), its value in the run's book (`Texts`), one a content,
+/// as the program's `row_text` makes it into its canonical arena. A symbol no run holds makes its text of none and is
+/// counted `unheld` (the program's flag: its stratum is then the host's).
+pub struct MadeText;
+pub struct MadeTextSetup {
+    pub atoms: *const u8,
+    pub book: Texts,
+    pub x: Opnd,
+    pub make: Make,
+    pub to: usize,
+    pub unheld: core::cell::Cell<u64>,
+    buf: core::cell::RefCell<Vec<u8>>,
+}
+
+impl MadeTextSetup {
+    pub fn new(atoms: *const u8, book: Texts, x: Opnd, make: Make, to: usize) -> Self {
+        MadeTextSetup { atoms, book, x, make, to, unheld: Default::default(), buf: Default::default() }
+    }
+
+    /// Operand `o` of row `r`, its bytes put after `out`'s; whether every symbol it reads is held.
+    fn put<const S: usize>(&self, o: Opnd, c: &Chunk<S>, r: usize, out: &mut Vec<u8>) -> bool {
+        let sym = |v: Val, out: &mut Vec<u8>| match atom(self.atoms, val(v, c, r)) {
+            Some(b) => {
+                out.extend_from_slice(b);
+                true
+            }
+            None => false,
+        };
+        match o {
+            Opnd::Sym(a) => sym(a, out),
+            Opnd::Cat(a, b, dot) => {
+                let at = out.len();
+                let ok = sym(a, out);
+                if dot && out.len() > at {
+                    out.push(b'.');
+                }
+                sym(b, out) && ok
+            }
+            Opnd::Made(v) => {
+                // SAFETY: the book's texts are live while its run is (`Book::get`'s).
+                if let Some(b) = unsafe { self.book.borrow().get(val(v, c, r)) } {
+                    out.extend_from_slice(b);
+                }
+                true
+            }
+        }
+    }
+}
+
+/// A number's digits (`Make::Digits`'s), `width` its zero-padded width.
+fn digits(n: i64, width: Option<i64>, out: &mut Vec<u8>) {
+    let s = n.unsigned_abs().to_string();
+    let len = s.len() + usize::from(n < 0);
+    let pad = width.map_or(0, |w| (w.clamp(0, 64) as usize).saturating_sub(len));
+    if n < 0 {
+        out.push(b'-');
+    }
+    out.resize(out.len() + pad, b'0');
+    out.extend_from_slice(s.as_bytes());
+}
+
+impl<const S: usize> Step<S> for MadeText {
+    type Setup<'a> = MadeTextSetup;
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &MadeTextSetup, c: &mut Chunk<S>, next: &mut N) {
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        let mut buf = s.buf.borrow_mut();
+        let mut yz = Vec::new();
+        for &r in &at[..n] {
+            let r = r as usize;
+            buf.clear();
+            let held_x = s.put(s.x, c, r, &mut buf);
+            let mut held = held_x;
+            match s.make {
+                Make::Copy => {}
+                Make::Cat { dot, y } => {
+                    if dot && !buf.is_empty() {
+                        buf.push(b'.');
+                    }
+                    held &= s.put(y, c, r, &mut buf);
+                }
+                Make::Digits { n, width } => {
+                    buf.clear();
+                    digits(val(n, c, r), width.map(|w| val(w, c, r)), &mut buf);
+                }
+                Make::Between { y, z } => {
+                    yz.clear();
+                    held &= s.put(y, c, r, &mut yz);
+                    let ly = yz.len();
+                    held &= s.put(z, c, r, &mut yz);
+                    let (py, pz) = yz.split_at(ly);
+                    // No row: an unheld Y or Z is then not flagged (the program's), an unheld X is (below).
+                    if held_x && (buf.len() < py.len() + pz.len() || !buf.starts_with(py) || !buf.ends_with(pz)) {
+                        c.live[r / 64] &= !(1 << (r % 64));
+                        continue;
+                    }
+                    let keep = buf.len() - pz.len();
+                    buf.truncate(keep);
+                    buf.drain(..py.len());
+                }
+            }
+            if !held {
+                s.unheld.set(s.unheld.get() + 1);
+            }
+            c.cols[s.to][r] = s.book.borrow_mut().made(&buf);
+        }
+        next(c);
     }
 }

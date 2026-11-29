@@ -3431,6 +3431,9 @@ pub struct Report {
     pub class_views: u32,
     /// The node-text parts of the class runs (`rerail_join_classes::view::NodeText`): heads' texts a class made.
     pub class_node_texts: u32,
+    /// The made-text parts of the class runs (`rerail_join_classes::text::MadeText`): cats, copies, digits, texts
+    /// between two, each into the run's book.
+    pub class_made_texts: u32,
     /// The first run whose stages no built class fits, and why (`class::fits`'s error).
     pub class_unfit: Option<String>,
     /// Runs again from an overflowing stage.

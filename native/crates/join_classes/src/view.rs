@@ -7,6 +7,7 @@
 use crate::chunk::{CHUNK, Chunk, WORDS};
 use crate::parts::{Source, Step, Val, give, kept};
 use crate::rowprog::{BATCH, Bind, Read, RowProg, Src};
+use crate::text::Texts;
 use rerail_ukl_rust::join_program::{Stage, StageReader};
 
 /// A stage as the device bound it to what it reads: its record (its relation's descriptor, its `v_*` fields set) and
@@ -236,47 +237,40 @@ impl<const S: usize> Source<S> for ViewScan {
 
 /// A node's text whole (`row_text`'s op 4, function 10, of operand kind 4: `rr_node_text_any`'s), read where its
 /// document's source lies through the stage's node view (`join_program::node_text`), nothing copied: each live row's
-/// node (slot `from`) its text's value in slot `to`, one value a content (as the program's canonical arena keeps
-/// them, decision 0659): its place among the part's texts (`Texts`), its part `part` above bit 40. A node the view
-/// does not hold is no row, counted `unheld` (its stratum is then the host's, as the program's flag makes it).
+/// node (slot `from`) its text's value in slot `to`, its place in the run's book (`Texts`), one value a content (as
+/// the program's canonical arena keeps them, decision 0659). A node the view does not hold is no row, counted
+/// `unheld` (its stratum is then the host's, as the program's flag makes it).
 pub struct NodeText;
 pub struct NodeTextSetup<'a> {
     stage: &'a Stage,
     from: usize,
     to: usize,
-    part: i64,
-    /// Its texts, in the order first made, and each one's place by its bytes; each node's value once found.
-    texts: core::cell::RefCell<Vec<&'a [u8]>>,
-    by_text: core::cell::RefCell<std::collections::HashMap<&'a [u8], i64>>,
+    book: Texts,
+    /// Each node's value once found.
     by_node: core::cell::RefCell<std::collections::HashMap<i64, i64>>,
     pub unheld: core::cell::Cell<u64>,
 }
 
-/// The bit a node text's value holds its part's number above (`NodeText`).
-pub const TEXT_PART_SHIFT: u32 = 40;
-
 impl<'a> NodeTextSetup<'a> {
-    /// A node's text of slot `from` into `to`, through view `v`'s record, part `part` of its chain.
-    pub fn new(v: BoundStage<'a>, from: usize, to: usize, part: usize) -> Self {
-        NodeTextSetup { stage: v.stage, from, to, part: (part as i64) << TEXT_PART_SHIFT, texts: Default::default(), by_text: Default::default(), by_node: Default::default(), unheld: Default::default() }
+    /// A node's text of slot `from` into `to`, through view `v`'s record, its values in `book`.
+    pub fn new(v: BoundStage<'a>, from: usize, to: usize, book: Texts) -> Self {
+        NodeTextSetup { stage: v.stage, from, to, book, by_node: Default::default(), unheld: Default::default() }
     }
 
-    /// Its texts, in their values' order (each one's place below `TEXT_PART_SHIFT`).
-    pub fn texts(&self) -> Vec<&'a [u8]> {
-        self.texts.borrow().clone()
+    /// The book its values are places in.
+    pub fn book(&self) -> Texts {
+        self.book.clone()
     }
 
     fn value(&self, node: i64) -> Option<i64> {
         if let Some(&v) = self.by_node.borrow().get(&node) {
             return Some(v);
         }
-        // SAFETY: the stage's node view is live while its run is (`BoundStage`).
-        let b: &'a [u8] = unsafe { rerail_ukl_rust::join_program::node_text(self.stage, node) }?;
-        let mut texts = self.texts.borrow_mut();
-        let v = *self.by_text.borrow_mut().entry(b).or_insert_with(|| {
-            texts.push(b);
-            self.part | (texts.len() as i64 - 1)
-        });
+        // SAFETY: the stage's node view is live while its run is (`BoundStage`), and the book is read no longer.
+        let v = unsafe {
+            let b: &'a [u8] = rerail_ukl_rust::join_program::node_text(self.stage, node)?;
+            self.book.borrow_mut().lying(b)
+        };
         self.by_node.borrow_mut().insert(node, v);
         Some(v)
     }

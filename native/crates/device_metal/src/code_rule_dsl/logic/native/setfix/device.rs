@@ -3070,6 +3070,7 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
             let parts = rerail_join_classes::class::parts(&descs, dir.root(), &r.uniq_cols)?;
             rep.class_views += rerail_join_classes::class::names(&parts).iter().filter(|n| n.starts_with("View")).count() as u32;
             rep.class_node_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "NodeText").count() as u32;
+            rep.class_made_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "MadeText").count() as u32;
             rerail_join_classes::class::run(&parts, &r.uniq_cols)?
         };
         if made.unheld > 0 {

@@ -2029,9 +2029,20 @@ use rerail_blocks::vector::Vector;
             format!("pos {n} v0 v1\nfunc sql_lower v2 v0\npos {m} v2\nhead v2 v1"),
             format!("pos {n} v0 v1\nlt v1 i:900\nfunc rr_substr v2 v0 i:0 i:3\npos {m} v2\nhead v2 v1"),
         ];
+        // Each case on the device by its runs' classes where they fit (`on`), beside the program (`check`: the classes'
+        // texts held to the arena's by their bytes), by the program alone (`off`), then on the CPU. The device first: a
+        // text the host makes (a lower past ASCII) is kept for the runs after it (the rolling cache), so only the
+        // first run is refused.
+        let mut made_by_classes = 0;
         for (case, rules, on_device) in [("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("made keys", &keyed[..], true)] {
             let mut got = Vec::new();
-            for device in [true, false] {
+            for (device, classes) in [(true, Some("on")), (true, Some("check")), (true, Some("off")), (false, None)] {
+                let _switch = classes.filter(|&c| c != "on").map(|c| {
+                    use crate::code_rule_dsl::logic::profile;
+                    let mut now = (*profile::bound::<profile::Switches>().0).clone();
+                    now.push(("RERAIL_JOIN_CLASSES".to_owned(), c.to_owned()));
+                    profile::bind(profile::Switches(std::sync::Arc::new(now)))
+                });
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
                 let mut spec = vec!["name dev_fn".to_owned()];
                 if device {
@@ -2044,8 +2055,13 @@ use rerail_blocks::vector::Vector;
                 let report = super::take_report();
                 if device {
                     let r = report.as_ref().expect("a device report");
-                    assert_eq!(r.refused.is_none(), on_device, "{case}: {r:?}");
-                    if case == "arena" {
+                    if on_device || classes == Some("on") {
+                        assert_eq!(r.refused.is_none(), on_device, "{case} classes {classes:?}: {r:?}");
+                    }
+                    if classes == Some("on") {
+                        made_by_classes += r.class_made_texts;
+                    }
+                    if case == "arena" && classes == Some("off") {
                         assert!(r.made > 2000 && r.arena_reruns == 0 && r.remaps >= 1, "{case}: texts made in an arena that grew in place: {r:?}");
                         // Symbols' texts read in place through the atoms directory (decision 0478 step 2e): no names
                         // uploaded, no per-symbol table made.
@@ -2065,13 +2081,20 @@ use rerail_blocks::vector::Vector;
                 rows.sort_unstable();
                 got.push((rows, counts, ranged));
             }
-            assert!(got[0].0.len() > 100, "{case}: {} rows", got[0].0.len());
-            assert_eq!(got[1].0, got[0].0, "{case}: the device's text functions are the CPU's");
-            // The device's counts per step are the CPU's, but where the CPU read an atom as a range (`counts_agree`).
-            if let Err(e) = counts_agree(&got[1].1, &got[0].1, &got[1].2) {
-                panic!("{case}: the device's counts per step are the CPU's: {e}");
+            let cpu = &got[3];
+            assert!(cpu.0.len() > 100, "{case}: {} rows", cpu.0.len());
+            for (who, g) in [("classes", &got[0]), ("checked", &got[1]), ("the program", &got[2])] {
+                assert_eq!(g.0, cpu.0, "{case}, {who}: the device's text functions are the CPU's");
+                // The device's counts per step are the CPU's, but where the CPU read an atom as a range (`counts_agree`).
+                if let Err(e) = counts_agree(&cpu.1, &g.1, &cpu.2) {
+                    panic!("{case}, {who}: the device's counts per step are the CPU's: {e}");
+                }
+            }
+            if on_device {
+                assert_eq!(got[0].1, got[2].1, "{case}: the classes' counts per step are the program's");
             }
         }
+        assert!(made_by_classes > 0, "texts made by the classes' parts");
     }
 
     /// The join lab's design, §4: on the CPU device a run whose stages are a built class's parts runs by the class, not
