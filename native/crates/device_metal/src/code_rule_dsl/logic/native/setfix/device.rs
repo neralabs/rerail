@@ -1728,6 +1728,9 @@ fn one_launch(rep: &Report) {
         let ok = one && rep.dispatches == launches && rep.reruns == 0 && u64::from(rep.relaunches) <= rep.taken / budget + rep.programs as u64;
         if crate::code_rule_dsl::logic::profile::var("RERAIL_ONE_LAUNCH_CHECK").is_ok_and(|v| v == "log") {
             eprintln!("ONE_LAUNCH {} programs {} reruns {} arena_reruns {} texts {} rounds {} gpu_seconds {:.6}", if ok { "ok" } else { "breach" }, rep.programs, rep.reruns, rep.arena_reruns, rep.made, rep.rounds, rep.gpu_seconds);
+            if !ok {
+                eprintln!("ONE_LAUNCH breach report: {rep:?}");
+            }
         } else {
             assert!(ok, "a stratum past one launch and its budget's relaunches (decisions 0603, 0674): {rep:?}");
         }
@@ -2736,18 +2739,50 @@ pub(in crate::code_rule_dsl) fn submit(rules: &[(&Plan, &JoinRule, usize)], stor
 pub(in crate::code_rule_dsl) fn submit_units(units: &[(&[(&Plan, &JoinRule, usize)], &Store)], names: &Interner, now: bool) -> Result<Option<Vec<u64>>, String> {
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins of a component's units (to the wave)".into());
-    if mj::device_bytes_left() < headroom() {
+    // The wave's headroom is the thread's wave's: the host form's batch is its own, admitted past the budget as a
+    // warning (`admit`, decision 0728), not its units run apart (a stratum each, 656 components of 200 files).
+    if !now && mj::device_bytes_left() < headroom() {
         crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units run apart: the wave's budget was spent", 1);
         return Ok(None);
     }
     let lives: Vec<Vector<usize>> = units.iter().map(|(rules, _)| live(rules)).collect();
     let somes: Vec<Vec<(&Plan, &JoinRule, usize)>> = units.iter().zip(&lives).map(|((rules, _), live)| live.iter().map(|&k| rules[k]).collect()).collect();
-    let expected: usize = somes.iter().flatten().map(|r| r.0.expected().0).sum();
+    let each: Vec<usize> = somes.iter().map(|rules| rules.iter().map(|r| r.0.expected().0).sum()).collect();
+    let expected: usize = each.iter().sum();
     // Every unit's tables in one submission, or none: a part of the units in the wave would leave the others' stages
-    // a launch of their own.
+    // a launch of their own. The host form's batch is its own: its units past one submission's space go in groups,
+    // each a batch that fits it (a chunk of 57 files' units ran a stratum a unit, 595 components of 200 files).
     if expected > batch_max() {
-        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units run apart: past one submission's space", 1);
-        return Ok(None);
+        if !now || each.iter().any(|&e| e > batch_max()) {
+            crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units run apart: past one submission's space", 1);
+            return Ok(None);
+        }
+        let mut tickets = Vec::with_capacity(units.len());
+        let mut from = 0;
+        while from < units.len() {
+            let mut to = from;
+            let mut sum = 0;
+            while to < units.len() && (to == from || sum + each[to] <= batch_max()) {
+                sum += each[to];
+                to += 1;
+            }
+            match submit_units(&units[from..to], names, now)? {
+                Some(t) => tickets.extend(t),
+                // A group declined (the budget spent): its units and the rest run apart, the groups before waiting
+                // for their batches' runs, which are done.
+                None => {
+                    for t in &tickets {
+                        if let Some(w) = SUSPENDED.with_borrow_mut(|s| s.remove(t)).map(|v| v.1) {
+                            FLUSHED.with_borrow_mut(|f| f.remove(&w));
+                        }
+                    }
+                    return Ok(None);
+                }
+            }
+            from = to;
+        }
+        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units in groups of batches", 1);
+        return Ok(Some(tickets));
     }
     let c0 = thread_cpu();
     for rules in &somes {
