@@ -127,7 +127,7 @@ impl<'a> At<'a> {
     }
 }
 
-/// The last view (`views::VIEWS`), `doc`: a kind past it reads it.
+/// The last view (`views::VIEWS`), `def_unit`: a kind past it reads it.
 pub const LAST_VIEW: u32 = (rerail_reads::views::VIEWS.len() - 1) as u32;
 
 /// Column `col` of view `k`'s (`views::VIEWS`) row `r` of document `d`: through `d`, which keeps the tape node it last
@@ -140,19 +140,19 @@ pub fn col(d: &Doc<'_>, k: u32, r: u32, col: u32) -> u64 {
         2 => d.field(r, col),
         3 => d.core(r, col),
         4 => d.line(r, col),
-        5 => d.loc(Place::Line, r, col),
-        6 => d.loc(Place::EndLine, r, col),
-        7 => d.loc(Place::Col, r, col),
-        8 => d.loc(Place::Docof, r, col),
+        // A token's `Loc` views (13 to 16, decision 0724 §3) read as a node's: a row is its position.
+        5 | 13 => d.loc(Place::Line, r, col),
+        6 | 14 => d.loc(Place::EndLine, r, col),
+        7 | 15 => d.loc(Place::Col, r, col),
+        8 | 16 => d.loc(Place::Docof, r, col),
         9 => d.tape_row(r, col),
         10 => d.depth_row(r, col),
         11 => d.order_row(r, col),
         12 => d.op(r, col),
-        13 => d.token_loc(Place::Line, r, col),
-        14 => d.token_loc(Place::EndLine, r, col),
-        15 => d.token_loc(Place::Col, r, col),
-        16 => d.token_loc(Place::Docof, r, col),
-        _ => d.doc(col),
+        17 => d.doc(col),
+        18 => d.visit(r, col),
+        19 => d.text_row(r, col),
+        _ => d.unit(r, col),
     }) as u64
 }
 

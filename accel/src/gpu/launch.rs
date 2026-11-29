@@ -214,9 +214,8 @@ impl Drop for Rerun {
 /// that runs the pool's jobs, a join that steals one) is not that job's work, and an evaluation it begins
 /// (`LaunchScope::enter`) is its own. The waiting one is this thread's
 /// again after, as `f` returns or unwinds. Without it a stratum that waited charged the strata its wait ran, and the
-/// strata theirs' in turn: one evaluation of 11,191 launches (m3, `all`, 2026-11-26), and a CPU kernel's lanes that
-/// stole a whole chunk's evaluation charged its strata to the outer stratum's (24,000 dispatches in one ledger on
-/// `all`, decision 0386).
+/// strata theirs' in turn: one evaluation of 11,191 launches (m3, `all`, 2026-11-26); a CPU kernel's lanes that steal
+/// a chunk's job charged its launches to the outer stratum, 24,000 on `all` (decision 0386).
 pub fn apart<R>(f: impl FnOnce() -> R) -> R {
     struct Back(Option<Rc<RefCell<Evaluation>>>);
     impl Drop for Back {

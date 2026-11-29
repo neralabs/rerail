@@ -39,6 +39,10 @@ pub struct Derived {
     visits: OnceLock<Cells<u32>>,
     /// Each node's `tree_digest` hash, its 32 bytes, by local id.
     digests: OnceLock<Cells<[u8; 32]>>,
+    /// `text`'s rows' atoms as `view_text` reads them, by row (`texts`); `None` where a text could not be interned.
+    texts: OnceLock<Option<Cells<u32>>>,
+    /// Whether its entry points at its language's granule flags (`unit_flags`), for `def_unit`.
+    unit: OnceLock<bool>,
     /// `doc`'s row of a file: its path's and module's atoms (`DocRow::doc`'s), for its entry (`ViewDoc::doc_path`).
     doc: OnceLock<[u32; 2]>,
 }
@@ -53,6 +57,85 @@ impl Derived {
     pub(super) fn doc(&self) -> Option<[u32; 2]> {
         self.doc.get().copied()
     }
+    /// Whether its entry points at its language's granule flags (`unit_flags`).
+    pub(super) fn unit_held(&self) -> bool {
+        self.unit.get() == Some(&true)
+    }
+    /// Whether `text`'s rows are made for its entry (`texts`), every text interned.
+    pub(super) fn texts_held(&self) -> bool {
+        self.texts.get().is_some_and(Option::is_some)
+    }
+}
+
+const _: () = assert!(rerail_clif::view_reads::UNIT_DEF == super::granules::DEF && rerail_clif::view_reads::UNIT_WRAPPER == super::granules::WRAPPER);
+
+/// Document `doc`'s entry pointed at its language's granule flags by tape code (`granules::kind_flags` of each code's
+/// kind, `ViewDoc::unit_flags`), which `view_unit` climbs by: one table a language in the batch's block, made at its
+/// first document's ask, a byte a code. False where its language has no codes' table or no dialect.
+pub(super) fn unit_flags(batch: &Batch, doc: usize) -> bool {
+    let p = &batch.docs[doc];
+    *p.derived.unit.get_or_init(|| {
+        let tag = p.tag();
+        let Some(d) = batch.dialects.get(tag) else { return false };
+        let Some((_, table)) = batch.unit_flags.iter().find(|(t, _)| *t == tag) else { return false };
+        let table = table.get_or_init(|| {
+            let kinds = rerail_tape_format::codes_dir::kinds(tag);
+            (!kinds.is_empty()).then(|| {
+                // copy: derived (each code's granule flags, by its kind's name: the tape holds the codes)
+                Cells::build(&batch.block, kinds.len(), |out: &mut [u8]| {
+                    for (o, &atom) in out.iter_mut().zip(kinds) {
+                        *o = d.granule_kind(crate::code_rule_dsl::facts::core::kind_code(atom));
+                    }
+                    kinds.len()
+                })
+                .expect("a batch's block holds its granule flags")
+            })
+        });
+        let Some(table) = table.as_ref() else { return false };
+        // SAFETY: the entry lies in the projection's block from its making; its `unit_flags` is written by this alone,
+        // inside the `OnceLock`, and read by a view's read only once the `OnceLock` holds it (`unit_held`).
+        unsafe { rerail_clif::ids::Run::set(&raw mut (*p.entry().0.as_ptr()).unit_flags, table.as_ptr(), table.len()) };
+        true
+    })
+}
+
+/// Document `doc`'s `text` rows' atoms as the views' reads read them (`view_text`, decision 0656 step 4), 4 bytes a
+/// row: each row's text interned as the host's reads intern it (`text_atoms`, which fills the term table they read
+/// after), made once where its program reads `text` (`derive`) and its entry's run pointed at them. A row's node or
+/// position is read (`Projected::text_local`'s, by the counts the entry is given with them: `ViewDoc::text_nodes`),
+/// not held. `None` where a text could not be interned: the device is refused the view (`Viewed::device_view`).
+pub(super) fn texts(batch: &Batch, doc: usize) -> Option<&Cells<u32>> {
+    let p = &batch.docs[doc];
+    p.derived
+        .texts
+        .get_or_init(|| {
+            let rows: Vec<(u32, u32)> = (0..p.text_rows()).map(|i| p.text_local(i)).collect();
+            let atoms = p.text_atoms(&*batch.atoms, &rows);
+            let atoms: Vec<u32> = atoms.iter().map(|&a| u32::try_from(a).ok()).collect::<Option<_>>()?;
+            let n = rows.len();
+            // What it holds: 8 bytes a row in the block, and the texts it interned (each atom's bytes in the store's
+            // atoms, where no read interned it before).
+            crate::code_rule_dsl::prof::count("views.texts.rows", n);
+            crate::code_rule_dsl::prof::count("views.texts.text_bytes", rows.iter().map(|&(l, x)| p.text_str(l, x).len()).sum());
+            // copy: derived (each text row's interned text: the tape holds the bytes, not their atoms)
+            let cells = Cells::build(p.block(), n.max(1), |out: &mut [u32]| {
+                out[0] = NONE;
+                out[..n].copy_from_slice(&atoms);
+                n.max(1)
+            })
+            .expect("a projection's block holds a view's texts");
+            let [text_nodes, text_tokens, text_source] = p.text_counts();
+            // SAFETY: the entry lies in the projection's block from its making; its `texts` and its rows' counts are
+            // written by this alone, inside the `OnceLock`, and read by a view's read only once the `OnceLock` holds
+            // them (`texts_held`).
+            unsafe {
+                let e = p.entry().0.as_ptr();
+                rerail_clif::ids::Run::set(&raw mut (*e).texts, cells.as_ptr(), n);
+                ((*e).text_nodes, (*e).text_tokens, (*e).text_source) = (text_nodes, text_tokens, text_source);
+            }
+            Some(cells)
+        })
+        .as_ref()
 }
 
 /// Which of a document's items a `TapeRows` has a row of.
@@ -171,10 +254,15 @@ pub(super) trait TapeRows: Send + Sync + 'static {
 /// `doc`'s atoms where its program reads it. A reader over several batches' directory (`values::Layered`, its tape
 /// values') asks it of each: a batch whose projection reads no `doc` holds none.
 pub(super) fn entries_hold(view: u32, batch: &Batch) -> bool {
-    if view != super::device_chunk::VIEW_DOC {
-        return true;
-    }
-    let held = (0..batch.docs.len()).all(|doc| DocRow.device_read(batch, doc).is_some_and(|(_, held)| held));
+    let read = |doc| match view {
+        super::device_chunk::VIEW_DOC => DocRow.device_read(batch, doc),
+        super::device_chunk::VIEW_VISIT => VisitIndex.device_read(batch, doc),
+        // Their derived columns, each document's (`texts`, `unit_flags`), as `Viewed::device_view` asks of its batch.
+        super::device_chunk::VIEW_TEXT => Some((view, batch.docs[doc].derived.texts_held())),
+        super::device_chunk::VIEW_UNIT => Some((view, batch.docs[doc].derived.unit_held())),
+        _ => Some((view, true)),
+    };
+    let held = (0..batch.docs.len()).all(|doc| read(doc).is_some_and(|(_, held)| held));
     if !held {
         crate::code_rule_dsl::prof::count("views.refused.not_derived", 1);
     }
@@ -492,6 +580,15 @@ pub(super) fn derive(batch: &Batch, doc: usize) {
     }
     if wants(VISIT) {
         VisitIndex::places(&at);
+    }
+    // `text`'s rows, read in place (`view_text`): a node's or position's text interned, as a text test's scan interns
+    // them all (`made::TextTest::scan`).
+    if batch.shape == Shape::Core && wants("text") {
+        texts(batch, doc);
+    }
+    // `def_unit`'s granule flags, read in place (`view_unit`): its language's one table.
+    if wants("def_unit") {
+        unit_flags(batch, doc);
     }
     // `doc`'s row, read in place (`view_doc`): its atoms in its entry, a file's alone (a tape value has none).
     // Written into the entry here, whenever its other fields were (`view_docs::ViewEntry::fill`): these two are
@@ -855,7 +952,7 @@ impl VisitIndex {
             let python = crate::code_rule_dsl::language::tape_tag(crate::code_rule_dsl::language::GrammarDialect::Python) == Some(p.tag());
             let n = p.len() as usize;
             // copy: derived (each node's key in the visit order, a walk the tape holds no index of)
-            Cells::build(p.block(), n.max(1), |out: &mut [u32]| {
+            let places = Cells::build(p.block(), n.max(1), |out: &mut [u32]| {
                 out.fill(NONE);
                 let mut order = Vec::with_capacity(n);
                 super::tree::visit_order(p, dialect, python, &mut |l, i| {
@@ -865,7 +962,13 @@ impl VisitIndex {
                 super::tree::keys_by_run(&order, |l| (p.global(l) as u32) >> rerail_clif::ids::INDEX_BITS, out);
                 n.max(1)
             })
-            .expect("a projection's block holds a view's places")
+            .expect("a projection's block holds a view's places");
+            // Its entry's run (`view_visit` reads it), written here alone, whoever makes the places first: a host read
+            // of the rows before its entry was filled, or `derive` after.
+            // SAFETY: the entry lies in the projection's block from its making; its `visits` is written by this alone,
+            // inside the `OnceLock`, and read by a view's read only once the `OnceLock` holds it (`device_read`).
+            unsafe { rerail_clif::ids::Run::set(&raw mut (*p.entry().0.as_ptr()).visits, places.as_ptr(), places.len()) };
+            places
         })
     }
 }
@@ -876,7 +979,7 @@ impl TapeRows for VisitIndex {
         VISIT
     }
     fn slot(&self) -> usize {
-        TAPE + 3
+        rerail_clif::view_reads::VISIT_VIEW
     }
     fn columns(&self) -> &'static [&'static str] {
         &["n", "i"]
@@ -894,6 +997,12 @@ impl TapeRows for VisitIndex {
     fn row(&self, at: &At, _: &(), _: u32, k: u32, out: &mut [i64]) {
         out[0] = at.p().global(k);
         out[1] = i64::from(Self::places(at)[k as usize]);
+    }
+    /// `view_visit`, each node's place in its entry's `visits`, which `places` points it at where its program reads
+    /// `visit_index` (`derive`); a document with no grammar has no row.
+    fn device_read(&self, batch: &Batch, doc: usize) -> Option<(u32, bool)> {
+        let held = batch.dialects.get(batch.docs.tag(doc)).is_none() || batch.docs[doc].derived.visits.get().is_some();
+        Some((super::device_chunk::VIEW_VISIT, held))
     }
 }
 
@@ -936,7 +1045,7 @@ impl TapeRows for TreeDigest {
         DIGEST
     }
     fn slot(&self) -> usize {
-        TAPE + 4
+        TAPE + 3
     }
     fn columns(&self) -> &'static [&'static str] {
         &["n", "s"]

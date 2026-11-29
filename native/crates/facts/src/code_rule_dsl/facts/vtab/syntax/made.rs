@@ -499,6 +499,11 @@ impl Docs {
     pub fn guest(&self, i: usize) -> Option<super::GuestOf<'_>> {
         self.slots[i].input.guest()
     }
+    /// Document `i` as it was given (made, or made when first read), for a batch of some of these documents that
+    /// shares their made projections (`unit_sources`).
+    pub fn given_input(&self, i: usize) -> super::Input {
+        self.slots[i].input.clone()
+    }
     /// Document `i`'s file (decision 0431 §4): a program's is its file's, any other document's its own key.
     pub fn file(&self, i: usize) -> u32 {
         Guest::file_key(self.guest(i), self.key(i))
@@ -716,10 +721,6 @@ impl Docs {
             x.ends = nodes;
         }
         p.module = crate::code_rule_dsl::module_path::ModulePath::dotted(d.module.as_deref().unwrap_or(&module(&d.path)));
-        // Its positions (tokens, text, lines) in the top slots (`granules::span_low`): past them ids would clash.
-        if p.defs.is_some() && u64::from(p.locs() - p.len()) > granules::POSITIONS {
-            self.fail(format!("{} has more than {} positions (tokens and lines: core.rerail's span ids)", d.path, granules::POSITIONS));
-        }
         // Ids that are tape positions: the tape below the slots of the spans, and the spans within theirs.
         if p.tape_ids() && (p.f().len() as u64 > granules::TAPE_POSITIONS || u64::from(p.locs() - p.len() - p.ranks().count(super::Item::Token)) > granules::POSITIONS) {
             self.fail(format!("{} has more than {} tape nodes or {} spans (ids as tape positions)", d.path, granules::TAPE_POSITIONS, granules::POSITIONS));
@@ -2605,6 +2606,9 @@ impl Source for MadeRows {
     fn in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
         self.done().and_then(|t| t.in_block())
     }
+    fn in_block_whole(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        self.target().in_block_whole()
+    }
     fn own_index(&self, _columns: &[usize]) -> Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
         self.done().and_then(|t| t.own_index(_columns))
     }
@@ -3073,6 +3077,11 @@ impl Source for TextTest {
     }
     fn made_on_lookup(&self) -> bool {
         self.whole.get().is_none() && self.batch.lazy()
+    }
+    /// Its test's matcher (`Source::text_matcher`): a bound string is tested by it where it lies, no string of the
+    /// batch scanned.
+    fn text_matcher(&self) -> Option<Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
+        Some(Arc::clone(&self.tested.tests.tests[self.k].1))
     }
     fn failure(&self) -> Option<String> {
         self.batch.docs.failure()

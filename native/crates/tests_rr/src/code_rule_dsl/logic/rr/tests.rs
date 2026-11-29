@@ -2138,38 +2138,6 @@ unit(x, s) :- def_digest(n, s), field(n, "name", i), text(i, x).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Node ids per definition (decision 0083 §3, `RERAIL_NODE_IDS=definition`): a line added in one function's body
-/// renumbers that function's nodes only, where preorder ids renumber every node after it. Counted over `kind` and
-/// `parent` rows as output (`path:id`); run once under each scheme (the scheme is the process's).
-#[test]
-fn definition_ids_keep_other_definitions_rows_across_a_body_edit() {
-    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("defids");
-    let rows = |source: &str| -> std::collections::BTreeSet<Vec<String>> {
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.py"), source).unwrap();
-        let rule = dir.join("d.rerail");
-        std::fs::write(&rule, ".decl k(n: node, s: symbol)\nk(n, s) :- kind(n, s).\n.decl p(n: node, q: node, i: number)\np(n, q, i) :- child(n, q, i).\n.output k, p\n").unwrap();
-        let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
-        let out = dir.join("out");
-        crate::code_rule_dsl::logic::plan::corpus::run(&program, &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
-        ["k", "p"].iter().flat_map(|r| crate::code_rule_dsl::logic::plan::output::shown(&out, r).unwrap().into_iter().map(|row| std::iter::once((*r).to_owned()).chain(row).collect::<Vec<_>>()).collect::<Vec<_>>()).collect()
-    };
-    let body = |extra: &str| format!("import os\n\ndef f(a):\n    {extra}return a + 1\n\nclass C:\n    def m(self, x):\n        return [x, x * 2]\n\n    def n(self):\n        return {{1: 2}}\n\ndef g():\n    return os.path.join('a', 'b')\n");
-    let before = rows(&body(""));
-    let after = rows(&body("y = 2\n    "));
-    let changed = before.symmetric_difference(&after).count();
-    let definition = crate::code_rule_dsl::facts::vtab::syntax::definition_ids();
-    eprintln!("node ids {}: {} rows before, {} after, {changed} differ", if definition { "per definition" } else { "preorder" }, before.len(), after.len());
-    if definition {
-        // `f`'s own nodes from the new statement on, and nothing of `C`, `m`, `n`, `g` or the module's import.
-        assert!(changed <= 30, "{changed} rows differ");
-    } else {
-        assert!(changed > before.len() / 2, "{changed} rows differ");
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// `match_all` and `match` with captures (`core.rerail`): over a `source` or `src_line` span each group is a span, with
 /// its text and line (`rx_span`); over a symbol, `match_all` gives a row per match with its groups' text.
 #[test]
@@ -5476,10 +5444,10 @@ fn aggregate_demand_is_placed_on_the_version() {
     assert!(s.iter().all(|x| x.contains("!") && !x.contains("count")), "a count of zero is an anti-join: {s:?}");
 }
 
-/// The lowering tail's node rewrites run on a modular text's version (decision 0281's path, step 7b): two nodes compared
-/// by their preorder keys (`node_order`), a `max` over nodes taken through a helper named by its content (`rr_ordered_<digest>`), as
-/// `lowering_tail::OrderNodes` makes them, and a tree axis read declared an input (`lowering_tail::DeclareAxes`); a debug build checks the
-/// image against the tree's (`link_seeded_version`).
+/// The lowering tail's node rewrites run on a modular text's version (decision 0281's path, step 7b): a tree axis read
+/// declared an input (`lowering_tail::DeclareAxes`); a debug build checks the image against the tree's
+/// (`link_seeded_version`). Two nodes compared, and a `max` over nodes, stay as written: a node id is its tape
+/// position, in preorder (decision 0724 §1).
 #[test]
 fn finishs_rewrites_run_on_the_version() {
     let src = concat!(
@@ -5491,15 +5459,14 @@ fn finishs_rewrites_run_on_the_version() {
         "last(m) :- m = max k : { xs(k) }.\n",
         "owner(n, a) :- xs(n), inside(n, a, \"module\").\n",
     );
-    assert!(crate::code_rule_dsl::logic::front::orders_nodes(), "node ids per definition");
     let files = super::read_text(src).unwrap().files().expect("a modular text");
     let library = super::lower_library(&files, None).unwrap();
     let scoped = library.scoped(&files);
     let v = super::read_text(src).unwrap().lower_in_version(src, &library, &scoped, None, None).unwrap().expect("a modular text");
     let rules: Vec<String> = v.rules().map(|x| v.show_rule(x)).collect();
     let before = rules.iter().find(|x| x.starts_with("before(")).expect("before's rule");
-    assert!(before.contains("node_order("), "{before}");
-    assert!(rules.iter().any(|x| x.starts_with("rr_ordered_")), "the max's helper: {rules:#?}");
+    assert!(!before.contains("node_order("), "{before}");
+    assert!(!rules.iter().any(|x| x.starts_with("rr_ordered_")), "no helper of the max: {rules:#?}");
     let owner = rules.iter().find(|x| x.starts_with("owner(")).expect("owner's rule");
     let axis = owner.split(|c: char| !(c.is_alphanumeric() || c == '_')).find(|w| w.starts_with("rr_inside_")).unwrap_or_else(|| panic!("an axis read: {owner}"));
     assert!(v.input_names().iter().any(|i| i == axis) && v.declares(axis), "the axis {axis} an input: {:?}", v.input_names());
