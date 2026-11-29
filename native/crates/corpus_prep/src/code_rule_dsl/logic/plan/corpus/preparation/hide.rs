@@ -836,7 +836,7 @@ fn write_rule(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>, v
     Ok(())
 }
 
-/// What/// Bound `x < n` on a location variable (`bounded`), the `i`th of its rule. Where `n` is a node column's (`n << 32`),
+/// Bound `x < n` on a location variable (`bounded`), the `i`th of its rule. Where `n` is a node column's (`n << 32`),
 /// the bound is on its document (`$d = @doc(x), $d < key`): a node's cell (below `1 << 32`, decision 0724 §9) and a
 /// span's keyed id are not ordered by their documents' keys as one value.
 fn shown_below<'b, 'p>(out: crate::code_rule_dsl::logic::program_image::build::RuleBuilder<'b, 'p>, x: AtomId, n: i64, i: usize) -> crate::code_rule_dsl::logic::program_image::build::RuleBuilder<'b, 'p> {
