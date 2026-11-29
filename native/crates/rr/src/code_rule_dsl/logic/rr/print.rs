@@ -194,7 +194,14 @@ impl<'v> Printer<'v> {
         let builtin = BUILTINS.contains(&rel) && !self.v.declares(rel);
         // An engine read the program does not derive (a T program derives its own `docof`) by its typed name.
         let derived = self.v.rel(rel).is_some_and(|r| self.v.heads(r).next().is_some());
-        let name = match super::place_type::printed_name(rel).filter(|_| !derived) {
+        // A regex read over a place (`match_all(re, x, m)`, `match_group`) by the typed name that takes any place: the
+        // lowering holds `line_regex_match`'s and `node_regex_match`'s alike, and the untyped name is refused (0724 §4).
+        let regex = match rel {
+            "match_all" if a.arity() == 3 => Some("place_regex_match"),
+            "match_group" => Some("place_regex_group"),
+            _ => None,
+        };
+        let name = match super::place_type::printed_name(rel).or(regex).filter(|_| !derived) {
             Some(typed) => typed.to_owned(),
             None if builtin => rel.to_owned(),
             None => relation(rel),
