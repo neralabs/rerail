@@ -131,6 +131,11 @@ pub(super) trait TapeRows: Send + Sync + 'static {
     fn row(&self, at: &At, d: &Self::Doc, item: u32, k: u32, out: &mut [i64]);
     /// The tape nodes under tape node `x` that may have a row whose `parent()` column is `x`, in order.
     fn under(&self, _at: &At, _x: u32, _each: &mut dyn FnMut(u32)) {}
+    /// What column `column` holds, known before its rows are made (`Source::col_bounds`): a stratum's head key packs a
+    /// value in the bits its bounds need. `None` where it is not known.
+    fn col_kind(&self, _column: usize) -> Option<super::made::ColKind> {
+        None
+    }
     /// Whether a lookup on `column` finds its items (`find`).
     fn keyed(&self, column: usize) -> bool {
         column == self.own() || Some(column) == self.parent()
@@ -269,6 +274,10 @@ impl<R: TapeRows> Source for RowsView<R> {
     }
     fn columns(&self) -> Vec<String> {
         self.rows.columns().iter().map(|c| (*c).to_owned()).collect()
+    }
+    /// By what the column holds (`TapeRows::col_kind`), over the batch's documents: none of its rows read.
+    fn col_bounds(&self, column: usize) -> Option<[i64; 2]> {
+        self.rows.col_kind(column).map(|k| self.batch.bounds_of(k))
     }
     /// The rows as the run's kept statistics count them, or its own statistics do, until a read makes them (decision
     /// 0494: a batch given its counts makes no document for a `len`); then checked by the kept ones.
@@ -780,6 +789,15 @@ impl TapeRows for DocRow {
     }
     fn own(&self) -> usize {
         0
+    }
+    /// A file's key, and its path's and module's atoms.
+    fn col_kind(&self, column: usize) -> Option<super::made::ColKind> {
+        use super::made::ColKind;
+        match column {
+            0 => Some(ColKind::Key),
+            1 | 2 => Some(ColKind::Atom),
+            _ => None,
+        }
     }
     fn rows(&self, at: &At) -> Rows {
         if Self::is_file(at.batch, at.doc) { Rows::Doc } else { Rows::None }
