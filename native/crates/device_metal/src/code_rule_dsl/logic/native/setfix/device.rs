@@ -2413,14 +2413,21 @@ impl<'p> Run<'p> {
     }
 
     /// Its rule's shape as setfix maps it (`setfix::join_shape_parts`, from `j`'s steps) against the parts its plan
-    /// maps it to (`class::form_names`): the two counted where they agree, the first that differs kept (the
-    /// shape-mapping test's, the design "Drop-in Join Classes"). Profiled, each mapping is counted by its two names.
-    fn map_shape(&self, j: &JoinRule, rep: &mut Report) {
+    /// maps it to (`class::form_names`): the two counted where they agree, the first that differs where both name one
+    /// kept (the shape-mapping test's, the design "Drop-in Join Classes"). The head's copies of names into a column of
+    /// made texts (`TEXTFN_COPY`, no step's) are the device's arena's, not the rule's shape: setfix's texts are
+    /// symbols, which its head writes as they are. A site that names no shape runs the walk or the program, as before.
+    /// Checked (`RERAIL_JOIN_CLASSES=check`), a run both name otherwise is an error. Profiled, each mapping is counted
+    /// by its two names.
+    fn map_shape(&self, j: &JoinRule, rep: &mut Report) -> Result<(), String> {
         if !classes_on() {
-            return;
+            return Ok(());
         }
         let setfix = crate::code_rule_dsl::logic::native::setfix::join_shape_parts(j).map(|p| p.join(","));
-        let device = rerail_join_classes::class::form_names(&self.descs()).map(|p| p.join(","));
+        let device = rerail_join_classes::class::form_names(&self.descs()).map(|p| {
+            assert_eq!(p.len(), self.plan.stages.len(), "a part's name for each stage");
+            p.iter().zip(&self.plan.stages).filter(|(_, s)| !(s.span == 0 && s.first >= j.steps.len())).map(|(n, _)| *n).collect::<Vec<_>>().join(",")
+        });
         if crate::code_rule_dsl::prof::on() {
             fn name<E: std::fmt::Display>(r: &Result<String, E>) -> String {
                 match r {
@@ -2436,11 +2443,16 @@ impl<'p> Run<'p> {
         }
         match (setfix, device) {
             (Ok(a), Ok(b)) if a == b => rep.shapes_mapped += 1,
-            (Err(_), Err(_)) => {}
-            (a, b) => {
-                rep.shape_differs.get_or_insert_with(|| format!("setfix {a:?}, the device {b:?}"));
+            (Ok(a), Ok(b)) => {
+                let e = format!("a rule's shape maps otherwise at its two sites: setfix {a}, the device {b} (steps: {})", crate::code_rule_dsl::logic::native::setfix::shape_key(j));
+                if classes_checked() {
+                    return Err(e);
+                }
+                rep.shape_differs.get_or_insert(e);
             }
+            _ => {}
         }
+        Ok(())
     }
 
     /// Whether its shape's class runs it, as its class job in its program (`class_job`): on the CPU device, its stages
@@ -3193,7 +3205,7 @@ fn encode_runs_bounded(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batc
         if r.class_inputs(batch, rep, names, None)? {
             crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "runs by their shapes' classes", 1);
         }
-        r.map_shape(j, rep);
+        r.map_shape(j, rep)?;
     }
     // On a refusal the runs go, with the stages encoded: the passes that reach their buffers hold them until their
     // work completes (decision 0491 step 2).
@@ -4118,7 +4130,7 @@ fn round_runs<'p>(rules: &[(&'p Plan, &JoinRule, usize)], own: &mut Own, names: 
         if r.class_inputs(batch, rep, names, Some(own))? {
             crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "round rules by their shapes' class items", 1);
         }
-        r.map_shape(j, rep);
+        r.map_shape(j, rep)?;
         runs.push(Some(r));
     }
     // The round's rules level-major, their stages at each depth launched together (decision 0601).

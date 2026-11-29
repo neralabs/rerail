@@ -9074,7 +9074,7 @@ fn count_asks(j: &JoinRule, i: usize, none: u64, one: u64) {
 }
 
 /// A join's steps as `native_shapes.tsv` names them: each atom's relation (`!` negated), else its kind.
-fn shape_key(j: &JoinRule) -> String {
+pub fn shape_key(j: &JoinRule) -> String {
     let src = |s: &Src| match s {
         Src::In(rel, _) => j.plan.bound(rel).name.get().cloned().unwrap_or_else(|| "?".to_owned()),
         Src::Delta(r) => format!("delta{r}"),
