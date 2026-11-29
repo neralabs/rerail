@@ -825,17 +825,22 @@ It leaves alone:
 
 - clients built at module level, in the lifespan, or anywhere no per-request function reaches: CLI commands, scripts,
   background work handed to `BackgroundTasks.add_task(f, ...)` (an argument, not a call; the coroutine call in
-  `asyncio.create_task(f(...))` is a call, and is followed: see the benchmark below);
+  `asyncio.create_task(f(...))` is a call, and is followed: a task spawned per request builds a client per request);
 - a def decorated `@functools.lru_cache`, `@functools.cache` or `@async_lru.alru_cache` (resolved through imports, so
-  `from functools import lru_cache as memo` counts), and code reached only through one, also when the cached def is
-  itself a dependency (`@lru_cache def get_client(): return httpx.AsyncClient()` with `Depends(get_client)`, the
-  shared-client idiom);
+  `from functools import lru_cache as memo` counts), or one that caches by hand (a `return self._cache` under an
+  `if`, in a def that also sets `self._cache`: dune-weaver's 1-hour release cache), and code reached only through one,
+  also when the cached def is itself a dependency (`@lru_cache def get_client(): return httpx.AsyncClient()` with
+  `Depends(get_client)`, the shared-client idiom);
 - a client stored for later requests: assigned to a module variable (`global _session; _session =
   aiohttp.ClientSession()`, open-webui's `utils/session_pool.py:72`) or to an attribute outside `__init__`
   (`self._client = httpx.AsyncClient()`, `app.state.http = ...`);
 - a client with a transport of its own: `transport=`, `mounts=`, or aiohttp's `connector=`. On the corpus these are
   SSRF-pinning transports that must be built per call (mealie's `safehttp.SafeTransport`, polar's `SSRFSafeTransport`,
   open-webui's `get_ssrf_safe_session()`), mock transports, or a proxy per call;
+- a client whose default `headers=`, `auth=` or `cookies=` come from its def's parameters, directly or through its
+  local names: the caller's credentials (polar's SDK client per customer session, its Lemon Squeezy adapter built with
+  the merchant's API key, remnawave-admin's adapters built with each hosting account's key). Default headers from
+  settings or the environment are the app's own, and stay reported;
 - a def nested in a route that is never called; other libraries' classes of the same name (`socketio.AsyncClient`,
   `mcp.ClientSession`); `TestClient` and `ASGITransport`; test files.
 
@@ -850,11 +855,15 @@ same-file per-request function reaches them (`openai.py:94`, `auths.py:1586`); `
 `utils/oauth.py` sessions are missed. A helper is followed through every branch, so a constructor on a rare path (an
 error fallback) is reported. A client kept in a dict or another container is not recognised as shared. A `proxy=`
 keyword is not excluded (polar's Discord OAuth client sets a proxy from settings, which a shared client can carry too).
-One client per websocket connection, reused for the socket's lifetime, is reported. A client whose default headers
-carry a per-request credential (polar's SDK client per customer session, its Lemon Squeezy migration adapter built with
-the merchant's API key) is reported though sharing it needs another design. Two packages with one dotted name (polar's
-`sdk/python/polar` and its generator template `sdk/generator/python/template/polar`) both answer an import, so a
-cross-file walk reports in the template too. Log mode absorbs these.
+One client per websocket connection, reused for the socket's lifetime, is reported. A task spawned per request is
+followed, also where it runs apart from the request (remnawave-admin's webhook fan-out, judged not real; bolna's
+per-call task in a websocket conversation, judged real). Credentials read from `self` (set from `__init__`'s
+parameters and used by another method) are not traced to a caller, so such a client stays reported. A method call
+reaches every override of the method (python/calls), so an override the app never builds is reported (orbitals'
+`AsyncAPIClaimExtractor._extract`).
+Two packages with one dotted name (polar's `sdk/python/polar` and its generator template
+`sdk/generator/python/template/polar`) both answer an import, so a cross-file walk reports in the template too. Log
+mode absorbs these.
 
 **Sources:**
 - aiohttp, [Client quickstart](https://docs.aiohttp.org/en/stable/client_quickstart.html): "Don't create a session per
@@ -921,6 +930,15 @@ only through `asyncio.create_task(...)` (remnawave-admin `web/backend/core/notif
 subclass override of `self._extract` (orbitals `src/orbitals/claim_extractor/extractors/api.py:226`, an unused
 backend), a client behind a hand-written 1-hour cache (dune-weaver `modules/core/version_manager.py:70`), and the
 per-credential client of Gaps (remnawave-admin `web/backend/core/finance/adapters/netlen.py:40`).
+
+**After the credential and hand-cache exclusions** (this branch's engine, the rule before and after over every repository
+above with a match, polar included: 180 matches before, 160 after). Gone: 19 clients whose default headers carry the
+caller's credentials (polar's SDK client, its template copy and its Lemon Squeezy adapter; remnawave-admin's 16
+per-account hosting and DNS adapters, `netlen.py:40` among them) and dune-weaver's cached release check. Every one has
+the shape of a judged non-actionable match; none is a judged real one: all 26 real matches of the benchmark sample
+and the corpus's 39 are reported as before. Judged precision: 65 of 67 (97%). Still reported and not real:
+remnawave-admin's webhook fan-out through `asyncio.create_task` (a task spawned per request is followed: bolna's
+per-call task in a websocket conversation is judged real) and orbitals' unused `_extract` override.
 
 Why Log: a performance rule, and the fix is not always free: a shared aiohttp or httpx client keeps cookies across
 requests, so moving per-user calls onto one needs cookie persistence turned off. Many matches sit on low-traffic admin
