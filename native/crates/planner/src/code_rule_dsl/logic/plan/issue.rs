@@ -223,6 +223,8 @@ pub(super) struct Board<'a> {
     /// it (`issue`) or the loop runs it (`prepare_here`); and the run's items, each built once.
     prep: Vec<Option<Prep>>,
     built: Arc<Built>,
+    /// The issued strata's seed joins, each batch a job of the stream (`wave_job`), until it ends: its error the run's.
+    waves: Vec<Handle<std::result::Result<usize, String>>>,
 }
 
 struct Trace {
@@ -256,6 +258,28 @@ const SPENT: [&str; 12] = ["issue: pack", "issue: statistics", "issue: offer", "
 
 fn env_f(name: &str, or: f64) -> f64 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
+}
+
+/// Decision 0730: a batch of seed joins (`prefetch_joins`) sent off the loop's thread, from the connection's scope
+/// alone (no SQL: `Db::detached`). The job holds the connection's data while it reads it.
+fn wave_job(db: &crate::code_rule_dsl::facts::vtab::Db<'_>, specs: Vec<super::PlanJoin>) -> impl FnOnce() -> std::result::Result<usize, String> + Send + 'static {
+    /// The scope and the data it reads, kept together (`Strand`'s last field, as there).
+    struct Scope(crate::code_rule_dsl::facts::vtab::Db<'static>, Arc<crate::code_rule_dsl::facts::vtab::ConnData>);
+    // SAFETY: a detached `Db` holds no connection (its SQL is an error); the data it reads is `Send + Sync`, kept
+    // alive by the `Arc` beside it.
+    unsafe impl Send for Scope {}
+    // SAFETY: the scope is used only while `keep` lives: both are moved into the job, together.
+    let (db, keep) = unsafe { db.detached() };
+    let scope = Scope(db, keep);
+    move || {
+        let scope = scope;
+        let _wave = super::super::profile::span(|| "device wave (joins, issued components)".into());
+        let sent = super::super::native::component::prefetch_joins(&scope.0, &specs).map_err(|e| e.to_string())?;
+        if sent > 0 {
+            super::super::profile::decision("level joins (decision 0100 §5)", || format!("{sent} of {} seed joins sent as one batch, by a job of the stream", specs.len()));
+        }
+        Ok(sent)
+    }
 }
 
 /// The loop's thread helping the stream while it waits: only while no worker serves it. The loop's thread retires
@@ -312,6 +336,7 @@ impl<'a> Board<'a> {
             loaded: 0,
             prep: (0..sccs.len()).map(|_| None).collect(),
             built: Arc::default(),
+            waves: Vec::new(),
         }
     }
 
@@ -365,7 +390,7 @@ impl<'a> Board<'a> {
             out.push_str(&format!("s\t{j}\t{}\t{a:.7}\t{b:.7}\t{w}\t{comp}\t{}\t{}\t{why}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\n", level_of[j], from.join(","), sccs[j].first().unwrap_or(""), t.submitted[j], t.segs[j][0], t.segs[j][1], t.segs[j][2], t.ready_at[j], t.issued_at[j], t.prepared[j].0, t.prepared[j].1));
         }
         if let Some(c) = &t.stream {
-            out.push_str(&format!("stream\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.7}\t{:.7}\t{:.7}\n", c.by_caller, c.by_workers, c.workers, c.peak, c.nested, c.held_cores, c.held_floor, c.floor_mean, c.queued_mean, c.latency));
+            out.push_str(&format!("stream\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.7}\t{:.7}\t{:.7}\t{}\n", c.by_caller, c.by_workers, c.workers, c.peak, c.nested, c.held_cores, c.held_floor, c.floor_mean, c.queued_mean, c.latency, c.held_others));
         }
         for &(k, a, b) in t.intervals.borrow().iter() {
             out.push_str(&format!("l\t{k}\t{a:.7}\t{b:.7}\n"));
@@ -576,10 +601,12 @@ impl<'a> Board<'a> {
             }
             self.comps[c].prep = preps;
         }
-        if !level_specs.is_empty() {
-            let specs: Vec<_> = level_specs.into_iter().filter_map(|(s, pairs)| pairs.then_some(s)).collect();
-            let _wave = super::super::profile::span(|| "device wave (joins, issued components)".into());
-            super::super::native::component::prefetch_joins(&run.db, &specs)?;
+        // Sent by a job of the stream, claimed before the components it feeds (a higher rank): the loop's thread
+        // sent it before, 2.3 s of `all`'s critical paths between a component's issue and its submission.
+        let specs: Vec<_> = level_specs.into_iter().filter_map(|(s, pairs)| pairs.then_some(s)).collect();
+        if !specs.is_empty() {
+            let rank = issued.iter().map(|&c| self.comps[c].rank).fold(0.0, f64::max) + 1.0;
+            self.send_wave(&run.db, specs, rank, stream, ambient);
         }
         t = self.spend(10, t);
         if !self.parallel {
@@ -608,11 +635,37 @@ impl<'a> Board<'a> {
 
     /// The items built in the run, and those a stratum found built or building for another (decision 0730); the
     /// stream's counts go to the trace.
-    pub(super) fn ahead<'s>(&mut self, stream: &Stream<'s, '_>) -> (usize, usize) {
+    pub(super) fn ahead<'s>(&mut self, stream: &Stream<'s, '_>) -> Result<(usize, usize)> {
+        self.waves_ended(stream, true)?;
         if let Some(t) = self.trace.as_mut() {
             t.stream = Some(stream.counts());
         }
-        (self.built.counts[0].load(std::sync::atomic::Ordering::Relaxed), self.built.counts[1].load(std::sync::atomic::Ordering::Relaxed))
+        Ok((self.built.counts[0].load(std::sync::atomic::Ordering::Relaxed), self.built.counts[1].load(std::sync::atomic::Ordering::Relaxed)))
+    }
+
+    /// Sends seed joins `specs` as one batch, by a job of the stream ranked `rank` (`wave_job`).
+    pub(super) fn send_wave<'s>(&mut self, db: &crate::code_rule_dsl::facts::vtab::Db<'_>, specs: Vec<super::PlanJoin>, rank: f64, stream: &Stream<'s, '_>, ambient: &'s Ambient)
+    where
+        'a: 's,
+    {
+        let job = wave_job(db, specs);
+        self.waves.push(stream.submit_ranked(1e-3, rank, move || {
+            let _in = ambient.enter();
+            job()
+        }));
+    }
+
+    /// The seed joins' batches that ended (all of them, with `all`), their errors the run's.
+    fn waves_ended<'s>(&mut self, stream: &Stream<'s, '_>, all: bool) -> Result<()> {
+        let mut k = 0;
+        while k < self.waves.len() {
+            if all || stream.done(&self.waves[k]) {
+                stream.wait(self.waves.swap_remove(k)).map_err(Error::Plan)?.map_err(Error::Plan)?;
+            } else {
+                k += 1;
+            }
+        }
+        Ok(())
     }
 
     /// Submits component `c`'s job to the stream: its members run on its strand.
@@ -712,6 +765,7 @@ impl<'a> Board<'a> {
         'a: 's,
     {
         let t = Instant::now();
+        self.waves_ended(stream, false)?;
         let mut parked = Vec::new();
         let mut k = 0;
         while k < self.flying.len() {
@@ -909,7 +963,11 @@ impl<'a> Board<'a> {
                     self.flush_group(c, run, stream, ambient)?;
                     break;
                 }
-                State::Job(h) if !stream.done(h) && !stream.queued(h) => {}
+                // Not yet ended, queued or running: the loop's thread retires whatever ends first meanwhile (`collect`)
+                // and runs one of the stream's jobs only while no worker serves it (`loop_help`). Taking the queued
+                // job here ran it whole on the loop's thread, none of the others' ends retired meanwhile (3.6 s of
+                // `all`'s critical paths).
+                State::Job(h) if !stream.done(h) => {}
                 _ => {
                     let t = Instant::now();
                     self.flying.retain(|&x| x != c);

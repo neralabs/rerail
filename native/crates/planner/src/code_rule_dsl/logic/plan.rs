@@ -8018,11 +8018,21 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             }
             if !specs.is_empty() {
                 let specs: Vec<PlanJoin> = specs.into_iter().filter_map(|(s, pairs)| pairs.then_some(s)).collect();
-                let _wave = super::profile::span(|| "level wave (joins)".into());
-                let sent = super::native::component::prefetch_joins(db, &specs)?;
+                // With the board, a job of the stream, claimed ahead of every stratum (decision 0730); else here.
+                let n = specs.len();
+                let sent = match board.as_mut() {
+                    Some(b) => {
+                        b.send_wave(&run.db, specs, f64::MAX, stream, &ambient);
+                        0
+                    }
+                    None => {
+                        let _wave = super::profile::span(|| "level wave (joins)".into());
+                        super::native::component::prefetch_joins(db, &specs)?
+                    }
+                };
                 if sent > 0 {
                     super::profile::decision("level joins (decision 0100 §5)", || {
-                        format!("a level of {} strata: {sent} of {} seed joins sent as one batch ({} of them the next level's, chained)", level.len(), specs.len(), specs.len() - own)
+                        format!("a level of {} strata: {sent} of {} seed joins sent as one batch ({} of them the next level's, chained)", level.len(), n, n - own)
                     });
                 }
             }
@@ -8209,7 +8219,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     }
     // What the strata waited for, each built once, where it was needed (decision 0730).
     if let Some(b) = board.as_mut() {
-        let (built, found) = b.ahead(stream);
+        let (built, found) = b.ahead(stream)?;
         if built + found > 0 {
             super::profile::decision("built ahead (decision 0730)", || format!("{built} indexes and count tables built, each once; {found} more strata waited for one built for another"));
         }

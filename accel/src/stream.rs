@@ -52,6 +52,11 @@ thread_local! {
     static IN_JOB: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+/// Whether this thread runs a host stream's job now: work it starts runs on a thread a stream counts already.
+pub(crate) fn in_job() -> bool {
+    IN_JOB.get() > 0
+}
+
 struct Queued<'s> {
     id: u64,
     estimate: f64,
@@ -78,6 +83,7 @@ struct State<'s> {
     /// others' jobs take, and by the floor (for the trace).
     nested: AtomicUsize,
     held_cores: AtomicUsize,
+    held_others: AtomicUsize,
     held_floor: AtomicUsize,
     /// At the starts the floor held: the floor's and the queued estimate's sums, in nanoseconds (for the trace).
     floor_ns: AtomicU64,
@@ -150,6 +156,9 @@ pub struct StreamCounts {
     pub peak: usize,
     pub nested: usize,
     pub held_cores: usize,
+    /// Of `held_cores`, the starts held while fewer workers served than the cores less the caller: held for others'
+    /// jobs on the cores, not for the stream's own.
+    pub held_others: usize,
     pub held_floor: usize,
     /// The floor's mean at the starts it held, the queued estimate's mean there, and the worker start latency now,
     /// in seconds.
@@ -193,14 +202,19 @@ impl<'s> Stream<'s, '_> {
             let q = st.queue.lock().unwrap_or_else(|p| p.into_inner());
             (q.iter().map(|j| j.estimate).sum::<f64>(), q.len())
         };
-        // The caller is one thread; others' jobs on the cores take theirs.
-        let others = st.board.with_units(Lane::Cpu, |u| u.running).saturating_sub(st.running.load(Ordering::Acquire));
+        // The caller is one thread; others' jobs on the cores take theirs. A job started inside a stream's job runs on
+        // that job's thread (`Unit::nested`): counted with the stream's, it held the workers to half the cores while
+        // the pool's threads stood idle (6,223 starts held for the cores over the rules on `all`, 18 workers at most).
+        let others = st.board.with_units(Lane::Cpu, |u| u.running.saturating_sub(u.nested)).saturating_sub(st.running.load(Ordering::Acquire));
         let cores = (threads() as f64 / cores_slowdown()).floor() as usize;
         let free = cores.saturating_sub(1 + others);
         let floor = st.floor();
         for serving in (st.serving.load(Ordering::Acquire)..).take(jobs) {
             if serving >= free {
                 st.held_cores.fetch_add(1, Ordering::Relaxed);
+                if serving + 1 < cores {
+                    st.held_others.fetch_add(1, Ordering::Relaxed);
+                }
                 return;
             }
             if queued / (serving + 1) as f64 <= floor {
@@ -297,7 +311,7 @@ impl<'s> Stream<'s, '_> {
 
     pub fn counts(&self) -> StreamCounts {
         let st = &self.state;
-        StreamCounts { by_caller: st.by_caller.load(Ordering::Relaxed), by_workers: st.by_workers.load(Ordering::Relaxed), workers: st.workers.load(Ordering::Relaxed), peak: st.peak.load(Ordering::Relaxed), nested: st.nested.load(Ordering::Relaxed), held_cores: st.held_cores.load(Ordering::Relaxed), held_floor: st.held_floor.load(Ordering::Relaxed), floor_mean: st.floor_ns.load(Ordering::Relaxed) as f64 * 1e-9 / st.held_floor.load(Ordering::Relaxed).max(1) as f64, queued_mean: st.queued_ns.load(Ordering::Relaxed) as f64 * 1e-9 / st.held_floor.load(Ordering::Relaxed).max(1) as f64, latency: st.latency.load(Ordering::Relaxed) as f64 * 1e-9 }
+        StreamCounts { by_caller: st.by_caller.load(Ordering::Relaxed), by_workers: st.by_workers.load(Ordering::Relaxed), workers: st.workers.load(Ordering::Relaxed), peak: st.peak.load(Ordering::Relaxed), nested: st.nested.load(Ordering::Relaxed), held_cores: st.held_cores.load(Ordering::Relaxed), held_others: st.held_others.load(Ordering::Relaxed), held_floor: st.held_floor.load(Ordering::Relaxed), floor_mean: st.floor_ns.load(Ordering::Relaxed) as f64 * 1e-9 / st.held_floor.load(Ordering::Relaxed).max(1) as f64, queued_mean: st.queued_ns.load(Ordering::Relaxed) as f64 * 1e-9 / st.held_floor.load(Ordering::Relaxed).max(1) as f64, latency: st.latency.load(Ordering::Relaxed) as f64 * 1e-9 }
     }
 }
 
@@ -316,6 +330,7 @@ impl Executor {
                 by_caller: AtomicUsize::new(0),
                 nested: AtomicUsize::new(0),
                 held_cores: AtomicUsize::new(0),
+                held_others: AtomicUsize::new(0),
                 held_floor: AtomicUsize::new(0),
                 floor_ns: AtomicU64::new(0),
                 queued_ns: AtomicU64::new(0),

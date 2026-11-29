@@ -73,6 +73,9 @@ pub struct Unit {
     pub outstanding: f64,
     /// Launches planned on the lane and not yet claimed (decision 0100 §11).
     pub planned: usize,
+    /// Of `running`, the jobs started on a thread that runs a host stream's job (`stream::in_job`): they run on that
+    /// job's thread, which the stream counts already, and take no thread of their own.
+    pub nested: usize,
     /// When the lane's first job started and its last ended (seconds from the epoch).
     pub first: Option<f64>,
     pub last: f64,
@@ -438,6 +441,8 @@ pub struct Ticket {
     cpu0: Option<(std::thread::ThreadId, f64)>,
     /// Its phases so far, gathered from each thread it ran on.
     phases: Vec<(&'static str, u64, f64, f64)>,
+    /// Started inside a host stream's job, on its thread ([`Unit::nested`]).
+    nested: bool,
 }
 
 impl Ticket {
@@ -553,7 +558,7 @@ impl Scoreboard {
             u.queued += 1;
             u.outstanding += est;
         });
-        Ticket { id: NEXT.fetch_add(1, Ordering::Relaxed), lane, items, queued: Instant::now(), started: None, share0: 0.0, cpu: 0.0, cpu0: None, phases: Vec::new() }
+        Ticket { id: NEXT.fetch_add(1, Ordering::Relaxed), lane, items, queued: Instant::now(), started: None, share0: 0.0, cpu: 0.0, cpu0: None, phases: Vec::new(), nested: false }
     }
 
     /// A queued job dropped unrun (a stream's, left when its caller returned early): off the lane's queue, its
@@ -572,6 +577,7 @@ impl Scoreboard {
         let now = Instant::now();
         t.started = Some(now);
         t.resume();
+        t.nested = crate::stream::in_job();
         self.with(|s| {
             let u = &mut s.units[t.lane.index()];
             let at = since(now);
@@ -579,6 +585,7 @@ impl Scoreboard {
             t.share0 = u.share_clock;
             u.queued -= 1;
             u.running += 1;
+            u.nested += usize::from(t.nested);
             u.peak = u.peak.max(u.running);
             u.first = Some(u.first.map_or(at, |f| f.min(at)));
         });
@@ -601,6 +608,7 @@ impl Scoreboard {
             u.advance(since(end));
             share = u.share(t.share0, u.share_clock, ran);
             u.running -= 1;
+            u.nested -= usize::from(t.nested);
             u.outstanding = (u.outstanding - est).max(0.0);
             u.jobs += 1;
             u.launches += t.items.len() as u64;

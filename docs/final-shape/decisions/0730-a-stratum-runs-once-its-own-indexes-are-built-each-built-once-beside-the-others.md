@@ -87,6 +87,15 @@ So:
 6. **A group's wave goes out once every component issued with it is parked or done** (`Board::collect`), not when the
    loop reaches it. At load 22: parked 52.3 s, then 39.4 s.
 
+7. **The seed joins' batch is a job of the stream** (`Board::send_wave`, `wave_job` on `Db::detached`;
+   `prefetch_joins` takes the connection's scope), ranked above the components it feeds: the loop's thread sent it
+   between a component's issue and its submission (2.3 s of `all`'s critical paths).
+8. **The loop retires whatever ends first.** Waiting for a stratum's component, the loop's thread no longer takes
+   that component's queued job and runs it whole (3.6 s of the paths, no other end retired meanwhile): it collects
+   what ends and runs the stream's jobs only while no worker serves it.
+9. **A job started inside a stream's job takes no thread of its own** (`score::Unit::nested`): the stream counted
+   it among others' jobs on the cores, and held its workers to about half of them.
+
 ## What changes
 
 - `prefetch_indexes`, `prefetch_tables`, `prefetch_device_indexes` and `SolverDevice::build_indexes` are gone, for

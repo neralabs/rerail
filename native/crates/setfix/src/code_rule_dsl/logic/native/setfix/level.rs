@@ -132,11 +132,13 @@ fn qualifies(j: &super::JoinRule) -> Option<(&Arc<InRel>, &Arc<InRel>, &[(usize,
     Some((j.bound(r0), j.bound(r1), b0, slot_keys))
 }
 
-/// Sends the seed joins of a level (`specs`, each a seed's join spec) as one batch: the launches it sent.
-pub fn prefetch(conn: &rusqlite::Connection, specs: &[Join]) -> Result<usize> {
+/// Sends the seed joins of a level (`specs`, each a seed's join spec) as one batch: the launches it sent. Made from the
+/// connection's scope alone (no SQL), so on any thread: a job of the stream (decision 0730).
+pub fn prefetch(conn: impl crate::code_rule_dsl::facts::vtab::Scoped, specs: &[Join]) -> Result<usize> {
     if !on() {
         return Ok(0);
     }
+    let conn = &conn.db();
     let symbols = super::symbols(conn)?;
     let mut syms = Interner::for_loading(&symbols);
     let mut launches = Vec::new();
