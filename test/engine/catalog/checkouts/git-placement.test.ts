@@ -381,6 +381,16 @@ describe("a folder below a checkout's top level keeps Git's answer while what Gi
     expect(expectGitsAnswers(web, web, top)).toBe(0);
   });
 
+  it("asks Git once for the folder and once for its top level where the top level was not placed, and none after", async () => {
+    const root = await temporaryRoot();
+    const top = repository(join(root, "top"));
+    const web = join(top, "packages", "web");
+    mkdirSync(web, { recursive: true });
+    expect(expectGitsAnswers(web)).toBe(1);
+    expect({ web: expectGitsAnswers(web), top: locateCalls(top) }).toEqual({ web: 0, top: 1 });
+    expect(expectGitsAnswers(web, top)).toBe(0);
+  });
+
   it("placed without blocking after a first ask, places the top level by Git, the folder by its kept answer, and keeps both", async () => {
     const root = await temporaryRoot();
     const top = repository(join(root, "top"));
