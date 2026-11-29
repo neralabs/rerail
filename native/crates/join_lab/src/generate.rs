@@ -172,15 +172,16 @@ pub fn classes(entries: &[&Entry], top: usize, also: &[Vec<String>], invocation:
         f.push_str(&format!("    &[{}],\n", c.iter().map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", ")));
     }
     f.push_str("];\n\n");
-    f.push_str("/// `parts`' class run, its rows into `emit` and each step's rows in into `counts`: false where none is built.\n");
-    f.push_str("pub fn run<D: Site>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], emit: &EmitSetup<'_, D>) -> bool {\n    match parts {\n");
+    f.push_str("/// `parts`' class run, its rows into `emit`, each step's rows in into `counts` and each part's time to its place\n");
+    f.push_str("/// on `clock` (`Clock`): false where none is built.\n");
+    f.push_str("pub fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {\n    match parts {\n");
     for c in &chains {
         let pat: Vec<String> = c.iter().enumerate().map(|(i, n)| if n == "Pass" { "P::Pass".to_owned() } else { format!("P::{n}(a{i})") }).collect();
         let args: Vec<String> = c.iter().enumerate().map(|(i, n)| if n == "Pass" { "&()".to_owned() } else { format!("a{i}") }).collect();
         // The parts that read a site's relations, indexes and rows are its own (`Site`): the class monomorphised over it.
         let types: Vec<String> = c.iter().map(|n| if matches!(n.as_str(), "Scan" | "Probe" | "Anti" | "Semi" | "Agg") { format!("{n}<D>") } else { n.clone() }).collect();
         f.push_str(&format!(
-            "        [{}] => Join::<({}, Emit<D>)>::run_counted::<SLOTS>(counts, {}, emit),\n",
+            "        [{}] => Join::<({}, Emit<D>)>::run_clocked::<SLOTS, K>(counts, clock, {}, emit),\n",
             pat.join(", "),
             types.join(", "),
             args.join(", ")

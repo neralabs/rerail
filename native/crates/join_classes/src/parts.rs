@@ -1246,6 +1246,20 @@ impl<const S: usize, D: Site> Step<S> for Semi<D> {
 /// A class: a source and its steps, run over each chunk in turn.
 pub struct Join<T>(core::marker::PhantomData<T>);
 
+/// Where a class's time goes, step by step (a site's step clock: setfix's `StepClock`): `to` enters place `at` (the
+/// source 0, part `k` after it `k`, the sink last) and gives back the place it left. `()` keeps none, and its calls
+/// are no code.
+pub trait Clock {
+    fn to(&self, at: usize) -> usize;
+}
+
+impl Clock for () {
+    #[inline(always)]
+    fn to(&self, _at: usize) -> usize {
+        0
+    }
+}
+
 macro_rules! join {
     ($src:ident $(, $step:ident)*) => {
         #[allow(non_snake_case)]
@@ -1267,32 +1281,49 @@ macro_rules! join {
                 $src: Source<S>,
                 $($step: Step<S>,)*
             {
+                Self::run_clocked::<S, ()>(counts, &(), $src, $($step),*)
+            }
+
+            /// `run_counted`, each part's own time charged to its place on `clock` (`Clock`): the time in a part
+            /// less the time in the parts it hands its rows to.
+            pub fn run_clocked<const S: usize, Clk: Clock>(counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &Clk, $src: &<$src as Source<S>>::Setup<'_>, $($step: &<$step as Step<S>>::Setup<'_>),*)
+            where
+                $src: Source<S>,
+                $($step: Step<S>,)*
+            {
                 let mut c = Chunk::<S>::boxed();
                 let counts = &counts[..];
-                join!(@chain $src, c, counts; $($step),*);
-                join!(@ends counts; $($step),*);
+                let was = clock.to(0);
+                join!(@chain $src, c, counts, clock; $($step),*);
+                join!(@ends counts, clock; $($step),*);
+                clock.to(was);
             }
         }
     };
-    (@chain $src:ident, $c:ident, $n:ident; $($step:ident),*) => {
-        <$src as Source<S>>::each($src, &mut $c, &mut |c: &mut Chunk<S>| join!(@steps c, $n; $($step),*));
+    (@chain $src:ident, $c:ident, $n:ident, $k:ident; $($step:ident),*) => {
+        <$src as Source<S>>::each($src, &mut $c, &mut |c: &mut Chunk<S>| join!(@steps c, $n, $k; $($step),*));
     };
-    (@ends $n:ident; ) => {};
-    (@ends $n:ident; $first:ident $(, $rest:ident)*) => {
+    (@ends $n:ident, $k:ident; ) => {};
+    (@ends $n:ident, $k:ident; $first:ident $(, $rest:ident)*) => {
         {
+            // A part's place: its counts' (the slice of them from its own), one past the source's.
+            let was = $k.to(STEPS_MOST - $n.len() + 1);
             let next = &$n[1..];
-            <$first as Step<S>>::end($first, &mut |c: &mut Chunk<S>| { join!(@steps c, next; $($rest),*); });
-            join!(@ends next; $($rest),*);
+            <$first as Step<S>>::end($first, &mut |c: &mut Chunk<S>| { join!(@steps c, next, $k; $($rest),*); });
+            $k.to(was);
+            join!(@ends next, $k; $($rest),*);
         }
     };
-    (@steps $c:ident, $n:ident; ) => {
-        let _ = ($c, $n);
+    (@steps $c:ident, $n:ident, $k:ident; ) => {
+        let _ = ($c, $n, $k);
     };
-    (@steps $c:ident, $n:ident; $first:ident $(, $rest:ident)*) => {
+    (@steps $c:ident, $n:ident, $k:ident; $first:ident $(, $rest:ident)*) => {
         {
             $n[0].set($n[0].get() + $c.live_count() as u64);
             let next = &$n[1..];
-            <$first as Step<S>>::run($first, $c, &mut |c: &mut Chunk<S>| { join!(@steps c, next; $($rest),*); })
+            let was = $k.to(STEPS_MOST - $n.len() + 1);
+            <$first as Step<S>>::run($first, $c, &mut |c: &mut Chunk<S>| { join!(@steps c, next, $k; $($rest),*); });
+            $k.to(was);
         }
     };
 }

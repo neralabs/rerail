@@ -825,3 +825,61 @@ fn every_executor_and_shape_has_an_oracle_case() {
         assert!(ORACLE_CASES.iter().any(|(n, cases)| *n == name && !cases.is_empty()), "{name} has no oracle case in ORACLE_CASES");
     }
 }
+
+/// Setfix's join classes are drop-in replacements for its walk (the design "Drop-in Join Classes"): each shape below,
+/// run by its walk, by its class, and checked (both, their rows, rows made and counts asserted equal inside the run),
+/// makes the same rows with the same step counts, and its class ran where it was asked to. The shapes: a scan and
+/// two probes, the last a witness past the tail; a first step keyed by a constant; a probe narrowed by a later
+/// comparison's range; an anti-join; a comparison of two slots; a semi-join.
+#[test]
+fn setfix_join_classes_make_the_walks_rows_and_counts() {
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let db = connection();
+    db.execute_batch(
+        "CREATE TABLE d(c0, c1); CREATE TABLE p(c0, c1, c2); CREATE TABLE f(c0, c1);
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9) INSERT INTO d SELECT i, i FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999) INSERT INTO p SELECT i, i % 10, (i / 10) % 5 FROM n;
+         INSERT INTO f VALUES (0, 4), (2, 4), (4, 4), (6, 4), (8, 4), (1, 9);",
+    )
+    .unwrap();
+    let src = |t: &str, cols: &str, types: &str| format!("t:b:{}:{}:{types}", hex(t), hex(cols));
+    let (d, p, f) = (src("d", "c0, c1", "ii"), src("p", "c0, c1, c2", "iii"), src("f", "c0, c1", "ii"));
+    let shapes = [
+        ("tri", 2, format!("pos {d} v0 v1\npos {p} v2 v0 v3\npos {f} v1 v3\nhead v2 v0")),
+        ("keyed", 2, format!("pos {p} v0 i:3 v1\npos {d} v1 v2\nhead v0 v2")),
+        ("range", 2, format!("pos {d} v0 v1\npos {p} v2 v0 v3\nlt v3 v1\nhead v2 v3")),
+        ("anti", 1, format!("pos {d} v0 v1\nneg {f} v1 i:4\nhead v0")),
+        ("cmp", 1, format!("pos {p} v0 v1 v2\nne v1 v2\nhead v0")),
+        ("semi", 1, format!("pos {d} v0 v1\npos {p} _ v0 _\nhead v0")),
+    ];
+    for (shape, width, join) in &shapes {
+        let mut runs = Vec::new();
+        for how in ["walk", "class", "check"] {
+            let (name, rel) = (format!("{shape}_{how}"), format!("r_{shape}_{how}"));
+            let cols = (0..*width).map(|i| format!("c{i}")).collect::<Vec<_>>().join(", ");
+            db.execute_batch(&format!("CREATE TABLE {rel}({cols})")).unwrap();
+            super::setfix::open(&db, &format!("name {name}\nrel {rel} {} empty\nseed 0 {}", "i".repeat(*width), hex(join))).unwrap();
+            let run = || super::setfix::run(&db, &name, 0).unwrap();
+            let report = match how {
+                "walk" => super::setfix::with_join_classes(false, run),
+                "class" => super::setfix::with_join_classes(true, run),
+                _ => super::setfix::checking_join_classes(run),
+            };
+            assert!(report.ends_with(" 1"), "{shape} by {how}: {report}");
+            let steps = super::setfix::steps(&db, &name).unwrap();
+            let class_runs: u64 = super::setfix::class_runs(&db, &name).unwrap().iter().sum();
+            super::setfix::close(&db, &name).unwrap();
+            let order = (1..=*width).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+            let mut stmt = db.prepare(&format!("SELECT * FROM {rel} ORDER BY {order}")).unwrap();
+            let rows: Vec<Vec<i64>> = stmt.query_map([], |r| (0..*width).map(|i| r.get::<_, i64>(i)).collect()).unwrap().map(Result::unwrap).collect();
+            assert_eq!(class_runs > 0, how != "walk", "{shape} by {how}: its class ran {class_runs} times");
+            runs.push((how, rows, steps));
+        }
+        let (_, rows, steps) = &runs[0];
+        assert!(!rows.is_empty(), "{shape}: the walk makes rows");
+        for (how, r, s) in &runs[1..] {
+            assert!(r == rows, "{shape} by {how}: {} rows against the walk's {}", r.len(), rows.len());
+            assert_eq!(s, steps, "{shape} by {how}: its counts");
+        }
+    }
+}

@@ -4884,6 +4884,17 @@ pub fn passed_over(conn: &Connection, name: &str) -> Result<Vector<u64>> {
     }).collect())
 }
 
+/// Per probe, the runs of its join class since it was last asked (`JoinRule::class_runs`): in place of its walk,
+/// or checked beside it.
+pub fn class_runs(conn: &Connection, name: &str) -> Result<Vector<u64>> {
+    let comp = component(conn, name)?;
+    let comp = comp.lock().unwrap();
+    Ok(comp.probes.iter().map(|p| match &p.body {
+        Body::Join(j) => j.class_runs.replace(0),
+        Body::Sql(_) | Body::Unplanned => 0,
+    }).collect())
+}
+
 pub fn steps(conn: &Connection, name: &str) -> Result<String> {
     let comp = component(conn, name)?;
     let comp = comp.lock().unwrap();
@@ -8663,6 +8674,8 @@ pub struct JoinRule {
     forms: Vec<table::StepForm>,
     /// Rows passed over by a factored step (`factored`): counted in `counts` as joined, not walked.
     pub passed_over: Count,
+    /// Runs of its join class (`class_site`), in place of its walk or checked beside it: taken with `class_runs`.
+    pub class_runs: Count,
     /// Profiled: per step, and last the head's rows made, the CPU nanoseconds its walks spent there, the source's
     /// lookups included (`StepClock`); added as `counts` are, and taken with them.
     pub step_ns: Vector<Count>,
@@ -8693,6 +8706,7 @@ impl JoinRule {
             counts: (0..n).map(|_| Default::default()).collect(),
             forms: (0..n).map(|_| table::StepForm::default()).collect(),
             passed_over: Default::default(),
+            class_runs: Default::default(),
             step_ns: (0..=n).map(|_| Default::default()).collect(),
             shapes: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
             work_id: OnceLock::new(),
@@ -8816,15 +8830,21 @@ impl std::fmt::Debug for NodeTexts {
     }
 }
 
-/// Whether a scan's walk may run in morsels (`run_join_in_each`'s `morsels`): `RERAIL_MORSELS=off` walks every join
-/// on its caller's thread, as before (to compare).
-/// Not under `walks_whole`.
 /// Runs `f` with each rule whose shape has a join class run by its class (`class`) or by its walk, over the run's
 /// setting (`RERAIL_SETFIX_CLASS`): the relational lab's walk-or-class switch.
 pub fn with_join_classes<R>(class: bool, f: impl FnOnce() -> R) -> R {
     class_site::with_mode(if class { class_site::Mode::On } else { class_site::Mode::Off }, f)
 }
 
+/// Runs `f` with each rule whose shape has a join class walked and run by its class beside the walk, the two's rows,
+/// rows made and counts asserted equal (`class_site::Mode::Check`): the setfix equivalence test's.
+pub fn checking_join_classes<R>(f: impl FnOnce() -> R) -> R {
+    class_site::with_mode(class_site::Mode::Check, f)
+}
+
+/// Whether a scan's walk may run in morsels (`run_join_in_each`'s `morsels`): `RERAIL_MORSELS=off` walks every join
+/// on its caller's thread, as before (to compare).
+/// Not under `walks_whole`.
 fn morsels_on() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_MORSELS").map_or(true, |v| v != "off")) && !rerail_prof::code_rule_dsl::logic::profile::bound::<WalksWhole>().0
 }
@@ -9849,27 +9869,37 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         return Ok(0);
     }
     // The rule's join class, where its shape has one (the design "Drop-in Join Classes"): run in place of the walk,
-    // over the same rows, into the same fresh rows. A walk for each value, from a level's pairs, or under a limit
-    // walks.
-    // Checked (`class_site::Mode::Check`), the class runs aside first and the walk after it, its rows compared.
+    // over the same rows, into the same fresh rows, in each of the walk's entry forms (`class_site::Drive`).
+    // Checked (`class_site::Mode::Check`), the class runs aside first and the walk after it, its rows compared; for
+    // each value, after it, over the values the walk took.
     let mut check = None;
     let mode = class_site::mode();
-    if mode != class_site::Mode::Off && each.is_none() && paired.is_none() && class_site::takes(limit.as_ref())
-        && let Some(plan) = j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| class_site::fits(p, collect.is_some()))
+    let each_ys: Option<&[usize]> = each.as_ref().map(|e| e.0);
+    let fits = |p: &class_site::Plan| !(each.is_some() && paired.is_some()) && class_site::fits(p, collect.is_some(), paired.is_some());
+    if mode != class_site::Mode::Off && class_site::takes(limit.as_ref())
+        && let Some(plan) = j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| fits(p))
     {
         if mode == class_site::Mode::On {
-            return class_site::run(plan, class_site::Args { j, head, store, fresh, preset, collect }, limit.as_ref(), limited);
+            let drive = match each {
+                Some((ys, next)) => class_site::Drive::Each(ys, next),
+                None => class_site::Drive::Once,
+            };
+            return class_site::run(plan, class_site::Args { j, head, store, fresh, preset, collect, paired }, limit.as_ref(), limited, drive);
         }
-        // Checked, the class runs aside over the rows the walk reads (a cut's left, `only`), its budget unspent: a
-        // walk that cuts makes some of them, and is not compared.
-        let only = limit.as_ref().and_then(|l| l.only.as_ref()).map(|o| &o.1);
-        let class = class_site::run_aside(plan, class_site::Args { j, head, store, fresh: &mut [], preset, collect: None }, collect.is_some(), only)?;
-        check = Some(Box::new(class_site::Check { class, walked: Vec::new() }));
+        if each.is_some() {
+            check = Some(Box::new(class_site::Check { class: None, walked: Vec::new(), each: Some((Vec::new(), 0, Vec::new())) }));
+        } else {
+            // Checked, the class runs aside over the rows the walk reads (a cut's left, `only`), its budget unspent:
+            // a walk that cuts makes some of them, and is not compared.
+            let only = limit.as_ref().and_then(|l| l.only.as_ref()).map(|o| &o.1);
+            let class = class_site::run_aside(plan, class_site::Args { j, head, store, fresh: &mut [], preset, collect: None, paired }, collect.is_some(), only, class_site::Drive::Once)?;
+            check = Some(Box::new(class_site::Check { class: Some(class), walked: Vec::new(), each: None }));
+        }
     } else if mode == class_site::Mode::Check && crate::code_rule_dsl::prof::on() {
         let why = match j.class.get_or_init(|| class_site::plan(j)) {
             Err(why) => why,
-            Ok(_) if each.is_some() => "a walk for each value",
-            Ok(_) if paired.is_some() => "a walk of a level's pairs",
+            Ok(_) if each.is_some() && paired.is_some() => "a walk for each value of a level's pairs",
+            Ok(_) if paired.is_some() && !class_site::fits(j.class.get().and_then(|p| p.as_ref().ok()).expect("a plan"), collect.is_some(), true) => "a walk of a level's pairs",
             Ok(_) if !class_site::takes(limit.as_ref()) => "a walk whose later step's rows a cut restricts",
             Ok(_) if collect.is_some() => "a collecting walk's form",
             Ok(_) => "past the tail, more than its last step",
@@ -11570,8 +11600,11 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 out.clear();
                 for (&y, &v) in ys.iter().zip(&vals) { slots[y] = v; }
                 bindings += 1;
+                // Checked, the values taken, and where the binding's rows end (`class_site::Check::each`).
+                if let Some(c) = cx.check.as_mut() && let Some(e) = &mut c.each { e.0.extend_from_slice(&vals); e.1 += 1; }
                 go(&mut cx, 0, &mut slots);
                 flush_batches(&mut cx);
+                if let Some(c) = cx.check.as_mut() { let w = c.walked.len(); if let Some(e) = &mut c.each { e.2.push(w); } }
                 if cx.error.is_some() || cx.stop { break; }
             }
         }
@@ -11607,8 +11640,14 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     }
     // The walk's counts, into the join's, and its CPU by step.
     for (c, l) in j.counts.iter().zip(&cx.counts) { c[0].add(l[0].get()); c[1].add(l[1].get()); }
-    if let Some(c) = cx.check.take() && cx.error.is_none() && !cx.stop {
+    if let Some(mut c) = cx.check.take() && cx.error.is_none() && !cx.stop {
         let counts: Vec<[u64; 2]> = cx.counts.iter().map(|l| [l[0].get(), l[1].get()]).collect();
+        // For each value, the class over the values the walk took.
+        if c.class.is_none() && let Some((vals, n, _)) = &c.each {
+            let plan = j.class.get().and_then(|p| p.as_ref().ok()).expect("a checked walk's plan");
+            let ys = each_ys.expect("a walk for each value's slots");
+            c.class = Some(class_site::run_aside(plan, class_site::Args { j, head: cx.head, store: cx.store, fresh: &mut [], preset, collect: None, paired: None }, true, None, class_site::Drive::Bindings(ys, vals, *n))?);
+        }
         c.compare(j, cx.n, &counts);
     }
     if let Some(f) = cx.screen { f.record(&cx.screening); }
