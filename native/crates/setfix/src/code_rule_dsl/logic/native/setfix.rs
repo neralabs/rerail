@@ -143,7 +143,7 @@ fn err(m: impl Into<String>) -> Error { Error::UserFunctionError(m.into().into()
 /// through the `atoms` virtual table meanwhile. `buf`: scratch for `cat`, so joining two symbols allocates only when
 /// the result is new. `failed`: the first interning that failed (the atoms lease not obtained), returned by `check`
 /// at the run's next boundary; its symbol is -1, which matches nothing.
-pub struct Interner { pub atoms: Arc<crate::content_store::atoms::Atoms>, buf: String, failed: Option<String>,
+pub struct Interner { pub atoms: Arc<crate::content_store::atoms::Atoms>, buf: String, failed: Mutex<Option<String>>,
                        /// A morsel's texts not yet atoms (`Deferred`): none is interned while it walks.
                        deferred: Option<Box<Deferred>> }
 
@@ -189,7 +189,7 @@ pub struct Symbols { atoms: Arc<crate::content_store::atoms::Atoms>, cursor: RwL
 
 impl Symbols {
     fn new(atoms: Arc<crate::content_store::atoms::Atoms>) -> Symbols {
-        Symbols { atoms: Arc::clone(&atoms), cursor: RwLock::new(Interner { atoms, buf: String::new(), failed: None, deferred: None }) }
+        Symbols { atoms: Arc::clone(&atoms), cursor: RwLock::new(Interner { atoms, buf: String::new(), failed: Mutex::new(None), deferred: None }) }
     }
     /// The atom arena the symbols are in, read without the lock.
     pub fn atoms(&self) -> &Arc<crate::content_store::atoms::Atoms> { &self.atoms }
@@ -204,7 +204,7 @@ impl Interner {
     /// A loader's scratch cursor over the same atom arena. Loading SQL may call sym_text/sym_atom,
     /// so it must not hold the registered cursor's lock across SQLite execution; nor does it take it.
     fn for_loading(shared: &Symbols) -> Self {
-        Self { atoms: Arc::clone(shared.atoms()), buf: String::new(), failed: None, deferred: None }
+        Self { atoms: Arc::clone(shared.atoms()), buf: String::new(), failed: Mutex::new(None), deferred: None }
     }
     /// Whether the walk has deferred no text: an atom interned now is the value every read of its text gives.
     fn defers_none(&self) -> bool {
@@ -240,7 +240,7 @@ impl Interner {
         match self.atoms.intern(s) {
             Ok(atom) => i64::from(atom),
             Err(e) => {
-                self.failed.get_or_insert_with(|| e.to_string());
+                self.failed.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| e.to_string());
                 -1
             }
         }
@@ -280,9 +280,10 @@ impl Interner {
         let Ok(atom) = crate::content_store::atoms::Sym::try_from(v) else { return Ok(false) };
         Ok(self.atoms.with_str(atom, |_| ()).is_some() || self.atoms.value(atom).map_err(|e| err(e.to_string()))?.is_some())
     }
-    /// The first interning that failed since the last check.
-    fn check(&mut self) -> Result<()> {
-        match self.failed.take() { Some(e) => Err(err(e)), None => Ok(()) }
+    /// The first interning that failed since the last check. Taken under a read of the shared symbols: a write
+    /// waited on the device's read of them for its whole fixpoint, and every reader after queued behind it.
+    fn check(&self) -> Result<()> {
+        match self.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() { Some(e) => Err(err(e)), None => Ok(()) }
     }
 }
 
@@ -4366,7 +4367,7 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
     comp.gates = gates;
     // A symbol a wave could not intern fails the run.
     cursor.check()?;
-    symbols.write().unwrap().check()?;
+    symbols.read().unwrap().check()?;
     let solve = t0.elapsed();
     // The rows the form made, each return; the generic joins' are counted where their step counts are taken
     // (`step_counts`), once each.
@@ -12492,7 +12493,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             for (first, out) in firsts.into_iter().zip(outs.iter_mut()) {
                 let atoms = Arc::clone(&atoms);
                 jobs.spawn("a join's morsel", move |_| {
-                    let mut syms = Interner { atoms, buf: String::new(), failed: None, deferred: defer.then(Default::default) };
+                    let mut syms = Interner { atoms, buf: String::new(), failed: Mutex::new(None), deferred: defer.then(Default::default) };
                     let mut fresh: Vec<Fresh> = if collecting { Vec::new() } else { vec![Fresh::default(); head + 1] };
                     let mut rows = rerail_blocks::vector::Vector::new();
                     let factor = factored(j);
@@ -12522,7 +12523,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     let texts = syms.deferred.take().map_or_else(Vec::new, |d| d.texts);
                     // Rows holding a deferred text are settled once they hold its atom (`settle_deferred`).
                     if !collecting && texts.is_empty() { mine.settle(&store.rels[head]); }
-                    *out = Some(Out { n, fresh: mine, rows, counts, skipped, work, failed: syms.failed.take(), error, left, texts, tally });
+                    *out = Some(Out { n, fresh: mine, rows, counts, skipped, work, failed: syms.failed.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take(), error, left, texts, tally });
                 });
             }
         });
@@ -12548,7 +12549,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             // Each morsel entered the first step once; the walk did, once.
             let c = &cx.counts[0][0];
             c.set(c.get() - 1);
-            if let Some(f) = out.failed { cx.syms.failed.get_or_insert(f); }
+            if let Some(f) = out.failed { cx.syms.failed.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(f); }
             if cx.error.is_none() { cx.error = out.error; }
             match cx.collect.as_deref_mut() {
                 Some(c) => c.extend_from_slice(&out.rows),
@@ -12611,7 +12612,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let atoms = match cx.syms.atoms.intern_all(&order) {
             Ok(a) => a,
             Err(e) => {
-                cx.syms.failed.get_or_insert_with(|| e.to_string());
+                cx.syms.failed.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| e.to_string());
                 rerail_blocks::vector![0; order.len()]
             }
         };
