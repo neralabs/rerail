@@ -1231,6 +1231,17 @@ pub fn read_run(store: &ContentStore, root: &str) -> StoreResult<Option<(BTreeMa
     Ok(Some((relations.into_iter().collect(), frames)))
 }
 
+/// Every entry of `program`'s plan, with only its relations that `keep` takes decoded: a stage's, read by the program it
+/// leaves (decision 0734), once, before the program's first wave (decision 0104).
+pub fn entries_of_plan(store: &ContentStore, program: &Program, keep: &dyn Fn(&str) -> bool) -> StoreResult<Vec<Entry>> {
+    let atoms = store.atoms_handle();
+    store
+        .all_memo_entries(&crate::content_store::local_space(&plan_digest(&program.id)))?
+        .into_values()
+        .map(|b| Frame::of(b, std::sync::Arc::clone(&atoms)).projected(keep))
+        .collect()
+}
+
 /// The document key of a frame's entry.
 pub fn frame_key(frame: &Frame) -> StoreResult<i64> {
     Ok(frame.key)

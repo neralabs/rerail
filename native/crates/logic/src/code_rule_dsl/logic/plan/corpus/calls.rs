@@ -247,6 +247,13 @@ pub struct Flat {
     values: Vector<i64>,
 }
 
+impl Flat {
+    /// `values`, `width` a row, moved here.
+    pub fn new(width: usize, values: Vector<i64>) -> Flat {
+        Flat { width, values }
+    }
+}
+
 impl Source for Flat {
     fn columns(&self) -> Vec<String> {
         (0..self.width).map(|c| format!("c{c}")).collect()
@@ -303,6 +310,80 @@ impl FileState for Held {
         Ok(self.chunks[holder as usize].iter().filter(|(r, _)| rels.contains(r)).map(|(r, s)| (r.clone(), Arc::clone(s))).collect())
     }
 }
+
+/// Several sources' rows, one after another, each read where it lies: a chunk's files' entries (`Flat`), one part a
+/// file.
+pub struct Parts {
+    names: Vec<String>,
+    parts: Vec<Arc<dyn Source>>,
+    /// Each part's first row, and past the last, the rows of all.
+    starts: Vec<usize>,
+}
+
+impl Parts {
+    pub fn new(width: usize, parts: Vec<Arc<dyn Source>>) -> Parts {
+        let mut starts = Vec::with_capacity(parts.len() + 1);
+        let mut at = 0;
+        for p in &parts {
+            starts.push(at);
+            at += p.len();
+        }
+        starts.push(at);
+        Parts { names: (0..width).map(|c| format!("c{c}")).collect(), parts, starts }
+    }
+    fn part_of(&self, row: usize) -> usize {
+        self.starts.partition_point(|&s| s <= row) - 1
+    }
+}
+
+impl Source for Parts {
+    fn columns(&self) -> Vec<String> {
+        self.names.clone()
+    }
+    fn len(&self) -> usize {
+        *self.starts.last().unwrap_or(&0)
+    }
+    fn estimated_matches(&self, _: usize, _: bool) -> usize {
+        self.len()
+    }
+    fn indexed(&self, _: usize) -> bool {
+        false
+    }
+    fn lookup(&self, _: usize, _: &[i64]) -> Option<Vector<usize>> {
+        None
+    }
+    fn value(&self, row: usize, column: usize) -> i64 {
+        let p = self.part_of(row);
+        self.parts[p].value(row - self.starts[p], column)
+    }
+}
+
+/// The per-file relations a stage and the program it leaves both derive (`phases::Staged::shared`, decision 0734):
+/// derived once, in the stage's run, which holds them in its files' memo entries, and read from those entries by the
+/// program's chunks, whose file-local part stops at them.
+pub struct Shared {
+    pub stage: String,
+    /// Below the staged relations, derived and read by the program too.
+    pub rels: BTreeSet<String>,
+    pub inner: parking_lot::Mutex<SharedInner>,
+}
+
+#[derive(Default)]
+pub struct SharedInner {
+    /// Those the stage's run held: per file, with a location column, in its file-local part.
+    pub held: BTreeSet<String>,
+    /// Whether the stage's run has begun: a run of the stage's phase after it (one nested in it) is not the stage's.
+    pub started: bool,
+    /// The stage's memo program, whose entries the program's chunks read; set only where the stage's run was memoised.
+    pub plan: Option<super::memo::Program>,
+    /// Whether each of the stage's chunks wrote its files' entries (or read them from the memo): a chunk's rows not
+    /// attributable to its files left none, and the program then derives every relation itself.
+    pub complete: bool,
+}
+
+/// The run's `Shared`, bound where its stage is cut, for the stage's run and the program's.
+#[derive(Clone, Default)]
+pub struct SharedBound(pub Option<Arc<Shared>>);
 
 #[cfg(test)]
 mod tests;

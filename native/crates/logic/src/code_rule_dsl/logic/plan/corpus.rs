@@ -1213,6 +1213,11 @@ fn asked_held<'a>(v: &crate::code_rule_dsl::logic::program_image::Version, hande
 /// decoded or copied. `local` is a split's file-local part, never maintained, so it always has one. A relation of
 /// `held` the cone reaches and does not want is an input of the part: its rows are the entries' (decision 0705).
 fn wanted_cone(local: &lower::Lowered, wanted: &BTreeSet<String>, held: &BTreeSet<String>) -> lower::Lowered {
+    wanted_cone_keeping(local, wanted, held, &BTreeSet::new())
+}
+
+/// `wanted_cone`, with `kept` (outputs at the boundary) inputs and outputs of the cone whether or not a rule in it reads them.
+fn wanted_cone_keeping(local: &lower::Lowered, wanted: &BTreeSet<String>, held: &BTreeSet<String>, kept: &BTreeSet<String>) -> lower::Lowered {
     use crate::code_rule_dsl::logic::program_image::{Builder, Lit, PartFields};
     let boundary = |rel: &str| held.contains(rel) && !wanted.contains(rel);
     let closure = |reads: &dyn Fn(&BTreeSet<String>) -> BTreeSet<String>| {
@@ -1246,8 +1251,8 @@ fn wanted_cone(local: &lower::Lowered, wanted: &BTreeSet<String>, held: &BTreeSe
                 .collect()
         });
         let inside = |rel: &str| cone.contains(rel) && !boundary(rel);
-        let inputs: Vec<&str> = v.inputs().map(|a| v.text(a)).chain(cone.iter().map(String::as_str).filter(|r| boundary(r))).collect();
-        let outputs: Vec<&str> = v.outputs().map(|a| v.text(a)).filter(|o| cone.contains(*o)).collect();
+        let inputs: Vec<&str> = v.inputs().map(|a| v.text(a)).chain(cone.iter().map(String::as_str).filter(|r| boundary(r))).chain(kept.iter().map(String::as_str).filter(|r| !cone.contains(*r))).collect();
+        let outputs: Vec<&str> = v.outputs().map(|a| v.text(a)).filter(|o| cone.contains(*o) || kept.contains(*o)).collect();
         let answers: BTreeMap<String, Vec<String>> = crate::code_rule_dsl::logic::program_image::manager::analysis::<crate::code_rule_dsl::logic::program_image::About>(&v).expect("a version's about rows are read").answers.iter()
             .map(|(req, by)| (v.rel_name(*req).to_owned(), v.rel_name(*by).to_owned()))
             .fold(BTreeMap::new(), |mut m: BTreeMap<String, Vec<String>>, (req, by)| { m.entry(req).or_default().push(by); m });
@@ -2131,6 +2136,16 @@ fn run_observed_within(
             Some(held)
         }
         None => None,
+    };
+    // The per-file relations the stage and the program both derive and read, derived in the stage's run alone
+    // (decision 0734): the stage's run holds them in its entries, and the program's chunks read them there.
+    let _shared = match &_stage {
+        Some(st) if !st.shared.is_empty() && !st.exports.is_empty() && std::env::var("RERAIL_STAGE_SHARED").map_or(true, |v| v != "off") => Some(crate::code_rule_dsl::logic::profile::bind(calls::SharedBound(Some(Arc::new(calls::Shared {
+            stage: st.name.clone(),
+            rels: st.shared.clone(),
+            inner: Default::default(),
+        }))))),
+        _ => None,
     };
     // Earlier phases' exports it reads (`phases`, decision 0083 §1): each phase runs first, in its own fact space.
     // The constants' own run runs no phase: a constant reads no input (`constants::foldable`), and a phase export is
@@ -3244,6 +3259,51 @@ fn run_observed_within(
     }
     let (mut asked_held_rels, asked_exports) = asked_held(&local_v, phased.keys().map(String::as_str), &split.locations, &split.exports, &split.base, &|r| syntax::has_view(projection.shape, r));
     asked_held_rels.extend(call_reads.iter().cloned());
+    // Decision 0734: the stage's run holds the per-file relations the program derives and reads too; the program's run
+    // takes them as inputs, each chunk's read from its files' entries. The stage's run is the one of its phase that is
+    // no constants' run and has not held them yet (a run nested in it, its constants', is neither); the program's is
+    // the run that reads the stage's exports.
+    let shared = crate::code_rule_dsl::logic::profile::bound::<calls::SharedBound>().0;
+    let shared_role: Option<(bool, Arc<calls::Shared>)> = shared.and_then(|sh| {
+        let stage_run = phases::current().as_deref() == Some(sh.stage.as_str()) && options.get(constants::OWN).is_none() && !sh.inner.lock().started;
+        let prefix = format!("{}{}", sh.stage, crate::code_rule_dsl::logic::plan::phased::SEP);
+        let program_run = !stage_run && local_version.inputs().any(|a| local_version.text(a).starts_with(&prefix));
+        (stage_run || program_run).then_some((stage_run, sh))
+    });
+    let per_file = |r: &str| split.file_local.contains(r) && split.locations.get(r).is_some_and(|l| !l.is_empty());
+    // A relation's rows are the program's as the stage's run derives them where its ids are the same in both runs: a
+    // node's and a token's id is its tape position (`NodeIds::Tape`, decision 0724 §1) and a line's its number, whatever
+    // the projection; a match's or a place's span takes a slot of the spans its run's projection makes, so a relation
+    // holding one is the program's own. An export of the stage is not either: its rows are cut to what the stage's cross
+    // part asks of it (`DemandExports`, `FactorizeExports`).
+    let tape_ids = crate::code_rule_dsl::facts::vtab::syntax::node_ids() == crate::code_rule_dsl::facts::vtab::syntax::NodeIds::Tape;
+    let same_ids = |r: &str| tape_ids && local_v.columns_of(r).is_some_and(|c| c.iter().all(|(_, t)| !matches!(t.as_str(), "match" | "place")));
+    // The relations the program's chunks take: those the stage held that its own split puts per file, where the stage's
+    // run left every file's entry. None otherwise: the program derives them, as without a stage.
+    let shared_taken: BTreeSet<String> = match &shared_role {
+        Some((true, sh)) => {
+            let here: BTreeSet<String> = sh.rels.iter().filter(|r| per_file(r) && same_ids(r) && !split.exports.contains(*r)).cloned().collect();
+            asked_held_rels.extend(here.iter().cloned());
+            let mut inner = sh.inner.lock();
+            inner.held = here;
+            inner.started = true;
+            inner.complete = true;
+            BTreeSet::new()
+        }
+        Some((false, sh)) => {
+            let inner = sh.inner.lock();
+            match inner.complete && inner.plan.is_some() {
+                true => inner.held.iter().filter(|r| per_file(r) && same_ids(r)).cloned().collect(),
+                false => BTreeSet::new(),
+            }
+        }
+        None => BTreeSet::new(),
+    };
+    crate::code_rule_dsl::logic::profile::decision("relations the stage derives for the program (decision 0734)", || match &shared_role {
+        Some((true, sh)) => format!("{}: holds {} of the {} below it the program reads", sh.stage, sh.inner.lock().held.len(), sh.rels.len()),
+        Some((false, sh)) => format!("the program reads {} from {}'s entries: {}", shared_taken.len(), sh.stage, shared_taken.iter().cloned().collect::<Vec<_>>().join(", ")),
+        None => "none".to_owned(),
+    });
     let asked_held_rels: Arc<BTreeSet<String>> = Arc::new(asked_held_rels);
     // Where a later round's cone stops: the held relations and the exports the asks' rules read, each an entry's rows.
     let asked_bounds: Arc<BTreeSet<String>> = Arc::new(asked_held_rels.iter().chain(&asked_exports).cloned().collect());
@@ -3450,6 +3510,30 @@ fn run_observed_within(
         b.finish_overlay().map_err(Error::Plan)?
     };
     let (mut local, mut cross) = (part_of(local_version), part_of(cross_version));
+    // The program's file-local part stops at the relations it takes, now its inputs, read from the stage's entries
+    // (decision 0734). They are read here, once, before any wave (decision 0104: no SQL inside them), after the stage's
+    // writes are applied; each file's rows of those relations alone are decoded.
+    let shared_entries: parking_lot::Mutex<HashMap<i64, BTreeMap<String, (usize, Vector<i64>)>>> = Default::default();
+    if let Some((false, sh)) = &shared_role
+        && !shared_taken.is_empty()
+    {
+        let plan = sh.inner.lock().plan.clone().expect("taken only where the stage's run was memoised");
+        {
+            let _s = crate::code_rule_dsl::logic::profile::span(|| "the stage's entries read (decision 0734)".into());
+            store.written().map_err(|e| Error::Plan(e.to_string()))?;
+            let mut by_doc = shared_entries.lock();
+            for e in memo::entries_of_plan(store, &plan, &|r| shared_taken.contains(r)).map_err(|e| Error::Plan(e.to_string()))? {
+                by_doc.insert(e.key, e.rows.into_iter().filter(|(r, _)| shared_taken.contains(r)).collect());
+            }
+        }
+        let wanted: BTreeSet<String> = split.exports.iter().cloned()
+            .chain(local.version.outputs().map(|o| local.version.text(o).to_owned()))
+            .chain(asked_held_rels.iter().cloned())
+            .filter(|r| !shared_taken.contains(r))
+            .collect();
+        let kept: BTreeSet<String> = local.version.outputs().map(|o| local.version.text(o).to_owned()).filter(|o| shared_taken.contains(o)).collect();
+        local = wanted_cone_keeping(&local, &wanted, &shared_taken, &kept);
+    }
     // The run's constants made of earlier phases' exports (`v_enum(q, n) :- struct__base(q, _, b), …, n = count :
     // { struct__member(q, x, "") }`): one answer for the run, so derived once, before the chunks, by the same engine
     // over the bound exports, and bound beside them (`run_constants`). The split derives a constant in both parts
@@ -3795,6 +3879,12 @@ fn run_observed_within(
     // Its entries' symbol columns, for a store this process forks from (decision 0170): carried with its key.
     // (`lowered.domains`: of the program as prepared, after its rewrites.)
     let memo_plan = memo::Program::new(memo_program, &lowered.domains);
+    // The stage's memo program, for the program's run to read its entries by (decision 0734).
+    if let Some((true, sh)) = &shared_role
+        && memoised
+    {
+        sh.inner.lock().plan = Some(memo_plan.clone());
+    }
     // No hold on the run's plans or the sources it reads (decision 0306 step 4): its collection lease (`reading`) keeps
     // every collector off the store until its record, with the manifest naming them, is applied.
     // The base relations a chunk keeps only for the nodes its exports hold (`file_local::semijoin_bases`): read by
@@ -6503,6 +6593,25 @@ fn run_observed_within(
                         sources.push((rel.clone(), flat_source(width, &flat)));
                     }
                 }
+                // The relations the program takes (decision 0734): each the stage's rows of the chunk's files, read
+                // where their entries were decoded, a part a file.
+                if !shared_taken.is_empty() {
+                    let _s = crate::code_rule_dsl::logic::profile::span(|| "the stage's rows bound (decision 0734)".into());
+                    let mut by_doc = shared_entries.lock();
+                    let mut parts: BTreeMap<&str, Vec<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>> = BTreeMap::new();
+                    for (d, path, ..) in chunk_docs.iter() {
+                        let Some(mut rows) = by_doc.remove(d) else { return Err(Error::Plan(format!("decision 0734: the stage's run left no entry for {path}"))) };
+                        for rel in &shared_taken {
+                            if let Some((w, values)) = rows.remove(rel) {
+                                parts.entry(rel.as_str()).or_default().push(Arc::new(calls::Flat::new(w, values)));
+                            }
+                        }
+                    }
+                    for rel in &shared_taken {
+                        let width = local_v.columns_of(rel).map_or(1, |c| c.len());
+                        sources.push((rel.clone(), Arc::new(calls::Parts::new(width, parts.remove(rel.as_str()).unwrap_or_default()))));
+                    }
+                }
                 let task = Task { chunk_nodes_built, sources, grower, documents, stats, mix, cone: cone.clone(), asked_before, seq: 0, view: None };
                 return Ok(Some((task, Ctx { chunk_nodes_built, chunk_docs, chunk_own, at_once, chunk_partials, cone })));
             }
@@ -6888,6 +6997,12 @@ fn run_observed_within(
                     entry.outputs.insert(memo::VALUES.to_owned(), (columns, merged));
                 }
             }
+        }
+        // A stage chunk that leaves no entries leaves the program to derive every relation itself (decision 0734).
+        if let Some((true, sh)) = &shared_role
+            && !(memoised && attributable)
+        {
+            sh.inner.lock().complete = false;
         }
         if memoised && attributable {
             let _remember = crate::code_rule_dsl::logic::profile::span(|| "memo remember".into());
@@ -10784,7 +10899,7 @@ fn run_observed_within(
         CorpusDocs { from_tape: built(&hit_docs_built.0), parsed: built(&hit_docs_built.1), made, documents }
     };
     crate::code_rule_dsl::logic::profile::decision("the corpus batch's documents (Q332)", || format!("{corpus_docs:?}"));
-    let report = Report { corpus_docs, parsed: core::parses(), phases, phase_instructions, phase_clock, files: docs.len(), nodes, native: native.len(), rows, chunks, typing: typed, text: (vocabulary.tests.len(), tested, text_cpu), phase_runs, memo: (memo_hits, memo_unattributed), memo_partial: partial_hits.load(std::sync::atomic::Ordering::Relaxed), memo_partial_rules: partial_rules.load(std::sync::atomic::Ordering::Relaxed), constants_measured, settings: (!settings_scopes.is_empty()).then(|| settings.all()), memo_kept, stats_kept: stats_kept.into_inner(), prepared: origin, cross_strata, cross_kept, cone_kept, guests_unseen: guests_unseen.load(std::sync::atomic::Ordering::Relaxed), guest_parses: guest_parses.parsed(), programs: (programs_counted.0.load(std::sync::atomic::Ordering::Relaxed), programs_counted.1.load(std::sync::atomic::Ordering::Relaxed)), values_admitted: values_admitted.load(std::sync::atomic::Ordering::Relaxed), file_tapes: (file_tapes.0.load(std::sync::atomic::Ordering::Relaxed), file_tapes.1.load(std::sync::atomic::Ordering::Relaxed)), cone_rounds, cross_maintained: (cross_maintained, cross_recursive, cross_derived_again), cross_quiet, cross_skipped, cross_unseen, unfillable, language_asked, cross_handed, cross_unloaded, cross_changed, cross_again, consulted, cone_inputs, not_per_document, files_observed: Default::default(), run: None, frame: None, plans: std::iter::once(memo::plan_digest(&memo_program)).chain(program_plans.iter().copied()).chain(part_keys.into_inner().expect("the parts' keys")).chain(nested_plans).collect() };
+    let report = Report { corpus_docs, parsed: core::parses(), phases, phase_instructions, phase_clock, files: docs.len(), nodes, native: native.len(), rows, chunks, typing: typed, text: (vocabulary.tests.len(), tested, text_cpu), phase_runs, memo: (memo_hits, memo_unattributed), memo_partial: partial_hits.load(std::sync::atomic::Ordering::Relaxed), memo_partial_rules: partial_rules.load(std::sync::atomic::Ordering::Relaxed), constants_measured, settings: (!settings_scopes.is_empty()).then(|| settings.all()), memo_kept, stats_kept: stats_kept.into_inner(), prepared: origin, cross_strata, cross_kept, cone_kept, guests_unseen: guests_unseen.load(std::sync::atomic::Ordering::Relaxed), guest_parses: guest_parses.parsed(), programs: (programs_counted.0.load(std::sync::atomic::Ordering::Relaxed), programs_counted.1.load(std::sync::atomic::Ordering::Relaxed)), values_admitted: values_admitted.load(std::sync::atomic::Ordering::Relaxed), file_tapes: (file_tapes.0.load(std::sync::atomic::Ordering::Relaxed), file_tapes.1.load(std::sync::atomic::Ordering::Relaxed)), cone_rounds, stage_shared: shared_taken.len(), cross_maintained: (cross_maintained, cross_recursive, cross_derived_again), cross_quiet, cross_skipped, cross_unseen, unfillable, language_asked, cross_handed, cross_unloaded, cross_changed, cross_again, consulted, cone_inputs, not_per_document, files_observed: Default::default(), run: None, frame: None, plans: std::iter::once(memo::plan_digest(&memo_program)).chain(program_plans.iter().copied()).chain(part_keys.into_inner().expect("the parts' keys")).chain(nested_plans).collect() };
     handed.succeeded();
     Ok(report)
 }

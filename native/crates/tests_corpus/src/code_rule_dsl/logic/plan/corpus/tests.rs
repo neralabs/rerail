@@ -2579,16 +2579,11 @@ fn a_file_read_from_the_memo_has_its_tape_values_for_a_cross_file_rule() {
     let _ = std::fs::remove_dir_all(&fresh);
 }
 
-/// A stage's relation of symbols counted by its cross part (`named`, as `rf_named_class` is for `rf_global_class`, decision
-/// 0727) is located, its twin `named_at`, and the count reads its rows through a projection of the cross part's own
-/// (`named_of_at`). Left naming `named`, the count kept it an export with no location column: the stage's memo was off,
-/// and an edit of one file derived the stage of every file again. `a.py` and `d.py` both define `A`, so only `B` is
-/// one class.
-#[test]
-fn a_count_of_a_relation_of_symbols_reads_its_rows_and_keeps_the_memo() {
-    // `p`, the file's path, places `named`; `known(x) :- named(x, _), …` reads it through a relation of names
-    // (`phases::existence_reads`, `rr_any_named_0`), and the stage takes `known`, which a file's rule reads.
-    const PROGRAM: &str = r#"
+/// A stage of a count of classes by name (`known`), and the program left: `known_at`, at each one class's name. `p`, the
+/// file's path, places `named`; `known(x) :- named(x, _), …` reads it through a relation of names
+/// (`phases::existence_reads`, `rr_any_named_0`), and the stage takes `known`, which a file's rule reads. `def`, below
+/// the stage, is read by the program too.
+const STAGED_COUNT: &str = r#"
 .decl def(f: node, x: symbol)
 def(f, x) :- kind(f, "class_definition"), field(f, "name", i), text(i, x).
 .decl named(x: symbol, p: symbol)
@@ -2599,27 +2594,43 @@ known(x) :- named(x, _), n = count : { named(x, _) }, n = 1.
 known_at(i, x) :- def(f, x), field(f, "name", i), known(x).
 .output known_at
 "#;
+
+/// A run of `STAGED_COUNT` over `dir`'s workspace in its store: its report and `known_at`'s names, sorted.
+fn staged_count_run(dir: &std::path::Path) -> (super::Report, Vec<Vec<String>>) {
     crate::install_store_functions();
-    let run = |dir: &std::path::Path| {
-        let rule = dir.join("program.rerail");
-        std::fs::write(&rule, PROGRAM).unwrap();
-        let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
-        super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
-        let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
-        let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("known_at").map(|r| r.shown().into_iter().map(|r| r[1..].to_vec()).collect()).unwrap_or_default();
-        rows.sort();
-        (report, rows)
-    };
-    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("placed-export");
+    let rule = dir.join("program.rerail");
+    std::fs::write(&rule, STAGED_COUNT).unwrap();
+    let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("known_at").map(|r| r.shown().into_iter().map(|r| r[1..].to_vec()).collect()).unwrap_or_default();
+    rows.sort();
+    (report, rows)
+}
+
+/// A fresh directory of `name` with `STAGED_COUNT`'s workspace: `a.py` and `d.py` both define `A`, so only `B` is one
+/// class.
+fn staged_count_dir(name: &str) -> std::path::PathBuf {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("ws")).unwrap();
     for (path, text) in [("a.py", "class A:\n    pass\n"), ("b.py", "class B:\n    pass\n"), ("c.py", "x = 1\n"), ("d.py", "class A:\n    pass\n")] {
         std::fs::write(dir.join("ws").join(path), text).unwrap();
     }
-    let (_, first) = run(&dir);
+    dir
+}
+
+/// A stage's relation of symbols counted by its cross part (`named`, as `rf_named_class` is for `rf_global_class`, decision
+/// 0727) is located, its twin `named_at`, and the count reads its rows through a projection of the cross part's own
+/// (`named_of_at`). Left naming `named`, the count kept it an export with no location column: the stage's memo was off,
+/// and an edit of one file derived the stage of every file again.
+#[test]
+fn a_count_of_a_relation_of_symbols_reads_its_rows_and_keeps_the_memo() {
+    let dir = staged_count_dir("staged-count-memo");
+    let (_, first) = staged_count_run(&dir);
     assert_eq!(first, [["B"]].map(|r| r.map(str::to_owned).to_vec()).to_vec(), "a full run's rows");
     std::fs::write(dir.join("ws/c.py"), "x = 2\n").unwrap();
-    let (edited, rows) = run(&dir);
+    let (edited, rows) = staged_count_run(&dir);
     assert_eq!(edited.memo.0, edited.files - 1, "every file but the edited one is read from the memo: {:?} of {}", edited.memo, edited.files);
     let staged: Vec<_> = edited.phase_runs.iter().filter(|r| r.name.starts_with("staged_")).collect();
     assert!(!staged.is_empty(), "the count is staged: {:?}", edited.phase_runs.iter().map(|r| &r.name).collect::<Vec<_>>());
@@ -2627,6 +2638,22 @@ known_at(i, x) :- def(f, x), field(f, "name", i), known(x).
         assert_eq!(r.report.memo.0, r.report.files - 1, "the stage {} reads every file but the edited one from its memo: {:?} of {}", r.name, r.report.memo, r.report.files);
     }
     assert_eq!(rows, first, "the rows of a run of memo hits are a full run's");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Decision 0734: `def`, below the stage and read by the program left too, is derived once, in the stage's run; the
+/// program's chunks read it from the stage's entries, cold and after an edit (the edited file's entry the stage's run
+/// just wrote), and their rows are the same.
+#[test]
+fn a_relation_below_a_stage_the_program_reads_is_derived_by_the_stage_alone() {
+    let dir = staged_count_dir("staged-count-shared");
+    let (first, rows) = staged_count_run(&dir);
+    assert_eq!(first.stage_shared, 1, "the program reads def from the stage's entries");
+    assert_eq!(rows, [["B"]].map(|r| r.map(str::to_owned).to_vec()).to_vec(), "a full run's rows");
+    std::fs::write(dir.join("ws/b.py"), "class B:\n    x = 1\n").unwrap();
+    let (edited, rows) = staged_count_run(&dir);
+    assert_eq!(edited.stage_shared, 1, "and after an edit");
+    assert_eq!(rows, [["B"]].map(|r| r.map(str::to_owned).to_vec()).to_vec(), "the edited run's rows");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

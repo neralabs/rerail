@@ -155,6 +155,8 @@ pub struct Report {
     pub values_admitted: usize,
     /// The rounds the cone ran from the last run's final round (decision 0145); 0 when it ran the gated fixpoint.
     pub cone_rounds: usize,
+    /// The per-file relations the program read from its stage's entries instead of deriving them (decision 0734).
+    pub stage_shared: usize,
     /// The requests a language's answer answered this run (`language::Answerer`), each with its key's first column (a
     /// path), in the order asked.
     pub language_asked: Vec<(String, String)>,

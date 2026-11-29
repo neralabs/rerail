@@ -603,6 +603,9 @@ pub struct Staged {
     /// The exports a file-local rule reads at no probe (inside an aggregate, at no value it fixes, or with no node to
     /// place it): every row of each keys the readers' entries.
     pub whole: BTreeSet<String>,
+    /// The derived relations below the staged ones that the program left derives and reads too: the stage's run holds
+    /// them in its entries, and the program's chunks read them there (`calls::Shared`, decision 0734).
+    pub shared: BTreeSet<String>,
 }
 
 /// Whether `rel` is a stage's probe (`Staged::probes`): an output kept in a file's memo entry, not written out.
@@ -1072,7 +1075,17 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
     });
     held.push(HeldStage { name: name.clone(), program: stage, probes: probes.clone(), whole: whole.clone() });
     let bound = crate::code_rule_dsl::logic::profile::bind(Stages(std::sync::Arc::new(held)));
-    Ok(Some((left, Staged { _bound: bound, name, exports, probes, whole })))
+    // The relations below the staged ones the program left derives too, where the program reads them: read by one of
+    // its rules outside them, or an output. The stage's run holds those (`calls::Shared`), and the program's chunks
+    // read them from its entries instead of deriving them again (decision 0734). One read only inside them is not.
+    let both: BTreeSet<&str> = below.iter().map(String::as_str).filter(|r| !staging.staged.contains(*r) && left.rules().any(|q| left.rel_name(q.head().rel()) == *r)).collect();
+    let outputs: BTreeSet<&str> = left.outputs().map(|o| left.text(o)).collect();
+    let shared: BTreeSet<String> = both
+        .iter()
+        .filter(|r| outputs.contains(**r) || left.rules().any(|q| !both.contains(left.rel_name(q.head().rel())) && q.reads().any(|a| left.rel_name(a.rel()) == **r)))
+        .map(|r| (*r).to_owned())
+        .collect();
+    Ok(Some((left, Staged { _bound: bound, name, exports, probes, whole, shared })))
 }
 
 /// `v` with each flag over every file that only gates per-file work applied last (decision 0686,
