@@ -164,6 +164,12 @@ std::thread_local! {
     static BASES: core::cell::Cell<*const *mut u8> = const { core::cell::Cell::new(core::ptr::null()) };
 }
 
+/// Sets this thread's table of bases outside a program's run (`join_run_timed` sets it for one): a host reader of the
+/// views' reads (`reads::doc`), which resolves a directory's homes (decision 0740) through the host's table.
+pub fn set_bases(b: *const *mut u8) {
+    BASES.with(|c| c.set(b));
+}
+
 impl<T> Ref<T> {
     /// Its place, through the running program's table.
     #[inline(always)]

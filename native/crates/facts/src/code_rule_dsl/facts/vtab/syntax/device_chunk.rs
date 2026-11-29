@@ -308,7 +308,7 @@ fn build_views(batch: &Batch) -> Option<ViewsInPlace> {
         buffers.extend(slabs);
         fixed.extend(codes);
     }
-    // The host's: the same directory at its host address, its homes read by theirs (`ViewHome::host`), and each 16z
+    // The host's: the same directory at its host address, its homes by their descriptors through the host's table (decision 0740), and each 16z
     // view's cache found from the directory's (`ViewDir::cache`), not the device's offset in the row.
     let host = HostDir { dir: batch.block.base_ptr() as u64 + at as u64, lines, locs };
     let lines = lines && dev_lines && dir_on_device.is_some();
@@ -373,7 +373,8 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
         unsafe {
             let (srows, shomes, sn, sh) = (ViewDir::block_rows(d), ViewDir::homes_mut(d), (*d).ndocs as usize, (*d).nhomes);
             for i in 0..sn {
-                // copy: derived (the layered directory's row: the batch's row, its first rows and homes renumbered)
+                // copy: derived (the layered directory's row: the batch's row, its first rows and homes' indexes renumbered; a
+                // home is a descriptor's reference, the same in every directory)
                 let mut row: ViewRow = srows.add(ViewDir::row_at(d, i as u32) as usize).read();
                 row.rows = std::array::from_fn(|v| past[v] + row.rows[v]);
                 row.homes = row.homes.map(|x| x + h);
@@ -433,7 +434,7 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
             }
         }
     }
-    // The host's: the same directory at its host address, each batch's rows' homes read by theirs (`ViewHome::host`).
+    // The host's: the same directory at its host address, each batch's rows' homes by their descriptors, through the host's table (decision 0740).
     let host = HostDir { dir: b.base_ptr() as u64 + at as u64, lines: own.iter().all(|o| o.host.lines), locs: own.iter().all(|o| o.host.locs) };
     let lines = dir_on_device.is_some() && own.iter().all(|o| o.lines);
     let locs = dir_on_device.is_some() && own.iter().all(|o| o.locs);

@@ -58,7 +58,9 @@ pub fn ukl() -> String {
     ];
     let mut s = format!(
         "#include <ukl/backend.h>\ntypedef struct ViewRow {{\n    uint64_t entry;\n    uint64_t tape;\n    uint64_t lines;\n    uint64_t source;\n    uint32_t homes[3];\n    uint32_t key;\n    uint32_t rows[{}];\n    uint32_t view[{}];\n    uint32_t bytes;\n    uint32_t at;\n}} ViewRow;\n\
-         typedef struct ViewHome {{\n    uint64_t host;\n    UKL_GLOBAL const uint8_t* gpu;\n}} ViewHome;\n\
+         typedef struct ViewHome {{\n    uint64_t r;\n}} ViewHome;\n\
+         typedef struct ViewBase {{\n    CLIF_BLOCK_SPACE uint8_t* p;\n}} ViewBase;\n\
+         typedef UKL_GLOBAL const ViewBase* ViewBases;\n\
          typedef struct ViewDir {{
     uint64_t at;
     uint32_t ndocs;
@@ -95,27 +97,29 @@ pub fn ukl() -> String {
     s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewDir, pages) == {}, \"ViewDir.pages\");\n", std::mem::offset_of!(ViewDir, pages));
     s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewDir, order) == {}, \"ViewDir.order\");\n", std::mem::offset_of!(ViewDir, order));
     s += &format!("UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewRow, at) == {}, \"ViewRow.at\");\n", std::mem::offset_of!(ViewRow, at));
-    // A directory's places as a kernel reads them: the block's start, a row, and a row's tape and lines at their
-    // homes' device bases.
+    // A directory's places as a kernel reads them: the block's start, a row, and a row's tape and lines in their
+    // homes, through the launch's table.
     s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_block(UKL_GLOBAL const ViewDir* d) { return (UKL_GLOBAL const uint8_t*)d - d->at; }\n";
     s += "UKL_INLINE UKL_GLOBAL const ViewRow* view_rows(UKL_GLOBAL const ViewDir* d) { return (UKL_GLOBAL const ViewRow*)(view_block(d) + d->rows); }\n";
     // The first row of view `k` past row `e`'s documents' rows: the next in the directory's order's (`ViewDir::order`),
     // `end` past the last.
     s += "UKL_INLINE uint32_t view_rows_end(UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e, uint32_t k, uint32_t end) { uint32_t m = e->at + 1u; return m < d->ndocs ? view_rows(d)[((UKL_GLOBAL const uint32_t*)(view_block(d) + d->order))[m]].rows[k] : end; }\n";
-    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_home(UKL_GLOBAL const ViewDir* d, uint32_t h, uint64_t at) { return ((UKL_GLOBAL const ViewHome*)(view_block(d) + d->homes))[h].gpu + at; }\n";
-    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_tape(UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(d, e->homes[0], e->tape); }\n";
+    // A home is a reference (decision 0740): its block's descriptor and its offset from the block's base, resolved
+    // through the launch's table of bases (`T`, a word per descriptor: the block's base as this launch reaches it).
+    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_home(ViewBases T, UKL_GLOBAL const ViewDir* d, uint32_t h, uint64_t at) { uint64_t r = ((UKL_GLOBAL const ViewHome*)(view_block(d) + d->homes))[h].r; return (UKL_GLOBAL const uint8_t*)(T[r >> 32].p + (uint32_t)r) + at; }\n";
+    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_tape(ViewBases T, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(T, d, e->homes[0], e->tape); }\n";
     // A row's source where it lies, in its own home (its third: `ViewRow::source`), a node's text its span of it
     // (`@rr_node_text_any`, no text made); and its length, its view's.
-    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_source(UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(d, e->homes[2], e->source); }\n";
+    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_source(ViewBases T, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(T, d, e->homes[2], e->source); }\n";
     s += &format!(
         "UKL_INLINE uint32_t view_source_len(UKL_GLOBAL const ViewRow* e) {{ return e->view[{}]; }}\n",
         std::mem::offset_of!(crate::view::TapeView, source_len) / 4
     );
     // A document's lines by their home's base and their offset there (`ViewRow::lines`): a view read takes both (`ll`,
     // `la`), as a load's base must be 8-aligned and a tape's line index is 4-aligned in it (decision 0612).
-    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_lines_base(UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(d, e->homes[1], 0); }\n";
-    // The codes' directory (decision 0697), every row's: the binary's, at its home's device base.
-    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_codes(UKL_GLOBAL const ViewDir* d) { return view_home(d, d->codes, 0); }\n";
+    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_lines_base(ViewBases T, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(T, d, e->homes[1], 0); }\n";
+    // The codes' directory (decision 0697), every row's: the binary's, by its fixed descriptor (decision 0740).
+    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_codes(ViewBases T, UKL_GLOBAL const ViewDir* d) { return view_home(T, d, d->codes, 0); }\n";
     s += "typedef struct ViewDoc {\n";
     for (ty, name, _) in fields.iter() {
         s += &format!("    {ty} {name};\n");

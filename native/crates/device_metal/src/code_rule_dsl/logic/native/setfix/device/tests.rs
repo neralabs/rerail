@@ -983,7 +983,9 @@ use rerail_blocks::vector::Vector;
         // leaves what the engine's launch left.
         for w in rerail_join_lab::Wave::all(&dir).unwrap() {
             assert_eq!(w.unresolved, 0, "every address its regions hold is in a region it names: {}", w.dir.display());
-            assert_eq!(w.unbound, 0, "every address its encoding wrote is named: {}", w.dir.display());
+            let wave = std::fs::read_to_string(w.dir.join("wave.txt")).unwrap_or_default();
+            let unbound_in: Vec<&str> = wave.lines().filter(|l| l.starts_with("unbound_in ") || l.starts_with("region ")).collect();
+            assert_eq!(w.unbound, 0, "every address its encoding wrote is named: {}\n{}", w.dir.display(), unbound_in.join("\n"));
             let mut l = w.load().unwrap();
             assert!(l.relocations > 0, "its addresses bound again");
             let ran = l.run();
@@ -2811,6 +2813,8 @@ use rerail_blocks::vector::Vector;
         let (long, node) = (source(LONG_TEXT_NODES), source("node"));
         let view = long.node_texts_in_place().expect("the node view in place, at the host's addresses");
         let d = view.dir as *const ViewDir;
+        // The homes through the host's table of descriptors (decision 0740), as a host executor reads them.
+        rerail_ukl_rust::join_program::set_bases(rerail_blocks::descriptor::host_table().cast::<*mut u8>());
         let read = |id: i64| -> Option<String> {
             // SAFETY: the directory is the batch's, at the host's addresses, held by `view`.
             unsafe {
@@ -2878,6 +2882,8 @@ use rerail_blocks::vector::Vector;
         let long: Arc<dyn Source> = Arc::new(Layered::new(LONG_TEXT_NODES, find(LONG_TEXT_NODES), Arc::clone(&values)));
         let view = long.node_texts_in_place().expect("the node view over the chunk and its value, in place");
         let d = view.dir as *const ViewDir;
+        // The homes through the host's table of descriptors (decision 0740), as a host executor reads them.
+        rerail_ukl_rust::join_program::set_bases(rerail_blocks::descriptor::host_table().cast::<*mut u8>());
         let read = |id: i64| -> Option<String> {
             // SAFETY: the layered directory, at the host's addresses, held by `view`.
             unsafe {

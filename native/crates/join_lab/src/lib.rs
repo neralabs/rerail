@@ -79,8 +79,8 @@ pub struct Wave {
     pub unbound: u64,
     /// Its after-images written: the engine's launch done.
     pub done: bool,
-    /// The views' directories' homes of the binary's codes' directory (decision 0697): each its region, the home's
-    /// offset there, and the directory's digest, bound to the lab's own (`rerail_tape_format::codes_dir`).
+    /// The words of the table of bases of the binary's codes' directory (decision 0697, 0740): each its region, the
+    /// word's offset there, and the directory's digest, bound to the lab's own (`rerail_tape_format::codes_dir`).
     pub codes: Vec<(String, usize, u64)>,
     /// The atoms directories its capture bound (`atoms` lines): each its region and its root's offset.
     pub atoms: Vec<(String, usize)>,
@@ -113,7 +113,7 @@ impl Wave {
                 "unresolved" => w.unresolved = num(rest)?,
                 "unbound" => w.unbound = num(rest)?,
                 // Where they lie, and a few of them: what a capture's reader looks into.
-                "unresolved_in" => {}
+                "unresolved_in" | "unbound_in" => {}
                 // `label <shape> rule_<key> <work> [<stratum>]`: a shape's name may hold spaces, its rule's never.
                 "label" => {
                     let words: Vec<&str> = rest.split(' ').collect();
@@ -273,15 +273,15 @@ impl Wave {
                 return Err(bad(format!("the codes' directory is not the engine's (its digest {:016x}, the capture's {digest:016x}): a lab of another build", capture_digest(cd))));
             }
             let i = self.regions.iter().position(|r| r.name == *region).ok_or_else(|| bad(format!("codes: no region {region}")))?;
-            // Its home's host word, and its device word: the device's wrap of it (`Layer::codes`), none on the host.
+            // Its descriptor's word of the table of bases (decision 0740): the engine's own place of it, the device's
+            // wrap on the device (`Layer::codes`), the binary's address on the host.
             #[allow(unused_mut)]
-            let mut gpu = 0u64;
+            let mut word = cd.as_ptr() as u64;
             #[cfg(feature = "metal")]
             if let Some(w) = &wraps {
-                gpu = w.codes_address().map_err(bad)?;
+                word = w.codes_address().map_err(bad)?;
             }
-            mems[i].write(*at, &(cd.as_ptr() as u64).to_ne_bytes());
-            mems[i].write(*at + 8, &gpu.to_ne_bytes());
+            mems[i].write(*at, &word.to_ne_bytes());
             bound += 1;
         }
         let (mut binds, mut bind_regions) = ([0u64; 10], [0usize; 10]);
@@ -619,6 +619,8 @@ impl Loaded {
     /// source's bytes inside a region the lab placed. Each what it found wrong, the first few of each directory.
     pub fn views(&self) -> io::Result<Vec<String>> {
         use rerail_reads::views::{ViewDir, ViewHome, ViewRow};
+        // The homes resolve through the table of bases (decision 0740), as the program's reads do.
+        let bases = self.wave.regions.iter().position(|r| r.role == "bases");
         let inside = |a: usize, n: usize| self.mems.iter().position(|m| m.base() <= a && a + n <= m.base() + m.len());
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -635,7 +637,7 @@ impl Loaded {
             let (base, len) = (self.mems[t].base(), self.mems[t].len());
             let mut bad = Vec::new();
             let span = vd.span.max(vd.ndocs) as usize;
-            if vd.rows as usize + span * std::mem::size_of::<ViewRow>() > len || vd.homes as usize + 16 * vd.nhomes as usize > len || vd.keys as usize + 4 * vd.ndocs as usize > len || vd.order as usize + 4 * vd.ndocs as usize > len {
+            if vd.rows as usize + span * std::mem::size_of::<ViewRow>() > len || vd.homes as usize + 8 * vd.nhomes as usize > len || vd.keys as usize + 4 * vd.ndocs as usize > len || vd.order as usize + 4 * vd.ndocs as usize > len {
                 bad.push(format!("{span} rows at {}, {} homes at {}, {} keys at {} or their order at {} past its block's {len} bytes", vd.rows, vd.nhomes, vd.homes, vd.ndocs, vd.keys, vd.order));
             } else {
                 // SAFETY: the order inside the block, checked above.
@@ -644,7 +646,14 @@ impl Loaded {
                     bad.push(format!("document {m}'s row {} past its {span} rows", order(m)));
                 }
                 // SAFETY: the homes inside the block, checked above.
-                let home = |h: u32| unsafe { std::ptr::read_unaligned((base + vd.homes as usize + 16 * h as usize) as *const ViewHome) }.host as usize;
+                let home = |h: u32| {
+                    let r = unsafe { std::ptr::read_unaligned((base + vd.homes as usize + 8 * h as usize) as *const ViewHome) }.r;
+                    let d = (r >> 32) as usize;
+                    match bases.filter(|&b| r != 0 && 8 * d + 8 <= self.mems[b].len()) {
+                        Some(b) => (u64::from_ne_bytes(self.mems[b].bytes(8 * d, 8).try_into().expect("8 bytes")) as usize).wrapping_add(r as u32 as usize),
+                        None => 0,
+                    }
+                };
                 for m in 0..span {
                     // SAFETY: the rows inside the block, checked above.
                     let r: ViewRow = unsafe { std::ptr::read_unaligned((base + vd.rows as usize + m * std::mem::size_of::<ViewRow>()) as *const ViewRow) };
@@ -847,7 +856,7 @@ impl Loaded {
         let mut relocated: std::collections::HashSet<(usize, usize)> = self.relocated().unwrap_or_default().into_iter().collect();
         for (region, at, _) in &self.wave.codes {
             if let Some(i) = self.wave.regions.iter().position(|r| r.name == *region) {
-                relocated.extend([(i, *at), (i, *at + 8)]);
+                relocated.insert((i, *at));
             }
         }
         let place = |l: &Loaded, a: u64| l.mems.iter().position(|m| (m.base() as u64) <= a && a < (m.base() + m.len()) as u64).map(|i| (i, a - l.mems[i].base() as u64));

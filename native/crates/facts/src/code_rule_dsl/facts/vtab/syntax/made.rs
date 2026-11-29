@@ -54,7 +54,7 @@ pub(super) fn view_counts(p: &Projected) -> ViewCounts {
 /// counted (`Batch::firsts`), and each document's reads layer on its first read (`Docs::reads`). Its homes are fixed:
 /// the `i`th document's tape in home `3i`, its lines in `3i + 1`, its source in `3i + 2`, the 16z cache in `3n`
 /// (`ViewDir::cache` is `3n + 1` once it is made), the codes' directory in `3n + 1` (`ViewDir::codes`: the binary's,
-/// decision 0697; its device address written with the first row the device reads). Beside it, each document's views'
+/// decision 0697, by its fixed descriptor). Beside it, each document's views'
 /// counts as the documents' table gave them (`Given`, `[counts, 1]`, or
 /// zeros where none was given). Its offset in the block, and the given counts'.
 pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<ViewCounts>)>, n: usize, ids: &Ids, numbered: &[Arc<Numbered>]) -> (usize, usize) {
@@ -96,15 +96,14 @@ pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<V
     assert_eq!(k, n, "a key for every document");
     // SAFETY: the `n` keys just written in `block`.
     debug_assert!(unsafe { std::slice::from_raw_parts(keys, n) }.windows(2).all(|w| w[0] < w[1]), "a batch's documents in key order");
-    // The codes' directory, the binary's. With no process device the join programs run on the host, which reads every
-    // home where it lies: its device address its host address (`ViewsInPlace::read_on_host`); with one, the device's
-    // wrap writes it (`Docs::codes_device`).
-    let codes = rerail_tape_format::codes_dir::bytes().as_ptr() as u64;
-    let codes_gpu = if crate::code_rule_dsl::tape::placed::device().is_none() { codes } else { 0 };
+    // The codes' directory, the binary's, by its fixed descriptor (decision 0740): every executor reads it through its
+    // own table, whatever device the directory is made for.
+    let codes = rerail_tape_format::codes_dir::bytes();
+    let codes = rerail_blocks::descriptor::refer(rerail_blocks::descriptor::fixed(codes.as_ptr(), codes.len()), 0).expect("a fixed descriptor's offset 0");
     // SAFETY: the cache's and the codes' homes, just allocated.
     unsafe {
         homes.add(HOMES * n).write(ViewHome::default());
-        homes.add(HOMES * n + 1).write(ViewHome { host: codes, gpu: codes_gpu });
+        homes.add(HOMES * n + 1).write(ViewHome { r: codes });
     }
     let at = block.offset_of(dir);
     // SAFETY: the directory just allocated in `block`.

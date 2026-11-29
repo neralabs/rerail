@@ -4156,7 +4156,8 @@ fn the_codes_directory_is_the_dialects_atoms() {
 }
 
 /// Decision 0353, step 3 on the CPU (step 1): a batch's views' directory is made with or without a device, and
-/// self-relative. Read from its offset in the batch's block, at the host's bases of its homes, each document's row
+/// self-relative. Read from its offset in the batch's block, its homes resolved through the host's table of
+/// descriptors (decision 0740: a home is its block's descriptor and an offset, never an address), each document's row
 /// names that document's entry, its tape's bytes and its lines' words where they lie. The device's address of it is
 /// given only where the device reads every home; with no device, the host's, which its join programs read it by.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -4175,28 +4176,32 @@ fn the_views_directory_is_the_hosts_too() {
     assert_eq!(dir.ndocs as usize, batch.docs.len());
     let rows = unsafe { std::slice::from_raw_parts(block.ptr::<ViewRow>(dir.rows as usize), dir.ndocs as usize) };
     let homes = unsafe { std::slice::from_raw_parts(block.ptr::<ViewHome>(dir.homes as usize), dir.nhomes as usize) };
+    // A home's host address: its descriptor's word of the host's table, and its offset.
+    let host = |h: u32| {
+        let (d, off) = rerail_blocks::descriptor::split(homes[h as usize].r);
+        assert_ne!(d, 0, "home {h} names a block");
+        rerail_blocks::descriptor::host_base(d) + u64::from(off)
+    };
     for (row, p) in rows.iter().zip(batch.docs.iter()) {
         let entry = unsafe { &*block.ptr::<ViewDoc>(row.entry as usize) };
         assert_eq!(entry.key, p.key(), "the row's entry is its document's");
         let (bytes, view) = p.facts.tape.as_ref().unwrap().in_place().unwrap();
-        assert_eq!(homes[row.homes[0] as usize].host + row.tape, bytes.as_ptr() as u64, "document {}'s tape, where it lies", p.key());
+        assert_eq!(host(row.homes[0]) + row.tape, bytes.as_ptr() as u64, "document {}'s tape, where it lies", p.key());
         assert_eq!((row.view.format, row.view.nodes), (view.format, view.nodes));
-        assert_eq!(homes[row.homes[1] as usize].host + row.lines, p.facts.lines.index().as_ptr() as u64, "document {}'s line index, in its tape or its own", p.key());
-        assert_eq!(homes[row.homes[2] as usize].host + row.source, p.facts.source.as_bytes().as_ptr() as u64, "document {}'s source, where it lies", p.key());
+        assert_eq!(host(row.homes[1]) + row.lines, p.facts.lines.index().as_ptr() as u64, "document {}'s line index, in its tape or its own", p.key());
+        assert_eq!(host(row.homes[2]) + row.source, p.facts.source.as_bytes().as_ptr() as u64, "document {}'s source, where it lies", p.key());
     }
     // The homes its rows name (fixed: a row's tape in `3i`, its lines in `3i + 1`, its source in `3i + 2`), the
     // 16z cache's where it has one, and the codes' directory's. The device reads the directory where it reads every
     // tape and lines; a source it does not read keeps a node's text on the host alone (`ViewsInPlace::sources`).
     assert_eq!(dir.nhomes as usize, 3 * rows.len() + 2, "three homes a row, the cache's and the codes'");
-    // The codes' directory's home: the binary's (decision 0697).
-    assert_eq!(homes[dir.codes as usize].host, rerail_tape_format::codes_dir::bytes().as_ptr() as u64, "the codes' home is the binary's directory");
-    let sources_on_device = rows.iter().zip(batch.docs.iter()).filter(|(_, p)| p.len() > 0).all(|(r, _)| homes[r.homes[2] as usize].gpu != 0);
-    assert_eq!(views.sources, views.dir.is_some() && sources_on_device, "a node's text on the device only where it reads every source");
-    let named = rows.iter().flat_map(|r| [r.homes[0], r.homes[1]]).map(|h| h as usize).chain((dir.cache != 0).then(|| dir.cache as usize - 1));
-    let all_on_device = crate::code_rule_dsl::tape::placed::device().is_some() && named.into_iter().all(|h| homes[h].gpu != 0);
-    assert_eq!(views.dir.is_some(), all_on_device, "the device's address only where it reads every tape, lines and cache its rows name");
+    // The codes' directory's home: the binary's (decision 0697), by its fixed descriptor.
+    assert_eq!(host(dir.codes), rerail_tape_format::codes_dir::bytes().as_ptr() as u64, "the codes' home is the binary's directory");
+    let reads: Vec<_> = (0..batch.docs.len()).map(|i| batch.docs.reads(i).expect("its row")).collect();
+    let all_on_device = crate::code_rule_dsl::tape::placed::device().is_some() && reads.iter().all(|r| r.tape_device && r.lines_device);
+    assert_eq!(views.dir.is_some(), all_on_device, "the device's address only where it reads every tape and lines its rows name");
     // Its nodes' texts are read on the device only where it reaches every source too (`ViewsInPlace::sources`).
-    let sources_on_device = all_on_device && rows.iter().all(|r| homes[r.homes[2] as usize].gpu != 0);
+    let sources_on_device = all_on_device && reads.iter().all(|r| r.source_device);
     assert_eq!(views.sources, sources_on_device, "the device reads the sources where it reaches every one");
     // The host's join programs read the directory at its own address in the block (53a8c256c2), device or none.
     assert_eq!(views.host.dir, block.base_ptr() as u64 + views.at as u64, "the host's address of the directory");
@@ -4346,14 +4351,17 @@ fn the_join_programs_view_reads_are_the_jits() {
             let firsts = unsafe { dir.rows() };
             for m in 0..dir.ndocs - 1 {
                 // SAFETY: the directory's document `m`, its homes' bytes where they lie.
+                // The homes through the host's table of descriptors (decision 0740), as a host executor reads them.
+                let hb = rerail_blocks::descriptor::host_table().cast::<*mut u8>();
+                rerail_ukl_rust::join_program::set_bases(hb);
                 let (doc, e, t, mut v, l, c) = unsafe {
                     let w = row(d, m);
-                    (doc(d, m), block(d).add(w.entry as usize), home(d, w.homes[0], w.tape), w.view, home(d, w.homes[1], w.lines), home(d, dir.codes, 0))
+                    (doc(d, m), block(d).add(w.entry as usize), home(hb, d, w.homes[0], w.tape), w.view, home(hb, d, w.homes[1], w.lines), home(hb, d, dir.codes, 0))
                 };
                 // The JIT's 16z reads find the directory's cache by its offset from the tape, at its host address.
                 if dir.cache != 0 && v.format == F16Z_FORMAT {
                     // SAFETY: the directory's cache home.
-                    let rel = (unsafe { home(d, dir.cache - 1, 0) } as i64).wrapping_sub(t as i64);
+                    let rel = (unsafe { home(hb, d, dir.cache - 1, 0) } as i64).wrapping_sub(t as i64);
                     (v.side[0], v.side[1]) = (rel as u32, (rel >> 32) as u32);
                 }
                 let v = &raw const v;

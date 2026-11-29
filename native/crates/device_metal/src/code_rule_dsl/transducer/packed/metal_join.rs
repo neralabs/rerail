@@ -522,7 +522,8 @@ pub fn available() -> bool {
     rerail_accel_gpu::gpu::join::device().is_ok()
 }
 
-/// The in-place axis solve's parameters (`axis_count`'s `AxisP`): the views' directory's GPU address, the `node`
+/// The in-place axis solve's parameters (`axis_count`'s `AxisP`): the views' directory's reference (decision 0740,
+/// through the launch's table of the views' blocks), the `node`
 /// view's rows, whether a set's bits are given, whether every ancestor, then the relation's rows' descriptor's offset
 /// and the rows it holds.
 #[repr(C)]
@@ -589,7 +590,11 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
     }
     use crate::code_rule_dsl::facts::nearest::AxisRows;
     let (inside, child) = (rows == AxisRows::Inside, rows == AxisRows::NearestChild);
-    let mut params = AxisParams { dir: views.dir, n: n as u32, bits: u32::from(bits.is_some()), inside: u32::from(inside), child: u32::from(child), rows_at: 0, rows: 0 };
+    // Its table of bases (decision 0740): the views' blocks (the directory's, the slabs, the codes', the caches'),
+    // each by its descriptor; the directory a reference into it.
+    let binds = Binds::new(views.buffers.iter().chain(views.fixed.iter()).chain(views.caches.iter().filter_map(|c| c.buffer.as_ref())), &[views.dir]).map_err(|e| format!("{e:?}: the axis's table"))?;
+    let dir = binds.refer(views.dir).map_err(|e| format!("{e:?}: the axis's directory"))?;
+    let mut params = AxisParams { dir, n: n as u32, bits: u32::from(bits.is_some()), inside: u32::from(inside), child: u32::from(child), rows_at: 0, rows: 0 };
     let start_bytes = (4 * (n + 1)).next_multiple_of(PAGE);
     let start_at = block.try_alloc(start_bytes, PAGE).ok_or("the batch's block cannot hold the axis's starts")?;
     // SAFETY: the starts' pages lie in the batch's block, which outlives the work: it is waited for below.
@@ -600,7 +605,8 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
         let mut batch = Batch::new().map_err(|e| format!("{e:?}"))?;
         let pass = batch.pass().map_err(|e| format!("{e:?}"))?;
         resident(pass);
-        pass.run_bytes(&count, &[&set.buffer.buffer, &starts, &p.buffer], &[], groups(n + 1));
+        pass.use_as(&binds.table, Reach::Read);
+        pass.run_bytes(&count, &[&set.buffer.buffer, &starts, &p.buffer, &binds.table], &[], groups(n + 1));
         scan.encode(pass, &starts)?;
         batch.finish().map_err(|e| format!("{e:?}"))?;
     }
@@ -648,7 +654,8 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
         let mut batch = Batch::new().map_err(|e| format!("{e:?}"))?;
         let pass = batch.pass().map_err(|e| format!("{e:?}"))?;
         resident(pass);
-        pass.run_bytes(&write, &[&set.buffer.buffer, &starts, &out, &p.buffer], &[], groups(n));
+        pass.use_as(&binds.table, Reach::Read);
+        pass.run_bytes(&write, &[&set.buffer.buffer, &starts, &out, &p.buffer, &binds.table], &[], groups(n));
         batch.finish().map_err(|e| format!("{e:?}"))?;
         if views.cache_failed() != failed {
             return Err("the axis's reads found no room in the 16z cache".to_owned());
@@ -4451,7 +4458,7 @@ impl Batch {
                 let reached = super::join_capture::Reached {
                     typed,
                     reached: &kit.reached,
-                    binds: [("descs", &kit.descs.buffer), ("items", &kit.items.buffer), ("phases", &kit.phases.buffer), ("segs", &kit.segs.buffer), ("scans", &kit.scans.buffer), ("sorts", &kit.sorts.buffer), ("script", &kit.script.buffer), ("ctl", &r.ctl.buffer.buffer), ("counts", &kit.counts.buffer), ("bases", &kit.binds.table.buffer)],
+                    binds: [("descs", &kit.descs.buffer), ("items", &kit.items.buffer), ("phases", &kit.phases.buffer), ("segs", &kit.segs.buffer), ("scans", &kit.scans.buffer), ("sorts", &kit.sorts.buffer), ("script", &kit.script.buffer), ("ctl", &r.ctl.buffer.buffer), ("counts", &kit.counts.buffer), ("bases", &kit.binds.table)],
                     top: kit.top.as_ref().map(|t| &t.buffer.buffer),
                     holds: kit.hold.iter().map(|h| &h.buffer).collect(),
                     text: text.as_ref(),
@@ -4487,10 +4494,10 @@ impl Batch {
         if let Some(t) = &kit.top {
             pass.use_read_write(&t.buffer.buffer);
         }
-        pass.use_as(&kit.binds.table.buffer, Reach::Read);
+        pass.use_as(&kit.binds.table, Reach::Read);
         pass.chain_at(
             &pipe,
-            &[(&kit.descs.buffer, 0), (&kit.items.buffer, 0), (&kit.phases.buffer, 0), (&kit.segs.buffer, 0), (&kit.scans.buffer, 0), (&kit.sorts.buffer, 0), (&kit.script.buffer, 0), (&r.ctl.buffer.buffer, 0), (&kit.counts.buffer, 0), (&kit.binds.table.buffer, 0)],
+            &[(&kit.descs.buffer, 0), (&kit.items.buffer, 0), (&kit.phases.buffer, 0), (&kit.segs.buffer, 0), (&kit.scans.buffer, 0), (&kit.sorts.buffer, 0), (&kit.script.buffer, 0), (&r.ctl.buffer.buffer, 0), (&kit.counts.buffer, 0), (&kit.binds.table, 0)],
             &args,
             &r.ctl.buffer.buffer,
             &offsets,
@@ -5021,8 +5028,29 @@ struct Binds {
     /// the buffer's offset in that block.
     slots: Vec<(u64, u64, u32, u64)>,
     /// Its table of bases by descriptor: word `d` is the base of descriptor `d`'s block as this launch reaches it (its
-    /// wrap's address less the wrap's offset in the block), written for the descriptors it binds alone.
-    table: Held,
+    /// wrap's address less the wrap's offset in the block), written for the descriptors it binds alone. On the CPU
+    /// device, whose launches reach every block at its host address, it is the host's table itself
+    /// (`descriptor::host_table`, bound in place), whose every live word is right: a view's homes resolve there whether
+    /// or not the launch binds their blocks.
+    table: Buffer,
+    /// The table's lease (none on the CPU device).
+    _own: Option<Held>,
+}
+
+/// The host's table of descriptors (decision 0740) as the CPU device binds it: its reserved words wrapped in place,
+/// once (never copied; its pages are touched only as descriptors are taken).
+fn host_table(device: &rerail_device::device::Device) -> Result<Buffer, Error> {
+    // state: bookkeeping (the CPU device's wrap of the host's table, made once)
+    static TABLE: std::sync::OnceLock<Buffer> = std::sync::OnceLock::new();
+    if let Some(b) = TABLE.get() {
+        return Ok(b.clone());
+    }
+    let (at, len) = (rerail_blocks::descriptor::host_table().cast::<u8>(), rerail_blocks::descriptor::MAX as usize * 8);
+    // Memory of the process's life, which a bind finds by its address as a block's (`Pass::holds`): a fixed ledger.
+    rerail_blocks::descriptor::fixed(at, len);
+    // SAFETY: the host's table is reserved once and lives as long as the process; the kernels only load from it.
+    let b = unsafe { rerail_device::device::wrap_host_memory(device, at.cast_mut(), len) }.map_err(|_| Error::BackendCapacity)?;
+    Ok(TABLE.get_or_init(|| b).clone())
 }
 
 impl Binds {
@@ -5064,9 +5092,15 @@ impl Binds {
             }
             same
         });
-        let top = slots.iter().map(|s| s.2).max().unwrap_or(0) as usize;
-        let table = Held::new((top + 1) * 8).map_err(|_| Error::BackendCapacity)?;
-        let binds = Binds { slots, table };
+        let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::UnsupportedBackend)?;
+        let (table, own) = if device.is_cpu() {
+            (host_table(device)?, None)
+        } else {
+            let top = slots.iter().map(|s| s.2).max().unwrap_or(0) as usize;
+            let own = Held::new((top + 1) * 8).map_err(|_| Error::BackendCapacity)?;
+            (own.buffer.clone(), Some(own))
+        };
+        let binds = Binds { slots, table, _own: own };
         // Each descriptor's base from its longest wrap here (the wraps of one block map the same pages).
         let mut by: Vec<(u32, u64, u64)> = binds.slots.iter().map(|&(at, len, d, off)| (d, len, at - off)).collect();
         by.sort_unstable_by_key(|&(d, len, _)| (d, std::cmp::Reverse(len)));
@@ -5079,9 +5113,14 @@ impl Binds {
 
     /// Descriptor `d`'s word written: its block's base as this launch reaches it.
     fn word(&self, d: u32, base: u64) {
+        if self._own.is_none() {
+            // The host's table: its word is the block's host address already, which a CPU device's wrap is.
+            debug_assert_eq!(rerail_blocks::descriptor::host_base(d), base, "the CPU device reaches a block at its host address");
+            return;
+        }
         // SAFETY: word `d` of the table's, below its length (`new`'s top); no work of the program runs while it is
         // written.
-        unsafe { self.table.buffer.contents().cast::<u64>().add(d as usize).write_unaligned(base) };
+        unsafe { self.table.contents().cast::<u64>().add(d as usize).write_unaligned(base) };
     }
 
     /// `a`'s reference: its block's descriptor and its offset from the block's base (one past a buffer's end its

@@ -19,8 +19,9 @@
 // writes when it binds a buffer and again when the buffer is wrapped again (a block grown, an arena mapped further).
 // Every record the program keeps names a place as a reference to it: the slot in its high 32 bits, the offset into the
 // buffer in its low 32; 0 names none. No record holds an address.
-typedef struct Base { JSPACE uint8_t* p; } Base;
-typedef UKL_GLOBAL const Base* Bases;
+// The views' reads name their homes the same way (decision 0740), through the same table (`<ukl/reads/view.h>`).
+typedef ViewBase Base;
+typedef ViewBases Bases;
 UKL_INLINE JSPACE uint8_t* ref_p(Bases JB, uint64_t r) { return r == 0ul ? (JSPACE uint8_t*)0 : JB[r >> 32].p + (uint32_t)r; }
 #define REF(T, r) ((T)ref_p(JB, (r)))
 
@@ -98,7 +99,7 @@ UKL_INLINE RelB rel_b(Longs r, JSPACE const uint8_t* far) {
 // A view's row `r`'s value in column `col` (decision 0353 step 4d): the document whose rows hold it (the
 // directory's search written once, `clif_dir_doc_of_row`, the caller's `memo` tried first and set to it), then the
 // view's read written once, over the document's entry, tape and view where they lie. `kind`: 1 + `device_chunk::VIEW_*`.
-UKL_COLD int64_t vread_dir(uint32_t kind, UKL_GLOBAL const ViewDir* d, uint32_t r, uint32_t col, UKL_PRIVATE uint32_t* memo) {
+UKL_COLD int64_t vread_dir(Bases JB, uint32_t kind, UKL_GLOBAL const ViewDir* d, uint32_t r, uint32_t col, UKL_PRIVATE uint32_t* memo) {
     UKL_GLOBAL const ViewRow* rows = view_rows(d);
     uint32_t k = kind - 1u;
     uint32_t lo = clif_dir_doc_of_row(view_block(d), d->at, k, r, *memo);
@@ -107,29 +108,29 @@ UKL_COLD int64_t vread_dir(uint32_t kind, UKL_GLOBAL const ViewDir* d, uint32_t 
     uint32_t i = r - e->rows[k];
     UKL_GLOBAL const uint32_t* v = e->view;
     UKL_GLOBAL const uint8_t* c = view_block(d);
-    UKL_GLOBAL const uint8_t* t = view_tape(d, e);
-    UKL_GLOBAL const uint8_t* l = view_lines_base(d, e);
+    UKL_GLOBAL const uint8_t* t = view_tape(JB, d, e);
+    UKL_GLOBAL const uint8_t* l = view_lines_base(JB, d, e);
     uint64_t la = e->lines;
     switch (k) {
-        case 0u: return (int64_t)clif_view_node(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 1u: return (int64_t)clif_view_child(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 2u: return (int64_t)clif_view_field(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 3u: return (int64_t)clif_view_core(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 4u: return (int64_t)clif_view_line(c, e->entry, t, v, l, la, view_codes(d), i, col);
+        case 0u: return (int64_t)clif_view_node(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 1u: return (int64_t)clif_view_child(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 2u: return (int64_t)clif_view_field(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 3u: return (int64_t)clif_view_core(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 4u: return (int64_t)clif_view_line(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
         // A token's `Loc` views (13 to 16, decision 0724 §3) read as a node's: a row is its position, its first rows
         // its own (`e->rows[k]`).
-        case 5u: case 13u: return (int64_t)clif_view_loc_line(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 6u: case 14u: return (int64_t)clif_view_loc_end(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 7u: case 15u: return (int64_t)clif_view_loc_col(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 8u: case 16u: return (int64_t)clif_view_loc_docof(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 9u: return (int64_t)clif_view_tape(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 10u: return (int64_t)clif_view_depth(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 11u: return (int64_t)clif_view_order(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 12u: return (int64_t)clif_view_op(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 17u: return (int64_t)clif_view_doc(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 18u: return (int64_t)clif_view_visit(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        case 19u: return (int64_t)clif_view_text(c, e->entry, t, v, l, la, view_codes(d), i, col);
-        default: return (int64_t)clif_view_unit(c, e->entry, t, v, l, la, view_codes(d), i, col);
+        case 5u: case 13u: return (int64_t)clif_view_loc_line(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 6u: case 14u: return (int64_t)clif_view_loc_end(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 7u: case 15u: return (int64_t)clif_view_loc_col(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 8u: case 16u: return (int64_t)clif_view_loc_docof(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 9u: return (int64_t)clif_view_tape(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 10u: return (int64_t)clif_view_depth(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 11u: return (int64_t)clif_view_order(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 12u: return (int64_t)clif_view_op(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 17u: return (int64_t)clif_view_doc(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 18u: return (int64_t)clif_view_visit(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        case 19u: return (int64_t)clif_view_text(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
+        default: return (int64_t)clif_view_unit(c, e->entry, t, v, l, la, view_codes(JB, d), i, col);
     }
 }
 
@@ -147,10 +148,10 @@ UKL_STATIC_ASSERT(sizeof(PlacedDir) == 32, "PlacedDir: size");
 #define VIEW_PLACED 256u
 
 // `kind`'s row `r` in column `col`: the view's read, or a placed relation's row, the view's or a span's where it lies.
-UKL_COLD int64_t vread(uint32_t kind, UKL_GLOBAL const ViewDir* d, uint32_t r, uint32_t col, UKL_PRIVATE uint32_t* memo) {
-    if ((kind & VIEW_PLACED) == 0u) return vread_dir(kind, d, r, col, memo);
+UKL_COLD int64_t vread(Bases JB, uint32_t kind, UKL_GLOBAL const ViewDir* d, uint32_t r, uint32_t col, UKL_PRIVATE uint32_t* memo) {
+    if ((kind & VIEW_PLACED) == 0u) return vread_dir(JB, kind, d, r, col, memo);
     UKL_GLOBAL const PlacedDir* p = (UKL_GLOBAL const PlacedDir*)d;
-    if (r < p->rows) return vread_dir(kind & ~VIEW_PLACED, p->dir, r, col, memo);
+    if (r < p->rows) return vread_dir(JB, kind & ~VIEW_PLACED, p->dir, r, col, memo);
     // The tail, one relation in its own block: no far base.
     return (int64_t)clif_rel_get(p->tail, p->at, r - p->rows, col, 0ul);
 }
@@ -177,8 +178,8 @@ UKL_INLINE int64_t lane_of(int64_t v, uint32_t w) {
 UKL_SHARED int64_t rget(Bases JB, StageP s, RelB R, uint32_t r, uint32_t col) {
     uint32_t memo = NONE;
     // A `has` walk's candidate is the node of the column not probed (`by_has`): either column reads its id.
-    if (s->v_has != 0u) return vread(1u, REF(UKL_GLOBAL const ViewDir*, s->v_dir), r, 1u, &memo);
-    if (s->r_view != 0u) return vread(s->r_view, REF(UKL_GLOBAL const ViewDir*, s->v_dir), r, col, &memo);
+    if (s->v_has != 0u) return vread(JB, 1u, REF(UKL_GLOBAL const ViewDir*, s->v_dir), r, 1u, &memo);
+    if (s->r_view != 0u) return vread(JB, s->r_view, REF(UKL_GLOBAL const ViewDir*, s->v_dir), r, col, &memo);
     return (int64_t)clif_rel_get((JSPACE const uint8_t*)R.p, s->r_at, r, col, R.far);
 }
 
@@ -203,11 +204,11 @@ UKL_INLINE bool node_order(Bases JB, StageP s, int64_t v, UKL_PRIVATE int64_t* o
     if (a == NONE) return false;
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[a];
     UKL_GLOBAL const uint8_t* ch = view_block(d);
-    UKL_GLOBAL const uint8_t* t = view_tape(d, e);
-    UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
-    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), (uint32_t)((uint64_t)v & 0xfffffffful));
+    UKL_GLOBAL const uint8_t* t = view_tape(JB, d, e);
+    UKL_GLOBAL const uint8_t* ls = view_lines_base(JB, d, e);
+    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, e->lines, view_codes(JB, d), (uint32_t)((uint64_t)v & 0xfffffffful));
     if (l == NONE) return false;
-    *out = (int64_t)clif_view_order(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), l, 1u);
+    *out = (int64_t)clif_view_order(ch, e->entry, t, e->view, ls, e->lines, view_codes(JB, d), l, 1u);
     return true;
 }
 
@@ -334,10 +335,10 @@ UKL_INLINE void by_parent(Bases JB, StageP s, int64_t key, UKL_PRIVATE uint32_t*
     if (a == NONE) return;
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[a];
     UKL_GLOBAL const uint8_t* ch = view_block(d);
-    UKL_GLOBAL const uint8_t* t = view_tape(d, e);
-    UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
+    UKL_GLOBAL const uint8_t* t = view_tape(JB, d, e);
+    UKL_GLOBAL const uint8_t* ls = view_lines_base(JB, d, e);
     uint64_t la = e->lines;
-    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)key & 0xfffffffful));
+    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), (uint32_t)((uint64_t)key & 0xfffffffful));
     if (l == NONE) return;
     // `field` by its parent (`join_program::St::probe`): its fielded tape children's rows (`clif_view_field_first`,
     // walk 6); the root's, its document's rows, each tested (a node under an unnumbered one is the root's).
@@ -348,8 +349,8 @@ UKL_INLINE void by_parent(Bases JB, StageP s, int64_t key, UKL_PRIVATE uint32_t*
         // fielded tape children: walked as any parent's (a module-level scope bound as the parent scanned its
         // document's every field row for each binding).
         if (l == 0u && ((UKL_GLOBAL const ViewDoc*)(ch + e->entry))->parented == 0u) { *lo = f0; *hi = a + 1u < d->ndocs ? view_rows(d)[a + 1u].rows[2] : s->nr; return; }
-        if ((int64_t)clif_view_order(ch, e->entry, t, e->view, ls, la, view_codes(d), l, 0u) != key) return;
-        uint32_t f = clif_view_field_first(ch, e->entry, t, e->view, ls, la, view_codes(d), l);
+        if ((int64_t)clif_view_order(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), l, 0u) != key) return;
+        uint32_t f = clif_view_field_first(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), l);
         if (f == NONE) return;
         *lo = f0 + f; *hi = NONE; *how = 6u;
         return;
@@ -359,8 +360,8 @@ UKL_INLINE void by_parent(Bases JB, StageP s, int64_t key, UKL_PRIVATE uint32_t*
     // which `matches` tests; else its numbered tape children, as any parent's.
     if (l == 0u && ((UKL_GLOBAL const ViewDoc*)(ch + e->entry))->parented == 0u) { *lo = first; *hi = view_rows_end(d, e, 1u, s->nr); return; }
     // Its children's parent column is its id (`parent_known`): the key is checked here once, not at each child.
-    if ((int64_t)clif_view_order(ch, e->entry, t, e->view, ls, la, view_codes(d), l, 0u) != key) return;
-    uint32_t c = clif_view_child_first(ch, e->entry, t, e->view, ls, la, view_codes(d), l);
+    if ((int64_t)clif_view_order(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), l, 0u) != key) return;
+    uint32_t c = clif_view_child_first(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), l);
     if (c == NONE) return;
     *lo = first + c; *hi = NONE; *how = 2u;
 }
@@ -394,23 +395,23 @@ UKL_INLINE void by_own(Bases JB, StageP s, UKL_PRIVATE const int64_t* kv, UKL_PR
     if (a == NONE) return;
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[a];
     UKL_GLOBAL const uint8_t* ch = view_block(d);
-    UKL_GLOBAL const uint8_t* t = view_tape(d, e);
-    UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
+    UKL_GLOBAL const uint8_t* t = view_tape(JB, d, e);
+    UKL_GLOBAL const uint8_t* ls = view_lines_base(JB, d, e);
     uint64_t la = e->lines;
     if (loc_view(k)) {
-        uint32_t p = clif_view_loc_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)key & 0xfffffffful));
+        uint32_t p = clif_view_loc_number(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), (uint32_t)((uint64_t)key & 0xfffffffful));
         uint32_t past = a + 1u < d->ndocs ? view_rows(d)[a + 1u].rows[k] : d->ends[k];
-        if (p == NONE || p >= past - e->rows[k] || (int64_t)clif_view_loc_line(ch, e->entry, t, e->view, ls, la, view_codes(d), p, 0u) != key) return;
+        if (p == NONE || p >= past - e->rows[k] || (int64_t)clif_view_loc_line(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), p, 0u) != key) return;
         *lo = e->rows[k] + p;
         *hi = *lo + 1u;
         return;
     }
-    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)key & 0xfffffffful));
+    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), (uint32_t)((uint64_t)key & 0xfffffffful));
     if (l == NONE) return;
-    if ((int64_t)clif_view_order(ch, e->entry, t, e->view, ls, la, view_codes(d), l, 0u) != key || (k == 1u && l == 0u)) return;
+    if ((int64_t)clif_view_order(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), l, 0u) != key || (k == 1u && l == 0u)) return;
     // A `field` row by its child: the child's one field row, where it is under a field (`clif_view_field_row`).
     if (k == 2u) {
-        uint32_t f = clif_view_field_row(ch, e->entry, t, e->view, ls, la, view_codes(d), l);
+        uint32_t f = clif_view_field_row(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), l);
         if (f == NONE) return;
         *lo = e->rows[2] + f;
         *hi = *lo + 1u;
@@ -425,14 +426,14 @@ UKL_INLINE void by_own(Bases JB, StageP s, UKL_PRIVATE const int64_t* kv, UKL_PR
 UKL_INLINE uint32_t field_next(Bases JB, StageP s, uint32_t r) {
     UKL_GLOBAL const ViewDir* d = REF(UKL_GLOBAL const ViewDir*, s->v_dir);
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[clif_dir_doc_of_row(view_block(d), d->at, 2u, r, NONE)];
-    uint32_t n = clif_view_field_next(view_block(d), e->entry, view_tape(d, e), e->view, view_lines_base(d, e), e->lines, view_codes(d), r - e->rows[2]);
+    uint32_t n = clif_view_field_next(view_block(d), e->entry, view_tape(JB, d, e), e->view, view_lines_base(JB, d, e), e->lines, view_codes(JB, d), r - e->rows[2]);
     return n == NONE ? NONE : e->rows[2] + n;
 }
 
 UKL_INLINE uint32_t child_next(Bases JB, StageP s, uint32_t r) {
     UKL_GLOBAL const ViewDir* d = REF(UKL_GLOBAL const ViewDir*, s->v_dir);
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[clif_dir_doc_of_row(view_block(d), d->at, 1u, r, NONE)];
-    uint32_t n = clif_view_child_next(view_block(d), e->entry, view_tape(d, e), e->view, view_lines_base(d, e), e->lines, view_codes(d), r - e->rows[1]);
+    uint32_t n = clif_view_child_next(view_block(d), e->entry, view_tape(JB, d, e), e->view, view_lines_base(JB, d, e), e->lines, view_codes(JB, d), r - e->rows[1]);
     return n == NONE ? NONE : e->rows[1] + n;
 }
 
@@ -452,7 +453,7 @@ UKL_INLINE uint32_t has_axis(StageP s) { return s->v_nset >> HAS_AXIS; }
 UKL_INLINE bool has_member(Bases JB, StageP s, uint32_t q) {
     if (has_axis(s) == 3u) return true;
     uint32_t memo = NONE;
-    int64_t k = vread(1u, REF(UKL_GLOBAL const ViewDir*, s->v_dir), q, 2u, &memo);
+    int64_t k = vread(JB, 1u, REF(UKL_GLOBAL const ViewDir*, s->v_dir), q, 2u, &memo);
     uint32_t n = s->v_nset & ((1u << HAS_AXIS) - 1u);
     uint32_t lo = 0u, hi = n;
     while (lo < hi) {
@@ -495,10 +496,10 @@ UKL_INLINE void by_has(Bases JB, StageP s, int64_t key, bool both, int64_t other
     if (a == NONE) return;
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[a];
     UKL_GLOBAL const uint8_t* ch = view_block(d);
-    UKL_GLOBAL const uint8_t* t = view_tape(d, e);
-    UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
+    UKL_GLOBAL const uint8_t* t = view_tape(JB, d, e);
+    UKL_GLOBAL const uint8_t* ls = view_lines_base(JB, d, e);
     uint64_t la = e->lines;
-    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)key & 0xfffffffful));
+    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), (uint32_t)((uint64_t)key & 0xfffffffful));
     if (l == NONE) return;
     uint32_t first = e->rows[0];
     uint32_t axis = has_axis(s);
@@ -510,14 +511,14 @@ UKL_INLINE void by_has(Bases JB, StageP s, int64_t key, bool both, int64_t other
         // both bound; `join_program::St::probe`'s). Its one row, which `matches` checks as a climb's.
         if (both && axis != 2u) {
             if (other < 0 || (other >> 32) != (key >> 32)) return;
-            uint32_t m = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)other & 0xfffffffful));
-            if (m == NONE || m >= l || l >= clif_view_end(ch, e->entry, t, e->view, ls, la, view_codes(d), m)) return;
+            uint32_t m = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), (uint32_t)((uint64_t)other & 0xfffffffful));
+            if (m == NONE || m >= l || l >= clif_view_end(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), m)) return;
             *lo = first + m; *hi = *lo + 1u;
             return;
         }
-        uint32_t u = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), l);
+        uint32_t u = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), l);
         if (axis == 2u) {
-            while (u != NONE && !has_member(JB, s, first + u)) u = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), u);
+            while (u != NONE && !has_member(JB, s, first + u)) u = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), u);
             if (u == NONE) return;
             *lo = first + u; *hi = *lo + 1u;
             return;
@@ -529,7 +530,7 @@ UKL_INLINE void by_has(Bases JB, StageP s, int64_t key, bool both, int64_t other
     // `inside` and `nearest`: the ancestor in the set; `nearest`'s subtree less what lies below a nearer member (4).
     if ((axis == 1u || axis == 2u) && !has_member(JB, s, first + l)) return;
     *lo = first + l + 1u;
-    *hi = first + clif_view_end(ch, e->entry, t, e->view, ls, la, view_codes(d), l);
+    *hi = first + clif_view_end(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), l);
     *how = axis == 2u ? 4u : 0u;
 }
 
@@ -537,14 +538,14 @@ UKL_INLINE void by_has(Bases JB, StageP s, int64_t key, bool both, int64_t other
 UKL_INLINE uint32_t has_skip(Bases JB, StageP s, uint32_t q) {
     UKL_GLOBAL const ViewDir* d = REF(UKL_GLOBAL const ViewDir*, s->v_dir);
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[clif_dir_doc_of_row(view_block(d), d->at, 0u, q, NONE)];
-    return e->rows[0] + clif_view_end(view_block(d), e->entry, view_tape(d, e), e->view, view_lines_base(d, e), e->lines, view_codes(d), q - e->rows[0]);
+    return e->rows[0] + clif_view_end(view_block(d), e->entry, view_tape(JB, d, e), e->view, view_lines_base(JB, d, e), e->lines, view_codes(JB, d), q - e->rows[0]);
 }
 
 // The next numbered ancestor's row of node row `q`, or `NONE`: its document as `vread` finds it, then the climb.
 UKL_INLINE uint32_t has_up(Bases JB, StageP s, uint32_t q) {
     UKL_GLOBAL const ViewDir* d = REF(UKL_GLOBAL const ViewDir*, s->v_dir);
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[clif_dir_doc_of_row(view_block(d), d->at, 0u, q, NONE)];
-    uint32_t u = clif_view_up(view_block(d), e->entry, view_tape(d, e), e->view, view_lines_base(d, e), e->lines, view_codes(d), q - e->rows[0]);
+    uint32_t u = clif_view_up(view_block(d), e->entry, view_tape(JB, d, e), e->view, view_lines_base(JB, d, e), e->lines, view_codes(JB, d), q - e->rows[0]);
     return u == NONE ? NONE : e->rows[0] + u;
 }
 
@@ -690,7 +691,7 @@ UKL_SHARED bool matches(Bases JB, StageP s, RelB R, uint32_t r, UKL_PRIVATE cons
     // Probed by both columns: the node's climb, each ancestor checked against the bound one (`has_other`).
     if (s->v_has != 0u) {
         uint32_t o = has_other(s), memo = NONE;
-        return s->ntests == 0u && has_admits(JB, s, r) && (o == NONE || vread(1u, REF(UKL_GLOBAL const ViewDir*, s->v_dir), r, 1u, &memo) == key_at(kv, o));
+        return s->ntests == 0u && has_admits(JB, s, r) && (o == NONE || vread(JB, 1u, REF(UKL_GLOBAL const ViewDir*, s->v_dir), r, 1u, &memo) == key_at(kv, o));
     }
     return row_live(s, R, r) && keys_are(JB, s, R, r, kv) && row_passes(JB, s, R, r) && in_range(JB, s, R, r, kv);
 }
@@ -990,26 +991,26 @@ UKL_INLINE Txt node_txt(Bases JB, StageP s, JSPACE const uint8_t* D, int64_t key
     if (m == NONE) { *unheld = true; return x; }
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[m];
     UKL_GLOBAL const uint8_t* ch = view_block(d);
-    UKL_GLOBAL const uint8_t* t = view_tape(d, e);
-    UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
+    UKL_GLOBAL const uint8_t* t = view_tape(JB, d, e);
+    UKL_GLOBAL const uint8_t* ls = view_lines_base(JB, d, e);
     uint32_t low = (uint32_t)((uint64_t)key & 0xfffffffful);
-    uint64_t line = clif_view_line_span(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), low);
+    uint64_t line = clif_view_line_span(ch, e->entry, t, e->view, ls, e->lines, view_codes(JB, d), low);
     // `rr_node_text_any`'s alone: the long-text twin (`rr_node_text`) has no row of a line, as the host's `long_text`.
     if (line != ~(uint64_t)0 && !lines) { *none = true; return x; }
     if (line != ~(uint64_t)0) {
         uint32_t from = (uint32_t)(line >> 32), to = (uint32_t)line;
-        if (clif_view_line_terminated(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), low) != 0u) {
-            to -= clif_lines_terminator_length(view_home(d, e->homes[2], 0), e->source, to - 1u);
+        if (clif_view_line_terminated(ch, e->entry, t, e->view, ls, e->lines, view_codes(JB, d), low) != 0u) {
+            to -= clif_lines_terminator_length(view_home(JB, d, e->homes[2], 0), e->source, to - 1u);
         }
-        x.a = (JSPACE const uint8_t*)view_source(d, e) + from;
+        x.a = (JSPACE const uint8_t*)view_source(JB, d, e) + from;
         x.al = to >= from ? to - from : 0u;
         return x;
     }
-    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), low);
+    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, e->lines, view_codes(JB, d), low);
     if (l == NONE) { *unheld = true; return x; }
-    uint64_t span = clif_view_text_span(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), l);
+    uint64_t span = clif_view_text_span(ch, e->entry, t, e->view, ls, e->lines, view_codes(JB, d), l);
     uint32_t from = (uint32_t)(span >> 32), to = (uint32_t)span;
-    x.a = (JSPACE const uint8_t*)view_source(d, e) + from;
+    x.a = (JSPACE const uint8_t*)view_source(JB, d, e) + from;
     x.al = to >= from ? to - from : 0u;
     return x;
 }
@@ -2192,7 +2193,7 @@ UKL_INLINE void rows_copy_one(Bases JB, JSPACE const uint8_t* S, JSPACE uint8_t*
     for (uint32_t k = 0; k < c->ncols && k < 16; k++) {
         uint32_t from = c->src[k];
         int64_t v = from == NONE ? c->konst[k]
-                  : c->r_view != 0u ? vread(c->r_view, REF(UKL_GLOBAL const ViewDir*, c->v_dir), t, from, &memo)
+                  : c->r_view != 0u ? vread(JB, c->r_view, REF(UKL_GLOBAL const ViewDir*, c->v_dir), t, from, &memo)
                   : c->src_at == 0ul ? ((JSPACE const int64_t*)S)[(uint64_t)from * c->src_stride + t]
                   : (int64_t)clif_rel_get(S, c->src_at, c->src_from + t, from, (uint64_t)(S_far - S));
         if (c->dst_rows_at == 0ul) ((JSPACE int64_t*)D)[(uint64_t)k * c->dst_stride + at] = v;
@@ -2593,7 +2594,7 @@ UKL_INLINE uint32_t ix_rows(JSPACE const uint8_t* B, JSPACE const IxP* p) {
 
 // Key column `i` of the index's row `t` (from its first, `from`); a relation's read at `B_far`, its block's.
 UKL_INLINE int64_t ix_value(Bases JB, JSPACE const uint8_t* B, JSPACE const uint8_t* B_far, JSPACE const IxP* p, uint32_t t, uint32_t i, UKL_PRIVATE uint32_t* memo) {
-    return p->kind != 0ul ? vread((uint32_t)p->kind, REF(UKL_GLOBAL const ViewDir*, p->dir), t, p->cols[i], memo) : (int64_t)clif_rel_get(B, p->at, p->from + t, p->cols[i], (uint64_t)(B_far - B));
+    return p->kind != 0ul ? vread(JB, (uint32_t)p->kind, REF(UKL_GLOBAL const ViewDir*, p->dir), t, p->cols[i], memo) : (int64_t)clif_rel_get(B, p->at, p->from + t, p->cols[i], (uint64_t)(B_far - B));
 }
 
 // The key hash of the index's row `t` (`key_hash`).
@@ -3748,7 +3749,8 @@ DEFINE_KERNEL2(join, join_run,
 // that child's field atom, `clif_view_label`), none where the nearest is the node's parent (`NearestChild`). A climb
 // is bounded by its document's rows.
 typedef struct AxisP {
-    UKL_GLOBAL const ViewDir* dir;
+    // The views' directory: a reference through the launch's table (`bases`, decision 0740).
+    uint64_t dir;
     // The `node` view's rows; 1 where `bits` holds the set (0: every kind is one); 1 for every ancestor; 1 for the
     // nearest with its child.
     uint32_t n, bits, inside, child;
@@ -3758,10 +3760,10 @@ typedef struct AxisP {
 UKL_STATIC_ASSERT(sizeof(AxisP) == 40, "AxisP: size");
 UKL_STATIC_ASSERT(UKL_OFFSETOF(AxisP, rows_at) == 24, "AxisP.rows_at");
 
-UKL_INLINE bool axis_in(UKL_GLOBAL const AxisP* p, UKL_GLOBAL const uint32_t* bits, uint32_t q) {
+UKL_INLINE bool axis_in(Bases JB, UKL_GLOBAL const AxisP* p, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const uint32_t* bits, uint32_t q) {
     if (p->bits == 0u) return true;
     uint32_t memo = NONE;
-    uint32_t at = (uint32_t)vread(1u, p->dir, q, 2u, &memo);
+    uint32_t at = (uint32_t)vread(JB, 1u, d, q, 2u, &memo);
     return ((bits[at >> 5] >> (at & 31u)) & 1u) != 0u;
 }
 
@@ -3778,30 +3780,32 @@ DEFINE_KERNEL2(join, axis_count,
                ROBUFFER, uint32_t, bits,  "[8192]",
                RWBUFFER, uint32_t, start, "[p->n + 1]",
                ROBUFFER, AxisP,    p,     "[1]",
+               ROBUFFER, Base,     bases, "[bases]",
                GID0,     uint32_t, v,     )
 {
+    Bases JB = bases;
     uint32_t n = p->n;
     if (v > n) return;
     if (v == n) { start[v] = 0u; return; }
-    UKL_GLOBAL const ViewDir* d = p->dir;
+    UKL_GLOBAL const ViewDir* d = REF(UKL_GLOBAL const ViewDir*, p->dir);
     uint32_t end = 0u;
     UKL_GLOBAL const ViewRow* e = axis_doc(d, v, &end);
     UKL_GLOBAL const uint8_t* ch = view_block(d);
-    UKL_GLOBAL const uint8_t* t = view_tape(d, e);
-    UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
+    UKL_GLOBAL const uint8_t* t = view_tape(JB, d, e);
+    UKL_GLOBAL const uint8_t* ls = view_lines_base(JB, d, e);
     uint64_t la = e->lines;
     uint32_t first = e->rows[0];
     uint32_t count = 0u;
     uint32_t below = v - first;
-    uint32_t up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), below);
+    uint32_t up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), below);
     for (uint32_t k = first; k < end && up != NONE; k++) {
-        if (axis_in(p, bits, first + up)) {
+        if (axis_in(JB, p, d, bits, first + up)) {
             // With the child: a row only where a node lies between (`below` climbed past the node itself).
             if (p->child == 0u || below != v - first) count++;
             if (p->inside == 0u) break;
         }
         below = up;
-        up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), up);
+        up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), up);
     }
     start[v] = count;
 }
@@ -3814,39 +3818,41 @@ DEFINE_KERNEL2(join, axis_write,
                ROBUFFER, uint32_t, start, "[p->n + 1]",
                RWBUFFER, uint8_t,  out,   "[block]",
                ROBUFFER, AxisP,    p,     "[1]",
+               ROBUFFER, Base,     bases, "[bases]",
                GID0,     uint32_t, v,     )
 {
+    Bases JB = bases;
     if (v >= p->n || (uint64_t)start[p->n] > p->rows) return;
-    UKL_GLOBAL const ViewDir* d = p->dir;
+    UKL_GLOBAL const ViewDir* d = REF(UKL_GLOBAL const ViewDir*, p->dir);
     uint32_t end = 0u;
     UKL_GLOBAL const ViewRow* e = axis_doc(d, v, &end);
     UKL_GLOBAL const uint8_t* ch = view_block(d);
-    UKL_GLOBAL const uint8_t* t = view_tape(d, e);
-    UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
+    UKL_GLOBAL const uint8_t* t = view_tape(JB, d, e);
+    UKL_GLOBAL const uint8_t* ls = view_lines_base(JB, d, e);
     uint64_t la = e->lines;
     uint32_t first = e->rows[0];
     uint32_t at = start[v];
     uint32_t memo = NONE;
-    int64_t n_id = vread(1u, d, v, 1u, &memo);
+    int64_t n_id = vread(JB, 1u, d, v, 1u, &memo);
     uint32_t below = v - first;
-    uint32_t up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), below);
+    uint32_t up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), below);
     for (uint32_t k = first; k < end && up != NONE; k++) {
-        if (axis_in(p, bits, first + up)) {
+        if (axis_in(JB, p, d, bits, first + up)) {
             if (p->child == 0u) {
                 clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 0u, (uint64_t)n_id);
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, (uint64_t)vread(1u, d, first + up, 1u, &memo));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, (uint64_t)vread(JB, 1u, d, first + up, 1u, &memo));
                 at++;
             } else if (below != v - first) {
                 // The last hop: the member's child the climb came up through, and the field it hangs by.
                 clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 0u, (uint64_t)n_id);
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, (uint64_t)vread(1u, d, first + up, 1u, &memo));
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 2u, (uint64_t)vread(1u, d, first + below, 1u, &memo));
-                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 3u, clif_view_label(ch, e->entry, t, e->view, ls, la, view_codes(d), below));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 1u, (uint64_t)vread(JB, 1u, d, first + up, 1u, &memo));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 2u, (uint64_t)vread(JB, 1u, d, first + below, 1u, &memo));
+                clif_rows_put((UKL_GLOBAL const uint8_t*)out, p->rows_at, at, 3u, clif_view_label(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), below));
                 at++;
             }
             if (p->inside == 0u) break;
         }
         below = up;
-        up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(d), up);
+        up = clif_view_up(ch, e->entry, t, e->view, ls, la, view_codes(JB, d), up);
     }
 }

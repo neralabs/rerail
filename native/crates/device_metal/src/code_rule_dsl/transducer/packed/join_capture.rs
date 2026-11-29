@@ -295,7 +295,12 @@ fn place(cfg: &Config, p: &rerail_blocks::ledger::Placed, dev: usize, w: bool, n
 
 /// A buffer of the program's own as a region (`<name>.zst`), once.
 fn own(regions: &mut Vec<Region>, name: String, role: &'static str, b: &Buffer) {
-    let (base, len) = (b.contents() as usize, b.length() as usize);
+    let (base, mut len) = (b.contents() as usize, b.length() as usize);
+    // The CPU device's table of bases is the host's (decision 0740), reserved for every descriptor: the words of
+    // those taken so far.
+    if role == "bases" {
+        len = len.min(8 * rerail_blocks::descriptor::top() as usize);
+    }
     if len == 0 || regions.iter().any(|r| r.base == base && r.len == len) {
         return;
     }
@@ -379,31 +384,36 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
         // SAFETY: within the block's used bytes, read unaligned.
         let vd: ViewDir = unsafe { std::ptr::read_unaligned((regions[t].base + off) as *const ViewDir) };
         let n = vd.nhomes as usize;
-        if vd.at as usize != off || n == 0 || vd.codes as usize >= n || vd.homes as usize + 16 * n > regions[t].len {
+        if vd.at as usize != off || n == 0 || vd.codes as usize >= n || vd.homes as usize + 8 * n > regions[t].len {
             continue;
         }
+        // Each home is a reference (decision 0740): its block's descriptor, whose word of the table of bases is the
+        // address a replay binds again (the codes' to its own).
+        let Some(bases) = regions.iter().position(|r| r.role == "bases") else { continue };
         for h in 0..n {
-            let ho = vd.homes as usize + 16 * h;
-            let (host, gpu) = (word(&regions[t], ho), word(&regions[t], ho + 8));
-            if host == 0 {
+            let r = word(&regions[t], vd.homes as usize + 8 * h) as u64;
+            if r == 0 {
                 continue;
             }
-            if h == vd.codes as usize && host == rerail_tape_format::codes_dir::bytes().as_ptr() as usize {
-                codes.push((t, ho));
+            let d = (r >> 32) as usize;
+            if 8 * d + 8 > regions[bases].len {
+                continue;
+            }
+            if h == vd.codes as usize {
+                codes.push((bases, 8 * d));
                 continue;
             }
             // The cache's home (the one before the codes'): the reads write it.
             let cache = h + 1 == vd.codes as usize;
-            if let Some(r) = regions.iter_mut().find(|r| r.base <= host && host < r.base + r.len) {
+            let base = word(&regions[bases], 8 * d);
+            if let Some(r) = regions.iter_mut().find(|r| r.dev <= base && base < r.dev + r.len) {
                 r.written |= cache;
-            } else if let Some(p) = rerail_blocks::ledger::placed_at(host) {
-                let pdev = if gpu != 0 { gpu - (host - p.start) } else { p.start };
-                let r = place(cfg, &p, pdev, cache, regions.len(), &mut written)?;
+            } else if identity && let Some(p) = rerail_blocks::ledger::placed_at(base) {
+                let r = place(cfg, &p, p.start, cache, regions.len(), &mut written)?;
                 regions.push(r);
             }
-            homes.push((t, ho, true));
-            if gpu != 0 {
-                homes.push((t, ho + 8, false));
+            if !homes.iter().any(|&(i, o, _)| (i, o) == (bases, 8 * d)) && !refs.contains(&(bases, 8 * d)) {
+                homes.push((bases, 8 * d, false));
             }
         }
     }
@@ -507,12 +517,26 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     // address words are its descriptors' (`typed`), the rest a lease's bytes no launch reads (decision 0740).
     let bound: std::collections::HashSet<(usize, usize)> = refs.iter().copied().collect();
     let mut unbound = 0u64;
+    // Each region's, by the region it points into: its count and its first offsets (`unbound_in`).
+    let mut unbound_in: Vec<(usize, usize, u64, Vec<usize>)> = Vec::new();
     for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && r.role != "text" && r.role != "counts" && r.role != "bases") {
         for (at, n) in r.runs() {
             for o in (at.next_multiple_of(8)..(at + n) / 8 * 8).step_by(8) {
                 let a = word(r, o);
-                if a >= 1 << 32 && !bound.contains(&(i, o)) && regions.iter().any(|t| t.len <= 64 << 20 && t.sparse() && t.dev <= a && a < t.dev + t.len) {
+                if a < 1 << 32 || bound.contains(&(i, o)) {
+                    continue;
+                }
+                if let Some(t) = regions.iter().position(|t| t.len <= 64 << 20 && t.sparse() && t.dev <= a && a < t.dev + t.len) {
                     unbound += 1;
+                    match unbound_in.iter_mut().find(|u| (u.0, u.1) == (i, t)) {
+                        Some(u) => {
+                            u.2 += 1;
+                            if u.3.len() < 4 {
+                                u.3.push(o);
+                            }
+                        }
+                        None => unbound_in.push((i, t, 1, vec![o])),
+                    }
                 }
             }
         }
@@ -536,6 +560,10 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     }
     for (t, o) in &codes {
         writeln!(w, "codes {} {o} {:016x}", regions[*t].name, digest(cd))?;
+    }
+    for (i, t, n, some) in &unbound_in {
+        let some: Vec<String> = some.iter().map(usize::to_string).collect();
+        writeln!(w, "unbound_in {} {} {n} {}", regions[*i].name, regions[*t].name, some.join(" "))?;
     }
     for (i, n, some) in &unresolved_in {
         let some: Vec<String> = some.iter().map(|(o, a)| format!("{o}:{a:#x}")).collect();

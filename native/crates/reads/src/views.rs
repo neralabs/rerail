@@ -140,8 +140,8 @@ pub const PLACED_TABLE: u32 = 4;
 /// A document of a batch, as an executor finds its views' rows (decision 0353 step 4d, and step 3 on the CPU). The
 /// search layer, made with the batch from its documents' keys and counts alone (none made): its key and its first row
 /// in each view (`ROWS`). The reads layer, written when the batch's views are read in place: its entry's offset in
-/// the batch's block, its tape's, its lines' and its source's places (a home of the directory's, `ViewHome`, and an
-/// offset in it), and its tape's view (the reads' own). A node's text is its span of the source, read there
+/// the batch's block, its tape's, its lines' and its source's places (a home of the directory's, `ViewHome`: a
+/// block's descriptor and offset, decision 0740; and an offset in it), and its tape's view (the reads' own). A node's text is its span of the source, read there
 /// (`@rr_node_text_any`). Nothing in it is an address: the host and the device read the same row.
 ///
 /// The view's 16z cache offset (`TapeView::side`, the cache's address less the tape's) is the device's, as the
@@ -187,16 +187,17 @@ pub const TAPE: usize = END + 1;
 /// How many relations `TAPE` starts.
 pub const TAPE_RELATIONS: usize = 4;
 
-/// Where a home of a directory's tapes and lines lies for each executor: a slab's (or a tape's vector's) host
-/// address, and its device address (`gpu`; 0 where the device has none: no device, or the home is a vector of the
-/// host's). A row's tape is at its home's base plus its offset, the executor's base.
+/// A home of a directory's tapes, lines and source, as every executor names it (decision 0740): a reference, the
+/// descriptor of the block (a slab, the batch's cache, a tape's vector, the binary's codes) holding it in the high 32
+/// bits and its offset from that block's base in the low 32 (`rerail_blocks::descriptor::refer`); 0 for none. Each
+/// executor resolves it through its own table of bases (the host's, a launch's): no address is stored. A row's tape is
+/// at its home plus its offset.
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ViewHome {
-    pub host: u64,
-    pub gpu: u64,
+    pub r: u64,
 }
-const _: () = assert!(std::mem::size_of::<ViewHome>() == 16);
+const _: () = assert!(std::mem::size_of::<ViewHome>() == 8);
 
 /// A batch's documents as its views' reads find them, in the batch's block and self-relative: its own offset in the
 /// block (`at`: the block's start is the directory's address less it, whoever reads it), its documents' rows and its
@@ -226,7 +227,7 @@ pub struct ViewDir {
     pub keys: u64,
     pub ends: [u32; ROWS],
     pub counted: u32,
-    /// The codes' directory's home (decision 0697): the binary's, at its host address and the device's.
+    /// The codes' directory's home (decision 0697): the binary's, by its fixed descriptor (decision 0740).
     pub codes: u32,
     /// Its growth's page table (`IdPages`, an offset in the block; plan "Chunk node numbers", step 1): each page of
     /// the ids of the batches of its growth (a chunk's rounds and the tape values admitted to it, decision 0431 §6,

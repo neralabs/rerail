@@ -62,6 +62,11 @@ pub(crate) fn give(d: u32) {
     FREE.lock().unwrap_or_else(|e| e.into_inner()).push(d);
 }
 
+/// One past the highest descriptor taken so far: the host's table's words in use lie below it.
+pub fn top() -> u32 {
+    NEXT.load(Relaxed)
+}
+
 /// Descriptor `d`'s block's host address (the host's table's word).
 pub fn host_base(d: u32) -> u64 {
     // SAFETY: word `d` of the reserved table, below `MAX`.
@@ -78,18 +83,19 @@ pub fn of_address(addr: usize) -> Option<Ref> {
 /// Memory that lives as long as the process and is no block's (the binary's own, such as the codes' directory,
 /// decision 0697): a ledger for it, never let go, so it has a descriptor and is found by its address.
 pub fn fixed(base: *const u8, len: usize) -> u32 {
-    // Once: the binder registers it when it first binds it, and finds it by its address after.
-    // state: bookkeeping (the fixed memory registered, by its range)
-    static FIXED: Mutex<Vec<(usize, usize, u32)>> = Mutex::new(Vec::new());
+    // Once, by its base: a directory names it by its bytes' length, a device's wrap by its pages', and both are the
+    // same descriptor (the binder finds the ledger at its address first).
+    // state: bookkeeping (the fixed memory registered, by its base)
+    static FIXED: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
     let mut held = FIXED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&(_, _, d)) = held.iter().find(|&&(at, n, _)| (at, n) == (base as usize, len)) {
+    if let Some(&(_, d)) = held.iter().find(|&&(at, _)| at == base as usize) {
         return d;
     }
     let ext = std::sync::Arc::new(crate::block::Extent::default());
     let l = crate::ledger::Ledger::new(base.cast_mut(), len.max(1), false, ext);
     let d = l.descriptor();
     std::mem::forget(l);
-    held.push((base as usize, len, d));
+    held.push((base as usize, d));
     d
 }
 

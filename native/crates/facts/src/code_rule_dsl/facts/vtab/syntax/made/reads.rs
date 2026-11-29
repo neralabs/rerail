@@ -40,6 +40,9 @@ pub(super) struct Layer {
     /// (no copy) where the device's reads are set up, home `2n + 1`'s device address.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     codes: OnceLock<Option<rerail_device::device::Buffer>>,
+    /// The homes no block holds (a tape's, lines' or source's own vector, a cache of the host's words), each given a
+    /// ledger, and so a descriptor (decision 0740), for the layer's life: the directory names every home by one.
+    held: std::sync::Mutex<Vec<rerail_blocks::ledger::Tracked<()>>>,
 }
 
 impl Layer {
@@ -49,7 +52,20 @@ impl Layer {
             cache: OnceLock::new(),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             codes: OnceLock::new(),
+            held: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    /// The home `len` bytes at host address `host` are, as a directory names it (decision 0740): the reference of the
+    /// block holding them, or of a ledger of their own the layer holds where no block does.
+    fn home(&self, host: u64, len: usize) -> Result<u64, &'static str> {
+        if let Some(r) = rerail_blocks::descriptor::of_address(host as usize) {
+            return Ok(r);
+        }
+        let own = rerail_blocks::ledger::Tracked::new((), host as *mut u8, len);
+        let r = rerail_blocks::descriptor::refer(own.ledger().descriptor(), 0).ok_or("views.refused.home")?;
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).push(own);
+        Ok(r)
     }
 }
 
@@ -99,17 +115,14 @@ impl Docs {
                 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 let buffer = None;
                 let cache = ZCache { cache: Arc::clone(cache), buffer, entry: cache.entry_size() };
-                // Its home, `3n`: the directory names it (`ViewDir::cache`, its number + 1).
+                // Its home, `3n`: the directory names it (`ViewDir::cache`, its number + 1), by its block's descriptor.
                 let n = super::HOMES * self.len();
-                let host = cache.cache.at() as u64;
-                // With no process device the join programs run on the host, which reads every home where it lies: its
-                // device address its host address (`ViewsInPlace::read_on_host`).
-                let gpu = cache.buffer.as_ref().and_then(|b| b.device_address()).unwrap_or(if crate::code_rule_dsl::tape::placed::device().is_none() { host } else { 0 });
+                let r = self.layer.home(cache.cache.at() as u64, cache.cache.bytes()).ok()?;
                 let dir = self.dir().cast_mut();
                 // SAFETY: the directory's home `3n` and its `cache` field, in the batch's block: the reads layer's,
                 // which no reader reads before a 16z row (written after this) names it.
                 unsafe {
-                    ViewDir::homes_mut(dir).add(n).write(ViewHome { host, gpu });
+                    ViewDir::homes_mut(dir).add(n).write(ViewHome { r });
                     (&raw mut (*dir).cache).write(n as u32 + 1);
                 }
                 Some(cache)
@@ -118,8 +131,8 @@ impl Docs {
             .filter(|c| c.entry >= entry)
     }
 
-    /// The codes' directory's device buffer (`Layer::codes`), its home's device address written: none without a
-    /// device. A device that refuses the binary's memory is an error, never a copy (decision 0353). Made where the
+    /// The codes' directory's device buffer (`Layer::codes`), which a launch that reads the batch binds (its home is
+    /// the directory's by its fixed descriptor, `made::directory`): none without a device. A device that refuses the binary's memory is an error, never a copy (decision 0353). Made where the
     /// device's reads of the batch are set up (`device_chunk::build_views`), before any of its rows is read there.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub fn codes_device(&self) -> Option<&rerail_device::device::Buffer> {
@@ -132,11 +145,7 @@ impl Docs {
                 let buffer = rerail_device::shared::get()?
                     .wrap_static(rerail_tape_format::codes_dir::bytes())
                     .unwrap_or_else(|e| panic!("the device's wrap of the codes' directory: {e}"));
-                let gpu = buffer.device_address()?;
-                let dir = self.dir().cast_mut();
-                // SAFETY: the directory's codes' home, in the batch's block: written here once, before any row the
-                // device reads names it (this row's, written after).
-                unsafe { (*ViewDir::homes_mut(dir).add((*dir).codes as usize)).gpu = gpu };
+                buffer.device_address()?;
                 Some(buffer)
             })
             .as_ref()
@@ -209,6 +218,12 @@ impl Docs {
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let device_of = |_: &placed::HomeOf| 0u64;
         let (tape_gpu, lines_gpu, source_gpu) = (device_of(&tape_home), device_of(&lines_home), device_of(&source_home));
+        // Each home by its block's descriptor (decision 0740), what every executor resolves through its own table.
+        let refs = [
+            self.layer.home(tape_home.host, tape_home.at as usize + bytes.len())?,
+            self.layer.home(lines_home.host, lines_home.at as usize + line_bytes.len())?,
+            self.layer.home(source_home.host, source_home.at as usize + source.as_bytes().len())?,
+        ];
         // A 16z tape's reads decode its blocks into the batch's cache: its entry size in the view, its reads checked
         // (shared), and the device's offset of the cache from the tape (the kernels read the view where it lies).
         if view.format == rerail_clif::view::F16Z_FORMAT {
@@ -232,9 +247,9 @@ impl Docs {
         // this write writes (once, in the row's `OnceLock`), and the search layer's readers do not read.
         unsafe {
             let homes = ViewDir::homes_mut(dir).add(super::HOMES * i);
-            homes.write(ViewHome { host: tape_home.host, gpu: tape_gpu });
-            homes.add(1).write(ViewHome { host: lines_home.host, gpu: lines_gpu });
-            homes.add(2).write(ViewHome { host: source_home.host, gpu: source_gpu });
+            for (j, r) in refs.into_iter().enumerate() {
+                homes.add(j).write(ViewHome { r });
+            }
             let at = ViewDir::block_rows(dir).add(ViewDir::row_at(dir, i as u32) as usize);
             debug_assert_eq!((*at).entry, b.offset_of(entry.desc()) as u64, "a projection's entry is the one written above");
             (&raw mut (*at).tape).write(tape_home.at);
@@ -267,21 +282,25 @@ impl Docs {
         }
         let dir = self.dir();
         // SAFETY: row `i`'s reads layer, written (its `OnceLock` is set): its entry in the batch's block, its tape and
-        // lines at their homes' host addresses, which its document's facts hold, the 16z cache in its block, which
-        // the layer holds; all live as long as `self`.
+        // lines in their homes, resolved through the host's table of descriptors (decision 0740), which its document's
+        // facts hold, the 16z cache in its block, which the layer holds; all live as long as `self`.
         unsafe {
             let row: &ViewRow = &*ViewDir::block_rows(dir.cast_mut()).add(ViewDir::row_at(dir, i as u32) as usize);
             let homes = ViewDir::homes_mut(dir.cast_mut());
             let base = self.context.block.ptr::<u8>(0).cast_const();
             let entry = &*base.add(row.entry as usize).cast::<ViewDoc>();
-            let tape = std::slice::from_raw_parts(((*homes.add(row.homes[0] as usize)).host + row.tape) as *const u8, row.bytes as usize);
-            let lines = ((*homes.add(row.homes[1] as usize)).host + row.lines) as *const u8;
+            let host = |h: u32, at: u64| {
+                let (d, off) = rerail_blocks::descriptor::split((*homes.add(h as usize)).r);
+                (rerail_blocks::descriptor::host_base(d) + u64::from(off) + at) as *const u8
+            };
+            let tape = std::slice::from_raw_parts(host(row.homes[0], row.tape), row.bytes as usize);
+            let lines = host(row.homes[1], row.lines);
             // Its line index (decision 0612), its length from its head, and its word's room after it.
             let head = std::slice::from_raw_parts(lines, rerail_tape_format::newlines::HEAD);
             let lines = std::slice::from_raw_parts(lines, rerail_tape_format::newlines::len_of(head)? + 8);
             let cache = match (*dir).cache {
                 0 => std::ptr::null(),
-                k => (*homes.add(k as usize - 1)).host as *const u8,
+                k => host(k - 1, 0),
             };
             Some(Doc::new(entry, Tape::new(tape, &row.view, cache), lines, self[i].facts.source.as_bytes(), codes(entry)))
         }

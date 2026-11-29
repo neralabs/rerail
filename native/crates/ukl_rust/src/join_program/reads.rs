@@ -20,12 +20,17 @@ pub unsafe fn block(d: *const ViewDir) -> *const u8 {
     d.cast::<u8>().wrapping_sub((*d).at as usize)
 }
 
-/// Home `h`'s bytes at `at`, by its host address: this executor is the host's, whatever device the directory is also
-/// made for (`ViewHome::gpu` is that device's).
+/// Home `h`'s bytes at `at`: its reference (decision 0740) resolved through the running program's table of bases
+/// (`b`, `BASES`: word `d` the base of descriptor `d`'s block as this launch reaches it), as the UKL's `view_home`;
+/// null for a home never written (0).
 #[inline]
-pub unsafe fn home(d: *const ViewDir, h: u32, at: u64) -> *const u8 {
+pub unsafe fn home(b: *const *mut u8, d: *const ViewDir, h: u32, at: u64) -> *const u8 {
     let homes = block(d).add((*d).homes as usize).cast::<ViewHome>();
-    ((*homes.add(h as usize)).host as *const u8).wrapping_add(at as usize)
+    let r = (*homes.add(h as usize)).r;
+    if r == 0 {
+        return core::ptr::null();
+    }
+    (*b.add((r >> 32) as usize)).cast_const().wrapping_add(r as u32 as usize).wrapping_add(at as usize)
 }
 
 /// Directory `d`'s row `m`.
@@ -42,24 +47,25 @@ unsafe fn bytes_at<'a>(p: *const u8, len: usize) -> &'a [u8] {
     if p.is_null() { &[] } else { core::slice::from_raw_parts(p, len) }
 }
 
-/// Directory `d`'s document `m` as the views' reads take it: its entry, its tape at its home's host address (a 16z
+/// Directory `d`'s document `m` as the views' reads take it: its entry, its tape in its home (a 16z
 /// tape with the cache its batch's reads share, the directory's home of it), its line index and its source where they
 /// lie, and its language's codes in the directory's codes' home (decision 0697).
 #[inline]
 pub unsafe fn doc<'a>(d: *const ViewDir, m: u32) -> Doc<'a> {
+    let b = super::BASES.with(|b| b.get());
     let row = row(d, m);
     let e = &*block(d).add(row.entry as usize).cast::<ViewDoc>();
-    let tape = bytes_at(home(d, row.homes[0], row.tape), row.bytes as usize);
-    let lines = home(d, row.homes[1], row.lines);
+    let tape = bytes_at(home(b, d, row.homes[0], row.tape), row.bytes as usize);
+    let lines = home(b, d, row.homes[1], row.lines);
     // Its line index (decision 0612), its length from its head, and its word's room after it.
     let len = rerail_reads::lines::len_of(bytes_at(lines, rerail_reads::lines::HEAD)).unwrap_or(0);
     let lines = bytes_at(lines, len + 8);
-    let source = bytes_at(home(d, row.homes[2], row.source), e.source_len as usize);
+    let source = bytes_at(home(b, d, row.homes[2], row.source), e.source_len as usize);
     let cache = match (*d).cache {
         0 => core::ptr::null(),
-        k => home(d, k - 1, 0),
+        k => home(b, d, k - 1, 0),
     };
-    let codes = home(d, (*d).codes, 0);
+    let codes = home(b, d, (*d).codes, 0);
     let tag = e.tag as u8;
     Doc::new(e, Tape::new(tape, &row.view, cache), lines, source, (code_atoms(codes, tag, 0), code_atoms(codes, tag, 1)))
 }
