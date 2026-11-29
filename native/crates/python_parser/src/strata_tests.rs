@@ -547,3 +547,87 @@ fn every_tokens_kind_and_word() {
     eprintln!("{} records, {} kinds, {} words", want.recs.len(), kinds.len(), words.len());
     assert!(kinds.len() >= 11 && words.len() >= 80, "too few kinds or words: {kinds:?}, {} words", words.len());
 }
+
+/// Item 112's measures (0732): at one block a chunk, the serial reading's lane into each block, the chunks entered
+/// with none (in a template's code with one of its strings open), how they run on, how long those strings stay open,
+/// and the chunks a map from the block before could leave with none.
+#[test]
+#[ignore = "the corpus: RERAIL_PYTHON_CORPUS"]
+fn corpus_measure_code_open_entries() {
+    let why_lane = strata::WRONG + u16::from(strata::WHY_LANE);
+    let (mut blocks, mut none, mut runs, mut longest, mut code, mut exits_none, mut exits_none_code, mut tracks) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut by_lv = [0usize; 8];
+    let mut run_len = std::collections::BTreeMap::<usize, usize>::new();
+    let (mut templ, mut templ_blocks) = (0usize, 0usize);
+    let (mut distinct, mut dyn_lanes) = (std::collections::BTreeMap::<usize, usize>::new(), 0usize);
+    for t in corpus() {
+        let (buf, n) = (padded(t.as_bytes()), t.len());
+        let b = strata::classes(&buf, n);
+        let nb = strata::text(&b).len();
+        let mut k = strata::RB::default();
+        let mut one = [strata::R::default()];
+        let (mut run, mut prev_none_exit) = (0usize, false);
+        for q in 0..nb {
+            blocks += 1;
+            let (map, tr) = strata::summary(n, &b, q, q + 1);
+            tracks += tr;
+            if prev_none_exit {
+                exits_none += 1;
+            }
+            let lane = strata::rb_lane(&k);
+            if k.m == 1 {
+                code += 1;
+            }
+            match lane {
+                None => {
+                    none += 1;
+                    run += 1;
+                    by_lv[usize::from(k.lv).min(7)] += 1;
+                }
+                Some(_) if run > 0 => {
+                    *run_len.entry(run).or_default() += 1;
+                    runs += 1;
+                    longest = longest.max(run);
+                    run = 0;
+                }
+                Some(_) => {}
+            }
+            // Whether this block's map leaves any lane with none: the next chunk could be entered so; and the states it
+            // leaves them in, each distinct one a lane the next chunk would need.
+            prev_none_exit = map.contains(&why_lane);
+            let mut exits: Vec<strata::RB> = Vec::new();
+            for l in (0..strata::LANES).filter(|&l| map[l] == why_lane) {
+                let mut e = strata::lane_rb(l);
+                let mut one = [strata::R::default()];
+                if strata::regions_b_in(n, &b, q, q + 1, &mut e, &mut one) && !exits.contains(&e) {
+                    exits.push(e);
+                }
+            }
+            *distinct.entry(exits.len()).or_default() += 1;
+            // The template lanes (code, a tail, a format spec) the map leaves lanes in, distinct: those a chunk after
+            // it would need if they were made on demand.
+            let mut tl: Vec<u16> = map.iter().copied().filter(|&x| x < strata::WRONG && { let r = strata::lane_rb(usize::from(x)); r.m + r.tail != 0 }).collect();
+            tl.sort_unstable();
+            tl.dedup();
+            templ += tl.len();
+            templ_blocks += usize::from(!tl.is_empty());
+            dyn_lanes += exits.len();
+            if prev_none_exit && (0..strata::LANES).any(|l| map[l] == why_lane && strata::lane_rb(l).m == 1) {
+                exits_none_code += 1;
+            }
+            if !strata::regions_b_in(n, &b, q, q + 1, &mut k, &mut one) {
+                // B's reading wrong here: variant A's; the rest of the text is not this measure's.
+                break;
+            }
+        }
+        if run > 0 {
+            *run_len.entry(run).or_default() += 1;
+            runs += 1;
+            longest = longest.max(run);
+        }
+    }
+    eprintln!("blocks {blocks}; entered in an interpolation's code {code}; with no lane {none} (by level {by_lv:?}), in {runs} runs, the longest {longest}, by length {run_len:?}");
+    eprintln!("blocks whose block before's map leaves some lane with none {exits_none} (of them from a code lane {exits_none_code}); tracks run {tracks}, {:.1} a block", tracks as f64 / blocks as f64);
+    eprintln!("the distinct states a block's map leaves lanes in with none: {dyn_lanes} in all, {:.3} a block, blocks by how many {distinct:?}", dyn_lanes as f64 / blocks as f64);
+    eprintln!("the template lanes a block's map leaves lanes in: {templ} in all, {:.2} a block, in {templ_blocks} blocks", templ as f64 / blocks as f64);
+}
