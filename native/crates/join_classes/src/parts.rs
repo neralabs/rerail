@@ -308,10 +308,14 @@ impl<const S: usize> Step<S> for Emit {
         out.resize_with(s.slots.len(), Vec::new);
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
-        // A column at a time: its live rows gathered, appended in one pass.
+        // A column at a time: its live rows gathered, appended in one pass; a chunk all live, its column copied.
         for (o, &slot) in out.iter_mut().zip(&s.slots) {
             let col = &c.cols[slot];
-            o.extend(at[..n].iter().map(|&r| col[r as usize]));
+            if n == c.n {
+                o.extend_from_slice(&col[..n]);
+            } else {
+                o.extend(at[..n].iter().map(|&r| col[r as usize & (CHUNK - 1)]));
+            }
         }
     }
 }
@@ -527,28 +531,26 @@ impl<'a, const S: usize> ProbeSetup<'a, S> {
         self
     }
 
-    /// The matches of `c`'s live rows, each its row's place and the match's place, in the rows' order and each one's
-    /// bucket's, into `pairs`; only each row's first where `first`. A pass over the rows a step: their keys' hashes,
-    /// their buckets' bounds, then their buckets' places, so no row's loads wait on another's.
+    /// `c`'s live rows' places into `at`, their keys' values key by key into `kv`, and each one's bucket's bounds
+    /// into `span`: how many. A chunk all live, each key's column is copied whole; else gathered at the places.
     #[inline(always)]
-    fn find(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
+    fn spans(&self, c: &Chunk<S>, at: &mut [u16; CHUNK], kv: &mut [i64], span: &mut [(u32, u32); CHUNK]) -> usize {
+        let n = c.live_rows(at);
         let ix = self.rel.index_at(self.index);
         let offs = ix.offs.as_slice();
         if offs.is_empty() || n == 0 {
-            return;
+            return 0;
         }
-        // Each live row's keys' values, key by key, and their hash.
-        let mut kv = self.kv.borrow_mut();
+        let dense = n == c.n;
         let mut h = [rerail_blocks::SEED; CHUNK];
         for (i, &(v, _)) in self.keys.iter().enumerate() {
             let vals = &mut kv[i * CHUNK..i * CHUNK + n];
             match v {
+                Val::Slot(k) if dense => vals.copy_from_slice(&c.cols[k][..n]),
                 Val::Slot(k) => {
                     let col = &c.cols[k];
                     for (x, &r) in vals.iter_mut().zip(&at[..n]) {
-                        *x = col[r as usize];
+                        *x = col[r as usize & (CHUNK - 1)];
                     }
                 }
                 Val::Const(x) => vals.fill(x),
@@ -557,10 +559,24 @@ impl<'a, const S: usize> ProbeSetup<'a, S> {
                 *h = rerail_blocks::mix(*h, x);
             }
         }
-        let mut span = [(0u32, 0u32); CHUNK];
         for (sp, &h) in span[..n].iter_mut().zip(&h[..n]) {
             let b = (h & ix.mask) as usize;
             *sp = (offs[b], offs[b + 1]);
+        }
+        n
+    }
+
+    /// The matches of `c`'s live rows, each its row's place and the match's place, in the rows' order and each one's
+    /// bucket's, into `pairs`; only each row's first where `first`. A pass over the rows a step: their keys' hashes,
+    /// their buckets' bounds, then their buckets' places, so no row's loads wait on another's.
+    #[inline(always)]
+    fn find(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>) {
+        let mut at = [0u16; CHUNK];
+        let mut span = [(0u32, 0u32); CHUNK];
+        let mut kv = self.kv.borrow_mut();
+        let n = self.spans(c, &mut at, &mut kv, &mut span);
+        if n == 0 {
+            return;
         }
         match &self.table {
             Table::N(t) => self.walk(t, &at[..n], &span[..n], &kv, first, pairs),
@@ -568,35 +584,51 @@ impl<'a, const S: usize> ProbeSetup<'a, S> {
         }
     }
 
-    /// Each row's bucket's places whose keys are its keys, into `pairs`.
+    /// Whether place `p` of table `t` holds row `j`'s keys (`kv`'s, key by key).
+    #[inline(always)]
+    fn holds<T: Lane>(&self, t: &[T], p: u32, kv: &[i64], j: usize) -> bool {
+        let (w, nk) = (self.width, self.keys.len());
+        let row = &t[p as usize * w..p as usize * w + nk];
+        match nk {
+            1 => row[0].wide() == kv[j],
+            2 => (row[0].wide() == kv[j]) & (row[1].wide() == kv[CHUNK + j]),
+            3 => (row[0].wide() == kv[j]) & (row[1].wide() == kv[CHUNK + j]) & (row[2].wide() == kv[2 * CHUNK + j]),
+            _ => row.iter().enumerate().fold(true, |ok, (i, x)| ok & (x.wide() == kv[i * CHUNK + j])),
+        }
+    }
+
+    /// Each row's bucket's places whose keys are its keys, into `pairs`: every place of a bucket compared, each one
+    /// written and kept as far as its compare (no branch a place); only the first kept where `first`. Room for every
+    /// place of the buckets is made once.
     #[inline(always)]
     fn walk<T: Lane>(&self, t: &[T], at: &[u16], span: &[(u32, u32)], kv: &[i64], first: bool, pairs: &mut Vec<(u16, u32)>) {
-        let (w, nk) = (self.width, self.keys.len());
-        if nk == 1 {
-            // One key (most probes'): a bucket's keys at a stride of the table's width.
-            for (j, (&r, &(lo, hi))) in at.iter().zip(span).enumerate() {
-                let v = kv[j];
-                for p in lo..hi {
-                    if t[p as usize * w].wide() == v {
-                        pairs.push((r, p));
-                        if first {
-                            break;
-                        }
-                    }
-                }
+        let most: usize = span.iter().map(|&(lo, hi)| (hi - lo) as usize).sum();
+        let base = pairs.len();
+        pairs.reserve(most);
+        let room = &mut pairs.spare_capacity_mut()[..most];
+        let mut k = 0;
+        for (j, (&r, &(lo, hi))) in at.iter().zip(span).enumerate() {
+            let from = k;
+            for p in lo..hi {
+                room[k].write((r, p));
+                let take = self.holds(t, p, kv, j) & !(first & (k > from));
+                k += take as usize;
             }
-        } else {
-            for (j, (&r, &(lo, hi))) in at.iter().zip(span).enumerate() {
-                for p in lo..hi {
-                    let row = &t[p as usize * w..p as usize * w + nk];
-                    if row.iter().enumerate().all(|(i, x)| x.wide() == kv[i * CHUNK + j]) {
-                        pairs.push((r, p));
-                        if first {
-                            break;
-                        }
-                    }
-                }
+        }
+        // SAFETY: places [base, base + k) of `pairs` are written above, `k <= most` its room's.
+        unsafe { pairs.set_len(base + k) };
+    }
+
+    /// Of `c`'s live rows, those whose bucket holds a place with their keys: a bit each, every place of a bucket
+    /// compared and or-ed in (no pairs, no branch a place).
+    #[inline(always)]
+    fn found<T: Lane>(&self, t: &[T], at: &[u16], span: &[(u32, u32)], kv: &[i64], found: &mut [u64; WORDS]) {
+        for (j, (&r, &(lo, hi))) in at.iter().zip(span).enumerate() {
+            let mut any = false;
+            for p in lo..hi {
+                any |= self.holds(t, p, kv, j);
             }
+            found[(r as usize / 64) & (WORDS - 1)] |= (any as u64) << (r % 64);
         }
     }
 
@@ -621,16 +653,24 @@ impl<'a, const S: usize> ProbeSetup<'a, S> {
     /// Of `c`'s live rows, those with a match (that passes the program's tests) no longer live where `no`, else
     /// those with none.
     fn exists(&self, c: &mut Chunk<S>, no: bool) {
-        let mut pairs = self.pairs.borrow_mut();
-        pairs.clear();
-        let tests = !self.prog.tests.is_empty();
-        self.find(c, !tests, &mut pairs);
-        if tests {
-            self.kept(c, &mut pairs, true);
-        }
         let mut found = [0u64; WORDS];
-        for &(r, _) in pairs.iter() {
-            found[r as usize / 64] |= 1u64 << (r % 64);
+        if self.prog.tests.is_empty() {
+            let mut at = [0u16; CHUNK];
+            let mut span = [(0u32, 0u32); CHUNK];
+            let mut kv = self.kv.borrow_mut();
+            let n = self.spans(c, &mut at, &mut kv, &mut span);
+            match &self.table {
+                Table::N(t) => self.found(t, &at[..n], &span[..n], &kv, &mut found),
+                Table::W(t) => self.found(t, &at[..n], &span[..n], &kv, &mut found),
+            }
+        } else {
+            let mut pairs = self.pairs.borrow_mut();
+            pairs.clear();
+            self.find(c, false, &mut pairs);
+            self.kept(c, &mut pairs, true);
+            for &(r, _) in pairs.iter() {
+                found[(r as usize / 64) & (WORDS - 1)] |= 1u64 << (r % 64);
+            }
         }
         for (l, f) in c.live.iter_mut().zip(found) {
             *l &= if no { !f } else { f };
@@ -674,10 +714,20 @@ pub(crate) fn give<T: Lane, const S: usize, N: FnMut(&mut Chunk<S>)>(carry: &[us
     while done < pairs.len() {
         let take = (CHUNK - o.n).min(pairs.len() - done);
         let (p, at) = (&pairs[done..done + take], o.n);
+        // Matches of consecutive rows, one a row (a probe's fan-out of one over a run of live rows): each carried
+        // column a copy of the run; else a gather. The test is one pass of compares and ands (a vector's).
+        let r0 = p[0].0 as usize;
+        let run = r0 + take <= CHUNK && p.iter().enumerate().fold(true, |ok, (i, &(r, _))| ok & (r as usize == r0 + i));
         for &k in carry {
             let (from, to) = (&c.cols[k], &mut o.cols[k][at..at + take]);
-            for (x, &(r, _)) in to.iter_mut().zip(p) {
-                *x = from[r as usize];
+            if run {
+                to.copy_from_slice(&from[r0..r0 + take]);
+            } else {
+                // A row's place is below `CHUNK`: masked, its load needs no bound's branch, so the loop unrolls.
+                let from: &[i64; CHUNK] = from;
+                for (x, &(r, _)) in to.iter_mut().zip(p) {
+                    *x = from[r as usize & (CHUNK - 1)];
+                }
             }
         }
         match plain {
