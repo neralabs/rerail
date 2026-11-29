@@ -128,6 +128,12 @@ impl Names {
         // Both axes name their set: `inside`'s (`rr_inside_<set>`) and `has`'s (`rr_has_<set>`). A `has` left on its
         // own name kept a set the merge renamed, so guest hiding could not name it in the guest's grammar, and
         // `has(n, c, "identifier")` found no guest node once two programs ran together.
+        // So does a `nearest` with the child (`rr_near_child_<set>`, `nearest(n, a, S, c)` and `nearest_in_field`): left
+        // on its own name, its set was none the merge kept, it had no kinds, and a Vue slot's parameters were declared by
+        // none once two Vue policies ran together.
+        if let Some(shared) = front::near_child(rel).and_then(|set| self.set_of.get(set)) {
+            return format!("{}{shared}", front::NEAREST_CHILD);
+        }
         match front::axis(rel).and_then(|(set, has)| self.set_of.get(set).map(|s| (s, has))) {
             Some((shared, has)) => format!("{}{shared}", if has { front::DESCENDANTS } else { front::AXIS }),
             None => rel.to_owned(),

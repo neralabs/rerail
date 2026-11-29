@@ -820,6 +820,9 @@ fn ask_view_chunk(v: &super::View, keys: &[(usize, Key)], tests: &[(usize, usize
     }
     v.src.read_many_at(v.cols[lc], &columns[kc][..n], src, &mut buf[..m * n], &mut hit[..words], &mut asked.last.cursor)?;
     run_counts().chunk_asks[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // A node read a batch at a time, as a walk's batch of a node read is (decision 0706 E1): its rows counted with
+    // those (`kinds::count_for_tests`). A fused step's view reads come here, not to the walk's batch.
+    super::kinds::count_for_tests(alive[..words].iter().map(|w| w.count_ones() as usize).sum());
     // The other keys and equal columns, a pass each over the rows read.
     for &(p, k) in &others[..no] {
         let got = &buf[p * n..p * n + n];

@@ -160,6 +160,9 @@ enum Edit {
     Rel(String),
     /// A comparison's kind name, qualified in a guest's grammar: (as written, qualified).
     Str(String, String),
+    /// An atom's relation and one of its string arguments, named in a guest's grammar: a `nearest_in_field`'s
+    /// copy and its field (`rr_near_child_rr_in_<grammar>_<set>(n, a, c, "<grammar>:<field>")`).
+    RelStr(String, usize, String),
 }
 
 impl ProgramPass for Hide {
@@ -347,6 +350,37 @@ impl ProgramPass for Hide {
                         changed = true;
                         continue;
                     }
+                    // `nearest(n, a, S, c)` and `nearest_in_field(n, a, S, f)` over a guest's node: their set named in
+                    // the guest's grammar too (`rr_near_child_rr_in_<grammar>_<set>`). Unnamed, the set held the run
+                    // language's kinds and found no guest node: a Vue slot's parameters (`{ a, b }`) were declared by
+                    // none (`decl_site`'s "param", tsx/names.rerail).
+                    if let Some(a) = l.atom()
+                        && let Some(set) = front::near_child(&a.rel)
+                        && !set.starts_with("rr_in_")
+                        && all_kindsets.contains_key(set)
+                        && let Some(g) = a.args.iter().take(3).find_map(|t| t.var().and_then(grammar_of))
+                    {
+                        let copy = format!("rr_in_{}_{set}", dialect_label(&g).replace(|ch: char| !ch.is_ascii_alphanumeric(), "_"));
+                        let name = format!("{}{copy}", front::NEAREST_CHILD);
+                        if made.insert(name.clone()) {
+                            let label = dialect_label(&g);
+                            let kinds = all_kindsets.get(set).cloned().unwrap_or_default();
+                            kindsets.push((copy, kinds.into_iter().map(|k| if qualified(&k).is_some() { k } else { format!("{label}:{k}") }).collect()));
+                            if let Some(d) = prog.columns_of(a.rel.as_str()) {
+                                decls.push((name.clone(), d));
+                            }
+                            axes.push(name.clone());
+                        }
+                        // Its field in the guest's grammar, as the copy's kinds are: the run language's field atom
+                        // is no guest node's (`field_atom` of the node's own grammar).
+                        let edit = match a.args.get(3) {
+                            Some(S::Str(f)) if qualified(f).is_none() => Edit::RelStr(name, 3, format!("{}:{f}", dialect_label(&g))),
+                            _ => Edit::Rel(name),
+                        };
+                        edits.push((i, k, edit));
+                        changed = true;
+                        continue;
+                    }
                     let Some(a) = l.atom() else { continue };
                     let Some(cols) = carried.get(a.rel.as_str()) else { continue };
                     // A column scoped already is copied too where it knows no grammar, or another: a util whose node
@@ -393,6 +427,10 @@ impl ProgramPass for Hide {
                 match (&mut rules[i].body[k].1, edit) {
                     (L::Nearest { set, .. }, Edit::Kindset(name)) => *set = name,
                     (L::Atom(a) | L::Agg(a), Edit::Rel(name)) => a.rel = name,
+                    (L::Atom(a) | L::Agg(a), Edit::RelStr(name, c, to)) => {
+                        a.rel = name;
+                        a.args[c] = S::Str(to);
+                    }
                     // The string side of the comparison the edit was recorded for: the one that named `from`.
                     (L::Cmp { l, r, .. }, Edit::Str(from, to)) => {
                         for t in [l, r] {
@@ -984,10 +1022,21 @@ impl<'a> Writing<'a> {
         let mut sets = HashMap::default();
         let mut cmps: HashMap<u32, Vec<(String, AtomId)>> = HashMap::default();
         let was: HashMap<u32, L> = W::of(v, src).body.into_iter().collect();
+        let mut changed_strs: Vec<((u32, usize), AtomId)> = Vec::new();
         for (node, l) in &rule.body {
             match l {
                 L::Atom(a) | L::Agg(a) => {
                     atoms.insert(a.node, a);
+                    // A string argument the rounds named in a guest's grammar (`Edit::RelStr`).
+                    if let Some(L::Atom(a0) | L::Agg(a0)) = was.get(node) {
+                        for (c, (now, then)) in a.args.iter().zip(&a0.args).enumerate() {
+                            if let (S::Str(now), S::Str(then)) = (now, then)
+                                && now != then
+                            {
+                                changed_strs.push(((a.node, c), b.atom(now)));
+                            }
+                        }
+                    }
                 }
                 L::Nearest { set, .. } => {
                     sets.insert(*node, set.as_str());
@@ -1009,7 +1058,10 @@ impl<'a> Writing<'a> {
                 L::Other => {}
             }
         }
-        let strs = fin.strs.iter().map(|(k, s)| (*k, b.atom(s))).collect();
+        let mut strs: HashMap<(u32, usize), AtomId> = fin.strs.iter().map(|(k, s)| (*k, b.atom(s))).collect();
+        for (k, s) in changed_strs {
+            strs.entry(k).or_insert(s);
+        }
         let args = fin.args.iter().map(|(k, s)| (*k, b.atom(s))).collect();
         let aggs = fin.aggs.iter().map(|(k, (name, outer))| (*k, (name.clone(), outer.iter().map(|x| x.as_ref().map_or(T::Wild, |x| T::VarAtom(b.atom(x)))).collect()))).collect();
         Writing { v, rule, cur: 0, atoms, sets, cmps, strs, args, aggs }
