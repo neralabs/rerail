@@ -333,7 +333,8 @@ struct Cx {
 
 /// A function's instance: its number, its parameters' shapes, whether all its lanes run (`_f`, else `_p`), and the
 /// kernel's buffers whose every lane's own element (at `gid0`) the caller has accessed, so is valid (`_v{k}`).
-type Inst = (u32, Vec<Sh>, bool, Vec<u32>);
+/// A function's instance: its id, its parameters' shapes, whether all lanes run it, the buffers known valid, its width.
+type Inst = (u32, Vec<Sh>, bool, Vec<u32>, u32);
 
 struct Em<'a> {
     /// The program's constant memory (`Program::data`): what a `Global` addresses.
@@ -451,6 +452,10 @@ struct Em<'a> {
     /// Of kernels whose functions' instances are shared (`kernel_group_joined`): each function of one instance for its
     /// calls (`vector::GROUP_JOIN_NODES`), and one of more than `INLINE_LINES` lines a call.
     sharing: bool,
+    /// The functions whose calls run their instance at `NARROW` lanes a chunk at a time (`narrow_calls`), and the
+    /// module's width.
+    narrow: HashSet<u32>,
+    mw: u32,
     /// The function's arrays of a 64-bit value's `2P` registers whose halves its operations read (`halves`): an
     /// operation of `P` registers reads its low half (`lo`), not it (`each_register`).
     wide: HashSet<String>,
@@ -496,7 +501,10 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
             bodies.insert(v.w(i, 0), i);
         }
     }
-    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / 4, bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, store_at: None, again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new() };
+    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / 4, bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, store_at: None, again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new(), narrow: HashSet::new(), mw: w };
+    if sharing && w == 32 {
+        e.narrow = narrow_calls(prog, &k.tape);
+    }
     // Each tape function's source function's name (its body's `w1`): the tape numbers its functions its own way.
     let tape_names: HashMap<u32, String> = e.bodies.iter().filter_map(|(&id, &b)| Some((id, prog.funcs.get(e.v.w(b, 1) as usize)?.name.clone()))).collect();
     for (id, name) in &tape_names {
@@ -571,7 +579,7 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
     if let Some(p) = e.pending.take() {
         return err(p);
     }
-    let out = merge_instances(&tidy(&typed(&fold(&std::mem::take(&mut e.out)), e.p)));
+    let out = merge_instances(&tidy(&typed(&fold(&std::mem::take(&mut e.out)), e.p, e.sharing && e.w == 32)));
     let mut joins = Joins::default();
     for (id, j) in &e.joined {
         if let Some(name) = tape_names.get(id) {
@@ -581,15 +589,163 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
     Ok((if one { outline_large(&out, GROUP_INLINED_LINES) } else { out }, joins))
 }
 
+/// The prelude's functions at `p` registers: of masks, of lanes' values (`each_prelude`, with `generic` its functions
+/// of no width too: those of a register, over the registers, and the zero), and of their words.
+fn helpers(p: u32, generic: bool) -> String {
+    let mut o = String::new();
+    let mut line = |s: String| {
+        o.push_str(&s);
+        o.push('\n');
+    };
+    line("/// Whether a lane of mask `k` is on: a comparison of its bits, which the compiler folds where it knows `k`.".to_string());
+    line("#[inline(always)]".to_string());
+    line(format!("unsafe fn any(k: &[uint32x4_t; {p}]) -> bool {{"));
+    line(format!("    let mut x = k[0];\n    for r in 1..{p} {{\n        x = vorrq_u32(x, k[r]);\n    }}\n    core::mem::transmute::<uint32x4_t, u128>(x) != 0"));
+    line("}".to_string());
+    line("".to_string());
+    line("/// Whether every lane of mask `k` is on, the same way.".to_string());
+    line("#[inline(always)]".to_string());
+    line(format!("unsafe fn all(k: &[uint32x4_t; {p}]) -> bool {{"));
+    line(format!("    let mut x = k[0];\n    for r in 1..{p} {{\n        x = vandq_u32(x, k[r]);\n    }}\n    core::mem::transmute::<uint32x4_t, u128>(x) == u128::MAX"));
+    line("}".to_string());
+    line("".to_string());
+    line("/// Mask `k`'s lanes as bits, lane `j` bit `j`.".to_string());
+    line("#[inline(always)]".to_string());
+    line(format!("unsafe fn bits(k: &[uint32x4_t; {p}]) -> u32 {{"));
+    line(format!("    let w = vld1q_u32([1u32, 2, 4, 8].as_ptr());\n    let mut b = 0u32;\n    for r in 0..{p} {{\n        b |= vaddvq_u32(vandq_u32(k[r], w)) << (4 * r);\n    }}\n    b"));
+    line("}".to_string());
+    line("".to_string());
+    line("/// The largest and the least of the lanes of `a`; the largest of those mask `k` has on (0 for one off).".to_string());
+    line(format!("#[inline(always)]\nunsafe fn maxv(a: &[uint32x4_t; {p}]) -> u32 {{\n    let mut m = a[0];\n    for r in 1..{p} {{\n        m = vmaxq_u32(m, a[r]);\n    }}\n    vmaxvq_u32(m)\n}}"));
+    line(format!("#[inline(always)]\nunsafe fn minv(a: &[uint32x4_t; {p}]) -> u32 {{\n    let mut m = a[0];\n    for r in 1..{p} {{\n        m = vminq_u32(m, a[r]);\n    }}\n    vminvq_u32(m)\n}}"));
+    line(format!("#[inline(always)]\nunsafe fn maxv_on(k: &[uint32x4_t; {p}], a: &[uint32x4_t; {p}]) -> u32 {{\n    let mut m = vandq_u32(k[0], a[0]);\n    for r in 1..{p} {{\n        m = vmaxq_u32(m, vandq_u32(k[r], a[r]));\n    }}\n    vmaxvq_u32(m)\n}}"));
+    line("".to_string());
+    line(each_prelude(p, generic).trim_end().to_string());
+    line("/// Registers' lanes as words, and words as registers' lanes.".to_string());
+    for n in [p, 2 * p] {
+        for (name, from, to) in [("words", format!("[uint32x4_t; {n}]"), format!("[u32; {}]", 4 * n)), ("regs", format!("[u32; {}]", 4 * n), format!("[uint32x4_t; {n}]"))] {
+            line(format!("#[inline(always)]\nunsafe fn {name}{n}(a: {from}) -> {to} {{\n    core::mem::transmute::<{from}, {to}>(a)\n}}"));
+        }
+    }
+    o
+}
+
+/// The functions of kernel tape `tape` whose calls run their instances at `NARROW` lanes (`Em::narrow`): those of no
+/// cross-lane operation, nor an atomic once for the group, there or in a function they call (`ssa::Func::cross`),
+/// whose code (theirs and their callees') costs a lane less at `NARROW` lanes than at 32 (`pressure::lane_cost`, of a
+/// NEON core's registers): where 32 lanes' values spill.
+fn narrow_calls(prog: &crate::lower::Program, tape: &crate::k::Tape) -> HashSet<u32> {
+    let names = |f: u32| prog.funcs.get(f as usize).map_or_else(|| "kernel".to_string(), |f| f.name.clone());
+    let Ok(ssa) = crate::ssa::build(tape, &names, &|_| true) else { return HashSet::new() };
+    let v = View::new(tape);
+    let all: Vec<usize> = v.children(0).collect();
+    let ps = crate::pressure::of(&ssa);
+    let files = crate::pressure::Files { vec: 28, int: 24, float: 0 };
+    let at = |w: u32| crate::pressure::WIDTHS.iter().position(|&x| x == w).expect("a width");
+    let (k8, k32) = (at(NARROW), at(32));
+    let cost = |f: usize, k: usize| -> f64 {
+        let (mut seen, mut stack, mut c) = (HashSet::new(), vec![f], 0.0);
+        while let Some(g) = stack.pop() {
+            if seen.insert(g) {
+                c += crate::pressure::lane_cost(std::slice::from_ref(&ps[g]), k, files);
+                stack.extend(ps[g].across.iter().map(|a| a.0 as usize));
+            }
+        }
+        c
+    };
+    let mut out = HashSet::new();
+    let why = std::env::var_os("RERAIL_RS_NARROW").is_some();
+    for (f, (func, &b)) in ssa.funcs.iter().zip(&all).enumerate().skip(1) {
+        let (at8, at32) = (cost(f, k8), cost(f, k32));
+        let narrow = !func.cross && at8 < at32;
+        if narrow {
+            out.insert(v.w(b, 0));
+        }
+        if why {
+            eprintln!("NARROW {} cross {} at 8 {at8:.1} at 32 {at32:.1}{}", func.name, func.cross, if narrow { " narrow" } else { "" });
+        }
+    }
+    out
+}
+
+/// The width of a call of a function of no cross-lane operation that runs its instance a chunk at a time (`Em::narrow`).
+const NARROW: u32 = 8;
+
+/// The prelude at `NARROW` lanes, its names `_n`'s (`narrow_names`): its lanes, and the functions of a width
+/// (`helpers`'), not those of none, which are the module's own.
+fn narrow_prelude() -> String {
+    let text = narrow_text();
+    narrow_names(&text, &text)
+}
+
+/// The prelude at `NARROW` lanes, its names its own (`narrow_prelude`).
+fn narrow_text() -> String {
+    let p = NARROW / 4;
+    let lane: Vec<String> = (0..p).map(|r| format!("[{}, {}, {}, {}]", 4 * r, 4 * r + 1, 4 * r + 2, 4 * r + 3)).collect();
+    format!("/// The prelude at {NARROW} lanes, for a call that runs a chunk of {NARROW} at a time.\nconst LANE: [[u32; 4]; {p}] = [{}];\n{}", lane.join(", "), helpers(p, false))
+}
+
+/// `text` with each name the prelude at `NARROW` lanes (`prelude`) defines (`fn`, `const`) its `_n`'s, where it is not
+/// a method's or a path's, but those of registers' words.
+fn narrow_names(text: &str, prelude: &str) -> String {
+    let defined: HashSet<&str> = prelude
+        .lines()
+        .filter_map(|l| l.strip_prefix("unsafe fn ").or_else(|| l.strip_prefix("const ")))
+        .map(|l| &l[..l.bytes().take_while(|c| c.is_ascii_alphanumeric() || *c == b'_').count()])
+        // Of the registers' words (`words2`, `regs4`), named by their count, not the module's: as a later pass writes them.
+        .filter(|n| !n.starts_with("words") && !n.starts_with("regs"))
+        .collect();
+    let b = text.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut r = String::with_capacity(text.len() + 64);
+    let (mut i, mut copied) = (0, 0);
+    while i < b.len() {
+        if ident(b[i]) && (i == 0 || !ident(b[i - 1])) {
+            let mut j = i;
+            while j < b.len() && ident(b[j]) {
+                j += 1;
+            }
+            let after_path = i > 0 && (b[i - 1] == b'.' || (i > 1 && &text[i - 2..i] == "::"));
+            if !after_path && defined.contains(&text[i..j]) {
+                r.push_str(&text[copied..j]);
+                r.push_str("_n");
+                copied = j;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    r.push_str(&text[copied..]);
+    r
+}
+
+/// The prelude's functions of a call at `NARROW` lanes (`Em::call`): chunk `c`'s registers of a value of 32 lanes (`n32`)
+/// or of 64-bit lanes (`n64`, its halves'), and the chunks' values joined (`j32`, `j64`).
+fn chunk_prelude() -> String {
+    let (p, n) = (8, NARROW / 4);
+    let c = 32 / NARROW;
+    format!(
+        "/// Chunk `c`'s registers of a value, at {NARROW} lanes; the chunks' values joined.\n\
+         #[inline(always)]\nunsafe fn n32(a: [uint32x4_t; {p}], c: usize) -> [uint32x4_t; {n}] {{\n\tcore::array::from_fn(|r| a[{n} * c + r])\n}}\n\
+         #[inline(always)]\nunsafe fn n64(a: [uint32x4_t; {q}], c: usize) -> [uint32x4_t; {m}] {{\n\tcore::array::from_fn(|r| a[{n} * c + r % {n} + {p} * (r / {n})])\n}}\n\
+         #[inline(always)]\nunsafe fn j32(a: [[uint32x4_t; {n}]; {c}]) -> [uint32x4_t; {p}] {{\n\tcore::array::from_fn(|r| a[r / {n}][r % {n}])\n}}\n\
+         #[inline(always)]\nunsafe fn j64(a: [[uint32x4_t; {m}]; {c}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| a[r % {p} / {n}][r % {n} + {n} * (r / {p})])\n}}\n",
+        q = 2 * p,
+        m = 2 * n
+    )
+}
+
 /// The operations over the registers that are `R`'s operators (`typed`): each register's bitwise ones (of any
 /// count), and each lane's arithmetic, a 32-bit lane's of `p` registers (`add_r`) and a 64-bit one's of `2p`
 /// (`add64`); `mvn_r` is `!`.
-const OPERATORS: [(&str, &str); 10] = [("and_r", "&"), ("orr_r", "|"), ("eor_r", "^"), ("bic_r", "& !"), ("add_r", "+"), ("sub_r", "-"), ("mul_r", "*"), ("add64", "+"), ("sub64", "-"), ("mul64", "*")];
+const OPERATORS: [(&str, &str); 13] = [("and_r", "&"), ("orr_r", "|"), ("eor_r", "^"), ("bic_r", "& !"), ("add_r", "+"), ("sub_r", "-"), ("mul_r", "*"), ("add64", "+"), ("sub64", "-"), ("mul64", "*"), ("add64_n", "+"), ("sub64_n", "-"), ("mul64_n", "*")];
 
 /// `out`, a module's text, with its arrays of registers (`[uint32x4_t; n]`) the prelude's type `R<n>` (`r_type`):
 /// each value made of registers (`core::array::from_fn(|r| ...)`, a list or a repeat of them) one, the zeros of `p`
 /// and `2p` registers `Z{p}` and `Z{2p}`, and each operation of `OPERATORS` its operator.
-fn typed(out: &str, p: u32) -> String {
+fn typed(out: &str, p: u32, narrow: bool) -> String {
+    let np = if narrow { NARROW / 4 } else { p };
     let mut o = String::with_capacity(out.len());
     for line in out.split_inclusive('\n') {
         let t = line.trim_start();
@@ -597,16 +753,17 @@ fn typed(out: &str, p: u32) -> String {
             o.push_str(line);
             continue;
         }
-        o.push_str(&operators(&regs_made(&retype(line), p)));
+        o.push_str(&operators(&regs_made(&retype(line), p, np)));
         if t.starts_with("const LANE: ") {
-            o.push_str(&r_type(p));
+            o.push_str(&r_type(p, narrow));
         }
     }
     o
 }
 
-/// The prelude's type of registers `R`, its operators, and its zeros of `p` and of `2p` registers.
-fn r_type(p: u32) -> String {
+/// The prelude's type of registers `R`, its operators, and its zeros of `p` and of `2p` registers; with `narrow`, of
+/// `NARROW` lanes' too (`narrow_prelude`).
+fn r_type(p: u32, narrow: bool) -> String {
     let q = 2 * p;
     let mut o = format!(
         "\n/// Registers: a value's lanes, `{p}` of them each lane's 32 bits, `{q}` each lane's 64 (its low halves, then its high).\n\
@@ -619,12 +776,15 @@ fn r_type(p: u32) -> String {
     for (tr, f, op) in [("BitAnd", "bitand", "vandq_u32"), ("BitOr", "bitor", "vorrq_u32"), ("BitXor", "bitxor", "veorq_u32")] {
         o.push_str(&format!("impl<const K: usize> core::ops::{tr} for R<K> {{\n\ttype Output = R<K>;\n\t#[inline(always)]\n\tfn {f}(self, b: R<K>) -> R<K> {{\n\t\tunsafe {{ R(core::array::from_fn(|r| {op}(self.0[r], b.0[r]))) }}\n\t}}\n}}\n"));
     }
-    for (n, sfx) in [(p, "_r"), (q, "64")] {
+    let np = NARROW / 4;
+    for (n, sfx) in [(p, "_r"), (q, "64")].into_iter().chain([(np, "_r"), (2 * np, "64_n")].into_iter().filter(|_| narrow)) {
         for (tr, f, h) in [("Add", "add", "add"), ("Sub", "sub", "sub"), ("Mul", "mul", "mul")] {
             o.push_str(&format!("impl core::ops::{tr} for R<{n}> {{\n\ttype Output = R<{n}>;\n\t#[inline(always)]\n\tfn {f}(self, b: R<{n}>) -> R<{n}> {{\n\t\tunsafe {{ {h}{sfx}(self, b) }}\n\t}}\n}}\n"));
         }
     }
-    o.push_str(&format!("const Z{p}: R<{p}> = R([Z; {p}]);\nconst Z{q}: R<{q}> = R([Z; {q}]);\n"));
+    for n in [p, q].into_iter().chain([np, 2 * np].into_iter().filter(|_| narrow)) {
+        o.push_str(&format!("const Z{n}: R<{n}> = R([Z; {n}]);\n"));
+    }
     o
 }
 
@@ -715,7 +875,7 @@ fn register_first(t: &str) -> bool {
 
 /// Expression text `s` with each value made of registers an `R`: `core::array::from_fn(|r| ...)`, and a list or a
 /// repeat of registers (`[vandq_u32(a[0], b[0]), ...]`, `[Z; n]`; of `p` and `2p` zeros `Z{p}`, `Z{2p}`).
-fn regs_made(s: &str, p: u32) -> String {
+fn regs_made(s: &str, p: u32, np: u32) -> String {
     const F: &str = "core::array::from_fn(|r| ";
     let b = s.as_bytes();
     let mut o = String::with_capacity(s.len() + 16);
@@ -730,7 +890,7 @@ fn regs_made(s: &str, p: u32) -> String {
             let open = i + F.len() - "|r| ".len() - 1;
             if let Some(end) = closing(s, open) {
                 o.push_str(&s[copied..i]);
-                o.push_str(&format!("R(core::array::from_fn(|r| {}))", regs_made(&s[open + 1 + "|r| ".len()..end], p)));
+                o.push_str(&format!("R(core::array::from_fn(|r| {}))", regs_made(&s[open + 1 + "|r| ".len()..end], p, np)));
                 i = end + 1;
                 copied = i;
                 continue;
@@ -746,11 +906,11 @@ fn regs_made(s: &str, p: u32) -> String {
             {
                 let inner = &s[i + 1..end];
                 o.push_str(&s[copied..i]);
-                let zero = ["Z; ", "vdupq_n_u32(0); ", "vdupq_n_u32(0u32); "].iter().find_map(|z| inner.strip_prefix(z)).filter(|n| *n == p.to_string() || *n == (2 * p).to_string());
+                let zero = ["Z; ", "vdupq_n_u32(0); ", "vdupq_n_u32(0u32); "].iter().find_map(|z| inner.strip_prefix(z)).filter(|n| [p, 2 * p, np, 2 * np].iter().any(|z| *n == z.to_string()));
                 if let Some(n) = zero {
                     o.push_str(&format!("Z{n}"));
                 } else {
-                    o.push_str(&format!("R([{}])", regs_made(inner, p)));
+                    o.push_str(&format!("R([{}])", regs_made(inner, p, np)));
                 }
                 i = end + 1;
                 copied = i;
@@ -1582,8 +1742,10 @@ impl Em<'_> {
 
     /// Whether a lane's or a register's operations are written as loops over them (more than two registers, 8
     /// lanes), not each one's text.
+    /// Whether a value's registers are written over the registers (`core::array::from_fn`, the prelude's), not each:
+    /// of more than 2, and of a call at `NARROW` lanes in a module of more (`Em::narrow`).
     fn rolled(&self) -> bool {
-        self.p > 2
+        self.p > 2 || self.w != self.mw
     }
 
     fn any(&self, k: &str) -> String {
@@ -1758,41 +1920,18 @@ impl Em<'_> {
             self.line(format!("static DATA: [u8; {}] = [{}];", self.data.len(), bytes.join(", ")));
         }
         self.line("");
-        self.line("/// Whether a lane of mask `k` is on: a comparison of its bits, which the compiler folds where it knows `k`.");
-        self.line("#[inline(always)]");
-        self.line(format!("unsafe fn any(k: &[uint32x4_t; {p}]) -> bool {{"));
-        self.line(format!("    let mut x = k[0];\n    for r in 1..{p} {{\n        x = vorrq_u32(x, k[r]);\n    }}\n    core::mem::transmute::<uint32x4_t, u128>(x) != 0"));
-        self.line("}");
-        self.line("");
-        self.line("/// Whether every lane of mask `k` is on, the same way.");
-        self.line("#[inline(always)]");
-        self.line(format!("unsafe fn all(k: &[uint32x4_t; {p}]) -> bool {{"));
-        self.line(format!("    let mut x = k[0];\n    for r in 1..{p} {{\n        x = vandq_u32(x, k[r]);\n    }}\n    core::mem::transmute::<uint32x4_t, u128>(x) == u128::MAX"));
-        self.line("}");
-        self.line("");
-        self.line("/// Mask `k`'s lanes as bits, lane `j` bit `j`.");
-        self.line("#[inline(always)]");
-        self.line(format!("unsafe fn bits(k: &[uint32x4_t; {p}]) -> u32 {{"));
-        self.line(format!("    let w = vld1q_u32([1u32, 2, 4, 8].as_ptr());\n    let mut b = 0u32;\n    for r in 0..{p} {{\n        b |= vaddvq_u32(vandq_u32(k[r], w)) << (4 * r);\n    }}\n    b"));
-        self.line("}");
-        self.line("");
-        self.line("/// The largest and the least of the lanes of `a`; the largest of those mask `k` has on (0 for one off).");
-        self.line(format!("#[inline(always)]\nunsafe fn maxv(a: &[uint32x4_t; {p}]) -> u32 {{\n    let mut m = a[0];\n    for r in 1..{p} {{\n        m = vmaxq_u32(m, a[r]);\n    }}\n    vmaxvq_u32(m)\n}}"));
-        self.line(format!("#[inline(always)]\nunsafe fn minv(a: &[uint32x4_t; {p}]) -> u32 {{\n    let mut m = a[0];\n    for r in 1..{p} {{\n        m = vminq_u32(m, a[r]);\n    }}\n    vminvq_u32(m)\n}}"));
-        self.line(format!("#[inline(always)]\nunsafe fn maxv_on(k: &[uint32x4_t; {p}], a: &[uint32x4_t; {p}]) -> u32 {{\n    let mut m = vandq_u32(k[0], a[0]);\n    for r in 1..{p} {{\n        m = vmaxq_u32(m, vandq_u32(k[r], a[r]));\n    }}\n    vmaxvq_u32(m)\n}}"));
-        self.line("");
-        self.line_at(each_prelude(p).trim_end());
-        self.line("/// Registers' lanes as words, and words as registers' lanes.");
-        for n in [p, 2 * p] {
-            for (name, from, to) in [("words", format!("[uint32x4_t; {n}]"), format!("[u32; {}]", 4 * n)), ("regs", format!("[u32; {}]", 4 * n), format!("[uint32x4_t; {n}]"))] {
-                self.line_at(format!("#[inline(always)]\nunsafe fn {name}{n}(a: {from}) -> {to} {{\n    core::mem::transmute::<{from}, {to}>(a)\n}}"));
-            }
+        self.line_at(helpers(p, true).trim_end());
+        // Of the kernels whose instances are shared, the prelude at 8 lanes too, its names `_n`'s: a call of a function
+        // of no cross-lane operation runs its instance at 8 lanes a chunk at a time (`Em::narrow`).
+        if self.sharing && self.w == 32 {
+            self.line_at(narrow_prelude().trim_end());
+            self.line_at(chunk_prelude().trim_end());
         }
         self.line("");
         // The functions' instances, in their numbers' and shapes' order, then the kernel's.
         let insts: Vec<Inst> = self.params.iter().cloned().collect();
-        for (id, sh, full, valid) in insts {
-            self.body(id, &sh, full, &valid)?;
+        for (id, sh, full, valid, w) in insts {
+            self.body(id, &sh, full, &valid, w)?;
             self.line("");
         }
         self.line(format!("{ENTRY_DOC}{w} at a time: `argv[j]` the address of argument `j`'s bytes (a buffer's address,"));
@@ -2078,10 +2217,26 @@ impl Em<'_> {
     }
 
     /// Function number `id`'s `Body`: a Rust function of the caller's mask and its parameters.
-    fn body(&mut self, id: u32, shapes: &[Sh], full: bool, valid: &[u32]) -> R<()> {
+    /// Function `id`'s instance (`Inst`) at width `w`: the module's, or `NARROW` (`Em::narrow`), its prelude's names
+    /// `_n`'s.
+    fn body(&mut self, id: u32, shapes: &[Sh], full: bool, valid: &[u32], w: u32) -> R<()> {
+        let (mw, mp) = (self.w, self.p);
+        (self.w, self.p) = (w, w / 4);
+        let at = self.out.len();
+        let done = self.body_at(id, shapes, full, valid);
+        (self.w, self.p) = (mw, mp);
+        done?;
+        if w != mw {
+            let text = narrow_names(&self.out[at..], &narrow_text());
+            self.out.replace_range(at.., &text);
+        }
+        Ok(())
+    }
+
+    fn body_at(&mut self, id: u32, shapes: &[Sh], full: bool, valid: &[u32]) -> R<()> {
         self.cur = Some(id);
         let n = self.bodies[&id];
-        let ctx = self.inst(id, shapes, full, valid);
+        let ctx = self.inst(id, shapes, full, valid, self.w);
         let v = &self.v;
         let ret = M(v.w(n, 4));
         let np = v.w(n, 6) as usize;
@@ -2192,7 +2347,7 @@ impl Em<'_> {
         let attr = self.out.len();
         self.line("#[inline(always)]");
         let body = self.out.len();
-        self.line(format!("unsafe fn {}({}){rt} {{", fname(id, shapes, full, valid), ps.join(", ")));
+        self.line(format!("unsafe fn {}({}){rt} {{", fname(id, shapes, full, valid, self.w != self.mw), ps.join(", ")));
         self.ind += 1;
         self.wide.clear();
         let gid = self.out.len();
@@ -2399,9 +2554,9 @@ impl Em<'_> {
     }
 
     /// Function `id`'s instance of `shapes`' number.
-    fn inst(&mut self, id: u32, shapes: &[Sh], full: bool, valid: &[u32]) -> u32 {
+    fn inst(&mut self, id: u32, shapes: &[Sh], full: bool, valid: &[u32], w: u32) -> u32 {
         let k = self.insts.len() as u32;
-        *self.insts.entry((id, shapes.to_vec(), full, valid.to_vec())).or_insert(k)
+        *self.insts.entry((id, shapes.to_vec(), full, valid.to_vec(), w)).or_insert(k)
     }
 
     /// Whether every lane's own element of the kernel's buffer `k` is valid here.
@@ -5181,8 +5336,11 @@ impl Em<'_> {
         // A parameter of consecutive lanes that would take a chunk crossing no `2^K` (`Em::wants`): lanes
         // known so are passed so (`Sh::Run`); a parameter's that are not, its own callers are asked to test;
         // others this call tests, and calls the instance that knows where they pass (one test of a chunk).
+        // A function of no cross-lane operation whose instance spills at 32 lanes: its instance at `NARROW`, a chunk at a time.
+        let narrow = self.w == 32 && self.narrow.contains(&id) && !phased && !ret.is_agg() && self.narrowable(b, &vals, &shapes);
+        let w = if narrow { NARROW } else { self.w };
         let mut test = None;
-        for k in 0..shapes.len() {
+        for k in 0..if narrow { 0 } else { shapes.len() } {
             let (Sh::Iota, Some(&want), V::Iota(f, _)) = (shapes[k], self.wants.get(&(id, k)), &vals[k]) else { continue };
             if let Some(&b) = self.runs.get(f) {
                 if b <= want {
@@ -5197,12 +5355,12 @@ impl Em<'_> {
         let run = test.as_ref().map(|(k, f, want)| {
             let mut s = shapes.clone();
             s[*k] = Sh::Run(*want);
-            let ctx = self.inst(id, &s, full, &valid);
-            self.seen.insert((id, s.clone(), full, valid.clone()));
+            let ctx = self.inst(id, &s, full, &valid, w);
+            self.seen.insert((id, s.clone(), full, valid.clone(), w));
             (s, ctx, f.clone(), *want)
         });
-        self.seen.insert((id, shapes.clone(), full, valid.clone()));
-        let ctx = self.inst(id, &shapes, full, &valid);
+        self.seen.insert((id, shapes.clone(), full, valid.clone(), w));
+        let ctx = self.inst(id, &shapes, full, &valid, w);
         // Both instances' results of one shape: each lane's, if either's is.
         if let Some((_, rc, ..)) = &run
             && self.rets.get(rc).copied().unwrap_or(false) != self.rets.get(&ctx).copied().unwrap_or(false)
@@ -5221,6 +5379,18 @@ impl Em<'_> {
         }
         // Its first statement's access, through a parameter of every lane's own element, where all lanes run.
         let first: Vec<u32> = (0..shapes.len()).filter(|&k| matches!(shapes[k], Sh::At(_, Ix::Gid, Some(_))) && self.first_access(b, k)).filter_map(|k| shapes[k].root()).collect();
+        if narrow {
+            let r = self.narrow_call(id, b, vals, &shapes, full, &valid, ret, ctx, cx)?;
+            if cx.full {
+                for k in first {
+                    if !self.is_valid(k) {
+                        let d = self.ind;
+                        self.valid.push((k, d));
+                    }
+                }
+            }
+            return Ok(r);
+        }
         for (k, a) in vals.into_iter().enumerate() {
             let pm = M(self.v.w(b, 8 + 2 * k));
             match (shapes[k], a) {
@@ -5281,9 +5451,9 @@ impl Em<'_> {
             Some((s, _, f, k)) => {
                 let m = if *k >= 32 { u32::MAX } else { (1u32 << k) - 1 };
                 let a = args.join(", ");
-                format!("if ({f} & {m}u32) <= {}u32 {{ {}({a}) }} else {{ {}({a}) }}", m - (self.w - 1), fname(id, s, full, &valid), fname(id, &shapes, full, &valid))
+                format!("if ({f} & {m}u32) <= {}u32 {{ {}({a}) }} else {{ {}({a}) }}", m - (self.w - 1), fname(id, s, full, &valid, self.w != self.mw), fname(id, &shapes, full, &valid, self.w != self.mw))
             }
-            None => format!("{}({})", fname(id, &shapes, full, &valid), args.join(", ")),
+            None => format!("{}({})", fname(id, &shapes, full, &valid, self.w != self.mw), args.join(", ")),
         };
         let r = if ret == M::VOID {
             self.line(format!("{call};"));
@@ -5310,6 +5480,140 @@ impl Em<'_> {
             }
         }
         Ok(r)
+    }
+
+    /// Whether a call of body `b` with `vals` as `shapes` can pass each at `NARROW` lanes, a chunk's (`narrow_call`): a
+    /// value, a buffer, lanes' values and addresses, not a thread variable's address (its registers are the 32 lanes').
+    fn narrowable(&self, b: usize, vals: &[V], shapes: &[Sh]) -> bool {
+        vals.iter().zip(shapes).enumerate().all(|(k, (a, sh))| {
+            let pm = M(self.v.w(b, 8 + 2 * k));
+            match (sh, a) {
+                (_, V::S(..)) if pm.is_agg() => true,
+                (Sh::L, V::L(_, am)) if pm.is_agg() => wide(*am),
+                _ if pm.is_agg() => false,
+                (Sh::S | Sh::Arg(_) | Sh::In(_), V::S(..)) | (Sh::Gid, _) | (Sh::Iota | Sh::Run(_), V::Iota(..)) | (Sh::Lin, V::Lin(..)) | (Sh::At(..), V::At { .. }) => true,
+                (Sh::L, a) => !matches!(a, V::Ref(..) | V::Arr(..)),
+                _ => false,
+            }
+        })
+    }
+
+    /// A call of function `id` (body `b`, of no cross-lane operation) at `NARROW` lanes, its instance once a chunk of the
+    /// 32 (`Em::narrow`): each argument its chunk's (`n32`, `n64`; consecutive lanes' first `f + NARROW c`), the call's
+    /// mask its chunk's, a chunk none of whose lanes run skipped, and the result the chunks' joined (`j32`, `j64`; one
+    /// value, the first chunk's that ran).
+    #[allow(clippy::too_many_arguments)]
+    fn narrow_call(&mut self, id: u32, b: usize, vals: Vec<V>, shapes: &[Sh], full: bool, valid: &[u32], ret: M, ctx: u32, cx: &Cx) -> R<V> {
+        enum A {
+            Same(String),
+            Iota(String),
+            Lin(String, String),
+            N32(String),
+            N64(String),
+        }
+        fn bind(e: &mut Em, x: String) -> String {
+            if x.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                return x;
+            }
+            let t = e.tmp();
+            e.line(format!("let {t} = {x};"));
+            t
+        }
+        let mut args: Vec<A> = Vec::new();
+        for (k, a) in vals.into_iter().enumerate() {
+            let pm = M(self.v.w(b, 8 + 2 * k));
+            match (shapes[k], a) {
+                (_, V::S(s, _)) if pm.is_agg() => args.push(A::Same(bind(self, s))),
+                (Sh::L, V::L(s, am)) if pm.is_agg() && wide(am) => args.push(A::N64(bind(self, s))),
+                (Sh::S | Sh::In(_), V::S(s, am)) => args.push(A::Same(bind(self, conv(&s, am, pm)))),
+                (Sh::Arg(_), V::S(s, _)) => args.push(A::Same(s)),
+                (Sh::Gid, _) => {}
+                (Sh::Iota | Sh::Run(_), V::Iota(f, _)) => args.push(A::Iota(bind(self, f))),
+                (Sh::Lin, V::Lin(f, s)) => args.push(A::Lin(bind(self, f), bind(self, s))),
+                (Sh::L, a) => {
+                    let l = if pm == M::B { self.mask(&a)? } else { self.lanes(&a, pm)? };
+                    let l = bind(self, l);
+                    args.push(if pm != M::B && wide(pm) { A::N64(l) } else { A::N32(l) });
+                }
+                (Sh::At(_, ix, _), V::At { base, idx, .. }) => {
+                    args.push(A::Same(if base.is_empty() { "core::ptr::null::<u8>()".into() } else { bind(self, base) }));
+                    match (ix, *idx) {
+                        (Ix::Gid, _) => {}
+                        (_, V::Iota(f, _)) => args.push(A::Iota(bind(self, f))),
+                        (_, V::Lin(f, s)) => args.push(A::Lin(bind(self, f), bind(self, s))),
+                        (_, i) => {
+                            let l = self.lanes(&i, M::U32)?;
+                            args.push(A::N32(bind(self, l)));
+                        }
+                    }
+                }
+                (sh, a) => return err(format!("{a:?} passed as {sh:?} at {NARROW} lanes")),
+            }
+        }
+        let mask = if full { None } else { Some(bind(self, if cx.full { self.ones() } else { cx.cur.clone() })) };
+        let name = fname(id, shapes, full, valid, true);
+        let rl = self.rets.get(&ctx).copied().unwrap_or(false);
+        let (n, c) = (NARROW / 4, 32 / NARROW);
+        let mut rs = Vec::new();
+        for ch in 0..c {
+            let off = |f: &str| if ch == 0 { f.to_string() } else { format!("{}.wrapping_add({}u32)", operand(f), ch * NARROW) };
+            let mut a = vec!["l".to_string(), off("lid0")];
+            let k = mask.as_ref().map(|m| {
+                let t = self.tmp();
+                self.line(format!("let {t} = n32({m}, {ch});"));
+                a.push(t.clone());
+                t
+            });
+            for x in &args {
+                match x {
+                    A::Same(s) => a.push(s.clone()),
+                    A::Iota(f) => a.push(off(f)),
+                    A::Lin(f, s) => {
+                        a.push(if ch == 0 { f.clone() } else { format!("{}.wrapping_add({}u32.wrapping_mul({s}))", operand(f), ch * NARROW) });
+                        a.push(s.clone());
+                    }
+                    A::N32(l) => a.push(format!("n32({l}, {ch})")),
+                    A::N64(l) => a.push(format!("n64({l}, {ch})")),
+                }
+            }
+            let call = format!("{name}({})", a.join(", "));
+            let zero = if ret != M::B && wide(ret) { format!("[Z; {}]", 2 * n) } else { format!("[Z; {n}]") };
+            match (ret == M::VOID, rl, &k) {
+                (true, _, None) => self.line(format!("{call};")),
+                (true, _, Some(k)) => self.line(format!("if any_n(&{k}) {{ {call}; }}")),
+                (false, true, None) | (false, false, None) => {
+                    let t = self.tmp();
+                    self.line(format!("let {t} = {call};"));
+                    rs.push(t);
+                }
+                (false, true, Some(k)) => {
+                    let t = self.tmp();
+                    self.line(format!("let {t} = if any_n(&{k}) {{ {call} }} else {{ {zero} }};"));
+                    rs.push(t);
+                }
+                (false, false, Some(k)) => {
+                    let t = self.tmp();
+                    self.line(format!("let {t} = if any_n(&{k}) {{ Some({call}) }} else {{ None }};"));
+                    rs.push(t);
+                }
+            }
+        }
+        if ret == M::VOID {
+            return Ok(V::None);
+        }
+        let t = self.tmp();
+        if rl {
+            let j = if ret != M::B && wide(ret) { "j64" } else { "j32" };
+            self.line(format!("let {t} = {j}([{}]);", rs.join(", ")));
+            return Ok(if ret == M::B { V::K(t) } else { V::L(t, ret) });
+        }
+        if mask.is_some() {
+            let first = rs.iter().skip(1).fold(rs[0].clone(), |a, r| format!("{a}.or({r})"));
+            self.line(format!("let {t} = {first}.unwrap();"));
+        } else {
+            self.line(format!("let {t} = {};", rs[0]));
+        }
+        Ok(V::S(t, ret))
     }
 
     /// `c ? a : b` (node `n`). Of one condition: Rust's `if`, its value each lane's where the arms' may be. Of each
@@ -7421,7 +7725,7 @@ fn wide(m: M) -> bool {
 }
 
 /// Function `id`'s instance of `shapes`' name.
-fn fname(id: u32, shapes: &[Sh], full: bool, valid: &[u32]) -> String {
+fn fname(id: u32, shapes: &[Sh], full: bool, valid: &[u32], narrow: bool) -> String {
     let mut s = format!("b{id}_");
     for sh in shapes {
         s.push_str(&sh.code());
@@ -7429,6 +7733,9 @@ fn fname(id: u32, shapes: &[Sh], full: bool, valid: &[u32]) -> String {
     s.push_str(if full { "_f" } else { "_p" });
     for k in valid {
         s.push_str(&format!("_v{k}"));
+    }
+    if narrow {
+        s.push_str("_n");
     }
     s
 }
@@ -7536,8 +7843,10 @@ fn each_name(op: &str) -> String {
 
 /// The prelude's functions of each register (`EACH`), and of a 64-bit value's `2 * p` registers: one blended under a
 /// mask of `p` (`bsl_w`), and the halves joined (`cat_w`).
-fn each_prelude(p: u32) -> String {
-    let mut o = String::from("/// Operations of one register NEON has as several: `!=`; a product's high half; a 64-bit value's high half of a sum\n/// (less its low half's carry) and of a difference (plus its borrow); and the order and the equality of 64-bit values\n/// of their halves (the high halves' order, signed or not, or where they are equal the low halves').\n");
+fn each_prelude(p: u32, generic: bool) -> String {
+    let mut o = String::new();
+    if generic {
+    o.push_str("/// Operations of one register NEON has as several: `!=`; a product's high half; a 64-bit value's high half of a sum\n/// (less its low half's carry) and of a difference (plus its borrow); and the order and the equality of 64-bit values\n/// of their halves (the high halves' order, signed or not, or where they are equal the low halves').\n");
     for (name, args, body) in [
         ("vcneq_u32", "a: uint32x4_t, b: uint32x4_t", "vmvnq_u32(vceqq_u32(a, b))"),
         ("vmulhiq_u32", "a: uint32x4_t, b: uint32x4_t", "vuzp2q_u32(vreinterpretq_u32_u64(vmull_u32(vget_low_u32(a), vget_low_u32(b))), vreinterpretq_u32_u64(vmull_high_u32(a, b)))"),
@@ -7549,15 +7858,16 @@ fn each_prelude(p: u32) -> String {
     ] {
         o.push_str(&format!("#[inline(always)]\nunsafe fn {name}({args}) -> uint32x4_t {{\n\t{body}\n}}\n"));
     }
-    o.push_str(&format!("/// The zero register, and a value in every lane.\nconst Z: uint32x4_t = unsafe {{ core::mem::transmute::<[u32; 4], uint32x4_t>([0; 4]) }};\n#[inline(always)]\nunsafe fn splat(x: u32) -> [uint32x4_t; {p}] {{\n\t[vdupq_n_u32(x); {p}]\n}}\n"));
+    o.push_str("/// The zero register.\nconst Z: uint32x4_t = unsafe { core::mem::transmute::<[u32; 4], uint32x4_t>([0; 4]) };\n");
+    }
+    o.push_str(&format!("/// A value in every lane.\n#[inline(always)]\nunsafe fn splat(x: u32) -> [uint32x4_t; {p}] {{\n\t[vdupq_n_u32(x); {p}]\n}}\n"));
     o.push_str(&format!("/// A 64-bit value in every lane: its halves.\n#[inline(always)]\nunsafe fn splat64(v: u64) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| vdupq_n_u32(if r < {p} {{ v as u32 }} else {{ (v >> 32) as u32 }}))\n}}\n", q = 2 * p));
     o.push_str(&format!("/// Lanes `f + j`.\n#[inline(always)]\nunsafe fn iota(f: u32) -> [uint32x4_t; {p}] {{\n\tcore::array::from_fn(|r| vaddq_u32(vdupq_n_u32(f), vld1q_u32(LANE[r].as_ptr())))\n}}\n"));
     o.push_str(&format!("/// An array's first registers, and those from its {p}th (a 64-bit value's halves).\n#[inline(always)]\nunsafe fn lo<const N: usize, const M: usize>(a: [uint32x4_t; M]) -> [uint32x4_t; N] {{\n\tcore::array::from_fn(|r| a[r])\n}}\n#[inline(always)]\nunsafe fn hi<const N: usize, const M: usize>(a: [uint32x4_t; M]) -> [uint32x4_t; N] {{\n\tcore::array::from_fn(|r| a[r + {p}])\n}}\n"));
-    o.push_str("/// Each register's operation, over the registers.\n");
-    for (op, n) in EACH {
-        let args: Vec<String> = (0..n).map(|k| format!("a{k}: [uint32x4_t; N]")).collect();
-        let at: Vec<String> = (0..n).map(|k| format!("a{k}[r]")).collect();
-        o.push_str(&format!("#[inline(always)]\nunsafe fn {}<const N: usize>({}) -> [uint32x4_t; N] {{\n\tcore::array::from_fn(|r| {op}({}))\n}}\n", each_name(op), args.join(", "), at.join(", ")));
+    for (op, n) in EACH.iter().filter(|_| generic) {
+        let args: Vec<String> = (0..*n).map(|k| format!("a{k}: [uint32x4_t; N]")).collect();
+        let at: Vec<String> = (0..*n).map(|k| format!("a{k}[r]")).collect();
+        o.push_str(&format!("/// `{op}` over the registers.\n#[inline(always)]\nunsafe fn {}<const N: usize>({}) -> [uint32x4_t; N] {{\n\tcore::array::from_fn(|r| {op}({}))\n}}\n", each_name(op), args.join(", "), at.join(", ")));
     }
     o.push_str(&format!("/// The lanes' indexes `a` where mask `k` is on, else the largest of those (a lane that does not run loads where one that does\n/// does).\n#[inline(always)]\nunsafe fn ix_on(k: [uint32x4_t; {p}], a: [uint32x4_t; {p}]) -> [uint32x4_t; {p}] {{\n\tlet s = vdupq_n_u32(maxv_on(&k, &a));\n\tcore::array::from_fn(|r| vbslq_u32(k[r], a[r], s))\n}}\n"));
     // Each lane's element at `b` plus its index times `s`: one load where every lane's index is one.
@@ -7590,7 +7900,7 @@ fn each_prelude(p: u32) -> String {
             o.push_str(&format!("#[inline]\nunsafe fn stjf_{name}(v: [uint32x4_t; {n}], mut at: impl FnMut(usize) -> *mut u8) {{\n\tlet x = words{n}(v);\n\tfor j in 0..{} {{\n\t\t(at(j) as *mut {ty}).write_unaligned({val});\n\t}}\n}}\n", 4 * p));
         }
     }
-    o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's.\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; {p}], hi: [uint32x4_t; {p}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\tlet (l, h, b) = (words{p}(lo), words{p}(hi), bits(&k));\n\tlet f = b.trailing_zeros() as usize % {w};\n\tcore::array::from_fn(|j| {{\n\t\tlet j = if b >> j & 1 != 0 {{ j }} else {{ f }};\n\t\t((h[j] as u64) << 32 | l[j] as u64) as usize\n\t}})\n}}\n", w = 4 * p));
+    o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's.\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; {p}], hi: [uint32x4_t; {p}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\tlet (l, h, b) = (words{p}(lo), words{p}(hi), bits(&k));\n\tlet f = b.trailing_zeros() as usize % {w};\n\tlet mut a = [0usize; {w}];\n\tfor j in 0..{w} {{\n\t\tlet i = if b >> j & 1 != 0 {{ j }} else {{ f }};\n\t\ta[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;\n\t}}\n\ta\n}}\n", w = 4 * p));
     o.push_str(&format!("/// Each lane's address of its 64-bit value `a`'s halves (`addrs`).\n#[inline(always)]\nunsafe fn addrs_w(a: [uint32x4_t; {q}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\taddrs(lo(a), hi(a), k)\n}}\n", q = 2 * p, w = 4 * p));
     o.push_str(&format!("#[inline(always)]\nunsafe fn bsl_w(k: [uint32x4_t; {p}], a: [uint32x4_t; {q}], b: [uint32x4_t; {q}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| vbslq_u32(k[r % {p}], a[r], b[r]))\n}}\n", q = 2 * p));
     // A 64-bit value's sum (a carry out of the low halves where their sum is below an addend), difference (a

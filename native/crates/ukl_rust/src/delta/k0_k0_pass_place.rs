@@ -45,7 +45,10 @@ pub unsafe fn k0_pass_place_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i8b950a4b40b32c5b(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i5f2ffd19f41a3e74(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i5f2ffd19f41a3e74(l, lid0.wrapping_add(8u32), arg0, arg1, arg2, x3, arg4, arg5);
+			i5f2ffd19f41a3e74(l, lid0.wrapping_add(16u32), arg0, arg1, arg2, x3, arg4, arg5);
+			i5f2ffd19f41a3e74(l, lid0.wrapping_add(24u32), arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

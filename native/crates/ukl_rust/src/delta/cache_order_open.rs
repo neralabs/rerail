@@ -45,7 +45,10 @@ pub unsafe fn order_open_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			idd3026d826a6aa1a(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i8066a6af5dc0ffe0(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i8066a6af5dc0ffe0(l, lid0.wrapping_add(8u32), arg0, arg1, arg2, x3, arg4, arg5);
+			i8066a6af5dc0ffe0(l, lid0.wrapping_add(16u32), arg0, arg1, arg2, x3, arg4, arg5);
+			i8066a6af5dc0ffe0(l, lid0.wrapping_add(24u32), arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

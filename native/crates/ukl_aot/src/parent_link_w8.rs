@@ -189,8 +189,9 @@ unsafe fn vlt64sq_u32(al: uint32x4_t, ah: uint32x4_t, bl: uint32x4_t, bh: uint32
 unsafe fn veq64q_u32(al: uint32x4_t, ah: uint32x4_t, bl: uint32x4_t, bh: uint32x4_t) -> uint32x4_t {
 	vandq_u32(vceqq_u32(al, bl), vceqq_u32(ah, bh))
 }
-/// The zero register, and a value in every lane.
+/// The zero register.
 const Z: uint32x4_t = unsafe { core::mem::transmute::<[u32; 4], uint32x4_t>([0; 4]) };
+/// A value in every lane.
 #[inline(always)]
 unsafe fn splat(x: u32) -> R<2> {
 	R([vdupq_n_u32(x); 2])
@@ -214,111 +215,137 @@ unsafe fn lo<const N: usize, const M: usize>(a: R<M>) -> R<N> {
 unsafe fn hi<const N: usize, const M: usize>(a: R<M>) -> R<N> {
 	R(core::array::from_fn(|r| a[r + 2]))
 }
-/// Each register's operation, over the registers.
+/// `vcneq_u32` over the registers.
 #[inline(always)]
 unsafe fn cne_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vcneq_u32(a0[r], a1[r])))
 }
+/// `vmulhiq_u32` over the registers.
 #[inline(always)]
 unsafe fn mulhi_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vmulhiq_u32(a0[r], a1[r])))
 }
+/// `vadcq_u32` over the registers.
 #[inline(always)]
 unsafe fn adc_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vadcq_u32(a0[r], a1[r], a2[r])))
 }
+/// `vsbcq_u32` over the registers.
 #[inline(always)]
 unsafe fn sbc_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vsbcq_u32(a0[r], a1[r], a2[r])))
 }
+/// `vlt64q_u32` over the registers.
 #[inline(always)]
 unsafe fn lt64_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>, a3: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vlt64q_u32(a0[r], a1[r], a2[r], a3[r])))
 }
+/// `vlt64sq_u32` over the registers.
 #[inline(always)]
 unsafe fn lt64s_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>, a3: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vlt64sq_u32(a0[r], a1[r], a2[r], a3[r])))
 }
+/// `veq64q_u32` over the registers.
 #[inline(always)]
 unsafe fn eq64_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>, a3: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| veq64q_u32(a0[r], a1[r], a2[r], a3[r])))
 }
+/// `vandq_u32` over the registers.
 #[inline(always)]
 unsafe fn and_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vandq_u32(a0[r], a1[r])))
 }
+/// `vorrq_u32` over the registers.
 #[inline(always)]
 unsafe fn orr_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vorrq_u32(a0[r], a1[r])))
 }
+/// `veorq_u32` over the registers.
 #[inline(always)]
 unsafe fn eor_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| veorq_u32(a0[r], a1[r])))
 }
+/// `vbicq_u32` over the registers.
 #[inline(always)]
 unsafe fn bic_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vbicq_u32(a0[r], a1[r])))
 }
+/// `vmvnq_u32` over the registers.
 #[inline(always)]
 unsafe fn mvn_r<const N: usize>(a0: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vmvnq_u32(a0[r])))
 }
+/// `vbslq_u32` over the registers.
 #[inline(always)]
 unsafe fn bsl_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vbslq_u32(a0[r], a1[r], a2[r])))
 }
+/// `vaddq_u32` over the registers.
 #[inline(always)]
 unsafe fn add_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vaddq_u32(a0[r], a1[r])))
 }
+/// `vsubq_u32` over the registers.
 #[inline(always)]
 unsafe fn sub_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vsubq_u32(a0[r], a1[r])))
 }
+/// `vmulq_u32` over the registers.
 #[inline(always)]
 unsafe fn mul_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vmulq_u32(a0[r], a1[r])))
 }
+/// `vmlaq_u32` over the registers.
 #[inline(always)]
 unsafe fn mla_r<const N: usize>(a0: R<N>, a1: R<N>, a2: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vmlaq_u32(a0[r], a1[r], a2[r])))
 }
+/// `vmaxq_u32` over the registers.
 #[inline(always)]
 unsafe fn max_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vmaxq_u32(a0[r], a1[r])))
 }
+/// `vminq_u32` over the registers.
 #[inline(always)]
 unsafe fn min_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vminq_u32(a0[r], a1[r])))
 }
+/// `vceqq_u32` over the registers.
 #[inline(always)]
 unsafe fn ceq_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vceqq_u32(a0[r], a1[r])))
 }
+/// `vcltq_u32` over the registers.
 #[inline(always)]
 unsafe fn clt_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vcltq_u32(a0[r], a1[r])))
 }
+/// `vcleq_u32` over the registers.
 #[inline(always)]
 unsafe fn cle_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vcleq_u32(a0[r], a1[r])))
 }
+/// `vcgtq_u32` over the registers.
 #[inline(always)]
 unsafe fn cgt_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vcgtq_u32(a0[r], a1[r])))
 }
+/// `vcgeq_u32` over the registers.
 #[inline(always)]
 unsafe fn cge_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vcgeq_u32(a0[r], a1[r])))
 }
+/// `vtstq_u32` over the registers.
 #[inline(always)]
 unsafe fn tst_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vtstq_u32(a0[r], a1[r])))
 }
+/// `vuzp1q_u32` over the registers.
 #[inline(always)]
 unsafe fn uzp1_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vuzp1q_u32(a0[r], a1[r])))
 }
+/// `vuzp2q_u32` over the registers.
 #[inline(always)]
 unsafe fn uzp2_r<const N: usize>(a0: R<N>, a1: R<N>) -> R<N> {
 	R(core::array::from_fn(|r| vuzp2q_u32(a0[r], a1[r])))
@@ -614,10 +641,12 @@ unsafe fn stjf_u64(v: R<4>, mut at: impl FnMut(usize) -> *mut u8) {
 unsafe fn addrs(lo: R<2>, hi: R<2>, k: R<2>) -> [usize; 8] {
 	let (l, h, b) = (words2(lo), words2(hi), bits(&k));
 	let f = b.trailing_zeros() as usize % 8;
-	core::array::from_fn(|j| {
-		let j = if b >> j & 1 != 0 { j } else { f };
-		((h[j] as u64) << 32 | l[j] as u64) as usize
-	})
+	let mut a = [0usize; 8];
+	for j in 0..8 {
+		let i = if b >> j & 1 != 0 { j } else { f };
+		a[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;
+	}
+	a
 }
 /// Each lane's address of its 64-bit value `a`'s halves `addrs`.
 #[inline(always)]
