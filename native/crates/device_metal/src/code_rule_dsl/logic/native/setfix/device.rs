@@ -2296,30 +2296,29 @@ impl<'p> Run<'p> {
 /// relations are `own`'s.
 fn encode_levels(runs: &mut [(&mut Run<'_>, usize)], batch: &mut mj::Batch, rep: &mut Report, own: &mut Own, names: &Interner) -> Result<(), String> {
     let depth = runs.iter().map(|(r, _)| r.plan.stages.len()).max().unwrap_or(0);
-    // Each run's stages' forms (`mj::Batch::forms`, where it captures): its label's.
-    let mut forms: Vec<Vec<u64>> = vec![Vec::new(); runs.len()];
+    // Each run's stage records (`mj::Batch::records`, where it captures): its label's count.
+    let mut records = vec![0usize; runs.len()];
     for k in 0..depth {
         for (x, (r, from)) in runs.iter_mut().enumerate() {
             if k >= *from && k < r.plan.stages.len() {
-                let before = batch.forms.len();
+                let before = batch.records;
                 r.encode_stage(k, batch, rep, own, names)?;
-                forms[x].extend_from_slice(&batch.forms[before..]);
+                records[x] += batch.records - before;
             }
         }
     }
     for (r, _) in runs.iter_mut() {
         r.encode_head(batch)?;
     }
-    // The join lab's captures (`join_capture`), and the classes the launch is run by (`mj::Batch::classed`): each
-    // run's shape, rule and work (its inputs' rows), named on the launch that runs it.
-    if batch.capturing() || batch.classed() {
+    // The join lab's captures (`join_capture`): each run's shape, rule, work (its inputs' rows) and stage records,
+    // named on the launch that runs it.
+    if batch.capturing() {
         for (x, (r, _)) in runs.iter().enumerate() {
             let work = r.rels.iter().flatten().map(|(rel, _)| rel.rows as u64).sum::<u64>().max(1);
-            let forms = std::mem::take(&mut forms[x]);
             let shape = r.shape.get_or_init(|| shape_of(r, &r.plan).name()).clone();
-            batch.label(mj_capture::Label { shape, rule: format!("rule {:016x}", r.plan.key), work, stratum: r.stratum, forms });
+            batch.label(mj_capture::Label { shape, rule: format!("rule {:016x}", r.plan.key), work, stratum: r.stratum, records: records[x] });
         }
-        batch.forms.clear();
+        batch.records = 0;
     }
     Ok(())
 }

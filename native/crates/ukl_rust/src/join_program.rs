@@ -553,12 +553,6 @@ unsafe fn vrow(kind: u32, d: *const ViewDir, r: u32, f: &Found<'_>) -> Row {
     Row::Rel((*p).tail, (*p).at, r - (*p).rows, (*p).tail)
 }
 
-/// View `kind`'s row `r`, column `col` (`vrow`'s).
-#[inline]
-unsafe fn vread(kind: u32, d: *const ViewDir, r: u32, col: u32, f: &mut Found<'_>) -> i64 {
-    vrow(kind, d, r, f).get(col, f)
-}
-
 // ---- A stage's values (decision 0095). ----
 
 /// The stage's parameters: what every function of a stage takes.
@@ -844,12 +838,6 @@ impl St<'_> {
     /// Candidate `q`'s row.
     unsafe fn cand_row(&self, how: u32, q: u32) -> u32 {
         if how == 1 { rel_group_row(self.r as *const u8, self.s.r_at, self.s.r_index, q) } else { q }
-    }
-
-    /// `walk_tape` for the classes (`classes`): one copy for every form's, its candidates given through `f`.
-    #[inline(never)]
-    unsafe fn walk_tape_dyn(&self, how: u32, q: u32, f: &mut dyn FnMut(u32) -> bool) {
-        unsafe { self.walk_tape(how, q, f) }
     }
 
     /// A walk of the tape (`how` 2: a parent's children from `child` row `q`; 3: a node's numbered ancestors from
@@ -1864,7 +1852,6 @@ unsafe fn text_range(f: u32, x: &Txt, n0: i64, n1: i64) -> (u32, u32, bool) {
 // ---- The stages' functions, a thread a binding (or a candidate row). ----
 
 /// The buffers an item's job reaches (`Job`, its words placed in the arena where its size script placed them).
-pub mod classes;
 mod dedup_lanes;
 pub mod reads;
 mod stage_lanes;
@@ -2640,12 +2627,6 @@ fn colp(l: *const i64, c: u32, stride: u32, t: u32) -> *const i64 {
 #[inline(always)]
 fn colp_mut(o: *mut i64, c: u32, stride: u32, t: u32) -> *mut i64 {
     o.wrapping_add(c as usize * stride as usize + t as usize)
-}
-
-/// `kept_runs` for the classes (`classes`): one copy for every form's, its runs given through `f`.
-#[inline(never)]
-unsafe fn kept_runs_dyn(offsets: *const u32, o0: u32, t0: u32, t1: u32, f: &mut dyn FnMut(u32, u32, u32)) {
-    unsafe { kept_runs(offsets, o0, t0, t1, f) }
 }
 
 /// The kept rows of [t0, t1) by their scanned counts (`offsets[t + 1] - offsets[t]`, 0 or 1): each run of rows whose
@@ -3930,8 +3911,6 @@ struct Prog {
     a: ProgP,
     /// Its items' time by kind (`join_run_timed`, the join lab's), none for the kernel's own run.
     clock: *mut ItemClock,
-    /// The classes its stages' jobs run by where their forms are theirs (`join_run_classed`), none: the program's work.
-    classes: *const classes::Classes,
 }
 
 /// A replay's items by kind (`join_run_timed`, the join lab's profile): each kind's items run and their nanoseconds.
@@ -4311,9 +4290,6 @@ impl Prog {
 
     /// Threads [t0, t1) of job `j`, of kind `kind`: a range's vector work, or each thread's own.
     unsafe fn range(&self, kind: u32, j: &Job, b: &Bufs, t0: u32, t1: u32) {
-        if !self.classes.is_null() && (*self.classes).range(kind, j, b, t0, t1) {
-            return;
-        }
         let stage = |s: *const Stage| St::new(&*s, b.l, j.r, j.rf);
         let lat = || &*(j.p as *const LatP);
         match kind {
@@ -4505,17 +4481,6 @@ pub unsafe fn join_run(argv: *const *const u8, l: &Launch) {
 ///
 /// As `join_run`'s; `clock` is null or an `ItemClock` of the caller's, which only this group's run writes.
 pub unsafe fn join_run_timed(argv: *const *const u8, l: &Launch, clock: *mut ItemClock) {
-    join_run_classed(argv, l, clock, None);
-}
-
-/// `join_run_timed`, each job of a stage whose form is one of `classes`' run by its class's parts
-/// (`classes::Classes`), the rest by the program's work. None: the classes its host gave the launch (`Launch::host`,
-/// the CPU device's: the address of its runs' shapes' classes), or none.
-///
-/// # Safety
-///
-/// As `join_run_timed`'s.
-pub unsafe fn join_run_classed(argv: *const *const u8, l: &Launch, clock: *mut ItemClock, classes: Option<&classes::Classes>) {
     let threads = l.block[0] * l.block[1] * l.block[2];
     assert!(threads == TG, "join_run: a group of {TG} threads, not {threads}");
     let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
@@ -4532,8 +4497,6 @@ pub unsafe fn join_run_classed(argv: *const *const u8, l: &Launch, clock: *mut I
         counts: buf(8) as *mut u32,
         a,
         clock,
-        // SAFETY: a host's word is the address of classes its launch holds until its groups are done.
-        classes: classes.map_or(l.host as *const classes::Classes, |c| c as *const classes::Classes),
     };
     // Its groups run one after another on one thread (the CPU device's), each as the kernel's group.
     prog.group(l.group[0]);

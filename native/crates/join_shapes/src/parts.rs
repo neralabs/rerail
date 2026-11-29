@@ -2,13 +2,11 @@
 //!
 //! A class is a shape's join written from parts, one a stage and `Emit` at its end. `part` names the part a stage
 //! needs, from its kind, its mode and its input as the catalogue gives them (`shapes.yaml`); `BUILT` lists the parts
-//! the library has (`rerail_ukl_rust::join_program::classes`, each generic over its stage's form), whose table
-//! registers the generated classes by shape key. A shape with a stage whose part is not built has no class: the lab
+//! the library has (`rerail_join_classes`, the design's §4 parts over chunks). A shape with a stage whose part is not built has no class: the lab
 //! lists it with that part (`missing`), and its work is the part's claim on the work queue.
 
-/// The parts the library has built, by name, each of any view (`OwnRead<node>` is `OwnRead`'s). `Text` and `Arith`
-/// are the program's work for a text's and a map's rows, which a class's stage leaves to it.
-pub const BUILT: &[&str] = &["Scan", "ScanKind", "ByValue", "Hash", "OwnRead", "Children", "Climb", "Cmp", "Lattice", "Witness", "Seeded", "Text", "Arith", "Emit"];
+/// The parts the library has built, by name, each of any view (`OwnRead<node>` is `OwnRead`'s).
+pub const BUILT: &[&str] = &["Scan", "Cmp", "Emit"];
 
 /// Whether part `p` is built (`BUILT`, by its name before its parameters).
 pub fn built(p: &str) -> bool {
@@ -91,7 +89,7 @@ mod tests {
         // A shape's first part not built is its missing one.
         let needed = vec!["Scan<Rel>".to_owned(), "Emit".to_owned()];
         assert_eq!(missing(&needed), None);
-        assert_eq!(missing(&["Hash".to_owned(), "atom/other/words".to_owned()]), Some("atom/other/words"));
+        assert_eq!(missing(&["Cmp".to_owned(), "Hash<NEG>".to_owned()]), Some("Hash<NEG>"));
         assert_eq!(key_of("s-28c54b9d365aab6f"), Some(0x28c5_4b9d_365a_ab6f));
     }
 }

@@ -1009,7 +1009,6 @@ use rerail_blocks::vector::Vector;
                 assert_eq!(r.name, "captured");
                 assert!(r.rels.iter().any(|(t, n, _)| t == "q" && *n == 600), "q's rows: {r:?}");
             }
-            held_by_classes(&w);
         }
         let run = std::fs::read_to_string(dir.join("run.txt")).expect("the run recorded");
         assert!(run.lines().next().is_some_and(|l| l.starts_with("cwd ")) && run.lines().any(|l| l.starts_with("arg ")), "its directory and arguments: {run}");
@@ -1029,40 +1028,11 @@ use rerail_blocks::vector::Vector;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The join lab's classes (its design, steps 6 and 7) of launch `w`: each run's stage records named by their forms,
-    /// and its chain run again with its stages' jobs run by its shapes' classes: what it leaves is what the program's
-    /// run of it leaves, byte for byte (both the lab's, their groups in one order), and what the launch left (as the
-    /// program's is held to it: byte for byte where the launch's groups ran in that order). A launch whose shapes' classes the table lacks fails, naming them; with `RERAIL_CLASSES_WRITE=1` it adds
-    /// them first (as `join-lab classes` does), for the next build.
-    fn held_by_classes(w: &rerail_join_lab::Wave) {
-        assert!(w.labels.iter().all(|l| !l.forms.is_empty()), "each run's stages' forms: {:?}", w.labels);
-        let path = rerail_join_lab::classes::table_path();
-        let mut t = rerail_join_lab::classes::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        if let Err(why) = rerail_join_lab::classes::covers(&t, std::slice::from_ref(w)) {
-            if std::env::var_os("RERAIL_CLASSES_WRITE").is_some() {
-                rerail_join_lab::classes::add(&mut t, std::slice::from_ref(w));
-                std::fs::write(&path, rerail_join_lab::classes::write(&t)).unwrap();
-            }
-            panic!("{why}: the classes' table lacks this launch's classes (RERAIL_CLASSES_WRITE=1 adds them, as `join-lab classes` does)");
-        }
-        let mut l = w.load().unwrap();
-        let ran = l.run_on(rerail_join_lab::Engine::Class).unwrap_or_else(|e| panic!("{}: {e}", w.dir.display()));
-        assert!(ran.classed[0] > 0 && ran.classed[2] == 0, "its stages' jobs run by their classes: {ran:?}");
-        let mut p = w.load().unwrap();
-        p.run();
-        let apart = p.against(&l, false);
-        assert!(apart.is_empty(), "{}: the classes leave what the program leaves: {apart:?}", w.dir.display());
-        for d in l.compare(true).unwrap() {
-            assert!(d.differ == 0, "{}: the classes leave what the launch left: {d:?}", w.dir.display());
-        }
-    }
-
-    /// Each part of the classes over a chunk (the join lab's design, step 6): a stratum of rules whose stages are a
-    /// scan, keyed joins, a semi-join, an anti-join, filters, arithmetic, aggregates (by keys, by none, a value tested),
-    /// run on the device with its launches captured, each launch then run by its shapes' classes and held to what it
-    /// left, and by the program alike.
+    /// The parts' stratum (the join lab's design, step 6): rules whose stages are a scan, keyed joins, a semi-join, an
+    /// anti-join, filters, arithmetic, aggregates (by keys, by none, a value tested), run on the device with its
+    /// launches captured, each launch run again by the program and held to what it left.
     #[test]
-    fn each_part_over_a_chunk_leaves_what_the_program_left() {
+    fn the_parts_stratum_replays_on_the_program_as_it_ran() {
         let _one = capturing();
         // A machine of its own: its captures hold its launches alone, none of another test's on the tests' machine.
         let _run = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::profile::Shared::on(&crate::code_rule_dsl::logic::profile::Machine::new()));
@@ -1121,14 +1091,6 @@ use rerail_blocks::vector::Vector;
             for d in l.compare(true).unwrap() {
                 assert!(d.differ == 0, "{}: the program leaves what the launch left: {d:?}", w.dir.display());
             }
-            held_by_classes(w);
-        }
-        // Its groups ran across the CPU device's threads, in no order: what the order chooses (the arena's claims) is not
-        // held byte for byte (`Wave::exact_on`'s), and the classes are held to the program's run beside them.
-        // Its stages' parts, every one of them: the stratum's forms' parts named.
-        let parts: std::collections::BTreeSet<&str> = waves.iter().flat_map(|w| &w.labels).flat_map(|l| &l.forms).flat_map(|&f| rerail_ukl_rust::join_program::classes::part_names(f)).collect();
-        for p in ["Scan<Rel>", "ByValue<Rel>", "Hash", "Hash<NEG>", "Cmp", "Lattice", "Ops", "Binds", "Emit"] {
-            assert!(parts.contains(p), "a stage of part {p}: {parts:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

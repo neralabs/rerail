@@ -2,7 +2,7 @@
 //!
 //! - `join-lab list <capture> [--shapes shapes.yaml]`: each launch, its shapes by work, its regions and bytes; with the
 //!   catalogue, each shape by its rows, its class or the part it lacks, and its launches captured.
-//! - `join-lab run <capture> [--engine class,program,scalar,metal] [--only <text>]`: each launch replayed on each
+//! - `join-lab run <capture> [--engine program,scalar,metal] [--only <text>]`: each launch replayed on each
 //!   engine, held to what the engine's launch left; an engine that leaves otherwise is an error naming its first
 //!   differing region. A launch whose shapes have no class is listed as such on `class`, not failed. On `scalar` (the
 //!   `scalar` feature), the capture's run is run again with the scalar joins (`scalar::rerun`, once for every launch),
@@ -19,14 +19,12 @@
 //! - `join-lab script <capture> --engine e [--upto K] [--only <text>]`: each launch's size script as the engine's
 //!   load binds it (after its first K dispatches ran), each address placed in the region that holds it (or none).
 //! - `join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html`: the page of a profile's results.
-//! - `join-lab classes <capture>...`: the classes' table (`rerail_ukl_rust::join_program::classes`' `table.rs`, in
-//!   the tree) with the classes of the captures' shapes added, each with the forms its runs' stage records had.
 
 use rerail_join_lab::{Engine, Wave};
 use std::path::Path;
 
 fn usage() -> ! {
-    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine class,program,scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine class,program,scalar,metal] [--repeat N] [--core N] [--sample] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html\n       join-lab classes <capture>...");
+    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine program,scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine program,scalar,metal] [--repeat N] [--core N] [--sample] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
     std::process::exit(2);
 }
 
@@ -112,23 +110,6 @@ fn main() {
     let Some(target) = args.get(1) else { usage() };
     let only = flag(&args, "--only");
     match cmd {
-        "classes" => {
-            let path = rerail_join_lab::classes::table_path();
-            let mut t = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|x| rerail_join_lab::classes::parse(&x)).unwrap_or_else(|e| {
-                eprintln!("join-lab: {}: {e}", path.display());
-                std::process::exit(1);
-            });
-            let before = t.len();
-            for c in args[1..].iter().filter(|a| !a.starts_with("--")) {
-                rerail_join_lab::classes::add(&mut t, &waves(c, only));
-            }
-            if let Err(e) = std::fs::write(&path, rerail_join_lab::classes::write(&t)) {
-                eprintln!("join-lab: {}: {e}", path.display());
-                std::process::exit(1);
-            }
-            let forms: std::collections::BTreeSet<u64> = t.values().flat_map(|(_, f)| f.iter().copied()).collect();
-            println!("{}: {} classes ({} added), {} forms", path.display(), t.len(), t.len() - before, forms.len());
-        }
         "list" => {
             println!("{:<16} {:>8} {:>10} {:>12}  shapes (work)", "launch", "regions", "bytes", "unresolved");
             for w in waves(target, only) {
@@ -172,22 +153,14 @@ fn main() {
                         }
                         continue;
                     }
-                    if e == Engine::Class
-                        && let Err(why) = w.classes()
-                    {
-                        println!("{:<16} {:<8} none   {why}", w.name(), e.name());
-                        continue;
-                    }
                     match rerail_join_lab::replay_in(&w, e, args.iter().any(|a| a == "--reverse")) {
-                        // On the classes: the stage ranges they ran, and those whose text work they left to the program.
                         Ok(r) if r.same() => println!(
-                            "{:<16} {:<8} same   {:>4} dispatches {:>9} groups {:>9.3} ms{}",
+                            "{:<16} {:<8} same   {:>4} dispatches {:>9} groups {:>9.3} ms",
                             w.name(),
                             e.name(),
                             r.ran.dispatches,
                             r.ran.groups,
                             r.ran.seconds * 1e3,
-                            if e == Engine::Class { format!("  {} ranges by classes, {} texts by the program", r.ran.classed[0], r.ran.classed[1]) } else { String::new() }
                         ),
                         Ok(r) => {
                             failed += 1;
@@ -278,12 +251,6 @@ fn main() {
                             }
                             Err(err) => println!("{:<16} {:<8} FAILED {err}", w.name(), e.name()),
                         }
-                        continue;
-                    }
-                    if e == Engine::Class
-                        && let Err(why) = w.classes()
-                    {
-                        println!("{:<16} {:<8} none   {why}", w.name(), e.name());
                         continue;
                     }
                     match rerail_join_lab::profile(&w, e, repeat, sampler.as_ref().map(|s| (s, i as u32 + 1))) {
