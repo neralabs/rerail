@@ -5,7 +5,7 @@
 //! at a time (`parts::kept`, `parts::give`).
 
 use crate::chunk::{CHUNK, Chunk, WORDS};
-use crate::parts::{Flat, Source, Step, Val, give, kept};
+use crate::parts::{Flat, Program, Site, Source, Step, Val, give, kept};
 use crate::rowprog::{BATCH, Bind, Read, RowProg, Src};
 use crate::text::Texts;
 use rerail_ukl_rust::join_program::{Stage, StageReader};
@@ -19,10 +19,51 @@ pub struct BoundStage<'a> {
     pub rf: *const u8,
 }
 
-/// A view part's setup: its reader, its keys (their values a binding's), the view's columns its table holds (its row
-/// program's columns their places), and its program (no tests: the reader's).
-pub struct ViewSetup<'a, const S: usize> {
-    reader: StageReader<'a>,
+/// A view's rows as a site reads them (a view part's reader, `Site::View`): a binding's matches of its keys, a scan's
+/// rows of constant keys, each match's columns. The reader checks every key and test: its matches are the view's.
+pub trait ViewRead {
+    /// The rows of keys `kv` (the record's keys' values, in its order), each given to `f` while it returns true.
+    ///
+    /// # Safety
+    ///
+    /// The reader's rows are live (as it was made over them).
+    unsafe fn each(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool);
+    /// A scan's rows (its keys constants, `kv`), each given to `f` while it returns true.
+    ///
+    /// # Safety
+    ///
+    /// As `each`'s.
+    unsafe fn scan(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool);
+    /// Row `r`'s column `col` (one the setup's `cols` names).
+    ///
+    /// # Safety
+    ///
+    /// As `each`'s; `r` is a row it gave.
+    unsafe fn get(&self, r: u32, col: u32) -> i64;
+}
+
+impl ViewRead for StageReader<'_> {
+    #[inline(always)]
+    unsafe fn each(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool) {
+        // SAFETY: as this function's.
+        unsafe { StageReader::each(self, kv, f) }
+    }
+    #[inline(always)]
+    unsafe fn scan(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool) {
+        // SAFETY: as this function's.
+        unsafe { StageReader::scan(self, kv, f) }
+    }
+    #[inline(always)]
+    unsafe fn get(&self, r: u32, col: u32) -> i64 {
+        // SAFETY: as this function's.
+        unsafe { StageReader::get(self, r, col) }
+    }
+}
+
+/// A view part's setup: its reader (its site's, `Site::View`), its keys (their values a binding's), the view's
+/// columns its table holds (its row program's columns their places), and its program (no tests: the reader's).
+pub struct ViewSetup<'a, const S: usize, D: Site = Program> {
+    reader: D::View<'a>,
     keys: Vec<Val>,
     cols: Vec<u32>,
     prog: RowProg,
@@ -36,14 +77,23 @@ pub struct ViewSetup<'a, const S: usize> {
     pub passed: core::cell::RefCell<Vec<u64>>,
 }
 
-impl<'a, const S: usize> ViewSetup<'a, S> {
+impl<'a, const S: usize> ViewSetup<'a, S, Program> {
     /// A part of view `v`, its keys `keys` (in its record's order), the view's columns `cols` and its program `prog`
     /// over them (its tests dropped: the reader's), its rows carrying `carry`.
     ///
     /// # Safety
     ///
     /// `v`'s view and blocks are live while it is (`StageReader::new`).
-    pub unsafe fn new(v: BoundStage<'a>, keys: Vec<Val>, cols: Vec<usize>, mut prog: RowProg, carry: Vec<usize>) -> Self {
+    pub unsafe fn new(v: BoundStage<'a>, keys: Vec<Val>, cols: Vec<usize>, prog: RowProg, carry: Vec<usize>) -> Self {
+        // SAFETY: as this function's.
+        ViewSetup::over(unsafe { StageReader::new(v.stage, v.r, v.rf) }, keys, cols, prog, carry)
+    }
+}
+
+impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
+    /// A part of a view `reader` reads, its keys `keys` (in its record's order), the view's columns `cols` and its
+    /// program `prog` over them (its tests dropped: the reader's), its rows carrying `carry`.
+    pub fn over(reader: D::View<'a>, keys: Vec<Val>, cols: Vec<usize>, mut prog: RowProg, carry: Vec<usize>) -> Self {
         prog.tests.clear();
         let plain = prog.is_plain().then(|| prog.binds.iter().map(|&(b, slot)| match b {
             Bind::Read(Read { src: Src::Col(c), .. }) => (c, slot),
@@ -53,8 +103,7 @@ impl<'a, const S: usize> ViewSetup<'a, S> {
         out.n = 0;
         let passed = vec![0; 1 + prog.passed.len()];
         ViewSetup {
-            // SAFETY: as this function's.
-            reader: unsafe { StageReader::new(v.stage, v.r, v.rf) },
+            reader,
             keys,
             cols: cols.into_iter().map(|c| c as u32).collect(),
             prog,
@@ -122,12 +171,12 @@ impl<'a, const S: usize> ViewSetup<'a, S> {
 }
 
 /// A join over a view: each live row's matches its program keeps, given on a full chunk at a time.
-pub struct ViewJoin;
+pub struct ViewJoin<D: Site = Program>(core::marker::PhantomData<D>);
 
-impl<const S: usize> Step<S> for ViewJoin {
-    type Setup<'a> = ViewSetup<'a, S>;
+impl<const S: usize, D: Site> Step<S> for ViewJoin<D> {
+    type Setup<'a> = ViewSetup<'a, S, D>;
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &ViewSetup<'_, S>, c: &mut Chunk<S>, next: &mut N) {
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         let (mut pairs, mut table) = (s.pairs.borrow_mut(), s.table.borrow_mut());
         pairs.clear();
         table.clear();
@@ -140,7 +189,7 @@ impl<const S: usize> Step<S> for ViewJoin {
         give(&s.carry, s.plain.as_deref(), &s.prog, &Flat { t: &table, w: s.width() }, c, &pairs, &mut s.out.borrow_mut(), next);
     }
 
-    fn end<N: FnMut(&mut Chunk<S>)>(s: &ViewSetup<'_, S>, next: &mut N) {
+    fn end<N: FnMut(&mut Chunk<S>)>(s: &ViewSetup<'_, S, D>, next: &mut N) {
         let mut held = s.out.borrow_mut();
         let o: &mut Chunk<S> = &mut held;
         if o.n > 0 {
@@ -153,24 +202,24 @@ impl<const S: usize> Step<S> for ViewJoin {
 }
 
 /// A semi-join over a view: rows with no match are no longer live.
-pub struct ViewSemi;
+pub struct ViewSemi<D: Site = Program>(core::marker::PhantomData<D>);
 
-impl<const S: usize> Step<S> for ViewSemi {
-    type Setup<'a> = ViewSetup<'a, S>;
+impl<const S: usize, D: Site> Step<S> for ViewSemi<D> {
+    type Setup<'a> = ViewSetup<'a, S, D>;
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &ViewSetup<'_, S>, c: &mut Chunk<S>, next: &mut N) {
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, false);
         next(c);
     }
 }
 
 /// An anti-join over a view: rows with a match are no longer live.
-pub struct ViewAnti;
+pub struct ViewAnti<D: Site = Program>(core::marker::PhantomData<D>);
 
-impl<const S: usize> Step<S> for ViewAnti {
-    type Setup<'a> = ViewSetup<'a, S>;
+impl<const S: usize, D: Site> Step<S> for ViewAnti<D> {
+    type Setup<'a> = ViewSetup<'a, S, D>;
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &ViewSetup<'_, S>, c: &mut Chunk<S>, next: &mut N) {
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, true);
         next(c);
     }
@@ -178,11 +227,11 @@ impl<const S: usize> Step<S> for ViewAnti {
 
 /// A scan of a view, its keys constants (a kind's nodes, a field's rows): its rows that pass the reader, through its
 /// program a chunk at a time, as a scan's (`parts::Scan`).
-pub struct ViewScan;
+pub struct ViewScan<D: Site = Program>(core::marker::PhantomData<D>);
 
-impl<const S: usize> Source<S> for ViewScan {
-    type Setup<'a> = ViewSetup<'a, S>;
-    fn each<N: FnMut(&mut Chunk<S>)>(s: &ViewSetup<'_, S>, c: &mut Chunk<S>, next: &mut N) {
+impl<const S: usize, D: Site> Source<S> for ViewScan<D> {
+    type Setup<'a> = ViewSetup<'a, S, D>;
+    fn each<N: FnMut(&mut Chunk<S>)>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         let kv = s.kv(c, 0);
         let w = s.width();
         // A chunk's rows: their columns, a row a match (`table`), then the program over them.

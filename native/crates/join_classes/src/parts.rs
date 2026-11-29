@@ -607,6 +607,8 @@ pub trait Site: 'static {
     type Rows<'a>: RelRows;
     type Probed<'a>: Probed;
     type Sink<'a>: Sink;
+    /// A view's rows as the site reads them (a view part's, `view::ViewRead`).
+    type View<'a>: crate::view::ViewRead;
 }
 
 /// A relation's rows as a site holds them, read where they lie: a scan's (`Scan`).
@@ -641,6 +643,7 @@ impl Site for Program {
     type Rows<'a> = &'a Relation;
     type Probed<'a> = InPlace<'a>;
     type Sink<'a> = Out;
+    type View<'a> = rerail_ukl_rust::join_program::StageReader<'a>;
 }
 
 /// A relation's hashed index read where it lies, as the program's stage reads it: a key's bucket by its hash

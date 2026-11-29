@@ -9,6 +9,7 @@
 use std::cell::{Cell, RefCell};
 
 use rerail_join_classes::class::{Part, SLOTS};
+use rerail_join_classes::view::ViewSetup;
 use rerail_join_classes::parts::{AggSetup, At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
 use rerail_join_classes::{CHUNK, Chunk};
@@ -24,6 +25,58 @@ impl Site for SetfixSite {
     type Rows<'a> = Scanned<'a>;
     type Probed<'a> = Ordered<'a>;
     type Sink<'a> = Heads<'a>;
+    type View<'a> = Viewed<'a>;
+}
+
+/// A view's rows as setfix reads them for a view's part (`ViewRead`): the walk's probe of them (`Ordered`), each
+/// candidate checked against the keys (the probe's first columns) and the atom's tests, as the walk checks them.
+pub(super) struct Viewed<'a> {
+    probed: Ordered<'a>,
+    nkeys: usize,
+    /// A first step's range's ends (`Range`, after the keys), its constants.
+    ends: Vec<i64>,
+    /// The atom's tests, as places of the probe's columns.
+    tests: Vec<(usize, usize)>,
+    kv: RefCell<Vec<i64>>,
+    spans: RefCell<Vec<(u16, u32, u32)>>,
+}
+
+impl Viewed<'_> {
+    fn rows(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
+        let mut buf = self.kv.borrow_mut();
+        buf.resize((self.nkeys + self.ends.len()).max(1) * CHUNK, 0);
+        for (q, &v) in kv[..self.nkeys].iter().chain(&self.ends).enumerate() {
+            buf[q * CHUNK] = v;
+        }
+        let mut spans = self.spans.borrow_mut();
+        spans.clear();
+        if !self.probed.empty() {
+            self.probed.spans(self.nkeys, &buf, 1, &mut spans);
+        }
+        for &(_, lo, hi) in spans.iter() {
+            for id in lo..hi {
+                let hit = (0..self.nkeys).all(|q| self.probed.at(id, q) == kv[q]) && self.tests.iter().all(|&(a, b)| self.probed.at(id, a) == self.probed.at(id, b));
+                if hit && !f(id) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+impl rerail_join_classes::view::ViewRead for Viewed<'_> {
+    #[inline(always)]
+    unsafe fn each(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool) {
+        self.rows(kv, f);
+    }
+    #[inline(always)]
+    unsafe fn scan(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool) {
+        self.rows(kv, f);
+    }
+    #[inline(always)]
+    unsafe fn get(&self, r: u32, col: u32) -> i64 {
+        self.probed.data.get(r, col as usize)
+    }
 }
 
 /// Where a relation's rows lie: its own rows (a component relation's, an input's), or a view's source, whose
@@ -457,6 +510,12 @@ enum Kind {
     Pass,
     /// An aggregate (`Scalar`: a count, a least or a most) of each binding's matches, bound or tested.
     Agg,
+    /// An atom over a view the device reads in place (`setfix::device_read`), or a first one keyed by constants alone
+    /// (`class::first_by_consts`): the device's view parts, read by setfix's probe (`Viewed`).
+    ViewScan,
+    ViewJoin,
+    ViewSemi,
+    ViewAnti,
 }
 
 impl Kind {
@@ -470,6 +529,10 @@ impl Kind {
             Kind::Map => "Map",
             Kind::Pass => "Pass",
             Kind::Agg => "Agg",
+            Kind::ViewScan => "ViewScan",
+            Kind::ViewJoin => "ViewJoin",
+            Kind::ViewSemi => "ViewSemi",
+            Kind::ViewAnti => "ViewAnti",
         }
     }
 }
@@ -630,18 +693,30 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
             }
             Step::Atom { src, neg, keys, binds, .. } => {
                 probed_by(j, src, keys)?;
+                // As the device reads it: a view in place (`device_read`), and a first join keyed by constants alone,
+                // are its view parts' (`DeviceRead::viewed`, `first_by_consts`).
+                let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+                let viewed = match src {
+                    Src::In(rel, ix) => super::device_read(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS).viewed(),
+                    _ => false,
+                };
+                let consts = keys.iter().all(|&(_, k)| matches!(k, Key::Const(_)));
                 let kind = match (i, *neg) {
+                    (0, false) if !binds.is_empty() && consts && (viewed || !keys.is_empty()) => Kind::ViewScan,
                     // A first step's key is the walk's preset slots' or constants: its rows found by the probe
                     // (`run_into`).
                     (0, false) => Kind::Scan,
                     (0, true) => return Err("a negated first step"),
+                    (_, true) if viewed => Kind::ViewAnti,
                     (_, true) => Kind::Anti,
                     // An atom that binds nothing is a test: the rest runs once if a row matches (the walk's `exists`).
+                    _ if binds.is_empty() && viewed => Kind::ViewSemi,
                     _ if binds.is_empty() => Kind::Semi,
+                    _ if viewed => Kind::ViewJoin,
                     _ => Kind::Probe,
                 };
                 let fused = match kind {
-                    Kind::Scan | Kind::Probe => j.device_fused_at(i).map(std::borrow::Cow::into_owned),
+                    Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin => j.device_fused_at(i).map(std::borrow::Cow::into_owned),
                     _ => None,
                 };
                 if let Some(f) = &fused {
@@ -687,8 +762,12 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         x if x >= steps.len() => Some(c.kinds.clone()),
         x if x + 1 == steps.len() && x > 0 => {
             let mut k = c.kinds.clone();
-            if k[last] == Kind::Probe && c.steps[last] == (x, 1) {
-                k[last] = Kind::Semi;
+            if c.steps[last] == (x, 1) {
+                k[last] = match k[last] {
+                    Kind::Probe => Kind::Semi,
+                    Kind::ViewJoin => Kind::ViewSemi,
+                    other => other,
+                };
             }
             Some(k)
         }
@@ -837,9 +916,11 @@ pub(super) enum Drive<'d> {
 }
 
 /// Whether the class of `plan` runs where the walk would: its form for the walk's (a collecting walk's or not),
-/// from a level's pairs (`paired`) or not.
-pub(super) fn fits(plan: &Plan, collect: bool, paired: bool) -> bool {
-    if paired { plan.paired_kinds(collect).is_some() } else { plan.kinds(collect).is_some() }
+/// from a level's pairs (`paired`) or not, run once with no budget (`once`) or not. A view's scan first takes its rows
+/// whole: it runs once (no binding's slots, no chunk a budget cuts at).
+pub(super) fn fits(plan: &Plan, collect: bool, paired: bool, once: bool) -> bool {
+    let kinds = if paired { plan.paired_kinds(collect) } else { plan.kinds(collect) };
+    kinds.is_some_and(|k| once || k[0] != Kind::ViewScan)
 }
 
 /// The rows source `src` reads, a delta's or all, with their dead rows.
@@ -1155,7 +1236,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 parts.push(Part::Agg(AggSetup { probe, kind, col, bind, slot: out, over: Default::default() }));
                 continue;
             }
-            Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi => {}
+            Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi | Kind::ViewScan | Kind::ViewJoin | Kind::ViewSemi | Kind::ViewAnti => {}
         }
         let Step::Atom { src, keys, binds, tests, .. } = step else { unreachable!("an atom's part is of an atom") };
         // A fused atom's binds are its program's (`fuse_into`).
@@ -1173,6 +1254,32 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             hi: if r.doc { None } else { r.hi.map(|(k, eq)| (end(k), eq)) },
             doc: r.doc,
         });
+        if matches!(kind, Kind::ViewScan | Kind::ViewJoin | Kind::ViewSemi | Kind::ViewAnti) {
+            // A view's part (`ViewSetup`), its reader setfix's probe (`Viewed`): the atom's tests the reader's, its
+            // program's the rest. A scan's runs once, its keys and its range's ends constants (`fits`).
+            let first = kind == Kind::ViewScan;
+            if let Some(f) = fused {
+                let none = |_: usize| None;
+                fuse_into(&mut cols, &mut prog, f, &|c| c, &val, first.then_some(&none as &dyn Fn(usize) -> Option<usize>));
+            }
+            let tests = std::mem::take(&mut prog.tests);
+            let konst = |v: Val| match v {
+                Val::Const(c) => c,
+                Val::Slot(_) => unreachable!("a view's scan's keys and ends constants (`chain`, `fits`)"),
+            };
+            let ends = if first { ends.iter().map(|&e| konst(e)).collect() } else { Vec::new() };
+            let probed = ordered(j, store, src, &kcols, cols.clone(), if first { range } else { None });
+            let reader = Viewed { probed, nkeys: keys.len(), ends, tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()) };
+            let carry = if first { Vec::new() } else { before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect() };
+            let v = ViewSetup::over(reader, keys.iter().map(|&(_, k)| val(k)).collect(), cols, prog, carry);
+            parts.push(match kind {
+                Kind::ViewScan => Part::ViewScan(v),
+                Kind::ViewJoin => Part::ViewJoin(v),
+                Kind::ViewSemi => Part::ViewSemi(v),
+                _ => Part::ViewAnti(v),
+            });
+            continue;
+        }
         if kind == Kind::Scan {
             if let Some(f) = fused {
                 // A slot a scan's program reads is a binding's (`BIND + k`).
@@ -1219,7 +1326,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             Kind::Probe => Part::Probe(probe.carrying(carry)),
             Kind::Anti => Part::Anti(probe),
             Kind::Semi => Part::Semi(probe),
-            Kind::Scan | Kind::Filter | Kind::Map | Kind::Pass | Kind::Agg => unreachable!("an atom's part"),
+            _ => unreachable!("an atom's part"),
         });
     }
     let terms = j.out.iter().map(|t| match *t {
@@ -1268,21 +1375,25 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 }
             }
             runs += 1;
-            {
-                let Part::Scan(scan) = &mut parts[0] else { unreachable!("a class's first part is its scan") };
-                scan.rel.bind.copy_from_slice(&vals);
-                if let Some(f) = &first {
-                    scan.rel.ids = Some(f.ids(ys, &vals));
+            // A scan's rows a window at a time; a view's scan's whole, once (`fits`).
+            match &mut parts[0] {
+                Part::Scan(scan) => {
+                    scan.rel.bind.copy_from_slice(&vals);
+                    if let Some(f) = &first {
+                        scan.rel.ids = Some(f.ids(ys, &vals));
+                    }
+                    total = scan.rel.total();
                 }
-                total = scan.rel.total();
+                _ => total = 1,
             }
-            let window = if budget == u64::MAX { total.max(1) } else { CHUNK as u32 };
+            let window = if budget == u64::MAX || !matches!(parts[0], Part::Scan(_)) { total.max(1) } else { CHUNK as u32 };
             at = 0;
             loop {
-                let Part::Scan(scan) = &parts[0] else { unreachable!("a class's first part is its scan") };
                 let end = (at + window).min(total);
-                scan.rel.from.set(at);
-                scan.rel.to.set(end);
+                if let Part::Scan(scan) = &parts[0] {
+                    scan.rel.from.set(at);
+                    scan.rel.to.set(end);
+                }
                 let ran = match &clock {
                     Some(k) => rerail_join_classes::class::run_site(&parts, &counts, k, &emit),
                     None => rerail_join_classes::class::run_site(&parts, &counts, &(), &emit),
@@ -1330,6 +1441,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             Part::Scan(s) => s.passed.borrow().clone(),
             Part::Probe(s) => s.passed.borrow().clone(),
             Part::Filter(s) => s.passed.borrow().clone(),
+            Part::ViewScan(s) | Part::ViewJoin(s) => s.passed.borrow().clone(),
             _ => Vec::new(),
         };
         for q in 0..span {

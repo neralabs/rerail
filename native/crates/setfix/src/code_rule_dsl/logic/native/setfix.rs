@@ -8859,6 +8859,88 @@ pub fn checking_join_classes<R>(f: impl FnOnce() -> R) -> R {
     class_site::with_mode(class_site::Mode::Check, f)
 }
 
+/// The most keys a device stage holds (`metal_join::MAX_KEYS`, asserted equal there).
+pub const STAGE_KEYS: usize = 8;
+
+/// Where the device reads an input (decisions 0325 and 0353; `device::resident` acts on it): the one choice its
+/// stage's form, and a class's name of that stage, follow. A view read in place is a view's part (`ViewJoin`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DeviceRead {
+    /// Rows in a block, read where they lie (`placed`).
+    Block,
+    /// A `has` axis read off the tape, probed by one of its columns.
+    Axis,
+    /// A view filtered by constants, read in place whole, its constants keys its stage adds.
+    FilteredView,
+    /// A view filtered by constants of a source in a block, read there.
+    FilteredBlock,
+    /// A whole view read in place.
+    WholeView,
+    /// No rows: nothing read.
+    Empty,
+    /// Read neither way: no device form (the stratum runs on the CPU).
+    Unread,
+}
+
+impl DeviceRead {
+    /// Whether its rows are a view's read in place (its stage's record bound as a view's).
+    pub fn viewed(self) -> bool {
+        matches!(self, DeviceRead::Axis | DeviceRead::FilteredView | DeviceRead::WholeView)
+    }
+}
+
+/// Input `rel`'s rows in a block, as the device reads them where they lie: a whole view's source's (one made on
+/// lookup makes them when read), else its own; and how many columns the block's relation holds.
+pub fn device_placed(rel: &InRel) -> Option<(InBlock, usize)> {
+    match &rel.view {
+        // A source made on lookup numbers only the rows looked up so far; the relation it is bound by holds every pair
+        // (a layered axis's, its tape values' too, decision 0431 §8). A stage reads the view whole: a source whose rows
+        // are made later makes them (`in_block_whole`; a batch's matcher relations, before any other read made them).
+        Some(view) if view.whole() && rel.ndead == 0 => view.src.in_block_whole().filter(|b| b.rows as usize == rel.len() || view.src.made_on_lookup()).map(|b| (b, view.src.columns().len())),
+        _ => rel.in_block().map(|b| (b, rel.k)),
+    }
+}
+
+/// Column `c` of `rel` as its owner holds it: a whole view's source's column, else its own.
+pub fn owner_col(rel: &InRel, c: usize) -> usize {
+    match &rel.view {
+        Some(v) if v.whole() && rel.ndead == 0 => v.column(c),
+        _ => c,
+    }
+}
+
+/// Where the device reads `rel` for a stage keyed by its columns `cols`, one that checks keys (`keyed`: a join, a
+/// semi- or anti-join, an aggregate's or a witness's) or not, of at most `max_keys` keys.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) -> DeviceRead {
+    if device_placed(rel).is_some() {
+        return DeviceRead::Block;
+    }
+    // A `has` axis probed by one of its columns is read off the tape (decision 0353 step 5).
+    let walked = rel.ndead == 0 && matches!(cols.iter().map(|&c| owner_col(rel, c)).collect::<Vec<_>>()[..], [0] | [1]);
+    if walked && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) {
+        return DeviceRead::Axis;
+    }
+    // A view filtered by constants, where its stage checks keys and they fit with the constants (decision 0353 step 4):
+    // in place, or in its source's block (step 6).
+    if let Some(view) = rel.view.as_ref().filter(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= max_keys)
+        && keyed
+    {
+        if view.src.device_view().is_some() {
+            return DeviceRead::FilteredView;
+        }
+        if view.src.in_block().is_some_and(|b| b.rows as usize == view.src.len()) {
+            return DeviceRead::FilteredBlock;
+        }
+    }
+    let n = rel.len() - rel.ndead;
+    match &rel.view {
+        Some(view) if view.whole() && rel.ndead == 0 && view.src.device_view().is_some_and(|d| d.rows == n) => DeviceRead::WholeView,
+        _ if n == 0 => DeviceRead::Empty,
+        _ => DeviceRead::Unread,
+    }
+}
+
 /// Whether a scan's walk may run in morsels (`run_join_in_each`'s `morsels`): `RERAIL_MORSELS=off` walks every join
 /// on its caller's thread, as before (to compare).
 /// Not under `walks_whole`.
@@ -9892,7 +9974,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     let mut check = None;
     let mode = class_site::mode();
     let each_ys: Option<&[usize]> = each.as_ref().map(|e| e.0);
-    let fits = |p: &class_site::Plan| !(each.is_some() && paired.is_some()) && class_site::fits(p, collect.is_some(), paired.is_some());
+    let fits = |p: &class_site::Plan| !(each.is_some() && paired.is_some()) && class_site::fits(p, collect.is_some(), paired.is_some(), each.is_none() && limit.is_none());
     if mode != class_site::Mode::Off && class_site::takes(limit.as_ref())
         && let Some(plan) = j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| fits(p))
     {
@@ -9916,13 +9998,14 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let why = match j.class.get_or_init(|| class_site::plan(j)) {
             Err(why) => why,
             Ok(_) if each.is_some() && paired.is_some() => "a walk for each value of a level's pairs",
-            Ok(_) if paired.is_some() && !class_site::fits(j.class.get().and_then(|p| p.as_ref().ok()).expect("a plan"), collect.is_some(), true) => "a walk of a level's pairs",
+            Ok(_) if paired.is_some() && !class_site::fits(j.class.get().and_then(|p| p.as_ref().ok()).expect("a plan"), collect.is_some(), true, true) => "a walk of a level's pairs",
+            Ok(_) if (each.is_some() || limit.is_some()) && class_site::fits(j.class.get().and_then(|p| p.as_ref().ok()).expect("a plan"), collect.is_some(), paired.is_some(), true) => "a view's scan first, run for each value or under a budget",
             Ok(_) if !class_site::takes(limit.as_ref()) => "a walk whose later step's rows a cut restricts",
             Ok(_) if collect.is_some() => "a collecting walk's form",
             Ok(_) => "past the tail, more than its last step",
         };
         crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks with no class: {why}"), 1);
-        if why == "a step other than an atom" || why == "no class of its parts built" {
+        if matches!(j.class.get(), Some(Err(_))) {
             let steps: Vec<String> = j.steps.iter().map(shape_token).collect();
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: {why}: {}", steps.join(" , ")), 1);
         }

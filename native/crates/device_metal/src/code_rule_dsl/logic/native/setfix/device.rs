@@ -1627,10 +1627,7 @@ fn copy_stage(first: usize, out: usize, a: Key, b: Key, form: u32, origin: &[Opt
 
 /// Column `c` of `rel` among its owner's columns: a whole view's, its source's.
 fn owner_col(rel: &InRel, c: usize) -> usize {
-    match &rel.view {
-        Some(v) if v.whole() && rel.ndead == 0 => v.column(c),
-        _ => c,
-    }
+    crate::code_rule_dsl::logic::native::setfix::owner_col(rel, c)
 }
 
 /// The screen of a stage of `rel` (decision 0488): the kept filter of the first of `d`'s keys' columns (the
@@ -1795,14 +1792,11 @@ struct Run<'p> {
 /// `rel`'s rows where they lie in a block, and the columns there: a flat relation's (its dead rows marked by its
 /// dead rows' delta, `InBlock::dead`, which the kernels skip), or a whole view's source's (the vtab's `Relation`).
 fn placed(rel: &Arc<InRel>) -> Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
-    match &rel.view {
-        // A source made on lookup numbers only the rows looked up so far; the relation it is bound by holds every pair
-        // (a layered axis's, its tape values' too, decision 0431 §8). A stage reads the view whole: a source whose rows
-        // are made later makes them (`in_block_whole`; a batch's matcher relations, before any other read made them).
-        Some(view) if view.whole() && rel.ndead == 0 => view.src.in_block_whole().filter(|b| b.rows as usize == rel.len() || view.src.made_on_lookup()).map(|b| (b, view.src.columns().len())),
-        _ => rel.in_block().map(|b| (b, rel.k)),
-    }
+    crate::code_rule_dsl::logic::native::setfix::device_placed(rel)
 }
+
+// A stage's keys, as setfix's naming of a shape counts them (`setfix::device_read`).
+const _: () = assert!(mj::MAX_KEYS == crate::code_rule_dsl::logic::native::setfix::STAGE_KEYS);
 
 // A class's view part reads the device's stage record as the program's (`Run::descs`): the two are one layout.
 const _: () = assert!(size_of::<mj::Stage>() == size_of::<rerail_ukl_rust::join_program::Stage>());
@@ -1830,8 +1824,12 @@ fn with_consts(mut d: mj::Stage, consts: &[(u32, i64)]) -> mj::Stage {
 /// runs on the CPU.
 #[allow(clippy::type_complexity)]
 fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: &mut mj::Batch, rep: &mut Report) -> Result<(Rc<mj::DevRel>, Option<Rc<mj::DevIndex>>, Vector<u32>, Consts), String> {
+    // Where it is read (`setfix::device_read`, the choice a class's name of its stage follows too).
+    use crate::code_rule_dsl::logic::native::setfix::DeviceRead;
+    let read = crate::code_rule_dsl::logic::native::setfix::device_read(rel, cols, matches!(mode, mj::JOIN | mj::SEMI | mj::ANTI | mj::AGG | mj::WITNESS), mj::MAX_KEYS);
     // Rows in a block are read where they lie (decision 0325 step 3).
-    if let Some((b, ncols)) = placed(rel) {
+    if read == DeviceRead::Block {
+        let (b, ncols) = placed(rel).expect("rows in a block");
         let dev = Rc::new(mj::DevRel::in_block(&b, ncols).map_err(|e| format!("{e:?}: a relation in its block"))?);
         rep.in_place += 1;
         // Every column of the owner, at its own place.
@@ -1846,8 +1844,8 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
     }
     // A `has` axis probed by one of its columns is read off the tape (decision 0353 step 5): a stage walks each
     // binding's rows there (`mj::Batch::by_has`), nothing made or uploaded. Read otherwise, its rows are uploaded.
-    let walked = rel.ndead == 0 && matches!(cols.iter().map(|&c| owner_col(rel, c)).collect::<Vec<_>>()[..], [0] | [1]);
-    if let Some(w) = rel.view.as_ref().filter(|_| walked).and_then(|v| v.src.has_walk()) {
+    if read == DeviceRead::Axis {
+        let w = rel.view.as_ref().and_then(|v| v.src.has_walk()).expect("a has axis");
         let dev = Rc::new(mj::DevRel::has(w.nodes, w.view, &w.kinds).map_err(|e| format!("{e:?}: a has axis read off the tape"))?);
         rep.in_place += 1;
         crate::code_rule_dsl::prof::count("device.view_read.has", 1);
@@ -1862,10 +1860,9 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
     // holds, it is uploaded as before.
     // A view of no source column for each of its relation's (`SELECT 1 ... WHERE`, a gate's: whether rows are there)
     // has no place to read each column at: it goes on below.
-    if let Some(view) = rel.view.as_ref().filter(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= mj::MAX_KEYS)
-        && matches!(mode, mj::JOIN | mj::SEMI | mj::ANTI | mj::AGG | mj::WITNESS)
-        && let Some(d) = view.src.device_view()
-    {
+    if read == DeviceRead::FilteredView {
+        let view = rel.view.as_ref().expect("a filtered view");
+        let d = view.src.device_view().expect("a view the device reads in place");
         let ncols = view.src.columns().len();
         let dev = Rc::new(mj::DevRel::view_in(d.home, ncols, d.rows, d.in_place).map_err(|e| format!("{e:?}: a filtered view read in place"))?);
         rep.in_place += 1;
@@ -1889,10 +1886,9 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
     }
     // A view filtered by constants of a source in a block is read there whole (decision 0353 step 6), as a view the
     // device reads in place is: its constants keys its stage adds.
-    if let Some(view) = rel.view.as_ref().filter(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= mj::MAX_KEYS)
-        && matches!(mode, mj::JOIN | mj::SEMI | mj::ANTI | mj::AGG | mj::WITNESS)
-        && let Some(b) = view.src.in_block().filter(|b| b.rows as usize == view.src.len())
-    {
+    if read == DeviceRead::FilteredBlock {
+        let view = rel.view.as_ref().expect("a filtered view");
+        let b = view.src.in_block().expect("a filtered view's source in a block");
         let ncols = view.src.columns().len();
         let dev = Rc::new(mj::DevRel::in_block(&b, ncols).map_err(|e| format!("{e:?}: a filtered relation in its block"))?);
         rep.in_place += 1;
@@ -1904,11 +1900,10 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
         if ix.built { rep.sorts += 1 } else { rep.sort_hits += 1 }
         return Ok((dev, Some(ix), place, consts));
     }
-    let whole = matches!(&rel.view, Some(v) if v.whole() && rel.ndead == 0);
     let n = rel.len() - rel.ndead;
     // A whole view the device reads in place (decision 0353 step 4).
     let made = match &rel.view {
-        Some(view) if whole => view.src.device_view().filter(|d| d.rows == n),
+        Some(view) if read == DeviceRead::WholeView => view.src.device_view(),
         _ => None,
     };
     let (dev, held): (mj::DevRel, Vector<usize>) = match made.as_ref().map(|d| (d.view, d.in_place.clone(), d.home.clone())) {
