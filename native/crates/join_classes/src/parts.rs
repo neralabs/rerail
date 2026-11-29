@@ -293,28 +293,115 @@ impl<const S: usize> Step<S> for Pass {
     }
 }
 
-/// A class's rows: its live rows' slots `slots`, in order, each slot's appended to its column of `out`.
+/// Address space a class's rows reserve (nothing resident until written; a relation block's, `rerail_blocks::long`'s
+/// reservation): 4 GiB, 256 MiB where there is no mapping.
+#[cfg(any(unix, windows))]
+const OUT_RESERVE: usize = 1 << 32;
+#[cfg(not(any(unix, windows)))]
+const OUT_RESERVE: usize = 256 << 20;
+
+/// A class's rows: a relation of its own, a column a slot of its rows, in chunks that grow by quarter steps
+/// (`rerail_blocks::rows`), reserved at once for the rows the program guesses (`Out::new`'s `rows`): rows past the
+/// guess grow its chunks (no column copied), and rows short of it leave room unwritten (never resident).
+pub struct Out {
+    block: rerail_blocks::block::Block,
+    rel: *const Relation,
+    /// The relation's lock, which a claim past the rows reserved makes chunks under (`Rows::claim`).
+    lock: std::sync::Mutex<()>,
+    width: usize,
+}
+
+impl Out {
+    /// Room for a class's rows of `width` slots: chunks for `rows` of them made now.
+    pub fn new(width: usize, rows: usize) -> Out {
+        let block = rerail_blocks::block::Block::anon(rerail_blocks::block::kind::FACTS, OUT_RESERVE);
+        // A class of no slots counts its rows (a column held, never written).
+        let spec = rerail_blocks::relation::Spec { widths: vec![8; width.max(1)], order: Vec::new(), indexes: Vec::new(), min_log: rerail_blocks::rows::MIN_LOG };
+        let rel: *const Relation = Relation::create(&block, &spec, None);
+        // SAFETY: the relation lies in `block`, which `Out` holds (its mapping never moves).
+        unsafe { &*rel }.rows.reserve(&block, rows.max(1) as u64);
+        Out { block, rel, lock: std::sync::Mutex::new(()), width }
+    }
+
+    /// Its rows' columns.
+    pub fn rows(&self) -> &rerail_blocks::rows::Rows {
+        // SAFETY: as `new`'s: the relation lies in the block it holds.
+        unsafe { &(*self.rel).rows }
+    }
+
+    /// Its slots a row.
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Its rows.
+    pub fn len(&self) -> usize {
+        self.rows().len() as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Row `i`'s slot `c`.
+    pub fn get(&self, i: usize, c: usize) -> i64 {
+        self.rows().get(i as u32, c)
+    }
+
+    /// Column `c`'s rows `from..from + out.len()`, a chunk at a time.
+    pub fn read(&self, c: usize, from: usize, out: &mut [i64]) {
+        self.rows().read_range(c, from as u32, out);
+    }
+
+    /// Its columns, each whole (a test's or the lab's comparison).
+    pub fn cols(&self) -> Vec<Vec<i64>> {
+        (0..self.width)
+            .map(|c| {
+                let mut v = vec![0; self.len()];
+                self.read(c, 0, &mut v);
+                v
+            })
+            .collect()
+    }
+
+    /// `n` rows claimed (one add; chunks made past the reserved rows, under its lock): their first.
+    fn claim(&self, n: usize) -> u32 {
+        self.rows().claim(&self.block, &self.lock, n as u32)
+    }
+}
+
+/// A class's rows: its live rows' slots `slots`, in order, each slot's written to its column of `out`.
 pub struct Emit;
 pub struct EmitSetup<'o> {
     pub slots: Vec<usize>,
-    pub out: core::cell::RefCell<&'o mut Vec<Vec<i64>>>,
+    pub out: &'o Out,
 }
 
 impl<const S: usize> Step<S> for Emit {
     type Setup<'a> = EmitSetup<'a>;
     #[inline(always)]
     fn run<N: FnMut(&mut Chunk<S>)>(s: &EmitSetup<'_>, c: &mut Chunk<S>, _next: &mut N) {
-        let mut out = s.out.borrow_mut();
-        out.resize_with(s.slots.len(), Vec::new);
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
-        // A column at a time: its live rows gathered, appended in one pass; a chunk all live, its column copied.
-        for (o, &slot) in out.iter_mut().zip(&s.slots) {
+        if n == 0 {
+            return;
+        }
+        let (out, first) = (s.out, s.out.claim(n));
+        // A column at a time, into its claimed rows where they lie: a chunk all live, its column written as it is;
+        // else its live rows gathered first.
+        // Written before read (never zeroed): the gathered rows `[0, n)`.
+        let mut buf = [core::mem::MaybeUninit::<i64>::uninit(); CHUNK];
+        for (k, &slot) in s.slots.iter().enumerate() {
             let col = &c.cols[slot];
             if n == c.n {
-                o.extend_from_slice(&col[..n]);
+                out.rows().write_range(k, first, &col[..n]);
             } else {
-                o.extend(at[..n].iter().map(|&r| col[r as usize & (CHUNK - 1)]));
+                for (x, &r) in buf[..n].iter_mut().zip(&at[..n]) {
+                    x.write(col[r as usize & (CHUNK - 1)]);
+                }
+                // SAFETY: `buf[..n]` is written just above.
+                let vals = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<i64>(), n) };
+                out.rows().write_range(k, first, vals);
             }
         }
     }
@@ -355,6 +442,25 @@ impl<const S: usize> Step<S> for TextLen {
         }
         s.unheld.set(s.unheld.get() + unheld);
         next(c);
+    }
+}
+
+/// Lanes a vector of the key hash takes (`mix_lanes`).
+const MIX_LANES: usize = 8;
+
+/// Each of `h`'s hashes with its key's next value `vals` mixed in (`rerail_blocks::mix`), `MIX_LANES` keys a vector
+/// (`rerail_ukl_rust::lanes::key_mix`: 32-bit multiplies), the rest one at a time. A key's hash is its values mixed
+/// in turn into `rerail_blocks::SEED`, a value a pass over its keys.
+#[inline(always)]
+pub fn mix_lanes(h: &mut [u64], vals: &[i64]) {
+    use rerail_ukl_rust::lanes::{V, key_mix};
+    let (mut hs, mut vs) = (h.chunks_exact_mut(MIX_LANES), vals.chunks_exact(MIX_LANES));
+    for (h, v) in (&mut hs).zip(&mut vs) {
+        let v: [u64; MIX_LANES] = core::array::from_fn(|i| v[i] as u64);
+        key_mix(V::<MIX_LANES>::from_slice(h), V::<MIX_LANES>::from_slice(&v)).copy_to_slice(h);
+    }
+    for (h, &v) in hs.into_remainder().iter_mut().zip(vs.remainder()) {
+        *h = rerail_blocks::mix(*h, v);
     }
 }
 
@@ -555,9 +661,7 @@ impl<'a, const S: usize> ProbeSetup<'a, S> {
                 }
                 Val::Const(x) => vals.fill(x),
             }
-            for (h, &x) in h[..n].iter_mut().zip(vals.iter()) {
-                *h = rerail_blocks::mix(*h, x);
-            }
+            mix_lanes(&mut h[..n], vals);
         }
         for (sp, &h) in span[..n].iter_mut().zip(&h[..n]) {
             let b = (h & ix.mask) as usize;
@@ -978,9 +1082,10 @@ mod tests {
     use rerail_blocks::relation::{RelW, Spec};
     use std::sync::Mutex;
 
-    /// Columns' rows, row by row.
-    fn rows(cols: &[Vec<i64>]) -> Vec<i64> {
-        (0..cols.first().map_or(0, Vec::len)).flat_map(|r| cols.iter().map(move |c| c[r])).collect()
+    /// A class's rows, row by row.
+    fn rows(out: &Out) -> Vec<i64> {
+        let cols = out.cols();
+        (0..out.len()).flat_map(|r| cols.iter().map(move |c| c[r])).collect()
     }
 
     /// A relation of `n` rows of 3 columns, `(i, i % 7, i % 5)`.
@@ -999,11 +1104,11 @@ mod tests {
         let block = Block::anon(kind::FACTS, 16 << 20);
         let n = 5_000;
         let r = rel(&block, n);
-        let mut out = Vec::new();
+        let out = Out::new(2, 16);
         let scan = ScanSetup::binding(r, &[(0, 0), (1, 1), (2, 2)]);
         let eq = CmpSetup { op: Op::Eq, a: 1, b: Err(3) };
         let lt = CmpSetup { op: Op::Lt, a: 2, b: Ok(1) };
-        let emit = EmitSetup { slots: vec![0, 2], out: core::cell::RefCell::new(&mut out) };
+        let emit = EmitSetup { slots: vec![0, 2], out: &out };
         Join::<(Scan, Cmp, Cmp, Emit)>::run::<3>(&scan, &eq, &lt, &emit);
         drop(emit);
         let out = rows(&out);
@@ -1039,11 +1144,11 @@ mod tests {
         let b = indexed(&bb, &(0..300).map(|j| [j % 50, j]).collect::<Vec<_>>());
         let cb = Block::anon(kind::FACTS, 16 << 20);
         let c = indexed(&cb, &[[7, 0], [100, 0], [205, 1]]);
-        let mut out = Vec::new();
+        let out = Out::new(2, 16);
         let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
         let probe = ProbeSetup::<4>::binding(b, 0, vec![(Val::Slot(1), 0)], &[(1, 3)]);
         let anti = ProbeSetup::<4>::binding(c, 0, vec![(Val::Slot(3), 0)], &[]);
-        let emit = EmitSetup { slots: vec![0, 3], out: core::cell::RefCell::new(&mut out) };
+        let emit = EmitSetup { slots: vec![0, 3], out: &out };
         Join::<(Scan, Probe, Anti, Emit)>::run::<4>(&scan, &probe, &anti, &emit);
         drop(emit);
         let out = rows(&out);
@@ -1073,7 +1178,7 @@ mod tests {
         let cb = Block::anon(kind::FACTS, 16 << 20);
         let hits: Vec<i64> = (0..400).map(|x| x * 13).collect();
         let c = indexed(&cb, &hits.iter().map(|&h| [h, 0]).collect::<Vec<_>>());
-        let mut out = Vec::new();
+        let out = Out::new(2, 16);
         let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
         // Slot 2 (`i % 5`) not 0.
         let filter = FilterSetup::new(RowProg {
@@ -1101,7 +1206,7 @@ mod tests {
             },
         );
         let semi = ProbeSetup::<4>::binding(c, 0, vec![(Val::Slot(3), 0)], &[]);
-        let emit = EmitSetup { slots: vec![0, 3], out: core::cell::RefCell::new(&mut out) };
+        let emit = EmitSetup { slots: vec![0, 3], out: &out };
         Join::<(Scan, Filter, Probe, Semi, Emit)>::run::<4>(&scan, &filter, &probe, &semi, &emit);
         drop(emit);
         let out = rows(&out);

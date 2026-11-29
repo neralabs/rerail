@@ -1767,9 +1767,9 @@ struct Run<'p> {
     /// Per stage that reads a view (or the `has` axis) in place, its record as its stage binds it and its blocks'
     /// addresses (`mj::bound_right`): what its class's view part reads through (`descs`).
     views: Vec<Option<(Box<mj::Stage>, u64, u64)>>,
-    /// Its class's run, once made (`run_classes`): its made texts (`Made::text`), which its head's texts are read
-    /// from in place of the arena's; its rows taken.
-    made: Option<rerail_join_classes::class::Made>,
+    /// Its class's run, once made (`run_classes`): its made texts (`MadeTexts::text`), which its head's texts are
+    /// read from in place of the arena's; its rows taken into `uniq`, then let go.
+    made: Option<rerail_join_classes::class::MadeTexts>,
     /// Per witness stage, its probes' records as `Batch::witness` binds them and their blocks' addresses (as `views`).
     witness: Vec<Vec<(Box<mj::Stage>, u64, u64)>>,
     /// Per row-text stage with an automaton (a text test's, a verdict's, a replacement's), its bytes where the automata
@@ -2136,6 +2136,29 @@ impl<'p> Run<'p> {
             }
             _ => cap_in,
         }
+    }
+
+    /// The rows a class of its stages is guessed to make (its room's, `rerail_join_classes::class::run`'s `rows`):
+    /// each stage's table guessed from the one before, as `encode_stage` guesses them (`guess`, the stages' growth
+    /// as filed, else the planner's estimate), its last stage's.
+    fn class_rows(&self) -> usize {
+        let none = HashMap::new();
+        let mut caps = vec![0usize; self.caps.len()];
+        caps[0] = 1;
+        let mut last = 1;
+        for (k, s) in self.plan.stages.iter().enumerate() {
+            let (i, o) = self.io[k];
+            if i == o {
+                continue;
+            }
+            let nr = match &s.kind {
+                Kind::Atom { rel, .. } | Kind::Witness { rel, .. } if !self.consts[k].is_empty() => rel.len(),
+                _ => self.rels[k].as_ref().map_or(0, |(r, _)| r.rows),
+            };
+            caps[o] = self.guess(k, caps[i].max(1), nr, &none);
+            last = caps[o];
+        }
+        last
     }
 
     /// The indexes stages `from..` probe, found again for `batch`, which encodes them again (`encode_levels`): an index
@@ -3032,7 +3055,7 @@ fn check_classes(runs: &[Run<'static>], names: &Interner, rep: &mut Report) -> R
         let Some(uniq) = r.uniq.as_ref() else { continue };
         let descs = r.descs();
         let parts = rerail_join_classes::class::parts(&descs, dir.root(), names.atoms.kept().cache(), &r.uniq_cols)?;
-        let made = rerail_join_classes::class::run(&parts, &r.uniq_cols)?;
+        let made = rerail_join_classes::class::run(&parts, &r.uniq_cols, r.class_rows())?;
         let shape = r.shape.get().cloned().unwrap_or_default();
         let what = format!("class check of {shape} {:?}", rerail_join_classes::class::names(&parts));
         if made.unheld > 0 {
@@ -3051,8 +3074,8 @@ fn check_classes(runs: &[Run<'static>], names: &Interner, rep: &mut Report) -> R
             Ok((0, b.ok_or("a made text neither made")?.to_vec()))
         };
         let program: std::collections::HashSet<Vec<(i64, Vec<u8>)>> = (0..distinct).map(|t| (0..w).map(|c| cell(c, uniq.column(c, distinct)[t], false)).collect()).collect::<Result<_, String>>()?;
-        let n = made.cols.first().map_or(0, Vec::len);
-        let class: std::collections::HashSet<Vec<(i64, Vec<u8>)>> = if w == 0 { (0..n.min(1)).map(|_| Vec::new()).collect() } else { (0..n).map(|t| made.cols.iter().enumerate().map(|(c, col)| cell(c, col[t], true)).collect()).collect::<Result<_, String>>()? };
+        let n = made.out.len();
+        let class: std::collections::HashSet<Vec<(i64, Vec<u8>)>> = if w == 0 { (0..n.min(1)).map(|_| Vec::new()).collect() } else { (0..n).map(|t| (0..w).map(|c| cell(c, made.out.get(t, c), true)).collect()).collect::<Result<_, String>>()? };
         if class != program {
             let only_class = class.difference(&program).next();
             let only_program = program.difference(&class).next();
@@ -3099,7 +3122,7 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
             rep.class_made_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "MadeText").count() as u32;
             rep.class_text_cmps += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "TextCmp").count() as u32;
             rep.class_text_tests += rerail_join_classes::class::names(&parts).iter().filter(|&&n| matches!(n, "TextTest" | "TextOp")).count() as u32;
-            rerail_join_classes::class::run(&parts, &r.uniq_cols)?
+            rerail_join_classes::class::run(&parts, &r.uniq_cols, r.class_rows())?
         };
         if made.unheld > 0 {
             return Err("a text read of a symbol the atoms directory does not hold".to_owned());
@@ -3121,25 +3144,41 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
             }
         }
         // Its distinct rows, the first of each kept in order, into the table its head's rows are read from and placed
-        // from (`uniq`), as the program's would be: each row's values row-major for its hash, then written by slot.
-        let (w, n) = (made.cols.len(), made.cols.first().map_or(0, Vec::len));
+        // from (`uniq`), as the program's would be. Its rows read where they lie a chunk at a time, a column at a
+        // time: their hashes a column a pass (`mix_lanes`, a vector of rows), then each row kept unless a row kept
+        // before with its hash (the chain of them, `first` and `next`) has its values in the table written so far.
+        let out = &made.out;
+        let (w, n) = (out.width(), out.len());
         let mut distinct = 0;
-        let uniq = mj::Table::written(w, n, |out, cap| {
+        let uniq = mj::Table::written(w, n, |dst, cap| {
             if w == 0 {
                 distinct = usize::from(n > 0);
                 return;
             }
-            let mut flat = Vec::with_capacity(n * w);
-            for t in 0..n {
-                flat.extend(made.cols.iter().map(|c| c[t]));
-            }
-            let mut seen: std::collections::HashSet<&[i64]> = std::collections::HashSet::with_capacity(n);
-            for row in flat.chunks_exact(w) {
-                if seen.insert(row) {
-                    for (c, &v) in row.iter().enumerate() {
-                        out[c * cap + distinct] = v;
+            const CH: usize = rerail_join_classes::chunk::CHUNK;
+            let (mut first, mut next) = (HashMap::<u64, u32>::with_capacity(n), Vec::<u32>::with_capacity(n));
+            let mut vals = vec![0i64; w * CH];
+            let mut h = [rerail_blocks::SEED; CH];
+            for from in (0..n).step_by(CH) {
+                let m = CH.min(n - from);
+                h[..m].fill(rerail_blocks::SEED);
+                for c in 0..w {
+                    let col = &mut vals[c * CH..c * CH + m];
+                    out.read(c, from, col);
+                    rerail_join_classes::parts::mix_lanes(&mut h[..m], col);
+                }
+                for t in 0..m {
+                    let mut at = first.get(&h[t]).copied().unwrap_or(u32::MAX);
+                    while at != u32::MAX && !(0..w).all(|c| dst[c * cap + at as usize] == vals[c * CH + t]) {
+                        at = next[at as usize];
                     }
-                    distinct += 1;
+                    if at == u32::MAX {
+                        for c in 0..w {
+                            dst[c * cap + distinct] = vals[c * CH + t];
+                        }
+                        next.push(first.insert(h[t], distinct as u32).unwrap_or(u32::MAX));
+                        distinct += 1;
+                    }
                 }
             }
         })
@@ -3149,7 +3188,7 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
         rep.classed += 1;
         rep.class_rows += distinct as u64;
         // Its made texts, which its head's are read from (`decode`); its rows are the table's now.
-        r.made = Some(rerail_join_classes::class::Made { cols: Vec::new(), ..made });
+        r.made = Some(made.into_texts());
     }
     Ok(())
 }

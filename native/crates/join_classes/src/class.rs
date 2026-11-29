@@ -2,7 +2,7 @@
 //! less what no part reads), and the chain of parts run where a class of them is built. What the executor and the lab
 //! both call: the executor instead of the program's stages, the lab to hold it to the program's rows.
 
-use crate::parts::{EmitSetup, ProbeSetup, STEPS_MOST, ScanSetup, TextLenSetup, Val};
+use crate::parts::{EmitSetup, Out, ProbeSetup, STEPS_MOST, ScanSetup, TextLenSetup, Val};
 use crate::parts::{AggSetup, FilterSetup, MapSetup};
 use crate::rowprog::{Bind, Read, RowProg, Src};
 use crate::text::{Make, MadeTextSetup, Opnd, SubTextSetup, TextCmpSetup, TextIsSetup, TextOpSetup, TextTestSetup, Texts};
@@ -737,10 +737,10 @@ pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, cache: *const u8, out: &[usiz
         .collect())
 }
 
-/// What a class's run made: its rows (a column a slot of its `out`), each stage's rows out (as the program's stage
-/// counts them), and the atoms no run held (a text read the program leaves to the host).
+/// What a class's run made: its rows (a column a slot of its `out`, in chunks of their own), each stage's rows out
+/// (as the program's stage counts them), and the atoms no run held (a text read the program leaves to the host).
 pub struct Made {
-    pub cols: Vec<Vec<i64>>,
+    pub out: Out,
     pub counts: Vec<u64>,
     /// Each stage's counters (`Part::passed`): its matches, then each passed count (none for a stage of none).
     pub passed: Vec<Vec<u64>>,
@@ -748,6 +748,21 @@ pub struct Made {
     /// Its made texts (`NodeText`'s and `MadeText`'s), each where its source lies or held: none where no part made
     /// one.
     pub texts: Option<Texts>,
+}
+
+/// A class's made texts, its rows let go (`Made::into_texts`): what its head's texts are read from.
+pub struct MadeTexts(Option<Texts>);
+
+impl MadeTexts {
+    /// The bytes of made text `v` (a `NodeText` part's value): none for a value no part made.
+    ///
+    /// # Safety
+    ///
+    /// The sources its texts lie in are live (its run's views').
+    pub unsafe fn text(&self, v: i64) -> Option<&[u8]> {
+        // SAFETY: as this function's.
+        unsafe { self.0.as_ref()?.borrow().get(v) }
+    }
 }
 
 impl Made {
@@ -761,9 +776,15 @@ impl Made {
         unsafe { self.texts.as_ref()?.borrow().get(v) }
     }
 
-    /// Its rows, row by row.
+    /// Its made texts, its rows (their block) let go.
+    pub fn into_texts(self) -> MadeTexts {
+        MadeTexts(self.texts)
+    }
+
+    /// Its rows, row by row (a test's or the lab's comparison).
     pub fn rows(&self) -> Vec<i64> {
-        (0..self.cols.first().map_or(0, Vec::len)).flat_map(|r| self.cols.iter().map(move |c| c[r])).collect()
+        let cols = self.out.cols();
+        (0..self.out.len()).flat_map(|r| cols.iter().map(move |c| c[r])).collect()
     }
 }
 
@@ -777,11 +798,12 @@ pub fn built(names: &[&str]) -> bool {
     crate::classes::BUILT.contains(&names)
 }
 
-/// The class of `parts`, run: its rows' slots `out`. The classes built are the generator's (`classes`, each
+/// The class of `parts`, run: its rows' slots `out`, room made at once for `rows` of them (the program's guess of its
+/// last stage's rows: `Run::class_rows`, a stage's `cap_out`). The classes built are the generator's (`classes`, each
 /// `Join<..>` a type of its own); other parts are an error naming them.
-pub fn run(parts: &[Part], out: &[usize]) -> Result<Made, String> {
-    let mut cols = Vec::new();
-    let emit = EmitSetup { slots: out.to_vec(), out: core::cell::RefCell::new(&mut cols) };
+pub fn run(parts: &[Part], out: &[usize], rows: usize) -> Result<Made, String> {
+    let made = Out::new(out.len(), rows);
+    let emit = EmitSetup { slots: out.to_vec(), out: &made };
     let counts: [core::cell::Cell<u64>; STEPS_MOST] = Default::default();
     if !crate::classes::run(parts, &counts, &emit) {
         return Err(format!("no class of the parts {:?}", names(parts)));
@@ -792,5 +814,5 @@ pub fn run(parts: &[Part], out: &[usize]) -> Result<Made, String> {
         Part::MadeText(s) => Some(s.book.clone()),
         _ => None,
     });
-    Ok(Made { cols, counts: counts[..parts.len()].iter().map(core::cell::Cell::get).collect(), passed: parts.iter().map(Part::passed).collect(), unheld: parts.iter().map(Part::unheld).sum(), texts })
+    Ok(Made { out: made, counts: counts[..parts.len()].iter().map(core::cell::Cell::get).collect(), passed: parts.iter().map(Part::passed).collect(), unheld: parts.iter().map(Part::unheld).sum(), texts })
 }

@@ -62,9 +62,11 @@ pub fn parts(chain: &Chain, upto: usize, slots: &[usize]) -> Result<Vec<&'static
     class::parts(&d, atoms(chain), cache(chain), slots).map(|p| class::names(&p))
 }
 
-/// The class of a chain's first `upto` records, run: its rows' `slots`.
+/// The class of a chain's first `upto` records, run: its rows' `slots`, room made for as many as the program
+/// guessed its last of them makes (its table's rows, `cap_out`).
 pub fn run(chain: &Chain, upto: usize, slots: &[usize]) -> Result<Made, String> {
     let d = descs(chain, upto);
     let parts = class::parts(&d, atoms(chain), cache(chain), slots)?;
-    class::run(&parts, slots)
+    let guess = chain.records[..upto.min(chain.records.len())].last().map_or(1, |r| stage(r).cap_out as usize);
+    class::run(&parts, slots, guess)
 }

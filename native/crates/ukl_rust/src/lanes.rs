@@ -118,18 +118,6 @@ unsafe fn follow(p: *const u8, o: u64) -> *const u8 {
     p.wrapping_add((o as usize).wrapping_add(r64(p, o) as usize))
 }
 
-/// `x * k` in each 64-bit lane, from 32-bit products (NEON multiplies 32 bits at most; a zero-extended product is
-/// one `umull`): the low halves' whole product, then the cross products a word up.
-#[inline(always)]
-fn mul64<const N: usize>(x: V<N>, k: u64) -> V<N>
-where
-    LaneCount<N>: SupportedLaneCount,
-{
-    let (lo, hi) = (x.cast::<u32>(), (x >> s64(32)).cast::<u32>());
-    let (kl, kh) = (k as u32, (k >> 32) as u32);
-    let cross = lo * s32(kh) + hi * s32(kl);
-    lo.cast::<u64>() * s64(kl as u64) + (cross.cast::<u64>() << s64(32))
-}
 
 /// `clif_rel_key_mix`: a key hash `h` mixed with value `v`.
 #[inline(always)]
@@ -137,8 +125,14 @@ pub fn key_mix<const N: usize>(h: V<N>, v: V<N>) -> V<N>
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    let x = mul64(h ^ v, 0x9E37_79B9_7F4A_7C15);
-    x ^ (x >> s64(29))
+    // `rerail_blocks::mix`, in 32-bit lanes: two independent multiplies, no 64-bit one.
+    let hv = h ^ v;
+    let (x, y) = (hv.cast::<u32>(), (hv >> s64(32)).cast::<u32>());
+    let turn = |z: R<N>| (z << s32(16)) | (z >> s32(16));
+    let a = (x ^ turn(y)) * s32(0x9E37_79B1);
+    let b = (y ^ turn(x)) * s32(0x85EB_CA77);
+    let (a, b) = (a ^ (a >> s32(15)), b ^ (b >> s32(13)));
+    joined(a ^ (b >> s32(16)), b ^ (a >> s32(16)))
 }
 
 /// `clif_bloom_hash` of each lane's key, as its low and high halves (the probe's bits, then its word's choice).
