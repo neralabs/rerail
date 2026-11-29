@@ -1104,34 +1104,67 @@ macro_rules! join {
                 $src: Source<S>,
                 $($step: Step<S>,)*
             {
+                Self::run_timed::<S, NoClock>(counts, &NoClock, $src, $($step),*)
+            }
+
+            /// `run_counted`, each part's time charged by `clock` (`Clock::to`): the source's at place 0, each step's
+            /// at its place in the chain (the last, the emit, at the steps' count).
+            pub fn run_timed<const S: usize, Ck: Clock>(counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &Ck, $src: &<$src as Source<S>>::Setup<'_>, $($step: &<$step as Step<S>>::Setup<'_>),*)
+            where
+                $src: Source<S>,
+                $($step: Step<S>,)*
+            {
                 let mut c = Chunk::<S>::boxed();
                 let counts = &counts[..];
-                join!(@chain $src, c, counts; $($step),*);
-                join!(@ends counts; $($step),*);
+                let was = clock.to(0);
+                join!(@chain $src, c, counts, clock; $($step),*);
+                join!(@ends counts, clock; $($step),*);
+                clock.to(was);
             }
         }
     };
-    (@chain $src:ident, $c:ident, $n:ident; $($step:ident),*) => {
-        <$src as Source<S>>::each($src, &mut $c, &mut |c: &mut Chunk<S>| join!(@steps c, $n; $($step),*));
+    (@chain $src:ident, $c:ident, $n:ident, $k:ident; $($step:ident),*) => {
+        <$src as Source<S>>::each($src, &mut $c, &mut |c: &mut Chunk<S>| join!(@steps c, $n, $k; $($step),*));
     };
-    (@ends $n:ident; ) => {};
-    (@ends $n:ident; $first:ident $(, $rest:ident)*) => {
+    (@ends $n:ident, $k:ident; ) => {};
+    (@ends $n:ident, $k:ident; $first:ident $(, $rest:ident)*) => {
         {
             let next = &$n[1..];
-            <$first as Step<S>>::end($first, &mut |c: &mut Chunk<S>| { join!(@steps c, next; $($rest),*); });
-            join!(@ends next; $($rest),*);
+            let was = $k.to(STEPS_MOST - next.len());
+            <$first as Step<S>>::end($first, &mut |c: &mut Chunk<S>| { join!(@steps c, next, $k; $($rest),*); });
+            $k.to(was);
+            join!(@ends next, $k; $($rest),*);
         }
     };
-    (@steps $c:ident, $n:ident; ) => {
-        let _ = ($c, $n);
+    (@steps $c:ident, $n:ident, $k:ident; ) => {
+        let _ = ($c, $n, $k);
     };
-    (@steps $c:ident, $n:ident; $first:ident $(, $rest:ident)*) => {
+    (@steps $c:ident, $n:ident, $k:ident; $first:ident $(, $rest:ident)*) => {
         {
             $n[0].set($n[0].get() + $c.live_count() as u64);
             let next = &$n[1..];
-            <$first as Step<S>>::run($first, $c, &mut |c: &mut Chunk<S>| { join!(@steps c, next; $($rest),*); })
+            // The part's place: its step's in the chain (the source's 0, the first step's 1).
+            let was = $k.to(STEPS_MOST - next.len());
+            <$first as Step<S>>::run($first, $c, &mut |c: &mut Chunk<S>| { join!(@steps c, next, $k; $($rest),*); });
+            $k.to(was);
         }
     };
+}
+
+/// A class's clock (`Join::run_timed`): `to(k)` charges the time since its last call to the place it was at and moves
+/// to place `k` (a part's, the source's 0), returning the place it left. A site's profiling (setfix's per-step CPU).
+pub trait Clock {
+    fn to(&self, k: usize) -> usize;
+}
+
+/// No clock: `Join::run_counted`'s.
+pub struct NoClock;
+
+impl Clock for NoClock {
+    #[inline(always)]
+    fn to(&self, _k: usize) -> usize {
+        0
+    }
 }
 
 /// The most steps a class has (`Join::run_counted`'s counts).

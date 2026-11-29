@@ -856,7 +856,7 @@ pub fn run(parts: &[Part], out: &[usize], rows: usize) -> Result<Made, String> {
 pub fn run_into(parts: &[Part], out: &[usize], made: Out) -> Result<Made, String> {
     let emit = EmitSetup { slots: out.to_vec(), out: &made };
     let counts: [core::cell::Cell<u64>; STEPS_MOST] = Default::default();
-    if !crate::classes::run(parts, &counts, &emit) {
+    if !crate::classes::run(parts, &counts, &crate::parts::NoClock, &emit) {
         return Err(format!("{UNBUILT}{}", names(parts).join(",")));
     }
     drop(emit);

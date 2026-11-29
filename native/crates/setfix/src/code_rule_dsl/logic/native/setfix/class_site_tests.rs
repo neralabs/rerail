@@ -148,5 +148,8 @@ fn a_class_cut_at_its_budget_makes_the_walks_rows() {
     assert_eq!(walked_cut.0, walked.0, "the walk's relations, cut");
     let cut = ran(2, Some(3000));
     assert_eq!(cut.0, walked.0, "the relations");
+    // Checked under the budget: the walk the run's, each call it finished held to the class.
+    let checked = ran(3, Some(3000));
+    assert_eq!(checked.0, walked.0, "the relations, checked");
 }
 

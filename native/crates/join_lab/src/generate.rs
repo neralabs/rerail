@@ -217,13 +217,13 @@ pub fn classes(entries: &[&Entry], top: usize, also: &[Vec<String>], invocation:
         f.push_str(&format!("    &[{}],\n", c.iter().map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", ")));
     }
     f.push_str("];\n\n");
-    f.push_str("/// `parts`' class run at its site `D`, its rows into `emit` and each step's rows in into `counts`: false where none is\n/// built.\n");
-    f.push_str("pub fn run<D: Site>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], emit: &EmitSetup<'_, D>) -> bool {\n    match parts {\n");
+    f.push_str("/// `parts`' class run at its site `D`, its rows into `emit`, each step's rows in into `counts` and each part's time\n/// charged by `clock` (`Join::run_timed`): false where none is built.\n");
+    f.push_str("pub fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {\n    match parts {\n");
     for c in &chains {
         let pat: Vec<String> = c.iter().enumerate().map(|(i, n)| if n == "Pass" { "P::Pass".to_owned() } else { format!("P::{n}(a{i})") }).collect();
         let args: Vec<String> = c.iter().enumerate().map(|(i, n)| if n == "Pass" { "&()".to_owned() } else { format!("a{i}") }).collect();
         f.push_str(&format!(
-            "        [{}] => Join::<({}, Emit<D>)>::run_counted::<SLOTS>(counts, {}, emit),\n",
+            "        [{}] => Join::<({}, Emit<D>)>::run_timed::<SLOTS, K>(counts, clock, {}, emit),\n",
             pat.join(", "),
             c.iter().map(|n| if SITED.contains(&n.as_str()) { format!("{n}<D>") } else { n.clone() }).collect::<Vec<_>>().join(", "),
             args.join(", ")
