@@ -32,9 +32,11 @@ thread_local! {
 
 /// While it lives, the spans of the findings in each file the suppressions stage reads are kept, and the findings take
 /// theirs from them: one request's run and its findings (`run::run`). Its spans go with it. Entered within another,
-/// the outer one keeps them.
+/// the outer one keeps them. It stays on the thread that entered it, whose spans it holds.
+#[must_use = "the spans are kept only while the guard lives"]
 pub struct Shared {
     outer: bool,
+    thread: std::marker::PhantomData<*const ()>,
 }
 
 impl Shared {
@@ -45,7 +47,7 @@ impl Shared {
             if outer {
                 *shared = Some(Known::new());
             }
-            Shared { outer }
+            Shared { outer, thread: std::marker::PhantomData }
         })
     }
 }

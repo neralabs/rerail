@@ -1,7 +1,7 @@
 //! What `describeRr` and `runRr` report, read through their entries: a rule file's facts, a run that goes on past a
 //! policy that fails, and each finding's span.
 
-use super::{describe, run, spans::FileSpans};
+use super::{describe, run, spans::{self, FileSpans}};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -144,6 +144,25 @@ fn a_finding_at_a_line_spans_its_text_and_one_at_the_file_its_start() {
     let whole = file.span(None, 0).unwrap();
     assert_eq!((whole.start_byte, whole.end_byte, whole.start_line, whole.end_line), (0, 0, 0, 0));
     assert!(file.span(None, 3).is_none());
+}
+
+/// The span the suppressions stage keeps of a finding (`FileSpans::share`, from its read with the matchers' tree) is
+/// the one the findings would read again (`FileSpans::read`): at each node or position of the file, and at a line for
+/// a finding at none. It is kept only while a `Shared` lives.
+#[test]
+fn a_shared_span_is_the_one_a_second_read_of_the_file_gives() {
+    let root = folder("rr-host-shared-spans", &[("m.py", MULTI_LINE)]);
+    let again = FileSpans::read(&root, "m.py", Some("python")).unwrap();
+    let places: Vec<(Option<i64>, i64)> = (0..64).flat_map(|low| (0..=5).map(move |line| (Some(1 << 32 | low), line))).chain((0..=5).map(|line| (None, line))).collect();
+    assert!(places.iter().any(|&(node, line)| node.is_some() && again.span(node, line).is_some() && again.span(node, line) != again.span(None, line)), "no place names a node of the file");
+    let shared = spans::Shared::enter();
+    FileSpans::read_with_tree(&root, "m.py", Some("python")).unwrap().share("m.py", Some("python"), &places);
+    let _ = std::fs::remove_dir_all(&root);
+    for &(node, line) in &places {
+        assert_eq!(spans::shared("m.py", Some("python"), node, line), Some(again.span(node, line)), "{node:?} at line {line}");
+    }
+    drop(shared);
+    assert_eq!(spans::shared("m.py", Some("python"), None, 2), None);
 }
 
 /// A policy of `language` that reports each call (a node of kind `call`) of `name()` with `code`, its `.violation`
