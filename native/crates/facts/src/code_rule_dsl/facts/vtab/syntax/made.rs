@@ -288,6 +288,19 @@ impl Docs {
     }
 
     /// `documents`, sorted by key and distinct, with the views' counts `given` of some, by key.
+    /// A located node or token (its document's key above its tape position) as the growth's rows name it: its cell
+    /// where the cells are based and its document's ids are taken, by any batch of the growth (decision 0724 §9: a
+    /// tape value's host may be another value's node); else itself. A span's and any other value as they are.
+    pub(super) fn cell_of_located(&self, v: i64) -> i64 {
+        if !super::cells_based() || !rerail_blocks::located::is_located(v) {
+            return v;
+        }
+        let at = rerail_blocks::located::Located(v);
+        if super::granules::span_of(at.low()).is_some() {
+            return v;
+        }
+        self.context.ids.base_of(at.key()).map_or(v, |b| i64::from(b + at.low()))
+    }
     pub(super) fn new(documents: Vec<Input>, context: Context, given: &HashMap<u32, ViewCounts>) -> Self {
         let numbered: Vec<Arc<Numbered>> = documents.iter().map(|d| context.ids.numbered(d.key())).collect();
         let (dir, given) = directory(&context.block, documents.iter().map(|d| (d.key(), given.get(&d.key()).copied())), documents.len(), &context.ids, &numbered);

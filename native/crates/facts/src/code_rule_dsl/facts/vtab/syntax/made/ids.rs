@@ -60,6 +60,11 @@ impl Ids {
         let number = all.len() as u32;
         Arc::clone(all.entry(key).or_insert_with(|| Arc::new(Numbered { number, key, base: OnceLock::new(), next: AtomicU32::new(0), later: OnceLock::new() })))
     }
+    /// The first id of the document of key `key`, where the growth has taken its ids: its cells' base (decision 0724
+    /// §9), whichever batch of the growth holds it.
+    pub fn base_of(&self, key: u32) -> Option<u32> {
+        self.numbered.read().get(&key).and_then(|n| n.base.get().copied().flatten())
+    }
     /// How many documents the growth has numbered.
     pub fn count(&self) -> u32 {
         self.numbered.read().len() as u32

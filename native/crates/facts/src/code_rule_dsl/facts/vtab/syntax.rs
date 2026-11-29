@@ -2745,6 +2745,14 @@ impl Projected {
             _ => id,
         }
     }
+    /// `cell_of`'s inverse: a node's or a token's id in the batch (`global`) as it is located outside it, its key above
+    /// its tape position (a guest is asked at its host node so, `TapePlace::at`). Any other value as it is.
+    pub fn located_of(&self, id: i64) -> i64 {
+        match self.cells() {
+            Some(b) if (0..1 << 32).contains(&id) && id >= i64::from(b) => rerail_blocks::node_id::NodeId::new((id - i64::from(b)) as u32).located(rerail_blocks::located::DocKey(self.key())).0,
+            _ => id,
+        }
+    }
     /// Tape position `x`'s id: its cell where the cells are based (`cells`), else its key above it.
     #[inline]
     fn id_of_position(&self, x: u32) -> i64 {

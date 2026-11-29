@@ -51,11 +51,17 @@ pub(super) const OWN_NODES: &[(&str, &[usize])] = &[("parsed", &[2])];
 pub(super) trait Hosts {
     /// The projection of the document of key `key`.
     fn host(&self, key: u32) -> Option<&Projected>;
+    /// A located host node as the batch's rows name it: its cell where the cells are based (`Docs::cell_of_located`,
+    /// the growth's: a nested value's host is another value's node), else itself.
+    fn cell_of(&self, at: i64) -> i64;
 }
 
 impl Hosts for super::made::Docs {
     fn host(&self, key: u32) -> Option<&Projected> {
         self.position(key).map(|i| &self[i])
+    }
+    fn cell_of(&self, at: i64) -> i64 {
+        self.cell_of_located(at)
     }
 }
 
@@ -68,6 +74,12 @@ pub(super) struct HostsOf<'a> {
 impl Hosts for HostsOf<'_> {
     fn host(&self, key: u32) -> Option<&Projected> {
         self.docs.host(key).or_else(|| self.outer?.host(key))
+    }
+    fn cell_of(&self, at: i64) -> i64 {
+        match self.docs.cell_of(at) {
+            c if c != at => c,
+            _ => self.outer.map_or(at, |o| o.cell_of(at)),
+        }
     }
 }
 
@@ -113,8 +125,8 @@ impl GuestRows {
             }
         }
         self.program.push([key, i64::from(g.file), grammar]);
-        // Its host node as the batch's rows name it (`Projected::cell_of`): the guest names it located.
-        let at = docs.host(g.host).map_or(g.at, |h| h.cell_of(g.at));
+        // Its host node as the batch's rows name it (`Hosts::cell_of`): the guest names it located.
+        let at = docs.cell_of(g.at);
         self.sub_tape.push([at, grammar, tape]);
         let Some(r) = root else { return };
         self.parsed.push([at, grammar, r]);
@@ -146,8 +158,8 @@ impl GuestRows {
     #[allow(clippy::too_many_arguments)]
     fn tape_places(&mut self, p: &Projected, places: &[TapePlace], grammar: i64, tape: i64, root: Option<i64>, docs: &dyn Hosts, [host_nodes, guest_of, guest_place]: [bool; 3]) {
         for at in places {
-            // Its host node as the batch's rows name it (`Projected::cell_of`).
-            let node = docs.host(at.host).map_or(at.at, |h| h.cell_of(at.at));
+            // Its host node as the batch's rows name it (`Hosts::cell_of`).
+            let node = docs.cell_of(at.at);
             self.sub_tape.push([node, grammar, tape]);
             if let Some(r) = root {
                 self.parsed.push([node, grammar, r]);
