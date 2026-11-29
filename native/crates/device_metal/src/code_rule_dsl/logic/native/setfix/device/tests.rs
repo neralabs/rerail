@@ -2145,7 +2145,9 @@ use rerail_blocks::vector::Vector;
             let _evaluation_batch = rerail_accel::gpu::launch::LaunchScope::enter();
             let mut batch = mj::Batch::new().expect("the device");
             let mut rep = super::Report::default();
-            let (dev, ix, _, _) = super::resident(rel, &[], &[2], mj::JOIN, &mut batch, &mut rep).expect("resident");
+            // By its document (column 0): an index of the view. By its kind (2) the probe reads its batches' lists and
+            // builds none (`by_kind`, decision 0706 step 0).
+            let (dev, ix, _, _) = super::resident(rel, &[], &[0], mj::JOIN, &mut batch, &mut rep).expect("resident");
             batch.finish().unwrap();
             assert!(dev.view.is_some() && ix.is_some(), "a view read in place, by its index");
             (rep.sorts, rep.sort_hits, rep.in_place)

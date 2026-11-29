@@ -53,11 +53,11 @@ pub struct HomeOf {
     pub id: usize,
     pub host: u64,
     pub at: u64,
-        pub device: Option<(u64, rerail_device::device::Buffer)>,
+    pub device: Option<(u64, rerail_device::device::Buffer)>,
 }
 
 pub fn home_of(room: Option<&std::sync::Arc<dyn Room>>, bytes: &[u8]) -> HomeOf {
-        if let Some(r) = room.and_then(|r| r.as_any().downcast_ref::<SlabRoom>()) {
+    if let Some(r) = room.and_then(|r| r.as_any().downcast_ref::<SlabRoom>()) {
         let slab = &r.slab;
         let host = slab.host() as usize;
         // Bytes outside the room are no slab's: a home of their own.
@@ -76,7 +76,7 @@ pub fn home_of(room: Option<&std::sync::Arc<dyn Room>>, bytes: &[u8]) -> HomeOf 
         id: host,
         host: host as u64,
         at: 0,
-                device: None,
+        device: None,
     }
 }
 
