@@ -1139,18 +1139,32 @@ fn cache_boundary_edits_explain_the_current_snapshot() {
 /// change. Each run's rows are a full run's.
 #[test]
 fn a_contexts_strata_run_only_on_changes_to_its_roots_and_reads() {
-    let base = crate::code_rule_dsl::fixtures::temp().with_extension("session-context");
+    contexts_strata_run_only_on_changes("defined(x: symbol)", "session-context");
+}
+
+/// The same with the context's read of its host a staged relation (`defined` `cross_file staged`, decision 0729 rule
+/// 4): every file's classes, made by its stage before the program. Renaming the class makes the stage's rows again,
+/// and the row goes, in the session and in a full run on the same store.
+#[test]
+fn a_contexts_staged_read_is_made_again_on_an_edit() {
+    contexts_strata_run_only_on_changes("defined(x: symbol) cross_file staged", "session-context-staged");
+}
+
+/// `a_contexts_strata_run_only_on_changes_to_its_roots_and_reads` with `defined` declared as `decl`.
+fn contexts_strata_run_only_on_changes(decl: &str, name: &str) {
+    let base = crate::code_rule_dsl::fixtures::temp().with_extension(name);
     let (src, out) = (base.join("src"), base.join("out"));
     std::fs::create_dir_all(&src).unwrap();
     let rule = base.join("context.rerail");
     std::fs::write(
         &rule,
-        r#".policy "test-context" revision 1
+        format!(
+            r#".policy "test-context" revision 1
 .language python
 .mode steer
 .scope include "**/*.py"
 #include "python/ast.rerail"
-.decl defined(x: symbol)
+.decl {decl}
 defined(x) :- kind(c, "class_definition"), field(c, "name", n), text(n, x).
 .decl quoted_root(r: node)
 quoted_root(r) :- string_annotation(s), parsed(s, "annotation", r).
@@ -1162,7 +1176,8 @@ quoted_resolved(x) :- res(x).
 .context quoted of python roots quoted_root exports resolved
 .from python defined for quoted
 .from quoted resolved as res
-"#,
+"#
+        ),
     )
     .unwrap();
     std::fs::write(src.join("a.py"), "class Foo: ...\nx: \"Foo\" = 1\n").unwrap();

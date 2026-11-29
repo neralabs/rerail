@@ -190,9 +190,12 @@ repository's were, and the check has no exemption.
     planned as `within`'s walk from the bound function, and `held_out_rr_dk` was placed on the device, so the CPU
     walk asked no pair. The test keeps its strata off the device (`RERAIL_DEVICE_JOINS=off`), and each function has
     four parameters, so `held_out` asks 500 pairs.
-- Open: with `defined` declared `cross_file staged` in `a_contexts_strata_run_only_on_changes_to_its_roots_and_reads`,
-  a full run on the same store after a.py's class is renamed still found `Foo`: a stage's rows not made again on an
-  edit, cause not yet found (the test reads `defined` per file, rule 2, and passes).
+  - A pass relation reading a stage's export is not its tape's (`preparation::kept::tape_local`): with `defined`
+    declared `cross_file staged`, a context's `resolved(x) :- …, defined(x)` read `staged_…__defined`, an input the
+    program does not derive, and was taken as a function of the annotation's text (0597 rule 8), its row kept under
+    the text after the class it named was renamed, in the session and in a full run on the same store. An earlier
+    phase's export, the runner's inputs and a setting are the run's rows, never a tape's
+    (`a_contexts_staged_read_is_made_again_on_an_edit`).
 - Step 5, a file's key (`memo::doc_keys`): its path's hash whatever the run's other paths and their order; of paths
   of one hash the least keeps it and the others probe, in path order, to keys no path hashes to
   (`colliding_paths_are_keyed_in_path_order`). A program a file holds is keyed by its host's path and its host
