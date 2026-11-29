@@ -307,6 +307,51 @@ export const LANGUAGE_REGISTRY = /* registry */ [
       {
         "language": "javascript",
         "via": "script-block"
+      },
+      {
+        "language": "typescript",
+        "via": "vue-script",
+        "demand": true
+      },
+      {
+        "language": "typescript",
+        "via": "vue-expression",
+        "dialects": [
+          "typescript"
+        ],
+        "demand": true
+      },
+      {
+        "language": "typescript",
+        "via": "vue-statements",
+        "dialects": [
+          "typescript"
+        ],
+        "demand": true
+      },
+      {
+        "language": "typescript",
+        "via": "vue-params",
+        "dialects": [
+          "typescript"
+        ],
+        "demand": true
+      },
+      {
+        "language": "typescript",
+        "via": "vue-for-alias",
+        "dialects": [
+          "typescript"
+        ],
+        "demand": true
+      },
+      {
+        "language": "typescript",
+        "via": "vue-for-source",
+        "dialects": [
+          "typescript"
+        ],
+        "demand": true
       }
     ]
   },
@@ -727,7 +772,8 @@ export const LANGUAGE_REGISTRY = /* registry */ [
         "label": "c",
         "variant": "C",
         "suffixes": [
-          ".c"
+          ".c",
+          ".uglykl"
         ],
         "parser": "tree-sitter",
         "grammar": "ast-grep:C",

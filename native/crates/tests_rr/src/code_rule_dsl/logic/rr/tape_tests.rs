@@ -230,6 +230,30 @@ fn a_rule_about_rules_runs_over_rule_files() {
     assert!(found[0].0.ends_with("a.rerail") && found[1].0.ends_with("c.rerail"), "{found:?}");
 }
 
+/// `packs/ukl/ukl-join-one-candidate-walk.rerail` (decision 0672) holds the join program's kernel to one candidate walk
+/// a body, each walker reached from one site: its own cases (a stage body of its own, a second walk, a walker called
+/// twice; the kernel's shape), then the kernel itself, `join_stages.uglykl` read as C, with nothing to report.
+#[test]
+fn the_join_kernel_walks_its_candidates_in_one_body() {
+    let rule = crate::source_tree::native().join("../docs/rule-syntax/packs/ukl/ukl-join-one-candidate-walk.rerail");
+    let work = crate::code_rule_dsl::fixtures::temp().with_extension("ukl-one-walk");
+    let tests = super::testing::tests(&rule).unwrap();
+    assert_eq!(tests.len(), 2, "its cases");
+    for (k, t) in tests.iter().enumerate() {
+        let failures = super::testing::run(&rule, t, &work.join(format!("w{k}"))).unwrap().failures;
+        assert!(failures.is_empty(), "{}: {failures:#?}", t.name);
+    }
+    let kernel = crate::source_tree::native().join("crates/device_metal/src/code_rule_dsl/transducer/packed");
+    assert!(kernel.join("join_stages.uglykl").is_file());
+    let report = crate::code_rule_dsl::tools::run_rr(&rule, &kernel, &work.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&work);
+    let found = report["diagnostics"].as_array().unwrap();
+    assert!(found.is_empty(), "join_stages.uglykl: {report:#}");
+    // It read the kernel, as C: its one file, parsed.
+    assert_eq!(report["files"].as_u64(), Some(1), "{report:#}");
+    assert!(report["nodes"].as_u64().is_some_and(|n| n > 10_000), "{report:#}");
+}
+
 /// A rule's performance is checked with rules over its file (`packs/rr/rr-strlen-of-a-text.rerail`): a text made only
 /// for `strlen` is `@text_len`'s. A clause whose text another literal or its head reads too is not reported.
 #[test]
