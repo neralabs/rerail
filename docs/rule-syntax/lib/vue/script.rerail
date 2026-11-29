@@ -25,9 +25,9 @@ vscript_option_name(d, g, x) :- vscript_q_option(d, g, x).
 vscript_prop_name(d, x) :- vscript_q_prop(d, x).
 
 // ---- the context's rules --------------------------------------------------------------------------------------------
-.decl vscript_decl(d: number, x: symbol)
+.decl vscript_decl(d: doc, x: symbol)
 vscript_decl(d, x) :- vscript_root(p, d), decl_site(p, x, _, _, _).
-.decl vscript_option(d: number, g: symbol, x: symbol)
+.decl vscript_option(d: doc, g: symbol, x: symbol)
 vscript_option(d, g, x) :- vname(o, g, x, _), docof(o, d).
-.decl vscript_prop(d: number, x: symbol)
+.decl vscript_prop(d: doc, x: symbol)
 vscript_prop(d, x) :- vprop_name(c, x, _), docof(c, d).

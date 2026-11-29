@@ -178,7 +178,7 @@ static_exception_seeds(c) :- assert_result_call(c), keywords(c, _, "spec", s), c
     !spec_static_exception(s).
 
 // ---- static_exception_functions: a set recursion over the in-file call graph by name (E0 row 63) ----
-.decl static_exception_functions(d: number, name: symbol)
+.decl static_exception_functions(d: doc, name: symbol)
 static_exception_functions(d, s) :- functions_name(f, s), docof(f, d), descendants(f, c), calls(c, _, _, "ResultAssertionSpec"),
     keywords(c, _, "static_exception", v), kind(v, "identifier"), text(v, x), parameters(f, _, x, _).
 static_exception_functions(d, s) :- functions_name(f, s), docof(f, d), returns_fn(r, f), returns(r, v), static_exception_seeds(v).

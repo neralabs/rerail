@@ -93,31 +93,31 @@ prop_ref(r, top) :- pleaf(_, id, top), (s = id ; field(s, "name", id), kind(s, "
     ref_site(r, s), vin_script(r).
 
 // ---- template: which component, and its props (vueObjectData, propsMap) --------------------------------------------
-.decl tcomp(d: number, o: node)
+.decl tcomp(d: doc, o: node)
 tcomp(d, c) :- vprops_call(c), docof(c, d).
 tcomp(d, o) :- vcomp(o), docof(o, d), !setup_props(d), exported(o).
 tcomp(d, o) :- candidate(d, o), !exited_later(o).
 // candidate(d, o): a component object that is no `new Vue`, in a document without setup props or an export. The
 // template takes the one exited last: none contains it, and none starts after it outside it.
-.decl candidate(d: number, o: node)
+.decl candidate(d: doc, o: node)
 candidate(d, o) :- vcomp(o), docof(o, d), !setup_props(d), !has_export(d), !instance(o).
 .decl exited_later(o: node)
 exited_later(o) :- candidate(d, o), candidate(d, o2), o2 != o, (within(o, o2) ; earlier(o, o2), !within(o2, o)).
 .decl instance(o: node)  // new Vue({…})
 instance(o) :- kind(n, "new_expression"), call_arg(n, w, 0), vskip_as(w, o), vcomp(o).
-.decl setup_props(d: number)
+.decl setup_props(d: doc)
 setup_props(d) :- vprops_call(c), docof(c, d).
 .decl exported(o: node)
 exported(o) :- vcomp(o), kind(e, "export_statement"), field(e, "value", w), vunwrap(w, o).
-.decl has_export(d: number)
+.decl has_export(d: doc)
 has_export(d) :- exported(o), docof(o, d).
-.decl tprop(d: number, x: symbol)
+.decl tprop(d: doc, x: symbol)
 tprop(d, x) :- tcomp(d, c), vprop_name(c, x, _), !whitelisted(x), !top_level_name(d, x).
-.decl top_level_name(d: number, x: symbol)  // a script declares x at its top
+.decl top_level_name(d: doc, x: symbol)  // a script declares x at its top
 top_level_name(d, x) :- vscript(p, _), docof(p, d), decl_site(p, x, _, _, _).
 tprop(d, x) :- tcomp(d, c), pleaf(c, id, top), top != "", text(id, x).
 tprop(d, x) :- tcomp(d, o), vname(o, "props", x, _).
-.decl props_var(d: number, x: symbol)
+.decl props_var(d: doc, x: symbol)
 props_var(d, x) :- tcomp(d, c), pleaf(c, id, ""), text(id, x).
 .decl whitelisted(x: symbol)  // Vue's globalsWhitelist
 whitelisted("Infinity"). whitelisted("undefined"). whitelisted("NaN"). whitelisted("isFinite"). whitelisted("isNaN").

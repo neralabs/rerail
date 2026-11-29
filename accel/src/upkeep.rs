@@ -100,8 +100,9 @@ impl<'a> Slice<'a> {
 }
 
 /// A probe of other processes' runs on a store: the store's path, when the probe last looked, and whether another
-/// process held its runs lock then. The lock file is opened for each look and closed after it: a handle kept would
-/// hold the store's directory open past the store (a test's, removed with it).
+/// process held the lock then. The lock file is opened for each look and closed after it: held open between looks, a
+/// probe kept every store it ever looked at open for the process's life (a test's store, removed with its test, still
+/// held: `a_tests_store_is_a_copy_of_the_template_and_goes_with_its_test`).
 type ProbeHeld = (std::path::PathBuf, Instant, bool);
 
 /// The machine's upkeep (decision 0442): its jobs and their scheduler, the runs under way on it, the probes of other
@@ -189,7 +190,9 @@ fn others_run_over(file: &std::path::Path) -> bool {
         let (_, asked, active) = &mut probes[at];
         if asked.elapsed() >= Duration::from_millis(25) {
             *asked = Instant::now();
-            // Opened only where the store's directory is: a probe makes no lock file beside a store that is gone.
+            // A lock of its own (`flock` locks an open file): a run of this process holds the file's shared lock on
+            // another, so it is seen as a run too. Opened only where the store's directory is: a probe makes no lock
+            // file beside a store that is gone.
             let lock = file.parent().is_some_and(|d| d.is_dir()).then(|| std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(runs_lock(file)).ok()).flatten();
             *active = lock.as_ref().is_some_and(|l| {
                 if l.try_lock().is_ok() {

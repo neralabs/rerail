@@ -984,8 +984,8 @@ thread_local! {
 }
 
 /// Runs `f` with this thread's device-join leases (`crate::gpu::join::Held`) bounded by the Metal budget
-/// (`lease_within`): for a caller that runs its work on the CPU when a lease is refused (the logic engine's device
-/// joins). Elsewhere (the executor's GPU lane, which has no such fallback) a lease is never refused.
+/// (`lease_within`): the logic engine's device joins, whose run ends when one does not fit. Elsewhere (the executor's
+/// GPU lane) a lease is not bounded.
 pub fn within_budget<R>(f: impl FnOnce() -> R) -> R {
     let was = BOUNDED.with(|b| b.replace(true));
     let out = f();

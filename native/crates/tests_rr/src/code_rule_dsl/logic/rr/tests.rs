@@ -2126,38 +2126,6 @@ unit(x, s) :- def_digest(n, s), field(n, "name", i), text(i, x).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Node ids per definition (decision 0083 §3, `RERAIL_NODE_IDS=definition`): a line added in one function's body
-/// renumbers that function's nodes only, where preorder ids renumber every node after it. Counted over `kind` and
-/// `parent` rows as output (`path:id`); run once under each scheme (the scheme is the process's).
-#[test]
-fn definition_ids_keep_other_definitions_rows_across_a_body_edit() {
-    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("defids");
-    let rows = |source: &str| -> std::collections::BTreeSet<Vec<String>> {
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.py"), source).unwrap();
-        let rule = dir.join("d.rerail");
-        std::fs::write(&rule, ".decl k(n: node, s: symbol)\nk(n, s) :- kind(n, s).\n.decl p(n: node, q: node, i: number)\np(n, q, i) :- child(n, q, i).\n.output k, p\n").unwrap();
-        let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
-        let out = dir.join("out");
-        crate::code_rule_dsl::logic::plan::corpus::run(&program, &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
-        ["k", "p"].iter().flat_map(|r| crate::code_rule_dsl::logic::plan::output::shown(&out, r).unwrap().into_iter().map(|row| std::iter::once((*r).to_owned()).chain(row).collect::<Vec<_>>()).collect::<Vec<_>>()).collect()
-    };
-    let body = |extra: &str| format!("import os\n\ndef f(a):\n    {extra}return a + 1\n\nclass C:\n    def m(self, x):\n        return [x, x * 2]\n\n    def n(self):\n        return {{1: 2}}\n\ndef g():\n    return os.path.join('a', 'b')\n");
-    let before = rows(&body(""));
-    let after = rows(&body("y = 2\n    "));
-    let changed = before.symmetric_difference(&after).count();
-    let definition = crate::code_rule_dsl::facts::vtab::syntax::definition_ids();
-    eprintln!("node ids {}: {} rows before, {} after, {changed} differ", if definition { "per definition" } else { "preorder" }, before.len(), after.len());
-    if definition {
-        // `f`'s own nodes from the new statement on, and nothing of `C`, `m`, `n`, `g` or the module's import.
-        assert!(changed <= 30, "{changed} rows differ");
-    } else {
-        assert!(changed > before.len() / 2, "{changed} rows differ");
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// `match_all` and `match` with captures (`core.rerail`): over a `source` or `src_line` span each group is a span, with
 /// its text and line (`rx_span`); over a symbol, `match_all` gives a row per match with its groups' text.
 #[test]
@@ -2352,7 +2320,7 @@ g(d)
 comma(l, c) :- kind(n, "argument_list"), node_regex_match(",", n, m), place_line_number(m, l), place_start_column(m, c).
 .decl in_node(t: symbol, k: number)
 in_node(t, k) :- kind(n, "argument_list"), text(n, t), k = count : { node_regex_match(",", n, _) }.
-.decl in_text(t: symbol, k: number) cross_file   // texts and counts: values of the corpus (decision 0652)
+.decl in_text(t: symbol, k: number)   // texts and counts: each file's values
 in_text(t, k) :- kind(n, "argument_list"), text(n, t), k = count : { match_all(",", t, _, _, _) }.
 .output comma, in_node, in_text
 "#).unwrap();
@@ -3085,8 +3053,8 @@ objects(x, l, c) :- sqlstr(s), parsed(s, "sql", r), within(n, r), kind(n, "objec
 unscoped(k) :- node(_, _, k, _, _).
 .decl qualified(x: symbol)
 qualified(x) :- kind(n, "sql:object_reference"), text(n, x).
-.decl counted(c: number) cross_file   // the corpus's count (decision 0652)
-counted(c) :- c = count : { kind(_, "sql:object_reference") }.
+.decl counted(d: number, c: number)   // each file's count
+counted(d, c) :- doc(d, _, _), c = count : { kind(n, "sql:object_reference"), docof(n, d) }.
 .output sqlkinds, docs, objects, unscoped, qualified, counted
 "#;
     let names = ["sqlkinds", "objects", "unscoped", "qualified", "counted"];
@@ -3105,7 +3073,7 @@ counted(c) :- c = count : { kind(_, "sql:object_reference") }.
     assert!(!unscoped.contains(&shown_row(&["object_reference"])), "SQL nodes are hidden: {unscoped:?}");
     assert!(qualified.is_empty(), "{qualified:?}");
     // An aggregate's atom is bounded too.
-    assert!(counted.iter().all(|c| c == &["0"]), "{counted:?}");
+    assert!(!counted.is_empty() && counted.iter().all(|c| c.last().is_some_and(|n| n == "0")), "{counted:?}");
 }
 
 /// 0597 rung 5.3: an f-string in a language's grammar is its template, a text root whose holes are a marker
@@ -3817,7 +3785,7 @@ def_at(f, s) :- kind(f, "function_definition"), field(f, "name", n), text(n, s).
         crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap()
     };
     let a = policy("a", "a", ".violation Fn(at: node) \"a def\"\nFn(f) :- def_at(f, _).");
-    let b = policy("b", "b", ".decl def_in(d: number, s: symbol)\n.decl twice(s: symbol) cross_file\ndef_in(d, s) :- def_at(f, s), docof(f, d).\ntwice(s) :- def_in(d, s), def_in(e, s), d != e.\n.violation Dup(at: node) \"two defs\"\nDup(f) :- def_at(f, s), twice(s).");
+    let b = policy("b", "b", ".decl def_in(d: doc, s: symbol)\n.decl twice(s: symbol) cross_file staged\ndef_in(d, s) :- def_at(f, s), docof(f, d).\ntwice(s) :- def_in(d, s), def_in(e, s), d != e.\n.violation Dup(at: node) \"two defs\"\nDup(f) :- def_at(f, s), twice(s).");
     let run = |programs: &[&str], out: &str| -> Vec<String> {
         let out = dir.join(out);
         crate::code_rule_dsl::logic::plan::corpus::run_all(programs, &dir.join("src"), &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
@@ -3857,7 +3825,7 @@ fn a_library_held_once_is_read_by_each_policy_in_its_own_scope() {
     }
     let policy = |name: &str, scope: &str, body: &str| format!(".policy \"t:{name}\" revision 1\n.language python\n#include \"python/ast.rerail\"\n.scope dirs \"{scope}\"\n{body}\n");
     let a = policy("a", "a", ".violation Fn(at: node) \"a call\"\nFn(c) :- call_name(c, _).");
-    let b = policy("b", "b", ".decl call_in(d: number, s: symbol)\n.decl twice(s: symbol) cross_file\ncall_in(d, s) :- call_name(c, s), docof(c, d).\ntwice(s) :- call_in(d, s), call_in(e, s), d != e.\n.violation Dup(at: node) \"two calls\"\nDup(c) :- call_name(c, s), twice(s).");
+    let b = policy("b", "b", ".decl call_in(d: doc, s: symbol)\n.decl twice(s: symbol) cross_file staged\ncall_in(d, s) :- call_name(c, s), docof(c, d).\ntwice(s) :- call_in(d, s), call_in(e, s), d != e.\n.violation Dup(at: node) \"two calls\"\nDup(c) :- call_name(c, s), twice(s).");
     let run = |programs: &[&str], out: &str| -> Vec<String> {
         let out = dir.join(out);
         crate::code_rule_dsl::logic::plan::corpus::run_all(programs, &dir.join("src"), &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
@@ -5127,28 +5095,30 @@ fn a_cone_is_taken_without_the_attributes_requests() {
     assert!(asks.len() == 1 && asks[0].ends_with(":- x($n)"), "`y`'s nodes are asked for, by `x`: {asks:?}");
 }
 
-/// Decision 0174 §6: an attribute a cross-file reader asks for stays eager. `@rr_node_value` reads the node's document
-/// from the chunk's batch, which the cross-file part does not hold: answered there, every reader of `value` saw no
-/// value, the file-local ones too (`vals`), as the Python pack's `__all__` and `exports` readers made it.
+/// Decision 0174 §6, under 0727: `value` is each file's. `@rr_node_value` reads the node's document from the chunk's
+/// batch, which the cross-file part does not hold; the cross part reads no base relation, so the values cross as each
+/// file gives them (`int_at`), and every reader of `value` sees its file's: the cross-file one (`cv`) and the
+/// file-local one (`vals`), as the Python pack's `__all__` and `exports` readers made it.
 #[test]
-fn an_attribute_a_cross_file_reader_asks_for_is_eager() {
+fn a_value_crosses_as_its_file_gives_it() {
     let rule = r#"
 .policy "t:values" revision 1
-.decl pick(n: node) cross_file   // a node with its twin in another document (decision 0652)
-pick(n) :- kind(n, "integer"), kind(m, "integer"), docof(n, d), docof(m, e), d != e.
-.decl cv(n: node, v: symbol)
-cv(n, v) :- pick(n), value(n, v).
+.decl int_at(v: symbol, d: doc)
+int_at(v, d) :- kind(n, "integer"), docof(n, d), value(n, v).
+.decl twin(d: number) cross_file   // a document with an integer, and another document with one too
+twin(d) :- int_at(_, d), int_at(_, e), d != e.
+.decl cv(v: symbol, d: number) cross_file
+cv(v, d) :- int_at(v, d), twin(d).
 .decl vals(v: symbol)
 vals(v) :- kind(n, "integer"), value(n, v).
 .decl ends(l: number)
 ends(l) :- kind(n, "expression_statement"), node_to_last_token(n, t), token_line_number(t, l).
-// `pick` and `cv` are findings: a node in the cross-file part is a finding's place, or refused (decision 0677).
-.output pick, cv, vals, ends
+.output cv, vals, ends
 "#;
     let [cv, vals, ends] = <[Vec<String>; 3]>::try_from(joined(guests_run("cross-value", &[("a.py", "x = 1\n"), ("b.py", "x = 2\n")], rule, &["cv", "vals", "ends"])).into_iter().map(|mut rows| { rows.sort(); rows }).collect::<Vec<_>>()).unwrap();
     assert_eq!(vals, ["1", "2"], "the file-local reader's values");
-    // `cv(n, v)`: each row's value, its last column.
-    let mut cv: Vec<&str> = cv.iter().map(|r| r.rsplit('\t').next().unwrap_or_default()).collect();
+    // `cv(v, d)`: each row's value, its first column.
+    let mut cv: Vec<&str> = cv.iter().map(|r| r.split('\t').next().unwrap_or_default()).collect();
     cv.sort();
     assert_eq!(cv, ["1", "2"], "the cross-file reader's values");
     // With `value`'s round undone the program still has core.rerail's shape: its token leaves are made.
@@ -5462,10 +5432,10 @@ fn aggregate_demand_is_placed_on_the_version() {
     assert!(s.iter().all(|x| x.contains("!") && !x.contains("count")), "a count of zero is an anti-join: {s:?}");
 }
 
-/// The lowering tail's node rewrites run on a modular text's version (decision 0281's path, step 7b): two nodes compared
-/// by their preorder keys (`node_order`), a `max` over nodes taken through a helper named by its content (`rr_ordered_<digest>`), as
-/// `lowering_tail::OrderNodes` makes them, and a tree axis read declared an input (`lowering_tail::DeclareAxes`); a debug build checks the
-/// image against the tree's (`link_seeded_version`).
+/// The lowering tail's node rewrites run on a modular text's version (decision 0281's path, step 7b): a tree axis read
+/// declared an input (`lowering_tail::DeclareAxes`); a debug build checks the image against the tree's
+/// (`link_seeded_version`). Two nodes compared, and a `max` over nodes, stay as written: a node id is its tape
+/// position, in preorder (decision 0724 §1).
 #[test]
 fn finishs_rewrites_run_on_the_version() {
     let src = concat!(
@@ -5477,15 +5447,14 @@ fn finishs_rewrites_run_on_the_version() {
         "last(m) :- m = max k : { xs(k) }.\n",
         "owner(n, a) :- xs(n), inside(n, a, \"module\").\n",
     );
-    assert!(crate::code_rule_dsl::logic::front::orders_nodes(), "node ids per definition");
     let files = super::read_text(src).unwrap().files().expect("a modular text");
     let library = super::lower_library(&files, None).unwrap();
     let scoped = library.scoped(&files);
     let v = super::read_text(src).unwrap().lower_in_version(src, &library, &scoped, None, None).unwrap().expect("a modular text");
     let rules: Vec<String> = v.rules().map(|x| v.show_rule(x)).collect();
     let before = rules.iter().find(|x| x.starts_with("before(")).expect("before's rule");
-    assert!(before.contains("node_order("), "{before}");
-    assert!(rules.iter().any(|x| x.starts_with("rr_ordered_")), "the max's helper: {rules:#?}");
+    assert!(!before.contains("node_order("), "{before}");
+    assert!(!rules.iter().any(|x| x.starts_with("rr_ordered_")), "no helper of the max: {rules:#?}");
     let owner = rules.iter().find(|x| x.starts_with("owner(")).expect("owner's rule");
     let axis = owner.split(|c: char| !(c.is_alphanumeric() || c == '_')).find(|w| w.starts_with("rr_inside_")).unwrap_or_else(|| panic!("an axis read: {owner}"));
     assert!(v.input_names().iter().any(|i| i == axis) && v.declares(axis), "the axis {axis} an input: {:?}", v.input_names());

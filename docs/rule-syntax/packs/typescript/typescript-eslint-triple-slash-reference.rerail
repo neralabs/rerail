@@ -37,6 +37,6 @@ setting(k, v) :- option(k, v), (k = "types" ; k = "path" ; k = "lib").
 setting("lib", "always") :- !option("lib", _).
 setting("path", "never") :- !option("path", _).
 setting("types", "prefer-import") :- !option("types", _).
-.decl imports(d: number, m: symbol)  // document d imports m by an import declaration or `import x = require("m")`
+.decl imports(d: doc, m: symbol)  // document d imports m by an import declaration or `import x = require("m")`
 imports(d, m) :- kind(i, "import_statement"), field(i, "source", s), str(s, m), docof(i, d).
 imports(d, m) :- kind(r, "import_require_clause"), field(r, "source", s), str(s, m), docof(r, d).

@@ -49,7 +49,7 @@
 // (python/references_w.rerail) reads too.
 //
 // rf_doc_name(d, n): a name of document d's module in the name tables: its module, and its path's.
-.decl rf_doc_name(d: number, n: symbol)
+.decl rf_doc_name(d: doc, n: symbol)
 rf_doc_name(d, m) :- rf_module(d, m).
 rf_doc_name(d, a) :- rf_path_module(d, a).
 .decl rf_is_class(f: node)
@@ -62,14 +62,19 @@ rf_is_function(f) :- rf_def(f, _), kind(f, "function_definition").
 .decl rf_body(g: node, b: node)
 rf_body(g, b) :- kind(g, "function_definition"), field(g, "body", b).
 // rf_in(n, g): g is the nearest function whose body holds n. A node in a function's parameters or return type is in
-// the context around the function.
+// the context around the function. rf_in_body(n, g): n's nearest function g holds it in its body (g's child that
+// holds n hangs by the field "body").
+.decl rf_in_body(n: node, g: node)
+rf_in_body(n, g) :- rf_site(n), nearest_in_field(n, g, fdef, "body").
 .decl rf_in(n: node, g: node)
-rf_in(n, g) :- rf_site(n), nearest(n, g, fdef), rf_body(g, b), within(n, b).
-rf_in(n, h) :- rf_site(n), nearest(n, g, fdef), rf_body(g, b), !within(n, b), rf_fn_in(g, h).
+rf_in(n, g) :- rf_in_body(n, g).
+rf_in(n, h) :- rf_site(n), nearest(n, g, fdef), !rf_in_body(n, g), rf_fn_in(g, h).
 // rf_fn_in(g, h): the same for a function g.
+.decl rf_fn_body(g: node, h: node)
+rf_fn_body(g, h) :- rf_is_function(g), nearest_in_field(g, h, fdef, "body").
 .decl rf_fn_in(g: node, h: node)
-rf_fn_in(g, h) :- rf_is_function(g), nearest(g, h0, fdef), rf_body(h0, b), within(g, b), h = h0.
-rf_fn_in(g, h) :- rf_is_function(g), nearest(g, h0, fdef), rf_body(h0, b), !within(g, b), rf_fn_in(h0, h).
+rf_fn_in(g, h) :- rf_fn_body(g, h).
+rf_fn_in(g, h) :- rf_is_function(g), nearest(g, h0, fdef), !rf_fn_body(g, h0), rf_fn_in(h0, h).
 // rf_top(g, t): t is the outermost function around g's body, or g.
 .decl rf_top(g: node, t: node)
 rf_top(g, g) :- rf_is_function(g), !rf_fn_in(g, _).
@@ -118,7 +123,7 @@ rf_bind(i, x, m) :- rf_forward(i, x, m).
 rf_forward(i, x, m) :- rf_annot_head(i, x, d), kind(m, "module"), docof(m, d), rf_mlatest(m, x, _, form), form != "del".
 // rf_annot_head(i, x, d): name read i, of x, inside an annotation of document d that reads its annotations late. Its own
 // relation, so the join starts from the annotations' names, not from every binding against every identifier.
-.decl rf_annot_head(i: node, x: symbol, d: number)
+.decl rf_annot_head(i: node, x: symbol, d: doc)
 rf_annot_head(i, x, d) :- rf_in_annot(i), rf_head(i), docof(i, d), rf_future(d), text(i, x).
 // rf_in_annot(n): n is inside an annotation, found down from each annotation: `within(i, a)` from every name read
 // went up every name's ancestors (20M rows on `all` for 48k kept).
@@ -131,7 +136,7 @@ rf_annot(a) :- (kind(p, "typed_parameter") ; kind(p, "typed_default_parameter") 
 rf_annot(a) :- kind(f, "function_definition"), field(f, "return_type", a).
 // rf_future(d): document d reads its annotations after the module: it imports `annotations` from `__future__`, or is a
 // stub.
-.decl rf_future(d: number)
+.decl rf_future(d: doc)
 rf_future(d) :- kind(i, "future_import_statement"), within(n, i), kind(n, "dotted_name"), text(n, "annotations"), docof(i, d).
 rf_future(d) :- doc(d, p, _), @rx_matches(p, "[.]pyi$") = 1.
 // rf_head(i): an identifier whose binding a reference reads: a name expression, or the object of an attribute.
@@ -355,7 +360,7 @@ rf_ref(t, "name", q, "", "") :- rf_plain_attr(_, t, o, f), !rf_is_param_head(o),
 // The references as the cross-file part reads them: by their definition's symbol, never its node (decision 0677).
 // rf_ref_sym(d, s, form, a, b, c): rf_ref's row of the definition of symbol s, in document d: its rows name their
 // document, so each file makes its own (decision 0652).
-.decl rf_ref_sym(d: number, s: symbol, form: symbol, a: symbol, b: symbol, c: symbol)
+.decl rf_ref_sym(d: doc, s: symbol, form: symbol, a: symbol, b: symbol, c: symbol)
 rf_ref_sym(d, s, form, a, b, c) :- rf_ref(t, form, a, b, c), rf_sym(t, s), docof(t, d).
 // rf_unq_sym(s, c, x, q, m): an "unq" row of rf_ref's with the bare name it falls back to (rf_unq_bare's module
 // m): one relation, so the cross-file part joins no two of a definition's rows by its symbol.
@@ -366,29 +371,29 @@ rf_unq_sym(s, c, x, q, m) :- rf_ref(t, "unq", c, x, q), rf_unq_bare(t, c, x, m),
 // rf_alias(k, q): the name k (with W's markers) stands for q. Keyed by the module's names.
 .decl rf_alias(k: symbol, q: symbol)
 // The module's declared names: each short name's first function, else its first class; no local definitions.
-.decl rf_decl_def(d: number, x: symbol, f: node, s: number, fn: number)
+.decl rf_decl_def(d: doc, x: symbol, f: node, s: number, fn: number)
 rf_decl_def(d, x, f, s, 1) :- rf_qn(f, q), @instr(q, ".<locals>.") = 0, rf_is_function(f), rf_def(f, x), docof(f, d), rf_start(f, s).
 rf_decl_def(d, x, f, s, 0) :- rf_qn(f, q), @instr(q, ".<locals>.") = 0, rf_is_class(f), rf_def(f, x), docof(f, d), rf_start(f, s).
-.decl rf_decl_fn(d: number, x: symbol, s: number)
+.decl rf_decl_fn(d: doc, x: symbol, s: number)
 rf_decl_fn(d, x, s) :- rf_decl_def(d, x, _, _, 1), s = min u : { rf_decl_def(d, x, _, u, 1) }.
-.decl rf_decl_cls(d: number, x: symbol, s: number)
+.decl rf_decl_cls(d: doc, x: symbol, s: number)
 rf_decl_cls(d, x, s) :- rf_decl_def(d, x, _, _, 0), !rf_decl_def(d, x, _, _, 1), s = min u : { rf_decl_def(d, x, _, u, 0) }.
 .decl rf_declared(m: symbol, x: symbol, q: symbol)
 rf_declared(m, x, q) :- rf_decl_fn(d, x, s), rf_decl_def(d, x, f, s, 1), rf_qn(f, q), rf_module(d, m), m != "".
 rf_declared(m, x, q) :- rf_decl_cls(d, x, s), rf_decl_def(d, x, f, s, 0), rf_qn(f, q), rf_module(d, m), m != "".
 // The module's classes by short name: each one's first.
-.decl rf_cls_at(d: number, x: symbol, s: number)
+.decl rf_cls_at(d: doc, x: symbol, s: number)
 rf_cls_at(d, x, s) :- rf_is_class(f), rf_def(f, x), docof(f, d), rf_start(f, s).
 .decl rf_class_named(m: symbol, x: symbol, q: symbol)
 rf_class_named(m, x, q) :- rf_cls_at(d, x, _), s = min u : { rf_cls_at(d, x, u) }, rf_cls_at(d, x, s), rf_is_class(f),
     rf_def(f, x), docof(f, d), rf_start(f, s), rf_qn(f, q), rf_module(d, m), m != "".
 // The module's imports from other modules, in any scope: each name's last.
-.decl rf_from_at(d: number, x: symbol, s: number, q: symbol)
+.decl rf_from_at(d: doc, x: symbol, s: number, q: symbol)
 rf_from_at(d, x, s, q) :- import_alias(i, a, m, y, x), kind(i, "import_from_statement"), !rf_dead_import(i), y != "",
     docof(a, d), rf_start(a, s),
     q = @dot(m, y).
 // Cross-file: by module name, read where another file names that module (decision 0652).
-.decl rf_imported(m: symbol, x: symbol, q: symbol) cross_file
+.decl rf_imported(m: symbol, x: symbol, q: symbol) cross_file staged
 rf_imported(m, x, q) :- rf_from_at(d, x, _, _), s = max u : { rf_from_at(d, x, u, _) }, rf_from_at(d, x, s, q),
     rf_doc_name(d, m), m != "".
 // The module's and its classes' imports: member `k.x` for the name x a module or class scope binds by import.
@@ -418,18 +423,18 @@ rf_named_def(a, f) :- rf_qn(f, q), !rf_shadowed(f), docof(f, d), rf_spelled(d, q
 // (rf_named_sym), its functions (rf_named_fn), and each class's own qualified name (rf_class_own).
 .decl rf_named_sym(q: symbol, s: symbol)
 rf_named_sym(q, s) :- rf_named_def(q, f), rf_sym(f, s).
-.decl rf_named_fn(q: symbol, s: symbol)
+.decl rf_named_fn(q: symbol, s: symbol) staged
 rf_named_fn(q, s) :- rf_named_def(q, f), rf_is_function(f), rf_sym(f, s).
 .decl rf_class_own(c: symbol, k: symbol)
 rf_class_own(c, k) :- rf_named_def(c, f), rf_is_class(f), rf_qn(f, k).
 // rf_path_module(d, a): the module document d's path gives it, where that is not its module.
-.decl rf_path_module(d: number, a: symbol)
+.decl rf_path_module(d: doc, a: symbol)
 rf_path_module(d, a) :- rf_pydoc(d, p), rf_module(d, m),
     s = @rx_replace(@rx_replace(p, "[.]pyi?$", ""), "/__init__$", ""),
     a = @replace_all(@rx_extract(s, "(?:^|/)((?:[A-Za-z_][A-Za-z0-9_]*/)*[A-Za-z_][A-Za-z0-9_]*)$", 1), "/", "."),
     a != m.
 // rf_spelled(d, q, a): name q of document d spelled with its path's module.
-.decl rf_spelled(d: number, q: symbol, a: symbol)
+.decl rf_spelled(d: doc, q: symbol, a: symbol)
 rf_spelled(d, m, a) :- rf_path_module(d, a), rf_module(d, m), m != "".
 rf_spelled(d, q, @concat(a, @substr(q, @strlen(m), @strlen(q)))) :- rf_path_module(d, a), rf_module(d, m), m != "",
     rf_qn(f, q), docof(f, d), @substr(q, 0, @strlen(m) + 1) = @concat(m, ".").
@@ -597,7 +602,7 @@ rf_target(t, d, "bare") :- rf_ref_sym(_, t, "bare", m, x, _), !rf_bare_declared(
 rf_target(t, d, "bare") :- rf_ref_sym(_, t, "bare", m, x, q), q != "", !rf_bare_declared(m, x), !rf_bare_imported(m, x), rf_link(q, d).
 // unqualified: the class's own function of that name, else the module's bare name.
 // Cross-file: a class's own function, by qualified name, wherever the class is defined (decision 0652).
-.decl rf_own_fn(c: symbol, x: symbol) cross_file
+.decl rf_own_fn(c: symbol, x: symbol) cross_file staged
 rf_own_fn(c, x) :- rf_ref_sym(_, _, "unq", c, x, _), rf_named_fn(q, _), q = @concat(c, ".", x).
 rf_target(t, d, "unqualified") :- rf_ref_sym(_, t, "unq", c, x, _), rf_own_fn(c, x), rf_named_sym(q, d), q = @concat(c, ".", x).
 rf_target(t, d, "unqualified") :- rf_unq_sym(t, c, x, _, m), !rf_own_fn(c, x), rf_declared(m, x, q), rf_link(q, d).
@@ -808,7 +813,7 @@ rf_opaque_site(m, x, a) :- rf_mlive(m, x, a, "import"), import_alias(i, a, _, _,
 .decl rf_opaque(q: symbol)
 rf_opaque(q) :- rf_opaque_site(m, x, _), rf_member_scope(m, md), q = @dot(md, x).
 // rf_file_open(d): the file's tree has an error: every definition in it is open.
-.decl rf_file_open(d: number)
+.decl rf_file_open(d: doc)
 rf_file_open(d) :- tape_error(d).
 // rf_open_name(q): name q may denote what no definition gives: an attribute of a function or of a value set at run
 // time, a member of a module whose file has an error, or of one whose star imports give none.
@@ -821,10 +826,14 @@ rf_open_name(q) :- rf_hit(q, p, _, _), !rf_aliased(p), !rf_any_named(p), !rf_opa
 rf_open_name(q) :- rf_link_via(q, t, _), rf_open_name(t).
 // A chain of aliases past W's 16 hops (an import of the module's own name, a cycle of re-exports).
 rf_open_name(q) :- rf_link_via(q, _, 16).
+// rf_sym_open(s): the definition of symbol s is in a file whose tree has an error: read in that file's own part (the
+// cross part reads no base relation, decision 0727).
+.decl rf_sym_open(s: symbol)
+rf_sym_open(s) :- rf_sym(t, s), docof(t, d), rf_file_open(d).
 // rf_open(t): definition t (its symbol) is open: its file has an error, or one of its references names something
 // open.
 .decl rf_open(t: symbol)
-rf_open(s) :- rf_sym(t, s), docof(t, d), rf_file_open(d).
+rf_open(s) :- rf_sym_open(s).
 rf_open(t) :- rf_ref_sym(_, t, "name", q, _, _), rf_open_name(q).
 rf_open(t) :- rf_sib_sym(t, q), rf_open_name(q).
 rf_open(t) :- rf_ref_sym(_, t, "bare", m, x, _), rf_declared(m, x, q), rf_open_name(q).

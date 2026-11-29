@@ -60,7 +60,7 @@ returned_by(f, g) :- fn_value(f), estree_parent(f, g), kind(g, "arrow_function")
 // parameters and catch bindings are not followed. A name used inside a function (a class field's value) sits in
 // another scope and is not followed either. m is the module's document: a name is followed in its own file only
 // (decision 0652: keyed by the name alone, every file's exports met every file's declarations of that name).
-.decl followed(m: number, x: symbol, d: node)
+.decl followed(m: doc, x: symbol, d: node)
 followed(m, x, d) :- module_site(x, s), docof(s, m), site_node(s, d).
 followed(m, x, d) :- module_site(x, s), docof(s, m), kind(a, "assignment_expression"), field(a, "left", l), deparen(l, i),
     kind(i, "identifier"), ref_site(i, s), field(a, "right", r), deparen(r, d).

@@ -52,7 +52,7 @@ pub enum Item {
     Anchor = 11,
     /// A numbered node with text, as the rules read it (`text`'s node rows, `text_view`): of a kind or field whose text
     /// a rule reads, within the inline bound or token-like or of a kind read at any length.
-    Text = 12,
+    Text = rerail_clif::ids::TEXT_ITEM as isize,
 }
 
 const _: () = assert!(Item::Anchor as i64 == rerail_clif::view_reads::ANCHOR_ITEM && Item::Text as u32 + 1 == rerail_clif::ids::ITEMS);

@@ -116,12 +116,6 @@ pub const READS: &[Read] = &[
     Read { family: Family::Relation, name: "num_is", params: &[I32, I32], ret: I32, hot: true, body: crate::id_reads::is },
     Read { family: Family::Relation, name: "num_rank", params: &[I32, I32], ret: I32, hot: true, body: crate::id_reads::rank },
     Read { family: Family::Relation, name: "num_select", params: &[I32, I32], ret: I32, hot: true, body: crate::id_reads::select },
-    Read { family: Family::Relation, name: "num_granule", params: &[I32, I32], ret: I64, hot: false, body: crate::id_reads::granule },
-    Read { family: Family::Relation, name: "num_low_of", params: &[I32, I32], ret: I32, hot: true, body: crate::id_reads::low_of },
-    Read { family: Family::Relation, name: "num_number_in", params: &[I32, I32, I32, I32], ret: I32, hot: false, body: crate::id_reads::number_in },
-    Read { family: Family::Relation, name: "num_number_of", params: &[I32], ret: I64, hot: true, body: crate::id_reads::number_of },
-    Read { family: Family::Relation, name: "num_order_of", params: &[I32], ret: I32, hot: true, body: crate::id_reads::order_of },
-    Read { family: Family::Relation, name: "num_number_of_order", params: &[I32], ret: I32, hot: true, body: crate::id_reads::number_of_order },
     // A view's rows (decision 0353 step 4c): row `l` of the document's rows, column `col`.
     Read { family: Family::Lines, name: "lines_select", params: &[I32, I32], ret: I32, hot: false, body: line_select },
     Read { family: Family::Lines, name: "lines_line", params: &[I32], ret: I32, hot: true, body: lines_line },
@@ -209,10 +203,22 @@ pub const READS: &[Read] = &[
     // A `Loc` view probed by its id (`docof`'s, decision 0706 step 0): the id's position, no index of the view. Last,
     // so no other read's number moves.
     Read { family: Family::View, name: "view_loc_number", params: &[I32], ret: I32, hot: false, body: crate::view_reads::loc_number },
+    // `visit_index` read in place: each node's id and its place in the visit order, in its entry's `visits`. Last, so
+    // no other read's number moves.
+    Read { family: Family::View, name: "view_visit", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::visit },
+    // `text` read in place: each node's and position's id with text and its text's atom, in its entry's `texts`. Last,
+    // so no other read's number moves.
+    Read { family: Family::View, name: "view_text", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::text },
+    // `def_unit` read in place: each node's id and its unit's, climbed by its language's granule flags in its entry's
+    // `unit_flags`. Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_unit", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::unit },
     // A node cell's document and tape position (decision 0724 §9): a based cell's from its page, a keyed one's by its
     // key (the descriptor is the directory). Last, so no other read's number moves.
     Read { family: Family::Relation, name: "dir_doc_of_cell", params: &[I64, I32], ret: I32, hot: true, body: crate::view_reads::dir_doc_of_cell },
     Read { family: Family::Relation, name: "dir_pos_of_cell", params: &[I64], ret: I32, hot: true, body: crate::view_reads::dir_pos_of_cell },
+    // A numbered node's field atom (`nearest(n, a, S, c)`'s `f`, Plan A step 2: the device's solve carries the last
+    // hop). Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_label", params: &[I32], ret: I64, hot: false, body: crate::view_reads::label },
 ];
 
 /// The reads of format 16 alone: a side list's value, and a node's slot (16z's parent steps read it block by

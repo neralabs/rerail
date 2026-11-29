@@ -202,10 +202,10 @@ fn a_relation_past_the_width_cap_stops_the_run_or_is_cut() {
 }
 
 /// Whether this process numbers nodes in preorder, as T's facts and outputs do (`RERAIL_NODE_IDS=preorder`). The
-/// tests that compare with T run only then: under ids per definition (the default, decision 0094 §2a) a program that
-/// orders nodes reads `node_order`, which T's facts do not have, and outputs show ids as `slot.index`.
+/// tests that compare with T run only then: under tape ids (the default, decision 0724 §1) an id is a tape position,
+/// in preorder but not dense, which T's ids are.
 fn t_numbering(test: &str) -> bool {
-    let preorder = !crate::code_rule_dsl::facts::vtab::syntax::definition_ids();
+    let preorder = crate::code_rule_dsl::facts::vtab::syntax::node_ids() == crate::code_rule_dsl::facts::vtab::syntax::NodeIds::Preorder;
     if !preorder {
         eprintln!("{test}: skipped, T's facts number nodes in preorder; run with RERAIL_NODE_IDS=preorder");
     }
@@ -1436,7 +1436,7 @@ fn a_documents_key_compared_with_a_bound_runs_natively() {
     let program = r#"
 .decl ids(n: node)
 ids(n) :- kind(n, "identifier").
-.decl total(c: number) cross_file
+.decl total(c: number) cross_file staged
 total(c) :- c = count : { ids(_) }.
 .decl named(n: node, c: number)
 named(n, c) :- total(c), ids(n), d = @doc(n), d < 1342177280.

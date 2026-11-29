@@ -62,7 +62,13 @@ struct State {
     open: Vec<(u64, u32)>,
     chunks: Vec<ChunkUse>,
     next_id: u64,
-    retiring: Vec<Retiring>,
+    /// Frees waiting for the GPU uses queued before them, in the order they were freed (their epochs ascending): those
+    /// older than the oldest use still open finish from the front.
+    retiring: std::collections::VecDeque<Retiring>,
+    /// A bit a 64 bytes: where a retiring chunk starts, so a second free of it is found by its bit, not by a scan of
+    /// the frees retiring (thousands at a time where a block's GPU uses overlap: 12 G entries scanned in a run on all,
+    /// under the block's lock, 2026-11-29).
+    retiring_at: Vec<u64>,
     /// The block's memory, handed over by its drop while a use was queued: let go when the last completes.
     gone: Option<Box<dyn FnOnce() + Send>>,
     /// The free chunks by class (decision 0342, amended by 0494 step 6): here, not in the chunks, so a free chunk's
@@ -422,11 +428,12 @@ impl Ledger {
                 Err(format!("a free of {len} bytes at {at}, where no live chunk starts (freed twice, or never handed out)"))
             } else if !all(&s.live, from, to) || any(&s.starts, from + 1, to) || (bit(&s.live, to) && !bit(&s.starts, to)) {
                 Err(format!("a free of {len} bytes at {at}, not the live chunk's length"))
-            } else if s.retiring.iter().any(|r| r.at == at) {
+            } else if bit(&s.retiring_at, from) {
                 Err(format!("a second free of the chunk at {at}, retiring"))
             } else if !s.open.is_empty() {
                 let epoch = s.epoch;
-                s.retiring.push(Retiring { at, len, how, epoch });
+                s.retiring.push_back(Retiring { at, len, how, epoch });
+                set(&mut s.retiring_at, from, from + 1, true);
                 s.epoch += 1;
                 return 0;
             } else {
@@ -562,14 +569,15 @@ impl Ledger {
                 }
                 // The block is gone: its chunks with it.
                 s.retiring.clear();
+                s.retiring_at.clear();
                 s.gone.take()
             } else {
-                let ready: Vec<Retiring> = {
-                    let (done, wait) = std::mem::take(&mut s.retiring).into_iter().partition(|r| oldest.is_none_or(|o| o > r.epoch));
-                    s.retiring = wait;
-                    done
-                };
-                for r in ready {
+                // The retiring frees are in epoch order: those before the oldest open use are a prefix.
+                while let Some(r) = s.retiring.front()
+                    && oldest.is_none_or(|o| o > r.epoch)
+                {
+                    let r = s.retiring.pop_front().expect("its front");
+                    set(&mut s.retiring_at, r.at / G, r.at / G + 1, false);
                     self.finish(&mut s, r.at, r.len, r.how);
                 }
                 None
@@ -720,6 +728,28 @@ pub fn trim_all() -> usize {
 /// another's (a block over a pooled lease: the block's, registered after the lease's).
 pub fn of_address(addr: usize) -> Option<Arc<Ledger>> {
     blocks().range(..=(addr, u64::MAX)).rev().filter(|(_, (end, _))| addr < *end).find_map(|(_, (_, l))| l.upgrade())
+}
+
+/// Where a live block's memory holding `addr` is, as a join capture reads it (`of_address`'s ledger): its range, its
+/// kind (0: a lease's, no block's header), its used length, whether its pages are its own (an anonymous block's), and
+/// the file it is mapped from.
+#[derive(Clone, Debug)]
+pub struct Placed {
+    pub start: usize,
+    pub end: usize,
+    pub kind: u32,
+    pub top: usize,
+    pub anon: bool,
+    pub path: Option<std::path::PathBuf>,
+}
+
+/// The live block whose memory holds `addr` (the innermost), where it is (`Placed`).
+pub fn placed_at(addr: usize) -> Option<Placed> {
+    blocks().range(..=(addr, u64::MAX)).rev().filter(|(_, (end, _))| addr < *end).find_map(|(&(start, _), (end, l))| {
+        let (start, end) = (&start, end);
+        let l = l.upgrade()?;
+        Some(Placed { start: *start, end: *end, kind: l.ext.kind.load(Relaxed), top: l.ext.top.load(Relaxed), anon: l.pages, path: l.ext.path.get().cloned() })
+    })
 }
 
 /// A command buffer's uses of blocks: registered before its work is encoded, completed by its completion handler

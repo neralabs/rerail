@@ -39,7 +39,7 @@
 #include "data-layer/signing.rerail"   // allow_entry, allow_sig -> allow_status
 
 // ---- the four files and their module-level statements ---------------------------------------------------------------
-.decl pos_file(d: number, role: symbol)
+.decl pos_file(d: doc, role: symbol)
 pos_file(d, "post_op") :- doc(d, "l2070_batching/post_op.py", _).
 pos_file(d, "specs") :- doc(d, "l2070_batching/post_op_specs.py", _).
 pos_file(d, "decoders") :- doc(d, "l2070_batching/post_op_domain_decoders.py", _).
@@ -83,7 +83,7 @@ POSTOP200(@place("l2070_batching/post_op.py", 1), w, x) :- pos_ref_at(w, x).
 
 // ---- POSTOP203: the runtime verifier cannot be bypassed ---------------------------------------------------------------
 // The plugin reads the allowlist file only when it holds SIGNED_POST_OP_SYMBOLS or ALLOWLIST_SIGNATURE.
-.decl pos_allow_read(d: number)
+.decl pos_allow_read(d: doc)
 pos_allow_read(d) :- pos_file(d, "allowlist"), document_source(d, sp), line_text(sp, s),
     match("(?s).*(SIGNED_POST_OP_SYMBOLS|ALLOWLIST_SIGNATURE).*", s).
 .decl pos_verifier(f: node)
@@ -99,12 +99,12 @@ pos_verify_line(f, l) :- pos_verifier(f), within(c, f), call_name(c, x),
     (x = "_post_op_allowlist_signature_valid" ; x = "verify_allowlist"), node_line_number(c, l).
 // Cross-file: whether any file has the verifier (decision 0652). What the allowlist module says is found in its file,
 // by its document (pos_module_bypass, pos_has_verifier); the cross-file part reads those (decision 0677).
-.decl pos_bypass(why: symbol) cross_file
+.decl pos_bypass(why: symbol) cross_file staged
 pos_bypass(w) :- pos_module_bypass(_, w).
 pos_bypass("verifier missing") :- !pos_has_verifier(_).
-.decl pos_has_verifier(d: number)
+.decl pos_has_verifier(d: doc)
 pos_has_verifier(d) :- pos_verifier(f), docof(f, d).
-.decl pos_module_bypass(d: number, why: symbol)
+.decl pos_module_bypass(d: doc, why: symbol)
 pos_module_bypass(d, "boolean opt-out") :- pos_top_assign("allowlist", a, "ENFORCE_POST_OP_RUNTIME_ALLOWLIST"),
     docof(a, d).
 pos_module_bypass(d, "no signature verification") :- pos_verifier(f), !pos_verify_line(f, _), docof(f, d).
@@ -133,14 +133,14 @@ pos_signed_display(v) :- pos_signed_value(v), (kind(v, "set") ; kind(v, "list") 
 // file's, found there by its document (pos_allow_fault); the cross-file part reads that (decision 0677).
 .decl pos_allow_broken() cross_file
 pos_allow_broken() :- pos_allow_fault(_).
-.decl pos_allow_fault(d: number)  // allowlist module d's reader raises
+.decl pos_allow_fault(d: doc)  // allowlist module d's reader raises
 pos_allow_fault(d) :- pos_allow_read(d), !pos_has(d, "symbols").
 pos_allow_fault(d) :- pos_allow_read(d), !pos_has(d, "display").
 pos_allow_fault(d) :- pos_allow_read(d), pos_signed_display(v), docof(v, d), child(v, c, _),
     !kind(c, "comment"), !str_const(c, _).
 pos_allow_fault(d) :- pos_allow_read(d), !pos_has(d, "signature").
 // pos_has(d, what): module d has a first SIGNED_POST_OP_SYMBOLS, its display, an ALLOWLIST_SIGNATURE.
-.decl pos_has(d: number, what: symbol)
+.decl pos_has(d: doc, what: symbol)
 pos_has(d, "symbols") :- pos_signed_first(a), docof(a, d).
 pos_has(d, "display") :- pos_signed_display(v), docof(v, d).
 pos_has(d, "signature") :- pos_sig_at(a, _), docof(a, d).

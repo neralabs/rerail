@@ -100,9 +100,9 @@ ca_alias_at(at, h, q) :- ca_want(e, at), ca_dotted(e, r), ca_split(r, h, _), doc
 .decl ca_trigger(t: symbol)
 ca_trigger("ConditionalStep"). ca_trigger("compile_conditional_step"). ca_trigger(".compile(").
 ca_trigger("not ctx.backend_type.is_sql_backend"). ca_trigger("not ctx.supports_data_modifying_ctes").
-.decl ca_step_doc(d: number)
+.decl ca_step_doc(d: doc)
 ca_step_doc(d) :- doc(d, "l2070_batching/conditional_step.py", _), document_source(d, sp), line_text(sp, t), ca_trigger(g), contains(g, t).
-.decl ca_test_doc(d: number)
+.decl ca_test_doc(d: doc)
 ca_test_doc(d) :- doc(d, "impl/common/l2070_server_plan/steps/tests/test_conditional_compile_dialects.py", _),
     document_source(d, sp), line_text(sp, t), ca_trigger(g), contains(g, t).
 // ca_in_step(n): n is in the step file. ca_compile(n): its innermost class is a ConditionalStep and its innermost
@@ -138,7 +138,7 @@ CONDA001(k) :- ca_last_step_class(k), docof(k, d), !ca_has_compile(d).
 ca_last_step_class(k) :- def_name(k, "ConditionalStep"), kind(k, "class_definition"), ca_in_step(k), docof(k, d),
     visit_index(k, v), v = max w : { def_name(k2, "ConditionalStep"), kind(k2, "class_definition"), docof(k2, d),
     visit_index(k2, w) }.
-.decl ca_has_compile(d: number)
+.decl ca_has_compile(d: doc)
 ca_has_compile(d) :- def_name(f, "compile"), kind(f, "function_definition"), mf_class(f, k), def_name(k, "ConditionalStep"),
     ca_in_step(f), docof(f, d).
 
@@ -161,20 +161,20 @@ CONDA004(@place(p, l), "ConditionalStep.__init__ must validate both then and els
     count : { mf_call_name(c, "_validate_branch_content"), ca_owned(c, "__init__"), docof(c, d) } < 2.
 .decl ca_guard(x: symbol)
 ca_guard("_DDL_TAGS"). ca_guard("_UNGATABLE_TAG").
-.decl ca_reads(d: number, x: symbol)
+.decl ca_reads(d: doc, x: symbol)
 ca_reads(d, x) :- ca_guard(x), ast_name(n, x), docof(n, d).
 // ca_init_line(d, l): the line of the last __init__ whose innermost class is a ConditionalStep, else 1.
-.decl ca_init_line(d: number, l: number)
+.decl ca_init_line(d: doc, l: number)
 ca_init_line(d, l) :- ca_step_doc(d), v = max w : { ca_step_init(d, f), visit_index(f, w) }, ca_step_init(d, f),
     visit_index(f, v), node_line_number(f, l).
 ca_init_line(d, 1) :- ca_step_doc(d), !ca_step_init(d, _).
-.decl ca_step_init(d: number, f: node)
+.decl ca_step_init(d: doc, f: node)
 ca_step_init(d, f) :- def_name(f, "__init__"), kind(f, "function_definition"), mf_class(f, k),
     def_name(k, "ConditionalStep"), docof(f, d), ca_step_doc(d).
 
 // ---- 3. classes, methods, functions, across files ----------------------------------------------------------------
 // ca_module(d, m): the scripts' module name for a file.
-.decl ca_module(d: number, m: symbol)
+.decl ca_module(d: doc, m: symbol)
 ca_module(d, @replace_all(m, "/", ".")) :- doc(d, p, _),
     match("(?:[^/]+/)*?(?<m>(?:impl|l2070_batching|scripts)/.*)\\.[^./]*", p).
 ca_module(d, s) :- doc(d, p, _), !match("(?:.*/)?(?:impl|l2070_batching|scripts)/.*", p), file_name(d, f),
@@ -268,9 +268,9 @@ ca_owner_at(r, f) :- ca_owner(r, q, _, "function", _), ca_function(f, q).
 // that file (decision 0727 §3). Not a nullary flag (0709's step D), nor a plain union, which `locate` moves; names,
 // not a count, as a number column whose cone reads positions is not staged.
 // ca_role_found(d, r): file d has a class or function of role r's name, found in that file (decision 0677).
-.decl ca_present(r: symbol)
+.decl ca_present(r: symbol) cross_file staged
 ca_present(r) :- ca_owner(r, _, _, _, _), count : { ca_role_found(_, r) } > 0.
-.decl ca_role_found(d: number, r: symbol)
+.decl ca_role_found(d: doc, r: symbol)
 ca_role_found(d, r) :- ca_owner(r, q, _, _, _), ca_row(k, q), docof(k, d).
 ca_role_found(d, r) :- ca_owner(r, q, _, _, _), ca_function(f, q), docof(f, d).
 // ca_valid(role): the owner keeps its typed contract. Each owner's tests are found in its file (ca_kept); the
@@ -305,9 +305,12 @@ ca_strategy_first(f, l) :- ca_first_check(f, l), ca_call_in(f, c, s), suffix("_c
 .violation CONDA005(at: node, why: symbol) code "CONDA-005" "{why}"
 CONDA005(k, m) :- ca_present(_), ca_owner(r, _, _, _, m), ca_owner_at(r, k), !ca_valid(r).
 CONDA005(@place(p, 1), m) :- ca_present(_), ca_owner(r, _, p, _, m), !ca_owner_found(r).
-// ca_owner_found(r): role r's owner is in some file, of its own kind: names over every file, as ca_present's.
-.decl ca_owner_found(r: symbol)
-ca_owner_found(r) :- ca_owner(r, _, _, _, _), count : { ca_owner_at(r, _) } > 0.
+// ca_owner_found(r): role r's owner is in some file, of its own kind: names over every file, as ca_present's, read
+// through ca_owner_in(d, r), file d's owner of role r (decision 0729 rule 3: no node, a document named).
+.decl ca_owner_found(r: symbol) cross_file staged
+ca_owner_found(r) :- ca_owner(r, _, _, _, _), count : { ca_owner_in(_, r) } > 0.
+.decl ca_owner_in(d: doc, r: symbol)
+ca_owner_in(d, r) :- ca_owner_at(r, k), docof(k, d).
 // Every semantic ConditionalStep row must raise TypeError somewhere in its compile method.
 CONDA005(k, "semantic ConditionalStep must reject direct compilation with TypeError") :-
     ca_row(k, "l2070_batching.conditional_step.ConditionalStep"), !ca_compile_rejects(k).

@@ -75,7 +75,7 @@ raw_module(d, m) :- ast(d, x, {"language": "python", "syntax": "valid", "rule": 
 raw_dynamic_import(e) :- ast(d, x, {"language": "python", "syntax": "valid", "rule": {"all": [{"kind": "module"}, {"regex": "(?P<ENTRY>(?:\\bimport_module|\\bload_python_module|\\bimportlib\\.import_module)\\(\\s*['\\\"](?P<module>[^'\\\"]+)['\\\"]\\s*\\)\\.(?P<attr>[A-Za-z_][A-Za-z0-9_]*))"}]}}, ENTRY: e).
 
 // ---- inventory, declarations ----
-.decl inventory(id: symbol, x: node, d: number, name: symbol, kind: symbol, module: symbol, fqname: symbol)
+.decl inventory(id: symbol, x: node, d: doc, name: symbol, kind: symbol, module: symbol, fqname: symbol)
 inventory(id, f, d, name, "function", m, fq) :- raw_function(f, name), !raw_function_class(f, _), docof(f, d), path_module(d, m),
     id = @concat(m, "::", name), fq = @dot(m, name).
 inventory(id, f, d, name, "method", m, fq) :- raw_function(f, name), raw_function_class(f, c), docof(f, d), path_module(d, m),
@@ -87,7 +87,7 @@ inventory(id, c, d, name, "class", m, fq) :- raw_class(c, name), docof(c, d), pa
 inventory_start(id, s) :- inventory(id, x, _, _, _, _, _), start(x, s).
 .decl last_start(id: symbol, s: number)
 last_start(id, s) :- inventory_start(id, _), s = max t : { inventory_start(id, t) }.
-.decl declarations(id: symbol, x: node, d: number, name: symbol, kind: symbol, module: symbol, fqname: symbol)
+.decl declarations(id: symbol, x: node, d: doc, name: symbol, kind: symbol, module: symbol, fqname: symbol)
 declarations(id, x, d, n, k, m, fq) :- inventory(id, x, d, n, k, m, fq), start(x, s), last_start(id, s).
 .decl decl_class(id: symbol, class: symbol)
 decl_class(id, c) :- declarations(id, x, _, _, "method", _, _), raw_function_class(x, c).
@@ -208,23 +208,23 @@ public_methods(o, n, id) :- public_candidate(o, n, id, _, r), public_best_route(
 
 // ---- exports ----
 // explicit_exports: row_number() OVER (PARTITION BY __path ORDER BY __start) = 1, the first __all__ of a file.
-.decl all_start(d: number, s: number)
+.decl all_start(d: doc, s: number)
 all_start(d, s) :- raw_all(a), docof(a, d), start(a, s).
-.decl first_all_start(d: number, s: number)
+.decl first_all_start(d: doc, s: number)
 first_all_start(d, s) :- all_start(d, _), s = min t : { all_start(d, t) }.
-.decl first_all(d: number, a: node)
+.decl first_all(d: doc, a: node)
 first_all(d, a) :- raw_all(a), docof(a, d), start(a, s), first_all_start(d, s).
-.decl export_names(d: number, module: symbol, name: symbol, target: symbol)
+.decl export_names(d: doc, module: symbol, name: symbol, target: symbol)
 export_names(d, m, n, t) :- imports(i, m, n, t, "symbol"), raw_import_top(i), docof(i, d), doc(d, p), @rx_matches(p, "^data_layer/[^/]+\\.py$") = 1.
 export_names(d, m, n, fq) :- declarations(id, _, d, n, k, m, fq), k != "method", doc(d, p), @rx_matches(p, "^data_layer/[^/]+\\.py$") = 1.
 .decl exported_roots(symbol: symbol)
 exported_roots(id) :- export_names(d, _, n, t), resolved_names(t, id), @substr(n, 1, 1) != "_", !has_all(d).
 exported_roots(id) :- export_names(d, _, n, t), resolved_names(t, id), @substr(n, 1, 1) != "_", first_all(d, a), raw_all_array(a), raw_all_name(a, n).
-.decl has_all(d: number)
+.decl has_all(d: doc)
 has_all(d) :- first_all(d, _).
 
 // ---- dead_traits ----
-.decl dead_traits(id: symbol, x: node, d: number, name: symbol, kind: symbol, module: symbol, base_name: symbol)
+.decl dead_traits(id: symbol, x: node, d: doc, name: symbol, kind: symbol, module: symbol, base_name: symbol)
 dead_traits(id, x, d, n, k, m, b) :- declarations(id, x, d, n, k, m, _), b = @rx_replace(n, "_(?:async|lazy)$", "").
 .decl class_id(id: symbol, class_id: symbol)
 class_id(id, cid) :- decl_class(id, c), declarations(id, _, _, _, _, m, _), cid = @concat(m, "::", c).
@@ -361,7 +361,7 @@ kept(id) :- dead_traits(id, _, _, n, k, _, _), k != "class", @rx_matches(n, "^_c
 kept(id) :- dead_traits(id, _, _, _, k, _, _), k != "class", class_protocol(id).
 kept(id) :- dead_traits(id, _, _, _, k, _, _), k != "class", overrides_abstract(id).
 kept(id) :- reachable_abstract_base(id).
-.decl high_confidence(id: symbol, x: node, d: number, name: symbol, kind: symbol)
+.decl high_confidence(id: symbol, x: node, d: doc, name: symbol, kind: symbol)
 high_confidence(id, x, d, n, k) :- dead_traits(id, x, d, n, k, _, _), !kept(id).
 
 // ---- the clause's query: a category per finding, none under impl/browser/ ----
@@ -372,7 +372,7 @@ intent(id) :- high_confidence(id, x, _, _, "class"), raw_base(x, _, b), @instr(b
 grammar_class(id) :- high_confidence(id, _, d, _, "class"), !protocol(id), doc(d, p), @instr(p, "/l2100_sql_grammar/") > 0.
 grammar_class(id) :- high_confidence(id, _, _, n, "class"), !protocol(id), @rx_matches(n, "Grammar$|^Sql") = 1.
 grammar_class(id) :- high_confidence(id, x, _, _, "class"), !protocol(id), raw_base(x, _, b), @rx_matches(b, "Sql|Grammar") = 1.
-.decl outside_browser(d: number)
+.decl outside_browser(d: doc)
 outside_browser(d) :- doc(d, p), @instr(p, "impl/browser/") != 1.
 finding("high_confidence_functions", id, x) :- high_confidence(id, x, d, _, k), k != "class", outside_browser(d).
 finding("high_confidence_intents", id, x) :- high_confidence(id, x, d, _, "class"), intent(id), outside_browser(d).

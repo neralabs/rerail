@@ -33,7 +33,7 @@
 // ---- documents ---------------------------------------------------------------------------------------------------
 // future_annotations(d): `from __future__ import annotations` in the module's leading run: only a docstring and
 // other `__future__` imports come before it, as CPython requires (later, it is a SyntaxError, and Ruff ignores it).
-.decl future_annotations(d: number)
+.decl future_annotations(d: doc)
 future_annotations(d) :- leading_future(i), child(i, n, _), text(n, "annotations"), docof(i, d).
 future_annotations(d) :- leading_future(i), child(i, a, _), kind(a, "aliased_import"), field(a, "name", n),
     text(n, "annotations"), docof(i, d).

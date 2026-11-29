@@ -6,7 +6,7 @@
 // ts_module(d, m): document d's module, the name its symbols are qualified by ("src/util#f"): the one core names, else
 // (core names none for TypeScript or JavaScript) its path without its extension, `src/util.ts` -> "src/util". Each
 // file's is its own: every workspace file's module was "" and resolution read every file's exports as one module's.
-.decl ts_module(d: number, m: symbol)
+.decl ts_module(d: doc, m: symbol)
 ts_module(d, m) :- doc(d, _, m), m != "".
 ts_module(d, @rx_replace(p, "\\.[cm]?[jt]sx?$", "")) :- doc(d, p, "").
 

@@ -309,7 +309,7 @@ invalid(p) :- doc(d, p, _), syntax_error(d).
 
 /// A base relation a program reads is an input though its `.input` leaves it out, as in an authored file: `text`
 /// over spans only (the program port-21 reported failing with "no such column: n in SELECT n, s FROM text"), in
-/// rules run per chunk and in rules run once over every file.
+/// rules run per chunk and in a cross-file rule over what they give (the cross part reads no base relation, 0727).
 #[test]
 fn base_relations_read_are_inputs() {
     let files = [("graphql/bad.py", "def f(:\n    ServerPlan\n"), ("graphql/ok.py", "x = 1\n")];
@@ -324,8 +324,10 @@ fn base_relations_read_are_inputs() {
 hit(p) :- doc(d, p, _), syntax_error(d), document_source(d, sp), place_text(sp, s), contains("ServerPlan", s).
 .decl plain(p: symbol)
 plain(p) :- doc(d, p, _), !syntax_error(d), document_source(d, sp), place_text(sp, s), contains("x = 1", s).
+.decl source_text(d: doc, p: symbol, s: symbol)
+source_text(d, p, s) :- doc(d, p, _), document_source(d, sp), place_text(sp, s).
 .decl same(p: symbol, q: symbol) cross_file
-same(p, q) :- doc(d, p, _), document_source(d, sp), place_text(sp, s), doc(e, q, _), document_source(e, sq), place_text(sq, s).
+same(p, q) :- source_text(_, p, s), source_text(_, q, s).
 .output hit, plain, same
 "#;
     let got = run(&dir, program, &["hit", "plain", "same"]);
@@ -473,8 +475,10 @@ fn a_computed_pattern_is_matched_per_row() {
     let dir = corpus("computed-pattern", &[("a.py", source)]);
     let program = r#"
 .decl name(n: node, s: symbol)
-.decl twin(s: symbol, t: symbol)
-twin(s, t) :- name(_, s), name(_, t), x = cat(s, "_[a-z]+"), match(x, t).
+.decl named(s: symbol)
+named(s) :- name(_, s).
+.decl twin(s: symbol, t: symbol) cross_file
+twin(s, t) :- named(s), named(t), x = cat(s, "_[a-z]+"), match(x, t).
 .decl lone(s: symbol)
 lone(s) :- name(_, s), x = cat(s, "_[a-z]+"), !match(x, "load_async").
 .output twin, lone
@@ -886,7 +890,7 @@ fn docof_and_unset() {
     let files = [TREE, ("pkg/b.py", "k(1)\n")];
     let dir = corpus("docof", &files);
     let program = r#"
-.decl empty(x: node)
+.decl empty(x: number)
 empty(x) :- unset(x).
 .decl nodes_unset(n: node)
 nodes_unset(n) :- node(_, n, _, _, _), unset(n).
@@ -1114,10 +1118,10 @@ calls(n) :- later(n, _).
 #[test]
 fn a_stratum_whose_rules_join_nothing_keeps_its_facts() {
     let dir = corpus("facts-empty-joins", &[TREE]);
-    let program = ".decl s(x: number)\ns(n) :- node(_, _, k, n, _), k = \"no_such_kind\".\n\
-                   .decl e(x: number, y: number) cross_file\ne(x, y) :- s(x), s(y).\n\
-                   .decl d(x: number)\nd(7).\nd(y) :- d(x), e(x, y).\n\
-                   .decl out(x: number)\nout(x) :- d(x).\n.output out\n";
+    let program = ".decl s(d: doc, x: number)\ns(d, n) :- node(d, _, k, n, _), k = \"no_such_kind\".\n\
+                   .decl e(x: number, y: number) cross_file\ne(x, y) :- s(_, x), s(_, y).\n\
+                   .decl d(x: number) cross_file\nd(7).\nd(y) :- d(x), e(x, y).\n\
+                   .decl out(x: number) cross_file\nout(x) :- d(x).\n.output out\n";
     assert_eq!(run(&dir, program, &["out"]), [[["7"]]]);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1932,6 +1936,8 @@ targets(p, l) :- assigned(a), field(a, "left", n), docof(n, d), doc(d, p, _), no
     use rerail_device_metal::code_rule_dsl::device_metal::{index_builds_for_tests, stratum_index_builds_for_tests};
     // Profiled, so each build is named by its stratum (the profile's path).
     crate::code_rule_dsl::logic::profile::set(true);
+    // The join program on the host (the CPU binding's scalar joins build no index ahead).
+    let _program = crate::code_rule_dsl::logic::plan::placement::set_host_joins(true);
     let (before, had) = (index_builds_for_tests(), stratum_index_builds_for_tests().len());
     let out = dir.join(".out");
     super::run(program, &dir, None, &out, "program", Binding::Cpu, 8).unwrap();
@@ -2192,4 +2198,82 @@ held_out(n) :- cand(n, f), !within(n, f), node_line_number(n, l), node_line_numb
     assert!((0..100).all(|i| inside.contains(&(2 * i + 2, 2 * i + 1))), "each body's identifiers are inside its function");
     assert!(inside.iter().all(|&(l, k)| l == k || l == k + 1), "no identifier is inside another function");
     assert!(on[1].is_empty(), "the identifiers on a function's own line are its own ({:?})", &on[1][..on[1].len().min(4)]);
+}
+
+/// `nearest(n, a, set, c)` (`rr_near_child_<set>`, the tape's one sweep) gives the rows of the chain it stands for,
+/// `nearest(n, a, set), field(a, F, p), within(n, p)`: `rf_in`'s shape (a function's nearest definition, `n` in its
+/// body) and `def_outside`'s (a function's or a lambda's parameters or return type), over functions, lambdas and
+/// classes nested in one another, with defaults and annotations that name things outside their body.
+#[test]
+fn nearest_with_the_child_gives_the_chains_rows() {
+    let source = "\
+def outer(a, b=g(c), *rest) -> T:
+    x = lambda y, z=w: y + z + a
+    def inner(p: P = q) -> R:
+        return lambda k: k + p + x
+    class K:
+        def m(self, s=t):
+            return [u for u in s if v(u)]
+    return inner(a)
+
+def solo():
+    pass
+
+f = lambda m, n=o: (lambda r=s: r)(m)
+";
+    let dir = corpus("nearest-child", &[("a.py", source)]);
+    let program = r#"
+.decl fdef(kind: symbol)
+fdef("function_definition").
+.decl scope(kind: symbol)
+scope("function_definition").
+scope("lambda").
+scope("class_definition").
+.decl in_body(n: node, g: node)
+in_body(n, g) :- kind(n, "identifier"), nearest(n, g, fdef), field(g, "body", b), within(n, b).
+.decl in_body2(n: node, g: node)
+in_body2(n, g) :- kind(n, "identifier"), nearest(n, g, fdef, b), field(g, "body", b).
+.decl outside(n: node, f: node)
+outside(n, f) :- kind(n, "identifier"), nearest(n, f, scope), (kind(f, "function_definition") ; kind(f, "lambda")), (field(f, "parameters", p) ; field(f, "return_type", p)), within(n, p).
+.decl outside2(n: node, f: node)
+outside2(n, f) :- kind(n, "identifier"), nearest(n, f, scope, p), (kind(f, "function_definition") ; kind(f, "lambda")), (field(f, "parameters", p) ; field(f, "return_type", p)).
+.decl in_body3(n: node, g: node)
+in_body3(n, g) :- kind(n, "identifier"), nearest_in_field(n, g, fdef, "body").
+.decl outside3(n: node, f: node)
+outside3(n, f) :- kind(n, "identifier"), (nearest_in_field(n, f, scope, "parameters") ; nearest_in_field(n, f, scope, "return_type")), (kind(f, "function_definition") ; kind(f, "lambda")).
+.decl children(n: node, a: node, c: node)
+children(n, a, c) :- nearest(n, a, scope, c).
+.output in_body, in_body2, outside, outside2, children, in_body3, outside3
+"#;
+    let got = run(&dir, program, &["in_body", "in_body2", "outside", "outside2", "children", "in_body3", "outside3"]);
+    let set = |rows: &Vec<Vec<String>>| rows.iter().cloned().collect::<BTreeSet<_>>();
+    assert!(got[0].len() > 10 && got[2].len() > 5, "the chains hold rows: {} in bodies, {} outside", got[0].len(), got[2].len());
+    assert_eq!(set(&got[1]), set(&got[0]), "a function's body");
+    assert_eq!(set(&got[3]), set(&got[2]), "a function's or lambda's parameters and return type");
+    assert_eq!(set(&got[5]), set(&got[0]), "a function's body, by the field its child hangs by");
+    assert_eq!(set(&got[6]), set(&got[2]), "parameters and return type, by the field");
+    // Each node below a member's child has a row, and the child's parent is the member.
+    assert!(got[4].len() > got[0].len(), "every scope's children: {}", got[4].len());
+}
+
+/// A document's nodes probed by its id (`docof(a, d)` by `d`) are every row of the document, not one. A plan made
+/// before the batch's rows are asked the made source whether `d` is a key (`setfix::at_most_one`); its template, of
+/// no rows, said so, and the step was a one-row lookup: each document of several assignments gave none.
+#[test]
+fn a_documents_nodes_probed_by_its_id_are_all_its_rows() {
+    let sources: Vec<(String, String)> = (0..40).map(|i| (format!("g{i:02}.py"), (0..(i % 4 + 1)).map(|k| format!("a{k} = b{k} + c{k}\n")).collect())).collect();
+    let files: Vec<(&str, &str)> = sources.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+    let dir = corpus("docof-by-doc", &files);
+    // Both orders: the kind scanned first (docof by the node, doc by its id), and doc scanned first (docof by `d`).
+    let programs = [
+        ("by node", ".decl t(p: symbol, a: node)\nt(p, a) :- kind(a, \"assignment\"), docof(a, d), doc(d, p, _).\n.output t\n"),
+        ("by doc", ".decl t(p: symbol, a: node)\nt(p, a) :- doc(d, p, _), docof(a, d), kind(a, \"assignment\").\n.output t\n"),
+    ];
+    let want: usize = (0..40).map(|i| i % 4 + 1).sum();
+    for (what, program) in programs {
+        let out = dir.join(format!(".out-{}", what.replace(' ', "-")));
+        super::run(program, &dir, None, &out, "program", Binding::Cpu, 8).unwrap();
+        let got = shown_of(&Outputs::open(&out).unwrap(), &["t"]);
+        assert_eq!(got[0].len(), want, "{what}: every assignment with its file");
+    }
 }

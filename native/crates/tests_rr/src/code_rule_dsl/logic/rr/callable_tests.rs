@@ -22,7 +22,7 @@ runs_in(b, d, g) :- calls_in(d, b, g).
 .decl same_globals(d: number, f: symbol, g: symbol, v: symbol)
 .callable same_globals bbbf
 same_globals(d, f, g, v) :- touches(d, f, v), touches(d, g, v), f != g.
-.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol)
+.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol) cross_file
 unsafe_pair(b, f, g, v) :- runs_in(b, d, f), runs_in(b, d, g), same_globals(d, f, g, v).
 .output unsafe_pair
 "#;
@@ -90,7 +90,7 @@ qhome(q, d) :- qhome__ask(q), match("(?<x>[0-9]+):.*", q), d = to_number(x).
 .decl qsame(f: symbol, g: symbol, v: symbol)
 .callable qsame bbf by qhome
 qsame(f, g, v) :- qtouch(d, f, v), qtouch(d, g, v), f != g.
-.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol)
+.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol) cross_file
 unsafe_pair(b, f, g, v) :- runs_in(b, d, f), runs_in(b, d, g), qf = cat(to_string(d), ":", f), qg = cat(to_string(d), ":", g), qsame(qf, qg, v).
 .output unsafe_pair
 "#;

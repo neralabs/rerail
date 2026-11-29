@@ -80,16 +80,16 @@ csb_path("lifecycle_file", p) :- option("lifecyclePath", p).
 csb_path("lifecycle_file", "l2000_connection/connection_lifecycle.py") :- !option("lifecyclePath", _).
 csb_path("sql", p) :- option("sqlPath", p).
 csb_path("sql", "impl/common/l2200_sql_dialect/sql_connection.py") :- !option("sqlPath", _).
-.decl csb_role(d: number, role: symbol)
+.decl csb_role(d: doc, role: symbol)
 csb_role(d, r) :- csb_path(r, p), doc(d, p, _).
 csb_role(d, "backend") :- doc(d, p, _), glob("impl/{sqlite,postgres,mariadb}/connection.py", p).
 csb_role(d, "scan") :- doc(d, p, _), glob("impl/{sqlite,postgres,mariadb,mongodb,neo4j}/connection.py", p).
 
 // csb_top(d, n, x): n, named x, is a top-level def or class of document d.
-.decl csb_top(d: number, n: node, x: symbol)
+.decl csb_top(d: doc, n: node, x: symbol)
 csb_top(d, n, x) :- modnode(d, m), stmt(st, m), defstmt(n, st), def_name(n, x).
 // csb_class(d, c, x): c is the last top-level class named x in d (the linter's dict keeps the last).
-.decl csb_class(d: number, c: node, x: symbol)
+.decl csb_class(d: doc, c: node, x: symbol)
 csb_class(d, c, x) :- csb_top(d, c, x), kind(c, "class_definition"),
     count : { csb_top(d, c2, x), kind(c2, "class_definition"), c2 > c } = 0.
 // csb_method(c, f, x): def f, named x, is directly in class c's body.
@@ -117,7 +117,7 @@ csb_target(a, t) :- csb_target(a, l), (kind(l, "pattern_list") ; kind(l, "tuple_
 .decl csb_self_attr(t: node, x: symbol)
 csb_self_attr(t, x) :- kind(t, "attribute"), field(t, "object", o), kind(o, "identifier"), text(o, "self"),
     field(t, "attribute", a), text(a, x), csb_sync_state(x).
-.decl csb_long(d: number, role: symbol, max: number)
+.decl csb_long(d: doc, role: symbol, max: number)
 csb_long(d, "connection", 900) :- csb_role(d, "connection").
 csb_long(d, "sql", 6000) :- csb_role(d, "sql").
 csb_long(d, "backend", 3000) :- csb_role(d, "backend").

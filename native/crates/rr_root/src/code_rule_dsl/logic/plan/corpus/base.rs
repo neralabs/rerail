@@ -43,11 +43,9 @@ pub const COMBINING: &[&str] = &[
     "RERAIL_SCOPE_GUARDS",
     // The combine's tail kept or run whole (`=whole`), or checked against the whole (`=check`, decision 0393).
     "RERAIL_COMBINE_TAIL",
-    // The `.rerail` lowering: source attributes answered eagerly (`on_request::SourcesOnRequest`), node ids compared raw
-    // (`lowering_tail::OrderNodes`).
+    // The `.rerail` lowering: source attributes answered eagerly (`on_request::SourcesOnRequest`).
     "RERAIL_NODE_SOURCES",
-    "RERAIL_ORDER_RAW",
-    // Node ids by definition or in preorder (`syntax::definition_ids`, read by `order_nodes`).
+    // Node ids as tape positions or in preorder (`syntax::node_ids`).
     "RERAIL_NODE_IDS",
     // Identical relations merged (`combining::same_relations`, in combining and again in preparing).
     "RERAIL_SAME",

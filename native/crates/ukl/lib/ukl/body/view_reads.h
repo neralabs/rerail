@@ -23,6 +23,10 @@ UKL_INLINE uint64_t CLIF_V(view_depth)(UKL_GLOBAL const uint8_t* t,uint64_t a0,U
 UKL_INLINE uint64_t CLIF_V(view_order)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a5,uint32_t a6);
 UKL_INLINE uint64_t CLIF_V(view_op)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a5,uint32_t a6);
 UKL_INLINE uint64_t CLIF_V(view_text_span)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a5);
+UKL_INLINE uint64_t CLIF_V(view_visit)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a5,uint32_t a6);
+UKL_INLINE uint64_t CLIF_V(view_text)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a5,uint32_t a6);
+UKL_INLINE uint64_t CLIF_V(view_unit)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a5,uint32_t a6);
+UKL_INLINE uint64_t CLIF_V(view_label)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a5);
 UKL_INLINE uint64_t CLIF_V(view_node)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a5,uint32_t a6){
  uint64_t v0=0;
  uint64_t v1=0;
@@ -35,10 +39,9 @@ UKL_INLINE uint64_t CLIF_V(view_node)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UK
  uint64_t v12=0;
  uint64_t v15=0;
  uint32_t v18=0;
- uint32_t v21=0;
+ uint32_t v40=0;
+ uint64_t v42=0;
  uint32_t v48=0;
- uint64_t v50=0;
- uint32_t v56=0;
  v0=a0;
  v1=0;
  v2=0;
@@ -62,64 +65,52 @@ UKL_INLINE uint64_t CLIF_V(view_node)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UK
    if(v17!=0){
     {uint32_t t0=v5;v18=t0;}
    }else{
-    uint32_t v19=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-    uint8_t v20=((uint8_t)((uint32_t)(v19)==(uint32_t)(((uint32_t)(2ul)))));
-    if(v20!=0){
-     uint64_t v22=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v23=v0+((uint64_t)(16ul));
-     uint64_t v24=v23+v22;
-     uint32_t v25=((uint32_t)(0ul));
-     uint32_t v26=clif_num_select(t,v24,v25,v5);
-     {uint32_t t0=v26;v21=t0;}
-    }else{
-     uint64_t v27=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v28=v0+((uint64_t)(16ul));
-     uint64_t v29=v28+v27;
-     uint32_t v30=((uint32_t)(0ul));
-     uint32_t v31=clif_num_low_of(t,v29,v30,v5);
-     {uint32_t t0=v31;v21=t0;}
-    }
-    {uint32_t t0=v21;v18=t0;}
+    uint64_t v19=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v20=v0+((uint64_t)(16ul));
+    uint64_t v21=v20+v19;
+    uint32_t v22=((uint32_t)(0ul));
+    uint32_t v23=clif_num_select(t,v21,v22,v5);
+    {uint32_t t0=v23;v18=t0;}
    }
-   uint64_t v32=((uint64_t)(v18));
-   uint64_t v33=v15|v32;
-   uint32_t v34=((uint32_t)(1ul));
-   uint32_t v35=CLIF_F(cells)(tt,v);
-   uint8_t v36=((uint8_t)((uint32_t)(v35)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v37=((uint8_t)((uint32_t)(v34)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v38=v36&v37;
-   uint32_t v39=v35+((uint32_t)(18446744073709551615ul));
-   uint64_t v40=((uint64_t)(v39));
-   uint64_t v41=((uint64_t)(v18));
-   uint64_t v42=v40+v41;
-   uint64_t v43=v38!=0?v42:v33;
-   {uint64_t t0=v43;v12=t0;}
+   uint64_t v24=((uint64_t)(v18));
+   uint64_t v25=v15|v24;
+   uint32_t v26=((uint32_t)(1ul));
+   uint32_t v27=CLIF_F(cells)(tt,v);
+   uint8_t v28=((uint8_t)((uint32_t)(v27)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v29=((uint8_t)((uint32_t)(v26)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v30=v28&v29;
+   uint32_t v31=v27+((uint32_t)(18446744073709551615ul));
+   uint64_t v32=((uint64_t)(v31));
+   uint64_t v33=((uint64_t)(v18));
+   uint64_t v34=v32+v33;
+   uint64_t v35=v30!=0?v34:v25;
+   {uint64_t t0=v35;v12=t0;}
   }else{
-   uint64_t v44=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-   uint64_t v45=v0+((uint64_t)(16ul));
-   uint64_t v46=v45+v44;
-   uint32_t v47=((uint32_t)(0ul));
-   v48=clif_num_select(t,v46,v47,v5);
-   uint8_t v49=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(2ul)))));
-   if(v49!=0){
-    uint32_t v51=CLIF_F(number)(tt,v,v48);
-    uint32_t v52=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(4))))))));
-    uint32_t v53=clif_codes_kind(cd,0ul,v52,v51);
-    uint64_t v54=((uint64_t)(v53));
-    {uint64_t t0=v54;v50=t0;}
+   uint64_t v36=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v37=v0+((uint64_t)(16ul));
+   uint64_t v38=v37+v36;
+   uint32_t v39=((uint32_t)(0ul));
+   v40=clif_num_select(t,v38,v39,v5);
+   uint8_t v41=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(2ul)))));
+   if(v41!=0){
+    uint32_t v43=CLIF_F(number)(tt,v,v40);
+    uint32_t v44=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(4))))))));
+    uint32_t v45=clif_codes_kind(cd,0ul,v44,v43);
+    uint64_t v46=((uint64_t)(v45));
+    {uint64_t t0=v46;v42=t0;}
    }else{
-    uint8_t v55=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(3ul)))));
-    if(v55!=0){
-     uint32_t v57=CLIF_F(start)(tt,v,v48);
-     {uint32_t t0=v57;v56=t0;}
+    uint8_t v47=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(3ul)))));
+    if(v47!=0){
+     uint32_t v49=CLIF_F(start)(tt,v,v40);
+     {uint32_t t0=v49;v48=t0;}
     }else{
-     uint32_t v58=CLIF_F(end)(tt,v,v48);
-     {uint32_t t0=v58;v56=t0;}
+     uint32_t v50=CLIF_F(end)(tt,v,v40);
+     {uint32_t t0=v50;v48=t0;}
     }
-    uint64_t v59=((uint64_t)(v56));
-    {uint64_t t0=v59;v50=t0;}
+    uint64_t v51=((uint64_t)(v48));
+    {uint64_t t0=v51;v42=t0;}
    }
-   {uint64_t t0=v50;v12=t0;}
+   {uint64_t t0=v42;v12=t0;}
   }
   {uint64_t t0=v12;v8=t0;}
  }
@@ -141,14 +132,12 @@ UKL_INLINE uint64_t CLIF_V(view_child)(UKL_GLOBAL const uint8_t* t,uint64_t a0,U
  uint32_t v25=0;
  uint64_t v34=0;
  uint32_t v37=0;
- uint32_t v40=0;
- uint64_t v64=0;
- uint64_t v67=0;
- uint32_t v70=0;
- uint32_t v73=0;
- uint32_t v100=0;
- uint32_t v107=0;
- uint32_t v115=0;
+ uint64_t v56=0;
+ uint64_t v59=0;
+ uint32_t v62=0;
+ uint32_t v84=0;
+ uint32_t v91=0;
+ uint32_t v99=0;
  v0=a0;
  v1=0;
  v2=0;
@@ -195,118 +184,94 @@ UKL_INLINE uint64_t CLIF_V(view_child)(UKL_GLOBAL const uint8_t* t,uint64_t a0,U
    if(v36!=0){
     {uint32_t t0=v25;v37=t0;}
    }else{
-    uint32_t v38=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-    uint8_t v39=((uint8_t)((uint32_t)(v38)==(uint32_t)(((uint32_t)(2ul)))));
-    if(v39!=0){
-     uint64_t v41=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v42=v0+((uint64_t)(16ul));
-     uint64_t v43=v42+v41;
-     uint32_t v44=((uint32_t)(0ul));
-     uint32_t v45=clif_num_select(t,v43,v44,v25);
-     {uint32_t t0=v45;v40=t0;}
-    }else{
-     uint64_t v46=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v47=v0+((uint64_t)(16ul));
-     uint64_t v48=v47+v46;
-     uint32_t v49=((uint32_t)(0ul));
-     uint32_t v50=clif_num_low_of(t,v48,v49,v25);
-     {uint32_t t0=v50;v40=t0;}
-    }
-    {uint32_t t0=v40;v37=t0;}
+    uint64_t v38=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v39=v0+((uint64_t)(16ul));
+    uint64_t v40=v39+v38;
+    uint32_t v41=((uint32_t)(0ul));
+    uint32_t v42=clif_num_select(t,v40,v41,v25);
+    {uint32_t t0=v42;v37=t0;}
    }
-   uint64_t v51=((uint64_t)(v37));
-   uint64_t v52=v34|v51;
-   uint32_t v53=((uint32_t)(1ul));
-   uint32_t v54=CLIF_F(cells)(tt,v);
-   uint8_t v55=((uint8_t)((uint32_t)(v54)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v56=((uint8_t)((uint32_t)(v53)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v57=v55&v56;
-   uint32_t v58=v54+((uint32_t)(18446744073709551615ul));
-   uint64_t v59=((uint64_t)(v58));
-   uint64_t v60=((uint64_t)(v37));
-   uint64_t v61=v59+v60;
-   uint64_t v62=v57!=0?v61:v52;
-   {uint64_t t0=v62;v16=t0;}
+   uint64_t v43=((uint64_t)(v37));
+   uint64_t v44=v34|v43;
+   uint32_t v45=((uint32_t)(1ul));
+   uint32_t v46=CLIF_F(cells)(tt,v);
+   uint8_t v47=((uint8_t)((uint32_t)(v46)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v48=((uint8_t)((uint32_t)(v45)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v49=v47&v48;
+   uint32_t v50=v46+((uint32_t)(18446744073709551615ul));
+   uint64_t v51=((uint64_t)(v50));
+   uint64_t v52=((uint64_t)(v37));
+   uint64_t v53=v51+v52;
+   uint64_t v54=v49!=0?v53:v44;
+   {uint64_t t0=v54;v16=t0;}
   }
   {uint64_t t0=v16;v9=t0;}
  }else{
-  uint8_t v63=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(1ul)))));
-  if(v63!=0){
-   uint32_t v65=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v0)));
-   uint64_t v66=((uint64_t)(v65));
-   v67=((uint64_t)((uint64_t)(v66)<<(((uint32_t)(32))&63u)));
-   uint32_t v68=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-   uint8_t v69=((uint8_t)((uint32_t)(v68)==(uint32_t)(((uint32_t)(1ul)))));
-   if(v69!=0){
-    {uint32_t t0=v7;v70=t0;}
+  uint8_t v55=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(1ul)))));
+  if(v55!=0){
+   uint32_t v57=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v0)));
+   uint64_t v58=((uint64_t)(v57));
+   v59=((uint64_t)((uint64_t)(v58)<<(((uint32_t)(32))&63u)));
+   uint32_t v60=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
+   uint8_t v61=((uint8_t)((uint32_t)(v60)==(uint32_t)(((uint32_t)(1ul)))));
+   if(v61!=0){
+    {uint32_t t0=v7;v62=t0;}
    }else{
-    uint32_t v71=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-    uint8_t v72=((uint8_t)((uint32_t)(v71)==(uint32_t)(((uint32_t)(2ul)))));
-    if(v72!=0){
-     uint64_t v74=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v75=v0+((uint64_t)(16ul));
-     uint64_t v76=v75+v74;
-     uint32_t v77=((uint32_t)(0ul));
-     uint32_t v78=clif_num_select(t,v76,v77,v7);
-     {uint32_t t0=v78;v73=t0;}
-    }else{
-     uint64_t v79=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v80=v0+((uint64_t)(16ul));
-     uint64_t v81=v80+v79;
-     uint32_t v82=((uint32_t)(0ul));
-     uint32_t v83=clif_num_low_of(t,v81,v82,v7);
-     {uint32_t t0=v83;v73=t0;}
-    }
-    {uint32_t t0=v73;v70=t0;}
+    uint64_t v63=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v64=v0+((uint64_t)(16ul));
+    uint64_t v65=v64+v63;
+    uint32_t v66=((uint32_t)(0ul));
+    uint32_t v67=clif_num_select(t,v65,v66,v7);
+    {uint32_t t0=v67;v62=t0;}
    }
-   uint64_t v84=((uint64_t)(v70));
-   uint64_t v85=v67|v84;
-   uint32_t v86=((uint32_t)(1ul));
-   uint32_t v87=CLIF_F(cells)(tt,v);
-   uint8_t v88=((uint8_t)((uint32_t)(v87)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v89=((uint8_t)((uint32_t)(v86)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v90=v88&v89;
-   uint32_t v91=v87+((uint32_t)(18446744073709551615ul));
-   uint64_t v92=((uint64_t)(v91));
-   uint64_t v93=((uint64_t)(v70));
-   uint64_t v94=v92+v93;
-   uint64_t v95=v90!=0?v94:v85;
-   {uint64_t t0=v95;v64=t0;}
+   uint64_t v68=((uint64_t)(v62));
+   uint64_t v69=v59|v68;
+   uint32_t v70=((uint32_t)(1ul));
+   uint32_t v71=CLIF_F(cells)(tt,v);
+   uint8_t v72=((uint8_t)((uint32_t)(v71)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v73=((uint8_t)((uint32_t)(v70)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v74=v72&v73;
+   uint32_t v75=v71+((uint32_t)(18446744073709551615ul));
+   uint64_t v76=((uint64_t)(v75));
+   uint64_t v77=((uint64_t)(v62));
+   uint64_t v78=v76+v77;
+   uint64_t v79=v74!=0?v78:v69;
+   {uint64_t t0=v79;v56=t0;}
   }else{
-   uint64_t v96=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-   uint64_t v97=v0+((uint64_t)(16ul));
-   uint64_t v98=v97+v96;
-   uint32_t v99=((uint32_t)(0ul));
-   v100=clif_num_select(t,v98,v99,v7);
-   uint64_t v101=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-   uint64_t v102=v0+((uint64_t)(16ul));
-   uint64_t v103=v102+v101;
-   uint32_t v104=((uint32_t)(11ul));
-   uint32_t v105=clif_num_is(t,v103,v104,v100);
-   uint8_t v106=((uint8_t)((uint32_t)(v105)!=(uint32_t)(((uint32_t)(0ul)))));
-   if(v106!=0){
-    uint64_t v108=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v109=v0+((uint64_t)(16ul));
-    uint64_t v110=v109+v108;
-    uint32_t v111=((uint32_t)(11ul));
-    uint32_t v112=clif_num_rank(t,v110,v111,v100);
-    {uint32_t t0=v112;v107=t0;}
+   uint64_t v80=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v81=v0+((uint64_t)(16ul));
+   uint64_t v82=v81+v80;
+   uint32_t v83=((uint32_t)(0ul));
+   v84=clif_num_select(t,v82,v83,v7);
+   uint64_t v85=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v86=v0+((uint64_t)(16ul));
+   uint64_t v87=v86+v85;
+   uint32_t v88=((uint32_t)(11ul));
+   uint32_t v89=clif_num_is(t,v87,v88,v84);
+   uint8_t v90=((uint8_t)((uint32_t)(v89)!=(uint32_t)(((uint32_t)(0ul)))));
+   if(v90!=0){
+    uint64_t v92=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v93=v0+((uint64_t)(16ul));
+    uint64_t v94=v93+v92;
+    uint32_t v95=((uint32_t)(11ul));
+    uint32_t v96=clif_num_rank(t,v94,v95,v84);
+    {uint32_t t0=v96;v91=t0;}
    }else{
-    uint32_t v113=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(200))))))));
-    uint8_t v114=((uint8_t)((uint32_t)(v113)==(uint32_t)(((uint32_t)(2ul)))));
-    if(v114!=0){
-     uint32_t v116=CLIF_F(place_past_comments)(tt,v,v100);
-     {uint32_t t0=v116;v115=t0;}
+    uint32_t v97=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(232))))))));
+    uint8_t v98=((uint8_t)((uint32_t)(v97)==(uint32_t)(((uint32_t)(2ul)))));
+    if(v98!=0){
+     uint32_t v100=CLIF_F(place_past_comments)(tt,v,v84);
+     {uint32_t t0=v100;v99=t0;}
     }else{
-     uint32_t v117=CLIF_F(place)(tt,v,v100);
-     {uint32_t t0=v117;v115=t0;}
+     uint32_t v101=CLIF_F(place)(tt,v,v84);
+     {uint32_t t0=v101;v99=t0;}
     }
-    {uint32_t t0=v115;v107=t0;}
+    {uint32_t t0=v99;v91=t0;}
    }
-   uint64_t v118=((uint64_t)(v107));
-   {uint64_t t0=v118;v64=t0;}
+   uint64_t v102=((uint64_t)(v91));
+   {uint64_t t0=v102;v56=t0;}
   }
-  {uint64_t t0=v64;v9=t0;}
+  {uint64_t t0=v56;v9=t0;}
  }
  return v9;
 }
@@ -325,12 +290,10 @@ UKL_INLINE uint64_t CLIF_V(view_field)(UKL_GLOBAL const uint8_t* t,uint64_t a0,U
  uint32_t v29=0;
  uint64_t v38=0;
  uint32_t v41=0;
- uint32_t v44=0;
- uint64_t v68=0;
- uint32_t v87=0;
- uint64_t v90=0;
- uint32_t v93=0;
- uint32_t v96=0;
+ uint64_t v60=0;
+ uint32_t v79=0;
+ uint64_t v82=0;
+ uint32_t v85=0;
  v0=a0;
  v1=0;
  v2=0;
@@ -381,106 +344,82 @@ UKL_INLINE uint64_t CLIF_V(view_field)(UKL_GLOBAL const uint8_t* t,uint64_t a0,U
    if(v40!=0){
     {uint32_t t0=v29;v41=t0;}
    }else{
-    uint32_t v42=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-    uint8_t v43=((uint8_t)((uint32_t)(v42)==(uint32_t)(((uint32_t)(2ul)))));
-    if(v43!=0){
-     uint64_t v45=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v46=v0+((uint64_t)(16ul));
-     uint64_t v47=v46+v45;
-     uint32_t v48=((uint32_t)(0ul));
-     uint32_t v49=clif_num_select(t,v47,v48,v29);
-     {uint32_t t0=v49;v44=t0;}
-    }else{
-     uint64_t v50=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v51=v0+((uint64_t)(16ul));
-     uint64_t v52=v51+v50;
-     uint32_t v53=((uint32_t)(0ul));
-     uint32_t v54=clif_num_low_of(t,v52,v53,v29);
-     {uint32_t t0=v54;v44=t0;}
-    }
-    {uint32_t t0=v44;v41=t0;}
+    uint64_t v42=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v43=v0+((uint64_t)(16ul));
+    uint64_t v44=v43+v42;
+    uint32_t v45=((uint32_t)(0ul));
+    uint32_t v46=clif_num_select(t,v44,v45,v29);
+    {uint32_t t0=v46;v41=t0;}
    }
-   uint64_t v55=((uint64_t)(v41));
-   uint64_t v56=v38|v55;
-   uint32_t v57=((uint32_t)(1ul));
-   uint32_t v58=CLIF_F(cells)(tt,v);
-   uint8_t v59=((uint8_t)((uint32_t)(v58)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v60=((uint8_t)((uint32_t)(v57)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v61=v59&v60;
-   uint32_t v62=v58+((uint32_t)(18446744073709551615ul));
-   uint64_t v63=((uint64_t)(v62));
-   uint64_t v64=((uint64_t)(v41));
-   uint64_t v65=v63+v64;
-   uint64_t v66=v61!=0?v65:v56;
-   {uint64_t t0=v66;v20=t0;}
+   uint64_t v47=((uint64_t)(v41));
+   uint64_t v48=v38|v47;
+   uint32_t v49=((uint32_t)(1ul));
+   uint32_t v50=CLIF_F(cells)(tt,v);
+   uint8_t v51=((uint8_t)((uint32_t)(v50)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v52=((uint8_t)((uint32_t)(v49)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v53=v51&v52;
+   uint32_t v54=v50+((uint32_t)(18446744073709551615ul));
+   uint64_t v55=((uint64_t)(v54));
+   uint64_t v56=((uint64_t)(v41));
+   uint64_t v57=v55+v56;
+   uint64_t v58=v53!=0?v57:v48;
+   {uint64_t t0=v58;v20=t0;}
   }
   {uint64_t t0=v20;v8=t0;}
  }else{
-  uint8_t v67=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(1ul)))));
-  if(v67!=0){
-   uint64_t v69=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-   uint64_t v70=v0+((uint64_t)(16ul));
-   uint64_t v71=v70+v69;
-   uint32_t v72=((uint32_t)(2ul));
-   uint32_t v73=clif_num_select(t,v71,v72,v5);
-   uint32_t v74=CLIF_F(number)(tt,v,v73);
-   uint32_t v75=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(4))))))));
-   uint32_t v76=clif_codes_field(cd,0ul,v75,v74);
-   uint64_t v77=((uint64_t)(v76));
-   {uint64_t t0=v77;v68=t0;}
+  uint8_t v59=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(1ul)))));
+  if(v59!=0){
+   uint64_t v61=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v62=v0+((uint64_t)(16ul));
+   uint64_t v63=v62+v61;
+   uint32_t v64=((uint32_t)(2ul));
+   uint32_t v65=clif_num_select(t,v63,v64,v5);
+   uint32_t v66=CLIF_F(number)(tt,v,v65);
+   uint32_t v67=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(4))))))));
+   uint32_t v68=clif_codes_field(cd,0ul,v67,v66);
+   uint64_t v69=((uint64_t)(v68));
+   {uint64_t t0=v69;v60=t0;}
   }else{
-   uint64_t v78=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-   uint64_t v79=v0+((uint64_t)(16ul));
-   uint64_t v80=v79+v78;
-   uint32_t v81=((uint32_t)(2ul));
-   uint32_t v82=clif_num_select(t,v80,v81,v5);
-   uint64_t v83=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-   uint64_t v84=v0+((uint64_t)(16ul));
-   uint64_t v85=v84+v83;
-   uint32_t v86=((uint32_t)(0ul));
-   v87=clif_num_rank(t,v85,v86,v82);
-   uint32_t v88=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v0)));
-   uint64_t v89=((uint64_t)(v88));
-   v90=((uint64_t)((uint64_t)(v89)<<(((uint32_t)(32))&63u)));
-   uint32_t v91=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-   uint8_t v92=((uint8_t)((uint32_t)(v91)==(uint32_t)(((uint32_t)(1ul)))));
-   if(v92!=0){
-    {uint32_t t0=v87;v93=t0;}
+   uint64_t v70=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v71=v0+((uint64_t)(16ul));
+   uint64_t v72=v71+v70;
+   uint32_t v73=((uint32_t)(2ul));
+   uint32_t v74=clif_num_select(t,v72,v73,v5);
+   uint64_t v75=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v76=v0+((uint64_t)(16ul));
+   uint64_t v77=v76+v75;
+   uint32_t v78=((uint32_t)(0ul));
+   v79=clif_num_rank(t,v77,v78,v74);
+   uint32_t v80=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v0)));
+   uint64_t v81=((uint64_t)(v80));
+   v82=((uint64_t)((uint64_t)(v81)<<(((uint32_t)(32))&63u)));
+   uint32_t v83=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
+   uint8_t v84=((uint8_t)((uint32_t)(v83)==(uint32_t)(((uint32_t)(1ul)))));
+   if(v84!=0){
+    {uint32_t t0=v79;v85=t0;}
    }else{
-    uint32_t v94=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-    uint8_t v95=((uint8_t)((uint32_t)(v94)==(uint32_t)(((uint32_t)(2ul)))));
-    if(v95!=0){
-     uint64_t v97=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v98=v0+((uint64_t)(16ul));
-     uint64_t v99=v98+v97;
-     uint32_t v100=((uint32_t)(0ul));
-     uint32_t v101=clif_num_select(t,v99,v100,v87);
-     {uint32_t t0=v101;v96=t0;}
-    }else{
-     uint64_t v102=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v103=v0+((uint64_t)(16ul));
-     uint64_t v104=v103+v102;
-     uint32_t v105=((uint32_t)(0ul));
-     uint32_t v106=clif_num_low_of(t,v104,v105,v87);
-     {uint32_t t0=v106;v96=t0;}
-    }
-    {uint32_t t0=v96;v93=t0;}
+    uint64_t v86=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v87=v0+((uint64_t)(16ul));
+    uint64_t v88=v87+v86;
+    uint32_t v89=((uint32_t)(0ul));
+    uint32_t v90=clif_num_select(t,v88,v89,v79);
+    {uint32_t t0=v90;v85=t0;}
    }
-   uint64_t v107=((uint64_t)(v93));
-   uint64_t v108=v90|v107;
-   uint32_t v109=((uint32_t)(1ul));
-   uint32_t v110=CLIF_F(cells)(tt,v);
-   uint8_t v111=((uint8_t)((uint32_t)(v110)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v112=((uint8_t)((uint32_t)(v109)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v113=v111&v112;
-   uint32_t v114=v110+((uint32_t)(18446744073709551615ul));
-   uint64_t v115=((uint64_t)(v114));
-   uint64_t v116=((uint64_t)(v93));
-   uint64_t v117=v115+v116;
-   uint64_t v118=v113!=0?v117:v108;
-   {uint64_t t0=v118;v68=t0;}
+   uint64_t v91=((uint64_t)(v85));
+   uint64_t v92=v82|v91;
+   uint32_t v93=((uint32_t)(1ul));
+   uint32_t v94=CLIF_F(cells)(tt,v);
+   uint8_t v95=((uint8_t)((uint32_t)(v94)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v96=((uint8_t)((uint32_t)(v93)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v97=v95&v96;
+   uint32_t v98=v94+((uint32_t)(18446744073709551615ul));
+   uint64_t v99=((uint64_t)(v98));
+   uint64_t v100=((uint64_t)(v85));
+   uint64_t v101=v99+v100;
+   uint64_t v102=v97!=0?v101:v92;
+   {uint64_t t0=v102;v60=t0;}
   }
-  {uint64_t t0=v68;v8=t0;}
+  {uint64_t t0=v60;v8=t0;}
  }
  return v8;
 }
@@ -496,7 +435,6 @@ UKL_INLINE uint64_t CLIF_V(view_core)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UK
  uint64_t v12=0;
  uint64_t v21=0;
  uint32_t v24=0;
- uint32_t v27=0;
  v0=a0;
  v1=0;
  v2=0;
@@ -528,38 +466,26 @@ UKL_INLINE uint64_t CLIF_V(view_core)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UK
    if(v23!=0){
     {uint32_t t0=v5;v24=t0;}
    }else{
-    uint32_t v25=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-    uint8_t v26=((uint8_t)((uint32_t)(v25)==(uint32_t)(((uint32_t)(2ul)))));
-    if(v26!=0){
-     uint64_t v28=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v29=v0+((uint64_t)(16ul));
-     uint64_t v30=v29+v28;
-     uint32_t v31=((uint32_t)(0ul));
-     uint32_t v32=clif_num_select(t,v30,v31,v5);
-     {uint32_t t0=v32;v27=t0;}
-    }else{
-     uint64_t v33=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v34=v0+((uint64_t)(16ul));
-     uint64_t v35=v34+v33;
-     uint32_t v36=((uint32_t)(0ul));
-     uint32_t v37=clif_num_low_of(t,v35,v36,v5);
-     {uint32_t t0=v37;v27=t0;}
-    }
-    {uint32_t t0=v27;v24=t0;}
+    uint64_t v25=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v26=v0+((uint64_t)(16ul));
+    uint64_t v27=v26+v25;
+    uint32_t v28=((uint32_t)(0ul));
+    uint32_t v29=clif_num_select(t,v27,v28,v5);
+    {uint32_t t0=v29;v24=t0;}
    }
-   uint64_t v38=((uint64_t)(v24));
-   uint64_t v39=v21|v38;
-   uint32_t v40=((uint32_t)(1ul));
-   uint32_t v41=CLIF_F(cells)(tt,v);
-   uint8_t v42=((uint8_t)((uint32_t)(v41)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v43=((uint8_t)((uint32_t)(v40)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v44=v42&v43;
-   uint32_t v45=v41+((uint32_t)(18446744073709551615ul));
-   uint64_t v46=((uint64_t)(v45));
-   uint64_t v47=((uint64_t)(v24));
-   uint64_t v48=v46+v47;
-   uint64_t v49=v44!=0?v48:v39;
-   {uint64_t t0=v49;v12=t0;}
+   uint64_t v30=((uint64_t)(v24));
+   uint64_t v31=v21|v30;
+   uint32_t v32=((uint32_t)(1ul));
+   uint32_t v33=CLIF_F(cells)(tt,v);
+   uint8_t v34=((uint8_t)((uint32_t)(v33)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v35=((uint8_t)((uint32_t)(v32)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v36=v34&v35;
+   uint32_t v37=v33+((uint32_t)(18446744073709551615ul));
+   uint64_t v38=((uint64_t)(v37));
+   uint64_t v39=((uint64_t)(v24));
+   uint64_t v40=v38+v39;
+   uint64_t v41=v36!=0?v40:v31;
+   {uint64_t t0=v41;v12=t0;}
   }
   {uint64_t t0=v12;v8=t0;}
  }
@@ -576,7 +502,6 @@ UKL_INLINE uint64_t CLIF_V(view_line)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UK
  uint64_t v8=0;
  uint64_t v11=0;
  uint32_t v14=0;
- uint32_t v17=0;
  v0=a0;
  v1=0;
  v2=0;
@@ -594,48 +519,36 @@ UKL_INLINE uint64_t CLIF_V(view_line)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UK
   if(v13!=0){
    {uint32_t t0=v5;v14=t0;}
   }else{
-   uint32_t v15=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-   uint8_t v16=((uint8_t)((uint32_t)(v15)==(uint32_t)(((uint32_t)(2ul)))));
-   if(v16!=0){
-    uint64_t v18=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v19=v0+((uint64_t)(16ul));
-    uint64_t v20=v19+v18;
-    uint32_t v21=((uint32_t)(0ul));
-    uint32_t v22=clif_num_select(t,v20,v21,v5);
-    {uint32_t t0=v22;v17=t0;}
-   }else{
-    uint64_t v23=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v24=v0+((uint64_t)(16ul));
-    uint64_t v25=v24+v23;
-    uint32_t v26=((uint32_t)(0ul));
-    uint32_t v27=clif_num_low_of(t,v25,v26,v5);
-    {uint32_t t0=v27;v17=t0;}
-   }
-   {uint32_t t0=v17;v14=t0;}
+   uint64_t v15=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v16=v0+((uint64_t)(16ul));
+   uint64_t v17=v16+v15;
+   uint32_t v18=((uint32_t)(0ul));
+   uint32_t v19=clif_num_select(t,v17,v18,v5);
+   {uint32_t t0=v19;v14=t0;}
   }
-  uint64_t v28=((uint64_t)(v14));
-  uint64_t v29=v11|v28;
-  uint32_t v30=((uint32_t)(1ul));
-  uint32_t v31=CLIF_F(cells)(tt,v);
-  uint8_t v32=((uint8_t)((uint32_t)(v31)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v33=((uint8_t)((uint32_t)(v30)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v34=v32&v33;
-  uint32_t v35=v31+((uint32_t)(18446744073709551615ul));
-  uint64_t v36=((uint64_t)(v35));
-  uint64_t v37=((uint64_t)(v14));
-  uint64_t v38=v36+v37;
-  uint64_t v39=v34!=0?v38:v29;
-  {uint64_t t0=v39;v8=t0;}
+  uint64_t v20=((uint64_t)(v14));
+  uint64_t v21=v11|v20;
+  uint32_t v22=((uint32_t)(1ul));
+  uint32_t v23=CLIF_F(cells)(tt,v);
+  uint8_t v24=((uint8_t)((uint32_t)(v23)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v25=((uint8_t)((uint32_t)(v22)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v26=v24&v25;
+  uint32_t v27=v23+((uint32_t)(18446744073709551615ul));
+  uint64_t v28=((uint64_t)(v27));
+  uint64_t v29=((uint64_t)(v14));
+  uint64_t v30=v28+v29;
+  uint64_t v31=v26!=0?v30:v21;
+  {uint64_t t0=v31;v8=t0;}
  }else{
-  uint64_t v40=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-  uint64_t v41=v0+((uint64_t)(16ul));
-  uint64_t v42=v41+v40;
-  uint32_t v43=((uint32_t)(0ul));
-  uint32_t v44=clif_num_select(t,v42,v43,v5);
-  uint32_t v45=CLIF_F(start)(tt,v,v44);
-  uint32_t v46=clif_lines_line(ll,la,v45);
-  uint64_t v47=((uint64_t)(v46));
-  {uint64_t t0=v47;v8=t0;}
+  uint64_t v32=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+  uint64_t v33=v0+((uint64_t)(16ul));
+  uint64_t v34=v33+v32;
+  uint32_t v35=((uint32_t)(0ul));
+  uint32_t v36=clif_num_select(t,v34,v35,v5);
+  uint32_t v37=CLIF_F(start)(tt,v,v36);
+  uint32_t v38=clif_lines_line(ll,la,v37);
+  uint64_t v39=((uint64_t)(v38));
+  {uint64_t t0=v39;v8=t0;}
  }
  return v8;
 }
@@ -652,55 +565,49 @@ UKL_INLINE uint64_t CLIF_V(view_loc_line)(UKL_GLOBAL const uint8_t* t,uint64_t a
  uint32_t v14=0;
  uint32_t v15=0;
  uint32_t v17=0;
- uint64_t v22=0;
  uint32_t v23=0;
  uint32_t v24=0;
- uint32_t v27=0;
- uint32_t v28=0;
- uint32_t v30=0;
- uint64_t v35=0;
- uint32_t v36=0;
- uint32_t v37=0;
- uint64_t v67=0;
- uint32_t v75=0;
- uint64_t v77=0;
- uint32_t v89=0;
- uint32_t v90=0;
- uint64_t v92=0;
- uint32_t v104=0;
- uint32_t v110=0;
- uint64_t v112=0;
- uint64_t v125=0;
- uint32_t v138=0;
- uint64_t v140=0;
- uint64_t v142=0;
- uint64_t v145=0;
+ uint32_t v26=0;
+ uint64_t v59=0;
+ uint32_t v67=0;
+ uint64_t v69=0;
+ uint32_t v81=0;
+ uint32_t v82=0;
+ uint64_t v84=0;
+ uint32_t v96=0;
+ uint32_t v102=0;
+ uint64_t v104=0;
+ uint64_t v117=0;
+ uint32_t v130=0;
+ uint64_t v132=0;
+ uint64_t v134=0;
+ uint64_t v137=0;
+ uint32_t v139=0;
+ uint32_t v141=0;
+ uint32_t v142=0;
+ uint64_t v144=0;
+ uint32_t v145=0;
+ uint32_t v146=0;
  uint32_t v147=0;
- uint32_t v149=0;
- uint32_t v150=0;
- uint64_t v152=0;
- uint32_t v153=0;
- uint32_t v154=0;
- uint32_t v155=0;
- uint32_t v169=0;
- uint64_t v186=0;
- uint64_t v188=0;
- uint32_t v189=0;
- uint32_t v190=0;
- uint32_t v191=0;
+ uint32_t v161=0;
+ uint64_t v178=0;
+ uint64_t v180=0;
+ uint32_t v181=0;
+ uint32_t v182=0;
+ uint32_t v183=0;
+ uint32_t v196=0;
+ uint32_t v197=0;
+ uint32_t v198=0;
+ uint32_t v199=0;
+ uint32_t v200=0;
+ uint32_t v201=0;
+ uint32_t v202=0;
+ uint32_t v203=0;
  uint32_t v204=0;
- uint32_t v205=0;
- uint32_t v206=0;
- uint32_t v207=0;
- uint32_t v208=0;
- uint32_t v209=0;
- uint32_t v210=0;
- uint32_t v211=0;
- uint32_t v212=0;
- uint64_t v213=0;
- uint64_t v287=0;
- uint64_t v289=0;
- uint64_t v291=0;
+ uint64_t v205=0;
+ uint64_t v279=0;
+ uint64_t v281=0;
+ uint64_t v283=0;
  v0=a0;
  v1=0;
  v2=0;
@@ -721,379 +628,363 @@ UKL_INLINE uint64_t CLIF_V(view_loc_line)(UKL_GLOBAL const uint8_t* t,uint64_t a
    v15=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
    uint8_t v16=((uint8_t)((uint32_t)(v5)<(uint32_t)(v15)));
    if(v16!=0){
-    uint32_t v18=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-    uint8_t v19=((uint8_t)((uint32_t)(v18)==(uint32_t)(((uint32_t)(2ul)))));
-    uint64_t v20=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v21=v0+((uint64_t)(16ul));
-    v22=v21+v20;
-    v23=((uint32_t)(0ul));
-    if(v19!=0){
-     uint32_t v25=clif_num_select(t,v22,v23,v5);
-     {uint32_t t0=v25;v24=t0;}
-    }else{
-     uint32_t v26=clif_num_low_of(t,v22,v23,v5);
-     {uint32_t t0=v26;v24=t0;}
-    }
-    {uint32_t t0=v24;v17=t0;}
+    uint64_t v18=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v19=v0+((uint64_t)(16ul));
+    uint64_t v20=v19+v18;
+    uint32_t v21=((uint32_t)(0ul));
+    uint32_t v22=clif_num_select(t,v20,v21,v5);
+    {uint32_t t0=v22;v17=t0;}
    }else{
-    v27=v5-v15;
-    v28=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
-    uint8_t v29=((uint8_t)((uint32_t)(v27)<(uint32_t)(v28)));
-    if(v29!=0){
-     uint32_t v31=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-     uint8_t v32=((uint8_t)((uint32_t)(v31)==(uint32_t)(((uint32_t)(2ul)))));
-     uint64_t v33=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v34=v0+((uint64_t)(16ul));
-     v35=v34+v33;
-     v36=((uint32_t)(1ul));
-     if(v32!=0){
-      uint32_t v38=clif_num_select(t,v35,v36,v27);
-      {uint32_t t0=v38;v37=t0;}
-     }else{
-      uint32_t v39=clif_num_low_of(t,v35,v36,v27);
-      {uint32_t t0=v39;v37=t0;}
-     }
-     {uint32_t t0=v37;v30=t0;}
+    v23=v5-v15;
+    v24=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+    uint8_t v25=((uint8_t)((uint32_t)(v23)<(uint32_t)(v24)));
+    if(v25!=0){
+     uint64_t v27=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+     uint64_t v28=v0+((uint64_t)(16ul));
+     uint64_t v29=v28+v27;
+     uint32_t v30=((uint32_t)(1ul));
+     uint32_t v31=clif_num_select(t,v29,v30,v23);
+     {uint32_t t0=v31;v26=t0;}
     }else{
-     uint32_t v40=v27-v28;
-     uint32_t v41=((uint32_t)((uint32_t)(v40)>>(((uint32_t)(18))&31u)));
-     uint32_t v42=((uint32_t)(15ul));
-     uint32_t v43=ukl_min(v41,v42);
-     uint32_t v44=((uint32_t)(16383ul));
-     uint32_t v45=v44-v43;
-     uint32_t v46=((uint32_t)((uint32_t)(v45)<<(((uint32_t)(18))&31u)));
-     uint32_t v47=v40&((uint32_t)(262143ul));
-     uint32_t v48=v46|v47;
-     {uint32_t t0=v48;v30=t0;}
+     uint32_t v32=v23-v24;
+     uint32_t v33=((uint32_t)((uint32_t)(v32)>>(((uint32_t)(18))&31u)));
+     uint32_t v34=((uint32_t)(15ul));
+     uint32_t v35=ukl_min(v33,v34);
+     uint32_t v36=((uint32_t)(16383ul));
+     uint32_t v37=v36-v35;
+     uint32_t v38=((uint32_t)((uint32_t)(v37)<<(((uint32_t)(18))&31u)));
+     uint32_t v39=v32&((uint32_t)(262143ul));
+     uint32_t v40=v38|v39;
+     {uint32_t t0=v40;v26=t0;}
     }
-    {uint32_t t0=v30;v17=t0;}
+    {uint32_t t0=v26;v17=t0;}
    }
    {uint32_t t0=v17;v14=t0;}
   }
-  uint64_t v49=((uint64_t)(v14));
-  uint64_t v50=v11|v49;
-  uint32_t v51=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
-  uint32_t v52=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
-  uint32_t v53=v51+v52;
-  uint8_t v54=((uint8_t)((uint32_t)(v5)<(uint32_t)(v53)));
-  uint32_t v55=((uint32_t)(v54));
-  uint32_t v56=CLIF_F(cells)(tt,v);
-  uint8_t v57=((uint8_t)((uint32_t)(v56)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v58=((uint8_t)((uint32_t)(v55)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v59=v57&v58;
-  uint32_t v60=v56+((uint32_t)(18446744073709551615ul));
-  uint64_t v61=((uint64_t)(v60));
-  uint64_t v62=((uint64_t)(v14));
-  uint64_t v63=v61+v62;
-  uint64_t v64=v59!=0?v63:v50;
-  {uint64_t t0=v64;v8=t0;}
+  uint64_t v41=((uint64_t)(v14));
+  uint64_t v42=v11|v41;
+  uint32_t v43=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
+  uint32_t v44=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+  uint32_t v45=v43+v44;
+  uint8_t v46=((uint8_t)((uint32_t)(v5)<(uint32_t)(v45)));
+  uint32_t v47=((uint32_t)(v46));
+  uint32_t v48=CLIF_F(cells)(tt,v);
+  uint8_t v49=((uint8_t)((uint32_t)(v48)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v50=((uint8_t)((uint32_t)(v47)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v51=v49&v50;
+  uint32_t v52=v48+((uint32_t)(18446744073709551615ul));
+  uint64_t v53=((uint64_t)(v52));
+  uint64_t v54=((uint64_t)(v14));
+  uint64_t v55=v53+v54;
+  uint64_t v56=v51!=0?v55:v42;
+  {uint64_t t0=v56;v8=t0;}
  }else{
-  uint32_t v65=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(48))))))));
-  uint8_t v66=((uint8_t)((uint32_t)(v65)==(uint32_t)(((uint32_t)(4ul)))));
-  if(v66!=0){
-   uint64_t v68=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(72))))))));
-   uint64_t v69=v0+((uint64_t)(72ul));
-   uint64_t v70=v69+v68;
-   uint64_t v71=((uint64_t)(v5));
-   uint64_t v72=v71*((uint64_t)(8ul));
-   uint64_t v73=v70+v72;
-   uint64_t v74=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+v73)));
-   {uint64_t t0=v74;v67=t0;}
+  uint32_t v57=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(48))))))));
+  uint8_t v58=((uint8_t)((uint32_t)(v57)==(uint32_t)(((uint32_t)(4ul)))));
+  if(v58!=0){
+   uint64_t v60=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(72))))))));
+   uint64_t v61=v0+((uint64_t)(72ul));
+   uint64_t v62=v61+v60;
+   uint64_t v63=((uint64_t)(v5));
+   uint64_t v64=v63*((uint64_t)(8ul));
+   uint64_t v65=v62+v64;
+   uint64_t v66=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+v65)));
+   {uint64_t t0=v66;v59=t0;}
   }else{
-   v75=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
-   uint8_t v76=((uint8_t)((uint32_t)(v5)<(uint32_t)(v75)));
-   if(v76!=0){
-    uint64_t v78=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v79=v0+((uint64_t)(16ul));
-    uint64_t v80=v79+v78;
-    uint32_t v81=((uint32_t)(0ul));
-    uint32_t v82=clif_num_select(t,v80,v81,v5);
-    uint32_t v83=CLIF_F(start)(tt,v,v82);
-    uint32_t v84=CLIF_F(end)(tt,v,v82);
-    uint64_t v85=((uint64_t)(v83));
-    uint64_t v86=((uint64_t)((uint64_t)(v85)<<(((uint32_t)(32))&63u)));
-    uint64_t v87=((uint64_t)(v84));
-    uint64_t v88=v86|v87;
-    {uint64_t t0=v88;v77=t0;}
+   v67=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
+   uint8_t v68=((uint8_t)((uint32_t)(v5)<(uint32_t)(v67)));
+   if(v68!=0){
+    uint64_t v70=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v71=v0+((uint64_t)(16ul));
+    uint64_t v72=v71+v70;
+    uint32_t v73=((uint32_t)(0ul));
+    uint32_t v74=clif_num_select(t,v72,v73,v5);
+    uint32_t v75=CLIF_F(start)(tt,v,v74);
+    uint32_t v76=CLIF_F(end)(tt,v,v74);
+    uint64_t v77=((uint64_t)(v75));
+    uint64_t v78=((uint64_t)((uint64_t)(v77)<<(((uint32_t)(32))&63u)));
+    uint64_t v79=((uint64_t)(v76));
+    uint64_t v80=v78|v79;
+    {uint64_t t0=v80;v69=t0;}
    }else{
-    v89=v5-v75;
-    v90=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
-    uint8_t v91=((uint8_t)((uint32_t)(v89)<(uint32_t)(v90)));
-    if(v91!=0){
-     uint64_t v93=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v94=v0+((uint64_t)(16ul));
-     uint64_t v95=v94+v93;
-     uint32_t v96=((uint32_t)(1ul));
-     uint32_t v97=clif_num_select(t,v95,v96,v89);
-     uint32_t v98=CLIF_F(start)(tt,v,v97);
-     uint32_t v99=CLIF_F(end)(tt,v,v97);
-     uint64_t v100=((uint64_t)(v98));
-     uint64_t v101=((uint64_t)((uint64_t)(v100)<<(((uint32_t)(32))&63u)));
-     uint64_t v102=((uint64_t)(v99));
-     uint64_t v103=v101|v102;
-     {uint64_t t0=v103;v92=t0;}
+    v81=v5-v67;
+    v82=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+    uint8_t v83=((uint8_t)((uint32_t)(v81)<(uint32_t)(v82)));
+    if(v83!=0){
+     uint64_t v85=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+     uint64_t v86=v0+((uint64_t)(16ul));
+     uint64_t v87=v86+v85;
+     uint32_t v88=((uint32_t)(1ul));
+     uint32_t v89=clif_num_select(t,v87,v88,v81);
+     uint32_t v90=CLIF_F(start)(tt,v,v89);
+     uint32_t v91=CLIF_F(end)(tt,v,v89);
+     uint64_t v92=((uint64_t)(v90));
+     uint64_t v93=((uint64_t)((uint64_t)(v92)<<(((uint32_t)(32))&63u)));
+     uint64_t v94=((uint64_t)(v91));
+     uint64_t v95=v93|v94;
+     {uint64_t t0=v95;v84=t0;}
     }else{
-     v104=v89-v90;
-     uint32_t v105=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(36))))))));
-     uint32_t v106=clif_lines_count(ll,la);
-     uint32_t v107=v106+((uint32_t)(1ul));
-     uint32_t v108=((uint32_t)(0ul));
-     uint8_t v109=((uint8_t)((uint32_t)(v105)!=(uint32_t)(((uint32_t)(0ul)))));
-     v110=v109!=0?v107:v108;
-     uint8_t v111=((uint8_t)((uint32_t)(v104)>=(uint32_t)(v110)));
-     if(v111!=0){
-      uint32_t v113=v104-v110;
-      uint64_t v114=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-      uint64_t v115=v0+((uint64_t)(16ul));
-      uint64_t v116=v115+v114;
-      uint32_t v117=((uint32_t)(0ul));
-      uint32_t v118=clif_num_select(t,v116,v117,v113);
-      uint32_t v119=CLIF_F(end)(tt,v,v118);
-      uint64_t v120=((uint64_t)(v119));
-      uint64_t v121=((uint64_t)((uint64_t)(v120)<<(((uint32_t)(32))&63u)));
-      uint64_t v122=((uint64_t)(v119));
-      uint64_t v123=v121|v122;
-      {uint64_t t0=v123;v112=t0;}
+     v96=v81-v82;
+     uint32_t v97=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(36))))))));
+     uint32_t v98=clif_lines_count(ll,la);
+     uint32_t v99=v98+((uint32_t)(1ul));
+     uint32_t v100=((uint32_t)(0ul));
+     uint8_t v101=((uint8_t)((uint32_t)(v97)!=(uint32_t)(((uint32_t)(0ul)))));
+     v102=v101!=0?v99:v100;
+     uint8_t v103=((uint8_t)((uint32_t)(v96)>=(uint32_t)(v102)));
+     if(v103!=0){
+      uint32_t v105=v96-v102;
+      uint64_t v106=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+      uint64_t v107=v0+((uint64_t)(16ul));
+      uint64_t v108=v107+v106;
+      uint32_t v109=((uint32_t)(0ul));
+      uint32_t v110=clif_num_select(t,v108,v109,v105);
+      uint32_t v111=CLIF_F(end)(tt,v,v110);
+      uint64_t v112=((uint64_t)(v111));
+      uint64_t v113=((uint64_t)((uint64_t)(v112)<<(((uint32_t)(32))&63u)));
+      uint64_t v114=((uint64_t)(v111));
+      uint64_t v115=v113|v114;
+      {uint64_t t0=v115;v104=t0;}
      }else{
-      uint8_t v124=((uint8_t)((uint32_t)(v104)==(uint32_t)(((uint32_t)(0ul)))));
-      if(v124!=0){
-       uint32_t v126=((uint32_t)(0ul));
-       uint32_t v127=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(44))))))));
-       uint64_t v128=((uint64_t)(v126));
-       uint64_t v129=((uint64_t)((uint64_t)(v128)<<(((uint32_t)(32))&63u)));
-       uint64_t v130=((uint64_t)(v127));
-       uint64_t v131=v129|v130;
-       {uint64_t t0=v131;v125=t0;}
+      uint8_t v116=((uint8_t)((uint32_t)(v96)==(uint32_t)(((uint32_t)(0ul)))));
+      if(v116!=0){
+       uint32_t v118=((uint32_t)(0ul));
+       uint32_t v119=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(44))))))));
+       uint64_t v120=((uint64_t)(v118));
+       uint64_t v121=((uint64_t)((uint64_t)(v120)<<(((uint32_t)(32))&63u)));
+       uint64_t v122=((uint64_t)(v119));
+       uint64_t v123=v121|v122;
+       {uint64_t t0=v123;v117=t0;}
       }else{
-       uint32_t v132=v104+((uint32_t)(18446744073709551615ul));
-       uint32_t v133=clif_lines_start(ll,la,v132);
-       uint64_t v134=((uint64_t)(v133));
-       uint64_t v135=((uint64_t)((uint64_t)(v134)<<(((uint32_t)(32))&63u)));
-       uint64_t v136=((uint64_t)(v133));
-       uint64_t v137=v135|v136;
-       {uint64_t t0=v137;v125=t0;}
+       uint32_t v124=v96+((uint32_t)(18446744073709551615ul));
+       uint32_t v125=clif_lines_start(ll,la,v124);
+       uint64_t v126=((uint64_t)(v125));
+       uint64_t v127=((uint64_t)((uint64_t)(v126)<<(((uint32_t)(32))&63u)));
+       uint64_t v128=((uint64_t)(v125));
+       uint64_t v129=v127|v128;
+       {uint64_t t0=v129;v117=t0;}
       }
-      {uint64_t t0=v125;v112=t0;}
+      {uint64_t t0=v117;v104=t0;}
      }
-     {uint64_t t0=v112;v92=t0;}
+     {uint64_t t0=v104;v84=t0;}
     }
-    {uint64_t t0=v92;v77=t0;}
+    {uint64_t t0=v84;v69=t0;}
    }
-   v138=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(48))))))));
-   uint8_t v139=((uint8_t)((uint32_t)(v138)==(uint32_t)(((uint32_t)(0ul)))));
-   if(v139!=0){
-    {uint64_t t0=v77;v140=t0;}
+   v130=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(48))))))));
+   uint8_t v131=((uint8_t)((uint32_t)(v130)==(uint32_t)(((uint32_t)(0ul)))));
+   if(v131!=0){
+    {uint64_t t0=v69;v132=t0;}
    }else{
-    uint8_t v141=((uint8_t)((uint32_t)(v138)==(uint32_t)(((uint32_t)(3ul)))));
-    if(v141!=0){
-     uint64_t v143=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(184))))))));
-     uint64_t v144=v0+((uint64_t)(184ul));
-     v145=v144+v143;
-     uint64_t v146=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(192))))))));
-     v147=((uint32_t)(v146));
-     uint64_t v148=((uint64_t)((uint64_t)(v77)>>(((uint32_t)(32))&63u)));
-     v149=((uint32_t)(v148));
-     v150=((uint32_t)(v77));
-     uint8_t v151=((uint8_t)((uint32_t)(v147)==(uint32_t)(((uint32_t)(0ul)))));
-     if(v151!=0){
-      {uint64_t t0=v77;v152=t0;}
+    uint8_t v133=((uint8_t)((uint32_t)(v130)==(uint32_t)(((uint32_t)(3ul)))));
+    if(v133!=0){
+     uint64_t v135=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(216))))))));
+     uint64_t v136=v0+((uint64_t)(216ul));
+     v137=v136+v135;
+     uint64_t v138=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(224))))))));
+     v139=((uint32_t)(v138));
+     uint64_t v140=((uint64_t)((uint64_t)(v69)>>(((uint32_t)(32))&63u)));
+     v141=((uint32_t)(v140));
+     v142=((uint32_t)(v69));
+     uint8_t v143=((uint8_t)((uint32_t)(v139)==(uint32_t)(((uint32_t)(0ul)))));
+     if(v143!=0){
+      {uint64_t t0=v69;v144=t0;}
      }else{
-      uint32_t v156=((uint32_t)(0ul));
-      {uint32_t t0=v156;uint32_t t1=v147;v153=t0;v154=t1;}
+      uint32_t v148=((uint32_t)(0ul));
+      {uint32_t t0=v148;uint32_t t1=v139;v145=t0;v146=t1;}
       while(true){
-       uint8_t v157=((uint8_t)((uint32_t)(v153)<(uint32_t)(v154)));
-       if(v157!=0){
-        uint32_t v158=v153+v154;
-        uint32_t v159=((uint32_t)((uint32_t)(v158)>>(((uint32_t)(1))&31u)));
-        uint64_t v160=((uint64_t)(v159));
-        uint64_t v161=v160*((uint64_t)(20ul));
-        uint64_t v162=v145+v161;
-        uint32_t v163=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v162+((uint64_t)(((int64_t)(4))))))));
-        uint8_t v164=((uint8_t)((uint32_t)(v163)<=(uint32_t)(v149)));
-        uint32_t v165=v159+((uint32_t)(1ul));
-        uint32_t v166=v164!=0?v165:v153;
-        uint32_t v167=v164!=0?v154:v159;
-        {uint32_t t0=v166;uint32_t t1=v167;v153=t0;v154=t1;}
+       uint8_t v149=((uint8_t)((uint32_t)(v145)<(uint32_t)(v146)));
+       if(v149!=0){
+        uint32_t v150=v145+v146;
+        uint32_t v151=((uint32_t)((uint32_t)(v150)>>(((uint32_t)(1))&31u)));
+        uint64_t v152=((uint64_t)(v151));
+        uint64_t v153=v152*((uint64_t)(20ul));
+        uint64_t v154=v137+v153;
+        uint32_t v155=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v154+((uint64_t)(((int64_t)(4))))))));
+        uint8_t v156=((uint8_t)((uint32_t)(v155)<=(uint32_t)(v141)));
+        uint32_t v157=v151+((uint32_t)(1ul));
+        uint32_t v158=v156!=0?v157:v145;
+        uint32_t v159=v156!=0?v146:v151;
+        {uint32_t t0=v158;uint32_t t1=v159;v145=t0;v146=t1;}
         continue;
        }else{
-        {uint32_t t0=v153;v155=t0;}
+        {uint32_t t0=v145;v147=t0;}
         break;
        }
       }
-      uint32_t v168=v147+((uint32_t)(18446744073709551615ul));
-      v169=ukl_min(v155,v168);
-      uint64_t v170=((uint64_t)(v169));
-      uint64_t v171=v170*((uint64_t)(20ul));
-      uint64_t v172=v145+v171;
-      uint32_t v173=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v172)));
-      uint32_t v174=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v172+((uint64_t)(((int64_t)(4))))))));
-      uint32_t v175=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v172+((uint64_t)(((int64_t)(8))))))));
-      uint32_t v176=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v172+((uint64_t)(((int64_t)(16))))))));
-      uint32_t v177=ukl_max(v149,v173);
-      uint32_t v178=ukl_min(v177,v174);
-      uint32_t v179=v178-v173;
-      uint32_t v180=v175+v179;
-      uint8_t v181=((uint8_t)((uint32_t)(v176)!=(uint32_t)(((uint32_t)(0ul)))));
-      uint32_t v182=v181!=0?v180:v175;
-      uint64_t v183=((uint64_t)(v182));
-      uint64_t v184=((uint64_t)((uint64_t)(v183)<<(((uint32_t)(32))&63u)));
-      uint64_t v185=((uint64_t)(v182));
-      v186=v184|v185;
-      uint8_t v187=((uint8_t)((uint32_t)(v149)==(uint32_t)(v150)));
-      if(v187!=0){
-       {uint64_t t0=v186;v188=t0;}
+      uint32_t v160=v139+((uint32_t)(18446744073709551615ul));
+      v161=ukl_min(v147,v160);
+      uint64_t v162=((uint64_t)(v161));
+      uint64_t v163=v162*((uint64_t)(20ul));
+      uint64_t v164=v137+v163;
+      uint32_t v165=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v164)));
+      uint32_t v166=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v164+((uint64_t)(((int64_t)(4))))))));
+      uint32_t v167=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v164+((uint64_t)(((int64_t)(8))))))));
+      uint32_t v168=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v164+((uint64_t)(((int64_t)(16))))))));
+      uint32_t v169=ukl_max(v141,v165);
+      uint32_t v170=ukl_min(v169,v166);
+      uint32_t v171=v170-v165;
+      uint32_t v172=v167+v171;
+      uint8_t v173=((uint8_t)((uint32_t)(v168)!=(uint32_t)(((uint32_t)(0ul)))));
+      uint32_t v174=v173!=0?v172:v167;
+      uint64_t v175=((uint64_t)(v174));
+      uint64_t v176=((uint64_t)((uint64_t)(v175)<<(((uint32_t)(32))&63u)));
+      uint64_t v177=((uint64_t)(v174));
+      v178=v176|v177;
+      uint8_t v179=((uint8_t)((uint32_t)(v141)==(uint32_t)(v142)));
+      if(v179!=0){
+       {uint64_t t0=v178;v180=t0;}
       }else{
-       uint32_t v192=((uint32_t)(0ul));
-       {uint32_t t0=v192;uint32_t t1=v147;v189=t0;v190=t1;}
+       uint32_t v184=((uint32_t)(0ul));
+       {uint32_t t0=v184;uint32_t t1=v139;v181=t0;v182=t1;}
        while(true){
-        uint8_t v193=((uint8_t)((uint32_t)(v189)<(uint32_t)(v190)));
-        if(v193!=0){
-         uint32_t v194=v189+v190;
-         uint32_t v195=((uint32_t)((uint32_t)(v194)>>(((uint32_t)(1))&31u)));
-         uint64_t v196=((uint64_t)(v195));
-         uint64_t v197=v196*((uint64_t)(20ul));
-         uint64_t v198=v145+v197;
-         uint32_t v199=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v198)));
-         uint8_t v200=((uint8_t)((uint32_t)(v199)<(uint32_t)(v150)));
-         uint32_t v201=v195+((uint32_t)(1ul));
-         uint32_t v202=v200!=0?v201:v189;
-         uint32_t v203=v200!=0?v190:v195;
-         {uint32_t t0=v202;uint32_t t1=v203;v189=t0;v190=t1;}
+        uint8_t v185=((uint8_t)((uint32_t)(v181)<(uint32_t)(v182)));
+        if(v185!=0){
+         uint32_t v186=v181+v182;
+         uint32_t v187=((uint32_t)((uint32_t)(v186)>>(((uint32_t)(1))&31u)));
+         uint64_t v188=((uint64_t)(v187));
+         uint64_t v189=v188*((uint64_t)(20ul));
+         uint64_t v190=v137+v189;
+         uint32_t v191=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v190)));
+         uint8_t v192=((uint8_t)((uint32_t)(v191)<(uint32_t)(v142)));
+         uint32_t v193=v187+((uint32_t)(1ul));
+         uint32_t v194=v192!=0?v193:v181;
+         uint32_t v195=v192!=0?v182:v187;
+         {uint32_t t0=v194;uint32_t t1=v195;v181=t0;v182=t1;}
          continue;
         }else{
-         {uint32_t t0=v189;v191=t0;}
+         {uint32_t t0=v181;v183=t0;}
          break;
         }
        }
-       uint32_t v214=((uint32_t)(0ul));
-       {uint32_t t0=v169;uint32_t t1=v214;uint32_t t2=v214;uint32_t t3=v214;uint32_t t4=v214;v204=t0;v205=t1;v206=t2;v207=t3;v208=t4;}
+       uint32_t v206=((uint32_t)(0ul));
+       {uint32_t t0=v161;uint32_t t1=v206;uint32_t t2=v206;uint32_t t3=v206;uint32_t t4=v206;v196=t0;v197=t1;v198=t2;v199=t3;v200=t4;}
        while(true){
-        uint8_t v215=((uint8_t)((uint32_t)(v204)<(uint32_t)(v191)));
-        if(v215!=0){
-         uint64_t v216=((uint64_t)(v204));
+        uint8_t v207=((uint8_t)((uint32_t)(v196)<(uint32_t)(v183)));
+        if(v207!=0){
+         uint64_t v208=((uint64_t)(v196));
+         uint64_t v209=v208*((uint64_t)(20ul));
+         uint64_t v210=v137+v209;
+         uint32_t v211=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v210)));
+         uint32_t v212=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v210+((uint64_t)(((int64_t)(4))))))));
+         uint32_t v213=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v210+((uint64_t)(((int64_t)(8))))))));
+         uint32_t v214=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v210+((uint64_t)(((int64_t)(12))))))));
+         uint32_t v215=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v210+((uint64_t)(((int64_t)(16))))))));
+         uint64_t v216=((uint64_t)(v196));
          uint64_t v217=v216*((uint64_t)(20ul));
-         uint64_t v218=v145+v217;
+         uint64_t v218=v137+v217;
          uint32_t v219=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v218)));
          uint32_t v220=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(4))))))));
          uint32_t v221=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(8))))))));
-         uint32_t v222=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(12))))))));
-         uint32_t v223=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(16))))))));
-         uint64_t v224=((uint64_t)(v204));
-         uint64_t v225=v224*((uint64_t)(20ul));
-         uint64_t v226=v145+v225;
-         uint32_t v227=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v226)));
-         uint32_t v228=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v226+((uint64_t)(((int64_t)(4))))))));
-         uint32_t v229=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v226+((uint64_t)(((int64_t)(8))))))));
-         uint32_t v230=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v226+((uint64_t)(((int64_t)(16))))))));
-         uint32_t v231=ukl_max(v149,v227);
-         uint32_t v232=ukl_min(v231,v228);
-         uint32_t v233=v232-v227;
-         uint32_t v234=v229+v233;
-         uint8_t v235=((uint8_t)((uint32_t)(v230)!=(uint32_t)(((uint32_t)(0ul)))));
-         uint32_t v236=v235!=0?v234:v229;
-         uint64_t v237=((uint64_t)(v204));
-         uint64_t v238=v237*((uint64_t)(20ul));
-         uint64_t v239=v145+v238;
-         uint32_t v240=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v239)));
-         uint32_t v241=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v239+((uint64_t)(((int64_t)(4))))))));
-         uint32_t v242=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v239+((uint64_t)(((int64_t)(8))))))));
-         uint32_t v243=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v239+((uint64_t)(((int64_t)(16))))))));
-         uint32_t v244=ukl_max(v150,v240);
-         uint32_t v245=ukl_min(v244,v241);
-         uint32_t v246=v245-v240;
-         uint32_t v247=v242+v246;
-         uint8_t v248=((uint8_t)((uint32_t)(v243)!=(uint32_t)(((uint32_t)(0ul)))));
-         uint32_t v249=v248!=0?v247:v242;
-         uint8_t v250=((uint8_t)((uint32_t)(v223)!=(uint32_t)(((uint32_t)(0ul)))));
-         uint32_t v251=v250!=0?v236:v221;
-         uint32_t v252=v250!=0?v249:v222;
-         uint8_t v253=((uint8_t)((uint32_t)(v219)!=(uint32_t)(v220)));
-         uint8_t v254=((uint8_t)((uint32_t)(v251)<(uint32_t)(v252)));
-         uint8_t v255=v253&v254;
-         uint8_t v256=((uint8_t)((uint32_t)(v207)!=(uint32_t)(((uint32_t)(0ul)))));
-         uint8_t v257=((uint8_t)((uint32_t)(v207)==(uint32_t)(((uint32_t)(0ul)))));
-         uint8_t v258=v255&v257;
-         uint8_t v259=((uint8_t)((uint32_t)(v251)<=(uint32_t)(v206)));
-         uint8_t v260=((uint8_t)((uint32_t)(v205)<=(uint32_t)(v252)));
-         uint8_t v261=v259&v260;
-         uint8_t v262=((uint8_t)((uint32_t)(v251)<(uint32_t)(v205)));
-         uint8_t v263=((uint8_t)((uint32_t)(v252)>(uint32_t)(v206)));
-         uint8_t v264=v262|v263;
-         uint8_t v265=v255&v256;
-         uint8_t v266=v265&v261;
-         uint8_t v267=v266&v264;
-         uint32_t v268=ukl_min(v205,v251);
-         uint32_t v269=ukl_max(v206,v252);
-         uint32_t v270=v267!=0?v268:v205;
-         uint32_t v271=v267!=0?v269:v206;
-         uint32_t v272=v258!=0?v251:v270;
-         uint32_t v273=v258!=0?v252:v271;
-         uint32_t v274=((uint32_t)(1ul));
-         uint32_t v275=v258!=0?v274:v207;
-         uint32_t v276=v267!=0?v274:v208;
-         uint32_t v277=v204+((uint32_t)(1ul));
-         {uint32_t t0=v277;uint32_t t1=v272;uint32_t t2=v273;uint32_t t3=v275;uint32_t t4=v276;v204=t0;v205=t1;v206=t2;v207=t3;v208=t4;}
+         uint32_t v222=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(16))))))));
+         uint32_t v223=ukl_max(v141,v219);
+         uint32_t v224=ukl_min(v223,v220);
+         uint32_t v225=v224-v219;
+         uint32_t v226=v221+v225;
+         uint8_t v227=((uint8_t)((uint32_t)(v222)!=(uint32_t)(((uint32_t)(0ul)))));
+         uint32_t v228=v227!=0?v226:v221;
+         uint64_t v229=((uint64_t)(v196));
+         uint64_t v230=v229*((uint64_t)(20ul));
+         uint64_t v231=v137+v230;
+         uint32_t v232=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v231)));
+         uint32_t v233=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v231+((uint64_t)(((int64_t)(4))))))));
+         uint32_t v234=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v231+((uint64_t)(((int64_t)(8))))))));
+         uint32_t v235=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v231+((uint64_t)(((int64_t)(16))))))));
+         uint32_t v236=ukl_max(v142,v232);
+         uint32_t v237=ukl_min(v236,v233);
+         uint32_t v238=v237-v232;
+         uint32_t v239=v234+v238;
+         uint8_t v240=((uint8_t)((uint32_t)(v235)!=(uint32_t)(((uint32_t)(0ul)))));
+         uint32_t v241=v240!=0?v239:v234;
+         uint8_t v242=((uint8_t)((uint32_t)(v215)!=(uint32_t)(((uint32_t)(0ul)))));
+         uint32_t v243=v242!=0?v228:v213;
+         uint32_t v244=v242!=0?v241:v214;
+         uint8_t v245=((uint8_t)((uint32_t)(v211)!=(uint32_t)(v212)));
+         uint8_t v246=((uint8_t)((uint32_t)(v243)<(uint32_t)(v244)));
+         uint8_t v247=v245&v246;
+         uint8_t v248=((uint8_t)((uint32_t)(v199)!=(uint32_t)(((uint32_t)(0ul)))));
+         uint8_t v249=((uint8_t)((uint32_t)(v199)==(uint32_t)(((uint32_t)(0ul)))));
+         uint8_t v250=v247&v249;
+         uint8_t v251=((uint8_t)((uint32_t)(v243)<=(uint32_t)(v198)));
+         uint8_t v252=((uint8_t)((uint32_t)(v197)<=(uint32_t)(v244)));
+         uint8_t v253=v251&v252;
+         uint8_t v254=((uint8_t)((uint32_t)(v243)<(uint32_t)(v197)));
+         uint8_t v255=((uint8_t)((uint32_t)(v244)>(uint32_t)(v198)));
+         uint8_t v256=v254|v255;
+         uint8_t v257=v247&v248;
+         uint8_t v258=v257&v253;
+         uint8_t v259=v258&v256;
+         uint32_t v260=ukl_min(v197,v243);
+         uint32_t v261=ukl_max(v198,v244);
+         uint32_t v262=v259!=0?v260:v197;
+         uint32_t v263=v259!=0?v261:v198;
+         uint32_t v264=v250!=0?v243:v262;
+         uint32_t v265=v250!=0?v244:v263;
+         uint32_t v266=((uint32_t)(1ul));
+         uint32_t v267=v250!=0?v266:v199;
+         uint32_t v268=v259!=0?v266:v200;
+         uint32_t v269=v196+((uint32_t)(1ul));
+         {uint32_t t0=v269;uint32_t t1=v264;uint32_t t2=v265;uint32_t t3=v267;uint32_t t4=v268;v196=t0;v197=t1;v198=t2;v199=t3;v200=t4;}
          continue;
         }else{
-         {uint32_t t0=v205;uint32_t t1=v206;uint32_t t2=v207;uint32_t t3=v208;v209=t0;v210=t1;v211=t2;v212=t3;}
+         {uint32_t t0=v197;uint32_t t1=v198;uint32_t t2=v199;uint32_t t3=v200;v201=t0;v202=t1;v203=t2;v204=t3;}
         }
-        uint8_t v278=((uint8_t)((uint32_t)(v212)!=(uint32_t)(((uint32_t)(0ul)))));
-        uint32_t v279=((uint32_t)(0ul));
-        if(v278!=0){
-         {uint32_t t0=v169;uint32_t t1=v209;uint32_t t2=v210;uint32_t t3=v211;uint32_t t4=v279;v204=t0;v205=t1;v206=t2;v207=t3;v208=t4;}
+        uint8_t v270=((uint8_t)((uint32_t)(v204)!=(uint32_t)(((uint32_t)(0ul)))));
+        uint32_t v271=((uint32_t)(0ul));
+        if(v270!=0){
+         {uint32_t t0=v161;uint32_t t1=v201;uint32_t t2=v202;uint32_t t3=v203;uint32_t t4=v271;v196=t0;v197=t1;v198=t2;v199=t3;v200=t4;}
          continue;
         }else{
          break;
         }
        }
-       uint64_t v280=((uint64_t)(v209));
-       uint64_t v281=((uint64_t)((uint64_t)(v280)<<(((uint32_t)(32))&63u)));
-       uint64_t v282=((uint64_t)(v210));
-       uint64_t v283=v281|v282;
-       uint8_t v284=((uint8_t)((uint32_t)(v211)!=(uint32_t)(((uint32_t)(0ul)))));
-       uint64_t v285=v284!=0?v283:v186;
-       {uint64_t t0=v285;v213=t0;}
-       {uint64_t t0=v213;v188=t0;}
+       uint64_t v272=((uint64_t)(v201));
+       uint64_t v273=((uint64_t)((uint64_t)(v272)<<(((uint32_t)(32))&63u)));
+       uint64_t v274=((uint64_t)(v202));
+       uint64_t v275=v273|v274;
+       uint8_t v276=((uint8_t)((uint32_t)(v203)!=(uint32_t)(((uint32_t)(0ul)))));
+       uint64_t v277=v276!=0?v275:v178;
+       {uint64_t t0=v277;v205=t0;}
+       {uint64_t t0=v205;v180=t0;}
       }
-      {uint64_t t0=v188;v152=t0;}
+      {uint64_t t0=v180;v144=t0;}
      }
-     {uint64_t t0=v152;v142=t0;}
+     {uint64_t t0=v144;v134=t0;}
     }else{
-     uint32_t v286=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(64))))))));
-     v287=((uint64_t)(v286));
-     uint32_t v288=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(68))))))));
-     v289=((uint64_t)(v288));
-     uint8_t v290=((uint8_t)((uint32_t)(v138)==(uint32_t)(((uint32_t)(2ul)))));
-     if(v290!=0){
-      uint64_t v292=((uint64_t)((uint64_t)(v287)<<(((uint32_t)(32))&63u)));
-      uint64_t v293=v292|v289;
-      {uint64_t t0=v293;v291=t0;}
+     uint32_t v278=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(64))))))));
+     v279=((uint64_t)(v278));
+     uint32_t v280=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(68))))))));
+     v281=((uint64_t)(v280));
+     uint8_t v282=((uint8_t)((uint32_t)(v130)==(uint32_t)(((uint32_t)(2ul)))));
+     if(v282!=0){
+      uint64_t v284=((uint64_t)((uint64_t)(v279)<<(((uint32_t)(32))&63u)));
+      uint64_t v285=v284|v281;
+      {uint64_t t0=v285;v283=t0;}
      }else{
-      uint64_t v294=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(56))))))));
-      uint64_t v295=((uint64_t)((uint64_t)(v77)>>(((uint32_t)(32))&63u)));
-      uint64_t v296=v77&((uint64_t)(4294967295ul));
-      uint64_t v297=v295+v294;
-      uint64_t v298=((uint64_t)(ukl_max(((int64_t)(v297)),((int64_t)(v287)))));
-      uint64_t v299=((uint64_t)(ukl_min(((int64_t)(v298)),((int64_t)(v289)))));
-      uint64_t v300=v296+v294;
-      uint64_t v301=((uint64_t)(ukl_max(((int64_t)(v300)),((int64_t)(v287)))));
-      uint64_t v302=((uint64_t)(ukl_min(((int64_t)(v301)),((int64_t)(v289)))));
-      uint64_t v303=((uint64_t)((uint64_t)(v299)<<(((uint32_t)(32))&63u)));
-      uint64_t v304=v303|v302;
-      {uint64_t t0=v304;v291=t0;}
+      uint64_t v286=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(56))))))));
+      uint64_t v287=((uint64_t)((uint64_t)(v69)>>(((uint32_t)(32))&63u)));
+      uint64_t v288=v69&((uint64_t)(4294967295ul));
+      uint64_t v289=v287+v286;
+      uint64_t v290=((uint64_t)(ukl_max(((int64_t)(v289)),((int64_t)(v279)))));
+      uint64_t v291=((uint64_t)(ukl_min(((int64_t)(v290)),((int64_t)(v281)))));
+      uint64_t v292=v288+v286;
+      uint64_t v293=((uint64_t)(ukl_max(((int64_t)(v292)),((int64_t)(v279)))));
+      uint64_t v294=((uint64_t)(ukl_min(((int64_t)(v293)),((int64_t)(v281)))));
+      uint64_t v295=((uint64_t)((uint64_t)(v291)<<(((uint32_t)(32))&63u)));
+      uint64_t v296=v295|v294;
+      {uint64_t t0=v296;v283=t0;}
      }
-     {uint64_t t0=v291;v142=t0;}
+     {uint64_t t0=v283;v134=t0;}
     }
-    {uint64_t t0=v142;v140=t0;}
+    {uint64_t t0=v134;v132=t0;}
    }
-   {uint64_t t0=v140;v67=t0;}
+   {uint64_t t0=v132;v59=t0;}
   }
-  uint64_t v305=((uint64_t)((uint64_t)(v67)>>(((uint32_t)(32))&63u)));
-  uint32_t v306=((uint32_t)(v305));
-  uint32_t v307=((uint32_t)(v67));
-  uint32_t v308=clif_lines_line(ll,la,v306);
-  uint64_t v309=((uint64_t)(v308));
-  {uint64_t t0=v309;v8=t0;}
+  uint64_t v297=((uint64_t)((uint64_t)(v59)>>(((uint32_t)(32))&63u)));
+  uint32_t v298=((uint32_t)(v297));
+  uint32_t v299=((uint32_t)(v59));
+  uint32_t v300=clif_lines_line(ll,la,v298);
+  uint64_t v301=((uint64_t)(v300));
+  {uint64_t t0=v301;v8=t0;}
  }
  return v8;
 }
@@ -1110,55 +1001,49 @@ UKL_INLINE uint64_t CLIF_V(view_loc_end)(UKL_GLOBAL const uint8_t* t,uint64_t a0
  uint32_t v14=0;
  uint32_t v15=0;
  uint32_t v17=0;
- uint64_t v22=0;
  uint32_t v23=0;
  uint32_t v24=0;
- uint32_t v27=0;
- uint32_t v28=0;
- uint32_t v30=0;
- uint64_t v35=0;
- uint32_t v36=0;
- uint32_t v37=0;
- uint64_t v67=0;
- uint32_t v75=0;
- uint64_t v77=0;
- uint32_t v89=0;
- uint32_t v90=0;
- uint64_t v92=0;
- uint32_t v104=0;
- uint32_t v110=0;
- uint64_t v112=0;
- uint64_t v125=0;
- uint32_t v138=0;
- uint64_t v140=0;
- uint64_t v142=0;
- uint64_t v145=0;
+ uint32_t v26=0;
+ uint64_t v59=0;
+ uint32_t v67=0;
+ uint64_t v69=0;
+ uint32_t v81=0;
+ uint32_t v82=0;
+ uint64_t v84=0;
+ uint32_t v96=0;
+ uint32_t v102=0;
+ uint64_t v104=0;
+ uint64_t v117=0;
+ uint32_t v130=0;
+ uint64_t v132=0;
+ uint64_t v134=0;
+ uint64_t v137=0;
+ uint32_t v139=0;
+ uint32_t v141=0;
+ uint32_t v142=0;
+ uint64_t v144=0;
+ uint32_t v145=0;
+ uint32_t v146=0;
  uint32_t v147=0;
- uint32_t v149=0;
- uint32_t v150=0;
- uint64_t v152=0;
- uint32_t v153=0;
- uint32_t v154=0;
- uint32_t v155=0;
- uint32_t v169=0;
- uint64_t v186=0;
- uint64_t v188=0;
- uint32_t v189=0;
- uint32_t v190=0;
- uint32_t v191=0;
+ uint32_t v161=0;
+ uint64_t v178=0;
+ uint64_t v180=0;
+ uint32_t v181=0;
+ uint32_t v182=0;
+ uint32_t v183=0;
+ uint32_t v196=0;
+ uint32_t v197=0;
+ uint32_t v198=0;
+ uint32_t v199=0;
+ uint32_t v200=0;
+ uint32_t v201=0;
+ uint32_t v202=0;
+ uint32_t v203=0;
  uint32_t v204=0;
- uint32_t v205=0;
- uint32_t v206=0;
- uint32_t v207=0;
- uint32_t v208=0;
- uint32_t v209=0;
- uint32_t v210=0;
- uint32_t v211=0;
- uint32_t v212=0;
- uint64_t v213=0;
- uint64_t v287=0;
- uint64_t v289=0;
- uint64_t v291=0;
+ uint64_t v205=0;
+ uint64_t v279=0;
+ uint64_t v281=0;
+ uint64_t v283=0;
  v0=a0;
  v1=0;
  v2=0;
@@ -1179,380 +1064,364 @@ UKL_INLINE uint64_t CLIF_V(view_loc_end)(UKL_GLOBAL const uint8_t* t,uint64_t a0
    v15=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
    uint8_t v16=((uint8_t)((uint32_t)(v5)<(uint32_t)(v15)));
    if(v16!=0){
-    uint32_t v18=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-    uint8_t v19=((uint8_t)((uint32_t)(v18)==(uint32_t)(((uint32_t)(2ul)))));
-    uint64_t v20=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v21=v0+((uint64_t)(16ul));
-    v22=v21+v20;
-    v23=((uint32_t)(0ul));
-    if(v19!=0){
-     uint32_t v25=clif_num_select(t,v22,v23,v5);
-     {uint32_t t0=v25;v24=t0;}
-    }else{
-     uint32_t v26=clif_num_low_of(t,v22,v23,v5);
-     {uint32_t t0=v26;v24=t0;}
-    }
-    {uint32_t t0=v24;v17=t0;}
+    uint64_t v18=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v19=v0+((uint64_t)(16ul));
+    uint64_t v20=v19+v18;
+    uint32_t v21=((uint32_t)(0ul));
+    uint32_t v22=clif_num_select(t,v20,v21,v5);
+    {uint32_t t0=v22;v17=t0;}
    }else{
-    v27=v5-v15;
-    v28=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
-    uint8_t v29=((uint8_t)((uint32_t)(v27)<(uint32_t)(v28)));
-    if(v29!=0){
-     uint32_t v31=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-     uint8_t v32=((uint8_t)((uint32_t)(v31)==(uint32_t)(((uint32_t)(2ul)))));
-     uint64_t v33=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v34=v0+((uint64_t)(16ul));
-     v35=v34+v33;
-     v36=((uint32_t)(1ul));
-     if(v32!=0){
-      uint32_t v38=clif_num_select(t,v35,v36,v27);
-      {uint32_t t0=v38;v37=t0;}
-     }else{
-      uint32_t v39=clif_num_low_of(t,v35,v36,v27);
-      {uint32_t t0=v39;v37=t0;}
-     }
-     {uint32_t t0=v37;v30=t0;}
+    v23=v5-v15;
+    v24=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+    uint8_t v25=((uint8_t)((uint32_t)(v23)<(uint32_t)(v24)));
+    if(v25!=0){
+     uint64_t v27=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+     uint64_t v28=v0+((uint64_t)(16ul));
+     uint64_t v29=v28+v27;
+     uint32_t v30=((uint32_t)(1ul));
+     uint32_t v31=clif_num_select(t,v29,v30,v23);
+     {uint32_t t0=v31;v26=t0;}
     }else{
-     uint32_t v40=v27-v28;
-     uint32_t v41=((uint32_t)((uint32_t)(v40)>>(((uint32_t)(18))&31u)));
-     uint32_t v42=((uint32_t)(15ul));
-     uint32_t v43=ukl_min(v41,v42);
-     uint32_t v44=((uint32_t)(16383ul));
-     uint32_t v45=v44-v43;
-     uint32_t v46=((uint32_t)((uint32_t)(v45)<<(((uint32_t)(18))&31u)));
-     uint32_t v47=v40&((uint32_t)(262143ul));
-     uint32_t v48=v46|v47;
-     {uint32_t t0=v48;v30=t0;}
+     uint32_t v32=v23-v24;
+     uint32_t v33=((uint32_t)((uint32_t)(v32)>>(((uint32_t)(18))&31u)));
+     uint32_t v34=((uint32_t)(15ul));
+     uint32_t v35=ukl_min(v33,v34);
+     uint32_t v36=((uint32_t)(16383ul));
+     uint32_t v37=v36-v35;
+     uint32_t v38=((uint32_t)((uint32_t)(v37)<<(((uint32_t)(18))&31u)));
+     uint32_t v39=v32&((uint32_t)(262143ul));
+     uint32_t v40=v38|v39;
+     {uint32_t t0=v40;v26=t0;}
     }
-    {uint32_t t0=v30;v17=t0;}
+    {uint32_t t0=v26;v17=t0;}
    }
    {uint32_t t0=v17;v14=t0;}
   }
-  uint64_t v49=((uint64_t)(v14));
-  uint64_t v50=v11|v49;
-  uint32_t v51=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
-  uint32_t v52=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
-  uint32_t v53=v51+v52;
-  uint8_t v54=((uint8_t)((uint32_t)(v5)<(uint32_t)(v53)));
-  uint32_t v55=((uint32_t)(v54));
-  uint32_t v56=CLIF_F(cells)(tt,v);
-  uint8_t v57=((uint8_t)((uint32_t)(v56)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v58=((uint8_t)((uint32_t)(v55)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v59=v57&v58;
-  uint32_t v60=v56+((uint32_t)(18446744073709551615ul));
-  uint64_t v61=((uint64_t)(v60));
-  uint64_t v62=((uint64_t)(v14));
-  uint64_t v63=v61+v62;
-  uint64_t v64=v59!=0?v63:v50;
-  {uint64_t t0=v64;v8=t0;}
+  uint64_t v41=((uint64_t)(v14));
+  uint64_t v42=v11|v41;
+  uint32_t v43=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
+  uint32_t v44=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+  uint32_t v45=v43+v44;
+  uint8_t v46=((uint8_t)((uint32_t)(v5)<(uint32_t)(v45)));
+  uint32_t v47=((uint32_t)(v46));
+  uint32_t v48=CLIF_F(cells)(tt,v);
+  uint8_t v49=((uint8_t)((uint32_t)(v48)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v50=((uint8_t)((uint32_t)(v47)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v51=v49&v50;
+  uint32_t v52=v48+((uint32_t)(18446744073709551615ul));
+  uint64_t v53=((uint64_t)(v52));
+  uint64_t v54=((uint64_t)(v14));
+  uint64_t v55=v53+v54;
+  uint64_t v56=v51!=0?v55:v42;
+  {uint64_t t0=v56;v8=t0;}
  }else{
-  uint32_t v65=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(48))))))));
-  uint8_t v66=((uint8_t)((uint32_t)(v65)==(uint32_t)(((uint32_t)(4ul)))));
-  if(v66!=0){
-   uint64_t v68=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(72))))))));
-   uint64_t v69=v0+((uint64_t)(72ul));
-   uint64_t v70=v69+v68;
-   uint64_t v71=((uint64_t)(v5));
-   uint64_t v72=v71*((uint64_t)(8ul));
-   uint64_t v73=v70+v72;
-   uint64_t v74=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+v73)));
-   {uint64_t t0=v74;v67=t0;}
+  uint32_t v57=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(48))))))));
+  uint8_t v58=((uint8_t)((uint32_t)(v57)==(uint32_t)(((uint32_t)(4ul)))));
+  if(v58!=0){
+   uint64_t v60=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(72))))))));
+   uint64_t v61=v0+((uint64_t)(72ul));
+   uint64_t v62=v61+v60;
+   uint64_t v63=((uint64_t)(v5));
+   uint64_t v64=v63*((uint64_t)(8ul));
+   uint64_t v65=v62+v64;
+   uint64_t v66=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+v65)));
+   {uint64_t t0=v66;v59=t0;}
   }else{
-   v75=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
-   uint8_t v76=((uint8_t)((uint32_t)(v5)<(uint32_t)(v75)));
-   if(v76!=0){
-    uint64_t v78=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v79=v0+((uint64_t)(16ul));
-    uint64_t v80=v79+v78;
-    uint32_t v81=((uint32_t)(0ul));
-    uint32_t v82=clif_num_select(t,v80,v81,v5);
-    uint32_t v83=CLIF_F(start)(tt,v,v82);
-    uint32_t v84=CLIF_F(end)(tt,v,v82);
-    uint64_t v85=((uint64_t)(v83));
-    uint64_t v86=((uint64_t)((uint64_t)(v85)<<(((uint32_t)(32))&63u)));
-    uint64_t v87=((uint64_t)(v84));
-    uint64_t v88=v86|v87;
-    {uint64_t t0=v88;v77=t0;}
+   v67=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
+   uint8_t v68=((uint8_t)((uint32_t)(v5)<(uint32_t)(v67)));
+   if(v68!=0){
+    uint64_t v70=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v71=v0+((uint64_t)(16ul));
+    uint64_t v72=v71+v70;
+    uint32_t v73=((uint32_t)(0ul));
+    uint32_t v74=clif_num_select(t,v72,v73,v5);
+    uint32_t v75=CLIF_F(start)(tt,v,v74);
+    uint32_t v76=CLIF_F(end)(tt,v,v74);
+    uint64_t v77=((uint64_t)(v75));
+    uint64_t v78=((uint64_t)((uint64_t)(v77)<<(((uint32_t)(32))&63u)));
+    uint64_t v79=((uint64_t)(v76));
+    uint64_t v80=v78|v79;
+    {uint64_t t0=v80;v69=t0;}
    }else{
-    v89=v5-v75;
-    v90=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
-    uint8_t v91=((uint8_t)((uint32_t)(v89)<(uint32_t)(v90)));
-    if(v91!=0){
-     uint64_t v93=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v94=v0+((uint64_t)(16ul));
-     uint64_t v95=v94+v93;
-     uint32_t v96=((uint32_t)(1ul));
-     uint32_t v97=clif_num_select(t,v95,v96,v89);
-     uint32_t v98=CLIF_F(start)(tt,v,v97);
-     uint32_t v99=CLIF_F(end)(tt,v,v97);
-     uint64_t v100=((uint64_t)(v98));
-     uint64_t v101=((uint64_t)((uint64_t)(v100)<<(((uint32_t)(32))&63u)));
-     uint64_t v102=((uint64_t)(v99));
-     uint64_t v103=v101|v102;
-     {uint64_t t0=v103;v92=t0;}
+    v81=v5-v67;
+    v82=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+    uint8_t v83=((uint8_t)((uint32_t)(v81)<(uint32_t)(v82)));
+    if(v83!=0){
+     uint64_t v85=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+     uint64_t v86=v0+((uint64_t)(16ul));
+     uint64_t v87=v86+v85;
+     uint32_t v88=((uint32_t)(1ul));
+     uint32_t v89=clif_num_select(t,v87,v88,v81);
+     uint32_t v90=CLIF_F(start)(tt,v,v89);
+     uint32_t v91=CLIF_F(end)(tt,v,v89);
+     uint64_t v92=((uint64_t)(v90));
+     uint64_t v93=((uint64_t)((uint64_t)(v92)<<(((uint32_t)(32))&63u)));
+     uint64_t v94=((uint64_t)(v91));
+     uint64_t v95=v93|v94;
+     {uint64_t t0=v95;v84=t0;}
     }else{
-     v104=v89-v90;
-     uint32_t v105=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(36))))))));
-     uint32_t v106=clif_lines_count(ll,la);
-     uint32_t v107=v106+((uint32_t)(1ul));
-     uint32_t v108=((uint32_t)(0ul));
-     uint8_t v109=((uint8_t)((uint32_t)(v105)!=(uint32_t)(((uint32_t)(0ul)))));
-     v110=v109!=0?v107:v108;
-     uint8_t v111=((uint8_t)((uint32_t)(v104)>=(uint32_t)(v110)));
-     if(v111!=0){
-      uint32_t v113=v104-v110;
-      uint64_t v114=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-      uint64_t v115=v0+((uint64_t)(16ul));
-      uint64_t v116=v115+v114;
-      uint32_t v117=((uint32_t)(0ul));
-      uint32_t v118=clif_num_select(t,v116,v117,v113);
-      uint32_t v119=CLIF_F(end)(tt,v,v118);
-      uint64_t v120=((uint64_t)(v119));
-      uint64_t v121=((uint64_t)((uint64_t)(v120)<<(((uint32_t)(32))&63u)));
-      uint64_t v122=((uint64_t)(v119));
-      uint64_t v123=v121|v122;
-      {uint64_t t0=v123;v112=t0;}
+     v96=v81-v82;
+     uint32_t v97=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(36))))))));
+     uint32_t v98=clif_lines_count(ll,la);
+     uint32_t v99=v98+((uint32_t)(1ul));
+     uint32_t v100=((uint32_t)(0ul));
+     uint8_t v101=((uint8_t)((uint32_t)(v97)!=(uint32_t)(((uint32_t)(0ul)))));
+     v102=v101!=0?v99:v100;
+     uint8_t v103=((uint8_t)((uint32_t)(v96)>=(uint32_t)(v102)));
+     if(v103!=0){
+      uint32_t v105=v96-v102;
+      uint64_t v106=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+      uint64_t v107=v0+((uint64_t)(16ul));
+      uint64_t v108=v107+v106;
+      uint32_t v109=((uint32_t)(0ul));
+      uint32_t v110=clif_num_select(t,v108,v109,v105);
+      uint32_t v111=CLIF_F(end)(tt,v,v110);
+      uint64_t v112=((uint64_t)(v111));
+      uint64_t v113=((uint64_t)((uint64_t)(v112)<<(((uint32_t)(32))&63u)));
+      uint64_t v114=((uint64_t)(v111));
+      uint64_t v115=v113|v114;
+      {uint64_t t0=v115;v104=t0;}
      }else{
-      uint8_t v124=((uint8_t)((uint32_t)(v104)==(uint32_t)(((uint32_t)(0ul)))));
-      if(v124!=0){
-       uint32_t v126=((uint32_t)(0ul));
-       uint32_t v127=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(44))))))));
-       uint64_t v128=((uint64_t)(v126));
-       uint64_t v129=((uint64_t)((uint64_t)(v128)<<(((uint32_t)(32))&63u)));
-       uint64_t v130=((uint64_t)(v127));
-       uint64_t v131=v129|v130;
-       {uint64_t t0=v131;v125=t0;}
+      uint8_t v116=((uint8_t)((uint32_t)(v96)==(uint32_t)(((uint32_t)(0ul)))));
+      if(v116!=0){
+       uint32_t v118=((uint32_t)(0ul));
+       uint32_t v119=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(44))))))));
+       uint64_t v120=((uint64_t)(v118));
+       uint64_t v121=((uint64_t)((uint64_t)(v120)<<(((uint32_t)(32))&63u)));
+       uint64_t v122=((uint64_t)(v119));
+       uint64_t v123=v121|v122;
+       {uint64_t t0=v123;v117=t0;}
       }else{
-       uint32_t v132=v104+((uint32_t)(18446744073709551615ul));
-       uint32_t v133=clif_lines_start(ll,la,v132);
-       uint64_t v134=((uint64_t)(v133));
-       uint64_t v135=((uint64_t)((uint64_t)(v134)<<(((uint32_t)(32))&63u)));
-       uint64_t v136=((uint64_t)(v133));
-       uint64_t v137=v135|v136;
-       {uint64_t t0=v137;v125=t0;}
+       uint32_t v124=v96+((uint32_t)(18446744073709551615ul));
+       uint32_t v125=clif_lines_start(ll,la,v124);
+       uint64_t v126=((uint64_t)(v125));
+       uint64_t v127=((uint64_t)((uint64_t)(v126)<<(((uint32_t)(32))&63u)));
+       uint64_t v128=((uint64_t)(v125));
+       uint64_t v129=v127|v128;
+       {uint64_t t0=v129;v117=t0;}
       }
-      {uint64_t t0=v125;v112=t0;}
+      {uint64_t t0=v117;v104=t0;}
      }
-     {uint64_t t0=v112;v92=t0;}
+     {uint64_t t0=v104;v84=t0;}
     }
-    {uint64_t t0=v92;v77=t0;}
+    {uint64_t t0=v84;v69=t0;}
    }
-   v138=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(48))))))));
-   uint8_t v139=((uint8_t)((uint32_t)(v138)==(uint32_t)(((uint32_t)(0ul)))));
-   if(v139!=0){
-    {uint64_t t0=v77;v140=t0;}
+   v130=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(48))))))));
+   uint8_t v131=((uint8_t)((uint32_t)(v130)==(uint32_t)(((uint32_t)(0ul)))));
+   if(v131!=0){
+    {uint64_t t0=v69;v132=t0;}
    }else{
-    uint8_t v141=((uint8_t)((uint32_t)(v138)==(uint32_t)(((uint32_t)(3ul)))));
-    if(v141!=0){
-     uint64_t v143=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(184))))))));
-     uint64_t v144=v0+((uint64_t)(184ul));
-     v145=v144+v143;
-     uint64_t v146=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(192))))))));
-     v147=((uint32_t)(v146));
-     uint64_t v148=((uint64_t)((uint64_t)(v77)>>(((uint32_t)(32))&63u)));
-     v149=((uint32_t)(v148));
-     v150=((uint32_t)(v77));
-     uint8_t v151=((uint8_t)((uint32_t)(v147)==(uint32_t)(((uint32_t)(0ul)))));
-     if(v151!=0){
-      {uint64_t t0=v77;v152=t0;}
+    uint8_t v133=((uint8_t)((uint32_t)(v130)==(uint32_t)(((uint32_t)(3ul)))));
+    if(v133!=0){
+     uint64_t v135=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(216))))))));
+     uint64_t v136=v0+((uint64_t)(216ul));
+     v137=v136+v135;
+     uint64_t v138=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(224))))))));
+     v139=((uint32_t)(v138));
+     uint64_t v140=((uint64_t)((uint64_t)(v69)>>(((uint32_t)(32))&63u)));
+     v141=((uint32_t)(v140));
+     v142=((uint32_t)(v69));
+     uint8_t v143=((uint8_t)((uint32_t)(v139)==(uint32_t)(((uint32_t)(0ul)))));
+     if(v143!=0){
+      {uint64_t t0=v69;v144=t0;}
      }else{
-      uint32_t v156=((uint32_t)(0ul));
-      {uint32_t t0=v156;uint32_t t1=v147;v153=t0;v154=t1;}
+      uint32_t v148=((uint32_t)(0ul));
+      {uint32_t t0=v148;uint32_t t1=v139;v145=t0;v146=t1;}
       while(true){
-       uint8_t v157=((uint8_t)((uint32_t)(v153)<(uint32_t)(v154)));
-       if(v157!=0){
-        uint32_t v158=v153+v154;
-        uint32_t v159=((uint32_t)((uint32_t)(v158)>>(((uint32_t)(1))&31u)));
-        uint64_t v160=((uint64_t)(v159));
-        uint64_t v161=v160*((uint64_t)(20ul));
-        uint64_t v162=v145+v161;
-        uint32_t v163=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v162+((uint64_t)(((int64_t)(4))))))));
-        uint8_t v164=((uint8_t)((uint32_t)(v163)<=(uint32_t)(v149)));
-        uint32_t v165=v159+((uint32_t)(1ul));
-        uint32_t v166=v164!=0?v165:v153;
-        uint32_t v167=v164!=0?v154:v159;
-        {uint32_t t0=v166;uint32_t t1=v167;v153=t0;v154=t1;}
+       uint8_t v149=((uint8_t)((uint32_t)(v145)<(uint32_t)(v146)));
+       if(v149!=0){
+        uint32_t v150=v145+v146;
+        uint32_t v151=((uint32_t)((uint32_t)(v150)>>(((uint32_t)(1))&31u)));
+        uint64_t v152=((uint64_t)(v151));
+        uint64_t v153=v152*((uint64_t)(20ul));
+        uint64_t v154=v137+v153;
+        uint32_t v155=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v154+((uint64_t)(((int64_t)(4))))))));
+        uint8_t v156=((uint8_t)((uint32_t)(v155)<=(uint32_t)(v141)));
+        uint32_t v157=v151+((uint32_t)(1ul));
+        uint32_t v158=v156!=0?v157:v145;
+        uint32_t v159=v156!=0?v146:v151;
+        {uint32_t t0=v158;uint32_t t1=v159;v145=t0;v146=t1;}
         continue;
        }else{
-        {uint32_t t0=v153;v155=t0;}
+        {uint32_t t0=v145;v147=t0;}
         break;
        }
       }
-      uint32_t v168=v147+((uint32_t)(18446744073709551615ul));
-      v169=ukl_min(v155,v168);
-      uint64_t v170=((uint64_t)(v169));
-      uint64_t v171=v170*((uint64_t)(20ul));
-      uint64_t v172=v145+v171;
-      uint32_t v173=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v172)));
-      uint32_t v174=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v172+((uint64_t)(((int64_t)(4))))))));
-      uint32_t v175=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v172+((uint64_t)(((int64_t)(8))))))));
-      uint32_t v176=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v172+((uint64_t)(((int64_t)(16))))))));
-      uint32_t v177=ukl_max(v149,v173);
-      uint32_t v178=ukl_min(v177,v174);
-      uint32_t v179=v178-v173;
-      uint32_t v180=v175+v179;
-      uint8_t v181=((uint8_t)((uint32_t)(v176)!=(uint32_t)(((uint32_t)(0ul)))));
-      uint32_t v182=v181!=0?v180:v175;
-      uint64_t v183=((uint64_t)(v182));
-      uint64_t v184=((uint64_t)((uint64_t)(v183)<<(((uint32_t)(32))&63u)));
-      uint64_t v185=((uint64_t)(v182));
-      v186=v184|v185;
-      uint8_t v187=((uint8_t)((uint32_t)(v149)==(uint32_t)(v150)));
-      if(v187!=0){
-       {uint64_t t0=v186;v188=t0;}
+      uint32_t v160=v139+((uint32_t)(18446744073709551615ul));
+      v161=ukl_min(v147,v160);
+      uint64_t v162=((uint64_t)(v161));
+      uint64_t v163=v162*((uint64_t)(20ul));
+      uint64_t v164=v137+v163;
+      uint32_t v165=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v164)));
+      uint32_t v166=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v164+((uint64_t)(((int64_t)(4))))))));
+      uint32_t v167=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v164+((uint64_t)(((int64_t)(8))))))));
+      uint32_t v168=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v164+((uint64_t)(((int64_t)(16))))))));
+      uint32_t v169=ukl_max(v141,v165);
+      uint32_t v170=ukl_min(v169,v166);
+      uint32_t v171=v170-v165;
+      uint32_t v172=v167+v171;
+      uint8_t v173=((uint8_t)((uint32_t)(v168)!=(uint32_t)(((uint32_t)(0ul)))));
+      uint32_t v174=v173!=0?v172:v167;
+      uint64_t v175=((uint64_t)(v174));
+      uint64_t v176=((uint64_t)((uint64_t)(v175)<<(((uint32_t)(32))&63u)));
+      uint64_t v177=((uint64_t)(v174));
+      v178=v176|v177;
+      uint8_t v179=((uint8_t)((uint32_t)(v141)==(uint32_t)(v142)));
+      if(v179!=0){
+       {uint64_t t0=v178;v180=t0;}
       }else{
-       uint32_t v192=((uint32_t)(0ul));
-       {uint32_t t0=v192;uint32_t t1=v147;v189=t0;v190=t1;}
+       uint32_t v184=((uint32_t)(0ul));
+       {uint32_t t0=v184;uint32_t t1=v139;v181=t0;v182=t1;}
        while(true){
-        uint8_t v193=((uint8_t)((uint32_t)(v189)<(uint32_t)(v190)));
-        if(v193!=0){
-         uint32_t v194=v189+v190;
-         uint32_t v195=((uint32_t)((uint32_t)(v194)>>(((uint32_t)(1))&31u)));
-         uint64_t v196=((uint64_t)(v195));
-         uint64_t v197=v196*((uint64_t)(20ul));
-         uint64_t v198=v145+v197;
-         uint32_t v199=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v198)));
-         uint8_t v200=((uint8_t)((uint32_t)(v199)<(uint32_t)(v150)));
-         uint32_t v201=v195+((uint32_t)(1ul));
-         uint32_t v202=v200!=0?v201:v189;
-         uint32_t v203=v200!=0?v190:v195;
-         {uint32_t t0=v202;uint32_t t1=v203;v189=t0;v190=t1;}
+        uint8_t v185=((uint8_t)((uint32_t)(v181)<(uint32_t)(v182)));
+        if(v185!=0){
+         uint32_t v186=v181+v182;
+         uint32_t v187=((uint32_t)((uint32_t)(v186)>>(((uint32_t)(1))&31u)));
+         uint64_t v188=((uint64_t)(v187));
+         uint64_t v189=v188*((uint64_t)(20ul));
+         uint64_t v190=v137+v189;
+         uint32_t v191=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v190)));
+         uint8_t v192=((uint8_t)((uint32_t)(v191)<(uint32_t)(v142)));
+         uint32_t v193=v187+((uint32_t)(1ul));
+         uint32_t v194=v192!=0?v193:v181;
+         uint32_t v195=v192!=0?v182:v187;
+         {uint32_t t0=v194;uint32_t t1=v195;v181=t0;v182=t1;}
          continue;
         }else{
-         {uint32_t t0=v189;v191=t0;}
+         {uint32_t t0=v181;v183=t0;}
          break;
         }
        }
-       uint32_t v214=((uint32_t)(0ul));
-       {uint32_t t0=v169;uint32_t t1=v214;uint32_t t2=v214;uint32_t t3=v214;uint32_t t4=v214;v204=t0;v205=t1;v206=t2;v207=t3;v208=t4;}
+       uint32_t v206=((uint32_t)(0ul));
+       {uint32_t t0=v161;uint32_t t1=v206;uint32_t t2=v206;uint32_t t3=v206;uint32_t t4=v206;v196=t0;v197=t1;v198=t2;v199=t3;v200=t4;}
        while(true){
-        uint8_t v215=((uint8_t)((uint32_t)(v204)<(uint32_t)(v191)));
-        if(v215!=0){
-         uint64_t v216=((uint64_t)(v204));
+        uint8_t v207=((uint8_t)((uint32_t)(v196)<(uint32_t)(v183)));
+        if(v207!=0){
+         uint64_t v208=((uint64_t)(v196));
+         uint64_t v209=v208*((uint64_t)(20ul));
+         uint64_t v210=v137+v209;
+         uint32_t v211=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v210)));
+         uint32_t v212=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v210+((uint64_t)(((int64_t)(4))))))));
+         uint32_t v213=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v210+((uint64_t)(((int64_t)(8))))))));
+         uint32_t v214=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v210+((uint64_t)(((int64_t)(12))))))));
+         uint32_t v215=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v210+((uint64_t)(((int64_t)(16))))))));
+         uint64_t v216=((uint64_t)(v196));
          uint64_t v217=v216*((uint64_t)(20ul));
-         uint64_t v218=v145+v217;
+         uint64_t v218=v137+v217;
          uint32_t v219=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v218)));
          uint32_t v220=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(4))))))));
          uint32_t v221=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(8))))))));
-         uint32_t v222=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(12))))))));
-         uint32_t v223=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(16))))))));
-         uint64_t v224=((uint64_t)(v204));
-         uint64_t v225=v224*((uint64_t)(20ul));
-         uint64_t v226=v145+v225;
-         uint32_t v227=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v226)));
-         uint32_t v228=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v226+((uint64_t)(((int64_t)(4))))))));
-         uint32_t v229=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v226+((uint64_t)(((int64_t)(8))))))));
-         uint32_t v230=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v226+((uint64_t)(((int64_t)(16))))))));
-         uint32_t v231=ukl_max(v149,v227);
-         uint32_t v232=ukl_min(v231,v228);
-         uint32_t v233=v232-v227;
-         uint32_t v234=v229+v233;
-         uint8_t v235=((uint8_t)((uint32_t)(v230)!=(uint32_t)(((uint32_t)(0ul)))));
-         uint32_t v236=v235!=0?v234:v229;
-         uint64_t v237=((uint64_t)(v204));
-         uint64_t v238=v237*((uint64_t)(20ul));
-         uint64_t v239=v145+v238;
-         uint32_t v240=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v239)));
-         uint32_t v241=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v239+((uint64_t)(((int64_t)(4))))))));
-         uint32_t v242=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v239+((uint64_t)(((int64_t)(8))))))));
-         uint32_t v243=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v239+((uint64_t)(((int64_t)(16))))))));
-         uint32_t v244=ukl_max(v150,v240);
-         uint32_t v245=ukl_min(v244,v241);
-         uint32_t v246=v245-v240;
-         uint32_t v247=v242+v246;
-         uint8_t v248=((uint8_t)((uint32_t)(v243)!=(uint32_t)(((uint32_t)(0ul)))));
-         uint32_t v249=v248!=0?v247:v242;
-         uint8_t v250=((uint8_t)((uint32_t)(v223)!=(uint32_t)(((uint32_t)(0ul)))));
-         uint32_t v251=v250!=0?v236:v221;
-         uint32_t v252=v250!=0?v249:v222;
-         uint8_t v253=((uint8_t)((uint32_t)(v219)!=(uint32_t)(v220)));
-         uint8_t v254=((uint8_t)((uint32_t)(v251)<(uint32_t)(v252)));
-         uint8_t v255=v253&v254;
-         uint8_t v256=((uint8_t)((uint32_t)(v207)!=(uint32_t)(((uint32_t)(0ul)))));
-         uint8_t v257=((uint8_t)((uint32_t)(v207)==(uint32_t)(((uint32_t)(0ul)))));
-         uint8_t v258=v255&v257;
-         uint8_t v259=((uint8_t)((uint32_t)(v251)<=(uint32_t)(v206)));
-         uint8_t v260=((uint8_t)((uint32_t)(v205)<=(uint32_t)(v252)));
-         uint8_t v261=v259&v260;
-         uint8_t v262=((uint8_t)((uint32_t)(v251)<(uint32_t)(v205)));
-         uint8_t v263=((uint8_t)((uint32_t)(v252)>(uint32_t)(v206)));
-         uint8_t v264=v262|v263;
-         uint8_t v265=v255&v256;
-         uint8_t v266=v265&v261;
-         uint8_t v267=v266&v264;
-         uint32_t v268=ukl_min(v205,v251);
-         uint32_t v269=ukl_max(v206,v252);
-         uint32_t v270=v267!=0?v268:v205;
-         uint32_t v271=v267!=0?v269:v206;
-         uint32_t v272=v258!=0?v251:v270;
-         uint32_t v273=v258!=0?v252:v271;
-         uint32_t v274=((uint32_t)(1ul));
-         uint32_t v275=v258!=0?v274:v207;
-         uint32_t v276=v267!=0?v274:v208;
-         uint32_t v277=v204+((uint32_t)(1ul));
-         {uint32_t t0=v277;uint32_t t1=v272;uint32_t t2=v273;uint32_t t3=v275;uint32_t t4=v276;v204=t0;v205=t1;v206=t2;v207=t3;v208=t4;}
+         uint32_t v222=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(16))))))));
+         uint32_t v223=ukl_max(v141,v219);
+         uint32_t v224=ukl_min(v223,v220);
+         uint32_t v225=v224-v219;
+         uint32_t v226=v221+v225;
+         uint8_t v227=((uint8_t)((uint32_t)(v222)!=(uint32_t)(((uint32_t)(0ul)))));
+         uint32_t v228=v227!=0?v226:v221;
+         uint64_t v229=((uint64_t)(v196));
+         uint64_t v230=v229*((uint64_t)(20ul));
+         uint64_t v231=v137+v230;
+         uint32_t v232=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v231)));
+         uint32_t v233=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v231+((uint64_t)(((int64_t)(4))))))));
+         uint32_t v234=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v231+((uint64_t)(((int64_t)(8))))))));
+         uint32_t v235=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v231+((uint64_t)(((int64_t)(16))))))));
+         uint32_t v236=ukl_max(v142,v232);
+         uint32_t v237=ukl_min(v236,v233);
+         uint32_t v238=v237-v232;
+         uint32_t v239=v234+v238;
+         uint8_t v240=((uint8_t)((uint32_t)(v235)!=(uint32_t)(((uint32_t)(0ul)))));
+         uint32_t v241=v240!=0?v239:v234;
+         uint8_t v242=((uint8_t)((uint32_t)(v215)!=(uint32_t)(((uint32_t)(0ul)))));
+         uint32_t v243=v242!=0?v228:v213;
+         uint32_t v244=v242!=0?v241:v214;
+         uint8_t v245=((uint8_t)((uint32_t)(v211)!=(uint32_t)(v212)));
+         uint8_t v246=((uint8_t)((uint32_t)(v243)<(uint32_t)(v244)));
+         uint8_t v247=v245&v246;
+         uint8_t v248=((uint8_t)((uint32_t)(v199)!=(uint32_t)(((uint32_t)(0ul)))));
+         uint8_t v249=((uint8_t)((uint32_t)(v199)==(uint32_t)(((uint32_t)(0ul)))));
+         uint8_t v250=v247&v249;
+         uint8_t v251=((uint8_t)((uint32_t)(v243)<=(uint32_t)(v198)));
+         uint8_t v252=((uint8_t)((uint32_t)(v197)<=(uint32_t)(v244)));
+         uint8_t v253=v251&v252;
+         uint8_t v254=((uint8_t)((uint32_t)(v243)<(uint32_t)(v197)));
+         uint8_t v255=((uint8_t)((uint32_t)(v244)>(uint32_t)(v198)));
+         uint8_t v256=v254|v255;
+         uint8_t v257=v247&v248;
+         uint8_t v258=v257&v253;
+         uint8_t v259=v258&v256;
+         uint32_t v260=ukl_min(v197,v243);
+         uint32_t v261=ukl_max(v198,v244);
+         uint32_t v262=v259!=0?v260:v197;
+         uint32_t v263=v259!=0?v261:v198;
+         uint32_t v264=v250!=0?v243:v262;
+         uint32_t v265=v250!=0?v244:v263;
+         uint32_t v266=((uint32_t)(1ul));
+         uint32_t v267=v250!=0?v266:v199;
+         uint32_t v268=v259!=0?v266:v200;
+         uint32_t v269=v196+((uint32_t)(1ul));
+         {uint32_t t0=v269;uint32_t t1=v264;uint32_t t2=v265;uint32_t t3=v267;uint32_t t4=v268;v196=t0;v197=t1;v198=t2;v199=t3;v200=t4;}
          continue;
         }else{
-         {uint32_t t0=v205;uint32_t t1=v206;uint32_t t2=v207;uint32_t t3=v208;v209=t0;v210=t1;v211=t2;v212=t3;}
+         {uint32_t t0=v197;uint32_t t1=v198;uint32_t t2=v199;uint32_t t3=v200;v201=t0;v202=t1;v203=t2;v204=t3;}
         }
-        uint8_t v278=((uint8_t)((uint32_t)(v212)!=(uint32_t)(((uint32_t)(0ul)))));
-        uint32_t v279=((uint32_t)(0ul));
-        if(v278!=0){
-         {uint32_t t0=v169;uint32_t t1=v209;uint32_t t2=v210;uint32_t t3=v211;uint32_t t4=v279;v204=t0;v205=t1;v206=t2;v207=t3;v208=t4;}
+        uint8_t v270=((uint8_t)((uint32_t)(v204)!=(uint32_t)(((uint32_t)(0ul)))));
+        uint32_t v271=((uint32_t)(0ul));
+        if(v270!=0){
+         {uint32_t t0=v161;uint32_t t1=v201;uint32_t t2=v202;uint32_t t3=v203;uint32_t t4=v271;v196=t0;v197=t1;v198=t2;v199=t3;v200=t4;}
          continue;
         }else{
          break;
         }
        }
-       uint64_t v280=((uint64_t)(v209));
-       uint64_t v281=((uint64_t)((uint64_t)(v280)<<(((uint32_t)(32))&63u)));
-       uint64_t v282=((uint64_t)(v210));
-       uint64_t v283=v281|v282;
-       uint8_t v284=((uint8_t)((uint32_t)(v211)!=(uint32_t)(((uint32_t)(0ul)))));
-       uint64_t v285=v284!=0?v283:v186;
-       {uint64_t t0=v285;v213=t0;}
-       {uint64_t t0=v213;v188=t0;}
+       uint64_t v272=((uint64_t)(v201));
+       uint64_t v273=((uint64_t)((uint64_t)(v272)<<(((uint32_t)(32))&63u)));
+       uint64_t v274=((uint64_t)(v202));
+       uint64_t v275=v273|v274;
+       uint8_t v276=((uint8_t)((uint32_t)(v203)!=(uint32_t)(((uint32_t)(0ul)))));
+       uint64_t v277=v276!=0?v275:v178;
+       {uint64_t t0=v277;v205=t0;}
+       {uint64_t t0=v205;v180=t0;}
       }
-      {uint64_t t0=v188;v152=t0;}
+      {uint64_t t0=v180;v144=t0;}
      }
-     {uint64_t t0=v152;v142=t0;}
+     {uint64_t t0=v144;v134=t0;}
     }else{
-     uint32_t v286=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(64))))))));
-     v287=((uint64_t)(v286));
-     uint32_t v288=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(68))))))));
-     v289=((uint64_t)(v288));
-     uint8_t v290=((uint8_t)((uint32_t)(v138)==(uint32_t)(((uint32_t)(2ul)))));
-     if(v290!=0){
-      uint64_t v292=((uint64_t)((uint64_t)(v287)<<(((uint32_t)(32))&63u)));
-      uint64_t v293=v292|v289;
-      {uint64_t t0=v293;v291=t0;}
+     uint32_t v278=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(64))))))));
+     v279=((uint64_t)(v278));
+     uint32_t v280=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(68))))))));
+     v281=((uint64_t)(v280));
+     uint8_t v282=((uint8_t)((uint32_t)(v130)==(uint32_t)(((uint32_t)(2ul)))));
+     if(v282!=0){
+      uint64_t v284=((uint64_t)((uint64_t)(v279)<<(((uint32_t)(32))&63u)));
+      uint64_t v285=v284|v281;
+      {uint64_t t0=v285;v283=t0;}
      }else{
-      uint64_t v294=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(56))))))));
-      uint64_t v295=((uint64_t)((uint64_t)(v77)>>(((uint32_t)(32))&63u)));
-      uint64_t v296=v77&((uint64_t)(4294967295ul));
-      uint64_t v297=v295+v294;
-      uint64_t v298=((uint64_t)(ukl_max(((int64_t)(v297)),((int64_t)(v287)))));
-      uint64_t v299=((uint64_t)(ukl_min(((int64_t)(v298)),((int64_t)(v289)))));
-      uint64_t v300=v296+v294;
-      uint64_t v301=((uint64_t)(ukl_max(((int64_t)(v300)),((int64_t)(v287)))));
-      uint64_t v302=((uint64_t)(ukl_min(((int64_t)(v301)),((int64_t)(v289)))));
-      uint64_t v303=((uint64_t)((uint64_t)(v299)<<(((uint32_t)(32))&63u)));
-      uint64_t v304=v303|v302;
-      {uint64_t t0=v304;v291=t0;}
+      uint64_t v286=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(56))))))));
+      uint64_t v287=((uint64_t)((uint64_t)(v69)>>(((uint32_t)(32))&63u)));
+      uint64_t v288=v69&((uint64_t)(4294967295ul));
+      uint64_t v289=v287+v286;
+      uint64_t v290=((uint64_t)(ukl_max(((int64_t)(v289)),((int64_t)(v279)))));
+      uint64_t v291=((uint64_t)(ukl_min(((int64_t)(v290)),((int64_t)(v281)))));
+      uint64_t v292=v288+v286;
+      uint64_t v293=((uint64_t)(ukl_max(((int64_t)(v292)),((int64_t)(v279)))));
+      uint64_t v294=((uint64_t)(ukl_min(((int64_t)(v293)),((int64_t)(v281)))));
+      uint64_t v295=((uint64_t)((uint64_t)(v291)<<(((uint32_t)(32))&63u)));
+      uint64_t v296=v295|v294;
+      {uint64_t t0=v296;v283=t0;}
      }
-     {uint64_t t0=v291;v142=t0;}
+     {uint64_t t0=v283;v134=t0;}
     }
-    {uint64_t t0=v142;v140=t0;}
+    {uint64_t t0=v134;v132=t0;}
    }
-   {uint64_t t0=v140;v67=t0;}
+   {uint64_t t0=v132;v59=t0;}
   }
-  uint64_t v305=((uint64_t)((uint64_t)(v67)>>(((uint32_t)(32))&63u)));
-  uint32_t v306=((uint32_t)(v305));
-  uint32_t v307=((uint32_t)(v67));
-  uint32_t v308=clif_lines_line(ll,la,v306);
-  uint32_t v309=clif_lines_line(ll,la,v307);
-  uint64_t v310=((uint64_t)(v309));
-  {uint64_t t0=v310;v8=t0;}
+  uint64_t v297=((uint64_t)((uint64_t)(v59)>>(((uint32_t)(32))&63u)));
+  uint32_t v298=((uint32_t)(v297));
+  uint32_t v299=((uint32_t)(v59));
+  uint32_t v300=clif_lines_line(ll,la,v298);
+  uint32_t v301=clif_lines_line(ll,la,v299);
+  uint64_t v302=((uint64_t)(v301));
+  {uint64_t t0=v302;v8=t0;}
  }
  return v8;
 }
@@ -1569,55 +1438,49 @@ UKL_INLINE uint64_t CLIF_V(view_loc_col)(UKL_GLOBAL const uint8_t* t,uint64_t a0
  uint32_t v14=0;
  uint32_t v15=0;
  uint32_t v17=0;
- uint64_t v22=0;
  uint32_t v23=0;
  uint32_t v24=0;
- uint32_t v27=0;
- uint32_t v28=0;
- uint32_t v30=0;
- uint64_t v35=0;
- uint32_t v36=0;
- uint32_t v37=0;
- uint64_t v67=0;
- uint32_t v75=0;
- uint64_t v77=0;
- uint32_t v89=0;
- uint32_t v90=0;
- uint64_t v92=0;
- uint32_t v104=0;
- uint32_t v110=0;
- uint64_t v112=0;
- uint64_t v125=0;
- uint32_t v138=0;
- uint64_t v140=0;
- uint64_t v142=0;
- uint64_t v145=0;
+ uint32_t v26=0;
+ uint64_t v59=0;
+ uint32_t v67=0;
+ uint64_t v69=0;
+ uint32_t v81=0;
+ uint32_t v82=0;
+ uint64_t v84=0;
+ uint32_t v96=0;
+ uint32_t v102=0;
+ uint64_t v104=0;
+ uint64_t v117=0;
+ uint32_t v130=0;
+ uint64_t v132=0;
+ uint64_t v134=0;
+ uint64_t v137=0;
+ uint32_t v139=0;
+ uint32_t v141=0;
+ uint32_t v142=0;
+ uint64_t v144=0;
+ uint32_t v145=0;
+ uint32_t v146=0;
  uint32_t v147=0;
- uint32_t v149=0;
- uint32_t v150=0;
- uint64_t v152=0;
- uint32_t v153=0;
- uint32_t v154=0;
- uint32_t v155=0;
- uint32_t v169=0;
- uint64_t v186=0;
- uint64_t v188=0;
- uint32_t v189=0;
- uint32_t v190=0;
- uint32_t v191=0;
+ uint32_t v161=0;
+ uint64_t v178=0;
+ uint64_t v180=0;
+ uint32_t v181=0;
+ uint32_t v182=0;
+ uint32_t v183=0;
+ uint32_t v196=0;
+ uint32_t v197=0;
+ uint32_t v198=0;
+ uint32_t v199=0;
+ uint32_t v200=0;
+ uint32_t v201=0;
+ uint32_t v202=0;
+ uint32_t v203=0;
  uint32_t v204=0;
- uint32_t v205=0;
- uint32_t v206=0;
- uint32_t v207=0;
- uint32_t v208=0;
- uint32_t v209=0;
- uint32_t v210=0;
- uint32_t v211=0;
- uint32_t v212=0;
- uint64_t v213=0;
- uint64_t v287=0;
- uint64_t v289=0;
- uint64_t v291=0;
+ uint64_t v205=0;
+ uint64_t v279=0;
+ uint64_t v281=0;
+ uint64_t v283=0;
  v0=a0;
  v1=0;
  v2=0;
@@ -1638,382 +1501,366 @@ UKL_INLINE uint64_t CLIF_V(view_loc_col)(UKL_GLOBAL const uint8_t* t,uint64_t a0
    v15=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
    uint8_t v16=((uint8_t)((uint32_t)(v5)<(uint32_t)(v15)));
    if(v16!=0){
-    uint32_t v18=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-    uint8_t v19=((uint8_t)((uint32_t)(v18)==(uint32_t)(((uint32_t)(2ul)))));
-    uint64_t v20=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v21=v0+((uint64_t)(16ul));
-    v22=v21+v20;
-    v23=((uint32_t)(0ul));
-    if(v19!=0){
-     uint32_t v25=clif_num_select(t,v22,v23,v5);
-     {uint32_t t0=v25;v24=t0;}
-    }else{
-     uint32_t v26=clif_num_low_of(t,v22,v23,v5);
-     {uint32_t t0=v26;v24=t0;}
-    }
-    {uint32_t t0=v24;v17=t0;}
+    uint64_t v18=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v19=v0+((uint64_t)(16ul));
+    uint64_t v20=v19+v18;
+    uint32_t v21=((uint32_t)(0ul));
+    uint32_t v22=clif_num_select(t,v20,v21,v5);
+    {uint32_t t0=v22;v17=t0;}
    }else{
-    v27=v5-v15;
-    v28=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
-    uint8_t v29=((uint8_t)((uint32_t)(v27)<(uint32_t)(v28)));
-    if(v29!=0){
-     uint32_t v31=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-     uint8_t v32=((uint8_t)((uint32_t)(v31)==(uint32_t)(((uint32_t)(2ul)))));
-     uint64_t v33=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v34=v0+((uint64_t)(16ul));
-     v35=v34+v33;
-     v36=((uint32_t)(1ul));
-     if(v32!=0){
-      uint32_t v38=clif_num_select(t,v35,v36,v27);
-      {uint32_t t0=v38;v37=t0;}
-     }else{
-      uint32_t v39=clif_num_low_of(t,v35,v36,v27);
-      {uint32_t t0=v39;v37=t0;}
-     }
-     {uint32_t t0=v37;v30=t0;}
+    v23=v5-v15;
+    v24=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+    uint8_t v25=((uint8_t)((uint32_t)(v23)<(uint32_t)(v24)));
+    if(v25!=0){
+     uint64_t v27=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+     uint64_t v28=v0+((uint64_t)(16ul));
+     uint64_t v29=v28+v27;
+     uint32_t v30=((uint32_t)(1ul));
+     uint32_t v31=clif_num_select(t,v29,v30,v23);
+     {uint32_t t0=v31;v26=t0;}
     }else{
-     uint32_t v40=v27-v28;
-     uint32_t v41=((uint32_t)((uint32_t)(v40)>>(((uint32_t)(18))&31u)));
-     uint32_t v42=((uint32_t)(15ul));
-     uint32_t v43=ukl_min(v41,v42);
-     uint32_t v44=((uint32_t)(16383ul));
-     uint32_t v45=v44-v43;
-     uint32_t v46=((uint32_t)((uint32_t)(v45)<<(((uint32_t)(18))&31u)));
-     uint32_t v47=v40&((uint32_t)(262143ul));
-     uint32_t v48=v46|v47;
-     {uint32_t t0=v48;v30=t0;}
+     uint32_t v32=v23-v24;
+     uint32_t v33=((uint32_t)((uint32_t)(v32)>>(((uint32_t)(18))&31u)));
+     uint32_t v34=((uint32_t)(15ul));
+     uint32_t v35=ukl_min(v33,v34);
+     uint32_t v36=((uint32_t)(16383ul));
+     uint32_t v37=v36-v35;
+     uint32_t v38=((uint32_t)((uint32_t)(v37)<<(((uint32_t)(18))&31u)));
+     uint32_t v39=v32&((uint32_t)(262143ul));
+     uint32_t v40=v38|v39;
+     {uint32_t t0=v40;v26=t0;}
     }
-    {uint32_t t0=v30;v17=t0;}
+    {uint32_t t0=v26;v17=t0;}
    }
    {uint32_t t0=v17;v14=t0;}
   }
-  uint64_t v49=((uint64_t)(v14));
-  uint64_t v50=v11|v49;
-  uint32_t v51=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
-  uint32_t v52=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
-  uint32_t v53=v51+v52;
-  uint8_t v54=((uint8_t)((uint32_t)(v5)<(uint32_t)(v53)));
-  uint32_t v55=((uint32_t)(v54));
-  uint32_t v56=CLIF_F(cells)(tt,v);
-  uint8_t v57=((uint8_t)((uint32_t)(v56)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v58=((uint8_t)((uint32_t)(v55)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v59=v57&v58;
-  uint32_t v60=v56+((uint32_t)(18446744073709551615ul));
-  uint64_t v61=((uint64_t)(v60));
-  uint64_t v62=((uint64_t)(v14));
-  uint64_t v63=v61+v62;
-  uint64_t v64=v59!=0?v63:v50;
-  {uint64_t t0=v64;v8=t0;}
+  uint64_t v41=((uint64_t)(v14));
+  uint64_t v42=v11|v41;
+  uint32_t v43=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
+  uint32_t v44=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+  uint32_t v45=v43+v44;
+  uint8_t v46=((uint8_t)((uint32_t)(v5)<(uint32_t)(v45)));
+  uint32_t v47=((uint32_t)(v46));
+  uint32_t v48=CLIF_F(cells)(tt,v);
+  uint8_t v49=((uint8_t)((uint32_t)(v48)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v50=((uint8_t)((uint32_t)(v47)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v51=v49&v50;
+  uint32_t v52=v48+((uint32_t)(18446744073709551615ul));
+  uint64_t v53=((uint64_t)(v52));
+  uint64_t v54=((uint64_t)(v14));
+  uint64_t v55=v53+v54;
+  uint64_t v56=v51!=0?v55:v42;
+  {uint64_t t0=v56;v8=t0;}
  }else{
-  uint32_t v65=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(48))))))));
-  uint8_t v66=((uint8_t)((uint32_t)(v65)==(uint32_t)(((uint32_t)(4ul)))));
-  if(v66!=0){
-   uint64_t v68=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(72))))))));
-   uint64_t v69=v0+((uint64_t)(72ul));
-   uint64_t v70=v69+v68;
-   uint64_t v71=((uint64_t)(v5));
-   uint64_t v72=v71*((uint64_t)(8ul));
-   uint64_t v73=v70+v72;
-   uint64_t v74=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+v73)));
-   {uint64_t t0=v74;v67=t0;}
+  uint32_t v57=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(48))))))));
+  uint8_t v58=((uint8_t)((uint32_t)(v57)==(uint32_t)(((uint32_t)(4ul)))));
+  if(v58!=0){
+   uint64_t v60=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(72))))))));
+   uint64_t v61=v0+((uint64_t)(72ul));
+   uint64_t v62=v61+v60;
+   uint64_t v63=((uint64_t)(v5));
+   uint64_t v64=v63*((uint64_t)(8ul));
+   uint64_t v65=v62+v64;
+   uint64_t v66=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+v65)));
+   {uint64_t t0=v66;v59=t0;}
   }else{
-   v75=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
-   uint8_t v76=((uint8_t)((uint32_t)(v5)<(uint32_t)(v75)));
-   if(v76!=0){
-    uint64_t v78=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v79=v0+((uint64_t)(16ul));
-    uint64_t v80=v79+v78;
-    uint32_t v81=((uint32_t)(0ul));
-    uint32_t v82=clif_num_select(t,v80,v81,v5);
-    uint32_t v83=CLIF_F(start)(tt,v,v82);
-    uint32_t v84=CLIF_F(end)(tt,v,v82);
-    uint64_t v85=((uint64_t)(v83));
-    uint64_t v86=((uint64_t)((uint64_t)(v85)<<(((uint32_t)(32))&63u)));
-    uint64_t v87=((uint64_t)(v84));
-    uint64_t v88=v86|v87;
-    {uint64_t t0=v88;v77=t0;}
+   v67=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
+   uint8_t v68=((uint8_t)((uint32_t)(v5)<(uint32_t)(v67)));
+   if(v68!=0){
+    uint64_t v70=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v71=v0+((uint64_t)(16ul));
+    uint64_t v72=v71+v70;
+    uint32_t v73=((uint32_t)(0ul));
+    uint32_t v74=clif_num_select(t,v72,v73,v5);
+    uint32_t v75=CLIF_F(start)(tt,v,v74);
+    uint32_t v76=CLIF_F(end)(tt,v,v74);
+    uint64_t v77=((uint64_t)(v75));
+    uint64_t v78=((uint64_t)((uint64_t)(v77)<<(((uint32_t)(32))&63u)));
+    uint64_t v79=((uint64_t)(v76));
+    uint64_t v80=v78|v79;
+    {uint64_t t0=v80;v69=t0;}
    }else{
-    v89=v5-v75;
-    v90=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
-    uint8_t v91=((uint8_t)((uint32_t)(v89)<(uint32_t)(v90)));
-    if(v91!=0){
-     uint64_t v93=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v94=v0+((uint64_t)(16ul));
-     uint64_t v95=v94+v93;
-     uint32_t v96=((uint32_t)(1ul));
-     uint32_t v97=clif_num_select(t,v95,v96,v89);
-     uint32_t v98=CLIF_F(start)(tt,v,v97);
-     uint32_t v99=CLIF_F(end)(tt,v,v97);
-     uint64_t v100=((uint64_t)(v98));
-     uint64_t v101=((uint64_t)((uint64_t)(v100)<<(((uint32_t)(32))&63u)));
-     uint64_t v102=((uint64_t)(v99));
-     uint64_t v103=v101|v102;
-     {uint64_t t0=v103;v92=t0;}
+    v81=v5-v67;
+    v82=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+    uint8_t v83=((uint8_t)((uint32_t)(v81)<(uint32_t)(v82)));
+    if(v83!=0){
+     uint64_t v85=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+     uint64_t v86=v0+((uint64_t)(16ul));
+     uint64_t v87=v86+v85;
+     uint32_t v88=((uint32_t)(1ul));
+     uint32_t v89=clif_num_select(t,v87,v88,v81);
+     uint32_t v90=CLIF_F(start)(tt,v,v89);
+     uint32_t v91=CLIF_F(end)(tt,v,v89);
+     uint64_t v92=((uint64_t)(v90));
+     uint64_t v93=((uint64_t)((uint64_t)(v92)<<(((uint32_t)(32))&63u)));
+     uint64_t v94=((uint64_t)(v91));
+     uint64_t v95=v93|v94;
+     {uint64_t t0=v95;v84=t0;}
     }else{
-     v104=v89-v90;
-     uint32_t v105=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(36))))))));
-     uint32_t v106=clif_lines_count(ll,la);
-     uint32_t v107=v106+((uint32_t)(1ul));
-     uint32_t v108=((uint32_t)(0ul));
-     uint8_t v109=((uint8_t)((uint32_t)(v105)!=(uint32_t)(((uint32_t)(0ul)))));
-     v110=v109!=0?v107:v108;
-     uint8_t v111=((uint8_t)((uint32_t)(v104)>=(uint32_t)(v110)));
-     if(v111!=0){
-      uint32_t v113=v104-v110;
-      uint64_t v114=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-      uint64_t v115=v0+((uint64_t)(16ul));
-      uint64_t v116=v115+v114;
-      uint32_t v117=((uint32_t)(0ul));
-      uint32_t v118=clif_num_select(t,v116,v117,v113);
-      uint32_t v119=CLIF_F(end)(tt,v,v118);
-      uint64_t v120=((uint64_t)(v119));
-      uint64_t v121=((uint64_t)((uint64_t)(v120)<<(((uint32_t)(32))&63u)));
-      uint64_t v122=((uint64_t)(v119));
-      uint64_t v123=v121|v122;
-      {uint64_t t0=v123;v112=t0;}
+     v96=v81-v82;
+     uint32_t v97=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(36))))))));
+     uint32_t v98=clif_lines_count(ll,la);
+     uint32_t v99=v98+((uint32_t)(1ul));
+     uint32_t v100=((uint32_t)(0ul));
+     uint8_t v101=((uint8_t)((uint32_t)(v97)!=(uint32_t)(((uint32_t)(0ul)))));
+     v102=v101!=0?v99:v100;
+     uint8_t v103=((uint8_t)((uint32_t)(v96)>=(uint32_t)(v102)));
+     if(v103!=0){
+      uint32_t v105=v96-v102;
+      uint64_t v106=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+      uint64_t v107=v0+((uint64_t)(16ul));
+      uint64_t v108=v107+v106;
+      uint32_t v109=((uint32_t)(0ul));
+      uint32_t v110=clif_num_select(t,v108,v109,v105);
+      uint32_t v111=CLIF_F(end)(tt,v,v110);
+      uint64_t v112=((uint64_t)(v111));
+      uint64_t v113=((uint64_t)((uint64_t)(v112)<<(((uint32_t)(32))&63u)));
+      uint64_t v114=((uint64_t)(v111));
+      uint64_t v115=v113|v114;
+      {uint64_t t0=v115;v104=t0;}
      }else{
-      uint8_t v124=((uint8_t)((uint32_t)(v104)==(uint32_t)(((uint32_t)(0ul)))));
-      if(v124!=0){
-       uint32_t v126=((uint32_t)(0ul));
-       uint32_t v127=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(44))))))));
-       uint64_t v128=((uint64_t)(v126));
-       uint64_t v129=((uint64_t)((uint64_t)(v128)<<(((uint32_t)(32))&63u)));
-       uint64_t v130=((uint64_t)(v127));
-       uint64_t v131=v129|v130;
-       {uint64_t t0=v131;v125=t0;}
+      uint8_t v116=((uint8_t)((uint32_t)(v96)==(uint32_t)(((uint32_t)(0ul)))));
+      if(v116!=0){
+       uint32_t v118=((uint32_t)(0ul));
+       uint32_t v119=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(44))))))));
+       uint64_t v120=((uint64_t)(v118));
+       uint64_t v121=((uint64_t)((uint64_t)(v120)<<(((uint32_t)(32))&63u)));
+       uint64_t v122=((uint64_t)(v119));
+       uint64_t v123=v121|v122;
+       {uint64_t t0=v123;v117=t0;}
       }else{
-       uint32_t v132=v104+((uint32_t)(18446744073709551615ul));
-       uint32_t v133=clif_lines_start(ll,la,v132);
-       uint64_t v134=((uint64_t)(v133));
-       uint64_t v135=((uint64_t)((uint64_t)(v134)<<(((uint32_t)(32))&63u)));
-       uint64_t v136=((uint64_t)(v133));
-       uint64_t v137=v135|v136;
-       {uint64_t t0=v137;v125=t0;}
+       uint32_t v124=v96+((uint32_t)(18446744073709551615ul));
+       uint32_t v125=clif_lines_start(ll,la,v124);
+       uint64_t v126=((uint64_t)(v125));
+       uint64_t v127=((uint64_t)((uint64_t)(v126)<<(((uint32_t)(32))&63u)));
+       uint64_t v128=((uint64_t)(v125));
+       uint64_t v129=v127|v128;
+       {uint64_t t0=v129;v117=t0;}
       }
-      {uint64_t t0=v125;v112=t0;}
+      {uint64_t t0=v117;v104=t0;}
      }
-     {uint64_t t0=v112;v92=t0;}
+     {uint64_t t0=v104;v84=t0;}
     }
-    {uint64_t t0=v92;v77=t0;}
+    {uint64_t t0=v84;v69=t0;}
    }
-   v138=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(48))))))));
-   uint8_t v139=((uint8_t)((uint32_t)(v138)==(uint32_t)(((uint32_t)(0ul)))));
-   if(v139!=0){
-    {uint64_t t0=v77;v140=t0;}
+   v130=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(48))))))));
+   uint8_t v131=((uint8_t)((uint32_t)(v130)==(uint32_t)(((uint32_t)(0ul)))));
+   if(v131!=0){
+    {uint64_t t0=v69;v132=t0;}
    }else{
-    uint8_t v141=((uint8_t)((uint32_t)(v138)==(uint32_t)(((uint32_t)(3ul)))));
-    if(v141!=0){
-     uint64_t v143=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(184))))))));
-     uint64_t v144=v0+((uint64_t)(184ul));
-     v145=v144+v143;
-     uint64_t v146=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(192))))))));
-     v147=((uint32_t)(v146));
-     uint64_t v148=((uint64_t)((uint64_t)(v77)>>(((uint32_t)(32))&63u)));
-     v149=((uint32_t)(v148));
-     v150=((uint32_t)(v77));
-     uint8_t v151=((uint8_t)((uint32_t)(v147)==(uint32_t)(((uint32_t)(0ul)))));
-     if(v151!=0){
-      {uint64_t t0=v77;v152=t0;}
+    uint8_t v133=((uint8_t)((uint32_t)(v130)==(uint32_t)(((uint32_t)(3ul)))));
+    if(v133!=0){
+     uint64_t v135=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(216))))))));
+     uint64_t v136=v0+((uint64_t)(216ul));
+     v137=v136+v135;
+     uint64_t v138=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(224))))))));
+     v139=((uint32_t)(v138));
+     uint64_t v140=((uint64_t)((uint64_t)(v69)>>(((uint32_t)(32))&63u)));
+     v141=((uint32_t)(v140));
+     v142=((uint32_t)(v69));
+     uint8_t v143=((uint8_t)((uint32_t)(v139)==(uint32_t)(((uint32_t)(0ul)))));
+     if(v143!=0){
+      {uint64_t t0=v69;v144=t0;}
      }else{
-      uint32_t v156=((uint32_t)(0ul));
-      {uint32_t t0=v156;uint32_t t1=v147;v153=t0;v154=t1;}
+      uint32_t v148=((uint32_t)(0ul));
+      {uint32_t t0=v148;uint32_t t1=v139;v145=t0;v146=t1;}
       while(true){
-       uint8_t v157=((uint8_t)((uint32_t)(v153)<(uint32_t)(v154)));
-       if(v157!=0){
-        uint32_t v158=v153+v154;
-        uint32_t v159=((uint32_t)((uint32_t)(v158)>>(((uint32_t)(1))&31u)));
-        uint64_t v160=((uint64_t)(v159));
-        uint64_t v161=v160*((uint64_t)(20ul));
-        uint64_t v162=v145+v161;
-        uint32_t v163=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v162+((uint64_t)(((int64_t)(4))))))));
-        uint8_t v164=((uint8_t)((uint32_t)(v163)<=(uint32_t)(v149)));
-        uint32_t v165=v159+((uint32_t)(1ul));
-        uint32_t v166=v164!=0?v165:v153;
-        uint32_t v167=v164!=0?v154:v159;
-        {uint32_t t0=v166;uint32_t t1=v167;v153=t0;v154=t1;}
+       uint8_t v149=((uint8_t)((uint32_t)(v145)<(uint32_t)(v146)));
+       if(v149!=0){
+        uint32_t v150=v145+v146;
+        uint32_t v151=((uint32_t)((uint32_t)(v150)>>(((uint32_t)(1))&31u)));
+        uint64_t v152=((uint64_t)(v151));
+        uint64_t v153=v152*((uint64_t)(20ul));
+        uint64_t v154=v137+v153;
+        uint32_t v155=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v154+((uint64_t)(((int64_t)(4))))))));
+        uint8_t v156=((uint8_t)((uint32_t)(v155)<=(uint32_t)(v141)));
+        uint32_t v157=v151+((uint32_t)(1ul));
+        uint32_t v158=v156!=0?v157:v145;
+        uint32_t v159=v156!=0?v146:v151;
+        {uint32_t t0=v158;uint32_t t1=v159;v145=t0;v146=t1;}
         continue;
        }else{
-        {uint32_t t0=v153;v155=t0;}
+        {uint32_t t0=v145;v147=t0;}
         break;
        }
       }
-      uint32_t v168=v147+((uint32_t)(18446744073709551615ul));
-      v169=ukl_min(v155,v168);
-      uint64_t v170=((uint64_t)(v169));
-      uint64_t v171=v170*((uint64_t)(20ul));
-      uint64_t v172=v145+v171;
-      uint32_t v173=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v172)));
-      uint32_t v174=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v172+((uint64_t)(((int64_t)(4))))))));
-      uint32_t v175=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v172+((uint64_t)(((int64_t)(8))))))));
-      uint32_t v176=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v172+((uint64_t)(((int64_t)(16))))))));
-      uint32_t v177=ukl_max(v149,v173);
-      uint32_t v178=ukl_min(v177,v174);
-      uint32_t v179=v178-v173;
-      uint32_t v180=v175+v179;
-      uint8_t v181=((uint8_t)((uint32_t)(v176)!=(uint32_t)(((uint32_t)(0ul)))));
-      uint32_t v182=v181!=0?v180:v175;
-      uint64_t v183=((uint64_t)(v182));
-      uint64_t v184=((uint64_t)((uint64_t)(v183)<<(((uint32_t)(32))&63u)));
-      uint64_t v185=((uint64_t)(v182));
-      v186=v184|v185;
-      uint8_t v187=((uint8_t)((uint32_t)(v149)==(uint32_t)(v150)));
-      if(v187!=0){
-       {uint64_t t0=v186;v188=t0;}
+      uint32_t v160=v139+((uint32_t)(18446744073709551615ul));
+      v161=ukl_min(v147,v160);
+      uint64_t v162=((uint64_t)(v161));
+      uint64_t v163=v162*((uint64_t)(20ul));
+      uint64_t v164=v137+v163;
+      uint32_t v165=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v164)));
+      uint32_t v166=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v164+((uint64_t)(((int64_t)(4))))))));
+      uint32_t v167=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v164+((uint64_t)(((int64_t)(8))))))));
+      uint32_t v168=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v164+((uint64_t)(((int64_t)(16))))))));
+      uint32_t v169=ukl_max(v141,v165);
+      uint32_t v170=ukl_min(v169,v166);
+      uint32_t v171=v170-v165;
+      uint32_t v172=v167+v171;
+      uint8_t v173=((uint8_t)((uint32_t)(v168)!=(uint32_t)(((uint32_t)(0ul)))));
+      uint32_t v174=v173!=0?v172:v167;
+      uint64_t v175=((uint64_t)(v174));
+      uint64_t v176=((uint64_t)((uint64_t)(v175)<<(((uint32_t)(32))&63u)));
+      uint64_t v177=((uint64_t)(v174));
+      v178=v176|v177;
+      uint8_t v179=((uint8_t)((uint32_t)(v141)==(uint32_t)(v142)));
+      if(v179!=0){
+       {uint64_t t0=v178;v180=t0;}
       }else{
-       uint32_t v192=((uint32_t)(0ul));
-       {uint32_t t0=v192;uint32_t t1=v147;v189=t0;v190=t1;}
+       uint32_t v184=((uint32_t)(0ul));
+       {uint32_t t0=v184;uint32_t t1=v139;v181=t0;v182=t1;}
        while(true){
-        uint8_t v193=((uint8_t)((uint32_t)(v189)<(uint32_t)(v190)));
-        if(v193!=0){
-         uint32_t v194=v189+v190;
-         uint32_t v195=((uint32_t)((uint32_t)(v194)>>(((uint32_t)(1))&31u)));
-         uint64_t v196=((uint64_t)(v195));
-         uint64_t v197=v196*((uint64_t)(20ul));
-         uint64_t v198=v145+v197;
-         uint32_t v199=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v198)));
-         uint8_t v200=((uint8_t)((uint32_t)(v199)<(uint32_t)(v150)));
-         uint32_t v201=v195+((uint32_t)(1ul));
-         uint32_t v202=v200!=0?v201:v189;
-         uint32_t v203=v200!=0?v190:v195;
-         {uint32_t t0=v202;uint32_t t1=v203;v189=t0;v190=t1;}
+        uint8_t v185=((uint8_t)((uint32_t)(v181)<(uint32_t)(v182)));
+        if(v185!=0){
+         uint32_t v186=v181+v182;
+         uint32_t v187=((uint32_t)((uint32_t)(v186)>>(((uint32_t)(1))&31u)));
+         uint64_t v188=((uint64_t)(v187));
+         uint64_t v189=v188*((uint64_t)(20ul));
+         uint64_t v190=v137+v189;
+         uint32_t v191=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v190)));
+         uint8_t v192=((uint8_t)((uint32_t)(v191)<(uint32_t)(v142)));
+         uint32_t v193=v187+((uint32_t)(1ul));
+         uint32_t v194=v192!=0?v193:v181;
+         uint32_t v195=v192!=0?v182:v187;
+         {uint32_t t0=v194;uint32_t t1=v195;v181=t0;v182=t1;}
          continue;
         }else{
-         {uint32_t t0=v189;v191=t0;}
+         {uint32_t t0=v181;v183=t0;}
          break;
         }
        }
-       uint32_t v214=((uint32_t)(0ul));
-       {uint32_t t0=v169;uint32_t t1=v214;uint32_t t2=v214;uint32_t t3=v214;uint32_t t4=v214;v204=t0;v205=t1;v206=t2;v207=t3;v208=t4;}
+       uint32_t v206=((uint32_t)(0ul));
+       {uint32_t t0=v161;uint32_t t1=v206;uint32_t t2=v206;uint32_t t3=v206;uint32_t t4=v206;v196=t0;v197=t1;v198=t2;v199=t3;v200=t4;}
        while(true){
-        uint8_t v215=((uint8_t)((uint32_t)(v204)<(uint32_t)(v191)));
-        if(v215!=0){
-         uint64_t v216=((uint64_t)(v204));
+        uint8_t v207=((uint8_t)((uint32_t)(v196)<(uint32_t)(v183)));
+        if(v207!=0){
+         uint64_t v208=((uint64_t)(v196));
+         uint64_t v209=v208*((uint64_t)(20ul));
+         uint64_t v210=v137+v209;
+         uint32_t v211=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v210)));
+         uint32_t v212=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v210+((uint64_t)(((int64_t)(4))))))));
+         uint32_t v213=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v210+((uint64_t)(((int64_t)(8))))))));
+         uint32_t v214=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v210+((uint64_t)(((int64_t)(12))))))));
+         uint32_t v215=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v210+((uint64_t)(((int64_t)(16))))))));
+         uint64_t v216=((uint64_t)(v196));
          uint64_t v217=v216*((uint64_t)(20ul));
-         uint64_t v218=v145+v217;
+         uint64_t v218=v137+v217;
          uint32_t v219=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v218)));
          uint32_t v220=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(4))))))));
          uint32_t v221=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(8))))))));
-         uint32_t v222=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(12))))))));
-         uint32_t v223=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(16))))))));
-         uint64_t v224=((uint64_t)(v204));
-         uint64_t v225=v224*((uint64_t)(20ul));
-         uint64_t v226=v145+v225;
-         uint32_t v227=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v226)));
-         uint32_t v228=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v226+((uint64_t)(((int64_t)(4))))))));
-         uint32_t v229=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v226+((uint64_t)(((int64_t)(8))))))));
-         uint32_t v230=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v226+((uint64_t)(((int64_t)(16))))))));
-         uint32_t v231=ukl_max(v149,v227);
-         uint32_t v232=ukl_min(v231,v228);
-         uint32_t v233=v232-v227;
-         uint32_t v234=v229+v233;
-         uint8_t v235=((uint8_t)((uint32_t)(v230)!=(uint32_t)(((uint32_t)(0ul)))));
-         uint32_t v236=v235!=0?v234:v229;
-         uint64_t v237=((uint64_t)(v204));
-         uint64_t v238=v237*((uint64_t)(20ul));
-         uint64_t v239=v145+v238;
-         uint32_t v240=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v239)));
-         uint32_t v241=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v239+((uint64_t)(((int64_t)(4))))))));
-         uint32_t v242=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v239+((uint64_t)(((int64_t)(8))))))));
-         uint32_t v243=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v239+((uint64_t)(((int64_t)(16))))))));
-         uint32_t v244=ukl_max(v150,v240);
-         uint32_t v245=ukl_min(v244,v241);
-         uint32_t v246=v245-v240;
-         uint32_t v247=v242+v246;
-         uint8_t v248=((uint8_t)((uint32_t)(v243)!=(uint32_t)(((uint32_t)(0ul)))));
-         uint32_t v249=v248!=0?v247:v242;
-         uint8_t v250=((uint8_t)((uint32_t)(v223)!=(uint32_t)(((uint32_t)(0ul)))));
-         uint32_t v251=v250!=0?v236:v221;
-         uint32_t v252=v250!=0?v249:v222;
-         uint8_t v253=((uint8_t)((uint32_t)(v219)!=(uint32_t)(v220)));
-         uint8_t v254=((uint8_t)((uint32_t)(v251)<(uint32_t)(v252)));
-         uint8_t v255=v253&v254;
-         uint8_t v256=((uint8_t)((uint32_t)(v207)!=(uint32_t)(((uint32_t)(0ul)))));
-         uint8_t v257=((uint8_t)((uint32_t)(v207)==(uint32_t)(((uint32_t)(0ul)))));
-         uint8_t v258=v255&v257;
-         uint8_t v259=((uint8_t)((uint32_t)(v251)<=(uint32_t)(v206)));
-         uint8_t v260=((uint8_t)((uint32_t)(v205)<=(uint32_t)(v252)));
-         uint8_t v261=v259&v260;
-         uint8_t v262=((uint8_t)((uint32_t)(v251)<(uint32_t)(v205)));
-         uint8_t v263=((uint8_t)((uint32_t)(v252)>(uint32_t)(v206)));
-         uint8_t v264=v262|v263;
-         uint8_t v265=v255&v256;
-         uint8_t v266=v265&v261;
-         uint8_t v267=v266&v264;
-         uint32_t v268=ukl_min(v205,v251);
-         uint32_t v269=ukl_max(v206,v252);
-         uint32_t v270=v267!=0?v268:v205;
-         uint32_t v271=v267!=0?v269:v206;
-         uint32_t v272=v258!=0?v251:v270;
-         uint32_t v273=v258!=0?v252:v271;
-         uint32_t v274=((uint32_t)(1ul));
-         uint32_t v275=v258!=0?v274:v207;
-         uint32_t v276=v267!=0?v274:v208;
-         uint32_t v277=v204+((uint32_t)(1ul));
-         {uint32_t t0=v277;uint32_t t1=v272;uint32_t t2=v273;uint32_t t3=v275;uint32_t t4=v276;v204=t0;v205=t1;v206=t2;v207=t3;v208=t4;}
+         uint32_t v222=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v218+((uint64_t)(((int64_t)(16))))))));
+         uint32_t v223=ukl_max(v141,v219);
+         uint32_t v224=ukl_min(v223,v220);
+         uint32_t v225=v224-v219;
+         uint32_t v226=v221+v225;
+         uint8_t v227=((uint8_t)((uint32_t)(v222)!=(uint32_t)(((uint32_t)(0ul)))));
+         uint32_t v228=v227!=0?v226:v221;
+         uint64_t v229=((uint64_t)(v196));
+         uint64_t v230=v229*((uint64_t)(20ul));
+         uint64_t v231=v137+v230;
+         uint32_t v232=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v231)));
+         uint32_t v233=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v231+((uint64_t)(((int64_t)(4))))))));
+         uint32_t v234=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v231+((uint64_t)(((int64_t)(8))))))));
+         uint32_t v235=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v231+((uint64_t)(((int64_t)(16))))))));
+         uint32_t v236=ukl_max(v142,v232);
+         uint32_t v237=ukl_min(v236,v233);
+         uint32_t v238=v237-v232;
+         uint32_t v239=v234+v238;
+         uint8_t v240=((uint8_t)((uint32_t)(v235)!=(uint32_t)(((uint32_t)(0ul)))));
+         uint32_t v241=v240!=0?v239:v234;
+         uint8_t v242=((uint8_t)((uint32_t)(v215)!=(uint32_t)(((uint32_t)(0ul)))));
+         uint32_t v243=v242!=0?v228:v213;
+         uint32_t v244=v242!=0?v241:v214;
+         uint8_t v245=((uint8_t)((uint32_t)(v211)!=(uint32_t)(v212)));
+         uint8_t v246=((uint8_t)((uint32_t)(v243)<(uint32_t)(v244)));
+         uint8_t v247=v245&v246;
+         uint8_t v248=((uint8_t)((uint32_t)(v199)!=(uint32_t)(((uint32_t)(0ul)))));
+         uint8_t v249=((uint8_t)((uint32_t)(v199)==(uint32_t)(((uint32_t)(0ul)))));
+         uint8_t v250=v247&v249;
+         uint8_t v251=((uint8_t)((uint32_t)(v243)<=(uint32_t)(v198)));
+         uint8_t v252=((uint8_t)((uint32_t)(v197)<=(uint32_t)(v244)));
+         uint8_t v253=v251&v252;
+         uint8_t v254=((uint8_t)((uint32_t)(v243)<(uint32_t)(v197)));
+         uint8_t v255=((uint8_t)((uint32_t)(v244)>(uint32_t)(v198)));
+         uint8_t v256=v254|v255;
+         uint8_t v257=v247&v248;
+         uint8_t v258=v257&v253;
+         uint8_t v259=v258&v256;
+         uint32_t v260=ukl_min(v197,v243);
+         uint32_t v261=ukl_max(v198,v244);
+         uint32_t v262=v259!=0?v260:v197;
+         uint32_t v263=v259!=0?v261:v198;
+         uint32_t v264=v250!=0?v243:v262;
+         uint32_t v265=v250!=0?v244:v263;
+         uint32_t v266=((uint32_t)(1ul));
+         uint32_t v267=v250!=0?v266:v199;
+         uint32_t v268=v259!=0?v266:v200;
+         uint32_t v269=v196+((uint32_t)(1ul));
+         {uint32_t t0=v269;uint32_t t1=v264;uint32_t t2=v265;uint32_t t3=v267;uint32_t t4=v268;v196=t0;v197=t1;v198=t2;v199=t3;v200=t4;}
          continue;
         }else{
-         {uint32_t t0=v205;uint32_t t1=v206;uint32_t t2=v207;uint32_t t3=v208;v209=t0;v210=t1;v211=t2;v212=t3;}
+         {uint32_t t0=v197;uint32_t t1=v198;uint32_t t2=v199;uint32_t t3=v200;v201=t0;v202=t1;v203=t2;v204=t3;}
         }
-        uint8_t v278=((uint8_t)((uint32_t)(v212)!=(uint32_t)(((uint32_t)(0ul)))));
-        uint32_t v279=((uint32_t)(0ul));
-        if(v278!=0){
-         {uint32_t t0=v169;uint32_t t1=v209;uint32_t t2=v210;uint32_t t3=v211;uint32_t t4=v279;v204=t0;v205=t1;v206=t2;v207=t3;v208=t4;}
+        uint8_t v270=((uint8_t)((uint32_t)(v204)!=(uint32_t)(((uint32_t)(0ul)))));
+        uint32_t v271=((uint32_t)(0ul));
+        if(v270!=0){
+         {uint32_t t0=v161;uint32_t t1=v201;uint32_t t2=v202;uint32_t t3=v203;uint32_t t4=v271;v196=t0;v197=t1;v198=t2;v199=t3;v200=t4;}
          continue;
         }else{
          break;
         }
        }
-       uint64_t v280=((uint64_t)(v209));
-       uint64_t v281=((uint64_t)((uint64_t)(v280)<<(((uint32_t)(32))&63u)));
-       uint64_t v282=((uint64_t)(v210));
-       uint64_t v283=v281|v282;
-       uint8_t v284=((uint8_t)((uint32_t)(v211)!=(uint32_t)(((uint32_t)(0ul)))));
-       uint64_t v285=v284!=0?v283:v186;
-       {uint64_t t0=v285;v213=t0;}
-       {uint64_t t0=v213;v188=t0;}
+       uint64_t v272=((uint64_t)(v201));
+       uint64_t v273=((uint64_t)((uint64_t)(v272)<<(((uint32_t)(32))&63u)));
+       uint64_t v274=((uint64_t)(v202));
+       uint64_t v275=v273|v274;
+       uint8_t v276=((uint8_t)((uint32_t)(v203)!=(uint32_t)(((uint32_t)(0ul)))));
+       uint64_t v277=v276!=0?v275:v178;
+       {uint64_t t0=v277;v205=t0;}
+       {uint64_t t0=v205;v180=t0;}
       }
-      {uint64_t t0=v188;v152=t0;}
+      {uint64_t t0=v180;v144=t0;}
      }
-     {uint64_t t0=v152;v142=t0;}
+     {uint64_t t0=v144;v134=t0;}
     }else{
-     uint32_t v286=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(64))))))));
-     v287=((uint64_t)(v286));
-     uint32_t v288=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(68))))))));
-     v289=((uint64_t)(v288));
-     uint8_t v290=((uint8_t)((uint32_t)(v138)==(uint32_t)(((uint32_t)(2ul)))));
-     if(v290!=0){
-      uint64_t v292=((uint64_t)((uint64_t)(v287)<<(((uint32_t)(32))&63u)));
-      uint64_t v293=v292|v289;
-      {uint64_t t0=v293;v291=t0;}
+     uint32_t v278=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(64))))))));
+     v279=((uint64_t)(v278));
+     uint32_t v280=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(68))))))));
+     v281=((uint64_t)(v280));
+     uint8_t v282=((uint8_t)((uint32_t)(v130)==(uint32_t)(((uint32_t)(2ul)))));
+     if(v282!=0){
+      uint64_t v284=((uint64_t)((uint64_t)(v279)<<(((uint32_t)(32))&63u)));
+      uint64_t v285=v284|v281;
+      {uint64_t t0=v285;v283=t0;}
      }else{
-      uint64_t v294=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(56))))))));
-      uint64_t v295=((uint64_t)((uint64_t)(v77)>>(((uint32_t)(32))&63u)));
-      uint64_t v296=v77&((uint64_t)(4294967295ul));
-      uint64_t v297=v295+v294;
-      uint64_t v298=((uint64_t)(ukl_max(((int64_t)(v297)),((int64_t)(v287)))));
-      uint64_t v299=((uint64_t)(ukl_min(((int64_t)(v298)),((int64_t)(v289)))));
-      uint64_t v300=v296+v294;
-      uint64_t v301=((uint64_t)(ukl_max(((int64_t)(v300)),((int64_t)(v287)))));
-      uint64_t v302=((uint64_t)(ukl_min(((int64_t)(v301)),((int64_t)(v289)))));
-      uint64_t v303=((uint64_t)((uint64_t)(v299)<<(((uint32_t)(32))&63u)));
-      uint64_t v304=v303|v302;
-      {uint64_t t0=v304;v291=t0;}
+      uint64_t v286=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(56))))))));
+      uint64_t v287=((uint64_t)((uint64_t)(v69)>>(((uint32_t)(32))&63u)));
+      uint64_t v288=v69&((uint64_t)(4294967295ul));
+      uint64_t v289=v287+v286;
+      uint64_t v290=((uint64_t)(ukl_max(((int64_t)(v289)),((int64_t)(v279)))));
+      uint64_t v291=((uint64_t)(ukl_min(((int64_t)(v290)),((int64_t)(v281)))));
+      uint64_t v292=v288+v286;
+      uint64_t v293=((uint64_t)(ukl_max(((int64_t)(v292)),((int64_t)(v279)))));
+      uint64_t v294=((uint64_t)(ukl_min(((int64_t)(v293)),((int64_t)(v281)))));
+      uint64_t v295=((uint64_t)((uint64_t)(v291)<<(((uint32_t)(32))&63u)));
+      uint64_t v296=v295|v294;
+      {uint64_t t0=v296;v283=t0;}
      }
-     {uint64_t t0=v291;v142=t0;}
+     {uint64_t t0=v283;v134=t0;}
     }
-    {uint64_t t0=v142;v140=t0;}
+    {uint64_t t0=v134;v132=t0;}
    }
-   {uint64_t t0=v140;v67=t0;}
+   {uint64_t t0=v132;v59=t0;}
   }
-  uint64_t v305=((uint64_t)((uint64_t)(v67)>>(((uint32_t)(32))&63u)));
-  uint32_t v306=((uint32_t)(v305));
-  uint32_t v307=((uint32_t)(v67));
-  uint32_t v308=clif_lines_line(ll,la,v306);
-  uint32_t v309=v308+((uint32_t)(18446744073709551615ul));
-  uint32_t v310=clif_lines_start(ll,la,v309);
-  uint32_t v311=v306-v310;
-  uint64_t v312=((uint64_t)(v311));
-  {uint64_t t0=v312;v8=t0;}
+  uint64_t v297=((uint64_t)((uint64_t)(v59)>>(((uint32_t)(32))&63u)));
+  uint32_t v298=((uint32_t)(v297));
+  uint32_t v299=((uint32_t)(v59));
+  uint32_t v300=clif_lines_line(ll,la,v298);
+  uint32_t v301=v300+((uint32_t)(18446744073709551615ul));
+  uint32_t v302=clif_lines_start(ll,la,v301);
+  uint32_t v303=v298-v302;
+  uint64_t v304=((uint64_t)(v303));
+  {uint64_t t0=v304;v8=t0;}
  }
  return v8;
 }
@@ -2030,15 +1877,9 @@ UKL_INLINE uint64_t CLIF_V(view_loc_docof)(UKL_GLOBAL const uint8_t* t,uint64_t 
  uint32_t v14=0;
  uint32_t v15=0;
  uint32_t v17=0;
- uint64_t v22=0;
  uint32_t v23=0;
  uint32_t v24=0;
- uint32_t v27=0;
- uint32_t v28=0;
- uint32_t v30=0;
- uint64_t v35=0;
- uint32_t v36=0;
- uint32_t v37=0;
+ uint32_t v26=0;
  v0=a0;
  v1=0;
  v2=0;
@@ -2059,76 +1900,60 @@ UKL_INLINE uint64_t CLIF_V(view_loc_docof)(UKL_GLOBAL const uint8_t* t,uint64_t 
    v15=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
    uint8_t v16=((uint8_t)((uint32_t)(v5)<(uint32_t)(v15)));
    if(v16!=0){
-    uint32_t v18=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-    uint8_t v19=((uint8_t)((uint32_t)(v18)==(uint32_t)(((uint32_t)(2ul)))));
-    uint64_t v20=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v21=v0+((uint64_t)(16ul));
-    v22=v21+v20;
-    v23=((uint32_t)(0ul));
-    if(v19!=0){
-     uint32_t v25=clif_num_select(t,v22,v23,v5);
-     {uint32_t t0=v25;v24=t0;}
-    }else{
-     uint32_t v26=clif_num_low_of(t,v22,v23,v5);
-     {uint32_t t0=v26;v24=t0;}
-    }
-    {uint32_t t0=v24;v17=t0;}
+    uint64_t v18=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v19=v0+((uint64_t)(16ul));
+    uint64_t v20=v19+v18;
+    uint32_t v21=((uint32_t)(0ul));
+    uint32_t v22=clif_num_select(t,v20,v21,v5);
+    {uint32_t t0=v22;v17=t0;}
    }else{
-    v27=v5-v15;
-    v28=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
-    uint8_t v29=((uint8_t)((uint32_t)(v27)<(uint32_t)(v28)));
-    if(v29!=0){
-     uint32_t v31=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-     uint8_t v32=((uint8_t)((uint32_t)(v31)==(uint32_t)(((uint32_t)(2ul)))));
-     uint64_t v33=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v34=v0+((uint64_t)(16ul));
-     v35=v34+v33;
-     v36=((uint32_t)(1ul));
-     if(v32!=0){
-      uint32_t v38=clif_num_select(t,v35,v36,v27);
-      {uint32_t t0=v38;v37=t0;}
-     }else{
-      uint32_t v39=clif_num_low_of(t,v35,v36,v27);
-      {uint32_t t0=v39;v37=t0;}
-     }
-     {uint32_t t0=v37;v30=t0;}
+    v23=v5-v15;
+    v24=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+    uint8_t v25=((uint8_t)((uint32_t)(v23)<(uint32_t)(v24)));
+    if(v25!=0){
+     uint64_t v27=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+     uint64_t v28=v0+((uint64_t)(16ul));
+     uint64_t v29=v28+v27;
+     uint32_t v30=((uint32_t)(1ul));
+     uint32_t v31=clif_num_select(t,v29,v30,v23);
+     {uint32_t t0=v31;v26=t0;}
     }else{
-     uint32_t v40=v27-v28;
-     uint32_t v41=((uint32_t)((uint32_t)(v40)>>(((uint32_t)(18))&31u)));
-     uint32_t v42=((uint32_t)(15ul));
-     uint32_t v43=ukl_min(v41,v42);
-     uint32_t v44=((uint32_t)(16383ul));
-     uint32_t v45=v44-v43;
-     uint32_t v46=((uint32_t)((uint32_t)(v45)<<(((uint32_t)(18))&31u)));
-     uint32_t v47=v40&((uint32_t)(262143ul));
-     uint32_t v48=v46|v47;
-     {uint32_t t0=v48;v30=t0;}
+     uint32_t v32=v23-v24;
+     uint32_t v33=((uint32_t)((uint32_t)(v32)>>(((uint32_t)(18))&31u)));
+     uint32_t v34=((uint32_t)(15ul));
+     uint32_t v35=ukl_min(v33,v34);
+     uint32_t v36=((uint32_t)(16383ul));
+     uint32_t v37=v36-v35;
+     uint32_t v38=((uint32_t)((uint32_t)(v37)<<(((uint32_t)(18))&31u)));
+     uint32_t v39=v32&((uint32_t)(262143ul));
+     uint32_t v40=v38|v39;
+     {uint32_t t0=v40;v26=t0;}
     }
-    {uint32_t t0=v30;v17=t0;}
+    {uint32_t t0=v26;v17=t0;}
    }
    {uint32_t t0=v17;v14=t0;}
   }
-  uint64_t v49=((uint64_t)(v14));
-  uint64_t v50=v11|v49;
-  uint32_t v51=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
-  uint32_t v52=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
-  uint32_t v53=v51+v52;
-  uint8_t v54=((uint8_t)((uint32_t)(v5)<(uint32_t)(v53)));
-  uint32_t v55=((uint32_t)(v54));
-  uint32_t v56=CLIF_F(cells)(tt,v);
-  uint8_t v57=((uint8_t)((uint32_t)(v56)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v58=((uint8_t)((uint32_t)(v55)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v59=v57&v58;
-  uint32_t v60=v56+((uint32_t)(18446744073709551615ul));
-  uint64_t v61=((uint64_t)(v60));
-  uint64_t v62=((uint64_t)(v14));
-  uint64_t v63=v61+v62;
-  uint64_t v64=v59!=0?v63:v50;
-  {uint64_t t0=v64;v8=t0;}
+  uint64_t v41=((uint64_t)(v14));
+  uint64_t v42=v11|v41;
+  uint32_t v43=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
+  uint32_t v44=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+  uint32_t v45=v43+v44;
+  uint8_t v46=((uint8_t)((uint32_t)(v5)<(uint32_t)(v45)));
+  uint32_t v47=((uint32_t)(v46));
+  uint32_t v48=CLIF_F(cells)(tt,v);
+  uint8_t v49=((uint8_t)((uint32_t)(v48)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v50=((uint8_t)((uint32_t)(v47)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v51=v49&v50;
+  uint32_t v52=v48+((uint32_t)(18446744073709551615ul));
+  uint64_t v53=((uint64_t)(v52));
+  uint64_t v54=((uint64_t)(v14));
+  uint64_t v55=v53+v54;
+  uint64_t v56=v51!=0?v55:v42;
+  {uint64_t t0=v56;v8=t0;}
  }else{
-  uint32_t v65=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(52))))))));
-  uint64_t v66=((uint64_t)(v65));
-  {uint64_t t0=v66;v8=t0;}
+  uint32_t v57=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(52))))))));
+  uint64_t v58=((uint64_t)(v57));
+  {uint64_t t0=v58;v8=t0;}
  }
  return v8;
 }
@@ -2489,19 +2314,17 @@ UKL_INLINE uint64_t CLIF_V(view_tape)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UK
  uint64_t v8=0;
  uint64_t v11=0;
  uint32_t v14=0;
- uint32_t v17=0;
- uint64_t v41=0;
- uint32_t v46=0;
- uint64_t v48=0;
- uint32_t v50=0;
- uint32_t v57=0;
- uint64_t v66=0;
- uint32_t v69=0;
- uint32_t v72=0;
- uint64_t v96=0;
- uint32_t v117=0;
- uint32_t v118=0;
- uint32_t v119=0;
+ uint64_t v33=0;
+ uint32_t v38=0;
+ uint64_t v40=0;
+ uint32_t v42=0;
+ uint32_t v49=0;
+ uint64_t v58=0;
+ uint32_t v61=0;
+ uint64_t v80=0;
+ uint32_t v101=0;
+ uint32_t v102=0;
+ uint32_t v103=0;
  v0=a0;
  v1=0;
  v2=0;
@@ -2519,163 +2342,139 @@ UKL_INLINE uint64_t CLIF_V(view_tape)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UK
   if(v13!=0){
    {uint32_t t0=v5;v14=t0;}
   }else{
-   uint32_t v15=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-   uint8_t v16=((uint8_t)((uint32_t)(v15)==(uint32_t)(((uint32_t)(2ul)))));
-   if(v16!=0){
-    uint64_t v18=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v19=v0+((uint64_t)(16ul));
-    uint64_t v20=v19+v18;
-    uint32_t v21=((uint32_t)(0ul));
-    uint32_t v22=clif_num_select(t,v20,v21,v5);
-    {uint32_t t0=v22;v17=t0;}
-   }else{
-    uint64_t v23=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v24=v0+((uint64_t)(16ul));
-    uint64_t v25=v24+v23;
-    uint32_t v26=((uint32_t)(0ul));
-    uint32_t v27=clif_num_low_of(t,v25,v26,v5);
-    {uint32_t t0=v27;v17=t0;}
-   }
-   {uint32_t t0=v17;v14=t0;}
+   uint64_t v15=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v16=v0+((uint64_t)(16ul));
+   uint64_t v17=v16+v15;
+   uint32_t v18=((uint32_t)(0ul));
+   uint32_t v19=clif_num_select(t,v17,v18,v5);
+   {uint32_t t0=v19;v14=t0;}
   }
-  uint64_t v28=((uint64_t)(v14));
-  uint64_t v29=v11|v28;
-  uint32_t v30=((uint32_t)(1ul));
-  uint32_t v31=CLIF_F(cells)(tt,v);
-  uint8_t v32=((uint8_t)((uint32_t)(v31)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v33=((uint8_t)((uint32_t)(v30)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v34=v32&v33;
-  uint32_t v35=v31+((uint32_t)(18446744073709551615ul));
-  uint64_t v36=((uint64_t)(v35));
-  uint64_t v37=((uint64_t)(v14));
-  uint64_t v38=v36+v37;
-  uint64_t v39=v34!=0?v38:v29;
-  {uint64_t t0=v39;v8=t0;}
+  uint64_t v20=((uint64_t)(v14));
+  uint64_t v21=v11|v20;
+  uint32_t v22=((uint32_t)(1ul));
+  uint32_t v23=CLIF_F(cells)(tt,v);
+  uint8_t v24=((uint8_t)((uint32_t)(v23)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v25=((uint8_t)((uint32_t)(v22)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v26=v24&v25;
+  uint32_t v27=v23+((uint32_t)(18446744073709551615ul));
+  uint64_t v28=((uint64_t)(v27));
+  uint64_t v29=((uint64_t)(v14));
+  uint64_t v30=v28+v29;
+  uint64_t v31=v26!=0?v30:v21;
+  {uint64_t t0=v31;v8=t0;}
  }else{
-  uint8_t v40=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(1ul)))));
-  if(v40!=0){
-   uint64_t v42=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-   uint64_t v43=v0+((uint64_t)(16ul));
-   uint64_t v44=v43+v42;
-   uint32_t v45=((uint32_t)(0ul));
-   v46=clif_num_select(t,v44,v45,v5);
-   uint8_t v47=((uint8_t)((uint32_t)(v5)==(uint32_t)(((uint32_t)(0ul)))));
-   if(v47!=0){
-    uint64_t v49=((uint64_t)(18446744073709551615ul));
-    {uint64_t t0=v49;v48=t0;}
+  uint8_t v32=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(1ul)))));
+  if(v32!=0){
+   uint64_t v34=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v35=v0+((uint64_t)(16ul));
+   uint64_t v36=v35+v34;
+   uint32_t v37=((uint32_t)(0ul));
+   v38=clif_num_select(t,v36,v37,v5);
+   uint8_t v39=((uint8_t)((uint32_t)(v5)==(uint32_t)(((uint32_t)(0ul)))));
+   if(v39!=0){
+    uint64_t v41=((uint64_t)(18446744073709551615ul));
+    {uint64_t t0=v41;v40=t0;}
    }else{
-    v50=CLIF_F(parent)(tt,v,v46);
-    uint64_t v51=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v52=v0+((uint64_t)(16ul));
-    uint64_t v53=v52+v51;
-    uint32_t v54=((uint32_t)(0ul));
-    uint32_t v55=clif_num_is(t,v53,v54,v50);
-    uint8_t v56=((uint8_t)((uint32_t)(v55)!=(uint32_t)(((uint32_t)(0ul)))));
-    if(v56!=0){
-     uint64_t v58=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v59=v0+((uint64_t)(16ul));
-     uint64_t v60=v59+v58;
-     uint32_t v61=((uint32_t)(0ul));
-     uint32_t v62=clif_num_rank(t,v60,v61,v50);
-     {uint32_t t0=v62;v57=t0;}
+    v42=CLIF_F(parent)(tt,v,v38);
+    uint64_t v43=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v44=v0+((uint64_t)(16ul));
+    uint64_t v45=v44+v43;
+    uint32_t v46=((uint32_t)(0ul));
+    uint32_t v47=clif_num_is(t,v45,v46,v42);
+    uint8_t v48=((uint8_t)((uint32_t)(v47)!=(uint32_t)(((uint32_t)(0ul)))));
+    if(v48!=0){
+     uint64_t v50=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+     uint64_t v51=v0+((uint64_t)(16ul));
+     uint64_t v52=v51+v50;
+     uint32_t v53=((uint32_t)(0ul));
+     uint32_t v54=clif_num_rank(t,v52,v53,v42);
+     {uint32_t t0=v54;v49=t0;}
     }else{
-     uint32_t v63=((uint32_t)(0ul));
-     {uint32_t t0=v63;v57=t0;}
+     uint32_t v55=((uint32_t)(0ul));
+     {uint32_t t0=v55;v49=t0;}
     }
-    uint32_t v64=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v0)));
-    uint64_t v65=((uint64_t)(v64));
-    v66=((uint64_t)((uint64_t)(v65)<<(((uint32_t)(32))&63u)));
-    uint32_t v67=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-    uint8_t v68=((uint8_t)((uint32_t)(v67)==(uint32_t)(((uint32_t)(1ul)))));
-    if(v68!=0){
-     {uint32_t t0=v57;v69=t0;}
+    uint32_t v56=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v0)));
+    uint64_t v57=((uint64_t)(v56));
+    v58=((uint64_t)((uint64_t)(v57)<<(((uint32_t)(32))&63u)));
+    uint32_t v59=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
+    uint8_t v60=((uint8_t)((uint32_t)(v59)==(uint32_t)(((uint32_t)(1ul)))));
+    if(v60!=0){
+     {uint32_t t0=v49;v61=t0;}
     }else{
-     uint32_t v70=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-     uint8_t v71=((uint8_t)((uint32_t)(v70)==(uint32_t)(((uint32_t)(2ul)))));
-     if(v71!=0){
-      uint64_t v73=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-      uint64_t v74=v0+((uint64_t)(16ul));
-      uint64_t v75=v74+v73;
-      uint32_t v76=((uint32_t)(0ul));
-      uint32_t v77=clif_num_select(t,v75,v76,v57);
-      {uint32_t t0=v77;v72=t0;}
-     }else{
-      uint64_t v78=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-      uint64_t v79=v0+((uint64_t)(16ul));
-      uint64_t v80=v79+v78;
-      uint32_t v81=((uint32_t)(0ul));
-      uint32_t v82=clif_num_low_of(t,v80,v81,v57);
-      {uint32_t t0=v82;v72=t0;}
-     }
-     {uint32_t t0=v72;v69=t0;}
+     uint64_t v62=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+     uint64_t v63=v0+((uint64_t)(16ul));
+     uint64_t v64=v63+v62;
+     uint32_t v65=((uint32_t)(0ul));
+     uint32_t v66=clif_num_select(t,v64,v65,v49);
+     {uint32_t t0=v66;v61=t0;}
     }
-    uint64_t v83=((uint64_t)(v69));
-    uint64_t v84=v66|v83;
-    uint32_t v85=((uint32_t)(1ul));
-    uint32_t v86=CLIF_F(cells)(tt,v);
-    uint8_t v87=((uint8_t)((uint32_t)(v86)!=(uint32_t)(((uint32_t)(0ul)))));
-    uint8_t v88=((uint8_t)((uint32_t)(v85)!=(uint32_t)(((uint32_t)(0ul)))));
-    uint8_t v89=v87&v88;
-    uint32_t v90=v86+((uint32_t)(18446744073709551615ul));
-    uint64_t v91=((uint64_t)(v90));
-    uint64_t v92=((uint64_t)(v69));
-    uint64_t v93=v91+v92;
-    uint64_t v94=v89!=0?v93:v84;
-    {uint64_t t0=v94;v48=t0;}
+    uint64_t v67=((uint64_t)(v61));
+    uint64_t v68=v58|v67;
+    uint32_t v69=((uint32_t)(1ul));
+    uint32_t v70=CLIF_F(cells)(tt,v);
+    uint8_t v71=((uint8_t)((uint32_t)(v70)!=(uint32_t)(((uint32_t)(0ul)))));
+    uint8_t v72=((uint8_t)((uint32_t)(v69)!=(uint32_t)(((uint32_t)(0ul)))));
+    uint8_t v73=v71&v72;
+    uint32_t v74=v70+((uint32_t)(18446744073709551615ul));
+    uint64_t v75=((uint64_t)(v74));
+    uint64_t v76=((uint64_t)(v61));
+    uint64_t v77=v75+v76;
+    uint64_t v78=v73!=0?v77:v68;
+    {uint64_t t0=v78;v40=t0;}
    }
-   {uint64_t t0=v48;v41=t0;}
+   {uint64_t t0=v40;v33=t0;}
   }else{
-   uint8_t v95=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(2ul)))));
-   if(v95!=0){
-    uint64_t v97=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v98=v0+((uint64_t)(16ul));
-    uint64_t v99=v98+v97;
-    uint32_t v100=((uint32_t)(0ul));
-    uint32_t v101=clif_num_select(t,v99,v100,v5);
-    uint32_t v102=CLIF_F(end_of)(tt,v,v101);
-    uint64_t v103=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v104=v0+((uint64_t)(16ul));
-    uint64_t v105=v104+v103;
-    uint32_t v106=((uint32_t)(0ul));
-    uint32_t v107=clif_num_rank(t,v105,v106,v102);
-    uint32_t v108=v107-v5;
-    uint32_t v109=v108+((uint32_t)(18446744073709551615ul));
-    uint64_t v110=((uint64_t)(v109));
-    {uint64_t t0=v110;v96=t0;}
+   uint8_t v79=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(2ul)))));
+   if(v79!=0){
+    uint64_t v81=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v82=v0+((uint64_t)(16ul));
+    uint64_t v83=v82+v81;
+    uint32_t v84=((uint32_t)(0ul));
+    uint32_t v85=clif_num_select(t,v83,v84,v5);
+    uint32_t v86=CLIF_F(end_of)(tt,v,v85);
+    uint64_t v87=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v88=v0+((uint64_t)(16ul));
+    uint64_t v89=v88+v87;
+    uint32_t v90=((uint32_t)(0ul));
+    uint32_t v91=clif_num_rank(t,v89,v90,v86);
+    uint32_t v92=v91-v5;
+    uint32_t v93=v92+((uint32_t)(18446744073709551615ul));
+    uint64_t v94=((uint64_t)(v93));
+    {uint64_t t0=v94;v80=t0;}
    }else{
-    uint64_t v111=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v112=v0+((uint64_t)(16ul));
-    uint64_t v113=v112+v111;
-    uint32_t v114=((uint32_t)(0ul));
-    uint32_t v115=clif_num_select(t,v113,v114,v5);
-    uint32_t v116=CLIF_F(parent)(tt,v,v115);
-    uint32_t v120=((uint32_t)(0ul));
-    {uint32_t t0=v116;uint32_t t1=v120;v117=t0;v118=t1;}
+    uint64_t v95=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v96=v0+((uint64_t)(16ul));
+    uint64_t v97=v96+v95;
+    uint32_t v98=((uint32_t)(0ul));
+    uint32_t v99=clif_num_select(t,v97,v98,v5);
+    uint32_t v100=CLIF_F(parent)(tt,v,v99);
+    uint32_t v104=((uint32_t)(0ul));
+    {uint32_t t0=v100;uint32_t t1=v104;v101=t0;v102=t1;}
     while(true){
-     uint8_t v121=((uint8_t)((uint32_t)(v117)==(uint32_t)(((uint32_t)(4294967295ul)))));
-     if(v121!=0){
-      {uint32_t t0=v118;v119=t0;}
+     uint8_t v105=((uint8_t)((uint32_t)(v101)==(uint32_t)(((uint32_t)(4294967295ul)))));
+     if(v105!=0){
+      {uint32_t t0=v102;v103=t0;}
       break;
      }else{
-      uint64_t v122=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-      uint64_t v123=v0+((uint64_t)(16ul));
-      uint64_t v124=v123+v122;
-      uint32_t v125=((uint32_t)(0ul));
-      uint32_t v126=clif_num_is(t,v124,v125,v117);
-      uint8_t v127=((uint8_t)((uint32_t)(v126)!=(uint32_t)(((uint32_t)(0ul)))));
-      uint32_t v128=((uint32_t)(v127));
-      uint32_t v129=v118+v128;
-      uint32_t v130=CLIF_F(parent)(tt,v,v117);
-      {uint32_t t0=v130;uint32_t t1=v129;v117=t0;v118=t1;}
+      uint64_t v106=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+      uint64_t v107=v0+((uint64_t)(16ul));
+      uint64_t v108=v107+v106;
+      uint32_t v109=((uint32_t)(0ul));
+      uint32_t v110=clif_num_is(t,v108,v109,v101);
+      uint8_t v111=((uint8_t)((uint32_t)(v110)!=(uint32_t)(((uint32_t)(0ul)))));
+      uint32_t v112=((uint32_t)(v111));
+      uint32_t v113=v102+v112;
+      uint32_t v114=CLIF_F(parent)(tt,v,v101);
+      {uint32_t t0=v114;uint32_t t1=v113;v101=t0;v102=t1;}
       continue;
      }
     }
-    uint64_t v131=((uint64_t)(v119));
-    {uint64_t t0=v131;v96=t0;}
+    uint64_t v115=((uint64_t)(v103));
+    {uint64_t t0=v115;v80=t0;}
    }
-   {uint64_t t0=v96;v41=t0;}
+   {uint64_t t0=v80;v33=t0;}
   }
-  {uint64_t t0=v41;v8=t0;}
+  {uint64_t t0=v33;v8=t0;}
  }
  return v8;
 }
@@ -2690,10 +2489,9 @@ UKL_INLINE uint64_t CLIF_V(view_depth)(UKL_GLOBAL const uint8_t* t,uint64_t a0,U
  uint64_t v8=0;
  uint64_t v11=0;
  uint32_t v14=0;
- uint32_t v17=0;
- uint32_t v46=0;
- uint32_t v47=0;
- uint32_t v48=0;
+ uint32_t v38=0;
+ uint32_t v39=0;
+ uint32_t v40=0;
  v0=a0;
  v1=0;
  v2=0;
@@ -2711,68 +2509,56 @@ UKL_INLINE uint64_t CLIF_V(view_depth)(UKL_GLOBAL const uint8_t* t,uint64_t a0,U
   if(v13!=0){
    {uint32_t t0=v5;v14=t0;}
   }else{
-   uint32_t v15=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-   uint8_t v16=((uint8_t)((uint32_t)(v15)==(uint32_t)(((uint32_t)(2ul)))));
-   if(v16!=0){
-    uint64_t v18=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v19=v0+((uint64_t)(16ul));
-    uint64_t v20=v19+v18;
-    uint32_t v21=((uint32_t)(0ul));
-    uint32_t v22=clif_num_select(t,v20,v21,v5);
-    {uint32_t t0=v22;v17=t0;}
-   }else{
-    uint64_t v23=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v24=v0+((uint64_t)(16ul));
-    uint64_t v25=v24+v23;
-    uint32_t v26=((uint32_t)(0ul));
-    uint32_t v27=clif_num_low_of(t,v25,v26,v5);
-    {uint32_t t0=v27;v17=t0;}
-   }
-   {uint32_t t0=v17;v14=t0;}
+   uint64_t v15=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v16=v0+((uint64_t)(16ul));
+   uint64_t v17=v16+v15;
+   uint32_t v18=((uint32_t)(0ul));
+   uint32_t v19=clif_num_select(t,v17,v18,v5);
+   {uint32_t t0=v19;v14=t0;}
   }
-  uint64_t v28=((uint64_t)(v14));
-  uint64_t v29=v11|v28;
-  uint32_t v30=((uint32_t)(1ul));
-  uint32_t v31=CLIF_F(cells)(tt,v);
-  uint8_t v32=((uint8_t)((uint32_t)(v31)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v33=((uint8_t)((uint32_t)(v30)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v34=v32&v33;
-  uint32_t v35=v31+((uint32_t)(18446744073709551615ul));
-  uint64_t v36=((uint64_t)(v35));
-  uint64_t v37=((uint64_t)(v14));
-  uint64_t v38=v36+v37;
-  uint64_t v39=v34!=0?v38:v29;
-  {uint64_t t0=v39;v8=t0;}
+  uint64_t v20=((uint64_t)(v14));
+  uint64_t v21=v11|v20;
+  uint32_t v22=((uint32_t)(1ul));
+  uint32_t v23=CLIF_F(cells)(tt,v);
+  uint8_t v24=((uint8_t)((uint32_t)(v23)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v25=((uint8_t)((uint32_t)(v22)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v26=v24&v25;
+  uint32_t v27=v23+((uint32_t)(18446744073709551615ul));
+  uint64_t v28=((uint64_t)(v27));
+  uint64_t v29=((uint64_t)(v14));
+  uint64_t v30=v28+v29;
+  uint64_t v31=v26!=0?v30:v21;
+  {uint64_t t0=v31;v8=t0;}
  }else{
-  uint64_t v40=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-  uint64_t v41=v0+((uint64_t)(16ul));
-  uint64_t v42=v41+v40;
-  uint32_t v43=((uint32_t)(0ul));
-  uint32_t v44=clif_num_select(t,v42,v43,v5);
-  uint32_t v45=CLIF_F(parent)(tt,v,v44);
-  uint32_t v49=((uint32_t)(0ul));
-  {uint32_t t0=v45;uint32_t t1=v49;v46=t0;v47=t1;}
+  uint64_t v32=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+  uint64_t v33=v0+((uint64_t)(16ul));
+  uint64_t v34=v33+v32;
+  uint32_t v35=((uint32_t)(0ul));
+  uint32_t v36=clif_num_select(t,v34,v35,v5);
+  uint32_t v37=CLIF_F(parent)(tt,v,v36);
+  uint32_t v41=((uint32_t)(0ul));
+  {uint32_t t0=v37;uint32_t t1=v41;v38=t0;v39=t1;}
   while(true){
-   uint8_t v50=((uint8_t)((uint32_t)(v46)==(uint32_t)(((uint32_t)(4294967295ul)))));
-   if(v50!=0){
-    {uint32_t t0=v47;v48=t0;}
+   uint8_t v42=((uint8_t)((uint32_t)(v38)==(uint32_t)(((uint32_t)(4294967295ul)))));
+   if(v42!=0){
+    {uint32_t t0=v39;v40=t0;}
     break;
    }else{
-    uint64_t v51=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v52=v0+((uint64_t)(16ul));
-    uint64_t v53=v52+v51;
-    uint32_t v54=((uint32_t)(0ul));
-    uint32_t v55=clif_num_is(t,v53,v54,v46);
-    uint8_t v56=((uint8_t)((uint32_t)(v55)!=(uint32_t)(((uint32_t)(0ul)))));
-    uint32_t v57=((uint32_t)(v56));
-    uint32_t v58=v47+v57;
-    uint32_t v59=CLIF_F(parent)(tt,v,v46);
-    {uint32_t t0=v59;uint32_t t1=v58;v46=t0;v47=t1;}
+    uint64_t v43=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v44=v0+((uint64_t)(16ul));
+    uint64_t v45=v44+v43;
+    uint32_t v46=((uint32_t)(0ul));
+    uint32_t v47=clif_num_is(t,v45,v46,v38);
+    uint8_t v48=((uint8_t)((uint32_t)(v47)!=(uint32_t)(((uint32_t)(0ul)))));
+    uint32_t v49=((uint32_t)(v48));
+    uint32_t v50=v39+v49;
+    uint32_t v51=CLIF_F(parent)(tt,v,v38);
+    {uint32_t t0=v51;uint32_t t1=v50;v38=t0;v39=t1;}
     continue;
    }
   }
-  uint64_t v60=((uint64_t)(v48));
-  {uint64_t t0=v60;v8=t0;}
+  uint64_t v52=((uint64_t)(v40));
+  {uint64_t t0=v52;v8=t0;}
  }
  return v8;
 }
@@ -2787,10 +2573,8 @@ UKL_INLINE uint64_t CLIF_V(view_order)(UKL_GLOBAL const uint8_t* t,uint64_t a0,U
  uint64_t v8=0;
  uint64_t v11=0;
  uint32_t v14=0;
- uint32_t v17=0;
- uint64_t v42=0;
- uint32_t v45=0;
- uint32_t v48=0;
+ uint64_t v34=0;
+ uint32_t v37=0;
  v0=a0;
  v1=0;
  v2=0;
@@ -2808,68 +2592,45 @@ UKL_INLINE uint64_t CLIF_V(view_order)(UKL_GLOBAL const uint8_t* t,uint64_t a0,U
   if(v13!=0){
    {uint32_t t0=v5;v14=t0;}
   }else{
-   uint32_t v15=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-   uint8_t v16=((uint8_t)((uint32_t)(v15)==(uint32_t)(((uint32_t)(2ul)))));
-   if(v16!=0){
-    uint64_t v18=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v19=v0+((uint64_t)(16ul));
-    uint64_t v20=v19+v18;
-    uint32_t v21=((uint32_t)(0ul));
-    uint32_t v22=clif_num_select(t,v20,v21,v5);
-    {uint32_t t0=v22;v17=t0;}
-   }else{
-    uint64_t v23=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v24=v0+((uint64_t)(16ul));
-    uint64_t v25=v24+v23;
-    uint32_t v26=((uint32_t)(0ul));
-    uint32_t v27=clif_num_low_of(t,v25,v26,v5);
-    {uint32_t t0=v27;v17=t0;}
-   }
-   {uint32_t t0=v17;v14=t0;}
+   uint64_t v15=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v16=v0+((uint64_t)(16ul));
+   uint64_t v17=v16+v15;
+   uint32_t v18=((uint32_t)(0ul));
+   uint32_t v19=clif_num_select(t,v17,v18,v5);
+   {uint32_t t0=v19;v14=t0;}
   }
-  uint64_t v28=((uint64_t)(v14));
-  uint64_t v29=v11|v28;
-  uint32_t v30=((uint32_t)(1ul));
-  uint32_t v31=CLIF_F(cells)(tt,v);
-  uint8_t v32=((uint8_t)((uint32_t)(v31)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v33=((uint8_t)((uint32_t)(v30)!=(uint32_t)(((uint32_t)(0ul)))));
-  uint8_t v34=v32&v33;
-  uint32_t v35=v31+((uint32_t)(18446744073709551615ul));
-  uint64_t v36=((uint64_t)(v35));
-  uint64_t v37=((uint64_t)(v14));
-  uint64_t v38=v36+v37;
-  uint64_t v39=v34!=0?v38:v29;
-  {uint64_t t0=v39;v8=t0;}
+  uint64_t v20=((uint64_t)(v14));
+  uint64_t v21=v11|v20;
+  uint32_t v22=((uint32_t)(1ul));
+  uint32_t v23=CLIF_F(cells)(tt,v);
+  uint8_t v24=((uint8_t)((uint32_t)(v23)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v25=((uint8_t)((uint32_t)(v22)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v26=v24&v25;
+  uint32_t v27=v23+((uint32_t)(18446744073709551615ul));
+  uint64_t v28=((uint64_t)(v27));
+  uint64_t v29=((uint64_t)(v14));
+  uint64_t v30=v28+v29;
+  uint64_t v31=v26!=0?v30:v21;
+  {uint64_t t0=v31;v8=t0;}
  }else{
-  uint32_t v40=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v0)));
-  uint64_t v41=((uint64_t)(v40));
-  v42=((uint64_t)((uint64_t)(v41)<<(((uint32_t)(32))&63u)));
-  uint32_t v43=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-  uint8_t v44=((uint8_t)((uint32_t)(v43)==(uint32_t)(((uint32_t)(1ul)))));
-  if(v44!=0){
-   {uint32_t t0=v5;v45=t0;}
+  uint32_t v32=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v0)));
+  uint64_t v33=((uint64_t)(v32));
+  v34=((uint64_t)((uint64_t)(v33)<<(((uint32_t)(32))&63u)));
+  uint32_t v35=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
+  uint8_t v36=((uint8_t)((uint32_t)(v35)==(uint32_t)(((uint32_t)(1ul)))));
+  if(v36!=0){
+   {uint32_t t0=v5;v37=t0;}
   }else{
-   uint32_t v46=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-   uint8_t v47=((uint8_t)((uint32_t)(v46)==(uint32_t)(((uint32_t)(2ul)))));
-   if(v47!=0){
-    uint64_t v49=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v50=v0+((uint64_t)(16ul));
-    uint64_t v51=v50+v49;
-    uint32_t v52=((uint32_t)(0ul));
-    uint32_t v53=clif_num_select(t,v51,v52,v5);
-    {uint32_t t0=v53;v48=t0;}
-   }else{
-    uint64_t v54=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-    uint64_t v55=v0+((uint64_t)(16ul));
-    uint64_t v56=v55+v54;
-    uint32_t v57=clif_num_order_of(t,v56,v5);
-    {uint32_t t0=v57;v48=t0;}
-   }
-   {uint32_t t0=v48;v45=t0;}
+   uint64_t v38=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v39=v0+((uint64_t)(16ul));
+   uint64_t v40=v39+v38;
+   uint32_t v41=((uint32_t)(0ul));
+   uint32_t v42=clif_num_select(t,v40,v41,v5);
+   {uint32_t t0=v42;v37=t0;}
   }
-  uint64_t v58=((uint64_t)(v45));
-  uint64_t v59=v42|v58;
-  {uint64_t t0=v59;v8=t0;}
+  uint64_t v43=((uint64_t)(v37));
+  uint64_t v44=v34|v43;
+  {uint64_t t0=v44;v8=t0;}
  }
  return v8;
 }
@@ -2888,7 +2649,6 @@ UKL_INLINE uint64_t CLIF_V(view_op)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_
  uint32_t v25=0;
  uint64_t v34=0;
  uint32_t v37=0;
- uint32_t v40=0;
  v0=a0;
  v1=0;
  v2=0;
@@ -2935,56 +2695,44 @@ UKL_INLINE uint64_t CLIF_V(view_op)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_
    if(v36!=0){
     {uint32_t t0=v25;v37=t0;}
    }else{
-    uint32_t v38=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
-    uint8_t v39=((uint8_t)((uint32_t)(v38)==(uint32_t)(((uint32_t)(2ul)))));
-    if(v39!=0){
-     uint64_t v41=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v42=v0+((uint64_t)(16ul));
-     uint64_t v43=v42+v41;
-     uint32_t v44=((uint32_t)(0ul));
-     uint32_t v45=clif_num_select(t,v43,v44,v25);
-     {uint32_t t0=v45;v40=t0;}
-    }else{
-     uint64_t v46=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-     uint64_t v47=v0+((uint64_t)(16ul));
-     uint64_t v48=v47+v46;
-     uint32_t v49=((uint32_t)(0ul));
-     uint32_t v50=clif_num_low_of(t,v48,v49,v25);
-     {uint32_t t0=v50;v40=t0;}
-    }
-    {uint32_t t0=v40;v37=t0;}
+    uint64_t v38=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v39=v0+((uint64_t)(16ul));
+    uint64_t v40=v39+v38;
+    uint32_t v41=((uint32_t)(0ul));
+    uint32_t v42=clif_num_select(t,v40,v41,v25);
+    {uint32_t t0=v42;v37=t0;}
    }
-   uint64_t v51=((uint64_t)(v37));
-   uint64_t v52=v34|v51;
-   uint32_t v53=((uint32_t)(1ul));
-   uint32_t v54=CLIF_F(cells)(tt,v);
-   uint8_t v55=((uint8_t)((uint32_t)(v54)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v56=((uint8_t)((uint32_t)(v53)!=(uint32_t)(((uint32_t)(0ul)))));
-   uint8_t v57=v55&v56;
-   uint32_t v58=v54+((uint32_t)(18446744073709551615ul));
-   uint64_t v59=((uint64_t)(v58));
-   uint64_t v60=((uint64_t)(v37));
-   uint64_t v61=v59+v60;
-   uint64_t v62=v57!=0?v61:v52;
-   {uint64_t t0=v62;v16=t0;}
+   uint64_t v43=((uint64_t)(v37));
+   uint64_t v44=v34|v43;
+   uint32_t v45=((uint32_t)(1ul));
+   uint32_t v46=CLIF_F(cells)(tt,v);
+   uint8_t v47=((uint8_t)((uint32_t)(v46)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v48=((uint8_t)((uint32_t)(v45)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v49=v47&v48;
+   uint32_t v50=v46+((uint32_t)(18446744073709551615ul));
+   uint64_t v51=((uint64_t)(v50));
+   uint64_t v52=((uint64_t)(v37));
+   uint64_t v53=v51+v52;
+   uint64_t v54=v49!=0?v53:v44;
+   {uint64_t t0=v54;v16=t0;}
   }
   {uint64_t t0=v16;v8=t0;}
  }else{
-  uint64_t v63=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
-  uint64_t v64=v0+((uint64_t)(16ul));
-  uint64_t v65=v64+v63;
-  uint32_t v66=((uint32_t)(9ul));
-  uint32_t v67=clif_num_select(t,v65,v66,v5);
-  uint32_t v68=CLIF_F(number)(tt,v,v67);
-  uint64_t v69=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(168))))))));
-  uint64_t v70=v0+((uint64_t)(168ul));
-  uint64_t v71=v70+v69;
-  uint64_t v72=((uint64_t)(v68));
-  uint64_t v73=v72*((uint64_t)(4ul));
-  uint64_t v74=v71+v73;
-  uint32_t v75=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v74)));
-  uint64_t v76=((uint64_t)(v75));
-  {uint64_t t0=v76;v8=t0;}
+  uint64_t v55=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+  uint64_t v56=v0+((uint64_t)(16ul));
+  uint64_t v57=v56+v55;
+  uint32_t v58=((uint32_t)(9ul));
+  uint32_t v59=clif_num_select(t,v57,v58,v5);
+  uint32_t v60=CLIF_F(number)(tt,v,v59);
+  uint64_t v61=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(200))))))));
+  uint64_t v62=v0+((uint64_t)(200ul));
+  uint64_t v63=v62+v61;
+  uint64_t v64=((uint64_t)(v60));
+  uint64_t v65=v64*((uint64_t)(4ul));
+  uint64_t v66=v63+v65;
+  uint32_t v67=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v66)));
+  uint64_t v68=((uint64_t)(v67));
+  {uint64_t t0=v68;v8=t0;}
  }
  return v8;
 }
@@ -3013,6 +2761,668 @@ UKL_INLINE uint64_t CLIF_V(view_text_span)(UKL_GLOBAL const uint8_t* t,uint64_t 
  uint64_t v15=((uint64_t)(v12));
  uint64_t v16=v14|v15;
  return v16;
+}
+UKL_INLINE uint64_t CLIF_V(view_visit)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a5,uint32_t a6){
+ uint64_t v0=0;
+ uint64_t v1=0;
+ uint64_t v2=0;
+ uint64_t v3=0;
+ uint64_t v4=0;
+ uint32_t v5=0;
+ uint32_t v6=0;
+ uint64_t v8=0;
+ uint64_t v11=0;
+ uint32_t v14=0;
+ v0=a0;
+ v1=0;
+ v2=0;
+ v3=0;
+ v4=0;
+ v5=a5;
+ v6=a6;
+ uint8_t v7=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(0ul)))));
+ if(v7!=0){
+  uint32_t v9=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v0)));
+  uint64_t v10=((uint64_t)(v9));
+  v11=((uint64_t)((uint64_t)(v10)<<(((uint32_t)(32))&63u)));
+  uint32_t v12=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
+  uint8_t v13=((uint8_t)((uint32_t)(v12)==(uint32_t)(((uint32_t)(1ul)))));
+  if(v13!=0){
+   {uint32_t t0=v5;v14=t0;}
+  }else{
+   uint64_t v15=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v16=v0+((uint64_t)(16ul));
+   uint64_t v17=v16+v15;
+   uint32_t v18=((uint32_t)(0ul));
+   uint32_t v19=clif_num_select(t,v17,v18,v5);
+   {uint32_t t0=v19;v14=t0;}
+  }
+  uint64_t v20=((uint64_t)(v14));
+  uint64_t v21=v11|v20;
+  uint32_t v22=((uint32_t)(1ul));
+  uint32_t v23=CLIF_F(cells)(tt,v);
+  uint8_t v24=((uint8_t)((uint32_t)(v23)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v25=((uint8_t)((uint32_t)(v22)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v26=v24&v25;
+  uint32_t v27=v23+((uint32_t)(18446744073709551615ul));
+  uint64_t v28=((uint64_t)(v27));
+  uint64_t v29=((uint64_t)(v14));
+  uint64_t v30=v28+v29;
+  uint64_t v31=v26!=0?v30:v21;
+  {uint64_t t0=v31;v8=t0;}
+ }else{
+  uint64_t v32=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(136))))))));
+  uint64_t v33=v0+((uint64_t)(136ul));
+  uint64_t v34=v33+v32;
+  uint64_t v35=((uint64_t)(v5));
+  uint64_t v36=v35*((uint64_t)(4ul));
+  uint64_t v37=v34+v36;
+  uint32_t v38=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v37)));
+  uint64_t v39=((uint64_t)(v38));
+  {uint64_t t0=v39;v8=t0;}
+ }
+ return v8;
+}
+UKL_INLINE uint64_t CLIF_V(view_text)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a5,uint32_t a6){
+ uint64_t v0=0;
+ uint64_t v1=0;
+ uint64_t v2=0;
+ uint64_t v3=0;
+ uint64_t v4=0;
+ uint32_t v5=0;
+ uint32_t v6=0;
+ uint64_t v8=0;
+ uint32_t v9=0;
+ uint32_t v11=0;
+ uint32_t v19=0;
+ uint32_t v20=0;
+ uint32_t v21=0;
+ uint32_t v23=0;
+ uint64_t v35=0;
+ uint32_t v38=0;
+ uint32_t v39=0;
+ uint32_t v41=0;
+ uint32_t v47=0;
+ uint32_t v48=0;
+ uint32_t v50=0;
+ v0=a0;
+ v1=0;
+ v2=0;
+ v3=0;
+ v4=0;
+ v5=a5;
+ v6=a6;
+ uint8_t v7=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(0ul)))));
+ if(v7!=0){
+  v9=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(248))))))));
+  uint8_t v10=((uint8_t)((uint32_t)(v5)<(uint32_t)(v9)));
+  if(v10!=0){
+   uint64_t v12=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v13=v0+((uint64_t)(16ul));
+   uint64_t v14=v13+v12;
+   uint32_t v15=((uint32_t)(12ul));
+   uint32_t v16=clif_num_select(t,v14,v15,v5);
+   uint32_t v17=((uint32_t)(0ul));
+   uint32_t v18=clif_num_rank(t,v14,v17,v16);
+   {uint32_t t0=v18;v11=t0;}
+  }else{
+   v19=v5-v9;
+   v20=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
+   v21=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(252))))))));
+   uint8_t v22=((uint8_t)((uint32_t)(v19)<(uint32_t)(v21)));
+   if(v22!=0){
+    uint32_t v24=v20+v19;
+    {uint32_t t0=v24;v23=t0;}
+   }else{
+    uint32_t v25=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+    uint32_t v26=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(256))))))));
+    uint32_t v27=v19-v21;
+    uint32_t v28=((uint32_t)(1ul));
+    uint32_t v29=v28-v26;
+    uint32_t v30=v27+v29;
+    uint32_t v31=v20+v25;
+    uint32_t v32=v31+v30;
+    {uint32_t t0=v32;v23=t0;}
+   }
+   {uint32_t t0=v23;v11=t0;}
+  }
+  uint32_t v33=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v0)));
+  uint64_t v34=((uint64_t)(v33));
+  v35=((uint64_t)((uint64_t)(v34)<<(((uint32_t)(32))&63u)));
+  uint32_t v36=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
+  uint8_t v37=((uint8_t)((uint32_t)(v36)==(uint32_t)(((uint32_t)(1ul)))));
+  if(v37!=0){
+   {uint32_t t0=v11;v38=t0;}
+  }else{
+   v39=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
+   uint8_t v40=((uint8_t)((uint32_t)(v11)<(uint32_t)(v39)));
+   if(v40!=0){
+    uint64_t v42=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v43=v0+((uint64_t)(16ul));
+    uint64_t v44=v43+v42;
+    uint32_t v45=((uint32_t)(0ul));
+    uint32_t v46=clif_num_select(t,v44,v45,v11);
+    {uint32_t t0=v46;v41=t0;}
+   }else{
+    v47=v11-v39;
+    v48=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+    uint8_t v49=((uint8_t)((uint32_t)(v47)<(uint32_t)(v48)));
+    if(v49!=0){
+     uint64_t v51=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+     uint64_t v52=v0+((uint64_t)(16ul));
+     uint64_t v53=v52+v51;
+     uint32_t v54=((uint32_t)(1ul));
+     uint32_t v55=clif_num_select(t,v53,v54,v47);
+     {uint32_t t0=v55;v50=t0;}
+    }else{
+     uint32_t v56=v47-v48;
+     uint32_t v57=((uint32_t)((uint32_t)(v56)>>(((uint32_t)(18))&31u)));
+     uint32_t v58=((uint32_t)(15ul));
+     uint32_t v59=ukl_min(v57,v58);
+     uint32_t v60=((uint32_t)(16383ul));
+     uint32_t v61=v60-v59;
+     uint32_t v62=((uint32_t)((uint32_t)(v61)<<(((uint32_t)(18))&31u)));
+     uint32_t v63=v56&((uint32_t)(262143ul));
+     uint32_t v64=v62|v63;
+     {uint32_t t0=v64;v50=t0;}
+    }
+    {uint32_t t0=v50;v41=t0;}
+   }
+   {uint32_t t0=v41;v38=t0;}
+  }
+  uint64_t v65=((uint64_t)(v38));
+  uint64_t v66=v35|v65;
+  uint32_t v67=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(12))))))));
+  uint32_t v68=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(32))))))));
+  uint32_t v69=v67+v68;
+  uint8_t v70=((uint8_t)((uint32_t)(v11)<(uint32_t)(v69)));
+  uint32_t v71=((uint32_t)(v70));
+  uint32_t v72=CLIF_F(cells)(tt,v);
+  uint8_t v73=((uint8_t)((uint32_t)(v72)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v74=((uint8_t)((uint32_t)(v71)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v75=v73&v74;
+  uint32_t v76=v72+((uint32_t)(18446744073709551615ul));
+  uint64_t v77=((uint64_t)(v76));
+  uint64_t v78=((uint64_t)(v38));
+  uint64_t v79=v77+v78;
+  uint64_t v80=v75!=0?v79:v66;
+  {uint64_t t0=v80;v8=t0;}
+ }else{
+  uint64_t v81=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(168))))))));
+  uint64_t v82=v0+((uint64_t)(168ul));
+  uint64_t v83=v82+v81;
+  uint64_t v84=((uint64_t)(v5));
+  uint64_t v85=v84*((uint64_t)(4ul));
+  uint64_t v86=v83+v85;
+  uint32_t v87=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v86)));
+  uint64_t v88=((uint64_t)(v87));
+  {uint64_t t0=v88;v8=t0;}
+ }
+ return v8;
+}
+UKL_INLINE uint64_t CLIF_V(view_unit)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a5,uint32_t a6){
+ uint64_t v0=0;
+ uint64_t v1=0;
+ uint64_t v2=0;
+ uint64_t v3=0;
+ uint64_t v4=0;
+ uint32_t v5=0;
+ uint32_t v6=0;
+ uint64_t v8=0;
+ uint64_t v11=0;
+ uint32_t v14=0;
+ uint64_t v33=0;
+ uint32_t v36=0;
+ uint32_t v43=0;
+ uint32_t v45=0;
+ uint32_t v53=0;
+ uint32_t v60=0;
+ uint32_t v61=0;
+ uint32_t v81=0;
+ uint32_t v83=0;
+ uint32_t v90=0;
+ uint32_t v92=0;
+ uint32_t v100=0;
+ uint32_t v108=0;
+ uint32_t v124=0;
+ uint32_t v130=0;
+ uint32_t v132=0;
+ uint32_t v133=0;
+ uint32_t v177=0;
+ uint32_t v183=0;
+ uint32_t v185=0;
+ uint32_t v186=0;
+ uint32_t v234=0;
+ uint32_t v241=0;
+ uint32_t v243=0;
+ uint32_t v251=0;
+ uint64_t v260=0;
+ uint32_t v263=0;
+ v0=a0;
+ v1=0;
+ v2=0;
+ v3=0;
+ v4=0;
+ v5=a5;
+ v6=a6;
+ uint8_t v7=((uint8_t)((uint32_t)(v6)==(uint32_t)(((uint32_t)(0ul)))));
+ if(v7!=0){
+  uint32_t v9=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v0)));
+  uint64_t v10=((uint64_t)(v9));
+  v11=((uint64_t)((uint64_t)(v10)<<(((uint32_t)(32))&63u)));
+  uint32_t v12=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
+  uint8_t v13=((uint8_t)((uint32_t)(v12)==(uint32_t)(((uint32_t)(1ul)))));
+  if(v13!=0){
+   {uint32_t t0=v5;v14=t0;}
+  }else{
+   uint64_t v15=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+   uint64_t v16=v0+((uint64_t)(16ul));
+   uint64_t v17=v16+v15;
+   uint32_t v18=((uint32_t)(0ul));
+   uint32_t v19=clif_num_select(t,v17,v18,v5);
+   {uint32_t t0=v19;v14=t0;}
+  }
+  uint64_t v20=((uint64_t)(v14));
+  uint64_t v21=v11|v20;
+  uint32_t v22=((uint32_t)(1ul));
+  uint32_t v23=CLIF_F(cells)(tt,v);
+  uint8_t v24=((uint8_t)((uint32_t)(v23)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v25=((uint8_t)((uint32_t)(v22)!=(uint32_t)(((uint32_t)(0ul)))));
+  uint8_t v26=v24&v25;
+  uint32_t v27=v23+((uint32_t)(18446744073709551615ul));
+  uint64_t v28=((uint64_t)(v27));
+  uint64_t v29=((uint64_t)(v14));
+  uint64_t v30=v28+v29;
+  uint64_t v31=v26!=0?v30:v21;
+  {uint64_t t0=v31;v8=t0;}
+ }else{
+  uint8_t v32=((uint8_t)((uint32_t)(v5)==(uint32_t)(((uint32_t)(0ul)))));
+  if(v32!=0){
+   uint64_t v34=((uint64_t)(18446744073709551615ul));
+   {uint64_t t0=v34;v33=t0;}
+  }else{
+   uint8_t v35=((uint8_t)((uint32_t)(v5)==(uint32_t)(((uint32_t)(0ul)))));
+   if(v35!=0){
+    uint32_t v37=((uint32_t)(4294967295ul));
+    {uint32_t t0=v37;v36=t0;}
+   }else{
+    uint64_t v38=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v39=v0+((uint64_t)(16ul));
+    uint64_t v40=v39+v38;
+    uint32_t v41=((uint32_t)(0ul));
+    uint32_t v42=clif_num_select(t,v40,v41,v5);
+    v43=CLIF_F(parent)(tt,v,v42);
+    uint8_t v44=((uint8_t)((uint32_t)(v43)==(uint32_t)(((uint32_t)(4294967295ul)))));
+    if(v44!=0){
+     uint32_t v46=((uint32_t)(0ul));
+     {uint32_t t0=v46;v45=t0;}
+    }else{
+     uint64_t v47=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+     uint64_t v48=v0+((uint64_t)(16ul));
+     uint64_t v49=v48+v47;
+     uint32_t v50=((uint32_t)(0ul));
+     uint32_t v51=clif_num_is(t,v49,v50,v43);
+     uint8_t v52=((uint8_t)((uint32_t)(v51)!=(uint32_t)(((uint32_t)(0ul)))));
+     if(v52!=0){
+      uint64_t v54=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+      uint64_t v55=v0+((uint64_t)(16ul));
+      uint64_t v56=v55+v54;
+      uint32_t v57=((uint32_t)(0ul));
+      uint32_t v58=clif_num_rank(t,v56,v57,v43);
+      {uint32_t t0=v58;v53=t0;}
+     }else{
+      uint32_t v59=((uint32_t)(0ul));
+      {uint32_t t0=v59;v53=t0;}
+     }
+     {uint32_t t0=v53;v45=t0;}
+    }
+    {uint32_t t0=v45;v36=t0;}
+   }
+   {uint32_t t0=v36;v60=t0;}
+   while(true){
+    uint8_t v62=((uint8_t)((uint32_t)(v60)==(uint32_t)(((uint32_t)(4294967295ul)))));
+    uint8_t v63=((uint8_t)((uint32_t)(v60)==(uint32_t)(((uint32_t)(0ul)))));
+    uint8_t v64=v62|v63;
+    uint32_t v65=((uint32_t)(0ul));
+    if(v64!=0){
+     {uint32_t t0=v65;v61=t0;}
+     break;
+    }else{
+     uint64_t v66=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+     uint64_t v67=v0+((uint64_t)(16ul));
+     uint64_t v68=v67+v66;
+     uint32_t v69=((uint32_t)(0ul));
+     uint32_t v70=clif_num_select(t,v68,v69,v60);
+     uint32_t v71=CLIF_F(number)(tt,v,v70);
+     uint64_t v72=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(184))))))));
+     uint64_t v73=v0+((uint64_t)(184ul));
+     uint64_t v74=v73+v72;
+     uint64_t v75=((uint64_t)(v71));
+     uint64_t v76=v75*((uint64_t)(1ul));
+     uint64_t v77=v74+v76;
+     uint8_t v78=((uint8_t)(*(CLIF_BLOCK_SPACE const uint8_t*)(t+v77)));
+     uint8_t v79=v78&((uint8_t)(1ul));
+     uint8_t v80=((uint8_t)((uint8_t)(v79)!=(uint8_t)(((uint8_t)(0ul)))));
+     if(v80!=0){
+      uint8_t v82=((uint8_t)((uint32_t)(v60)==(uint32_t)(((uint32_t)(0ul)))));
+      if(v82!=0){
+       uint32_t v84=((uint32_t)(4294967295ul));
+       {uint32_t t0=v84;v83=t0;}
+      }else{
+       uint64_t v85=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+       uint64_t v86=v0+((uint64_t)(16ul));
+       uint64_t v87=v86+v85;
+       uint32_t v88=((uint32_t)(0ul));
+       uint32_t v89=clif_num_select(t,v87,v88,v60);
+       v90=CLIF_F(parent)(tt,v,v89);
+       uint8_t v91=((uint8_t)((uint32_t)(v90)==(uint32_t)(((uint32_t)(4294967295ul)))));
+       if(v91!=0){
+        uint32_t v93=((uint32_t)(0ul));
+        {uint32_t t0=v93;v92=t0;}
+       }else{
+        uint64_t v94=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+        uint64_t v95=v0+((uint64_t)(16ul));
+        uint64_t v96=v95+v94;
+        uint32_t v97=((uint32_t)(0ul));
+        uint32_t v98=clif_num_is(t,v96,v97,v90);
+        uint8_t v99=((uint8_t)((uint32_t)(v98)!=(uint32_t)(((uint32_t)(0ul)))));
+        if(v99!=0){
+         uint64_t v101=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+         uint64_t v102=v0+((uint64_t)(16ul));
+         uint64_t v103=v102+v101;
+         uint32_t v104=((uint32_t)(0ul));
+         uint32_t v105=clif_num_rank(t,v103,v104,v90);
+         {uint32_t t0=v105;v100=t0;}
+        }else{
+         uint32_t v106=((uint32_t)(0ul));
+         {uint32_t t0=v106;v100=t0;}
+        }
+        {uint32_t t0=v100;v92=t0;}
+       }
+       {uint32_t t0=v92;v83=t0;}
+      }
+      uint8_t v107=((uint8_t)((uint32_t)(v83)==(uint32_t)(((uint32_t)(4294967295ul)))));
+      if(v107!=0){
+       {uint32_t t0=v60;v108=t0;}
+      }else{
+       uint64_t v109=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+       uint64_t v110=v0+((uint64_t)(16ul));
+       uint64_t v111=v110+v109;
+       uint32_t v112=((uint32_t)(0ul));
+       uint32_t v113=clif_num_select(t,v111,v112,v83);
+       uint32_t v114=CLIF_F(number)(tt,v,v113);
+       uint64_t v115=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(184))))))));
+       uint64_t v116=v0+((uint64_t)(184ul));
+       uint64_t v117=v116+v115;
+       uint64_t v118=((uint64_t)(v114));
+       uint64_t v119=v118*((uint64_t)(1ul));
+       uint64_t v120=v117+v119;
+       uint8_t v121=((uint8_t)(*(CLIF_BLOCK_SPACE const uint8_t*)(t+v120)));
+       uint8_t v122=v121&((uint8_t)(2ul));
+       uint8_t v123=((uint8_t)((uint8_t)(v122)!=(uint8_t)(((uint8_t)(0ul)))));
+       if(v123!=0){
+        uint64_t v125=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+        uint64_t v126=v0+((uint64_t)(16ul));
+        uint64_t v127=v126+v125;
+        uint32_t v128=((uint32_t)(0ul));
+        uint32_t v129=clif_num_select(t,v127,v128,v83);
+        v130=CLIF_F(end_of)(tt,v,v129);
+        uint32_t v131=CLIF_F(first_child)(tt,v,v129);
+        {uint32_t t0=v131;v132=t0;}
+        while(true){
+         uint8_t v134=((uint8_t)((uint32_t)(v132)==(uint32_t)(((uint32_t)(4294967295ul)))));
+         uint32_t v135=((uint32_t)(4294967295ul));
+         if(v134!=0){
+          {uint32_t t0=v135;v133=t0;}
+          break;
+         }else{
+          uint64_t v136=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+          uint64_t v137=v0+((uint64_t)(16ul));
+          uint64_t v138=v137+v136;
+          uint32_t v139=((uint32_t)(0ul));
+          uint32_t v140=clif_num_is(t,v138,v139,v132);
+          uint8_t v141=((uint8_t)((uint32_t)(v140)!=(uint32_t)(((uint32_t)(0ul)))));
+          if(v141!=0){
+           uint32_t v142=CLIF_F(number)(tt,v,v132);
+           uint64_t v143=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(184))))))));
+           uint64_t v144=v0+((uint64_t)(184ul));
+           uint64_t v145=v144+v143;
+           uint64_t v146=((uint64_t)(v142));
+           uint64_t v147=v146*((uint64_t)(1ul));
+           uint64_t v148=v145+v147;
+           uint8_t v149=((uint8_t)(*(CLIF_BLOCK_SPACE const uint8_t*)(t+v148)));
+           uint8_t v150=v149&((uint8_t)(1ul));
+           uint8_t v151=((uint8_t)((uint8_t)(v150)!=(uint8_t)(((uint8_t)(0ul)))));
+           uint64_t v152=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+           uint64_t v153=v0+((uint64_t)(16ul));
+           uint64_t v154=v153+v152;
+           uint32_t v155=((uint32_t)(0ul));
+           uint32_t v156=clif_num_rank(t,v154,v155,v132);
+           if(v151!=0){
+            {uint32_t t0=v156;v133=t0;}
+            break;
+           }else{
+            uint32_t v157=CLIF_F(next_in)(tt,v,v132,v130);
+            {uint32_t t0=v157;v132=t0;}
+            continue;
+           }
+          }else{
+           uint32_t v157=CLIF_F(next_in)(tt,v,v132,v130);
+           {uint32_t t0=v157;v132=t0;}
+           continue;
+          }
+         }
+        }
+        {uint32_t t0=v133;v124=t0;}
+       }else{
+        uint32_t v158=((uint32_t)(4294967295ul));
+        {uint32_t t0=v158;v124=t0;}
+       }
+       uint8_t v159=((uint8_t)((uint32_t)(v124)==(uint32_t)(v60)));
+       uint32_t v160=((uint32_t)(4294967295ul));
+       uint32_t v161=v159!=0?v160:v60;
+       {uint32_t t0=v161;v108=t0;}
+      }
+      {uint32_t t0=v108;v81=t0;}
+     }else{
+      uint64_t v162=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+      uint64_t v163=v0+((uint64_t)(16ul));
+      uint64_t v164=v163+v162;
+      uint32_t v165=((uint32_t)(0ul));
+      uint32_t v166=clif_num_select(t,v164,v165,v60);
+      uint32_t v167=CLIF_F(number)(tt,v,v166);
+      uint64_t v168=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(184))))))));
+      uint64_t v169=v0+((uint64_t)(184ul));
+      uint64_t v170=v169+v168;
+      uint64_t v171=((uint64_t)(v167));
+      uint64_t v172=v171*((uint64_t)(1ul));
+      uint64_t v173=v170+v172;
+      uint8_t v174=((uint8_t)(*(CLIF_BLOCK_SPACE const uint8_t*)(t+v173)));
+      uint8_t v175=v174&((uint8_t)(2ul));
+      uint8_t v176=((uint8_t)((uint8_t)(v175)!=(uint8_t)(((uint8_t)(0ul)))));
+      if(v176!=0){
+       uint64_t v178=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+       uint64_t v179=v0+((uint64_t)(16ul));
+       uint64_t v180=v179+v178;
+       uint32_t v181=((uint32_t)(0ul));
+       uint32_t v182=clif_num_select(t,v180,v181,v60);
+       v183=CLIF_F(end_of)(tt,v,v182);
+       uint32_t v184=CLIF_F(first_child)(tt,v,v182);
+       {uint32_t t0=v184;v185=t0;}
+       while(true){
+        uint8_t v187=((uint8_t)((uint32_t)(v185)==(uint32_t)(((uint32_t)(4294967295ul)))));
+        uint32_t v188=((uint32_t)(4294967295ul));
+        if(v187!=0){
+         {uint32_t t0=v188;v186=t0;}
+         break;
+        }else{
+         uint64_t v189=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+         uint64_t v190=v0+((uint64_t)(16ul));
+         uint64_t v191=v190+v189;
+         uint32_t v192=((uint32_t)(0ul));
+         uint32_t v193=clif_num_is(t,v191,v192,v185);
+         uint8_t v194=((uint8_t)((uint32_t)(v193)!=(uint32_t)(((uint32_t)(0ul)))));
+         if(v194!=0){
+          uint32_t v195=CLIF_F(number)(tt,v,v185);
+          uint64_t v196=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(184))))))));
+          uint64_t v197=v0+((uint64_t)(184ul));
+          uint64_t v198=v197+v196;
+          uint64_t v199=((uint64_t)(v195));
+          uint64_t v200=v199*((uint64_t)(1ul));
+          uint64_t v201=v198+v200;
+          uint8_t v202=((uint8_t)(*(CLIF_BLOCK_SPACE const uint8_t*)(t+v201)));
+          uint8_t v203=v202&((uint8_t)(1ul));
+          uint8_t v204=((uint8_t)((uint8_t)(v203)!=(uint8_t)(((uint8_t)(0ul)))));
+          uint64_t v205=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+          uint64_t v206=v0+((uint64_t)(16ul));
+          uint64_t v207=v206+v205;
+          uint32_t v208=((uint32_t)(0ul));
+          uint32_t v209=clif_num_rank(t,v207,v208,v185);
+          if(v204!=0){
+           {uint32_t t0=v209;v186=t0;}
+           break;
+          }else{
+           uint32_t v210=CLIF_F(next_in)(tt,v,v185,v183);
+           {uint32_t t0=v210;v185=t0;}
+           continue;
+          }
+         }else{
+          uint32_t v210=CLIF_F(next_in)(tt,v,v185,v183);
+          {uint32_t t0=v210;v185=t0;}
+          continue;
+         }
+        }
+       }
+       {uint32_t t0=v186;v177=t0;}
+      }else{
+       uint32_t v211=((uint32_t)(4294967295ul));
+       {uint32_t t0=v211;v177=t0;}
+      }
+      {uint32_t t0=v177;v81=t0;}
+     }
+     uint8_t v212=((uint8_t)((uint32_t)(v81)!=(uint32_t)(((uint32_t)(4294967295ul)))));
+     uint64_t v213=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+     uint64_t v214=v0+((uint64_t)(16ul));
+     uint64_t v215=v214+v213;
+     uint32_t v216=((uint32_t)(0ul));
+     uint32_t v217=clif_num_select(t,v215,v216,v60);
+     uint32_t v218=CLIF_F(number)(tt,v,v217);
+     uint64_t v219=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(184))))))));
+     uint64_t v220=v0+((uint64_t)(184ul));
+     uint64_t v221=v220+v219;
+     uint64_t v222=((uint64_t)(v218));
+     uint64_t v223=v222*((uint64_t)(1ul));
+     uint64_t v224=v221+v223;
+     uint8_t v225=((uint8_t)(*(CLIF_BLOCK_SPACE const uint8_t*)(t+v224)));
+     uint8_t v226=v225&((uint8_t)(2ul));
+     uint8_t v227=((uint8_t)((uint8_t)(v226)!=(uint8_t)(((uint8_t)(0ul)))));
+     uint8_t v228=((uint8_t)((uint32_t)(v60)==(uint32_t)(v36)));
+     uint8_t v229=v227&v228;
+     uint8_t v230=~v229;
+     uint8_t v231=v230&((uint8_t)(1ul));
+     uint8_t v232=v212&v231;
+     if(v232!=0){
+      {uint32_t t0=v81;v61=t0;}
+      break;
+     }else{
+      uint8_t v233=((uint8_t)((uint32_t)(v60)==(uint32_t)(((uint32_t)(0ul)))));
+      if(v233!=0){
+       uint32_t v235=((uint32_t)(4294967295ul));
+       {uint32_t t0=v235;v234=t0;}
+      }else{
+       uint64_t v236=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+       uint64_t v237=v0+((uint64_t)(16ul));
+       uint64_t v238=v237+v236;
+       uint32_t v239=((uint32_t)(0ul));
+       uint32_t v240=clif_num_select(t,v238,v239,v60);
+       v241=CLIF_F(parent)(tt,v,v240);
+       uint8_t v242=((uint8_t)((uint32_t)(v241)==(uint32_t)(((uint32_t)(4294967295ul)))));
+       if(v242!=0){
+        uint32_t v244=((uint32_t)(0ul));
+        {uint32_t t0=v244;v243=t0;}
+       }else{
+        uint64_t v245=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+        uint64_t v246=v0+((uint64_t)(16ul));
+        uint64_t v247=v246+v245;
+        uint32_t v248=((uint32_t)(0ul));
+        uint32_t v249=clif_num_is(t,v247,v248,v241);
+        uint8_t v250=((uint8_t)((uint32_t)(v249)!=(uint32_t)(((uint32_t)(0ul)))));
+        if(v250!=0){
+         uint64_t v252=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+         uint64_t v253=v0+((uint64_t)(16ul));
+         uint64_t v254=v253+v252;
+         uint32_t v255=((uint32_t)(0ul));
+         uint32_t v256=clif_num_rank(t,v254,v255,v241);
+         {uint32_t t0=v256;v251=t0;}
+        }else{
+         uint32_t v257=((uint32_t)(0ul));
+         {uint32_t t0=v257;v251=t0;}
+        }
+        {uint32_t t0=v251;v243=t0;}
+       }
+       {uint32_t t0=v243;v234=t0;}
+      }
+      {uint32_t t0=v234;v60=t0;}
+      continue;
+     }
+    }
+   }
+   uint32_t v258=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+v0)));
+   uint64_t v259=((uint64_t)(v258));
+   v260=((uint64_t)((uint64_t)(v259)<<(((uint32_t)(32))&63u)));
+   uint32_t v261=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(8))))))));
+   uint8_t v262=((uint8_t)((uint32_t)(v261)==(uint32_t)(((uint32_t)(1ul)))));
+   if(v262!=0){
+    {uint32_t t0=v61;v263=t0;}
+   }else{
+    uint64_t v264=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+    uint64_t v265=v0+((uint64_t)(16ul));
+    uint64_t v266=v265+v264;
+    uint32_t v267=((uint32_t)(0ul));
+    uint32_t v268=clif_num_select(t,v266,v267,v61);
+    {uint32_t t0=v268;v263=t0;}
+   }
+   uint64_t v269=((uint64_t)(v263));
+   uint64_t v270=v260|v269;
+   uint32_t v271=((uint32_t)(1ul));
+   uint32_t v272=CLIF_F(cells)(tt,v);
+   uint8_t v273=((uint8_t)((uint32_t)(v272)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v274=((uint8_t)((uint32_t)(v271)!=(uint32_t)(((uint32_t)(0ul)))));
+   uint8_t v275=v273&v274;
+   uint32_t v276=v272+((uint32_t)(18446744073709551615ul));
+   uint64_t v277=((uint64_t)(v276));
+   uint64_t v278=((uint64_t)(v263));
+   uint64_t v279=v277+v278;
+   uint64_t v280=v275!=0?v279:v270;
+   {uint64_t t0=v280;v33=t0;}
+  }
+  {uint64_t t0=v33;v8=t0;}
+ }
+ return v8;
+}
+UKL_INLINE uint64_t CLIF_V(view_label)(UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd,uint32_t a5){
+ uint64_t v0=0;
+ uint64_t v1=0;
+ uint64_t v2=0;
+ uint64_t v3=0;
+ uint64_t v4=0;
+ uint32_t v5=0;
+ v0=a0;
+ v1=0;
+ v2=0;
+ v3=0;
+ v4=0;
+ v5=a5;
+ uint64_t v6=((uint64_t)(*(CLIF_BLOCK_SPACE const uint64_t*)(t+(v0+((uint64_t)(((int64_t)(16))))))));
+ uint64_t v7=v0+((uint64_t)(16ul));
+ uint64_t v8=v7+v6;
+ uint32_t v9=((uint32_t)(0ul));
+ uint32_t v10=clif_num_select(t,v8,v9,v5);
+ uint32_t v11=CLIF_F(number)(tt,v,v10);
+ uint32_t v12=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v0+((uint64_t)(((int64_t)(4))))))));
+ uint32_t v13=clif_codes_field(cd,0ul,v12,v11);
+ uint64_t v14=((uint64_t)(v13));
+ return v14;
 }
 #undef CLIF_F
 #undef CLIF_V

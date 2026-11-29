@@ -13,7 +13,7 @@
 // Options, all off by default: ignoreCase, ignoreDeclarationSort, ignoreMemberSort and allowSeparatedGroups
 // are "true" or unset. memberSyntaxSortOrder lists the four syntaxes; option_item keeps its order, one row
 // per element: ("memberSyntaxSortOrder", 0, "none"), …. syntax_pos(s, k) is s's place in it.
-.decl syntax_pos(s: symbol, k: number)
+.decl syntax_pos(s: symbol, k: number) staged
 syntax_pos(s, k) :- option_item("memberSyntaxSortOrder", k, s).
 syntax_pos(s, k) :- default_order(s, k), !option_item("memberSyntaxSortOrder", _, _).
 .decl default_order(s: symbol, k: number)

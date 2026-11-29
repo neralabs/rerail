@@ -30,7 +30,7 @@
 #include "python/imports.rerail"
 
 // Kind sets used with `nearest`/`within`. `scope` is every node that opens a Python scope.
-.decl scope(kind: symbol)
+.decl scope(kind: symbol) staged
 scope("module"). scope("function_definition"). scope("class_definition").
 scope("lambda").
 // `fscope` is the scopes a nested reference can see. Python skips class bodies when resolving names from inside a
@@ -58,7 +58,7 @@ first_for(c, fc) :- comp_scope(k), kind(c, k), child(c, fc, i), kind(fc, "for_in
     count : { child(c, g, j), kind(g, "for_in_clause"), j < i } = 0.
 
 // modnode(d, m): m is the root "module" node of document d.
-.decl modnode(d: number, m: node)
+.decl modnode(d: doc, m: node)
 modnode(d, m) :- node(d, m, "module", _, _).
 // modname(m, q): module node m has the dotted module name q (e.g. "pkg.sub.mod"), from the document facts.
 .decl modname(m: node, q: symbol)
@@ -256,8 +256,8 @@ wstart(n, s) :- nameref(n, _), host_node(n, h), ann_start(h, s).   // a name of 
 // annotation, which run where the definition does: the lookup starts in the scope around f. One level: a lambda
 // default inside another definition's parameters starts at that definition.
 .decl def_outside(n: node, f: node)
-def_outside(n, f) :- nameref(n, _), !bind_only(n), nearest(n, f, lscope), (kind(f, "function_definition") ; kind(f, "lambda")),
-    (field(f, "parameters", p) ; field(f, "return_type", p)), within(n, p).
+def_outside(n, f) :- nameref(n, _), !bind_only(n), (nearest_in_field(n, f, lscope, "parameters") ; nearest_in_field(n, f, lscope, "return_type")),
+    (kind(f, "function_definition") ; kind(f, "lambda")).
 .decl in_first_iter(n: node, c: node)
 in_first_iter(n, c) :- nameref(n, _), nearest(n, c, lscope), comp_scope(k), kind(c, k), first_for(c, fc),
     field(fc, "right", e), (n = e ; within(n, e)).
@@ -283,7 +283,7 @@ tp_decl(d, x) :- kind(d, "constrained_type"), child(d, ty, 0), child(ty, i, 0), 
 tp_ref(n, x) :- tp_doc(d), docof(n, d), nameref(n, x), tp_name(o, x), docof(o, d), within(n, o).
 // tp_doc(d): a document that declares type parameters (PEP 695); only its names are tested against them. Joined on x
 // alone, every name read met each parameter of its spelling in the batch, to be dropped by `within`.
-.decl tp_doc(d: number)
+.decl tp_doc(d: doc)
 tp_doc(d) :- tp_name(o, _), docof(o, d).
 // look(n, x, s): the lookup of reference n stops at scope s, which binds x. At most one s per reference.
 .decl look(n: node, x: symbol, s: node)
@@ -606,7 +606,7 @@ class_named(q) :- class_def(_, q).
 .decl class_extends(q: symbol, b: symbol)
 class_extends(q, b) :- class_def(c, q), class_base(c, b).
 // subclass(q, b): q inherits from b, directly or transitively (recursive transitive closure).
-.decl subclass(q: symbol, b: symbol)
+.decl subclass(q: symbol, b: symbol) staged
 subclass(q, b) :- class_extends(q, b).
 subclass(q, b) :- subclass(q, m), subclass(m, b).
 // method(cq, x, f): class cq defines method x as f, directly in its body.

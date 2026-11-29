@@ -21,7 +21,7 @@ UP026(a, m) :- plain_import(_, a, x, _), mock_module(x), says("import", m).
 UP026(i, m) :- from_stmt(i, x), mock_module(x), says("from", m).
 UP026(e, m) :- attr_of(_, e, _), attr_of(e, o, "mock"), kind(o, "identifier"), text(o, "mock"), docof(e, d),
     imports_mock(d), says("attribute", m).
-.decl imports_mock(d: number)
+.decl imports_mock(d: doc)
 imports_mock(d) :- import_alias(i, _, q, _, _), @head(q) = "mock", docof(i, d).
 .decl mock_module(m: symbol)
 mock_module("mock"). mock_module("mock.mock").

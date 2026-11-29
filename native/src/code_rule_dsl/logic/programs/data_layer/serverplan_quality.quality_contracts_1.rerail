@@ -119,7 +119,7 @@ in_list("literal_origin", "typing.Literal"). in_list("literal_origin", "typing_e
 // ---- the syntax tables over the tape ----
 .decl snode(n: node)
 snode(n) :- node(d, n, k, _, _), syntax_gate(d), !in_list("excluded_kind", k).
-.decl module_root(d: number, m: node)
+.decl module_root(d: doc, m: node)
 module_root(d, m) :- node(d, m, "module", _, _), snode(m).
 .decl visible_child(p: node, c: node)
 visible_child(p, c) :- child(p, c, _), snode(c).
@@ -211,16 +211,16 @@ parameters(f, n) :- param_node(f, p), kind(p, "identifier"), text(p, n).
 parameters(f, n) :- param_node(f, p), visible_child(p, x), ordinal(x, 0), kind(x, "identifier"), text(x, n).
 
 // ---- files: the module node's text and the path classes (callback_file is projected away) ----
-.decl files(d: number, source: symbol)
+.decl files(d: doc, source: symbol)
 files(d, src) :- module_root(d, m), text(m, src).
-.decl primary_file(d: number)
+.decl primary_file(d: doc)
 primary_file(d) :- files(d, _), doc(d, p), in_list("primary_path", p).
 primary_file(d) :- files(d, _), doc(d, p), @rx_matches(p, "(?:^|/)__init__\\.py$") = 0, @substr(p, 1, 36) = "impl/common/l2070_server_plan/steps/".
 primary_file(d) :- files(d, _), doc(d, p), @rx_matches(p, "(?:^|/)__init__\\.py$") = 0, @substr(p, 1, 51) = "impl/common/l7300_sql_versioned_transactions/steps/".
 primary_file(d) :- files(d, _), doc(d, p), @rx_matches(p, "(?:^|/)__init__\\.py$") = 0, @substr(p, 1, 40) = "impl/common/l9700_sql_graph_query/steps/".
 primary_file(d) :- files(d, _), doc(d, p), @rx_matches(p, "(?:^|/)__init__\\.py$") = 0, @substr(p, 1, 41) = "impl/common/l2070_server_plan/strategies/".
 primary_file(d) :- files(d, _), doc(d, p), @rx_matches(p, "(?:^|/)__init__\\.py$") = 0, @rx_matches(p, "^impl/common/l2070_server_plan/[^/]+$") = 1.
-.decl fallback_file(d: number)
+.decl fallback_file(d: doc)
 fallback_file(d) :- files(d, _), doc(d, p), @rx_matches(p, "(?:^|/)__init__\\.py$") = 0, @substr(p, 1, 14) = "l9750_graphql/".
 fallback_file(d) :- files(d, _), doc(d, p), @rx_matches(p, "(?:^|/)__init__\\.py$") = 0, @substr(p, 1, 15) = "l2080_lazy_orm/".
 fallback_file(d) :- files(d, _), doc(d, p), @rx_matches(p, "(?:^|/)__init__\\.py$") = 0, @substr(p, 1, 20) = "l2060_query_builder/".
@@ -289,9 +289,9 @@ method_start(c, n, s) :- methods(m, c, n, _), start(m, s).
 method_last(c, n, s) :- method_start(c, n, _), s = max t : { method_start(c, n, t) }.
 .decl last_methods(m: node, cls: node, name: symbol)
 last_methods(m, c, n) :- methods(m, c, n, _), start(m, s), method_last(c, n, s).
-.decl mf_start(d: number, name: symbol, s: number)
+.decl mf_start(d: doc, name: symbol, s: number)
 mf_start(d, n, s) :- module_functions(f, n), docof(f, d), start(f, s).
-.decl mf_last(d: number, name: symbol, s: number)
+.decl mf_last(d: doc, name: symbol, s: number)
 mf_last(d, n, s) :- mf_start(d, n, _), s = max t : { mf_start(d, n, t) }.
 .decl last_module_functions(f: node, name: symbol)
 last_module_functions(f, n) :- module_functions(f, n), docof(f, d), start(f, s), mf_last(d, n, s).
@@ -363,15 +363,15 @@ branch_else_build(b) :- branch_else(b, s, e), docof(b, d), exec_build(c), node(d
 branch_else_direct(b) :- branch_else(b, s, e), docof(b, d), exec_direct(c), node(d, c, _, cs, ce), cs >= s, ce <= e.
 
 // ---- module_string_values: the last module-level `NAME = "…"` per name (row_number() by __start DESC = 1) ----
-.decl msv_candidate(d: number, name: symbol, value: symbol, s: number)
+.decl msv_candidate(d: doc, name: symbol, value: symbol, s: number)
 msv_candidate(d, name, v, s) :- assignments(a, t), !assignment_typed(a), kind(t, "identifier"), text(t, name), child(expr, a, _), snode(expr),
     child(root, expr, _), snode(root), kind(root, "module"), field(a, "right", r), docof(a, d), node(d, r, _, rs, re),
     strings(x, v), node(d, x, _, rs, re), start(a, s).
-.decl msv_start(d: number, name: symbol, s: number)
+.decl msv_start(d: doc, name: symbol, s: number)
 msv_start(d, name, s) :- msv_candidate(d, name, _, s).
-.decl msv_last(d: number, name: symbol, s: number)
+.decl msv_last(d: doc, name: symbol, s: number)
 msv_last(d, name, s) :- msv_start(d, name, _), s = max t : { msv_start(d, name, t) }.
-.decl module_string_values(d: number, name: symbol, value: symbol)
+.decl module_string_values(d: doc, name: symbol, value: symbol)
 module_string_values(d, name, v) :- msv_candidate(d, name, v, s), msv_last(d, name, s).
 
 // ---- through_conditions: `x == "through"` / `x in {"through"}` comparisons ----
@@ -401,7 +401,7 @@ through_conditions(c) :- cmp_op(c, _, o, op), in_list("in_op", op), kind(o, k), 
     !through_bad_scalar(o), !through_other(o).
 
 // ---- preop_functions: a set recursion over the in-file call graph by name ----
-.decl preop_functions(d: number, name: symbol)
+.decl preop_functions(d: doc, name: symbol)
 preop_functions(d, n) :- functions(f, n), docof(f, d), descendants(f, c), calls(c, _, _, _, ce), in_list("preop_runtime", ce).
 preop_functions(d, n) :- functions(f, n), docof(f, d), descendants(f, c), calls(c, _, _, _, ce), preop_functions(d, ce).
 
@@ -585,33 +585,33 @@ in_list("runtime_builder_kw", "capability"). in_list("runtime_builder_kw", "fn")
 in_list("runtime_builder_kw", "parse_fn"). in_list("runtime_builder_kw", "service"). in_list("runtime_builder_kw", "store").
 
 // The arms' shared path and source conditions.
-.decl in_tests(d: number)
+.decl in_tests(d: doc)
 in_tests(d) :- files(d, _), doc(d, p), @rx_matches(p, "(?:^|/)tests(?:/|$)") = 1.
-.decl steps_file(d: number)
+.decl steps_file(d: doc)
 steps_file(d) :- files(d, _), doc(d, p), @substr(p, 1, 36) = "impl/common/l2070_server_plan/steps/".
 steps_file(d) :- files(d, _), doc(d, p), @substr(p, 1, 51) = "impl/common/l7300_sql_versioned_transactions/steps/".
 steps_file(d) :- files(d, _), doc(d, p), @substr(p, 1, 40) = "impl/common/l9700_sql_graph_query/steps/".
 // (p IN exec5 OR p IN ('…/sql_backend_executor.py')) AND NOT p = 'l2070_batching/executor.py'
-.decl executor_scope(d: number)
+.decl executor_scope(d: doc)
 executor_scope(d) :- files(d, _), doc(d, p), in_list("exec5", p), p != "l2070_batching/executor.py".
 executor_scope(d) :- files(d, _), doc(d, "impl/common/l2070_server_plan/sql_backend_executor.py").
-.decl exec_helper_source(d: number)
+.decl exec_helper_source(d: doc)
 exec_helper_source(d) :- files(d, src), @rx_matches(src, "_execute_nested_steps|_execute_nested_steps_async|_execute_runtime_sequential_batch|_execute_runtime_sequential_batch_async|_execute_runtime_sequential_batch_async_impl|_execute_runtime_sequential_batch_sync|_execute_runtime_sequential_batch_sync_impl|_finish_replay_like_step|_force_runtime_conditionals|_prepare_runtime_sequential_child|_preprocess_replay_loop|_resolve_conditional|_resolve_conditional_step|_restore_runtime_conditionals|_start_runtime_sequential_batch|_store_runtime_sequential_child_result") = 1.
-.decl prim_or_fallback(d: number)
+.decl prim_or_fallback(d: doc)
 prim_or_fallback(d) :- primary_file(d).
 prim_or_fallback(d) :- fallback_file(d).
-.decl graphql_file(d: number)
+.decl graphql_file(d: doc)
 graphql_file(d) :- files(d, _), doc(d, p), @rx_matches(p, "(?:^|/)l9750_graphql/") = 1.
-.decl graphql_executor_file(d: number)
+.decl graphql_executor_file(d: doc)
 graphql_executor_file(d) :- graphql_file(d), doc(d, p), @rx_matches(p, "(?:^|/)executor\\.py$") = 1.
-.decl contract_first_file(d: number)
+.decl contract_first_file(d: doc)
 contract_first_file(d) :- files(d, _), !in_tests(d), doc(d, p), @rx_matches(p, "(?:^|/)(?:l9750_graphql|l9900_auto_api)/") = 1.
-.decl relationship_compat_exempt(d: number)
+.decl relationship_compat_exempt(d: doc)
 relationship_compat_exempt(d) :- files(d, _), doc(d, p), @rx_matches(p, "(?:^|/)(?:schema_builder|__init__|graphql|relationship_compat)\\.py$") = 1.
-.decl fallback_source(d: number)
+.decl fallback_source(d: doc)
 fallback_source(d) :- files(d, src), @rx_matches(src, "_add_intent|_add_intent_by_ref|_get_lazy_plan|enqueue_lazy_plan_intent|execute_later|return_result") = 1,
     @rx_matches(src, "execute|execute_async|query|query_async|load_with_includes") = 1.
-.decl executor_batch_file(d: number)
+.decl executor_batch_file(d: doc)
 executor_batch_file(d) :- files(d, _), doc(d, p), @rx_matches(p, "(?:^|/)l2070_batching/(?:.*/)?executor\\.py$") = 1.
 // Shared EXISTS subqueries.
 .decl descendant_callee(r: node, callee: symbol)
@@ -775,7 +775,7 @@ diagnostics_2(n, "SPQ-013", id, "_check_executor_python_execution") :- attribute
     docof(n, d), executor_scope(d), exec_helper_source(d), primary_file(d), id = @id(n).
 
 // ---- diagnostics_3 ----
-.decl strategies_file(d: number)
+.decl strategies_file(d: doc)
 strategies_file(d) :- files(d, _), doc(d, p), @substr(p, 1, 41) = "impl/common/l2070_server_plan/strategies/".
 .decl diagnostics_3(n: node, issue: symbol, identity: symbol, detector: symbol)
 diagnostics_3(n, "SPQ-018", id, "_check_executor_python_execution") :- attributes(n, attr, _, _), in_list("runtime_result_kw", attr), method_nodes(_, _, _, cn, n),
@@ -831,7 +831,7 @@ diagnostics_3(n, "SPQ-041", id, "_check_serverplan_cleanup_ratchets") :- calls(n
     prim_or_fallback(d), id = @id(n).
 
 // ---- diagnostics_4 ----
-.decl projection_prefix(d: number)
+.decl projection_prefix(d: doc)
 projection_prefix(d) :- files(d, _), doc(d, p), @substr(p, 1, 20) = "l2060_query_builder/".
 projection_prefix(d) :- files(d, _), doc(d, p), @substr(p, 1, 30) = "impl/common/l2070_server_plan/".
 projection_prefix(d) :- files(d, _), doc(d, p), @substr(p, 1, 15) = "l2080_lazy_orm/".
@@ -904,9 +904,9 @@ diagnostics_4(n, "SPQ-035", id, "_check_include_through_shared_lowering") :- bra
     field(n, "condition", cd), through_conditions(cd), prim_or_fallback(d), id = @id(n).
 
 // ---- diagnostics_5 ----
-.decl doc_py_name(d: number, text: symbol)
+.decl doc_py_name(d: doc, text: symbol)
 doc_py_name(d, t) :- py_names(x, t), docof(x, d).
-.decl doc_callee(d: number, callee: symbol)
+.decl doc_callee(d: doc, callee: symbol)
 doc_callee(d, ce) :- calls(x, _, _, _, ce), docof(x, d).
 // An assignment `x[…] = None` directly in the branch's then-block.
 .decl then_none_reset(b: node)

@@ -457,10 +457,15 @@ fn python_type_relations_agree_with_the_runtime() {
 fn rules_read_the_python_program_through_lib_calls() {
     let project = PathBuf::from(crate::code_rule_dsl::fixtures::fixtures_dir!()).join("python/calls/project");
     // The program's rows are keyed by node paths (decisions 0677, 0722), the rule's by its own nodes; both read a
-    // target's definition by its symbol (`pt_def`). An edge pairs two files' nodes: this test's own output.
+    // target's definition by its symbol (`pt_def`). An edge pairs two files' places: each file gives its calls' and its
+    // definitions' places by the target's symbol, and the cross part joins them (it reads no base relation, 0727).
     let direct_keyed = "
 .decl edge(cp: symbol, cs: number, fp: symbol, fs: number) cross_file
-edge(cp, cs, fp, fs) :- kind(c, \"call\"), t = @node_path(c), call_target(t, f), pt_def(g, f), node(d, c, _, cs, _), doc(d, cp, _), node(h, g, _, fs, _), doc(h, fp, _).
+.decl edge_call(d: doc, t: node_path, cp: symbol, cs: number)
+edge_call(d, t, cp, cs) :- kind(c, \"call\"), t = @node_path(c), node(d, c, _, cs, _), doc(d, cp, _).
+.decl edge_def(h: doc, f: symbol, fp: symbol, fs: number)
+edge_def(h, f, fp, fs) :- pt_def(g, f), node(h, g, _, fs, _), doc(h, fp, _).
+edge(cp, cs, fp, fs) :- edge_call(_, t, cp, cs), call_target(t, f), edge_def(_, f, fp, fs).
 .decl proven(np: symbol, ns: number, ne: number, t: symbol)
 proven(np, ns, ne, u) :- pt_vpos(n), t = @node_path(n), proven_type(t, u), node(d, n, _, ns, ne), doc(d, np, _).
 .decl unknown(cp: symbol, cs: number)
@@ -469,7 +474,11 @@ unknown(cp, cs) :- kind(c, \"call\"), t = @node_path(c), call_open(t), node(d, c
 ";
     let keyed = "
 .decl edge(cp: symbol, cs: number, fp: symbol, fs: number) cross_file
-edge(cp, cs, fp, fs) :- call_target(c, f), pt_def(g, f), node(d, c, _, cs, _), doc(d, cp, _), node(h, g, _, fs, _), doc(h, fp, _).
+.decl edge_from(d: doc, f: symbol, cp: symbol, cs: number)
+edge_from(d, f, cp, cs) :- call_target(c, f), node(d, c, _, cs, _), doc(d, cp, _).
+.decl edge_def(h: doc, f: symbol, fp: symbol, fs: number)
+edge_def(h, f, fp, fs) :- pt_def(g, f), node(h, g, _, fs, _), doc(h, fp, _).
+edge(cp, cs, fp, fs) :- edge_from(_, f, cp, cs), edge_def(_, f, fp, fs).
 .decl proven(np: symbol, ns: number, ne: number, t: symbol)
 proven(np, ns, ne, t) :- proven_type(n, t), node(d, n, _, ns, ne), doc(d, np, _).
 .decl unknown(cp: symbol, cs: number)
@@ -565,8 +574,10 @@ version(m, v) :- env("lib", r), f = cat(r, "/VERSIONS"), file_line(f, _, l), mat
 resolves(q, f) :- modpath(q, p), env("lib", r), d = cat(r, "/", p), dir_entry(d, "__init__.pyi", 0), f = cat(d, "/__init__.pyi").
 resolves(q, f) :- want(q), split_dot(q, m, x), modpath(m, pm), env("lib", r), d = cat(r, "/", pm), dir_entry(d, n, 0), n = cat(x, ".pyi"), f = cat(d, "/", n).
 load(f, q, "python") :- resolves(q, f), version(@head(q), _).
+.decl doc_pkg(path: symbol, m: symbol, p: symbol)
+doc_pkg(path, m, p) :- doc(d, path, m), pkg(d, p).
 .decl got(m: symbol, p: symbol)
-got(m, p) :- doc(d, path, m), pkg(d, p), loaded(path, _, _).
+got(m, p) :- doc_pkg(path, m, p), loaded(path, _, _).
 .decl own(c: node)
 own(n) :- imp(n, _).
 .output got, own
