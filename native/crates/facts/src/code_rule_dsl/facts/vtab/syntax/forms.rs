@@ -127,6 +127,30 @@ pub fn each_node(batch: &Batch, keys: Option<&[i64]>, mut each: impl FnMut(&Proj
     Ok(())
 }
 
+/// `each_node`'s keys a document at a time: `each(p, locals)`, `locals` the keys' nodes in `p`, in tape order. A key's
+/// low bits name its node in the document's table, numbered as the nodes were made, not by place (a file's last
+/// function's nodes can be numbered before its first's), so keys sorted are not in tape order. `keys` sorted: a
+/// document's keys are its id's high bits, so they lie together.
+pub fn each_doc_of(batch: &Batch, keys: &[i64], mut each: impl FnMut(&Projected, &[u32]) -> Result<(), String>) -> Result<(), String> {
+    let doc = |n: i64| (n >> 32) as u32;
+    let mut locals: Vec<u32> = Vec::new();
+    let mut at = 0;
+    while at < keys.len() {
+        let key = doc(keys[at]);
+        let end = at + keys[at..].partition_point(|&n| doc(n) == key);
+        if let Some(i) = batch.docs.position(key) {
+            let p = &batch.docs[i];
+            let mut hint = NONE;
+            locals.clear();
+            locals.extend(keys[at..end].iter().filter_map(|&n| p.local_of_near(n as u32, &mut hint).filter(|&l| l < p.len())));
+            locals.sort_unstable_by_key(|&l| p.node(l));
+            each(p, &locals)?;
+        }
+        at = end;
+    }
+    Ok(())
+}
+
 /// `tape.same_span`: `r(n, c)`, how many of `n`'s ancestors in an unbroken chain up from it span what it does (an
 /// expression statement over its call, a `type` over its expression). Keyed by `n`.
 pub struct SameSpan;
@@ -315,7 +339,8 @@ impl Form for Subtrees {
         "tape.subtrees"
     }
     fn version(&self) -> u32 {
-        1
+        // 2: each document's roots in tape order (version 1 lost every root before the one its keys gave first).
+        2
     }
     fn columns(&self) -> &'static [&'static str] {
         &["node"]
@@ -328,19 +353,25 @@ impl Form for Subtrees {
         let mut keys: Vec<i64> = (0..roots.len()).map(|r| roots.value(r, 0)).collect();
         keys.sort_unstable();
         keys.dedup();
-        // A root under another root gives its nodes once: its subtree is the outer one's.
-        let mut covered: Option<(*const Projected, u32)> = None;
-        each_node(call.batch, Some(&keys), |p, local| {
+        // Each document's roots in tape order: a root under another root gives its nodes once, its subtree the outer
+        // one's. In the keys' order a later function's root came first and covered every root before it in the file.
+        each_doc_of(call.batch, &keys, |p, roots| {
             let f = p.f();
-            let end = f.subtree_end(p.node(local));
-            if covered.is_some_and(|(q, e)| std::ptr::eq(q, p) && p.node(local) < e) {
-                return Ok(());
-            }
-            covered = Some((p as *const Projected, end));
-            let mut s = local;
-            while s < p.len() && p.node(s) < end {
-                out.push(&[p.global(s)]);
-                s += 1;
+            let mut covered: Option<u32> = None;
+            for &local in roots {
+                let x = p.node(local);
+                if covered.is_some_and(|e| x < e) {
+                    continue;
+                }
+                let end = f.subtree_end(x);
+                covered = Some(end);
+                // A projection's nodes are in tape order: the subtree is the run of them from its root to its end.
+                let mut s = local;
+                while s < p.len() && p.node(s) < end {
+                    assert!(s == local || p.node(s) > p.node(s - 1), "tape.subtrees: a projection's nodes out of tape order at {s}");
+                    out.push(&[p.global(s)]);
+                    s += 1;
+                }
             }
             Ok(())
         })

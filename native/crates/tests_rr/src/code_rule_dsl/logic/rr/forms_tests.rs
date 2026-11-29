@@ -312,6 +312,30 @@ fn a_subtrees_form_gives_its_rules_rows() {
     assert!(formed.iter().any(|r| r[1] == "subscript") && formed.iter().any(|r| r[1] == "string"), "{formed:?}");
 }
 
+/// `ann_ctx`'s form over files of several functions, each annotated (fixtures/python/typing/quoted_ann): a node's id
+/// is numbered as the nodes were made, not by place, so the roots' ids sorted are not in tape order. The form gave
+/// each file's last function's annotations alone (6 of model.py's roots lost 4), a root its keys gave first taken
+/// to cover every root before it.
+#[test]
+fn a_subtrees_form_gives_every_root_whatever_its_ids_order() {
+    let model = "from __future__ import annotations\nfrom typing import Optional\n\n\nclass Node:\n    def child(self) -> \"Node\":\n        return self\n\n    def parent(self) -> Optional[\"Node\"]:\n        return None\n\n    def label(self) -> str:\n        return \"n\"\n\n\ndef make() -> \"Node\":\n    return Node()\n\n\ndef first(xs: \"list[Node]\") -> \"Node | None\":\n    return None\n";
+    let using = "from pkg.model import Node, make\n\n\ndef build(n: \"Node\") -> str:\n    return n.label()\n\n\ndef walk() -> str:\n    m = make()\n    return m.child().label()\n";
+    let run = |program: &str, tag: &str| {
+        let dir = crate::code_rule_dsl::fixtures::temp().with_extension(tag);
+        std::fs::create_dir_all(dir.join("pkg")).unwrap();
+        std::fs::write(dir.join("pkg/__init__.py"), "").unwrap();
+        std::fs::write(dir.join("pkg/model.py"), model).unwrap();
+        std::fs::write(dir.join("pkg/use.py"), using).unwrap();
+        rows(program, &dir, "ctxs")
+    };
+    let formed = run(&format!("{SUBTREES}.form ctx tape.subtrees reads root\n"), "subtrees-order");
+    let ruled = run(SUBTREES, "subtrees-order-rules");
+    assert_eq!(formed, ruled);
+    // model.py's six annotations (child's, parent's, label's, make's and first's two) and `Optional["Node"]`'s inner
+    // `type`, and use.py's three.
+    assert_eq!(ruled.iter().filter(|r| r[1] == "type").count(), 10, "{ruled:?}");
+}
+
 /// `start(n, s)`, python/scopes' `wstart`, over its rules' own inputs: a name's nearest scope or comprehension, a
 /// parameter's default or annotation started outside its definition, a comprehension's first iterable outside it,
 /// and (standing in for a string annotation's names) each name in a call `g(...)` started at the module.
