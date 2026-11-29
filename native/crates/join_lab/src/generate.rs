@@ -150,6 +150,11 @@ pub fn parts_of(e: &Entry) -> Result<Vec<&'static str>, String> {
 /// shape's chain or why it has none.
 pub fn classes(entries: &[&Entry], top: usize, also: &[Vec<String>], invocation: &str) -> (String, Vec<(String, Result<Vec<&'static str>, String>)>) {
     let mut report = Vec::new();
+    for c in also {
+        if let Some(n) = c.iter().find(|n| !rerail_join_classes::class::PART_NAMES.contains(&n.as_str())) {
+            panic!("--also {}: {n:?} is no part's name", c.join(","));
+        }
+    }
     let mut chains: Vec<Vec<String>> = also.to_vec();
     for e in entries.iter().take(top) {
         let p = parts_of(e);

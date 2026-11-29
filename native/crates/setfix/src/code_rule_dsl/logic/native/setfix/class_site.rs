@@ -9,7 +9,7 @@
 use std::cell::{Cell, RefCell};
 
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::parts::{At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
+use rerail_join_classes::parts::{AggSetup, At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
 use rerail_join_classes::{CHUNK, Chunk};
 
@@ -453,6 +453,10 @@ enum Kind {
     Filter,
     /// A run of slots set (`Let`, `DocOf` that binds): one map, as the device's.
     Map,
+    /// A step that does nothing (`Unused`): every row passed on, as the device's.
+    Pass,
+    /// An aggregate (`Scalar`: a count, a least or a most) of each binding's matches, bound or tested.
+    Agg,
 }
 
 impl Kind {
@@ -464,6 +468,8 @@ impl Kind {
             Kind::Semi => "Semi",
             Kind::Filter => "Filter",
             Kind::Map => "Map",
+            Kind::Pass => "Pass",
+            Kind::Agg => "Agg",
         }
     }
 }
@@ -489,7 +495,7 @@ fn binds_of(step: &Step) -> Vec<usize> {
     match step {
         Step::Atom { binds, .. } => binds.iter().map(|&(_, s)| s).collect(),
         Step::Let { a, .. } => vec![*a],
-        Step::DocOf { out, bind: true, .. } | Step::Func { out, bind: true, .. } => vec![*out],
+        Step::DocOf { out, bind: true, .. } | Step::Func { out, bind: true, .. } | Step::Scalar { out, bind: true, .. } => vec![*out],
         _ => Vec::new(),
     }
 }
@@ -607,20 +613,23 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         let step = &steps[i];
         c.before.push(bound.clone());
         let (kind, span, fused) = match step {
-            Step::Atom { src, neg, keys, binds, .. } => {
-                match src {
-                    Src::Delta(_) | Src::Full(_) => {}
-                    Src::In(rel, ix) => {
-                        let (rel, ix) = j.src_in(rel, ix);
-                        if rel.view.is_some() && rel.ndead > 0 {
-                            return Err("a view with dead rows");
-                        }
-                        if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && !(keys.len() == 1 && ix.by_value_kind()) && rel.len() > 0 {
-                            return Err("an input's probe by another index");
-                        }
-                    }
-                    Src::FullMulti(..) => return Err("a probe by several orders"),
+            Step::Scalar { src, keys, col, kind, out, bind, bound: None, .. } if i > 0 => {
+                // A sum may pass 64 bits (the walk's pending sum), and a least or most joined back at its extreme
+                // reads its rows there (`back_at_extreme`): both walk.
+                if !matches!(kind, ScalarKind::Count | ScalarKind::Min | ScalarKind::Max) || (*kind != ScalarKind::Count && col.is_none()) {
+                    return Err("an aggregate other than a count, a least or a most");
                 }
+                if back_at_extreme(j, i) {
+                    return Err("an aggregate joined back at its extreme");
+                }
+                if !*bind && !bound.contains(out) {
+                    return Err("an aggregate's test of a slot no step binds");
+                }
+                probed_by(j, src, keys)?;
+                (Kind::Agg, 1, None)
+            }
+            Step::Atom { src, neg, keys, binds, .. } => {
+                probed_by(j, src, keys)?;
                 let kind = match (i, *neg) {
                     // A first step's key is the walk's preset slots' or constants: its rows found by the probe
                     // (`run_into`).
@@ -656,6 +665,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
                 }
                 (Kind::Filter, 1, None)
             }
+            Step::Unused { .. } if i > 0 => (Kind::Pass, 1, None),
             Step::Let { .. } | Step::DocOf { bind: true, .. } if i > 0 => {
                 // Consecutive binds of slots: one map, as many as a record binds.
                 let n = steps[i..].iter().take(RECORD_MOST).take_while(|s| matches!(s, Step::Let { .. } | Step::DocOf { bind: true, .. })).count();
@@ -706,6 +716,24 @@ fn arith_of(step: &Step) -> Option<u32> {
         Arith::Max => 5,
         Arith::Min => 6,
     })
+}
+
+/// Why a part cannot probe `src` by `keys` as the walk does (`ordered`).
+fn probed_by(j: &JoinRule, src: &Src, keys: &[(usize, Key)]) -> Result<(), &'static str> {
+    match src {
+        Src::Delta(_) | Src::Full(_) => Ok(()),
+        Src::In(rel, ix) => {
+            let (rel, ix) = j.src_in(rel, ix);
+            if rel.view.is_some() && rel.ndead > 0 {
+                return Err("a view with dead rows");
+            }
+            if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && !(keys.len() == 1 && ix.by_value_kind()) && rel.len() > 0 {
+                return Err("an input's probe by another index");
+            }
+            Ok(())
+        }
+        Src::FullMulti(..) => Err("a probe by several orders"),
+    }
 }
 
 /// Why no part is of `step`.
@@ -1103,6 +1131,30 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 parts.push(Part::Map(MapSetup { binds: binds.collect() }));
                 continue;
             }
+            Kind::Pass => {
+                parts.push(Part::Pass);
+                continue;
+            }
+            Kind::Agg => {
+                let &Step::Scalar { ref src, ref keys, ref tests, col, kind, out, bind, .. } = step else { unreachable!("an aggregate's part") };
+                // Its probe's columns: its keys', its tests', then the value's.
+                let (mut cols, prog) = prog_of(keys, &[], tests);
+                let col = col.map(|c| cols.iter().position(|&x| x == c).unwrap_or_else(|| {
+                    cols.push(c);
+                    cols.len() - 1
+                }));
+                let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+                let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), q)).collect();
+                let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, None), kv, prog);
+                let kind = match kind {
+                    ScalarKind::Count => 0,
+                    ScalarKind::Min => 2,
+                    ScalarKind::Max => 3,
+                    _ => unreachable!("a planned aggregate's fold (`chain`)"),
+                };
+                parts.push(Part::Agg(AggSetup { probe, kind, col, bind, slot: out, over: Default::default() }));
+                continue;
+            }
             Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi => {}
         }
         let Step::Atom { src, keys, binds, tests, .. } = step else { unreachable!("an atom's part is of an atom") };
@@ -1167,7 +1219,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             Kind::Probe => Part::Probe(probe.carrying(carry)),
             Kind::Anti => Part::Anti(probe),
             Kind::Semi => Part::Semi(probe),
-            Kind::Scan | Kind::Filter | Kind::Map => unreachable!("an atom's part"),
+            Kind::Scan | Kind::Filter | Kind::Map | Kind::Pass | Kind::Agg => unreachable!("an atom's part"),
         });
     }
     let terms = j.out.iter().map(|t| match *t {
@@ -1283,7 +1335,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         for q in 0..span {
             out[i + q][1] = match kinds[p] {
                 Kind::Filter => passed[1 + q],
-                Kind::Map => counts[p].get(),
+                Kind::Map | Kind::Pass => counts[p].get(),
                 _ if q + 1 < span => passed[q],
                 _ => counts[p].get(),
             };

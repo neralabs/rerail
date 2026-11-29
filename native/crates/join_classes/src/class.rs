@@ -146,6 +146,12 @@ macro_rules! desc {
     }};
 }
 
+/// Every part's name (`Part::name`): the names a chain of parts is written in.
+pub const PART_NAMES: &[&str] = &[
+    "Scan", "TextLen", "Probe", "Anti", "Semi", "Filter", "Map", "Pass", "Agg", "SubText", "TextIs", "ViewScan", "ViewJoin", "ViewSemi", "ViewAnti",
+    "NodeText", "MadeText", "TextCmp", "TextTest", "TextOp", "Witness",
+];
+
 /// A part set up.
 pub enum Part<'a, D: Site = Program> {
     Scan(ScanSetup<'a, D>),
