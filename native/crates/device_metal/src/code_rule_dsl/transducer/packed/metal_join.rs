@@ -2506,6 +2506,15 @@ impl Batch {
                 continue;
             }
             let (r, room) = (unsafe { &*b.rel }, &b.room);
+            // A test's batch that loses each index a class reads after it (`LOSE_READ_AFTER`), as a program stopped
+            // before its build loses it (below).
+            #[cfg(test)]
+            if b.read_after && !lent && LOSE_READ_AFTER.load(std::sync::atomic::Ordering::Relaxed) {
+                self.done.read_lost += 1;
+                // SAFETY: the batch's work has completed; no reader outside it was given the index.
+                unsafe { r.give_back_index(&b.home.block, room) };
+                continue;
+            }
             // Its program stopped before the build's phase: at a round end before it (no new rows, or handed back to
             // the CPU, decision 0657: a stratum handed back after its seed round left its delta rules' index of an input
             // marked built and empty, and the CPU's readers by it found no rows), or before its last phase (an arena
@@ -7586,3 +7595,8 @@ mod join_rust {
         assert_eq!(digests, rerail_ukl_rust::JOIN_PROGRAM, "join_stages.uglykl changed: bring rerail_ukl_rust::join_program to it, then its digests ({digests:#018x?})");
     }
 }
+
+/// A test's batches lose every index read after them (`Batch::read_after`): given back at `finish`, counted in
+/// `Done::read_lost`, as where a program stopped before its build.
+#[cfg(test)]
+pub(in crate::code_rule_dsl) static LOSE_READ_AFTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

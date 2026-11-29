@@ -1948,6 +1948,100 @@ use rerail_blocks::vector::Vector;
         assert!(in_place > 0, "the strata read their input in place");
     }
 
+    /// A wave's strata run by their classes, where the wave's batch lost an index they read after it (`Done::read_lost`:
+    /// its program stopped before the build): every stratum's runs go again by their stages, not only the first's to
+    /// resume, which took the wave's completion. A later one's classes ran over indexes never built, its heads short of
+    /// rows (the whole corpus with classes on, 2026-11-29: mn_dec_class 85,729 rows, 34,806 to 35,668).
+    #[test]
+    fn a_waves_strata_all_run_again_where_it_lost_an_index_their_classes_read() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let _host = rerail_accel::gpu::shared::on_host();
+        // A stratum whose wave lost an index runs again, past its one launch (`RERAIL_ONE_LAUNCH_CHECK=log`: not this
+        // test's subject).
+        let _log = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_ONE_LAUNCH_CHECK", "log")]);
+        use crate::code_rule_dsl::logic::lanes::wave;
+        use crate::code_rule_dsl::transducer::packed::metal_join::LOSE_READ_AFTER;
+        use std::sync::atomic::Ordering::Relaxed;
+        struct Lose;
+        impl Drop for Lose {
+            fn drop(&mut self) {
+                LOSE_READ_AFTER.store(false, Relaxed);
+            }
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let mut got = Vec::new();
+        for (pass, (waves, lose)) in [(false, false), (true, false), (true, true)].into_iter().enumerate() {
+            // A relation of its own each pass, the same rows: an index of it the pass's batch builds (one an earlier
+            // pass built is found built, and none is lost).
+            db.execute_batch(&format!("CREATE TEMP TABLE n{pass} (c0, c1);")).unwrap();
+            for k in 0..400 {
+                db.execute(&format!("INSERT INTO n{pass} VALUES (?1, ?2)"), rusqlite::params![format!("s{}", k % 37), k]).unwrap();
+            }
+            let n = format!("t:x:{}:{}:si", hex(&format!("temp.n{pass}")), hex("c0, c1"));
+            // Each a probe of `n` by its first column: an index its batch builds, which its class reads after it.
+            let strata = [
+                ("lost_a", "h0", "ii", format!("pos {n} v0 v1\npos {n} v0 v2\nhead v1 v2")),
+                ("lost_b", "h1", "ii", format!("pos {n} v0 v1\npos {n} v0 v2\nhead v2 v1")),
+                ("lost_c", "h2", "si", format!("pos {n} v0 v1\npos {n} v0 v2\nhead v0 v2")),
+            ];
+            for (name, h, ty, rule) in &strata {
+                db.execute_batch(&format!("DROP TABLE IF EXISTS temp.{h}; CREATE TEMP TABLE {h} (c0, c1);")).unwrap();
+                super::super::open(&db, &format!("name {name}\ndevice\nrel {h} {ty} empty\nseed 0 {}", hex(rule))).unwrap();
+            }
+            let mut classed = Vec::new();
+            if waves {
+                {
+                    let _w = wave::suspendable();
+                    for (name, _, _, _) in &strata {
+                        let status = super::super::run(&db, name, 0).unwrap();
+                        assert!(status.ends_with(" 3"), "{name} waits for its wave: {status}");
+                    }
+                }
+                let _lose = lose.then(|| {
+                    LOSE_READ_AFTER.store(true, Relaxed);
+                    Lose
+                });
+                assert_eq!(wave::flush(strata.len()).unwrap(), 1, "one commit for the level's strata");
+                drop(_lose);
+                for (name, _, _, _) in &strata {
+                    let status = super::super::run(&db, name, 0).unwrap();
+                    assert!(!status.ends_with(" 3"), "{name} finished: {status}");
+                    let report = super::take_report().expect("a device report");
+                    assert!(report.refused.is_none() && report.waved == 1, "{report:?}");
+                    classed.push(report.class_rows);
+                }
+            } else {
+                for (name, _, _, _) in &strata {
+                    super::super::run(&db, name, 0).unwrap();
+                    assert!(super::take_report().is_some_and(|r| r.refused.is_none() && r.waved == 0));
+                }
+            }
+            if waves && !lose {
+                assert!(classed.iter().all(|&c| c > 0), "each stratum run by its class in the wave: {classed:?}");
+            }
+            if lose {
+                assert_eq!(classed, vec![0; strata.len()], "no stratum's class run over the indexes its wave lost");
+            }
+            let mut rows = Vec::new();
+            for (name, h, _, _) in &strata {
+                super::super::close(&db, name).unwrap();
+                let mut r: Vec<(i64, i64)> = db.prepare(&format!("SELECT c0, c1 FROM temp.{h}")).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                r.sort_unstable();
+                assert!(!r.is_empty(), "{name} made rows");
+                rows.push(r);
+            }
+            got.push(rows);
+        }
+        assert_eq!(got[1], got[0], "the strata's rows by their classes in a wave are their runs' alone");
+        assert_eq!(got[2], got[0], "the strata's rows where their wave lost the indexes their classes read");
+    }
+
     /// Decision 0386, the queue's bound: a stratum that waits for its wave leaves no command buffer open on its
     /// thread. The wave keeps its strata's committed work and waits once when flushed; an open one held by a thread
     /// that then waits (or goes idle, as a pool's thread after its job) holds one of the queue's 64 until a thread

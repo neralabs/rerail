@@ -3080,8 +3080,10 @@ fn run_here(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner
 thread_local! {
     /// The waves flushed, by number: their completion (or why they failed), and the device's seconds not yet
     /// counted by a stratum.
-    /// With the bytes its programs' claims wanted where they passed their arena (0: none), for each of its strata.
-    static FLUSHED: RefCell<HashMap<u64, Result<(Option<mj::Done>, usize, bool), String>>> = RefCell::new(HashMap::new());
+    /// With the bytes its programs' claims wanted where they passed their arena (0: none), whether a gate stopped a
+    /// program, and the indexes its programs stopped before (`Done::read_lost`), for each of its strata: the completion
+    /// itself is the first stratum's to resume.
+    static FLUSHED: RefCell<HashMap<u64, Result<(Option<mj::Done>, usize, bool, u32), String>>> = RefCell::new(HashMap::new());
     /// Strata waiting for their wave, by ticket: their encoded runs, their wave, their report so far.
     // state: bookkeeping (strata parked until their wave completes; no relation's rows).
     static SUSPENDED: RefCell<HashMap<u64, (Vec<Run<'static>>, u64, Report, Vector<usize>, Option<PrePlaced>)>> = RefCell::new(HashMap::new());
@@ -3290,8 +3292,8 @@ pub(in crate::code_rule_dsl) fn submit_units(units: &[(&[(&Plan, &JoinRule, usiz
         let done = on_lane("stratum joins (a component's units)", 1, || batch.finish().map_err(|e| format!("{e:?}")));
         FLUSHED.with_borrow_mut(|f| f.insert(n, done.map(|d| {
             let full = if d.arena_full { d.arena_wanted.max(1) } else { 0 };
-            let stopped = d.stopped;
-            (Some(d), full, stopped)
+            let (stopped, read_lost) = (d.stopped, d.read_lost);
+            (Some(d), full, stopped, read_lost)
         })));
     }
     let mut tickets = Vec::with_capacity(units.len());
@@ -3334,8 +3336,8 @@ fn open_wave() -> Result<(), String> {
         if SUSPENDED.with_borrow(|s| s.values().any(|v| v.1 == n)) {
             FLUSHED.with_borrow_mut(|f| f.insert(n, done.map(|d| {
                 let full = if d.arena_full { d.arena_wanted.max(1) } else { 0 };
-                let stopped = d.stopped;
-                (Some(d), full, stopped)
+                let (stopped, read_lost) = (d.stopped, d.read_lost);
+                (Some(d), full, stopped, read_lost)
             })));
         }
         Ok(())
@@ -3425,15 +3427,16 @@ fn resume_(ticket: u64, rules: &[(&Plan, &JoinRule, usize)], store: &Store, name
         None => Err("a stratum's wave was not flushed".to_owned()),
         Some(Err(e)) => Err(e.clone()),
         // The wave's device seconds, counted once (by its first stratum); its arena's state, every stratum's.
-        Some(Ok((d, full, stopped))) => Ok((d.take(), *full, *stopped)),
+        Some(Ok((d, full, stopped, read_lost))) => Ok((d.take(), *full, *stopped, *read_lost)),
     });
     // The wave's last stratum to resume lets its entry go: a wave's strata all wait on the thread that opened it, and
     // none joins it once flushed.
     if !SUSPENDED.with_borrow(|s| s.values().any(|v| v.1 == wave)) {
         FLUSHED.with_borrow_mut(|f| f.remove(&wave));
     }
-    let (done, full, stopped) = done?;
-    let read_lost = done.as_ref().map_or(0, |d| d.read_lost);
+    // Every stratum's classes held to the indexes the wave did not build, not only the first's to resume: a later one
+    // ran its classes over indexes never built, its heads short of rows (the whole corpus, 2026-11-29).
+    let (done, full, stopped, read_lost) = done?;
     if let Some(d) = done {
         tally(&mut rep, &d);
     }
