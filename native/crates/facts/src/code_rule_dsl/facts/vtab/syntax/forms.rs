@@ -78,7 +78,7 @@ pub trait Form: Send + Sync {
 static FORMS: OnceLock<Vec<&'static dyn Form>> = OnceLock::new();
 
 /// The language-free forms.
-const TAPE: &[&dyn Form] = &[&SameSpan, &Unwrap, &NearestText, &Subtrees, &Reach, &FieldText, &FieldAndText, &Text, &Dotted, &NearestOf, &Walk];
+const TAPE: &[&dyn Form] = &[&SameSpan, &Unwrap, &NearestText, &Subtrees, &Reach, &FieldText, &FieldAndText, &Text, &Dotted, &NearestOf, &Walk, &Nodes, &StepDown, &StepDownNamed];
 
 /// Registers a language's forms (once, at load), with the tape's.
 pub fn install_forms(forms: Vec<&'static dyn Form>) {
@@ -563,6 +563,181 @@ impl Step<'_> {
             Pick::Field(f) => Some(f),
             _ => None,
         }
+    }
+}
+
+/// `tape.nodes COL…`: `r(n)`, every node in column `COL` of each relation it reads (one column a relation, in their
+/// order), once each (Python's `pt_vroot`, the nodes whose value is read: a union of ten relations' columns, 512,715
+/// rows to 102,457 nodes on callreal). Made whole, in node order.
+pub struct Nodes;
+
+impl Form for Nodes {
+    fn name(&self) -> &'static str {
+        "tape.nodes"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn columns(&self) -> &'static [&'static str] {
+        &["node"]
+    }
+    fn keyed(&self) -> &'static [usize] {
+        &[]
+    }
+    fn rows(&self, call: &FormCall<'_>, _column: usize, out: &mut FormRows) -> Result<(), String> {
+        if call.args.len() != call.reads.len() {
+            return Err(format!("tape.nodes takes a column of each relation it reads: {} columns for {} relations", call.args.len(), call.reads.len()));
+        }
+        let mut cols = Vec::with_capacity(call.args.len());
+        for (a, r) in call.args.iter().zip(call.reads) {
+            let c: usize = a.parse().map_err(|_| format!("tape.nodes: `{a}` is no column"))?;
+            if c >= r.columns().len() {
+                return Err(format!("tape.nodes: column {c} of a relation of {} columns", r.columns().len()));
+            }
+            cols.push(c);
+        }
+        let mut nodes: Vec<i64> = Vec::with_capacity(call.reads.iter().map(|r| r.len()).sum());
+        for (r, &c) in call.reads.iter().zip(&cols) {
+            nodes.extend((0..r.len()).map(|i| r.value(i, c)));
+        }
+        nodes.sort_unstable();
+        nodes.dedup();
+        for n in nodes {
+            out.push(&[n]);
+        }
+        Ok(())
+    }
+}
+
+/// `tape.step STEP…` (reads `from`): `r(n, t)`, for each node `n` of `from` (its first column) and each step from
+/// `n`'s kind, `t` its child under the step's field. Each `STEP` is `KIND.FIELD`, or `KIND.FIELD~WRAP`: a child of
+/// kind `WRAP` gives its first child in its place (Python's `py_not`: `not (t)` tests `t`). Made whole.
+pub struct StepDown;
+
+/// `tape.step_named STEP… / SYMBOL` (reads `from [more]`): `r(n, t, SYMBOL)`, `tape.step`'s rows with `SYMBOL`, and
+/// every row of `more` (Python's `pt_icall`: a subscript's value called by `__getitem__`, and a statement's implicit
+/// calls, `pt_scall`). Made whole.
+pub struct StepDownNamed;
+
+/// `tape.step`'s rows, each `(n, t)` to `each`.
+fn steps_down(call: &FormCall<'_>, words: &[&str], form: &str, mut each: impl FnMut(i64, i64)) -> Result<(), String> {
+    let mut froms: Vec<[&str; 1]> = Vec::new();
+    let mut fields: Vec<&str> = Vec::new();
+    let mut wraps: Vec<[&str; 1]> = Vec::new();
+    for w in words {
+        let (w, wrap) = w.split_once('~').map_or((*w, ""), |(w, t)| (w, t));
+        let Some((k, f)) = w.split_once('.') else { return Err(format!("{form}: `{w}` is no step (`KIND.FIELD`)")) };
+        froms.push([k]);
+        fields.push(f);
+        wraps.push([wrap]);
+    }
+    if froms.is_empty() {
+        return Err(format!("{form} takes its steps"));
+    }
+    let Some(from) = call.reads.first() else { return Err(format!("{form} reads the nodes it steps from")) };
+    let mut kinds: Vec<KindSet<'_>> = froms.iter().map(|n| KindSet::new(n)).collect();
+    let mut wrap: Vec<KindSet<'_>> = wraps.iter().map(|n| KindSet::new(n)).collect();
+    let mut codes = FieldSet::new(&fields);
+    let mut nodes: Vec<i64> = (0..from.len()).map(|i| from.value(i, 0)).collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    let of_doc = |n: i64| (n >> 32) as u32;
+    let mut lo = 0;
+    while lo < nodes.len() {
+        let d = of_doc(nodes[lo]);
+        let hi = lo + nodes[lo..].partition_point(|&n| of_doc(n) == d);
+        if let Some(i) = call.batch.docs.position(d)
+            && !call.batch.docs.withheld(i)
+        {
+            let p = &call.batch.docs[i];
+            let f = p.f();
+            let mut hint = NONE;
+            for &n in &nodes[lo..hi] {
+                let Some(l) = p.local_of_near(n as u32, &mut hint).filter(|&l| l < p.len()) else { continue };
+                let x = p.node(l);
+                let k = f.kind(x);
+                for si in 0..kinds.len() {
+                    if !kinds[si].has(k) {
+                        continue;
+                    }
+                    let Some(code) = codes.codes(k)[si] else { continue };
+                    let mut targets: Vec<u32> = Vec::new();
+                    f.each_child_field(x, |c, fc| {
+                        if fc == code {
+                            let c = p.local_of_node(c);
+                            if c != NONE {
+                                targets.push(c);
+                            }
+                        }
+                    });
+                    for t in targets {
+                        let t = if wrap[si].has(f.kind(p.node(t))) { p.children(t).next().unwrap_or(NONE) } else { t };
+                        if t != NONE {
+                            each(p.global(l), p.global(t));
+                        }
+                    }
+                }
+            }
+        }
+        lo = hi;
+    }
+    Ok(())
+}
+
+impl Form for StepDown {
+    fn name(&self) -> &'static str {
+        "tape.step"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn columns(&self) -> &'static [&'static str] {
+        &["node", "node"]
+    }
+    fn keyed(&self) -> &'static [usize] {
+        &[]
+    }
+    fn rows(&self, call: &FormCall<'_>, _column: usize, out: &mut FormRows) -> Result<(), String> {
+        if call.reads.len() != 1 {
+            return Err("tape.step reads the nodes it steps from".into());
+        }
+        steps_down(call, call.args, "tape.step", |n, t| out.push(&[n, t]))
+    }
+}
+
+impl Form for StepDownNamed {
+    fn name(&self) -> &'static str {
+        "tape.step_named"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn columns(&self) -> &'static [&'static str] {
+        &["node", "node", "sym"]
+    }
+    fn keyed(&self) -> &'static [usize] {
+        &[]
+    }
+    fn rows(&self, call: &FormCall<'_>, _column: usize, out: &mut FormRows) -> Result<(), String> {
+        let (steps, name) = halves(call.args);
+        let [name] = name else { return Err("tape.step_named takes its steps, then `/` and one symbol".into()) };
+        let more = match call.reads {
+            [_] => None,
+            [_, m] if m.columns().len() == 3 => Some(m),
+            _ => return Err("tape.step_named reads the nodes it steps from, then a relation of its rows".into()),
+        };
+        let text = out.text((*name).to_owned());
+        let mut made: Vec<[i64; 2]> = Vec::new();
+        steps_down(call, steps, "tape.step_named", |n, t| made.push([n, t]))?;
+        for [n, t] in made {
+            out.push(&[n, t, text]);
+        }
+        if let Some(m) = more {
+            for i in 0..m.len() {
+                out.push(&[m.value(i, 0), m.value(i, 1), FormRows::atom(m.value(i, 2))]);
+            }
+        }
+        Ok(())
     }
 }
 

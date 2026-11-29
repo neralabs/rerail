@@ -244,6 +244,12 @@ impl ProgramPass for MergeIdentical {
                 b.fields().set_about_rows(name, rows);
             }
         }
+        // The Rust forms (`.form`, settings until `forms::Forms` makes them): a merged relation is its class, in a
+        // form's relation and its reads as in the rules.
+        let mut settings = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::settings(&*input);
+        if super::forms::rename_all(&mut settings, |r| rename.get(r).cloned()) {
+            b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Settings(&settings));
+        }
         // The request record (decision 0331) after the merge: a renamed reader is read by its
         // class's name, and a request's copy merged into it leaves the record with its rules.
         {

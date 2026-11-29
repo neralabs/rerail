@@ -16,7 +16,7 @@ use crate::code_rule_dsl::facts::vtab::syntax::forms;
 use crate::code_rule_dsl::logic::program_image::fields::ProgramFields;
 use crate::code_rule_dsl::logic::program_image::manager::{Cx, ProgramPass, ProgramW};
 use crate::code_rule_dsl::logic::program_image::{About, ArchivedNativeSpec, CmpOp, Cell, Lit, NativeKind, Rows, T, TermRef, Version};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -84,15 +84,33 @@ pub fn rename_reads(settings: &mut [(String, String)], rename: impl Fn(&str) -> 
     renamed
 }
 
+/// Renames the relations of the forms in `settings` (`.form`, read as settings until `Forms` makes them), each form's
+/// relation and each relation it reads: a merge of identical relations (`merge::MergeIdentical`) reads a relation
+/// merged by its class's name, in a form as in its rules (python/points-to-file's `pt_vroot` read `pt_attr_of`,
+/// merged into scopes' `attr_of`). Whether one was.
+pub fn rename_all(settings: &mut [(String, String)], rename: impl Fn(&str) -> Option<String>) -> bool {
+    let mut renamed = false;
+    for (_, value) in settings.iter_mut().filter(|(k, _)| k == SETTING) {
+        let mut words: Vec<String> = value.split_whitespace().map(str::to_owned).collect();
+        if let Some(r) = words.first().and_then(|w| rename(w)) {
+            words[0] = r;
+            renamed = true;
+        }
+        *value = words.join(" ");
+    }
+    rename_reads(settings, rename) || renamed
+}
+
 /// The version's declared forms, checked: each form registered with its relation's column types, each relation read
-/// declared, no relation twice. A form of a relation the version does not declare is another program's (a pack's
-/// settings go to each of the programs it is split into: its phases, a pass's instances) and is passed over.
+/// declared, no relation twice. A form of a relation the version does not declare, or declares with no rule of it (an
+/// input here: a phase reading another's export), is another program's (a pack's settings go to each of the
+/// programs it is split into: its phases, a pass's instances) and is passed over.
 pub fn declared(v: &Version) -> Result<Vec<Declared>> {
     let mut out: Vec<Declared> = Vec::new();
     for text in ProgramFields::setting_values(v, SETTING) {
         let d = parse(&text)?;
         let bad = |why: String| format!("`.form {text}`: {why}");
-        let Some(decl) = v.decl_of(&d.rel) else {
+        let Some(decl) = v.decl_of(&d.rel).filter(|_| v.rules().any(|r| v.rel_name(r.head().rel()) == d.rel)) else {
             crate::code_rule_dsl::logic::profile::decision("Rust forms of another program", || d.rel.clone());
             continue;
         };
@@ -102,7 +120,14 @@ pub fn declared(v: &Version) -> Result<Vec<Declared>> {
             return Err(bad(format!("{} makes columns {:?}, {} has {:?}", d.form, form.columns(), d.rel, types)));
         }
         if let Some(r) = d.reads.iter().find(|r| v.decl_of(r).is_none()) {
-            return Err(bad(format!("it reads {r}, which is not declared")));
+            // The relations declared under a name holding it (a rewrite's renaming of it), for the reader.
+            let like: Vec<String> = v.decls().into_iter().map(|d| v.text(d.name()).to_owned()).filter(|n| n.contains(r.as_str())).collect();
+            let ruled: BTreeSet<String> = v
+                .rules()
+                .filter(|x| v.rel_name(x.head().rel()) == d.rel)
+                .flat_map(|x| x.body().filter_map(|l| match l.view() { Lit::Atom(a) => Some(v.rel_name(a.rel()).to_owned()), _ => None }).collect::<Vec<_>>())
+                .collect();
+            return Err(bad(format!("it reads {r}, which is not declared (declared: {like:?}; its rules read {ruled:?})")));
         }
         if out.iter().any(|o| o.rel == d.rel) {
             return Err(bad(format!("{} has two forms", d.rel)));

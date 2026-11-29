@@ -449,6 +449,105 @@ fn a_reach_form_from_kinds_gives_its_rules_rows() {
     assert!(texts.contains(&"x") && texts.contains(&"not x") && texts.contains(&"a") && texts.contains(&"(b)"), "{formed:?}");
 }
 
+/// `program`'s `output` over `text` in one file, in a directory of `tag`.
+fn one_file(program: &str, text: &str, tag: &str, output: &str) -> Vec<Vec<String>> {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension(tag);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("c.py"), text).unwrap();
+    rows(program, &dir, output)
+}
+
+/// Calls and subscripts, a call's callee an argument too, a subscript of a subscript and one in parentheses.
+const STEPS_TEXT: &str = "f(g, g(1))
+x = a[0][1]
+y = (b)[2]
+if not (not z):
+    pass
+elif not ((w)):
+    pass
+h(k)(m)
+";
+
+/// `read(n)`, python/points-to-file's `pt_vroot`: a union of columns of other relations, a node in several of them.
+const NODES: &str = r#"#include "core.rerail"
+.decl callee(c: node, f: node)
+callee(c, f) :- kind(c, "call"), field(c, "function", f).
+.decl posarg(c: node, i: number, a: node)
+posarg(c, i, a) :- kind(c, "call"), field(c, "arguments", l), child(l, a, i).
+.decl read(n: node)
+read(f) :- callee(_, f).
+read(a) :- posarg(_, _, a).
+.decl reads(b: number, k: symbol)
+reads(b, k) :- read(n), node(_, n, k, b, _).
+.output reads
+"#;
+
+/// `tape.nodes` gives its rules' rows: each node once, however many of its reads hold it.
+#[test]
+fn a_nodes_form_gives_its_rules_rows() {
+    let form = ".form read tape.nodes reads callee posarg args 1 2
+";
+    let formed = one_file(&format!("{NODES}{form}"), STEPS_TEXT, "nodes", "reads");
+    assert_eq!(formed, one_file(NODES, STEPS_TEXT, "nodes-rules", "reads"));
+    // `f`, `g` and `g(1)`'s callee `g`, `g(1)`, `1`; `h(k)`, `h`, `k`, `m`.
+    assert_eq!(formed.len(), 9, "{formed:?}");
+    let refused = std::panic::catch_unwind(|| one_file(&format!("{NODES}.form read tape.nodes reads callee posarg args 1\n"), STEPS_TEXT, "nodes-refused", "reads"));
+    assert!(refused.is_err(), "a column for each relation it reads");
+}
+
+/// `neg(c, a)`, python/conditions' `py_not`, over `py_cond`'s form: `not t` and `not (t)` test `t`.
+const STEPS: &str = r#"#include "core.rerail"
+.decl cond(c: node)
+cond(c) :- kind(i, "if_statement"), field(i, "condition", c).
+cond(c) :- kind(i, "elif_clause"), field(i, "condition", c).
+.decl neg(c: node, a: node)
+neg(c, a) :- cond(c), kind(c, "not_operator"), field(c, "argument", a), !kind(a, "parenthesized_expression").
+neg(c, a) :- cond(c), kind(c, "not_operator"), field(c, "argument", p), kind(p, "parenthesized_expression"), child(p, a, 0).
+cond(a) :- neg(_, a).
+.form cond tape.reach args ^if_statement.condition ^elif_clause.condition not_operator.argument~parenthesized_expression
+.decl negs(b: number, x: symbol)
+negs(b, x) :- neg(c, a), node(_, c, _, b, _), text(a, x).
+.output negs
+"#;
+
+/// `tape.step` gives its rules' rows, through one pair of parentheses.
+#[test]
+fn a_step_form_gives_its_rules_rows() {
+    let form = ".form neg tape.step reads cond args not_operator.argument~parenthesized_expression
+";
+    let formed = one_file(&format!("{STEPS}{form}"), STEPS_TEXT, "step", "negs");
+    assert_eq!(formed, one_file(STEPS, STEPS_TEXT, "step-rules", "negs"));
+    let texts: Vec<&str> = formed.iter().map(|r| r[1].as_str()).collect();
+    assert!(texts.contains(&"not z") && texts.contains(&"z") && texts.contains(&"(w)"), "{formed:?}");
+}
+
+/// `ic(c, o, a)`, python/points-to-file's `pt_icall`: a subscript's value called by `__getitem__`, and a relation's
+/// rows of other calls.
+const NAMED: &str = r#"#include "core.rerail"
+.decl sub(c: node)
+sub(c) :- kind(c, "subscript").
+sub(c) :- kind(c, "call").
+.decl other(c: node, o: node, a: symbol)
+other(c, o, "__call__") :- kind(c, "call"), field(c, "function", o).
+.decl ic(c: node, o: node, a: symbol)
+ic(c, o, "__getitem__") :- sub(c), kind(c, "subscript"), field(c, "value", o).
+ic(c, o, a) :- other(c, o, a).
+.decl ics(b: number, x: symbol, a: symbol)
+ics(b, x, a) :- ic(c, o, a), node(_, c, _, b, _), text(o, x).
+.output ics
+"#;
+
+/// `tape.step_named` gives its rules' rows: its steps' with its symbol, and every row of the relation it adds.
+#[test]
+fn a_named_step_form_gives_its_rules_rows() {
+    let form = ".form ic tape.step_named reads sub other args subscript.value / __getitem__
+";
+    let formed = one_file(&format!("{NAMED}{form}"), STEPS_TEXT, "named", "ics");
+    assert_eq!(formed, one_file(NAMED, STEPS_TEXT, "named-rules", "ics"));
+    let by = |a: &str| formed.iter().filter(|r| r[2] == a).count();
+    assert_eq!((by("__getitem__"), by("__call__")), (3, 4), "{formed:?}");
+}
+
 /// Classes, methods, a nested function, a lambda, a definition in a function, attributes and a match's patterns.
 const NAMES_TEXT: &str = "import os\nclass C:\n    def m(self, k=1):\n        def inner(): pass\n        return os.path.join(k, f(x=1))\n    class D:\n        def n(self): pass\nlam = lambda: 0\ndef top():\n    class E: pass\nmatch v:\n    case Point(x=px): pass\n    case os.PathLike(): pass\n";
 

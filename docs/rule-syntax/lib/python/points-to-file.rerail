@@ -463,6 +463,7 @@ pt_pmeth(ka, w, m) :- pt_rtvar(mm, ka, w), pt_aproto(ka), field(mm, "name", n), 
 .decl pt_icall(c: node, o: node, a: symbol)
 pt_icall(c, o, "__getitem__") :- pt_vpos(c), kind(c, "subscript"), field(c, "value", o).
 pt_icall(c, o, a) :- pt_scall(c, o, a).
+.form pt_icall tape.step_named reads pt_vpos pt_scall args subscript.value / __getitem__
 // pt_scall(c, o, a): a statement's implicit calls. A loop's statement holds its iterator, its target the iterator's
 // next value; a `with` alias the value entered.
 .decl pt_scall(c: node, o: node, a: symbol)
@@ -702,6 +703,7 @@ pt_vroot(e) :- pt_dexpr(_, e).
 pt_vroot(e) :- pt_basex(_, e).
 pt_vroot(a) :- pt_posarg(_, _, a).
 pt_vroot(v) :- pt_pdefault(_, _, v).
+.form pt_vroot tape.nodes reads pt_callee pt_attr_of pt_asg pt_retval pt_dexpr pt_basex pt_posarg pt_pdefault pt_iawait pt_scall args 1 1 2 1 1 1 2 2 1 1
 pt_vpos(e) :- pt_vroot(e), !host_node(e, _).
 pt_vpos(c) :- pt_vpos(n), kind(n, "parenthesized_expression"), child(n, c, 0).
 pt_vpos(c) :- pt_vpos(n), kind(n, "conditional_expression"), child(n, c, 0).
