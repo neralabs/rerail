@@ -362,8 +362,10 @@ ref_target(l, w) :- kind(l, "member_expression"), field(l, "object", o), ref_obj
 .decl value_target(t: node, l: node)  // t is `v.x` or `v[k]` on a ref's value v loaded at l
 value_target(t, l) :- mem_load(t), field(t, "object", o), rv_base(o, l).
 .decl guarded(a: node, w: symbol)  // an if around a, in its function, tests w's current
-guarded(a, w) :- ref_target(_, w), rc_own(a, g), kind(i, "if_statement"), within(a, i), within(i, g),
-    field(i, "condition", c), guard_test(c, w).
+// Seeded by the write itself (its own `r.x`), not by every file's ref names: a seed with no location joins
+// documents and crosses (decision 0652).
+guarded(a, w) :- kind(a, "assignment_expression"), field(a, "left", l), ref_target(l, w), rc_own(a, g),
+    kind(i, "if_statement"), within(a, i), within(i, g), field(i, "condition", c), guard_test(c, w).
 .decl guard_test(c: node, w: symbol)  // r.current == null, !r.current, (…) of one, on ref w
 guard_test(c, w) :- null_compare(c), (field(c, "left", x) ; field(c, "right", x)), guard_ref(x, w).
 guard_test(c, w) :- kind(c, "unary_expression"), op(c, "!"), field(c, "argument", x), guard_ref(x, w).
