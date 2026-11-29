@@ -503,10 +503,11 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     }
     // Words inside a region of its own or a lease (at most 64 MB: not a reservation, whose range a pair of 32-bit
     // values may fall in) that are not bound again: an address its encoding wrote without naming it (`Job::names`),
-    // which a replay would read or write in the engine's memory. A capture holds none.
+    // which a replay would read or write in the engine's memory. A capture holds none. Not the table of bases': its
+    // address words are its descriptors' (`typed`), the rest a lease's bytes no launch reads (decision 0740).
     let bound: std::collections::HashSet<(usize, usize)> = refs.iter().copied().collect();
     let mut unbound = 0u64;
-    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && r.role != "text" && r.role != "counts") {
+    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && r.role != "text" && r.role != "counts" && r.role != "bases") {
         for (at, n) in r.runs() {
             for o in (at.next_multiple_of(8)..(at + n) / 8 * 8).step_by(8) {
                 let a = word(r, o);

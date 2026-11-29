@@ -39,6 +39,7 @@ pub mod long;
 pub mod col;
 #[cfg(any(unix, windows))]
 pub mod deferrable;
+pub mod descriptor;
 pub mod facts;
 pub mod free;
 /// A relation's reads in UKL, for every kernel that reads a relation in its block (decision 0325; the host's are
