@@ -66,11 +66,11 @@ const _: () = assert!(MAX_WIDE == rerail_delta_exec::op::MAX_WIDE, "the executor
 const _: () = assert!(MAX_SLOTS == 30, "the prelude's grid kernel reads the meter at 3 * 30");
 
 /// The threads of a threadgroup a phase of lanes runs in, and of a phase whose item is a threadgroup's
-/// (`<ukl/delta/op.h>`'s `DELTA_TG`): on a GPU, 64; on the CPU, one SIMD group (`CPU_GROUP`), the groups its kernels'
-/// Rust runs (`rerail_ukl_vec::rs::kernel_group`), every launch's (its count and `again` kernels' too: their threads but
-/// the first return at once).
+/// (`<ukl/delta/op.h>`'s `DELTA_TG`): on a GPU, 64; on the CPU, one SIMD group (`CPU_GROUP`) of the CPU's natural
+/// width, 8 lanes (two NEON registers), the groups its kernels' Rust runs (`rerail_ukl_vec::rs::kernel_group`), every
+/// launch's (its count and `again` kernels' too: their threads but the first return at once).
 const GROUP: u32 = 64;
-pub const CPU_GROUP: u32 = 32;
+pub const CPU_GROUP: u32 = 8;
 
 /// A group's threads on `device`.
 fn group_on(device: &Device) -> u32 {
@@ -80,7 +80,8 @@ fn group_on(device: &Device) -> u32 {
 /// The program of a version's `source` as a device of `group` threads a group runs it: the backend, the descriptor
 /// table's reads, `PRELUDE`, then the source; the group's threads defined where they are not the library's own (64).
 pub fn program_text(source: &str, group: u32) -> String {
-    let tg = if group == GROUP { String::new() } else { format!("#define DELTA_TG {group}u\n") };
+    // A CPU group is one SIMD group: its width the group's.
+    let tg = if group == GROUP { String::new() } else { format!("#define DELTA_TG {group}u\n#define UKL_SIMD_WIDTH {group}u\n") };
     format!("{tg}#include <ukl/backend.h>\n{}{PRELUDE}{source}", rerail_blocks::gens::DESC_READS)
 }
 

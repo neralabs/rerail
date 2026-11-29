@@ -1797,7 +1797,7 @@ fn the_written_sources_are_rust() {
                 continue;
             }
             let r = super::vector::vectorize(&p, k as u32).map_err(|e| e.0).and_then(|vk| {
-                super::rs::kernel_group(&p, &vk).map_err(|e| {
+                super::rs::kernel_group(&p, &vk, 32).map_err(|e| {
                     // The kernel named alone: its vector tape's listing beside the sources, to read the refused node.
                     if only.is_some() {
                         std::fs::write(format!("{dir}/{}.listing", f.name), super::k::View::new(&vk.tape).listing()).unwrap();
@@ -1825,14 +1825,35 @@ fn the_written_sources_are_rust() {
 
 /// Kernel `body`'s Rust (`out` and `lid` its parameters) for groups of one SIMD group.
 fn group_rust(prelude: &str, body: &str) -> Result<String, String> {
+    group_rust_at(prelude, "LID0,     uint32_t, lid, ", body, 32)
+}
+
+/// Kernel `body`'s Rust (`out` and `params` its parameters) for groups of one SIMD group of `w` lanes.
+fn group_rust_at(prelude: &str, params: &str, body: &str, w: u32) -> Result<String, String> {
     let text = format!(
-        "#include <ukl/memory.h>\n#include <ukl/group.h>\n{prelude}\nUKL_DEFINE_KERNEL(rule, t_rule,\n               RWBUFFER, uint32_t, out, \"[64]\",\n               LID0,     uint32_t, lid, )\n{{\n{body}\n}}\n"
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\n{prelude}\nUKL_DEFINE_KERNEL(rule, t_rule,\n               RWBUFFER, uint32_t, out, \"[64]\",\n               {params})\n{{\n{body}\n}}\n"
     );
-    let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
+    let path = "/<kernels>/rule.uglykl";
+    let src = super::source_of(&super::preprocess_at(w).file(path, text.as_str()), path).unwrap();
     let tape = super::c_tape(&src).unwrap();
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
     let k = super::vector::vectorize(&p, p.kernel("t_rule").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
-    super::rs::kernel_group(&p, &k).map_err(|e| format!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()))
+    super::rs::kernel_group(&p, &k, w).map_err(|e| format!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()))
+}
+
+/// A whole kernel of SIMD-group operations and barriers (a group's scan and sum, a shuffle, a ballot) is Rust of a
+/// group of one SIMD group at the CPU's natural widths (4, 8 and 16 lanes) as at 32: each operation across the
+/// chunk's lanes, its shuffles' lanes the group's, its barriers met in step.
+#[test]
+fn a_kernel_of_group_operations_is_rust_at_every_width() {
+    let body = "    uint32_t v = out[lid];\n    UklScan e = ukl_tg_exclusive_sum(v, lid, lsz, scratch __UKL_ARGS);\n    ukl_tg_barrier();\n    uint32_t s = ukl_tg_sum(v & 1u, lid, lsz, scratch __UKL_ARGS);\n    uint32_t x = ukl_sg_shuffle_xor(v, 1u __UKL_ARGS) + ukl_sg_shuffle_down(v, 1u __UKL_ARGS);\n    uint32_t b = (uint32_t)ukl_sg_ballot(v > 3u __UKL_ARGS);\n    out[lid] = e.exclusive + s + x + b;";
+    for w in [4, 8, 16, 32] {
+        let rust = group_rust_at("", "SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,\n               LID0,     uint32_t, lid, ,\n               LSZ0,     uint32_t, lsz, ", body, w).unwrap_or_else(|e| panic!("{w} lanes: {e}"));
+        assert!(rust.contains(&format!("pub unsafe fn t_rule_w{w}(")) && rust.contains(&format!("a 1-D group of one SIMD group ({w} threads)")), "{w} lanes:\n{rust}");
+        if w < 32 {
+            assert!(rust.contains(&format!("& {}", w - 1)) && !rust.contains("& 31)"), "{w} lanes: the shuffles' lanes the group's:\n{rust}");
+        }
+    }
 }
 
 /// Kernels' Rust shared (`rs::share`): an instance of one text in two kernels is one in the shared module, one of

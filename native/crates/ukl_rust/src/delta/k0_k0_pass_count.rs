@@ -1,4 +1,4 @@
-//! `k0_pass_count` at 32 lanes (8 NEON registers), written by rerail-ukl-vec's Rust `rs.rs` from its vector tape: do
+//! `k0_pass_count` at 8 lanes (2 NEON registers), written by rerail-ukl-vec's Rust `rs.rs` from its vector tape: do
 //! not edit; `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.
 
 #![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
@@ -8,15 +8,15 @@ use core::arch::aarch64::*;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use super::shared::*;
 
-/// The group `l.group`'s threads, 32 at a time: `argv[j]` the address of argument `j`'s bytes (a buffer's address,
+/// The group `l.group`'s threads, 8 at a time: `argv[j]` the address of argument `j`'s bytes (a buffer's address,
 /// a value's bytes).
 ///
 /// # Safety
 ///
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
-pub unsafe fn k0_pass_count_w32(argv: *const *const u8, l: &Launch) {
+pub unsafe fn k0_pass_count_w8(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
-	assert!(n == 32 && l.block[0] == 32, "k0_pass_count: a 1-D group of one SIMD group (32 threads)");
+	assert!(n == 8 && l.block[0] == 8, "k0_pass_count: a 1-D group of one SIMD group (8 threads)");
 	let arg0: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
 	let arg1: *const u8 = (*argv.add(1) as *const *const u8).read_unaligned();
 	let arg2: *const u8 = (*argv.add(2) as *const *const u8).read_unaligned();
@@ -25,19 +25,19 @@ pub unsafe fn k0_pass_count_w32(argv: *const *const u8, l: &Launch) {
 	let arg5: *const u8 = (*argv.add(5) as *const *const u8).read_unaligned();
 	let arg6: *const u8 = (*argv.add(6) as *const *const u8).read_unaligned();
 	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
-	let mut t1464: bool = !arg6.is_null();
-	if t1464 {
-		let mut t1465: bool = l.group[0] >= (arg6.wrapping_add((x7 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t1465 {
-			t1465 = l.group[1] >= (arg6.wrapping_add((x7.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let mut t1462: bool = !arg6.is_null();
+	if t1462 {
+		let mut t1463: bool = l.group[0] >= (arg6.wrapping_add((x7 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t1463 {
+			t1463 = l.group[1] >= (arg6.wrapping_add((x7.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t1466: bool = t1465;
-		if !t1466 {
-			t1466 = l.group[2] >= (arg6.wrapping_add((x7.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t1464: bool = t1463;
+		if !t1464 {
+			t1464 = l.group[2] >= (arg6.wrapping_add((x7.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t1464 = t1466;
+		t1462 = t1464;
 	}
-	if t1464 {
+	if t1462 {
 		return;
 	}
 	{
@@ -45,10 +45,7 @@ pub unsafe fn k0_pass_count_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i757526ad89a6cc6d(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
-			i757526ad89a6cc6d(l, lid0.wrapping_add(8u32), arg0, arg1, arg2, x3, arg4, arg5);
-			i757526ad89a6cc6d(l, lid0.wrapping_add(16u32), arg0, arg1, arg2, x3, arg4, arg5);
-			i757526ad89a6cc6d(l, lid0.wrapping_add(24u32), arg0, arg1, arg2, x3, arg4, arg5);
+			i6bbb50547d8ef136(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

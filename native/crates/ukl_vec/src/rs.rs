@@ -14,8 +14,8 @@
 //! kernel runs every chunk's phase before any chunk's next (as the group's threads all meet at the barrier), each
 //! chunk's lanes that go on and its variables saved at a phase's end and read at the next's start, and its
 //! threadgroup memory is the group's array (`tg`). A barrier elsewhere (in a branch, a loop, a function the kernel's
-//! calls), a SIMD-group operation, and a thread's variables whose address is taken are refused: their Rust is the
-//! next step.
+//! calls), a SIMD-group operation, and a thread's variables whose address is taken are refused, but in a group of one
+//! chunk (`kernel_group`, at any width): one SIMD group of `W` lanes, whose threads run in step.
 
 use crate::Error;
 use crate::k::{Builtin, Kind, M, NO_SLOT, Op, View};
@@ -483,18 +483,19 @@ pub fn kernel(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32) -
     Ok(emit(prog, k, w, false, &Joins::default(), false, &mut None)?.0)
 }
 
-/// The Rust of kernel `k` for groups of one SIMD group (`UKL_SIMD_WIDTH`, 32 threads), each group one chunk of 32
-/// lanes: its barriers, anywhere (in a loop, a branch every thread takes, a called function), are met in step, and
-/// its SIMD groups' operations are the chunk's. A launch of other groups is refused where it runs.
-pub fn kernel_group(prog: &crate::lower::Program, k: &crate::vector::Kernel) -> R<String> {
-    Ok(emit(prog, k, 32, true, &Joins::default(), false, &mut None)?.0)
+/// The Rust of kernel `k` for groups of one SIMD group of `w` threads (4, 8, 16 or 32: `UKL_SIMD_WIDTH`, which `k`
+/// was vectorized at), each group one chunk of `w` lanes: its barriers, anywhere (in a loop, a branch every thread
+/// takes, a called function), are met in step, and its SIMD groups' operations are the chunk's. A launch of other
+/// groups is refused where it runs.
+pub fn kernel_group(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32) -> R<String> {
+    Ok(emit(prog, k, w, true, &Joins::default(), false, &mut None)?.0)
 }
 
 /// `kernel_group`'s Rust, each function written once for its calls (`Em::joins`) of the shapes `seed` joined with
 /// this kernel's calls' (other kernels', so their instances are one), and those shapes. A refusal names, in `failed`,
 /// the function whose instance it is of.
-pub fn kernel_group_joined(prog: &crate::lower::Program, k: &crate::vector::Kernel, seed: &Joins, failed: &mut Option<String>) -> R<(String, Joins)> {
-    emit(prog, k, 32, true, seed, true, failed)
+pub fn kernel_group_joined(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, seed: &Joins, failed: &mut Option<String>) -> R<(String, Joins)> {
+    emit(prog, k, w, true, seed, true, failed)
 }
 
 fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bool, seed: &Joins, sharing: bool, failed: &mut Option<String>) -> R<(String, Joins)> {
@@ -872,9 +873,25 @@ fn register_first(t: &str) -> bool {
         let d = |x: &str| !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit());
         n > 0 && !e.starts_with('v') && (e[n..].strip_prefix('[').and_then(|x| x.strip_suffix(']')).is_some_and(d) || e[n..].strip_prefix('.').is_some_and(d))
     };
+    // A register of an array of arrays of them, by a pointer or not (`(*x)[i][0]`, `x[i][0]`).
+    let nested = |e: &str| {
+        let e = match e.strip_prefix("(*") {
+            Some(r) => match r.find(')') {
+                Some(c) if c > 0 && r[..c].bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') => &r[c + 1..],
+                _ => return false,
+            },
+            None => &e[e.bytes().take_while(|c| c.is_ascii_alphanumeric() || *c == b'_').count()..],
+        };
+        let groups: Vec<&str> = e.strip_prefix('[').and_then(|x| x.strip_suffix(']')).map_or(Vec::new(), |x| x.split("][").collect());
+        groups.len() >= 2 && groups.iter().all(|g| !g.is_empty() && g.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')) && groups.last().is_some_and(|g| g.bytes().all(|c| c.is_ascii_digit()))
+    };
+    if t.starts_with("(*") {
+        let list = &t[..closing(&format!("[{t}"), 0).map_or(t.len(), |e| e - 1)];
+        return top_args(list).iter().all(|e| nested(e));
+    }
     if !name.is_empty() && !name.starts_with('v') && (rest.starts_with('[') || rest.starts_with('.')) {
         let list = &t[..closing(&format!("[{t}"), 0).map_or(t.len(), |e| e - 1)];
-        return top_args(list).iter().all(|e| pick(e) || (e.starts_with('v') && register_first(e)));
+        return top_args(list).iter().all(|e| pick(e) || (!e.starts_with('v') && nested(e)) || (e.starts_with('v') && register_first(e)));
     }
     name.starts_with('v')
         && (rest.starts_with('(') || rest.starts_with("::<"))
@@ -1752,8 +1769,12 @@ impl Em<'_> {
     /// lanes), not each one's text.
     /// Whether a value's registers are written over the registers (`core::array::from_fn`, the prelude's), not each:
     /// of more than 2, and of a call at `NARROW` lanes in a module of more (`Em::narrow`).
+    /// Whether an operation of the chunk's registers is written as the prelude's over them (`addrs`, `gather`,
+    /// `splat64`, ...), not each register's and lane's text: of more than two registers, at `NARROW` lanes in a
+    /// module of more, and in a group of one SIMD group at any width (its instances shared by every kernel: written
+    /// out at two registers, the delta kernels' Rust was 3.4 times as large).
     fn rolled(&self) -> bool {
-        self.p > 2 || self.w != self.mw
+        self.p > 2 || self.w != self.mw || self.one
     }
 
     fn any(&self, k: &str) -> String {
@@ -6434,7 +6455,7 @@ impl Em<'_> {
         Ok(t)
     }
 
-    /// SIMD group operation `b` (of `m`) on `args`, the group the chunk's 32 lanes (`one`), in the lanes that run:
+    /// SIMD group operation `b` (of `m`) on `args`, the group the chunk's `W` lanes (`one`), in the lanes that run:
     /// a ballot their bits where the argument holds; a reduction theirs folded (one value); a shuffle each lane's
     /// read of its source lane's value, 0 where that lane does not run (its own, past the group's ends, for `up`
     /// and `down`), as the vector tape's interpreter has it.
@@ -6492,10 +6513,10 @@ impl Em<'_> {
                 let ia = self.tmp();
                 self.line(format!("let {ia} = core::mem::transmute::<[uint32x4_t; {p}], [u32; {w}]>({i});"));
                 let (src, keep) = match b {
-                    Builtin::SubGroupShuffle => (format!("Some({ia}[j] as usize & 31)"), false),
-                    Builtin::SubGroupShuffleXor => (format!("Some((j ^ {ia}[j] as usize) & 31)"), false),
+                    Builtin::SubGroupShuffle => (format!("Some({ia}[j] as usize & {})", w - 1), false),
+                    Builtin::SubGroupShuffleXor => (format!("Some((j ^ {ia}[j] as usize) & {})", w - 1), false),
                     Builtin::SubGroupShuffleUp => (format!("(j as usize).checked_sub({ia}[j] as usize)"), true),
-                    _ => (format!("Some(j + {ia}[j] as usize).filter(|&s| s < 32)"), true),
+                    _ => (format!("Some(j + {ia}[j] as usize).filter(|&s| s < {w})"), true),
                 };
                 let out = self.tmp();
                 self.line(format!("let mut {out} = [0u32; {n}];"));
@@ -7911,7 +7932,7 @@ fn each_prelude(p: u32, generic: bool) -> String {
         }
     }
     if generic {
-        o.push_str("/// Where a load reads when no lane of its mask runs (a block entered under a uniform branch none of its lanes\n/// takes): zeros, as a store's lanes that are off write to a sink. Its loads' constant offsets lie inside it.\nstatic NO_LANE: [u8; 4096] = [0; 4096];\n");
+        o.push_str("/// Where a load reads when no lane of its mask runs (a block entered under a uniform branch none of its lanes\n/// takes): zeros, as a store's lanes that are off write to a sink. Its loads' constant offsets lie inside it.\npub(super) static NO_LANE: [u8; 4096] = [0; 4096];\n");
     }
     o.push_str(&format!("/// Each lane's address of its halves `lo` and `hi`; a lane mask `k` has off, the first on's (none on: `NO_LANE`).\n#[inline(always)]\nunsafe fn addrs(lo: [uint32x4_t; {p}], hi: [uint32x4_t; {p}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\tlet (l, h, b) = (words{p}(lo), words{p}(hi), bits(&k));\n\tif b == 0 {{\n\t\treturn [NO_LANE.as_ptr() as usize; {w}];\n\t}}\n\tlet f = b.trailing_zeros() as usize % {w};\n\tlet mut a = [0usize; {w}];\n\tfor j in 0..{w} {{\n\t\tlet i = if b >> j & 1 != 0 {{ j }} else {{ f }};\n\t\ta[j] = ((h[i] as u64) << 32 | l[i] as u64) as usize;\n\t}}\n\ta\n}}\n", w = 4 * p));
     o.push_str(&format!("/// Each lane's address of its 64-bit value `a`'s halves (`addrs`).\n#[inline(always)]\nunsafe fn addrs_w(a: [uint32x4_t; {q}], k: [uint32x4_t; {p}]) -> [usize; {w}] {{\n\taddrs(lo(a), hi(a), k)\n}}\n", q = 2 * p, w = 4 * p));
