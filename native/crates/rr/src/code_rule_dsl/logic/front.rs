@@ -122,14 +122,8 @@ impl fmt::Display for Error {
     }
 }
 
-// A test of a transform written for preorder ids (T's goldens) parses programs with their node comparisons as written,
-// on its own thread.
-#[cfg(any(test, feature = "test-hooks"))]
 /// The relation of each node's preorder key (`syntax`'s `node_order(n, k)`).
-const NODE_ORDER: &str = "node_order";
-
-/// The relation of each node's preorder key, as `order_nodes` reads it.
-pub const NODE_ORDER_REL: &str = NODE_ORDER;
+pub const NODE_ORDER_REL: &str = "node_order";
 
 /// `finish`'s checks, of the program its rewrites made, read on its version: no computed term in a body atom, bounded
 /// lattices, every input declared, bounded value cycles, the caches' form.
