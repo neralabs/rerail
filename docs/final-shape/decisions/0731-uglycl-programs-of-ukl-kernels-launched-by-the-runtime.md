@@ -213,8 +213,37 @@ bitlex problem and add a testsuite for the generated parser").
   workers, both forms of a launch by kind, the five library operators, and a call. They pass on CUDA (a Linux host),
   on Metal (the M3) and on the CPU device (`RERAIL_GPU=cpu`). The forest's tests pass on both GPUs.
 
-Not built: §3, a room that runs out of its capacity parks the run, grows and runs again. A room's capacity is now
-fixed at the run's start.
+**§3, built** (the user, 2026-11-28: "do the next step"; and, of a launch's arguments, "why are we using ... for the
+kernel launch parameters rather than the names? It feels just a bit too magic, we could use it to fill in the scratch
+and things like that but I think for the rest having variables is good"). The program never elided arguments: every
+launch passes each row by name, and the `...` was the divergence page's shortening, now replaced by the full
+program. The only rows the runtime binds itself are a launch's `SCRATCH` rows and a launch by kind's `kindSel` and
+`kindInfo`.
+
+- A room's control words (`room.control`, passed by name: `#:outRoom out.control`) are its capacity and its need, in
+  its elements. A kernel takes elements with `uglycl_room_take` (`ukl/uglycl.h`): their first, or `UGLYCL_SHORT`
+  past the capacity, the need counting them still. A launch that writes a room without its control words is refused.
+- After a launch that writes a room the run parks (`Launcher::park`: the queue flushed and waited on, the needs read
+  through the driver). For each short room it grows (`Launcher::grow`; `uglycl_grow` keeps what the launches before
+  wrote), the gate writes the new capacity and every written room's need back to its value before the launch, and the
+  launch runs again from the counts its gate wrote (`Launch::again`), at most `RERUNS` (3) times.
+- Capacity: `Rooms` records each room's need at each run's end; a room is `max(need, 2 × average) + ROOM_MARGIN`
+  (64) elements, its declared capacity until its first run. `run_kept` sizes from it; `DeviceRun::keeping` takes the
+  last run's buffers (`KeptRooms`) where large enough. Rooms are allocated uninitialized, never zeroed.
+- Budget: `Rooms::budget` (`RERAIL_UGLYCL_BUDGET`, bytes, over a run's rooms). A grow past it ends the run, naming the
+  room, its need in elements and bytes, and the budget.
+- Restartable: a launch that writes a room may take a `RWBUFFER` or `WORD` row only for a name it lists in
+  `#:accumulates (name ...)`, which it resets itself. `#:accumulates` on a launch that writes no room, or naming what
+  it does not read and write, is refused.
+- Scratch: a `SCRATCH` row is never passed (refused). The launcher sizes it from its row and the launch's knowns, a
+  part of one arena a run; a launch's scratch lives as long as it does and the queue runs its launches in order, so
+  the arena is the largest launch's scratch: the peak, not the sum.
+- Tests: `rerail-uglycl` 22 (a short room grown and run again, the grow's kept part, the budget, the restartable
+  rules, scratch's peak); `rerail-gpu`'s `uglycl_tests` 8, among them a room of 4 that 300 and 200 items emit into,
+  grown and rerun in the first run and sized from it in the second. They pass on CUDA, Metal and the CPU device; the
+  forest's 27 pass on CUDA.
+- Not built: a park after each launch that writes a room, not at a phase's end (several such launches would rerun
+  together).
 
 **The compile bound** (the user, 2026-11-28: "did you get the uglykl compilation speed under control? make sure that
 you do"). The fixed kernels' cold compiles, each alone (`kernels compile --threads 1`, the stores off):

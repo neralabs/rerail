@@ -245,3 +245,46 @@ fn a_call() {
     let Some((_, r, out)) = on_device(text, vec![vec![], vec![0; 4]], &[("n", 4)]) else { return };
     assert_eq!((out[1].clone(), r.launches), (vec![2, 2, 4, 4], 2));
 }
+
+/// Decision 0731 §3 on the device: a launch past its room parks the run (its need read through the driver), the
+/// room grows (what the launch before wrote kept) and the launch runs again; the next run's room, kept and sized
+/// from the first's need, is short no more. Each launch's scratch is the arena's, the arena the larger launch's.
+#[test]
+fn a_short_room_grows_and_runs_again_on_the_device() {
+    let Some((kernels, structs, p)) = setup() else { return };
+    let text = "
+(define (emits n m counts)
+  (room out uint32_t #:capacity 4)
+  (emit #:counts counts #:out out #:outRoom out.control #:n n)
+  (emit #:counts counts #:out out #:outRoom out.control #:n m))";
+    let c = rerail_uglycl::check(rerail_uglycl::parse(text).unwrap(), kernels, structs).unwrap_or_else(|e| panic!("{e:#?}"));
+    let mut rng = crate::library_tests::Rng(0x0733);
+    let (n, m) = (300u32, 200u32);
+    let counts: Vec<u32> = (0..n).map(|_| rng.below(5) as u32).collect();
+    let counts_buf = buffer_of(&counts).unwrap();
+    let find = |name: &str| -> Result<&'static ComputeFunction, String> { p.function(name) };
+    let mut q = ComputeQueue::new(&crate::shared::get().expect("a device").queue);
+    let mut kept = crate::uglycl::KeptRooms::default();
+    let mut rooms = rerail_uglycl::Rooms::default();
+    let mut want: Vec<u32> = (0..n).flat_map(|i| (0..counts[i as usize]).map(move |j| i * 1000 + j)).chain((0..m).flat_map(|i| (0..counts[i as usize]).map(move |j| i * 1000 + j))).collect();
+    want.sort_unstable();
+    for turn in 0..2 {
+        let (report, scratch) = {
+            let mut run = DeviceRun::new(&mut q, &find, structs, vec![None, None, Some(&counts_buf)]).keeping(&mut kept);
+            let r = rerail_uglycl::run_kept(&c, &[("n", i64::from(n)), ("m", i64::from(m))], &mut run, &mut rooms).unwrap_or_else(|e| panic!("{e}"));
+            (r, run.scratch_bytes())
+        };
+        let need = report.needs[0] as usize;
+        assert_eq!(need, want.len());
+        let mut got = read::<u32>(kept.room(0).expect("the room, kept"), need);
+        got.sort_unstable();
+        assert_eq!(got, want, "turn {turn}: every value of both launches, once");
+        assert_eq!(scratch, (4 * u64::from(n)).div_ceil(256) * 256, "the larger launch's scratch");
+        if turn == 0 {
+            // The first launch is short; the second may be (the room grown for the first's need alone).
+            assert!(report.reruns >= 1 && report.parks == 2 + report.reruns, "{report:?}");
+        } else {
+            assert_eq!((report.parks, report.reruns), (2, 0), "sized from the first run's need");
+        }
+    }
+}

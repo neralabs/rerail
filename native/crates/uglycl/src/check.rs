@@ -151,6 +151,10 @@ pub enum Ref {
     Room(usize),
     QueueSlots(usize),
     QueueControl(usize),
+    /// A room's control words (`room.control`): its capacity and its need, in its elements (decision 0731 §3).
+    RoomControl(usize),
+    /// A `SCRATCH` row: the run's arena's, sized from its row (decision 0731 §3), never passed.
+    Scratch,
     /// A launch by kind's arm's items (`kindSel`) and its range (`kindInfo`), which the lowering binds.
     KindSel,
     KindInfo,
@@ -168,6 +172,9 @@ pub struct Site {
     /// An arm of a launch by kind: the extent of its first dimension (its `DOMAIN` row's single name), which the
     /// compacted form makes the arm's count on the device.
     pub kind_extent: Option<&'static str>,
+    /// The rooms it writes, each with its control words (`room.control`): a launch that may come up short, which
+    /// the run parks after and runs again in a grown room (decision 0731 §3).
+    pub rooms: Vec<usize>,
 }
 
 /// A word: its type, its `u32`s, its fields a condition may read (each `uint32_t`, at its `u32`), and its first value.
@@ -428,6 +435,14 @@ impl Checker<'_> {
             }
             return Some(Ref::Room(r));
         }
+        if let Some((rm, "control")) = n.split_once('.')
+            && let Some(r) = self.rooms.iter().position(|x| x.name == rm)
+        {
+            if ty != "uint32_t" {
+                self.errs.push(mismatch(self, n, "uint32_t"));
+            }
+            return Some(Ref::RoomControl(r));
+        }
         if let Some((q, f)) = n.split_once('.')
             && let Some(qi) = self.queues.iter().position(|x| x.name == q)
             && matches!(f, "slots" | "control")
@@ -437,7 +452,7 @@ impl Checker<'_> {
             }
             return Some(if f == "slots" { Ref::QueueSlots(qi) } else { Ref::QueueControl(qi) });
         }
-        self.errs.push(self.at(line, format!("{what}: {n} is no parameter, word, room or queue (`q.slots`, `q.control`)")));
+        self.errs.push(self.at(line, format!("{what}: {n} is no parameter, word, room or queue (`q.slots`, `q.control`, `room.control`)")));
         None
     }
 
@@ -462,6 +477,13 @@ impl Checker<'_> {
                     self.errs.push(self.at(call.line, format!("{}: #:{} is a launch by kind's: it binds it", k.name, r.name)));
                 }
                 bound.push((r.name, if r.name == "kindSel" { Ref::KindSel } else { Ref::KindInfo }));
+                continue;
+            }
+            if r.access == "SCRATCH" {
+                if call.args.iter().any(|(a, _)| a == r.name) {
+                    self.errs.push(self.at(call.line, format!("{}: #:{} is scratch: the run's arena gives it", k.name, r.name)));
+                }
+                bound.push((r.name, Ref::Scratch));
                 continue;
             }
             let Some((_, e)) = call.args.iter().find(|(a, _)| a == r.name) else {
@@ -530,7 +552,65 @@ impl Checker<'_> {
         if library && call.over.is_some() {
             self.errs.push(self.at(call.line, format!("{}: a library operator's grid is its own (no #:over)", k.name)));
         }
-        self.sites[s] = Some(Site { kernel: k, library, buffers: bound, scalars, over, kind_extent });
+        let rooms = self.restartable(k, call, &bound, library);
+        self.sites[s] = Some(Site { kernel: k, library, buffers: bound, scalars, over, kind_extent, rooms });
+    }
+
+    /// Decision 0731 §3: the rooms a launch writes, each passed its control words (its capacity is the runtime's),
+    /// and the launch, which may come up short, safe to run again from its inputs: it writes no buffer it reads
+    /// (`RWBUFFER`, `WORD`, a queue's control words) but those `#:accumulates` names, which it resets itself.
+    fn restartable(&mut self, k: &'static Declared, call: &crate::program::Call, bound: &[(&'static str, Ref)], library: bool) -> Vec<usize> {
+        let prog = self.program;
+        let access = |row: &str| k.row(row).map_or("", |r| r.access);
+        let mut rooms = Vec::new();
+        for &(row, r) in bound {
+            if let Ref::RoomControl(rm) = r
+                && !rooms.contains(&rm)
+            {
+                rooms.push(rm);
+            }
+            if let Ref::Room(rm) = r
+                && binds(access(row)) == Some(true)
+                && !library
+                && !bound.iter().any(|&(_, c)| c == Ref::RoomControl(rm))
+            {
+                let n = &self.rooms[rm].name;
+                self.errs.push(self.at(call.line, format!("{}: it writes room {n} (#:{row}), and is not passed {n}.control: a room's capacity is the runtime's", k.name)));
+            }
+        }
+        let name = |r: Ref| -> Option<String> {
+            match r {
+                Ref::Param(i) => Some(prog.params[i].clone()),
+                Ref::Word(w) => Some(self.words[w].name.clone()),
+                Ref::QueueControl(q) => Some(format!("{}.control", self.queues[q].name)),
+                _ => None,
+            }
+        };
+        if rooms.is_empty() {
+            if !call.accumulates.is_empty() {
+                self.errs.push(self.at(call.line, format!("{}: #:accumulates on a launch that writes no room: it never runs again", k.name)));
+            }
+            return rooms;
+        }
+        let mut errs = Vec::new();
+        let mut written = Vec::new();
+        for &(row, r) in bound {
+            let reads_and_writes = matches!(access(row), "RWBUFFER" | "WORD");
+            let Some(n) = name(r).filter(|_| reads_and_writes) else { continue };
+            if !call.accumulates.contains(&n) {
+                errs.push(format!("{}: it may come up short and run again, and it writes #:{row} ({n}), which it reads: declare it `#:accumulates ({n})`, reset by the launch itself, or write it only", k.name));
+            }
+            written.push(n);
+        }
+        for a in &call.accumulates {
+            if !written.contains(a) {
+                errs.push(format!("{}: #:accumulates {a}, which it is not passed to read and write", k.name));
+            }
+        }
+        for e in errs {
+            self.errs.push(self.at(call.line, e));
+        }
+        rooms
     }
 
     /// The names a host expression reads: each a scalar parameter (made one if unused), a loop variable, or a queue's

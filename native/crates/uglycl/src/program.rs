@@ -49,6 +49,9 @@ pub struct Call {
     pub kernel: String,
     pub args: Vec<(String, Expr)>,
     pub over: Option<(String, Expr)>,
+    /// `#:accumulates (name ...)`: the buffers a launch that may come up short (it writes a room) writes and reads,
+    /// declared safe to run again from its inputs: it resets them itself (decision 0731 §3).
+    pub accumulates: Vec<String>,
     pub line: usize,
 }
 
@@ -479,16 +482,21 @@ impl Parser {
         let items = n.items();
         let mut args: Vec<(String, Expr)> = Vec::new();
         let mut over = None;
+        let mut accumulates: Option<Vec<String>> = None;
         let mut i = 1;
         while i < items.len() {
             let Atom::Kw(k) = items[i].atom() else {
                 return err(&items[i], format!("{kernel}: each argument is by keyword (`#:row value`)"));
             };
             let Some(v) = items.get(i + 1) else { return err(n, format!("{kernel}: #:{k} without its value")) };
-            if args.iter().any(|(a, _)| a == k) || (k == "over" && over.is_some()) {
+            if args.iter().any(|(a, _)| a == k) || (k == "over" && over.is_some()) || (k == "accumulates" && accumulates.is_some()) {
                 return err(v, format!("{kernel}: #:{k} twice"));
             }
-            if k == "over" {
+            if k == "accumulates" {
+                let names: Option<Vec<String>> = v.is_list().then(|| v.items().iter().map(|x| x.sym().map(str::to_owned)).collect()).flatten();
+                let Some(names) = names else { return err(v, format!("{kernel}: #:accumulates is `(name ...)`")) };
+                accumulates = Some(names);
+            } else if k == "over" {
                 let [d, e] = &v.items()[..] else { return err(v, format!("{kernel}: #:over is `(dimension expression)`")) };
                 let Some(d) = d.sym() else { return err(v, format!("{kernel}: #:over is `(dimension expression)`")) };
                 over = Some((d.to_owned(), self.expr(e)?));
@@ -497,7 +505,7 @@ impl Parser {
             }
             i += 2;
         }
-        self.sites.push(Call { kernel: kernel.to_owned(), args, over, line: n.line() });
+        self.sites.push(Call { kernel: kernel.to_owned(), args, over, accumulates: accumulates.unwrap_or_default(), line: n.line() });
         Ok(self.sites.len() - 1)
     }
 
@@ -674,7 +682,12 @@ fn inline(programs: &[Program], body: &[Stmt], out: &mut Program, stack: &mut Ve
                 for c in &callee.sites {
                     let args = c.args.iter().map(|(a, e)| Ok((a.clone(), e.subst(&cm)?))).collect::<Result<_, String>>().map_err(at)?;
                     let over = c.over.as_ref().map(|(d, e)| Ok::<_, String>((d.clone(), e.subst(&cm)?))).transpose().map_err(at)?;
-                    out.sites.push(Call { kernel: c.kernel.clone(), args, over, line: c.line });
+                    let accumulates = c.accumulates.iter().map(|a| match cm.get(a) {
+                        Some(Expr::Name(x)) => Ok(x.clone()),
+                        Some(e) => Err(at(format!("#:accumulates {a} is bound to {e}, not a name"))),
+                        None => Ok(a.clone()),
+                    }).collect::<Result<_, String>>()?;
+                    out.sites.push(Call { kernel: c.kernel.clone(), args, over, accumulates, line: c.line });
                 }
                 stack.push(program.clone());
                 let b = inline(programs, &callee.body, out, stack, calls, &cm, cbase)?;

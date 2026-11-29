@@ -179,7 +179,7 @@ mod lower;
 mod program;
 
 pub use check::{binds, check, Checked, Kind, Named, Queue, Ref, Room, Site, Word, LIBRARY, QUEUE_FIELDS};
-pub use lower::{run, Arg, Gated, Launch, Launcher, Layout, Report, Runtime, BY_KIND_STRIDED};
+pub use lower::{run, run_kept, Arg, Gated, Launch, Launcher, Layout, Report, RoomLayout, Rooms, Runtime, BY_KIND_STRIDED, RERUNS, ROOM_MARGIN};
 pub use program::{link, parse, parse_programs, Call, Cond, Decl, Env, Expr, Form, Program, Stmt, LIBRARY_OPS};
 
 #[cfg(test)]

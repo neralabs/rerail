@@ -1,6 +1,7 @@
 // ukl/uglycl.h: UglyCL's runtime on the device (decision 0731 §2): what a program decides there, between its kernels'
 // launches, over the run's control words (the words, the queues' control words, each condition's flag, each gated
-// launch's counts, each launch by kind's arms). The host never reads them during a run (decision 1).
+// launch's counts, each launch by kind's arms, each room's capacity and need). The host reads them only through the
+// driver, at a park (§3: after a launch that writes a room) and at the run's end (decision 1).
 //
 // - `uglycl_gate`: one thread runs a gate's program (`rerail_uglycl::gate`, a stack machine of u32s, whose reference
 //   is `gate::run`): a condition's flag, a loop's flag, a launch's counts (an indirect launch's threadgroups).
@@ -10,6 +11,7 @@
 //   scattered at its arm's cursor, so that each arm's kernel is launched over its own items alone.
 // - `uglycl_kind_item`: an arm kernel's thread's item, compacted or strided (the arm's block of 8 control words: its
 //   form, code, start, count, the list's length, its cursor).
+// - `uglycl_room_take`, `uglycl_grow`: a room's elements taken at its need, and a short room's grow (§3).
 // - `uglycl_segment_fix`: a segmented scan from a global one.
 
 #pragma once
@@ -220,4 +222,32 @@ UKL_DEFINE_KERNEL(uglycl, uglycl_segment_fix,
             hi = mid;
     }
     out[i] = scanned[i] - scanned[offsets[lo]];
+}
+
+// Decision 0731 §3: a room's control words (`room.control`, a launch's row of 2 `uint32_t`) are its capacity and its
+// need, in its elements. `n` taken at the need: their first, or `UGLYCL_SHORT` where they pass the capacity, and then
+// the kernel writes none of them. The need counts them still: the run parks after the launch, grows the room to what
+// it needed and runs the launch again.
+#define UGLYCL_SHORT 0xffffffffu
+UKL_INLINE uint32_t uglycl_room_take(UKL_GLOBAL uint32_t* room, uint32_t n)
+{
+    uint32_t at = ukl_atomic_add(&room[1], n);
+    return at + n <= room[0] ? at : UGLYCL_SHORT;
+}
+
+typedef struct UglyclGrowArgs {
+    uint32_t n;
+} UglyclGrowArgs;
+UKL_REFLECT_STRUCT(UglyclGrowArgs, n)
+
+// A room's grow: what the launches before the short one wrote (its first `n` words), in the grown room, which the
+// launches after bind in its place (the old one is released at the run's end).
+UKL_DEFINE_KERNEL(uglycl, uglycl_grow,
+                  ARGS,     UglyclGrowArgs, args, ,
+                  ROBUFFER, uint32_t,       from, "[n]",
+                  RWBUFFER, uint32_t,       to,   "[n]",
+                  GID0,     uint32_t,       i,    )
+{
+    if (i < args.n)
+        to[i] = from[i];
 }

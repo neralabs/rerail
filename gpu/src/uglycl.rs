@@ -7,7 +7,12 @@
 //! A kernel's launch is made from its rows: its groups and threads its `GRID groups` and `GRID threads` rows, over
 //! the scalars it is passed and its tuneables' defaults (each `TUNE` row not passed, in the rows' order); its `ARGS`
 //! structure laid out from its fields' types (`DeclaredStruct::field`), each field a known name; each `RWLOCAL` row
-//! its threadgroup memory.
+//! its threadgroup memory; each `SCRATCH` row a part of the run's arena, which is as large as the largest launch's
+//! scratch (a launch's scratch lives as long as it does, and the queue runs its launches in order).
+//!
+//! Rooms (decision 0731 §3): a park flushes the queue, waits, and reads the rooms' needs through the driver; a grow
+//! makes the room anew (uninitialized, never zeroed), the launches before's part kept by `uglycl_grow`. Rooms kept
+//! between runs (`KeptRooms`) are taken again where they are large enough.
 
 use crate::device::{Buffer, BufferRef, ComputeFunction, ComputeQueue};
 use crate::kernels::{alloc, buffer_of, launch, program, read, Program};
@@ -91,6 +96,21 @@ fn args_bytes(structs: &'static [DeclaredStruct], ty: &str, known: &[(&'static s
     Ok(out)
 }
 
+/// A program's rooms between its runs: each one's buffer and bytes, taken by the next run (`DeviceRun::keeping`)
+/// where it is as large as that run's room.
+#[derive(Default)]
+pub struct KeptRooms(Vec<Option<(Buffer, u64)>>);
+
+impl KeptRooms {
+    /// Room `r`'s buffer, kept from the last run.
+    pub fn room(&self, r: usize) -> Option<&Buffer> {
+        self.0.get(r)?.as_ref().map(|k| &k.0)
+    }
+}
+
+/// The bytes a `SCRATCH` row's part of the arena starts at a multiple of.
+const SCRATCH_ALIGN: u64 = 256;
+
 /// A run of a program on the device's queue: its parameters' buffers (by the program's parameter, `None` for a
 /// scalar), each kernel found by name, and the run's own memory (its control words, rooms, queues' slots and launches
 /// by kind's items).
@@ -101,7 +121,10 @@ pub struct DeviceRun<'a> {
     params: Vec<Option<&'a BufferRef>>,
     control: Option<Buffer>,
     words: u32,
-    rooms: Vec<Buffer>,
+    rooms: Vec<(Buffer, u64)>,
+    kept: Option<&'a mut KeptRooms>,
+    /// The scratch's arena and its bytes.
+    scratch: Option<(Buffer, u64)>,
     slots: Vec<(Buffer, u32)>,
     queues_at: Vec<u32>,
     sels: Vec<Option<(Buffer, u32)>>,
@@ -116,12 +139,23 @@ pub struct DeviceRun<'a> {
 
 impl<'a> DeviceRun<'a> {
     pub fn new(queue: &'a mut ComputeQueue, kernels: &'a dyn Fn(&str) -> Result<&'static ComputeFunction, String>, structs: &'static [DeclaredStruct], params: Vec<Option<&'a BufferRef>>) -> Self {
-        DeviceRun { queue, kernels, structs, params, control: None, words: 0, rooms: Vec::new(), slots: Vec::new(), queues_at: Vec::new(), sels: Vec::new(), code: Vec::new(), code_used: 0, keep: Vec::new(), gates: 0 }
+        DeviceRun { queue, kernels, structs, params, control: None, words: 0, rooms: Vec::new(), kept: None, scratch: None, slots: Vec::new(), queues_at: Vec::new(), sels: Vec::new(), code: Vec::new(), code_used: 0, keep: Vec::new(), gates: 0 }
+    }
+
+    /// The run, its rooms taken from `kept` where large enough, and given back to it at the end.
+    pub fn keeping(mut self, kept: &'a mut KeptRooms) -> Self {
+        self.kept = Some(kept);
+        self
     }
 
     /// Room `r`'s buffer (after `begin`).
     pub fn room(&self, r: usize) -> Option<&Buffer> {
-        self.rooms.get(r)
+        self.rooms.get(r).map(|r| &r.0)
+    }
+
+    /// The scratch arena's bytes: the largest launch's scratch.
+    pub fn scratch_bytes(&self) -> u64 {
+        self.scratch.as_ref().map_or(0, |s| s.1)
     }
 
     fn control(&self) -> Result<&Buffer, String> {
@@ -132,11 +166,12 @@ impl<'a> DeviceRun<'a> {
     fn bind(&self, a: Arg) -> Result<(&Buffer, u64), String> {
         Ok(match a {
             Arg::Param(i) => (self.params.get(i).copied().flatten().ok_or_else(|| format!("no buffer for parameter {i}"))?, 0),
-            Arg::Room(r) => (&self.rooms[r], 0),
+            Arg::Room(r) => (&self.rooms[r].0, 0),
             Arg::QueueSlots(q) => (&self.slots[q].0, 0),
             Arg::Sel(s) => (&self.sels[s].as_ref().ok_or("a launch by kind's items before its scatter")?.0, 0),
             Arg::Control(at) => (self.control()?, 4 * u64::from(at)),
             Arg::Word(_) | Arg::QueueControl(_) => return Err(format!("{a:?}: the lowering binds it as control words")),
+            Arg::Scratch => return Err("a scratch row is bound by its launch, from the arena".into()),
         })
     }
 
@@ -225,7 +260,17 @@ impl Launcher for DeviceRun<'_> {
     fn begin(&mut self, layout: &Layout) -> Result<(), String> {
         self.words = layout.control.len() as u32;
         self.control = Some(buffer_of(&layout.control)?);
-        self.rooms = layout.rooms.iter().map(|&b| alloc::<u8>(b as usize)).collect::<Result<_, _>>()?;
+        let mut kept = self.kept.as_mut().map(|k| std::mem::take(&mut k.0)).unwrap_or_default();
+        kept.resize_with(layout.rooms.len().max(kept.len()), || None);
+        self.rooms = layout
+            .rooms
+            .iter()
+            .zip(kept.iter_mut())
+            .map(|(r, k)| match k.take() {
+                Some((b, bytes)) if bytes >= r.bytes => Ok((b, bytes)),
+                _ => alloc::<u8>(r.bytes as usize).map(|b| (b, r.bytes)),
+            })
+            .collect::<Result<_, String>>()?;
         self.slots = layout.queues.iter().map(|&(_, cap)| alloc::<u32>(cap as usize).map(|b| (b, cap))).collect::<Result<_, _>>()?;
         self.queues_at = layout.queues.iter().map(|q| q.0).collect();
         self.sels = vec![None; layout.sels];
@@ -239,9 +284,31 @@ impl Launcher for DeviceRun<'_> {
     fn launch(&mut self, l: &Launch) -> Result<(), String> {
         let k = l.kernel;
         let s = shape(k, l.scalars)?;
-        self.gate_for(Some(k), l.pre, l.gated.as_ref(), &s.groups, &s.known)?;
+        if !l.again {
+            self.gate_for(Some(k), l.pre, l.gated.as_ref(), &s.groups, &s.known)?;
+        }
+        // Its scratch rows' parts of the arena, grown to the most a launch has taken (the old one kept to the end:
+        // the launches before bind it).
+        let look = |n: &str| s.known.iter().find(|(m, _)| *m == n).map(|(_, v)| *v);
+        let mut parts = Vec::new();
+        let mut need = 0u64;
+        for r in k.rows.iter().filter(|r| r.access == "SCRATCH") {
+            let n: i64 = RowExpr::parse(r.bounds)?.eval(&look).map_err(|e| format!("its SCRATCH {}: {e}", r.name))?.iter().product();
+            let each = rerail_ukl::declared::size_of(r.ty).ok_or_else(|| format!("its SCRATCH row {} of {}", r.name, r.ty))?;
+            parts.push((r.name, need));
+            need = (need + u64::try_from(n).map_err(|_| format!("its SCRATCH {} of {n}", r.name))? * u64::from(each)).div_ceil(SCRATCH_ALIGN) * SCRATCH_ALIGN;
+        }
+        if need > self.scratch_bytes() {
+            if let Some((old, _)) = self.scratch.take() {
+                self.keep.push(old);
+            }
+            self.scratch = Some((alloc::<u8>(need as usize)?, need));
+        }
         let f = (self.kernels)(k.name)?;
         let mut b = launch(self.queue, f);
+        for (row, at) in parts {
+            b = b.buffer_at(row, &self.scratch.as_ref().expect("the arena").0, at);
+        }
         for r in k.rows {
             match r.access {
                 "ARGS" => b = b.bytes(r.name, &args_bytes(self.structs, r.ty, &s.known)?),
@@ -254,7 +321,7 @@ impl Launcher for DeviceRun<'_> {
                 _ => {}
             }
         }
-        for &(row, a) in l.buffers {
+        for &(row, a) in l.buffers.iter().filter(|(_, a)| *a != Arg::Scratch) {
             let (buf, off) = self.bind(a)?;
             b = b.buffer_at(row, buf, off);
         }
@@ -328,6 +395,31 @@ impl Launcher for DeviceRun<'_> {
     fn end(&mut self) -> Result<Vec<u32>, String> {
         self.queue.flush().await_()?;
         self.keep.clear();
-        Ok(read::<u32>(self.control()?, self.words as usize))
+        let control = read::<u32>(self.control()?, self.words as usize);
+        if let Some(k) = self.kept.as_mut() {
+            k.0 = std::mem::take(&mut self.rooms).into_iter().map(Some).collect();
+        }
+        Ok(control)
+    }
+
+    fn park(&mut self, slots: &[u32]) -> Result<Vec<u32>, String> {
+        self.queue.flush().await_()?;
+        let control = read::<u32>(self.control()?, self.words as usize);
+        slots.iter().map(|&s| control.get(s as usize).copied().ok_or_else(|| format!("a park reads control word {s} of {}", self.words))).collect()
+    }
+
+    fn grow(&mut self, room: usize, bytes: u64, keep: u64) -> Result<(), String> {
+        let grown = alloc::<u8>(bytes as usize)?;
+        let words = word(i64::try_from(keep / 4).map_err(|_| "a room's kept bytes")?, "a room's kept words")?;
+        if words > 0 {
+            launch(self.queue, runtime()?.function("uglycl_grow")?)
+                .bytes("args", bytemuck_words(&[words]))
+                .buffer("from", &self.rooms[room].0)
+                .buffer("to", &grown)
+                .run(&[u64::from(words).div_ceil(THREADS)], &[THREADS])?;
+        }
+        let (old, _) = std::mem::replace(&mut self.rooms[room], (grown, bytes));
+        self.keep.push(old);
+        Ok(())
     }
 }

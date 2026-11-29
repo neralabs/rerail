@@ -7,6 +7,13 @@
 //! A run's control words (`Layout`): each word (16-byte aligned), each queue's control (`ukl/workqueue.h`'s, 8
 //! words), each condition's and loop's flag, each gated site's counts (4 words: an indirect launch's 3), and each
 //! launch by kind's arms (8 words an arm: its form, code, start, count, the list's length, and its scatter's cursor).
+//! Each room has two (its capacity and its need, in its elements).
+//!
+//! Memory (decision 0731 §3): a launch that writes a room may come up short (its need past its capacity). The run
+//! parks after it (`Launcher::park`, the rooms' needs read through the driver), grows each short room
+//! (`Launcher::grow`, to the policy's capacity, `Rooms`), resets every room it writes to its need before it, and
+//! launches it again (`Launch::again`), at most `RERUNS` times. A grow past the run's budget ends the run, naming the
+//! bytes it needs. A `SCRATCH` row is the launcher's, from one arena a run (`Arg::Scratch`).
 
 use crate::check::{Checked, Named, Ref};
 use crate::gate::{self, Code, Guard};
@@ -25,6 +32,9 @@ pub enum Arg {
     QueueControl(usize),
     Sel(usize),
     Control(u32),
+    /// The launch's `SCRATCH` row: the launcher's arena gives it, sized from the row (its lifetime the launch's, so
+    /// a run's arena is its largest launch's scratch: the peak of the live scratch, not the sum).
+    Scratch,
 }
 
 /// A launch the device decides on: the counts it is launched with (written by the gate before it), each guard that
@@ -46,6 +56,9 @@ pub struct Launch<'a> {
     pub scalars: &'a [(&'static str, i64)],
     pub pre: &'a [u32],
     pub gated: Option<Gated<'a>>,
+    /// A launch run again after it came up short (decision 0731 §3): launched as it was, from the counts its gate
+    /// wrote before (no `pre`, and no gate of its counts).
+    pub again: bool,
 }
 
 /// The runtime's own launches (`ukl/uglycl.h`).
@@ -69,10 +82,69 @@ pub struct Layout {
     pub control: Vec<u32>,
     pub words: Vec<u32>,
     pub queues: Vec<(u32, u32)>,
-    pub rooms: Vec<u64>,
+    pub rooms: Vec<RoomLayout>,
     pub sels: usize,
     /// Whether the run needs the device's runtime (`Checked::device`).
     pub device: bool,
+}
+
+/// A room in a run: its control words (its capacity, then its need, in its elements), its capacity, its elements'
+/// bytes, and its bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoomLayout {
+    pub control: u32,
+    pub capacity: u32,
+    pub element_bytes: u32,
+    pub bytes: u64,
+}
+
+/// The elements a room is grown by past twice its average need (decision 0731 §3).
+pub const ROOM_MARGIN: u64 = 64;
+/// The times a launch is run again after coming up short: its need is known after the first, so one suffices; more
+/// is a kernel whose need grows with its room.
+pub const RERUNS: u32 = 3;
+
+/// Decision 0731 §3: what a program's rooms needed in the runs before (each room's runs and needs' sum), which
+/// sizes them (twice the average need so far, plus a margin; a room not yet run its declared capacity), and the
+/// budget of a run's rooms, in bytes (`RERAIL_UGLYCL_BUDGET`, else none). Kept by the caller between runs.
+#[derive(Clone, Debug)]
+pub struct Rooms {
+    needs: HashMap<String, (u64, u64)>,
+    pub budget: u64,
+}
+
+impl Default for Rooms {
+    fn default() -> Self {
+        Rooms { needs: HashMap::new(), budget: std::env::var("RERAIL_UGLYCL_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX) }
+    }
+}
+
+impl Rooms {
+    pub fn with_budget(budget: u64) -> Self {
+        Rooms { budget, ..Default::default() }
+    }
+
+    /// Room `room`'s capacity, its need now (`now`, a short launch's) one more sample: `None` where it has none.
+    pub fn capacity(&self, room: &str, now: Option<u64>) -> Option<u64> {
+        let (mut runs, mut sum) = self.needs.get(room).copied().unwrap_or((0, 0));
+        if let Some(n) = now {
+            runs += 1;
+            sum += n;
+        }
+        (runs > 0).then(|| now.unwrap_or(0).max(2 * sum.div_ceil(runs)) + ROOM_MARGIN)
+    }
+
+    /// A run's need of room `room`, at its end.
+    pub fn record(&mut self, room: &str, need: u64) {
+        let e = self.needs.entry(room.to_owned()).or_default();
+        e.0 += 1;
+        e.1 += need;
+    }
+
+    /// The runs room `room` has been recorded in.
+    pub fn runs(&self, room: &str) -> u64 {
+        self.needs.get(room).map_or(0, |e| e.0)
+    }
 }
 
 impl Layout {
@@ -110,6 +182,15 @@ pub trait Launcher {
     fn end(&mut self) -> Result<Vec<u32>, String> {
         Ok(Vec::new())
     }
+    /// A park (decision 0731 §3): the launches before it run, and these control words read through the driver.
+    fn park(&mut self, _slots: &[u32]) -> Result<Vec<u32>, String> {
+        Err("this launcher has no parks".into())
+    }
+    /// Room `room` made `bytes`, its first `keep` bytes kept (what the launches before the short one wrote): the
+    /// launches after it bind the grown room.
+    fn grow(&mut self, _room: usize, _bytes: u64, _keep: u64) -> Result<(), String> {
+        Err("this launcher grows no room".into())
+    }
 }
 
 /// A run's account: the kernel launches and library calls it made and the bound they were held to, the gates and
@@ -120,6 +201,11 @@ pub struct Report {
     pub bound: i64,
     pub gates: u64,
     pub runtime: u64,
+    /// The parks after launches that write rooms, and the launches run again after coming up short (§3).
+    pub parks: u64,
+    pub reruns: u64,
+    /// Each room's need at the run's end, in its elements.
+    pub needs: Vec<u64>,
     pub layout: Layout,
     pub control: Vec<u32>,
 }
@@ -208,7 +294,7 @@ fn assign(c: &Checked, body: &[Stmt], s: &mut Slots, sels: &mut usize) {
 }
 
 /// `checked`'s layout for a run of these host values: its words', queues', flags', counts' and arms' control words.
-fn layout(c: &Checked, env: &Env) -> Result<(Layout, Slots), String> {
+fn layout(c: &Checked, env: &Env, kept: &Rooms) -> Result<(Layout, Slots), String> {
     let mut s = Slots { of: HashMap::new(), next: 0, sites: Vec::new(), by_kind: HashMap::new(), loops: HashMap::new() };
     let mut l = Layout { device: c.device(), ..Default::default() };
     for w in &c.words {
@@ -220,8 +306,15 @@ fn layout(c: &Checked, env: &Env) -> Result<(Layout, Slots), String> {
         l.queues.push((s.take(8, 4), cap));
     }
     for r in &c.rooms {
-        let cap = host(&r.capacity, &format!("room {}'s capacity", r.name))?;
-        l.rooms.push(u64::try_from(cap).map_err(|_| format!("room {}'s capacity is {cap}", r.name))? * u64::from(r.element_bytes));
+        let declared = host(&r.capacity, &format!("room {}'s capacity", r.name))?;
+        let declared = u64::try_from(declared).map_err(|_| format!("room {}'s capacity is {declared}", r.name))?;
+        let cap = kept.capacity(&r.name, None).unwrap_or(declared);
+        let capacity = gate::word(cap as i64, &format!("room {}'s capacity", r.name))?;
+        l.rooms.push(RoomLayout { control: s.take(2, 2), capacity, element_bytes: r.element_bytes, bytes: cap * u64::from(r.element_bytes) });
+    }
+    let bytes: u64 = l.rooms.iter().map(|r| r.bytes).sum();
+    if bytes > kept.budget {
+        return Err(format!("its rooms need {bytes} bytes, past the run's budget of {} bytes", kept.budget));
     }
     for _ in &c.sites {
         let at = s.take(4, 4);
@@ -229,6 +322,9 @@ fn layout(c: &Checked, env: &Env) -> Result<(Layout, Slots), String> {
     }
     assign(c, &c.program.body, &mut s, &mut l.sels);
     l.control = vec![0; s.next.max(1) as usize];
+    for r in &l.rooms {
+        l.control[r.control as usize] = r.capacity;
+    }
     for (w, word) in c.words.iter().enumerate() {
         for &(at, v) in &word.init {
             l.control[(l.words[w] + at) as usize] = v;
@@ -237,8 +333,14 @@ fn layout(c: &Checked, env: &Env) -> Result<(Layout, Slots), String> {
     Ok((l, s))
 }
 
-/// `checked` run with these values of its scalar parameters: each launch handed to `launcher`.
+/// `checked` run with these values of its scalar parameters: each launch handed to `launcher`, its rooms sized as
+/// for a first run.
 pub fn run(checked: &Checked, scalars: &[(&str, i64)], launcher: &mut dyn Launcher) -> Result<Report, String> {
+    run_kept(checked, scalars, launcher, &mut Rooms::default())
+}
+
+/// `run`, its rooms sized from the runs `rooms` has recorded, and this run's needs recorded in it at its end.
+pub fn run_kept(checked: &Checked, scalars: &[(&str, i64)], launcher: &mut dyn Launcher, rooms: &mut Rooms) -> Result<Report, String> {
     let p = &checked.program;
     let mut env = Env::new();
     for (i, name) in p.params.iter().enumerate() {
@@ -247,20 +349,27 @@ pub fn run(checked: &Checked, scalars: &[(&str, i64)], launcher: &mut dyn Launch
             env.insert(name.clone(), v);
         }
     }
-    let (layout, slots) = layout(checked, &env).map_err(|e| format!("{}: {e}", p.name))?;
+    let (layout, slots) = layout(checked, &env, rooms).map_err(|e| format!("{}: {e}", p.name))?;
     for (q, (_, cap)) in checked.queues.iter().zip(&layout.queues) {
         env.insert(format!("{}.capacity", q.name), i64::from(*cap));
     }
     let bound = checked.launches.eval(&env).map_err(|e| format!("{}: its launch bound: {e}", p.name))?;
     launcher.begin(&layout).map_err(|e| format!("{}: {e}", p.name))?;
-    let mut w = Walk { c: checked, launcher, slots, layout, env, chain: Vec::new(), pending: Code::default(), loops: Vec::new(), report: Report { bound, ..Default::default() } };
+    let n = checked.rooms.len();
+    let mut w = Walk { c: checked, launcher, slots, layout, env, chain: Vec::new(), pending: Code::default(), loops: Vec::new(), report: Report { bound, ..Default::default() }, kept: rooms, fill: vec![0; n], written: vec![false; n] };
     w.body(&p.body).map_err(|e| format!("{}: {e}", p.name))?;
     if !w.pending.is_empty() {
         let code = std::mem::take(&mut w.pending);
         w.gate(&code.0)?;
     }
     let control = w.launcher.end().map_err(|e| format!("{}: {e}", p.name))?;
+    for (r, room) in checked.rooms.iter().enumerate() {
+        if w.written[r] {
+            w.kept.record(&room.name, w.fill[r]);
+        }
+    }
     let mut report = w.report;
+    report.needs = w.fill;
     report.layout = w.layout;
     report.control = control;
     Ok(report)
@@ -290,6 +399,11 @@ struct Walk<'a> {
     pending: Code,
     loops: Vec<Loop>,
     report: Report,
+    kept: &'a mut Rooms,
+    /// Each room's need as of its last park (what the launches before the next wrote), and whether a launch
+    /// writes it.
+    fill: Vec<u64>,
+    written: Vec<bool>,
 }
 
 impl Walk<'_> {
@@ -316,6 +430,8 @@ impl Walk<'_> {
             Ref::Room(r) => Arg::Room(r),
             Ref::QueueSlots(q) => Arg::QueueSlots(q),
             Ref::QueueControl(q) => Arg::Control(self.layout.queues[q].0),
+            Ref::RoomControl(r) => Arg::Control(self.layout.rooms[r].control),
+            Ref::Scratch => Arg::Scratch,
             Ref::KindSel => sel.ok_or("an arm's items outside its launch by kind")?,
             Ref::KindInfo => Arg::Control(info.ok_or("an arm's range outside its launch by kind")?),
         })
@@ -381,7 +497,56 @@ impl Walk<'_> {
             self.report.gates += 1;
         }
         let k = s.kernel;
-        self.launcher.launch(&Launch { site, kernel: k, buffers: &buffers, scalars: &scalars, pre: &pre.0, gated }).map_err(|e| format!("{}: {e}", k.name))
+        self.launcher.launch(&Launch { site, kernel: k, buffers: &buffers, scalars: &scalars, pre: &pre.0, gated, again: false }).map_err(|e| format!("{}: {e}", k.name))?;
+        if s.rooms.is_empty() {
+            return Ok(());
+        }
+        // Decision 0731 §3: parked, and run again in grown rooms while it comes up short.
+        let rooms = &s.rooms;
+        let mut again = 0;
+        loop {
+            let slots: Vec<u32> = rooms.iter().map(|&r| self.layout.rooms[r].control + 1).collect();
+            let needs = self.launcher.park(&slots).map_err(|e| format!("{}: its park: {e}", k.name))?;
+            self.report.parks += 1;
+            let short: Vec<(usize, u64)> = rooms.iter().zip(&needs).filter(|&(&r, &n)| n > self.layout.rooms[r].capacity).map(|(&r, &n)| (r, u64::from(n))).collect();
+            if short.is_empty() {
+                for (&r, &n) in rooms.iter().zip(&needs) {
+                    self.fill[r] = u64::from(n);
+                    self.written[r] = true;
+                }
+                return Ok(());
+            }
+            if again == RERUNS {
+                let names: Vec<String> = short.iter().map(|&(r, n)| format!("{} ({n} of {})", self.c.rooms[r].name, self.layout.rooms[r].capacity)).collect();
+                return Err(format!("{}: short after {RERUNS} runs again: its rooms {}", k.name, names.join(", ")));
+            }
+            again += 1;
+            let mut code = Code::default();
+            for &(r, need) in &short {
+                let name = &self.c.rooms[r].name;
+                let cap = self.kept.capacity(name, Some(need)).unwrap_or(need + ROOM_MARGIN).max(need + ROOM_MARGIN);
+                let room = self.layout.rooms[r];
+                let bytes = cap * u64::from(room.element_bytes);
+                let total: u64 = self.layout.rooms.iter().enumerate().map(|(i, x)| if i == r { bytes } else { x.bytes }).sum();
+                if total > self.kept.budget {
+                    return Err(format!("{}: room {name} needs {need} elements ({} bytes; {bytes} grown), and the run's rooms {total} bytes, past its budget of {} bytes", k.name, need * u64::from(room.element_bytes), self.kept.budget));
+                }
+                let capacity = gate::word(cap as i64, &format!("room {name}'s capacity"))?;
+                self.launcher.grow(r, bytes, self.fill[r] * u64::from(room.element_bytes)).map_err(|e| format!("{}: room {name}'s grow: {e}", k.name))?;
+                self.layout.rooms[r] = RoomLayout { capacity, bytes, ..room };
+                code.konst(capacity);
+                code.store(room.control);
+            }
+            // Every room it writes back to its need before it: the launch writes them all again.
+            for &r in rooms {
+                code.konst(gate::word(self.fill[r] as i64, "a room's need")?);
+                code.store(self.layout.rooms[r].control + 1);
+            }
+            self.gate(&code.0)?;
+            self.report.reruns += 1;
+            let gated = (!self.chain.is_empty() || over_extent.is_some()).then(|| Gated { counts: self.slots.sites[site], chain: &self.chain, over: over_extent.map(|e| (e, &over_code.0[..])) });
+            self.launcher.launch(&Launch { site, kernel: k, buffers: &buffers, scalars: &scalars, pre: &[], gated, again: true }).map_err(|e| format!("{}: {e}", k.name))?;
+        }
     }
 
     fn runtime(&mut self, op: Runtime, counts: u32) -> Result<(), String> {

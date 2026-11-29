@@ -43,7 +43,27 @@ static KIND_ROWS: [DeclaredRow; 6] = [
     row("GRID", "uint32_t", "groups", "[ceilDiv(n, 2)]"),
 ];
 
-static KERNELS: [Declared; 9] = [
+// Each item `i` emits `counts[i]` values (`i * 1000 + j`) into its room, taken at its need (`uglycl_room_take`);
+// `sum`, where passed, the values' count, which it resets itself (an accumulating buffer).
+static EMIT_ROWS: [DeclaredRow; 7] = [
+    row("ROBUFFER", "uint32_t", "counts", "[n]"),
+    row("ROOM", "uint32_t", "out", "[outRoom[0]]"),
+    row("RWBUFFER", "uint32_t", "outRoom", "[2]"),
+    row("SCRATCH", "uint32_t", "tmp", "[n]"),
+    row("ARGS", "KindArgs", "args", ""),
+    row("DOMAIN", "uint32_t", "i", "[n]"),
+    row("GRID", "uint32_t", "groups", "[n]"),
+];
+static EMIT_SUM_ROWS: [DeclaredRow; 6] = [
+    row("ROBUFFER", "uint32_t", "counts", "[n]"),
+    row("ROOM", "uint32_t", "out", "[outRoom[0]]"),
+    row("RWBUFFER", "uint32_t", "outRoom", "[2]"),
+    row("RWBUFFER", "uint32_t", "sum", "[1]"),
+    row("ARGS", "KindArgs", "args", ""),
+    row("GRID", "uint32_t", "groups", "[n]"),
+];
+
+static KERNELS: [Declared; 11] = [
     Declared { library: "lib", name: "splitKernel", rows: &SPLIT_ROWS },
     Declared { library: "lib", name: "clearKernel", rows: &CLEAR_ROWS },
     Declared { library: "lib", name: "fill", rows: &FILL_ROWS },
@@ -53,6 +73,8 @@ static KERNELS: [Declared; 9] = [
     Declared { library: "lib", name: "visit", rows: &VISIT_ROWS },
     Declared { library: "lib", name: "kindA", rows: &KIND_ROWS },
     Declared { library: "lib", name: "kindB", rows: &KIND_ROWS },
+    Declared { library: "lib", name: "emit", rows: &EMIT_ROWS },
+    Declared { library: "lib", name: "emitSum", rows: &EMIT_SUM_ROWS },
 ];
 static STRUCTS: [DeclaredStruct; 6] = [
     DeclaredStruct { name: "ClearArgs", fields: &["nab"], types: &["uint32_t"] },
@@ -165,7 +187,7 @@ fn comments_are_extras_and_atoms_are_kinds() {
     let text = "; a program\n(define (p ; its parameters\n  n b)\n  ; a launch\n  (do ((d 0 (+ d 1))) ((= d n)) (k #:x b #:n 12)))";
     let p = parse(text).unwrap();
     assert_eq!(p.params, ["n", "b"]);
-    assert_eq!(p.sites, [Call { kernel: "k".into(), args: vec![("x".into(), Expr::Name("b".into())), ("n".into(), Expr::Int(12))], over: None, line: 5 }]);
+    assert_eq!(p.sites, [Call { kernel: "k".into(), args: vec![("x".into(), Expr::Name("b".into())), ("n".into(), Expr::Int(12))], over: None, accumulates: Vec::new(), line: 5 }]);
 }
 
 // --- The gate's bytecode.
@@ -237,6 +259,9 @@ struct Sim {
     queue_at: Vec<usize>,
     ran: Vec<(&'static str, u32)>,
     libs: Vec<String>,
+    /// The scratch's arena: its bytes (the most a launch took), and each grow (room, bytes, kept).
+    scratch: u64,
+    grows: Vec<(usize, u64, u64)>,
 }
 
 fn arg_of(l: &Launch, row: &str) -> Arg {
@@ -259,7 +284,7 @@ impl Sim {
             Arg::QueueSlots(q) => (&mut self.slots[q], 0),
             Arg::Sel(s) => (&mut self.sels[s], 0),
             Arg::Control(at) => (&mut self.control, at as usize),
-            Arg::Word(_) | Arg::QueueControl(_) => unreachable!("the lowering binds them as control words"),
+            Arg::Word(_) | Arg::QueueControl(_) | Arg::Scratch => unreachable!("the lowering binds them as control words, the launcher its scratch"),
         }
     }
     fn get(&mut self, a: Arg, i: usize) -> u32 {
@@ -283,7 +308,7 @@ impl Sim {
         };
         let most: Vec<u64> = gate::RowExpr::parse(gate::groups_row(l.kernel).unwrap())?.eval(&known)?.into_iter().map(|g| g as u64).collect();
         let mut code = l.pre.to_vec();
-        if let Some(g) = &l.gated {
+        if let Some(g) = l.gated.as_ref().filter(|_| !l.again) {
             let over = g.over.map(|(extent, value)| gate::Over { kernel: l.kernel, extent, value, known: &known });
             code.extend(gate::counts(g.counts, g.chain, &most, over.as_ref())?.0);
         }
@@ -298,7 +323,7 @@ impl Sim {
 impl Launcher for Sim {
     fn begin(&mut self, layout: &Layout) -> Result<(), String> {
         self.control = layout.control.clone();
-        self.rooms = layout.rooms.iter().map(|&b| vec![0; b as usize / 4]).collect();
+        self.rooms = layout.rooms.iter().map(|r| vec![0; r.bytes as usize / 4]).collect();
         self.slots = layout.queues.iter().map(|&(_, cap)| vec![0; cap as usize]).collect();
         self.capacities = layout.queues.iter().map(|q| q.1).collect();
         self.queue_at = layout.queues.iter().map(|q| q.0 as usize).collect();
@@ -313,7 +338,33 @@ impl Launcher for Sim {
     fn launch(&mut self, l: &Launch) -> Result<(), String> {
         let groups = self.groups(l)?;
         self.ran.push((l.kernel.name, groups));
+        // Its scratch from the arena, its row's bytes: the arena the largest launch's.
+        for r in l.kernel.rows.iter().filter(|r| r.access == "SCRATCH") {
+            assert_eq!(arg_of(l, r.name), Arg::Scratch);
+            let n = gate::RowExpr::parse(r.bounds)?.eval(&|n| l.scalars.iter().find(|(m, _)| *m == n).map(|(_, v)| *v))?.iter().product::<i64>();
+            self.scratch = self.scratch.max(4 * n as u64);
+        }
         match l.kernel.name {
+            "emit" | "emitSum" => {
+                let (counts, out, room, n) = (arg_of(l, "counts"), arg_of(l, "out"), arg_of(l, "outRoom"), scalar_of(l, "n"));
+                let mut total = 0;
+                for i in 0..groups.min(n) {
+                    let c = self.get(counts, i as usize);
+                    total += c;
+                    // `uglycl_room_take`: the need grows by all it asks; it writes only within the capacity.
+                    let at = self.get(room, 1);
+                    self.set(room, 1, at + c);
+                    if at + c <= self.get(room, 0) {
+                        for j in 0..c {
+                            self.set(out, (at + j) as usize, i * 1000 + j);
+                        }
+                    }
+                }
+                if l.kernel.name == "emitSum" {
+                    let sum = arg_of(l, "sum");
+                    self.set(sum, 0, total);
+                }
+            }
             "fill" => {
                 let (n, v, out) = (scalar_of(l, "n"), scalar_of(l, "v"), arg_of(l, "out"));
                 for i in 0..groups * 4 {
@@ -448,6 +499,19 @@ impl Launcher for Sim {
 
     fn end(&mut self) -> Result<Vec<u32>, String> {
         Ok(self.control.clone())
+    }
+
+    fn park(&mut self, slots: &[u32]) -> Result<Vec<u32>, String> {
+        Ok(slots.iter().map(|&s| self.control[s as usize]).collect())
+    }
+
+    fn grow(&mut self, room: usize, bytes: u64, keep: u64) -> Result<(), String> {
+        self.grows.push((room, bytes, keep));
+        let mut grown = vec![u32::MAX; bytes as usize / 4];
+        let keep = keep as usize / 4;
+        grown[..keep].copy_from_slice(&self.rooms[room][..keep]);
+        self.rooms[room] = grown;
+        Ok(())
     }
 }
 
@@ -628,4 +692,94 @@ fn the_checker_keeps_words_on_the_device() {
     assert_eq!(errs("(setDepth #:depth c #:active 1 #:buckets 1)"), ["p: line 5: setDepth's #:depth is a Depth, and c is a uint32_t"]);
     assert_eq!(errs("(by-kind #:kinds b #:n n (0 (kindA #:out out #:n n #:kindSel b)))"), ["p: line 5: kindA: #:kindSel is a launch by kind's: it binds it"]);
     assert_eq!(errs("(by-kind #:kinds b #:n n (0 (fill #:out out #:n n #:v 1)))").len(), 2, "fill reads no kindSel or kindInfo");
+}
+
+// --- Decision 0731 §3: rooms that park, grow and run again; restartable launches; scratch.
+
+const EMIT: &str = "
+(define (emits n counts)
+  (room out uint32_t #:capacity 4)
+  (emit #:counts counts #:out out #:outRoom out.control #:n n)
+  (emit #:counts counts #:out out #:outRoom out.control #:n n))
+";
+
+/// A launch past its room parks the run; the room grows to what it needed (twice its average need, plus the
+/// margin), keeping what the launches before wrote, and the launch runs again. The next run's room is sized from
+/// this one's need, and comes up short no more.
+#[test]
+fn a_short_room_parks_grows_and_runs_again() {
+    let c = checked(EMIT).unwrap_or_else(|e| panic!("{e:#?}"));
+    let counts = vec![3, 0, 5, 2];
+    let mut rooms = Rooms::default();
+    let mut s = Sim::new(vec![vec![], counts.clone()]);
+    let r = run_kept(&c, &[("n", 4)], &mut s, &mut rooms).unwrap_or_else(|e| panic!("{e}"));
+    // The first emit (10 of 4) is short: grown to twice its need, plus the margin, nothing kept; the second fits.
+    assert_eq!((r.parks, r.reruns, r.launches), (3, 1, 2));
+    assert_eq!(s.grows, vec![(0, 4 * (2 * 10 + ROOM_MARGIN), 0)]);
+    assert_eq!(r.needs, vec![20]);
+    let want: Vec<u32> = [0u32, 2, 3].iter().flat_map(|&i| (0..counts[i as usize]).map(move |j| i * 1000 + j)).collect();
+    let both: Vec<u32> = want.iter().chain(&want).copied().collect();
+    assert_eq!(&s.rooms[0][..20], &both[..], "each emit's values, the rerun's in place of the short one's");
+    assert_eq!(rooms.runs("out"), 1);
+    let mut s2 = Sim::new(vec![vec![], counts]);
+    let r2 = run_kept(&c, &[("n", 4)], &mut s2, &mut rooms).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((r2.parks, r2.reruns), (2, 0), "sized from the run before: twice its need, plus the margin");
+    assert_eq!(r2.layout.rooms[0].capacity as u64, 2 * 20 + ROOM_MARGIN);
+}
+
+/// A room kept short across the second launch: grown with what the first wrote kept.
+#[test]
+fn a_grow_keeps_what_the_launches_before_wrote() {
+    let c = checked(EMIT).unwrap_or_else(|e| panic!("{e:#?}"));
+    let mut s = Sim::new(vec![vec![], vec![1, 1, 1, 0]]);
+    let mut rooms = Rooms::default();
+    let r = run_kept(&c, &[("n", 4)], &mut s, &mut rooms).unwrap_or_else(|e| panic!("{e}"));
+    // 3 fit the room of 4; the second emit's 3 more do not: the grow keeps the first's 3.
+    assert_eq!(r.reruns, 1);
+    assert_eq!(s.grows, vec![(0, 4 * (2 * 6 + ROOM_MARGIN), 12)], "twice its need, plus the margin");
+    assert_eq!(&s.rooms[0][..6], &[0, 1000, 2000, 0, 1000, 2000]);
+}
+
+/// A grow past the run's budget ends the run at once, naming the memory it needs.
+#[test]
+fn a_grow_past_the_budget_dies_naming_its_need() {
+    let c = checked(EMIT).unwrap_or_else(|e| panic!("{e:#?}"));
+    let mut s = Sim::new(vec![vec![], vec![3, 0, 5, 2]]);
+    let e = run_kept(&c, &[("n", 4)], &mut s, &mut Rooms::with_budget(64)).unwrap_err();
+    assert!(e.contains("room out needs 10 elements (40 bytes") && e.contains("past its budget of 64 bytes"), "{e}");
+    assert!(s.grows.is_empty());
+}
+
+/// A launch that may come up short runs again from its inputs: it writes no buffer it reads but those it declares
+/// accumulating (and resets itself); it is passed its room's control words; `#:accumulates` is only a short one's.
+#[test]
+fn a_launch_that_may_come_up_short_is_restartable() {
+    let prog = |call: &str| format!("(define (p n counts total)\n  (room out uint32_t #:capacity 4)\n  {call})");
+    let e = checked(&prog("(emitSum #:counts counts #:out out #:outRoom out.control #:sum total #:n n)")).unwrap_err();
+    assert!(e.iter().any(|e| e.contains("writes #:sum (total), which it reads: declare it `#:accumulates (total)`")), "{e:#?}");
+    let c = checked(&prog("(emitSum #:counts counts #:out out #:outRoom out.control #:sum total #:n n #:accumulates (total))")).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(c.sites[0].rooms, vec![0]);
+    let mut s = Sim::new(vec![vec![], vec![4, 4], vec![0]]);
+    let r = run(&c, &[("n", 2)], &mut s).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((r.reruns, s.params[2][0]), (1, 8), "the rerun's sum, reset by the launch");
+    let e = checked(&prog("(emitSum #:counts counts #:out out #:outRoom out.control #:sum total #:n n #:accumulates (counts total))")).unwrap_err();
+    assert!(e.iter().any(|e| e.contains("#:accumulates counts, which it is not passed to read and write")), "{e:#?}");
+    let e = checked(&prog("(emit #:counts counts #:out out #:outRoom total #:n n)")).unwrap_err();
+    assert!(e.iter().any(|e| e.contains("it writes room out (#:out), and is not passed out.control")), "{e:#?}");
+    let e = checked("(define (p n v out) (fill #:out out #:n n #:v v #:accumulates (out)))").unwrap_err();
+    assert!(e.iter().any(|e| e.contains("#:accumulates on a launch that writes no room")), "{e:#?}");
+}
+
+/// A `SCRATCH` row is the run's arena's: never passed, and the arena the largest launch's scratch, not their sum.
+#[test]
+fn scratch_is_the_arenas_and_its_peak_not_its_sum() {
+    let e = checked("(define (p n counts) (room out uint32_t #:capacity 64) (emit #:counts counts #:out out #:outRoom out.control #:tmp counts #:n n))").unwrap_err();
+    assert!(e.iter().any(|e| e.contains("#:tmp is scratch: the run's arena gives it")), "{e:#?}");
+    let text = "
+(define (p counts)
+  (room out uint32_t #:capacity 64)
+  (emit #:counts counts #:out out #:outRoom out.control #:n 8)
+  (emit #:counts counts #:out out #:outRoom out.control #:n 5))";
+    let (_, _, s) = sim(text, vec![vec![0; 8]], &[]);
+    assert_eq!(s.scratch, 4 * 8);
 }

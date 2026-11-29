@@ -142,3 +142,32 @@ UKL_DEFINE_KERNEL(uglycl_tests, kindB,
 {
     kind_arm(kindSel, kindInfo, out, t);
 }
+
+typedef struct EmitArgs {
+    uint32_t n;
+} EmitArgs;
+UKL_REFLECT_STRUCT(EmitArgs, n)
+
+// Decision 0731 §3: each item `i` emits `counts[i]` values (`i * 1000 + j`) into the room `out`, taken at its need
+// (`uglycl_room_take`), none where they pass its capacity; its count held in its scratch `tmp` on the way.
+UKL_DEFINE_KERNEL(uglycl_tests, emit,
+                  ARGS,     EmitArgs, args,    ,
+                  ROBUFFER, uint32_t, counts,  "[n]",
+                  ROOM,     uint32_t, out,     "[outRoom[0]]",
+                  RWBUFFER, uint32_t, outRoom, "[2]",
+                  SCRATCH,  uint32_t, tmp,     "[n]",
+                  GID0,     uint32_t, i,       ,
+                  DOMAIN,   uint32_t, item,    "[n]",
+                  GRID,     uint32_t, groups,  "[ceilDiv(n, 64)]",
+                  GRID,     uint32_t, threads, "[64]")
+{
+    if (i >= args.n)
+        return;
+    tmp[i] = counts[i];
+    uint32_t c = tmp[i];
+    uint32_t at = uglycl_room_take(outRoom, c);
+    if (at == UGLYCL_SHORT)
+        return;
+    for (uint32_t j = 0u; j < c; j++)
+        out[at + j] = i * 1000u + j;
+}
