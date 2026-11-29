@@ -202,3 +202,7 @@ repository's were, and the check has no exemption.
   node's path (`Numbering::node_path`, `DocPaths::spelled`: the base's text and steps, no run's atom), where it was
   keyed by the node's id, which an edit above it in its granule moved (`an_edit_above_a_program_keeps_its_key`). A
   tape value stays keyed by its text; a host whose ids are not by definition keeps the id.
+- Rule 2 over a guest's places: a keyed relation's column that holds another document's place in every rule of it
+  (a guest's node, reached through a link) is that document's to a reader asking its document (`docof(m, a)`), as
+  the link itself is (`doc_key::far_columns`). `ann_at(x, a) :- ann_node(m, x), docof(m, a)` was tied to the host's
+  key and made no row (`a_file_read_from_the_memo_has_its_tape_values_for_a_cross_file_rule`).
