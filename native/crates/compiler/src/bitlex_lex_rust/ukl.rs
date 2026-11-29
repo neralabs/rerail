@@ -426,9 +426,82 @@ pub(crate) struct Fx<'a> {
     /// A warp pass's (tier 1's `stage1_sum_w`, `stage1_from_w`): `s::` is a lane's block's (`<ukl/lane.h>`), its masks
     /// and the warp's words `ukl_lm`.
     pub(crate) lane: bool,
+    /// The SIMD group's pass (`stage1_from_g`): its words the same in every lane (`uni_kind`), each a slot printed as
+    /// `UKL_UNI*_DECLARE`, `_SET` and `_GET` (the variants' macros: registers, the group's block in threadgroup memory,
+    /// a lane each of one register, or recomputed where read), with its type and, recomputed, its value's text.
+    pub(crate) uni_on: bool,
+    pub(crate) uni: std::cell::RefCell<HashMap<String, (usize, Ty, Option<String>)>>,
+    /// A name read as itself while its own value's text is printed (a parameter's first assignment, recomputed).
+    pub(crate) raw: std::cell::RefCell<Option<String>>,
 }
 
 impl Fx<'_> {
+    /// A uniform word's family of macros (`UKL_UNI` held, `UKL_UNID` held but read where lanes diverge, `UKL_UNIR`
+    /// recomputable, `UKL_UNIRP` a recomputable pointer), or none: the group pass's carried counts, carries and the
+    /// words before, and its bounds.
+    pub(crate) fn uni_kind(&self, n: &str) -> Option<&'static str> {
+        if !self.uni_on {
+            return None;
+        }
+        match n {
+            "count" | "nl" | "q0" => Some("UKL_UNI"),
+            "n" => Some("UKL_UNID"),
+            "off" | "nw" | "from" | "to" => Some("UKL_UNIR"),
+            "si" => Some("UKL_UNIRP"),
+            _ if n.starts_with("tc_") || n.starts_with("c_m_") || n.starts_with("last_m_") => Some("UKL_UNI"),
+            _ => None,
+        }
+    }
+    /// A uniform word's read.
+    pub(crate) fn uni_get(&self, n: &str) -> Option<String> {
+        if self.raw.borrow().as_deref() == Some(n) {
+            return None;
+        }
+        let k = self.uni_kind(n)?;
+        let u = self.uni.borrow();
+        let (s, t, rc) = u.get(n)?;
+        Some(match rc {
+            Some(rc) => format!("{k}_GET({}, {s}, ({rc}))", t.c(self.p)),
+            None => format!("{k}_GET({}, {s})", t.c(self.p)),
+        })
+    }
+    /// A uniform word's declaration (its first) or assignment (`op` `=` or compound) of `rhs`: its statement.
+    pub(crate) fn uni_assign(&self, n: &str, t: &Ty, op: &str, rhs: &E) -> Result<Option<String>, String> {
+        let Some(k) = self.uni_kind(n) else { return Ok(None) };
+        let rec = k.starts_with("UKL_UNIR");
+        let old = self.uni.borrow().get(n).cloned();
+        let mut st = String::new();
+        let (s, t) = match &old {
+            Some((s, t, _)) => (*s, t.clone()),
+            None => {
+                let s = self.uni.borrow().len();
+                st.push_str(&format!("{k}_DECLARE({}, {s}); ", t.c(self.p)));
+                (s, t.clone())
+            }
+        };
+        // A recomputed word's value: its text, its own name read as itself (a parameter's first value). A held word's
+        // own reads in its value are its slot's.
+        *self.raw.borrow_mut() = (rec || old.is_none()).then(|| n.to_string());
+        let r = self.c(rhs);
+        *self.raw.borrow_mut() = None;
+        let r = r?;
+        let v = match op {
+            "=" => r,
+            _ => {
+                if rec {
+                    return Err(format!("the uniform `{n}` recomputed, assigned again"));
+                }
+                let get = self.uni_get(n).ok_or("a uniform's read")?;
+                format!("({get} {} ({r}))", op.trim_end_matches('='))
+            }
+        };
+        if rec && old.as_ref().is_some_and(|(_, _, rc)| rc.as_deref() != Some(n)) {
+            return Err(format!("the uniform `{n}` recomputed, assigned again"));
+        }
+        self.uni.borrow_mut().insert(n.to_string(), (s, t.clone(), rec.then(|| v.clone())));
+        st.push_str(&format!("{k}_SET({}, {s}, {v});", t.c(self.p)));
+        Ok(Some(st))
+    }
     /// The statements hoisted for the line printed last, taken.
     pub(crate) fn take_pre(&self) -> String {
         std::mem::take(&mut *self.pre.borrow_mut())
@@ -548,7 +621,7 @@ impl Fx<'_> {
             E::Id(n) => match self.consts.get(n) {
                 Some((v, _)) => v.clone(),
                 // A local or a parameter is itself, whatever a function of its name is printed as.
-                None if self.var(n).is_some() => n.clone(),
+                None if self.var(n).is_some() => self.uni_get(n).unwrap_or_else(|| n.clone()),
                 None => self.name(n),
             },
             E::Call(f, args) if matches!(&**f, E::Id(n) if n == "Ok" || n == "Err" || n == "Some") => {
@@ -1187,6 +1260,13 @@ fn body(fx: &mut Fx<'_>, lines: &[&str], ret: &str, out: &mut String) -> Result<
                 Some(a) => param_ty(a).map_err(why)?,
                 None => fx.ty(&e),
             };
+            if let Some(st) = fx.uni_assign(name, &t, "=", &e).map_err(why)? {
+                if !fx.in_this_scope(name) {
+                    fx.declare(name, t);
+                }
+                let _ = writeln!(out, "{st}");
+                continue;
+            }
             let c = fx.c(&e).map_err(why)?;
             if fx.in_this_scope(name) {
                 let _ = writeln!(out, "{name} = {c};");
@@ -1250,6 +1330,12 @@ fn statement(fx: &Fx<'_>, s: &str) -> Result<String, String> {
             let rhs = q.expr(0)?;
             if p.i != p.t.len() || q.i != q.t.len() {
                 return Err("an assignment the printer does not take".into());
+            }
+            if let E::Id(n) = &lhs {
+                let t = fx.var(n).cloned().unwrap_or(Ty::U32);
+                if let Some(st) = fx.uni_assign(n, &t, op, &rhs)? {
+                    return Ok(st);
+                }
             }
             format!("{} {op} {};", fx.c(&lhs)?, fx.c(&rhs)?)
         }
@@ -1411,14 +1497,31 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
             }
             Some(r) => return Err(format!("tier 1 as UKL: a return type `{r}`")),
         };
+        if fname == "stage1_from_g" {
+            params.push(("uni".into(), Ty::Ptr("UKL_LOCAL uint32_t*".into())));
+        }
         let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
         let _ = writeln!(out, "UKL_INLINE {cret} {p}{fname}({plist})\n{{");
         let lane = f == "stage1_carry_w" || f == "stage1_from_w";
-        let mut fx = Fx { p, names: if local { &names_l } else { &names }, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane, warp };
+        let mut fx = Fx { p, names: if local { &names_l } else { &names }, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane, warp, uni_on: fname == "stage1_from_g", uni: Default::default(), raw: Default::default() };
+        // The group pass's uniform parameters: their slots, from their values.
         let mut text = String::new();
+        if fx.uni_on {
+            text.push_str("UKL_UNI_BEGIN\n");
+            let ps: Vec<(String, Ty)> = fx.scopes[0].clone();
+            for (n, t) in ps {
+                if let Some(st) = fx.uni_assign(&n, &t, "=", &E::Id(n.clone()))? {
+                    text.push_str(&st);
+                    text.push('\n');
+                }
+            }
+        }
         body(&mut fx, item(&lines, at)?, kind, &mut text)?;
         out.push_str(&text);
         out.push_str("}\n\n");
+        if fx.uni_on {
+            let _ = writeln!(out, "// The group pass's uniform words' slots.\n#define UKL_T1_UNI_N {}u\n", fx.uni.borrow().len());
+        }
     }
     // The program (`<ukl/lex_run.h>`): its hooks, from the passes, and its kernels.
     let c = format!("{p}Carries");
@@ -1470,10 +1573,10 @@ UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t
 // lane `lane`: the group's verdict.
 UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
                                UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines,
-                               UKL_PRIVATE const uint32_t* shape)
+                               UKL_PRIVATE const uint32_t* shape, UKL_LOCAL uint32_t* uni)
 {{
     {c} end;
-    return {p}stage1_from_g(src, n, from, to, sg, {p}lane_carries(lane), at, starts, types, write, lines, shape, &end);
+    return {p}stage1_from_g(src, n, from, to, sg, {p}lane_carries(lane), at, starts, types, write, lines, shape, &end, uni);
 }}
 
 // The kernels' occupancy where `UKL_T1_RESIDENT` is set (the threads resident on a core, their registers fitting them:
@@ -1559,11 +1662,14 @@ DEFINE_KERNEL2(tier1, {p}write_g,
                RWBUFFER, uint32_t, tokens, "[room * 5]",
                RWBUFFER, uint32_t, meet,   "[tn]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",
+               SHARED,   uint32_t, uni,    UKL_T1_UNI_WORDS,
                GID0,     uint32_t, gid,    ,
-               GID1,     uint32_t, file,   )
+               GID1,     uint32_t, file,   ,
+               LID0,     uint32_t, lid,    )
 {{
     UklLex r;
     ukl_lex_file(&r, files + 6u * file, src, pool, starts, types, tokens, meet, UKL_LEX_PH_WRITE_G);
+    r.uni = uni + (UKL_T1_UNI == 1 ? (lid / UKL_SIMD_WIDTH) * UKL_T1_UNI_N : 0u);
     ukl_lex_thread(&r, gid __UKL_ARGS);
 }}
 
@@ -1718,7 +1824,7 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
     };
     let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
     let _ = writeln!(out, "UKL_INLINE {cret} {name}({plist})\n{{");
-    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ln"), out: out_c.to_string(), lane: false, warp: "ukl_w_" };
+    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ln"), out: out_c.to_string(), lane: false, warp: "ukl_w_", uni_on: false, uni: Default::default(), raw: Default::default() };
     body(&mut fx, item(lines, at)?, kind, out).map_err(|e| format!("`{f}`: {e}"))?;
     // Past the walk's loop, which every way out of returns from.
     if kind == "stop" {

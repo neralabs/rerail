@@ -105,3 +105,67 @@ UKL_INLINE bool ukl_g_any(bool b __UKL_PARAMS) { return ukl_sg_ballot(b __UKL_AR
 
 // A one-bit carry's in at lane `lane` of the group (`ukl_w_carry_pick`'s: no call across the lanes).
 UKL_INLINE ukl_lm ukl_g_carry_pick(uint64_t b0, uint64_t b1, ukl_lm cin, uint32_t lane) { return ukl_w_carry_pick(b0, b1, cin, lane); }
+
+// The group pass's words the same in every lane (`stage1_from_g`'s counts, carries, words before and bounds: the
+// printer's `UKL_UNI*_DECLARE`, `_SET`, `_GET`, each a slot `s`), held as `UKL_T1_UNI` says:
+//   0  each in its own register (the compiler's);
+//   1  in the SIMD group's block in threadgroup memory (`uni`, `UKL_T1_UNI_N` words a group: every lane writes the
+//      same word and reads its own write back);
+//   2  word `s` in lane `s` of one register (`uni_p`), read by a shuffle, written by a select; a word read where the
+//      lanes diverge (`UKL_UNID`) stays in its register.
+// `UKL_T1_RC` 1: the recomputable words (`UKL_UNIR`, `UKL_UNIRP`: the bounds, the byte-order mark's offset) none held,
+// their values' text where each is read.
+#ifndef UKL_T1_UNI
+#define UKL_T1_UNI 0
+#endif
+#ifndef UKL_T1_RC
+#define UKL_T1_RC 0
+#endif
+#define UKL_UNIREG_DECLARE(T, s) T uni_##s
+#define UKL_UNIREG_GET(T, s) (uni_##s)
+#define UKL_UNIREG_SET(T, s, v) (uni_##s = (T)(v))
+// A packed word's write: its value taken in every lane (it may read the group's words by a shuffle), kept in its own.
+UKL_INLINE uint32_t ukl_uni_put(uint32_t was, uint32_t v, bool mine) { return mine ? v : was; }
+#if UKL_T1_UNI == 1
+#define UKL_UNI_BEGIN
+#define UKL_UNI_DECLARE(T, s)
+#define UKL_UNI_GET(T, s) (*(UKL_LOCAL T*)(uni + (s)))
+#define UKL_UNI_SET(T, s, v) (*(UKL_LOCAL T*)(uni + (s)) = (T)(v))
+#define UKL_T1_UNI_WORDS ((UKL_LEX_GROUP / UKL_SIMD_WIDTH) * UKL_T1_UNI_N)
+#elif UKL_T1_UNI == 2
+#define UKL_UNI_BEGIN uint32_t uni_p = 0u;
+#define UKL_UNI_DECLARE(T, s)
+#define UKL_UNI_GET(T, s) ((T)ukl_sg_shuffle(uni_p, (s) __UKL_ARGS))
+#define UKL_UNI_SET(T, s, v) (uni_p = ukl_uni_put(uni_p, (uint32_t)(v), lane == (s)))
+#define UKL_T1_UNI_WORDS 1u
+#else
+#define UKL_UNI_BEGIN
+#define UKL_UNI_DECLARE UKL_UNIREG_DECLARE
+#define UKL_UNI_GET UKL_UNIREG_GET
+#define UKL_UNI_SET UKL_UNIREG_SET
+#define UKL_T1_UNI_WORDS 1u
+#endif
+#if UKL_T1_UNI == 2
+#define UKL_UNID_DECLARE UKL_UNIREG_DECLARE
+#define UKL_UNID_GET UKL_UNIREG_GET
+#define UKL_UNID_SET UKL_UNIREG_SET
+#else
+#define UKL_UNID_DECLARE UKL_UNI_DECLARE
+#define UKL_UNID_GET UKL_UNI_GET
+#define UKL_UNID_SET UKL_UNI_SET
+#endif
+#if UKL_T1_RC
+#define UKL_UNIR_DECLARE(T, s)
+#define UKL_UNIR_GET(T, s, rc) (rc)
+#define UKL_UNIR_SET(T, s, v) ((void)0)
+#define UKL_UNIRP_DECLARE(T, s)
+#define UKL_UNIRP_GET(T, s, rc) (rc)
+#define UKL_UNIRP_SET(T, s, v) ((void)0)
+#else
+#define UKL_UNIR_DECLARE UKL_UNID_DECLARE
+#define UKL_UNIR_GET(T, s, rc) UKL_UNID_GET(T, s)
+#define UKL_UNIR_SET UKL_UNID_SET
+#define UKL_UNIRP_DECLARE UKL_UNIREG_DECLARE
+#define UKL_UNIRP_GET(T, s, rc) UKL_UNIREG_GET(T, s)
+#define UKL_UNIRP_SET UKL_UNIREG_SET
+#endif

@@ -63,6 +63,8 @@ typedef struct UklLex {
     UKL_GLOBAL uint32_t* meet;
     // WRITE_L's: this thread's ring (`UKL_LEX_RING` words, its group's lanes' one after another).
     UKL_LOCAL uint32_t* stage;
+    // WRITE_G's: its SIMD group's block of uniform words (`UKL_T1_UNI` 1, `<ukl/warp.h>`).
+    UKL_LOCAL uint32_t* uni;
     uint32_t phase;
 } UklLex;
 
@@ -96,7 +98,7 @@ UKL_INLINE bool ukl_lex_from_l(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32
 // Pass 2 of a chunk as the SIMD group's, lane `sg`: the group's verdict.
 UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
                                UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines,
-                               UKL_PRIVATE const uint32_t* shape);
+                               UKL_PRIVATE const uint32_t* shape, UKL_LOCAL uint32_t* uni);
 
 // The maps: each entry lane's end lane, 4 bits an entry lane; none's (each lane its own), and `a` then `b`.
 UKL_INLINE uint32_t ukl_lex_map_unit(void)
@@ -294,7 +296,7 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
     uint32_t first = at[0];
     if (ph == UKL_LEX_PH_WRITE_G) {
         uint32_t chunk = ukl_lex_span(r, c * UKL_SIMD_WIDTH)[1], span0 = c * UKL_SIMD_WIDTH * blocks;
-        if (ukl_lex_from_g(r->src, n, span0, span0 + UKL_SIMD_WIDTH * blocks, sg, chunk, at, r->starts, r->types, true, r->starts, none) && sg == 0u)
+        if (ukl_lex_from_g(r->src, n, span0, span0 + UKL_SIMD_WIDTH * blocks, sg, chunk, at, r->starts, r->types, true, r->starts, none, r->uni) && sg == 0u)
             ukl_atomic_or(&m[UKL_LEX_REFUSED], 1u);
     } else if (ph == UKL_LEX_PH_WRITE_L) {
         // A block at a time (each lane's the same count of calls), each lane's records into its ring, then the group's

@@ -254,6 +254,15 @@ fn tier1_program() -> Result<&'static crate::kernels::Program, String> {
     if std::env::var_os("RERAIL_T1_SMEM_SPILL").is_some() {
         defines.push(("UKL_T1_SMEM_SPILL", "1"));
     }
+    // WRITE_G's uniform words (`RERAIL_T1_UNI`: 0 registers, 1 the group's block, 2 packed across the lanes) and the
+    // recomputable ones recomputed (`RERAIL_T1_RC`).
+    let (uni, rc) = (std::env::var("RERAIL_T1_UNI").ok(), std::env::var("RERAIL_T1_RC").ok());
+    if let Some(u) = &uni {
+        defines.push(("UKL_T1_UNI", u));
+    }
+    if let Some(r) = &rc {
+        defines.push(("UKL_T1_RC", r));
+    }
     crate::kernels::program_with("json_tier1.uglykl", rerail_json_aot::TIER1_UKL, &defines)
 }
 
