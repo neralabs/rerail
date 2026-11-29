@@ -99,7 +99,7 @@ yoda_ws_to(t, b, " ") :- yoda(n, _, _), op_token(n, t), field(n, "right", b), en
 yoda_lead(n, " ") :- yoda_lead_sp(n).
 yoda_lead(n, "") :- yoda(n, _, _), !yoda_lead_sp(n).
 .decl yoda_lead_sp(n: node)
-yoda_lead_sp(n) :- yoda_before(n, x, y), cannot_touch(x, y).
+yoda_lead_sp(n) :- yoda_before(n, x, y), cannot_touch(n, x, y).
 .decl yoda_before(n: node, x: symbol, y: symbol)  // the token touching n's start, and the right operand's first
 yoda_before(n, x, y) :- yoda(n, _, _), touching(n, x), field(n, "right", b), text(b, y).
 layout_at(n) :- binop(n, o, _, _), compare_op(o).   // every comparison, not yoda's: no cycle through `!`
@@ -107,10 +107,10 @@ layout_at(n) :- binop(n, o, _, _), compare_op(o).   // every comparison, not yod
 yoda_trail(n, " ") :- yoda_trail_sp(n).
 yoda_trail(n, "") :- yoda(n, _, _), !yoda_trail_sp(n).
 .decl yoda_trail_sp(n: node)
-yoda_trail_sp(n) :- yoda_after(n, x, y), cannot_touch(x, y).
+yoda_trail_sp(n) :- yoda_after(n, x, y), cannot_touch(n, x, y).
 .decl yoda_after(n: node, x: symbol, y: symbol)  // the left operand's last token, and the token touching n's end
 yoda_after(n, x, y) :- yoda(n, _, _), touch_after(n, y), field(n, "left", a), text(a, x).
-touch_pair(x, y) :- yoda_before(_, x, y) ; yoda_after(_, x, y).
+touch_pair(n, x, y) :- yoda_before(n, x, y) ; yoda_after(n, x, y).
 .decl yoda_flip(o: symbol, f: symbol)
 yoda_flip("==", "=="). yoda_flip("===", "==="). yoda_flip("!=", "!="). yoda_flip("!==", "!=="). yoda_flip("<", ">").
 yoda_flip(">", "<"). yoda_flip("<=", ">="). yoda_flip(">=", "<=").

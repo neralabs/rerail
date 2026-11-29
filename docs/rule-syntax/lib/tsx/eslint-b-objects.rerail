@@ -20,7 +20,7 @@
 //   natural_key(s, k)        k sorts as s does under the natural-compare package (sort-keys' natural option):
 //                            compare k with < where ESLint compares s with naturalCompare; asked for nat_ask(s)
 //   touching(t, n)           token t ends exactly where node n starts (no space between)
-//   cannot_touch(a, b)       texts a and b cannot be written side by side as tokens: `a` `b`, `+` `++`
+//   cannot_touch(n, a, b)    at node n, texts a and b cannot be written side by side as tokens: `a` `b`, `+` `++`
 //
 // Builds on tsx/eslint-a-expressions (deparen, static_prop), tsx/eslint-a-functions (call_arg, call_arg_count,
 // token_text, token_text_ask), tsx/eslint-b-scope (builtin_ref, expr_name, global_off, and through it
@@ -183,12 +183,14 @@ ts_expression("type_assertion").
 // including rule puts in layout_at).
 .decl touching(n: node, x: symbol)
 touching(n, x) :- touch_before(n, x).
-// cannot_touch(a, b): ESLint's canTokensBeAdjacent, for the cases that arise: two words (names, keywords,
-// numbers), or `+` / `-` before a token that starts with the same sign.
-.decl cannot_touch(a: symbol, b: symbol)
-cannot_touch(a, b) :- touch_pair(a, b), match("[\\s\\S]*[A-Za-z0-9_$]", a), match("[A-Za-z0-9_$][\\s\\S]*", b).
-cannot_touch(a, b) :- touch_pair(a, b), (suffix("+", a), prefix("+", b) ; suffix("-", a), prefix("-", b)).
-.decl touch_pair(a: symbol, b: symbol) extensible  // filled by the including rule: the token texts its fix puts side by side
+// cannot_touch(n, a, b): ESLint's canTokensBeAdjacent, for the cases that arise: two words (names, keywords,
+// numbers), or `+` / `-` before a token that starts with the same sign. Keyed by the node whose fix puts a and b side
+// by side, so the table stays per file: a table of texts alone would join every file's (PORT-1120.md, "Tables are
+// keyed by node").
+.decl cannot_touch(n: node, a: symbol, b: symbol)
+cannot_touch(n, a, b) :- touch_pair(n, a, b), match("[\\s\\S]*[A-Za-z0-9_$]", a), match("[A-Za-z0-9_$][\\s\\S]*", b).
+cannot_touch(n, a, b) :- touch_pair(n, a, b), (suffix("+", a), prefix("+", b) ; suffix("-", a), prefix("-", b)).
+.decl touch_pair(n: node, a: symbol, b: symbol) extensible  // filled by the including rule: at node n, the token texts its fix puts side by side
 
 // ---- natural order -------------------------------------------------------------------------------------------------
 // natural_key(n, s, k): natural-compare 1.4's key k of string s, which node n asks for (nat_ask(n, s)). Keyed by
