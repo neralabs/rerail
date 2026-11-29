@@ -96,7 +96,13 @@ So:
    runs the awaited job itself: no one else would, and on a thread inside a stream's job (a run that is one) its
    help claims nothing. Without that, a run over `all` waited for ever, the pool's threads idle (seen by lldb).
 9. **A job started inside a stream's job takes no thread of its own** (`score::Unit::nested`): the stream counted
-   it among others' jobs on the cores, and held its workers to about half of them.
+   it among others' jobs on the cores. That was not why the stream held its starts back. The stream's trace splits
+   the starts it holds by cause (`StreamCounts`): the rules over `all` on a 20-thread Linux machine held 7,674 for
+   the cores, 0 of them for the machine's load, 630 for its own workers filling the pool, and 7,044 for others' jobs:
+   the program's runs overlap (up to 6 at once, two or more for 9.7 s of the 15.9 s some run is under way), and at
+   those holds 7.5 strata of other runs and 1.4 AST matcher waves ran on average. The pool was full, so holding the
+   start was right. Of the 544 starts the floor held, 159 were held by a floor the workers' start latency had raised
+   above the prior.
 
 ## What changes
 

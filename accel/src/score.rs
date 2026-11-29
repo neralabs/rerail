@@ -76,6 +76,9 @@ pub struct Unit {
     /// Of `running`, the jobs started on a thread that runs a host stream's job (`stream::in_job`): they run on that
     /// job's thread, which the stream counts already, and take no thread of their own.
     pub nested: usize,
+    /// Of `running` less `nested`, the jobs running now by their first item's form: who holds the lane's threads
+    /// (the stream's trace names them at the starts it holds back).
+    pub forms: Vec<(&'static str, usize)>,
     /// When the lane's first job started and its last ended (seconds from the epoch).
     pub first: Option<f64>,
     pub last: f64,
@@ -586,6 +589,12 @@ impl Scoreboard {
             u.queued -= 1;
             u.running += 1;
             u.nested += usize::from(t.nested);
+            if let (false, Some(i)) = (t.nested, t.items.first()) {
+                match u.forms.iter_mut().find(|f| f.0 == i.form) {
+                    Some(f) => f.1 += 1,
+                    None => u.forms.push((i.form, 1)),
+                }
+            }
             u.peak = u.peak.max(u.running);
             u.first = Some(u.first.map_or(at, |f| f.min(at)));
         });
@@ -609,6 +618,11 @@ impl Scoreboard {
             share = u.share(t.share0, u.share_clock, ran);
             u.running -= 1;
             u.nested -= usize::from(t.nested);
+            if let (false, Some(i)) = (t.nested, t.items.first())
+                && let Some(f) = u.forms.iter_mut().find(|f| f.0 == i.form)
+            {
+                f.1 -= 1;
+            }
             u.outstanding = (u.outstanding - est).max(0.0);
             u.jobs += 1;
             u.launches += t.items.len() as u64;

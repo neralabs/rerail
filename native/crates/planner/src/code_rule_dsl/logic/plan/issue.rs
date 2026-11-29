@@ -229,6 +229,8 @@ pub(super) struct Board<'a> {
 
 struct Trace {
     t0: Instant,
+    /// `t0` on the system clock: the runs' trace rows show which runs overlapped.
+    wall0: std::time::SystemTime,
     at: Option<(usize, Instant)>,
     by_component: bool,
     rows: Vec<Option<(f64, f64, u8)>>,
@@ -332,7 +334,7 @@ impl<'a> Board<'a> {
             level: rerail_blocks::vector::Vector::new(),
             // Always kept (a few words a stratum): the run's measured critical path reads it (decision 0208), and
             // `RERAIL_STRATA_TRACE` writes it.
-            trace: Some(Trace { t0: Instant::now(), at: None, by_component: false, rows: vec![None; sccs.len()], submitted: rerail_blocks::vector![-1.0; sccs.len()], segs: vec![[-1.0; 3]; sccs.len()], ready_at, issued_at: rerail_blocks::vector![-1.0; sccs.len()], prepared: vec![(-1.0, -1.0); sccs.len()], stream: None, why: std::cell::RefCell::new(vec![""; sccs.len()]), spent: Default::default(), intervals: Default::default(), log: std::env::var_os("RERAIL_STRATA_TRACE").is_some() }),
+            trace: Some(Trace { t0: Instant::now(), wall0: std::time::SystemTime::now(), at: None, by_component: false, rows: vec![None; sccs.len()], submitted: rerail_blocks::vector![-1.0; sccs.len()], segs: vec![[-1.0; 3]; sccs.len()], ready_at, issued_at: rerail_blocks::vector![-1.0; sccs.len()], prepared: vec![(-1.0, -1.0); sccs.len()], stream: None, why: std::cell::RefCell::new(vec![""; sccs.len()]), spent: Default::default(), intervals: Default::default(), log: std::env::var_os("RERAIL_STRATA_TRACE").is_some() }),
             loaded: 0,
             prep: (0..sccs.len()).map(|_| None).collect(),
             built: Arc::default(),
@@ -380,7 +382,8 @@ impl<'a> Board<'a> {
         let Some(t) = &self.trace else { return };
         let Some(path) = std::env::var_os("RERAIL_STRATA_TRACE") else { return };
         let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) else { return };
-        let mut out = format!("run\t{}\n", sccs.len());
+        let unix = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        let mut out = format!("run\t{}\t{:.6}\t{:.6}\n", sccs.len(), unix(t.wall0), unix(std::time::SystemTime::now()));
         for (j, row) in t.rows.iter().enumerate() {
             let (a, b, w) = row.unwrap_or((-1.0, -1.0, 9));
             let comp = self.member_of[j].map_or(-1, |c| c as i64);
@@ -390,7 +393,7 @@ impl<'a> Board<'a> {
             out.push_str(&format!("s\t{j}\t{}\t{a:.7}\t{b:.7}\t{w}\t{comp}\t{}\t{}\t{why}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\n", level_of[j], from.join(","), sccs[j].first().unwrap_or(""), t.submitted[j], t.segs[j][0], t.segs[j][1], t.segs[j][2], t.ready_at[j], t.issued_at[j], t.prepared[j].0, t.prepared[j].1));
         }
         if let Some(c) = &t.stream {
-            out.push_str(&format!("stream\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.7}\t{:.7}\t{:.7}\t{}\n", c.by_caller, c.by_workers, c.workers, c.peak, c.nested, c.held_cores, c.held_floor, c.floor_mean, c.queued_mean, c.latency, c.held_others));
+            out.push_str(&format!("stream\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.7}\t{:.7}\t{:.7}\t{}\t{}\t{}\t{:.4}\t{}\t{}\n", c.by_caller, c.by_workers, c.workers, c.peak, c.nested, c.held_cores, c.held_floor, c.floor_mean, c.queued_mean, c.latency, c.held_others, c.held_load, c.held_full, c.slowdown_mean, c.held_latency, c.held_by.iter().map(|(f, n)| format!("{f}:{n}")).collect::<Vec<_>>().join(",")));
         }
         for &(k, a, b) in t.intervals.borrow().iter() {
             out.push_str(&format!("l\t{k}\t{a:.7}\t{b:.7}\n"));
