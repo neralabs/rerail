@@ -1624,7 +1624,7 @@ fn a_uniform_atomic_add_is_each_lanes() {
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
     let k = super::vector::vectorize(&p, p.kernel("take").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
     let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}", e.0));
-    assert!(rust.contains(").wrapping_mul(8u32), Relaxed)"), "no add of every lane where all run:\n{rust}");
+    assert!(rust.contains(".wrapping_mul(8u32), Relaxed)"), "no add of every lane where all run:\n{rust}");
     assert!(rust.contains("vmlaq_u32(vdupq_n_u32("), "the lanes' old values are not their own:\n{rust}");
     assert!(rust.contains("+= ") && rust.contains("& 1; }"), "no count of the running lanes where some run:\n{rust}");
 }

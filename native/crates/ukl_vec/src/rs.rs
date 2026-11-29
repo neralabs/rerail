@@ -421,6 +421,8 @@ struct Em<'a> {
     /// which is then written as lanes' rounds.
     spec: Vec<(String, String)>,
     spec_fail: bool,
+    /// The store being written (`Kind::Store` of a variable), for `dead_off`'s reads after it.
+    store_at: Option<usize>,
     again: bool,
     out: String,
     ind: usize,
@@ -494,7 +496,7 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
             bodies.insert(v.w(i, 0), i);
         }
     }
-    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / 4, bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new() };
+    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / 4, bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, store_at: None, again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new() };
     // Each tape function's source function's name (its body's `w1`): the tape numbers its functions its own way.
     let tape_names: HashMap<u32, String> = e.bodies.iter().filter_map(|(&id, &b)| Some((id, prog.funcs.get(e.v.w(b, 1) as usize)?.name.clone()))).collect();
     for (id, name) in &tape_names {
@@ -569,7 +571,7 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
     if let Some(p) = e.pending.take() {
         return err(p);
     }
-    let out = merge_instances(&fold(&std::mem::take(&mut e.out)));
+    let out = merge_instances(&tidy(&fold(&std::mem::take(&mut e.out))));
     let mut joins = Joins::default();
     for (id, j) in &e.joined {
         if let Some(name) = tape_names.get(id) {
@@ -577,6 +579,222 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
         }
     }
     Ok((if one { outline_large(&out, GROUP_INLINED_LINES) } else { out }, joins))
+}
+
+/// `out`, a module's text, each line without the grouping parentheses (not a call's, a macro's, an index's) that
+/// its precedence does not need (`tidy_line`).
+fn tidy(out: &str) -> String {
+    let mut s = String::with_capacity(out.len());
+    for line in out.lines() {
+        s.push_str(&tidy_line(line));
+        s.push('\n');
+    }
+    s
+}
+
+/// `out`, a module's text, without its comment lines (`//`; its documentation's, `///` and `//!`, kept): the delta
+/// kernels' shared Rust (`share_parts`), which no reader reads for the comments' marks of what each part is (the
+/// tests of other kernels' Rust find their parts by them).
+fn uncomment(out: &str) -> String {
+    out.split_inclusive('\n')
+        .filter(|line| {
+            let t = line.trim_start();
+            !t.starts_with("//") || t.starts_with("///") || t.starts_with("//!")
+        })
+        .collect()
+}
+
+/// Line `line` without the grouping parentheses that need not be: one around an operand of no operator at its top
+/// (`(x)`, `(f(y))`, `((a + b))`: an identifier, a literal, a call, an index, a field, one parenthesized), and one
+/// that fills a whole expression's place (an argument, an element, a value set or bound, `x = (a + b);`, an `if`'s
+/// or `while`'s condition), unless it holds a tuple. A line whose parentheses do not pair, as written (outside its
+/// strings), is as it is.
+fn tidy_line(line: &str) -> String {
+    let mut cur = fold_casts(line);
+    for _ in 0..4 {
+        let next = tidy_once(&cur);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur
+}
+
+/// Whether `s` is an integer literal of its type (`4u64`): a method's receiver as it is (`4u64.wrapping_mul(x)`).
+fn suffixed(s: &str) -> bool {
+    let d = s.bytes().take_while(u8::is_ascii_digit).count();
+    d > 0 && matches!(&s[d..], "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "isize")
+}
+
+/// Line `line` with each cast of an unsigned literal that fits its type the literal of it (`32u64 as u32`, `32u32`)
+/// and each cast to the type a cast just gave (`x as u32 as u32`) one cast. A cast binds tighter than every binary
+/// operator, so the literal takes its place as it stands.
+fn fold_casts(line: &str) -> String {
+    if !line.contains(" as ") {
+        return line.to_string();
+    }
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let ty = |t: &str| match t {
+        "u8" => Some(8u32),
+        "u16" => Some(16),
+        "u32" => Some(32),
+        "u64" | "usize" => Some(64),
+        _ => None,
+    };
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(k) = rest.find(" as ") {
+        let (head, tail) = rest.split_at(k);
+        let tl = &tail[4..];
+        let t_end = tl.bytes().take_while(|&c| ident(c)).count();
+        let t = &tl[..t_end];
+        // The literal just before ` as`.
+        let hb = head.as_bytes();
+        let start = hb.iter().rposition(|&c| !ident(c)).map_or(0, |p| p + 1);
+        let lit = &head[start..];
+        let d = lit.bytes().take_while(u8::is_ascii_digit).count();
+        let lit_ty = if d > 0 && lit.as_bytes().get(d) == Some(&b'u') { ty(&lit[d..]) } else { None };
+        let pre = if start > 0 { hb[start - 1] } else { b' ' };
+        if let (Some(_), Some(bits), Ok(v)) = (lit_ty, ty(t), lit[..d].parse::<u128>())
+            && pre != b'.'
+            && pre != b'-'
+            && v < (1u128 << bits)
+        {
+            out.push_str(&head[..start]);
+            out.push_str(&format!("{v}{t}"));
+            rest = &tl[t_end..];
+            continue;
+        }
+        // `as T as T`: one.
+        if tl[t_end..].starts_with(&format!(" as {t}")) && tl[t_end + 4 + t.len()..].bytes().next().is_none_or(|c| !ident(c)) && !t.is_empty() {
+            out.push_str(head);
+            out.push_str(" as ");
+            out.push_str(t);
+            rest = &tl[t_end + 4 + t.len()..];
+            continue;
+        }
+        out.push_str(head);
+        out.push_str(" as ");
+        rest = tl;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn tidy_once(line: &str) -> String {
+    let b = line.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    // Each bracket's partner (`()`, `[]`, `{}`), outside string literals.
+    let mut partner = vec![usize::MAX; b.len()];
+    let mut parent = vec![usize::MAX; b.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'(' | b'[' | b'{' => {
+                parent[i] = stack.last().copied().unwrap_or(usize::MAX);
+                stack.push(i);
+            }
+            b')' | b']' | b'}' => {
+                let Some(o) = stack.pop() else { return line.to_string() };
+                if !matches!((b[o], b[i]), (b'(', b')') | (b'[', b']') | (b'{', b'}')) {
+                    return line.to_string();
+                }
+                partner[o] = i;
+                partner[i] = o;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if !stack.is_empty() {
+        return line.to_string();
+    }
+    // A `(` that calls (or is a macro's, or a function's parameters): after an identifier, a `)`, `]`, `>` (`::<T>(`),
+    // or an identifier's `!`.
+    let calls = |o: usize| {
+        o > 0
+            && (ident(b[o - 1]) || matches!(b[o - 1], b')' | b']' | b'>' | b'\'')
+                || b[o - 1] == b'!' && o > 1 && ident(b[o - 2]))
+    };
+    // What `o..=c` holds at its top: whether a space, a comma, or `..` (a range); its first byte.
+    let top = |o: usize, c: usize| {
+        let (mut space, mut comma, mut range) = (false, false, false);
+        let mut k = o + 1;
+        while k < c {
+            match b[k] {
+                b'(' | b'[' | b'{' => k = partner[k],
+                b'"' => {
+                    k += 1;
+                    while k < c && b[k] != b'"' {
+                        k += if b[k] == b'\\' { 2 } else { 1 };
+                    }
+                }
+                b' ' => space = true,
+                b',' => comma = true,
+                b'.' if b.get(k + 1) == Some(&b'.') => range = true,
+                b'|' => space = true,
+                _ => {}
+            }
+            k += 1;
+        }
+        (space, comma, range)
+    };
+    let mut drop = vec![false; b.len()];
+    for o in 0..b.len() {
+        if b[o] != b'(' || calls(o) {
+            continue;
+        }
+        let c = partner[o];
+        if c == usize::MAX || c == o + 1 {
+            continue;
+        }
+        let (space, comma, range) = top(o, c);
+        if comma {
+            continue;
+        }
+        let first = b[o + 1];
+        let after = b.get(c + 1).copied();
+        // An operand of no operator at its top: as tight as its parentheses.
+        let tight = !space
+            && !range
+            && !matches!(first, b'-' | b'!' | b'*' | b'&' | b'|')
+            && !(first.is_ascii_digit() && after == Some(b'.') && !suffixed(&line[o + 1..c]));
+        // A whole expression's place.
+        let before = line[..o].trim_end();
+        let p = parent[o];
+        let element = p != usize::MAX
+            && (b[p] == b'[' || b[p] == b'(' && (calls(p) || top(p, partner[p]).1))
+            && (before.ends_with(',') || before.len() == p + 1)
+            && matches!(after, Some(b',') | Some(b')') | Some(b']'));
+        let assigned = before.ends_with('=')
+            && !before.ends_with("==")
+            && !before.ends_with("!=")
+            && !before.ends_with("<=")
+            && !before.ends_with(">=")
+            && after == Some(b';');
+        let cond = (before.ends_with(" if") || before.ends_with("\tif") || before.ends_with("(if") || before == "if" || before.ends_with("while") || before.ends_with("return"))
+            && !line[o..c].contains('{')
+            && (matches!(after, Some(b';')) || line[c + 1..].starts_with(" {"));
+        if tight || element || assigned || cond {
+            drop[o] = true;
+            drop[c] = true;
+        }
+    }
+    let mut out = String::with_capacity(line.len());
+    for (k, ch) in line.char_indices() {
+        if !drop[k] {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// Whether `name` (or a line from it) is a function's instance's (`body`'s): `b`, the function's number, `_`. The
@@ -880,7 +1098,8 @@ pub fn share_parts(modules: &[(String, String)], shared: &str, doc: &str, part_b
     let mut prelude: Option<(String, String)> = None;
     let mut kept: BTreeMap<String, String> = BTreeMap::new();
     let mut out = Vec::new();
-    for (module, text) in modules {
+    for (module, whole) in modules {
+        let text = &uncomment(whole);
         let Some(at) = text.find(&format!("\n{ENTRY_DOC}")) else {
             return err(format!("{module}: no entry ({ENTRY_DOC:?})"));
         };
@@ -903,7 +1122,7 @@ pub fn share_parts(modules: &[(String, String)], shared: &str, doc: &str, part_b
             return err(format!("{module}: text between its instances: {t:?}"));
         }
         if pre.contains("\nstatic DATA") {
-            out.push((module.clone(), text.clone()));
+            out.push((module.clone(), whole.clone()));
             continue;
         }
         let uses: String = head.split_inclusive('\n').filter(|l| !l.starts_with("//!")).collect();
@@ -2019,6 +2238,9 @@ impl Em<'_> {
         Ok(out.into_values().collect())
     }
 
+    /// The bytes past which a structure read or written whole is held in memory, not as fields (`fields`).
+    const FIELDS_BYTES: u32 = 64;
+
     /// If variable `off` of function `f` is a thread's structure of fields (more than one): each field's byte and
     /// type, in order. Each access of it is a scalar's load, store or update at it plus a constant (a field), or a
     /// copy of it whole (from bytes or into them), or a read of it whole (an aggregate argument): its address is
@@ -2087,6 +2309,13 @@ impl Em<'_> {
             // Copied into from memory and only read: read where it is (`aliasable`), not each byte loaded; unless
             // its copy found it cannot be (`unaliased`).
             if alias && self.aliasable(f, off) {
+                return None;
+            }
+            // A large one copied, passed or returned whole: its bytes a row a lane (`mem`), each copy of it whole a
+            // row's, its fields read and written where they lie. Held as fields, a copy is a load and a write a
+            // field (`Ix`'s 184 bytes of keys, 46 gathers), and a read of it whole (a call's argument, the result)
+            // builds its rows from them.
+            if size > Self::FIELDS_BYTES {
                 return None;
             }
             let named = fields.clone();
@@ -3585,6 +3814,79 @@ impl Em<'_> {
         // written from CLIF declares every variable at its function's top, `uint64_t v14 = 0;`).
         let write = |i: usize| self.parent(i).is_some_and(|q| self.v.kind(q) == Kind::Store && self.v.child(q, 0) == i && self.v.w(i, 2) == 0);
         let f = if cx.kernel { 0 } else { self.bodies[&cx.body] };
+        // Every read after the store being written (`store_at`), in its block (the C's values are defined where they
+        // dominate their reads): the lanes that read it wrote it, the store a statement of the block, run by its
+        // lanes. Each other write outside the block, before it, in no loop around it.
+        if let Some(w) = self.store_at
+            && self.v.kind(self.v.child(w, 0)) == Kind::Local
+            && self.v.w(self.v.child(w, 0), 2) == 0
+            && self.vid(self.v.child(w, 0)) == off
+            && let Some(st) = self.parent(w).filter(|&q| self.v.kind(q) == Kind::Expr).or(Some(w))
+            && let Some(b) = self.parent(st).filter(|&q| self.v.kind(q) == Kind::Block)
+        {
+            // A block of a block (the C's scope of its temporaries, `{uint64_t t0=v106;v84=t0;}`): its lanes the
+            // outer's.
+            let (mut st, mut b) = (st, b);
+            while let Some(q) = self.parent(b).filter(|&q| self.v.kind(q) == Kind::Block) {
+                (st, b) = (b, q);
+            }
+            let end = st + self.v.size(st);
+            let loops = |i: usize| (f..b).any(|q| matches!(self.v.kind(q), Kind::While | Kind::For | Kind::Do) && within(q, b) && within(q, i));
+            let write = |i: usize| self.parent(i).is_some_and(|q| matches!(self.v.kind(q), Kind::Store | Kind::Update) && self.v.child(q, 0) == i && self.v.w(i, 2) == 0);
+            let ok = acc.iter().all(|&i| {
+                if i == self.v.child(w, 0) {
+                    true
+                } else if write(i) {
+                    i < b && !loops(i)
+                } else {
+                    within(b, i) && (i >= end || within(self.v.child(w, 1), i))
+                }
+            });
+            if ok {
+                return true;
+            }
+        }
+        // The store being written, in a branch where lanes are apart (`Cx::region`, an `if`'s side), under blocks and
+        // `if`s of one value (else the region would be theirs) and no loop: it runs once a time the branch runs, by
+        // each of its lanes that has not left. Every read of the variable in the branch after it, not on another side
+        // of an `if` it is in: the lanes that read it wrote it then. Each other write is its own (`dead_off` of it).
+        if let Some(w) = self.store_at
+            && let Some(rg) = cx.region
+            && self.parent(rg).is_some_and(|q| self.v.kind(q) == Kind::If)
+            && self.v.kind(self.v.child(w, 0)) == Kind::Local
+            && self.v.w(self.v.child(w, 0), 2) == 0
+            && self.vid(self.v.child(w, 0)) == off
+            && within(rg, w)
+        {
+            let mut path = Vec::new();
+            let mut q = self.parent(w);
+            let mut ok = true;
+            while let Some(x) = q {
+                path.push(x);
+                if x == rg {
+                    break;
+                }
+                if !matches!(self.v.kind(x), Kind::Expr | Kind::Block | Kind::If) {
+                    ok = false;
+                    break;
+                }
+                q = self.parent(x);
+            }
+            let (lhs, rhs) = (self.v.child(w, 0), self.v.child(w, 1));
+            let end = w + self.v.size(w);
+            let write = |i: usize| self.parent(i).is_some_and(|q| matches!(self.v.kind(q), Kind::Store | Kind::Update) && self.v.child(q, 0) == i && self.v.w(i, 2) == 0 && self.v.kind(q) == Kind::Store);
+            ok &= path.last() == Some(&rg);
+            if ok
+                && acc.iter().all(|&i| {
+                    i == lhs
+                        || write(i)
+                        || within(rhs, i)
+                        || within(rg, i) && i >= end && path.iter().find(|&&x| within(x, i)).is_some_and(|&x| self.v.kind(x) != Kind::If)
+                })
+            {
+                return true;
+            }
+        }
         // A loop holds both node `s` and `i`.
         let around = |s: usize, i: usize| (f..s).any(|q| matches!(self.v.kind(q), Kind::While | Kind::For | Kind::Do) && within(q, s) && within(q, i));
         if let Some(s) = cx.region
@@ -3835,7 +4137,10 @@ impl Em<'_> {
                     Err(e) => return Err(e),
                 }
                 if let Some(var) = self.var_of(kids[0], cx) {
-                    self.assign(&var, x.clone(), cx)?;
+                    let at = self.store_at.replace(n);
+                    let done = self.assign(&var, x.clone(), cx);
+                    self.store_at = at;
+                    done?;
                     return Ok(x);
                 }
                 let a = self.expr(kids[0], cx)?;
