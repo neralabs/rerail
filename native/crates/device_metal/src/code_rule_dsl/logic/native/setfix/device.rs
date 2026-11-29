@@ -1787,6 +1787,9 @@ fn one_launch(rep: &Report) {
         let ok = one && rep.dispatches == launches && rep.reruns == 0 && u64::from(rep.relaunches) <= rep.taken / budget + rep.programs as u64;
         if crate::code_rule_dsl::logic::profile::var("RERAIL_ONE_LAUNCH_CHECK").is_ok_and(|v| v == "log") {
             eprintln!("ONE_LAUNCH {} programs {} reruns {} arena_reruns {} texts {} rounds {} gpu_seconds {:.6}", if ok { "ok" } else { "breach" }, rep.programs, rep.reruns, rep.arena_reruns, rep.made, rep.rounds, rep.gpu_seconds);
+            if !ok {
+                eprintln!("ONE_LAUNCH breach report: {rep:?}");
+            }
         } else if !ok {
             // The launch budget's payload, which every catch of a job's or a submission's panic raises again or ends
             // the process on (`exec::OverBudget`): a plain panic was made the stratum's error, and the run went on.
@@ -2229,7 +2232,8 @@ fn column_symbols(rel: &InRel, col: usize) -> Vector<i64> {
 }
 
 impl<'p> Run<'p> {
-    fn new(plan: &Plan, stratum: u64) -> Result<Run<'p>, String> {
+    /// Its words (`totals`, `counters`) from `slab`: the runs of one encoding share their buffers.
+    fn new(plan: &Plan, stratum: u64, slab: &mut mj::WordsSlab) -> Result<Run<'p>, String> {
         let mut io = Vec::new();
         let mut slot = 0;
         let mut counter = Vec::new();
@@ -2254,11 +2258,11 @@ impl<'p> Run<'p> {
                 counter.push(None);
             }
         }
-        let totals = mj::Words::zeroed(slot + 2).map_err(|e| format!("{e:?}: the totals of {} stages", slot + 2))?;
+        let totals = slab.zeroed(slot + 2).map_err(|e| format!("{e:?}: the totals of {} stages", slot + 2))?;
         totals.set(0, 1);
-        let counters = mj::Words::zeroed(ncounters.max(1)).map_err(|e| format!("{e:?}: {} counters", ncounters.max(1)))?;
+        let counters = slab.zeroed(ncounters.max(1)).map_err(|e| format!("{e:?}: {} counters", ncounters.max(1)))?;
         let mut tables: Vec<Option<mj::Table>> = (0..=slot).map(|_| None).collect();
-        tables[0] = Some(mj::Table::one(plan.nslots, &[]).map_err(|e| format!("{e:?}"))?);
+        tables[0] = Some(mj::Table::one(slab, plan.nslots, &[]).map_err(|e| format!("{e:?}"))?);
         let mut caps = rerail_blocks::vector![0; slot + 1];
         caps[0] = 1;
         let mut uniq_cols: Vector<usize> = rerail_blocks::vector::Vector::new();
@@ -2811,18 +2815,50 @@ pub(in crate::code_rule_dsl) fn submit(rules: &[(&Plan, &JoinRule, usize)], stor
 pub(in crate::code_rule_dsl) fn submit_units(units: &[(&[(&Plan, &JoinRule, usize)], &Store)], names: &Interner, now: bool) -> Result<Option<Vec<u64>>, String> {
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device joins of a component's units (to the wave)".into());
-    if mj::device_bytes_left() < headroom() {
+    // The wave's headroom is the thread's wave's: the host form's batch is its own, admitted past the budget as a
+    // warning (`admit`, decision 0728), not its units run apart (a stratum each, 656 components of 200 files).
+    if !now && mj::device_bytes_left() < headroom() {
         crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units run apart: the wave's budget was spent", 1);
         return Ok(None);
     }
     let lives: Vec<Vector<usize>> = units.iter().map(|(rules, _)| live(rules)).collect();
     let somes: Vec<Vec<(&Plan, &JoinRule, usize)>> = units.iter().zip(&lives).map(|((rules, _), live)| live.iter().map(|&k| rules[k]).collect()).collect();
-    let expected: usize = somes.iter().flatten().map(|r| r.0.expected().0).sum();
+    let each: Vec<usize> = somes.iter().map(|rules| rules.iter().map(|r| r.0.expected().0).sum()).collect();
+    let expected: usize = each.iter().sum();
     // Every unit's tables in one submission, or none: a part of the units in the wave would leave the others' stages
-    // a launch of their own.
+    // a launch of their own. The host form's batch is its own: its units past one submission's space go in groups,
+    // each a batch that fits it (a chunk of 57 files' units ran a stratum a unit, 595 components of 200 files).
     if expected > batch_max() {
-        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units run apart: past one submission's space", 1);
-        return Ok(None);
+        if !now || each.iter().any(|&e| e > batch_max()) {
+            crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units run apart: past one submission's space", 1);
+            return Ok(None);
+        }
+        let mut tickets = Vec::with_capacity(units.len());
+        let mut from = 0;
+        while from < units.len() {
+            let mut to = from;
+            let mut sum = 0;
+            while to < units.len() && (to == from || sum + each[to] <= batch_max()) {
+                sum += each[to];
+                to += 1;
+            }
+            match submit_units(&units[from..to], names, now)? {
+                Some(t) => tickets.extend(t),
+                // A group declined (the budget spent): its units and the rest run apart, the groups before waiting
+                // for their batches' runs, which are done.
+                None => {
+                    for t in &tickets {
+                        if let Some(w) = SUSPENDED.with_borrow_mut(|s| s.remove(t)).map(|v| v.1) {
+                            FLUSHED.with_borrow_mut(|f| f.remove(&w));
+                        }
+                    }
+                    return Ok(None);
+                }
+            }
+            from = to;
+        }
+        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "units in groups of batches", 1);
+        return Ok(Some(tickets));
     }
     let c0 = thread_cpu();
     for rules in &somes {
@@ -2846,8 +2882,9 @@ pub(in crate::code_rule_dsl) fn submit_units(units: &[(&[(&Plan, &JoinRule, usiz
         let runs = rerail_accel::gpu::shared::within_budget(|| -> Result<Vec<Vec<Run<'static>>>, String> {
             let _h = crate::code_rule_dsl::logic::lanes::prof::host("device join (decision 0095)", "encode: uploads, sorts, stages");
             let mut all: Vec<Vec<Run<'static>>> = Vec::with_capacity(somes.len());
+            let mut slab = mj::WordsSlab::new();
             for (rules, (_, store)) in somes.iter().zip(units) {
-                let mut runs = rules.iter().map(|(plan, _, _)| Run::new(plan, store.stratum)).collect::<Result<Vec<Run<'static>>, String>>()?;
+                let mut runs = rules.iter().map(|(plan, _, _)| Run::new(plan, store.stratum, &mut slab)).collect::<Result<Vec<Run<'static>>, String>>()?;
                 let bounds = head_bounds(rules, store);
                 for (r, (plan, _, h)) in runs.iter_mut().zip(rules.iter()) {
                     r.key = bounds.get(h).and_then(|b| run_key(plan, &r.uniq_cols, &store.rels[*h], b));
@@ -2863,11 +2900,11 @@ pub(in crate::code_rule_dsl) fn submit_units(units: &[(&[(&Plan, &JoinRule, usiz
         }
         let placed: Result<Vec<Option<PrePlaced>>, String> = match &runs {
             Err(e) => Err(e.clone()),
-            Ok(all) => all.iter().zip(&somes).zip(units).map(|((runs, rules), (_, store))| {
-                let fresh: Vec<Fresh> = vec![Fresh::default(); store.rels.len()];
-                let mut r = Report::default();
-                encode_place(runs, rules, store, &fresh, &mut r, batch)
-            }).collect(),
+            Ok(all) => {
+                let fresh: Vec<Vec<Fresh>> = units.iter().map(|(_, store)| vec![Fresh::default(); store.rels.len()]).collect();
+                let each: Vec<PlaceUnit<'_, '_>> = all.iter().zip(&somes).zip(units).zip(&fresh).map(|(((runs, rules), (_, store)), fresh)| (runs.as_slice(), rules.as_slice(), &**store, fresh.as_slice())).collect();
+                encode_place_units(&each, &mut Report::default(), batch)
+            }
         };
         let committed = batch.commit_open().map_err(|e| format!("{e:?}"));
         match (runs, placed) {
@@ -3123,16 +3160,19 @@ fn encode_runs(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batch, rep: 
 fn encode_runs_bounded(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batch, rep: &mut Report, names: &Interner, store: &Store) -> Result<Vec<Run<'static>>, String> {
     let _h = crate::code_rule_dsl::logic::lanes::prof::host("device join (decision 0095)", "encode: uploads, sorts, stages");
     // The rules whose tables' expected bytes (`Plan::expected`, as `admitted` reserves them) fit one submission's
-    // space, encoded together, level-major: their stages at each depth launch together (decision 0601).
+    // space, encoded together, level-major: their stages at each depth launch together (decision 0601). Not the
+    // device's budget: past it is a warning (decision 0728), and a stratum's rules in groups were programs of their
+    // own, past one launch (decision 0603: a run at a 256 MB budget failed the check, units or none).
     let (mut take, mut bytes) = (0, 0);
     for (plan, _, _) in rules {
-        if take > 0 && (bytes > batch_max() || mj::device_bytes_left() < headroom()) {
+        if take > 0 && bytes > batch_max() {
             break;
         }
         bytes += plan.expected().0;
         take += 1;
     }
-    let mut runs = rules[..take].iter().map(|(plan, _, _)| Run::new(plan, store.stratum)).collect::<Result<Vec<Run<'static>>, String>>()?;
+    let mut slab = mj::WordsSlab::new();
+    let mut runs = rules[..take].iter().map(|(plan, _, _)| Run::new(plan, store.stratum, &mut slab)).collect::<Result<Vec<Run<'static>>, String>>()?;
     // Each head's rows made distinct in its first order where its bounds pack it (t58 increment A).
     let bounds = head_bounds(&rules[..take], store);
     for (r, (plan, _, h)) in runs.iter_mut().zip(rules) {
@@ -3569,137 +3609,170 @@ fn run_key(plan: &Plan, uniq_cols: &[usize], rel: &super::Rel, bounds: &[[i64; 2
 /// past it the program stops there, and the heads are placed by `place` once the runs are done. None where no head
 /// can be placed so (the heads `place` leaves to the rows read back): `place` then.
 fn encode_place(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], store: &Store, fresh: &[Fresh], rep: &mut Report, b: &mut mj::Batch) -> Result<Option<PrePlaced>, String> {
+    let mut all = encode_place_units(&[(runs, rules, store, fresh)], rep, b)?;
+    Ok(all.pop().flatten())
+}
+
+/// One unit's runs, rules, store and fresh rooms, as `encode_place` takes them.
+type PlaceUnit<'a, 'p> = (&'a [Run<'static>], &'a [(&'p Plan, &'p JoinRule, usize)], &'a Store, &'a [Fresh]);
+
+/// `encode_place` for each of a wave's units (decision 0724 §9), level-major: every unit's unions, then their
+/// distinct rows, then each less the rows its head holds, one gate of every unit's checks, then every unit's rows
+/// placed. A unit at a time, each unit's gate alone in its levels gave a wave as many levels as units.
+fn encode_place_units(units: &[PlaceUnit<'_, '_>], rep: &mut Report, b: &mut mj::Batch) -> Result<Vec<Option<PrePlaced>>, String> {
     fn e(e: impl std::fmt::Debug) -> String {
         format!("{e:?}")
     }
-    let mut heads: Vec<usize> = rules[..runs.len()].iter().map(|r| r.2).collect();
-    heads.sort_unstable();
-    heads.dedup();
-    let (reaches, _) = reach(&rules[..runs.len()], &heads, store);
-    // Each head's bounds, for its rows' sort key (t58 increment A).
-    let bounds = head_bounds(&rules[..runs.len()], store);
-    let mut pre = PrePlaced { heads: Vector::new(), pending: Vec::new(), _hold: (Vec::new(), Vec::new()) };
-    let mut made: Vec<(usize, mj::Table, Option<usize>, mj::Words, usize, bool)> = Vec::new();
-    // Whether a head's room is mapped as its rows reach it (`place_first`, `place_growth`).
-    let rooms = mj::rooms_mapped();
-    for h in heads {
-        let rel = &store.rels[h];
-        let k = rel.k;
-        let from: Vec<usize> = (0..runs.len()).filter(|&x| rules[x].2 == h).collect();
-        if from.iter().any(|&x| rules[x].0.arena.iter().any(|&a| a)) || rel.folds() || k == 0 || k > 16 || (rel.n > 0 && k > mj::MAX_KEYS) {
-            continue;
-        }
-        let guess: usize = from.iter().map(|&x| runs[x].uniq.as_ref().map_or(0, |u| u.cap)).sum();
-        // Its room: the rows it can reach, where they fit `PLACE_ROOM_BYTES`; else those bytes' rows, the gate holding
-        // the rows to them. Address space either way: a first room (`place_first`) the rows' guess where a mapped page
-        // is real memory, grown as they reach it (`place_growth`); its bound whole where mapping commits nothing (the
-        // CPU backend's pages are committed as touched). A bound of the guess stopped the program at it, past which a
-        // head of rows in all made the stratum's program again apart (`place`): two programs, not one (decision 0603;
-        // the data layer's `ast_walk` and `mf_walk`, 2026-11-27, `a_heads_rows_past_its_guessed_room_stay_one_program`).
-        let most = PLACE_ROOM_BYTES / (8 * k);
-        let bound = reaches.get(&h).copied().map_or(most, |r| r.min(most)).max(1);
-        pre.heads.push(h);
-        if guess == 0 {
-            continue;
-        }
-        // The union, in the head's columns, its rows the rules' counts on the device.
-        let union = b.table(k, guess).map_err(e)?;
-        let words = mj::Words::zeroed(3).map_err(e)?;
-        let cols: Vec<Vec<mj::Col>> = from.iter().map(|&x| {
-            let (plan, r) = (rules[x].0, &runs[x]);
-            plan.head.iter().zip(&plan.head_slots).map(|(c, s)| match c {
-                Some(v) => mj::Col::Const(*v),
-                None => mj::Col::From(r.uniq_cols.iter().position(|u| u == s).unwrap_or(0)),
-            }).collect()
-        }).collect();
-        let srcs: Vec<(&mj::Table, usize, &mj::Words, usize, &[mj::Col])> = from.iter().zip(&cols).map(|(&x, c)| {
-            let r = &runs[x];
-            let u = r.uniq.as_ref().expect("the head's distinct rows");
-            (u, u.cap, &r.totals, r.totals.len - 1, c.as_slice())
-        }).collect();
-        b.append_rows(&srcs, &union, (&words, 0)).map_err(e)?;
-        let all: Vector<usize> = (0..k).collect();
-        // Its rows' key in its first order, where its bounds pack it in 64 bits (t58 increment A): made distinct in
-        // that order, so the host takes them as they lie (the stage less its held rows, and the place, keep it).
-        let key = bounds.get(&h).and_then(|bd| HeadKey::of(rel.first_order(), bd)).map(|hk| mj::SortKey {
-            parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(),
-            bits: hk.bits,
-            presorted: false,
-        });
-        // Made distinct: one rule's rows are already, and in the first order where its run sorted them (`run_key`).
-        let one_sorted = from.len() == 1 && runs[from[0]].key.is_some();
-        let key = key.filter(|_| from.len() > 1);
-        let (rows, slot) = if let Some(key) = &key {
-            let distinct = b.table(k, guess).map_err(e)?;
-            b.dedup_sorted(&union, &all, 0, 1, &words, &distinct, None, key).map_err(e)?;
-            pre._hold.0.push(union);
-            (distinct, Some(1))
-        } else if from.len() > 1 {
-            let distinct = b.table(k, guess).map_err(e)?;
-            b.dedup(&union, &all, 0, 1, &words, &distinct).map_err(e)?;
-            pre._hold.0.push(union);
-            (distinct, Some(1))
-        } else {
-            (union, Some(0))
-        };
-        // Less the rows the head holds, read where they lie.
-        let (rows, slot) = match rel.in_block() {
-            Some(held) if rel.n > 0 => {
-                let dev = mj::DevRel::in_block(&held, k).map_err(|e| format!("{e:?}: a relation in its block"))?;
-                let ix = b.index(&dev, &all).map_err(|e| format!("{e:?}: an index of {} rows", dev.rows))?;
-                rep.in_place += 1;
-                index_counted_as(|| "a head's own rows (less those it holds)".into(), &ix, rep);
-                let mut d = mj::Stage { mode: mj::ANTI, nkeys: k as u32, ..mj::Stage::default() };
-                for c in 0..k {
-                    d.key_rcol[c] = c as u32;
-                    d.key_kind[c] = mj::SLOT;
-                    d.key_slot[c] = c as u32;
-                }
-                let fresh_rows = b.table(k, guess).map_err(e)?;
-                let counters = mj::Words::zeroed(1).map_err(e)?;
-                b.stage(d, &rows, Some((&dev, Some(&ix))), None, slot.unwrap_or(0), 2, &words, &counters, None, &fresh_rows).map_err(e)?;
-                pre._hold.0.push(rows);
-                pre._hold.1.push((dev, ix));
-                (fresh_rows, Some(2))
+    /// A head of a unit placed: its rows as far as they are made, their count's slot, its words, its bound, whether
+    /// its rows are made distinct by a key, and whether one rule's run sorted them.
+    struct Head {
+        u: usize,
+        h: usize,
+        from: Vec<usize>,
+        guess: usize,
+        rows: mj::Table,
+        slot: Option<usize>,
+        words: mj::Words,
+        bound: usize,
+        key: Option<mj::SortKey>,
+        one_sorted: bool,
+    }
+    let mut pres: Vec<PrePlaced> = Vec::with_capacity(units.len());
+    let mut heads_all: Vec<Head> = Vec::new();
+    // Every unit's unions: its rules' distinct rows, in its head's columns, their counts the device's.
+    for (u, &(runs, rules, store, _)) in units.iter().enumerate() {
+        let mut heads: Vec<usize> = rules[..runs.len()].iter().map(|r| r.2).collect();
+        heads.sort_unstable();
+        heads.dedup();
+        let (reaches, _) = reach(&rules[..runs.len()], &heads, store);
+        // Each head's bounds, for its rows' sort key (t58 increment A).
+        let bounds = head_bounds(&rules[..runs.len()], store);
+        let mut pre = PrePlaced { heads: Vector::new(), pending: Vec::new(), _hold: (Vec::new(), Vec::new()) };
+        for h in heads {
+            let rel = &store.rels[h];
+            let k = rel.k;
+            let from: Vec<usize> = (0..runs.len()).filter(|&x| rules[x].2 == h).collect();
+            if from.iter().any(|&x| rules[x].0.arena.iter().any(|&a| a)) || rel.folds() || k == 0 || k > 16 || (rel.n > 0 && k > mj::MAX_KEYS) {
+                continue;
             }
-            _ => (rows, slot),
-        };
-        made.push((h, rows, slot, words, bound, key.is_some() || one_sorted));
+            let guess: usize = from.iter().map(|&x| runs[x].uniq.as_ref().map_or(0, |u| u.cap)).sum();
+            // Its room: the rows it can reach, where they fit `PLACE_ROOM_BYTES`; else those bytes' rows, the gate
+            // holding the rows to them. Address space either way: a first room (`place_first`) the rows' guess where
+            // a mapped page is real memory, grown as they reach it (`place_growth`); its bound whole where mapping
+            // commits nothing (the CPU backend's pages are committed as touched). A bound of the guess stopped the
+            // program at it, past which a head of rows in all made the stratum's program again apart (`place`): two
+            // programs, not one (decision 0603; the data layer's `ast_walk` and `mf_walk`, 2026-11-27,
+            // `a_heads_rows_past_its_guessed_room_stay_one_program`).
+            let most = PLACE_ROOM_BYTES / (8 * k);
+            let bound = reaches.get(&h).copied().map_or(most, |r| r.min(most)).max(1);
+            pre.heads.push(h);
+            if guess == 0 {
+                continue;
+            }
+            // The union, in the head's columns, its rows the rules' counts on the device.
+            let union = b.table(k, guess).map_err(e)?;
+            let words = mj::Words::zeroed(3).map_err(e)?;
+            let cols: Vec<Vec<mj::Col>> = from.iter().map(|&x| {
+                let (plan, r) = (rules[x].0, &runs[x]);
+                plan.head.iter().zip(&plan.head_slots).map(|(c, s)| match c {
+                    Some(v) => mj::Col::Const(*v),
+                    None => mj::Col::From(r.uniq_cols.iter().position(|u| u == s).unwrap_or(0)),
+                }).collect()
+            }).collect();
+            let srcs: Vec<(&mj::Table, usize, &mj::Words, usize, &[mj::Col])> = from.iter().zip(&cols).map(|(&x, c)| {
+                let r = &runs[x];
+                let u = r.uniq.as_ref().expect("the head's distinct rows");
+                (u, u.cap, &r.totals, r.totals.len - 1, c.as_slice())
+            }).collect();
+            b.append_rows(&srcs, &union, (&words, 0)).map_err(e)?;
+            // Its rows' key in its first order, where its bounds pack it in 64 bits (t58 increment A): made distinct
+            // in that order, so the host takes them as they lie (the stage less its held rows, and the place, keep it).
+            let key = bounds.get(&h).and_then(|bd| HeadKey::of(rel.first_order(), bd)).map(|hk| mj::SortKey {
+                parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(),
+                bits: hk.bits,
+                presorted: false,
+            });
+            // Made distinct: one rule's rows are already, and in the first order where its run sorted them (`run_key`).
+            let one_sorted = from.len() == 1 && runs[from[0]].key.is_some();
+            let key = key.filter(|_| from.len() > 1);
+            heads_all.push(Head { u, h, from, guess, rows: union, slot: Some(0), words, bound, key, one_sorted });
+        }
+        pres.push(pre);
     }
-    if pre.heads.is_empty() {
-        return Ok(None);
+    // Every union of more than one rule's rows made distinct.
+    for hd in &mut heads_all {
+        if hd.from.len() <= 1 {
+            continue;
+        }
+        let k = units[hd.u].2.rels[hd.h].k;
+        let all: Vector<usize> = (0..k).collect();
+        let distinct = b.table(k, hd.guess).map_err(e)?;
+        match &hd.key {
+            Some(key) => b.dedup_sorted(&hd.rows, &all, 0, 1, &hd.words, &distinct, None, key).map_err(e)?,
+            None => b.dedup(&hd.rows, &all, 0, 1, &hd.words, &distinct).map_err(e)?,
+        }
+        let union = std::mem::replace(&mut hd.rows, distinct);
+        pres[hd.u]._hold.0.push(union);
+        hd.slot = Some(1);
     }
-    // Each head's room reserved: its bound, or where a mapped page is real memory (`mj::rooms_mapped`), its first room
-    // (`place_first`), mapped further as its rows reach it.
-    let mut placed = Vec::new();
-    for (h, rows, slot, words, bound, sorted) in made {
-        let k = store.rels[h].k;
-        let first = place_first(rooms, bound, rows.cap);
-        let (room, dst, at) = head_room(&store.rels[h], &fresh[h], k, bound, first)?;
-        placed.push((h, rows, slot, words, bound, first, room, dst, at, sorted));
+    // Each less the rows its head holds, read where they lie.
+    for hd in &mut heads_all {
+        let rel = &units[hd.u].2.rels[hd.h];
+        let k = rel.k;
+        let Some(held) = rel.in_block().filter(|_| rel.n > 0) else { continue };
+        let all: Vector<usize> = (0..k).collect();
+        let dev = mj::DevRel::in_block(&held, k).map_err(|e| format!("{e:?}: a relation in its block"))?;
+        let ix = b.index(&dev, &all).map_err(|e| format!("{e:?}: an index of {} rows", dev.rows))?;
+        rep.in_place += 1;
+        index_counted_as(|| "a head's own rows (less those it holds)".into(), &ix, rep);
+        let mut d = mj::Stage { mode: mj::ANTI, nkeys: k as u32, ..mj::Stage::default() };
+        for c in 0..k {
+            d.key_rcol[c] = c as u32;
+            d.key_kind[c] = mj::SLOT;
+            d.key_slot[c] = c as u32;
+        }
+        let fresh_rows = b.table(k, hd.guess).map_err(e)?;
+        let counters = mj::Words::zeroed(1).map_err(e)?;
+        b.stage(d, &hd.rows, Some((&dev, Some(&ix))), None, hd.slot.unwrap_or(0), 2, &hd.words, &counters, None, &fresh_rows).map_err(e)?;
+        let rows = std::mem::replace(&mut hd.rows, fresh_rows);
+        pres[hd.u]._hold.0.push(rows);
+        pres[hd.u]._hold.1.push((dev, ix));
+        hd.slot = Some(2);
     }
-    // The gate: each head's rows within its bound, before any is written there; and within its first room, where it
-    // is less: past it the program parks, its room grows (`place_growth`), and it goes on.
+    // Each head's room reserved: its bound, or where a mapped page is real memory (`mj::rooms_mapped`), its first
+    // room (`place_first`), mapped further as its rows reach it.
+    let rooms = mj::rooms_mapped();
+    let mut placed = Vec::with_capacity(heads_all.len());
+    for hd in heads_all {
+        let (store, fresh) = (units[hd.u].2, units[hd.u].3);
+        let k = store.rels[hd.h].k;
+        let first = place_first(rooms, hd.bound, hd.rows.cap);
+        let (room, dst, at) = head_room(&store.rels[hd.h], &fresh[hd.h], k, hd.bound, first)?;
+        placed.push((hd, first, room, dst, at));
+    }
+    // The gate, one for the wave's units: each head's rows within its bound, before any is written there; and within
+    // its first room, where it is less: past it the program parks, its room grows (`place_growth`), and it goes on.
     let mut checks: Vec<(mj::At<'_>, Option<mj::At<'_>>, usize)> = Vec::new();
     let mut grows: Vec<(usize, mj::RoomGrow)> = Vec::new();
-    for (_, _, slot, words, bound, first, room, _, at, _) in &placed {
-        let n = mj::At::Word(words, slot.unwrap_or(0));
-        checks.push((n, None, *bound));
-        if first < bound {
-            grows.push((checks.len(), place_growth(room, *at, *first, *bound, words.reader(slot.unwrap_or(0)))));
-            checks.push((mj::At::Word(words, slot.unwrap_or(0)), None, *first));
+    for (hd, first, room, _, at) in &placed {
+        let slot = hd.slot.unwrap_or(0);
+        checks.push((mj::At::Word(&hd.words, slot), None, hd.bound));
+        if *first < hd.bound {
+            grows.push((checks.len(), place_growth(room, *at, *first, hd.bound, hd.words.reader(slot))));
+            checks.push((mj::At::Word(&hd.words, slot), None, *first));
         }
     }
     b.gate_rooms(&checks, grows).map_err(e)?;
     drop(checks);
-    for (h, rows, slot, words, bound, _, room, dst, at, sorted) in placed {
-        let k = store.rels[h].k;
+    for (hd, _, room, dst, at) in placed {
+        let k = units[hd.u].2.rels[hd.h].k;
         let ident: Vec<mj::Col> = (0..k).map(mj::Col::From).collect();
-        b.place_rows(mj::Rows::Table(&rows), bound, slot, &words, &ident, dst, at).map_err(|e| format!("{e:?}: a head's rows placed"))?;
-        pre._hold.0.push(rows);
-        pre.pending.push((h, room, slot.unwrap_or(0), words, sorted));
+        b.place_rows(mj::Rows::Table(&hd.rows), hd.bound, hd.slot, &hd.words, &ident, dst, at).map_err(|e| format!("{e:?}: a head's rows placed"))?;
+        let pre = &mut pres[hd.u];
+        pre._hold.0.push(hd.rows);
+        pre.pending.push((hd.h, room, hd.slot.unwrap_or(0), hd.words, hd.key.is_some() || hd.one_sorted));
     }
-    Ok(Some(pre))
+    Ok(pres.into_iter().map(|p| (!p.heads.is_empty()).then_some(p)).collect())
 }
 
 /// Each head's rows from `runs` (finished), written in place on the device (decision 0325 step 4): the union of its
@@ -3911,6 +3984,23 @@ impl Own {
 }
 
 /// Whether `plan` reads the component's own relations (a delta probe's plan).
+/// `plan` over a store whose component relations lie `by` past its own: a component's units' relations held in one
+/// store (decision 0724 §9), their fixpoints one program of rounds (`fixpoint`).
+pub(in crate::code_rule_dsl) fn rebased(plan: &Plan, by: usize) -> Plan {
+    let mut p = plan.clone();
+    for s in &mut p.stages {
+        if let Kind::Own { rel, .. } = &mut s.kind {
+            *rel += by;
+        }
+    }
+    for h in p.head_from.iter_mut().flatten() {
+        if let HeadFrom::Own(r, _) = h {
+            *r += by;
+        }
+    }
+    p
+}
+
 pub(in crate::code_rule_dsl) fn reads_own(plan: &Plan) -> bool {
     plan.stages.iter().any(|s| matches!(s.kind, Kind::Own { .. }))
 }
@@ -3921,12 +4011,13 @@ pub(in crate::code_rule_dsl) fn reads_own(plan: &Plan) -> bool {
 fn round_runs<'p>(rules: &[(&'p Plan, &JoinRule, usize)], own: &mut Own, names: &Interner, rep: &mut Report, batch: &mut mj::Batch, sizes: &HashMap<(usize, usize), usize>, store: &Store,
                   bounds: &HashMap<usize, Vec<[i64; 2]>>, set_head: &dyn Fn(usize) -> bool) -> Result<Vec<Option<Run<'p>>>, String> {
     let mut runs: Vec<Option<Run<'p>>> = Vec::with_capacity(rules.len());
+    let mut slab = mj::WordsSlab::new();
     for (x, (plan, j, h)) in rules.iter().enumerate() {
         if !own.ready(plan) || super::reads_empty_input(j) {
             runs.push(None);
             continue;
         }
-        let mut r = Run::new(plan, store.stratum)?;
+        let mut r = Run::new(plan, store.stratum, &mut slab)?;
         // A set head's rule leaves its rows as its last stage wrote them: its head's union is made distinct less the
         // rows the head holds, once (`encode_live_tail`), so made distinct here too its rows were made so twice.
         r.raw = set_head(*h);
@@ -4629,6 +4720,10 @@ fn device_rounds<'p>(seeds: &[(&'p Plan, &JoinRule, usize)], deltas: &[(&'p Plan
     let mut seed_runs: Option<Vec<Option<Run<'p>>>> = None;
     // Each head's relation (made where an earlier run of the component left none) and its deltas.
     let mut live: HashMap<usize, LiveHead> = HashMap::new();
+    // The heads' relations made now lie in one block, the first's (`Part::for_writes_beside`): a component's units'
+    // fixpoints run as one (decision 0724 §9), and each relation closed by unit is then its units' parts in one block,
+    // which the device reads as one (`Rows::links`). A head each a block made such a relation one no stage reads.
+    let mut beside: Option<Part> = None;
     for &h in heads {
         let k = store.rels[h].k;
         let total = match lp.lattices.get(&h) {
@@ -4638,7 +4733,11 @@ fn device_rounds<'p>(seeds: &[(&'p Plan, &JoinRule, usize)], deltas: &[(&'p Plan
         let total = match total {
             Some(p) => p,
             None => {
-                let p = Part::for_writes_with_room(k, 1, if lp.lattices.contains_key(&h) { LAT_ROOM } else { HEAD_ROOM }).map_err(|e| format!("a recursive head's relation: {e}"))?;
+                let p = match beside.as_ref().and_then(|b| Part::for_writes_beside(b, k, 1)) {
+                    Some(p) => p,
+                    None => Part::for_writes_with_room(k, 1, if lp.lattices.contains_key(&h) { LAT_ROOM } else { HEAD_ROOM }).map_err(|e| format!("a recursive head's relation: {e}"))?,
+                };
+                beside.get_or_insert_with(|| p.clone());
                 match lp.lattices.get_mut(&h) {
                     Some(lh) => lh.part = Some(p.clone()),
                     None => lp.sets.entry(h).or_default().part = Some(p.clone()),

@@ -38,7 +38,9 @@ impl Budgets {
             return bytes;
         }
         match self.metal.load(Ordering::Relaxed) {
-            0 => env_mb("RERAIL_METAL_MB").unwrap_or_else(|| self.memory()),
+            // The run's setting (decision 0442): read at every lease, trim and return, the environment's lookup was
+            // a percent of a chunk's device joins run a unit at a time (decision 0724 §9).
+            0 => rerail_context::setting(|| env_mb("RERAIL_METAL_MB")).unwrap_or_else(|| self.memory()),
             bytes => bytes,
         }
     }

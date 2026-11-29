@@ -54,14 +54,16 @@ pub fn strict_simd() -> bool {
 }
 
 /// The CPU's SIMD groups' lanes: `RERAIL_CPU_SIMD_WIDTH`, else 32.
+/// Read once a process: it is asked at every launch's dispatch.
 pub fn simd_width() -> u32 {
-    match std::env::var("RERAIL_CPU_SIMD_WIDTH") {
+    static WIDTH: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *WIDTH.get_or_init(|| match std::env::var("RERAIL_CPU_SIMD_WIDTH") {
         Err(_) => 32,
         Ok(w) => match w.parse::<u32>() {
             Ok(n) if n.is_power_of_two() && n <= 64 => n,
             _ => panic!("RERAIL_CPU_SIMD_WIDTH={w}: a power of two from 1 to 64"),
         },
-    }
+    })
 }
 
 /// Each thread's stack.

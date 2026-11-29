@@ -548,6 +548,12 @@ pub trait Source: Send + Sync {
     fn holds(&self, _equal: &[(usize, i64)]) -> Option<bool> {
         None
     }
+    /// Whether a row's `column` is `value`, answered where the source finds it without reading rows (a `node` view's
+    /// kind from its kind table); `None`: no such test. A unit whose source has none is not opened for a rule that
+    /// asks for it (decision 0724 §9).
+    fn has_value(&self, _column: usize, _value: i64) -> Option<bool> {
+        None
+    }
     /// The rows whose every column `columns[i]` is `values[i]` (a probe binding several key columns), found where the
     /// source can keep the probe to the rows the columns together name: a made relation's to the documents every
     /// bound column routes to (`docof(n, d)` by both: none where `n`'s document is not `d`'s), none made for the
