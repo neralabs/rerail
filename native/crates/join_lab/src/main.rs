@@ -223,12 +223,44 @@ fn main() {
                     let want: Vec<i64> = rows.chunks(width.max(1)).flat_map(|r| slots.iter().map(move |&k| r[k])).collect();
                     let mut best = f64::INFINITY;
                     let mut made = None;
+                    // `--sample`: the class's runs sampled each 100 µs, their leaves by line and by part.
+                    let sampler = args.iter().any(|a| a == "--sample").then(|| rerail_join_lab::sample::Sampler::start(std::time::Duration::from_micros(100))).and_then(|s| s.map_err(|why| eprintln!("join-lab: --sample: {why}")).ok());
                     // The best of its runs' thread CPU (its wall time's, on a loaded host, is not the class's).
                     for _ in 0..repeat {
+                        if let Some(s) = &sampler {
+                            s.tag(1);
+                        }
                         let t = rerail_join_lab::thread_cpu();
                         let m = rerail_join_lab::class::run(c, upto, &slots);
                         best = best.min(rerail_join_lab::thread_cpu() - t);
+                        if let Some(s) = &sampler {
+                            s.tag(0);
+                        }
                         made = Some(m);
+                    }
+                    // Its setup alone (its parts made: its probes' tables laid out), the best of as many.
+                    let mut setup = f64::MAX;
+                    for _ in 0..repeat {
+                        let t = rerail_join_lab::thread_cpu();
+                        let p = rerail_join_lab::class::parts(c, upto, &slots);
+                        setup = setup.min(rerail_join_lab::thread_cpu() - t);
+                        drop(p);
+                    }
+                    if let Some(s) = sampler {
+                        let samples = s.finish();
+                        match rerail_join_lab::sample::leaves(&samples, 1) {
+                            Ok((lines, fns)) => {
+                                let total: u64 = fns.iter().map(|f| f.1).sum();
+                                println!("{} chain {i}: {total} samples of the class", w.name());
+                                for (f, n) in fns.iter().take(25) {
+                                    println!("  fn   {n:>6} {:>5.1}%  {f}", 100.0 * *n as f64 / total.max(1) as f64);
+                                }
+                                for (l, n) in lines.iter().take(40) {
+                                    println!("  line {n:>6} {:>5.1}%  {l}", 100.0 * *n as f64 / total.max(1) as f64);
+                                }
+                            }
+                            Err(why) => eprintln!("join-lab: --sample: {why}"),
+                        }
                     }
                     // The program's launch up to the first dispatch after which stage K's table holds its rows (the
                     // class's work, none of the stages after), as its thread's CPU, the best of as many runs.
@@ -262,10 +294,10 @@ fn main() {
                             let (rows, unheld) = (m.rows(), m.unheld);
                             let first = rows.chunks(n).zip(want.chunks(n)).position(|(a, b)| a != b);
                             println!(
-                                "{} chain {i}: {:?} slots {slots:?}: class {} rows, program {} rows{}; unheld {}; class {:.3} ms CPU, the program's first {lo} of {} dispatches {:.3} ms CPU",
+                                "{} chain {i}: {:?} slots {slots:?}: class {} rows, program {} rows{}; unheld {}; class {:.3} ms CPU (its setup {:.3} ms), the program's first {lo} of {} dispatches {:.3} ms CPU",
                                 w.name(), rerail_join_lab::class::parts(c, upto, &slots).unwrap_or_default(), rows.len() / n, want.len() / n,
                                 if rows == want { ", the same".to_owned() } else { format!(", DIFFERENT from row {first:?}: class {:?} program {:?}", first.map(|f| &rows[f * n..(f + 1) * n]), first.map(|f| &want[f * n..(f + 1) * n])) },
-                                unheld, best * 1e3, w.offsets.len(), program * 1e3
+                                unheld, best * 1e3, setup * 1e3, w.offsets.len(), program * 1e3
                             );
                         }
                     }

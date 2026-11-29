@@ -168,9 +168,93 @@ pub enum Val {
     Const(i64),
 }
 
+/// A value of a probe's table (`Table`): 32 bits where every value it holds fits them, else 64.
+trait Lane: Copy {
+    fn wide(self) -> i64;
+}
+impl Lane for u32 {
+    #[inline(always)]
+    fn wide(self) -> i64 {
+        self as i64
+    }
+}
+impl Lane for i64 {
+    #[inline(always)]
+    fn wide(self) -> i64 {
+        self
+    }
+}
+
+/// The columns a probe reads of its relation (its keys', then its binds'), a row of them a place of its index
+/// (`Index::rows`' order), row-major: a bucket's candidates and everything read of them one run of memory, in the
+/// order the walk reads it, the index's own rows not read again. 32 bits a value where every value fits them.
+enum Table {
+    N(Vec<u32>),
+    W(Vec<i64>),
+}
+
+impl Table {
+    /// `cols` of `rel`, a row a place of `rows` (its index's): each column decoded a chunk at a time where it lies
+    /// (`read_range`) and each value put at its row's place, nothing of the relation decoded whole.
+    fn of(rel: &Relation, rows: &[u32], cols: &[usize]) -> Table {
+        let (n, w, m) = (rel.rows.len() as usize, cols.len(), rows.len());
+        // Each row's place in the index's order (`NO_PLACE`: a row it does not hold).
+        const NO_PLACE: u32 = u32::MAX;
+        let mut place = vec![NO_PLACE; n];
+        for (p, &r) in rows.iter().enumerate() {
+            assert!(place[r as usize] == NO_PLACE, "an index's row at one place");
+            place[r as usize] = p as u32;
+        }
+        // Narrow first; past a value 32 bits do not hold, made again wide.
+        fn fill<T: Copy>(rel: &Relation, place: &[u32], cols: &[usize], m: usize, fits: fn(&[i64]) -> bool, of: fn(i64) -> T) -> Option<Vec<T>> {
+            let (n, w) = (place.len(), cols.len());
+            let mut out: Vec<T> = Vec::with_capacity(m * w);
+            let dst = out.as_mut_ptr();
+            let mut buf = [0i64; CHUNK];
+            for (c, &col) in cols.iter().enumerate() {
+                let (mut at, mut put) = (0, 0);
+                while at < n {
+                    let len = (n - at).min(CHUNK);
+                    rel.rows.read_range(col, at as u32, &mut buf[..len]);
+                    // A chunk's values held to the lane in one pass (a vector's), before any is put.
+                    if !fits(&buf[..len]) {
+                        return None;
+                    }
+                    for (&v, &p) in buf[..len].iter().zip(&place[at..at + len]) {
+                        if p != NO_PLACE {
+                            // SAFETY: `p * w + c` is below `m * w` (a place of `m`), the capacity; each written once.
+                            unsafe { dst.add(p as usize * w + c).write(of(v)) };
+                            put += 1;
+                        }
+                    }
+                    at += len;
+                }
+                assert_eq!(put, m, "every place of the index a row of its relation");
+            }
+            // SAFETY: every place's every column written (each column put `m` values, at distinct places).
+            unsafe { out.set_len(m * w) };
+            Some(out)
+        }
+        let _ = w;
+        // Every value below 2^32 where the chunk's largest, unsigned (a negative one past them all), is.
+        let narrow: fn(&[i64]) -> bool = |b| b.iter().fold(0u64, |m, &v| m.max(v as u64)) <= u32::MAX as u64;
+        match fill(rel, &place, cols, m, narrow, |v| v as u32) {
+            Some(t) => Table::N(t),
+            None => Table::W(fill(rel, &place, cols, m, |_| true, |v| v).expect("every value 64 bits")),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Table::N(t) => 4 * t.len(),
+            Table::W(t) => 8 * t.len(),
+        }
+    }
+}
+
 /// A probe of a relation by one of its hashed indexes: each key's value (`keys`, matched to the relation's column
-/// `rcols`), and the columns it reads (its keys', to tell a bucket's keys apart, and `binds`', each into its slot).
-/// What it reads of the relation is decoded once a run (`read_range`), its columns' values then read by row.
+/// `rcols`), and the columns it reads (its keys', to tell a bucket's keys apart, and `binds`', each into its slot),
+/// laid out once a run in its index's order (`Table`).
 pub struct ProbeSetup<'a, const S: usize> {
     pub rel: &'a Relation,
     pub index: usize,
@@ -178,11 +262,13 @@ pub struct ProbeSetup<'a, const S: usize> {
     pub binds: Vec<(usize, usize)>,
     /// The slots a match carries from its row: those bound before it (every slot, unless `carrying` says).
     pub carry: Vec<usize>,
-    /// The relation's columns it reads, decoded: by column, empty for one it does not.
-    cols: Vec<Vec<i64>>,
+    /// Its keys' columns, then its binds', a row a place of its index.
+    table: Table,
+    /// Its table's columns.
+    width: usize,
     /// Its matches not yet given on (a join's), and how many.
     out: core::cell::RefCell<Box<Chunk<S>>>,
-    /// A chunk's matches: each its row's place and the match's row.
+    /// A chunk's matches: each its row's place in the chunk and the match's place in the index's order.
     pairs: core::cell::RefCell<Vec<(u16, u32)>>,
     /// A chunk's live rows' keys' values, key by key (`CHUNK` a key).
     kv: core::cell::RefCell<Vec<i64>>,
@@ -190,18 +276,17 @@ pub struct ProbeSetup<'a, const S: usize> {
 
 impl<'a, const S: usize> ProbeSetup<'a, S> {
     pub fn new(rel: &'a Relation, index: usize, keys: Vec<(Val, usize)>, binds: Vec<(usize, usize)>) -> Self {
-        let n = rel.rows.len();
-        let width = keys.iter().map(|k| k.1).chain(binds.iter().map(|b| b.1)).max().map_or(0, |c| c + 1);
-        let mut cols = vec![Vec::new(); width];
-        for &c in keys.iter().map(|(_, c)| c).chain(binds.iter().map(|(c, _)| c)) {
-            if cols[c].is_empty() && n > 0 {
-                cols[c] = vec![0; n as usize];
-                rel.rows.read_range(c, 0, &mut cols[c]);
-            }
-        }
+        let cols: Vec<usize> = keys.iter().map(|k| k.1).chain(binds.iter().map(|b| b.0)).collect();
+        let table = Table::of(rel, rel.index_at(index).rows.as_slice(), &cols);
         let mut out = Chunk::<S>::boxed();
         out.n = 0;
-        ProbeSetup { rel, index, keys, binds, carry: (0..S).collect(), cols, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: Default::default() }
+        let kv = vec![0; keys.len() * CHUNK];
+        ProbeSetup { rel, index, keys, binds, carry: (0..S).collect(), width: cols.len(), table, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv) }
+    }
+
+    /// The bytes its table holds.
+    pub fn table_bytes(&self) -> usize {
+        self.table.bytes()
     }
 
     /// It, its matches carrying only `slots` of their rows (those bound before it: the rest are bound after, or
@@ -211,22 +296,20 @@ impl<'a, const S: usize> ProbeSetup<'a, S> {
         self
     }
 
-    /// The matches of `c`'s live rows, each its row's place and the match's row, in the rows' order and each one's
-    /// bucket's (the relation's ids'), into `pairs`; only each row's first where `first`. A pass over the rows a
-    /// step: their keys' hashes, their buckets' bounds, then their buckets' rows, so no row's loads wait on another's.
+    /// The matches of `c`'s live rows, each its row's place and the match's place, in the rows' order and each one's
+    /// bucket's, into `pairs`; only each row's first where `first`. A pass over the rows a step: their keys' hashes,
+    /// their buckets' bounds, then their buckets' places, so no row's loads wait on another's.
     #[inline(always)]
     fn find(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let ix = self.rel.index_at(self.index);
-        let (offs, rows) = (ix.offs.as_slice(), ix.rows.as_slice());
+        let offs = ix.offs.as_slice();
         if offs.is_empty() || n == 0 {
             return;
         }
         // Each live row's keys' values, key by key, and their hash.
         let mut kv = self.kv.borrow_mut();
-        let nk = self.keys.len();
-        kv.resize(nk * CHUNK, 0);
         let mut h = [rerail_blocks::SEED; CHUNK];
         for (i, &(v, _)) in self.keys.iter().enumerate() {
             let vals = &mut kv[i * CHUNK..i * CHUNK + n];
@@ -248,25 +331,60 @@ impl<'a, const S: usize> ProbeSetup<'a, S> {
             let b = (h & ix.mask) as usize;
             *sp = (offs[b], offs[b + 1]);
         }
-        let mut walk = |same: &dyn Fn(usize, u32) -> bool| {
-            for j in 0..n {
-                let (lo, hi) = span[j];
-                for &row in &rows[lo as usize..hi as usize] {
-                    if same(j, row) {
-                        pairs.push((at[j], row));
+        match &self.table {
+            Table::N(t) => self.walk(t, &at[..n], &span[..n], &kv, first, pairs),
+            Table::W(t) => self.walk(t, &at[..n], &span[..n], &kv, first, pairs),
+        }
+    }
+
+    /// Each row's bucket's places whose keys are its keys, into `pairs`.
+    #[inline(always)]
+    fn walk<T: Lane>(&self, t: &[T], at: &[u16], span: &[(u32, u32)], kv: &[i64], first: bool, pairs: &mut Vec<(u16, u32)>) {
+        let (w, nk) = (self.width, self.keys.len());
+        if nk == 1 {
+            // One key (most probes'): a bucket's keys at a stride of the table's width.
+            for (j, (&r, &(lo, hi))) in at.iter().zip(span).enumerate() {
+                let v = kv[j];
+                for p in lo..hi {
+                    if t[p as usize * w].wide() == v {
+                        pairs.push((r, p));
                         if first {
                             break;
                         }
                     }
                 }
             }
-        };
-        // One key (most probes'): its column and values read directly.
-        if nk == 1 {
-            let (col, vals) = (&self.cols[self.keys[0].1][..], &kv[..n]);
-            walk(&|j, row| col[row as usize] == vals[j]);
         } else {
-            walk(&|j, row| self.keys.iter().enumerate().all(|(i, &(_, col))| self.cols[col][row as usize] == kv[i * CHUNK + j]));
+            for (j, (&r, &(lo, hi))) in at.iter().zip(span).enumerate() {
+                for p in lo..hi {
+                    let row = &t[p as usize * w..p as usize * w + nk];
+                    if row.iter().enumerate().all(|(i, x)| x.wide() == kv[i * CHUNK + j]) {
+                        pairs.push((r, p));
+                        if first {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Its binds of the matches `p` into `o`'s slots, rows `at..`.
+    #[inline(always)]
+    fn bind(&self, p: &[(u16, u32)], o: &mut Chunk<S>, at: usize) {
+        #[inline(always)]
+        fn put<T: Lane, const S: usize>(t: &[T], w: usize, col: usize, p: &[(u16, u32)], to: &mut [i64]) {
+            for (x, &(_, pl)) in to.iter_mut().zip(p) {
+                *x = t[pl as usize * w + col].wide();
+            }
+        }
+        let nk = self.keys.len();
+        for (b, &(_, slot)) in self.binds.iter().enumerate() {
+            let to = &mut o.cols[slot][at..at + p.len()];
+            match &self.table {
+                Table::N(t) => put::<u32, S>(t, self.width, nk + b, p, to),
+                Table::W(t) => put::<i64, S>(t, self.width, nk + b, p, to),
+            }
         }
     }
 }
@@ -279,7 +397,7 @@ impl<const S: usize> Step<S> for Probe {
     type Setup<'a> = ProbeSetup<'a, S>;
     #[inline(always)]
     fn run<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S>, c: &mut Chunk<S>, next: &mut N) {
-        // The chunk's matches first, each its row's place and the match's row (`pairs`), then the rows out a column
+        // The chunk's matches first, each its row's place and the match's place (`pairs`), then the rows out a column
         // at a time, a chunk of them full at a time.
         let mut pairs = s.pairs.borrow_mut();
         pairs.clear();
@@ -296,12 +414,7 @@ impl<const S: usize> Step<S> for Probe {
                     *t = from[r as usize];
                 }
             }
-            for &(col, slot) in &s.binds {
-                let (from, to) = (&s.cols[col], &mut o.cols[slot][at..at + take]);
-                for (t, &(_, row)) in to.iter_mut().zip(p) {
-                    *t = from[row as usize];
-                }
-            }
+            s.bind(p, o, at);
             o.n += take;
             done += take;
             if o.n == CHUNK {

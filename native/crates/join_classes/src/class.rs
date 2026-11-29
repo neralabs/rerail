@@ -231,7 +231,7 @@ pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, out: &[usize]) -> Result<Vec<
                 Spec::Probe { keys, binds, carry } => Part::Probe(ProbeSetup::new(rel(), s.index, keys, binds).carrying(carry)),
                 Spec::Anti { keys } => Part::Anti(ProbeSetup::new(rel(), s.index, keys, Vec::new())),
                 Spec::SubText { f, from, n0, n1, to } => Part::SubText(SubTextSetup { atoms, f, from, n0, n1, to, unheld: Default::default() }),
-                Spec::TextIs { src, range, y, op, keep } => Part::TextIs(TextIsSetup { atoms, src, range, y, op, keep, unheld: Default::default() }),
+                Spec::TextIs { src, range, y, op, keep } => Part::TextIs(TextIsSetup::new(atoms, src, range, y, op, keep)),
             }
         })
         .collect())
