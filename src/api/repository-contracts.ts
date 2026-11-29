@@ -66,7 +66,7 @@ export const repositoryContextSchema = z.object({
     folder: z.string().describe("The folder of the target (or the calling agent's folder) inside the checkout."),
     state: startStateSchema,
     idRefused: z.string().optional().describe(
-      "Why Rerail refuses this checkout's clone id file (empty, damaged, cut off, no regular file, not readable); absent when it holds an id or is not there. While it is refused the checkout is the one recorded at its path, a session started there is not checked, and nothing new is recorded there.",
+      "Why Rerail refuses this checkout's clone id file (empty, damaged, cut off, no regular file, not readable), and the id the checkout was recorded with where its row is there; absent when the file holds an id or is not there. While it is refused the checkout is the one recorded at its path, a session started there is not checked, and nothing new is recorded there.",
     ),
   }).strict().nullable().describe("The checkout the target or the calling agent names; null for a repository-only target."),
 }).strict();

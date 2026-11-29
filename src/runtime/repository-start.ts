@@ -8,6 +8,7 @@ import {
   checkoutStatus,
   createCheckoutResolver,
   lookupCheckout,
+  lookupCheckoutAt,
   nestedCheckouts,
   parentCheckouts,
   recordCheckout,
@@ -83,14 +84,23 @@ export function workspaceSetUp(workspace: string, databasePath = defaultRerailDa
 
 /**
  * What `rerail status` says of the checkout at `location`, named `name` and read in start state `state`, where its clone
- * id file is one Rerail refuses, in the refusal's own words: whether Rerail runs there as recorded, and what the file
- * costs until it holds the clone's id again. Undefined where the file holds an id or is not there.
+ * id file is one Rerail refuses, in the refusal's own words: whether Rerail runs there, as recorded where a row at its
+ * path decided, and what the file costs until it holds the clone's id again, the one recorded there. Undefined where
+ * the file holds an id or is not there.
  */
 export function idRefusedStatus(location: RepositoryIdentityLocation, name: string, state: RepositoryStartState): string | undefined {
   const read = readCloneIdAt(location.identityPath);
   if (read.kind !== "refused") return undefined;
-  const said = state === "stopped" ? `Rerail is stopped in ${name}.` : `Rerail is on in ${name}, as recorded for this checkout.`;
-  return `${said}\n${idRefusedNotice(read.reason)}\n`;
+  const recorded = recordedCloneIdAt(location);
+  const on = recorded === undefined ? `Rerail is on in ${name}.` : `Rerail is on in ${name}, as recorded for this checkout.`;
+  return `${state === "stopped" ? `Rerail is stopped in ${name}.` : on}\n${idRefusedNotice(read.reason, recorded)}\n`;
+}
+
+/** The clone id the checkout at `location` was recorded with, as its lookup gives it ({@link CheckoutContext.recordedCloneId}); read-only. */
+function recordedCloneIdAt(location: RepositoryIdentityLocation): string | undefined {
+  const databasePath = defaultRerailDatabasePath();
+  if (!existsSync(databasePath)) return undefined;
+  return readOnly(databasePath, database => hasStartTables(database) ? lookupCheckoutAt(database, location)?.recordedCloneId : undefined);
 }
 
 /**

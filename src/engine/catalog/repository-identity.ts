@@ -986,10 +986,12 @@ function refusal(identityPath: string, why: "malformed" | "not a file" | { reado
 
 /**
  * What `rerail status` and the dashboard tell the person of a refused id file (`reason`, {@link refusal}'s words): the
- * file, why, and what it costs until it holds the clone's id again.
+ * file, why, and what it costs until it holds the clone's id again; and that id, `recordedCloneId`, where the row
+ * recorded at the checkout's path gives it, since nothing else Rerail prints does.
  */
-export function idRefusedNotice(reason: string): string {
-  return `Rerail cannot read this clone's id: ${reason}. Until that file holds the clone's id again, a session started here is not checked and nothing new is recorded here.`;
+export function idRefusedNotice(reason: string, recordedCloneId?: string): string {
+  const recorded = recordedCloneId === undefined ? "" : ` This checkout was recorded with the id ${recordedCloneId}.`;
+  return `Rerail cannot read this clone's id: ${reason}. Until that file holds the clone's id again, a session started here is not checked and nothing new is recorded here.${recorded}`;
 }
 
 /**

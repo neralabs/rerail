@@ -26,7 +26,8 @@ Rerail refuses that file when it is empty, holds anything but one id, holds an i
 file (a folder, a link) or cannot be read. `rerail status` and the dashboard then name the file and why; the checkout
 recorded at its path stays the clone's, so its rules go on being checked in the sessions open there, while a session
 started there and `rerail start` fail with the same words and nothing new is recorded, until the file holds the clone's
-id again. A clone with no id file yet gets one when it is first recorded.
+id again. Status and the dashboard also give the id the checkout was recorded with; that id, put back in the file, heals
+it. A clone with no id file yet gets one when it is first recorded.
 
 A person links an alias with `repository_link`. An address that already belongs to another set-up repository is refused.
 

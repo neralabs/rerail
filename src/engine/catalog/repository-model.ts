@@ -66,6 +66,11 @@ export interface CheckoutContext {
    * until the file holds an id again.
    */
   readonly idRefused?: string;
+  /**
+   * Set with {@link idRefused} where the row recorded at the checkout's path decided: the clone id it was recorded with,
+   * the one the file has to hold again.
+   */
+  readonly recordedCloneId?: string;
 }
 
 /** `not-set-up`: started, but the repository has no configuration, so nothing runs. */

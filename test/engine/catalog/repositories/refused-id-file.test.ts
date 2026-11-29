@@ -129,13 +129,19 @@ describe("a clone id file Rerail refuses", () => {
     expect(at("legacy-id\n")).toEqual({ kind: "id", cloneId: "legacy-id" });
   });
 
-  it.for(REFUSED)("leaves a clone with no remote whose id file is %s on the checkout recorded at its path, and says why", async ([, damage, words], context) => {
+  it.for(REFUSED)("leaves a clone with no remote whose id file is %s on the checkout recorded at its path, says why and the id it was recorded with, and heals once that id is put back", async ([, damage, words], context) => {
     const clone = await startedClone();
     damage(clone, context);
     const read = await reads(clone);
-    expect(read.lookup).toMatchObject({ repositoryKey: clone.repositoryKey, checkoutPath: clone.clone, idRefused: expect.stringMatching(words) as unknown });
+    expect(read.lookup).toMatchObject({
+      repositoryKey: clone.repositoryKey, checkoutPath: clone.clone, idRefused: expect.stringMatching(words) as unknown, recordedCloneId: clone.cloneId,
+    });
     expect(read.resolver).toEqual(read.lookup);
     expect({ daemon: read.daemon, hook: read.hook, state: read.state }).toEqual({ daemon: "not-set-up", hook: true, state: "not-set-up" });
+    await removeFolder(clone.identityPath);
+    writeFileSync(clone.identityPath, `${read.lookup?.recordedCloneId ?? ""}\n`);
+    const checkout = { checkoutPath: clone.clone, repositoryKey: clone.repositoryKey, cloneId: clone.cloneId, git: true, main: true };
+    expect(await reads(clone)).toEqual({ lookup: checkout, resolver: checkout, daemon: "not-set-up", hook: true, state: "not-set-up" });
   });
 
   it("reads a clone with no id file apart from one whose file is refused: as a removed clone's path, as before", async () => {
@@ -190,7 +196,7 @@ describe("a clone id file Rerail refuses", () => {
     }
   });
 
-  it("gives the dashboard the checkout recorded at the path, its rules, and why its id file is refused, and no reason while it reads", async () => {
+  it("gives the dashboard the checkout recorded at the path, its rules, why its id file is refused and the id it was recorded with, and no reason while it reads", async () => {
     const clone = await startedClone();
     const stores = new DatabaseApiStores(clone.databasePath, {
       health: () => ({ pid: process.pid, database: { path: clone.databasePath, exists: true }, native: { ok: true } }),
@@ -210,8 +216,9 @@ describe("a clone id file Rerail refuses", () => {
     expect(page.status).toBe(200);
     expect(page.body).toMatchObject({
       repository: { repositoryKey: clone.repositoryKey },
-      checkout: { checkoutPath: clone.clone, idRefused: idRefusedNotice(`malformed Rerail repository identity at ${clone.identityPath}`) },
+      checkout: { checkoutPath: clone.clone, idRefused: idRefusedNotice(`malformed Rerail repository identity at ${clone.identityPath}`, clone.cloneId) },
     });
+    expect((page.body as { checkout: { idRefused: string } }).checkout.idRefused).toContain(`This checkout was recorded with the id ${clone.cloneId}.`);
     expect((await app.request(`/api/repository/rules?${new URLSearchParams({ checkout: clone.clone })}`)).status).toBe(200);
   });
 });

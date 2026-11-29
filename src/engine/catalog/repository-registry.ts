@@ -390,22 +390,27 @@ function lookupAt(
 ): CheckoutContext | undefined {
   const cloneId = read.kind === "id" ? read.cloneId : null;
   const checkoutPath = physicalPath(location.workspaceRoot);
-  const repositoryKey = recordedRepositoryAt(db, location, checkoutPath, read)
+  const own = ownRowAt(db, location, checkoutPath, read);
+  const repositoryKey = own?.key
     ?? (cloneId === null ? undefined : cloneRepository(db, cloneId))
     ?? remoteRepository(db, location, remoteKey);
-  return repositoryKey === undefined ? undefined : withRefusal(contextOf(location, checkoutPath, repositoryKey, cloneId), read);
+  return repositoryKey === undefined ? undefined : withRefusal(contextOf(location, checkoutPath, repositoryKey, cloneId), read, own?.cloneId);
 }
 
-/** `context` with the words of the id file refusal `read` gives, where it gives one ({@link CheckoutContext.idRefused}). */
-function withRefusal(context: CheckoutContext, read: CloneIdRead): CheckoutContext {
-  return read.kind === "refused" ? { ...context, idRefused: read.reason } : context;
+/**
+ * `context` with the words of the id file refusal `read` gives, where it gives one, and the clone id of the row
+ * recorded at its path, `recordedCloneId`, where that row decided ({@link CheckoutContext.idRefused}).
+ */
+function withRefusal(context: CheckoutContext, read: CloneIdRead, recordedCloneId: string | undefined): CheckoutContext {
+  if (read.kind !== "refused") return context;
+  return { ...context, idRefused: read.reason, ...(recordedCloneId === undefined ? {} : { recordedCloneId }) };
 }
 
-/** The repository of the row recorded at `checkoutPath` when that row is the checkout's own ({@link isOwnRow}). */
-function recordedRepositoryAt(db: Reader, location: RepositoryIdentityLocation, checkoutPath: string, read: CloneIdRead): RepositoryKey | undefined {
+/** The row recorded at `checkoutPath`, its repository and clone id, when it is the checkout's own ({@link isOwnRow}). */
+function ownRowAt(db: Reader, location: RepositoryIdentityLocation, checkoutPath: string, read: CloneIdRead): { key: RepositoryKey; cloneId: string } | undefined {
   const recorded = db.select({ key: checkouts.repositoryKey, cloneId: checkouts.cloneId }).from(checkouts)
     .where(eq(checkouts.checkoutPath, checkoutPath)).get();
-  return recorded !== undefined && isOwnRow(recorded.cloneId, { location, id: read }) ? recorded.key : undefined;
+  return recorded !== undefined && isOwnRow(recorded.cloneId, { location, id: read }) ? recorded : undefined;
 }
 
 /**
