@@ -263,6 +263,7 @@ impl Sorted {
         }
         let fan = squares / n.max(1) as f64;
         // Each row's bits in the index's order, read beside it.
+        // bits: a hash's high half, its fingerprint
         let fp: Vec<u32> = order.iter().map(|&id| (hs[id as usize] >> 32) as u32).collect();
         Sorted { cols, order, fp, dir, bits, keys, fan }
     }
@@ -271,7 +272,7 @@ impl Sorted {
     #[inline]
     fn find(&self, v: &Vals, k: usize, key: &[i64]) -> &[u32] {
         let h = hash_vals(key.iter().copied());
-        let f = (h >> 32) as u32;
+        let f = (h >> 32) as u32; // bits: a hash's high half, its fingerprint
         let b = Self::bucket(h, self.bits);
         let (lo, hi) = (self.dir[b] as usize, self.dir[b + 1] as usize);
         let fps = &self.fp[lo..hi];
@@ -1350,7 +1351,7 @@ impl<'a> Eval<'a> {
                 _ => calls.cat(arg(0)?, arg(1)?),
             },
             Fun::Cat => calls.cat(arg(0)?, arg(1)?),
-            Fun::Doc => arg(0)? >> 32,
+            Fun::Doc => rerail_blocks::located::Located::key_wide(arg(0)?),
             Fun::NodeRead(name) => match calls.node_read(name, arg(0)?)? {
                 rusqlite::types::Value::Text(t) => symbol(&t)?,
                 rusqlite::types::Value::Integer(i) => i,

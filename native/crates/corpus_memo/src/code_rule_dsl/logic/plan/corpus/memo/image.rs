@@ -61,7 +61,7 @@ fn encode_in(fr: &rerail_blocks::frame::Frame, entry: &Entry, syms: &Syms, atoms
         for row in values.chunks_exact(w) {
             for (c, &v) in row.iter().enumerate() {
                 // A node path's atom: its high 32 bits (decision 0722).
-                let v = if paths[c] { v >> 32 } else { v };
+                let v = if paths[c] { i64::from(rerail_blocks::located::path_atom(v)) } else { v };
                 if (cols[c] || paths[c]) && !shown.contains_key(&v) {
                     let atom = Sym::try_from(v).map_err(|_| bad(format!("of {key}: symbol {v} is no atom")))?;
                     let at = atoms.with_str(atom, |s| i64::from(b.text(s))).ok_or_else(|| bad(format!("of {key}: symbol {v} is no atom of this process's")))?;
@@ -87,8 +87,8 @@ fn encode_in(fr: &rerail_blocks::frame::Frame, entry: &Entry, syms: &Syms, atoms
         for row in values.chunks_exact(w) {
             for (c, &v) in row.iter().enumerate() {
                 if paths[c] {
-                    let at = *shown.get(&(v >> 32)).ok_or_else(|| bad(format!("of {key}: node path {v}'s atom is not shown")))?;
-                    rows.push(at << 32 | (v & 0xffff_ffff));
+                    let at = *shown.get(&i64::from(rerail_blocks::located::path_atom(v))).ok_or_else(|| bad(format!("of {key}: node path {v}'s atom is not shown")))?;
+                    rows.push(rerail_blocks::located::path(at, rerail_blocks::located::path_steps(v)));
                     continue;
                 }
                 if !cols[c] {
@@ -144,7 +144,7 @@ fn atoms_of(image: &Image, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) -> StoreR
             if t == col::TEXT {
                 wanted.extend(rel.col(c).iter().map(|&v| v as u32));
             } else if t == col::PATH {
-                wanted.extend(rel.col(c).iter().map(|&v| (v >> 32) as u32));
+                wanted.extend(rel.col(c).iter().map(|&v| rerail_blocks::located::path_atom(v)));
             }
         }
     }
@@ -189,7 +189,7 @@ pub fn hold(entries: &[&SegmentBytes], atoms: &Atoms) -> StoreResult<usize> {
                 if t == col::TEXT {
                     wanted.extend(rel.col(c).iter().map(|&v| v as u32));
                 } else if t == col::PATH {
-                    wanted.extend(rel.col(c).iter().map(|&v| (v >> 32) as u32));
+                    wanted.extend(rel.col(c).iter().map(|&v| rerail_blocks::located::path_atom(v)));
                 }
             }
         }
@@ -231,7 +231,7 @@ pub fn decode(bytes: &SegmentBytes, keep: &dyn Fn(&str) -> bool, atoms: &Atoms) 
                     let v = rel.col(c)[i];
                     values.push(match t {
                         col::TEXT => *ids.get(&(v as u32)).ok_or_else(|| bad("names a string not interned"))?,
-                        col::PATH => *ids.get(&((v >> 32) as u32)).ok_or_else(|| bad("names a string not interned"))? << 32 | (v & 0xffff_ffff),
+                        col::PATH => rerail_blocks::located::path(i64::from(*ids.get(&rerail_blocks::located::path_atom(v)).ok_or_else(|| bad("names a string not interned"))?), rerail_blocks::located::path_steps(v)),
                         _ => v,
                     });
                 }

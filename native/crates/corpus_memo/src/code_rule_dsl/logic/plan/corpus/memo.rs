@@ -1157,7 +1157,7 @@ pub fn foreign_symbol(entries: &[&Entry], syms: &Syms, atoms: usize) -> Option<(
             if (at.is_empty() && path_at.is_empty()) || *w == 0 {
                 continue;
             }
-            if let Some(v) = rows.chunks_exact(*w).flat_map(|row| at.iter().map(move |&c| row[c]).chain(path_at.iter().map(move |&c| row[c] >> 32))).find(|&v| v < 0 || v as u64 >= atoms as u64) {
+            if let Some(v) = rows.chunks_exact(*w).flat_map(|row| at.iter().map(move |&c| row[c]).chain(path_at.iter().map(move |&c| i64::from(rerail_blocks::located::path_atom(row[c]))))).find(|&v| v < 0 || v as u64 >= atoms as u64) {
                 return Some((key.clone(), v));
             }
         }

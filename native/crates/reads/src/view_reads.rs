@@ -245,7 +245,14 @@ impl<'a> Doc<'a> {
     #[inline]
     pub fn node_id(&self, l: u32) -> i64 {
         let low = if self.entry.preorder == crate::views::IDS_TAPE { self.tape_node(l) } else { l };
-        (i64::from(self.entry.key) << 32) | i64::from(low)
+        self.cell(low).unwrap_or((i64::from(self.entry.key) << 32) | i64::from(low))
+    }
+    /// The cell of tape position `x` where the batch's cells are based (`TapeView::cells`, decision 0724 §9): its
+    /// document's base and `x`.
+    #[inline]
+    fn cell(&self, x: u32) -> Option<i64> {
+        let cells = self.tape.view().cells;
+        (cells != 0).then(|| i64::from(cells - 1) + i64::from(x))
     }
     /// Numbered node `l`'s parent's id: its tape parent's, or the root's where that is not numbered (a narrowed
     /// projection's anchor); -1 for the root.
@@ -610,6 +617,10 @@ impl<'a> Doc<'a> {
                 slot << INDEX_BITS | j & ((1 << INDEX_BITS) - 1)
             }
         };
+        // A node's or a stored token's cell (its tape position), where the batch's cells are based; a span's its key's.
+        if l < e.nodes.wrapping_add(e.tokens) && let Some(c) = self.cell(low) {
+            return c;
+        }
         (i64::from(e.key) << 32) | i64::from(low)
     }
     /// The document's lines (`lines_count`), read off its line index: the one definition of a line and a place

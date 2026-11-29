@@ -31,6 +31,7 @@
 #define CLIF_T_LINES 96u
 #define CLIF_T_LINE_COUNT 100u
 #define CLIF_T_PRESENCE 120u
+#define CLIF_T_CELLS 132u
 
 // ---- the formats (`view::F16_*`; `rerail_tape_format::newlines`) ------------------------------------------------
 #define CLIF_T_NONE 4294967295u

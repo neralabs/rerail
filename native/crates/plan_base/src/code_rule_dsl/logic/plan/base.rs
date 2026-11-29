@@ -329,7 +329,7 @@ impl<'a> Cells<'a> {
         let mut cells: Vector<i64> = rerail_blocks::vector::Vector::with_capacity(rows.len() / w * (self.atom.len() + self.path.len()));
         for row in rows.chunks_exact(w) {
             cells.extend(self.atom.iter().map(|&c| row[c]));
-            cells.extend(self.path.iter().map(|&c| row[c] >> 32));
+            cells.extend(self.path.iter().map(|&c| i64::from(rerail_blocks::located::path_atom(row[c]))));
         }
         atoms.content_keys(&mut cells);
         let mut it = cells.into_iter();

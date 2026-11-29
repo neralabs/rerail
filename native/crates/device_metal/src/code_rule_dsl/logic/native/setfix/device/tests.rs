@@ -2536,12 +2536,12 @@ use rerail_blocks::vector::Vector;
             {
                 let view = |name: &str| core_views.iter().find(|(n, _)| *n == name).unwrap().1.clone();
                 let (docof, line) = (view("docof"), view("line"));
-                // `docof` is a place's file (decision 0431 §4): the guest's is its host's, 7. Its rows are those of
-                // file 7 that the batch without it does not have.
+                // `docof` is a place's file (decision 0431 §4): the guest's is its host's, 7. Its rows are the last
+                // document's, past the rows of the batch without it (a view's rows are in its documents' order; its
+                // nodes' cells are each batch's own, decision 0724 §9, so not compared across batches).
                 let without = shaped(&store, make(), &Projection::core()).unwrap();
-                let host = without.iter().find(|(n, _)| *n == "docof").unwrap().1.clone();
-                let host: std::collections::HashSet<i64> = (0..host.len()).filter(|&r| host.value(r, 1) == 7).map(|r| host.value(r, 0)).collect();
-                let guest: Vector<usize> = (0..docof.len()).filter(|&r| docof.value(r, 1) == 7 && !host.contains(&docof.value(r, 0))).collect();
+                let host = without.iter().find(|(n, _)| *n == "docof").unwrap().1.len();
+                let guest: Vector<usize> = (host..docof.len()).collect();
                 assert!(!guest.is_empty(), "the guest's places are rows");
                 assert!(guest.iter().all(|&r| docof.value(r, 1) == 7), "the guest's places are its host's file's");
                 assert!(guest.iter().all(|&r| line.value(r, 1) == 2), "the guest's places are its host's lines");
@@ -2600,9 +2600,9 @@ use rerail_blocks::vector::Vector;
                     }
                 }
             }
-            // Where the program reads spans (Q216, `places::Places`): each place relation is the view's rows alone, a
-            // line's place its own (`line_number`, decision 0724 step 3), read in place through the views' reads. Copied
-            // out and indexed by id on the device, as a stage reads it.
+            // Where the program reads spans (`source`, `src_line`): a line is a type of its own, its reads its own
+            // (decision 0724 §3), so each place relation is the view's rows alone, read in place through the views'
+            // reads. Copied out and indexed by id on the device, as a stage reads it.
             let projection = |reads: &[&str]| Projection { shape: crate::code_rule_dsl::facts::vtab::syntax::Shape::Core, reads: Some(reads.iter().map(|r| (*r).to_owned()).collect()), ..Projection::core() };
             let span_views = shaped(&store, make(), &projection(&["node", "line", "end_line", "col", "docof", "source", "src_line"])).unwrap();
             let loc_views = shaped(&store, make(), &projection(&["node", "line", "end_line", "col", "docof"])).unwrap();
@@ -2610,7 +2610,7 @@ use rerail_blocks::vector::Vector;
                 let src = &span_views.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name}")).1;
                 let views = loc_views.iter().find(|(n, _)| *n == name).unwrap().1.len();
                 let n = src.len();
-                assert_eq!(n, views, "{name}: the view's rows alone, no line's");
+                assert_eq!(n, views, "{name}: the view's rows, no line's (decision 0724 §3)");
                 let Some(d) = src.device_view() else {
                     assert!(!device.has_addresses(), "{name}: read in place where buffers have addresses");
                     continue;
@@ -2739,8 +2739,8 @@ use rerail_blocks::vector::Vector;
         let (node_view, nodes) = views.node_view(batch.block(), Arc::clone(&batch) as Arc<dyn std::any::Any + Send + Sync>).expect("the device reads the batch's tapes");
         assert_eq!(nodes, node.len(), "the directory's node rows are the batch's");
         let read = |c: &crate::code_rule_dsl::facts::nearest::SolvedOnDevice| -> Vec<(i64, i64)> { (0..c.rows.len()).map(|r| (c.rows.get(r, 0), c.rows.get(r, 1))).collect() };
-        let once = mj::axis_in_place(&node_view, nodes, batch.block(), views.at, None, true).unwrap();
-        let again = mj::axis_in_place(&node_view, nodes, batch.block(), views.at, None, true).unwrap();
+        let once = mj::axis_in_place(&node_view, nodes, batch.block(), None, true).unwrap();
+        let again = mj::axis_in_place(&node_view, nodes, batch.block(), None, true).unwrap();
         assert!(once.rows.len() > 0);
         assert_eq!(once.rows.len() as usize, Within::new(Arc::clone(&batch), Mode::Tree).len());
         // Room for its rows, rounded up to whole chunks: not a bound sized before the count.
@@ -2783,14 +2783,16 @@ use rerail_blocks::vector::Vector;
         let (long, node) = (source(LONG_TEXT_NODES), source("node"));
         let view = long.node_texts_in_place().expect("the node view in place, at the host's addresses");
         let d = view.dir as *const ViewDir;
+        // A node's cell is its document's base and its tape position (decision 0724 §9): its document by its page,
+        // its position past the base, as the join program's text read (`node_txt`) finds them.
         let read = |id: i64| -> Option<String> {
             // SAFETY: the directory is the batch's, at the host's addresses, held by `view`.
             unsafe {
-                let m = ViewDir::doc_of_key(d, (id as u64 >> 32) as u32, NO_DOC);
+                let m = ViewDir::doc_of_cell(d, id, NO_DOC);
                 if m == NO_DOC {
                     return None;
                 }
-                let (p, n, _) = reads::node_span(d, m, id as u32)?;
+                let (p, n, _) = reads::node_span(d, m, ViewDir::pos_of_cell(d, id))?;
                 Some(std::str::from_utf8(std::slice::from_raw_parts(p, n as usize)).unwrap().to_owned())
             }
         };
@@ -2850,14 +2852,16 @@ use rerail_blocks::vector::Vector;
         let long: Arc<dyn Source> = Arc::new(Layered::new(LONG_TEXT_NODES, find(LONG_TEXT_NODES), Arc::clone(&values)));
         let view = long.node_texts_in_place().expect("the node view over the chunk and its value, in place");
         let d = view.dir as *const ViewDir;
+        // A node's cell (the chunk's or the value's, in the growth's ids, decision 0724 §9): its document by its page,
+        // its position past the base.
         let read = |id: i64| -> Option<String> {
             // SAFETY: the layered directory, at the host's addresses, held by `view`.
             unsafe {
-                let m = ViewDir::doc_of_key(d, (id as u64 >> 32) as u32, NO_DOC);
+                let m = ViewDir::doc_of_cell(d, id, NO_DOC);
                 if m == NO_DOC {
                     return None;
                 }
-                let (p, n, _) = reads::node_span(d, m, id as u32)?;
+                let (p, n, _) = reads::node_span(d, m, ViewDir::pos_of_cell(d, id))?;
                 Some(std::str::from_utf8(std::slice::from_raw_parts(p, n as usize)).unwrap().to_owned())
             }
         };
@@ -2874,7 +2878,7 @@ use rerail_blocks::vector::Vector;
                     other => panic!("node {id:#x}: the host's order {other:?}"),
                 };
                 // SAFETY: as `read`.
-                let order = unsafe { reads::node_order(d, ViewDir::doc_of_key(d, (id as u64 >> 32) as u32, NO_DOC), id as u32) };
+                let order = unsafe { reads::node_order(d, ViewDir::doc_of_cell(d, id, NO_DOC), ViewDir::pos_of_cell(d, id)) };
                 assert_eq!(order, Some(host as u64), "node {id:#x}: its order read in place");
                 seen[k] += 1;
             }
@@ -3461,6 +3465,7 @@ use rerail_blocks::vector::Vector;
         let admitted = grower.admit(&content, vec![doc(5, "def v(p, q=[1, 2]):\n    return h(p, *q)\n")], &[], &tests, Binding::Cpu, &projection).unwrap();
         values.add(&[5], &[], admitted);
         let base = sources.iter().find(|(n, _)| n == "child").expect("the chunk's child view").1.clone();
+        let chunk_rows = base.len();
         let child: Arc<dyn crate::code_rule_dsl::facts::vtab::Source> = Arc::new(Layered::new("child", base, Arc::clone(&values)));
         assert!(child.device_view().is_some(), "the chunk's and the value's views read in place");
         let rows: Vec<(i64, i64, i64)> = (0..child.len()).map(|r| (child.value(r, 0), child.value(r, 1), child.value(r, 2))).collect();
@@ -3469,7 +3474,9 @@ use rerail_blocks::vector::Vector;
         parents.dedup();
         let mut want = rows.clone();
         want.sort_unstable();
-        assert!(want.iter().filter(|r| r.0 >> 32 == 5).count() > 5, "the value's children: {want:x?}");
+        // The value's rows are past the chunk's (a node's cell names its document by its page, not its high word:
+        // decision 0724 §9).
+        assert!(rows.len() > chunk_rows + 5, "the value's children: {want:x?}");
         let store = crate::code_rule_dsl::fixtures::temp();
         drop(crate::content_store::ContentStore::open(&store).unwrap());
         let db = Connection::open(&store).unwrap();

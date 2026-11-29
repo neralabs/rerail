@@ -1307,13 +1307,23 @@ impl<'a> Run<'a, '_> {
                 None
             }
         };
-        let (Some(q), Some(c)) = (held(self, query), held(self, counted)) else { return Ok(None) };
         let rows = |s: &dyn crate::code_rule_dsl::facts::vtab::Source| -> Vec<Vector<i64>> {
             let w = s.columns().len();
             (0..s.len()).map(|r| (0..w).map(|k| s.value(r, k)).collect()).collect()
         };
-        let values = super::native::rank::rank(&rows(q.as_ref()), &rows(c.as_ref()), group, op);
-        component::retain(self.db, rel, values, vec![b'i'; self.fields().width(rel)])?;
+        let types = vec![b'i'; self.fields().width(rel)];
+        // While a chunk's units are bound, a rank of a unit's rows is its unit's (decision 0724 §9: one document an
+        // evaluation): made a unit at a time where either relation is by unit, and held by unit, so its readers run
+        // by unit too. Held whole, every component that read it ran over the chunk whole.
+        let by_unit = |r: &str| if self.native_rels.contains(r) || self.fields().is_input(r) { component::unit_sources(self.db, r) } else { None };
+        if let (Some((qs, qu)), Some((cs, cu))) = (by_unit(query), by_unit(counted)) && (qu || cu) {
+            let each = qs.iter().zip(&cs).map(|(q, c)| super::native::rank::rank(&rows(q.as_ref()), &rows(c.as_ref()), group, op)).collect();
+            component::retain_by_unit(self.db, rel, each, types)?;
+        } else {
+            let (Some(q), Some(c)) = (held(self, query), held(self, counted)) else { return Ok(None) };
+            let values = super::native::rank::rank(&rows(q.as_ref()), &rows(c.as_ref()), group, op);
+            component::retain(self.db, rel, values, types)?;
+        }
         self.native_rels.insert(rel.to_owned());
         let source = component::derived(self.db, rel).expect("just retained");
         let stats = source.statistics().expect("retained relations own their statistics");
@@ -3779,7 +3789,7 @@ impl<'a> Run<'a, '_> {
                     let ours: HashSet<&[i64]> = h.own().chunks_exact(h.k).collect();
                     let missing = generic.v.chunks_exact(generic.k).filter(|r| !ours.contains(r)).take(2);
                     for row in missing {
-                        for &v in row.iter().filter(|&&v| v > 1 << 32) {
+                        for &v in row.iter().filter(|&&v| rerail_blocks::located::is_located(v)) {
                             eprintln!("SPIKE WHENCE {rel} {v}: {}", self.spike_whence(v));
                         }
                     }

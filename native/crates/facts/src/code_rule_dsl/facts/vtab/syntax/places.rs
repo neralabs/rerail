@@ -215,6 +215,9 @@ impl Source for Places {
     fn syntax_batch(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         self.view.syntax_batch()
     }
+    fn cells(&self) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>> {
+        self.view.cells()
+    }
     /// The view read in place, its rows then the spans' where they lie (`OnDevice`). With no spans, the view's. Where
     /// the view is not read in place, none: the stage reads its rows from the host (0353 step 6's upload).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]

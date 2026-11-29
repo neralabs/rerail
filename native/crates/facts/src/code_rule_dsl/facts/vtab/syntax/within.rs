@@ -500,16 +500,11 @@ impl Within {
         }
         start.push(len);
         // A derived fact like a rule's head, in a run's block alone, with room for an index at every entry of its
-        // directory (`Part::over_key_runs`), as the device's solve writes it. File-local: a row's `n` and `a` are of
-        // one document, so each column holds its ids' low bits, their key a run's, one run a document that has rows
-        // (decision 0494 step 7).
-        let offsets = self.batch.nodes();
-        let first = |doc: usize| start[offsets.at(doc)];
-        let has_rows = |doc: usize| first(doc + 1) > first(doc);
-        let runs = (0..self.batch.docs.len()).filter(|&d| has_rows(d)).count();
-        let (rows, keys) = Part::over_key_runs(crate::code_rule_dsl::facts::rows::Life::Run, 2, len as usize, runs);
-        for (k, (doc, key)) in self.batch.docs.keys().enumerate().filter(|&(d, _)| has_rows(d)).enumerate() {
-            keys.put(k, first(doc), key);
+        // directory (`Part::over_key_runs`), as the device's solve writes it. Each column holds its node cells, below
+        // `1 << 32` (decision 0724 §9): one run, of high bits 0.
+        let (rows, keys) = Part::over_key_runs(crate::code_rule_dsl::facts::rows::Life::Run, 2, len as usize, usize::from(len > 0));
+        if len > 0 {
+            keys.put(0, 0, 0);
         }
         let mut at = 0u32;
         for v in 0..n {
@@ -631,9 +626,8 @@ impl Within {
                 a = if inside { found[a as usize] } else { file_local::NONE };
             }
         };
-        // Per batch, per node row its first row in the relation (past the batches' before), and the runs: one a
-        // document that has rows.
-        let (mut starts, mut len, mut runs) = (Vec::with_capacity(all.len()), 0u32, 0usize);
+        // Per batch, per node row its first row in the relation (past the batches' before).
+        let (mut starts, mut len) = (Vec::with_capacity(all.len()), 0u32);
         for (w, f) in all.iter().zip(&found) {
             let mut start = Vector::with_capacity(f.len() + 1);
             for v in 0..f.len() {
@@ -641,21 +635,12 @@ impl Within {
                 chain(f, v, &mut |_| len += 1);
             }
             start.push(len);
-            let offsets = w.batch.nodes();
-            runs += (0..w.batch.docs.len()).filter(|&d| start[offsets.at(d + 1)] > start[offsets.at(d)]).count();
             starts.push(start);
         }
-        let (rows, keys) = Part::over_key_runs(Life::Run, 2, len as usize, runs);
-        let mut k = 0;
-        for (w, start) in all.iter().zip(&starts) {
-            let offsets = w.batch.nodes();
-            for (doc, key) in w.batch.docs.keys().enumerate() {
-                let first = start[offsets.at(doc)];
-                if start[offsets.at(doc + 1)] > first {
-                    keys.put(k, first, key);
-                    k += 1;
-                }
-            }
+        // Each column its node cells, below `1 << 32` (decision 0724 §9): one run, of high bits 0.
+        let (rows, keys) = Part::over_key_runs(Life::Run, 2, len as usize, usize::from(len > 0));
+        if len > 0 {
+            keys.put(0, 0, 0);
         }
         let mut at = 0u32;
         for (w, f) in all.iter().zip(&found) {
@@ -745,7 +730,7 @@ impl Within {
         // Per tag and slot a bit: the host's `member`, ERROR at slot 0 (`kind_atom`), as the kernel reads an atom.
         let bits = (self.mode != Mode::Tree).then_some(&self.members[..]).filter(|b| b.len() == 256 * KIND_STRIDE as usize / 32);
         let inside = matches!(self.mode, Mode::Axis(Axis::Inside) | Mode::Tree);
-        match solve(&node, nodes, &self.batch.block, views.at, bits, inside) {
+        match solve(&node, nodes, &self.batch.block, bits, inside) {
             Ok(c) => Some(c),
             Err(why) => {
                 crate::code_rule_dsl::logic::profile::decision("kind-set axes (decision 0289)", || format!("solved on the host: {why}"));
@@ -1399,13 +1384,14 @@ impl Source for Within {
     fn documents_of(&self, column: usize, each: &mut dyn FnMut(usize, i64)) {
         // The directory's searches' memo, this read's (decision 0353 step 3 on the CPU).
         let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+        // A node cell is its document's whatever its key (decision 0724 §9): its document is its key, 0 too.
         if self.solvable() {
             // The solve's rows are ids: each one's document is its node's.
             let rows = self.solved_rows();
             for r in 0..rows.len() {
                 let id = rows.get(r, column.min(1));
                 let key = self.batch.node(id, &mut memo).map_or(0, |(doc, _)| self.batch.docs[doc].key());
-                each(r as usize, if key == 0 { id } else { i64::from(key) });
+                each(r as usize, i64::from(key));
             }
             return;
         }
@@ -1413,8 +1399,7 @@ impl Source for Within {
             let pair = self.pair(r);
             let node = if column == 0 { (pair >> 32) as usize } else { (pair & 0xffff_ffff) as usize }; // bits: two node rows
             let p = self.batch.locate(View::Node, node, &mut memo).0;
-            // A document keyed 0 has ids below `1 << 32`, each its own "document" (`memo::document_of`).
-            each(r, if p.key() == 0 { self.value(r, column) } else { i64::from(p.key()) });
+            each(r, i64::from(p.key()));
         }
     }
     fn value(&self, row: usize, column: usize) -> i64 {
