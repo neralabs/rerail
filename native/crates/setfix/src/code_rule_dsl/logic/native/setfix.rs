@@ -5691,7 +5691,10 @@ impl InRel {
     /// turn (packed with its first columns as its order key, `KeptW::put_rows`), the same pass counts its columns'
     /// sketches and finds column 0's ranges, its dedup order is made from them (`Index::of_lex`), and `based` starts
     /// from both. Before, its values were each found through their column's parts (`Packed::get`), gathered, written,
-    /// sealed in new encodings (`Rows::frozen`), then read back one by one to be sorted and counted.
+    /// sealed in new encodings (`Rows::frozen`), then read back one by one to be sorted and counted. Each column's
+    /// sketch makes its filter for all `n` rows (`Sketch::expecting`) and folds it to its keys after (`fit`): the
+    /// columns were read a second time where a filter made small outgrew them (`Sketch::grow`, 57 of this load's 212
+    /// samples on a callreal edit).
     pub fn kept_leveled(packed: &rerail_blocks::packed::Packed, types: Vec<u8>) -> Option<Arc<InRel>> {
         use rerail_blocks::packed::FILL;
         let (k, n) = (types.len(), packed.len());
@@ -5704,7 +5707,7 @@ impl InRel {
         let ordered = lex && k >= 2;
         let cols: Vec<_> = (0..k).map(|c| packed.col(c).dec()).collect();
         let mut rows = Rows::with_hint(k, n);
-        let mut sketches = vec![Sketch::default(); if ordered { k } else { 0 }];
+        let mut sketches: Vec<Sketch> = if ordered { (0..k).map(|_| Sketch::expecting(n)).collect() } else { Vec::new() };
         let mut ranges: Vec<(u16, i64, u32, u32)> = Vec::new();
         // copy: not block data: a chunk of decoded values, written into the relation and never kept.
         let mut chunk: Vector<i64> = Vector::with_capacity(FILL * k);
@@ -5735,7 +5738,9 @@ impl InRel {
             rows.extend_from_slice(&chunk);
         }
         for (sk, d) in sketches.iter_mut().zip(&cols) {
+            // Past the largest filter it is made at that and may still outgrow it: made again, as before.
             sk.grow(|| (0..n).map(|i| d.get(i)));
+            sk.fit();
         }
         let mut level = Vector::with_capacity(n);
         levels.for_each(|v| level.push(v as u32));
