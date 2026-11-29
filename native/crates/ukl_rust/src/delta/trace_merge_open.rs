@@ -27,19 +27,19 @@ pub unsafe fn merge_open_w32(argv: *const *const u8, l: &Launch) {
 	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
 	let mut tg = [0u64; 530];
 	let arg8: *const u8 = tg.as_mut_ptr() as *const u8;
-	let mut t1657: bool = !(arg6).is_null();
-	if t1657 {
-		let mut t1658: bool = ((l.group[0]) >= ((arg6.wrapping_add((((x7) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
-		if !t1658 {
-			t1658 = ((l.group[1]) >= ((arg6.wrapping_add(((((x7).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+	let mut t1685: bool = !(arg6).is_null();
+	if t1685 {
+		let mut t1686: bool = ((l.group[0]) >= ((arg6.wrapping_add((((x7) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		if !t1686 {
+			t1686 = ((l.group[1]) >= ((arg6.wrapping_add(((((x7).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		let mut t1659: bool = t1658;
-		if !t1659 {
-			t1659 = ((l.group[2]) >= ((arg6.wrapping_add(((((x7).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		let mut t1687: bool = t1686;
+		if !t1687 {
+			t1687 = ((l.group[2]) >= ((arg6.wrapping_add(((((x7).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		t1657 = t1659;
+		t1685 = t1687;
 	}
-	if t1657 {
+	if t1685 {
 		return;
 	}
 	{

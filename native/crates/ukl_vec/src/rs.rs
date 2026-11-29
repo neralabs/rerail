@@ -416,6 +416,11 @@ struct Em<'a> {
     /// as the last pass found them.
     risky: bool,
     risky_insts: std::collections::BTreeSet<u32>,
+    /// Loops being written as Rust's whose exits are not known to be one value's (`Em::stmt`'s `While`), each its
+    /// label and the lanes that run it (`Cx::cur`): an exit of one taken by fewer refuses the try (`spec_fail`),
+    /// which is then written as lanes' rounds.
+    spec: Vec<(String, String)>,
+    spec_fail: bool,
     again: bool,
     out: String,
     ind: usize,
@@ -489,7 +494,7 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
             bodies.insert(v.w(i, 0), i);
         }
     }
-    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / 4, bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new() };
+    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / 4, bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new() };
     // Each tape function's source function's name (its body's `w1`): the tape numbers its functions its own way.
     let tape_names: HashMap<u32, String> = e.bodies.iter().filter_map(|(&id, &b)| Some((id, prog.funcs.get(e.v.w(b, 1) as usize)?.name.clone()))).collect();
     for (id, name) in &tape_names {
@@ -2584,6 +2589,51 @@ impl Em<'_> {
                         }
                     }
                 }
+                // A loop of exits (`leaves`) whose condition is one value here (of a function's fallback body, its
+                // level is varying though its arguments are one value), and whose exits are taken where its lanes
+                // are together: Rust's loop, its breaks a label's. Tried, and written as lanes' rounds below if an
+                // exit is taken where lanes are apart (`spec_fail`) or the condition is each lane's.
+                if leaves && !self.effects(cond) {
+                    let (at, top) = (self.out.len(), self.top);
+                    let label = format!("'{}", self.tmp());
+                    self.line(format!("{label}: loop {{"));
+                    self.ind += 1;
+                    let c = self.expr(cond, cx);
+                    if let Ok(V::S(c, _)) = &c {
+                        self.line(format!("if !({}) {{ break; }}", truth(c, M::B)));
+                        let next = continues.then(|| format!("'{}", self.tmp()));
+                        let failed = std::mem::replace(&mut self.spec_fail, false);
+                        self.spec.push((label.clone(), cx.cur.clone()));
+                        let round = Cx { exit: Some(label.clone()), brk: None, cont: None, next: next.clone(), ..cx.clone() };
+                        let mut done = match &next {
+                            Some(l) => {
+                                self.line(format!("{l}: {{"));
+                                self.ind += 1;
+                                let d = self.stmt(body, &round);
+                                self.ind -= 1;
+                                self.line("}");
+                                d
+                            }
+                            None => self.stmt(body, &round),
+                        };
+                        if let (Ok(()), Some(s)) = (&done, step) {
+                            done = self.stmt(s, &Cx { next: None, ..round.clone() });
+                        }
+                        self.spec.pop();
+                        let refused = std::mem::replace(&mut self.spec_fail, failed);
+                        done?;
+                        if !refused {
+                            self.ind -= 1;
+                            self.line("}");
+                            return Ok(());
+                        }
+                    }
+                    self.out.truncate(at + (self.top - top));
+                    self.ind -= 1;
+                    let d = self.ind;
+                    self.memo.retain(|m| m.2 <= d);
+                    self.valid.retain(|m| m.1 <= d);
+                }
                 let (at, top) = (self.out.len(), self.top);
                 if cx.full && !self.effects(cond) && !self.exits(body) && step.is_none_or(|s| !self.exits(s)) {
                     self.line("loop {");
@@ -2705,6 +2755,10 @@ impl Em<'_> {
                     }
                 }
                 if cx.divergent {
+                    // Some lanes' return in a loop tried as Rust's: its next rounds would run them again.
+                    if !self.spec.is_empty() {
+                        self.spec_fail = true;
+                    }
                     let cur = cx.cur.clone();
                     let live = cx.live.clone();
                     self.line(format!("{live} = [{}];", (0..self.p).map(|r| format!("vbicq_u32({live}[{r}], {cur}[{r}])")).collect::<Vec<_>>().join(", ")));
@@ -2724,9 +2778,14 @@ impl Em<'_> {
                 // A round's block (a `continue` all its lanes take together): Rust's `break` of it.
                 if v.kind(n) == Kind::Continue
                     && let Some(l) = &cx.next
-                    && v.level(n) == crate::k::Level::Uniform
+                    && (v.level(n) == crate::k::Level::Uniform || self.spec.last().is_some_and(|s| s.1 == cx.cur))
                 {
                     self.line(format!("break {l};"));
+                    return Ok(());
+                }
+                // Some lanes' continue of a loop tried as Rust's: it refuses the try.
+                if v.kind(n) == Kind::Continue && cx.next.is_some() && cx.cont.is_none() && !self.spec.is_empty() {
+                    self.spec_fail = true;
                     return Ok(());
                 }
                 // A loop's label (a `break` all its lanes take together): Rust's.
@@ -2734,6 +2793,10 @@ impl Em<'_> {
                     && let Some(l) = &cx.exit
                     && (cx.brk.is_none() || v.level(n) == crate::k::Level::Uniform)
                 {
+                    // Some lanes' break of a loop tried as Rust's: not its label's.
+                    if self.spec.iter().any(|s| s.0 == *l && s.1 != cx.cur) {
+                        self.spec_fail = true;
+                    }
                     self.line(format!("break {l};"));
                     return Ok(());
                 }
@@ -3518,9 +3581,15 @@ impl Em<'_> {
                 return true;
             }
         }
+        // Outside the statement, writes, and reads no lane reaches after it: before it, in no loop around it (the C
+        // written from CLIF declares every variable at its function's top, `uint64_t v14 = 0;`).
+        let write = |i: usize| self.parent(i).is_some_and(|q| self.v.kind(q) == Kind::Store && self.v.child(q, 0) == i && self.v.w(i, 2) == 0);
+        let f = if cx.kernel { 0 } else { self.bodies[&cx.body] };
+        // A loop holds both node `s` and `i`.
+        let around = |s: usize, i: usize| (f..s).any(|q| matches!(self.v.kind(q), Kind::While | Kind::For | Kind::Do) && within(q, s) && within(q, i));
         if let Some(s) = cx.region
-            && acc.iter().all(|&i| within(s, i))
-            && let Some(&first) = acc.first()
+            && acc.iter().all(|&i| within(s, i) || write(i) || i < s && !around(s, i))
+            && let Some(&first) = acc.iter().find(|&&i| within(s, i))
             && let Some(st) = self.parent(first)
             && self.v.kind(st) == Kind::Store
             && self.v.child(st, 0) == first
