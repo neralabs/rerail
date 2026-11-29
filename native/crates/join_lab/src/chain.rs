@@ -20,19 +20,6 @@ impl Chain {
         self.rows_of(self.records.len() - 1)
     }
 
-    /// The slots its first `upto` stages bind, in order.
-    pub fn bound(&self, upto: usize) -> Vec<usize> {
-        let mut b = std::collections::BTreeSet::new();
-        for k in 0..upto {
-            let s = self.stage(k);
-            b.extend(s.bind_slot[..s.nbinds.min(16) as usize].iter().map(|&x| x as usize));
-            if s.mode == 6 {
-                b.insert(s.bind_slot[0] as usize);
-            }
-        }
-        b.into_iter().collect()
-    }
-
     /// The rows stage `k` left (its `out_slot`'s table): each row's `width` values.
     pub fn rows_of(&self, k: usize) -> (usize, Vec<i64>) {
         let r = &self.records[k];

@@ -5,7 +5,7 @@
 //! at a time (`parts::kept`, `parts::give`).
 
 use crate::chunk::{CHUNK, Chunk, WORDS};
-use crate::parts::{Source, Step, Val, give, kept};
+use crate::parts::{Source, Step, TableCols, Val, give, kept};
 use crate::rowprog::{BATCH, Bind, Read, RowProg, Src};
 use crate::text::Texts;
 use rerail_ukl_rust::join_program::{Stage, StageReader};
@@ -133,11 +133,11 @@ impl<const S: usize> Step<S> for ViewJoin {
         table.clear();
         s.find(c, false, &mut pairs, &mut table);
         if s.plain.is_none() {
-            kept(&s.prog, c, &mut pairs, &table, s.width(), false, &mut s.passed.borrow_mut());
+            kept(&s.prog, c, &mut pairs, TableCols { t: &table, w: s.width() }, false, &mut s.passed.borrow_mut());
         } else {
             s.passed.borrow_mut()[0] += pairs.len() as u64;
         }
-        give(&s.carry, s.plain.as_deref(), &s.prog, &table, s.width(), c, &pairs, &mut s.out.borrow_mut(), next);
+        give(&s.carry, s.plain.as_deref(), &s.prog, TableCols { t: &table, w: s.width() }, c, &pairs, &mut s.out.borrow_mut(), next);
     }
 
     fn end<N: FnMut(&mut Chunk<S>)>(s: &ViewSetup<'_, S>, next: &mut N) {
@@ -198,14 +198,14 @@ impl<const S: usize> Source<S> for ViewScan {
             pairs.extend((0..n).map(|j| (0u16, j as u32)));
             let mut passed = s.passed.borrow_mut();
             if s.plain.is_none() {
-                kept(&s.prog, c, pairs, table, w, false, &mut passed);
+                kept(&s.prog, c, pairs, TableCols { t: table, w }, false, &mut passed);
             } else {
                 passed[0] += n as u64;
             }
             drop(passed);
             // Its rows out: the scan's binding has no slot of its own, so none is carried.
             let mut o = s.out.borrow_mut();
-            give(&[], s.plain.as_deref(), &s.prog, table, w, c, pairs, &mut o, next);
+            give(&[], s.plain.as_deref(), &s.prog, TableCols { t: table, w }, c, pairs, &mut o, next);
             table.clear();
         };
         // SAFETY: the reader's view is live (`new`); its rows are those it gave.

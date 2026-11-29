@@ -5,6 +5,7 @@
 use crate::parts::{EmitSetup, Out, ProbeSetup, STEPS_MOST, ScanSetup, TextLenSetup, Val};
 use crate::parts::{AggSetup, FilterSetup, MapSetup};
 use crate::rowprog::{Bind, Range, Read, RowProg, Src};
+use crate::site::{ProgramSite, Site};
 use crate::text::{Make, MadeTextSetup, Opnd, SubTextSetup, TextCmpSetup, TextIsSetup, TextOpSetup, TextTestSetup, Texts};
 use crate::view::{BoundStage, NodeTextSetup, ViewSetup, WKey, WitnessSetup};
 use rerail_blocks::relation::Relation;
@@ -158,17 +159,18 @@ macro_rules! desc {
     }};
 }
 
-/// A part set up.
-pub enum Part<'a> {
-    Scan(ScanSetup<'a>),
+/// A part set up, at its site `D` (the parts that read a site's relations, its `Scan`, probes and aggregates; the
+/// view parts are the program's, `StageReader`'s).
+pub enum Part<'a, D: Site = ProgramSite> {
+    Scan(ScanSetup<'a, D>),
     TextLen(TextLenSetup),
-    Probe(ProbeSetup<'a, SLOTS>),
-    Anti(ProbeSetup<'a, SLOTS>),
-    Semi(ProbeSetup<'a, SLOTS>),
+    Probe(ProbeSetup<'a, SLOTS, D>),
+    Anti(ProbeSetup<'a, SLOTS, D>),
+    Semi(ProbeSetup<'a, SLOTS, D>),
     Filter(FilterSetup),
     Map(MapSetup),
     Pass,
-    Agg(AggSetup<'a, SLOTS>),
+    Agg(AggSetup<'a, SLOTS, D>),
     SubText(SubTextSetup),
     TextIs(TextIsSetup),
     ViewScan(ViewSetup<'a, SLOTS>),
@@ -183,7 +185,7 @@ pub enum Part<'a> {
     Witness(WitnessSetup<'a>),
 }
 
-impl Part<'_> {
+impl<D: Site> Part<'_, D> {
     pub fn name(&self) -> &'static str {
         match self {
             Part::Scan(_) => "Scan",
