@@ -1949,6 +1949,12 @@ pub(in crate::code_rule_dsl) type StrataIdents = Arc<HashMap<String, [u8; 32]>>;
 /// components. Read before the first wave only (decision 0104): a reader inside the waves is handed them.
 fn strata_idents_kept(store: &ContentStore, p: &Placed, sccs: &crate::code_rule_dsl::logic::front::Components, named: &mut Vec<crate::content_store::SourceId>) -> Result<StrataIdents> {
     use sha2::{Digest as _, Sha256};
+    // A program of no components (a phase's that derives nothing of its own) has no identities: nothing to keep. Kept,
+    // its empty fact was never read back (`kept_facts_alone` finds no `frame_ident` rows), so every run, a warm one
+    // too, made it again and wrote it.
+    if sccs.is_empty() {
+        return Ok(Arc::default());
+    }
     let mut h = Sha256::new();
     h.update(b"rerail/strata identities v1\0");
     h.update(crate::code_rule_dsl::build_ids::engine().as_bytes());
