@@ -10534,12 +10534,18 @@ fn run_observed_within(
                     let mut kept_strata = (durable.is_some() && one_fixpoint).then(|| kept_strata::Kept::new(store, kept_strata::space(root), &cross_inputs, cross_inputs.iter().map(|(r, _)| (r.clone(), retain::types_of(&typed_by, &cross.domains, r))).collect()).typed(&typed_by, &cross.domains));
                     let loaded = kept_strata.as_ref().map(|k| std::rc::Rc::clone(&k.loaded));
                     let mut load = |rels: &[String]| -> Result<()> {
-                        for rel in rels.iter().filter(|r| exported.contains(r)) {
+                        let bound: Vec<String> = rels.iter().filter(|r| exported.contains(*r)).cloned().collect();
+                        for rel in &bound {
                             let src = exports.borrow_mut().source(rel, pf.width(rel));
                             if let Some(loaded) = &loaded {
                                 loaded.borrow_mut().insert(rel.clone(), Arc::clone(&src));
                             }
                             modules.bind(db, rel, src)?;
+                        }
+                        // An input opened over an export's binding before its load (bound empty above) read no rows:
+                        // its rows are bound now, so it is opened again where its first reader reads it.
+                        if !bound.is_empty() {
+                            crate::code_rule_dsl::logic::native::component::forget_inputs_of(db, &bound);
                         }
                         Ok(())
                     };

@@ -1,21 +1,29 @@
 //! Decision 0494's requirements over whole runs, one test each (R1–R3 are `facts::vtab::syntax`'s, over batches):
 //! a batch makes a document when first read. A requirement is not dropped or weakened here without the user.
+//!
+//! The corpus batch was made for the cross part's reads of base relations, which 0727 §2 and 0729 forbid. The user
+//! (2026-11-28): rewrite each test to a program that keeps 0729's rules, and "nothing should still read them... if you
+//! find anything, I want to know about it". So each program here crosses files only through relations that name their
+//! documents, and each test checks that no base relation is read in the cross part, beside its own requirement.
 
 use crate::code_rule_dsl::typing::file_local::Binding;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// Cross-file: `shared` joins two files' identifiers on their text, `spelled` reads each one's `text` by the node it
-/// binds, and `named` tests the text, so the cross part reads `docof` and `text` of both files' identifiers and the
-/// text test (0037), each bound by a cross-file relation. (A join of the base relations themselves by the text, each
-/// file's part with its test, is pushed into the chunks: the cross part would read none,
-/// `typing::file_local::tests::a_cross_file_join_by_a_value_pushes_each_files_part`; so the relations are outputs,
-/// not inlined into their readers.)
+/// Cross-file: `later` joins two files' identifiers on their text, by their modules (decision 0727: the cross part reads
+/// relations of names, never a base relation or a node). `shared` reads it in a file, staged, for the file's own
+/// identifiers; `spelled` reads each one's `text` and `named` tests it, each in its file.
 const PROGRAM: &str = r#"
 .decl ident(a: node, t: symbol)
 ident(a, t) :- kind(a, "identifier"), text(a, t).
-.decl shared(a: node) cross_file
-shared(a) :- ident(a, t), docof(a, d), ident(b, t), docof(b, e), d < e.
+.decl ident_in(p: symbol, t: symbol)
+ident_in(p, t) :- ident(a, t), docof(a, d), doc(d, _, p).
+.decl later_pair(p: symbol, q: symbol, t: symbol) cross_file
+later_pair(p, q, t) :- ident_in(p, t), ident_in(q, t), p < q.
+.decl later(p: symbol, t: symbol)
+later(p, t) :- later_pair(p, _, t).
+.decl shared(a: node)
+shared(a) :- ident(a, t), docof(a, d), doc(d, _, p), later(p, t).
 .decl spelled(t: symbol)
 spelled(t) :- shared(a), text(a, t).
 .decl named(t: symbol)
@@ -28,6 +36,15 @@ const FILES: &[(&str, &str)] = &[
     ("b.py", "from a import foo\n\ndef go(y):\n    return foo(y)\n"),
     ("c.py", "from b import go\n\ndef h():\n    pass\n"),
 ];
+
+/// The cross part's reads of base relations a run's profile records (decision 0458's versions and statistics, and
+/// the corpus batch's row space, 0494): under 0727 and 0729, none.
+fn base_reads(made: &std::collections::BTreeMap<(String, String), u64>) -> BTreeSet<String> {
+    made.keys()
+        .filter(|(t, _)| t == "the base relations' versions (decision 0458)" || t == "the base relations' statistics (decision 0458)" || t == "the corpus batch's row space (decision 0494)")
+        .map(|(t, x)| format!("{t}: {x}"))
+        .collect()
+}
 
 struct Corpus {
     dir: PathBuf,
@@ -77,8 +94,9 @@ impl Drop for Corpus {
     }
 }
 
-/// R4: a text test is a test of a string. After an edit the cross part gives it no version (nothing of a test changes
-/// with an edit), and its results are a cold run's over the edited tree.
+/// R4: a text test is a test of a string. After an edit, its results are a cold run's over the edited tree; the test
+/// is in a file's part (`named`), and the cross part reads no base relation, so no text test there is given a
+/// version (decision 0729).
 #[test]
 fn r4_a_text_test_has_no_version_after_an_edit() {
     use crate::code_rule_dsl::logic::profile;
@@ -90,7 +108,7 @@ fn r4_a_text_test_has_no_version_after_an_edit() {
         ("b.py", "from a import foo\nfrom a import solo\nfrom a import bar\n\ndef go(y):\n    return foo(y)\n"),
         ("a.py", "def bar():\n    pass\n\ndef solo():\n    pass\n"),
     ];
-    let mut unversioned = BTreeSet::new();
+    let mut read = BTreeSet::new();
     for (i, (file, body)) in edits.iter().enumerate() {
         c.write(file, body);
         // The run resets the profile as it starts; the test's scope keeps its records after (decision 0442).
@@ -100,21 +118,18 @@ fn r4_a_text_test_has_no_version_after_an_edit() {
         let (_, rows) = c.run_over("kept.sqlite");
         let made = profile::take_decisions();
         profile::set(false);
-        let versioned: BTreeSet<String> = made.keys().filter(|(t, _)| t == "the base relations' versions (decision 0458)").map(|(_, x)| x.clone()).collect();
-        unversioned.extend(versioned.into_iter().filter(|x| x.ends_with("a text test, no version (decision 0494)")));
+        read.extend(base_reads(&made));
         if super::fresh_tier::compared(i, edits.len()) {
             let (_, fresh) = c.run_over(&format!("fresh{i}.sqlite"));
             assert_eq!(rows, fresh, "edit {i} ({file}): the outputs are a cold run's");
         }
     }
-    assert!(!unversioned.is_empty(), "the cross part reads the text test, given no version");
+    assert!(read.is_empty(), "the cross part reads base relations (0727, 0729): {read:?}");
 }
 
-/// R5: the documents' table keeps each document's views' counts. A cold run counts and keeps them; after a one-file
-/// edit the corpus batch is given the kept counts of every document but the changed one, and its base relations'
-/// rows by their kept statistics; the outputs are a cold run's. Over R6's program (`SHAPES`), whose cross part reads
-/// base relations whole (`field`, `within`), not only as lookups of the nodes its exports hold (a semi-join's, whose
-/// statistics are kept apart).
+/// R5: a cold run and a one-file edit give a cold run's outputs, over R6's program (`SHAPES`), whose files' parts read
+/// `field` and `within` whole. The corpus batch was made for the cross part's reads of base relations (its row
+/// space, its kept counts and statistics): its cross part reads none (0727, 0729), so no run makes it.
 #[test]
 fn r5_the_documents_counts_are_kept_and_given_to_the_corpus_batch() {
     use crate::code_rule_dsl::logic::profile;
@@ -132,36 +147,41 @@ fn r5_the_documents_counts_are_kept_and_given_to_the_corpus_batch() {
         let (_, rows) = c.run_over(store);
         let made = profile::take_decisions();
         profile::set(false);
-        let said: BTreeSet<String> = made.into_keys().filter(|(t, _)| t == "the corpus batch's row space (decision 0494)").map(|(_, x)| x).collect();
-        (rows, said)
+        (rows, base_reads(&made))
     };
     let (cold_rows, cold) = row_space(&mut c, "kept.sqlite");
     assert!(!cold_rows.is_empty(), "the corpus exercises the joins");
-    assert!(cold.contains(&format!("0 of {} documents' views' counts kept", FILES.len())), "a cold run keeps none yet: {cold:?}");
+    assert!(cold.is_empty(), "a cold run's cross part reads base relations (0727, 0729): {cold:?}");
     c.write("b.py", "from a import foo\nfrom a import bar\n\ndef go(y):\n    return foo(y)\n");
     let (rows, edit) = row_space(&mut c, "kept.sqlite");
-    assert!(edit.contains(&format!("{} of {} documents' views' counts kept", FILES.len() - 1, FILES.len())), "all but the changed file's: {edit:?}");
-    assert!(edit.iter().any(|x| x.ends_with("base relations' rows counted by their kept statistics") && !x.starts_with("0 of")), "the relations' rows by their kept statistics: {edit:?}");
+    assert!(edit.is_empty(), "an edit's cross part reads base relations (0727, 0729): {edit:?}");
     let (fresh, _) = row_space(&mut c, "fresh.sqlite");
     assert_eq!(rows, fresh, "the edit's outputs are a cold run's");
 }
 
-/// R6's program: cross-file pairs of two files' functions of one name, and of each pair the views (`child`, `field`)
-/// and the containment axis (`within`) of its functions' nodes, read by the nodes the pair binds, so the cross part
-/// reads them all as base relations. (A file's own part of a join, its nodes narrowed, is pushed into the chunks;
-/// `pair` is an output, so it is not inlined into `twins`, whose file's parts would then be pushed.)
+/// R6's program: cross-file pairs of two files' functions of one name, by their modules (`pair`, decision 0727), and
+/// of each pair the views (`child`, `field`) and the containment axis (`within`) of its functions' nodes, each read
+/// in the function's own file: the first's children (`twins`), the second's body's nodes (`bodies`).
 const SHAPES: &str = r#"
 .decl named_in(f: node, t: symbol)
 named_in(f, t) :- kind(f, "function_definition"), field(f, "name", c), text(c, t).
-.decl pair(f: node, g: node, t: symbol) cross_file
-pair(f, g, t) :- named_in(f, t), docof(f, d), named_in(g, t), docof(g, e), d < e.
-.decl twins(t: symbol, b: node, x: node)
-twins(t, b, x) :- pair(f, g, t), child(f, b, _), field(g, "body", y), within(x, y).
-.output pair, twins
+.decl name_in(p: symbol, t: symbol)
+name_in(p, t) :- named_in(f, t), docof(f, d), doc(d, _, p).
+.decl pair(p: symbol, q: symbol, t: symbol) cross_file
+pair(p, q, t) :- name_in(p, t), name_in(q, t), p < q.
+.decl first(p: symbol, t: symbol)
+first(p, t) :- pair(p, _, t).
+.decl second(q: symbol, t: symbol)
+second(q, t) :- pair(_, q, t).
+.decl twins(t: symbol, b: node)
+twins(t, b) :- named_in(f, t), docof(f, d), doc(d, _, p), first(p, t), child(f, b, _).
+.decl bodies(t: symbol, x: node)
+bodies(t, x) :- named_in(g, t), docof(g, e), doc(e, _, q), second(q, t), field(g, "body", y), within(x, y).
+.output twins, bodies
 "#;
 
-/// R6: after an edit, no base relation's changed rows are read through: each is found where the batch knows it lies
-/// (by group, by offset, by its nodes' lookup), and the outputs are a cold run's.
+/// R6: after an edit, the outputs are a cold run's, and the cross part reads no base relation (0727, 0729): none is
+/// read through, and none has statistics.
 #[test]
 fn r6_an_edit_reads_no_base_relation_through() {
     use crate::code_rule_dsl::logic::profile;
@@ -187,17 +207,13 @@ fn r6_an_edit_reads_no_base_relation_through() {
     let rows = shown(&mut c, "kept.sqlite");
     let made = profile::take_decisions();
     profile::set(false);
-    let versions: BTreeSet<String> = made.keys().filter(|(t, _)| t == "the base relations' versions (decision 0458)").map(|(_, x)| x.clone()).collect();
-    assert!(!versions.iter().any(|x| x.contains("read through")), "a relation read through: {versions:?}");
-    let stats: BTreeSet<String> = made.keys().filter(|(t, _)| t == "the base relations' statistics (decision 0458)").map(|(_, x)| x.clone()).collect();
-    for rel in ["child", "field", "within"] {
-        assert!(stats.iter().any(|x| x.starts_with(&format!("{rel}: "))), "the cross part reads {rel}: {stats:?}");
-    }
+    let read = base_reads(&made);
+    assert!(read.is_empty(), "the cross part reads base relations (0727, 0729): {read:?}");
     assert_eq!(rows, shown(&mut c, "fresh.sqlite"), "the edit's outputs are a cold run's");
 }
 
-/// R6: after an edit, each base relation's changed rows are found by group (the changed documents made as one, whose
-/// rows are theirs): none is read through, and no kept statistic is counted again; the outputs are a cold run's.
+/// R6: after each of two edits, the outputs are a cold run's, and the cross part reads no base relation (0727, 0729):
+/// none is read through and no statistic is counted.
 #[test]
 fn r6_an_edit_counts_no_kept_statistic_again() {
     use crate::code_rule_dsl::logic::profile;
@@ -216,13 +232,8 @@ fn r6_an_edit_counts_no_kept_statistic_again() {
         let (_, rows) = c.run_over("kept.sqlite");
         let made = profile::take_decisions();
         profile::set(false);
-        let said = |title: &str| -> BTreeSet<String> { made.keys().filter(|(t, _)| t == title).map(|(_, x)| x.clone()).collect() };
-        let versions = said("the base relations' versions (decision 0458)");
-        assert!(!versions.iter().any(|x| x.contains("read through")), "edit {i}: a relation read through: {versions:?}");
-        let stats = said("the base relations' statistics (decision 0458)");
-        assert!(!stats.is_empty(), "edit {i}: the cross part reads base relations");
-        let old = said("the base relations' old documents (decision 0458)");
-        assert!(!stats.iter().any(|x| x.ends_with(": counted")), "edit {i}: a kept statistic counted again: {stats:?}; old documents: {old:?}");
+        let read = base_reads(&made);
+        assert!(read.is_empty(), "edit {i}: the cross part reads base relations (0727, 0729): {read:?}");
         if super::fresh_tier::compared(i, edits.len()) {
             let (_, fresh) = c.run_over(&format!("fresh{i}.sqlite"));
             assert_eq!(rows, fresh, "edit {i} ({file}): the outputs are a cold run's");
@@ -230,12 +241,9 @@ fn r6_an_edit_counts_no_kept_statistic_again() {
     }
 }
 
-/// R7: a run after an edit with nothing changed since is a warm run: it builds, parses and makes no document. The
-/// edit keeps its changed document's views' counts (an edit's batch is given the others', and kept none of its own,
-/// so every later run built the changed file from its tape again), and a base relation the batch does not count
-/// (`within`, an axis no solve answers) has its rows by its kept statistics, not its `len`, which made every node's
-/// rows (Q332: ep2's run after its two file edits cost 32 G instructions against a warm run's 15). Over R6's
-/// program (`SHAPES`), whose cross part reads `within` whole.
+/// R7: a run after an edit with nothing changed since is a warm run: it builds, parses and makes no document (Q332:
+/// ep2's run after its two file edits cost 32 G instructions against a warm run's 15). Over R6's program (`SHAPES`),
+/// whose files' parts read `within` whole; its cross part reads no base relation (0727, 0729).
 #[test]
 fn r7_a_run_after_an_edit_makes_no_document() {
     use crate::code_rule_dsl::logic::profile;
@@ -250,7 +258,7 @@ fn r7_a_run_after_an_edit_makes_no_document() {
     c.write("a.py", "def foo(x, y):\n    w = x\n    return w\n\ndef bar():\n    pass\n");
     c.run_over("kept.sqlite");
     // The run resets the profile as it starts; the test's scope keeps its records after (decision 0442).
-    let (report, rows, said, whole, route) = {
+    let (report, rows, read, whole, route) = {
         let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
         profile::set(true);
         profile::take_decisions();
@@ -259,26 +267,22 @@ fn r7_a_run_after_an_edit_makes_no_document() {
         profile::set(false);
         let whole: BTreeSet<String> = made.keys().filter(|(t, _)| t.contains("row space") || t.contains("every document") || t == "documents" || t.contains("statistics") || t.contains("semi-join") || t.contains("measured")).map(|(t, x)| format!("{t}: {}", x.chars().take(160).collect::<String>())).collect();
         let of = |title: &str| -> BTreeSet<String> { made.keys().filter(|(t, _)| t == title).map(|(_, x)| x.clone()).collect() };
-        (report, rows, of("the corpus batch's row space (decision 0494)"), whole, of("the kept inputs (decision 0117 steps 1, 2)"))
+        (report, rows, base_reads(&made), whole, of("the kept inputs (decision 0117 steps 1, 2)"))
     };
     let docs = report.corpus_docs;
-    assert!(said.contains(&format!("{n} of {n} documents' views' counts kept", n = FILES.len())), "the edit kept its changed document's counts: {said:?}");
+    assert!(read.is_empty(), "the cross part reads base relations (0727, 0729): {read:?}");
     assert_eq!((docs.from_tape, docs.parsed), (0, 0), "Q332: no document is built after an edit with nothing changed since: {docs:?}; the reads that made them: {whole:#?}; the kept inputs: {route:?}");
     assert_eq!(docs.made, 0, "Q332: no document's rows are made after an edit with nothing changed since: {docs:?}; the kept inputs: {route:?}");
     let (_, fresh) = c.run_over("fresh.sqlite");
     assert_eq!(rows, fresh, "the outputs are a cold run's");
 }
 
-/// A removal join that reads `docof` as it was, its node bound, makes no document: the node's document is its id's
-/// (decision 0083 §3), so `d` is computed from the node, never probed in the old version, which made each node's
-/// document (ep2's insert: a removal join over `future_annotations`'s gone row made 121 documents, 0.74 s). Here
-/// `called` is cross-file (an identifier naming a function any file defines, declared so: the definition's node is
-/// kept, so its names are no relation of names a stage takes, decision 0709; an output, so not inlined into its
-/// reader, decision 0099), so `late` is too, and an edit takes
-/// a.py's `__future__` import away: its `lead` row goes, and the removal join walks `called`, every file's, through
-/// `docof`. The walk computes each node's document (the decision says so), and the edit makes a.py's document alone:
-/// probed by node, `docof` made b.py's and c.py's too, one built again from its tape (`Report::corpus_docs`). The
-/// edit's rows are a cold run's.
+/// An edit that takes a file's row away makes that file's document alone: no join reads `docof` of another file's
+/// nodes, so no probe of it makes another document (ep2's insert: a removal join over `future_annotations`'s gone
+/// row, in the cross part, made 121 documents, 0.74 s). Here `called` is an identifier naming a function any file
+/// defines, read in its file through the staged names (`defined_name`, decision 0729: a node is no cross-file row),
+/// and an edit takes a.py's `__future__` import away: its `lead` row goes, a.py's `late` rows with it, and b.py's and
+/// c.py's documents are not made (`Report::corpus_docs`). The edit's rows are a cold run's.
 #[test]
 fn a_removal_join_computes_docof_from_the_node() {
     const LATE: &str = r#"
@@ -286,8 +290,10 @@ fn a_removal_join_computes_docof_from_the_node() {
 lead(d) :- kind(i, "future_import_statement"), docof(i, d).
 .decl defined(f: node, t: symbol)
 defined(f, t) :- kind(f, "function_definition"), field(f, "name", x), text(x, t).
-.decl called(n: node) cross_file
-called(n) :- kind(c, "call"), field(c, "function", n), text(n, t), defined(_, t).
+.decl defined_name(t: symbol)
+defined_name(t) :- defined(_, t).
+.decl called(n: node)
+called(n) :- kind(c, "call"), field(c, "function", n), text(n, t), defined_name(t).
 .decl late(n: node)
 late(n) :- called(n), docof(n, d), lead(d).
 .output called, late
@@ -297,8 +303,7 @@ late(n) :- called(n), docof(n, d), lead(d).
     std::fs::write(&rule, LATE).unwrap();
     c.program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
     c.output = "late";
-    // Many nodes in each file and few calls: the removal join walks `called` and tests each node's document, as
-    // ep2's did, rather than walk a.py's nodes.
+    // Many nodes in each file and few calls, as ep2's.
     let pad: String = (0..150).map(|i| format!("v{i} = [{i}, {i} + 1, ({i}, {i})]\n")).collect();
     c.write("a.py", &format!("from __future__ import annotations\nfrom b import g\n{pad}\ndef f(x):\n    return g(x)\n"));
     c.write("b.py", &format!("from __future__ import annotations\n{pad}\ndef g(y):\n    return y\n"));
@@ -319,13 +324,11 @@ late(n) :- called(n), docof(n, d), lead(d).
         (report, rows, made.into_keys().collect::<BTreeSet<(String, String)>>())
     };
     assert_eq!((in_a(&rows), rows.len()), (0, cold.len() - in_a(&cold)), "a.py's calls are no longer late: {rows:?}");
-    // The effect: each of the edit's batches (the main run's and its phases') makes a.py's document alone. Probing
-    // `docof` by node instead made b.py's and c.py's documents too, one built again from its tape, to tell each
-    // `called` node's document.
+    // Each of the edit's batches (the main run's and its phases') makes a.py's document alone.
     let docs: Vec<super::CorpusDocs> = std::iter::once(report.corpus_docs).chain(report.phase_runs.iter().map(|p| p.report.corpus_docs)).collect();
     assert!(docs.iter().all(|d| d.made <= 1 && d.from_tape + d.parsed == 0), "the edit makes only the changed file's document: {docs:?}");
-    let computed = |t: &str| t == "a removal join's `docof` as it was, its node bound: the node's document, from its id (decision 0083 §3)";
-    assert!(probed.iter().any(|(t, x)| computed(t) && x.ends_with("late")), "the removal join computes each `called` node's document: {probed:?}");
+    let read = base_reads(&probed.iter().map(|k| (k.clone(), 0u64)).collect());
+    assert!(read.is_empty(), "the cross part reads base relations (0727, 0729): {read:?}");
     assert!(!probed.contains(&("a batch's documents made by a probe (decision 0494)".to_owned(), "docof column 0".to_owned())), "no probe of `docof` by its node makes a document: {probed:?}");
     let (_, fresh) = c.run_over("fresh.sqlite");
     assert_eq!(rows, fresh, "the outputs are a cold run's");

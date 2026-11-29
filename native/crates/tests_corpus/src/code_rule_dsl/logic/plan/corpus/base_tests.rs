@@ -309,7 +309,7 @@ invalid(p) :- doc(d, p, _), syntax_error(d).
 
 /// A base relation a program reads is an input though its `.input` leaves it out, as in an authored file: `text`
 /// over spans only (the program port-21 reported failing with "no such column: n in SELECT n, s FROM text"), in
-/// rules run per chunk and in rules run once over every file.
+/// rules run per chunk and in a cross-file rule over what they give (the cross part reads no base relation, 0727).
 #[test]
 fn base_relations_read_are_inputs() {
     let files = [("graphql/bad.py", "def f(:\n    ServerPlan\n"), ("graphql/ok.py", "x = 1\n")];
@@ -324,8 +324,10 @@ fn base_relations_read_are_inputs() {
 hit(p) :- doc(d, p, _), syntax_error(d), document_source(d, sp), place_text(sp, s), contains("ServerPlan", s).
 .decl plain(p: symbol)
 plain(p) :- doc(d, p, _), !syntax_error(d), document_source(d, sp), place_text(sp, s), contains("x = 1", s).
+.decl source_text(d: number, p: symbol, s: symbol)
+source_text(d, p, s) :- doc(d, p, _), document_source(d, sp), place_text(sp, s).
 .decl same(p: symbol, q: symbol) cross_file
-same(p, q) :- doc(d, p, _), document_source(d, sp), place_text(sp, s), doc(e, q, _), document_source(e, sq), place_text(sq, s).
+same(p, q) :- source_text(_, p, s), source_text(_, q, s).
 .output hit, plain, same
 "#;
     let got = run(&dir, program, &["hit", "plain", "same"]);
@@ -473,8 +475,10 @@ fn a_computed_pattern_is_matched_per_row() {
     let dir = corpus("computed-pattern", &[("a.py", source)]);
     let program = r#"
 .decl name(n: node, s: symbol)
-.decl twin(s: symbol, t: symbol)
-twin(s, t) :- name(_, s), name(_, t), x = cat(s, "_[a-z]+"), match(x, t).
+.decl named(s: symbol)
+named(s) :- name(_, s).
+.decl twin(s: symbol, t: symbol) cross_file
+twin(s, t) :- named(s), named(t), x = cat(s, "_[a-z]+"), match(x, t).
 .decl lone(s: symbol)
 lone(s) :- name(_, s), x = cat(s, "_[a-z]+"), !match(x, "load_async").
 .output twin, lone
@@ -886,7 +890,7 @@ fn docof_and_unset() {
     let files = [TREE, ("pkg/b.py", "k(1)\n")];
     let dir = corpus("docof", &files);
     let program = r#"
-.decl empty(x: node)
+.decl empty(x: number)
 empty(x) :- unset(x).
 .decl nodes_unset(n: node)
 nodes_unset(n) :- node(_, n, _, _, _), unset(n).
@@ -1114,10 +1118,10 @@ calls(n) :- later(n, _).
 #[test]
 fn a_stratum_whose_rules_join_nothing_keeps_its_facts() {
     let dir = corpus("facts-empty-joins", &[TREE]);
-    let program = ".decl s(x: number)\ns(n) :- node(_, _, k, n, _), k = \"no_such_kind\".\n\
-                   .decl e(x: number, y: number) cross_file\ne(x, y) :- s(x), s(y).\n\
-                   .decl d(x: number)\nd(7).\nd(y) :- d(x), e(x, y).\n\
-                   .decl out(x: number)\nout(x) :- d(x).\n.output out\n";
+    let program = ".decl s(d: number, x: number)\ns(d, n) :- node(d, _, k, n, _), k = \"no_such_kind\".\n\
+                   .decl e(x: number, y: number) cross_file\ne(x, y) :- s(_, x), s(_, y).\n\
+                   .decl d(x: number) cross_file\nd(7).\nd(y) :- d(x), e(x, y).\n\
+                   .decl out(x: number) cross_file\nout(x) :- d(x).\n.output out\n";
     assert_eq!(run(&dir, program, &["out"]), [[["7"]]]);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1825,7 +1829,7 @@ fn kind_tests_in_batches_give_each_rows_rows() {
     let dir = corpus("kind-batches", &files);
     let program = r#"
 .decl at(n: node, p: symbol, l: number)
-at(n, p, l) :- docof(n, d), doc(d, p, _), line(n, l).
+at(n, p, l) :- docof(n, d), doc(d, p, _), node_line_number(n, l).
 .decl callee_ids(p: symbol, l: number)
 callee_ids(p, l) :- kind(c, "call"), child(c, n, _), kind(n, "identifier"), at(n, p, l).
 .decl not_calls(p: symbol, l: number, k: symbol)
@@ -1857,7 +1861,7 @@ fn aggregates_over_summaries_built_ahead_give_each_groups_rows() {
     let dir = corpus("summaries-ahead", &files);
     let program = r#"
 .decl calls(d: number, l: number)
-calls(d, l) :- kind(n, "call"), docof(n, d), line(n, l).
+calls(d, l) :- kind(n, "call"), docof(n, d), node_line_number(n, l).
 .decl ncalls(p: symbol, c: number)
 ncalls(p, c) :- doc(d, p, _), c = count : { calls(d, _) }.
 .decl first(p: symbol, l: number)
@@ -1889,7 +1893,7 @@ fn field_scans_over_a_value_index_built_ahead_give_each_fields_rows() {
     let dir = corpus("field-index", &files);
     let program = r#"
 .decl at(n: node, p: symbol, l: number)
-at(n, p, l) :- docof(n, d), doc(d, p, _), line(n, l).
+at(n, p, l) :- docof(n, d), doc(d, p, _), node_line_number(n, l).
 .decl lefts(p: symbol, l: number)
 lefts(p, l) :- field(_, "left", n), kind(n, "identifier"), at(n, p, l).
 .decl rights(p: symbol, l: number)
@@ -1960,7 +1964,7 @@ fn kind_tests_by_a_bound_node_read_the_kinds_bits_built_ahead() {
     let dir = corpus("kind-bits", &files);
     let program = r#"
 .decl at(n: node, p: symbol, l: number)
-at(n, p, l) :- docof(n, d), doc(d, p, _), line(n, l).
+at(n, p, l) :- docof(n, d), doc(d, p, _), node_line_number(n, l).
 .decl lefts(p: symbol, l: number)
 lefts(p, l) :- field(_, "left", n), kind(n, "identifier"), at(n, p, l).
 .decl rights(p: symbol, l: number)
@@ -2017,6 +2021,7 @@ same(a, b) :- node(d, n, "identifier", _, _), node_text(n, s), node(d, m, "ident
     assert_eq!(same, BTreeSet::from([(1, 6), (6, 1), (2, 4), (4, 2)]));
 }
 
+
 /// Decision 0706 E1: a view's step by a bound node that binds its row's other columns (`field(p, f, n)` with `n`
 /// bound binds the parent and the field; `node(_, x, k, _, _)` with `x` bound binds its kind), and one whose keys
 /// and negation are checked (`kind(p, "binary_operator")`, `!kind(p, "assignment")`), read a batch of rows at a time.
@@ -2029,11 +2034,11 @@ fn node_reads_that_bind_in_batches_give_each_rows_rows() {
     let dir = corpus("node-reads", &[("a.py", body.as_str())]);
     let program = r#"
 .decl operands(l: number, f: symbol)
-operands(l, f) :- kind(n, "identifier"), field(p, f, n), kind(p, "binary_operator"), line(n, l).
+operands(l, f) :- kind(n, "identifier"), field(p, f, n), kind(p, "binary_operator"), node_line_number(n, l).
 .decl not_assigned(l: number, f: symbol)
-not_assigned(l, f) :- kind(n, "identifier"), field(p, f, n), !kind(p, "assignment"), line(n, l).
+not_assigned(l, f) :- kind(n, "identifier"), field(p, f, n), !kind(p, "assignment"), node_line_number(n, l).
 .decl left_kinds(l: number, k: symbol)
-left_kinds(l, k) :- kind(b, "binary_operator"), field(b, "left", x), node(_, x, k, _, _), line(x, l).
+left_kinds(l, k) :- kind(b, "binary_operator"), field(b, "left", x), node(_, x, k, _, _), node_line_number(x, l).
 .output operands, not_assigned, left_kinds
 "#;
     kind_batches_forced(Some(true));
@@ -2087,7 +2092,7 @@ pair(f, g) :- owner(n, f), owner(m, g), docof(f, d), docof(g, d), text(n, t), te
 .decl seen(n: number, f: number)
 seen(n, f) :- kind(n, "identifier"), within(n, f), kind(f, "function_definition").
 .decl counted(l: number, k: number)
-counted(l, k) :- owner(n, f), seen(n, f), pair(f, g), line(g, l), line(n, k).
+counted(l, k) :- owner(n, f), seen(n, f), pair(f, g), node_line_number(g, l), node_line_number(n, k).
 .output owner, pair, counted
 "#;
     keyed_batches_forced(Some(false));
@@ -2150,9 +2155,9 @@ fn within_pairs_in_batches_give_each_pairs_rows() {
 .decl cand(n: number, f: number)
 cand(n, f) :- kind(n, "identifier"), kind(f, "function_definition"), docof(n, d), docof(f, d).
 .decl held_in(l: number, k: number)
-held_in(l, k) :- cand(n, f), within(n, f), line(n, l), line(f, k).
+held_in(l, k) :- cand(n, f), within(n, f), node_line_number(n, l), node_line_number(f, k).
 .decl held_out(n: number)
-held_out(n) :- cand(n, f), !within(n, f), line(n, l), line(f, l).
+held_out(n) :- cand(n, f), !within(n, f), node_line_number(n, l), node_line_number(f, l).
 .output held_in, held_out
 "#;
     keyed_batches_forced(Some(false));
