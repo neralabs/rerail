@@ -1164,7 +1164,12 @@ fn flat_source(width: usize, flat: &[i64]) -> Arc<dyn crate::code_rule_dsl::fact
 /// pass ran on (`rr_fresh_roots_<pass>`), with its roots there (`rr_kept_roots_<pass>`) and its rows of each frontier
 /// relation (those whose document column, the first, is the value's). A value made no frontier row of has an entry
 /// all the same: a later chunk is given its roots, and none of its rows.
+///
+/// An entry outlives the chunk, whose cells are its own (decision 0724 §9): a node is kept located (`Cells::located`),
+/// and read back as the reading chunk's cell (`kept_of`, `kept_nodes`).
 fn kept_rows(db: &Connection, v: &crate::code_rule_dsl::logic::program_image::Version, made: &guests::Guests) -> Vec<(i64, String, String, memo::Entry)> {
+    let cells = crate::code_rule_dsl::facts::vtab::cells_of(db);
+    let located = |x: i64| cells.as_ref().map_or(x, |c| c.located(x));
     // A relation the engine holds is read from it; one a SQL stratum derived, from its table (as a chunk's exports).
     let derived = |rel: &str| -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
         crate::code_rule_dsl::logic::native::component::derived(db, rel)
@@ -1175,7 +1180,7 @@ fn kept_rows(db: &Connection, v: &crate::code_rule_dsl::logic::program_image::Ve
     for kept_roots in inputs.iter().filter(|r| r.contains(guests::KEPT_ROOTS)) {
         let Some(rows) = derived(&kept_roots.replace(guests::KEPT_ROOTS, guests::FRESH_ROOTS)) else { continue };
         for i in 0..rows.len() {
-            let root = rows.value(i, 0);
+            let root = located(rows.value(i, 0));
             let key = rerail_blocks::located::Located::key_wide(root);
             if made.tape_text(key).is_none() {
                 continue;
@@ -1188,9 +1193,10 @@ fn kept_rows(db: &Connection, v: &crate::code_rule_dsl::logic::program_image::Ve
         let rel = &kept[..kept.len() - guests::KEPT.len()];
         let Some(rows) = derived(&format!("{rel}{}", guests::TAPE)) else { continue };
         let width = rows.columns().len();
+        let nodes = kept_nodes(v, kept, width);
         for i in 0..rows.len() {
             if let Some(e) = by.get_mut(&rows.value(i, 0)) {
-                e.rows.entry(rel.to_owned()).or_insert_with(|| (width, Vector::new())).1.extend((0..width).map(|c| rows.value(i, c)));
+                e.rows.entry(rel.to_owned()).or_insert_with(|| (width, Vector::new())).1.extend((0..width).map(|c| if nodes[c] { located(rows.value(i, c)) } else { rows.value(i, c) }));
             }
         }
     }
@@ -1200,6 +1206,12 @@ fn kept_rows(db: &Connection, v: &crate::code_rule_dsl::logic::program_image::Ve
             Some((key, grammar.to_owned(), text.to_owned(), entry))
         })
         .collect()
+}
+
+/// Which of kept input `rel`'s `width` columns are nodes, by its declaration: a kept roots relation's one column is.
+fn kept_nodes(v: &crate::code_rule_dsl::logic::program_image::Version, rel: &str, width: usize) -> Vec<bool> {
+    let declared: Vec<bool> = v.columns_of(rel).map(|c| c.iter().map(|(_, t)| t == "node").collect()).unwrap_or_default();
+    (0..width).map(|c| declared.get(c).copied().unwrap_or(rel.contains(guests::KEPT_ROOTS))).collect()
 }
 
 /// A tape value made of a string asked as `grammar` (`Got::New`), counted for rule 8's measure (`tape_texts`): a
@@ -5992,7 +6004,23 @@ fn run_observed_within(
             let found = m.found_all(&memo_plan, &[(content, path.as_str())]).map_err(|e| Error::Plan(e.to_string()))?;
             let Some(Some(found)) = found.into_iter().next() else { return Ok(Vec::new()) };
             let Some(entry) = found.entry(i64::from(key)).map_err(|e| Error::Plan(e.to_string()))? else { return Ok(Vec::new()) };
-            Ok(entry.rows.into_iter().map(|(rel, (width, flat))| (if guests::kept_input(&rel) { rel } else { format!("{rel}{}", guests::KEPT) }, flat_source(width, &flat))).collect())
+            // Its nodes are kept located (`kept_rows`): read as this chunk's cells.
+            let cells = crate::code_rule_dsl::facts::vtab::cells_of(db);
+            Ok(entry
+                .rows
+                .into_iter()
+                .map(|(rel, (width, flat))| {
+                    let rel = if guests::kept_input(&rel) { rel } else { format!("{rel}{}", guests::KEPT) };
+                    let flat: Vec<i64> = match &cells {
+                        Some(c) => {
+                            let nodes = kept_nodes(&local_v, &rel, width);
+                            flat.iter().enumerate().map(|(i, &x)| if nodes[i % width.max(1)] { c.cell_of(x) } else { x }).collect()
+                        }
+                        None => flat.to_vec(),
+                    };
+                    (rel, flat_source(width, &flat))
+                })
+                .collect())
         };
         // A set of values asked together, admitted together (decision 0431 §8): their documents made as one batch
         // (`Grower::admit`), its sources one part of each of the chunk's sources (`Values::add`), found by the values' own
