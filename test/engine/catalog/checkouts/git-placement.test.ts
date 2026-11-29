@@ -419,6 +419,22 @@ describe("a folder below a checkout's top level keeps Git's answer while what Gi
     expect(expectGitsAnswers(web)).toBe(1);
   });
 
+  it("asks Git again once a link the folder is reached through is pointed at another checkout", async () => {
+    const root = await temporaryRoot();
+    const first = repository(join(root, "first"));
+    const second = repository(join(root, "second"));
+    for (const top of [first, second]) mkdirSync(join(top, "packages", "web"), { recursive: true });
+    expect(expectGitsAnswers(first, second)).toBe(2);
+    const link = join(root, "link");
+    linkFolder(first, link);
+    const web = join(link, "packages", "web");
+    expect(expectGitsAnswers(web, web)).toBe(1);
+
+    await unlink(link);
+    linkFolder(second, link);
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
   it("asks Git again once the checkout is removed", async () => {
     const { top, web } = await placedTop();
     expect(expectGitsAnswers(web, web)).toBe(1);
