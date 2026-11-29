@@ -948,7 +948,7 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
     #[inline(always)]
     fn b_block(m: &M, q: usize, live: u64, k: &mut RB, r: &mut R) -> bool {{
         match b_shared(m, q, live) {{
-            Some(z) => b_lane(&z, k, r),
+            Some(z) => b_lane(&z, k, r) == 0,
             None => false,
         }}
     }}
@@ -1014,9 +1014,9 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
     }}
 
     /// Variant B's layers over a block from what it reads whatever its carries (`z`), from the carries `k` (left as
-    /// those out of it): its regions' bits ORed into `r`. False where B's reading is wrong.
+    /// those out of it): its regions' bits ORed into `r`. 0, else why B's reading is wrong (a `WHY_*`).
     #[inline(always)]
-    fn b_lane(z: &Sh, k: &mut RB, r: &mut R) -> bool {{
+    fn b_lane(z: &Sh, k: &mut RB, r: &mut R) -> u8 {{
         let Sh {{ qx, qy, r3x, r3y, close, rr, .. }} = *z;
         // 1. Triples.
         let r3 = r3x | r3y;
@@ -1043,7 +1043,7 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
         // The layers' guesses, checked.
         let wrong = (t_open & (sb | comment)) | (rr & sb & !tr & !lend) | (close & z.esc & sb & lend) | (z.qesc & !tr & !sb & !comment);
         if wrong != 0 {{
-            return false;
+            return WHY_GUESS;
         }}
         // Each region's kind, at its opener: of the flag or not, filled over its run.
         let fq = z.fq;
@@ -1055,7 +1055,7 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
         let (sl, sh) = (sl & !comment, sh & !comment);
         // A string of the flag that holds an interpolation's opener: variant A's.
         if z.iopen & ((ft & ta & !t_open) | (fs & in1 & !s_open)) != 0 {{
-            return false;
+            return WHY_FLAG;
         }}
         let s_close = (ex | ey) & sb & !sa & !comment;
         r.o[{x3}] |= t_open & r3x & !fq;
@@ -1078,7 +1078,7 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
         r.f[{ck}] |= comment;
         r.hidden |= (ta & !t_open) | t_close | t_close << 1 | t_close << 2 | k.taken | (in1 & !s_open) | s_close | (comment & !cstart);
         *k = RB {{ t0: t1, tf, s0: s1, sf, cc: u64::from(o1 | o2), taken: t_close >> 62 | t_close >> 63 }};
-        true
+        0
     }}
 
     /// Variant B over blocks `from..to` written in `r` (block `from` its first), from the carries `k` into block `from`
@@ -1171,8 +1171,18 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
     /// the string's flags.
     pub const LANES: usize = 288;
 
-    /// The lane B's reading is wrong in: it stays there.
-    const WRONG: u16 = LANES as u16;
+    /// The lanes B's reading is wrong in, by cause (item 111): `WRONG + WHY_*`; a lane stays in its.
+    pub const WRONG: u16 = LANES as u16;
+    /// A run of four quotes or more in a block.
+    pub const WHY_QUOTES: u8 = 1;
+    /// A layer's guess of where a region is, wrong (a triple's opener in a string, an escaped line end or quote).
+    pub const WHY_GUESS: u8 = 2;
+    /// A string of the flag holding an interpolation's opener: variant A's.
+    pub const WHY_FLAG: u8 = 3;
+    /// A region open at the text's end.
+    pub const WHY_END: u8 = 4;
+    /// The causes.
+    pub const WHYS: usize = 5;
 
     /// Lane `l`'s carries.
     pub fn lane_rb(l: usize) -> RB {{
@@ -1205,8 +1215,12 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
             let mut to_next: Vec<u16> = Vec::with_capacity(ks.len());
             for k in &ks {{
                 let mut k = *k;
-                if !z.as_ref().is_some_and(|z| b_lane(z, &mut k, &mut x)) {{
-                    to_next.push(WRONG);
+                let why = match &z {{
+                    Some(z) => b_lane(z, &mut k, &mut x),
+                    None => WHY_QUOTES,
+                }};
+                if why != 0 {{
+                    to_next.push(WRONG + u16::from(why));
                     continue;
                 }}
                 let l = rb_lane(&k);
@@ -1220,15 +1234,15 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
                 at_lane[rb_lane(k)] = u16::MAX;
             }}
             for t in &mut track {{
-                if *t != WRONG {{
+                if *t < WRONG {{
                     *t = to_next[usize::from(*t)];
                 }}
             }}
             ks = next;
         }}
         let map = core::array::from_fn(|l| match track[l] {{
-            WRONG => WRONG,
-            t if to == b.len() && ks[usize::from(t)] != RB::default() => WRONG,
+            t if t >= WRONG => t,
+            t if to == b.len() && ks[usize::from(t)] != RB::default() => WRONG + u16::from(WHY_END),
             t => rb_lane(&ks[usize::from(t)]) as u16,
         }});
         (map, runs)
@@ -1258,9 +1272,11 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
                 if s.q > f {{
                     continue;
                 }}
-                if sum[rb_lane(&s.k)] == WRONG {{
+                let at = sum[rb_lane(&s.k)];
+                if at >= WRONG {{
                     serial_to(&m, &mut e, &mut r, &mut s, t, step);
                     counts.waits += 1;
+                    counts.why[usize::from(at - WRONG)] += 1;
                     continue;
                 }}
                 for q in f..t {{
@@ -1349,25 +1365,119 @@ fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dy
         .collect();
     let mut starts = Vec::new();
     let mut ends = Vec::new();
+    let mut stops = Vec::new();
+    let mut end_by = Vec::new();
     for (k, (kind, start, through, last, opens)) in toks.iter().enumerate() {
         starts.push(ms.val(start, "q")?);
         let open = opens
             .iter()
             .map(|(o, e)| Ok(format!("if end == n && ({}) >> ((n - 1) % 64) & 1 == 1 {{ {o:?} }} else ", ms.val(e, "((n - 1) / 64)")?)))
             .collect::<Result<String, String>>()?;
-        let end = match (through, last) {
-            (Some(t), _) => format!("first(i + 1, n, |q| !({}) & m.lv(q) | any(q)).unwrap_or(n)", ms.val(t, "q")?),
-            (None, Some(l)) => format!("first(i, n, |q| {}).map_or(n, |e| e + 1)", ms.val(l, "q")?),
-            (None, None) => "i + 1".to_owned(),
+        let (stop, by) = match (through, last) {
+            (Some(t), _) => (format!("!({}) & m.lv(q) | any", ms.val(t, "q")?), 2u8),
+            (None, Some(l)) => (ms.val(l, "q")?, 1),
+            (None, None) => ("0".to_owned(), 0),
         };
-        ends.push(format!("            {k} => {{\n                let end = {end};\n                (end, {open}{kind:?})\n            }}"));
+        stops.push(stop);
+        end_by.push(by.to_string());
+        ends.push(format!("            {k} => {open}{kind:?},"));
     }
     let nt = toks.len();
     let _ = writeln!(
         out,
-        "\n    /// The token statements, in the grammar's order.\n    pub const TOKENS: usize = {nt};\n\n    /// Each token statement's starts at block `q`.\n    #[inline(always)]\n    fn starts(m: &M, q: usize) -> [u64; TOKENS] {{\n        [{}]\n    }}\n\n    /// Each token of the text whose strata 1 to 4 are `b`, `r`, `c` and `f`: its kind (before a keyword names it), its\n    /// first byte and the byte past its last; and whether two statements' starts hold at a byte (the file is refused).\n    pub fn tokens(n: usize, b: &[B], r: &[R], c: &[C], f: &[u64]) -> (Vec<Tok>, bool) {{\n        let mut out = Vec::new();\n        let both = tokens_in(&M {{ n, b, r, c, f }}, 0, b.len(), &mut out);\n        (out, both)\n    }}\n\n    /// The tokens that start in blocks `from..to` of the text whose strata are `m`, after `out`'s: each start is a token\n    /// whatever the tokens before it, so a range of blocks needs no entry; and whether two statements' starts hold at a\n    /// byte.\n    pub fn tokens_in(m: &M, from: usize, to: usize, out: &mut Vec<Tok>) -> bool {{\n        let any = |q: usize| starts(m, q).iter().fold(0, |a, w| a | w);\n        let mut both = false;\n        for q in from..to {{\n            let st = starts(m, q);\n            let mut seen = 0u64;\n            for w in &st {{\n                both |= seen & w != 0;\n                seen |= w;\n            }}\n            let mut bits = seen;\n            while bits != 0 {{\n                let bit = bits.trailing_zeros() as usize;\n                bits &= bits - 1;\n                let i = 64 * q + bit;\n                let k = (0..TOKENS).rev().find(|&k| st[k] >> bit & 1 == 1).expect(\"a start\");\n                let (end, kind) = end_of(m, k, i, &any);\n                out.push(Tok {{ k, kind, start: i, end }});\n            }}\n        }}\n        both\n    }}\n\n    /// The byte past token statement `k`'s token from byte `i`, and its kind.\n    fn end_of(m: &M, k: usize, i: usize, any: &dyn Fn(usize) -> u64) -> (usize, &'static str) {{\n        let n = m.n;\n        let _ = any;\n        match k {{\n{}\n            _ => unreachable!(),\n        }}\n    }}",
-        starts.join(",\n         "),
-        ends.join("\n")
+        r#"
+    /// The token statements, in the grammar's order.
+    pub const TOKENS: usize = {nt};
+
+    /// Each token statement's starts at block `q`.
+    #[inline(always)]
+    fn starts(m: &M, q: usize) -> [u64; TOKENS] {{
+        [{starts}]
+    }}
+
+    /// Each token statement's stops at block `q` (`any`: the block's starts of every statement): its `last`'s bits, or
+    /// the bits its `through` run stops at (none past it, or a start).
+    #[inline(always)]
+    fn stops(m: &M, q: usize, any: u64) -> [u64; TOKENS] {{
+        let _ = any;
+        [{stops}]
+    }}
+
+    /// How each token statement ends: at the first stop at or after its start (1), at the first stop after it (2), at
+    /// its start's byte (0).
+    const END_BY: [u8; TOKENS] = [{end_by}];
+
+    /// Stratum 5's masks of a block (item 124): each token statement's starts and stops, made once a block and read by
+    /// the tokens, their ends and the layout.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct S5 {{
+        pub st: [u64; TOKENS],
+        pub sp: [u64; TOKENS],
+    }}
+
+    /// Stratum 5's masks of blocks `from..to` after `out`'s.
+    pub fn s5_into(m: &M, from: usize, to: usize, out: &mut Vec<S5>) {{
+        for q in from..to {{
+            let st = starts(m, q);
+            let any = st.iter().fold(0, |a, w| a | w);
+            out.push(S5 {{ st, sp: stops(m, q, any) }});
+        }}
+    }}
+
+    /// Each token of the text whose strata 1 to 4 are `b`, `r`, `c` and `f`: its kind (before a keyword names it), its
+    /// first byte and the byte past its last; and whether two statements' starts hold at a byte (the file is refused).
+    pub fn tokens(n: usize, b: &[B], r: &[R], c: &[C], f: &[u64]) -> (Vec<Tok>, bool) {{
+        let m = M {{ n, b, r, c, f }};
+        let mut s5 = Vec::with_capacity(b.len());
+        s5_into(&m, 0, b.len(), &mut s5);
+        let mut out = Vec::new();
+        let both = tokens_in(&m, &s5, 0, b.len(), &mut out);
+        (out, both)
+    }}
+
+    /// The tokens that start in blocks `from..to` of the text whose strata are `m` (stratum 5's masks `s5`), after
+    /// `out`'s: each start is a token whatever the tokens before it, so a range of blocks needs no entry; and whether
+    /// two statements' starts hold at a byte.
+    pub fn tokens_in(m: &M, s5: &[S5], from: usize, to: usize, out: &mut Vec<Tok>) -> bool {{
+        let mut both = false;
+        for q in from..to {{
+            let st = &s5[q].st;
+            let mut seen = 0u64;
+            for w in st {{
+                both |= seen & w != 0;
+                seen |= w;
+            }}
+            let mut bits = seen;
+            while bits != 0 {{
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let i = 64 * q + bit;
+                let k = (0..TOKENS).rev().find(|&k| st[k] >> bit & 1 == 1).expect("a start");
+                let end = match END_BY[k] {{
+                    1 => first(i, m.n, |q| s5[q].sp[k]).map_or(m.n, |e| e + 1),
+                    2 => first(i + 1, m.n, |q| s5[q].sp[k]).unwrap_or(m.n),
+                    _ => i + 1,
+                }};
+                out.push(Tok {{ k, kind: kind_of(m, k, end), start: i, end }});
+            }}
+        }}
+        both
+    }}
+
+    /// The kind of token statement `k`'s token that ends at `end`.
+    fn kind_of(m: &M, k: usize, end: usize) -> &'static str {{
+        let n = m.n;
+        let _ = (n, end);
+        match k {{
+{ends}
+            _ => unreachable!(),
+        }}
+    }}"#,
+        nt = nt,
+        starts = starts.join(",\n         "),
+        stops = stops.join(",\n         "),
+        end_by = end_by.join(", "),
+        ends = ends.join("\n")
     );
     // The records: each token's kind (its row's, else its first byte's), its word (a row's that may be a word: not a
     // region's nor a string's piece, nor an extra), an extra's bits, as tier 1's token loop writes them.
@@ -1483,10 +1593,10 @@ fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dy
     /// The layout's masks: each a distinct mask of the marks the records hold a bit of.
     pub const LAYOUT: usize = {nl};
 
-    /// The grammar tokens' starts at block `q` (no extra's).
+    /// The grammar tokens' starts at block `q` (no extra's), of stratum 5's masks `s5`.
     #[inline(always)]
-    fn grammar_starts(m: &M, q: usize) -> u64 {{
-        let st = starts(m, q);
+    fn grammar_starts(s5: &[S5], q: usize) -> u64 {{
+        let st = &s5[q].st;
         (0..TOKENS).filter(|&k| EXTRA[k] == 0).fold(0, |a, k| a | st[k])
     }}
 
@@ -1494,17 +1604,17 @@ fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dy
     /// of, from the carries `k` into the block (a bit of it since the last grammar token's start; left as those out of
     /// it).
     #[inline(always)]
-    pub fn layout_word(m: &M, q: usize, k: &mut [u64; LAYOUT]) -> [u64; LAYOUT] {{
-        let g = grammar_starts(m, q);
+    pub fn layout_word(m: &M, s5: &[S5], q: usize, k: &mut [u64; LAYOUT]) -> [u64; LAYOUT] {{
+        let g = grammar_starts(s5, q);
         let _ = (&g, &k);
         [
 {layout_words}        ]
     }}
 
     /// The layout of blocks `from..to` after `out`'s, from the carries `k` (left as those after them).
-    pub fn layout_in(m: &M, from: usize, to: usize, k: &mut [u64; LAYOUT], out: &mut Vec<[u64; LAYOUT]>) {{
+    pub fn layout_in(m: &M, s5: &[S5], from: usize, to: usize, k: &mut [u64; LAYOUT], out: &mut Vec<[u64; LAYOUT]>) {{
         for q in from..to {{
-            out.push(layout_word(m, q, k));
+            out.push(layout_word(m, s5, q, k));
         }}
     }}"#,
         nl = layout.len()
@@ -1551,7 +1661,9 @@ fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dy
         let mut out = super::Lexed {{ recs: Vec::with_capacity(ts.len()), extras: Vec::new(), refused: over || refused_in(m, 0, m.b.len()) }};
         let mut w = Walk::default();
         let mut lay = Vec::with_capacity(m.b.len());
-        layout_in(m, 0, m.b.len(), &mut [0; LAYOUT], &mut lay);
+        let mut s5 = Vec::with_capacity(m.b.len());
+        s5_into(m, 0, m.b.len(), &mut s5);
+        layout_in(m, &s5, 0, m.b.len(), &mut [0; LAYOUT], &mut lay);
         records_in(src, m, &lay, ts, &mut w, &mut out);
         records_end(m, &w, &mut out);
         out
@@ -1647,6 +1759,8 @@ const LEX_CHUNKED: &str = r#"
         pub chunks: usize,
         pub by_maps: usize,
         pub waits: usize,
+        /// The waits by why the chunk's map is wrong from its entry (`WHY_*`).
+        pub why: [usize; WHYS],
         pub track_runs: usize,
     }
 
@@ -1657,6 +1771,7 @@ const LEX_CHUNKED: &str = r#"
         Regions,
         Counts,
         Carried,
+        Starts,
         Layout,
         Records,
     }
@@ -1741,6 +1856,14 @@ const LEX_CHUNKED: &str = r#"
         // Stratum 5: each chunk's tokens (a start is a token whatever is before it), its refusals' masks, its records
         // from the writer's state the chunk before leaves.
         let m = M { n, b: &b, r: &r, c: &c, f: &fw };
+        // Stratum 5's masks, each chunk's once (no entry: a block's are of the strata below).
+        let mut s5 = Vec::with_capacity(nb);
+        for &(f, t) in &chunks {
+            s5_into(&m, f, t, &mut s5);
+        }
+        if to == Stage::Starts {
+            return stopped(counts);
+        }
         // The layout: each chunk's carries out from either carry in, of every mask at once (pass 1), the carries into
         // each by look-back (pass 3), each chunk's words from them (pass 2).
         let (mut lay, mut k) = (Vec::with_capacity(nb), [0u64; LAYOUT]);
@@ -1751,7 +1874,7 @@ const LEX_CHUNKED: &str = r#"
                     core::array::from_fn(|c0| {
                         let mut k = [c0 as u64; LAYOUT];
                         for q in f..t {
-                            layout_word(&m, q, &mut k);
+                            layout_word(&m, &s5, q, &mut k);
                         }
                         k
                     })
@@ -1759,7 +1882,7 @@ const LEX_CHUNKED: &str = r#"
                 .collect();
             for (&(f, t), o) in wave.iter().zip(&outs) {
                 let after: [u64; LAYOUT] = core::array::from_fn(|i| o[k[i] as usize][i]);
-                layout_in(&m, f, t, &mut k, &mut lay);
+                layout_in(&m, &s5, f, t, &mut k, &mut lay);
                 debug_assert_eq!(k, after, "a chunk's layout carries out of its lanes");
             }
         }
@@ -1770,7 +1893,7 @@ const LEX_CHUNKED: &str = r#"
         let (mut w, mut ts) = (Walk::default(), Vec::new());
         for &(f, t) in &chunks {
             ts.clear();
-            out.refused |= tokens_in(&m, f, t, &mut ts) || refused_in(&m, f, t);
+            out.refused |= tokens_in(&m, &s5, f, t, &mut ts) || refused_in(&m, f, t);
             records_in(src, &m, &lay, &ts, &mut w, &mut out);
         }
         records_end(&m, &w, &mut out);

@@ -342,15 +342,17 @@ fn corpus_stratum_5_is_the_loops_records() {
 
 /// Where the strata by chunks of `blocks` blocks (`lex_chunked`) are not tier 1's token loop: whether it refuses the
 /// text, and where it does not, every record and extra. Also how many chunks stratum 2's maps read.
-fn chunked_differs(text: &str, blocks: usize) -> (Option<String>, usize) {
+fn chunked_differs(text: &str, blocks: usize) -> (Option<String>, strata::Counts) {
     let (buf, n) = (padded(text.as_bytes()), text.len());
     let want = rerail_python_aot::lex(&buf, n);
     let (got, counts) = strata::lex_chunked(&buf, n, blocks);
-    let by_chunks = counts.by_maps;
+    let by_chunks = counts;
     assert_eq!(counts.chunks, n.div_ceil(64).div_ceil(blocks), "the chunks counted");
+    assert_eq!(counts.why.iter().sum::<usize>(), counts.waits, "each wait has its cause");
+    assert_eq!(counts.why[0], 0, "no wait without a cause");
     // At chunks of 2 blocks, each stage's stop runs, and the counts are stratum 2's alone.
     if blocks == 2 {
-        for stage in [strata::Stage::Classes, strata::Stage::Regions, strata::Stage::Counts, strata::Stage::Carried, strata::Stage::Layout] {
+        for stage in [strata::Stage::Classes, strata::Stage::Regions, strata::Stage::Counts, strata::Stage::Carried, strata::Stage::Starts, strata::Stage::Layout] {
             let (_, c) = strata::lex_chunked_to(&buf, n, blocks, stage);
             let want = if stage == strata::Stage::Classes { strata::Counts { chunks: counts.chunks, ..Default::default() } } else { counts };
             assert_eq!(c, want, "the counts stopped after {stage:?}");
@@ -375,17 +377,22 @@ fn chunked_differs(text: &str, blocks: usize) -> (Option<String>, usize) {
 
 fn chunked_bad(texts: &[String]) -> (Vec<String>, [usize; 4], [usize; 4]) {
     let (mut by, mut all) = ([0usize; 4], [0usize; 4]);
+    let mut why = [[0usize; strata::WHYS]; 4];
     let mut bad = Vec::new();
     for (i, t) in texts.iter().enumerate() {
         for (j, blocks) in [1, 2, 16, 256].into_iter().enumerate() {
             let (w, c) = chunked_differs(t, blocks);
-            by[j] += c;
+            by[j] += c.by_maps;
+            for (w, c) in why[j].iter_mut().zip(c.why) {
+                *w += c;
+            }
             all[j] += t.len().div_ceil(64).div_ceil(blocks);
             if let Some(w) = w {
                 bad.push(format!("text {i}, chunks of {blocks}: {w}"));
             }
         }
     }
+    eprintln!("the waits by cause (none, quotes, a guess, the flag, the end) at 1, 2, 16, 256 blocks: {why:?}");
     (bad, by, all)
 }
 

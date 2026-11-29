@@ -181,3 +181,13 @@ tests' cases and the corpus.
 
     The triples' machine run once a block from each of its three states (item 115), a lane's triples then a lookup
     of its state; a block's next tracks found by the lane each one's carries are (item 114), not a search of them.
+14. **The lanes B does not know, by cause** (item 111): a lane B reads wrongly in is `WRONG + WHY_*`, the cause its
+    track stopped at (a run of four quotes or more, a layer's guess wrong, a string of the flag holding an
+    interpolation's opener, a region open at the text's end), and `Counts::why` counts the waits by it. Over the
+    corpus at 1 block a chunk, of 4840 waits: 4836 the flag, 2 quotes, 2 a guess; at 256 blocks, 877 the flag, 1
+    quotes. So the waits left are the f-strings' interpolations, which B leaves to variant A.
+15. **Stratum 5's masks made once** (item 124): each token statement's starts and stops (its `last`'s bits, or where
+    its `through` run stops: none past it, or a start) are made once a block (`S5`, `s5_into`; by chunks, each
+    chunk's once, as it needs no entry), and the tokens, their ends (`END_BY`, then a search of the stops) and the
+    layout read them; before, each token's end and each block's grammar starts made the masks again. `Stage::Starts`
+    stops after them.
