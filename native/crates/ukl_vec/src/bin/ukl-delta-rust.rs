@@ -1,13 +1,28 @@
-//! `ukl-delta-rust SOURCES OUT`: rerail-ukl-rust's `delta` (`rerail_ukl_vec::delta_files`) written to `OUT` from the
-//! delta programs' texts in `SOURCES` (`NN_module.uglykl`, as rerail-delta-device's test writes them with
-//! `UKL_RS_SOURCES=SOURCES`), a file no program has removed. Below rerail-ukl-rust: writing its files builds nothing
-//! that runs them.
+//! `ukl-delta-rust SOURCES OUT [TARGET]`: rerail-ukl-rust's `delta` (`rerail_ukl_vec::delta_files`) written to `OUT`
+//! from the delta programs' texts in `SOURCES` (`NN_module.uglykl`, as rerail-delta-device's test writes them with
+//! `UKL_RS_SOURCES=SOURCES`, a directory a target), a file no program has removed. `TARGET` is `neon` (the default),
+//! `avx2` or `avx512` (`delta`, `delta_avx2`, `delta_avx512`: decision 0744). Below rerail-ukl-rust: writing its files
+//! builds nothing that runs them.
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let [_, src, out] = args.as_slice() else {
-        eprintln!("usage: ukl-delta-rust SOURCES OUT");
-        std::process::exit(2);
+    let (src, out, target) = match args.as_slice() {
+        [_, src, out] => (src, out, "neon"),
+        [_, src, out, t] => (src, out, t.as_str()),
+        _ => {
+            eprintln!("usage: ukl-delta-rust SOURCES OUT [neon|avx2|avx512]");
+            std::process::exit(2);
+        }
+    };
+    use rerail_ukl_vec::rs::Target;
+    let target = match target {
+        "neon" => Target::Neon,
+        "avx2" => Target::Avx2,
+        "avx512" => Target::Avx512,
+        t => {
+            eprintln!("a target of neon, avx2 or avx512, not {t}");
+            std::process::exit(2);
+        }
     };
     let mut names: Vec<String> = std::fs::read_dir(src).expect("the sources").map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".uglykl")).collect();
     names.sort();
@@ -18,7 +33,7 @@ fn main() {
             (module, std::fs::read_to_string(std::path::Path::new(src).join(n)).expect("a source"))
         })
         .collect();
-    let (files, wide) = rerail_ukl_vec::delta_files(&programs).unwrap_or_else(|e| {
+    let (files, wide) = rerail_ukl_vec::delta_files(&programs, target).unwrap_or_else(|e| {
         eprintln!("{}", e.0);
         std::process::exit(1);
     });

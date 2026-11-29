@@ -91,6 +91,8 @@ fn thread() -> u32 {
 /// The return addresses up the frame-pointer chain (arm64; elsewhere none).
 #[inline(always)]
 fn site() -> [usize; DEPTH] {
+    // Written only on arm64.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(unused_mut))]
     let mut out = [0usize; DEPTH];
     #[cfg(target_arch = "aarch64")]
     unsafe {

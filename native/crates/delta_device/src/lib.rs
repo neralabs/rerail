@@ -66,15 +66,20 @@ const _: () = assert!(MAX_WIDE == rerail_delta_exec::op::MAX_WIDE, "the executor
 const _: () = assert!(MAX_SLOTS == 30, "the prelude's grid kernel reads the meter at 3 * 30");
 
 /// The threads of a threadgroup a phase of lanes runs in, and of a phase whose item is a threadgroup's
-/// (`<ukl/delta/op.h>`'s `DELTA_TG`): on a GPU, 64; on the CPU, one SIMD group (`CPU_GROUP`) of the CPU's natural
-/// width, 8 lanes (two NEON registers), the groups its kernels' Rust runs (`rerail_ukl_vec::rs::kernel_group`), every
-/// launch's (its count and `again` kernels' too: their threads but the first return at once).
+/// (`<ukl/delta/op.h>`'s `DELTA_TG`): on a GPU, 64; on the CPU, one SIMD group of the processor's natural width, the
+/// groups its kernels' Rust runs (`rerail_ukl_vec::rs::kernel_group`), every launch's (its count and `again` kernels'
+/// too: their threads but the first return at once). That is `rerail_ukl_rust::cpu_group`: 8 lanes on aarch64 (two
+/// NEON registers) and on x86-64 with AVX2 (one ymm), 16 with AVX-512 (one zmm, decision 0744).
 const GROUP: u32 = 64;
-pub const CPU_GROUP: u32 = 8;
+
+/// The CPU's group on this processor (`rerail_ukl_rust::cpu_group`).
+pub fn cpu_group() -> u32 {
+    rerail_ukl_rust::cpu_group()
+}
 
 /// A group's threads on `device`.
 fn group_on(device: &Device) -> u32 {
-    if matches!(device, Device::Cpu(_)) { CPU_GROUP } else { GROUP }
+    if matches!(device, Device::Cpu(_)) { cpu_group() } else { GROUP }
 }
 
 /// The program of a version's `source` as a device of `group` threads a group runs it: the backend, the descriptor
@@ -241,7 +246,7 @@ impl OnDevice for GpuBound {
         let split = std::env::var_os("RERAIL_DELTA_SPLIT").is_some();
         for (k, ph) in phases.iter().enumerate() {
             let name = format!("{entry}_{}", ph.name);
-            let (threads, one) = (u64::from(group_on(&self.shared.device)), if matches!(self.shared.device, Device::Cpu(_)) { u64::from(CPU_GROUP) } else { 1 });
+            let (threads, one) = (u64::from(group_on(&self.shared.device)), if matches!(self.shared.device, Device::Cpu(_)) { u64::from(cpu_group()) } else { 1 });
             let at = std::time::Instant::now();
             {
                 let kernel = |name: &str, k: usize, group: bool| -> Result<_, String> {
