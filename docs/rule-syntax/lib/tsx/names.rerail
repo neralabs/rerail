@@ -400,17 +400,17 @@ global_ref_with(r, x, 1, 0) :- ref(r, x, "value"), !ref_site(r, _), docof(r, d),
 global_ref_with(r, x, dr, 1) :- global_ref_with(r, x, dr, 0).
 global_ref_with(r, x, dr, 1) :- (dr = 0 ; dr = 1), ref(r, x, "value"), ref_site(r, s), binding(p, x, s, _),
     kind(p, "program"), main_script_top(p).
-.decl directive_turned_off(d: number, x: symbol)
+.decl directive_turned_off(d: doc, x: symbol)
 directive_turned_off(d, x) :- directive_named(d, "global", x), !directive_global(d, x).
 // A `/* global x */` comment's item (the `eslint-directive` guest's `item`, valued by its name) resolves to the
 // global x when the environment has one: main's `resolves: {global: true}` on a directive's item.
 global_ref(r, x) :- kind(r, "item"), value(r, x), es_global(x).
 
 // directive_global(d, "jQuery") for a file with `/* global jQuery */`: ESLint treats such names as declared.
-.decl directive_global(d: number, x: symbol)  // names from `/* global */` comments (native comment reader)
+.decl directive_global(d: doc, x: symbol)  // names from `/* global */` comments (native comment reader)
 // directive_named(d, "global" | "exported", x): a `/* global a, b:off */` or `/* exported a */` comment of document
 // d names x, read through the comment's `eslint-directive` tree (an `item` per name; `globals` is `global`).
-.decl directive_named(d: number, label: symbol, x: symbol)
+.decl directive_named(d: doc, label: symbol, x: symbol)
 directive_named(d, l, x) :- kind(c, "comment"), parsed(c, "eslintDirective", r), value(r, v),
     (match("globals?", v), l = "global" ; v = "exported", l = "exported"),
     child(r, i, _), kind(i, "item"), value(i, x), docof(c, d).
@@ -440,7 +440,7 @@ unresolved_ref(r) :- field(p, "name", r), kind(p, "export_specifier"), within(p,
 .decl tsx_names__asked_at(p: symbol, k: symbol)
 .decl tsx_names__resolved(k: symbol, q: symbol)
 .decl tsx_names__module(m: symbol)
-.decl target(d: number, spec: symbol, t: symbol)
+.decl target(d: doc, spec: symbol, t: symbol)
 target(d, s, t) :- doc(d, p, _), tsx_names__target_at(p, s, t).
 
 // sym_of(n, q): an identifier or member chain denotes q.

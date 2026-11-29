@@ -56,13 +56,13 @@ plp_bfs(n, k, i) :- plp_named(n), ast_depth(n, k), visit_index(n, i).
 
 // ==== 2. module state, per file ===================================================================================
 // plp_gasg(d, a, x, v): a top-level `x = v` (or `x: T = v`); plp_gbind(d, x): any top-level binding of x.
-.decl plp_gasg(d: number, a: node, x: symbol, v: node)
+.decl plp_gasg(d: doc, a: node, x: symbol, v: node)
 plp_gasg(d, a, x, v) :- modnode(d, m), child(m, st, _), asgstmt(a, st), assign_target(a, t), pc_bound(t, x),
     assign_value(a, v0), unparen(v0, v).
-.decl plp_gbind(d: number, x: symbol)
+.decl plp_gbind(d: doc, x: symbol)
 plp_gbind(d, x) :- modnode(d, m), child(m, st, _), asgstmt(a, st), assign_target(a, t), pc_bound(t, x).
 // plp_gmutated(d, x): anywhere in the file, `x[k] = …`, `x.a = …`, `x[k] += …` or `x.append(…)` (a mutating method).
-.decl plp_gmutated(d: number, x: symbol)
+.decl plp_gmutated(d: doc, x: symbol)
 plp_gmutated(d, x) :- assign_target(a, t), plp_gmut_target(t, x), docof(a, d), plp_gbind(d, x).
 plp_gmutated(d, x) :- kind(a, "augmented_assignment"), field(a, "left", t), plp_gmut_target(t, x), docof(a, d),
     plp_gbind(d, x).
@@ -107,7 +107,7 @@ plp_static_lookup(v) :- plp_gasg(_, _, _, v), (kind(v, "dictionary") ; kind(v, "
 
 // _call_creates_static_artifact: TypeVar & co., re.compile, load_python_module, logging.getLogger, and a frozen
 // dataclass of this file built without a mutable display argument (`**opts` is a Name, so it passes).
-.decl plp_frozen(d: number, x: symbol)
+.decl plp_frozen(d: doc, x: symbol)
 plp_frozen(d, x) :- modnode(d, m), body_member(m, c), kind(c, "class_definition"), def_name(c, x), decorator(c, e),
     kind(e, "call"), short_name(e, "dataclass"), kwarg(e, "frozen", v), kind(v, "true").
 .decl plp_frozen_bad(v: node)
@@ -138,25 +138,25 @@ plp_managed_by(v, "IdentityTokenCache") :- kwarg(v, "invalidation_policy", x), s
 
 // plp_gmut(d, x): a mutable global; plp_grt(d, x): a runtime object (a call that is neither immutable nor static);
 // plp_gcat(d, x, c): its category, as the PLP-009 message names it.
-.decl plp_gmut(d: number, x: symbol)
+.decl plp_gmut(d: doc, x: symbol)
 plp_gmut(d, x) :- plp_gasg(d, _, x, v), plp_container(v).
 plp_gmut(d, x) :- plp_gmutated(d, x).
-.decl plp_grt0(d: number, x: symbol, v: node)
+.decl plp_grt0(d: doc, x: symbol, v: node)
 plp_grt0(d, x, v) :- plp_gasg(d, _, x, v), kind(v, "call"), !plp_imm(v), !plp_static(v).
-.decl plp_grt(d: number, x: symbol)
+.decl plp_grt(d: doc, x: symbol)
 plp_grt(d, x) :- plp_grt0(d, x, _), !plp_gmut(d, x).
-.decl plp_gcat0(d: number, x: symbol, c: symbol)  // the categories an assignment gives
+.decl plp_gcat0(d: doc, x: symbol, c: symbol)  // the categories an assignment gives
 plp_gcat0(d, x, "mutated-cache-or-registry") :- plp_gasg(d, _, x, v), plp_container(v), plp_gmutated(d, x).
 plp_gcat0(d, x, "mutable-static-table") :- plp_gasg(d, _, x, v), plp_static_lookup(v), !plp_gmutated(d, x).
 plp_gcat0(d, x, "mutable-cache-or-registry") :- plp_gasg(d, _, x, v), plp_container(v), !plp_static_lookup(v),
     !plp_gmutated(d, x).
 plp_gcat0(d, x, "managed-memoization-cache") :- plp_grt0(d, x, v), plp_managed(v).
 plp_gcat0(d, x, "runtime-object") :- plp_grt0(d, x, v), !plp_managed(v).
-.decl plp_gcat(d: number, x: symbol, c: symbol)
+.decl plp_gcat(d: doc, x: symbol, c: symbol)
 plp_gcat(d, x, c) :- plp_gcat0(d, x, c).
 plp_gcat(d, x, "mutated-cache-or-registry") :- plp_gmutated(d, x), !plp_gcat0(d, x, _).
 // plp_cv(d, x): `x = ContextVar(…)` at top level.
-.decl plp_cv(d: number, x: symbol)
+.decl plp_cv(d: doc, x: symbol)
 plp_cv(d, x) :- plp_gasg(d, a, x, v), assign_target(a, t), kind(t, "identifier"), kind(v, "call"),
     short_name(v, "ContextVar").
 
@@ -187,20 +187,20 @@ plp_unwrap(v, u) :- plp_uq(v), plp_cast(v, u).
 plp_unwrap(v, v) :- plp_uq(v), !plp_cast(v, _).
 // plp_cvget(d, u): `ctx.get()` on a module ContextVar ctx. plp_hcall(d, u): `h(…)` or `self.h(…)` on a runtime-
 // handle helper h. plp_src_call(d, v): v, cast off, is either.
-.decl plp_cvget(d: number, u: node)
+.decl plp_cvget(d: doc, u: node)
 plp_cvget(d, u) :- kind(u, "call"), field(u, "function", e0), unparen(e0, e), attr_of(e, o, "get"), pc_chained(o),
     pc_head(e, x), docof(u, d), plp_cv(d, x).
-.decl plp_hcall(d: number, u: node)
+.decl plp_hcall(d: doc, u: node)
 plp_hcall(d, u) :- kind(u, "call"), field(u, "function", e), kind(e, "identifier"), text(e, x), docof(u, d),
     plp_helper(d, x).
 plp_hcall(d, u) :- kind(u, "call"), field(u, "function", e), attr_of(e, o, x), kind(o, "identifier"), text(o, s),
     plp_name("receiver_names", s), docof(u, d), plp_helper(d, x).
-.decl plp_src_call(d: number, v: node)
+.decl plp_src_call(d: doc, v: node)
 plp_src_call(d, v) :- plp_unwrap(v, u), plp_cvget(d, u).
 plp_src_call(d, v) :- plp_unwrap(v, u), plp_hcall(d, u).
 // plp_helper(d, x): a def named x in the file is a runtime-handle helper: annotated so, or one of its own returns
 // is a ContextVar get or a helper call (a fixpoint).
-.decl plp_helper(d: number, x: symbol)
+.decl plp_helper(d: doc, x: symbol)
 plp_helper(d, x) :- plp_ann_hit(f), def_name(f, x), docof(f, d).
 plp_helper(d, x) :- kind(f, "function_definition"), def_name(f, x), field(f, "body", b), within_stop(r, b, pc_fnk),
     plp_ret_val(r, v), docof(f, d), plp_src_call(d, v).
@@ -215,59 +215,63 @@ plp_plugin() :- !option("entryPoint", _).
 plp_explicit(f) :- decorator(f, e), short_name(e, x), (plp_name("PURE_DECORATOR_NAMES", x) ; x = "lazy").
 .decl plp_legacy(f: node)
 plp_legacy(f) :- decorator(f, e), short_name(e, x), plp_name("LEGACY_DECORATOR_NAMES", x).
-.decl plp_kterminal(k: symbol)  // k is a plan-helper terminal, by its qualname
+.decl plp_kterminal(k: symbol) staged // k is a plan-helper terminal, by its qualname
 plp_kterminal(k) :- pc_sym(_, q, f), plp_name("PLAN_HELPER_TERMINAL_NAMES", q), pc_key(f, k).
-.decl plp_calls_terminal(k: symbol)  // k calls one by its name
+.decl plp_calls_terminal(k: symbol) staged // k calls one by its name
 plp_calls_terminal(k) :- pc_rec(f), ast_walk(f, c), kind(c, "call"), short_name(c, x),
     plp_name("PLAN_HELPER_TERMINAL_NAMES", x), pc_key(f, k).
-.decl plp_terminal(k: symbol)  // k targets or calls a plan-helper terminal
+.decl plp_terminal(k: symbol) staged // k targets or calls a plan-helper terminal
 plp_terminal(k) :- pc_edge(k, g, _), plp_kterminal(g).
 plp_terminal(k) :- plp_calls_terminal(k).
 // plp_owner_seed(k): a *_lazy record with an owner parameter (plp_owner_shape) that reaches a terminal.
-.decl plp_owner_shape(k: symbol)
+.decl plp_owner_shape(k: symbol) staged
 plp_owner_shape(k) :- pc_rec(f), def_name(f, x), suffix("_lazy", x), pc_param(f, p), !plp_name("receiver_names", p),
     plp_name("RUNTIME_OWNER_PARAM_NAMES", p), pc_key(f, k).
-.decl plp_owner_seed(k: symbol)
+.decl plp_owner_seed(k: symbol) staged
 plp_owner_seed(k) :- plp_owner_shape(k), plp_terminal(k).
 // The files scan_paths reads (its shared-facts narrowing): those whose text has a pure-lazy trigger, those
 // defining a global-state factory, and those a seed reaches without a base class. When there is none, every file.
 // The walks are the linter's, over the records' keys (purity-calls' pc_key, `module::qualname`): what crosses files is
 // keys, never a node (decision 0677), and each file reads back its own records' (decision 0693).
-.decl plp_shared(k: symbol)
+.decl plp_shared(k: symbol) staged
 plp_shared(k) :- pc_key(f, k), plp_explicit(f).
 plp_shared(k) :- plp_owner_seed(k).
 plp_shared(g) :- plp_shared(k), pc_edge(k, g, 0).
-.decl plp_cand(d: number)
+.decl plp_cand(d: doc)
 plp_cand(d) :- document_source(d, sp), line_text(sp, t), plp_name("file_triggers", x), contains(x, t).
 plp_cand(d) :- pc_rec(f), def_name(f, x), docof(f, d), plp_name("global_state_factories", x).
 plp_cand(d) :- plp_shared(k), pc_key(f, k), docof(f, d).
-.decl plp_anycand()
+.decl plp_anycand() cross_file
 plp_anycand() :- plp_cand(_).
-.decl plp_docin(d: number)
+// Each document, as its own file's row: the clause below is the stage's cross part (it reads `plp_anycand`), which
+// reads no base relation (decisions 0727, 0729).
+.decl plp_file(d: doc)
+plp_file(d) :- doc(d, _, _).
+.decl plp_docin(d: doc) staged
 plp_docin(d) :- plp_cand(d).
-plp_docin(d) :- doc(d, _, _), !plp_anycand().
+plp_docin(d) :- plp_file(d), !plp_anycand().
 // The flag (plp_docin, over every file's candidates) is read only where a record is its key and its document, never
 // at a node: chosen last over each file's rows (decision 0686), a node-keyed relation under it would carry its nodes
 // into the cross-file part (decision 0677). plp_krec(k, d): record k is in file d, each file's own.
-.decl plp_krec(k: symbol, d: number)
+.decl plp_krec(k: symbol, d: doc)
 plp_krec(k, d) :- pc_key(f, k), docof(f, d).
-.decl plp_kexplicit(k: symbol, d: number)
+.decl plp_kexplicit(k: symbol, d: doc)
 plp_kexplicit(k, d) :- pc_key(f, k), plp_explicit(f), docof(f, d).
 // plp_id_in(k, d): the record of key k is in file d, which scan_paths reads (the flag read in d's own part, decision
 // 0686); plp_id_legacy(k): it is a boundary.
-.decl plp_id_in(k: symbol, d: number)
+.decl plp_id_in(k: symbol, d: doc) staged
 plp_id_in(k, d) :- plp_krec(k, d), plp_docin(d).
-.decl plp_id_legacy(k: symbol)
+.decl plp_id_legacy(k: symbol) staged
 plp_id_legacy(k) :- pc_key(f, k), plp_legacy(f).
 // plp_step(k, g): both walks step from record k to the record g it calls, when g is in a file scan_paths reads and
 // is no boundary. A call in one file joined to the record it reaches in another: a crossing meant (decision 0652).
 // The walks over it read keys alone, and are staged (decision 0709).
-.decl plp_step(k: symbol, g: symbol) cross_file
+.decl plp_step(k: symbol, g: symbol) cross_file staged
 plp_step(k, g) :- pc_edge(k, g, _), plp_id_in(g, _), !plp_id_legacy(g).
-.decl plp_colored_id(k: symbol)
+.decl plp_colored_id(k: symbol) staged
 plp_colored_id(k) :- plp_kexplicit(k, d), plp_docin(d).
 plp_colored_id(g) :- plp_colored_id(k), plp_step(k, g).
-.decl plp_owner_id(k: symbol)
+.decl plp_owner_id(k: symbol) staged
 plp_owner_id(k) :- plp_owner_seed(k), plp_id_in(k, _).
 plp_owner_id(g) :- plp_owner_id(k), plp_step(k, g).
 .decl plp_colored(f: node)
@@ -283,7 +287,7 @@ plp_an(f, 1, 0) :- !plp_src_mode(), plp_colored(f), !plp_explicit(f).
 plp_an(f, 1, 1) :- !plp_src_mode(), plp_owner(f), !plp_colored(f).
 // scan_source: a def decorated @pure_lazy, and any def inside one, in a file whose text names a trigger and whose
 // path has no tests/ directory.
-.decl plp_src_doc(d: number)
+.decl plp_src_doc(d: doc)
 plp_src_doc(d) :- document_source(d, sp), line_text(sp, t), plp_name("PURE_SOURCE_TRIGGERS", x), contains(x, t), doc(d, p, _),
     !prefix("tests/", p), !contains("/tests/", p).
 .decl plp_pure_dec(f: node)
@@ -400,7 +404,7 @@ plp_grecv(f, e, g) :- kind(e, "parenthesized_expression"), unparen(e, o), o != e
 .decl plp_wrapper(v: node)
 plp_wrapper(v) :- kind(v, "call"), field(v, "function", g), pc_long(g), pc_head(g, h), plp_name("lazy_wrapper_roots", h),
     short_name(g, l), plp_name("lazy_wrapper_methods", l).
-.decl plp_wsrc(d: number, v: node)
+.decl plp_wsrc(d: doc, v: node)
 plp_wsrc(d, v) :- plp_ret(f, _, v), plp_wrapper(v), docof(f, d), plp_src_call(d, v).
 plp_wsrc(d, v) :- plp_ret(f, _, v), plp_wrapper(v), docof(f, d), within(n, v), plp_src_call(d, n).
 
@@ -509,15 +513,15 @@ plp_payload(n, p, c, q, s, m) :- plp_find(f, n, c, m, s), plp_kept(f, c), pc_qn(
 // ---- PLP-007: what data_layer/*.py exports ----
 // The names: the first top-level `__all__ = [...]` (a list, tuple or set display) when it is one; otherwise
 // (none, or the first is not a display) the module's public from-imports and top-level defs.
-.decl plp_dl_doc(d: number, m: symbol)
+.decl plp_dl_doc(d: doc, m: symbol)
 plp_dl_doc(d, m) :- doc(d, p, m), glob("data_layer/*.py", p), plp_docin(d).
-.decl plp_all_asg(d: number, a: node)
+.decl plp_all_asg(d: doc, a: node)
 plp_all_asg(d, a) :- plp_dl_doc(d, _), modnode(d, mn), child(mn, st, _), asgstmt(a, st), assign_target(a, t),
     kind(t, "identifier"), text(t, "__all__").
-.decl plp_all_first(d: number, v: node)
+.decl plp_all_first(d: doc, v: node)
 plp_all_first(d, v) :- plp_all_asg(d, a), count : { plp_all_asg(d, a2), earlier(a2, a) } = 0, assign_value(a, v0),
     unparen(v0, v), (kind(v, "list") ; kind(v, "tuple") ; kind(v, "set")).
-.decl plp_export(d: number, x: symbol)
+.decl plp_export(d: doc, x: symbol)
 plp_export(d, x) :- plp_all_first(d, v), child(v, e, _), str_const(e, x), !prefix("_", x).
 plp_export(d, x) :- plp_dl_doc(d, _), !plp_all_first(d, _), modnode(d, mn), pc_imp(mn, x, _, "sym"), !prefix("_", x).
 plp_export(d, x) :- plp_dl_doc(d, _), !plp_all_first(d, _), pc_sym(d, x, _), !contains(".", x), !prefix("_", x).
@@ -526,22 +530,22 @@ plp_export(d, x) :- plp_dl_doc(d, _), !plp_all_first(d, _), pc_sym(d, x, _), !co
 // gives the resolution is names, each at its own document: plp_fqin(s, t, d), the record of key t has "module.name" s
 // in file d, which scan_paths reads; plp_reexp(s, q, d), module file d re-exports s's name from q. Each is placed
 // at its document, where the cross-file part reads the flag (decision 0686).
-.decl plp_fqin(s: symbol, t: symbol, d: number)
+.decl plp_fqin(s: symbol, t: symbol, d: doc) staged
 plp_fqin(cat(m, ".", q), cat(m, "::", q), d) :- pc_sym(d, q, _), doc(d, _, m), m != "", plp_docin(d).
-.decl plp_reexp(s: symbol, q: symbol, d: number)
+.decl plp_reexp(s: symbol, q: symbol, d: doc)
 plp_reexp(cat(pm, ".", nm), q, d) :- doc(d, _, pm), plp_docin(d), modnode(d, mn), pc_imp(mn, nm, q, "sym").
 // plp_xseed(s, d): data_layer module file d exports "module.name" s.
-.decl plp_xseed(s: symbol, d: number)
+.decl plp_xseed(s: symbol, d: doc) staged
 plp_xseed(q, d) :- plp_export(d, x), modnode(d, mn), pc_imp(mn, x, q, "sym").
 plp_xseed(cat(m, ".", x), d) :- plp_export(d, x), modnode(d, mn), !pc_imp(mn, x, _, "sym"), doc(d, _, m).
-.decl plp_xq(s: symbol)
+.decl plp_xq(s: symbol) staged
 plp_xq(s) :- plp_xseed(s, _).
 plp_xq(q2) :- plp_xq(s), plp_xstep(s, q2).
 // plp_xstep(s, q): no file scan_paths reads defines s, and s's module re-exports its name from q. A module's import
 // joined to every file's records: a crossing meant (decision 0652).
-.decl plp_xstep(s: symbol, q: symbol) cross_file
+.decl plp_xstep(s: symbol, q: symbol) cross_file staged
 plp_xstep(s, q) :- plp_reexp(s, q, _), !plp_fqin(s, _, _).
-.decl plp_xres(s: symbol, t: symbol)
+.decl plp_xres(s: symbol, t: symbol) staged
 plp_xres(s, t) :- plp_xq(s), plp_fqin(s, t, _).
 plp_xres(s, t) :- plp_xq(s), plp_xstep(s, q2), plp_xres(q2, t).
 
@@ -554,19 +558,19 @@ plp_xres(s, t) :- plp_xq(s), plp_xstep(s, q2), plp_xres(q2, t).
 .decl plp_grand_line(file: symbol, n: number, t: symbol)
 .input plp_ceiling_line(IO=lines, filename="scripts/allowlists/architecture_burn_down_ceilings/pure_lazy_runtime_purity.txt")
 .decl plp_ceiling_line(n: number, t: symbol)
-.decl plp_entry(e: symbol, p: symbol, c: symbol, q: symbol, s: symbol, m: symbol)
+.decl plp_entry(e: symbol, p: symbol, c: symbol, q: symbol, s: symbol, m: symbol) staged
 plp_entry(e, p, c, q, s, m) :- plp_grand_line(file, _, t), plp_entry_fields(t, e, p, c, q, s, m), cat(p, ".txt") = file.
-.decl plp_entry_fields(t: symbol, e: symbol, p: symbol, c: symbol, q: symbol, s: symbol, m: symbol)
+.decl plp_entry_fields(t: symbol, e: symbol, p: symbol, c: symbol, q: symbol, s: symbol, m: symbol) staged
 plp_entry_fields(t, e, p, c, q, s, m) :- plp_grand_line(_, _, t),
     match("\\s*(?<e>(?<p>[^\\t]+)\\t[^\\t]+\\t(?<c>[^\\t]+)\\t(?<q>[^\\t]+)\\t(?<s>[^\\t]+)\\t(?<m>[^\\t]+?))\\s*", t).
 allow_entry("plp", e) :- plp_entry(e, _, _, _, _, _).
 allow_entry("plp_ceiling", e) :- plp_ceiling_line(_, t), match("\\s*(?<e>[^\\t]+\\t[^\\t]+\\t[^\\t]+?)\\s*", t).
-.decl plp_approved(p: symbol, c: symbol, q: symbol, s: symbol, m: symbol, a: number)
+.decl plp_approved(p: symbol, c: symbol, q: symbol, s: symbol, m: symbol, a: number) staged
 plp_approved(p, c, q, s, m, a) :- plp_entry(_, p, c, q, s, m), a = count : { plp_entry(_, p, c, q, s, m) }.
 // plp_found(p, c, q, s, m, l): one finding per line (the linter dedupes on code, file, line and message).
-.decl plp_found(p: symbol, c: symbol, q: symbol, s: symbol, m: symbol, l: number)
+.decl plp_found(p: symbol, c: symbol, q: symbol, s: symbol, m: symbol, l: number) staged
 plp_found(p, c, q, s, m, l) :- plp_payload(n, p, c, q, s, m), node_line_number(n, l).
-.decl plp_found_n(p: symbol, c: symbol, q: symbol, s: symbol, m: symbol, k: number)
+.decl plp_found_n(p: symbol, c: symbol, q: symbol, s: symbol, m: symbol, k: number) staged
 plp_found_n(p, c, q, s, m, k) :- plp_found(p, c, q, s, m, _), k = count : { plp_found(p, c, q, s, m, _) }.
 // plp_report(n): the finding at n stands: not the plugin, or beyond its payload's approved count.
 .decl plp_report(n: node)
@@ -575,7 +579,7 @@ plp_report(n) :- plp_payload(n, p, c, q, s, m), plp_plugin(), !plp_approved(p, c
 plp_report(n) :- plp_payload(n, p, c, q, s, m), plp_plugin(), plp_approved(p, c, q, s, m, a), plp_found_n(p, c, q, s, m, k),
     node_line_number(n, l), r = count : { plp_found(p, c, q, s, m, l2), l2 < l }, r < k - a.
 // The list's own errors: the whole list against every file's findings, a crossing meant (decision 0693).
-.decl plp_list_error(m: symbol) cross_file
+.decl plp_list_error(m: symbol) cross_file staged
 plp_list_error(cat("spurious allowlist entry: ", e)) :- plp_entry(e, p, c, q, s, m), plp_approved(p, c, q, s, m, a),
     !plp_found(p, c, q, s, m, _).
 plp_list_error(cat("spurious allowlist entry: ", e)) :- plp_entry(e, p, c, q, s, m), plp_approved(p, c, q, s, m, a),

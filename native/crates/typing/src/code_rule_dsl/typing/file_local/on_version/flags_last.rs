@@ -81,6 +81,8 @@ impl<'v> Program<'v> {
                     && !whole.local.contains(rel)
                     && !whole.constants.contains(rel)
                     && !chosen.contains(rel)
+                    // Declared `staged` (decision 0729 rule 4): a stage makes it, and each file reads it as an input.
+                    && !self.f.qualified(rel, super::super::STAGED)
                     && rels.candidate[r as usize]
                     && !rels.output[r as usize]
                     && self.of_documents(&whole, rel)

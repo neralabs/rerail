@@ -149,7 +149,7 @@ bridge(f, "l2070_batching") :- batching_facade(f).
 // api_exempt(d): document d may import impl/ although it is under api/. One rule per early return of the Python linter's
 // check_api_impl_separation: TypeScript bridge, metadata, tests, admin tools, event-pipeline bridges, the
 // connection factory, and the bridge() list (a "" directory matches any path; otherwise the directory must appear).
-.decl api_exempt(d: number)
+.decl api_exempt(d: doc)
 api_exempt(d) :- path_part(d, "l9900_ts_models").
 api_exempt(d) :- path_part(d, "l3200_metadata").
 api_exempt(d) :- path_part(d, "tests"), path_part(d, "api").

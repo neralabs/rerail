@@ -26,13 +26,13 @@ names_this_rule(c) :- eslint_directive(c), js_comment(c, _, v), match("[\\s\\S]*
 // warn_term(t, re): ESLint's convertToRegExp, as a whole-text match: the term with regex characters escaped,
 // \b on a word-character end, and at "start" only spaces and decoration before it.
 //   "todo" at start → (?i)[\s]*todo\b[\s\S]*        "!fix" anywhere → (?i)[\s\S]*!fix[\s\S]*
-.decl warn_term(t: symbol, re: symbol)
+.decl warn_term(t: symbol, re: symbol) staged
 warn_term(t, cat("(?i)", cat(lead, cat(@replace_all(t, "([-|\\\\{}()\\[\\]^$+*?.])", "\\${1}"), cat(tail, "[\\s\\S]*"))))) :-
     term(t), lead(t, lead), (match("[\\s\\S]*\\w", t), tail = "\\b" ; !match("[\\s\\S]*\\w", t), tail = "").
 .decl term(t: symbol)
 term(t) :- option_item("terms", _, t).
 term(t) :- !option_item("terms", _, _), (t = "todo" ; t = "fixme" ; t = "xxx").
-.decl lead(t: symbol, l: symbol)  // what may come before the term
+.decl lead(t: symbol, l: symbol) staged // what may come before the term
 lead(t, cat("[\\s", cat(d, "]*"))) :- term(t), !option("location", "anywhere"), decoration(d).
 lead(t, "[\\s\\S]*\\b") :- term(t), option("location", "anywhere"), match("\\w[\\s\\S]*", t).
 lead(t, "[\\s\\S]*") :- term(t), option("location", "anywhere"), !match("\\w[\\s\\S]*", t).

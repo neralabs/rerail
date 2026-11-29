@@ -319,11 +319,11 @@ py_qualname(f, @dot(p, x)) :- def_name(f, x), nearest(f, s, scope), kind(s, "cla
 py_qualname(f, @dot(@dot(p, "<locals>"), x)) :- def_name(f, x), nearest(f, s, scope),
     kind(s, "function_definition"), py_qualname(s, p).
 // stub_file(d): document d is a stub, a `.pyi` file. Python never runs one.
-.decl stub_file(d: number)
+.decl stub_file(d: doc)
 stub_file(d) :- doc(d, p, _), suffix(".pyi", p).
 // path_module(d, q): the document's path as a dotted name, `__init__` kept: "pkg/__init__.py" gives
 // "pkg.__init__". doc's module column drops it; symbol graphs keyed by path need it.
-.decl path_module(d: number, q: symbol)
+.decl path_module(d: doc, q: symbol)
 path_module(d, @replace_all(@replace_all(p, "\\.pyi?$", ""), "/", ".")) :- doc(d, p, _), match(".*\\.pyi?", p).
 
 // ---- 7. annotations ----------------------------------------------------------------------------------------------

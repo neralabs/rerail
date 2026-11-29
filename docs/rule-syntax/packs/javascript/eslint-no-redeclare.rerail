@@ -38,7 +38,7 @@ no_redeclare(at, cat("Remove this duplicate '", x, "' from the global comments; 
 
 // builtin_doc(d, x): with builtinGlobals, x is a built-in global of document d. A `/* global x */` comment
 // does not change that: the built-in is still the variable's first declaration, and the comment a later one.
-.decl builtin_doc(d: number, x: symbol)
+.decl builtin_doc(d: doc, x: symbol)
 builtin_doc(d, x) :- program(d, _), !option("builtinGlobals", "false"), global_var(d, x), (es_builtin(x) ; es_global(x)).
 // builtin_in(s, x): x is a built-in global and s the global scope's block, so a declaration there redeclares it.
 //   var Object;  let JSON;  class Reflect {}      in a script: all three

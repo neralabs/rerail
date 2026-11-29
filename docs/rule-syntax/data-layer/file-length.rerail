@@ -46,7 +46,7 @@ invalid_allowlist_signature(@place(".file-length-allowlist.json", 1)) :- allowli
 // __pycache__ already; the script also skips these three.
 .decl skipped(part: symbol)
 skipped(".pytest_cache"). skipped("node_modules"). skipped(".hypothesis").
-.decl long_file(d: number, path: symbol, n: number)
+.decl long_file(d: doc, path: symbol, n: number)
 long_file(d, p, n) :- doc(d, p, _), line_count(d, n), n > 2000, count : { path_part(d, x), skipped(x) } = 0.
 
 // One code for both cases, as in the script; the message says which. Line 1: the finding is about the whole

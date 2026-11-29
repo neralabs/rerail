@@ -1,7 +1,7 @@
 //! Metal, as the engine's device (`rerail-device-metal`): the implementations of the logic's and the transducer's
 //! device interfaces (`logic::device::{Device, SolverDevice}`, `transducer::packed::device::MatcherDevice`) over the Metal
 //! code, registered as the engine loads (`crate::install_devices`). macOS only; the core never names it.
-use crate::code_rule_dsl::logic::device::{ColumnStats, Device, JoinPlan, Refused, Report, SolverDevice, StatColumn, lattice, nearest};
+use crate::code_rule_dsl::logic::device::{Ahead, ColumnStats, Device, JoinPlan, Refused, Report, SolverDevice, StatColumn, lattice, nearest};
 use crate::code_rule_dsl::logic::native::setfix::{Fresh, Interner, JoinRule, Store, device as joins};
 use crate::code_rule_dsl::transducer::packed::{self, Error};
 
@@ -137,6 +137,12 @@ impl SolverDevice for Metal {
         joins::submit(&plans(rules)?, store, names)
     }
 
+    fn submit_units(&self, units: &[(&[(&JoinPlan, &JoinRule, usize)], &Store)], names: &Interner, now: bool) -> Result<Option<Vec<u64>>, String> {
+        let plans: Vec<Vec<(&joins::Plan, &JoinRule, usize)>> = units.iter().map(|(rules, _)| plans(rules)).collect::<Result<_, _>>()?;
+        let units: Vec<(&[(&joins::Plan, &JoinRule, usize)], &Store)> = plans.iter().zip(units).map(|(p, (_, s))| (&p[..], *s)).collect();
+        joins::submit_units(&units, names, now)
+    }
+
     fn resume(&self, ticket: u64, rules: &[(&JoinPlan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<rerail_blocks::vector::Vector<u64>, String> {
         let plans = plans(rules)?;
         // Its submission's again where the system stopped it: the same joins run anew.
@@ -147,9 +153,17 @@ impl SolverDevice for Metal {
         })
     }
 
-    fn build_indexes(&self, plans: &[&JoinPlan]) -> Result<usize, String> {
-        let plans: Vec<&joins::Plan> = plans.iter().map(|p| p.0.downcast_ref::<joins::Plan>().ok_or_else(|| "a join plan of another device".to_owned())).collect::<Result<_, _>>()?;
-        joins::build_indexes(&plans)
+    fn index_items(&self, plans: &[&JoinPlan]) -> Result<Vec<Ahead>, String> {
+        let mut items = Vec::new();
+        for p in plans {
+            let plan = p.0.downcast_ref::<joins::Plan>().ok_or_else(|| "a join plan of another device".to_owned())?;
+            for (stage, look, key, rows) in joins::index_stages(plan) {
+                let p = (*p).clone();
+                // An index's sort: about 30 ns a row.
+                items.push(Ahead { key, seconds: rows as f64 * 30e-9, build: Box::new(move || joins::build_index(p.0.downcast_ref::<joins::Plan>().expect("a plan of this device"), stage, look)) });
+            }
+        }
+        Ok(items)
     }
 
     fn reads_own(&self, plan: &JoinPlan) -> bool {

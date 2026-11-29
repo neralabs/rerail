@@ -3104,7 +3104,7 @@ UKL_COLD uint32_t clif_dir_doc_of_row(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t
   uint64_t v16=((uint64_t)(v3));
   uint64_t v17=v16*((uint64_t)(320ul));
   uint64_t v18=v7+v17;
-  v19=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v18+((uint64_t)(((int64_t)(312))))))));
+  v19=((uint32_t)(*(CLIF_BLOCK_SPACE const uint32_t*)(t+(v18+((uint64_t)(((int64_t)(316))))))));
   uint8_t v20=((uint8_t)((uint32_t)(v19)<(uint32_t)(v8)));
   if(v20!=0){
    uint64_t v22=((uint64_t)(v3));

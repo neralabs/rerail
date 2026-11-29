@@ -130,7 +130,8 @@ enum Members {
 /// A column type in the engine's names.
 fn ty(t: &str) -> String {
     match t {
-        "number" | "unsigned" => "int".to_owned(),
+        // A document key (decision 0729) is a number to the engine; the type check (`place_type`) keeps it apart.
+        "number" | "unsigned" | "doc" => "int".to_owned(),
         // A tape, a digest and a blob are stored as symbols (their content keys, decision 0103 §3); `tape_type` checks
         // them before lowering.
         "symbol" | "tape" | "digest" | "blob" => "sym".to_owned(),
@@ -6110,6 +6111,27 @@ impl Lowerer {
                 // `@concat(a, b, c)` is `@concat(@concat(a, b), c)`, as Soufflé's `cat` is.
                 if name == "concat" && terms.len() > 2 {
                     return Ok(concat(self, terms));
+                }
+                // t17's catalogue: `@sub(a, b, c)` is `a − b − c`, `@sub(@sub(a, b), c)`; `@join_nonempty(s, a, b, c)` is
+                // `@join_nonempty(s, @join_nonempty(s, a, b), c)`, which drops empty parts as each join does.
+                if name == "sub" && terms.len() > 2 {
+                    let mut terms = terms.into_iter();
+                    let first = terms.next().expect("three or more");
+                    return Ok(terms.fold(first, |acc, t| call(self, "sub", vec![acc, t])));
+                }
+                if name == "join_nonempty" && terms.len() > 3 {
+                    let mut terms = terms.into_iter();
+                    let sep = terms.next().expect("four or more");
+                    let first = terms.next().expect("four or more");
+                    return Ok(terms.fold(first, |acc, t| call(self, "join_nonempty", vec![sep.clone(), acc, t])));
+                }
+                // Arithmetic takes two arguments (`@sub` more, above): a call of another count is refused, not read.
+                if matches!(name.as_str(), "add" | "sub" | "mul" | "div" | "max" | "min") && terms.len() != 2 {
+                    return Err(Error::Syntax(format!("@{name} takes two arguments, not {}", terms.len())));
+                }
+                // `.rerail`'s `@substr` is `(s, start, length)`, its start counted from 0: SQL's `substr(s, y)` is not it.
+                if name == "substr" && terms.len() != 3 {
+                    return Err(Error::Syntax(format!("@substr takes three arguments (a text, a start counted from 0, a length), not {}", terms.len())));
                 }
                 call(self, if name == "dot" { "cat" } else { &name }, terms)
             }

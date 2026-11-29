@@ -106,14 +106,14 @@ node_target_file(n, @join(@dir(p), x)) :- node_target(n, x, _), !spec_resolved(n
 node_target_file(n, x) :- node_target(n, x, _), !spec_resolved(n, _), spec_kind(n, "absolute").
 
 // pkg_lists(d, m): getPackageNames of d's package.json and of its workspace root's.
-.decl pkg_lists(d: number, m: symbol)
+.decl pkg_lists(d: doc, m: symbol)
 pkg_lists(d, m) :- pkg_file(d, dir, _), pkg_lists_in(dir, m).
 pkg_lists(d, m) :- pkg_file(d, dir, _), pkg_workspace_root(dir, root), pkg_lists_in(root, m).
-.decl pkg_lists_in(dir: symbol, m: symbol)
+.decl pkg_lists_in(dir: symbol, m: symbol) staged
 pkg_lists_in(dir, m) :- package_field(dir, "name", m).
 pkg_lists_in(dir, m) :- pkg_dep(dir, _, m).
 // pkg_dep(dir, field, m): m is a key of dir/package.json's dependency field (JSON-pointer escapes decoded).
-.decl pkg_dep(dir: symbol, field: symbol, m: symbol)
+.decl pkg_dep(dir: symbol, field: symbol, m: symbol) staged
 pkg_dep(dir, f, @replace_all(@replace_all(e, "~1", "/"), "~0", "~")) :- package_field(dir, k, _),
     match("(?<f>dependencies|devDependencies|peerDependencies|optionalDependencies)/(?<e>.+)", k).
 // pkg_workspace_root(dir, root): the nearest package.json above dir whose workspaces (a list, or { packages: […] })
@@ -126,7 +126,7 @@ pkg_ws_nearer(dir, root) :- pkg_ws_in(dir, root), pkg_ws_in(dir, r), strlen(r) >
 pkg_ws_in(dir, root) :- pkg_ws_rel(dir, root, rel), pkg_ws_pat(root, p, 0), glob(p, rel), !pkg_ws_out(dir, root).
 .decl pkg_ws_out(dir: symbol, root: symbol)
 pkg_ws_out(dir, root) :- pkg_ws_rel(dir, root, rel), pkg_ws_pat(root, p, 1), glob(p, rel).
-.decl pkg_ws_pat(root: symbol, p: symbol, neg: number)  // "./pkgs/*/" gives "pkgs/*"; "!x" is negated
+.decl pkg_ws_pat(root: symbol, p: symbol, neg: number) staged // "./pkgs/*/" gives "pkgs/*"; "!x" is negated
 pkg_ws_pat(root, @replace_all(@replace_all(q, "^\\./", ""), "/+$", ""), n) :- package_field(root, k, raw),
     match("workspaces/([0-9]+|packages/[0-9]+)", k),
     (prefix("!", raw), n = 1, q = substr(raw, 1, strlen(raw) - 1) ; !prefix("!", raw), n = 0, q = raw), q != "".
@@ -150,28 +150,28 @@ spec_type_skipped(n) :- option("ignoreTypeImport", "true"), field(i, "source", n
 // checkPublish's halves (the interface above). Each file names its targets' files and packages under its document;
 // whether npm publishes them reads other files (package.json, what npm ignores), so it is answered by document and
 // path, and a rule's finding joins the two.
-.decl spec_publish_file(n: node, style: symbol, d: number, f: symbol)
+.decl spec_publish_file(n: node, style: symbol, d: doc, f: symbol)
 spec_publish_file(n, st, d, f) :- node_target(n, x, st), !builtin_spec(x), !spec_package(n, _), node_target_file(n, f),
     docof(n, d).
-.decl spec_publish_dep(n: node, style: symbol, d: number, m: symbol)
+.decl spec_publish_dep(n: node, style: symbol, d: doc, m: symbol)
 spec_publish_dep(n, st, d, m) :- node_target(n, x, st), !builtin_spec(x), spec_package(n, m), docof(n, d).
-.decl spec_target_in(d: number, f: symbol)  // document d names file f
+.decl spec_target_in(d: doc, f: symbol)  // document d names file f
 spec_target_in(d, f) :- spec_publish_file(_, _, d, f).
-.decl pkg_unpublished_file(d: number, f: symbol)
+.decl pkg_unpublished_file(d: doc, f: symbol) staged
 pkg_unpublished_file(d, f) :- spec_target_in(d, f), pkg_checked_file(d, _), npm_ignored(f).
 // f is not inside d's package (the plugin counts a "../" path as unpublished).
 pkg_unpublished_file(d, f) :- spec_target_in(d, f), pkg_checked_file(d, dir), dir != "", !prefix(cat(dir, "/"), f).
 pkg_unpublished_file(d, f) :- spec_target_in(d, f), pkg_checked_file(d, ""), prefix("../", f).
-.decl pkg_dev_only(d: number, m: symbol)
+.decl pkg_dev_only(d: doc, m: symbol) staged
 pkg_dev_only(d, m) :- pkg_checked_file(d, dir), pkg_dep(dir, "devDependencies", m), !pkg_runtime_dep(dir, m),
     !allow_module(m).
 .decl spec_unpublished_says(why: symbol, msg: symbol)
 spec_unpublished_says("file", "npm does not publish this file, so the published package cannot load it.").
 spec_unpublished_says("dev", "This package is only a devDependency, so the published package cannot load it.").
-.decl pkg_runtime_dep(dir: symbol, m: symbol)
+.decl pkg_runtime_dep(dir: symbol, m: symbol) staged
 pkg_runtime_dep(dir, m) :- pkg_dep(dir, f, m), f != "devDependencies".
 // pkg_checked_file(d, dir): a file npm publishes, of package dir that ignorePrivate does not skip.
-.decl pkg_checked_file(d: number, dir: symbol)
+.decl pkg_checked_file(d: doc, dir: symbol)
 pkg_checked_file(d, dir) :- pkg_file(d, dir, _), doc(d, f, _), !npm_ignored(f), !pkg_private_skip(dir).
-.decl pkg_private_skip(dir: symbol)
+.decl pkg_private_skip(dir: symbol) staged
 pkg_private_skip(dir) :- package_field(dir, "private", "true"), !option("ignorePrivate", "false").

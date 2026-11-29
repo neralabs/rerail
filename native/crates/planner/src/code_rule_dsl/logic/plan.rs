@@ -1226,7 +1226,7 @@ impl<'a> Run<'a, '_> {
             Some([first, rest @ ..]) if rest.iter().all(|r| r == first) => *first,
             _ => src.len() as i64,
         };
-        super::native::component::hold_view_in_place(self.db, rel, Arc::clone(src), cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), types);
+        super::native::component::hold_view_in_place_of(self.db, rel, Some(base), Arc::clone(src), cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), types);
         if let Some(live) = self.view_stats_held(base, &names, cols, n, batch.is_some()) {
             self.model.stats.lazy.0.remove(rel);
             live_stats(&mut self.model, rel, live);
@@ -2025,19 +2025,41 @@ impl spike_strata::Inputs for Run<'_, '_> {
 /// Whether a text-test stratum's rules are its native's definition (`h(x…) :- input(x…), test`), so the native makes
 /// its rows: in a maintained form its relation's rules are its old rows and its new ones (`maintain`), made as rules,
 /// while its `h__ins` and a stratum derived again are the definition.
-/// Decision 0707: the indexes the strata about to run probe by (their seed joins, `specs`), built before any of them
-/// runs, in one batch of the device's, where the strata run on the device (or its join programs on the host): each
-/// stratum finds each built, none builds its own beside another's.
-fn indexes_first(db: &Connection, specs: &[&PlanJoin]) -> Result<()> {
-    if !placement::device_on() && !placement::host_joins() {
-        return Ok(());
+/// Decision 0707: whether the indexes the strata about to run probe by (their seed joins) are built ahead of them, as
+/// the device would compile them: `Some(host)` where the strata run on the device (`false`) or its join programs on the
+/// host (`true`), so each stratum finds each built and none builds its own beside another's (decision 0730: each an
+/// item, `ahead_items`).
+fn ahead_device() -> Option<bool> {
+    (placement::device_on() || placement::host_joins()).then(|| !placement::device_on())
+}
+
+/// Builds `items` now, each a job of the stream, beside each other: what a maintained level's strata, which the loop
+/// runs one by one, wait for (decision 0730). How many were built.
+/// Decision 0730: a stratum's items planned off the loop's thread (`ahead_items` on the connection's scope alone, no
+/// SQL: `Db::detached`), for a job of the stream. The job holds the connection's data while it reads it.
+fn items_job(db: &crate::code_rule_dsl::facts::vtab::Db<'_>, reads: BTreeSet<String>, wants: BTreeSet<(String, Vector<usize>)>, specs: Vec<PlanJoin>, device: Option<bool>) -> impl FnOnce() -> std::result::Result<Vec<crate::code_rule_dsl::logic::device::Ahead>, String> + Send + 'static {
+    /// The scope and the data it reads, kept together (`Strand`'s last field, as there).
+    struct Scope(crate::code_rule_dsl::facts::vtab::Db<'static>, Arc<crate::code_rule_dsl::facts::vtab::ConnData>);
+    // SAFETY: a detached `Db` holds no connection (its SQL is an error); the data it reads is `Send + Sync`, kept
+    // alive by the `Arc` beside it.
+    unsafe impl Send for Scope {}
+    // SAFETY: the scope is used only while `keep` lives: both are moved into the job, together.
+    let (db, keep) = unsafe { db.detached() };
+    let scope = Scope(db, keep);
+    move || {
+        let scope = scope;
+        let specs: Vec<&PlanJoin> = specs.iter().collect();
+        super::native::component::ahead_items(scope.0, &reads, &wants, &specs, device).map_err(|e| e.to_string())
     }
-    let _wave = super::profile::span(|| "device wave (indexes)".into());
-    let built = super::native::component::prefetch_device_indexes(db, specs, !placement::device_on())?;
-    if built > 0 {
-        super::profile::decision("indexes first (decision 0707)", || format!("{built} indexes built before the {} seed joins that probe them", specs.len()));
+}
+
+fn build_now<'s>(stream: &rerail_accel::stream::Stream<'s, '_>, ambient: &'s Ambient, items: Vec<crate::code_rule_dsl::logic::device::Ahead>) -> Result<usize> {
+    let hs: Vec<_> = items.into_iter().map(|i| { let build = i.build; stream.submit(i.seconds, move || { let _in = ambient.enter(); build() }) }).collect();
+    let mut n = 0;
+    for h in hs {
+        n += stream.wait(h).map_err(Error::Plan)?.map_err(Error::Plan)?;
     }
-    Ok(())
+    Ok(n)
 }
 
 fn text_test_defined(vs: &body::Versions, rules: &[body::RuleKey], input: &str) -> bool {
@@ -8278,7 +8300,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             };
             while reads_asked(&asked) {
                 if let Some(b) = board.as_mut() {
-                    b.collect(&mut run, stream)?;
+                    b.collect(&mut run, stream, &ambient)?;
                 }
                 take_answers(&mut run, &mut asked, &mut arrived, &mut waiting, &mut outcome, &mut carry, &sccs, &last, std::time::Duration::from_millis(1))?;
             }
@@ -8684,22 +8706,16 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                         specs.extend(run.seed_specs(scc, &rules));
                     }
                 }
-                if native.contains("program") {
-                    let reads: BTreeSet<String> = (at..end).flat_map(|j| level_reads[j].iter().cloned()).collect();
-                    let (built, rels) = super::native::component::prefetch_indexes(db, &reads);
-                    if built > 0 {
-                        super::profile::decision("indexes built ahead (decision 0706)", || format!("a maintained level of {} strata: {built} indexes over {rels} relations", end - at));
-                    }
-                }
-                if !wants.is_empty() {
-                    let _wave = super::profile::span(|| "device wave (count tables, a maintained level)".into());
-                    let (launches, rels) = super::native::component::prefetch_tables(db, &wants)?;
-                    if launches > 0 {
-                        super::profile::decision("device waves (decision 0095 §5)", || format!("a maintained level of {} strata: {launches} count tables over {rels} relations in one batch", end - at));
-                    }
+                // What the level's strata wait for (decision 0730), built now, beside each other: the loop runs them
+                // one by one.
+                let reads: BTreeSet<String> = if native.contains("program") { (at..end).flat_map(|j| level_reads[j].iter().cloned()).collect() } else { BTreeSet::new() };
+                let items = super::native::component::ahead_items(db, &reads, &wants, &specs.iter().map(|s| &s.0).collect::<Vec<_>>(), ahead_device().filter(|_| !specs.is_empty()))?;
+                if !items.is_empty() {
+                    let offered = items.len();
+                    let built = build_now(stream, &ambient, items)?;
+                    super::profile::decision("built ahead (decision 0730)", || format!("a maintained level of {} strata: {built} of {offered} indexes and count tables", end - at));
                 }
                 if !specs.is_empty() {
-                    indexes_first(db, &specs.iter().map(|s| &s.0).collect::<Vec<_>>())?;
                     let specs: Vec<PlanJoin> = specs.into_iter().filter_map(|(s, pairs)| pairs.then_some(s)).collect();
                     let _wave = super::profile::span(|| "level wave (joins, a maintained level)".into());
                     let sent = super::native::component::prefetch_joins(db, &specs)?;
@@ -9203,19 +9219,6 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 plans
             };
             let level: Vector<usize> = level.iter().copied().filter(|&j| plans_ahead(j, &run)).collect();
-            let wants: BTreeSet<(String, Vector<usize>)> = level.iter().flat_map(|&j| wants_of[j].iter().cloned()).collect();
-            let reads: BTreeSet<String> = level.iter().flat_map(|&j| level_reads[j].iter().cloned()).collect();
-            let (built, rels) = super::native::component::prefetch_indexes(db, &reads);
-            if built > 0 {
-                super::profile::decision("indexes built ahead (decision 0706)", || format!("a level of {} strata: {built} indexes over {rels} relations", level.len()));
-            }
-            if !wants.is_empty() {
-                let _wave = super::profile::span(|| "device wave (count tables)".into());
-                let (launches, rels) = super::native::component::prefetch_tables(db, &wants)?;
-                if launches > 0 {
-                    super::profile::decision("device waves (decision 0095 §5)", || format!("a level of {} strata: {launches} count tables over {rels} relations in one batch", level.len()));
-                }
-            }
             // The level's first joins (decision 0100 §5, §6): every seed join of its strata that reads only
             // relations already held, sent to the executor as one batch while the level's strata run.
             // Not planned at all where the batch is off (`RERAIL_LEVEL_JOINS=off`), nor in a maintained run (a
@@ -9240,11 +9243,36 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 run.model.wants_strata(&vs, strata, &mut wanted)?;
                 run.model.make_statistics(f0, &wanted)?;
             }
-            let mut specs: Vec<(PlanJoin, bool)> = native_ones.iter().flat_map(|&j| run.seed_specs(&sccs[j], &by_stratum[j])).collect();
-            let own = specs[..].iter().filter(|s| s.1).count();
-            specs.extend(later.iter().flat_map(|&j| run.seed_specs(&sccs[j], &by_stratum[j])));
+            // What each of the level's strata waits for (decision 0730): its indexes and count tables, each an item
+            // built once, beside every other; a stratum runs once its own are built, not the level's. The next level's,
+            // chained, too: its seed joins' indexes.
+            let mut specs: Vec<(PlanJoin, bool)> = Vec::new();
+            let mut own = 0;
+            let mut ahead: Vec<(usize, Vec<crate::code_rule_dsl::logic::device::Ahead>)> = Vec::new();
+            for (k, &j) in level.iter().chain(&later).enumerate() {
+                let mine: Vec<(PlanJoin, bool)> = if native_ones.contains(&j) || k >= level.len() { run.seed_specs(&sccs[j], &by_stratum[j]) } else { Vec::new() };
+                let (reads, wants) = if k < level.len() { (level_reads[j].clone(), wants_of[j].clone()) } else { (BTreeSet::new(), BTreeSet::new()) };
+                // With the board, planned by a job of the stream (`Board::plan`); without it, here, built at once.
+                match board.as_mut() {
+                    Some(b) => b.plan(j, &run.db, reads, wants, mine.iter().map(|s| s.0.clone()).collect(), ahead_device(), stream, &ambient)?,
+                    None => ahead.push((j, super::native::component::ahead_items(db, &reads, &wants, &mine.iter().map(|s| &s.0).collect::<Vec<_>>(), ahead_device().filter(|_| !mine.is_empty()))?)),
+                }
+                if k < level.len() {
+                    own += mine.iter().filter(|s| s.1).count();
+                }
+                specs.extend(mine);
+            }
+            let offered: usize = ahead.iter().map(|(_, i)| i.len()).sum();
+            match board.as_mut() {
+                Some(_) => {}
+                None => {
+                    let built = build_now(stream, &ambient, ahead.into_iter().flat_map(|(_, i)| i).collect())?;
+                    if built > 0 {
+                        super::profile::decision("built ahead (decision 0730)", || format!("a level of {} strata: {built} of {offered} indexes and count tables", level.len()));
+                    }
+                }
+            }
             if !specs.is_empty() {
-                indexes_first(db, &specs.iter().map(|s| &s.0).collect::<Vec<_>>())?;
                 let specs: Vec<PlanJoin> = specs.into_iter().filter_map(|(s, pairs)| pairs.then_some(s)).collect();
                 let _wave = super::profile::span(|| "level wave (joins)".into());
                 let sent = super::native::component::prefetch_joins(db, &specs)?;
@@ -9305,7 +9333,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                         }
                         Ok(true)
                     };
-                    b.collect(&mut run, stream)?;
+                    b.collect(&mut run, stream, &ambient)?;
                     b.issue(at, &mut run, &sccs, &rules_of, &wants_of, &level_reads, &mut waved, &mut load_early, stream, &ambient)?;
                     b.retire_at(at, &mut run, stream, &ambient, &mut |b, run| {
                         // What the jobs that ended while the loop waits finished reading goes now (decision 0592).
@@ -9325,7 +9353,13 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                     run.why_class = class;
                     Native::Declined
                 }
-                issue::Got::Not | issue::Got::Here => run.native_stratum(&super::front::CompAt::of(&sccs, at), &rules)?,
+                issue::Got::Not | issue::Got::Here => {
+                    // What it waits for is built (decision 0730): its own items, not the level's.
+                    if let Some(b) = board.as_mut() {
+                        b.wait_ready(at, &mut run, stream, &ambient)?;
+                    }
+                    run.native_stratum(&super::front::CompAt::of(&sccs, at), &rules)?
+                }
             };
             drop(native_span);
             // `RERAIL_LEVEL_TRACE=<file>`: each native stratum's level and thread CPU (decision 0100 step 6).
@@ -9457,9 +9491,16 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         finish_wave(&mut run, &mut waiting, &mut outcome, &mut carry, &sccs, &last, &mut asked)?;
         while !asked.is_empty() {
             if let Some(b) = board.as_mut() {
-                b.collect(&mut run, stream)?;
+                b.collect(&mut run, stream, &ambient)?;
             }
             take_answers(&mut run, &mut asked, &mut arrived, &mut waiting, &mut outcome, &mut carry, &sccs, &last, std::time::Duration::from_millis(1))?;
+        }
+    }
+    // What was built ahead for strata no one waited for (a chained level that did not run) ends, its errors the run's.
+    if let Some(b) = board.as_mut() {
+        b.drain(stream)?;
+        if b.ahead.0 + b.ahead.1 > 0 {
+            super::profile::decision("built ahead (decision 0730)", || format!("{} indexes and count tables built, each once; {} more strata waited for one built for another", b.ahead.0, b.ahead.1));
         }
     }
     // A debugging aid: `RERAIL_REL_ROWS=<file>` appends each derived relation's rows; `RERAIL_REL_DIR=<dir>` writes

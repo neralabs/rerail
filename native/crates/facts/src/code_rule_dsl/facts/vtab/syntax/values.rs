@@ -395,7 +395,7 @@ pub(super) struct Dir {
     /// home is of the batch's rows alone: an index of the layered rows was never found there, and with its room taken
     /// by the base's indexes, each stratum built its own into a fresh home (the data-layer rules over 50 files: about
     /// 2,000 builds of `child`'s index of 58-70 K rows, 47 of the join program's 61 s, 2026-11-25).
-    homes: [std::sync::OnceLock<Option<(usize, crate::code_rule_dsl::facts::rows::Part)>>; 16],
+    homes: [std::sync::OnceLock<Option<(usize, crate::code_rule_dsl::facts::rows::Part)>>; super::device_chunk::VIEW_CODES],
     batches: Vec<Arc<super::Batch>>,
     /// The `node` view's rows by kind over the directory (`Batch::kind_table_over`: the chunk's batch's lists, then
     /// each value's), its offset in the chunk's block: made the first time a stage probes the layered view by kind.
@@ -879,7 +879,12 @@ impl Layered {
         }
         // Its own home, of its own rows (`Dir::homes`), not the base's.
         let make = || crate::code_rule_dsl::facts::rows::Part::for_device_indexed(0, rows, rerail_blocks::relation::ADDED_INDEXES).ok();
-        dv_ref.home = match dir.homes.get(dv_ref.view as usize)?.get_or_init(|| make().map(|part| (rows, part))) {
+        // Every view's code has its home (`VIEW_CODES`); a code past them refuses, counted.
+        let Some(home) = dir.homes.get(dv_ref.view as usize) else {
+            crate::code_rule_dsl::prof::count("views.refused.no_home", 1);
+            return None;
+        };
+        dv_ref.home = match home.get_or_init(|| make().map(|part| (rows, part))) {
             Some((n, part)) if *n == rows => part.clone(),
             // Rows of another count than the first reader's: a home of its own, as each was before.
             _ => make()?,
@@ -1047,6 +1052,9 @@ impl Source for Layered {
     }
     fn made_on_lookup(&self) -> bool {
         self.base.made_on_lookup()
+    }
+    fn text_matcher(&self) -> Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
+        self.base.text_matcher()
     }
     fn build_value_index(&self, column: usize) -> Option<usize> {
         self.base.build_value_index(column)
@@ -1611,6 +1619,14 @@ impl Source for Layered {
         });
         Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at, dirs: [dir.views.host.dir, dir.views.dir.unwrap_or(0)], dir_at: dir.views.at as u64 })
     }
+    // A chunk's rows alone are its base's, which the device reads whole (`MadeRows` makes them).
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn in_block_whole(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        if !self.has_parts() {
+            return self.base.in_block_whole();
+        }
+        self.in_block()
+    }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_view(&self) -> Option<DeviceView> {
         if !self.has_parts() {
@@ -1659,14 +1675,10 @@ mod tests {
         }
     }
 
-    /// The id of document `key`'s node at tape position `at`: its key and its position (decision 0724, node ids are
-    /// tape positions), of documents `keys` alone.
-    fn numbered(_: &Values, keys: impl IntoIterator<Item = u32>) -> impl Fn(u32, u32) -> i64 {
-        let keys: Vec<u32> = keys.into_iter().collect();
-        move |key, at| {
-            assert!(keys.contains(&key), "a document of the chunk's");
-            rerail_blocks::located::Located::of(i64::from(key), at).0
-        }
+    /// The id of document `key`'s node `local`, as its rows name it here (`Located`: a document's key and its node's
+    /// tape position, decision 0724 §1).
+    fn numbered(_: &Values, _: impl IntoIterator<Item = u32>) -> impl Fn(u32, u32) -> i64 {
+        |key, local| rerail_blocks::located::Located::new(key, local).0
     }
 
     /// A part is found by the host nodes its rows name, not by its host's document: a probe of another node of that

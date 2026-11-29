@@ -177,29 +177,29 @@ descendants(r, n) :- own_root_of(n, q), own_root_of(r, q), @within(n, r) = 1.
 .decl et_import_kind(k: symbol)
 et_import_kind("aliased_import"). et_import_kind("dotted_name").
 // coalesce(rx_extract(… as NAME), rx_extract(… NAME)): the second where the first has no match.
-.decl et_import(d: number, name: symbol)
+.decl et_import(d: doc, name: symbol)
 et_import(d, a) :- nodes(n), kind(n, k), et_import_kind(k), text(n, t),
     @rx_matches(t, "(?:^|\\b)[A-Za-z_]*BackendExecutor(?:\\s+as\\s+[A-Za-z_]\\w*)?$") = 1, docof(n, d),
     a = @rx_extract(t, "\\bas\\s+([A-Za-z_]\\w*)$", 1).
 et_import(d, a) :- nodes(n), kind(n, k), et_import_kind(k), text(n, t),
     @rx_matches(t, "(?:^|\\b)[A-Za-z_]*BackendExecutor(?:\\s+as\\s+[A-Za-z_]\\w*)?$") = 1, docof(n, d),
     @rx_matches(t, "\\bas\\s+([A-Za-z_]\\w*)$") = 0, a = @rx_extract(t, "([A-Za-z_]\\w*)$", 1).
-.decl et_assign(d: number, left: symbol, right: symbol)
+.decl et_assign(d: doc, left: symbol, right: symbol)
 et_assign(d, ls, rs) :- nodes(n), kind(n, "assignment"), nodes_field(n, "left", l), nodes(l), kind(l, "identifier"),
     nodes_field(n, "right", r), nodes(r), kind(r, "identifier"), text(l, ls), text(r, rs), docof(n, d).
 // A header whose class name is not [A-Za-z_]\w* gives SQL a NULL name, which no later join matches: no row here.
-.decl et_class(d: number, n: node, name: symbol)
+.decl et_class(d: doc, n: node, name: symbol)
 et_class(d, n, c) :- nodes(n), kind(n, "class_definition"), text(n, t), c = @rx_extract(t, "^class\\s+([A-Za-z_]\\w*)", 1), docof(n, d).
 // Every name an arm can make, recursion or not; the header edges over them.
-.decl et_name(d: number, name: symbol)
+.decl et_name(d: doc, name: symbol)
 et_name(d, "BackendExecutor") :- nodes(n), docof(n, d).
 et_name(d, a) :- et_import(d, a).
 et_name(d, l) :- et_assign(d, l, _).
 et_name(d, c) :- et_class(d, _, c).
-.decl et_header(d: number, name: symbol, class: symbol)
+.decl et_header(d: doc, name: symbol, class: symbol)
 et_header(d, w, c) :- et_name(d, w), et_class(d, n, c), text(n, t), re = @concat("^class\\s+\\w+\\([^\\n:]*\\b", w, "\\b"),
     @rx_matches(t, re) = 1.
-.decl executor_types(d: number, name: symbol)
+.decl executor_types(d: doc, name: symbol)
 executor_types(d, "BackendExecutor") :- nodes(n), docof(n, d).
 executor_types(d, a) :- et_import(d, a).
 executor_types(d, l) :- et_assign(d, l, r), executor_types(d, r).
@@ -233,7 +233,7 @@ annotations(n) :- nodes(n), kind(n, "string"), text(n, t),
 annotations(p) :- annotations(c), annotation_edges(c, p).
 
 // ---- factories ----
-.decl factories(d: number, name: symbol)
+.decl factories(d: doc, name: symbol)
 factories(d, s) :- functions(f), nodes_field(f, "return_type", r), annotations(r), functions_name(f, s), docof(f, d).
 factories(d, "_create_backend_executor") :- nodes(n), docof(n, d).
 
@@ -353,7 +353,7 @@ owners(n) :- owner_seeds(n).
 owners(n) :- owners(s), owners_all_edges(s, n).
 
 // ---- the clause's query: SPD001 anywhere, SPD005 in base_server_plan.py ----
-.decl spd_file(d: number)
+.decl spd_file(d: doc)
 spd_file(d) :- doc(d, "impl/common/l2070_server_plan/base_server_plan.py").
 .decl family_attribute(name: symbol)
 family_attribute("is_document_backend"). family_attribute("is_graph_backend"). family_attribute("is_mysql_family"). family_attribute("is_sql_backend").

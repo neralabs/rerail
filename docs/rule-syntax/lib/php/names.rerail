@@ -34,7 +34,7 @@ php_fn_written(f, @lower(t)) :- kind(f, "qualified_name"), field(_, "function", 
 // tree-sitter-php puts the `function` keyword on the declaration's first clause only, or on a group's
 // declaration, or on one clause of a mixed group:
 //   use function Foo\bar as baz, Foo\qux;    use function Foo\{a, b};    use Foo\{function a, Bar};
-.decl php_use_fn(d: number, alias: symbol, q: symbol)
+.decl php_use_fn(d: doc, alias: symbol, q: symbol)
 php_use_fn(d, @lower(a), @lower(q)) :- php_fn_clause(u), docof(u, d), php_use_path(u, t), match("\\\\?(?<q>.*)", t),
     (field(u, "alias", al), text(al, a) ; !field(u, "alias", _), match("(.*\\\\)?(?<a>[^\\\\]+)", t)).
 .decl php_fn_clause(u: node)

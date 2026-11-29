@@ -759,6 +759,8 @@ impl Rows {
     /// the runs searched for `key`'s high bits once, then the low bits of that run's rows alone. A search by `get`
     /// searched the runs again for every row it read: `text(n, s)` by `n` at about 230 ns a probe of 17 k rows.
     fn lower_bound_in_runs(&self, c: usize, lo: u32, hi: u32, key: i64) -> u32 {
+        #[cfg(test)]
+        RUN_SEARCHES.with(|n| n.set(n.get() + 1));
         let d = self.col(c);
         // The high bits ordered as the values are, signed (a run of high bits 2^31 or more holds negative values).
         let (kh, kl) = ((key >> 32) as i32, key as u32);
@@ -766,8 +768,8 @@ impl Rows {
         let (t, count) = unsafe { d.runs_table() };
         let first = |m: u32| unsafe { *t.add(2 + 2 * m as usize) };
         let high = |m: u32| unsafe { *t.add(3 + 2 * m as usize) };
-        // The column sorted over `lo..hi`: its runs' high bits nondecreasing there. The first run of `key`'s high bits
-        // or above, and the first above them.
+        // The column sorted over `lo..hi`: its runs' high bits nondecreasing there, as the values order them (an
+        // `i64`'s high half is signed). The first run of `key`'s high bits or above, and the first above them.
         let (mut a, mut b) = (0u32, count);
         while a < b {
             let m = a + (b - a) / 2;
@@ -822,10 +824,8 @@ impl Rows {
     /// `key`: galloping forward from `lo`, for a key whose rows are few.
     pub fn upper_from(&self, c: usize, lo: u32, hi: u32, key: i64) -> u32 {
         let r = self.reader(c);
-        // A column under key runs in its rows' order, a value's `u64` (`lower_bound`): another document's negative
-        // ids after `key`'s rows are past it, not at most it.
-        let runs = self.col(c).has_runs();
-        let at_most = |v: i64| if runs { (v as u64) <= (key as u64) } else { v <= key };
+        // In the values' order, as `lower_bound` searches it: a column under key runs too (its runs' high bits signed).
+        let at_most = |v: i64| v <= key;
         // Rows lo..lo + step are at most key; find a step past which a row is greater.
         let mut step = 1u32;
         let mut a = lo;
@@ -841,6 +841,12 @@ impl Rows {
         }
         l
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The searches that took a column's runs (`lower_bound_in_runs`), on this thread.
+    static RUN_SEARCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1047,19 +1053,21 @@ mod tests {
         assert_eq!(back, vals);
         // The searches, the runs searched once and then a run's low bits (`lower_bound_in_runs`), raw and then sealed
         // (a sealed chunk holds whole values, searched by the whole key). Keys between runs, inside a run, past its
-        // last low bits, and below and past every row. The rows are in their values' `u64` order: the last document's
-        // key, `u32::MAX`, makes its ids negative as `i64` (keys `i64::MIN` and -1 fall before and past them).
-        assert!(vals.windows(2).all(|w| (w[0] as u64) <= (w[1] as u64)), "the rows in their values' u64 order");
+        // last low bits, and below and past every row. The rows are in their values' order, as `i64`s, which the searches
+        // keep (keys `i64::MIN` and -1 fall before every row).
+        assert!(vals.windows(2).all(|w| w[0] <= w[1]), "the rows in their values' order");
         let keys = [vals[0] - 1, vals[0], vals[1], vals[2_899] + 1, vals[2_900] - 1, vals[2_901], vals[12_345], vals[12_345] + 1, vals[19_998] + 2, vals[19_999], 5 << 32, i64::MAX, i64::MIN, -1];
         let search = |what: &str| {
+            let before = RUN_SEARCHES.with(|n| n.get());
             for key in keys {
                 for (lo, hi) in [(0, n), (17, n - 5), (4_000, 4_100), (2_899, 2_902), (2_901, 2_901), (19_990, n)] {
-                    let want_lo = lo + vals[lo as usize..hi as usize].partition_point(|&v| (v as u64) < (key as u64)) as u32;
+                    let want_lo = lo + vals[lo as usize..hi as usize].partition_point(|&v| v < key) as u32;
                     assert_eq!(rows.lower_bound(0, lo, hi, key), want_lo, "{what}: lower {key:#x} in {lo}..{hi}");
-                    let want_hi = lo.max(want_lo) + vals[want_lo as usize..hi as usize].partition_point(|&v| (v as u64) <= (key as u64)) as u32;
+                    let want_hi = lo.max(want_lo) + vals[want_lo as usize..hi as usize].partition_point(|&v| v <= key) as u32;
                     assert_eq!(rows.upper_from(0, want_lo, hi, key), want_hi, "{what}: upper {key:#x} in {lo}..{hi}");
                 }
             }
+            assert!(RUN_SEARCHES.with(|n| n.get()) > before, "{what}: the searches took the runs");
         };
         search("raw");
         let (_, sealed) = unsafe { rows.seal(&block) };

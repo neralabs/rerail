@@ -203,7 +203,8 @@ pub(super) unsafe fn ix_keys_view_lanes<const N: usize>(bb: *const u8, far: *con
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    let (mut kind, mut d, mut lim) = (p.kind as u32, p.dir, t1);
+    let pdir = p.dir.c();
+    let (mut kind, mut d, mut lim) = (p.kind as u32, pdir, t1);
     if kind & VIEW_PLACED != 0 {
         let pd = d as *const PlacedDir;
         (kind, d, lim) = (kind & !VIEW_PLACED, (*pd).dir, t1.min((*pd).rows));
@@ -218,7 +219,7 @@ where
         let first = (*e).rows[k as usize];
         let stop = super::view_rows_end(d, e, k as usize, lim).min(lim);
         if stop <= t {
-            let h = ix_hash64(bb, far, p, t, &mut Found::new());
+            let h = ix_hash64(bb, far, p, pdir, t, &mut Found::new());
             *out.add((eb + t) as usize) = kb.wrapping_add((h & p.mask) as u32);
             *tags.add(t as usize) = mark_tag(h);
             t += 1;
@@ -248,7 +249,7 @@ where
     }
     let mut f = Found::new();
     for t in lim.max(t0)..t1 {
-        let h = ix_hash64(bb, far, p, t, &mut f);
+        let h = ix_hash64(bb, far, p, pdir, t, &mut f);
         *out.add((eb + t) as usize) = kb.wrapping_add((h & p.mask) as u32);
         *tags.add(t as usize) = mark_tag(h);
     }

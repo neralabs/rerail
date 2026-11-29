@@ -153,3 +153,22 @@ What building §3 to §5 settled that the text above did not say:
   program that declares a relation under an engine read's name (a T program's own `line`), or under one of core's
   names with another arity, reads it as its own.
 - **The type names `loc` and `span` are gone** from the engine as from the rules.
+
+## 9. One document active (step 4, 2026-11-28)
+
+The user's choices for the 4-byte node columns, superseding §1's slot bits and §2's slots:
+
+- **A node's id is its tape position, 32 bits.** "We want node IDs as tape positions"; "node ids should now be 32 bits
+  as only one document can be active when there is a node ID". No document's key, slot or kind is in a node's id, and
+  no relation holds a document column beside it.
+- **One document per evaluation, many per launch.** "One document per evaluation, except don't do it in the most
+  inefficient manner possible and have the work be set up so that a single launch can have multiple documents that are
+  iterated and/or parallelized in an outer loop." An evaluation's document is its active one: `docof` of a node is
+  the active document, never read from the node's bits.
+- **A host and its guests are one unit.** A guest's nodes are joined with its host's in one clause (`parsed`,
+  `host_node`, `guest_of`), so the active unit is a file and its guests: the host's tape positions, then each guest's
+  above a base past the host's and the guests' before it, in the one 32-bit space. `docof` of a guest's node reads the
+  base it is above. A guest made inside the fixpoint takes the next base.
+- **A cell is branded.** A node column's bits in a file's part are a `NodeCell` (`blocks::node_id`): `node()` gives
+  the `NodeId`, and `document()` panics, so no reader takes a document from a cell's bits. A node that leaves its file
+  is a `Located` (§6), made with the active document's key.

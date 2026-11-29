@@ -263,7 +263,7 @@ where
                     let row = if j > 0 && id[j] == id[j - 1] {
                         rows[j - 1].clone()
                     } else {
-                        match super::vrow(s.r_view, s.v_dir, id[j], &f) {
+                        match super::vrow(s.r_view, l.st.dir, id[j], &f) {
                             super::Row::View(d, lo, k, i) => {
                                 let doc = match j.checked_sub(1).map(|p| &rows[p]) {
                                     Some(LaneRow::At(a)) if f.d == d && f.lo == lo => a.doc().clone(),
@@ -459,7 +459,7 @@ impl Lanes<'_> {
             8 => {
                 let xs = x.to_array();
                 // SAFETY: the stage's node view, bound for it (`Batch::bind_node_texts`), held for the launch.
-                let r: [bool; N] = core::array::from_fn(|i| unsafe { super::node_txt(self.st.s, xs[i], true).is_ok() });
+                let r: [bool; N] = core::array::from_fn(|i| unsafe { super::node_txt(self.st.ndir, xs[i], true).is_ok() });
                 (si(0), Mask::from_array(r))
             }
             // A node's preorder key (`ARITH_NODE_ORDER`): each lane's node read off its tape through the stage's
@@ -467,7 +467,7 @@ impl Lanes<'_> {
             _ => {
                 let (xs, mut memo) = (x.to_array(), u32::MAX);
                 // SAFETY: the stage's node view, bound for it (`Batch::bind_node_texts`), held for the launch.
-                let r: [Option<i64>; N] = core::array::from_fn(|i| unsafe { super::node_order(self.st.s.v_dir, xs[i], &mut memo) });
+                let r: [Option<i64>; N] = core::array::from_fn(|i| unsafe { super::node_order(self.st.dir, xs[i], &mut memo) });
                 (Simd::from_array(r.map(|v| v.unwrap_or(0))), Mask::from_array(r.map(|v| v.is_some())))
             }
         }
@@ -682,7 +682,7 @@ impl Lanes<'_> {
             }
             let a = &s.arith[(s.col_idx[i as usize] & 7) as usize];
             let xs = if a[3] & 1 != 0 { self.parval(b, a[1]) } else { self.colval0(b, row, a[1]) }.to_array();
-            if (0..N).any(|j| m.test(j) && super::node_txt(s, xs[j], true).is_err()) {
+            if (0..N).any(|j| m.test(j) && super::node_txt(self.st.ndir, xs[j], true).is_err()) {
                 self.st.unheld.set(true);
             }
         }

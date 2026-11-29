@@ -38,7 +38,7 @@ impl Budgets {
             return bytes;
         }
         match self.metal.load(Ordering::Relaxed) {
-            0 => env_mb("RERAIL_METAL_MB").unwrap_or_else(|| self.memory()),
+            0 => env_metal().unwrap_or_else(|| self.memory()),
             bytes => bytes,
         }
     }
@@ -54,6 +54,14 @@ impl Budgets {
             bytes => bytes,
         }
     }
+}
+
+/// `RERAIL_METAL_MB`, read once (the environment the process started with; nothing sets it later). Read at every
+/// lease where no `--metal-mb` was set, `env::var`'s lock and its string were 0.04 s of the head's on-CPU time on
+/// m3's `all` (2026-11-29).
+fn env_metal() -> Option<usize> {
+    static AT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| env_mb("RERAIL_METAL_MB"))
 }
 
 fn env_mb(name: &str) -> Option<usize> {

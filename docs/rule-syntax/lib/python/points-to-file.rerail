@@ -28,7 +28,7 @@ pt_fscope("module"). pt_fscope("function_definition"). pt_fscope("lambda").
 .decl pt_fdef(kind: symbol)
 pt_fdef("function_definition").
 
-.decl pt_modnode(d: number, m: node)
+.decl pt_modnode(d: doc, m: node)
 pt_modnode(d, m) :- node(d, m, "module", _, _).
 .decl pt_modname(m: node, q: symbol)
 pt_modname(m, q) :- pt_modnode(d, m), doc(d, _, q).
@@ -639,11 +639,11 @@ pt_litq(n, "builtins.bytes") :- pt_bytes_lit(n).
 // Where the analysis runs (python/points-to-solve, which reads sources' `source_library`), a library read from its
 // source (an untyped package under `python.untyped = read`) is among the documents, its definitions typed as the
 // workspace's are: its module is one of these.
-.decl pt_wsmod(q: symbol)
+.decl pt_wsmod(q: symbol) staged
 pt_wsmod(q) :- pt_modname(_, q).
 // pt_lres(q, d): the qualified name q (an import, a dotted name read from one, a builtin) is symbol d: a module, else a
 // module's name (through its imports and re-exports, `types__binds`), else a class's (through its bases).
-.decl pt_lwant(q: symbol)
+.decl pt_lwant(q: symbol) staged
 pt_lwant(q) :- pt_qn(_, q).
 pt_lwant(q) :- pt_ibind(_, _, q).
 pt_lwant(q) :- pt_bq(_, q).

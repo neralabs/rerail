@@ -22,7 +22,7 @@ runs_in(b, d, g) :- calls_in(d, b, g).
 .decl same_globals(d: number, f: symbol, g: symbol, v: symbol)
 .callable same_globals bbbf
 same_globals(d, f, g, v) :- touches(d, f, v), touches(d, g, v), f != g.
-.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol)
+.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol) cross_file
 unsafe_pair(b, f, g, v) :- runs_in(b, d, f), runs_in(b, d, g), same_globals(d, f, g, v).
 .output unsafe_pair
 "#;
@@ -90,7 +90,7 @@ qhome(q, d) :- qhome__ask(q), match("(?<x>[0-9]+):.*", q), d = to_number(x).
 .decl qsame(f: symbol, g: symbol, v: symbol)
 .callable qsame bbf by qhome
 qsame(f, g, v) :- qtouch(d, f, v), qtouch(d, g, v), f != g.
-.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol)
+.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol) cross_file
 unsafe_pair(b, f, g, v) :- runs_in(b, d, f), runs_in(b, d, g), qf = cat(to_string(d), ":", f), qg = cat(to_string(d), ":", g), qsame(qf, qg, v).
 .output unsafe_pair
 "#;
@@ -120,8 +120,8 @@ fn a_callable_read_negated_tests_its_row_among_the_answers() {
     let program = PROGRAM
         .replace(".callable same_globals bbbf\n", "")
         .replace(
-            ".decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol)\nunsafe_pair(b, f, g, v) :- runs_in(b, d, f), runs_in(b, d, g), same_globals(d, f, g, v).\n.output unsafe_pair\n",
-            ".decl shares(d: number, f: symbol, g: symbol)\n.callable shares bbb\nshares(d, f, g) :- touches(d, f, v), touches(d, g, v), f != g.\n.decl unsafe_pair(b: symbol, f: symbol, g: symbol)\nunsafe_pair(b, f, g) :- runs_in(b, d, f), runs_in(b, d, g), f != g, !shares(d, f, g).\n.output unsafe_pair\n",
+            ".decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol) cross_file\nunsafe_pair(b, f, g, v) :- runs_in(b, d, f), runs_in(b, d, g), same_globals(d, f, g, v).\n.output unsafe_pair\n",
+            ".decl shares(d: number, f: symbol, g: symbol)\n.callable shares bbb\nshares(d, f, g) :- touches(d, f, v), touches(d, g, v), f != g.\n.decl unsafe_pair(b: symbol, f: symbol, g: symbol) cross_file\nunsafe_pair(b, f, g) :- runs_in(b, d, f), runs_in(b, d, g), f != g, !shares(d, f, g).\n.output unsafe_pair\n",
         );
     assert!(program.contains("!shares(d, f, g)"), "the program rewritten");
     let files = [("a.py", A), ("b.py", B), ("c.py", C)];
@@ -171,8 +171,8 @@ fn a_call_routed_by_an_index_of_its_keys_files_reaches_every_file_that_holds_the
     let program = PROGRAM
         .replace(".callable same_globals bbbf\n", "")
         .replace(
-            ".decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol)\nunsafe_pair(b, f, g, v) :- runs_in(b, d, f), runs_in(b, d, g), same_globals(d, f, g, v).\n.output unsafe_pair\n",
-            ".decl nkeys(f: symbol, d: number)\nnkeys(f, d) :- touches(d, f, _).\n.decl nidx__ask(f: symbol)\n.decl nidx(f: symbol, d: number) cross_file\nnidx(f, d) :- nidx__ask(f), nkeys(f, d).\n.decl nsame(f: symbol, g: symbol, v: symbol)\n.callable nsame bbf by nidx\nnsame(f, g, v) :- touches(d, f, v), touches(d, g, v), f != g.\n.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol)\nunsafe_pair(b, f, g, v) :- runs_in(b, _, f), runs_in(b, _, g), nsame(f, g, v).\n.output unsafe_pair\n",
+            ".decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol) cross_file\nunsafe_pair(b, f, g, v) :- runs_in(b, d, f), runs_in(b, d, g), same_globals(d, f, g, v).\n.output unsafe_pair\n",
+            ".decl nkeys(f: symbol, d: number)\nnkeys(f, d) :- touches(d, f, _).\n.decl nidx__ask(f: symbol)\n.decl nidx(f: symbol, d: number) cross_file\nnidx(f, d) :- nidx__ask(f), nkeys(f, d).\n.decl nsame(f: symbol, g: symbol, v: symbol)\n.callable nsame bbf by nidx\nnsame(f, g, v) :- touches(d, f, v), touches(d, g, v), f != g.\n.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol) cross_file\nunsafe_pair(b, f, g, v) :- runs_in(b, _, f), runs_in(b, _, g), nsame(f, g, v).\n.output unsafe_pair\n",
         );
     assert!(program.contains(".callable nsame bbf by nidx"), "the program rewritten");
     // `f0` and `f2` are defined in a.py and in d.py: a key held by two files.
