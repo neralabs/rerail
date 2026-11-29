@@ -77,6 +77,9 @@ struct State<'s> {
     /// Jobs ended so far, and the waiters' wake-up when one does (`Stream::pause`).
     ended: Mutex<u64>,
     wake: Condvar,
+    /// The caller's thread and the stream jobs it was inside when it opened the stream: on that frame the caller may
+    /// claim the stream's jobs whatever the depth (`Stream::help`), as `Stream::wait` claims the one it waits for.
+    caller: (std::thread::ThreadId, u32),
 }
 
 impl<'s> State<'s> {
@@ -246,12 +249,23 @@ impl<'s> Stream<'s, '_> {
 
     /// Runs one of the stream's queued jobs here, largest first, else one of the pool's: whether it ran one. For a
     /// caller that waits on more than one job and has other work between (`plan::issue`).
+    ///
+    /// The caller claims on its own frame even when it runs inside another stream's job (a file's evaluation inside a
+    /// job of the corpus's stream): its stream's jobs wait for it when no worker starts (below the floor, the cores
+    /// taken), and a caller that would not claim them waited for ever (decision 0730's items, on a loaded host). A
+    /// thread inside one of this stream's own jobs, or helping inside another's wait, still claims none.
     pub fn help(&self) -> bool {
-        if IN_JOB.get() == 0 && let Some(j) = self.state.claim(None, false) {
+        if self.on_callers_frame() && let Some(j) = self.state.claim(None, false) {
             self.state.run(j, true);
             return true;
         }
         on_pool() && help_once()
+    }
+
+    /// Whether this thread is the stream's caller, on the frame that opened it (inside no job begun since).
+    fn on_callers_frame(&self) -> bool {
+        let (thread, depth) = self.state.caller;
+        IN_JOB.get() == depth && std::thread::current().id() == thread
     }
 
     /// Whether `h`'s job is still queued: no one has claimed it.
@@ -284,6 +298,7 @@ impl Executor {
                 running: AtomicUsize::new(0),
                 ended: Mutex::new(0),
                 wake: Condvar::new(),
+                caller: (std::thread::current().id(), IN_JOB.get()),
             });
             let stream = Stream { scope, state: Arc::clone(&state) };
             let r = f(&stream);
@@ -361,6 +376,27 @@ mod tests {
         });
         IN_JOB.set(0);
         assert_eq!(counts.0, 7);
+    }
+
+    /// A stream opened inside another stream's job, its job below the floor (no worker starts): the caller's help
+    /// runs it. It once claimed nothing there, and a caller that waited by helping (`plan::issue`'s board, for
+    /// decision 0730's items) waited for ever.
+    #[test]
+    fn a_caller_inside_a_job_helps_its_own_streams_jobs() {
+        let exec = Executor::with(vec![Arc::new(crate::exec::CpuBackend::default())]);
+        IN_JOB.set(1);
+        let (ran, counts) = exec.stream("inner", |s| {
+            let h = s.submit(1e-7, || 5);
+            let mut tries = 0;
+            while !s.done(&h) && tries < 1000 {
+                s.help();
+                tries += 1;
+            }
+            (s.done(&h).then(|| s.wait(h).unwrap()), s.counts())
+        });
+        IN_JOB.set(0);
+        assert_eq!(ran, Some(5), "the caller's help ran its stream's job: {counts:?}");
+        assert_eq!((counts.by_caller, counts.by_workers), (1, 0), "{counts:?}");
     }
 
     #[test]
