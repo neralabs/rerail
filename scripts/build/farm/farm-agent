@@ -595,6 +595,77 @@ def over_tcp(header):
 
 
 TARGETS = os.path.join(FARM, "targets.noindex")
+# A command's `cargo` (farm 66): first on its PATH, it builds a workspace other than the command's
+# own in a target directory of its own, inside the command's (`ws-<key of its root>`). cargo names a
+# workspace crate, and keys its fingerprint, by its path relative to the workspace root, so two
+# workspaces in one target directory replace each other's crates under the same file names; the
+# one whose sources are older than the other's build then takes that build as fresh. An A/B's old
+# tree (`--tree tmp/old`, `cd ../tmp/old/native && cargo test`) left its rerail-ukl-rust in the
+# checkout's target, and the checkout's next run linked the old crate's constant (2026-11-29).
+CARGO_BIN = os.path.join(FARM, "bin")
+CARGO_SHIM = r'''#!/usr/bin/python3
+"""farm-agent's `cargo` for a command it runs (farm-agent, CARGO_SHIM)."""
+import hashlib, os, re, sys
+
+
+def workspace(start):
+    """The workspace root cargo would take from `start`: the nearest directory upwards whose
+    Cargo.toml has `[workspace]`, else the nearest with a Cargo.toml; None without one."""
+    d, package = os.path.realpath(start), None
+    while True:
+        manifest = os.path.join(d, "Cargo.toml")
+        if os.path.isfile(manifest):
+            package = package or d
+            try:
+                if re.search(r"^\[workspace\]", open(manifest, errors="replace").read(), re.M):
+                    return d
+            except OSError:
+                pass
+        up = os.path.dirname(d)
+        if up == d:
+            return package
+        d = up
+
+
+if sys.argv[1:2] == ["--rerail-farm-workspace"]:
+    print(workspace(sys.argv[2]) or "")
+    sys.exit(0)
+args = sys.argv[1:]
+start = os.getcwd()
+for i, a in enumerate(args):
+    if a == "--manifest-path" and i + 1 < len(args):
+        start = os.path.dirname(os.path.abspath(args[i + 1]))
+    elif a.startswith("--manifest-path="):
+        start = os.path.dirname(os.path.abspath(a.split("=", 1)[1]))
+target, main = os.environ.get("RERAIL_FARM_TARGET"), os.environ.get("RERAIL_FARM_WORKSPACE")
+root = workspace(start)
+# Only the command's own target directory is split (a CARGO_TARGET_DIR the command set stays).
+if target and main and root and root != main and os.environ.get("CARGO_TARGET_DIR") == target:
+    os.environ["CARGO_TARGET_DIR"] = os.path.join(target, "ws-" + hashlib.sha1(root.encode()).hexdigest()[:16])
+here = os.path.dirname(os.path.realpath(__file__))
+for d in os.environ.get("PATH", "").split(os.pathsep):
+    real = os.path.join(d, "cargo")
+    if d and os.path.realpath(d) != here and os.access(real, os.X_OK):
+        os.execv(real, [real] + args)
+sys.exit("farm-agent: no cargo on PATH")
+'''
+
+
+def cargo_shim():
+    """Writes CARGO_SHIM to CARGO_BIN/cargo (when it differs): its path."""
+    path = os.path.join(CARGO_BIN, "cargo")
+    try:
+        if open(path).read() == CARGO_SHIM:
+            return path
+    except OSError:
+        pass
+    os.makedirs(CARGO_BIN, exist_ok=True)
+    tmp = f"{path}.{os.getpid()}"
+    with open(tmp, "w") as f:
+        f.write(CARGO_SHIM)
+    os.chmod(tmp, 0o755)
+    os.replace(tmp, path)
+    return path
 # The commands' TMPDIR: the farm's, so what their runs leave (stores, scratch) is the farm's to free,
 # never the host's own temporary directory (pruned as the root is, every file counting).
 TMP = os.path.join(FARM, "tmp.noindex")
@@ -962,6 +1033,13 @@ def run_command(job):
                         "# This file is a cache directory tag created by the rerail farm.\n")
         prune(job["target"], job.get("min_free_gb", 40))
         env["CARGO_TARGET_DIR"] = target
+        if not job.get("windows"):
+            shim = cargo_shim()
+            main = subprocess.run(["/usr/bin/python3", shim, "--rerail-farm-workspace", m(job["cwd"])],
+                                  capture_output=True, text=True).stdout.strip()
+            if main:
+                env.update(RERAIL_FARM_TARGET=target, RERAIL_FARM_WORKSPACE=main,
+                           PATH=CARGO_BIN + ":" + env["PATH"])
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     want = job.get("nofile") or soft
     try:
