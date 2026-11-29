@@ -504,7 +504,7 @@ impl LongTexts {
         Some(core_rr::hex(&tape_rows::TreeDigest::hashes(&at)[local as usize]))
     }
 
-    /// Node `n`'s exact source text at any length, a comment span's (a comment no node is: `Extra`'s `node_text`
+    /// Node `n`'s exact source text at any length, a token's (its tape node's), a comment span's (a comment no node is: `Extra`'s `node_text`
     /// rows), or a `source` or `src_line` span's (its document's source, or line `l`'s text, as `Extra::document`
     /// makes their `text` rows: read off the source where it lies, decision 0353 row 7); none for a match's span or a
     /// node of a document not in the batch. It answers `node_text`'s requests (decision 0174): only the nodes a rule
@@ -546,8 +546,14 @@ impl LongTexts {
             }
             return None;
         }
-        let core = p.ranks().select(Item::Node, p.local_of(low)?)?;
-        Some(f.text(core))
+        // A node's text, or a token's (a token is a position the tape stores, decision 0724 §3: `token_text` of a
+        // token a rule binds is this read, `preparation::text`): its tape node's, read where it lies.
+        let local = p.local_of(low)?;
+        let x = match local.checked_sub(p.len()) {
+            None => p.ranks().select(Item::Node, local)?,
+            Some(k) => p.ranks().select(Item::Token, k)?,
+        };
+        Some(f.text(x))
     }
 
     /// `text_any`'s text as its value, read where it lies (no text made): the atom the document's memo of its tape
