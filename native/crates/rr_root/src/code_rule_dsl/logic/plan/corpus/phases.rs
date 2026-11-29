@@ -568,45 +568,61 @@ pub struct PhaseRun {
     /// The phase's frame (`frame`): its key, and its facts where this run made them (the reader's run keeps them, and
     /// names the frame either way, so collection keeps it while it keeps the run).
     pub frame: Option<([u8; 32], Option<super::frame::Frame>)>,
+    /// The phases under way when it started, or started with it, beside it (`facts`): none for a phase that ran
+    /// alone.
+    pub beside: Vec<String>,
 }
 
 pub(crate) type Facts = BTreeMap<String, Vec<Vec<Value>>>;
 
-/// The facts `prog` reads from earlier phases (`<phase>__<export>`), each phase run first in its own space, and the
-/// phases' runs, in the order they ran.
-pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<(Facts, Vec<PhaseRun>)> {
-    // A phase's own run: its upstream facts were worked out by the run that started it.
-    if let Some(me) = declared(prog)
-        && let Some(f) = crate::code_rule_dsl::logic::profile::with_bound(|h: &HandedDown| h.0.last().filter(|(n, _)| *n == me.name).map(|(_, f)| Facts::clone(f)))
-    {
-        return Ok((f, Vec::new()));
+/// A phase the run reads, planned before any phase runs (`plan`): its program, made for every export any of its
+/// readers reads, and the phases its own run reads in turn.
+struct Planned {
+    name: String,
+    src: String,
+    program: std::sync::Arc<Version>,
+    entry: Option<super::combined::Embedded>,
+    declared: Declared,
+    keys: Vec<(String, crate::code_rule_dsl::logic::plan::phased::Keyed)>,
+    /// The language a phase that names none runs in: its first reader's (decision 0665: a library read by programs
+    /// of several languages resolves over the reader's documents).
+    language: Option<(String, String)>,
+    /// Every reader's reads of it, `(the reader's relation, the export)`. A reader's relation is `<phase>__<export>`
+    /// whichever program reads it, so the readers' memo keys them alike.
+    read_as: BTreeSet<(String, String)>,
+    /// Its program with the exports its readers read, and its rounds', as outputs.
+    handed: std::sync::Arc<Version>,
+    /// The phases its run reads, and its reads of each (`wanted_in` of `handed`).
+    ups: BTreeMap<String, Vec<(String, String)>>,
+}
+
+impl Planned {
+    /// The exports its readers read, each once.
+    fn wanted(&self) -> Vec<String> {
+        self.read_as.iter().map(|(_, e)| e.clone()).collect::<BTreeSet<String>>().into_iter().collect()
     }
-    let (mut facts, mut runs) = (Facts::new(), Vec::new());
-    // The constants' own run (`constants::derive`) reads no phase: its relations are made from no document, and a
-    // phase's exports are the run's inputs, never a constant. Run under its options, a phase would be a constants
-    // run itself, writing none of its exports.
-    if options.get(super::constants::OWN).is_some() {
-        return Ok((facts, runs));
+}
+
+/// The phases a run reads, each planned once for all its readers (`plan`), in the order they run when one runs at a
+/// time: each after the phases it reads.
+struct Plan {
+    /// The reader's own reads, by phase.
+    top: BTreeMap<String, Vec<(String, String)>>,
+    nodes: Vec<std::sync::Arc<Planned>>,
+}
+
+/// A phase `name` read by `reader` (`reads`, its relations and the exports): planned once, its wanted exports every
+/// reader's. Its program is checked once, each reader's reads of it as they are met. `todo` gets the phase where its
+/// exports grew, so its own reads are planned again.
+fn want<P: ProgramFields + ?Sized>(reader: &P, reader_loads: bool, name: &str, reads: &[(String, String)], dir: Option<&Path>, nodes: &mut BTreeMap<String, Planned>, todo: &mut Vec<String>) -> Result<()> {
+    // Phase 1 ran before any phase, for the run (`PhaseOne`): its exports are handed on as it left them.
+    if name == SOURCES {
+        let _ = source(name, dir)?.expect("sources.rerail, a builtin phase program");
+        return Ok(());
     }
-    let dir = options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from);
-    for (name, reads) in wanted_in(prog, shape, dir.as_deref())? {
-        // Phase 1 ran before any phase, for the run (`PhaseOne`): its exports are handed on as it left them. A run
-        // that did not run it (given its files, or with `RERAIL_SOURCES_PHASE=off`) reads none.
-        if name == SOURCES {
-            // Its program is there (a builtin), though phase 1 ran it already.
-            let _ = source(&name, dir.as_deref())?.expect("sources.rerail, a builtin phase program");
-            let rows = crate::code_rule_dsl::logic::profile::with_bound(|p: &HeldPhaseOne| p.0.as_ref().map(|o| o.rows.clone())).unwrap_or_default();
-            hand_on(&reads, &rows, &mut facts);
-            continue;
-        }
-        // An earlier phase that reads a phase of its own runs that one first, inside its run (struct, then types).
-        let _running = Running::enter(&name)?;
-        let src = source(&name, dir.as_deref())?.expect("a phase program");
+    if !nodes.contains_key(name) {
+        let src = source(name, dir)?.expect("a phase program");
         let (program, entry) = lowered_entry(&src)?;
-        // A later phase sees the libraries only through what earlier ones hand on (0083 §1: P3 loads nothing).
-        if shape.made.contains("load") && loads_documents(&program, dir.as_deref(), &mut BTreeSet::new())? {
-            return Err(Error::Plan(format!("a program reading phase {name}, whose fixed point loaded documents, loads documents itself: it reads the libraries through {name}'s exports")));
-        }
         let declared = declared(&*program).ok_or_else(|| Error::Plan(format!("{name}.rerail: no `.phase {name}`")))?;
         if declared.name != name {
             return Err(Error::Plan(format!("{name}.rerail says `.phase {}`", declared.name)));
@@ -620,133 +636,319 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
                 return Err(Error::Plan(format!("{name}.rerail exports {export}: its first column, the row's granule, must be a symbol")));
             }
         }
-        for (rel, export) in &reads {
-            if !declared.exports.contains(export) {
-                return Err(Error::Plan(format!("{rel}: phase {name} does not export {export} (a phase's other relations are its own)")));
-            }
-            let (want, have) = (program.columns_of(declared.relation(export)).unwrap_or_default(), prog.columns_of(rel).unwrap_or_default());
-            let ty = |t: &str| if t == "sym" { "symbol".to_owned() } else if t == "int" { "number".to_owned() } else { t.to_owned() };
-            if want.len() != have.len() || want.iter().zip(&have).any(|((_, a), (_, b))| ty(a) != ty(b)) {
-                return Err(Error::Plan(format!("{rel}: {} columns, where phase {name}'s {export} has {}", have.len(), want.len())));
-            }
-        }
-        // The phase's run: its own program, its own scratch, the exports its reader reads written as its outputs. An
-        // export no rule of the reader reads is no output, so preparation drops it and every rule only it reached
-        // ("relations no output reads"): `bandit-b113` reads none of `py_names`' Django facts, which made 700,000 rows
-        // over 224 files. The earlier phases it reads run first (struct, then types), and are listed with the
-        // reader's, in the order they ran, each once.
-        let wanted: Vec<String> = reads.iter().map(|(_, e)| e.clone()).collect::<BTreeSet<String>>().into_iter().collect();
         // An asked phase (decision 0705): it runs in rounds, each handed the export `.rounds` names as the last round
         // left it, under its own name (`py_names__ask_in`), until a round leaves it as it was handed. Its exports are
         // keyed in its readers' memo as it declares (`.export asked_at by_path 1`).
-        let keys = keyed(&name, &*program, &declared)?;
-        let rounds_of = declared.rounds.clone();
-        // Each rounds' export and the name a round reads its last rows under (`py_names__ask_in`).
-        let own_reads: Vec<(String, String)> = rounds_of.iter().map(|r| (r.clone(), format!("{name}{SEP}{r}"))).collect();
-        for (r, own) in &own_reads {
+        let keys = keyed(name, &*program, &declared)?;
+        for r in &declared.rounds {
+            let own = format!("{name}{SEP}{r}");
             if !declared.exports.contains(r) {
                 return Err(Error::Plan(format!("{name}.rerail: `.rounds {r}`: {r} is not an export")));
             }
-            if program.columns_of(own).map(|c| c.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>()) != program.columns_of(declared.relation(r)).map(|c| c.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>()) {
+            if program.columns_of(&own).map(|c| c.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>()) != program.columns_of(declared.relation(r)).map(|c| c.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>()) {
                 return Err(Error::Plan(format!("{name}.rerail: `.rounds {r}`: it reads the last round's as {own}, declared as {r} is")));
             }
             if !keys.iter().any(|(e, k)| e == r && matches!(k, crate::code_rule_dsl::logic::plan::phased::Keyed::ByPath(_))) {
                 return Err(Error::Plan(format!("{name}.rerail: `.rounds {r}`: {r} is read at a file's own path, so it is declared `{r} by_path`")));
             }
         }
-        let made: Vec<String> = wanted.iter().cloned().chain(rounds_of.iter().cloned()).collect::<BTreeSet<String>>().into_iter().collect();
+        let language = (!ProgramFields::settings(&*program).iter().any(|(k, _)| k == "language")).then(|| ProgramFields::settings(reader).into_iter().find(|(k, _)| k == "language")).flatten();
+        let handed = std::sync::Arc::clone(&program);
+        nodes.insert(name.to_owned(), Planned { name: name.to_owned(), src, program, entry, declared, keys, language, read_as: BTreeSet::new(), handed, ups: BTreeMap::new() });
+        todo.push(name.to_owned());
+    }
+    let node = nodes.get_mut(name).expect("planned above");
+    // A later phase sees the libraries only through what earlier ones hand on (0083 §1: P3 loads nothing).
+    if reader_loads && loads_documents(&node.program, dir, &mut BTreeSet::new())? {
+        return Err(Error::Plan(format!("a program reading phase {name}, whose fixed point loaded documents, loads documents itself: it reads the libraries through {name}'s exports")));
+    }
+    let grew = {
+        let wanted = node.wanted().len();
+        for (rel, export) in reads {
+            if !node.declared.exports.contains(export) {
+                return Err(Error::Plan(format!("{rel}: phase {name} does not export {export} (a phase's other relations are its own)")));
+            }
+            let (want, have) = (node.program.columns_of(node.declared.relation(export)).unwrap_or_default(), reader.columns_of(rel).unwrap_or_default());
+            let ty = |t: &str| if t == "sym" { "symbol".to_owned() } else if t == "int" { "number".to_owned() } else { t.to_owned() };
+            if want.len() != have.len() || want.iter().zip(&have).any(|((_, a), (_, b))| ty(a) != ty(b)) {
+                return Err(Error::Plan(format!("{rel}: {} columns, where phase {name}'s {export} has {}", have.len(), want.len())));
+            }
+            node.read_as.insert((rel.clone(), export.clone()));
+        }
+        node.wanted().len() != wanted
+    };
+    if grew && !todo.iter().any(|t| t == name) {
+        todo.push(name.to_owned());
+    }
+    Ok(())
+}
+
+/// The phases `prog` reads, and the phases those read, each planned once (decision 0083 §1). A phase read by several
+/// programs of the run (`struct`, by `types` and by `points_to`) makes every export any of them reads, in one run:
+/// each read it apart, and the run made struct's facts twice. A phase's run makes only the exports its readers read
+/// (an export no rule reads is no output, so preparation drops it and every rule only it reached: `bandit-b113` reads
+/// none of `py_names`' Django facts, which made 700,000 rows over 224 files), so its own reads are planned again
+/// whenever its exports grow. Phases that read each other are refused.
+fn plan(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, dir: Option<&Path>) -> Result<Plan> {
+    let top = wanted_in(prog, shape, dir)?;
+    let mut nodes: BTreeMap<String, Planned> = BTreeMap::new();
+    let mut todo: Vec<String> = Vec::new();
+    for (name, reads) in &top {
+        want(prog, shape.made.contains("load"), name, reads, dir, &mut nodes, &mut todo)?;
+    }
+    while let Some(name) = todo.pop() {
+        let node = &nodes[&name];
+        let made: Vec<String> = node.wanted().into_iter().chain(node.declared.rounds.iter().cloned()).collect::<BTreeSet<String>>().into_iter().collect();
         // Its exports are its outputs: the program read, given them (decision 0249), not its text with an `.output`
-        // after it read again. A phase naming no language runs in its reader's (as phase 1 does): a library read by
-        // programs of several languages (tsx/names.rerail, by TypeScript's and Vue's) resolves over the reader's
-        // documents (decision 0665). The reader's dialect is in the options both runs share.
+        // after it read again. A phase naming no language runs in its reader's (as phase 1 does).
         let handed = {
             use crate::code_rule_dsl::logic::program_image::fields::FieldsMut;
-            let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(&program);
-            let mut settings = ProgramFields::settings(&*program);
-            if !settings.iter().any(|(k, _)| k == "language")
-                && let Some(language) = ProgramFields::settings(prog).into_iter().find(|(k, _)| k == "language")
-            {
-                settings.push(language);
+            let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(&node.program);
+            if let Some(language) = &node.language {
+                let mut settings = ProgramFields::settings(&*node.program);
+                settings.push(language.clone());
                 b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Settings(&settings));
             }
             for e in &made {
-                b.fields().add_output(declared.relation(e));
+                b.fields().add_output(node.declared.relation(e));
             }
             b.finish().map_err(Error::Plan)?.0
         };
-        // The phases it reads, as far as its wanted exports reach.
-        let (upstream, upstream_runs) = self::facts(&*handed, &crate::code_rule_dsl::logic::program_image::manager::analysis::<super::shape::Shape>(&handed).unwrap_or_else(|_| std::sync::Arc::new(super::shape::Shape::of(&handed))), root, modes, binding, chunk_nodes, typing, options)?;
-        for r in upstream_runs {
-            if !runs.iter().any(|x: &PhaseRun| x.name == r.name) {
-                runs.push(r);
-            }
+        let shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<super::shape::Shape>(&handed).unwrap_or_else(|_| std::sync::Arc::new(super::shape::Shape::of(&handed)));
+        let ups = wanted_in(&*handed, &shape, dir)?;
+        for (up, reads) in &ups {
+            want(&*handed, shape.made.contains("load"), up, reads, dir, &mut nodes, &mut todo)?;
         }
-        // Its own reads of the rounds' exports, keyed by a file's own path in its own run, as a reader's are.
-        let own_keys: Vec<(String, crate::code_rule_dsl::logic::plan::phased::Keyed)> =
-            own_reads.iter().filter_map(|(r, own)| keys.iter().find(|(e, _)| e == r).map(|(_, k)| (own.clone(), k.clone()))).collect();
-        let kept_key = (!rounds_of.is_empty()).then(|| kept_asks_key(&name, &src, root));
-        // Round 1 starts from the asks the last run over this root ended with: an edit that changes no ask takes one
-        // round. A stale ask is made again from nothing (the rounds' exports are derived afresh each round), so where
-        // it starts changes no answer.
-        let kept_rows: Option<Vec<u8>> = kept_key.as_ref().and_then(|k| super::observe(|o| o.run_record(k))).map(|(_, rows)| rows);
-        let mut asks: BTreeMap<String, Vec<Vec<Value>>> = untagged(kept_rows.as_deref().and_then(decode_rows).unwrap_or_default(), &rounds_of);
-        let mut rounds: Vec<Round> = Vec::new();
-        let _measured = (!rounds_of.is_empty()).then(|| crate::code_rule_dsl::logic::profile::bind(RoundsMeasured(Some(Default::default()))));
-        let (report, rows) = loop {
-            let mut down = upstream.clone();
-            for (r, own) in &own_reads {
-                down.insert(own.clone(), asks.get(r).cloned().unwrap_or_default());
-            }
-            let _keys = (!own_keys.is_empty()).then(|| crate::code_rule_dsl::logic::plan::phased::bind_keys(own_keys.clone()));
-            let _down = HandingDown::enter(&name, down);
-            let mut image = Vec::new();
-            let report = {
-                // The phase's own run, its jobs' spans under it (`profile::span_at`).
-                let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: run"));
-                super::run_read_handing(&handed, None, root, Path::new(""), modes, binding, chunk_nodes, typing, options, Some(&mut image), super::FactPhase::of(entry.as_ref()))?
-            };
-            let rows = { let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: its exports read")); read_exports(&name, &*program, &declared, &made, &image)? };
-            if rounds_of.is_empty() {
-                break (report, rows);
-            }
-            let got: BTreeMap<String, Vec<Vec<Value>>> = rounds_of.iter().map(|r| (r.clone(), rows.get(r).cloned().unwrap_or_default())).collect();
-            rounds.push(Round { asks: got.values().map(Vec::len).sum(), files: report.files, memo: report.memo, partial_rules: report.memo_partial_rules, constants_measured: report.constants_measured });
-            let changed: Vec<(&String, BTreeSet<String>)> = rounds_of
-                .iter()
-                .filter_map(|r| {
-                    let (was, now) = (row_set(asks.get(r).map_or(&[][..], Vec::as_slice)), row_set(&got[r]));
-                    (was != now).then(|| (r, now.difference(&was).cloned().collect()))
-                })
-                .collect();
-            if changed.is_empty() {
-                break (report, rows);
-            }
-            if rounds.len() >= MAX_ROUNDS {
-                let added = changed.iter().map(|(r, added)| format!("{} asks of {r}, {:?}", added.len(), added.iter().take(8).collect::<Vec<_>>())).collect::<Vec<_>>().join("; ");
-                return Err(Error::Plan(format!("phase {name}: its asks still grow after {MAX_ROUNDS} rounds (decision 0705): the last round added {added}; a rule that makes a new ask from an answer of its own never ends")));
-            }
-            asks = got;
-        };
-        // Written only when the asks changed: a run that ends with the asks it started from writes nothing (`RERAIL_WARM`).
-        if let Some(k) = &kept_key {
-            let was = untagged(kept_rows.as_deref().and_then(decode_rows).unwrap_or_default(), &rounds_of);
-            let same = kept_rows.is_some() && rounds_of.iter().all(|r| row_set(was.get(r).map_or(&[][..], Vec::as_slice)) == row_set(asks.get(r).map_or(&[][..], Vec::as_slice)));
-            if !same {
-                super::observe(|o| o.put_run_record(k, &super::reuse::encode_lists::<&str>(&[]), &encode_rows(&tagged(&asks))));
-            }
-        }
-        { let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: handed on")); hand_on(&reads, &rows, &mut facts); }
-        let exports: Vec<(String, usize)> = wanted.iter().map(|e| (e.clone(), rows.get(e).map_or(0, |v| v.len()))).collect();
-        crate::code_rule_dsl::logic::profile::decision(&format!("phase {name}: handed on"), || {
-            let all: usize = exports.iter().map(|(_, n)| n).sum();
-            let each = exports.iter().map(|(e, n)| format!("{e} {n}")).collect::<Vec<_>>().join(", ");
-            let rounds = rounds.iter().map(|r| format!("{} asks, {} of {} files built", r.asks, r.files - r.memo.0, r.files)).collect::<Vec<_>>().join("; ");
-            format!("{all} rows: {each}{}", if rounds.is_empty() { String::new() } else { format!("; rounds: {rounds}") })
-        });
-        // How the reader's relations are keyed in its memo: as the phase declares its exports.
-        let reader_keys = reads.iter().filter_map(|(rel, e)| keys.iter().find(|(k, _)| k == e).map(|(_, k)| (rel.clone(), k.clone()))).collect();
-        runs.push(PhaseRun { name, report, exports, frame: None, rounds, keys: reader_keys });
+        let node = nodes.get_mut(&name).expect("planned");
+        node.handed = handed;
+        node.ups = ups;
     }
+    // Each after the phases it reads: depth first from the reader's, by name.
+    fn visit(name: &str, nodes: &BTreeMap<String, Planned>, path: &mut Vec<String>, done: &mut BTreeSet<String>, order: &mut Vec<String>) -> Result<()> {
+        if name == SOURCES || done.contains(name) {
+            return Ok(());
+        }
+        if path.iter().any(|n| n == name) {
+            return Err(Error::Plan(format!("phases read each other: {} -> {name}", path.join(" -> "))));
+        }
+        path.push(name.to_owned());
+        for up in nodes[name].ups.keys() {
+            visit(up, nodes, path, done, order)?;
+        }
+        path.pop();
+        done.insert(name.to_owned());
+        order.push(name.to_owned());
+        Ok(())
+    }
+    let (mut order, mut done) = (Vec::new(), BTreeSet::new());
+    for name in top.keys() {
+        visit(name, &nodes, &mut Vec::new(), &mut done, &mut order)?;
+    }
+    let mut nodes = nodes;
+    let nodes = order.iter().map(|n| std::sync::Arc::new(nodes.remove(n).expect("planned"))).collect();
+    Ok(Plan { top, nodes })
+}
+
+/// A phase's run: its exports' rows, and the run as its reader's report lists it.
+struct Ran {
+    rows: BTreeMap<String, Vec<Vec<Value>>>,
+    run: PhaseRun,
+}
+
+/// Phase `node`'s own run, handed `upstream`, the facts it reads from the phases before it: its own program, its own
+/// scratch, its exports written as its outputs; an asked phase's rounds until its asks stay as they were.
+fn run_planned(node: &Planned, upstream: Facts, beside: Vec<String>, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<Ran> {
+    let name = node.name.clone();
+    let _running = Running::enter(&name)?;
+    let (handed, declared, keys) = (&node.handed, &node.declared, &node.keys);
+    let wanted = node.wanted();
+    let rounds_of = declared.rounds.clone();
+    // Each rounds' export and the name a round reads its last rows under (`py_names__ask_in`).
+    let own_reads: Vec<(String, String)> = rounds_of.iter().map(|r| (r.clone(), format!("{name}{SEP}{r}"))).collect();
+    let made: Vec<String> = wanted.iter().cloned().chain(rounds_of.iter().cloned()).collect::<BTreeSet<String>>().into_iter().collect();
+    // Its own reads of the rounds' exports, keyed by a file's own path in its own run, as a reader's are.
+    let own_keys: Vec<(String, crate::code_rule_dsl::logic::plan::phased::Keyed)> =
+        own_reads.iter().filter_map(|(r, own)| keys.iter().find(|(e, _)| e == r).map(|(_, k)| (own.clone(), k.clone()))).collect();
+    let kept_key = (!rounds_of.is_empty()).then(|| kept_asks_key(&name, &node.src, root));
+    // Round 1 starts from the asks the last run over this root ended with: an edit that changes no ask takes one
+    // round. A stale ask is made again from nothing (the rounds' exports are derived afresh each round), so where
+    // it starts changes no answer.
+    let kept_rows: Option<Vec<u8>> = kept_key.as_ref().and_then(|k| super::observe(|o| o.run_record(k))).map(|(_, rows)| rows);
+    let mut asks: BTreeMap<String, Vec<Vec<Value>>> = untagged(kept_rows.as_deref().and_then(decode_rows).unwrap_or_default(), &rounds_of);
+    let mut rounds: Vec<Round> = Vec::new();
+    let _measured = (!rounds_of.is_empty()).then(|| crate::code_rule_dsl::logic::profile::bind(RoundsMeasured(Some(Default::default()))));
+    let (report, rows) = loop {
+        let mut down = upstream.clone();
+        for (r, own) in &own_reads {
+            down.insert(own.clone(), asks.get(r).cloned().unwrap_or_default());
+        }
+        let _keys = (!own_keys.is_empty()).then(|| crate::code_rule_dsl::logic::plan::phased::bind_keys(own_keys.clone()));
+        let _down = HandingDown::enter(&name, down);
+        let mut image = Vec::new();
+        let report = {
+            // The phase's own run, its jobs' spans under it (`profile::span_at`).
+            let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: run"));
+            super::run_read_handing(handed, None, root, Path::new(""), modes, binding, chunk_nodes, typing, options, Some(&mut image), super::FactPhase::of(node.entry.as_ref()))?
+        };
+        let rows = { let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: its exports read")); read_exports(&name, &*node.program, declared, &made, &image)? };
+        if rounds_of.is_empty() {
+            break (report, rows);
+        }
+        let got: BTreeMap<String, Vec<Vec<Value>>> = rounds_of.iter().map(|r| (r.clone(), rows.get(r).cloned().unwrap_or_default())).collect();
+        rounds.push(Round { asks: got.values().map(Vec::len).sum(), files: report.files, memo: report.memo, partial_rules: report.memo_partial_rules, constants_measured: report.constants_measured });
+        let changed: Vec<(&String, BTreeSet<String>)> = rounds_of
+            .iter()
+            .filter_map(|r| {
+                let (was, now) = (row_set(asks.get(r).map_or(&[][..], Vec::as_slice)), row_set(&got[r]));
+                (was != now).then(|| (r, now.difference(&was).cloned().collect()))
+            })
+            .collect();
+        if changed.is_empty() {
+            break (report, rows);
+        }
+        if rounds.len() >= MAX_ROUNDS {
+            let added = changed.iter().map(|(r, added)| format!("{} asks of {r}, {:?}", added.len(), added.iter().take(8).collect::<Vec<_>>())).collect::<Vec<_>>().join("; ");
+            return Err(Error::Plan(format!("phase {name}: its asks still grow after {MAX_ROUNDS} rounds (decision 0705): the last round added {added}; a rule that makes a new ask from an answer of its own never ends")));
+        }
+        asks = got;
+    };
+    // Written only when the asks changed: a run that ends with the asks it started from writes nothing (`RERAIL_WARM`).
+    if let Some(k) = &kept_key {
+        let was = untagged(kept_rows.as_deref().and_then(decode_rows).unwrap_or_default(), &rounds_of);
+        let same = kept_rows.is_some() && rounds_of.iter().all(|r| row_set(was.get(r).map_or(&[][..], Vec::as_slice)) == row_set(asks.get(r).map_or(&[][..], Vec::as_slice)));
+        if !same {
+            super::observe(|o| o.put_run_record(k, &super::reuse::encode_lists::<&str>(&[]), &encode_rows(&tagged(&asks))));
+        }
+    }
+    let exports: Vec<(String, usize)> = wanted.iter().map(|e| (e.clone(), rows.get(e).map_or(0, |v| v.len()))).collect();
+    crate::code_rule_dsl::logic::profile::decision(&format!("phase {name}: handed on"), || {
+        let all: usize = exports.iter().map(|(_, n)| n).sum();
+        let each = exports.iter().map(|(e, n)| format!("{e} {n}")).collect::<Vec<_>>().join(", ");
+        let rounds = rounds.iter().map(|r| format!("{} asks, {} of {} files built", r.asks, r.files - r.memo.0, r.files)).collect::<Vec<_>>().join("; ");
+        format!("{all} rows: {each}{}", if rounds.is_empty() { String::new() } else { format!("; rounds: {rounds}") })
+    });
+    // How its readers' relations are keyed in their memo: as the phase declares its exports.
+    let reader_keys = node.read_as.iter().filter_map(|(rel, e)| keys.iter().find(|(k, _)| k == e).map(|(_, k)| (rel.clone(), k.clone()))).collect();
+    Ok(Ran { rows, run: PhaseRun { name, report, exports, frame: None, rounds, keys: reader_keys, beside } })
+}
+
+/// Whether the run's phases that read none of each other run at once (`RERAIL_PHASES_AT_ONCE=off`: one at a time,
+/// in the plan's order).
+fn at_once() -> bool {
+    crate::code_rule_dsl::logic::profile::var("RERAIL_PHASES_AT_ONCE").map_or(true, |v| v != "off")
+}
+
+/// The facts `prog` reads from earlier phases (`<phase>__<export>`), each phase run first in its own space, and the
+/// phases' runs, in the order of the plan (each after the phases it reads).
+///
+/// The phases are planned first (`plan`): each once, for every export any of its readers reads. Each starts as soon
+/// as the phases it reads have ended, and phases that read none of each other run at once (`py_names` beside
+/// `struct`, `types` and `points_to`). One that starts while another runs, or beside another, runs on a thread of
+/// its own, which waits for its chunks as the caller's would: nothing that waits for another long job may itself be
+/// a job (decision 0100 §12). Meanwhile the caller runs the pool's jobs. A phase alone runs on the caller's thread.
+pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<(Facts, Vec<PhaseRun>)> {
+    // A phase's own run: its upstream facts were worked out by the run that started it.
+    if let Some(me) = declared(prog)
+        && let Some(f) = crate::code_rule_dsl::logic::profile::with_bound(|h: &HandedDown| h.0.last().filter(|(n, _)| *n == me.name).map(|(_, f)| Facts::clone(f)))
+    {
+        return Ok((f, Vec::new()));
+    }
+    // The constants' own run (`constants::derive`) reads no phase: its relations are made from no document, and a
+    // phase's exports are the run's inputs, never a constant. Run under its options, a phase would be a constants
+    // run itself, writing none of its exports.
+    if options.get(super::constants::OWN).is_some() {
+        return Ok((Facts::new(), Vec::new()));
+    }
+    let dir = options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from);
+    let plan = plan(prog, shape, dir.as_deref())?;
+    // Phase 1's exports, handed on as it left them. A run that did not run it (given its files, or with
+    // `RERAIL_SOURCES_PHASE=off`) reads none.
+    let one = crate::code_rule_dsl::logic::profile::with_bound(|p: &HeldPhaseOne| p.0.as_ref().map(|o| o.rows.clone())).unwrap_or_default();
+    let n = plan.nodes.len();
+    let index: HashMap<&str, usize> = plan.nodes.iter().enumerate().map(|(i, p)| (p.name.as_str(), i)).collect();
+    // The facts a phase reads from the ones before it, from their exports' rows.
+    let upstream = |i: usize, ran: &[Option<Ran>]| -> Facts {
+        let mut down = Facts::new();
+        let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {}: handed on", plan.nodes[i].name));
+        for (up, reads) in &plan.nodes[i].ups {
+            match index.get(up.as_str()) {
+                Some(&u) => hand_on(reads, &ran[u].as_ref().expect("a phase starts once those it reads have ended").rows, &mut down),
+                None => hand_on(reads, &one, &mut down),
+            }
+        }
+        down
+    };
+    let ready = |i: usize, ran: &[Option<Ran>]| plan.nodes[i].ups.keys().all(|u| index.get(u.as_str()).is_none_or(|&u| ran[u].is_some()));
+    let mut ran: Vec<Option<Ran>> = (0..n).map(|_| None).collect();
+    let mut started = vec![false; n];
+    // What each phase on a thread of its own left, for the caller's wait.
+    type Slot = std::sync::Arc<parking_lot::Mutex<Vec<(usize, std::thread::Result<Result<Ran>>)>>>;
+    let slot: Slot = Default::default();
+    let mut running = 0usize;
+    let together = at_once();
+    while ran.iter().any(Option::is_none) {
+        let mut can: Vec<usize> = (0..n).filter(|&i| !started[i] && ready(i, &ran)).collect();
+        if !together && running == 0 {
+            can.truncate(1);
+        } else if !together {
+            can.clear();
+        }
+        // Alone: on this thread, as a run of one phase at a time is.
+        if can.len() == 1 && running == 0 {
+            let i = can[0];
+            started[i] = true;
+            let down = upstream(i, &ran);
+            ran[i] = Some(run_planned(&plan.nodes[i], down, Vec::new(), root, modes, binding, chunk_nodes, typing, options)?);
+            continue;
+        }
+        let under_way: Vec<usize> = (0..n).filter(|&i| started[i] && ran[i].is_none()).collect();
+        for &i in &can {
+            started[i] = true;
+            running += 1;
+            let down = upstream(i, &ran);
+            let beside: Vec<String> = under_way.iter().chain(&can).filter(|&&j| j != i).map(|&j| plan.nodes[j].name.clone()).collect();
+            let node = std::sync::Arc::clone(&plan.nodes[i]);
+            let (root, modes, typing, options, left) = (root.to_owned(), modes.to_owned(), typing.clone(), options.clone(), std::sync::Arc::clone(&slot));
+            let carry = crate::code_rule_dsl::logic::profile::carry();
+            let thread = format!("rerail-phase {}", node.name);
+            let started_thread = rerail_accel::exec::service(&thread, Some(rerail_accel::exec::POOL_STACK), move || {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _in = carry.enter("a phase beside another");
+                    run_planned(&node, down, beside, &root, &modes, binding, chunk_nodes, &typing, &options)
+                }));
+                left.lock().push((i, r));
+            });
+            if let Err(e) = started_thread {
+                slot.lock().push((i, Ok(Err(Error::Plan(format!("cannot start the thread of phase {}: {e}", plan.nodes[i].name))))));
+            }
+        }
+        if running > 0 {
+            let (i, r) = rerail_accel::exec::help_until_as("the phases beside each other", || slot.lock().pop());
+            running -= 1;
+            match r {
+                Ok(Ok(done)) => ran[i] = Some(done),
+                // The others end before this returns: each holds the run's context, and ends inside it.
+                Ok(Err(e)) => {
+                    rerail_accel::exec::help_until_as("the phases beside each other: the others' end", || (slot.lock().len() == running).then_some(()));
+                    return Err(e);
+                }
+                Err(panic) => {
+                    rerail_accel::exec::help_until_as("the phases beside each other: the others' end", || (slot.lock().len() == running).then_some(()));
+                    std::panic::resume_unwind(panic);
+                }
+            }
+        } else if ran.iter().any(Option::is_none) {
+            unreachable!("a phase planned that none of the others lets start: the plan's order puts each after those it reads");
+        }
+    }
+    let mut facts = Facts::new();
+    for (name, reads) in &plan.top {
+        match index.get(name.as_str()) {
+            Some(&i) => hand_on(reads, &ran[i].as_ref().expect("ran").rows, &mut facts),
+            None => hand_on(reads, &one, &mut facts),
+        }
+    }
+    let runs = ran.into_iter().map(|r| r.expect("ran").run).collect();
     Ok((facts, runs))
 }
 
@@ -850,7 +1052,7 @@ pub fn sources(
     if let Some(found) = key.and_then(|k| Batch::get(&k)) {
         crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || "the batch's run of the same files, taken again".into());
         let (one, exports) = found;
-        return Ok((one, PhaseRun { name: NAME.to_owned(), report: Report::default(), exports, frame: None, rounds: Vec::new(), keys: Vec::new() }));
+        return Ok((one, PhaseRun { name: NAME.to_owned(), report: Report::default(), exports, frame: None, rounds: Vec::new(), keys: Vec::new(), beside: Vec::new() }));
     }
     // The phase's identity across processes (`frame`): the batch's key's parts and the engine.
     let identity: [u8; 32] = {
@@ -913,7 +1115,7 @@ pub fn sources(
                 let rows = read_exports(NAME, &*program, &declared, &declared.exports, &kept.image)?;
                 let (one, exports) = one_of_rows(root, label, files, &declared, rows);
                 let report = Report { consulted: kept.reads, plans: kept.plans, ..Report::default() };
-                return Ok((one, PhaseRun { name: NAME.to_owned(), report, exports, frame: Some((identity, None)), rounds: Vec::new(), keys: Vec::new() }));
+                return Ok((one, PhaseRun { name: NAME.to_owned(), report, exports, frame: Some((identity, None)), rounds: Vec::new(), keys: Vec::new(), beside: Vec::new() }));
             }
             Some(changed) => crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || format!("its frame not taken: {} documents it read changed", changed.len())),
             None => crate::code_rule_dsl::logic::profile::decision("phase 1 (sources.rerail)", || "its frame not taken: a read of its run changed".to_owned()),
@@ -950,7 +1152,7 @@ pub fn sources(
     if let Some(k) = key {
         Batch::put(k, (one.clone(), exports.clone()));
     }
-    Ok((one, PhaseRun { name: NAME.to_owned(), report, exports, frame, rounds: Vec::new(), keys: Vec::new() }))
+    Ok((one, PhaseRun { name: NAME.to_owned(), report, exports, frame, rounds: Vec::new(), keys: Vec::new(), beside: Vec::new() }))
 }
 
 /// Phase 1's answer from its exports' rows: the files that became documents, in the order given, and the library
