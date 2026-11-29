@@ -312,9 +312,34 @@ impl<B: Borrow<Block>> KeptFacts<B> {
         self.entries().iter().map(move |e| (self.key_of(e), self.entry(e)))
     }
 
-    /// The entries of partition `part`, in key order: the directory's entries tested by their part alone.
+    /// The entries of partition `part`, in key order: each `(rel, ident)` group's end found by a galloping search from
+    /// its start, and `part` searched in it, so a read costs the groups' count, each a search of its own size, never
+    /// the file's entries. A space that keeps one partition a run (a frame space: a few relations, a partition for
+    /// every run's key) had every entry of every file tested on each read: callreal's frame read grew from 0.012 to
+    /// 0.108 s of CPU over a session's 150 edits.
     fn of_part(&self, part: i64) -> impl Iterator<Item = (FactKey<'_>, Found<'_>)> + '_ {
-        self.entries().iter().filter(move |e| e.part == part).map(move |e| (self.key_of(e), self.entry(e)))
+        let es = self.entries();
+        let mut at = 0;
+        std::iter::from_fn(move || {
+            while at < es.len() {
+                let start = at;
+                let group = (self.rel_bytes(&es[start]), &es[start].ident);
+                let same = |e: &KeptEntry| (self.rel_bytes(e), &e.ident) == group;
+                // Galloping: the first step past the group, then a search within the last step.
+                let mut step = 1;
+                while start + step < es.len() && same(&es[start + step]) {
+                    step *= 2;
+                }
+                let lo = start + step / 2;
+                let hi = (start + step).min(es.len());
+                at = lo + es[lo..hi].partition_point(|e| same(e));
+                if let Ok(i) = es[start..at].binary_search_by_key(&part, |e| e.part) {
+                    let e = &es[start + i];
+                    return Some((self.key_of(e), self.entry(e)));
+                }
+            }
+            None
+        })
     }
 }
 
@@ -806,6 +831,33 @@ mod tests {
         w.finish(Flush::Synced).unwrap();
         let rolled = [KeptFacts::open(&d.join("c3.blk"), 3).unwrap()];
         assert_eq!(maxes(&KeptChain { files: &rolled }), [Some(40), Some(8), None, None]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A partition's entries (`of_part`) are each `(rel, ident)` group's entry of that part, in key order, the same as
+    /// a test of every entry: groups of one entry and of many, a part some groups lack, the first and last entries.
+    #[test]
+    fn a_partitions_entries_are_found_group_by_group() {
+        let d = dir("of_part");
+        let key = |rel, ident, part| FactKey { rel, ident, part };
+        let mut w = KeptW::create(&d.join("c1.blk"), 1, 64 << 20).unwrap();
+        let mut puts: Vec<(&str, &[u8; 32], i64)> = Vec::new();
+        for p in 0..300 {
+            puts.push(("frame", &A, p * 3));
+        }
+        puts.extend([("lone", &A, 7), ("plan", &A, 0), ("plan", &A, 7), ("plan", &B, 7), ("plan", &B, 897), ("z", &B, 897)]);
+        for &(rel, ident, part) in &puts {
+            put(&mut w, meta(key(rel, ident, part), part as u64), &[(part, 1)], None);
+        }
+        w.finish(Flush::Synced).unwrap();
+        let f = KeptFacts::open(&d.join("c1.blk"), 1).unwrap();
+        for part in [0, 1, 3, 7, 21, 897, 898, -1] {
+            let got: Vec<(String, [u8; 32], i64)> = f.of_part(part).map(|(k, _)| (k.rel.to_owned(), *k.ident, k.part)).collect();
+            let want: Vec<(String, [u8; 32], i64)> = f.every().filter(|(k, _)| k.part == part).map(|(k, _)| (k.rel.to_owned(), *k.ident, k.part)).collect();
+            assert_eq!(got, want, "part {part}");
+        }
+        assert_eq!(f.of_part(7).count(), 3, "lone, plan A and plan B hold part 7; frame's parts are multiples of 3");
+        assert_eq!(f.of_part(897).count(), 3);
         let _ = std::fs::remove_dir_all(&d);
     }
 
