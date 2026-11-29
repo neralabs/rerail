@@ -5317,7 +5317,7 @@ impl Batch {
         if n < 0 {
             return None;
         }
-        if cells_based() && n < 1 << 32 {
+        if cells_based() && rerail_blocks::located::is_based_cell(n) {
             return self.docs.of_cell(n as u32);
         }
         let doc = self.doc(rerail_blocks::located::Located::key_wide(n), memo)?;
@@ -5328,7 +5328,7 @@ impl Batch {
         if n < 0 {
             return None;
         }
-        if cells_based() && n < 1 << 32 {
+        if cells_based() && rerail_blocks::located::is_based_cell(n) {
             return self.docs.of_cell(n as u32);
         }
         let doc = self.doc_near(rerail_blocks::located::Located::key_wide(n), hint)?;
@@ -7493,7 +7493,7 @@ impl crate::code_rule_dsl::facts::vtab::Cells for Batch {
         if cell < 0 {
             return None;
         }
-        if cell >= 1 << 32 {
+        if !rerail_blocks::located::is_based_cell(cell) {
             return Some(rerail_blocks::located::Located::key_wide(cell));
         }
         let (doc, _) = self.cell_at(cell, &mut 0)?;

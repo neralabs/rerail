@@ -795,7 +795,7 @@ impl Fused {
                 dst.clear();
                 let cells = s.cells.as_deref();
                 dst.extend(src.iter().map(|&x| match cells {
-                    Some(c) if (0..1 << 32).contains(&x) => c.document(x).unwrap_or(-1),
+                    Some(c) if rerail_blocks::located::is_based_cell(x) => c.document(x).unwrap_or(-1),
                     _ => rerail_blocks::located::Located::key_wide(x),
                 }));
             }

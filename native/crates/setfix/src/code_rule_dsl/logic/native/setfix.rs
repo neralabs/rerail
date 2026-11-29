@@ -9822,7 +9822,7 @@ impl JoinRule {
     #[inline]
     pub(super) fn document(&self, v: i64) -> i64 {
         match &self.cells {
-            Some(c) if (0..1 << 32).contains(&v) => c.document(v).unwrap_or(-1),
+            Some(c) if rerail_blocks::located::is_based_cell(v) => c.document(v).unwrap_or(-1),
             _ => rerail_blocks::located::Located::key_wide(v),
         }
     }

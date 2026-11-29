@@ -111,6 +111,13 @@ pub const fn path_steps(value: i64) -> u32 {
     value as u32
 }
 
+/// Whether a value is a node cell of its document's base and its tape position (decision 0724 §9): 32 bits, not
+/// negative; a located id (its document's key above its low bits) is `1 << 32` or more.
+#[inline]
+pub const fn is_based_cell(value: i64) -> bool {
+    value >= 0 && value < 1 << LOW_BITS
+}
+
 /// Whether a location value is a node's located id (`>= 1 << 32`), not a document's key.
 #[inline]
 pub const fn is_located(value: i64) -> bool {
