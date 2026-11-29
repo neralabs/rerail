@@ -2514,8 +2514,9 @@ pub fn metadata(program: &(impl super::program_image::fields::ProgramFields + ?S
     use syntax::Tok;
     let mut policies = program.policies();
     // A program's passes (decision 0597: `.context` and `.from` as written, `.pass` as made) are its structure, not
-    // its metadata: a pack's member's header holds its library's as written, its run alone the made ones.
-    let settings: Vec<(String, String)> = program.settings().into_iter().filter(|(key, _)| !matches!(key.as_str(), "context" | "from" | "pass")).collect();
+    // its metadata: a pack's member's header holds its library's as written, its run alone the made ones. So are its
+    // relations' Rust forms (`.form`), which the passes make again for their instances (`contexts`).
+    let settings: Vec<(String, String)> = program.settings().into_iter().filter(|(key, _)| !matches!(key.as_str(), "context" | "from" | "pass" | "form")).collect();
     for (_, text) in settings.iter().filter(|(key, _)| key == "policy") {
         let tokens = syntax::tokens(text)?;
         let Some((Tok::Str(id), _, _)) = tokens.first() else {

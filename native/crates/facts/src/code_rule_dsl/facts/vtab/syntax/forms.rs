@@ -59,6 +59,18 @@ impl FormRows {
     pub fn is_empty(&self) -> bool {
         self.cells.is_empty()
     }
+    /// Keeps the rows `keep` takes, in their order, in place.
+    pub fn keep(&mut self, mut keep: impl FnMut(&[i64]) -> bool) {
+        let w = self.width.max(1);
+        let mut to = 0;
+        for at in 0..self.len() {
+            if keep(&self.cells[at * w..(at + 1) * w]) {
+                self.cells.copy_within(at * w..(at + 1) * w, to * w);
+                to += 1;
+            }
+        }
+        self.cells.truncate(to * w);
+    }
 }
 
 /// A relation's Rust form, registered by name.

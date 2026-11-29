@@ -1,5 +1,5 @@
-//! Rust forms (`.form r FORM [reads s…] [args w…]`, `front::ast::Native::Form`), on the version (decision 0281's
-//! path), in two passes:
+//! Rust forms (`.form r FORM [reads s…] [args w…] [within n]`, `front::ast::Native::Form`), on the version (decision
+//! 0281's path), in two passes:
 //!
 //! - `Forms`, before the program's demand: each declared relation's rules give way to one rule that only orders it
 //!   (each node column over `node`, each other column a constant, each relation it reads read), and it is made a
@@ -30,25 +30,32 @@ pub struct Declared {
     pub form: String,
     pub reads: Vec<String>,
     pub args: Vec<String>,
+    /// The relation of nodes its rows lie within (a pass's instance's nodes, `contexts::NODES`).
+    pub within: Option<String>,
 }
 
-/// `text`, a `.form` setting's: `r FORM [reads s…] [args w…]`, quotes around a word dropped.
+/// `text`, a `.form` setting's: `r FORM [reads s…] [args w…] [within n]`, quotes around a word dropped.
 pub fn parse(text: &str) -> Result<Declared> {
     let words: Vec<&str> = text.split_whitespace().map(|w| w.trim_matches('"')).collect();
-    let [rel, form, rest @ ..] = words.as_slice() else { return Err(format!("`.form {text}`: expected `.form r FORM [reads s…] [args w…]`")) };
+    let [rel, form, rest @ ..] = words.as_slice() else { return Err(format!("`.form {text}`: expected `.form r FORM [reads s…] [args w…] [within n]`")) };
     let (mut reads, mut args) = (Vec::new(), Vec::new());
+    let (rest, within) = match rest {
+        [rest @ .., "within", n] => (rest, Some((*n).to_owned())),
+        _ => (rest, None),
+    };
     let mut into: Option<&mut Vec<String>> = None;
     for w in rest {
         match *w {
             "reads" => into = Some(&mut reads),
             "args" => into = Some(&mut args),
+            "within" => return Err(format!("`.form {text}`: `within` names one relation, last")),
             w => match into.as_deref_mut() {
                 Some(list) => list.push(w.to_owned()),
                 None => return Err(format!("`.form {text}`: {w} follows neither `reads` nor `args`")),
             },
         }
     }
-    Ok(Declared { rel: (*rel).to_owned(), form: (*form).to_owned(), reads, args })
+    Ok(Declared { rel: (*rel).to_owned(), form: (*form).to_owned(), reads, args, within })
 }
 
 /// The relations `v` makes by Rust forms (its `.form` settings' first words).
@@ -57,7 +64,7 @@ pub fn relations(v: &Version) -> std::collections::BTreeSet<String> {
 }
 
 /// `settings`' forms' reads renamed (`rename`: a relation's new name, as a pass renames the rules' reads of it): a
-/// form reads what its relation's rules read. Whether one was.
+/// form reads what its relation's rules read, and lies within what they are bounded by. Whether one was.
 pub fn rename_reads(settings: &mut [(String, String)], rename: impl Fn(&str) -> Option<String>) -> bool {
     let mut renamed = false;
     for (_, value) in settings.iter_mut().filter(|(k, _)| k == SETTING) {
@@ -66,7 +73,7 @@ pub fn rename_reads(settings: &mut [(String, String)], rename: impl Fn(&str) -> 
             .split_whitespace()
             .map(|w| {
                 match w {
-                    "reads" => reads = true,
+                    "reads" | "within" => reads = true,
                     "args" => reads = false,
                     _ if reads => {
                         if let Some(r) = rename(w) {
@@ -119,7 +126,7 @@ pub fn declared(v: &Version) -> Result<Vec<Declared>> {
         if form.columns() != types.as_slice() {
             return Err(bad(format!("{} makes columns {:?}, {} has {:?}", d.form, form.columns(), d.rel, types)));
         }
-        if let Some(r) = d.reads.iter().find(|r| v.decl_of(r).is_none()) {
+        if let Some(r) = d.reads.iter().chain(&d.within).find(|r| v.decl_of(r).is_none()) {
             // The relations declared under a name holding it (a rewrite's renaming of it), for the reader.
             let like: Vec<String> = v.decls().into_iter().map(|d| v.text(d.name()).to_owned()).filter(|n| n.contains(r.as_str())).collect();
             let ruled: BTreeSet<String> = v
@@ -157,9 +164,9 @@ impl ProgramPass for Forms {
         let rels: HashSet<&str> = declared.iter().map(|d| d.rel.as_str()).collect();
         b.retain(|r| !rels.contains(v.rel_name(r.head().rel())));
         let p = about_p(b);
-        let (mut forms_rows, mut reads_rows, mut args_rows) = (Rows::new(), Rows::new(), Rows::new());
+        let (mut forms_rows, mut reads_rows, mut args_rows, mut within_rows) = (Rows::new(), Rows::new(), Rows::new(), Rows::new());
         for d in &declared {
-            ordering_rule(v, b, &d.rel, &d.reads)?;
+            ordering_rule(v, b, &d.rel, &d.reads, d.within.as_deref())?;
             let rel = Cell::Str(b.atom(&d.rel));
             forms_rows.push([p, rel, Cell::Str(b.atom(&d.form))]);
             for (i, r) in d.reads.iter().enumerate() {
@@ -168,20 +175,24 @@ impl ProgramPass for Forms {
             for (i, a) in d.args.iter().enumerate() {
                 args_rows.push([p, rel, Cell::Int(i as i64), Cell::Str(b.atom(a))]);
             }
+            if let Some(w) = &d.within {
+                within_rows.push([p, rel, Cell::Str(b.atom(w))]);
+            }
             self.made.push(d.rel.clone());
         }
         let drop: HashSet<String> = declared.iter().map(|d| d.rel.clone()).collect();
         edit_native_rows(b, "native_form", &drop, forms_rows);
         edit_native_rows(b, "native_form_read", &drop, reads_rows);
         edit_native_rows(b, "native_form_arg", &drop, args_rows);
+        edit_native_rows(b, "native_form_within", &drop, within_rows);
         Ok(())
     }
 }
 
-/// `rel`'s rule that only orders it after what it reads: its first node column over `node` and any other equal to
-/// it, each other column a constant, each relation in `reads` read negated on its first node column (the form's first
-/// node).
-fn ordering_rule(v: &Version, b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>, rel: &str, reads: &[String]) -> Result<()> {
+/// `rel`'s rule that only orders it after what it reads: its first node column over `node` (over `within`, the nodes
+/// its rows lie within, where it has one) and any other equal to it, each other column a constant, each relation in
+/// `reads` read negated on its first node column (the form's first node).
+fn ordering_rule(v: &Version, b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>, rel: &str, reads: &[String], within: Option<&str>) -> Result<()> {
     let types: Vec<String> = v.decl_of(rel).ok_or_else(|| format!("{rel} is not declared"))?.cols().map(|(_, t)| v.text(t).to_owned()).collect();
     let vars: Vec<String> = (0..types.len()).map(|i| format!("rr_f{i}")).collect();
     let mut o = b.open_rule();
@@ -193,7 +204,10 @@ fn ordering_rule(v: &Version, b: &mut crate::code_rule_dsl::logic::program_image
             "node" => match first {
                 Some(f) => b.put_cmp(&mut o, T::Var(x), CmpOp::Eq, T::Var(f)),
                 None => {
-                    b.put_atom(&mut o, "node", &[T::Wild, T::Var(x), T::Wild, T::Wild, T::Wild], false, false);
+                    match within {
+                        Some(w) => b.put_atom(&mut o, w, &[T::Var(x)], false, false),
+                        None => b.put_atom(&mut o, "node", &[T::Wild, T::Var(x), T::Wild, T::Wild, T::Wild], false, false),
+                    }
                     first = Some(x);
                 }
             },
@@ -299,13 +313,16 @@ impl ProgramPass for FormDemand {
         let v: &Version = &input;
         let about = About::of(v);
         let mut found: Vec<(String, String, Option<Vec<(usize, String)>>)> = Vec::new();
-        let mut reads_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut reads_of: BTreeMap<String, (Vec<String>, Option<String>)> = BTreeMap::new();
         for n in about.natives.iter().filter(|n| n.kind == NativeKind::Form) {
-            let ArchivedNativeSpec::Form { form, reads, .. } = &n.spec else { continue };
+            let ArchivedNativeSpec::Form { form, reads, within, .. } = &n.spec else { continue };
             let (rel, form) = (v.rel_name(n.rel).to_owned(), v.text(*form).to_owned());
-            reads_of.insert(rel.clone(), reads.iter().map(|&r| v.rel_name(r).to_owned()).collect());
+            let within = within.map(|w| v.rel_name(w).to_owned());
+            reads_of.insert(rel.clone(), (reads.iter().map(|&r| v.rel_name(r).to_owned()).collect(), within.clone()));
             let keyed = forms::form(&form).map_or(&[][..], |f| f.keyed());
-            let g = guarded(v, &rel, keyed);
+            // A form within a relation of nodes, keyed by its first column, is made for those nodes where no demand
+            // asks it less.
+            let g = guarded(v, &rel, keyed).or_else(|| within.filter(|_| keyed.contains(&0)).map(|w| vec![(0, w)]));
             self.keyed.insert(rel.clone(), g.clone());
             found.push((rel, form, g));
         }
@@ -322,7 +339,8 @@ impl ProgramPass for FormDemand {
         if !guarded_whole.is_empty() {
             b.retain(|r| !guarded_whole.contains(v.rel_name(r.head().rel())));
             for rel in &guarded_whole {
-                ordering_rule(v, b, rel, &reads_of[*rel])?;
+                let (reads, within) = &reads_of[*rel];
+                ordering_rule(v, b, rel, reads, within.as_deref())?;
             }
             self.unguarded = true;
         }

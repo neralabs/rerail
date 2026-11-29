@@ -687,8 +687,10 @@ fn write(v: &Version, d: &Declared, plan: &Plan, b: &mut Builder<'_>, edit: bool
             .collect();
         *value = words.join(" ");
     }
-    // A pass's instance of a relation with a form has the form too, its reads its rules' (`Renaming`); the host's
-    // setting stays where the host holds the relation.
+    // A pass's instance of a relation with a form has the form too, its reads its rules' (`Renaming`), within the pass's
+    // nodes as its rules' views are (`view_nodes`): its rows' first node is one of them, and it is made after them, not
+    // over the host's documents before any of the pass's nodes are. The host's setting stays where the host holds the
+    // relation.
     let mut instances: Vec<(String, String)> = Vec::new();
     for (_, value) in ProgramFields::settings(v).into_iter().filter(|(k, _)| k == "form") {
         let Some(rel) = value.split_whitespace().next().map(|w| w.trim_matches('"').to_owned()) else { continue };
@@ -711,6 +713,7 @@ fn write(v: &Version, d: &Declared, plan: &Plan, b: &mut Builder<'_>, edit: bool
                     _ if reads => renaming.rename(w).unwrap_or_else(|| w.to_owned()),
                     _ => w.to_owned(),
                 })
+                .chain(["within".to_owned(), instance(c, NODES)])
                 .collect();
             instances.push(("form".to_owned(), words.join(" ")));
         }

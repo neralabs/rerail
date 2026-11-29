@@ -841,11 +841,12 @@ impl<'a> Run<'a, '_> {
         let vs = Arc::clone(&self.versions);
         let f = vs.whole(self.version);
         // A Rust form reads what it reads where the run holds it: nothing made a table.
-        if let ArchivedNativeSpec::Form { form, demand, keyed, reads, args } = &native.spec {
+        if let ArchivedNativeSpec::Form { form, demand, keyed, reads, args, within } = &native.spec {
             let keyed: Vec<(usize, String)> = keyed.iter().zip(demand.iter()).map(|(&k, &d)| (k as usize, f.rel_name(d).to_owned())).collect();
             let reads: Vec<String> = reads.iter().map(|&d| f.rel_name(d).to_owned()).collect();
             let args: Vec<&str> = args.iter().map(|&a| f.text(a)).collect();
-            return self.form_relation(rel, f.text(*form), &keyed, &reads, &args);
+            let within = within.map(|w| f.rel_name(w).to_owned());
+            return self.form_relation(rel, f.text(*form), &keyed, &reads, &args, within.as_deref());
         }
         let reads: Vec<String> = native.reads.iter().map(|&r| f.rel_name(r).to_owned()).collect();
         self.ensure(&reads)?;
@@ -908,8 +909,10 @@ impl<'a> Run<'a, '_> {
 
     /// A Rust form's rows (`front::Native::Form`): made by the registered form over the run's batch, for the values
     /// each demand relation of `keyed` asks of its column (every row without), held as the relation's rows, its
-    /// symbols interned once. It reads its relations where the run holds them (decision 0353).
-    fn form_relation(&mut self, rel: &str, name: &str, keyed: &[(usize, String)], reads: &[String], args: &[&str]) -> Result<usize> {
+    /// symbols interned once. It reads its relations where the run holds them (decision 0353). With `within` (a pass's
+    /// instance's nodes), only the rows whose first node is one of its are kept, as its rules' guards keep the nodes
+    /// they read off the tape (`contexts::view_nodes`).
+    fn form_relation(&mut self, rel: &str, name: &str, keyed: &[(usize, String)], reads: &[String], args: &[&str], within: Option<&str>) -> Result<usize> {
         use super::native::component;
         use crate::code_rule_dsl::facts::vtab::{self, syntax::forms};
         let form = forms::form(name).ok_or_else(|| Error::Plan(format!("{rel}: no Rust form {name} is registered")))?;
@@ -944,13 +947,29 @@ impl<'a> Run<'a, '_> {
         if calls.iter().any(|(_, k)| k.as_ref().is_none_or(|k| !k.is_empty())) {
             let source = vtab::bound_source(self.db, "node").ok_or_else(|| Error::Plan(format!("{rel}: form {name} needs bound syntax facts")))?;
             let batch = source.python_batch().ok_or_else(|| Error::Plan(format!("{rel}: form {name} needs a syntax batch")))?;
+            // A form within a pass's nodes reads the batches they lie in: the chunk's, and each tape value's admitted
+            // into it (decision 0431 §8: a string annotation's tree is a value's document). A host's form reads the
+            // chunk's.
+            let values = within
+                .and_then(|_| source.as_any()?.downcast_ref::<crate::code_rule_dsl::facts::vtab::syntax::values::Layered>().map(|l| l.value_batches()))
+                .unwrap_or_default();
             let _span = super::profile::span(|| format!("form {name}: {rel}"));
             let db = &self.db;
             let texts = |atoms: &[i64]| super::native::symbol_texts(db, atoms).map_err(|e| e.to_string());
-            for (column, keys) in &calls {
-                let call = forms::FormCall { batch: &batch, keys: keys.as_deref(), reads: &held, args, texts: &texts };
-                form.rows(&call, *column, &mut out).map_err(|e| Error::Plan(format!("{rel}: form {name}: {e}")))?;
+            for batch in std::iter::once(&batch).chain(&values) {
+                for (column, keys) in &calls {
+                    let call = forms::FormCall { batch, keys: keys.as_deref(), reads: &held, args, texts: &texts };
+                    form.rows(&call, *column, &mut out).map_err(|e| Error::Plan(format!("{rel}: form {name}: {e}")))?;
+                }
             }
+        }
+        if let Some(w) = within.filter(|_| !out.is_empty()) {
+            let nodes = self.native_demand(w)?;
+            let mut nodes: Vec<i64> = nodes.iter().copied().collect();
+            nodes.sort_unstable();
+            nodes.dedup();
+            let at = form.columns().iter().position(|t| *t == "node").ok_or_else(|| Error::Plan(format!("{rel}: form {name} lies within {w}, and makes no node")))?;
+            out.keep(|row| nodes.binary_search(&row[at]).is_ok());
         }
         let symbols: Vec<usize> = form.columns().iter().enumerate().filter(|(_, t)| **t == "sym").map(|(i, _)| i).collect();
         if !symbols.is_empty() && !out.is_empty() {
