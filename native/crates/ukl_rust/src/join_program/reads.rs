@@ -120,10 +120,10 @@ impl<'a> At<'a> {
         &self.d
     }
 
-    /// Its column `col`.
+    /// Its column `col` (a row alone: its unit climbed, no walk on from a row before).
     #[inline]
     pub fn col(&self, c: u32) -> u64 {
-        col(&self.d, self.k, self.r, c)
+        col(&self.d, &mut rerail_reads::units::UnitWalk::new(), self.k, self.r, c)
     }
 }
 
@@ -131,9 +131,10 @@ impl<'a> At<'a> {
 pub const LAST_VIEW: u32 = (rerail_reads::views::VIEWS.len() - 1) as u32;
 
 /// Column `col` of view `k`'s (`views::VIEWS`) row `r` of document `d`: through `d`, which keeps the tape node it last
-/// selected, so a row's columns select it once.
+/// selected, so a row's columns select it once, and `def_unit`'s by the reader's walk of `d`'s units (`units`, reset
+/// for `d`).
 #[inline]
-pub fn col(d: &Doc<'_>, k: u32, r: u32, col: u32) -> u64 {
+pub fn col(d: &Doc<'_>, units: &mut rerail_reads::units::UnitWalk, k: u32, r: u32, col: u32) -> u64 {
     (match k {
         0 => d.node(r, col),
         1 => d.child(r, col),
@@ -151,7 +152,7 @@ pub fn col(d: &Doc<'_>, k: u32, r: u32, col: u32) -> u64 {
         13 => d.doc(col),
         14 => d.visit(r, col),
         15 => d.text_row(r, col),
-        _ => d.unit(r, col),
+        _ => d.unit_walked(r, col, units),
     }) as u64
 }
 

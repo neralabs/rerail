@@ -505,22 +505,32 @@ struct Found<'a> {
     d: *const ViewDir,
     lo: u32,
     doc: Option<rerail_reads::view_reads::Doc<'a>>,
+    /// The walk of its document's units (`Doc::unit_walked`), reset when another document is found.
+    units: rerail_reads::units::UnitWalk,
 }
 
 impl<'a> Found<'a> {
     /// None found yet.
     fn new() -> Self {
-        Found { d: core::ptr::null(), lo: NONE, doc: None }
+        Found { d: core::ptr::null(), lo: NONE, doc: None, units: rerail_reads::units::UnitWalk::new() }
     }
 
     /// Directory `d`'s document `lo`'s reads: the one found, else made (and kept).
     #[inline]
     unsafe fn doc(&mut self, d: *const ViewDir, lo: u32) -> &rerail_reads::view_reads::Doc<'a> {
+        unsafe { self.doc_units(d, lo).0 }
+    }
+
+    /// `doc`, and the walk of its units.
+    #[inline]
+    unsafe fn doc_units(&mut self, d: *const ViewDir, lo: u32) -> (&rerail_reads::view_reads::Doc<'a>, &mut rerail_reads::units::UnitWalk) {
         if self.d != d || self.lo != lo || self.doc.is_none() {
-            *self = Found { d, lo, doc: Some(doc(d, view_rows(d).add(lo as usize))) };
+            (self.d, self.lo) = (d, lo);
+            self.doc = Some(doc(d, view_rows(d).add(lo as usize)));
+            self.units.reset();
         }
         match &self.doc {
-            Some(doc) => doc,
+            Some(doc) => (doc, &mut self.units),
             None => unreachable!("made just above"),
         }
     }
@@ -539,7 +549,10 @@ impl Row {
     #[inline(always)]
     unsafe fn get(&self, col: u32, f: &mut Found<'_>) -> i64 {
         match *self {
-            Row::View(d, lo, k, i) => reads::col(f.doc(d, lo), k, i, col) as i64,
+            Row::View(d, lo, k, i) => {
+                let (doc, units) = f.doc_units(d, lo);
+                reads::col(doc, units, k, i, col) as i64
+            }
             Row::Rel(t, a0, r, far) => rel_get(t, a0, r, col, far) as i64,
         }
     }

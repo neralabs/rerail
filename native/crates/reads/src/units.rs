@@ -54,8 +54,13 @@ pub fn claimed(t: &impl UnitTree, w: u32) -> Option<u32> {
 /// wrapper's claimed definition.
 #[inline]
 pub fn unit_at(t: &impl UnitTree, a: u32) -> Option<u32> {
+    unit_at_under(t, a, t.parent(a))
+}
+
+/// `unit_at`, `a`'s parent `up` given (a climb has it for its next step).
+#[inline]
+fn unit_at_under(t: &impl UnitTree, a: u32, up: u32) -> Option<u32> {
     if t.flags(a) & DEF != 0 {
-        let up = t.parent(a);
         return (up == NONE || claimed(t, up) != Some(a)).then_some(a);
     }
     claimed(t, a)
@@ -99,18 +104,19 @@ fn unit_on_granules(t: &impl UnitTree, l: u32) -> u32 {
 }
 
 /// `unit_of` climbed on the tree: the first strict ancestor that roots a unit, past a wrapper whose own child the
-/// node is.
+/// node is. Each ancestor's parent is walked once (`unit_at_under`).
 pub fn unit_on_tree(t: &impl UnitTree, l: u32) -> u32 {
     let p0 = t.parent(l);
     let mut a = p0;
     while a != NONE && a != 0 {
-        if let Some(u) = unit_at(t, a) {
+        let up = t.parent(a);
+        if let Some(u) = unit_at_under(t, a, up) {
             // A wrapper's own children are the unit around it's.
             if !(a == p0 && t.flags(a) & WRAPPER != 0) {
                 return u;
             }
         }
-        a = t.parent(a);
+        a = up;
     }
     0
 }
@@ -153,5 +159,212 @@ fn walk_unit(t: &impl UnitSubtrees, lo: u32, end: u32, f: &mut impl FnMut(u32)) 
         } else {
             l += 1;
         }
+    }
+}
+
+/// A `UnitTree` whose units are walked in preorder (`UnitWalk`): each numbered node's tape span, whether every
+/// numbered node but the root has a numbered tape parent, and a unit's id's low bits, which the walk holds.
+pub trait UnitSpans: UnitTree {
+    /// Numbered node `l`'s tape node, and its subtree's end on the tape.
+    fn span(&self, l: u32) -> (u32, u32);
+    /// Every numbered node but the root has a numbered tape parent (`ViewDoc::parented`).
+    fn parented(&self) -> bool;
+    /// Numbered node `u`'s id's low 32 bits, its tape node `x` given (`NONE`: not in hand).
+    fn id_low(&self, u: u32, x: u32) -> u32;
+}
+
+/// The open nodes a `UnitWalk` keeps (the last read's numbered ancestors, it last): more are climbed to again.
+const OPEN: usize = 16;
+
+/// `Open::end`'s top bit: the open node is a wrapper. Tape positions are below it.
+const WRAPS: u32 = 1 << 31;
+
+/// An open numbered node of a `UnitWalk`, 16 bytes: its number; its subtree's end on the tape, `WRAPS` set where it
+/// is a wrapper; the unit of a node whose parent it is (`r`; `NONE`: not known, a wrapper root whose own unit's
+/// parent was not climbed to); and the unit climbed from it, it included (`c`: a wrapper's own children rule left
+/// out). A unit is held as its id's low bits (`UnitSpans::id_low`), read once where the unit is found, its tape node
+/// in hand: a read's answer is its id with no select.
+#[derive(Clone, Copy)]
+struct Open {
+    l: u32,
+    end: u32,
+    r: u32,
+    c: u32,
+}
+
+impl Open {
+    #[inline]
+    fn end(self) -> u32 {
+        self.end & !WRAPS
+    }
+    #[inline]
+    fn wrapper(self) -> bool {
+        self.end & WRAPS != 0
+    }
+}
+
+/// A walk of a document's units in preorder (a scan's rows read in order), read state as a read's, kept by the
+/// reader beside the document's reads (the join program's `Found`), not in them: a `Doc` made for a probe makes
+/// none: the last node read and its numbered ancestors, each with its units (`Open`), the nearest `OPEN` of
+/// them in a ring. A node read after the last one's number has its parent among them (in preorder a node's parent is
+/// the node before it or one of its ancestors): the ones its span is past are closed, the innermost left is its
+/// parent, whose `r` is its unit; no parent is walked. Any other read climbs (`unit_on_tree`'s), and the climb's
+/// ancestors are the walk's from it on. Nothing is kept but the ring; its entries are written before they are read.
+/// A read leaves the node read selected (`span`), so the reader's next row is the next after it.
+#[derive(Clone)]
+pub struct UnitWalk {
+    last: u32,
+    /// Its entries are `from..top`, entry `i` at `i % OPEN`.
+    from: u32,
+    top: u32,
+    open: [core::mem::MaybeUninit<Open>; OPEN],
+}
+
+impl Default for UnitWalk {
+    #[inline(always)]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The unit rooted at `a` (`unit_at_under`'s answer `at`), as its id's low bits: `a`'s, its tape node `xa` in hand,
+/// or the claimed definition's, which the claim's walk of `a`'s children has just selected.
+#[inline]
+fn unit_low(t: &impl UnitSpans, a: u32, xa: u32, at: Option<u32>) -> Option<u32> {
+    at.map(|u| t.id_low(u, if u == a { xa } else { NONE }))
+}
+
+impl UnitWalk {
+    /// Nothing read yet: its ring not written.
+    #[inline(always)]
+    pub const fn new() -> Self {
+        UnitWalk { last: NONE, from: 0, top: 0, open: [const { core::mem::MaybeUninit::uninit() }; OPEN] }
+    }
+    /// Nothing read yet, in place (another document's walk from here): three words written, not the ring.
+    #[inline(always)]
+    pub fn reset(&mut self) {
+        (self.last, self.from, self.top) = (NONE, 0, 0);
+    }
+    fn push(&mut self, o: Open) {
+        self.open[self.top as usize % OPEN].write(o);
+        self.top += 1;
+        self.from = self.from.max(self.top.saturating_sub(OPEN as u32));
+    }
+    fn peek(&self) -> Open {
+        // SAFETY: `from..top` are written (`push`), and the caller has `from < top`.
+        unsafe { self.open[(self.top - 1) as usize % OPEN].assume_init() }
+    }
+
+    /// Numbered node `l`'s unit (`unit_of`'s), `l` not the root, as its id's low bits (`UnitSpans::id_low`).
+    pub fn unit_of(&mut self, t: &impl UnitSpans, l: u32) -> u32 {
+        if !t.parented() {
+            return t.id_low(unit_on_tree(t, l), NONE);
+        }
+        let (x, end) = t.span(l);
+        if self.last != NONE && l == self.last.wrapping_add(1) {
+            // The open nodes `x` is past are closed: the innermost left is `l`'s parent.
+            while self.from < self.top && self.peek().end() <= x {
+                self.top -= 1;
+            }
+            if self.from < self.top && self.peek().r != NONE {
+                let p = self.peek();
+                self.open_node(t, l, x, end, p);
+                self.last = l;
+                return p.r;
+            }
+        }
+        let u = self.climb(t, l, x, end);
+        self.last = l;
+        u
+    }
+
+    /// Opens `l` (tape node `x`, its subtree ending at `end`) under its parent `p`: its unit at it (`unit_at_under`'s,
+    /// `p`'s claim read only where `p` is a wrapper), its `r` (that, but past a wrapper: `p`'s `c`) and its `c` (that,
+    /// else `p`'s `c`).
+    fn open_node(&mut self, t: &impl UnitSpans, l: u32, x: u32, end: u32, p: Open) {
+        let f = t.flags(l);
+        let at = if f & DEF != 0 {
+            (!(p.wrapper() && claimed(t, p.l) == Some(l))).then(|| t.id_low(l, x))
+        } else if f & WRAPPER != 0 {
+            unit_low(t, l, x, claimed(t, l))
+        } else {
+            None
+        };
+        let wrapper = f & WRAPPER != 0;
+        let r = match at {
+            Some(u) if !wrapper => u,
+            _ => p.c,
+        };
+        self.push(Open { l, end: end | if wrapper { WRAPS } else { 0 }, r, c: at.unwrap_or(p.c) });
+    }
+
+    /// `unit_on_tree`'s climb from `l`'s parent, returning `l`'s unit, its ancestors (the nearest `OPEN`, and the
+    /// root's where the climb reached it with all of them kept) made the walk's open nodes, then `l` opened under
+    /// its parent. An ancestor's `c` is its unit at it, else its parent's `c`; its `r` the same, but past a wrapper.
+    /// Past the kept ones lies: the root's `c` (0); past `OPEN` of them, the climb's unit (none between had one); or,
+    /// the climb having ended at the outermost kept one, nothing climbed: its `r`, were it a wrapper, is not known.
+    fn climb(&mut self, t: &impl UnitSpans, l: u32, x: u32, end: u32) -> u32 {
+        self.from = 0;
+        self.top = 0;
+        // Each kept ancestor: its number, its `Open::end` (wrapper bit set), its unit at it.
+        let mut chain = [const { core::mem::MaybeUninit::<(u32, u32, Option<u32>)>::uninit() }; OPEN];
+        let p0 = t.parent(l);
+        let (mut a, mut n, mut root, mut found) = (p0, 0usize, false, None);
+        while a != NONE {
+            if a == 0 {
+                root = true;
+                break;
+            }
+            // Its span and flags first: its tape node is in hand from the step to it.
+            let (xa, enda) = t.span(a);
+            let wrapper = t.flags(a) & WRAPPER != 0;
+            let up = t.parent(a);
+            let at = unit_low(t, a, xa, unit_at_under(t, a, up));
+            if n < OPEN {
+                chain[n].write((a, enda | if wrapper { WRAPS } else { 0 }, at));
+            }
+            n += 1;
+            // A wrapper's own children are the unit around it's.
+            if let Some(u) = at
+                && !(a == p0 && wrapper)
+            {
+                found = Some(u);
+                break;
+            }
+            a = up;
+        }
+        let unit = match found {
+            Some(u) => u,
+            None => t.id_low(0, NONE),
+        };
+        let kept = n.min(OPEN);
+        let mut past = if n > OPEN {
+            unit
+        } else if root {
+            let (x0, end0) = t.span(0);
+            let r = t.id_low(0, x0);
+            self.push(Open { l: 0, end: end0, r, c: r });
+            r
+        } else {
+            NONE
+        };
+        for i in (0..kept).rev() {
+            // SAFETY: `chain[..kept]` are written above.
+            let (a, end, at) = unsafe { chain[i].assume_init() };
+            let r = match at {
+                Some(u) if end & WRAPS == 0 => u,
+                _ => past,
+            };
+            let c = at.unwrap_or(past);
+            self.push(Open { l: a, end, r, c });
+            past = c;
+        }
+        // `l` opened selects it again (its flags): the reader's next row is the next after it.
+        if self.from < self.top {
+            let p = self.peek();
+            debug_assert_eq!(p.l, p0, "the innermost open node is the parent");
+            self.open_node(t, l, x, end, p);
+        }
+        unit
     }
 }

@@ -1229,9 +1229,13 @@ impl B<'_, '_> {
     /// The definition of the unit rooted at numbered node `a` (`units::unit_at`: a definition no wrapper claims, or a
     /// wrapper's claimed definition), or `NO_ROW`.
     fn unit_at(&mut self, a: Value) -> Value {
+        let up = self.unit_parent(a);
+        self.unit_at_under(a, up)
+    }
+    /// `unit_at`, `a`'s parent `up` given (a climb has it for its next step).
+    fn unit_at_under(&mut self, a: Value, up: Value) -> Value {
         let def = self.unit_flag(a, UNIT_DEF);
         self.either(I32, def, |b| {
-            let up = b.unit_parent(a);
             let top = b.f.ins().icmp_imm(IntCC::Equal, up, i64::from(NO_ROW));
             b.either(I32, top, |_| a, |b| {
                 let c = b.unit_claimed(up);
@@ -1305,11 +1309,12 @@ impl B<'_, '_> {
         })
     }
     /// `unit_of` climbed on the tree (`units::unit_on_tree`): the first strict ancestor that roots a unit, past a
-    /// wrapper whose own child the node is; the root (0) where none does.
+    /// wrapper whose own child the node is; the root (0) where none does. Each ancestor's parent is walked once.
     fn unit_on_tree(&mut self, l: Value) -> Value {
         let p0 = self.unit_parent(l);
         let (head, test, step, done) = (self.f.create_block(), self.f.create_block(), self.f.create_block(), self.f.create_block());
         self.f.append_block_param(head, I32);
+        self.f.append_block_param(step, I32);
         self.f.append_block_param(done, I32);
         self.f.ins().jump(head, &[p0.into()]);
         self.f.switch_to_block(head);
@@ -1320,7 +1325,8 @@ impl B<'_, '_> {
         let zero = self.c32(0);
         self.f.ins().brif(stop, done, &[zero.into()], test, &[]);
         self.f.switch_to_block(test);
-        let u = self.unit_at(a);
+        let up = self.unit_parent(a);
+        let u = self.unit_at_under(a, up);
         let has = self.f.ins().icmp_imm(IntCC::NotEqual, u, i64::from(NO_ROW));
         let wrapper = self.unit_flag(a, UNIT_WRAPPER);
         let own = self.f.ins().icmp(IntCC::Equal, a, p0);
@@ -1328,9 +1334,9 @@ impl B<'_, '_> {
         let kept = self.f.ins().bnot(skip);
         let kept = self.f.ins().band_imm(kept, 1);
         let ok = self.f.ins().band(has, kept);
-        self.f.ins().brif(ok, done, &[u.into()], step, &[]);
+        self.f.ins().brif(ok, done, &[u.into()], step, &[up.into()]);
         self.f.switch_to_block(step);
-        let next = self.unit_parent(a);
+        let next = self.f.block_params(step)[0];
         self.f.ins().jump(head, &[next.into()]);
         self.f.switch_to_block(done);
         self.f.block_params(done)[0]

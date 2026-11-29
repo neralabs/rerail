@@ -2480,7 +2480,7 @@ fn units_on_granules_are_the_climb() {
         ("typescript", "export function A() { class K { m() { return 1; } } return K; }\nexport class Z { @dec() f() {} }\n"),
         ("rust", "impl S { fn a(&self) { fn b() {} } }\nmod m { pub fn g() -> u32 { 1 } }\n"),
     ];
-    let mut checked = 0;
+    let (mut checked, mut walked) = (0, 0);
     for &(label, source) in cases {
         let lang = dialect_by_label(label).unwrap_or_else(|| panic!("no dialect {label}"));
         let grammar = Grammar::new(lang).unwrap();
@@ -2511,6 +2511,29 @@ fn units_on_granules_are_the_climb() {
                     of.entry(u).or_default().push(l);
                 }
                 assert_eq!(p.unit_of(&dialect, 0), None, "the root has no unit");
+                // The walk (`units::UnitWalk`, the views' read in order) gives each node the climb's unit: every
+                // node in order, from each node on in order (a first read past the walk's open nodes), and a
+                // stride's jumps forward and back.
+                let n = p.len() as u32;
+                let climbed: Vec<u32> = (0..n).map(|l| if l == 0 { 0 } else { p.unit_on_tree(&dialect, l) }).collect();
+                let mut walk = p.unit_walk(&dialect);
+                let starts: Vec<u32> = if n < 400 { (1..n).collect() } else { (1..n).step_by(997).collect() };
+                for &s in &starts {
+                    let end = if n < 400 { n } else { n.min(s + 300) };
+                    for l in s..end {
+                        assert_eq!(walk(l), climbed[l as usize], "{label} {format:?} {shape:?} narrowed {narrowed}: walked from {s}, local {l}'s unit");
+                    }
+                }
+                for k in 0..n.min(2000) {
+                    let l = 1 + (k * 7919 + 13) % (n - 1).max(1);
+                    if l < n {
+                        assert_eq!(walk(l), climbed[l as usize], "{label} {format:?} {shape:?} narrowed {narrowed}: jumped to local {l}'s unit");
+                    }
+                }
+                for l in 1..n {
+                    assert_eq!(walk(l), climbed[l as usize], "{label} {format:?} {shape:?} narrowed {narrowed}: walked whole, local {l}'s unit");
+                }
+                walked += n as usize;
                 for (&u, want) in &of {
                     let mut got = Vec::new();
                     p.each_of_unit(&dialect, u, |l| got.push(l));
@@ -2519,6 +2542,7 @@ fn units_on_granules_are_the_climb() {
             }
         }
     }
+    assert!(walked > 100_000, "too few nodes walked: {walked}");
     // The scheme is the process's: only ids by definition number granules (`DefIds`); under tape or preorder ids
     // every unit is climbed on the tree, and the units' nodes are what is checked.
     if definition_ids() {
@@ -4760,7 +4784,7 @@ fn the_join_programs_view_reads_are_the_jits() {
                 let place = format!("{} document {m}", format.name());
                 for k in 0..VIEWS.len() {
                     let n = firsts[m as usize + 1].rows[k] - firsts[m as usize].rows[k];
-                    let cols = [5, 3, 3, 3, 2, 2, 2, 2, 2, 4, 2, 2, 2, 3][k];
+                    let cols = [5, 3, 3, 3, 2, 2, 2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2][k];
                     for r in 0..n {
                         let found = at(doc.clone(), k as u32, r);
                         for col in 0..cols {
@@ -4772,10 +4796,10 @@ fn the_join_programs_view_reads_are_the_jits() {
                     // walk's next, `Numbering::nodes_at`), from each first row the walk may start at: each as a
                     // document's reads made for it alone find it.
                     for from in [0, n / 3, n.saturating_sub(1)].into_iter().filter(|&f| f < n) {
-                        let walked = doc.clone();
+                        let (walked, mut units) = (doc.clone(), rerail_clif::units::UnitWalk::new());
                         for r in from..n {
                             for c in 0..cols {
-                                assert_eq!(col(&walked, k as u32, r, c), at(doc.clone(), k as u32, r).col(c), "{place}: {} row {r} column {c}, walked from {from}", VIEWS[k]);
+                                assert_eq!(col(&walked, &mut units, k as u32, r, c), at(doc.clone(), k as u32, r).col(c), "{place}: {} row {r} column {c}, walked from {from}", VIEWS[k]);
                                 tried += 1;
                             }
                         }

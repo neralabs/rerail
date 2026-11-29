@@ -3,7 +3,7 @@
 //! (`OnTree`). No row is made: the view's rows are the nodes', and a unit's nodes are walked on the tape.
 
 use super::{Dialect, Projected};
-use rerail_clif::units::{self, UnitSubtrees, UnitTree};
+use rerail_clif::units::{self, UnitSpans, UnitSubtrees, UnitTree};
 
 /// A projection's tree as `def_unit` reads it: its local ids, its tape's parents and children, each node's granule
 /// flags by its dialect (`Dialect::granule_kind` of its code), its numbering's granules.
@@ -36,7 +36,26 @@ impl UnitSubtrees for OnTree<'_> {
     }
 }
 
+/// Its local ids are in preorder, its parents the projection's: a node's subtree is the ids after it.
+impl UnitSpans for OnTree<'_> {
+    fn span(&self, l: u32) -> (u32, u32) {
+        (l, l + 1 + self.p.size(l as usize))
+    }
+    fn parented(&self) -> bool {
+        true
+    }
+    /// The unit's local id, the walk's answer `unit_of`'s.
+    fn id_low(&self, u: u32, _: u32) -> u32 {
+        u
+    }
+}
+
 impl Projected {
+    /// A walk of its units (`units::UnitWalk`): each node's unit, `unit_of`'s, read on from the last read.
+    pub fn unit_walk<'a>(&'a self, d: &'a Dialect) -> impl FnMut(u32) -> u32 + 'a {
+        let mut w = units::UnitWalk::default();
+        move |l| w.unit_of(&OnTree { p: self, d }, l)
+    }
     /// Node `local`'s unit (its definition's local id), the root (0) where no unit holds it; `None` for the root
     /// (`units::unit_of`).
     pub fn unit_of(&self, d: &Dialect, local: u32) -> Option<u32> {

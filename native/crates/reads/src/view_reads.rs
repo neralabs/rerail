@@ -264,13 +264,24 @@ impl<'a> Doc<'a> {
     /// Numbered node `l`'s id: the document's key, then its low bits (`l` itself where ids are local ids).
     #[inline]
     pub fn node_id(&self, l: u32) -> i64 {
+        self.node_id_by(l, || self.tape_node(l))
+    }
+    /// `node_id` of numbered node `l` whose tape node `x` the caller has (`NONE`: not), no select made where ids are
+    /// tape nodes and `x` is known, and the last selected kept.
+    #[inline]
+    pub fn node_id_at(&self, l: u32, x: u32) -> i64 {
+        self.node_id_by(l, || if x == NONE { self.tape_node(l) } else { x })
+    }
+    /// `node_id`, numbered node `l`'s tape node by `x` where ids are tape nodes.
+    #[inline(always)]
+    fn node_id_by(&self, l: u32, x: impl FnOnce() -> u32) -> i64 {
         let low = match self.entry.preorder {
             0 => match self.node_table() {
                 // SAFETY: as `tape_node`.
                 [] => unsafe { self.low_of(l) },
                 t => t[l as usize][1],
             },
-            crate::views::IDS_TAPE => self.tape_node(l),
+            crate::views::IDS_TAPE => x(),
             _ => l,
         };
         (i64::from(self.entry.key) << 32) | i64::from(low)
@@ -531,6 +542,16 @@ impl<'a> Doc<'a> {
             return self.node_id(l);
         }
         crate::units::unit_of(self, l).map_or(-1, |u| self.node_id(u))
+    }
+    /// `unit`, rows read in order walked (`units::UnitWalk`, the reader's `walk`, of this document since its last
+    /// `reset`) where the document is numbered in preorder (no granule table): the walk holds each unit's id, so the
+    /// read selects nothing but `l`, and the next row's node is the next after it.
+    #[inline]
+    pub fn unit_walked(&self, l: u32, col: u32, walk: &mut crate::units::UnitWalk) -> i64 {
+        if col == 0 || l == 0 || crate::units::UnitTree::numbering(self).granules > 1 {
+            return self.unit(l, col);
+        }
+        (i64::from(self.entry.key) << 32) | i64::from(walk.unit_of(self, l))
     }
     /// The numbered node of the `next_sibling` view's row `i` (a node after a numbered sibling), and its tape node.
     #[inline]
@@ -911,6 +932,22 @@ impl crate::units::UnitTree for Doc<'_> {
     #[inline]
     fn numbering(&self) -> &Numbering {
         Doc::numbering(self)
+    }
+}
+
+impl crate::units::UnitSpans for Doc<'_> {
+    #[inline]
+    fn span(&self, l: u32) -> (u32, u32) {
+        let x = self.tape_node(l);
+        (x, self.tape.end_of(x))
+    }
+    #[inline]
+    fn parented(&self) -> bool {
+        self.entry.parented == 1
+    }
+    #[inline]
+    fn id_low(&self, u: u32, x: u32) -> u32 {
+        self.node_id_at(u, x) as u32
     }
 }
 
