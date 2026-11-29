@@ -170,6 +170,10 @@ impl SolverDevice for Metal {
         plan.0.downcast_ref::<joins::Plan>().is_some_and(joins::reads_own)
     }
 
+    fn rebased(&self, plan: &JoinPlan, by: usize) -> Option<JoinPlan> {
+        plan.0.downcast_ref::<joins::Plan>().map(|p| JoinPlan(std::sync::Arc::new(joins::rebased(p, by))))
+    }
+
     fn fixpoint(
         &self,
         seeds: &[(&JoinPlan, &JoinRule, usize)],

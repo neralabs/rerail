@@ -587,8 +587,8 @@ impl ProgramPass for Hide {
                 .collect();
             let bounds: Vec<(AtomId, i64)> = h.bounds.iter().map(|(x, n)| (b.atom(x), *n)).collect();
             let mut out = b.rule().head(h.name.as_str(), &head).atom_with(h.rel.as_str(), &args, atom.neg(), false);
-            for (x, n) in bounds {
-                out = out.cmp(T::VarAtom(x), CmpOp::Lt, T::Int(n));
+            for (i, (x, n)) in bounds.into_iter().enumerate() {
+                out = shown_below(out, x, n, i);
             }
             out.finish()?;
         }
@@ -863,11 +863,23 @@ fn write_rule(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_>, v
         rw.cur = l.node();
         out = out.lit_with(v, src, l, &mut rw);
     }
-    for (x, n) in bounds {
-        out = out.cmp(T::VarAtom(x), CmpOp::Lt, T::Int(n));
+    for (i, (x, n)) in bounds.into_iter().enumerate() {
+        out = shown_below(out, x, n, i);
     }
     out.finish()?;
     Ok(())
+}
+
+/// Bound `x < n` on a location variable (`bounded`), the `i`th of its rule. Where `n` is a node column's (`n << 32`),
+/// the bound is on its document (`$d = @doc(x), $d < key`): a node's cell (below `1 << 32`, decision 0724 §9) and a
+/// span's keyed id are not ordered by their documents' keys as one value.
+fn shown_below<'b, 'p>(out: crate::code_rule_dsl::logic::program_image::build::RuleBuilder<'b, 'p>, x: AtomId, n: i64, i: usize) -> crate::code_rule_dsl::logic::program_image::build::RuleBuilder<'b, 'p> {
+    if rerail_blocks::located::is_located(n) {
+        let d = format!("rr_shown_doc{i}");
+        out.cmp(T::Var(&d), CmpOp::Eq, T::Call("doc", vec![T::VarAtom(x)])).cmp(T::Var(&d), CmpOp::Lt, T::Int(rerail_blocks::located::Located::key_wide(n)))
+    } else {
+        out.cmp(T::VarAtom(x), CmpOp::Lt, T::Int(n))
+    }
 }
 
 /// Hiding's last stage for one rule: its kind and field names qualified, its wildcards named, and its bounds

@@ -65,6 +65,12 @@ pub trait SolverDevice: Device {
     fn index_items(&self, plans: &[&JoinPlan]) -> Result<Vec<Ahead>, String>;
     /// Whether the plan reads its own component's relations (a delta join of a recursive component).
     fn reads_own(&self, plan: &JoinPlan) -> bool;
+    /// `plan` over a store whose component relations lie `by` past its own (decision 0724 §9: a component's units'
+    /// relations in one store, their fixpoints one `fixpoint`); `None` where the device cannot.
+    fn rebased(&self, plan: &JoinPlan, by: usize) -> Option<JoinPlan> {
+        let _ = (plan, by);
+        None
+    }
     /// A recursive component's fixpoint on the device: the `seeds` once, then the `deltas` round by round until no
     /// head in `heads` grows, every row into `fresh`. Per rule (seeds, then deltas), the rows made, and whether the
     /// device reached the fixpoint: where a round was too narrow for it, it hands the component back (decision 0657),

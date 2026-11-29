@@ -1,7 +1,7 @@
 //! Python's Rust forms (`.form r python.…`, `facts::vtab::syntax::forms`): node functions of points-to's terms,
 //! registered at load (`boot`), read in place on the batch's tapes (decision 0353).
 
-use super::forms::{each_node, Form, FormCall, FormRows, KindSet};
+use super::forms::{doc_runs, each_node, local_in, Form, FormCall, FormRows, KindSet};
 use crate::code_rule_dsl::facts::core::NONE;
 use rustc_hash::FxHashMap;
 
@@ -143,7 +143,20 @@ impl Form for WalkStart {
             }
         }
         // Each document's rows of def_outside and in_first_iter, their second node's nearest scope asked.
-        let doc = |n: i64| (n >> 32) as u32;
+        // Each document's run of the names (`doc_runs`: a node cell names its document by its base, decision 0724 §9).
+        let mut runs: Vec<Option<std::ops::Range<usize>>> = vec![None; call.batch.docs.len()];
+        for (d, run) in doc_runs(call.batch, &names, |&n| n) {
+            runs[d] = Some(run);
+        }
+        // And of def_outside's and in_first_iter's rows, by their first node.
+        let row_runs = |rows: &[(i64, i64)]| {
+            let mut of: Vec<Option<std::ops::Range<usize>>> = vec![None; call.batch.docs.len()];
+            for (d, run) in doc_runs(call.batch, rows, |r| r.0) {
+                of[d] = Some(run);
+            }
+            of
+        };
+        let (outside_runs, first_runs) = (row_runs(&outside), row_runs(&first));
         for (i, p) in (&call.batch.docs).into_iter().enumerate() {
             if call.batch.docs.withheld(i) {
                 continue;
@@ -162,16 +175,17 @@ impl Form for WalkStart {
                 };
                 near.push(at);
             }
-            let Some(key) = (p.len() > 0).then(|| doc(p.global(0))) else { continue };
-            let mut hint = NONE;
+            if p.len() == 0 {
+                continue;
+            }
+            let (mut hint, mut memo) = (NONE, 0u32);
             let mut near_of = |n: i64| -> Option<u32> {
-                let l = p.local_of_near(n as u32, &mut hint).filter(|&l| l < p.len())?;
+                let l = local_in(call.batch, p, n, &mut memo, &mut hint)?;
                 Some(near[l as usize].0).filter(|&s| s != NONE)
             };
-            let lo = names.partition_point(|&n| doc(n) < key);
-            for &n in names[lo..].iter().take_while(|&&n| doc(n) == key) {
-                let mut h2 = NONE;
-                let Some(l) = p.local_of_near(n as u32, &mut h2).filter(|&l| l < p.len()) else { continue };
+            for &n in runs[i].clone().map_or(&[][..], |r| &names[r]) {
+                let (mut h2, mut m2) = (NONE, 0u32);
+                let Some(l) = local_in(call.batch, p, n, &mut m2, &mut h2) else { continue };
                 let (s, is_scope, is_comp) = near[l as usize];
                 if s != NONE {
                     let s = p.global(s);
@@ -183,10 +197,10 @@ impl Form for WalkStart {
                     }
                 }
             }
-            for rows in [&outside, &first] {
-                let lo = rows.partition_point(|&(n, _)| doc(n) < key);
-                for &(n, g) in rows[lo..].iter().take_while(|&&(n, _)| doc(n) == key) {
-                    if doc(g) != key {
+            for (rows, of) in [(&outside, &outside_runs), (&first, &first_runs)] {
+                let mut m = 0u32;
+                for &(n, g) in of[i].clone().map_or(&[][..], |r| &rows[r]) {
+                    if call.batch.cell_at(g, &mut m).map(|(d, _)| d) != Some(i) {
                         continue;
                     }
                     if let Some(s) = near_of(g) {

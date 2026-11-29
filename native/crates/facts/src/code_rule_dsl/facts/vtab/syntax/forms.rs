@@ -102,7 +102,35 @@ pub fn form(name: &str) -> Option<&'static dyn Form> {
     FORMS.get().map_or(TAPE, |f| f.as_slice()).iter().copied().find(|f| f.name() == name)
 }
 
-/// The documents of `keys` (node ids, `doc << 32 | low`) with each one's nodes' local ids, in key order; every
+/// The documents of sorted node cells `keys` (`cell(k)` each's), each one's run of them, in key order: a cell names its
+/// document by its base (decision 0724 §9, `Batch::cell_at`), so a document's cells lie together. A cell of no
+/// document of the batch is left out.
+pub fn doc_runs<T>(batch: &Batch, keys: &[T], cell: impl Fn(&T) -> i64) -> Vec<(usize, std::ops::Range<usize>)> {
+    let mut runs = Vec::new();
+    let mut memo = 0u32;
+    let mut lo = 0;
+    while lo < keys.len() {
+        let d = batch.cell_at(cell(&keys[lo]), &mut memo).map(|(d, _)| d);
+        let mut hi = lo + 1;
+        while hi < keys.len() && batch.cell_at(cell(&keys[hi]), &mut memo).map(|(d, _)| d) == d {
+            hi += 1;
+        }
+        if let Some(d) = d {
+            runs.push((d, lo..hi));
+        }
+        lo = hi;
+    }
+    runs
+}
+
+/// Node cell `n`'s local id in document `p` of the batch (`cell_at`'s low bits, `local_of_near`): `None` where it is
+/// no node of `p`'s.
+pub fn local_in(batch: &Batch, p: &Projected, n: i64, memo: &mut u32, hint: &mut u32) -> Option<u32> {
+    let (_, low) = batch.cell_at(n, memo)?;
+    p.local_of_near(low, hint).filter(|&l| l < p.len())
+}
+
+/// The documents of `keys` (node cells, decision 0724 §9) with each one's nodes' local ids, in key order; every
 /// document's every node without keys. `each(p, local)` is called for each.
 pub fn each_node(batch: &Batch, keys: Option<&[i64]>, mut each: impl FnMut(&Projected, u32) -> Result<(), String>) -> Result<(), String> {
     match keys {
@@ -117,21 +145,14 @@ pub fn each_node(batch: &Batch, keys: Option<&[i64]>, mut each: impl FnMut(&Proj
             }
         }
         Some(keys) => {
-            let mut doc: Option<(u32, &Projected)> = None;
-            let mut hint = NONE;
+            let (mut memo, mut hint, mut last) = (0u32, NONE, usize::MAX);
             for &n in keys {
-                let key = (n >> 32) as u32;
-                let p = match doc {
-                    Some((k, p)) if k == key => p,
-                    _ => {
-                        let Some(i) = batch.docs.position(key) else { continue };
-                        let p = &batch.docs[i];
-                        doc = Some((key, p));
-                        hint = NONE;
-                        p
-                    }
-                };
-                let Some(local) = p.local_of_near(n as u32, &mut hint).filter(|&l| l < p.len()) else { continue };
+                let Some((d, low)) = batch.cell_at(n, &mut memo) else { continue };
+                if d != last {
+                    (last, hint) = (d, NONE);
+                }
+                let p = &batch.docs[d];
+                let Some(local) = p.local_of_near(low, &mut hint).filter(|&l| l < p.len()) else { continue };
                 each(p, local)?;
             }
         }
@@ -142,23 +163,17 @@ pub fn each_node(batch: &Batch, keys: Option<&[i64]>, mut each: impl FnMut(&Proj
 /// `each_node`'s keys a document at a time: `each(p, locals)`, `locals` the keys' nodes in `p`, in tape order. A key's
 /// low bits name its node in the document's table, numbered as the nodes were made, not by place (a file's last
 /// function's nodes can be numbered before its first's), so keys sorted are not in tape order. `keys` sorted: a
-/// document's keys are its id's high bits, so they lie together.
+/// document's cells lie together (`doc_runs`).
 pub fn each_doc_of(batch: &Batch, keys: &[i64], mut each: impl FnMut(&Projected, &[u32]) -> Result<(), String>) -> Result<(), String> {
-    let doc = |n: i64| (n >> 32) as u32;
     let mut locals: Vec<u32> = Vec::new();
-    let mut at = 0;
-    while at < keys.len() {
-        let key = doc(keys[at]);
-        let end = at + keys[at..].partition_point(|&n| doc(n) == key);
-        if let Some(i) = batch.docs.position(key) {
-            let p = &batch.docs[i];
-            let mut hint = NONE;
-            locals.clear();
-            locals.extend(keys[at..end].iter().filter_map(|&n| p.local_of_near(n as u32, &mut hint).filter(|&l| l < p.len())));
-            locals.sort_unstable_by_key(|&l| p.node(l));
-            each(p, &locals)?;
-        }
-        at = end;
+    let mut memo = 0u32;
+    for (d, run) in doc_runs(batch, keys, |&n| n) {
+        let p = &batch.docs[d];
+        let mut hint = NONE;
+        locals.clear();
+        locals.extend(keys[run].iter().filter_map(|&n| local_in(batch, p, n, &mut memo, &mut hint)));
+        locals.sort_unstable_by_key(|&l| p.node(l));
+        each(p, &locals)?;
     }
     Ok(())
 }
@@ -490,9 +505,9 @@ impl Form for Reach {
             let kind = |l: u32| f.kind(p.node(l));
             let excluded = |l: u32| except.binary_search(&p.global(l)).is_ok();
             heap.clear();
-            let mut hint = NONE;
+            let (mut hint, mut memo) = (NONE, 0u32);
             for &n in mine {
-                if let Some(l) = p.local_of_near(n as u32, &mut hint).filter(|&l| l < p.len())
+                if let Some(l) = local_in(call.batch, p, n, &mut memo, &mut hint)
                     && !excluded(l)
                 {
                     heap.push(Reverse(l));
@@ -572,28 +587,23 @@ impl Form for Reach {
             }
             Ok(())
         };
-        let of_doc = |n: i64| (n >> 32) as u32;
+        let runs = doc_runs(call.batch, &keys, |&n| n);
         if scan {
+            let mut of: Vec<Option<std::ops::Range<usize>>> = vec![None; call.batch.docs.len()];
+            for (d, run) in runs {
+                of[d] = Some(run);
+            }
             for (i, p) in (&call.batch.docs).into_iter().enumerate() {
                 if call.batch.docs.withheld(i) || p.len() == 0 {
                     continue;
                 }
-                let d = of_doc(p.global(0));
-                let lo = keys.partition_point(|&n| of_doc(n) < d);
-                let hi = keys.partition_point(|&n| of_doc(n) <= d);
-                doc(p, &keys[lo..hi])?;
+                doc(p, of[i].clone().map_or(&[][..], |r| &keys[r]))?;
             }
         } else {
-            let mut lo = 0;
-            while lo < keys.len() {
-                let d = of_doc(keys[lo]);
-                let hi = lo + keys[lo..].partition_point(|&n| of_doc(n) == d);
-                if let Some(i) = call.batch.docs.position(d)
-                    && !call.batch.docs.withheld(i)
-                {
-                    doc(&call.batch.docs[i], &keys[lo..hi])?;
+            for (d, run) in runs {
+                if !call.batch.docs.withheld(d) {
+                    doc(&call.batch.docs[d], &keys[run])?;
                 }
-                lo = hi;
             }
         }
         Ok(())
@@ -684,19 +694,14 @@ fn steps_down(call: &FormCall<'_>, words: &[&str], form: &str, mut each: impl Fn
     let mut nodes: Vec<i64> = (0..from.len()).map(|i| from.value(i, 0)).collect();
     nodes.sort_unstable();
     nodes.dedup();
-    let of_doc = |n: i64| (n >> 32) as u32;
-    let mut lo = 0;
-    while lo < nodes.len() {
-        let d = of_doc(nodes[lo]);
-        let hi = lo + nodes[lo..].partition_point(|&n| of_doc(n) == d);
-        if let Some(i) = call.batch.docs.position(d)
-            && !call.batch.docs.withheld(i)
-        {
+    let mut memo = 0u32;
+    for (i, run) in doc_runs(call.batch, &nodes, |&n| n) {
+        if !call.batch.docs.withheld(i) {
             let p = &call.batch.docs[i];
             let f = p.f();
             let mut hint = NONE;
-            for &n in &nodes[lo..hi] {
-                let Some(l) = p.local_of_near(n as u32, &mut hint).filter(|&l| l < p.len()) else { continue };
+            for &n in &nodes[run] {
+                let Some(l) = local_in(call.batch, p, n, &mut memo, &mut hint) else { continue };
                 let x = p.node(l);
                 let k = f.kind(x);
                 for si in 0..kinds.len() {
@@ -722,7 +727,6 @@ fn steps_down(call: &FormCall<'_>, words: &[&str], form: &str, mut each: impl Fn
                 }
             }
         }
-        lo = hi;
     }
     Ok(())
 }
@@ -1011,14 +1015,11 @@ impl Form for Dotted {
         let dot = |a: &str, x: &str| if a.is_empty() { x.to_owned() } else { format!("{a}.{x}") };
         // The scopes open at a node: each one's subtree's end, its node and its paths.
         let mut stack: Vec<(u32, i64, Vec<String>)> = Vec::new();
-        let of_doc = |n: i64| (n >> 32) as u32;
-        let mut lo = 0;
-        while lo < names.len() {
-            let d = of_doc(names[lo].0);
-            let hi = lo + names[lo..].partition_point(|r| of_doc(r.0) == d);
-            let mine = &names[lo..hi];
-            lo = hi;
-            let Some(i) = call.batch.docs.position(d).filter(|&i| !call.batch.docs.withheld(i)) else { continue };
+        for (i, run) in doc_runs(call.batch, &names, |r| r.0) {
+            let mine = &names[run];
+            if call.batch.docs.withheld(i) {
+                continue;
+            }
             let p = &call.batch.docs[i];
             let f = p.f();
             stack.clear();
@@ -1088,28 +1089,23 @@ impl Form for NearestOf {
         let mut rows: Vec<(i64, i64)> = (0..refs.len()).map(|i| (refs.value(i, 0), refs.value(i, 1))).filter(|(n, _)| except.binary_search(n).is_err()).collect();
         rows.sort_unstable();
         rows.dedup();
-        let of_doc = |n: i64| (n >> 32) as u32;
         // A document's references by local id, and the scopes open where the pass is.
         let mut mine: Vec<(u32, i64, i64)> = Vec::new();
         let mut stack: Vec<(u32, i64)> = Vec::new();
-        let mut lo = 0;
-        while lo < rows.len() {
-            let d = of_doc(rows[lo].0);
-            let hi = lo + rows[lo..].partition_point(|r| of_doc(r.0) == d);
-            let Some(i) = call.batch.docs.position(d).filter(|&i| !call.batch.docs.withheld(i)) else {
-                lo = hi;
+        let mut memo = 0u32;
+        for (i, run) in doc_runs(call.batch, &rows, |r| r.0) {
+            if call.batch.docs.withheld(i) {
                 continue;
-            };
+            }
             let p = &call.batch.docs[i];
             let f = p.f();
             mine.clear();
             let mut hint = NONE;
-            for &(n, x) in &rows[lo..hi] {
-                if let Some(l) = p.local_of_near(n as u32, &mut hint).filter(|&l| l < p.len()) {
+            for &(n, x) in &rows[run] {
+                if let Some(l) = local_in(call.batch, p, n, &mut memo, &mut hint) {
                     mine.push((l, n, x));
                 }
             }
-            lo = hi;
             mine.sort_unstable();
             stack.clear();
             let mut at = 0;

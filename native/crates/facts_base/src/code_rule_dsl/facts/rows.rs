@@ -1943,6 +1943,23 @@ impl Part {
         Part::for_writes_with_room_narrow(k, 0, rows, room)
     }
 
+    /// `for_writes_with_room`'s relation of `k` columns made in `beside`'s block, with room for `rows` rows, where the
+    /// block has it (`None` otherwise): relations a reader reads as one later (`Rows::links`, all their parts in one
+    /// block), such as a recursive head's units' relations (decision 0724 §9), each a block of its own before.
+    pub fn for_writes_beside(beside: &Part, k: usize, rows: usize) -> Option<Part> {
+        let facts = Arc::clone(&beside.held.facts);
+        let spec = spec(k);
+        let rel = Relation::try_create(&facts.block, &spec, None)?;
+        if !rel.rows.try_reserve(&facts.block, rows.max(1) as u64) {
+            return None;
+        }
+        rel.rewritten();
+        let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
+        let rel = std::ptr::from_ref(rel);
+        let life = beside.held.life;
+        Some(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in() }), cap: u32::MAX, skip: 0, end: u32::MAX })
+    }
+
     /// `for_writes_with_room`, the columns `narrow` names 4 bytes wide (`spec_narrow`).
     pub fn for_writes_with_room_narrow(k: usize, narrow: u64, rows: usize, room: usize) -> Result<Part, String> {
         let room = if RESERVES_ADDRESS_SPACE { room.max(BLOCK_RESERVE - room_for(k, rows).min(BLOCK_RESERVE / 2)) } else { room };
@@ -2768,6 +2785,20 @@ impl Rows {
     pub fn runs(&self, lo: u32, hi: u32) -> Vec<Part> {
         let mut out = Vec::new();
         self.each_run(lo, hi, |p, from, to, _| out.push(p.range(from, to)));
+        out
+    }
+
+    /// `runs`, where a run from its relation's first row is that relation's prefix (`Part::prefix`), not a range: rows
+    /// of it alone are then bound alone, in their block, with the indexes kept there (`in_one_block`), as a range's
+    /// never are. A chunk's relation made a unit at a time (decision 0724 §9) holds each unit's relation so, and a unit
+    /// reads its own as one relation: as ranges each unit's derived inputs had a sorted order of their own made at its
+    /// first probe (4,338 on 200 Rust files), not their block's index.
+    pub fn runs_whole(&self, lo: u32, hi: u32) -> Vec<Part> {
+        let mut out = Vec::new();
+        self.each_run(lo, hi, |p, from, to, _| {
+            let r = p.range(from, to);
+            out.push(if r.skip == 0 { Part { held: r.held, cap: r.end, skip: 0, end: u32::MAX } } else { r });
+        });
         out
     }
 

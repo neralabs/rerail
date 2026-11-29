@@ -27,7 +27,7 @@ typedef struct TapeView {
     uint32_t presence;
     uint32_t at_high;
     uint32_t source_high;
-    uint32_t spare;
+    uint32_t cells;
 } TapeView;
 typedef TapeView DocView;
 UKL_STATIC_ASSERT(sizeof(TapeView) == 136, "TapeView: size");
@@ -54,4 +54,4 @@ UKL_STATIC_ASSERT(UKL_OFFSETOF(TapeView, tape) == 116, "TapeView.tape");
 UKL_STATIC_ASSERT(UKL_OFFSETOF(TapeView, presence) == 120, "TapeView.presence");
 UKL_STATIC_ASSERT(UKL_OFFSETOF(TapeView, at_high) == 124, "TapeView.at_high");
 UKL_STATIC_ASSERT(UKL_OFFSETOF(TapeView, source_high) == 128, "TapeView.source_high");
-UKL_STATIC_ASSERT(UKL_OFFSETOF(TapeView, spare) == 132, "TapeView.spare");
+UKL_STATIC_ASSERT(UKL_OFFSETOF(TapeView, cells) == 132, "TapeView.cells");

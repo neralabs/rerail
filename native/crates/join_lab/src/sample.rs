@@ -107,9 +107,12 @@ impl Target {
                 let mut state = [0u64; 34];
                 let mut count = mach::ARM_THREAD_STATE64_COUNT;
                 let n = if mach::thread_get_state(self.port, mach::ARM_THREAD_STATE64, state.as_mut_ptr().cast(), &mut count) == 0 {
-                    let (mut fp, pc) = (state[29], state[32]);
+                    // Its pc, then its link register (the caller of a leaf that keeps no frame: a libc copy), then
+                    // the frames' return addresses.
+                    let (mut fp, lr, pc) = (state[29], state[30], state[32]);
                     frames[0] = pc;
-                    let mut n = 1;
+                    frames[1] = lr;
+                    let mut n = 2;
                     while n < FRAMES && fp % 8 == 0 && fp >= self.lo && fp + 16 <= self.hi {
                         let (next, ret) = (*(fp as *const u64), *((fp + 8) as *const u64));
                         if ret == 0 {
@@ -140,14 +143,15 @@ impl Target {
 /// `samples` folded by tag: each tag's stacks, root first, their names `atos`'s (`exe` loaded at `load`), with how
 /// many samples each had. A return address is symbolized one byte back (the call it returns from).
 pub fn fold(samples: &[(u32, Vec<u64>)]) -> Result<HashMap<u32, Vec<(String, u64)>>, String> {
-    let mut addrs: Vec<u64> = samples.iter().flat_map(|(_, f)| f.iter().enumerate().map(|(i, &a)| if i == 0 { a } else { a - 1 })).collect();
+    let mut addrs: Vec<u64> = samples.iter().flat_map(|(_, f)| f.iter().enumerate().filter(|(i, _)| *i != 1).map(|(i, &a)| if i == 0 { a } else { a - 1 })).collect();
     addrs.sort_unstable();
     addrs.dedup();
     let names = symbolize(&addrs)?;
     let mut by: HashMap<u32, HashMap<String, u64>> = HashMap::new();
     for (t, f) in samples {
         let mut path: Vec<&str> = Vec::new();
-        for (i, &a) in f.iter().enumerate().rev() {
+        // The link register (index 1) is a caller only of a leaf; the fold keeps the frames' chain.
+        for (i, &a) in f.iter().enumerate().rev().filter(|(i, _)| *i != 1) {
             let a = if i == 0 { a } else { a - 1 };
             if let Some(n) = names.get(&a) {
                 path.extend(n.iter().rev().map(String::as_str));
@@ -167,6 +171,12 @@ pub fn fold(samples: &[(u32, Vec<u64>)]) -> Result<HashMap<u32, Vec<(String, u64
 /// lines.
 #[cfg(target_vendor = "apple")]
 fn symbolize(addrs: &[u64]) -> Result<HashMap<u64, Vec<String>>, String> {
+    symbolize_by(addrs, clean)
+}
+
+/// `symbolize`, each frame's line as `name` makes it of `atos`'s.
+#[cfg(target_vendor = "apple")]
+fn symbolize_by(addrs: &[u64], name: fn(&str) -> String) -> Result<HashMap<u64, Vec<String>>, String> {
     use std::io::Write as _;
     unsafe extern "C" {
         fn _dyld_get_image_header(i: u32) -> *const u8;
@@ -201,7 +211,7 @@ fn symbolize(addrs: &[u64]) -> Result<HashMap<u64, Vec<String>>, String> {
                 break;
             }
             if !l.trim().is_empty() {
-                frames.push(clean(l));
+                frames.push(name(l));
             }
         }
         out.insert(a, frames);
@@ -212,6 +222,66 @@ fn symbolize(addrs: &[u64]) -> Result<HashMap<u64, Vec<String>>, String> {
 #[cfg(not(target_vendor = "apple"))]
 fn symbolize(_: &[u64]) -> Result<HashMap<u64, Vec<String>>, String> {
     Err("no symbolizer on this system".into())
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn symbolize_by(_: &[u64], _: fn(&str) -> String) -> Result<HashMap<u64, Vec<String>>, String> {
+    Err("no symbolizer on this system".into())
+}
+
+/// A frame's line as `atos` gave it, less its binary: its name, hash cut, and its place (`file:line`).
+fn placed(line: &str) -> String {
+    let (name, at) = match line.split_once(" (in ") {
+        Some((n, rest)) => (n.trim(), rest.split_once(") ").map_or("", |(_, at)| at.trim())),
+        None => (line.trim(), ""),
+    };
+    let name = match name.rfind("::h") {
+        Some(i) if name.len() - i == 19 && name[i + 3..].bytes().all(|b| b.is_ascii_hexdigit()) => &name[..i],
+        _ => name,
+    };
+    format!("{name} {at}")
+}
+
+/// The leaves of the samples of tag `tag`: by source line (the innermost frame's, inlined ones its own), and by the
+/// innermost function a frame names (an inlined part's `run`, not the class it is inlined into); each with its count,
+/// most first.
+pub fn leaves(samples: &[(u32, Vec<u64>)], tag: u32) -> Result<(Vec<(String, u64)>, Vec<(String, u64)>), String> {
+    // Its leaves, and the calls their link registers return to (a leaf outside the binary, a libc copy, is put at
+    // the line that called it).
+    let mut addrs: Vec<u64> = samples.iter().filter(|(t, _)| *t == tag).flat_map(|(_, f)| f.first().copied().into_iter().chain(f.get(1).map(|a| a - 4))).collect();
+    addrs.sort_unstable();
+    addrs.dedup();
+    let names = symbolize_by(&addrs, placed)?;
+    let own_line = |frames: &[String]| -> Option<String> {
+        let f = frames.iter().find(|f| ["(parts.rs:", "(text.rs:", "(chunk.rs:", "(class.rs:"].iter().any(|k| f.contains(k)))?;
+        Some(f.rsplit(' ').next().unwrap_or(f).to_owned())
+    };
+    let (mut by_line, mut by_fn): (HashMap<String, u64>, HashMap<String, u64>) = Default::default();
+    for (_, f) in samples.iter().filter(|(t, _)| *t == tag) {
+        let Some(frames) = f.first().and_then(|a| names.get(a)) else { continue };
+        let inner = frames.first().map_or("?", String::as_str);
+        if inner.starts_with("0x") {
+            let at = f.get(1).and_then(|a| names.get(&(a - 4))).map(|c| own_line(c).unwrap_or_else(|| c.first().cloned().unwrap_or_default()));
+            *by_line.entry(format!("outside <- {}", at.unwrap_or_default())).or_default() += 1;
+            *by_fn.entry("outside".to_owned()).or_default() += 1;
+            continue;
+        }
+        // The line of the classes' own source it is in (a std iterator's step inlined into a part's loop is that
+        // loop's), else its innermost; a frame in another crate's function (an atom's read) is its own.
+        let own = frames.iter().find(|f| ["(parts.rs:", "(text.rs:", "(chunk.rs:", "(class.rs:"].iter().any(|k| f.contains(k)));
+        let line = match own {
+            Some(f) if !inner.starts_with("_R") => f.rsplit(' ').next().unwrap_or(f).to_owned(),
+            _ => inner.to_owned(),
+        };
+        *by_line.entry(line).or_default() += 1;
+        *by_fn.entry(inner.split(' ').next().unwrap_or("?").to_owned()).or_default() += 1;
+    }
+    let sorted = |m: HashMap<String, u64>| {
+        let mut v: Vec<(String, u64)> = m.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        v
+    };
+    Ok((sorted(by_line), sorted(by_fn)))
 }
 
 /// A frame's name as `atos` gave it, without its binary, its place, or its hash: `a::b::c`.

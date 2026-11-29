@@ -56,8 +56,10 @@ pub struct TapeView {
     /// a room of its own (decision 0353 step 7, row 13: loaded there, read where it lies) may be in another slab, before
     /// the document or past 4 GiB of it, reached by the slabs' GPU addresses as a document in another slab is.
     pub source_high: u32,
-    /// Unused: the view is a whole number of words (8 bytes), as its high words make it.
-    pub spare: u32,
+    /// The document's first node cell in its batch's growth plus one (decision 0724 §9: a node's or a stored token's
+    /// cell is its document's base and its tape position), 0 where its cells are its key above its low bits. Per
+    /// batch, as the row's view is: a projection shared between batches holds no numbering.
+    pub cells: u32,
 }
 const _: () = assert!(std::mem::size_of::<TapeView>() == 136);
 
@@ -111,7 +113,7 @@ pub fn ukl() -> String {
         ("uint32_t", "presence", offset_of!(TapeView, presence)),
         ("uint32_t", "at_high", offset_of!(TapeView, at_high)),
         ("uint32_t", "source_high", offset_of!(TapeView, source_high)),
-        ("uint32_t", "spare", offset_of!(TapeView, spare)),
+        ("uint32_t", "cells", offset_of!(TapeView, cells)),
     ];
     let mut s = String::from("#include <ukl/backend.h>\ntypedef struct TapeView {\n");
     for (ty, name, _) in fields.iter() {
@@ -454,6 +456,7 @@ pub mod at {
     pub const LINE_COUNT: i32 = offset_of!(TapeView, line_count) as i32;
     pub const SOURCE_LEN: i32 = offset_of!(TapeView, source_len) as i32;
     pub const PRESENCE: i32 = offset_of!(TapeView, presence) as i32;
+    pub const CELLS: i32 = offset_of!(TapeView, cells) as i32;
 }
 
 #[cfg(test)]

@@ -233,6 +233,18 @@ UKL_INLINE int64_t look_get(Bases JB, UKL_PRIVATE const Looks* lk, uint32_t w) {
     return r == NONE ? 0 : rget(JB, lk->b + k, look_rel(lk, k), r, w & 0xffffu);
 }
 
+// Node cell `v`'s document's key (decision 0724 §9, the host's `JoinRule::document`): a cell of its document's base
+// and its tape position (32 bits) by its page in the stage's directory (`v_dir`, `clif_dir_doc_of_cell`), -1 where it
+// names none; a keyed cell's its high word, and every value's where no directory is bound (no cells: the host's too).
+UKL_INLINE int64_t cell_doc(Bases JB, StageP s, int64_t v) {
+    UKL_GLOBAL const ViewDir* d = REF(UKL_GLOBAL const ViewDir*, s->v_dir);
+    if (d != 0 && v >= 0 && v < ((int64_t)1 << 32)) {
+        uint32_t a = clif_dir_doc_of_cell(view_block(d), d->at, (uint64_t)v, NONE);
+        return a == NONE ? -1 : (int64_t)view_rows(d)[a].key;
+    }
+    return v >> 32;
+}
+
 // A column a call reads (`arith`): a candidate's, a slot, a lookup's or whether it found a row, never another call's
 // (`device_call`). A negated lookup's (an anti-join's) is found where its relation has no row.
 UKL_INLINE int64_t colval0(Bases JB, StageP s, uint32_t k, Longs L, uint32_t t, RelB R, uint32_t r, UKL_PRIVATE const Looks* lk) {
@@ -241,27 +253,27 @@ UKL_INLINE int64_t colval0(Bases JB, StageP s, uint32_t k, Longs L, uint32_t t, 
     if (kind == 4u) v = look_get(JB, lk, s->col_idx[k]);
     else if (kind == 5u) v = (look_row(lk, s->col_idx[k]) != NONE) != (lk->b[s->col_idx[k]].mode == 2u) ? 1 : 0;
     else v = kind == 0 ? rget(JB, s, R, r, s->col_idx[k]) : L[(uint64_t)s->col_idx[k] * s->cap_in + t];
-    return s->col_doc[k] != 0 ? (v >> 32) : v;
+    return s->col_doc[k] != 0 ? cell_doc(JB, s, v) : v;
 }
 
-UKL_INLINE int64_t parval(StageP s, uint32_t k, Longs L, uint32_t t) {
+UKL_INLINE int64_t parval(Bases JB, StageP s, uint32_t k, Longs L, uint32_t t) {
     int64_t v = s->par_kind[k] == 0 ? s->par_const[k] : L[(uint64_t)s->par_slot[k] * s->cap_in + t];
-    return s->par_doc[k] != 0 ? (v >> 32) : v;
+    return s->par_doc[k] != 0 ? cell_doc(JB, s, v) : v;
 }
 
 // Node v's preorder key (`@rr_node_order`, `ARITH_NODE_ORDER`): its document by key in the stage's node view
-// (`Stage::v_dir`, `clif_dir_doc_of_key`), its numbered node (`clif_view_number`), its order there (`clif_view_order`'s
+// (`Stage::v_dir`, `clif_dir_doc_of_cell`), its numbered node (`clif_view_number`), its order there (`clif_view_order`'s
 // key). False where the view numbers no node v, as the host's read has none.
 UKL_INLINE bool node_order(Bases JB, StageP s, int64_t v, UKL_PRIVATE int64_t* out) {
     UKL_GLOBAL const ViewDir* d = REF(UKL_GLOBAL const ViewDir*, s->v_dir);
     if (d == 0 || v < 0) return false;
-    uint32_t a = clif_dir_doc_of_key(view_block(d), d->at, (uint32_t)((uint64_t)v >> 32), NONE);
+    uint32_t a = clif_dir_doc_of_cell(view_block(d), d->at, (uint64_t)v, NONE);
     if (a == NONE) return false;
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[a];
     UKL_GLOBAL const uint8_t* ch = view_block(d);
     UKL_GLOBAL const uint8_t* t = view_tape(d, e);
     UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
-    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), (uint32_t)((uint64_t)v & 0xfffffffful));
+    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), clif_dir_pos_of_cell(view_block(d), d->at, (uint64_t)v));
     if (l == NONE) return false;
     *out = (int64_t)clif_view_order(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), l, 1u);
     return true;
@@ -291,8 +303,8 @@ UKL_INLINE bool node_has_text(Bases JB, StageP s, int64_t v) {
 // overflow, a zero divisor). Wrapping operations on uint64_t, then the overflow tested, so nothing is undefined.
 UKL_INLINE bool arith(Bases JB, StageP s, uint32_t j, Longs L, uint32_t t, RelB R, uint32_t r, UKL_PRIVATE const Looks* lk, UKL_PRIVATE int64_t* out) {
     JSPACE const uint32_t* a = s->arith[j];
-    int64_t x = (a[3] & 1u) != 0 ? parval(s, a[1], L, t) : colval0(JB, s, a[1], L, t, R, r, lk);
-    int64_t y = (a[3] & 2u) != 0 ? parval(s, a[2], L, t) : colval0(JB, s, a[2], L, t, R, r, lk);
+    int64_t x = (a[3] & 1u) != 0 ? parval(JB, s, a[1], L, t) : colval0(JB, s, a[1], L, t, R, r, lk);
+    int64_t y = (a[3] & 2u) != 0 ? parval(JB, s, a[2], L, t) : colval0(JB, s, a[2], L, t, R, r, lk);
     uint64_t ux = (uint64_t)x, uy = (uint64_t)y;
     bool min_by_neg = x == (int64_t)0x8000000000000000ul && y == -1;
     bool ok = true;
@@ -357,7 +369,7 @@ UKL_LARGE uint64_t eval(Bases JB, StageP s, Longs L, uint32_t t, RelB R, uint32_
         if (o[0] == 0) {
             uint32_t w = (o[3] >> 8) & 255;
             int64_t a = lane_of(colval(JB, s, o[1], L, t, R, r, lk), w);
-            int64_t c = (o[2] & 0x80000000u) != 0 ? parval(s, o[2] & 0xffffu, L, t) : colval(JB, s, o[2], L, t, R, r, lk);
+            int64_t c = (o[2] & 0x80000000u) != 0 ? parval(JB, s, o[2] & 0xffffu, L, t) : colval(JB, s, o[2], L, t, R, r, lk);
             c = lane_of(c, w);
             uint32_t op = o[3] & 255;
             b = op == 0 ? a == c : (op == 1 ? a != c : (op == 2 ? a < c : a <= c));
@@ -403,21 +415,21 @@ UKL_INLINE void group_of(RelB R, uint64_t at, uint32_t index, UKL_PRIVATE const 
 // parent's children from row lo, each step the next sibling's row (`NONE` ends it), 3 a node's numbered ancestors
 // from row lo, each step the next one up (`has_up`; `NONE` ends it).
 
-// A parent `key`'s children: its document by the directory's search on its key (`clif_dir_doc_of_key`; the batch's
+// A parent `key`'s children: its document by the directory's read of its cell (`clif_dir_doc_of_cell`; the batch's
 // documents are in key order), its numbered node (`clif_view_number`), then its first child. The root's children are also the nodes
 // under unnumbered ones (a narrowed projection): its probe walks its document's rows, which `matches` tests.
 UKL_INLINE void by_parent(Bases JB, StageP s, int64_t key, UKL_PRIVATE uint32_t* lo, UKL_PRIVATE uint32_t* hi, UKL_PRIVATE uint32_t* how) {
     UKL_GLOBAL const ViewDir* d = REF(UKL_GLOBAL const ViewDir*, s->v_dir);
     *lo = 0u; *hi = 0u; *how = 0u;
     if (key < 0 || d->ndocs == 0u) return;
-    uint32_t a = clif_dir_doc_of_key(view_block(d), d->at, (uint32_t)((uint64_t)key >> 32), NONE);
+    uint32_t a = clif_dir_doc_of_cell(view_block(d), d->at, (uint64_t)key, NONE);
     if (a == NONE) return;
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[a];
     UKL_GLOBAL const uint8_t* ch = view_block(d);
     UKL_GLOBAL const uint8_t* t = view_tape(d, e);
     UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
     uint64_t la = e->lines;
-    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)key & 0xfffffffful));
+    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), clif_dir_pos_of_cell(view_block(d), d->at, (uint64_t)key));
     if (l == NONE) return;
     // `field` by its parent (`join_program::St::probe`): its fielded tape children's rows (`clif_view_field_first`,
     // walk 6); the root's, its document's rows, each tested (a node under an unnumbered one is the root's).
@@ -470,7 +482,7 @@ UKL_INLINE void by_own(Bases JB, StageP s, UKL_PRIVATE const int64_t* kv, UKL_PR
     }
     if (!found) return;
     if (key < 0 || d->ndocs == 0u) return;
-    uint32_t a = clif_dir_doc_of_key(view_block(d), d->at, (uint32_t)((uint64_t)key >> 32), NONE);
+    uint32_t a = clif_dir_doc_of_cell(view_block(d), d->at, (uint64_t)key, NONE);
     if (a == NONE) return;
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[a];
     UKL_GLOBAL const uint8_t* ch = view_block(d);
@@ -478,14 +490,14 @@ UKL_INLINE void by_own(Bases JB, StageP s, UKL_PRIVATE const int64_t* kv, UKL_PR
     UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
     uint64_t la = e->lines;
     if (loc_view(k)) {
-        uint32_t p = clif_view_loc_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)key & 0xfffffffful));
+        uint32_t p = clif_view_loc_number(ch, e->entry, t, e->view, ls, la, view_codes(d), clif_dir_pos_of_cell(view_block(d), d->at, (uint64_t)key));
         uint32_t past = a + 1u < d->ndocs ? view_rows(d)[a + 1u].rows[k] : d->ends[k];
         if (p == NONE || p >= past - e->rows[k] || (int64_t)clif_view_loc_line(ch, e->entry, t, e->view, ls, la, view_codes(d), p, 0u) != key) return;
         *lo = e->rows[k] + p;
         *hi = *lo + 1u;
         return;
     }
-    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)key & 0xfffffffful));
+    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), clif_dir_pos_of_cell(view_block(d), d->at, (uint64_t)key));
     if (l == NONE) return;
     if ((int64_t)clif_view_order(ch, e->entry, t, e->view, ls, la, view_codes(d), l, 0u) != key || (k == 1u && l == 0u)) return;
     // A `field` row by its child: the child's one field row, where it is under a field (`clif_view_field_row`).
@@ -564,21 +576,21 @@ UKL_INLINE uint32_t has_other(StageP s) {
     return NONE;
 }
 
-// The candidates of node `key`: its document by the directory's search on its key (`clif_dir_doc_of_key`), its
+// The candidates of node `key`: its document by the directory's read of its cell (`clif_dir_doc_of_cell`), its
 // number, then its walk.
 UKL_INLINE void by_has(Bases JB, StageP s, int64_t key, bool both, int64_t other, UKL_PRIVATE uint32_t* lo, UKL_PRIVATE uint32_t* hi,
                        UKL_PRIVATE uint32_t* how) {
     UKL_GLOBAL const ViewDir* d = REF(UKL_GLOBAL const ViewDir*, s->v_dir);
     *lo = 0u; *hi = 0u; *how = 0u;
     if (key < 0 || d->ndocs == 0u) return;
-    uint32_t a = clif_dir_doc_of_key(view_block(d), d->at, (uint32_t)((uint64_t)key >> 32), NONE);
+    uint32_t a = clif_dir_doc_of_cell(view_block(d), d->at, (uint64_t)key, NONE);
     if (a == NONE) return;
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[a];
     UKL_GLOBAL const uint8_t* ch = view_block(d);
     UKL_GLOBAL const uint8_t* t = view_tape(d, e);
     UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
     uint64_t la = e->lines;
-    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)key & 0xfffffffful));
+    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), clif_dir_pos_of_cell(view_block(d), d->at, (uint64_t)key));
     if (l == NONE) return;
     uint32_t first = e->rows[0];
     uint32_t axis = has_axis(s);
@@ -589,8 +601,8 @@ UKL_INLINE void by_has(Bases JB, StageP s, int64_t key, bool both, int64_t other
         // contains the node is one comparison in the document's numbering (preorder), not a climb (`within(n, b)`,
         // both bound; `join_program::St::probe`'s). Its one row, which `matches` checks as a climb's.
         if (both && axis != 2u) {
-            if (other < 0 || (other >> 32) != (key >> 32)) return;
-            uint32_t m = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), (uint32_t)((uint64_t)other & 0xfffffffful));
+            if (other < 0 || clif_dir_doc_of_cell(view_block(d), d->at, (uint64_t)other, a) != a) return;
+            uint32_t m = clif_view_number(ch, e->entry, t, e->view, ls, la, view_codes(d), clif_dir_pos_of_cell(view_block(d), d->at, (uint64_t)other));
             if (m == NONE || m >= l || l >= clif_view_end(ch, e->entry, t, e->view, ls, la, view_codes(d), m)) return;
             *lo = first + m; *hi = *lo + 1u;
             return;
@@ -745,7 +757,9 @@ UKL_INLINE bool in_range(Bases JB, StageP s, RelB R, uint32_t r, UKL_PRIVATE con
     if (g == 0u) return true;
     int64_t x = rget(JB, s, R, r, s->rng_col);
     uint32_t at = s->nkeys;
-    if ((g & 16u) != 0u) { int64_t d = kv[at & 7u]; return x >= (int64_t)((uint64_t)d << 32) && x < (int64_t)((uint64_t)(d + 1) << 32); }
+    // A document's nodes: a cell's document is read by its page (`cell_doc`, decision 0724 §9), a keyed one's is its
+    // high word.
+    if ((g & 16u) != 0u) { int64_t d = kv[at & 7u]; return d >= 0 && cell_doc(JB, s, x) == d; }
     if ((g & 1u) != 0u) { int64_t a = kv[at & 7u]; at++; if ((g & 2u) != 0u ? x < a : x <= a) return false; }
     if ((g & 4u) != 0u) { int64_t b = kv[at & 7u]; if ((g & 8u) != 0u ? x > b : x >= b) return false; }
     return true;
@@ -1050,7 +1064,7 @@ UKL_INLINE JSPACE const uint8_t* sym_text(JSPACE const uint8_t* D, int64_t v, UK
 }
 
 // Node `key`'s text, read where its document's source lies (decision 0287 §2): its document by the directory's search
-// on its key (`clif_dir_doc_of_key`), its numbered node (`clif_view_number`), its bytes' range in its own source
+// on its key (`clif_dir_doc_of_cell`), its numbered node (`clif_view_number`), its bytes' range in its own source
 // (`clif_view_text_span`), read at the source's home (`view_source`). The stage's `node` view binds the directory
 // (`Stage::v_dir`). With `lines` (`rr_node_text_any`'s), a document's `source` span or a `src_line` span (decision
 // 0353 row 7) is its line's bytes there (without, `none`: no row)
@@ -1066,13 +1080,13 @@ UKL_INLINE Txt node_txt(Bases JB, StageP s, JSPACE const uint8_t* D, int64_t key
     x.dot = 0;
     UKL_GLOBAL const ViewDir* d = node_dir(JB, s);
     if (key < 0 || d == 0 || d->ndocs == 0u) { *unheld = true; return x; }
-    uint32_t m = clif_dir_doc_of_key(view_block(d), d->at, (uint32_t)((uint64_t)key >> 32), NONE);
+    uint32_t m = clif_dir_doc_of_cell(view_block(d), d->at, (uint64_t)key, NONE);
     if (m == NONE) { *unheld = true; return x; }
     UKL_GLOBAL const ViewRow* e = &view_rows(d)[m];
     UKL_GLOBAL const uint8_t* ch = view_block(d);
     UKL_GLOBAL const uint8_t* t = view_tape(d, e);
     UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
-    uint32_t low = (uint32_t)((uint64_t)key & 0xfffffffful);
+    uint32_t low = clif_dir_pos_of_cell(view_block(d), d->at, (uint64_t)key);
     uint64_t line = clif_view_line_span(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), low);
     // `rr_node_text_any`'s alone: the long-text twin (`rr_node_text`) has no row of a line, as the host's `long_text`.
     if (line != ~(uint64_t)0 && !lines) { *none = true; return x; }
@@ -1283,7 +1297,7 @@ UKL_INLINE bool texts_unheld(Bases JB, StageP s, Longs L, uint32_t t, RelB R, ui
     for (uint32_t b = 0; b < s->nbinds && b < 16; b++) {
         if (s->bind_kind[b] != 0u || !makes_text(s, s->bind_idx[b])) continue;
         JSPACE const uint32_t* a = s->arith[s->col_idx[s->bind_idx[b]] & 7u];
-        int64_t x = (a[3] & 1u) != 0 ? parval(s, a[1], L, t) : colval0(JB, s, a[1], L, t, R, r, lk);
+        int64_t x = (a[3] & 1u) != 0 ? parval(JB, s, a[1], L, t) : colval0(JB, s, a[1], L, t, R, r, lk);
         if (!node_has_text(JB, s, x)) return true;
     }
     return false;
@@ -1295,7 +1309,7 @@ UKL_INLINE bool texts_unheld(Bases JB, StageP s, Longs L, uint32_t t, RelB R, ui
 // again once the host maps the arena further (as `row_text`'s). A node with none is a row the count kept none of.
 UKL_LARGE int64_t text_made(Bases JB, StageP s, uint32_t k, Longs L, uint32_t t, RelB R, uint32_t r, UKL_PRIVATE const Looks* lk, JSPACE uint32_t* A, UKL_GLOBAL uint32_t* ctl) {
     JSPACE const uint32_t* a = s->arith[s->col_idx[k] & 7u];
-    int64_t x = (a[3] & 1u) != 0 ? parval(s, a[1], L, t) : colval0(JB, s, a[1], L, t, R, r, lk);
+    int64_t x = (a[3] & 1u) != 0 ? parval(JB, s, a[1], L, t) : colval0(JB, s, a[1], L, t, R, r, lk);
     bool unheld = false, none = false;
     Txt y = node_txt(JB, s, (JSPACE const uint8_t*)A, x, true, &unheld, &none);
     if (unheld || none) return 0;
@@ -1319,7 +1333,7 @@ UKL_LARGE void write_row(Bases JB, StageP s, Longs L, uint32_t t, RelB R, uint32
         int64_t v = 0;
         if (kind == 3) arith(JB, s, s->bind_idx[b], L, t, R, r, lk, &v);
         else if (kind == 0 && makes_text(s, s->bind_idx[b])) v = text_made(JB, s, s->bind_idx[b], L, t, R, r, lk, A, ctl);
-        else v = kind == 0 ? colval(JB, s, s->bind_idx[b], L, t, R, r, lk) : (kind == 1 ? parval(s, s->bind_idx[b], L, t) : rget(JB, s, R, r, s->bind_idx[b]));
+        else v = kind == 0 ? colval(JB, s, s->bind_idx[b], L, t, R, r, lk) : (kind == 1 ? parval(JB, s, s->bind_idx[b], L, t) : rget(JB, s, R, r, s->bind_idx[b]));
         O[(uint64_t)s->bind_slot[b] * s->cap_out + at] = v;
     }
 }
@@ -2173,7 +2187,7 @@ UKL_INLINE void rows_copy_one(Bases JB, JSPACE const uint8_t* S, JSPACE uint8_t*
 }
 
 // Slots set in place, in order: a later one may read an earlier one.
-UKL_INLINE void stage_map_one(JSPACE int64_t* B, JSPACE const uint32_t* totals, StageP s, uint32_t t)
+UKL_INLINE void stage_map_one(Bases JB, JSPACE int64_t* B, JSPACE const uint32_t* totals, StageP s, uint32_t t)
 {
     uint32_t n = ukl_min(totals[s->in_slot], s->cap_in);
     if (t >= n) return;
@@ -2181,10 +2195,10 @@ UKL_INLINE void stage_map_one(JSPACE int64_t* B, JSPACE const uint32_t* totals, 
         uint32_t k = s->bind_idx[b];
         int64_t v;
         if (s->bind_kind[b] == 1) {
-            v = parval(s, k, B, t);
+            v = parval(JB, s, k, B, t);
         } else {
             v = B[(uint64_t)s->col_idx[k] * s->cap_in + t];
-            if (s->col_doc[k] != 0) v = v >> 32;
+            if (s->col_doc[k] != 0) v = cell_doc(JB, s, v);
         }
         B[(uint64_t)s->bind_slot[b] * s->cap_in + t] = v;
     }
@@ -3478,7 +3492,7 @@ UKL_INLINE bool prog_item(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const
             dedup_key_one(L, jr_totals, WIDE_KEYS(H, wn, 0u), jr_dd, (JSPACE const HeadKeyP*)jr_P, JOB_WORD(jw, eb), t);
             break;
         }
-        case PK_MAP: stage_map_one(O, jr_totals, jr_s, t); break;
+        case PK_MAP: stage_map_one(JB, O, jr_totals, jr_s, t); break;
         case PK_SCAN_PREP: scan_prep_one(JB, L, jr_R, jr_RF, jr_totals, (JSPACE uint32_t*)V, jr_s, t); break;
         case PK_ROW_TEXT:
             if ((jr_s->agg[0] & 15u) == 6u) row_strjoin(JB, L, jr_R, jr_RF, jr_F, jr_A, jr_totals, jr_counters, c, V, jr_P, jr_D, H, ctl, jr_s, g * (JOIN_TG / SGW) + l / SGW, l % SGW __UKL_ARGS);

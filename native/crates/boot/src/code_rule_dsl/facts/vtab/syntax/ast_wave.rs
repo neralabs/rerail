@@ -200,6 +200,28 @@ impl AstWave for Wave {
     ) -> StoreResult<Vec<(String, Relation)>> {
         matched(tapes, at, self, binding, atoms)
     }
+    fn roots(
+        &self,
+        tapes: &[(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)],
+        at: &[Option<&Projected>],
+        binding: crate::code_rule_dsl::typing::file_local::Binding,
+    ) -> StoreResult<Option<crate::code_rule_dsl::facts::vtab::syntax::WaveRoots>> {
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "ast matchers on the transducer".into());
+        let (_, found, limited) = wave_roots(tapes, at, self, binding)?;
+        Ok(Some(crate::code_rule_dsl::facts::vtab::syntax::WaveRoots { found, limited }))
+    }
+    fn matched_from(
+        &self,
+        tapes: &[(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)],
+        at: &[Option<&Projected>],
+        _binding: crate::code_rule_dsl::typing::file_local::Binding,
+        atoms: &dyn crate::content_store::AtomTable,
+        roots: crate::code_rule_dsl::facts::vtab::syntax::WaveRoots,
+    ) -> StoreResult<Vec<(String, Relation)>> {
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "ast matchers on the transducer".into());
+        let held: Vector<usize> = (0..tapes.len()).filter(|&i| at[i].is_some()).collect();
+        matched_rows(tapes, at, self, atoms, held, roots.found, roots.limited)
+    }
     /// A capture's column holds nodes of the matched document (`captured_rows`' `global`), unless the atom's rule
     /// `transform`s it into text (a symbol).
     fn node_columns(&self) -> Vec<(String, Vec<usize>)> {
@@ -338,9 +360,22 @@ fn matched(
     binding: crate::code_rule_dsl::typing::file_local::Binding,
     atoms: &dyn crate::content_store::AtomTable,
 ) -> StoreResult<Vec<(String, Relation)>> {
+    let _span = crate::code_rule_dsl::logic::profile::span(|| "ast matchers on the transducer".into());
+    let (held, found, limited) = wave_roots(tapes, at, matchers, binding)?;
+    matched_rows(tapes, at, matchers, atoms, held, found, limited)
+}
+
+/// The wave's roots over the tapes (`at`'s documents): per matcher, each held tape's matched nodes, and the
+/// (matcher, tape) pairs past the work limit. `held`: the tapes in the batch.
+#[allow(clippy::type_complexity)]
+fn wave_roots(
+    tapes: &[(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)],
+    at: &[Option<&Projected>],
+    matchers: &Wave,
+    binding: crate::code_rule_dsl::typing::file_local::Binding,
+) -> StoreResult<(Vector<usize>, Vec<Vec<BTreeSet<u32>>>, Vec<(usize, usize)>)> {
     use crate::code_rule_dsl::logic::profile;
-    let _span = profile::span(|| "ast matchers on the transducer".into());
-    let Some(wave) = &matchers.wave else { return Ok(Vec::new()) };
+    let Some(wave) = &matchers.wave else { return Ok((Vector::new(), Vec::new(), Vec::new())) };
     let metal = matches!(binding, crate::code_rule_dsl::typing::file_local::Binding::Metal);
     // Each tape's document in the batch (`at`, the caller's); the tapes outside it take no part.
     let held: Vector<usize> = (0..tapes.len()).filter(|&i| at[i].is_some()).collect();
@@ -458,6 +493,21 @@ fn matched(
     }
     profile::work(profile::Unit::Node, nodes);
     drop(run_span);
+    Ok((held, found, limited))
+}
+
+/// Each matcher's relation from the wave's roots (`wave_roots`) over the held tapes.
+fn matched_rows(
+    tapes: &[(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)],
+    at: &[Option<&Projected>],
+    matchers: &Wave,
+    atoms: &dyn crate::content_store::AtomTable,
+    held: Vector<usize>,
+    found: Vec<Vec<BTreeSet<u32>>>,
+    limited: Vec<(usize, usize)>,
+) -> StoreResult<Vec<(String, Relation)>> {
+    use crate::code_rule_dsl::logic::profile;
+    let Some(wave) = &matchers.wave else { return Ok(Vec::new()) };
     let _rows_span = profile::span(|| "ast matcher rows".into());
     // A matcher read only where other matchers' roots are (decision 0459): its roots there alone, before any capture.
     let mut demanded: Vec<Option<Vec<BTreeSet<u32>>>> = matchers

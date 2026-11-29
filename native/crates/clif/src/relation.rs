@@ -628,12 +628,39 @@ pub fn rel_group_mark(b: &mut B<'_, '_>) -> Value {
 /// `rel_key_mix(rel, h, v)`: a key's hash `h` with its next value `v` mixed in (`rerail_blocks::mix`; a key's
 /// hash is its values mixed in order into `rerail_blocks::SEED`). The one hash of a key: the host's index builder,
 /// the device's and every probe's (decision 0325 step 5). It reads nothing of the relation.
+///
+/// In 32-bit multiplies only (`rerail_blocks::mix` says why): the halves' xors `x` and `y`, each multiplied with the
+/// other turned by 16 bits folded in, each shifted down, each folding in the other's top half.
 pub fn rel_key_mix(b: &mut B<'_, '_>) -> Value {
     let (h, v) = (b.arg(0), b.arg(1));
-    let h = b.f.ins().bxor(h, v);
-    let h = b.f.ins().imul_imm(h, 0x9E37_79B9_7F4A_7C15_u64 as i64);
-    let s = b.f.ins().ushr_imm(h, 29);
-    b.f.ins().bxor(h, s)
+    let hv = b.f.ins().bxor(h, v);
+    let x = b.f.ins().ireduce(I32, hv);
+    let hi = b.f.ins().ushr_imm(hv, 32);
+    let y = b.f.ins().ireduce(I32, hi);
+    // Turned by 16 bits as two shifts and an or (every back end's; no rotate needed).
+    let turn = |b: &mut B<'_, '_>, z: Value| {
+        let l = b.f.ins().ishl_imm(z, 16);
+        let r = b.f.ins().ushr_imm(z, 16);
+        b.f.ins().bor(l, r)
+    };
+    let ty = turn(b, y);
+    let tx = turn(b, x);
+    let a = b.f.ins().bxor(x, ty);
+    let a = b.f.ins().imul_imm(a, i64::from(0x9E37_79B1_u32 as i32));
+    let bb = b.f.ins().bxor(y, tx);
+    let bb = b.f.ins().imul_imm(bb, i64::from(0x85EB_CA77_u32 as i32));
+    let s = b.f.ins().ushr_imm(a, 15);
+    let a = b.f.ins().bxor(a, s);
+    let s = b.f.ins().ushr_imm(bb, 13);
+    let bb = b.f.ins().bxor(bb, s);
+    let s = b.f.ins().ushr_imm(bb, 16);
+    let low = b.f.ins().bxor(a, s);
+    let s = b.f.ins().ushr_imm(a, 16);
+    let high = b.f.ins().bxor(bb, s);
+    let low = b.f.ins().uextend(I64, low);
+    let high = b.f.ins().uextend(I64, high);
+    let high = b.f.ins().ishl_imm(high, 32);
+    b.f.ins().bor(high, low)
 }
 
 /// `bloom_hash(_, key)`: the hash a Bloom filter places a key by (`rerail_blocks::bloom`), in 32-bit multiplies (the

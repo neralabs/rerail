@@ -21,7 +21,7 @@ pub use sources::*;
 /// 0 (several), 16 and 16z, on a device other than Metal (`metal_join::program_pipe`): `join_run`, written by hand
 /// (`join_program`), which reads the views' format as the compiled reads do, so one Rust for each. Not `sources.rs`, which rerail-ukl-vec's tests write: device-metal's test (`join_rust`) holds these to
 /// the source.
-pub const JOIN_PROGRAM: [u64; 3] = [0xf5814febc5f40301, 0x7508a564ce299c8b, 0xa0b719b2ae42f12a];
+pub const JOIN_PROGRAM: [u64; 3] = [0x4557d3e7ac10303c, 0x25fd184a359f46ba, 0x65fd4fa4f2b90b09];
 
 /// A group's launch, as a kernel's Rust reads it: its group's position, its threads' (each dimension's), and the
 /// groups'.

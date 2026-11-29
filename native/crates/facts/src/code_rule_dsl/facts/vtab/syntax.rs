@@ -401,16 +401,13 @@ pub struct ProjectionParts {
 pub struct LongTexts {
     nodes: Arc<dyn Source>,
     batch: Arc<Batch>,
-    /// Each document key's place in `batch.docs`.
-    docs: HashMap<u32, usize>,
     /// Its rows, counted on the tape (`statistics`).
     counted: std::sync::OnceLock<usize>,
 }
 
 impl LongTexts {
     fn new(nodes: Arc<dyn Source>, batch: &Arc<Batch>) -> Self {
-        let docs = batch.docs.keys().enumerate().map(|(i, k)| (k, i)).collect();
-        Self { nodes, batch: Arc::clone(batch), docs, counted: std::sync::OnceLock::new() }
+        Self { nodes, batch: Arc::clone(batch), counted: std::sync::OnceLock::new() }
     }
 
     /// Whether its nodes' rows are made (a source not made by `MadeRows` always is).
@@ -454,8 +451,8 @@ impl LongTexts {
 
     /// `long_text`, lent from the tape.
     fn long_text_ref(&self, n: i64) -> Option<&str> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+        let p = &self.batch.docs[doc];
         let local = p.local_of(low)?;
         let core = p.ranks().select(Item::Node, local)?;
         let text = p.f().text(core);
@@ -467,11 +464,11 @@ impl LongTexts {
     /// whole source (`source`'s) all of them; a comment no node is, its text (`text_any`). None for another span (a
     /// match's) or an id of no document of the batch.
     fn in_source<R>(&self, n: i64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
         if granules::comment_of(low).is_some() {
             return self.text_any(n).map(|t| f(t.as_bytes()));
         }
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let p = &self.batch.docs[doc];
         let source = p.facts.source.as_bytes();
         let [a, b] = match granules::line_of(low) {
             Some(0) => [0, source.len() as u32],
@@ -498,9 +495,8 @@ impl LongTexts {
     /// (`tape_rows::TreeDigest`), the text made only for the node asked; none for a node of a document not in the
     /// batch. The digest's 64-bit value, `@tree_digest`'s, is its first 16 digits (`core_rr::digest_value`).
     pub fn digest_hex(&self, n: i64) -> Option<String> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let doc = *self.docs.get(&key)?;
-        let p = &self.batch.docs[doc];
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+                let p = &self.batch.docs[doc];
         let local = p.local_of(low).filter(|&l| l < p.len())?;
         let at = tape_rows::At { batch: &self.batch, doc };
         Some(core_rr::hex(&tape_rows::TreeDigest::hashes(&at)[local as usize]))
@@ -517,8 +513,8 @@ impl LongTexts {
 
     /// `text_any`, lent from the tape.
     fn text_any_ref(&self, n: i64) -> Option<&str> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+        let p = &self.batch.docs[doc];
         let f = p.f();
         if let Some(l) = granules::line_of(low) {
             let facts: &Facts = f.facts;
@@ -565,11 +561,11 @@ impl LongTexts {
     /// 7.6 M reads of an idc run took 282 ns each, a text made and then looked up among the atoms.
     pub fn text_atom_any(&self, n: i64, make: bool, held: &dyn Fn(&str) -> Option<i64>) -> Option<i64> {
         use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
         if granules::comment_of(low).is_some() {
             return None;
         }
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let p = &self.batch.docs[doc];
         // A node's tape position, or a token's (decision 0724 §3), as `text_any` reads its text.
         let local = p.local_of(low)?;
         let x = match local.checked_sub(p.len()) {
@@ -600,8 +596,8 @@ impl LongTexts {
     /// value, a document of a language W reads no values of (its literals are `rr_value_lit`'s), or one not in the
     /// batch. It answers `value`'s requests (decision 0174).
     pub fn value_any(&self, n: i64) -> Option<String> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let i = *self.docs.get(&key)?;
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+        let i = doc;
         let p = &self.batch.docs[i];
         let valued = self.batch.valued.get(i)?.as_ref()?;
         let local = p.local_of(low)?;
@@ -623,18 +619,18 @@ impl LongTexts {
     /// Node `n`'s preorder key, `node_order(n, k)`'s `k` (`view_reads::Doc::order_row`): its document's key and its
     /// order key in the document. None for a span or a document not in the batch.
     pub fn order_any(&self, n: i64) -> Option<i64> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+        let p = &self.batch.docs[doc];
         let local = p.local_of(low).filter(|&l| l < p.len())?;
-        Some(rerail_blocks::located::Located::new(key, p.order(local)).0)
+        Some(rerail_blocks::located::Located::new(self.batch.docs.key(doc), p.order(local)).0)
     }
 
     /// Node `n`'s string literal's content, as the batch's shape states `str(n, s)`: `core.rerail`'s literal reading
     /// (`core_rr::node_str`), or T's (a string node's content between its quotes, `NodeRows`). It answers `str`'s
     /// requests (decisions 0174, 0353 step 3): only the nodes a rule asks for are read and interned.
     pub fn str_any(&self, n: i64) -> Option<String> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+        let p = &self.batch.docs[doc];
         let local = p.local_of(low)?;
         let x = p.ranks().select(Item::Node, local)?;
         let dialect = self.batch.dialects.get(p.tag())?;
@@ -657,8 +653,8 @@ impl LongTexts {
     }
     /// Node `n`'s projection, tape node and grammar, in either shape.
     fn node_at(&self, n: i64) -> Option<(&Projected, u32, &Dialect)> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let p = &self.batch.docs[*self.docs.get(&key)?];
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+        let p = &self.batch.docs[doc];
         let x = p.ranks().select(Item::Node, p.local_of(low)?)?;
         Some((p, x, self.batch.dialects.get(p.tag())?))
     }
@@ -679,6 +675,9 @@ impl LongTexts {
 
 impl Source for LongTexts {
     fn syntax_batch(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        Some(Arc::clone(&self.batch) as _)
+    }
+    fn cells(&self) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>> {
         Some(Arc::clone(&self.batch) as _)
     }
     /// Its batch's `node` view in place, where the device reads every document's source (decision 0287 §2): a node's
@@ -839,6 +838,15 @@ fn as_source(name: &str, rows: Arc<dyn Source>, batch: &Arc<Batch>) -> Arc<dyn S
 
 /// The batch's relations, each over its groups (`made::MadeRows`, decision 0494), but those of the batch's own the
 /// program derives (`Projection::derived`): each name, whether it is one of the batch's own, and its source.
+/// Relation `name`'s columns that hold a node of the row's document (`MadeRows::col_kind`): a node's cell follows its
+/// batch's making order (decision 0724 §9), so rows of two batches compare located (`Cells::located`), as they leave
+/// the chunk. None for a relation the batch does not make.
+pub fn node_columns(batch: &Arc<Batch>, name: &str) -> Vec<usize> {
+    let Some(rel) = batch.rows.names.iter().position(|n| n == name) else { return Vec::new() };
+    let made = made::MadeRows { batch: Arc::clone(batch), rel, sampled: OnceLock::new() };
+    (0..batch.rows.template[rel].columns().len()).filter(|&c| matches!(made.col_kind(c), Some(made::ColKind::Node))).collect()
+}
+
 pub fn made_sources(batch: &Arc<Batch>) -> Vec<(&str, Option<&'static str>, Arc<dyn Source>)> {
     let rows = &batch.rows;
     rows.names
@@ -1865,6 +1873,9 @@ pub struct Projected {
     /// Under tape ids, the granules node paths are read by (`path_table`, decision 0722): numbered when a path is first
     /// asked for, never the ids'.
     path_granules: OnceLock<granules::Table>,
+    /// Its nodes' cells' base in its growth plus one (decision 0724 §9: a node's or a token's cell is its document's
+    /// base and its tape position, `global`), set where its batch's cells are based (`set_cells`); 0: its ids keyed.
+    cells: std::sync::atomic::AtomicU32,
     /// Its positions with `text` (`View::Text`); its nodes with text are `Item::Text`'s.
     text_spans: TextSpans,
     /// Each term of its tape's index (`DocIndex::term`): its text's atom, interned at the first read of a leaf of it
@@ -1875,6 +1886,16 @@ pub struct Projected {
 
 use granules::INDEX_BITS;
 pub use ranks::Item;
+
+/// A walked node's or token's id (`node_ids`, `token_ids`): under tape ids its cell where the cells are based
+/// (`cells`: the base and tape position `x`), else `key` (the document's key above 0) and its low bits.
+#[inline]
+fn cell_or_keyed(tape: bool, cells: Option<u32>, key: i64, x: u32, low: u32) -> i64 {
+    match cells {
+        Some(b) if tape => i64::from(b + x),
+        _ => key | i64::from(if tape { x } else { low }),
+    }
+}
 
 /// How a node id's low 32 bits are numbered (`RERAIL_NODE_IDS`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2205,6 +2226,7 @@ impl Projected {
             extra: None,
             tape: node_ids() == NodeIds::Tape,
             path_granules: OnceLock::new(),
+            cells: std::sync::atomic::AtomicU32::new(0),
             facts: Arc::clone(&facts),
             cache: cache.clone(),
             text_spans: if shape == Shape::Core { text.map(|(_, spans)| spans).unwrap_or_default() } else { TextSpans::default() },
@@ -2653,16 +2675,60 @@ impl Projected {
     pub fn len(&self) -> u32 {
         self.ranks.count(Item::Node)
     }
+    /// Its nodes' cells' base in its growth (decision 0724 §9), where its batch's cells are based.
+    pub fn set_cells(&self, base: u32) {
+        self.cells.store(base + 1, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Its nodes' cells' base, where they are based: a node's or a token's cell is it and its tape position.
+    #[inline]
+    pub fn cells(&self) -> Option<u32> {
+        self.cells.load(std::sync::atomic::Ordering::Relaxed).checked_sub(1)
+    }
+    /// The low bits of id `id` of one of its nodes, tokens or spans (`local_of`'s argument): a based cell's its tape
+    /// position, its base taken off (decision 0724 §9); a keyed id's its low 32 bits.
+    #[inline]
+    pub fn position_of(&self, id: i64) -> u32 {
+        match self.cells() {
+            Some(b) if rerail_blocks::located::is_based_cell(id) => (id as u32).wrapping_sub(b),
+            _ => rerail_blocks::located::Located(id).low(),
+        }
+    }
+    /// A located node of this document (its key above its tape position: a guest's host node, as its document names
+    /// it) as the batch's rows name it: its cell where the cells are based (decision 0724 §9), else itself. A span's
+    /// and any other value as they are.
+    pub fn cell_of(&self, id: i64) -> i64 {
+        let low = rerail_blocks::located::Located(id).low();
+        match self.cells() {
+            Some(b) if rerail_blocks::located::is_located(id) && granules::span_of(low).is_none() => i64::from(b + low),
+            _ => id,
+        }
+    }
+    /// `cell_of`'s inverse: a node's or a token's id in the batch (`global`) as it is located outside it, its key above
+    /// its tape position (a guest is asked at its host node so, `TapePlace::at`). Any other value as it is.
+    pub fn located_of(&self, id: i64) -> i64 {
+        match self.cells() {
+            Some(b) if (0..1 << 32).contains(&id) && id >= i64::from(b) => rerail_blocks::node_id::NodeId::new((id - i64::from(b)) as u32).located(rerail_blocks::located::DocKey(self.key())).0,
+            _ => id,
+        }
+    }
+    /// Tape position `x`'s id: its cell where the cells are based (`cells`), else its key above it.
+    #[inline]
+    fn id_of_position(&self, x: u32) -> i64 {
+        match self.cells() {
+            Some(b) => i64::from(b + x),
+            None => rerail_blocks::node_id::NodeId::new(x).located(rerail_blocks::located::DocKey(self.key())).0,
+        }
+    }
     /// Node or span `local`'s id: `key << 32 |` its low bits, its tape position (a span's top slot), else its local
-    /// id.
+    /// id. Under tape ids a node's or a token's is its cell (`id_of_position`).
     pub fn global(&self, local: u32) -> i64 {
         let low = match () {
             () if self.tape => {
                 let (nodes, tokens) = (self.len(), self.ranks.count(Item::Token));
                 if local < nodes {
-                    return self.node_id(local).located(rerail_blocks::located::DocKey(self.key())).0;
+                    return self.id_of_position(self.node(local));
                 } else if local < nodes + tokens {
-                    self.ranks.select(Item::Token, local - nodes).expect("a numbered token")
+                    return self.id_of_position(self.ranks.select(Item::Token, local - nodes).expect("a numbered token"));
                 } else {
                     granules::span_low(local - nodes - tokens)
                 }
@@ -2675,7 +2741,7 @@ impl Projected {
     /// order, read ids near each other.
     pub fn global_near(&self, local: u32, hint: &mut u32) -> i64 {
         match () {
-            () if self.tape && local < self.len() => self.node_id_near(local, hint).located(rerail_blocks::located::DocKey(self.key())).0,
+            () if self.tape && local < self.len() => self.id_of_position(self.node_id_near(local, hint).position()),
             _ => self.global(local),
         }
     }
@@ -2691,13 +2757,13 @@ impl Projected {
     }
     /// Every node in order with its id: `(local id, tape node, id)`. One walk (`granules::ids`), no point read.
     pub fn node_ids(&self) -> impl Iterator<Item = (u32, u32, i64)> + '_ {
-        let (key, tape) = (rerail_blocks::located::Located::new(self.key(), 0).0, self.tape);
-        granules::ids(&self.ranks, Item::Node, self.len()).map(move |(l, x, low)| (l, x, key | i64::from(if tape { x } else { low })))
+        let (key, tape, cells) = (rerail_blocks::located::Located::new(self.key(), 0).0, self.tape, self.cells());
+        granules::ids(&self.ranks, Item::Node, self.len()).map(move |(l, x, low)| (l, x, cell_or_keyed(tape, cells, key, x, low)))
     }
     /// Every token in order with its id: `(local id, tape node, id)`, the local ids from `len()`.
     pub fn token_ids(&self) -> impl Iterator<Item = (u32, u32, i64)> + '_ {
-        let (key, n, tape) = (rerail_blocks::located::Located::new(self.key(), 0).0, self.len(), self.tape);
-        granules::ids(&self.ranks, Item::Token, n).map(move |(k, x, low)| (n + k, x, key | i64::from(if tape { x } else { low })))
+        let (key, n, tape, cells) = (rerail_blocks::located::Located::new(self.key(), 0).0, self.len(), self.tape, self.cells());
+        granules::ids(&self.ranks, Item::Token, n).map(move |(k, x, low)| (n + k, x, cell_or_keyed(tape, cells, key, x, low)))
     }
     /// Every node, token and span in local order with its id: `(local id, id)` (`node_ids`, `token_ids`, then the
     /// spans', which are their positions).
@@ -2830,6 +2896,9 @@ pub struct Batch {
     metal: bool,
     atoms: Arc<dyn crate::content_store::AtomTable>,
     wave: Option<(Matchers, crate::code_rule_dsl::facts::nearest::Binding)>,
+    /// Its matcher wave's roots over every file, run once ahead (`make_every_by_file`), by document: each group's
+    /// rows are made from its documents' roots.
+    roots_ahead: parking_lot::Mutex<Option<(HashMap<usize, usize>, WaveRoots)>>,
     /// The rows made, by group (decision 0494).
     rows: made::Rows,
     /// Each registered family's relation's rows as its kept statistics count them (`give_totals`, decision 0494), in
@@ -2928,6 +2997,9 @@ pub struct Growth {
     lines_of: Arc<parking_lot::RwLock<HashMap<u32, Arc<crate::code_rule_dsl::lines::LineTable>>>>,
     /// The batch a session's last run made, which the batch made next is renewed from (decision 0616).
     renew: Option<Arc<Batch>>,
+    /// The chunk whose unit the batch is (decision 0724 §9): its strings and lines are the batch's, and each group the
+    /// chunk made of the unit's documents alone is taken, its rows read where they lie (`make_every_by_file`).
+    unit_of: Option<Arc<Batch>>,
     /// Whether the batch made keeps its groups' strings, for a later run to renew from it (decision 0616).
     keeps_strings: bool,
     /// The run's chunks' made documents, which the batch made next shares where its projection makes them alike
@@ -3137,8 +3209,7 @@ impl Batch {
 
     /// `node_path`'s word, made: node `n` found by its located key and low bits (no id is decoded by a shift).
     fn node_path_made(&self, n: i64) -> Option<i64> {
-        let (key, low) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
-        let i = self.docs.position(key)?;
+        let (i, low) = self.cell_at(n, &mut 0)?;
         let p = &self.docs[i];
         let x = p.ranks().select(Item::Node, p.local_of(low)?)?;
         let made = self.node_paths(i)?;
@@ -3170,7 +3241,7 @@ impl Batch {
 
     fn path_decoded(&self, w: i64) -> Option<(usize, Arc<NodePaths>, u32)> {
         let atoms = RunAtoms(&*self.atoms);
-        let text = paths::Atoms::text(&atoms, (w as u64 >> 32) as u32)?;
+        let text = paths::Atoms::text(&atoms, rerail_blocks::located::path_atom(w))?;
         let root = paths::root_of(&text)?;
         let roots = self.path_roots.get_or_init(|| (0..self.docs.len()).map(|i| (self.path_root(i), i)).collect());
         let i = *roots.get(root)?;
@@ -3190,16 +3261,16 @@ impl Batch {
     /// The file a node path names (`@path_file`, a message's `{p.file}`): its root's path, a guest's key left out.
     /// Read from its base's text alone.
     pub fn path_file(&self, w: i64) -> Option<String> {
-        let text = paths::Atoms::text(&RunAtoms(&*self.atoms), (w as u64 >> 32) as u32)?;
+        let text = paths::Atoms::text(&RunAtoms(&*self.atoms), rerail_blocks::located::path_atom(w))?;
         paths::file_of_text(&format!("{text}\t/1")).map(str::to_owned)
     }
 
     /// The path of the granule a node path's base is in (`@path_unit`): its key's atom, no steps.
     pub fn path_unit(&self, w: i64) -> Option<i64> {
         let atoms = RunAtoms(&*self.atoms);
-        let text = paths::Atoms::text(&atoms, (w as u64 >> 32) as u32)?;
+        let text = paths::Atoms::text(&atoms, rerail_blocks::located::path_atom(w))?;
         let unit = paths::unit_of(&text)?;
-        Some((i64::from(paths::Atoms::atom(&atoms, unit)) << 32) | 1)
+        Some(rerail_blocks::located::path(i64::from(paths::Atoms::atom(&atoms, unit)), 1))
     }
 
     /// The batch's block: its projections, its views' directory and what the device writes of it (an axis's starts).
@@ -4482,6 +4553,11 @@ impl Batch {
             grown.shared = Arc::clone(&h.shared);
             grown.lines_of = Arc::clone(h.docs.lines_of());
         }
+        let unit_of = grown.unit_of.take().filter(|c| renew.is_none() && !alone && grown.last.is_none() && same_projection(&c.projection, projection) && c.markers == markers && c.matches.iter().map(|r| r.as_str()).eq(matches.iter().map(|r| r.as_str())));
+        if let Some(c) = &unit_of {
+            grown.shared = Arc::clone(&c.shared);
+            grown.lines_of = Arc::clone(c.docs.lines_of());
+        }
         let last = grown.last.clone();
         if let Some(last) = &last {
             if !last.is_complete() {
@@ -4669,6 +4745,7 @@ impl Batch {
             metal,
             atoms: store.atoms_handle(),
             wave,
+            roots_ahead: Default::default(),
             rows: made::Rows::new(n, Vec::new(), Vec::new(), Vec::new(), None, &HashMap::new()),
             given_rows: OnceLock::new(),
             given_passed: Default::default(),
@@ -4712,6 +4789,11 @@ impl Batch {
             .chain(guests::OWN_NODES.iter().map(|&(name, cols)| (name.to_owned(), cols.to_vec())))
             .collect();
         batch.rows = made::Rows::new(n, names, template, statics, prior.as_ref().map(|(whole, at)| (whole, at.clone())), &node_columns);
+        if let Some(c) = &unit_of {
+            let at: Vec<Option<usize>> = (0..c.docs.len()).map(|i| batch.docs.position(c.docs.key(i))).collect();
+            let [groups, docs, _, left] = batch.rows.take_groups(&c.rows, &at, false);
+            crate::code_rule_dsl::logic::profile::decision("a unit's rows taken from its chunk's groups (decision 0724 §9)", || format!("{groups} groups, {docs} of {} documents; {left} left past the segment limit", batch.docs.len()));
+        }
         if let (Some(h), Some(at)) = (&renew, &renewed_at) {
             let [groups, docs, runs, left] = batch.rows.take(&h.rows, at);
             let shared = at.iter().filter(|a| a.is_some()).count();
@@ -5082,7 +5164,7 @@ impl Batch {
         ];
         relations.extend(g.relations(&atom, relation));
         if core {
-            extra.literal_values(c.values_of(&unvalued));
+            extra.literal_values(c.values_of(&unvalued, |n| self.cell_at(n, &mut 0).map(|(doc, _)| self.docs.key(doc))));
         }
         // In core.rerail's shape `Extra`'s spans' text is their own relation (none for a node or position: the `text`
         // view's), bound after the view's rows (`places::join`).
@@ -5128,9 +5210,18 @@ impl Batch {
                 let tapes: Vec<(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)> =
                     held.iter().map(|&i| self.docs.input(i)).filter_map(|d| Some((Arc::clone(&d.facts), in_batch(&d.tape.as_ref()?.0, self.docs.cache()), d.path.clone()))).collect();
                 let at: Vec<Option<&Projected>> = held.iter().map(|&i| Some(&self.docs[i])).collect();
-                match &matchers.0 {
-                    Some(wave) => wave.matched(&tapes, &at, *binding, &*self.atoms)?,
-                    None => Vec::new(),
+                // Its documents' roots, where the wave ran over the chunk's every file ahead (`wave_ahead`).
+                let ahead = {
+                    let mut r = self.roots_ahead.lock();
+                    r.as_mut().and_then(|(by, roots)| {
+                        let of: Option<Vec<usize>> = held.iter().map(|i| by.get(i).copied()).collect();
+                        of.filter(|_| tapes.len() == held.len()).map(|of| roots.take(&of))
+                    })
+                };
+                match (&matchers.0, ahead) {
+                    (Some(wave), Some(roots)) => wave.matched_from(&tapes, &at, *binding, &*self.atoms, roots)?,
+                    (Some(wave), None) => wave.matched(&tapes, &at, *binding, &*self.atoms)?,
+                    (None, _) => Vec::new(),
                 }
             }
             _ => Vec::new(),
@@ -5153,7 +5244,7 @@ impl Batch {
     /// (`with_matchers_from`: decisions 0616, 0683), with no matchers.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn after(store: &dyn FactStore, documents: Vec<impl Into<Input>>, projection: &Projection, earlier: Earlier) -> StoreResult<Arc<Self>> {
-        let mut growth = Growth { renew: earlier.held, keeps_strings: earlier.session, share: earlier.chunks, ..Growth::default() };
+        let mut growth = Growth { renew: earlier.held, keeps_strings: earlier.session, share: earlier.chunks, block: earlier.block, ids: earlier.ids, unit_of: earlier.unit_of, ..Growth::default() };
         Self::add(&mut growth, store, inputs(documents), projection, &[], &[], false, None, &HashMap::new(), false).map(|(batch, _)| batch)
     }
     /// Its vocabulary's strings (`vocabulary`), sorted: a text test's scan reads them.
@@ -5299,6 +5390,39 @@ impl Batch {
         let at = self.programs.partition_point(|&[f, _]| f < file);
         self.programs[at..].iter().take_while(move |&&[f, _]| f == file).map(|&[_, d]| d as usize)
     }
+    /// Cell `n`'s document in the batch and its low bits (a node's, a stored token's or a span's id; decision 0724
+    /// §9): the one read of a cell's document on the host, `memo` the document tried first. `None` for a negative
+    /// cell or one of no document of the batch.
+    pub fn cell_at(&self, n: i64, memo: &mut u32) -> Option<(usize, u32)> {
+        if n < 0 {
+            return None;
+        }
+        if rerail_blocks::located::is_based_cell(n) {
+            return self.docs.of_cell(n as u32);
+        }
+        let doc = self.doc(rerail_blocks::located::Located::key_wide(n), memo)?;
+        Some((doc, rerail_blocks::located::Located(n).low()))
+    }
+    /// `cell_at`, its document found from `hint` (`doc_near`).
+    fn cell_near(&self, n: i64, hint: &mut u32) -> Option<(usize, u32)> {
+        if n < 0 {
+            return None;
+        }
+        if rerail_blocks::located::is_based_cell(n) {
+            return self.docs.of_cell(n as u32);
+        }
+        let doc = self.doc_near(rerail_blocks::located::Located::key_wide(n), hint)?;
+        Some((doc, rerail_blocks::located::Located(n).low()))
+    }
+    /// The cell of low bits `low` of document `doc` of the batch (`cell_at`'s inverse): a node's or a token's its
+    /// document's base and its tape position where the cells are based, a span's (and every keyed one) its key
+    /// above it.
+    pub fn cell(&self, doc: usize, low: u32) -> i64 {
+        match self.docs[doc].cells() {
+            Some(base) if granules::span_of(low).is_none() => i64::from(base + low),
+            _ => rerail_blocks::located::Located::new(self.docs.key(doc), low).0,
+        }
+    }
     /// The document of key `d`, by index: the directory's search (`ViewDir::doc_of_key`), `memo` the caller's, as
     /// `locate`'s.
     fn doc(&self, d: i64, memo: &mut u32) -> Option<usize> {
@@ -5327,15 +5451,15 @@ impl Batch {
     }
     /// `node_near`, the id's slot entry first looked for at `slot` (`Projected::local_of_near`), checked there.
     fn node_nearer(&self, n: i64, hint: &mut u32, slot: &mut u32) -> Option<(usize, u32)> {
-        let doc = self.doc_near(rerail_blocks::located::Located::key_wide(n), hint)?;
-        let local = self.docs[doc].local_of_near((n & 0xffff_ffff) as u32, slot)?;
-        (n >= 0 && local < self.docs[doc].len()).then_some((doc, local))
+        let (doc, low) = self.cell_near(n, hint)?;
+        let local = self.docs[doc].local_of_near(low, slot)?;
+        (local < self.docs[doc].len()).then_some((doc, local))
     }
     /// The document index and node of id `n`.
     pub fn node(&self, n: i64, memo: &mut u32) -> Option<(usize, u32)> {
-        let doc = self.doc(rerail_blocks::located::Located::key_wide(n), memo)?;
-        let local = self.docs[doc].local_of((n & 0xffff_ffff) as u32)?;
-        (n >= 0 && local < self.docs[doc].len()).then_some((doc, local))
+        let (doc, low) = self.cell_at(n, memo)?;
+        let local = self.docs[doc].local_of(low)?;
+        (local < self.docs[doc].len()).then_some((doc, local))
     }
     /// `node_near`, and the node's tape node (`Projected::node`) where it is known: a rule's body probes several views
     /// by the same node in turn (`kind(n, k)`, `text(n, s)`, `docof(n, d)`), and each probe searched the id's granule
@@ -5353,7 +5477,7 @@ impl Batch {
         let p = &self.docs[doc];
         let at = std::ptr::from_ref(p) as usize;
         // Ids that are tape positions carry their tape node.
-        let x = if p.tape_ids() { (n & 0xffff_ffff) as u32 } else { NONE };
+        let x = if p.tape_ids() { p.position_of(n) } else { NONE };
         memo.set(super::NodeMemo { docs, id: n, doc: doc as u32, local, x, at });
         Some((doc, local, x))
     }
@@ -5363,7 +5487,7 @@ impl Batch {
     fn tape_node(&self, doc: usize, local: u32, n: i64, memo: &std::cell::Cell<super::NodeMemo>) -> u32 {
         let p = &self.docs[doc];
         if p.tape_ids() {
-            return (n & 0xffff_ffff) as u32;
+            return p.position_of(n);
         }
         let x = p.node(local);
         let m = memo.get();
@@ -5477,9 +5601,9 @@ impl Batch {
     }
     /// The document index and node or span of id `n`.
     fn loc(&self, n: i64, memo: &mut u32) -> Option<(usize, u32)> {
-        let doc = self.doc(rerail_blocks::located::Located::key_wide(n), memo)?;
-        let local = self.docs[doc].local_of((n & 0xffff_ffff) as u32)?;
-        (n >= 0 && (local < self.docs[doc].len() || local < self.docs[doc].locs())).then_some((doc, local))
+        let (doc, low) = self.cell_at(n, memo)?;
+        let local = self.docs[doc].local_of(low)?;
+        (local < self.docs[doc].len() || local < self.docs[doc].locs()).then_some((doc, local))
     }
     /// The view's row of node `local` of document `doc`, if it has one.
     fn row(&self, view: View, doc: usize, local: u32) -> Option<usize> {
@@ -5555,27 +5679,18 @@ impl Batch {
     /// The rows of nodes with ids in `lo..=hi`.
     fn between(&self, view: View, lo: i64, hi: i64) -> rerail_blocks::vector::Vector<usize> {
         let mut rows = rerail_blocks::vector::Vector::new();
-        let lo_key = rerail_blocks::located::Located::key_wide(lo);
-        let first = if lo_key <= 0 { 0 } else if lo_key > i64::from(u32::MAX) { self.docs.len() } else { self.docs.first_from(lo_key as u32) };
-        for doc in first..self.docs.len() {
-            let base = rerail_blocks::located::Located::new(self.docs.key(doc), 0).0;
-            if base > hi {
-                break;
-            }
+        // Cells (decision 0724 §9): each document's are its base and up, its bases in no order of its keys. The
+        // documents whose cells meet the range, their ids that fall in it.
+        for doc in 0..self.docs.len() {
+            let Some(first) = self.docs.node_cell(doc, 0) else { continue };
             let p = &self.docs[doc];
-            // Ids by definition are not in local order, and tape positions are not local ids: the locals whose ids fall
-            // in the range.
-            if p.tape_ids() {
-                let ids: Box<dyn Iterator<Item = (u32, i64)>> = if matches!(view, View::Loc(_) | View::Text) { Box::new(p.loc_ids()) } else { Box::new(p.node_ids().map(|(l, _, n)| (l, n))) };
-                let mut locals: Vector<u32> = ids.filter(|&(_, n)| (lo..=hi).contains(&n)).map(|(l, _)| l).collect();
-                locals.sort_unstable();
-                rows.extend(locals.into_iter().filter_map(|local| self.row(view, doc, local)));
+            if first + p.f().len() as i64 <= lo || first > hi {
                 continue;
             }
-            let start = (lo.max(base) - base) as u32;
-            let count = if matches!(view, View::Loc(_) | View::Text) { p.locs() } else { p.len() };
-            let end = ((hi - base).min(i64::from(count) - 1) + 1).max(0) as u32;
-            rows.extend((start..end.max(start)).filter_map(|local| self.row(view, doc, local)));
+            let ids: Box<dyn Iterator<Item = (u32, i64)>> = if matches!(view, View::Loc(_) | View::Text) { Box::new(p.loc_ids()) } else { Box::new(p.node_ids().map(|(l, _, n)| (l, n))) };
+            let mut locals: Vector<u32> = ids.filter(|&(_, n)| (lo..=hi).contains(&n)).map(|(l, _)| l).collect();
+            locals.sort_unstable();
+            rows.extend(locals.into_iter().filter_map(|local| self.row(view, doc, local)));
         }
         rows
     }
@@ -5720,6 +5835,9 @@ pub fn node_column_counted(column: usize) -> bool {
 
 impl Source for Viewed {
     fn syntax_batch(&self)->Option<Arc<dyn std::any::Any + Send + Sync>> {Some(Arc::clone(&self.batch) as _)}
+    fn cells(&self) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>> {
+        Some(Arc::clone(&self.batch) as _)
+    }
     /// `docof`'s document column: a document's rows are its own, at its offsets, each counted under its file as its
     /// input names it (`Docs::file`, as a made one's): no document is made, where walking the made documents made
     /// every one.
@@ -5780,6 +5898,13 @@ impl Source for Viewed {
     }
     /// The `node` view's rows by kind (`Batch::kind_table`), where the view is read in place.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn has_value(&self, column: usize, value: i64) -> Option<bool> {
+        if column == self.own() {
+            return None;
+        }
+        let (mut memo, mut any) = (crate::code_rule_dsl::facts::vtab::NO_MEMO, false);
+        self.lookup_runs(column, value, None, &mut memo, &mut |r| any |= !r.is_empty()).then_some(any)
+    }
     fn kind_table(&self) -> Option<crate::code_rule_dsl::facts::vtab::KindTableAt> {
         let v = device_chunk::views_in_place(&self.batch).filter(|_| matches!(self.view, View::Node))?;
         Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at: self.batch.kind_table(), dirs: [v.host.dir, v.dir.unwrap_or(0)], dir_at: v.at as u64 })
@@ -5980,7 +6105,7 @@ impl Source for Viewed {
         let x = if plan.needs & NEED_X == 0 {
             NONE
         } else if p.tape_ids() {
-            (value & 0xffff_ffff) as u32
+            p.position_of(value)
         } else {
             p.node_near(local, &mut cursor.near[1])
         };
@@ -6003,8 +6128,8 @@ impl Source for Viewed {
     fn looks_up_columns(&self) -> bool {
         matches!(self.view, View::Loc(Place::Docof | Place::TokenDocof))
     }
-    /// `docof(n, d)` with both bound (a join's membership step): a node's id names its document (its key, the high
-    /// half), so a node of another document than `d` has no row and none is made. Probed by `n` alone and checked for
+    /// `docof(n, d)` with both bound (a join's membership step): a node's id names its document (its cell's,
+    /// `Batch::cell_at`), so a node of another document than `d` has no row and none is made. Probed by `n` alone and checked for
     /// `d`, it made `n`'s document, 295 of the data layer's 518 at an edit's derive of one stratum (t43 step 21).
     fn lookup_columns(&self, columns: &[usize], values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
         if !self.looks_up_columns() || values.len() != 2 {
@@ -6015,9 +6140,11 @@ impl Source for Viewed {
             [1, 0] => (values[1], values[0]),
             _ => return None,
         };
+        // The node's document is its cell's (decision 0724 §9: a based cell's page, a keyed one's key), never its high
+        // word: a based cell's is 0, and every probe found no row.
         let docs = &self.batch.docs;
-        match docs.position(rerail_blocks::located::Located(n).key()) {
-            Some(i) if i64::from(docs.file(i)) == d => {}
+        match self.batch.cell_at(n, &mut 0) {
+            Some((i, _)) if i64::from(docs.file(i)) == d => {}
             _ => return Some(rerail_blocks::vector::Vector::new()),
         }
         Some(self.lookup(0, &[n])?.into_iter().filter(|&r| self.value(r, 1) == d).collect())
@@ -6064,7 +6191,7 @@ impl Source for Viewed {
         }
         let b = &*self.batch;
         let at = b.kind_bits.lock().unwrap().iter().find(|&&(k, _)| k == value)?.1;
-        Some(crate::code_rule_dsl::facts::vtab::ValueBits { bits: b.block.ptr::<u8>(at).cast_const(), others: Arc::from([]) })
+        Some(crate::code_rule_dsl::facts::vtab::ValueBits { bits: b.block.ptr::<u8>(at).cast_const(), others: Arc::from([]), other_cells: Arc::from([]) })
     }
     fn value_bits_gen(&self) -> u32 {
         if matches!(self.view, View::Node) { self.batch.bits_gen.load(std::sync::atomic::Ordering::Acquire) } else { 0 }
@@ -6246,7 +6373,8 @@ impl Source for Viewed {
             }
             return true;
         }
-        let docs: rustc_hash::FxHashSet<i64> = keys.iter().map(|&k| rerail_blocks::located::Located::key_wide(k)).collect();
+        // Each key's document: a based cell's by its page (`Cells::document`), a keyed id's its key.
+        let docs: rustc_hash::FxHashSet<i64> = keys.iter().filter_map(|&k| crate::code_rule_dsl::facts::vtab::Cells::document(&*self.batch, k)).collect();
         let offsets = self.batch.firsts(self.view);
         // The columns read, then the key's.
         let read: Vec<usize> = columns.iter().copied().chain([column]).collect();
@@ -6270,14 +6398,24 @@ impl Source for Viewed {
     }
     /// A column that is a row's id, or its document (`node` and `core`'s first): every row of a document has its key.
     fn documents_of(&self, column: usize, each: &mut dyn FnMut(usize, i64)) {
+        // A view is its file's (decision 0652): a column of its row's own node, or of another node (a parent, a child,
+        // a field's), is its row's document's.
+        let kind = self.col_kind(column);
         let own = match self.view {
             View::Loc(_) => column == 0,
             View::Node | View::Core if column == 0 => true,
-            _ => self.reads_id(column),
+            _ => self.reads_id(column) || kind == Some(made::ColKind::Node),
         };
-        // A document keyed 0 has ids below `1 << 32`, each its own "document" (`memo::document_of`): read them.
-        if !own || self.batch.docs.keys().any(|k| k == 0) {
-            return self.for_rows(&[column], &mut |r, row| each(r, rerail_blocks::located::document_of(row[0])));
+        if !own {
+            // A node or -1 for none (a sibling before, an end point, a tape node's parent): a node's document by its
+            // cell's page (decision 0724 §9). Any other value its own "document" below `1 << 32` (`memo::document_of`).
+            let nodes = kind == Some(made::ColKind::NodeOrNone) || (matches!(self.view, View::Tape) && Self::columns(self.view).get(column) == Some(&"par"));
+            let mut memo = 0;
+            return self.for_rows(&[column], &mut |r, row| {
+                let v = row[0];
+                let d = if nodes && v >= 0 { self.batch.cell_at(v, &mut memo).map(|(doc, _)| i64::from(self.batch.docs.key(doc))) } else { None };
+                each(r, d.unwrap_or_else(|| rerail_blocks::located::document_of(v)));
+            });
         }
         let offsets = self.batch.firsts(self.view);
         let node = matches!(self.view, View::Node) && column == 0;
@@ -7392,12 +7530,15 @@ impl Batch {
             let d = &self.dialects[p.tag()];
             t.base.push(self.nodes().at(doc) as u32);
             t.file.push(i64::from(p.file()));
-            t.key.push(p.key());
+            // A node's id is its cell (its base and tape position, decision 0724 §9): 0 above it; a document with no
+            // base its key.
+            let key = if p.cells().is_some() { 0 } else { p.key() };
+            t.key.push(key);
             for l in 0..p.len() {
                 let x = p.node(l);
                 t.doc.push(doc as u32);
                 let id = p.global(l);
-                debug_assert_eq!(id >> 32, i64::from(p.key()));
+                debug_assert_eq!(rerail_blocks::located::Located(id).key(), key);
                 t.low.push(id as u32);
                 t.kind.push(u32::try_from(d.kind(p.f(), x)).expect("a kind atom is 32 bits"));
             }
@@ -7461,7 +7602,7 @@ impl Batch {
 
 /// SPIKE: `Batch::tree_core`'s arrays, one value a node row (each document's, one a document).
 pub struct TreeCore {
-    /// Each node's id's low 32 bits: its id is its document's `key` above them (`DocTape::global`).
+    /// Each node's id's low 32 bits: its id is its document's `key` above them (`DocTape::global`): 0 for a cell.
     pub low: Vec<u32>,
     pub kind: Vec<u32>,
     pub doc: Vec<u32>,
@@ -7511,10 +7652,72 @@ pub trait AstWave: Send + Sync {
         binding: crate::code_rule_dsl::facts::nearest::Binding,
         atoms: &dyn crate::content_store::AtomTable,
     ) -> StoreResult<Vec<(String, Relation)>>;
+    /// The wave's roots over `tapes` (every one's projection in `at`), its launch alone: a chunk made a file at a time
+    /// (`Batch::make_every_by_file`) runs it once over all its files, and each file's group's rows are made from its
+    /// tapes' roots (`matched_from`), not a wave of their own. `None` where the wave has no such split.
+    fn roots(
+        &self,
+        _tapes: &[(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)],
+        _at: &[Option<&Projected>],
+        _binding: crate::code_rule_dsl::facts::nearest::Binding,
+    ) -> StoreResult<Option<WaveRoots>> {
+        Ok(None)
+    }
+    /// `matched`, its roots `roots` (`roots`' of these tapes, in their order), no wave run.
+    fn matched_from(
+        &self,
+        tapes: &[(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)],
+        at: &[Option<&Projected>],
+        binding: crate::code_rule_dsl::facts::nearest::Binding,
+        atoms: &dyn crate::content_store::AtomTable,
+        roots: WaveRoots,
+    ) -> StoreResult<Vec<(String, Relation)>> {
+        let _ = roots;
+        self.matched(tapes, at, binding, atoms)
+    }
     /// Each matcher's relation and its columns past `n` that hold a node of the row's own document (its node
     /// captures, not a `transform`'s text): a probe of one makes the documents its values name (decision 0494).
     fn node_columns(&self) -> Vec<(String, Vec<usize>)> {
         Vec::new()
+    }
+}
+
+/// A matcher wave's roots (`AstWave::roots`): per matcher, each tape's matched nodes (tape preorder), and the
+/// (matcher, tape) pairs whose program outran the work limit, which W confirms at every candidate root.
+#[derive(Default)]
+pub struct WaveRoots {
+    pub found: Vec<Vec<std::collections::BTreeSet<u32>>>,
+    pub limited: Vec<(usize, usize)>,
+}
+
+impl WaveRoots {
+    /// The roots of tapes `of` (their places among these roots' tapes), in that order, taken out: each group of a
+    /// chunk's files takes its own once.
+    pub fn take(&mut self, of: &[usize]) -> WaveRoots {
+        let found = self.found.iter_mut().map(|per| of.iter().map(|&t| std::mem::take(&mut per[t])).collect()).collect();
+        let limited = self.limited.iter().filter_map(|&(m, t)| of.iter().position(|&x| x == t).map(|k| (m, k))).collect();
+        WaveRoots { found, limited }
+    }
+}
+
+impl Batch {
+    /// Its matcher wave run once over every file with a tape (`AstWave::roots`), its roots kept by document for the
+    /// groups made after (`make_every_by_file`): a wave a file was a launch a file (6,084 on all, 6.7 s against 2.8 s).
+    pub(super) fn wave_ahead(&self) -> StoreResult<()> {
+        let Some((matchers, binding)) = &self.wave else { return Ok(()) };
+        let Some(wave) = matchers.0.as_ref().filter(|_| !matchers.is_empty()) else { return Ok(()) };
+        let held: Vec<usize> = (0..self.docs.len()).filter(|&i| self.docs.input(i).guest.is_none() && self.docs.input(i).tape.is_some()).collect();
+        let tapes: Vec<(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)> =
+            held.iter().map(|&i| self.docs.input(i)).filter_map(|d| Some((Arc::clone(&d.facts), in_batch(&d.tape.as_ref()?.0, self.docs.cache()), d.path.clone()))).collect();
+        if tapes.len() != held.len() {
+            return Ok(());
+        }
+        let at: Vec<Option<&Projected>> = held.iter().map(|&i| Some(&self.docs[i])).collect();
+        if let Some(roots) = wave.roots(&tapes, &at, *binding)? {
+            let by: HashMap<usize, usize> = held.iter().enumerate().map(|(t, &i)| (i, t)).collect();
+            *self.roots_ahead.lock() = Some((by, roots));
+        }
+        Ok(())
     }
 }
 
@@ -7567,6 +7770,49 @@ pub fn compile_matchers(matchers: &[(String, String, Vec<String>)], demand: &[Op
     }
 }
 
+/// A chunk's batch names the document of each of its node cells (decision 0724 §9).
+impl crate::code_rule_dsl::facts::vtab::Cells for Batch {
+    fn document(&self, cell: i64) -> Option<i64> {
+        if cell < 0 {
+            return None;
+        }
+        if !rerail_blocks::located::is_based_cell(cell) {
+            return Some(rerail_blocks::located::Located::key_wide(cell));
+        }
+        let (doc, _) = self.cell_at(cell, &mut 0)?;
+        Some(i64::from(self.docs.key(doc)))
+    }
+    fn located(&self, cell: i64) -> i64 {
+        if !rerail_blocks::located::is_based_cell(cell) {
+            return cell;
+        }
+        match self.docs.of_cell(cell as u32) {
+            Some((doc, x)) => rerail_blocks::node_id::NodeId::new(x).located(rerail_blocks::located::DocKey(self.docs.key(doc))).0,
+            None => cell,
+        }
+    }
+    fn cell_of(&self, v: i64) -> i64 {
+        if !rerail_blocks::located::is_located(v) {
+            return v;
+        }
+        let at = rerail_blocks::located::Located(v);
+        if granules::span_of(at.low()).is_some() {
+            return v;
+        }
+        self.docs.position(at.key()).and_then(|i| self.docs.node_cell(i, at.low())).unwrap_or(v)
+    }
+    fn range(&self, doc: i64) -> Option<[i64; 2]> {
+        let i = self.docs.position(u32::try_from(doc).ok()?)?;
+        let first = self.docs.node_cell(i, 0)?;
+        Some([first, first + self.docs[i].f().len() as i64])
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn node_view(&self, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::ViewInPlace> {
+        let v = device_chunk::views_in_place(self)?;
+        (device_chunk::ViewsInPlace::read_on_host() || v.sources).then(|| v.read_of(device_chunk::VIEW_NODE, keep)).flatten()
+    }
+}
+
 /// A batch's documents as given, made or pending (`Input`).
 fn inputs(documents: Vec<impl Into<Input>>) -> Vec<Input> {
     documents.into_iter().map(Into::into).collect()
@@ -7592,7 +7838,7 @@ pub fn with_matchers(
 #[allow(clippy::too_many_arguments)]
 pub fn unit_sources(
     store: &dyn FactStore,
-    chunk: &Batch,
+    chunk: &Arc<Batch>,
     sets: &[(String, Vector<i64>)],
     matchers: &Matchers,
     tests: &Arc<crate::code_rule_dsl::logic::strings::Vocabulary>,
@@ -7608,7 +7854,12 @@ pub fn unit_sources(
         .into_values()
         .map(|docs| {
             let inputs: Vec<Input> = docs.iter().map(|&i| chunk.docs.given_input(i)).collect();
-            let earlier = Earlier { held: None, session: false, chunks: vec![made.clone()] };
+            // In the chunk's block, where the documents it shares lie: a unit's rows of them are read where they lie,
+            // on the device too (`device_chunk::views_in_place`), not refused as of another block's.
+            // And in the chunk's growth (its `Ids`): a unit's document has the number and the ids it has in the
+            // chunk's batch, so a node's cell is the same in the unit's batch and the chunk's (decision 0724 §9), and
+            // no two units' cells are alike.
+            let earlier = Earlier { held: None, session: false, chunks: vec![made.clone()], block: Some(Arc::clone(&chunk.block)), ids: Some(Arc::clone(chunk.docs.ids())), unit_of: Some(Arc::clone(chunk)) };
             with_matchers_from(store, inputs, sets, matchers, tests, binding, projection, &HashMap::new(), earlier)
         })
         .collect()
@@ -7623,6 +7874,14 @@ pub struct Earlier {
     pub session: bool,
     /// The run's chunks' made documents, shared where they are made alike (decision 0683).
     pub chunks: Vec<made::Projections>,
+    /// The block the batch is made in, where it is the chunk's whose documents it shares (a chunk's unit, decision
+    /// 0724 §9); else one of its own.
+    pub block: Option<Arc<Block>>,
+    /// The growth whose ids the batch numbers its documents in (`made::Ids`): the chunk's for a chunk's unit, in the
+    /// chunk's block; else one of its own.
+    pub ids: Option<Arc<made::Ids>>,
+    /// The chunk it is a unit of: its rows are the chunk's groups of its documents (`Growth::unit_of`).
+    pub unit_of: Option<Arc<Batch>>,
 }
 
 /// [`with_matchers`]'s sources of a run's corpus batch, taking what `earlier` holds of its documents as made.
@@ -7642,6 +7901,13 @@ pub fn with_matchers_from(
     grower.growth.renew = earlier.held;
     grower.growth.keeps_strings = earlier.session;
     grower.growth.share = earlier.chunks;
+    if let Some(b) = earlier.block {
+        grower.growth.block = Some(b);
+    }
+    if let Some(ids) = earlier.ids {
+        grower.growth.ids = Some(ids);
+    }
+    grower.growth.unit_of = earlier.unit_of;
     grower.sources_of(store, inputs(documents), Some(matchers), tests, binding, projection, given, false).map(|(out, batch)| finish(out, &batch, sets, projection, binding))
 }
 

@@ -92,6 +92,7 @@ pub const READS: &[Read] = &[
     Read { family: Family::Tape, name: "tape_line", params: &[I32], ret: I32, hot: true, body: line },
     Read { family: Family::Tape, name: "tape_line_start", params: &[I32], ret: I32, hot: true, body: line_start },
     Read { family: Family::Tape, name: "tape_has_kind", params: &[I32, I32], ret: I32, hot: true, body: has_kind },
+    Read { family: Family::Tape, name: "tape_cells", params: &[], ret: I32, hot: true, body: cells },
     Read { family: Family::Relation, name: "rows_col", params: &[I32], ret: I64, hot: true, body: crate::relation::rows_col },
     Read { family: Family::Relation, name: "col_at", params: &[I32, I32], ret: I64, hot: true, body: crate::relation::col_at },
     Read { family: Family::Relation, name: "col_get", params: &[I32, I32], ret: I64, hot: true, body: crate::relation::col_get },
@@ -211,6 +212,10 @@ pub const READS: &[Read] = &[
     // `def_unit` read in place: each node's id and its unit's, climbed by its language's granule flags in its entry's
     // `unit_flags`. Last, so no other read's number moves.
     Read { family: Family::View, name: "view_unit", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::unit },
+    // A node cell's document and tape position (decision 0724 §9): a based cell's from its page, a keyed one's by its
+    // key (the descriptor is the directory). Last, so no other read's number moves.
+    Read { family: Family::Relation, name: "dir_doc_of_cell", params: &[I64, I32], ret: I32, hot: true, body: crate::view_reads::dir_doc_of_cell },
+    Read { family: Family::Relation, name: "dir_pos_of_cell", params: &[I64], ret: I32, hot: true, body: crate::view_reads::dir_pos_of_cell },
     // A numbered node's field atom (`nearest(n, a, S, c)`'s `f`, Plan A step 2: the device's solve carries the last
     // hop). Last, so no other read's number moves.
     Read { family: Family::View, name: "view_label", params: &[I32], ret: I64, hot: false, body: crate::view_reads::label },
@@ -523,7 +528,7 @@ pub struct B<'a, 'c> {
     /// The tape's view (the tape's family alone).
     view: Option<Value>,
     /// A view read's tape: its base and its view (the view's family alone).
-    doc_tape: Option<(Value, Value)>,
+    pub(crate) doc_tape: Option<(Value, Value)>,
     /// A view read's lines' base (the view's family alone).
     lines: Option<Value>,
     /// A view read's codes' directory (the view's family alone).
@@ -1036,6 +1041,12 @@ fn f16_side_of(b: &mut B<'_, '_>, k: Value, i: Value) -> Value {
 }
 
 /// The node's subtree's size (itself and its descendants).
+/// The view's node cells' base and one where the batch's cells are based, else 0 (`TapeView::cells`, decision 0724
+/// §9): a view's read reaches the view through the tape's reads, which take it where it lies (a kernel's `v`).
+fn cells(b: &mut B<'_, '_>) -> Value {
+    b.view(at::CELLS)
+}
+
 fn size(b: &mut B<'_, '_>) -> Value {
     b.by_format(
         I32,
@@ -3056,6 +3067,7 @@ mod ukl_header {
             ("LINES", off(at::LINES)),
             ("LINE_COUNT", off(at::LINE_COUNT)),
             ("PRESENCE", off(at::PRESENCE)),
+            ("CELLS", off(at::CELLS)),
             ("NONE", super::NONE as u64),
             ("F16Z_FORMAT", F16Z_FORMAT.into()),
             ("K", F16_K.into()),

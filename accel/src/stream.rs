@@ -12,8 +12,12 @@
 //!   worker that ended during it (one that found nothing to claim). Otherwise the jobs wait for the caller. With one
 //!   thread (`RERAIL_THREADS=1`), or on a loaded machine, every job runs on the caller, in the order it waits for
 //!   them.
-//! - **The floor** is measured: the stream's workers' start latency (from being started to their first claim), at
-//!   least `RERAIL_STREAM_FLOOR` seconds (100 µs).
+//! - **The floor** is measured: four times the stream's workers' start latency (from being started to their first
+//!   claim), at least `RERAIL_STREAM_FLOOR` seconds (100 µs). The latency is a decaying minimum of the starts: a
+//!   worker started while every thread of the pool was busy waits for one, and that wait is the queue's, not a
+//!   start's. Averaged in, it raised the floor to tens of milliseconds (p90 24 ms, the rules over `all`), every job
+//!   under it ran on the caller, and with no worker started no start measured it down again, while the pool's threads
+//!   stood idle.
 //! - **Waiting.** [`Stream::wait`] runs the awaited job itself if no worker has claimed it, else helps the pool
 //!   ([`crate::exec::help_once`]) until the job ends.
 //! - **Waking.** A waiter with nothing to run sleeps until one of the stream's jobs ends ([`Stream::pause`]), at most
@@ -48,6 +52,11 @@ thread_local! {
     static IN_JOB: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+/// Whether this thread runs a host stream's job now: work it starts runs on a thread a stream counts already.
+pub(crate) fn in_job() -> bool {
+    IN_JOB.get() > 0
+}
+
 struct Queued<'s> {
     id: u64,
     estimate: f64,
@@ -64,12 +73,29 @@ struct State<'s> {
     queue: Mutex<Vec<Queued<'s>>>,
     /// Workers serving the stream now.
     serving: AtomicUsize,
-    /// The measured start latency of a worker, in nanoseconds (a moving average).
+    /// The measured start latency of a worker, in nanoseconds (a decaying minimum: the module's note).
     latency: AtomicU64,
     board: Arc<Scoreboard>,
     next: AtomicU64,
     /// Jobs run by the caller and by workers, and the workers started (for tests and the trace).
     by_caller: AtomicUsize,
+    /// Workers that claimed nothing, started on a thread inside a stream job; starts held back by the cores, and by
+    /// the floor (for the trace).
+    nested: AtomicUsize,
+    held_cores: AtomicUsize,
+    /// Of `held_cores`, by cause ([`StreamCounts`]); at the load's holds, the slowdowns' sum in millionths; at the
+    /// others' holds, the jobs running by their form, summed over the holds.
+    held_load: AtomicUsize,
+    held_others: AtomicUsize,
+    held_full: AtomicUsize,
+    slowdown_ppm: AtomicU64,
+    held_by: Mutex<Vec<(&'static str, usize)>>,
+    held_floor: AtomicUsize,
+    /// Of `held_floor`, the starts the prior floor alone would have let start: held by the measured start latency.
+    held_latency: AtomicUsize,
+    /// At the starts the floor held: the floor's and the queued estimate's sums, in nanoseconds (for the trace).
+    floor_ns: AtomicU64,
+    queued_ns: AtomicU64,
     by_workers: AtomicUsize,
     workers: AtomicUsize,
     peak: AtomicUsize,
@@ -112,11 +138,11 @@ impl<'s> State<'s> {
         self.wake.notify_all();
     }
 
-    /// The floor: a worker's measured start latency, four times over, and at least the prior.
-    fn floor(&self) -> f64 {
+    /// The floor: a worker's measured start latency, four times over, and at least the prior; and the prior.
+    fn floor(&self) -> (f64, f64) {
         // The run's setting (decision 0442).
         let prior = rerail_context::setting(|| std::env::var("RERAIL_STREAM_FLOOR").ok().and_then(|v| v.parse().ok()).unwrap_or(100e-6_f64));
-        (4.0 * self.latency.load(Ordering::Relaxed) as f64 * 1e-9).max(prior)
+        ((4.0 * self.latency.load(Ordering::Relaxed) as f64 * 1e-9).max(prior), prior)
     }
 }
 
@@ -133,12 +159,33 @@ pub struct Handle<R> {
 }
 
 /// What a stream did: jobs run by the caller and by its workers, the workers started, and the most that ran at once.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct StreamCounts {
     pub by_caller: usize,
     pub by_workers: usize,
     pub workers: usize,
     pub peak: usize,
+    pub nested: usize,
+    pub held_cores: usize,
+    /// `held_cores` by cause, each start counted once, in this order: held by the machine's load (it would have
+    /// started at the pool's threads, with the same others' jobs), by others' jobs on the cores (it would have
+    /// started with none), and by the stream's own workers filling the pool's threads less the caller's.
+    pub held_load: usize,
+    pub held_others: usize,
+    pub held_full: usize,
+    /// The slowdown's mean at the load's holds.
+    pub slowdown_mean: f64,
+    /// At the others' holds: the jobs running on the cores by their form, summed over the holds (the stream's own
+    /// left out), most first.
+    pub held_by: Vec<(&'static str, usize)>,
+    pub held_floor: usize,
+    /// Of `held_floor`, the starts the prior floor alone would have let start: a floor raised by slow worker starts.
+    pub held_latency: usize,
+    /// The floor's mean at the starts it held, the queued estimate's mean there, and the worker start latency now,
+    /// in seconds.
+    pub floor_mean: f64,
+    pub queued_mean: f64,
+    pub latency: f64,
 }
 
 impl<'s> Stream<'s, '_> {
@@ -176,13 +223,45 @@ impl<'s> Stream<'s, '_> {
             let q = st.queue.lock().unwrap_or_else(|p| p.into_inner());
             (q.iter().map(|j| j.estimate).sum::<f64>(), q.len())
         };
-        // The caller is one thread; others' jobs on the cores take theirs.
-        let others = st.board.with_units(Lane::Cpu, |u| u.running).saturating_sub(st.running.load(Ordering::Acquire));
-        let cores = (threads() as f64 / cores_slowdown()).floor() as usize;
+        // The caller is one thread; others' jobs on the cores take theirs. A job started inside a stream's job runs on
+        // that job's thread (`Unit::nested`): counted with the stream's, it held the workers to half the cores while
+        // the pool's threads stood idle (6,223 starts held for the cores over the rules on `all`, 18 workers at most).
+        let own = st.running.load(Ordering::Acquire);
+        let others = st.board.with_units(Lane::Cpu, |u| u.running.saturating_sub(u.nested)).saturating_sub(own);
+        let (pool, slowdown) = (threads(), cores_slowdown());
+        let cores = (pool as f64 / slowdown).floor() as usize;
         let free = cores.saturating_sub(1 + others);
-        let floor = st.floor();
+        let (floor, prior) = st.floor();
         for serving in (st.serving.load(Ordering::Acquire)..).take(jobs) {
-            if serving >= free || queued / (serving + 1) as f64 <= floor {
+            if serving >= free {
+                st.held_cores.fetch_add(1, Ordering::Relaxed);
+                if serving < pool.saturating_sub(1 + others) {
+                    st.held_load.fetch_add(1, Ordering::Relaxed);
+                    st.slowdown_ppm.fetch_add((slowdown * 1e6) as u64, Ordering::Relaxed);
+                } else if serving + 1 < pool {
+                    st.held_others.fetch_add(1, Ordering::Relaxed);
+                    let forms = st.board.with_units(Lane::Cpu, |u| u.forms.clone());
+                    let mut by = st.held_by.lock().unwrap_or_else(|p| p.into_inner());
+                    for (form, n) in forms {
+                        let n = if form == st.name { n.saturating_sub(own) } else { n };
+                        match by.iter_mut().find(|f| f.0 == form) {
+                            Some(f) => f.1 += n,
+                            None if n > 0 => by.push((form, n)),
+                            None => {}
+                        }
+                    }
+                } else {
+                    st.held_full.fetch_add(1, Ordering::Relaxed);
+                }
+                return;
+            }
+            if queued / (serving + 1) as f64 <= floor {
+                st.held_floor.fetch_add(1, Ordering::Relaxed);
+                if queued / (serving + 1) as f64 > prior {
+                    st.held_latency.fetch_add(1, Ordering::Relaxed);
+                }
+                st.floor_ns.fetch_add((floor * 1e9) as u64, Ordering::Relaxed);
+                st.queued_ns.fetch_add((queued * 1e9) as u64, Ordering::Relaxed);
                 return;
             }
             st.serving.fetch_add(1, Ordering::AcqRel);
@@ -192,13 +271,17 @@ impl<'s> Stream<'s, '_> {
             self.scope.spawn(move |_| {
                 let ns = started.elapsed().as_nanos() as u64;
                 let old = state.latency.load(Ordering::Relaxed);
-                state.latency.store(if old == 0 { ns } else { (old * 7 + ns) / 8 }, Ordering::Relaxed);
+                // A decaying minimum: a start that waited for a busy pool's thread measures the queue, not the cost
+                // of a start, and raises it a sixteenth at most.
+                state.latency.store(if old == 0 { ns } else { ns.min(old + old / 16) }, Ordering::Relaxed);
                 // A worker started on a thread inside a stream job (a job's wait helped the pool and took it)
                 // claims nothing: the job it would run nests under one that may hold what it needs.
                 if IN_JOB.get() == 0 {
                     while let Some(j) = state.claim(None, false) {
                         state.run(j, false);
                     }
+                } else {
+                    state.nested.fetch_add(1, Ordering::Relaxed);
                 }
                 state.serving.fetch_sub(1, Ordering::AcqRel);
             });
@@ -273,9 +356,14 @@ impl<'s> Stream<'s, '_> {
         self.state.queue.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|j| j.id == h.id)
     }
 
+    /// The workers serving the stream now.
+    pub fn serving(&self) -> usize {
+        self.state.serving.load(Ordering::Acquire)
+    }
+
     pub fn counts(&self) -> StreamCounts {
         let st = &self.state;
-        StreamCounts { by_caller: st.by_caller.load(Ordering::Relaxed), by_workers: st.by_workers.load(Ordering::Relaxed), workers: st.workers.load(Ordering::Relaxed), peak: st.peak.load(Ordering::Relaxed) }
+        StreamCounts { by_caller: st.by_caller.load(Ordering::Relaxed), by_workers: st.by_workers.load(Ordering::Relaxed), workers: st.workers.load(Ordering::Relaxed), peak: st.peak.load(Ordering::Relaxed), nested: st.nested.load(Ordering::Relaxed), held_cores: st.held_cores.load(Ordering::Relaxed), held_load: st.held_load.load(Ordering::Relaxed), held_others: st.held_others.load(Ordering::Relaxed), held_full: st.held_full.load(Ordering::Relaxed), slowdown_mean: st.slowdown_ppm.load(Ordering::Relaxed) as f64 * 1e-6 / st.held_load.load(Ordering::Relaxed).max(1) as f64, held_by: { let mut by = st.held_by.lock().unwrap_or_else(|p| p.into_inner()).clone(); by.sort_by_key(|f| std::cmp::Reverse(f.1)); by }, held_floor: st.held_floor.load(Ordering::Relaxed), held_latency: st.held_latency.load(Ordering::Relaxed), floor_mean: st.floor_ns.load(Ordering::Relaxed) as f64 * 1e-9 / st.held_floor.load(Ordering::Relaxed).max(1) as f64, queued_mean: st.queued_ns.load(Ordering::Relaxed) as f64 * 1e-9 / st.held_floor.load(Ordering::Relaxed).max(1) as f64, latency: st.latency.load(Ordering::Relaxed) as f64 * 1e-9 }
     }
 }
 
@@ -292,6 +380,17 @@ impl Executor {
                 board: self.board(),
                 next: AtomicU64::new(0),
                 by_caller: AtomicUsize::new(0),
+                nested: AtomicUsize::new(0),
+                held_cores: AtomicUsize::new(0),
+                held_load: AtomicUsize::new(0),
+                held_others: AtomicUsize::new(0),
+                held_full: AtomicUsize::new(0),
+                slowdown_ppm: AtomicU64::new(0),
+                held_by: Mutex::new(Vec::new()),
+                held_floor: AtomicUsize::new(0),
+                held_latency: AtomicUsize::new(0),
+                floor_ns: AtomicU64::new(0),
+                queued_ns: AtomicU64::new(0),
                 by_workers: AtomicUsize::new(0),
                 workers: AtomicUsize::new(0),
                 peak: AtomicUsize::new(0),

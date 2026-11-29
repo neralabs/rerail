@@ -562,6 +562,15 @@ impl Held {
         Held { _lease: Lease::Pooled(lease), buffer }
     }
 
+    /// A buffer holding `bytes`, written by the host in one copy (`of`'s, a value at a time, was a seventh of a chunk's
+    /// device programs' host side at a unit a time: decision 0724 §9, 200 files, 2026-11-28).
+    pub fn of_bytes(bytes: &[u8]) -> Result<Held, String> {
+        let held = Held::new(bytes.len())?;
+        // SAFETY: the buffer holds at least `bytes.len()` bytes, and nothing else refers to it now.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), held.buffer.contents().cast::<u8>(), bytes.len()) };
+        Ok(held)
+    }
+
     /// A buffer holding `values`, written by the host.
     pub fn of<T: Copy>(values: impl ExactSizeIterator<Item = T>) -> Result<Held, String> {
         let n = values.len();
