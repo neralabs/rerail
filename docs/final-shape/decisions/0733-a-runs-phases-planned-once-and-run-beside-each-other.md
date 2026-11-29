@@ -2,7 +2,7 @@
 
 Status: built (2026-11-29), by the user's ask on the branch's open items: "Serial phases (item 2), not done. Each
 phase is a whole corpus run of its own and starts after the phases upstream of it end. ... Overlapping phases and
-chunks is the largest structural change left." This record covers the phases.
+chunks is the largest structural change left." This record covers both: the phases are changed, the chunks are not.
 
 ## Intro
 
@@ -46,4 +46,18 @@ once. A one-file edit of the measured store costs 66.0 and 67.5 G, against 66.6 
 Test: `phases::tests::a_phase_read_by_two_readers_runs_once_and_phases_apart_run_at_once`. A phase read by two
 readers for an export each runs once and makes both. Two phases that read none of each other start together, and a
 phase starts only once the one it reads has ended. One at a time, the rows are the same.
+
+## The chunks: measured, and kept as decision 0435 has them
+
+Within a phase's run, chunks grow from 65,536 nodes and one evaluates at a time while they grow (decision 0435 §4):
+a first chunk's bytes a node are unmeasured, so it runs alone, and the next is sized by it (§6, the same cut on
+every run). On PostHog's 291 files growth stops at the second chunk, since eight times the first passes the
+caller's most (262,144 nodes), so only the first chunk of each phase runs alone. Its joins run on the pool.
+
+From the timeline of a cold run with the phases at once (each line's process CPU over its wall, the machine's other
+load included): `points_to`'s first chunk took 0.26 s at 4.3 cores, its next two together 0.93 s at 5.5 cores. Run
+at the later chunks' rate, the first would take 0.21 s, so overlapping it saves about 0.05 s of a phase's wall.
+`struct`'s and `py_names`' first chunks ran beside each other's phase at 5.0 to 5.2 cores, the process's rate
+throughout. Overlapping the first chunks would run unmeasured chunks together, which 0435 §4 exists to prevent, and
+would add chunks, each running every file-local stratum once. So the chunks keep 0435's rule.
 
