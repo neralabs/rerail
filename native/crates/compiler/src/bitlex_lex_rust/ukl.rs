@@ -756,6 +756,8 @@ fn param_ty_of(t: &str, out: &str) -> Result<Ty, String> {
         "u8" => Ty::U32,
         _ if t.starts_with("[u32; ") => Ty::Ptr("UKL_PRIVATE const uint32_t*".into()),
         "*mut u32" => Ty::Ptr("UKL_GLOBAL uint32_t*".into()),
+        // A warp's stage (`rerail_simd8::warp::Staged`): its threadgroup room.
+        "*mut w::Staged" => Ty::Ptr("UKL_LOCAL uint32_t*".into()),
         // A tree's record words (`<ukl/lex_run.h>`'s): what other groups of the launch read, coherent.
         "&[Rec]" => Ty::Ptr("UKL_COHERENT const uint32_t*".into()),
         "*mut Rec" => Ty::Ptr("UKL_COHERENT uint32_t*".into()),
@@ -1330,7 +1332,7 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         out.push_str(body);
     }
     // The functions of the passes, in their order.
-    let wanted = ["lane_carries", "write_exact", "write_numbers", "put_line", "stage1_sum_w", "sum_merge", "sum_unit", "stage1_from_w"];
+    let wanted = ["lane_carries", "stage_exact", "stage_numbers", "put_line", "stage1_sum_w", "sum_merge", "sum_unit", "stage1_from_w"];
     for f in wanted {
         names.insert(f.into(), format!("{p}{f}"));
     }
@@ -1436,13 +1438,14 @@ UKL_INLINE void ukl_lex_sum(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t 
 UKL_INLINE void ukl_lex_merge(UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out) {{ {p}sum_merge(a, b, out); }}
 UKL_INLINE void ukl_lex_unit(UKL_COHERENT uint32_t* out) {{ {p}sum_unit(out); }}
 
-// Pass 2 (`stage1_from_w`), lane `sg` of the chunk's SIMD group, from entry lane `lane` (`lane_carries`).
+// Pass 2 (`stage1_from_w`), lane `sg` of the chunk's SIMD group, from entry lane `lane` (`lane_carries`), its group's
+// stage `stage`.
 UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
                              UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines,
-                             UKL_PRIVATE const uint32_t* shape)
+                             UKL_PRIVATE const uint32_t* shape, UKL_LOCAL uint32_t* stage)
 {{
     {c} end;
-    return {p}stage1_from_w(src, n, from, to, sg, {p}lane_carries(lane), at, starts, types, write, lines, shape, &end);
+    return {p}stage1_from_w(src, n, from, to, sg, {p}lane_carries(lane), at, starts, types, write, lines, shape, stage, &end);
 }}
 
 typedef struct {p}LArgs {{
@@ -1465,8 +1468,10 @@ DEFINE_KERNEL2(tier1, {p}lex,
                RWBUFFER, uint32_t, tokens, "[room * 5]",
                RWBUFFER, uint32_t, meet,   "[tn]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",
+               SHARED,   uint32_t, stage,  UKL_LEX_STAGE,
                GID0,     uint32_t, gid,    ,
-               GID1,     uint32_t, file,   )
+               GID1,     uint32_t, file,   ,
+               LID0,     uint32_t, lid,    )
 {{
     UKL_GLOBAL const uint32_t* at = files + 6u * file;
     UklLex r;
@@ -1476,6 +1481,7 @@ DEFINE_KERNEL2(tier1, {p}lex,
     r.types = types + at[3];
     r.tokens = tokens + at[4];
     r.meet = meet + at[5];
+    r.stage = stage + (lid / UKL_SIMD_WIDTH) * UKL_SIMD_WIDTH * UKL_LANE_BYTES;
     r.phase = args.phase;
     ukl_lex_thread(&r, gid);
 }}

@@ -74,3 +74,18 @@ UKL_INLINE uint32_t ukl_w_sum(uint32_t x __UKL_PARAMS) { return ukl_sg_sum(x __U
 
 // Whether `b` holds at any lane.
 UKL_INLINE bool ukl_w_any(bool b __UKL_PARAMS) { return ukl_sg_ballot(b __UKL_ARGS) != 0u; }
+
+// The stage's words written before this, seen by every lane after it (the stage: the warp's threadgroup room). Metal's
+// fences threadgroup memory alone: a device fence would wait for the step's stores out.
+#if defined(UKL_METAL)
+UKL_INLINE void ukl_w_sync(void) { simdgroup_barrier(mem_flags::mem_threadgroup); }
+#else
+UKL_INLINE void ukl_w_sync(void) { ukl_sg_barrier(); }
+#endif
+
+// The stage's first `n` words to `dst`, a word a lane in turn: each store the lanes' consecutive words.
+UKL_INLINE void ukl_w_copy(UKL_GLOBAL uint32_t* dst, UKL_LOCAL const uint32_t* src, uint32_t n, uint32_t lane __UKL_PARAMS)
+{
+    for (uint32_t i = lane; i < n; i += UKL_SIMD_WIDTH)
+        dst[i] = src[i];
+}

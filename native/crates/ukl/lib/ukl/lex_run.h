@@ -44,8 +44,15 @@ typedef struct UklLex {
     UKL_GLOBAL uint32_t* tokens;
     // The tree's arrivals (`ukl_lex_meet`).
     UKL_GLOBAL uint32_t* meet;
+    // The thread's SIMD group's stage: a word for each byte of a step (`UKL_SIMD_WIDTH` lanes' blocks), where pass 2
+    // puts a step's records, then each type's, before the group writes them out a word a lane.
+    UKL_LOCAL uint32_t* stage;
     uint32_t phase;
 } UklLex;
+
+// A threadgroup's threads (the host's launch), and its stage's words: each of its SIMD groups' own.
+#define UKL_LEX_GROUP 64u
+#define UKL_LEX_STAGE (UKL_LEX_GROUP * UKL_LANE_BYTES)
 
 // Chunk `from..to`'s (blocks) sum at `out` (`UKL_LEX_W` words, lane 0's write); the sum `a` then `b` at `out` (never `a`
 // or `b`); the sum of no blocks; pass 2 from entry lane `lane`, lane `sg` of the chunk's group: the counts at `at` (each place where `write`), its records and
@@ -56,7 +63,7 @@ UKL_INLINE void ukl_lex_merge(UKL_COHERENT const uint32_t* a, UKL_COHERENT const
 UKL_INLINE void ukl_lex_unit(UKL_COHERENT uint32_t* out);
 UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
                              UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines,
-                             UKL_PRIVATE const uint32_t* shape);
+                             UKL_PRIVATE const uint32_t* shape, UKL_LOCAL uint32_t* stage);
 
 #define UKL_LEX_K (UKL_LEX_TYPES + 2u)
 
@@ -174,7 +181,7 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
     uint32_t first = at[0], mine = ukl_lex_node(r, c)[UKL_LEX_LANES + lane * UKL_LEX_SK];
     // (The line index's words: the device's line phases, decision 0726's step 4; none yet.)
     uint32_t none[4] = {0u, 0u, 0u, 0u};
-    if (ukl_lex_from(r->src, n, from, to, sg, lane, at, r->starts, r->types, true, r->starts, none) && sg == 0u)
+    if (ukl_lex_from(r->src, n, from, to, sg, lane, at, r->starts, r->types, true, r->starts, none, r->stage) && sg == 0u)
         ukl_atomic_or(&m[UKL_LEX_REFUSED], 1u);
     // Its records' tokens none, until the token pass writes its types': a record a lane.
     for (uint32_t j = first + sg; j < first + mine; j += UKL_SIMD_WIDTH) {

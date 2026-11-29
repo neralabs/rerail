@@ -64,22 +64,22 @@ r_.m_in_string = ((uint64_t)(((l >> 1u) & 1u)));
 return r_;
 }
 
-UKL_INLINE void json_t1_write_exact(UKL_GLOBAL uint32_t* si, UKL_PRIVATE uint32_t* count, uint32_t base, uint64_t bits)
+UKL_INLINE void json_t1_stage_exact(UKL_LOCAL uint32_t* stage, UKL_PRIVATE uint32_t* count, uint32_t base, uint64_t bits)
 {
 while ((bits != 0u)) {
 // SAFETY: the caller's.
-(*(si + (*count))) = (base + ukl_ctz64(bits));
+(*(stage + (*count))) = (base + ukl_ctz64(bits));
 bits &= (bits - 1u);
 (*count) += 1u;
 }
 }
 
-UKL_INLINE void json_t1_write_numbers(UKL_GLOBAL uint32_t* ti, UKL_PRIVATE uint32_t* count, uint32_t first, uint64_t all, uint64_t mine)
+UKL_INLINE void json_t1_stage_numbers(UKL_LOCAL uint32_t* stage, UKL_PRIVATE uint32_t* count, uint32_t first, uint64_t all, uint64_t mine)
 {
 while ((mine != 0u)) {
 uint64_t below = (all & ((1ull << ukl_ctz64(mine)) - 1u));
 // SAFETY: the caller's.
-(*(ti + (*count))) = ((uint32_t)((first + ((uint32_t)(ukl_popcount64(below))))));
+(*(stage + (*count))) = ((uint32_t)((first + ((uint32_t)(ukl_popcount64(below))))));
 mine &= (mine - 1u);
 (*count) += 1u;
 }
@@ -697,7 +697,7 @@ for (uint32_t x = 0u; x < json_t1_SUM_K; x++) {
 }
 }
 
-UKL_INLINE bool json_t1_stage1_from_w(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, json_t1_Carries e, UKL_PRIVATE uint32_t* at, UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines, UKL_PRIVATE const uint32_t* shape, UKL_PRIVATE json_t1_Carries* end_out)
+UKL_INLINE bool json_t1_stage1_from_w(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, json_t1_Carries e, UKL_PRIVATE uint32_t* at, UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines, UKL_PRIVATE const uint32_t* shape, UKL_LOCAL uint32_t* stage, UKL_PRIVATE json_t1_Carries* end_out)
 {
 uint32_t off = ((src[0] == 0xefu && src[1] == 0xbbu && src[2] == 0xbfu) ? 3u : 0u);
 uint32_t nw = (((n - off) + UKL_LANE_BYTES - 1u) / UKL_LANE_BYTES);
@@ -918,30 +918,50 @@ ukl_lm v_t3 = (v_m_q & ((ukl_lm)(~v_m_string_tail)));
 ukl_lm v_t4 = (v_m_structural_start & v_m_op);
 // structural_start & nonquote_scalar
 ukl_lm v_t5 = (v_m_structural_start & v_m_nonquote_scalar);
-// The lane's records and each type's, at their places among the lanes'.
+// The lane's records and each type's, at their places among the lanes': staged, then written a word a lane.
 ukl_lm rec = (v_m_structural_start & lm);
 k = ((uint32_t)(ukl_lm_popcount(rec)));
-uint32_t first = (count + ukl_w_exclusive_sum(k, lane));
+uint32_t ex = ukl_w_exclusive_sum(k, lane);
+uint32_t first = (count + ex);
+uint32_t all = ukl_w_sum(k);
 ukl_lm ty_0 = (v_t3 & lm);
 uint32_t k_0 = ((uint32_t)(ukl_lm_popcount(ty_0)));
-uint32_t tw_0 = (tc_0 + ukl_w_exclusive_sum(k_0, lane));
+uint32_t ex_0 = ukl_w_exclusive_sum(k_0, lane);
+uint32_t all_0 = ukl_w_sum(k_0);
 ukl_lm ty_1 = (v_t4 & lm);
 uint32_t k_1 = ((uint32_t)(ukl_lm_popcount(ty_1)));
-uint32_t tw_1 = (tc_1 + ukl_w_exclusive_sum(k_1, lane));
+uint32_t ex_1 = ukl_w_exclusive_sum(k_1, lane);
+uint32_t all_1 = ukl_w_sum(k_1);
 ukl_lm ty_2 = (v_t5 & lm);
 uint32_t k_2 = ((uint32_t)(ukl_lm_popcount(ty_2)));
-uint32_t tw_2 = (tc_2 + ukl_w_exclusive_sum(k_2, lane));
+uint32_t ex_2 = ukl_w_exclusive_sum(k_2, lane);
+uint32_t all_2 = ukl_w_sum(k_2);
 if (write) {
-uint32_t c = first;
-json_t1_write_exact(si, (&c), ((uint32_t)((off + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)));
-json_t1_write_numbers(types, (&tw_0), first, ((uint64_t)(rec)), ((uint64_t)(ty_0)));
-json_t1_write_numbers(types, (&tw_1), first, ((uint64_t)(rec)), ((uint64_t)(ty_1)));
-json_t1_write_numbers(types, (&tw_2), first, ((uint64_t)(rec)), ((uint64_t)(ty_2)));
+uint32_t c = ex;
+json_t1_stage_exact(stage, (&c), ((uint32_t)((off + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)));
+ukl_w_sync();
+ukl_w_copy((si + count), stage, all, lane);
+ukl_w_sync();
+c = ex_0;
+json_t1_stage_numbers(stage, (&c), first, ((uint64_t)(rec)), ((uint64_t)(ty_0)));
+ukl_w_sync();
+ukl_w_copy((types + tc_0), stage, all_0, lane);
+ukl_w_sync();
+c = ex_1;
+json_t1_stage_numbers(stage, (&c), first, ((uint64_t)(rec)), ((uint64_t)(ty_1)));
+ukl_w_sync();
+ukl_w_copy((types + tc_1), stage, all_1, lane);
+ukl_w_sync();
+c = ex_2;
+json_t1_stage_numbers(stage, (&c), first, ((uint64_t)(rec)), ((uint64_t)(ty_2)));
+ukl_w_sync();
+ukl_w_copy((types + tc_2), stage, all_2, lane);
+ukl_w_sync();
 }
-count += ukl_w_sum(k);
-tc_0 += ukl_w_sum(k_0);
-tc_1 += ukl_w_sum(k_1);
-tc_2 += ukl_w_sum(k_2);
+count += all;
+tc_0 += all_0;
+tc_1 += all_1;
+tc_2 += all_2;
 q0 += width;
 }
 at[0u] = count;
@@ -984,13 +1004,14 @@ UKL_INLINE void ukl_lex_sum(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t 
 UKL_INLINE void ukl_lex_merge(UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out) { json_t1_sum_merge(a, b, out); }
 UKL_INLINE void ukl_lex_unit(UKL_COHERENT uint32_t* out) { json_t1_sum_unit(out); }
 
-// Pass 2 (`stage1_from_w`), lane `sg` of the chunk's SIMD group, from entry lane `lane` (`lane_carries`).
+// Pass 2 (`stage1_from_w`), lane `sg` of the chunk's SIMD group, from entry lane `lane` (`lane_carries`), its group's
+// stage `stage`.
 UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
                              UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines,
-                             UKL_PRIVATE const uint32_t* shape)
+                             UKL_PRIVATE const uint32_t* shape, UKL_LOCAL uint32_t* stage)
 {
     json_t1_Carries end;
-    return json_t1_stage1_from_w(src, n, from, to, sg, json_t1_lane_carries(lane), at, starts, types, write, lines, shape, &end);
+    return json_t1_stage1_from_w(src, n, from, to, sg, json_t1_lane_carries(lane), at, starts, types, write, lines, shape, stage, &end);
 }
 
 typedef struct json_t1_LArgs {
@@ -1013,8 +1034,10 @@ DEFINE_KERNEL2(tier1, json_t1_lex,
                RWBUFFER, uint32_t, tokens, "[room * 5]",
                RWBUFFER, uint32_t, meet,   "[tn]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",
+               SHARED,   uint32_t, stage,  UKL_LEX_STAGE,
                GID0,     uint32_t, gid,    ,
-               GID1,     uint32_t, file,   )
+               GID1,     uint32_t, file,   ,
+               LID0,     uint32_t, lid,    )
 {
     UKL_GLOBAL const uint32_t* at = files + 6u * file;
     UklLex r;
@@ -1024,6 +1047,7 @@ DEFINE_KERNEL2(tier1, json_t1_lex,
     r.types = types + at[3];
     r.tokens = tokens + at[4];
     r.meet = meet + at[5];
+    r.stage = stage + (lid / UKL_SIMD_WIDTH) * UKL_SIMD_WIDTH * UKL_LANE_BYTES;
     r.phase = args.phase;
     ukl_lex_thread(&r, gid);
 }

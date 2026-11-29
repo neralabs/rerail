@@ -47,3 +47,19 @@ pub fn sum(x: usize) -> usize {
 pub fn any(b: bool) -> bool {
     b
 }
+
+/// A word of the warp's stage: its own room, where a step's words are put by their lanes before the warp writes them
+/// out (the device's threadgroup memory).
+pub type Staged = u32;
+
+/// The stage's words written before this, seen by every lane after it.
+pub fn sync() {}
+
+/// The stage's first `n` words to `dst`, a word a lane in turn: each store the lanes' consecutive words.
+///
+/// # Safety
+/// `dst` and `src` have room for `n` words.
+pub unsafe fn copy(dst: *mut u32, src: *const Staged, n: usize, _lane: usize) {
+    // SAFETY: the caller's.
+    unsafe { core::ptr::copy_nonoverlapping(src, dst, n) };
+}

@@ -299,11 +299,13 @@ fn json_tier1_warp_of_one_lane_is_its_passes() {
                             let pa: [*mut u32; TYPES] = core::array::from_fn(|t| ta[t * room..].as_mut_ptr());
                             let pb: [*mut u32; TYPES] = core::array::from_fn(|t| tb[t * room..].as_mut_ptr());
                             let (mut ata, mut atb) = ([0usize; TYPES + 2], [0usize; TYPES + 2]);
+                            // The warp's stage: a word for each byte of a step (one lane's block).
+                            let mut stage = [0u32; 64];
                             // SAFETY: each list has room for a chunk's records.
                             let (ra, rb): ((bool, Carries), (bool, Carries)) = unsafe {
                                 (
                                     rerail_json_aot::stage1_from_best(&buf, n, from, to, e, &mut ata, sa.as_mut_ptr(), pa, true, core::ptr::null_mut(), [0; 4]),
-                                    rerail_json_aot::$w::stage1_from_w(&buf, n, from, to, 0, e, &mut atb, sb.as_mut_ptr(), pb, true, core::ptr::null_mut(), [0; 4]),
+                                    rerail_json_aot::$w::stage1_from_w(&buf, n, from, to, 0, e, &mut atb, sb.as_mut_ptr(), pb, true, core::ptr::null_mut(), [0; 4], stage.as_mut_ptr()),
                                 )
                             };
                             assert!(ra == rb && ata == atb && sa == sb && ta == tb, "{}: file {k}, blocks {blocks}, chunk {c}, lane {l}: pass 2", stringify!($w));

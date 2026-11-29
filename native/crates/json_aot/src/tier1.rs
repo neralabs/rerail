@@ -473,6 +473,35 @@ unsafe fn write_numbers(ti: *mut u32, count: &mut usize, first: usize, all: u64,
     }
 }
 
+/// `write_exact` into a warp's stage (`rerail_simd8::warp`'s `Staged`: the device's threadgroup memory).
+///
+/// # Safety
+/// `stage` has room for `*count` and the bits' count.
+#[inline(always)]
+unsafe fn stage_exact(stage: *mut w::Staged, count: &mut usize, base: u32, mut bits: u64) {
+    while bits != 0 {
+        // SAFETY: the caller's.
+        unsafe { *stage.add(*count) = base.wrapping_add(bits.trailing_zeros()) };
+        bits &= bits.wrapping_sub(1);
+        *count += 1;
+    }
+}
+
+/// `write_numbers` into a warp's stage.
+///
+/// # Safety
+/// `stage` has room for `*count` and the bits of `mine`.
+#[inline(always)]
+unsafe fn stage_numbers(stage: *mut w::Staged, count: &mut usize, first: usize, all: u64, mut mine: u64) {
+    while mine != 0 {
+        let below = all & ((1u64 << mine.trailing_zeros()) - 1);
+        // SAFETY: the caller's.
+        unsafe { *stage.add(*count) = (first + below.count_ones() as usize) as u32 };
+        mine &= mine.wrapping_sub(1);
+        *count += 1;
+    }
+}
+
 /// Word `k` of `p` ORed with `v`: a device's atomic OR (each newline's bits its own, a word shared at a chunk's
 /// ends).
 ///
@@ -1275,13 +1304,14 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
     })
 }
 
-/// `stage1_from` as a warp's, lane `lane` of it: a block a lane, each record, each type's and each newline written by
-/// its block's lane at its place among the lanes'. Every lane given the warp's counts, verdict and end.
+/// `stage1_from` as a warp's, lane `lane` of it: a block a lane, each newline written by its block's lane at its place
+/// among the lanes', each step's records and each type's staged in `stage` (the warp's room: a word for each of its
+/// lanes' bytes) and written out a word a lane. Every lane given the warp's counts, verdict and end.
 ///
 /// # Safety
 /// Every lane of the warp runs it, with the same arguments but `lane`; `stage1_from`'s.
 #[inline(always)]
-pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4]) -> (bool, Carries) {
+pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4], stage: *mut w::Staged) -> (bool, Carries) {
     let off = if src.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
     let nw = (n - off).div_ceil(BYTES);
     let from = from * (64 / BYTES);
@@ -1499,30 +1529,50 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
         let v_t4 = v_m_structural_start & v_m_op;
         // structural_start & nonquote_scalar
         let v_t5 = v_m_structural_start & v_m_nonquote_scalar;
-        // The lane's records and each type's, at their places among the lanes'.
+        // The lane's records and each type's, at their places among the lanes': staged, then written a word a lane.
         let rec = v_m_structural_start & lm;
         let k = rec.count_ones() as usize;
-        let first = count + w::exclusive_sum(k, lane);
+        let ex = w::exclusive_sum(k, lane);
+        let first = count + ex;
+        let all = w::sum(k);
         let ty_0 = v_t3 & lm;
         let k_0 = ty_0.count_ones() as usize;
-        let mut tw_0 = tc_0 + w::exclusive_sum(k_0, lane);
+        let ex_0 = w::exclusive_sum(k_0, lane);
+        let all_0 = w::sum(k_0);
         let ty_1 = v_t4 & lm;
         let k_1 = ty_1.count_ones() as usize;
-        let mut tw_1 = tc_1 + w::exclusive_sum(k_1, lane);
+        let ex_1 = w::exclusive_sum(k_1, lane);
+        let all_1 = w::sum(k_1);
         let ty_2 = v_t5 & lm;
         let k_2 = ty_2.count_ones() as usize;
-        let mut tw_2 = tc_2 + w::exclusive_sum(k_2, lane);
+        let ex_2 = w::exclusive_sum(k_2, lane);
+        let all_2 = w::sum(k_2);
         if write {
-            let mut c = first;
-            unsafe { write_exact(si, &mut c, (off + BYTES * qb) as u32, rec as u64) };
-            unsafe { write_numbers(types[0], &mut tw_0, first, rec as u64, ty_0 as u64) };
-            unsafe { write_numbers(types[1], &mut tw_1, first, rec as u64, ty_1 as u64) };
-            unsafe { write_numbers(types[2], &mut tw_2, first, rec as u64, ty_2 as u64) };
+            let mut c = ex;
+            unsafe { stage_exact(stage, &mut c, (off + BYTES * qb) as u32, rec as u64) };
+            w::sync();
+            unsafe { w::copy(si.add(count), stage, all, lane) };
+            w::sync();
+            let mut c = ex_0;
+            unsafe { stage_numbers(stage, &mut c, first, rec as u64, ty_0 as u64) };
+            w::sync();
+            unsafe { w::copy(types[0].add(tc_0), stage, all_0, lane) };
+            w::sync();
+            let mut c = ex_1;
+            unsafe { stage_numbers(stage, &mut c, first, rec as u64, ty_1 as u64) };
+            w::sync();
+            unsafe { w::copy(types[1].add(tc_1), stage, all_1, lane) };
+            w::sync();
+            let mut c = ex_2;
+            unsafe { stage_numbers(stage, &mut c, first, rec as u64, ty_2 as u64) };
+            w::sync();
+            unsafe { w::copy(types[2].add(tc_2), stage, all_2, lane) };
+            w::sync();
         }
-        count += w::sum(k);
-        tc_0 += w::sum(k_0);
-        tc_1 += w::sum(k_1);
-        tc_2 += w::sum(k_2);
+        count += all;
+        tc_0 += all_0;
+        tc_1 += all_1;
+        tc_2 += all_2;
         q0 += width;
     }
     at[0] = count;
