@@ -5700,7 +5700,6 @@ version = "0.1.0"
 dependencies = [
  "rerail-python-aot",
  "rerail-python-lean",
- "rerail-simd",
  "rerail-simd8",
  "rerail-tape-format",
  "unicode-ident",

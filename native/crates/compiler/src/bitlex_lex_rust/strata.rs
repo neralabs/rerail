@@ -1,6 +1,6 @@
 //! The lexer of strata (decisions 0698 and 0732), written from the grammar's statements: tier 1's records made in
-//! layers of masks, each layer read from the ones below it, as `rerail-python-lean`'s hand-written `strata` (the
-//! reference, item 93's spike) makes them.
+//! layers of masks, each layer read from the ones below it. It replaced `rerail-python-lean`'s hand-written `strata`
+//! (item 93's spike), removed once each of 0698's items 93 to 128 was built here (decision 0732).
 //!
 //! 1. **Classes**: each 64-byte block's classes (each class a mask expression reads), by simdjson's nibble tables
 //!    (`class_code`), a union of classes one bit test; and the bytes each `escaped(C)` of a class `C` escapes, by
