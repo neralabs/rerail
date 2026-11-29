@@ -3,7 +3,7 @@
 //! both call: the executor instead of the program's stages, the lab to hold it to the program's rows.
 
 use crate::parts::{EmitSetup, Out, ProbeSetup, STEPS_MOST, ScanSetup, TextLenSetup, Val};
-use crate::parts::{AggSetup, FilterSetup, MapSetup};
+use crate::parts::{AggSetup, FilterSetup, MapSetup, Program, Site};
 use crate::rowprog::{Bind, Read, RowProg, Src};
 use crate::text::{Make, MadeTextSetup, Opnd, SubTextSetup, TextCmpSetup, TextIsSetup, TextOpSetup, TextTestSetup, Texts};
 use crate::view::{BoundStage, NodeTextSetup, ViewSetup, WKey, WitnessSetup};
@@ -147,16 +147,16 @@ macro_rules! desc {
 }
 
 /// A part set up.
-pub enum Part<'a> {
-    Scan(ScanSetup<'a, crate::parts::Program>),
+pub enum Part<'a, D: Site = Program> {
+    Scan(ScanSetup<'a, D>),
     TextLen(TextLenSetup),
-    Probe(ProbeSetup<'a, SLOTS>),
-    Anti(ProbeSetup<'a, SLOTS>),
-    Semi(ProbeSetup<'a, SLOTS>),
+    Probe(ProbeSetup<'a, SLOTS, D>),
+    Anti(ProbeSetup<'a, SLOTS, D>),
+    Semi(ProbeSetup<'a, SLOTS, D>),
     Filter(FilterSetup),
     Map(MapSetup),
     Pass,
-    Agg(AggSetup<'a, SLOTS>),
+    Agg(AggSetup<'a, SLOTS, D>),
     SubText(SubTextSetup),
     TextIs(TextIsSetup),
     ViewScan(ViewSetup<'a, SLOTS>),
@@ -171,7 +171,7 @@ pub enum Part<'a> {
     Witness(WitnessSetup<'a>),
 }
 
-impl Part<'_> {
+impl<D: Site> Part<'_, D> {
     pub fn name(&self) -> &'static str {
         match self {
             Part::Scan(_) => "Scan",
@@ -789,7 +789,7 @@ impl Made {
 }
 
 /// The parts' names, as `rerail_join_shapes::parts` names them.
-pub fn names(parts: &[Part]) -> Vec<&'static str> {
+pub fn names<D: Site>(parts: &[Part<'_, D>]) -> Vec<&'static str> {
     parts.iter().map(Part::name).collect()
 }
 

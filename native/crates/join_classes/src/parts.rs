@@ -527,27 +527,41 @@ impl Out {
     }
 }
 
-/// A class's rows: its live rows' slots `slots`, in order, each slot's written to its column of `out`; of rows equal
-/// in them, the first alone where `out` is made distinct (each row's hash over its slots a column at a time, a
-/// vector of rows, `mix_lanes`; then each looked up among the rows written before, and this chunk's kept before it).
-pub struct Emit;
-pub struct EmitSetup<'o> {
-    pub slots: Vec<usize>,
-    pub out: &'o Out,
+/// Where a class's rows go, as its site takes them: the program's table (`Out`), setfix's fresh rows (its own, in
+/// `rerail_setfix`). A chunk's live rows' slots `slots`, in order.
+pub trait Sink {
+    fn take<const S: usize>(&self, slots: &[usize], c: &Chunk<S>);
 }
 
-impl<const S: usize> Step<S> for Emit {
-    type Setup<'a> = EmitSetup<'a>;
+/// A class's rows: its live rows' slots `slots`, in order, taken by its site's sink (`Sink::take`).
+pub struct Emit<D: Site = Program>(core::marker::PhantomData<D>);
+pub struct EmitSetup<'o, D: Site = Program> {
+    pub slots: Vec<usize>,
+    pub out: &'o D::Sink<'o>,
+}
+
+impl<const S: usize, D: Site> Step<S> for Emit<D> {
+    type Setup<'a> = EmitSetup<'a, D>;
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &EmitSetup<'_>, c: &mut Chunk<S>, _next: &mut N) {
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &EmitSetup<'_, D>, c: &mut Chunk<S>, _next: &mut N) {
+        s.out.take(&s.slots, c);
+    }
+}
+
+/// The program's rows: each slot's written to its column of the `Out`; of rows equal in them, the first alone where
+/// it is made distinct (each row's hash over its slots a column at a time, a vector of rows, `mix_lanes`; then each
+/// looked up among the rows written before, and this chunk's kept before it).
+impl Sink for Out {
+    #[inline(always)]
+    fn take<const S: usize>(&self, slots: &[usize], c: &Chunk<S>) {
         let mut at = [0u16; CHUNK];
         let mut n = c.live_rows(&mut at);
         if n == 0 {
             return;
         }
-        let out = s.out;
+        let out = self;
         if let Some(d) = &out.distinct {
-            n = distinct(&mut d.borrow_mut(), out, &s.slots, c, &mut at, n);
+            n = distinct(&mut d.borrow_mut(), out, slots, c, &mut at, n);
             if n == 0 {
                 return;
             }
@@ -555,10 +569,10 @@ impl<const S: usize> Step<S> for Emit {
         // A column at a time, into its room where it lies: a chunk all live (and kept), its column written as it
         // is; else its live rows gathered. Written before read (never zeroed): each room's `[0, n)`.
         if n == c.n {
-            out.put_cols(n, |k| &c.cols[s.slots[k]][..n]);
+            out.put_cols(n, |k| &c.cols[slots[k]][..n]);
         } else {
             out.put(n, |k, first, room| {
-                let col = &c.cols[s.slots[k]];
+                let col = &c.cols[slots[k]];
                 for (x, &r) in room.iter_mut().zip(&at[first..n]) {
                     x.write(col[r as usize & (CHUNK - 1)]);
                 }
@@ -728,6 +742,7 @@ pub trait Probed: At {
 pub trait Site: 'static {
     type Rows<'a>: RelRows;
     type Probed<'a>: Probed;
+    type Sink<'a>: Sink;
 }
 
 /// A relation's rows as a site holds them, read where they lie: a scan's (`Scan`).
@@ -761,6 +776,7 @@ pub struct Program;
 impl Site for Program {
     type Rows<'a> = &'a Relation;
     type Probed<'a> = InPlace<'a>;
+    type Sink<'a> = Out;
 }
 
 /// A relation's hashed index read where it lies, as the program's stage reads it: a key's bucket by its hash
