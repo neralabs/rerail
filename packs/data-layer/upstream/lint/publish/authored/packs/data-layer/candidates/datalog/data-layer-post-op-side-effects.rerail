@@ -22,8 +22,10 @@ ss_import_k("import_statement"). ss_import_k("import_from_statement").
 .decl option_json(name: symbol, pointer: symbol, v: symbol)
 .decl option_value(name: symbol, v: symbol)
 .decl out_scope(d: number)
-.decl rr_agg21(e: symbol, q: symbol)
-.decl rr_agg22(e: symbol, q: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl rr_agg21(e: symbol, q: symbol) cross_file staged
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl rr_agg22(e: symbol, q: symbol) cross_file staged
 .decl rr_agg23(n: node, q: symbol, v: symbol)
 .decl ss_any_finding(x: number)
 .decl ss_assign_to(a: node, x: symbol)
@@ -46,7 +48,8 @@ ss_import_k("import_statement"). ss_import_k("import_from_statement").
 .decl ss_fn_first(d: number, f: node, name: symbol, start: number, end: number)
 .decl ss_key(hex: symbol)
 .decl ss_member(d: number, cls: symbol, x: symbol)
-.decl ss_membership(sym: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl ss_membership(sym: symbol) cross_file staged
 .decl ss_message(list: symbol, m: symbol)
 .decl ss_ov_at(i: number, sym: symbol, fate: symbol)
 .decl ss_ov_digits(p: symbol, ds: symbol)
@@ -66,7 +69,8 @@ ss_import_k("import_statement"). ss_import_k("import_from_statement").
 .decl ss_runtime_valid(x: number)
 .decl ss_sig_concat_at(s: number)
 .decl ss_sig_node(n: node)
-.decl ss_sig_start(s: number)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl ss_sig_start(s: number) cross_file staged
 .decl ss_sig_value(s: symbol)
 .decl ss_signature(d: number, n: node, start: number)
 .decl ss_signed_with(list: symbol, sig: symbol)

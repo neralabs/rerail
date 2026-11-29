@@ -49,7 +49,7 @@
         std::fs::write(lib.join("c.pyi"), "def fc() -> None: ...\n").unwrap();
         let out = dir.join("out");
         crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
-        let reader = "#include \"core.rerail\"\n.decl sources__library(p: symbol, m: symbol, g: symbol, c: symbol)\n.decl lib(m: symbol)\nlib(m) :- sources__library(_, m, _, _).\n.decl defs(s: symbol)\ndefs(x) :- kind(n, \"function_definition\"), field(n, \"name\", i), text(i, x).\n.output lib, defs\n";
+        let reader = "#include \"core.rerail\"\n.decl sources__library(p: symbol, m: symbol, g: symbol, c: symbol)\n.decl lib(m: symbol) cross_file\nlib(m) :- sources__library(_, m, _, _).\n.decl defs(s: symbol)\ndefs(x) :- kind(n, \"function_definition\"), field(n, \"name\", i), text(i, x).\n.output lib, defs\n";
         let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_version(reader).unwrap()).unwrap();
         let run = || crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[&text], &src, None, &out, "program", Binding::Cpu, 1 << 18, &Default::default(), &serde_json::Value::Null).unwrap();
         let rows = |rel: &str| {
@@ -91,7 +91,7 @@
         std::fs::write(site.join("__init__.py"), "def fu():\n    return 1\n").unwrap();
         let out = dir.join("out");
         crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
-        let reader = "#include \"core.rerail\"\n.decl sources__source_library(p: symbol)\n.decl srclib(p: symbol)\nsrclib(p) :- sources__source_library(p).\n.decl defs(s: symbol)\ndefs(x) :- kind(n, \"function_definition\"), field(n, \"name\", i), text(i, x).\n.output srclib, defs\n";
+        let reader = "#include \"core.rerail\"\n.decl sources__source_library(p: symbol)\n.decl srclib(p: symbol) cross_file\nsrclib(p) :- sources__source_library(p).\n.decl defs(s: symbol)\ndefs(x) :- kind(n, \"function_definition\"), field(n, \"name\", i), text(i, x).\n.output srclib, defs\n";
         let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_version(reader).unwrap()).unwrap();
         let report = crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[&text], &src, None, &out, "program", Binding::Cpu, 1 << 18, &Default::default(), &serde_json::Value::Null).unwrap();
         let rows = |rel: &str| {
@@ -251,7 +251,8 @@ base(x, b) :- kind(n, "class_definition"), field(n, "name", i), text(i, x), fiel
 .export anc
 .decl p1__def(s: symbol, k: symbol)
 .decl p1__base(s: symbol, b: symbol)
-.decl anc(s: symbol, a: symbol)
+// Of p1's exports alone, no document's: the run's (decision 0729 rule 3).
+.decl anc(s: symbol, a: symbol) cross_file
 anc(s, a) :- p1__base(s, a), p1__def(a, _).
 anc(s, a) :- anc(s, b), p1__base(b, a).
 "#;
@@ -327,14 +328,15 @@ anc(s, a) :- anc(s, b), p1__base(b, a).
         std::fs::write(phases.join("s.rerail"), r#"#include "core.rerail"
 .phase s
 .export hit
-.decl want(q: symbol)
-want(q) :- kind(i, "import_statement"), field(i, "name", n), text(n, q).
+.decl want(d: doc, q: symbol)
+want(d, q) :- kind(i, "import_statement"), field(i, "name", n), text(n, q), docof(i, d).
 .decl stub_dir(b: symbol)
 stub_dir(b) :- dir_entry("stubs", w, 1), b = cat("stubs/", w).
-.decl hit(q: symbol, l: symbol, b: symbol)
-hit(q, "declarations", "") :- want(q).
-hit(q, "stubs", b) :- want(q), dir_entry(b, q, 1), stub_dir(b).
-.decl listed(d: symbol)
+// A listing joined with a file's imports is the cross part's (decision 0729, RR323).
+.decl hit(q: symbol, l: symbol, b: symbol) cross_file
+hit(q, "declarations", "") :- want(_, q).
+hit(q, "stubs", b) :- want(_, q), dir_entry(b, q, 1), stub_dir(b).
+.decl listed(d: symbol) cross_file
 listed(d) :- hit(_, "stubs", d), dir_entry(d, _, _).
 "#).unwrap();
         let out = dir.join("out");
@@ -359,14 +361,15 @@ listed(d) :- hit(_, "stubs", d), dir_entry(d, _, _).
         std::fs::write(src.join("main.py"), "import gamma\n").unwrap();
         std::fs::write(src.join("rerail.env"), "python.typeshed = stubs\n").unwrap();
         let program = r#"#include "core.rerail"
-.decl want(q: symbol)
-want(q) :- kind(i, "import_statement"), q = "gamma".
+.decl want(d: doc, q: symbol)
+want(d, q) :- kind(i, "import_statement"), q = "gamma", docof(i, d).
 .decl sd(b: symbol)
 sd("stubs/types-gamma").
-.decl dbg_try(q: symbol, l: symbol, b: symbol, t: symbol)
-dbg_try(q, "stubs", b, q) :- want(q), dir_entry(b, q, 1), sd(b).
-dbg_try(q, "decl", "", q) :- want(q).
-.decl listed(d: symbol)
+// A listing joined with a file's rows is the cross part's, as the request it makes (decision 0729, RR323).
+.decl dbg_try(q: symbol, l: symbol, b: symbol, t: symbol) cross_file
+dbg_try(q, "stubs", b, q) :- want(_, q), dir_entry(b, q, 1), sd(b).
+dbg_try(q, "decl", "", q) :- want(_, q).
+.decl listed(d: symbol) cross_file
 listed(d) :- dbg_try(_, _, d, _), dir_entry(d, _, _).
 .output dbg_try
 "#;
@@ -393,14 +396,15 @@ listed(d) :- dbg_try(_, _, d, _), dir_entry(d, _, _).
         std::fs::create_dir_all(src.join("stubs/types-gamma/gamma")).unwrap();
         std::fs::write(src.join("main.py"), "import gamma\n").unwrap();
         let program = r#"#include "core.rerail"
-.decl want(q: symbol)
-want(q) :- kind(i, "import_statement"), q = "gamma".
+.decl want(d: doc, q: symbol)
+want(d, q) :- kind(i, "import_statement"), q = "gamma", docof(i, d).
 .decl sd(b: symbol)
 sd("stubs/types-gamma").
-.decl dbg_try(q: symbol, l: symbol, b: symbol, t: symbol)
-dbg_try(q, "stubs", b, q) :- want(q), dir_entry(b, q, 1), sd(b).
-dbg_try(q, "decl", "", q) :- want(q).
-.decl listed(d: symbol)
+// A listing joined with a file's rows is the cross part's, as the request it makes (decision 0729, RR323).
+.decl dbg_try(q: symbol, l: symbol, b: symbol, t: symbol) cross_file
+dbg_try(q, "stubs", b, q) :- want(_, q), dir_entry(b, q, 1), sd(b).
+dbg_try(q, "decl", "", q) :- want(_, q).
+.decl listed(d: symbol) cross_file
 listed(d) :- dbg_try(_, _, d, _), dir_entry(d, _, _).
 .output dbg_try
 "#;
@@ -427,14 +431,15 @@ listed(d) :- dbg_try(_, _, d, _), dir_entry(d, _, _).
         std::fs::write(phases.join("s2.rerail"), r#"#include "core.rerail"
 .phase s2
 .export dbg_try
-.decl dbg_try(q: symbol, l: symbol, b: symbol, t: symbol)
-.decl want(q: symbol)
-want(q) :- kind(i, "import_statement"), field(i, "name", n), text(n, q).
+// A listing joined with a file's imports is the cross part's (decision 0729, RR323).
+.decl dbg_try(q: symbol, l: symbol, b: symbol, t: symbol) cross_file
+.decl want(d: doc, q: symbol)
+want(d, q) :- kind(i, "import_statement"), field(i, "name", n), text(n, q), docof(i, d).
 .decl sd(b: symbol)
 sd(b) :- r = "stubs", dir_entry(r, w, 1), b = cat(r, "/", w).
-dbg_try(q, "declarations", "", q) :- want(q), q = "gamma".
-dbg_try(q, "stubs", b, q) :- want(q), dir_entry(b, q, 1), sd(b).
-.decl listed(d: symbol)
+dbg_try(q, "declarations", "", q) :- want(_, q), q = "gamma".
+dbg_try(q, "stubs", b, q) :- want(_, q), dir_entry(b, q, 1), sd(b).
+.decl listed(d: symbol) cross_file
 listed(d) :- dbg_try(_, _, d, _), dir_entry(d, _, _).
 "#).unwrap();
         let out = dir.join("out");
@@ -489,9 +494,10 @@ resolved(k, q) :- forward(_, k, m2, y), k2 = @cat(m2, y), resolved(k2, q).
 r(p, q) :- doc(_, p, _), q__asked_at(p, k), q__resolved(k, q).
 .decl unresolved(p: symbol, k: symbol)
 unresolved(p, k) :- doc(_, p, _), q__asked_at(p, k), !q__resolved(k, _).
-.decl answered(k: symbol, q: symbol)
+// The phase's answers and asks, read by no document: the run's rows (decision 0729 rule 3).
+.decl answered(k: symbol, q: symbol) cross_file
 answered(k, q) :- q__answer(k, q, _).
-.decl asks(p: symbol, x: symbol)
+.decl asks(p: symbol, x: symbol) cross_file
 asks(p, x) :- q__ask_in(p, x).
 .output r, unresolved, answered, asks
 "#;

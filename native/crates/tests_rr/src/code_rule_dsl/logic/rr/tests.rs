@@ -1112,8 +1112,8 @@ fn without_requests(p: &Version) -> Arc<Version> {
     b.finish().unwrap().0
 }
 
-/// Decision 0729's rules 3 and 4, refused at load (`rr::document_rules`), as its lints find them in a rule file: each
-/// break named with its code, and the declared rewrite loads. A printed program keeps its `doc` columns, so it loads
+/// Decision 0729's rules 2, 3 and 4, refused at load (`rr::document_rules`), as its lints find them in a rule file:
+/// each break named with its code (RR301, RR303, RR320–RR324), and the declared rewrite loads. A printed program keeps its `doc` columns, so it loads
 /// again (the round trip a handed or combined program takes).
 #[test]
 fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
@@ -1128,6 +1128,12 @@ fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
         (".decl rr321_at(n: node) cross_file\nrr321_at(n) :- imp(_, _), text(n, \"x\").\n.output rr321_at\n", "RR321: `rr321_at`"),
         // RR322: a per-file rule reads a cross-file relation that is not staged.
         (".decl named(m: symbol) cross_file\nnamed(m) :- imp(_, m).\n.decl rr322_seen(n: node)\nrr322_seen(n) :- node(_, n, \"import\", _, _), text(n, m), named(m).\n.output rr322_seen\n", "RR322: `rr322_seen`"),
+        // RR323: a per-file rule reads the run's relation of no document (a load's answer).
+        (".decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n.decl rr323_ls(m: symbol)\nrr323_ls(m) :- dir_entry(\"src\", m, 0), imp(_, m).\n.output rr323_ls\n", "RR323: `rr323_ls`"),
+        // RR303: a per-file rule names two documents no place ties.
+        (".decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl rr303_key(m: symbol)\nrr303_key(m) :- imp(_, m), defn(_, m).\n.output rr303_key\n", "RR303: `rr303_key`"),
+        // RR324: a per-file rule binds no document and negates a document's relation.
+        (".decl want(m: symbol)\nwant(\"os\").\n.decl rr324_gone(m: symbol)\nrr324_gone(m) :- want(m), !imp(_, m).\n.output rr324_gone\n", "RR324: `rr324_gone`"),
     ];
     for (rules, code) in refused {
         let err = parse(&format!("{FACTS}{rules}")).map(|_| ()).unwrap_err().to_string();
@@ -1135,7 +1141,10 @@ fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
     }
     // The rewrites: a relation that names its document, and a relation of names a stage makes.
     let good = format!("{FACTS}.decl dep(d: doc, m: symbol) cross_file\ndep(d, m) :- imp(d, m).\n.decl named(m: symbol) cross_file staged\nnamed(m) :- imp(_, m).\n\
-        .decl seen(n: node)\nseen(n) :- node(_, n, \"import\", _, _), text(n, m), named(m).\n.output dep, seen\n");
+        .decl seen(n: node)\nseen(n) :- node(_, n, \"import\", _, _), text(n, m), named(m).\n\
+        .decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl tied(m: symbol)\ntied(m) :- imp(d, m), defn(d, m).\n\
+        .decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n.decl ls(m: symbol) cross_file\nls(m) :- dir_entry(\"src\", m, 0), imp(_, m).\n\
+        .decl want(m: symbol)\nwant(\"os\").\n.decl gone(m: symbol)\ngone(m) :- want(m), !named(m).\n.output dep, seen, tied, ls, gone\n");
     let v = parse(&good).unwrap();
     let printed = print_version(&v).unwrap();
     assert!(printed.contains(".decl dep(d: doc, m: symbol) cross_file") && printed.contains(".decl imp(d: doc, m: symbol)"), "the `doc` columns print as `doc`: {printed}");
@@ -2533,11 +2542,12 @@ e(10, 20, 1). e(20, 30, 5). e(10, 40, 0). e(40, 10, 2). e(50, 60, 0).
 t(30).
 .decl roots(r: number, k: number)
 roots(40, 1). roots(10, 2). roots(50, 3).
-.decl hit(r: number, h: number, f: number)
+// Searches of the program's own graph, of no document: the run's rows (decision 0729 rule 3).
+.decl hit(r: number, h: number, f: number) cross_file
 hit(r, h, f) :- dfs_first(r, h, f, e, t).
-.decl hm(r: number, h: number, f: number)
+.decl hm(r: number, h: number, f: number) cross_file
 hm(r, h, f) :- dfs_first_memo(r, h, f, e, t, roots).
-.decl none(r: number)
+.decl none(r: number) cross_file
 none(r) :- e(r, _, _), !dfs_first(r, _, _, e, t).
 .output hit, hm, none
 "#;
@@ -3345,7 +3355,7 @@ fn native_regex_inputs_follow_program_namespaces_and_shared_contexts() {
 .decl sample(s: symbol)
 sample("{sample}").
 .violation Found(at: place, ordinal: number) code "{code}" "found"
-Found(@place("a.py", 1), i) :- sample(s), match_all("{pattern}", s, i, _, _).
+Found(@place(p, 1), i) :- doc(_, p, _), sample(s), match_all("{pattern}", s, i, _, _).
 "#);
     let a = complete_rule(&rule("A", "xx xx", "xx"));
     let b = complete_rule(&rule("B", "yy yy", "yy"));
@@ -5340,15 +5350,16 @@ taken(at, t) :- c_pp_cond_taken(_, _, "a.c", at, t).
     assert_eq!(taken, ["0\t1"]);
 }
 
-/// A cone that loads nothing reads the exports its requests are keyed by: `f` (located as `f_at`, each row its
-/// document) asks for each document's lines. It was left unbound, and the planner had no statistics for it.
+/// A cone that loads nothing reads the exports its requests are keyed by: `f` (each row its document) asks for each
+/// document's lines, in the cross part, where the run's `file_line` lies (decision 0729 rule 3). It was left unbound,
+/// and the planner had no statistics for it.
 #[test]
 fn a_request_keyed_by_an_export_needs_no_load() {
     let rule = r#"
-.decl f(p: symbol)
-f(p) :- kind(n, "module"), docof(n, d), doc(d, p, _).
-.decl lines(p: symbol, i: number)
-lines(p, i) :- f(p), file_line(p, i, _), i < 2.
+.decl f(d: doc, p: symbol)
+f(d, p) :- kind(n, "module"), docof(n, d), doc(d, p, _).
+.decl lines(p: symbol, i: number) cross_file
+lines(p, i) :- f(_, p), file_line(p, i, _), i < 2.
 .output lines
 "#;
     let [lines] = <[Vec<Vec<String>>; 1]>::try_from(guests_run("exportkeyed", &[("a.py", "x = 1\ny = 2\n")], rule, &["lines"])).unwrap();

@@ -202,8 +202,8 @@ fn a_rule_resolving_through_a_phases_names_stays_per_file() {
 
 /// The project's settings (decision 0665: a package's `package.json` fields, its tsconfig, the run's environment) are
 /// read like the run's options: a per-file rule that joins them stays per-file, and a relation derived from them alone
-/// is a constant, derived in both parts. A rule that reads another file's rows, or the tree's list of files (no
-/// configuration), is cross-file.
+/// is a constant, derived in both parts. A rule that reads another file's rows is cross-file, and one that reads the
+/// tree's list of files (no configuration) is declared so.
 #[test]
 fn a_rule_reading_a_setting_stays_per_file_and_one_reading_another_files_rows_does_not() {
     let text = ".decl doc(d: number, path: symbol, module: symbol)\n.input doc\n.decl kind(n: node, k: symbol)\n.input kind\n\
@@ -215,7 +215,7 @@ fn a_rule_reading_a_setting_stays_per_file_and_one_reading_another_files_rows_do
                 .decl pkg_dep(dir: symbol, m: symbol)\npkg_dep(dir, m) :- package_field(dir, \"dependencies/react\", m).\n\
                 .decl reactish(d: number)\nreactish(d) :- doc(d, p, _), package_for(p, dir), pkg_dep(dir, _).\n.output reactish\n\
                 .decl elsewhere(d: number)\nelsewhere(d) :- doc(d, _, _), kind(n, \"if_statement\"), docof(n, e), e != d.\n.output elsewhere\n\
-                .decl listed(d: number)\nlisted(d) :- doc(d, _, _), file(\"setup.py\").\n.output listed\n\
+                .decl listed(p: symbol) cross_file\nlisted(p) :- file(p), p = \"setup.py\".\n.output listed\n\
                 .decl dep_list(l: symbol)\ndep_list(\"dependencies\"). dep_list(\"peerDependencies\").\n\
                 .decl dep_package(m: symbol, r: symbol)\ndep_package(\"react\", \"react\"). dep_package(\"vue\", \"other\").\n\
                 .decl package_dep(dir: symbol, l: symbol, m: symbol)\npackage_dep(dir, l, m) :- dep_list(l), dep_package(m, _), package_field(dir, cat(l, \"/\", @replace_all(m, \"/\", \"~1\")), _).\n\
@@ -228,8 +228,14 @@ fn a_rule_reading_a_setting_stays_per_file_and_one_reading_another_files_rows_do
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
     assert!(split.constants.contains("pkg_dep"), "derived from settings alone: {:?}", split.constants);
+    // The tree's files are no setting: their reader is declared `cross_file`, and undeclared it is refused, not moved
+    // (decision 0729, RR323).
     assert!(!split.local.contains("listed"), "the tree's files are no setting: {:?}", split.local);
-    assert_eq!(split.causes["listed"], "reads file with no location");
+    assert_eq!(split.causes["listed"], "declared `cross_file`");
+    let undeclared = text.replace(".decl listed(p: symbol) cross_file\nlisted(p) :- file(p), p = \"setup.py\".", ".decl listed(d: number)\nlisted(d) :- doc(d, _, _), file(\"setup.py\").");
+    assert_ne!(undeclared, text);
+    let refused = crate::code_rule_dsl::logic::rr::parse_version(&undeclared).map(|v| manager::analysis::<FileLocal>(&v).map(|_| ()).map_err(|e| e.to_string())).map_err(|e| e.to_string());
+    assert!(matches!(&refused, Ok(Err(e)) | Err(e) if e.contains("RR323") && e.contains("`listed`")), "{refused:?}");
 }
 
 /// A nullable location tested set places its row (decision 0708): `sig_param`'s default is a node of the parameter's
@@ -1027,7 +1033,8 @@ found(n, l) :- call(n, s), first_of(s, _), node_line_number(n, l).
 
 /// A relation stated with no rows is a constant, as one with rows is: reading it, or its negation, joins no document
 /// (t50 step 1). The `.references` setting's relations, which the lowering states empty when the program has no
-/// setting, are such. Declared and not stated, a relation has no location, and its readers are cross-file.
+/// setting, are such. Declared and not stated, a relation is an input of no location, and a per-file relation reading
+/// it is refused (decision 0729, RR323).
 #[test]
 fn a_relation_stated_empty_is_a_constant() {
     let v = read(r#"
@@ -1045,8 +1052,10 @@ module(d, m) :- pydoc(d, p), doc(d, p, m).
 named(n, m) :- node(d, n, "identifier", _, _), module(d, m).
 .output named
 "#);
-    let unstated = split_of(&v);
-    assert!(unstated.causes.contains_key("pydoc"), "{:?}", unstated.causes);
+    // Not stated, it is an input of no location, the run's: a per-file relation reading it is refused, not moved
+    // (decision 0729, RR323).
+    let unstated = manager::analysis::<FileLocal>(&v).map(|_| ()).unwrap_err().to_string();
+    assert!(unstated.contains("RR323") && unstated.contains("`pydoc`"), "{unstated}");
     let mut b = Builder::on(&v);
     b.fields().set_facts("setting_given", &[]);
     b.fields().set_facts("setting_glob", &[]);
@@ -1112,7 +1121,7 @@ fn a_climb_over_the_tapes_parent_column_is_file_local() {
 fn an_exported_output_is_the_cross_file_parts_to_write() {
     let text = ".decl kind(n: node, k: number)\n.input kind\n\
         .decl hit(n: node)\nhit(n) :- kind(n, 3).\n\
-        .decl hits(c: number)\nhits(c) :- c = count : { hit(_) }.\n.output hit, hits\n";
+        .decl hits(c: number) cross_file\nhits(c) :- c = count : { hit(_) }.\n.output hit, hits\n";
     let parts = programs_of(crossing(read(text), &["hits"])).unwrap();
     assert!(parts.file_local.contains("hit") && parts.exports.iter().any(|e| e == "hit"), "{:?} {:?}", parts.file_local, parts.exports);
     let cross = &parts.versions.cross;
@@ -1689,9 +1698,9 @@ named(f, s) :- uses(f, _), child(p, f, _), node(_, p, "call", _, _), text(p, s).
     assert_eq!(of(&before, "named"), of(&after, "named"), "another rule's is not");
 }
 
-/// A base relation read before it is declared (a tree axis, `rr_inside_<set>`, which lowering declares) has no
-/// location columns of its own, so its reader is cross-file for reading it: the version's split asked for its
-/// columns' types and stopped, on any program with `inside(n, a, "kind")` (ep2's combine).
+/// A base relation read before it is declared (a tree axis, `rr_inside_<set>`, which lowering declares): the version's
+/// split asked for its columns' types and stopped, on any program with `inside(n, a, "kind")` (ep2's combine). An axis
+/// is read off its document's tape, where it is read: its reader is per-file (decision 0729).
 #[test]
 fn the_split_of_a_version_reads_an_undeclared_axis() {
     let text = ".decl node(d: number, n: node, kind: symbol, start: number, end: number)\n.input node\n\
@@ -1706,8 +1715,7 @@ fn the_split_of_a_version_reads_an_undeclared_axis() {
     }
     let (v, _) = b.finish().unwrap();
     let split = split_of(&v);
-    assert!(!split.local.contains("out"), "{:?}", split.local);
-    assert!(axes.iter().any(|a| split.causes.get("out").is_some_and(|why| why.contains(a.as_str()))), "{:?}", split.causes);
+    assert!(split.local.contains("out"), "an axis is read off the document's tape: {:?}", split.causes);
 }
 
 /// A pushed join the split does not take holds back every rule that reads it in one round, not one reader a round

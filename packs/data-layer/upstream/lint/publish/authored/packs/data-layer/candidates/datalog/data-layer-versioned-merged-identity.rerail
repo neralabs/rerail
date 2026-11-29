@@ -25,7 +25,8 @@
 .decl constructors_fanc(f: node, a: node)
 .decl constructors_fdepth(f: node, j: number)
 .decl constructors_fok(e: symbol, d: number, q: symbol)
-.decl constructors_found(e: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl constructors_found(e: symbol) cross_file staged
 .decl constructors_frame(d: number, f: node, ls: number, e: number, nm: symbol, isfn: number)
 .decl constructors_frame_kind(kind: symbol, isfn: number)
 .decl constructors_kw(c: node, i: number, v: node)

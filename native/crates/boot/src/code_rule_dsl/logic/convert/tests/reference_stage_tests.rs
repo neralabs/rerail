@@ -218,7 +218,7 @@ st_read(n, x) :- nameref(n, x), !bind_only(n), !rf_deleted(n), !guest_of(n, _).
 .decl st_load(p: symbol, s: number, e: number)
 st_load(p, s, e) :- st_read(n, _), node(d_n, n, _, s, e), doc(d_n, p, _).
 .decl st_look(p: symbol, s: number, e: number, ss: number, se: number)
-st_look(p, s, e, ss, se) :- st_read(n, x), look(n, x, c), node(d_n, n, _, s, e), doc(d_n, p, _), node(d_c, c, _, ss, se), doc(d_c, _, _).
+st_look(p, s, e, ss, se) :- st_read(n, x), look(n, x, c), node(d_n, n, _, s, e), doc(d_n, p, _), node(d_n, c, _, ss, se).
 st_look(p, s, e, -1, -1) :- st_read(n, x), !look(n, x, _), node(d_n, n, _, s, e), doc(d_n, p, _).
 .decl st_def(p: symbol, s: number, e: number, q: symbol, k: symbol)
 st_def(p, s, e, q, k) :- rf_qn(f, q), kind(f, k), node(d_f, f, _, s, e), doc(d_f, p, _).

@@ -301,7 +301,11 @@ ca_strategy_first(f, l) :- ca_first_check(f, l), ca_call_in(f, c, s), suffix("_c
 
 .violation CONDA005(at: node, why: symbol) code "CONDA-005" "{why}"
 CONDA005(k, m) :- ca_present(), ca_owner(r, _, _, _, m), ca_owner_at(r, k), !ca_valid(r).
-CONDA005(@place(p, 1), m) :- ca_present(), ca_owner(r, _, p, _, m), !ca_owner_at(r, _).
+CONDA005(@place(p, 1), m) :- ca_present(), ca_owner(r, _, p, _, m), !ca_owner_placed(r).
+// ca_owner_placed(role): the role's owner has a node of its own kind, in some file.
+// A finding at a path that negates it binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl ca_owner_placed(role: symbol) cross_file staged
+ca_owner_placed(r) :- ca_owner_at(r, _).
 // Every semantic ConditionalStep row must raise TypeError somewhere in its compile method.
 CONDA005(k, "semantic ConditionalStep must reject direct compilation with TypeError") :-
     ca_row(k, "l2070_batching.conditional_step.ConditionalStep"), !ca_compile_rejects(k).

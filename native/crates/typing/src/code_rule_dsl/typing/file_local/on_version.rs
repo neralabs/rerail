@@ -57,6 +57,9 @@ pub struct FileLocal {
     /// reads (`views`).
     pub run_values: BTreeSet<String>,
     pub no_document: bool,
+    /// The breaks of decision 0729's rules the split found (RR323: a per-file relation reading the run's relation of no
+    /// document), by relation: the program is refused, nothing is moved. Never stored: a split with one is no analysis.
+    pub breaks: BTreeMap<String, String>,
     keys: Keys,
 }
 
@@ -114,9 +117,11 @@ pub struct Staging {
 }
 
 impl FileLocal {
-    /// `v`'s staging (decision 0709 §1): the cross-file relations of names a file-local rule would read, were they
-    /// placeless, and which read none of their own readers. Found to a fixed point: a relation no file-local rule reads
-    /// once the others are staged is not staged.
+    /// `v`'s staging (decision 0709 §1, 0729 rule 4): the relations declared `staged`, made before the program, each
+    /// file reading their rows as a placeless input. Nothing else is staged: which relations a stage takes is declared,
+    /// never found. A declared one no stage can make (a request is derived from it, it holds a position, it reads one
+    /// of its own readers: `stageable`, and a cycle below) is the union of every file's rows in the program, and its
+    /// readers are the cross part's (`split`).
     ///
     /// `requests`: the program's requests and the relations their answers make (`corpus::world::answers`): asked and
     /// answered inside the program's fixpoint (a guest's `parsed`, a document a load brings), so none is read by a
@@ -127,96 +132,114 @@ impl FileLocal {
         let d = crate::code_rule_dsl::logic::program_image::manager::analysis::<FieldsData>(v)?;
         let f = Fields::over(v, &d);
         let p = Program::of(v, f);
-        let whole = p.split(None, None);
-        let (able, not_able) = p.stageable(&whole, requests, constants);
+        let whole = refuse(p.split(None, None))?;
+        let (mut taken, mut refused) = p.stageable(&whole, requests, constants);
         let comp = p.components();
-        // A relation of names the split found cross-file, and why no stage takes it: its cause, for the report.
-        let mut refused: BTreeMap<String, String> = not_able.into_iter().filter(|(r, _)| !whole.local.contains(r)).collect();
-        let mut taken: BTreeSet<u32> = able.clone();
-        // The staged relations asked whether the split makes them per-file itself (below): each once.
-        let mut asked: BTreeSet<u32> = BTreeSet::new();
-        loop {
-            // A relation whose component holds one not taken reads one of its readers: a cycle.
-            let cyclic: Vec<u32> = taken
-                .iter()
-                .copied()
-                .filter(|&r| (0..p.rels.n as u32).any(|x| x != r && comp[x as usize] == comp[r as usize] && p.rels.is_derived(x) && !taken.contains(&x)))
-                .collect();
-            for r in cyclic {
-                taken.remove(&r);
-                let x = (0..p.rels.n as u32).find(|&x| x != r && comp[x as usize] == comp[r as usize] && p.rels.is_derived(x) && !taken.contains(&x)).map_or("", |x| p.name(x));
-                refused.insert(p.name(r).to_owned(), format!("not staged: a cycle through its reader {x}"));
-            }
-            let names: BTreeSet<String> = taken.iter().map(|&r| p.name(r).to_owned()).collect();
-            if names.is_empty() {
-                let mut split = whole;
-                for (r, c) in &refused {
-                    // After the split's own cause, where it has one.
-                    let e = split.causes.entry(r.clone()).or_default();
-                    *e = if e.is_empty() { c.clone() } else { format!("{e}; {c}") };
-                }
-                return Ok(Staging { staged: names, refused, split });
-            }
-            let q = Program::without(v, f, &names);
-            let mut split = q.split(None, None);
-            // Those a file-local rule reads.
-            // And those a staged relation kept reads: its stage holds them (`exports`, read by `resolve_export` alone).
-            let mut read: BTreeSet<u32> = taken.iter().copied().filter(|&r| q.rels.reading[r as usize].iter().any(|&k| split.local.contains(q.name(q.rels.head[k])))).collect();
-            let mut todo: Vec<u32> = read.iter().copied().collect();
+        // A relation whose component holds one not taken reads one of its readers: a cycle, refused, and so each
+        // relation of the component that reads it, to the fixed point.
+        //
+        // A stage is one program, run before the program: a staged relation whose cone holds a per-file relation the
+        // stage does not take, reading another the stage makes (`runs` reads `loads`, which reads `workspace_module`),
+        // would have that file's rule read rows the stage holds only once every file's are made. It is refused, and is
+        // the union of each file's rows (`split`).
+        let local_cone = |r: u32, taken: &BTreeSet<u32>| -> Option<(u32, u32)> {
+            let mut seen: BTreeSet<u32> = BTreeSet::new();
+            let mut todo = vec![r];
             while let Some(x) = todo.pop() {
+                if !seen.insert(x) {
+                    continue;
+                }
+                // A relation the stage does not take, per file by rule 2 (not declared `cross_file`): a staged one reading
+                // another is that one's reader in the stage's cross part, as a staged relation is cross-file there.
+                let local = x != r && !p.f.qualified(p.name(x), super::CROSS_FILE);
                 for &k in &p.rels.rules[x as usize] {
                     for a in p.rules[k].reads() {
                         let y = a.rel().0;
-                        if taken.contains(&y) && read.insert(y) {
+                        if y != r && taken.contains(&y) {
+                            if local {
+                                return Some((x, y));
+                            }
+                        } else if p.rels.is_derived(y) && !taken.contains(&y) {
                             todo.push(y);
                         }
                     }
                 }
             }
-            if read == taken {
-                // A staged relation the split makes per-file itself once the others are staged is the split's, not a
-                // stage's: a view of values its per-file readers hold (decision 0708) is covered in each chunk, and no
-                // stage derives it over every file (UP032's `mixed`, per-file once Python's resolution is staged). Asked
-                // of each one no other staged relation reads, a split each, once; the set is found again after.
-                let tops: Vec<u32> = taken
-                    .iter()
-                    .copied()
-                    // One declared `staged` is staged as declared (decision 0729 rule 4): never given back to the split.
-                    .filter(|&r| !p.f.qualified(p.name(r), super::STAGED))
-                    .filter(|&r| !asked.contains(&r) && !taken.iter().any(|&t| t != r && p.rels.rules[t as usize].iter().any(|&k| p.rules[k].reads().any(|a| a.rel().0 == r))))
-                    .collect();
-                let mut released = false;
-                for r in tops {
-                    asked.insert(r);
-                    let mut rest = names.clone();
-                    rest.remove(p.name(r));
-                    let alone = Program::without(v, f, &rest).split(None, None);
-                    // Per-file, every per-file relation still so.
-                    if alone.local.contains(p.name(r)) && split.local.iter().all(|x| alone.local.contains(x)) {
-                        taken.remove(&r);
-                        refused.insert(p.name(r).to_owned(), "not staged: the split makes it per-file once the others are staged".to_owned());
-                        released = true;
-                        break;
+            None
+        };
+        loop {
+            let other = |r: u32| (0..p.rels.n as u32).find(|&x| x != r && comp[x as usize] == comp[r as usize] && p.rels.is_derived(x) && !taken.contains(&x));
+            let cyclic: Vec<(u32, u32)> = taken.iter().filter_map(|&r| other(r).map(|x| (r, x))).collect();
+            let layered: Vec<(u32, u32, u32)> = taken.iter().filter_map(|&r| local_cone(r, &taken).map(|(x, y)| (r, x, y))).collect();
+            if cyclic.is_empty() && layered.is_empty() {
+                break;
+            }
+            for (r, x) in cyclic {
+                taken.remove(&r);
+                refused.insert(p.name(r).to_owned(), format!("not staged: a cycle through its reader {}", p.name(x)));
+            }
+            for (r, x, y) in layered {
+                if taken.remove(&r) {
+                    refused.insert(p.name(r).to_owned(), format!("not staged: a file's rule of `{}` reads `{}`, which its stage makes once every file's rows are made: every file's rows", p.name(x), p.name(y)));
+                }
+            }
+        }
+        let names: BTreeSet<String> = taken.iter().map(|&r| p.name(r).to_owned()).collect();
+        let mut split = match names.is_empty() {
+            true => whole,
+            false => {
+                // A stage holds its cone's rules alone, not the program's loads: run before the program, it sees no
+                // document the program's requests load. In a program that loads (phase 1), a staged relation reading a
+                // document's rows (`tape_at`) would hold none of the loaded ones: refused, and never given back.
+                if p.f.derives("load") {
+                    let reads_docs = |r: u32| {
+                        let mut seen: BTreeSet<u32> = BTreeSet::new();
+                        let mut todo = vec![r];
+                        while let Some(x) = todo.pop() {
+                            if !seen.insert(x) {
+                                continue;
+                            }
+                            for &k in &p.rels.rules[x as usize] {
+                                for l in p.rules[k].body() {
+                                    match l.view() {
+                                        L::Atom(a) | L::Agg { atom: a, .. } => {
+                                            let y = a.rel().0;
+                                            if p.rels.is_derived(y) {
+                                                todo.push(y);
+                                            } else if !p.rels.base_locs[y as usize].is_empty() {
+                                                return true;
+                                            }
+                                        }
+                                        L::Ast { .. } | L::Nearest { .. } => return true,
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        false
+                    };
+                    let unseen: Vec<String> = taken
+                        .iter()
+                        .copied()
+                        .filter(|&r| reads_docs(r))
+                        .map(|r| {
+                            let rel = p.name(r);
+                            format!("RR325: `{rel}` is declared `staged` and reads a document's rows, in a program that loads documents: its stage, made before the program, sees none the program's requests load. Drop `staged`, and give `{rel}` a `doc` column its cross-file readers read it by (decision 0729 rules 3 and 4)")
+                        })
+                        .collect();
+                    if !unseen.is_empty() {
+                        return Err(format!("{} break(s) of decision 0729's rules (placement is declared):\n{}", unseen.len(), unseen.join("\n")));
                     }
                 }
-                if released {
-                    continue;
-                }
-                for (r, c) in &refused {
-                    // After the split's own cause, where it has one.
-                    let e = split.causes.entry(r.clone()).or_default();
-                    *e = if e.is_empty() { c.clone() } else { format!("{e}; {c}") };
-                }
-                return Ok(Staging { staged: names, refused, split });
+                refuse(Program::without(v, f, &names).split(None, None))?
             }
-            for &r in taken.difference(&read) {
-                // Its readers, and why each is not file-local.
-                let readers: BTreeSet<&str> = q.rels.reading[r as usize].iter().map(|&k| q.name(q.rels.head[k])).filter(|h| !taken.iter().any(|&t| p.name(t) == *h)).collect();
-                let why: Vec<String> = readers.iter().take(3).map(|h| format!("{h}: {}", split.causes.get(*h).map_or("?", |c| c.as_str()))).collect();
-                refused.insert(p.name(r).to_owned(), format!("not staged: no file-local rule reads it ({})", why.join("; ")));
-            }
-            taken = read;
+        };
+        for (r, c) in &refused {
+            // After the split's own cause, where it has one.
+            let e = split.causes.entry(r.clone()).or_default();
+            *e = if e.is_empty() { c.clone() } else { format!("{e}; {c}") };
         }
+        Ok(Staging { staged: names, refused, split })
     }
 }
 
@@ -231,10 +254,11 @@ impl Analysis for FileLocal {
         let p = Program::of(cx.v(), Fields::over(cx.v(), &d));
         let _span = crate::code_rule_dsl::logic::profile::span(|| format!("split: all {} relations", p.rels.derived_count));
         // A part's split (decision 0345 stage 2): its own relations, the ones another part derives read as given.
-        match p.given_split() {
-            Some((scope, given)) => Ok(p.split(Some(&scope), Some(&given))),
-            None => Ok(p.split(None, None)),
-        }
+        let split = match p.given_split() {
+            Some((scope, given)) => p.split(Some(&scope), Some(&given)),
+            None => p.split(None, None),
+        };
+        refuse(split)
     }
     /// Its fields as rows, each tagged by its field (decision 0333 §4): `(0, rel)` file-local, `(1, rel)` constant,
     /// `(2, rel, columns)` locations, `(3, rel)` filters, `(4, rel, cause)`, `(5, rel, columns)` same-document,
@@ -334,7 +358,15 @@ impl Analysis for FileLocal {
             let whole = p.split(None, None);
             assert_eq!((&split.constants, &split.locations, &split.filters, &split.local), (&whole.constants, &whole.locations, &whole.filters, &whole.local), "a split of its cone differs from a whole split");
         }
-        Some(split)
+        split.breaks.is_empty().then_some(split)
+    }
+}
+
+/// A split with a break of decision 0729's rules is no split: the program is refused, each break by its rule.
+fn refuse(split: FileLocal) -> Result<FileLocal, String> {
+    match split.breaks.is_empty() {
+        true => Ok(split),
+        false => Err(format!("{} break(s) of decision 0729's rules (placement is declared):\n{}", split.breaks.len(), split.breaks.values().cloned().collect::<Vec<_>>().join("\n"))),
     }
 }
 
@@ -390,10 +422,10 @@ impl<'v> Program<'v> {
         Program { v, f, rules, rels, holds: Default::default() }
     }
 
-    /// The derived relations a stage may take (decision 0709 §1): each whose rows name no document (no placing column,
-    /// node, document key or path, nor a nullable one, and no covered view), of no node column, neither an output, native, a lattice, a test, nor moved or declared
-    /// cross-file, whose rules and the rules below them read no position. A relation whose strongly connected
-    /// component holds one not in `taken` reads one of its own readers: refused, a cycle.
+    /// The relations declared `staged` a stage may take (decision 0709 §1, 0729 rule 4): each of no nullable column,
+    /// node column or covered view, neither an output, native, a lattice, a test, nor read back located, whose rules and
+    /// the rules below them read no position, and that no request is derived from. Each one declared and not taken,
+    /// with why.
     fn stageable(&self, whole: &FileLocal, requests: &BTreeSet<String>, constants: &BTreeSet<String>) -> (BTreeSet<u32>, BTreeMap<String, String>) {
         let rels = &self.rels;
         let n = rels.n;
@@ -479,11 +511,11 @@ impl<'v> Program<'v> {
         for r in 0..n as u32 {
             let rel = self.name(r);
             let i = r as usize;
-            // A relation of names: what a stage could take, but for the reasons below. One declared `staged` may hold
-            // document keys (decision 0729 rule 4): each file reads its rows as an input, joined with its own document.
+            // Declared `staged` (decision 0729 rule 4), and so taken but for the reasons below. It may hold document keys:
+            // each file reads its rows as an input, joined with its own document.
             let names = rels.is_derived(r)
                 && !rels.rules[i].is_empty()
-                && (whole.placing(rel).is_empty() || self.f.qualified(rel, super::STAGED))
+                && self.f.qualified(rel, super::STAGED)
                 && !whole.nullable.contains_key(rel)
                 && !whole.constants.contains(rel)
                 && !self.f.nullary(rel)
@@ -587,6 +619,12 @@ impl<'v> Program<'v> {
     /// Whether `rel` has an entry of stated facts (`Program::facts`), not an `.about` row.
     fn fact(&self, rel: &str) -> bool {
         self.f.facts(rel).is_some_and(|f| !f.about())
+    }
+
+    /// Whether `rel` is evaluated where it is read, no relation of rows: a built-in function of strings, a tree axis or
+    /// `nearest` (the transducer's, read off the document's tape), a native.
+    fn evaluated(&self, rel: &str) -> bool {
+        crate::code_rule_dsl::logic::rr::lower::built_in(rel) || crate::code_rule_dsl::logic::front::ast::is_transduced(rel) || self.f.native(rel).is_some()
     }
 
     /// An input with one value for the whole run (`file_local::run_constant`).
@@ -972,25 +1010,21 @@ impl<'v> Program<'v> {
         // A derived relation of values with stated facts besides its rules (`py_want("builtins")`): those rows are no
         // document's, so it is no union of one file's rows each (decision 0680).
         let stated = |r: usize| locs[r].is_empty() && self.fact(self.name(r as u32)) && !self.name(r as u32).starts_with(crate::code_rule_dsl::logic::plan::body::READER_DEMAND);
-        // A base relation the run holds with no location (the tree's `file`, a load's `loaded`) is no document's: a
-        // rule reading it is the run's (`p0_canon(c, f) :- loaded(f, c, "rr")`). One reading the run's settings alone
-        // is derived alike in every chunk.
+        // A base relation the run holds with no location (the tree's `file`, a load's `loaded`, a policy's own input) is
+        // no document's, and lies in the cross part alone: a relation whose rule reads one is declared `cross_file`
+        // (decision 0729 rule 3, RR323). One that is not is refused, never moved: the split places nothing by what its
+        // rules read. An earlier phase's export is a route into a file (rule 4), and a string filter or a run constant
+        // is folded before any part runs. A built-in (a function of strings, an axis of the document's tape) is evaluated
+        // where it is read.
         let run_read = |k: usize| {
             forms.get(k).lits.iter().find_map(|l| match l {
-                Lit::Read { rel: x, .. } if !rels.is_derived(*x) && !placeless[*x as usize] && rels.base_locs[*x as usize].is_empty() => Some(*x),
+                Lit::Read { rel: x, .. } if !rels.is_derived(*x) && !placeless[*x as usize] && rels.base_locs[*x as usize].is_empty() && !self.run_constant(self.name(*x)) && !crate::code_rule_dsl::logic::plan::phased::is_phased(self.name(*x)) && !self.evaluated(self.name(*x)) => Some(*x),
                 _ => None,
             })
         };
-        let runs = |r: usize| -> Option<String> {
-            if filtering[r] || constant[r] {
-                return None;
-            }
-            rels.rules[r].iter().find_map(|&k| run_read(k).map(|x| format!("reads {} with no location", self.name(x))))
-        };
-        let documentless = |r: usize| runs(r).is_some();
         // Which derived relations read the run's values alone (`reads_doc` false): every rule of one reads only placeless
         // relations (the run's settings and options, an earlier phase's exports, constants, facts), base relations of no
-        // location (`runs` places those) and others of these, and matches no AST pattern; one made natively reads what its
+        // location (a reader of one is declared `cross_file`, RR323) and others of these, and matches no AST pattern; one made natively reads what its
         // native reads, and one whose native reads nothing reads its document's tape (a pass's `kind`, `node`). The greatest such set: what it cannot show reads no
         // document is taken to read one.
         let mut native_reads: Vec<Option<Vec<u32>>> = vec![None; n];
@@ -1022,20 +1056,63 @@ impl<'v> Program<'v> {
             }
             leaving.into_iter().for_each(|r| run_only[r] = false);
         }
+        // A rule of the run's values alone is a run constant, folded before any part runs; one that joins them with a
+        // document's rows (a read of no run value, an AST pattern) breaks rule 3 (RR323).
+        let joins_doc = |k: usize| {
+            let off = |x: u32| !placeless[x as usize] && if rels.is_derived(x) { !run_only[x as usize] } else { !rels.base_locs[x as usize].is_empty() };
+            forms.get(k).lits.iter().any(|l| match l {
+                Lit::Read { rel: x, .. } => off(*x),
+                Lit::Ast | Lit::Nearest(..) => true,
+                _ => false,
+            })
+        };
+        // A program that reads no document (a `.scope tool_calls` policy) is the cross part's whole (`no_document`).
+        let reads_documents = !self.reads_no_document();
+        // A callable's request (`R__call(d, k..) :- the reader's body, H(k, d)`) is asked of the file its router names:
+        // its router's read is its route (rule 4, decision 0725), no read of the run.
+        let callables: BTreeSet<String> = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::setting_values(self.v, "callable")
+            .iter()
+            .filter_map(|t| t.split_whitespace().next().map(|r| format!("{r}__call")))
+            .collect();
+        // What rule 3 asks no declaration of: a relation whose placement is declared, lowered or native, a staged one,
+        // a callable's request and a stage's probe (decision 0709 §3: the values a file's reader of a stage fixes, its
+        // route).
+        let checked = |r: u32| {
+            let rel = self.name(r);
+            reads_documents
+                && in_scope[r as usize]
+                && !filtering[r as usize]
+                && !constant[r as usize]
+                && !cross_native(rel)
+                && !declared(rel)
+                && !lowered(rel)
+                && !self.f.qualified(rel, super::STAGED)
+                && !callables.contains(rel)
+                && !rel.starts_with(crate::code_rule_dsl::logic::plan::phased::PROBE)
+        };
+        let mut breaks: BTreeMap<String, String> = derived()
+            .filter(|&r| checked(r))
+            .filter_map(|r| {
+                let x = rels.rules[r as usize].iter().filter(|&&k| joins_doc(k)).find_map(|&k| run_read(k))?;
+                Some((self.name(r).to_owned(), format!("RR323: `{}`, a per-file relation, reads `{}`, the run's relation of no document, whose rows lie in the cross part alone: declare `{}` `cross_file` (decision 0729 rule 3)", self.name(r), self.name(x), self.name(r))))
+            })
+            .collect();
         let reads_doc: Vec<bool> = run_only.iter().map(|x| !x).collect();
-        // An output whose rows read no document's (`anc(s, a) :- p1__base(s, a), p1__def(a, _)`, over an earlier phase's
-        // exports), and read by no rule but of such relations (itself, recursively): derived once in the cross part, where
-        // the run's values are, not in each chunk. One a file's rule reads is its readers' (a staged program's `call_open`).
-        // One holding a node is a file's whatever it reads: no node crosses (decision 0677).
-        let holds_place = |r: usize| self.f.columns(self.name(r as u32)).is_some_and(|c| c.iter().any(|(_, t)| super::node_crossings::NODE_TYPES.contains(t)));
-        let run_output = |r: usize| rels.output[r] && !reads_doc[r] && !holds_place(r) && rels.reading(r as u32).iter().all(|&k| !reads_doc[rels.head[k] as usize]);
+        // An output or export whose rows read no document is the run's, one set of rows: per file, each part would hold
+        // its own and none a file's. It is declared `cross_file` (rule 3); one that is not is refused, never moved.
+        for r in derived() {
+            let (i, rel) = (r as usize, self.name(r));
+            if checked(r) && rels.output[i] && !reads_doc[i] && !rels.rules[i].is_empty() {
+                breaks.entry(rel.to_owned()).or_insert_with(|| format!("RR323: `{rel}`, a per-file output, reads no document: its rows are the run's, which lie in the cross part alone: declare `{rel}` `cross_file` (decision 0729 rule 3)"));
+            }
+        }
         let mut local_now: Vec<bool> = (0..n)
             .map(|r| {
                 let rel = self.name(r as u32);
                 rels.is_derived(r as u32)
                     && match was(r) {
                         Some(p) => p.local.contains(rel),
-                        None => !cross_native(rel) && !declared(rel) && !lowered(rel) && !stated(r) && !documentless(r) && !run_output(r),
+                        None => !cross_native(rel) && !declared(rel) && !lowered(rel) && !stated(r),
                     }
             })
             .collect();
@@ -1050,8 +1127,6 @@ impl<'v> Program<'v> {
                     None if request(rel) => Some((rel.to_owned(), "a request, asked in the cross part's fixpoint (decision 0065 §2a)".to_owned())),
                     None if lowered(rel) => Some((rel.to_owned(), "made by the lowering of a relation declared `cross_file`".to_owned())),
                     None if stated(r as usize) => Some((rel.to_owned(), "its stated facts name no document".to_owned())),
-                    None if rels.is_derived(r) && run_output(r as usize) => Some((rel.to_owned(), "an output whose rows read no document's".to_owned())),
-                    None if rels.is_derived(r) => runs(r as usize).map(|c| (rel.to_owned(), c)),
                     None => None,
                 }
             })
@@ -1063,6 +1138,16 @@ impl<'v> Program<'v> {
         // every file's rows, so they are the cross part's (`tsx_names`' `target` reads `resolve_base`; a file rebuilt
         // alone held its own modules only).
         let staged = |x: u32| self.f.qualified(self.name(x), super::STAGED);
+        // One declared `staged` that no stage made and that reads no document's rows (`sl_suffix`, of the run's grammar
+        // table) is the run's: no file holds a row of it (phase 1 runs before any file is a document), so it is made in
+        // the cross part, as its stage's cross part would have made it.
+        for r in derived() {
+            let i = r as usize;
+            if in_scope[i] && local_now[i] && staged(r) && !reads_doc[i] && !constant[i] && was(i).is_none() {
+                local_now[i] = false;
+                causes.insert(self.name(r).to_owned(), "declared `staged`, made by no stage, and reads no document's rows: the run's, made in the cross part".to_owned());
+            }
+        }
         let mut round: Vector<u32> = derived().filter(|&r| !local_now[r as usize] || staged(r)).collect();
         while !round.is_empty() {
             let mut next: Vector<u32> = Vector::new();
@@ -1106,7 +1191,7 @@ impl<'v> Program<'v> {
         // Their location columns alone (decision 0665): a demand ties two by `@doc`.
         let row_documents: BTreeMap<String, Vector<usize>> = derived().filter(|&r| one_row[r as usize] && real[r as usize].len() > 1).map(|r| (self.name(r).to_owned(), real[r as usize].clone())).collect();
         // The same-document columns and the rest: `finish`.
-        self.finish(FileLocal { local, constants, locations, filters, causes, nullable, row_documents, run_values, ..Default::default() }, self.keys())
+        self.finish(FileLocal { local, constants, locations, filters, causes, nullable, row_documents, run_values, breaks, ..Default::default() }, self.keys())
     }
 }
 

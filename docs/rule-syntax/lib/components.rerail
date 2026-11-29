@@ -60,22 +60,24 @@ rr_cx_own(d) :- doc(d, _, _).
 // none: one tape is every file's that holds its text, and a function of that text alone.
 .decl rr_program(d: number, file: number, grammar: symbol)
 .input rr_program
-.decl rr_cx_guest(g: number, h: number)
-rr_cx_guest(g, h) :- rr_program(g, h, _).
+// A guest's document and its host's, in the guest's rows.
+.decl rr_cx_guest(g: doc, h: number)
+rr_cx_guest(g, h) :- rr_program(g, h, _), doc(g, _, _).
 
 // d depends on e.
 // Stored (decision 0099, priced by the recursion's delta plans): unfolded into rr_cx_reach's recursion, each new
 // reach row would scan every document's module.
-.decl rr_cx_edge(d: number, e: number)
+// The edges, the closure and what it sees join documents: the cross part's (decision 0729 rule 3).
+.decl rr_cx_edge(d: number, e: number) cross_file
 rr_cx_edge(d, e) :- rr_cx_imports(d, q), rr_cx_module(e, q), d != e.
 rr_cx_edge(g, h) :- rr_cx_guest(g, h).
 rr_cx_edge(h, g) :- rr_cx_guest(g, h).
 
 // d's closure: d and every document it depends on. A rule that looks a name up joins it, so that what it finds is in
 // the closure.
-.decl rr_cx_reach(d: doc, e: doc)
+.decl rr_cx_reach(d: doc, e: doc) cross_file
 rr_cx_reach(d, d) :- rr_cx_own(d).
 rr_cx_reach(d, f) :- rr_cx_reach(d, e), rr_cx_edge(e, f).
 // The modules d's closure holds: "is q a module", asked of what d can see.
-.decl rr_cx_sees(d: doc, q: symbol)
+.decl rr_cx_sees(d: doc, q: symbol) cross_file
 rr_cx_sees(d, q) :- rr_cx_reach(d, e), rr_cx_module(e, q).

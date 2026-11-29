@@ -1134,8 +1134,9 @@ fn cache_boundary_edits_explain_the_current_snapshot() {
 /// 0597 rung 2.11: a pass runs only on what changed in its inputs (rule 7, 0563 B). In a session, an edit that changes
 /// no root and no relation the context reads `.from` (b.py's own line) changes no input of the context, so none of its
 /// cross strata runs. Renaming the class the annotation names (a.py's `Foo`, the annotation's text unchanged) changes
-/// what the context reads `.from` its host (`defined`, a relation of every file's names, staged before the program,
-/// decision 0709: its export changes), and the row goes. Each run's rows are a full run's.
+/// what the context reads `.from` its host (`defined`, a.py's classes: a per-file relation, one document's, decision
+/// 0729 rule 2), so a.py's entry is made again, and the row goes: the cross part sees the context's located rows
+/// change. Each run's rows are a full run's.
 #[test]
 fn a_contexts_strata_run_only_on_changes_to_its_roots_and_reads() {
     let base = crate::code_rule_dsl::fixtures::temp().with_extension("session-context");
@@ -1189,7 +1190,7 @@ quoted_resolved(x) :- res(x).
     let report = run();
     assert_eq!(rows(), full(), "the session's rows are a full run's");
     assert!(rows().is_empty(), "Foo names no class now: {:?}", rows());
-    assert!(report.cross_changed.iter().any(|c| defined(c)), "what the context reads .from changed: {:?}", report.cross_changed);
+    assert!(report.cross_changed.iter().any(|c| c == "quoted_resolved_at"), "the context's rows changed: {:?}", report.cross_changed);
     drop(session);
     let _ = std::fs::remove_dir_all(&base);
 }

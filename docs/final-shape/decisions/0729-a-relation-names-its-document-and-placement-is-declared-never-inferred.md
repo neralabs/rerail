@@ -143,10 +143,42 @@ repository's were, and the check has no exemption.
     row and `!rf_object(i)` held for every name), now `rr_dk = @doc(i)`.
   - `ordering_nodes_follows_preorder_across_granules` and the phases tests pass; the targeted set (the split's,
     phases', corpus', rr's and the stage tests, 161) passes but `a_finding_s_places_moved_are_maintained`, red as on
-    HEAD. Left: inference that remains in the split's own causes (a relation reading a base relation of no
-    location; `run_output`, an output whose rows read no document's), staging's undeclared candidates (relations of
-    names it may take and give back), RR303 (a per-file rule joining two documents, the lint), and RR320's read
-    through a lowered request.
+    HEAD. Left then, built since (next item): inference in the split's own causes, staging's undeclared candidates,
+    RR303, and RR320's read through a lowered request.
+- The four left of rule 2 and step 4:
+  - The split infers nothing (`on_version::split`): a per-file relation reading the run's relation of no document,
+    and a per-file output whose rows read none, are refused (RR323), never moved. Such outputs in the repository's
+    and the tests' programs are declared `cross_file` (the tool-call findings, `dfs_first`'s searches, `n_loaded`,
+    `total` as the sum of each file's count).
+  - Staging takes the relations declared `staged` and nothing else (`FileLocal::staging`); one no stage can make is
+    the union of every file's rows, its readers cross-file. A stage is one program run before the program: a staged
+    relation reading a per-file relation the stage does not take, that reads one it makes, is refused. RR325: a
+    relation declared `staged` that reads a document's rows, in a program that derives `load`, is refused (its stage
+    runs before any document is loaded). A stage reading a guest holds the guest requests, and the program keeps its
+    own (`phases::still_read`, the `DEMANDS`): a context's roots, read through no staged rule, asked no guest.
+  - RR303, in the engine (`rr::document_rules`) and the lint (`rr-document-columns`): a per-file relation naming two
+    documents by `doc` columns no place ties. The lint follows links (a guest's node is its host's document).
+    `vmi_seen`'s shape (a per-file rule joining a file's rows with every file's) is rewritten in
+    `versioned-merged-identity` (`vmi_caller_at`, `vmi_graph_at` by document; `vmi_report_path`, `vmi_in_graph`
+    `cross_file staged`), and `text_contract_has_cls` and `spta_rc_union` upstream are `cross_file staged` (negated
+    by findings that bind no document, RR324).
+  - RR320 reads through a lowered request: the helpers a cross head reads (`rr_h_*`, `rr_demand_*`) are the cross
+    part's, so a cross-file rule's read of a per-file relation through its aggregate's helper is checked, and the
+    helper is not a per-file relation RR320 or RR322 flags. The graph searches (`dfs_first`, `dfs_first_memo`) are no
+    document's relations in both lints and in RR301's.
+  - `doc_key` follows a guest's nodes through `nearest`, and reads a keyed atom whose every place is another
+    document's at any document (`Ties::apart`): a guest's rows are keyed by the host that holds them.
+  - Programs kept to the rules: `tape_at`, `pt_tm_file_path`, `dc_lib_defined`, the tests' listing (`defined(d:
+    doc, x)`, `listed` `cross_file`), `slot`'s rank (`fmt_field` `cross_file`), the asked reader (`answered`,
+    `asks`), the staged guest test (`inner` declared `staged`; with no annotation context, since under 0597 step 4 a
+    host rule's reads of a context's guest are bounded to the host's).
+  - Open: `an_unchanged_constant_directory_listing_is_no_change_of_the_cross_part`, now that `listed` is the cross
+    part's as its test says: a request stated as a fact (`rr_dir_req("sub")`) is outside the cone of requests
+    (`answers::cone` seeds derived requests), so a kept run plans the rest with `dir_entry` unbound ("no statistics
+    for dir_entry.c0"); the first run passes. And with `defined` declared `cross_file staged` in
+    `a_contexts_strata_run_only_on_changes_to_its_roots_and_reads`, a full run on the same store after a.py's class
+    is renamed still found `Foo`: a stage's rows not made again on an edit, cause not yet found (the test reads
+    `defined` per file, rule 2, and passes).
 - Step 5, a file's key (`memo::doc_keys`): its path's hash whatever the run's other paths and their order; of paths
   of one hash the least keeps it and the others probe, in path order, to keys no path hashes to
   (`colliding_paths_are_keyed_in_path_order`). A program a file holds is keyed by its host's path and its host

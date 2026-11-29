@@ -653,7 +653,7 @@ fn the_cone_of_requests_is_kept_while_its_reads_and_answers_are() {
     std::fs::write(ws.join("rerail.env"), "python.typeshed = ../ts\n").unwrap();
     std::fs::write(ws.join("main.py"), "import a\n").unwrap();
     let rule = dir.join("p.rerail");
-    std::fs::write(&rule, "#include \"python/modules.rerail\"\n.decl n_loaded(p: symbol)\nn_loaded(p) :- loaded(p, _, _).\n.output n_loaded\n").unwrap();
+    std::fs::write(&rule, "#include \"python/modules.rerail\"\n.decl n_loaded(p: symbol) cross_file\nn_loaded(p) :- loaded(p, _, _).\n.output n_loaded\n").unwrap();
     let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
     let out = dir.join("out");
     let run = |store: &str| {
@@ -706,7 +706,7 @@ fn a_corpus_first_run_reads_the_cone_strata_another_root_kept() {
     std::fs::write(a.join("main.py"), "import os\n").unwrap();
     std::fs::write(b.join("tool.py"), "import os\nx = 1\n").unwrap();
     let rule = dir.join("p.rerail");
-    std::fs::write(&rule, "#include \"python/modules.rerail\"\n.decl n_loaded(p: symbol)\nn_loaded(p) :- loaded(p, _, _).\n.output n_loaded\n").unwrap();
+    std::fs::write(&rule, "#include \"python/modules.rerail\"\n.decl n_loaded(p: symbol) cross_file\nn_loaded(p) :- loaded(p, _, _).\n.output n_loaded\n").unwrap();
     let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
     let out = dir.join("out");
     let run = |root: &std::path::Path, store: &str| {
@@ -744,7 +744,7 @@ fn the_cone_maintained_by_rounds_loads_what_a_fresh_cone_loads() {
     std::fs::write(ws.join("pkg/__init__.py"), "").unwrap();
     std::fs::write(ws.join("pkg/m.py"), "import b\n").unwrap();
     let rule = dir.join("p.rerail");
-    std::fs::write(&rule, "#include \"python/modules.rerail\"\n.decl n_loaded(p: symbol)\nn_loaded(p) :- loaded(p, _, _).\n.output n_loaded\n").unwrap();
+    std::fs::write(&rule, "#include \"python/modules.rerail\"\n.decl n_loaded(p: symbol) cross_file\nn_loaded(p) :- loaded(p, _, _).\n.output n_loaded\n").unwrap();
     let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
     let out = dir.join("out");
     let fresh = std::cell::Cell::new(0);
@@ -806,7 +806,7 @@ fn a_load_whose_chunk_fails_ends_the_run_with_its_error() {
     std::fs::write(ws.join("later.txt"), format!("{}\n", fails.display())).unwrap();
     let rule = dir.join("p.rerail");
     std::fs::write(&rule, format!(
-        "#include \"core.rerail\"\nload(p, \"f\", \"python\") :- file_line(\"later.txt\", 1, p).\nload(p, \"b\", \"python\") :- dir_entry(\"{lib}\", \"b.pyi\", 0), p = cat(\"{lib}\", \"/b.pyi\").\n.decl n_loaded(p: symbol)\nn_loaded(p) :- loaded(p, _, _).\n.output n_loaded\n",
+        "#include \"core.rerail\"\nload(p, \"f\", \"python\") :- file_line(\"later.txt\", 1, p).\nload(p, \"b\", \"python\") :- dir_entry(\"{lib}\", \"b.pyi\", 0), p = cat(\"{lib}\", \"/b.pyi\").\n.decl n_loaded(p: symbol) cross_file\nn_loaded(p) :- loaded(p, _, _).\n.output n_loaded\n",
         // Spelled with `/` in the rule's string literal, where `\` would start an escape (Windows takes either).
         lib = lib.display().to_string().replace('\\', "/")
     )).unwrap();
@@ -2632,10 +2632,14 @@ fn a_file_read_from_the_memo_has_its_tape_values_for_a_cross_file_rule() {
 const RANK_OF_VALUES: &str = r#"
 #include "core.rerail"
 #include "python/upgrade-format.rerail"
-.decl field_of(v: symbol, k: number) staged
-field_of(v, k) :- format_call(c, v), brace_arg(c, k, "").
+// Each file's fields, by its document: the cross-file rank reads them by that column (decision 0729 rule 3).
+.decl field_of(d: doc, v: symbol, k: number)
+field_of(d, v, k) :- format_call(c, v), brace_arg(c, k, ""), docof(c, d).
+// A format string's fields over every file: its rank counts each field once, whichever files hold it.
+.decl fmt_field(v: symbol, k: number) cross_file
+fmt_field(v, k) :- field_of(_, v, k).
 .decl slot(v: symbol, k: number, r: number) cross_file
-slot(v, k, r) :- field_of(v, k), r = count : { field_of(v, k2), k2 < k }.
+slot(v, k, r) :- fmt_field(v, k), r = count : { fmt_field(v, k2), k2 < k }.
 .decl arg_text(d: doc, v: symbol, r: number, x: symbol)
 arg_text(d, v, r, x) :- format_call(c, v), call_pos(c, r, e), text(e, x), docof(c, d).
 .decl place(v: symbol, k: number, x: symbol) cross_file
@@ -4202,17 +4206,18 @@ fn a_host_reading_a_contexts_export_runs_on_every_reading_path() {
     }
 }
 
-/// A relation of names over a guest's code, read by a per-file rule, is staged (decision 0709, 0727), and the stage
-/// asks for the guests itself: it holds the demand (`rr_embed_req`) the lowering derives beside `parsed`, which none of
-/// the staged rules reads. Without it the stage's `parsed` was empty, and so every name.
+/// A relation of names over a guest's code, read by a per-file rule, declared `staged` (decisions 0709, 0727, 0729
+/// rule 4), and the stage asks for the guests itself: it holds the demand (`rr_embed_req`) the lowering derives beside
+/// `parsed`, which none of the staged rules reads. Without it the stage's `parsed` was empty, and so every name. No
+/// context reads the annotations here (`python/ast.rerail`'s `annotation` does: under decision 0597 step 4 a host
+/// rule's reads of their nodes are then bounded to the host's, in a stage as in the program).
 #[test]
 fn a_staged_relation_over_a_guests_code_asks_for_the_guest() {
     let program = "\
 .language python
-#include \"python/ast.rerail\"
 .decl quoted_root(r: node)
 quoted_root(r) :- string_annotation(s), parsed(s, \"annotation\", r).
-.decl inner(x: symbol)
+.decl inner(x: symbol) cross_file staged
 inner(x) :- quoted_root(r), within(n, r), kind(n, \"identifier\"), place_text(n, x).
 .decl named(n: node, x: symbol)
 named(n, x) :- kind(n, \"string\"), inner(x).

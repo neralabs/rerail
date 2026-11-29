@@ -469,6 +469,8 @@ impl<'p> Findings<'_, 'p> {
                 for rel in ["tape_of", "sub_tape"] {
                     self.b.fields().add_input(rel);
                 }
+                // The value's document is reached from the string through its tape (`sub_tape`, `tape_of`): a link
+                // to another document the host's part holds, which ties nothing (decision 0729 rule 2, `doc_key`).
                 let at_string = |me: &mut Self, o: &mut Open| {
                     let (p, l, d) = (me.v("rr_p"), me.v("rr_l"), me.v("rr_d"));
                     let (t, s, h) = (me.v("rr_t"), me.v("rr_s"), me.v("rr_h"));
@@ -1047,6 +1049,10 @@ impl Findings<'_, '_> {
         if let Some(key) = keys.iter().find(|k| k.strip_prefix(f.columns[0].0.as_str()).is_some_and(|p| p.starts_with('.'))) {
             return Err(Error::Syntax(format!(".violation {} message: {{{key}}}: a tool call has only its id", f.name)));
         }
+        // A call is the run's, no file's: the finding and its row are cross-file, declared so by `.scope tool_calls`
+        // (decision 0729 rule 3), as the policy says it reads no file.
+        let row = diagnostic_name(policy, &f.name, Location::Document);
+        self.b.fields().add_qualifiers(&[(f.name.as_str(), "cross_file"), (row.as_str(), "cross_file")]);
         let cols: Vec<Tm> = (0..f.arity).map(|i| self.v(&format!("rr_v{i}"))).collect();
         let at = cols[0].clone();
         let at_call = |me: &mut Self, o: &mut Open| {

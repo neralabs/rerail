@@ -188,22 +188,25 @@ excluded_method("__aenter__"). excluded_method("__aexit__"). excluded_method("__
 excluded_method("__init__"). excluded_method("__repr__"). excluded_method("__str__"). excluded_method("authorize_internal_access").
 excluded_method("disable_thread_affinity_checks"). excluded_method("get_thread_checks_disabled"). excluded_method("set_disable_thread_checks").
 excluded_method("validate_legacy_delegates"). excluded_method("versioned_read"). excluded_method("versioned_write").
-.decl public_candidate(owner: symbol, name: symbol, symbol: symbol, len: number, route: symbol)
+// From here the program is the repository's whole: a relation of symbols joins declarations of every file, so it is
+// declared `cross_file staged` (decision 0729 rules 3 and 4): made over every file before the findings, which hold
+// nodes and stay per file, read it.
+.decl public_candidate(owner: symbol, name: symbol, symbol: symbol, len: number, route: symbol) cross_file staged
 public_candidate(o, n, id, l, r) :- hierarchy(o, c, r), declarations(c, _, _, cn, _, cm, _), declarations(id, x, _, n, "method", cm, _),
     decl_class(id, cn), @substr(n, 1, 1) != "_", !excluded_method(n), !property_like(x), l = @length(r).
 // row_number() OVER (PARTITION BY owner, name ORDER BY depth, route) = 1, as two aggregates.
-.decl public_len(owner: symbol, name: symbol, len: number)
+.decl public_len(owner: symbol, name: symbol, len: number) cross_file staged
 public_len(o, n, l) :- public_candidate(o, n, _, l, _).
-.decl public_best_len(owner: symbol, name: symbol, len: number)
+.decl public_best_len(owner: symbol, name: symbol, len: number) cross_file staged
 public_best_len(o, n, l) :- public_len(o, n, _), l = min k : { public_len(o, n, k) }.
-.decl public_route(owner: symbol, name: symbol, route: symbol)
+.decl public_route(owner: symbol, name: symbol, route: symbol) cross_file staged
 public_route(o, n, r) :- public_candidate(o, n, _, l, r), public_best_len(o, n, l).
 // The least route by its text (a min over a symbol has no order: ids are interning's).
-.decl public_later_route(owner: symbol, name: symbol, route: symbol)
+.decl public_later_route(owner: symbol, name: symbol, route: symbol) cross_file staged
 public_later_route(o, n, r) :- public_route(o, n, r), public_route(o, n, q), q < r.
-.decl public_best_route(owner: symbol, name: symbol, route: symbol)
+.decl public_best_route(owner: symbol, name: symbol, route: symbol) cross_file staged
 public_best_route(o, n, r) :- public_route(o, n, r), !public_later_route(o, n, r).
-.decl public_methods(owner: symbol, name: symbol, symbol: symbol)
+.decl public_methods(owner: symbol, name: symbol, symbol: symbol) cross_file staged
 public_methods(o, n, id) :- public_candidate(o, n, id, _, r), public_best_route(o, n, r).
 
 // ---- exports ----
@@ -279,7 +282,7 @@ imported_modules(m) :- imported_module(m).
 imported_modules(q) :- imported_module(m), m = @dot(q, x).
 
 // ---- dead_roots ----
-.decl dead_roots(symbol: symbol)
+.decl dead_roots(symbol: symbol) cross_file staged
 dead_roots(s) :- exported_roots(s).
 dead_roots(s) :- public_methods(o, _, s), exported_roots(o).
 dead_roots(s) :- imported_modules(m), s = @concat("@module:", m).
@@ -289,7 +292,7 @@ dead_roots(s) :- raw_dynamic_import(e), resolved_names(fq, s),
     fq = @concat(mod, ".", attr).
 
 // ---- reach_edges ----
-.decl reach_edges(source: symbol, target: symbol)
+.decl reach_edges(source: symbol, target: symbol) cross_file staged
 reach_edges(s, t) :- reference_edge(sn, tn), declarations(s, sn, _, _, _, _, _), declarations(t, tn, _, _, _, _, _).
 reach_edges(o, s) :- public_methods(o, _, s).
 reach_edges(o, m) :- hierarchy(o, c, _), declarations(c, _, _, cn, _, cm, _), declarations(m, _, _, n, "method", cm, _), decl_class(m, cn), constructor_hook(n).
@@ -315,8 +318,8 @@ local_name(m, n) :- declarations(_, _, _, n, _, m, _).
 
 // ---- reachable: a set recursion over (symbol, dispatch) states ----
 // flow(node, NULL) is flow0(node); flow(node, method) is flowd(node, method).
-.decl flow0(node: symbol)
-.decl flowd(node: symbol, dispatch: symbol)
+.decl flow0(node: symbol) cross_file staged
+.decl flowd(node: symbol, dispatch: symbol) cross_file staged
 flow0(s) :- dead_roots(s).
 flow0(t) :- flow0(n), reach_edges(n, t).
 flowd(o, n) :- flow0(n), dead_traits(n, _, _, _, "method", _, _), class_id(n, cid), base_edges(o, cid, _).
@@ -324,11 +327,11 @@ flowd(o, p) :- flowd(n, p), base_edges(o, n, _).
 flowd(b, p) :- flowd(n, p), base_edges(n, b, _), class_id(p, pc), b != pc.
 flow0(m) :- flowd(n, p), declarations(n, _, _, cn, _, cm, _), dead_traits(p, _, _, pn, _, _, _),
     dead_traits(m, _, _, pn, _, cm, _), decl_class(m, cn).
-.decl reachable(symbol: symbol)
+.decl reachable(symbol: symbol) cross_file staged
 reachable(s) :- flow0(s).
 
 // ---- annotation_reachable ----
-.decl annotation_reachable(symbol: symbol)
+.decl annotation_reachable(symbol: symbol) cross_file staged
 annotation_reachable(s) :- reachable(s).
 annotation_reachable(c) :- annotation_reachable(s), annotation_names(s, n), unique_class(n, c).
 
@@ -336,18 +339,18 @@ annotation_reachable(c) :- annotation_reachable(s), annotation_names(s, n), uniq
 .decl class_protocol(id: symbol)
 class_protocol(id) :- class_id(id, c), protocol(c).
 // An abstract method of the same name in a proper base of the method's class.
-.decl overrides_abstract(id: symbol)
+.decl overrides_abstract(id: symbol) cross_file staged
 overrides_abstract(id) :- dead_traits(id, _, _, n, _, _, _), class_id(id, cid), hierarchy(cid, b, r), r != "",
     dead_traits(b, _, _, bn, _, bm, _), dead_traits(m, _, _, n, _, bm, _), decl_class(m, bn), abstract(m).
 // A reachable abstract (or ABC-named direct) base of the symbol's class, or of the class itself.
 .decl owner_class(id: symbol, owner: symbol)
 owner_class(id, id) :- dead_traits(id, _, _, _, "class", _, _).
 owner_class(id, c) :- dead_traits(id, _, _, _, k, _, _), k != "class", class_id(id, c).
-.decl reachable_abstract_base(id: symbol)
+.decl reachable_abstract_base(id: symbol) cross_file staged
 reachable_abstract_base(id) :- owner_class(id, o), hierarchy(o, b, r), r != "", dead_traits(b, _, _, _, _, _, _), annotation_reachable(b), abstract(b).
 reachable_abstract_base(id) :- owner_class(id, o), hierarchy(o, b, r), r != "", dead_traits(b, _, _, bn, _, _, _), annotation_reachable(b),
     @instr(bn, "ABC") > 0, base_edges(o, b, _).
-.decl kept(id: symbol)
+.decl kept(id: symbol) cross_file staged
 kept(id) :- annotation_reachable(id).
 kept(id) :- dead_traits(id, _, _, _, _, m, _), @rx_matches(m, "^(?:api|data_layer)\\.") = 1.
 kept(id) :- implicit(id).
@@ -365,10 +368,10 @@ kept(id) :- reachable_abstract_base(id).
 high_confidence(id, x, d, n, k) :- dead_traits(id, x, d, n, k, _, _), !kept(id).
 
 // ---- the clause's query: a category per finding, none under impl/browser/ ----
-.decl intent(id: symbol)
+.decl intent(id: symbol) cross_file staged
 intent(id) :- high_confidence(id, _, _, n, "class"), @rx_matches(n, "Intent$") = 1.
 intent(id) :- high_confidence(id, x, _, _, "class"), raw_base(x, _, b), @instr(b, "ServerPlanStep") > 0.
-.decl grammar_class(id: symbol)
+.decl grammar_class(id: symbol) cross_file staged
 grammar_class(id) :- high_confidence(id, _, d, _, "class"), !protocol(id), doc(d, p), @instr(p, "/l2100_sql_grammar/") > 0.
 grammar_class(id) :- high_confidence(id, _, _, n, "class"), !protocol(id), @rx_matches(n, "Grammar$|^Sql") = 1.
 grammar_class(id) :- high_confidence(id, x, _, _, "class"), !protocol(id), raw_base(x, _, b), @rx_matches(b, "Sql|Grammar") = 1.
