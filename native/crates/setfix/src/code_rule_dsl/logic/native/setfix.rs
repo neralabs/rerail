@@ -5759,15 +5759,23 @@ impl Csr {
             }
             // A hashed index in the relation's block (`block`): no two live rows of a bucket share the key. A bucket of
             // more rows than `BUCKET` is taken to hold a key's several (a measure, not a search).
-            if let Some((ib, i)) = &self.block {
+            let distinct = |ib: &crate::code_rule_dsl::facts::rows::InBlock, i: usize| {
                 const BUCKET: usize = 64;
-                let r = ib.relation();
-                return r.buckets(*i).all(|b| {
+                ib.relation().buckets(i).all(|b| {
                     let live: rerail_blocks::frame::InlineVec<u32, { BUCKET + 1 }> = b.iter().copied().filter(|&id| !is_dead(&rel.dead, id)).take(BUCKET + 1).collect();
                     live.len() <= BUCKET && live.iter().enumerate().all(|(x, &a)| live[..x].iter().all(|&b| self.cols.iter().any(|&c| rel.at(a as usize).at(c) != rel.at(b as usize).at(c))))
-                });
+                })
+            };
+            if let Some((ib, i)) = &self.block {
+                return distinct(ib, *i);
             }
-            let Some(index) = self.runs(rel) else { return false };
+            // No order of it to read: a device-bound rule's probe (`join_rule_bound`, `index` false), its stage's
+            // index the device's own. The index in the relation's block (`block_index`), found or built there as the
+            // host's probe builds it (`InRel::index`), the one the device's stage then finds: whether its key is a
+            // lookup is the relation's, not whether a build ahead reached its block first.
+            let Some(index) = self.runs(rel) else {
+                return !self.keyed && rel.block_index(&self.cols, true).is_some_and(|(ib, i)| distinct(&ib, i));
+            };
             let m = index.cols.iter().take_while(|c| self.cols.contains(c)).count();
             if m == 0 {
                 return false;
