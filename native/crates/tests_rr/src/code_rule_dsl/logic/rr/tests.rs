@@ -2831,6 +2831,26 @@ ids(x, e, d) :- kind(e, "element"), text(e, x), docof(e, d).
     assert!(before.iter().all(|r| r[2] == before[0][2]), "every node is a.html's: {before:?}");
 }
 
+/// Decision 0729 step 5: a program a file holds is keyed by its host's path and its host node's path (0722), not
+/// the node's id. Statements of other kinds added above a `Markup` string, in its function, renumber the function's
+/// nodes but not the string's path: the program's nodes, whose ids hold its key, stay.
+#[test]
+fn an_edit_above_a_program_keeps_its_key() {
+    let py = |above: &str| format!("from markupsafe import Markup\n\ndef f():\n{above}    x = Markup(\"<p><b>a</b></p>\")\n    return x\n");
+    let rule = r#"
+.decl ids(t: symbol, n: node)
+ids(t, e) :- kind(s, "string"), parsed(s, "html", p), within(e, p), kind(e, "tag_name"), text(e, t).
+.decl host(n: node)
+host(s) :- kind(s, "string"), parsed(s, "html", _).
+.output ids, host
+"#;
+    let [before, host_before] = <[Vec<Vec<String>>; 2]>::try_from(guests_run("above-program-a", &[("a.py", &py(""))], rule, &["ids", "host"])).unwrap();
+    let [after, host_after] = <[Vec<Vec<String>>; 2]>::try_from(guests_run("above-program-b", &[("a.py", &py("    pass\n    global g\n"))], rule, &["ids", "host"])).unwrap();
+    assert_eq!(before.len(), 4, "{before:?}");
+    assert_ne!(host_before, host_after, "the edit renumbers the string, the program's host node");
+    assert_eq!(before, after, "the program's nodes keep their ids: its key is its host node's path's");
+}
+
 /// Decision 0431 R2: `guest_of(n, s)` names the string node a guest node was parsed from (it replaces
 /// `docof(n, d), guest(d, _, s, _)`), for every node of the guest and for no node of the file's own tree.
 #[test]

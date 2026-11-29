@@ -119,5 +119,7 @@ repository's were, and the check has no exemption.
   deletes.
 - Step 5, a file's key (`memo::doc_keys`): its path's hash whatever the run's other paths and their order; of paths
   of one hash the least keeps it and the others probe, in path order, to keys no path hashes to
-  (`colliding_paths_are_keyed_in_path_order`). A guest's key still hashes its host node's id (`at`), which moves with
-  an edit above it: its node path is next.
+  (`colliding_paths_are_keyed_in_path_order`). A program a file holds is keyed by its host's path and its host
+  node's path (`Numbering::node_path`, `DocPaths::spelled`: the base's text and steps, no run's atom), where it was
+  keyed by the node's id, which an edit above it in its granule moved (`an_edit_above_a_program_keeps_its_key`). A
+  tape value stays keyed by its text; a host whose ids are not by definition keeps the id.
