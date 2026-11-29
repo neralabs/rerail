@@ -714,6 +714,9 @@ pub struct Executor {
     /// Per backend: its worker thread's queue, for a device lane; `None` for the cores (their jobs go to the pool).
     workers: Vec<Option<std::sync::mpsc::Sender<Task>>>,
     board: Arc<Scoreboard>,
+    /// The host streams open on it, oldest first: a younger stream's worker gives its thread to an older one that
+    /// waits for one ([`crate::stream`]).
+    pub(crate) streams: Arc<crate::stream::Streams>,
     pub prices: Prices,
 }
 
@@ -1337,7 +1340,7 @@ impl Executor {
         }
         let board = Arc::new(Scoreboard::new(slots));
         let workers = backends.iter().map(|b| (!b.lane().is_pool()).then(|| worker(Arc::clone(b), Arc::clone(&board)))).collect();
-        Executor { backends, workers, board, prices: Prices::default() }
+        Executor { backends, workers, board, streams: Arc::default(), prices: Prices::default() }
     }
 
     pub fn lanes(&self) -> Vec<Lane> {
