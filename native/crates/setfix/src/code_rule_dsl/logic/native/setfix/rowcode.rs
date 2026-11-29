@@ -250,7 +250,7 @@ pub(super) fn fuse(steps: &[Step], lookups: &[bool], view: ViewOf<'_>) -> Vec<Op
             && !binds.is_empty()
             && !lookups.get(i).copied().unwrap_or(false)
         {
-            out[i] = fused_in(binds, &steps[i + 1..], tests_on(), lookups.get(i + 1..).unwrap_or(&[]), view, &|_| true, false, i > 0).map(Box::new);
+            out[i] = fused_in(binds, &steps[i + 1..], tests_on(), lookups.get(i + 1..).unwrap_or(&[]), view, &|_| true, false, i > 0, 0).map(Box::new);
         }
     }
     out
@@ -265,7 +265,7 @@ fn tests_on() -> bool {
 /// `fused_viewing` with no view's tests (a reader that has none, the device's): its lookups (`lookups`, per step of
 /// `after`) end the fusion.
 pub fn fused(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool]) -> Option<Fused> {
-    fused_in(binds, after, ask, lookups, &|_| None, &|_| false, false, true)
+    fused_in(binds, after, ask, lookups, &|_| None, &|_| false, false, true, 0)
 }
 
 /// The steps after an atom that binds `binds` fused with it, as far as each is row code: a comparison, a document's
@@ -273,23 +273,31 @@ pub fn fused(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[boo
 /// view reads with the chunk's others, its values computed columns. `ask`: whether a test of an input is asked row
 /// by row (which only the CPU's walk does); a view's step read a chunk at a time (`view`) is fused either way.
 pub fn fused_viewing(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool], view: ViewOf<'_>, factors: bool) -> Option<Fused> {
-    fused_in(binds, after, ask, lookups, view, &|_| false, false, factors)
+    fused_in(binds, after, ask, lookups, view, &|_| false, false, factors, 0)
 }
 
 /// A probe's fusion for a chunk of many bindings' rows (the walk's keyed batch, decision 0706 E5): as `fused` (its
 /// tests asked), but each slot bound before the atom a column of the row's own binding (`Word::Bound`), not a
 /// parameter of the chunk. Its rows are many bindings' candidates gathered together, its program run once over them.
 pub fn spanning(binds: &[(usize, usize)], after: &[Step], lookups: &[bool]) -> Option<Fused> {
-    fused_in(binds, after, true, lookups, &|_| None, &|_| false, true, true)
+    fused_in(binds, after, true, lookups, &|_| None, &|_| false, true, true, 0)
 }
 
 /// `fused` with the calls `calls` admits (`Word::Call`, `Fused::calls`): a reader that computes those functions
 /// itself (the device's, its per-row arithmetic and node reads), asking no input.
 pub fn fused_calling(binds: &[(usize, usize)], after: &[Step], calls: &dyn Fn(&Step) -> bool) -> Option<Fused> {
-    fused_in(binds, after, false, &[], &|_| None, calls, false, true)
+    fused_in(binds, after, false, &[], &|_| None, calls, false, true, 0)
 }
 
-fn fused_in(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool], view: ViewOf<'_>, calls: &dyn Fn(&Step) -> bool, span: bool, factors: bool) -> Option<Fused> {
+/// `fused_calling` that also takes, as tests (`Test`), up to `looks` of the steps after the atom that read one row
+/// each: a lookup (`lookups`, per step of `after`), or a test of an input that binds nothing, its keys the row's
+/// values. A reader that probes them itself per row (the device's stage, `Stage::nlooks`) finds each test's row, its
+/// verdict (`Word::Held`) and the values it binds (`Word::Look`), asking no input.
+pub fn fused_looking(binds: &[(usize, usize)], after: &[Step], lookups: &[bool], calls: &dyn Fn(&Step) -> bool, looks: usize) -> Option<Fused> {
+    fused_in(binds, after, false, lookups, &|_| None, calls, false, true, looks)
+}
+
+fn fused_in(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool], view: ViewOf<'_>, calls: &dyn Fn(&Step) -> bool, span: bool, factors: bool, looks: usize) -> Option<Fused> {
     let mut env: Vec<(usize, Val)> = binds.iter().map(|&(c, s)| (s, Val::Row(Word::Col(c)))).collect();
     let mut b = Build::default();
     let mut acc: Option<u16> = None;
@@ -387,7 +395,7 @@ fn fused_in(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool
             // A derived input's lookup whose key reads the row (a view's is `viewed`'s): the one row it names asked for
             // each row of the chunk, its verdict and the values it binds computed columns (`Word::Held`, `Word::Look`),
             // no probe's loop.
-            Step::Atom { src: super::Src::In(..), neg, ref keys, ref binds, .. } if ask && lookups.get(at).copied().unwrap_or(false) && (binds.is_empty() || !neg) => {
+            Step::Atom { src: super::Src::In(..), neg, ref keys, ref binds, .. } if (ask || tests.len() < looks) && lookups.get(at).copied().unwrap_or(false) && (binds.is_empty() || !neg) => {
                 let mut slots = Vec::new();
                 let mut row = false;
                 let mut ok = true;
@@ -431,7 +439,7 @@ fn fused_in(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool
             // relations the stratum derives change under it): its verdicts a computed column. A key may be a value an
             // earlier lookup of the chunk read (`Word::Look`, made before this test is asked, as a lookup's keys may
             // be): `kind($v, $k), scope($k)` walked `pn_wstart`'s 1,572 rows through `scope` a step of its own.
-            Step::Atom { src: super::Src::In(..), neg, ref keys, ref binds, .. } if ask && binds.is_empty() => {
+            Step::Atom { src: super::Src::In(..), neg, ref keys, ref binds, .. } if (ask || tests.len() < looks) && binds.is_empty() => {
                 let mut slots = Vec::new();
                 let mut row = false;
                 let mut ok = true;
@@ -556,7 +564,7 @@ fn fused_in(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool
             keys.iter().any(|&(_, k)| k == Key::Slot(s))
         });
         if !binds.iter().all(|&(_, s)| read(s)) {
-            return fused_in(binds, after, false, lookups, view, calls, span, factors);
+            return fused_in(binds, after, false, lookups, view, calls, span, factors, looks);
         }
     }
     // Only the binds the kept steps made, and the atom's.

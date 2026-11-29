@@ -28,7 +28,7 @@ use rerail_blocks::vector::Vector;
             x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             ((x >> 33) as i64).rem_euclid(m)
         };
-        db.execute_batch("CREATE TEMP TABLE a (c0, c1); CREATE TEMP TABLE b (c0, c1); CREATE TEMP TABLE c (c0);").unwrap();
+        db.execute_batch("CREATE TEMP TABLE a (c0, c1); CREATE TEMP TABLE b (c0, c1); CREATE TEMP TABLE c (c0); CREATE TEMP TABLE u (c0, c1);").unwrap();
         for _ in 0..3000 {
             db.execute("INSERT INTO a VALUES (?1, ?2)", [((next(4) << 32) | next(500)), next(200)]).unwrap();
         }
@@ -38,8 +38,12 @@ use rerail_blocks::vector::Vector;
         for _ in 0..300 {
             db.execute("INSERT INTO c VALUES (?1)", [((next(4) << 32) | next(500))]).unwrap();
         }
+        // One row a key (`u.c0`), most keys of `a.c1`: a lookup.
+        for k in 0..180 {
+            db.execute("INSERT INTO u VALUES (?1, ?2)", [k, 1000 + next(50)]).unwrap();
+        }
         let src = |t: &str, cols: &str, types: &str| format!("t:x:{}:{}:{types}", hex(&format!("temp.{t}")), hex(cols));
-        let (a, b, c) = (src("a", "c0, c1", "ii"), src("b", "c0, c1", "ii"), src("c", "c0", "i"));
+        let (a, b, c, u) = (src("a", "c0, c1", "ii"), src("b", "c0, c1", "ii"), src("c", "c0", "i"), src("u", "c0, c1", "ii"));
         let rules = [
             // h0(x, z) :- a(x, y), b(y, z), z < x, @doc(z) = @doc(x), !c(z).
             format!("pos {a} v0 v1\npos {b} v1 v2\nlt v2 v0\ndeq v2 v0\nneg {c} v2\nhead v0 v2"),
@@ -63,6 +67,13 @@ use rerail_blocks::vector::Vector;
             format!("pos {a} v0 v1\nmax {a} v0 _ 1 v1\nhead v0 v1"),
             // h0(x, n) :- c(x), n = count : { b(_, _) }: no keys, the whole relation.
             format!("pos {c} v0\ncount {b} _ _ v1\nhead v0 v1"),
+            // h0(x, z) :- a(x, y), c(x), !c(z), b(y, z)... as lookups: a test and a negated one found in the join's
+            // stage (`mj::Stage::nlooks`), the negated one keyed by a slot the join binds, then a keyed join.
+            format!("pos {a} v0 v1\npos {c} v0\npos {b} v1 v2\nneg {c} v2\nhead v0 v2"),
+            // h0(x, w) :- a(x, y), u(y, w), w > 1020: a lookup that binds (`u` one row a key), its value tested.
+            format!("pos {a} v0 v1\npos {u} v1 v2\nlt i:1020 v2\nhead v0 v2"),
+            // h0(x, w) :- c(x), a(x, y), u(y, w): the lookup in a join's stage of many bindings, not a scan's.
+            format!("pos {c} v0\npos {a} v0 v1\npos {u} v1 v2\nhead v0 v2"),
         ];
         for (held, rooms) in [(false, None), (true, None), (false, Some("1")), (true, Some("1"))] {
         let mut got = Vec::new();
@@ -3840,5 +3851,73 @@ use rerail_blocks::vector::Vector;
             if !rows.contains(&-1) {
                 assert_eq!(rows[0], rows[1], "{what}: the same rows");
             }
+        }
+    }
+
+    /// Lookups in a recursive component's stage (`mj::Stage::nlooks`): `n` one row a node, a symbol, and `e2` one row
+    /// for some nodes, a number; each found in the join of the round's rows with `e`. The value bound, written to the
+    /// set head as it is, made a text of the arena (`cat`), tested, or only asked for; a lookup that finds no row drops
+    /// the binding. The device's rows are the CPU's, in the stage (none of them a stage of its own). On Metal the
+    /// scatter once read every lookup's row as none here (`look_probe`).
+    #[test]
+    fn a_recursive_components_lookups_are_the_cpus() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        db.execute_batch("CREATE TEMP TABLE n (c0, c1); CREATE TEMP TABLE e (c0, c1); CREATE TEMP TABLE e2 (c0, c1); CREATE TEMP TABLE r (c0);").unwrap();
+        for v in 0..200i64 {
+            db.execute("INSERT INTO n VALUES (?1, ?2)", rusqlite::params![v, format!("t{v}")]).unwrap();
+            if v > 0 {
+                db.execute("INSERT INTO e VALUES (?1, ?2)", [(v - 1) / 3, v]).unwrap();
+            }
+        }
+        db.execute_batch("INSERT INTO e2 SELECT c1, c1 * 7 FROM temp.e WHERE c1 % 2 = 0 OR c1 < 40; INSERT INTO r VALUES (0);").unwrap();
+        let n = format!("t:x:{}:{}:is", hex("temp.n"), hex("c0, c1"));
+        let e = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let e2 = format!("t:x:{}:{}:ii", hex("temp.e2"), hex("c0, c1"));
+        let root = format!("t:x:{}:{}:i", hex("temp.r"), hex("c0"));
+        // q(x, "t0") :- r(x).
+        let seed = format!("seed 0 {}", hex(&format!("pos {root} v0\nhead v0 x:{}", hex("t0"))));
+        let join = |body: &str| format!("join 0 0 {}", hex(&format!("pos d0 v0 v1\npos {e} v0 v2\n{body}")));
+        let cases = [
+            // q(y, m) :- q(x, _), e(x, y), n(y, m).
+            ("bound", join(&format!("pos {n} v2 v3\nhead v2 v3")), 200),
+            // q(y, t) :- q(x, t), e(x, y), n(y, _).
+            ("asked", join(&format!("pos {n} v2 v3\nhead v2 v1")), 200),
+            // q(y, t) :- q(x, t), e(x, y), e2(y, _): most odd nodes past 40 have no row.
+            ("missed", join(&format!("pos {e2} v2 v3\nhead v2 v1")), 94),
+            // q(y, t) :- q(x, t), e(x, y), e2(y, w), w > 5.
+            ("tested", join(&format!("pos {e2} v2 v3\nlt i:5 v3\nhead v2 v1")), 94),
+            // q(y, @dot(t, m)) :- q(x, t), e(x, y), n(y, m).
+            ("made", join(&format!("pos {n} v2 v3\nhead v2 cat:v1:v3")), 200),
+        ];
+        for (what, rule, rows) in cases {
+            let mut got = Vec::new();
+            for device in [false, true] {
+                let name = format!("looks_{what}_{device}");
+                db.execute_batch("DROP TABLE IF EXISTS temp.q; CREATE TEMP TABLE q (c0, c1);").unwrap();
+                let mut spec = vec![format!("name {name}")];
+                if device {
+                    spec.push("device".into());
+                }
+                spec.extend(["rel q is empty".to_owned(), seed.clone(), rule.clone()]);
+                super::super::open(&db, &spec.join("\n")).unwrap();
+                super::super::run(&db, &name, 0).unwrap();
+                if device {
+                    let r = super::take_report().expect("a device report");
+                    assert!(r.refused.is_none() && !r.handed && r.rounds > 3, "{what}: the component on the device: {r:?}");
+                }
+                super::super::close(&db, &name).unwrap();
+                let mut q: Vec<(i64, String)> = db.prepare("SELECT c0, sym_text(c1) FROM temp.q").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                q.sort_unstable();
+                got.push(q);
+            }
+            assert_eq!(got[0].len(), rows, "{what}: the CPU's rows");
+            assert_eq!(got[1], got[0], "{what}: the device's rows are the CPU's");
         }
     }

@@ -103,8 +103,9 @@ enum Kind {
     Map,
     /// The row program over the bindings.
     Filter,
-    /// An atom: its relation and key columns, in key order.
-    Atom { rel: Arc<InRel>, cols: Vector<usize> },
+    /// An atom: its relation and key columns, in key order; and its lookups (`mj::Stage::nlooks`, `look_blocks`):
+    /// each fused step's relation, key columns and probe block.
+    Atom { rel: Arc<InRel>, cols: Vector<usize>, looks: Vec<(Arc<InRel>, Vector<usize>, mj::Stage)> },
     /// An atom over the component's own relation `rel` (recursion, `fixpoint`): its last round's new rows
     /// (`delta`) or all of them, kept on the device by the rounds (`Own`).
     Own { rel: usize, delta: bool, cols: Vector<usize> },
@@ -443,7 +444,10 @@ fn program(d: &mut mj::Stage, f: &rowcode::Fused, kind: u32, after: &[Step]) -> 
             rowcode::Word::Doc(c) => (c, 1, kind),
             rowcode::Word::Call(c) => (c, 0, mj::CALL),
             rowcode::Word::Has(c) => (c, 0, mj::CALLED),
-            rowcode::Word::Held(_) | rowcode::Word::Look(..) | rowcode::Word::Bound { .. } => unreachable!("the device's fusion asks no input and spans no rows (`fused_at`)"),
+            // A lookup's (`look_blocks`): its column, narrowed where the run holds its relation (`narrowed_looks`).
+            rowcode::Word::Look(t, c) => ((t << 16) | c, 0, mj::LOOK),
+            rowcode::Word::Held(t) => (t, 0, mj::LOOKED),
+            rowcode::Word::Bound { .. } => unreachable!("the device's fusion spans no rows (`fused_at`)"),
         };
         d.col_kind[k] = kind;
         d.col_idx[k] = c as u32;
@@ -649,6 +653,52 @@ fn witness_stage(j: &JoinRule, i: usize, bound: &[bool]) -> Option<PStage> {
     Some(PStage { first: i, span: j.steps.len() - i, kind: Kind::Witness { rel: rel.clone(), cols, rest: probes }, desc: d, npassed: 0 })
 }
 
+/// The probe blocks of a fused program's tests (`rowcode::fused_looking`, `mj::Stage::nlooks`): each test's step of
+/// `after` (an atom of an input whose keys name one row, or a test that binds nothing), its relation, key columns and
+/// block. A key reads a slot bound before the atom (`SLOT`), a constant, the candidate's column (`ACOL`), or an
+/// earlier lookup's (`LCOL`: `k << 16 | c`); an atom's column tests are its block's. `None` where one is not a stage's
+/// probe: then the stage fuses only its calls.
+fn look_blocks(j: &JoinRule, f: &rowcode::Fused, after: &[Step]) -> Option<Vec<(Arc<InRel>, Vector<usize>, mj::Stage)>> {
+    let mut out = Vec::new();
+    for t in &f.tests {
+        let Step::Atom { src: Src::In(rel, _), neg, keys, tests, .. } = &after[t.at] else { return None };
+        let rel = j.bound(rel);
+        if t.view.is_some() || keys.len() > mj::MAX_KEYS || tests.len() > mj::MAX_TESTS || readable(rel, keys.len()).is_err() {
+            return None;
+        }
+        let mut b = mj::Stage { mode: if *neg { mj::ANTI } else { mj::SEMI }, ..mj::Stage::default() };
+        for (k, &(c, key)) in keys.iter().enumerate() {
+            b.key_rcol[k] = c as u32;
+            let (kind, slot, v) = match key {
+                Key::Const(v) => (mj::CONST, 0, v),
+                Key::Slot(x) => match t.slots.iter().find(|&&(y, _)| y == x).map(|&(_, b)| b) {
+                    Some(rowcode::Bind::Column(w)) => match f.columns[w] {
+                        rowcode::Word::Col(cc) => (mj::ACOL, cc as u32, 0),
+                        rowcode::Word::Look(u, cc) => (mj::LCOL, ((u << 16) | cc) as u32, 0),
+                        _ => return None,
+                    },
+                    Some(rowcode::Bind::Param(p)) => match f.params[p] {
+                        rowcode::Param { key: Key::Slot(y), doc: false } => (mj::SLOT, y as u32, 0),
+                        rowcode::Param { key: Key::Const(v), doc: false } => (mj::CONST, 0, v),
+                        _ => return None,
+                    },
+                    // The slot itself, bound before the atom.
+                    None => (mj::SLOT, x as u32, 0),
+                },
+            };
+            (b.key_kind[k], b.key_slot[k], b.key_const[k]) = (kind, slot, v);
+        }
+        b.nkeys = keys.len() as u32;
+        for (k, &(a, c)) in tests.iter().enumerate() {
+            b.test_a[k] = a as u32;
+            b.test_b[k] = c as u32;
+        }
+        b.ntests = tests.len() as u32;
+        out.push((rel.clone(), keys.iter().map(|&(c, _)| c).collect(), b));
+    }
+    Some(out)
+}
+
 /// `j`'s device plan, or the step the device cannot run. `own_texts`: the component's own columns whose values are
 /// arena texts (decision 0307: a `shortlex_min` relation's value, made by its rules' rounds into one arena; decision
 /// 0659: a recursive set head's column its rules make texts into), as (relation, column); `head`, `j`'s head relation:
@@ -825,13 +875,39 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 let mut npassed = 0;
                 // The calls after it computed in the stage (`device_call`), where the CPU's fusion takes the atom.
                 let over_view = matches!(src, Src::In(rel, _) if j.bound(rel).view.is_some());
+                // And its one-row lookups and tests found in the stage (`look_blocks`), as the CPU's fusion finds them.
+                let after = &j.steps[i + 1..];
+                let calls = |s: &Step| device_call(j, s, over_view, nodes.as_ref(), &deferred);
                 let calling = match (j.fused_at(i), &j.steps[i]) {
-                    (Some(_), Step::Atom { binds, .. }) => rowcode::fused_calling(binds, &j.steps[i + 1..], &|s| device_call(j, s, over_view, nodes.as_ref(), &deferred)).filter(|f| !f.calls.is_empty()),
+                    (Some(_), Step::Atom { binds, .. }) => {
+                        let looking = rowcode::fused_looking(binds, after, j.lookups.get(i + 1..).unwrap_or(&[]), &calls, mj::WITNESS_PROBES)
+                            .filter(|f| !f.tests.is_empty())
+                            .and_then(|f| Some((look_blocks(j, &f, after)?, f)));
+                        looking.or_else(|| rowcode::fused_calling(binds, after, &calls).filter(|f| !f.calls.is_empty()).map(|f| (Vec::new(), f)))
+                    }
                     _ => None,
                 };
+                let (looks, calling) = match calling {
+                    Some((looks, f)) => (looks, Some(f)),
+                    None => (Vec::new(), None),
+                };
+                let mut looks = Some(looks);
                 match calling.map(std::borrow::Cow::Owned).or_else(|| fused_at(j, i)) {
                     Some(f) if d.mode == mj::JOIN && fused_ok => {
                         program(&mut d, &f, mj::RIGHT, &j.steps[i + 1..])?;
+                        d.nlooks = f.tests.len() as u32;
+                        // A slot a lookup binds came from its relation's column, as an atom's does.
+                        for &(x, b) in &f.binds {
+                            if let rowcode::Bind::Column(w) = b
+                                && let rowcode::Word::Look(t, c) = f.columns[w]
+                                && let Some((rel, _, _)) = looks.as_ref().and_then(|l| l.get(t))
+                            {
+                                if x >= origin.len() {
+                                    origin.resize(x + 1, None);
+                                }
+                                origin[x] = Some((rel.clone(), c));
+                            }
+                        }
                         call_nodes(j, &f, &j.steps[i + 1..], &mut nodes);
                         binds(&mut d, &f, false);
                         for &(s, _) in &f.binds { bound[s] = true; }
@@ -869,7 +945,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 let cols = keys.iter().map(|&(c, _)| c).collect();
                 let kind = match (own, src) {
                     (Some((rel, delta)), _) => Kind::Own { rel, delta, cols },
-                    (None, Src::In(rel, _)) => Kind::Atom { rel: j.bound(rel).clone(), cols },
+                    (None, Src::In(rel, _)) => Kind::Atom { rel: j.bound(rel).clone(), cols, looks: if d.nlooks > 0 { looks.take().unwrap_or_default() } else { Vec::new() } },
                     (None, _) => unreachable!("an own source has its relation"),
                 };
                 if let Some((tmp, x)) = compared {
@@ -937,7 +1013,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                     Src::In(rel, _) => {
                         let rel = j.bound(rel);
                         readable(rel, keys.len())?;
-                        Kind::Atom { rel: rel.clone(), cols }
+                        Kind::Atom { rel: rel.clone(), cols, looks: Vec::new() }
                     }
                     Src::Delta(r) => Kind::Own { rel: *r, delta: true, cols },
                     Src::Full(r) | Src::FullMulti(r, _) => Kind::Own { rel: *r, delta: false, cols },
@@ -988,7 +1064,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str, own_texts: &[(
                 let kind = match src {
                     Src::In(rel, _) => {
                         readable(j.bound(rel), keys.len())?;
-                        Kind::Atom { rel: j.bound(rel).clone(), cols }
+                        Kind::Atom { rel: j.bound(rel).clone(), cols, looks: Vec::new() }
                     }
                     Src::Delta(r) => Kind::Own { rel: *r, delta: true, cols },
                     Src::Full(r) | Src::FullMulti(r, _) => Kind::Own { rel: *r, delta: false, cols },
@@ -1789,6 +1865,18 @@ fn narrowed(mut d: mj::Stage, at: &[u32]) -> mj::Stage {
     d
 }
 
+/// `d`'s lookup columns (`mj::LOOK`) reading their relations' columns where the device holds them: lookup k's column
+/// `c` at `at[k][c]`.
+fn narrowed_looks(mut d: mj::Stage, at: &[Vector<u32>]) -> mj::Stage {
+    for x in 0..d.ncols as usize {
+        if d.col_kind[x] == mj::LOOK {
+            let w = d.col_idx[x];
+            d.col_idx[x] = (w & !0xffff) | at[(w >> 16) as usize][(w & 0xffff) as usize];
+        }
+    }
+    d
+}
+
 thread_local! {
     static LAST: RefCell<Option<Report>> = const { RefCell::new(None) };
 }
@@ -1847,8 +1935,12 @@ struct Run<'p> {
     rels: Vec<Option<(Rc<mj::DevRel>, Option<Rc<mj::DevIndex>>)>>,
     /// Per atom stage, where its relation's columns lie in the device's copy (`resident`).
     places: Vec<Option<Vector<u32>>>,
-    /// Per witness stage, its probes' relations, sorts and descriptors (their columns where the copies hold them).
+    /// Per witness stage, its probes' relations, sorts and descriptors (their columns where the copies hold them); per
+    /// atom stage with lookups (`Kind::Atom::looks`), its lookups'.
     probes: Vec<Option<Vec<(Rc<mj::DevRel>, Option<Rc<mj::DevIndex>>, mj::Stage)>>>,
+    /// Per atom stage with lookups, where each lookup's relation's columns lie (`resident`): its program's lookup
+    /// columns read them there (`narrowed_looks`).
+    look_places: Vec<Option<Vec<Vector<u32>>>>,
     /// Each stage's screen: its relation's kept filter of a key's column (`screen_of`, decision 0488).
     screens: Vec<Option<mj::Screen>>,
     /// Per atom stage, the constants its stage adds as keys: a filtered view's read in place whole (`resident`).
@@ -2289,7 +2381,7 @@ impl<'p> Run<'p> {
         if uniq_cols.len() > 16 {
             return Err("a head of more than 16 slots".into());
         }
-        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None })
+        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], look_places: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None })
     }
 
     /// The space for stage `k`'s rows out, from its input's space.
@@ -2335,9 +2427,48 @@ impl<'p> Run<'p> {
                 }
                 Kind::Filter | Kind::Atom { .. } | Kind::Own { .. } | Kind::Verdict { .. } | Kind::Names | Kind::RowText { .. } | Kind::Witness { .. } => {
                     match (&s.kind, &self.rels[k]) {
-                        (Kind::Atom { rel, cols }, None) => {
-                            let (dev, ix, place, consts) = resident(rel, &right_cols(&s.desc), cols, s.desc.mode, batch, rep)?;
+                        (Kind::Atom { rel, cols, looks }, None) => {
+                            // Its columns its program reads and those its lookups key on (`ACOL`).
+                            let mut need = right_cols(&s.desc);
+                            for (_, _, b) in looks {
+                                need.extend((0..b.nkeys as usize).filter(|&q| b.key_kind[q] == mj::ACOL).map(|q| b.key_slot[q] as usize));
+                            }
+                            let (dev, ix, place, consts) = resident(rel, &need, cols, s.desc.mode, batch, rep)?;
                             self.screens[k] = screen_of(rel, &s.desc)?;
+                            if !looks.is_empty() {
+                                // Each lookup's columns: its own reads, those the program reads (`LOOK`), those a later
+                                // lookup keys on (`LCOL`).
+                                let read = |u: usize| -> Vec<usize> {
+                                    let mut v: Vec<usize> = (0..s.desc.ncols as usize).filter(|&x| s.desc.col_kind[x] == mj::LOOK && (s.desc.col_idx[x] >> 16) as usize == u).map(|x| (s.desc.col_idx[x] & 0xffff) as usize).collect();
+                                    for (_, _, b) in looks {
+                                        v.extend((0..b.nkeys as usize).filter(|&q| b.key_kind[q] == mj::LCOL && (b.key_slot[q] >> 16) as usize == u).map(|q| (b.key_slot[q] & 0xffff) as usize));
+                                    }
+                                    v
+                                };
+                                let mut probes = Vec::new();
+                                let mut lplaces: Vec<Vector<u32>> = Vec::new();
+                                for (u, (r, bcols, b)) in looks.iter().enumerate() {
+                                    let mut bneed = right_cols(b);
+                                    bneed.extend(read(u));
+                                    bneed.sort_unstable();
+                                    bneed.dedup();
+                                    let (bdev, bix, bplace, bconsts) = resident(r, &bneed, bcols, b.mode, batch, rep)?;
+                                    let mut b = with_consts(narrowed(*b, &bplace), &bconsts);
+                                    for q in 0..b.nkeys as usize {
+                                        if b.key_kind[q] == mj::ACOL {
+                                            b.key_slot[q] = place[b.key_slot[q] as usize];
+                                        } else if b.key_kind[q] == mj::LCOL {
+                                            let w = b.key_slot[q];
+                                            let at: &Vector<u32> = &lplaces[(w >> 16) as usize];
+                                            b.key_slot[q] = (w & !0xffff) | at[(w & 0xffff) as usize];
+                                        }
+                                    }
+                                    probes.push((bdev, bix, b));
+                                    lplaces.push(bplace);
+                                }
+                                self.probes[k] = Some(probes);
+                                self.look_places[k] = Some(lplaces);
+                            }
                             self.rels[k] = Some((dev, ix));
                             self.places[k] = Some(place);
                             self.consts[k] = consts;
@@ -2441,11 +2572,12 @@ impl<'p> Run<'p> {
                         batch.row_stage(desc, left, auto.as_ref().map(|(b, p)| (&**b, *p)), id, right, None, i, o, &self.totals, &self.counters, self.counter[k], &out)
                     } else {
                         let desc = with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k]);
-                        if let Some(probes) = &self.probes[k] {
-                            let rest: Vec<(mj::Stage, &mj::DevRel, Option<&mj::DevIndex>)> = probes.iter().map(|(r, ix, b)| (*b, &**r, ix.as_deref())).collect();
+                        let desc = self.look_places[k].as_deref().map_or(desc, |at| narrowed_looks(desc, at));
+                        let rest: Vec<(mj::Stage, &mj::DevRel, Option<&mj::DevIndex>)> = self.probes[k].iter().flatten().map(|(r, ix, b)| (*b, &**r, ix.as_deref())).collect();
+                        if matches!(s.kind, Kind::Witness { .. }) {
                             batch.witness(desc, left, right.ok_or("a witness with no relation")?, self.screens[k].as_ref(), &rest, i, o, &self.totals, &out)
                         } else {
-                            batch.stage(desc, left, right, self.screens[k].as_ref(), i, o, &self.totals, &self.counters, self.counter[k], &out)
+                            batch.stage(desc, left, right, &rest, self.screens[k].as_ref(), i, o, &self.totals, &self.counters, self.counter[k], &out)
                         }
                     }
                     .map_err(|e| format!("{e:?}: a stage's space for {cap_in} rows"))?;
@@ -2607,7 +2739,7 @@ pub(in crate::code_rule_dsl) fn build_indexes(plans: &[&Plan]) -> Result<usize, 
         let mut rep = Report::default();
         let mut held = Vec::new();
         for s in plans.iter().flat_map(|p| &p.stages) {
-            let Kind::Atom { rel, cols } = &s.kind else { continue };
+            let Kind::Atom { rel, cols, .. } = &s.kind else { continue };
             // An axis its stage walks on the tape has no index to build; asking where its rows lie (`read_in_place`)
             // would solve the whole axis on the host, ahead of the level (`Within::in_block`): 2,000 samples of the
             // build ahead on `all` (2026-11-27).
@@ -3008,7 +3140,10 @@ fn made_before_encoding(rules: &[(&Plan, &JoinRule, usize)]) {
     for (plan, _, _) in rules {
         for s in &plan.stages {
             match &s.kind {
-                Kind::Atom { rel, .. } => made(rel),
+                Kind::Atom { rel, looks, .. } => {
+                    made(rel);
+                    looks.iter().for_each(|(r, _, _)| made(r));
+                }
                 Kind::Witness { rel, rest, .. } => {
                     made(rel);
                     rest.iter().for_each(|(r, _, _)| made(r));
@@ -3543,7 +3678,7 @@ fn encode_place(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], stor
                 }
                 let fresh_rows = b.table(k, guess).map_err(e)?;
                 let counters = mj::Words::zeroed(1).map_err(e)?;
-                b.stage(d, &rows, Some((&dev, Some(&ix))), None, slot.unwrap_or(0), 2, &words, &counters, None, &fresh_rows).map_err(e)?;
+                b.stage(d, &rows, Some((&dev, Some(&ix))), &[], None, slot.unwrap_or(0), 2, &words, &counters, None, &fresh_rows).map_err(e)?;
                 pre._hold.0.push(rows);
                 pre._hold.1.push((dev, ix));
                 (fresh_rows, Some(2))
@@ -3686,7 +3821,7 @@ fn place(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], store: &Sto
             let fresh_rows = mj::Table::new(k, cap).map_err(|e| format!("{e:?}"))?;
             let counters = mj::Words::zeroed(1).map_err(|e| format!("{e:?}"))?;
             // A stage reads its bindings' count from its in-slot: the union's is the cap (slot 0).
-            b.stage(d, &rows, Some((&dev, Some(&ix))), None, slot.unwrap_or(0), 2 + j, &words, &counters, None, &fresh_rows).map_err(|e| format!("{e:?}"))?;
+            b.stage(d, &rows, Some((&dev, Some(&ix))), &[], None, slot.unwrap_or(0), 2 + j, &words, &counters, None, &fresh_rows).map_err(|e| format!("{e:?}"))?;
             hold.push(std::mem::replace(&mut rows, fresh_rows));
             hold_rels.push((dev, ix));
             slot = Some(2 + j);

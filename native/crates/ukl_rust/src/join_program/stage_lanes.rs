@@ -34,9 +34,9 @@ type W<const N: usize> = Mask<i64, N>;
 
 /// Whether stage `s` runs at lanes: a join, a semi-join or an anti-join of a relation in its block or a view read in
 /// place, probed by its keys through its index (or every row), with no walk of the tape (`has`, a parent's children),
-/// text, aggregate or text test.
+/// text, aggregate or text test; and no lookups (`Stage::nlooks`), which a candidate's thread finds (`looks_find`).
 pub(super) fn runs_at_lanes(s: &Stage) -> bool {
-    s.v_has == 0 && s.v_parent == 0 && s.mode <= 2 && s.nkeys <= 8 && s.nslots <= 16
+    s.v_has == 0 && s.v_parent == 0 && s.mode <= 2 && s.nkeys <= 8 && s.nslots <= 16 && s.nlooks == 0
 }
 
 #[inline(always)]
