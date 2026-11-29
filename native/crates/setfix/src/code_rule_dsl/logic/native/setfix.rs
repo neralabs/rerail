@@ -7118,15 +7118,17 @@ pub fn hold_empty(conn: impl Scoped, table: &str, types: Vec<u8>) {
     on(conn).derived.lock().insert(table.to_owned(), InRel::flat(&[], types));
 }
 
-/// Holds `table` in `conn`'s run as a relation of `rows` (flat, `types.len()` values each): one a run kept from an
-/// earlier run of the same stratum over the same inputs (decision 0077 §4), read as if this run had derived it.
+/// Holds `table` in `conn`'s run as a relation of `rows` (flat, `types.len()` values each): the program's stated facts
+/// (the planner's), every document's alike, which every unit of a chunk reads whole (decision 0724 §9) as a program's
+/// constants are. Held while units are bound, they were taken for rows of any document's, and the 28 components of
+/// the Rust pack that read one ran whole (200 files, 2026-11-28), and those that read theirs after them.
 pub fn hold_rows(conn: &Connection, table: &str, types: Vec<u8>, rows: Vector<i64>, n: usize) {
     crate::code_rule_dsl::logic::run::shape::held(table);
     let rel = InRel::kept(types, rows, n);
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    held_while_units(conn, table, rel.n);
+    held_while_units(conn, table, 0);
     on(conn).derived.lock().insert(table.to_owned(), rel);
 }
 
