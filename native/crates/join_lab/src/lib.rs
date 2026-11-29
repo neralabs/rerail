@@ -12,6 +12,7 @@ pub mod chain;
 pub mod class;
 pub mod counters;
 pub mod generate;
+mod items;
 #[cfg(feature = "metal")]
 pub mod metal;
 pub mod page;
@@ -308,7 +309,9 @@ impl Wave {
             binds[k] = mems[i].base() as u64;
             bind_regions[k] = i;
         }
-        Ok(Loaded {
+        let mut l = Loaded {
+            items: Vec::new(),
+            item_params: Vec::new(),
             #[cfg(feature = "metal")]
             wraps,
             wave: self.clone(),
@@ -317,7 +320,12 @@ impl Wave {
             bind_regions,
             relocations: bound,
             reverse: false,
-        })
+        };
+        // Its class items, made again from their records where the program's Rust runs it (the CPU device's).
+        if e == Engine::Program {
+            (l.items, l.item_params) = items::bind(&l).map_err(bad)?;
+        }
+        Ok(l)
     }
 }
 
@@ -435,6 +443,11 @@ impl Drop for Mem {
 
 /// A launch placed in the lab, ready to run (`run`), then to compare (`compare`).
 pub struct Loaded {
+    /// Its class items (`items::bind`), each one's functions and state in its parameters: dropped first, before the
+    /// regions they read.
+    pub items: Vec<Box<rerail_join_classes::item::Item>>,
+    /// Where each one's `ClassP` lies (its parameters' first bytes): the lab's functions and state, not compared.
+    item_params: Vec<usize>,
     /// Its regions' wraps for the device (the `metal` engine's): released before the memory they wrap, as a field
     /// before `mems`.
     #[cfg(feature = "metal")]
@@ -572,7 +585,11 @@ impl Loaded {
                 continue;
             }
             // The words bound again hold the lab's addresses, the after-image the engine's: not compared.
-            let skip: std::collections::HashSet<usize> = relocated.iter().filter(|q| q.0 == i).map(|q| q.1).collect();
+            let mut skip: std::collections::HashSet<usize> = relocated.iter().filter(|q| q.0 == i).map(|q| q.1).collect();
+            // A class item's `ClassP` holds the lab's functions and state, the after-image the engine's.
+            for &p in self.item_params.iter().filter(|&&p| m.base() <= p && p < m.base() + m.len()) {
+                skip.extend((p - m.base()..p - m.base() + size_of::<rerail_ukl_rust::join_program::ClassP>()).step_by(8));
+            }
             let mut d = Diff { region: name.clone(), compared: 0, differ: 0, first: None, words: Vec::new(), before: None };
             let mut hold = |at: usize, want: &[u8]| {
                 let got = m.bytes(at, want.len());

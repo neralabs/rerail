@@ -2343,6 +2343,42 @@ impl<'p> Run<'p> {
             .collect()
     }
 
+    /// Its class item's head and stages as a capture records them (`mj::ClassRecord`, read by
+    /// `rerail_join_classes::item::records`): its rows' slots, its stages' tables and counters, its last's guess; each
+    /// stage's record bound as its part reads it (its view's, else bound to its relation), its flags from its
+    /// description (`descs`).
+    fn records(&self) -> Result<(Vec<u64>, Vec<mj::ClassRecord>), String> {
+        use rerail_join_classes::item::{AUTO, MAP, NO_CACHE, NO_COUNTER, PASS, RECORDS_MAGIC, VIEW, WHOLE};
+        use rerail_join_classes::class::Form;
+        let last = self.io.last().map_or(0, |io| io.1);
+        let mut head = vec![RECORDS_MAGIC, self.uniq_cols.len() as u64];
+        head.extend(self.uniq_cols.iter().map(|&c| c as u64));
+        head.push(self.io.len() as u64);
+        head.extend(self.io.iter().flat_map(|&(i, o)| [i as u64, o as u64]));
+        head.extend(self.counter.iter().map(|c| c.map_or(NO_COUNTER, |c| c as u64)));
+        head.push(self.caps[last] as u64);
+        let mut recs = Vec::with_capacity(self.plan.stages.len());
+        for (k, (s, d)) in self.plan.stages.iter().zip(self.descs()).enumerate() {
+            let flags = u64::from(d.view.is_some()) * VIEW
+                | u64::from(d.rel.is_some()) * WHOLE
+                | match d.form {
+                    Form::Pass => PASS,
+                    Form::Map => MAP,
+                    Form::Stage => 0,
+                }
+                | u64::from(d.auto.is_some()) * AUTO;
+            let bare = with_consts(self.places[k].as_deref().map_or(s.desc, |at| narrowed(s.desc, at)), &self.consts[k]);
+            let (stage, r, rf) = match (&self.views[k], &self.rels[k]) {
+                (Some((st, r, rf)), _) => (**st, *r, *rf),
+                (None, Some((dev, ix))) => mj::bound_right(bare, dev, ix.as_deref()).map_err(|e| format!("{e:?}: a class item's record bound"))?,
+                (None, None) => (bare, 0, 0),
+            };
+            let witness = self.witness[k].iter().map(|(st, r, rf)| (**st, *r, *rf)).collect();
+            recs.push(mj::ClassRecord { flags, index: d.index as u64, stage, r, rf, cache: d.cache_id.map_or(NO_CACHE, u64::from), witness });
+        }
+        Ok((head, recs))
+    }
+
     /// Witness stage `k`'s relations made resident (`resident`): its first atom's, with the columns its stage reads and
     /// those its probes key on, and each probe's, its keys of the first atom's columns at their places there.
     fn witness_resident(&mut self, k: usize, batch: &mut mj::Batch, rep: &mut Report) -> Result<(), String> {
@@ -2386,8 +2422,7 @@ impl<'p> Run<'p> {
             return Ok(false);
         }
         let rounds = own.is_some();
-        // A capture records its stages (the join lab replays them): a captured round runs them.
-        if rounds && (class_item::off() || classes_checked() || batch.capturing() || self.plan.arena.iter().any(|&a| a)) {
+        if rounds && (class_item::off() || classes_checked() || self.plan.arena.iter().any(|&a| a)) {
             return Ok(false);
         }
         if !self.plan.stages.iter().enumerate().all(|(k, s)| match &s.kind {
@@ -2537,7 +2572,9 @@ impl<'p> Run<'p> {
             }
         }
         let p = self.item.as_ref().expect("its item").params();
-        batch.class_item(&p, &[], last, &self.totals, &self.counters, &out, grow).map_err(|e| format!("{e:?}: a class item"))?;
+        // A capture's: what the join lab makes the item again from (`rerail_join_classes::item::records`).
+        let recs = if batch.capturing() { Some(self.records()?) } else { None };
+        batch.class_item(&p, recs.as_ref().map(|(h, r)| (&h[..], &r[..])), &[], last, &self.totals, &self.counters, &out, grow).map_err(|e| format!("{e:?}: a class item"))?;
         self.tables[last] = Some(out);
         rep.class_items += 1;
         Ok(())
@@ -2591,12 +2628,13 @@ fn encode_levels(runs: &mut [(&mut Run<'_>, usize)], batch: &mut mj::Batch, rep:
         r.encode_head(batch)?;
     }
     // The join lab's captures (`join_capture`): each run's shape, rule, work (its inputs' rows) and stage records,
-    // named on the launch that runs it.
+    // named on the launch that runs it; a class item's rule named as one (`rule item:…`: no stage records).
     if batch.capturing() {
-        for (x, (r, _)) in runs.iter().enumerate().filter(|(_, (r, _))| !r.class && r.item.is_none()) {
+        for (x, (r, _)) in runs.iter().enumerate().filter(|(_, (r, _))| !r.class) {
             let work = r.rels.iter().flatten().map(|(rel, _)| rel.rows as u64).sum::<u64>().max(1);
             let shape = r.shape.get_or_init(|| shape_of(r, &r.plan).name()).clone();
-            batch.label(mj_capture::Label { shape, rule: format!("rule {:016x}", r.plan.key), work, stratum: r.stratum, records: records[x] });
+            let rule = format!("rule {}{:016x}", if r.item.is_some() { "item:" } else { "" }, r.plan.key);
+            batch.label(mj_capture::Label { shape, rule, work, stratum: r.stratum, records: records[x] });
         }
         batch.records = 0;
     }
@@ -2617,7 +2655,7 @@ impl<'p> Run<'p> {
 
     /// Why its rows are not the CPU's, once it ran: an aggregate's sum past 64 bits (the CPU's fold holds 128).
     fn failed(&self) -> Option<String> {
-        if let Some(why) = self.item.as_ref().and_then(|it| it.failed.borrow().clone()) {
+        if let Some(why) = self.item.as_ref().and_then(|it| it.failed()) {
             return Some(why);
         }
         let set = |mode| self.plan.stages.iter().zip(&self.counter).any(|(s, c)| s.desc.mode == mode && c.is_some_and(|c| self.counters.get(c) != 0));

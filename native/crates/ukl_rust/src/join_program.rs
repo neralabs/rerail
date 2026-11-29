@@ -4784,6 +4784,27 @@ pub struct Record {
     pub kept: Option<(*const u8, u32)>,
 }
 
+/// The class items of the launch whose buffers `argv` holds, each once, in its jobs' order: its job, its kind (a
+/// count's, `PK_CLASS_COUNT`, or a grow's) and its parameters (`Job::p`: its `ClassP`, the records the engine wrote
+/// after it while capturing). Of the first `items` items.
+///
+/// # Safety
+///
+/// As `records`'.
+pub unsafe fn class_jobs(argv: *const *const u8, items: usize) -> Vec<(u32, u32, *mut u8)> {
+    let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
+    let (jobs, its) = (buf(0) as *const Job, buf(1) as *const Item);
+    let mut seen = std::collections::BTreeMap::new();
+    for i in 0..items {
+        let it = *its.add(i);
+        let (kind, x) = (it.what >> 24, it.what & 0xff_ffff);
+        if matches!(kind, PK_CLASS_COUNT | PK_CLASS_GROW) {
+            seen.entry(x).or_insert(kind);
+        }
+    }
+    seen.into_iter().map(|(x, kind)| (x, kind, (*jobs.add(x as usize)).p as *mut u8)).collect()
+}
+
 /// The stage records of the launch whose buffers `argv` holds (`join_run`'s), each once, in its jobs' order: the jobs
 /// of the first `items` items whose kind is a stage's.
 ///

@@ -1178,6 +1178,19 @@ pub(in crate::code_rule_dsl) fn bound_right(mut stage: Stage, rel: &DevRel, inde
     Ok((stage, r, rf))
 }
 
+/// A class item's stage as a capture records it (`Batch::class_item`, `rerail_join_classes::item::Rec`): its flags
+/// (`item::VIEW`, …), its index's number, its record as its part reads it, the addresses of its relation's block and
+/// its far base's (0: none), its id in the rolling cache (`item::NO_CACHE`: none), a witness's probes bound.
+pub(in crate::code_rule_dsl) struct ClassRecord {
+    pub(in crate::code_rule_dsl) flags: u64,
+    pub(in crate::code_rule_dsl) index: u64,
+    pub(in crate::code_rule_dsl) stage: Stage,
+    pub(in crate::code_rule_dsl) r: u64,
+    pub(in crate::code_rule_dsl) rf: u64,
+    pub(in crate::code_rule_dsl) cache: u64,
+    pub(in crate::code_rule_dsl) witness: Vec<(Stage, u64, u64)>,
+}
+
 /// An index whose builder runs in a batch: marked built (`Relation::index_built`) once the batch's work completes.
 struct Building {
     home: std::sync::Arc<crate::code_rule_dsl::facts::rows::Facts>,
@@ -2774,12 +2787,36 @@ impl Batch {
     /// counters into `totals` and `counters`. Counted, then copied into `out` as its count placed it (`out` placed,
     /// as a scan's is); or, `grow`, written straight into `out`'s room (not placed), which the gate holds its rows to.
     /// `reads`: the addresses of what it reads that its level's jobs may write, which order it after them.
+    ///
+    /// `records`, where the batch captures (`capturing`): the words of the item's head and its stages' records
+    /// (`rerail_join_classes::item::records`), written after its `ClassP`, their addresses named, so a capture binds
+    /// them again and the join lab makes the item again from them.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::code_rule_dsl) fn class_item(&mut self, class: &[u8], reads: &[u64], out_slot: usize, totals: &Words, counters: &Words, out: &Table, grow: bool) -> Result<(), Error> {
+    pub(in crate::code_rule_dsl) fn class_item(&mut self, class: &[u8], records: Option<(&[u64], &[ClassRecord])>, reads: &[u64], out_slot: usize, totals: &Words, counters: &Words, out: &Table, grow: bool) -> Result<(), Error> {
         assert_eq!(out.placed(), !grow, "a class item's table placed by its count, or its room fixed where it grows");
         let stage = Stage { cap_in: 1, cap_out: out.room() as u32, in_slot: 0, out_slot: out_slot as u32, counter: NONE, nslots: out.slots as u32, ..Stage::default() };
         let mut job = Job::new(if grow { JobKind::ClassGrow } else { JobKind::Class }, 0, stage);
-        job.p = Some(class.to_vec());
+        let mut p = class.to_vec();
+        if let Some((head, recs)) = records {
+            let named = |job: &mut Job, a: u64| if a == 0 { 0 } else { job.names(a) };
+            p.extend(head.iter().flat_map(|w| w.to_ne_bytes()));
+            for r in recs {
+                let (rr, rf) = (named(&mut job, r.r), named(&mut job, r.rf));
+                for w in [r.flags, r.index, rr, rf, r.cache, r.witness.len() as u64] {
+                    p.extend(w.to_ne_bytes());
+                }
+                p.extend_from_slice(r.stage.bytes());
+                job.reached.extend([r.stage.v_dir, r.stage.v_set].into_iter().filter(|&a| a != 0));
+                for (st, wr, wf) in &r.witness {
+                    let (wr, wf) = (named(&mut job, *wr), named(&mut job, *wf));
+                    p.extend(wr.to_ne_bytes());
+                    p.extend(wf.to_ne_bytes());
+                    p.extend_from_slice(st.bytes());
+                    job.reached.extend([st.v_dir, st.v_set].into_iter().filter(|&a| a != 0));
+                }
+            }
+        }
+        job.p = Some(p);
         job.makes_placed(out, &[(0, CAP_OUT)]);
         let dummy = self.dummy.buffer.clone();
         job.desc.l = job.reach(&dummy, 0, false)?;
