@@ -1,6 +1,6 @@
 # The Windows hook cases rename no program a hook just ran from
 
-For [pull request #1225](https://github.com/neralabs/rerail/pull/1225), head ec54f838ec. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1225](https://github.com/neralabs/rerail/pull/1225), head 85ca1478dd. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1225](https://github.com/neralabs/rerail/pull/1225), head ec5
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 58 lines in 1 file: 0 ship, 58 are the tests it changes, 0 are other tests and text | Fast. One test file, no product code. | Nothing. It stands alone on `main` 402d2e38df. | 2 |
+| 59 lines in 1 file: 0 ship, 59 are the tests it changes, 0 are other tests and text | Fast. One test file, no product code. | Nothing. It stands alone on `main` 402d2e38df. | 2 |
 
 ## 2. Intent, and the gap
 
@@ -44,7 +44,7 @@ One change, low risk: one test file; no product code changes.
 
 | Change | Check | Its limit, or why it does not hold yet |
 |---|---|---|
-| install/state | independent review | The repository's reviewer approved 89046e1b3a with one nit, which this head closes; no reader has read this head yet. |
+| install/state | independent review | The repository's reviewer approved ec54f838ec with one nit, which this head closes; no reader has read this head yet. |
 | install/state | CI at this head | GitHub's CI has no result at this head yet. |
 
 </details>
@@ -100,10 +100,11 @@ The description on GitHub is the record: "How you tested it" holds the runs at `
 | Windows 11 | Both cases under a stand-in that holds the recorded `node.exe` after each start, at `main` and here | `main` failed 3 of 3 rounds with the CI error; this head passed 3 of 3. |
 | Windows 11 | Two mutants under the stand-in: the rename after a start put back, the removal after a start put back | Each failed 3 of 3 rounds with `EBUSY`. |
 | Windows 11 | The whole file at `main` and at 89046e1b3a, with set-up writing the `node` entry it wrote before #656 | The same 18 cases failed on both sides, 77 passed and 41 skipped; the three hook cases fail at the same check. |
-| Windows 11 | Set-up writing the `node` entry where the recorded Node is missing or no program, or the launcher is missing, at 89046e1b3a and here | At 89046e1b3a 2 of the 4 later installs passed; here each of the 4 fails at the check of the entry. |
+| Windows 11 | Set-up writing the `node` entry where the recorded Node is missing or no program, or the launcher is missing, at 89046e1b3a and here | At 89046e1b3a 2 of the 4 later installs passed; here each of the 4 fails at the comparison of the entry. |
+| Windows 11 | Set-up writing `cmd.exe` from another folder, SysWOW64, at ec54f838ec and here | At ec54f838ec the three cases passed; here each of the 7 installs fails the comparison of the entry. |
 | Windows 11 | The file 30 times at this head, beside its shard neighbours | 30 of 30: 214 passed and 41 skipped a round. |
 | Linux x64 | The file at this head, and 30 times beside its shard neighbours | 130 passed, 6 skipped (the Windows cases), as at `main`; 30 of 30. |
 
-**Sources.** The branch at ec54f838ec and its diff against `main` 402d2e38df, read on 28 November 2026; CI logs of runs 45231357192 and 46199676128; runs on Windows 11 and Linux x64 machines.
+**Sources.** The branch at 85ca1478dd and its diff against `main` 402d2e38df, read on 28 November 2026; CI logs of runs 45231357192 and 46199676128; runs on Windows 11 and Linux x64 machines.
 
 </details>
