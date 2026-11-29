@@ -2302,11 +2302,6 @@ impl Component {
             && solver().is_some_and(|dev| plans.iter().any(|(_, p)| dev.reads_own(p) && dev.rebased(p, 0).is_none()))
         {
             Some("on the device, recursive")
-        } else if self.device.is_some() && std::env::var("RERAIL_DEVICE_UNITS").map_or(true, |v| v != "on") {
-            // A device component's units run a stratum each (each encoded, run and completed apart, their tables
-            // leased a unit at a time): 3.5 times the chunk's CPU on all (2026-11-28, m3). Over the chunk whole
-            // until one launch's outer loop is its units.
-            Some("on the device")
         } else if !self.maint.removes.is_empty() || !self.maint.adds.is_empty() || !self.maint.drivers.is_empty() {
             Some("the maintain mode")
         } else if !self.requests.is_empty() || !self.produced.is_empty() {

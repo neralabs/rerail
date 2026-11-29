@@ -5097,7 +5097,7 @@ impl Batch {
     /// (`with_matchers_from`: decisions 0616, 0683), with no matchers.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn after(store: &dyn FactStore, documents: Vec<impl Into<Input>>, projection: &Projection, earlier: Earlier) -> StoreResult<Arc<Self>> {
-        let mut growth = Growth { renew: earlier.held, keeps_strings: earlier.session, share: earlier.chunks, ..Growth::default() };
+        let mut growth = Growth { renew: earlier.held, keeps_strings: earlier.session, share: earlier.chunks, block: earlier.block, ids: earlier.ids, ..Growth::default() };
         Self::add(&mut growth, store, inputs(documents), projection, &[], &[], false, None, &HashMap::new(), false).map(|(batch, _)| batch)
     }
     /// Its vocabulary's strings (`vocabulary`), sorted: a text test's scan reads them.
@@ -7469,7 +7469,7 @@ pub fn unit_sources(
             let inputs: Vec<Input> = docs.iter().map(|&i| chunk.docs.given_input(i)).collect();
             // In the chunk's block, where the documents it shares lie: a unit's rows of them are read where they lie,
             // on the device too (`device_chunk::views_in_place`), not refused as of another block's.
-            let earlier = Earlier { held: None, session: false, chunks: vec![made.clone()], block: Some(Arc::clone(&chunk.block)) };
+            let earlier = Earlier { held: None, session: false, chunks: vec![made.clone()], block: Some(Arc::clone(&chunk.block)), ids: Some(Arc::clone(chunk.docs.ids())) };
             with_matchers_from(store, inputs, sets, matchers, tests, binding, projection, &HashMap::new(), earlier)
         })
         .collect()
@@ -7487,6 +7487,9 @@ pub struct Earlier {
     /// The block the batch is made in, where it is the chunk's whose documents it shares (a chunk's unit, decision
     /// 0724 §9); else one of its own.
     pub block: Option<Arc<Block>>,
+    /// The ids its documents are numbered in, where it is a chunk's unit: the chunk's (its documents are the chunk's,
+    /// numbered there), not a page table of its own in the chunk's block (a unit's each filled the block).
+    pub ids: Option<Arc<made::Ids>>,
 }
 
 /// [`with_matchers`]'s sources of a run's corpus batch, taking what `earlier` holds of its documents as made.
@@ -7508,6 +7511,9 @@ pub fn with_matchers_from(
     grower.growth.share = earlier.chunks;
     if let Some(b) = earlier.block {
         grower.growth.block = Some(b);
+    }
+    if let Some(ids) = earlier.ids {
+        grower.growth.ids = Some(ids);
     }
     grower.sources_of(store, inputs(documents), Some(matchers), tests, binding, projection, given, false).map(|(out, batch)| finish(out, &batch, sets, projection, binding))
 }
