@@ -67,15 +67,12 @@ pub struct ViewDoc {
     /// children are its numbered tape children, walked as any parent's (`child_first`, `child_next`); 0 where a
     /// numbered node's parent is left out, its `child` parent the root.
     pub parented: u32,
-    /// SPIKE (shared strata work, A): by local id, the numbered node's tape node and its id's low bits (`[u32; 2]`s),
-    /// derived once at the entry's making in its block; empty: read by the numbering (`num_select`, `num_low_of`).
-    pub node_table: Run,
-    /// SPIKE (local fixes, 1): the numbered nodes' local ids by their place among every granule's own nodes, in
-    /// granule order (`Numbering::own_place_of`, `own_numbers`), derived once with `node_table`: an id's local is the
-    /// numbering's slot entry and then one load, not a search of the granule's children. Empty where `node_table` is.
-    pub node_by_id: Run,
+    /// A packed map (`crate::packed`, about 1.25 bytes an entry), derived once at the entry's making in its block:
+    /// by number, a numbered node's tape node (`node_x`), its id under tape ids. An escaped entry, or an empty map, is
+    /// read from the numbering.
+    pub node_x: Run,
 }
-const _: () = assert!(std::mem::size_of::<ViewDoc>() == 16 + 16 * 2 + 16 + 24 + 16 * 7 + 16 + 16 + 16);
+const _: () = assert!(std::mem::size_of::<ViewDoc>() == 16 + 16 * 2 + 16 + 24 + 16 * 7 + 16 + 16);
 
 /// A language's place in the codes' directory (decision 0697, `rerail_tape_format::codes_dir`, in the binary): by
 /// tape tag, the offsets from the directory's first byte of its codes' kind atoms and field atoms (u32s, by the tape's
@@ -323,6 +320,35 @@ impl IdPages {
     }
 }
 
+/// The `node` view's rows by kind over a views' directory (decision 0706 step 0: `node` probed by its kind reads its
+/// batches' lists, no index of the view), in the directory's block beside it, self-relative: the directory's kinds,
+/// ascending (`kinds`, i64s), each kind's candidates `vstart[k]..vstart[k + 1]` (u32s, `nkinds + 1`), and the
+/// segments they lie in (`segs`, ascending by `v`): each a kind's rows of one batch (`KindRows`, decision 0700: the
+/// batch's `node` rows, u32s), where its first candidate is (`v`), that batch's first document of the directory
+/// (`doc_base`), and its first row (`at`, an offset in the block). A candidate `q`'s row: its segment's entry `q - v`,
+/// past `rows[doc_base].rows[0]` (the batch's first `node` row there). Offsets are in the block, which both executors
+/// read at their own base.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct KindTable {
+    pub nkinds: u32,
+    pub nsegs: u32,
+    pub kinds: u64,
+    pub vstart: u64,
+    pub segs: u64,
+}
+const _: () = assert!(std::mem::size_of::<KindTable>() == 32);
+
+/// A segment of a `KindTable`.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct KindSeg {
+    pub v: u32,
+    pub doc_base: u32,
+    pub at: u64,
+}
+const _: () = assert!(std::mem::size_of::<KindSeg>() == 16);
+
 /// No document (`ViewDir::doc_of_key`).
 pub const NO_DOC: u32 = u32::MAX;
 
@@ -556,7 +582,10 @@ pub fn lower_bound(keys: &[u32], key: u32) -> u32 {
 /// A view's number in a kernel's reads (`ViewDir`'s rows' and `vread`'s): `node`, `child`, `field`, `core_node`,
 /// `line`, then core.rerail's places (`Loc`): `line`, `end_line`, `col`, `docof`; then `tape`, `ast_depth` and
 /// `node_order`; then `op`, then `doc` (a row per file: its key, its path's and module's atoms).
-pub const VIEWS: [&str; 14] = ["view_node", "view_child", "view_field", "view_core", "view_line", "view_loc_line", "view_loc_end", "view_loc_col", "view_loc_docof", "view_tape", "view_depth", "view_order", "view_op", "view_doc"];
+/// A token's `Loc` views (`view_tok_*`, decision 0724 §3: a token has reads of its own) are the positions the tape
+/// stores, its nodes then its tokens (a named leaf's token is its node), no line, span or end point; the others'
+/// (`view_loc_*`) every position, a `place`'s reads taking any.
+pub const VIEWS: [&str; 18] = ["view_node", "view_child", "view_field", "view_core", "view_line", "view_loc_line", "view_loc_end", "view_loc_col", "view_loc_docof", "view_tape", "view_depth", "view_order", "view_op", "view_tok_line", "view_tok_end", "view_tok_col", "view_tok_docof", "view_doc"];
 /// `doc`'s slot (`VIEWS`' last): its first rows, one a file.
 pub const DOC_VIEW: usize = VIEWS.len() - 1;
 

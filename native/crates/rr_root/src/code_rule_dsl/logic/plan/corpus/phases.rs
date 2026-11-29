@@ -616,6 +616,72 @@ pub const STAGE_OF_LOADING: &str = "stage_of_loading";
 /// The prefix of a probe's name (`Staged::probes`).
 pub use crate::code_rule_dsl::logic::plan::phased::PROBE;
 
+/// A probe of values alone (no location) whose fixed columns the rest of the body does not tie (decision 0709 §3): one
+/// probe a group of them, each with its own literals. As one, its rows were every group's rows times every other's
+/// (points-to's `pt_type_of_all(n, t) :- pt_vpos_t(n), pt_tv(n, "builtin", v), pt_btype(v, t)`: every position times
+/// every builtin's value, past 6 GB on the data layer). A probe of fewer columns keys the file's entry by more of the
+/// export's rows, so each still holds every row the read takes.
+///
+/// `fixed`: each fixed column's variable (`None`, a constant); `others`, `tests`: each other literal's variables and
+/// each test's. Each part: its fixed columns (its group's variables and every constant), the literals over its
+/// variables or over none, and the tests over them; the whole read, one part, where at most one group is fixed.
+pub fn tied_parts<S: PartialEq + Copy>(fixed: &[Option<S>], others: &[Vec<S>], tests: &[Vec<S>]) -> Vec<(Vec<usize>, Vec<usize>, Vec<usize>)> {
+    // The groups of variables the other literals and the tests tie, each literal's merged into one.
+    let mut groups: Vec<Vec<S>> = Vec::new();
+    for vs in others.iter().chain(tests) {
+        let mut merged = vs.clone();
+        groups.retain(|g| {
+            let touches = g.iter().any(|s| merged.contains(s));
+            if touches {
+                merged.extend(g.iter().copied());
+            }
+            !touches
+        });
+        groups.push(merged);
+    }
+    let group_of = |s: &S| groups.iter().position(|g| g.contains(s));
+    let mut tied: Vec<usize> = fixed.iter().filter_map(|t| t.as_ref().and_then(group_of)).collect();
+    tied.sort_unstable();
+    tied.dedup();
+    if tied.len() < 2 {
+        return vec![((0..fixed.len()).collect(), (0..others.len()).collect(), (0..tests.len()).collect())];
+    }
+    tied.into_iter()
+        .map(|g| {
+            let mine = |vs: &[S]| vs.is_empty() || vs.iter().any(|s| groups[g].contains(s));
+            let f: Vec<usize> = (0..fixed.len()).filter(|&i| fixed[i].is_none_or(|s| groups[g].contains(&s))).collect();
+            let o: Vec<usize> = (0..others.len()).filter(|&i| mine(&others[i])).collect();
+            let ts: Vec<usize> = (0..tests.len()).filter(|&i| mine(&tests[i])).collect();
+            (f, o, ts)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tied_parts_tests {
+    use super::tied_parts;
+
+    /// `pt_type_of_all(n, t) :- pt_vpos_t(n), pt_tv(n, "builtin", v), pt_btype(v, t)`, `pt_tv` and `pt_btype` exports
+    /// read at no location: `pt_btype(v, t)`'s probe fixes `v` alone, one part; a read fixing `n` (bound by
+    /// `pt_vpos_t`) and `v` (by another export's read, untied) is two, each with its own literal.
+    #[test]
+    fn a_values_probe_is_one_part_a_group_its_body_ties() {
+        // Variables: n 0, v 1, t 2, w 3. A read `e(n, "builtin", v)` with others `vpos(n)` and `bt(v, t)`.
+        let (n, v, t) = (0u32, 1u32, 2u32);
+        let parts = tied_parts(&[Some(n), None, Some(v)], &[vec![n], vec![v, t]], &[]);
+        assert_eq!(parts, [(vec![0, 1], vec![0], vec![]), (vec![1, 2], vec![1], vec![])], "two parts, the constant in each");
+        // Tied by a literal over both (`pos_of(n, v)`): one probe, the whole read.
+        let one = tied_parts(&[Some(n), None, Some(v)], &[vec![n], vec![v, t], vec![n, v]], &[]);
+        assert_eq!(one, [(vec![0, 1, 2], vec![0, 1, 2], vec![])]);
+        // Tied by a test (`n < v`) as well.
+        let tested = tied_parts(&[Some(n), Some(v)], &[vec![n], vec![v]], &[vec![n, v]]);
+        assert_eq!(tested, [(vec![0, 1], vec![0, 1], vec![0])]);
+        // A test over one group's variables goes with that group; a literal over none (a flag) with each.
+        let split = tied_parts(&[Some(n), Some(v)], &[vec![n], vec![v], vec![]], &[vec![v]]);
+        assert_eq!(split, [(vec![0], vec![0, 2], vec![]), (vec![1], vec![1, 2], vec![0])]);
+    }
+}
+
 /// `v`'s stage (decision 0709), if it has one: the program it leaves, which reads the staged relations as the stage's
 /// exports (`<stage>__<relation>`, placeless inputs), and the stage held for the run. The stage is `v`'s rules for
 /// the staged relations and every relation below them, a phase exporting the staged ones. The constants' own run, a
@@ -934,40 +1000,67 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
                     whole.insert(read_name(e));
                     continue;
                 };
-                let cols: Vec<usize> = fixed.iter().map(|(c, _)| *c).collect();
-                let probe = {
-                    use sha2::Digest as _;
-                    let d: [u8; 32] = sha2::Sha256::new().chain_update(e.as_bytes()).finalize().into();
-                    // One with no location is another relation (`_v`, its values): its columns are not a located probe's.
-                    let valued = if node.is_none() { "_v" } else { "" };
-                    format!("{PROBE}{}_{}{valued}", d[..4].iter().map(|b| format!("{b:02x}")).collect::<String>(), cols.iter().map(usize::to_string).collect::<Vec<_>>().join("_"))
-                };
-                if !probes.iter().any(|(p, _, _)| *p == probe) {
-                    let types = v.columns_of(e).unwrap_or_default();
-                    let mut decl: Vec<(String, String)> = node.iter().map(|(_, t)| ("n".to_owned(), t.clone())).collect();
-                    decl.extend(cols.iter().map(|&c| (format!("c{c}"), types[c].1.clone())));
-                    let decl: Vec<(&str, &str)> = decl.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
-                    b.fields().declare(&probe, &decl);
-                    b.fields().add_output(&probe);
-                    probes.push((probe.clone(), read_name(e), cols.clone()));
-                }
-                let mut head: Vec<_> = node.iter().map(|(n, _)| t_of(r, TermRef::Var(*n))).collect();
-                head.extend(fixed.iter().map(|(_, t)| t_of(r, *t)));
-                let mut rb = b.rule().head(probe.as_str(), &head);
-                for ((_, l), named) in others.iter().zip(&other_names) {
-                    rb = match l.view() {
-                        // Another export's read, under the name the program reads it by (a staged one, its stage's).
-                        Lit::Atom(o) if probed(v.rel_name(o.rel())) => {
-                            let terms: Vec<_> = o.args().map(|t| t_of(r, t)).collect();
-                            rb.atom_with(named.as_str(), &terms, false, o.gated())
+                // A probe of values alone (no location) whose fixed columns the rest of the body does not tie: one probe
+                // a group of them, each with its own literals. As one, its rows were every group's rows times every
+                // other's (points-to's `pt_type_of_all(n, t) :- pt_vpos_t(n), pt_tv(n, "builtin", v), pt_btype(v, t)`:
+                // every position times every builtin's value, past 6 GB on the data layer). A probe of fewer columns
+                // keys the file's entry by more of the export's rows, so each still holds every row the read takes.
+                let vars = |l: &crate::code_rule_dsl::logic::program_image::LitRef<'_>| -> Vec<crate::code_rule_dsl::logic::program_image::Slot> {
+                    match l.view() {
+                        Lit::Cmp { l: x, r: y, .. } => {
+                            let mut vs = Vec::new();
+                            vars_of(x, &mut vs);
+                            vars_of(y, &mut vs);
+                            vs
                         }
-                        _ => rb.lit(v, r, *l),
+                        _ => bound_by(&mut std::iter::once(l)),
+                    }
+                };
+                let parts = if node.is_none() {
+                    let fixed_vars: Vec<_> = fixed.iter().map(|(_, t)| t.var()).collect();
+                    let other_vars: Vec<_> = others.iter().map(|(_, l)| vars(l)).collect();
+                    let test_vars: Vec<_> = tests.iter().map(&vars).collect();
+                    tied_parts(&fixed_vars, &other_vars, &test_vars)
+                } else { vec![((0..fixed.len()).collect(), (0..others.len()).collect(), (0..tests.len()).collect())] };
+                for (fs, os, ts) in parts {
+                    let part_fixed: Vec<(usize, TermRef<'_>)> = fs.iter().map(|&i| fixed[i]).collect();
+                    let part_tests: Vec<_> = ts.iter().map(|&i| tests[i]).collect();
+                    let cols: Vec<usize> = part_fixed.iter().map(|(c, _)| *c).collect();
+                    let probe = {
+                        use sha2::Digest as _;
+                        let d: [u8; 32] = sha2::Sha256::new().chain_update(e.as_bytes()).finalize().into();
+                        // One with no location is another relation (`_v`, its values): its columns are not a located probe's.
+                        let valued = if node.is_none() { "_v" } else { "" };
+                        format!("{PROBE}{}_{}{valued}", d[..4].iter().map(|b| format!("{b:02x}")).collect::<String>(), cols.iter().map(usize::to_string).collect::<Vec<_>>().join("_"))
                     };
+                    if !probes.iter().any(|(p, _, _)| *p == probe) {
+                        let types = v.columns_of(e).unwrap_or_default();
+                        let mut decl: Vec<(String, String)> = node.iter().map(|(_, t)| ("n".to_owned(), t.clone())).collect();
+                        decl.extend(cols.iter().map(|&c| (format!("c{c}"), types[c].1.clone())));
+                        let decl: Vec<(&str, &str)> = decl.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
+                        b.fields().declare(&probe, &decl);
+                        b.fields().add_output(&probe);
+                        probes.push((probe.clone(), read_name(e), cols.clone()));
+                    }
+                    let mut head: Vec<_> = node.iter().map(|(n, _)| t_of(r, TermRef::Var(*n))).collect();
+                    head.extend(part_fixed.iter().map(|(_, t)| t_of(r, *t)));
+                    let mut rb = b.rule().head(probe.as_str(), &head);
+                    for ((_, l), named) in os.iter().map(|&i| (&others[i], &other_names[i])) {
+                        rb = match l.view() {
+                            // Another export's read, under the name the program reads it by (a staged one, its stage's).
+                            Lit::Atom(o) if probed(v.rel_name(o.rel())) => {
+                                let terms: Vec<_> = o.args().map(|t| t_of(r, t)).collect();
+                                rb.atom_with(named.as_str(), &terms, false, o.gated())
+                            }
+                            _ => rb.lit(v, r, *l),
+                        };
+                    }
+                    for l in &part_tests {
+                        rb = rb.lit(v, r, *l);
+                    }
+                    rb.finish().map_err(Error::Plan)?;
+
                 }
-                for l in &tests {
-                    rb = rb.lit(v, r, *l);
-                }
-                rb.finish().map_err(Error::Plan)?;
             }
         }
         b.finish().map_err(Error::Plan)?.0

@@ -1301,7 +1301,7 @@ impl<'v> Program<'v> {
                     return crossed.map(|x| (head, format!("reads cross-file {}", self.name(x))));
                 }
                 if forms.get(k).one_document(head, rels, &placeless, &local_now, &filtering, &skip, &locs, &nulls, &whole, &keyed, &|root, x| self.root_held(self.rules[k], root, x, &placeless, &locs)) {
-                    debug_assert!(explain(k, &local_now).is_none(), "the numbered check and the text's agree on {}", self.name(head));
+                    debug_assert!(explain(k, &local_now).is_none(), "the numbered check and the text's agree on {}: the text's finds {:?} in {}", self.name(head), explain(k, &local_now), self.v.show_rule(self.rules[k]));
                     return None;
                 }
                 let why = explain(k, &local_now);
@@ -2163,13 +2163,22 @@ impl<'v> Program<'v> {
         }
         // `@doc(a) = @doc(b)` and `d = @doc(n)`: one document's (`Lit::Same`).
         let mut same_doc: Vec<(String, String)> = Vec::new();
+        // The groups of negated reads, mapped through `nullable_row` once every tie is known (below).
+        let mut negated: Vec<usize> = Vec::new();
         for &(n, t) in &placed.splices {
             groups.push(BTreeSet::from([var(n), tape(t)]));
         }
         for (index, l) in rule.body().enumerate() {
             let (atom, plain) = match l.view() {
                 L::Atom(a) => (a, true),
-                L::Agg { atom, .. } => (atom, false),
+                L::Agg { var: x, op, over, atom } => {
+                    // `v = max o : { r(…o…) }`: `v` is one of `o`'s values, so in `o`'s document (under tape ids no
+                    // `OrderNodes` helper reads it back with its row, as under ids per definition).
+                    if let (crate::code_rule_dsl::logic::program_image::AggRef::Min | crate::code_rule_dsl::logic::program_image::AggRef::Max, Some(o)) = (op, over) {
+                        same_doc.push((var(x), var(o)));
+                    }
+                    (atom, false)
+                }
                 // `ast(d, x, pattern, NAME: n)`: `x` and each capture are nodes of `d`'s tree, one document's.
                 L::Ast { document, node, captures, .. } => {
                     groups.push([document, node].into_iter().chain(captures.map(|(_, c)| c)).map(var).collect());
@@ -2263,12 +2272,27 @@ impl<'v> Program<'v> {
                 return Some(format!("reads {rel} with no location"));
             }
             vars.extend(at_key);
+            if atom.neg() {
+                negated.push(groups.len());
+            }
             groups.push(vars);
         }
         let mut equal: Vec<(String, String)> = super::var_equalities_in(v, rule).into_iter().map(|(a, b)| (var(a), var(b))).collect();
         equal.extend(same_doc);
         for g in &mut groups {
             super::close_under(g, &equal);
+        }
+        // `one_document`'s `nullable_row` is by class: a negated read of a variable one with a nullable column's
+        // (`!s(d), d = @doc(a)`, a nullable) is placed with the row holding the column, whichever literal ties them.
+        for &i in &negated {
+            for (x, anchor) in &nullable_row {
+                if groups[i].contains(x) {
+                    let mut class = BTreeSet::from([x.clone()]);
+                    super::close_under(&mut class, &equal);
+                    groups[i].retain(|y| !class.contains(y));
+                    groups[i].insert(anchor.clone());
+                }
+            }
         }
         let mut merged: Vec<BTreeSet<String>> = Vec::new();
         for group in groups {
@@ -3520,6 +3544,9 @@ struct Form {
     /// The classes the body tests set (`!unset(x)`, `x != -1`): a nullable location column's variable among them is a
     /// node of its row's document, so it places as a location column does (decision 0708).
     set: Vec<u32>,
+    /// `v = min o : { … }` or `max`, by class: (v's, o's). `v` is one of `o`'s values, so of `o`'s document (under tape
+    /// ids no `OrderNodes` helper reads it back with its row).
+    picked: Vec<(u32, u32)>,
 }
 
 /// The functions a document's name is built through (decision 0665): a named group of a whole-text pattern (`match`'s
@@ -3652,7 +3679,14 @@ impl Form {
                 _ => None,
             })
             .collect();
-        Form { named, class, lits, splices, ids, binders, paths, built, set }
+        let picked = rule
+            .body()
+            .filter_map(|l| match l.view() {
+                L::Agg { var: x, op: crate::code_rule_dsl::logic::program_image::AggRef::Min | crate::code_rule_dsl::logic::program_image::AggRef::Max, over: Some(o), .. } => Some((class[x.0 as usize], class[o.0 as usize])),
+                _ => None,
+            })
+            .collect();
+        Form { named, class, lits, splices, ids, binders, paths, built, set, picked }
     }
 
     /// The slot a head argument is, when the body names it.
@@ -3967,6 +4001,9 @@ impl Form {
                 Lit::Cmp => {}
                 Lit::Same(a, b) => join(&mut root, *a, *b),
             }
+        }
+        for &(x, o) in &self.picked {
+            join(&mut root, x, o);
         }
         let mut roots: Vector<u32> = firsts.iter().map(|&f| find(&mut root, f)).collect();
         roots.sort_unstable();

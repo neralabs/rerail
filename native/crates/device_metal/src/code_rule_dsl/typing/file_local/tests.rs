@@ -49,7 +49,7 @@ fn pushed(v: Arc<Version>) -> (Arc<Version>, Vec<String>) {
 /// `v` with every row the chunks hand on located (`locate_all`), and the relations located.
 fn located(v: Arc<Version>) -> (Arc<Version>, Result<Vec<String>, Vec<String>>) {
     let mut p = Pipeline::new("test", v);
-    let found = locate_all(&mut p);
+    let found = locate_all(&mut p, &mut crate::code_rule_dsl::typing::file_local::PushLocalJoins::default());
     (p.finish().unwrap().0, found)
 }
 
@@ -412,6 +412,35 @@ bad(d) :- param(f, d), !unset(d), !simple(d).
     assert!(moved(&v).is_empty(), "nothing moves: {:?}", moved(&v));
 }
 
+/// A negated atom over a nullable location's document (`!skip(sd), sd = @doc(d)`, `d` a default that may be unset):
+/// the numbered check and the text's agree that the rule is per-file, the text's reading the negation's variables by
+/// the row's anchor, as the numbered one does (decision 0649's `nullable_row`). The text's read `d` as a location of
+/// its own and found the rule cross-file, against the numbered check (its `debug_assert`; the data layer's
+/// `p23_lao_txn` of 2026-11-27, `sig_param`'s default).
+#[test]
+fn a_negation_over_a_nullable_locations_document_is_per_file_to_both_checks() {
+    let text = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl child(p: node, c: node, i: number)
+.decl docof(n: node, d: number)
+.input node, child, docof
+.decl param(f: node, d: place)
+param(f, d) :- node(_, f, "param", _, _), child(f, d, 0).
+param(f, d) :- node(_, f, "param", _, _), !child(f, _, 0), unset(d).
+.decl skip(d: number)
+skip(d) :- node(d, _, "skipped", _, _).
+.decl bad(f: node)
+bad(f) :- param(f, d), sd = @doc(d), !skip(sd).
+.output bad
+"#;
+    let v = read(text);
+    let split = split_of(&v);
+    assert!(split.local.contains("bad"), "{:?} {:?}", split.local, split.causes);
+    let (v, found) = located(v);
+    found.unwrap();
+    assert!(moved(&v).is_empty(), "nothing moves: {:?}", moved(&v));
+}
+
 /// A pair cache's guard chooses how its readers are evaluated, not their rows (decision 0652's `strategy`): a chunk's
 /// guard is the chunk's choice. A cross-file reader of it (`far`, declared) does not make it an export, which `locate`
 /// could not place and would move with every reader (Ruff's `local_class`: RUF049, ctypes): the cross-file part
@@ -600,6 +629,76 @@ up(n) :- imports(n, m, x), exported(m, x), fstr(n, v), mixed(v).
     // A view of values whose reader is per-file once `exported` is staged is the split's to cover, not a stage's: its
     // reader holds the value (decision 0708), and no stage runs it over every file (UP032's `mixed`).
     assert!(split.local.contains("up") && split.local.contains("mixed") && split.covered.contains("mixed"), "{:?} {:?}", staging.refused.get("mixed"), split.causes.get("mixed"));
+}
+
+/// A constant (`ver`, as `py_version`) staged makes a relation of names per file (`msym`, a class's methods by symbol,
+/// as python/calls' `method_sym`, through `sym` as `pt_scope_tm`); a rule joining it across files (`mro`, its
+/// ancestors' methods, as `mro_method_sym`) then crosses undeclared (decision 0652), and staging gives the constant
+/// up, with it every relation of names read through it: `eager` (the data layer's LEG_083_TYPED's) stays cross-file,
+/// and its per-file finding `found` with it, a node in the cross part (decision 0677). Declared `cross_file`, `mro`
+/// crosses as meant: the constant and `eager` are staged, and `found` is per file.
+#[test]
+fn a_declared_crossing_keeps_a_constants_staging() {
+    let text = |mro: &str| {
+        format!(
+            r##"
+.decl env(k: symbol, v: symbol)
+.decl kind(n: node, k: symbol)
+.decl scope(f: node, q: symbol)
+.decl term(c: node)
+.decl owner(c: node, f: node)
+.decl calls(q: symbol, g: symbol)
+.decl method(c: symbol, x: symbol, f: node)
+.decl cls(n: node, c: symbol)
+.decl base(n: node, b: symbol)
+.decl vt(n: node, w: symbol)
+.decl file_line(path: symbol, i: number, text: symbol)
+.input env, kind, scope, term, owner, calls, method, cls, base, vt, file_line
+.decl ext(c: symbol, b: symbol)
+ext(c, b) :- cls(n, c), base(n, b).
+.decl vtext(v: symbol)
+vtext(v) :- env("version", v).
+vtext(v) :- !env("version", _), env("venv", e), f = cat(e, "/pyvenv.cfg"), file_line(f, _, v).
+.decl ver(v: symbol)
+ver(v) :- vtext(v).
+ver("3") :- !vtext(_).
+.decl live(f: node)
+live(f) :- kind(f, "function_definition"), vt(f, w), ver(w).
+.decl sym(f: node, q: symbol)
+sym(f, q) :- live(f), scope(f, q).
+.decl msym(c: symbol, x: symbol, q: symbol)
+msym(c, x, q) :- method(c, x, f), sym(f, q).
+.decl sub(c: symbol, b: symbol)
+sub(c, b) :- ext(c, b).
+sub(c, b) :- sub(c, m), sub(m, b).
+.decl mro(c: symbol, x: symbol, q: symbol){mro}
+mro(c, x, q) :- msym(c, x, q).
+mro(c, x, q) :- sub(c, b), !msym(c, x, _), msym(b, x, q).
+.decl resolved(q: symbol)
+resolved(q) :- mro(_, _, q).
+.output resolved
+.decl inh(n: node)
+inh(n) :- cls(n, c), sub(c, "Base").
+.output inh
+.decl eager_at(q: symbol)
+eager_at(q) :- term(c), owner(c, f), sym(f, q).
+.decl eager(q: symbol)
+eager(q) :- eager_at(q).
+eager(q) :- calls(q, g), eager(g).
+.decl found(f: node)
+found(f) :- kind(f, "function_definition"), sym(f, q), eager(q).
+.output found
+"##
+        )
+    };
+    let constants: std::collections::BTreeSet<String> = ["ver".to_owned()].into_iter().collect();
+    let staged = |mro: &str| FileLocal::staging(&branded(read(&text(mro))), &Default::default(), &constants).unwrap();
+    let undeclared = staged("");
+    assert!(undeclared.refused.get("ver").is_some_and(|c| c.contains("mro would join documents undeclared")), "the case: {:?}", undeclared.refused);
+    assert!(!undeclared.staged.contains("eager") && !undeclared.split.local.contains("found"), "{:?} {:?}", undeclared.staged, undeclared.split.causes);
+    let declared = staged(" cross_file");
+    assert!(declared.staged.contains("ver") && declared.staged.contains("eager"), "staged: {:?} refused {:?}", declared.staged, declared.refused);
+    assert!(declared.split.local.contains("found"), "found is per file: {:?}", declared.split.causes);
 }
 
 /// `nearest(f, s, k)` places both nodes: `s` is an ancestor of `f`, in its tree (decision 0709). Python's scope walk
@@ -2164,6 +2263,38 @@ at(f, l) :- uses(f, _), docof(f, d), node_line_number(f, l), d > 0.
         assert!(m.starts_with("fl") && local.contains(m), "{m}: a file-local helper, {made:?}");
         assert!(out.rules().any(|r| reads(&out, r).contains(m)), "{m} is read:\n{}", out.show());
     }
+}
+
+/// A helper a push made is its rule's pushed part already: moved to the cross part (`locate_all`'s move, its rows
+/// naming no document) and pushed again, it made a helper of itself, moved in turn, a chain without end (the data
+/// layer's `fl…_fl…_p40_plp_list_error`, 2026-11-28). A push that leaves the helpers (`PushLocalJoins::leave`) pushes
+/// none of their rules, and makes no helper.
+#[test]
+fn a_moved_helper_is_not_pushed_again() {
+    let text = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl child(p: node, c: node, i: number)
+.decl text(n: node, s: symbol)
+.input node, child, text
+.decl defined(s: symbol) cross_file
+defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
+.decl bound(p: node, x: symbol)
+.output bound
+bound(p, x) :- node(_, p, "block", _, _), child(p, c, _), node(_, c, "assignment", _, _), text(c, x), defined(x).
+"#;
+    let (out, made) = pushed(read(text));
+    assert!(!made.is_empty(), "a helper made: {made:?}");
+    let again = |leave: Vec<String>| {
+        let mut p = Pipeline::new("test", Arc::clone(&out));
+        p.program(&mut MoveCrossFile(made.clone()));
+        let mut push = PushLocalJoins { leave, ..PushLocalJoins::default() };
+        p.program(&mut push);
+        (p.finish().unwrap().0, push.made)
+    };
+    let (_, unleft) = again(Vec::new());
+    assert!(unleft.iter().any(|m| made.iter().any(|h| m.ends_with(h.as_str()) && m != h)), "pushed again, a helper of a helper: {unleft:?} of {made:?}");
+    let (left, none) = again(made.clone());
+    assert!(none.is_empty(), "leaving the helpers, none made: {none:?}\n{}", left.show());
 }
 
 /// A pushed join hands on only what the cross part reads (p297's `effect`, the 300-file bench): a bound of a variable

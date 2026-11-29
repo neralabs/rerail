@@ -3722,6 +3722,79 @@ one(x) :- ident(_, x), (x = "alpha" ; x = "beta").
     assert_eq!(one, [["alpha"], ["beta"]]);
 }
 
+/// Decision 0091 at its least: a policy of one rule over a base relation (`kind`), scoped to one file, beside a policy
+/// of no scope. Combined, its findings are its alone, of its file only: its read is guarded (`!rr_scope_not(d)`).
+/// The data layer of 2026-11-27 lost it: SBC's and LCB's findings in files outside their scopes, beside
+/// `noqa-sec-ratchet`.
+#[test]
+fn a_scoped_policys_findings_beside_an_unscoped_one_stay_in_its_scope() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("scope-beside");
+    for (p, text) in [("keep/a.py", "def f():\n    pass\n"), ("other/b.py", "def g():\n    pass\n")] {
+        std::fs::create_dir_all(dir.join("src").join(p).parent().unwrap()).unwrap();
+        std::fs::write(dir.join("src").join(p), text).unwrap();
+    }
+    let policy = |name: &str, body: &str| -> String {
+        let rule = dir.join(format!("{name}.rerail"));
+        std::fs::write(&rule, format!(".policy \"t:{name}\" revision 1\n.language python\n{body}\n")).unwrap();
+        crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap()
+    };
+    let s = policy("s", ".scope include \"keep/a.py\"\n.violation S1(at: node) \"a def\"\nS1(f) :- kind(f, \"function_definition\").");
+    let t = policy("t", ".violation T1(at: node) \"a pass\"\nT1(p) :- kind(p, \"pass_statement\").");
+    let run = |programs: &[&str], out: &str| -> Vec<String> {
+        let out = dir.join(out);
+        crate::code_rule_dsl::logic::plan::corpus::run_all(programs, &dir.join("src"), &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+        let mut got: Vec<String> = crate::code_rule_dsl::logic::plan::output::shown(&out, "violation").unwrap_or_default().iter().map(|r| format!("{}:{}", r[1], r[3])).collect();
+        got.sort();
+        got
+    };
+    let alone: Vec<String> = [run(&[&s], "out-s"), run(&[&t], "out-t")].concat();
+    assert_eq!(alone, ["S1:keep/a.py", "T1:keep/a.py", "T1:other/b.py"]);
+    let combined = crate::code_rule_dsl::logic::plan::corpus::combine(&[&s, &t]).unwrap().heads_and_reads();
+    assert!(
+        combined.iter().any(|(h, reads)| h == "p0_S1" && reads.iter().any(|(neg, x)| *neg && x == "p0_rr_scope_not")),
+        "S1's read is guarded: {:?}",
+        combined.iter().filter(|(h, _)| h.starts_with("p0_")).collect::<Vec<_>>()
+    );
+    let mut both = run(&[&s, &t], "out-st");
+    both.sort();
+    assert_eq!(both, alone, "each policy's findings are its alone, S1's in its scope");
+    // And its head made of its scope's rows alone, not filtered when the findings are written.
+    let head: Vec<String> = crate::code_rule_dsl::logic::plan::output::shown(&dir.join("out-st"), "p0_S1").unwrap_or_default().iter().map(|r| r[0].split(':').next().unwrap_or("").to_owned()).collect();
+    assert_eq!(head, ["keep/a.py"], "S1's head, its scope's rows");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Decisions 0091 and 0677: a policy that reads guests (its library's `.context`, so a finding's node may be a guest's,
+/// placed through `rr_placed_line`) beside a scoped policy with a `@place` finding: each finding is made per file,
+/// as when each runs alone, and no node reaches the cross part.
+#[test]
+fn a_guest_reading_policys_findings_beside_a_scoped_place_finding_stay_per_file() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("guests-beside-place");
+    for (p, text) in [("keep/a.py", "def f():\n    pass\n"), ("other/b.py", "def g():\n    pass\n")] {
+        std::fs::create_dir_all(dir.join("src").join(p).parent().unwrap()).unwrap();
+        std::fs::write(dir.join("src").join(p), text).unwrap();
+    }
+    let policy = |name: &str, body: &str| -> String {
+        let rule = dir.join(format!("{name}.rerail"));
+        std::fs::write(&rule, format!(".policy \"t:{name}\" revision 1\n.language python\n{body}\n")).unwrap();
+        crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap()
+    };
+    let s = policy("s", "#include \"python/ast.rerail\"\n.violation S1(at: node) \"a def\"\nS1(f) :- kind(f, \"function_definition\").");
+    let t = policy("t", ".scope dirs \"conform\"\n.violation M(at: node) \"no x\"\nM(@place(\"x.json\", 1)) :- !file(\"x.json\").");
+    let run = |programs: &[&str], out: &str| -> Vec<String> {
+        let out = dir.join(out);
+        crate::code_rule_dsl::logic::plan::corpus::run_all(programs, &dir.join("src"), &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+        let mut got: Vec<String> = crate::code_rule_dsl::logic::plan::output::shown(&out, "violation").unwrap_or_default().iter().map(|r| format!("{}:{}", r[1], r[3])).collect();
+        got.sort();
+        got
+    };
+    let mut alone: Vec<String> = [run(&[&s], "out-s"), run(&[&t], "out-t")].concat();
+    alone.sort();
+    assert_eq!(alone, ["M:x.json", "S1:keep/a.py", "S1:other/b.py"]);
+    assert_eq!(run(&[&s, &t], "out-st"), alone, "each policy's findings, combined as alone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Decision 0091: in a combined run, an included library's relations are one copy for the run, made over every
 /// document read, and each policy's rules see only its own scope's documents. Policy B's cross-file rule (a
 /// name defined in two documents, by the documents: their nodes would cross, decision 0677) would join a document

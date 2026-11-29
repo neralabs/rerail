@@ -551,53 +551,6 @@ impl Numbering {
         }
     }
 
-    /// SPIKE (local fixes, 1): the node whose id's low bits are `low`, as its place among every granule's own nodes in
-    /// granule order (`nodes[g] + k`); `None` for a token's or no item's. A table by that place (`own_numbers`) is
-    /// then the node's number in one load, with no search of the granule's children (`number_in`).
-    ///
-    /// # Safety
-    /// As every read's.
-    #[inline]
-    pub unsafe fn own_place_of(&self, low: u32) -> Option<u32> {
-        // SAFETY: the caller's.
-        unsafe {
-            let (g, item, k) = self.granule_of_low(low)?;
-            (item == 0).then(|| Self::of::<u32>(&self.nodes)[g as usize].wrapping_add(k))
-        }
-    }
-
-    /// SPIKE (local fixes, 1): each granule's own nodes' numbers, by place (`own_place_of`), into `out` (as long as
-    /// the last granule's `nodes` entry); returns how many.
-    ///
-    /// # Safety
-    /// As every read's.
-    pub unsafe fn own_numbers(&self, out: &mut [u32]) -> usize {
-        // SAFETY: the caller's.
-        unsafe {
-            let nodes = Self::of::<u32>(&self.nodes);
-            let mut n = 0;
-            for g in 0..nodes.len().saturating_sub(1) {
-                let (a, b) = (nodes[g], nodes[g + 1]);
-                for k in 0..b.wrapping_sub(a) {
-                    if let Some(o) = out.get_mut((a + k) as usize) {
-                        *o = self.number_in(g as u32, 0, k, None);
-                        n = n.max((a + k) as usize + 1);
-                    }
-                }
-            }
-            n
-        }
-    }
-
-    /// SPIKE: the own places `own_numbers` fills: the last granule's `nodes` entry.
-    ///
-    /// # Safety
-    /// As every read's.
-    pub unsafe fn own_places(&self) -> usize {
-        // SAFETY: the caller's.
-        unsafe { Self::of::<u32>(&self.nodes).last().copied().unwrap_or(0) as usize }
-    }
-
     /// The entry of `slot` in `by_slot` (the first at or past it): a guess at its share of the entries, a few steps
     /// from there, a bisection past `steps`.
     #[inline(always)]

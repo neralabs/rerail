@@ -162,6 +162,9 @@ pub const READS: &[Read] = &[
     // `has` probed off the tape (decision 0353 step 5): a node's numbered ancestors by a climb, its numbered
     // descendants as a range of numbers.
     Read { family: Family::View, name: "view_up", params: &[I32], ret: I32, hot: false, body: crate::view_reads::up },
+    Read { family: Family::View, name: "view_field_row", params: &[I32], ret: I32, hot: false, body: crate::view_reads::field_row },
+    Read { family: Family::View, name: "view_field_first", params: &[I32], ret: I32, hot: false, body: crate::view_reads::field_first },
+    Read { family: Family::View, name: "view_field_next", params: &[I32], ret: I32, hot: false, body: crate::view_reads::field_next },
     Read { family: Family::View, name: "view_end", params: &[I32], ret: I32, hot: false, body: crate::view_reads::end },
     // `tape`, `ast_depth` and `node_order` read in place (decision 0353 step 6: they were uploaded from the host).
     Read { family: Family::View, name: "view_tape", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tape },
@@ -202,6 +205,9 @@ pub const READS: &[Read] = &[
     // `doc` read in place: a file's row of its key and its path's and module's atoms, in its entry. Last, so no other
     // read's number moves.
     Read { family: Family::View, name: "view_doc", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::doc },
+    // A `Loc` view probed by its id (`docof`'s, decision 0706 step 0): the id's position, no index of the view. Last,
+    // so no other read's number moves.
+    Read { family: Family::View, name: "view_loc_number", params: &[I32], ret: I32, hot: false, body: crate::view_reads::loc_number },
 ];
 
 /// The reads of format 16 alone: a side list's value, and a node's slot (16z's parent steps read it block by

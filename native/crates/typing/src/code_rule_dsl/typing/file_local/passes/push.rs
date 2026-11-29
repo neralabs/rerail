@@ -37,6 +37,11 @@ pub struct PushLocalJoins {
     pub reads_base: bool,
     /// The rounds the last push took (`push_with`): a rule held back a level a round, at most two levels each.
     pub rounds: usize,
+    /// Relations whose rules it pushes none of: an earlier push's helpers (`locate_all`'s push after a move). A helper
+    /// is its rule's pushed part already; one the moves made cross-file (its rows name no document) pushed again made
+    /// a helper of the helper, moved in turn, a chain without end (the data layer's `p40_plp_list_error`,
+    /// 2026-11-28: `fl…_fl…_p40_plp_list_error`, a push of 5 to 8 s a round).
+    pub leave: Vec<String>,
 }
 
 /// A node's attributes (and a document's, `doc`): a row a node, read by its key. `text(n, s)` is one: a component of
@@ -280,7 +285,7 @@ fn placeless(split: &FileLocal) -> BTreeSet<String> {
 /// A round of `PushLocalJoins`: the relations made, and the split of the program as it is left; `None` where it makes
 /// nothing. `split`'s placeless relations (`placeless`) are the reader's, as a cross-file relation is.
 /// `rounds`: the rounds it took, each a split of the whole program.
-fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unrestricted: bool, rounds: &mut usize) -> Result<Option<Pushed<'v>>, String> {
+fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unrestricted: bool, leave: &[String], rounds: &mut usize) -> Result<Option<Pushed<'v>>, String> {
     let local = &split.local;
     let rules: Vec<RuleRef<'v>> = v.rules().collect();
     let heads: HashSet<&str> = rules.iter().map(|r| v.rel_name(r.head().rel())).collect();
@@ -315,7 +320,7 @@ fn push_with<'v>(v: &'v Arc<Version>, f: Fields<'v>, split: &FileLocal, keep_unr
             let at = level.get(&i).copied().unwrap_or(0);
             let keep = |program: &mut Vec<Made<'v>>| program.push(Made { src: rule, head: None, body: Vec::new(), kept: true });
             let head_rel = v.rel_name(rule.head().rel());
-            if local.contains(head_rel) || at >= 2 {
+            if local.contains(head_rel) || at >= 2 || leave.iter().any(|l| l == head_rel) {
                 keep(&mut program);
                 continue;
             }
@@ -643,13 +648,16 @@ fn cross_reads_base(v: &Version, inputs: &BTreeSet<&str>, local: &BTreeSet<Strin
 
 impl ProgramPass for PushLocalJoins {
     const NAME: &'static str = "push the file-local joins into the chunks";
+    fn settings(&self) -> Vec<u8> {
+        self.leave.join("\n").into_bytes()
+    }
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         let v: &Arc<Version> = cx.v();
         let d = cx.get::<FieldsData>()?;
         let f = Fields::over(v, &d);
         let split = cx.get::<FileLocal>()?;
         let inputs: BTreeSet<&str> = f.inputs().collect();
-        let first = push_with(v, f, &split, false, &mut self.rounds)?;
+        let first = push_with(v, f, &split, false, &self.leave, &mut self.rounds)?;
         let reads_base = match &first {
             Some(p) => cross_reads_base(&p.candidate, &inputs, &p.local),
             None => cross_reads_base(v, &inputs, &split.local),
@@ -665,7 +673,7 @@ impl ProgramPass for PushLocalJoins {
         // A part pushes in the run's mode (decision 0345 stage 2): every part's reads together decide it.
         use crate::code_rule_dsl::logic::plan::fields::{PART_WHOLE, PUSH_BASE, PUSH_DECIDED};
         let mode = if f.qualified(PART_WHOLE, PUSH_DECIDED) { f.qualified(PART_WHOLE, PUSH_BASE) } else { reads_base };
-        let pushed = if mode { push_with(v, f, &split, true, &mut self.rounds)? } else { first };
+        let pushed = if mode { push_with(v, f, &split, true, &self.leave, &mut self.rounds)? } else { first };
         if let Some(p) = pushed {
             self.made = p.made;
             write(w.derive()?, v, &p.round)?;

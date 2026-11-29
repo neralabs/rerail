@@ -57,15 +57,35 @@ impl Locate {
 /// until every row handed on is located. The chunks then hand on only located rows, and the per-file memo holds for the
 /// rest of the program. The relations located; the `Err` names the moved relations where a round blocks one the moves
 /// cannot place, which none is.
-pub fn locate_all(p: &mut crate::code_rule_dsl::logic::program_image::manager::Pipeline<'_>) -> Result<Vec<String>, Vec<String>> {
+///
+/// A move makes cross-file rules of the moved relations' file-local ones: each is pushed as every cross-file rule is
+/// (`PushLocalJoins`, its helpers added to `pushed`'s), so its file-local joins stay in the chunks and the cross part
+/// reads no base relation and no node (decisions 0677, 0727): a combined run's `violation`, moved for a policy's
+/// `@place` rule, keeps every other finding's location lookups per file.
+pub fn locate_all(p: &mut crate::code_rule_dsl::logic::program_image::manager::Pipeline<'_>, pushed: &mut PushLocalJoins) -> Result<Vec<String>, Vec<String>> {
     let mut moved: Vec<String> = Vec::new();
     let mut located: Vec<String> = Vec::new();
+    // Whether a move since the last push left cross-file rules unpushed. The moves come first, every round of them,
+    // and one push after (a push a round made the data layer's preparation a push per moved relation: minutes); the
+    // push's helpers are file-local, located in turn (a round more), and pushed again only where that moved more.
+    let mut unpushed = false;
     loop {
         let mut locate = Locate::default();
         p.program(&mut locate);
         located.extend(locate.located);
         if locate.blocked.is_empty() {
-            return Ok(located);
+            if !unpushed {
+                return Ok(located);
+            }
+            unpushed = false;
+            let mut again = PushLocalJoins { leave: pushed.made.clone(), ..PushLocalJoins::default() };
+            p.program(&mut again);
+            for m in again.made {
+                if !pushed.made.contains(&m) {
+                    pushed.made.push(m);
+                }
+            }
+            continue;
         }
         let fresh: Vec<String> = locate.blocked.into_iter().filter(|r| !moved.contains(r)).collect();
         if fresh.is_empty() {
@@ -74,6 +94,7 @@ pub fn locate_all(p: &mut crate::code_rule_dsl::logic::program_image::manager::P
         }
         moved.extend(fresh.iter().cloned());
         p.program(&mut MoveCrossFile(fresh));
+        unpushed = true;
     }
 }
 

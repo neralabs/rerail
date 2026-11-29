@@ -183,7 +183,8 @@ fn unfold(b: &mut Builder<'_>, v: &Version, reader: RuleRef<'_>, at: usize, read
             let reader_vars: Vec<AtomId> = (0..reader.var_count() as u32).map(|s| b.atom(v.text(reader.var(Slot(s))))).collect();
             // The reader's variable first where the head's term is an expression (`path_module(d, @replace_all(p, …))`
             // read at `m`): `m = @replace_all(…)` binds `m`; written the other way round, nothing bound it and the
-            // body was unplaced (the fork's `pn_path_module`).
+            // body was unplaced (the fork's `pn_path_module`). The variable on the left is the form an equality binds by
+            // (`Body::cmp_binds`).
             let eq_terms: Vec<(T<'_>, T<'_>)> = eqs
                 .iter()
                 .map(|&(h, r)| {

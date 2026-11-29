@@ -94,6 +94,10 @@ rerail-tape-format = { path = "../tape_format" }
 rerail-facts = { path = "../facts", default-features = false }
 rerail-lang = { path = "../lang", default-features = false }
 rerail-prof = { path = "../prof" }
+# The join program's Rust on the host, and the texts it was written from (`program_pipe`: another is fatal); its
+# stage counts (`stage_prof`, a measurement aid): the stratum a device run's items are counted by; and the digest of
+# the label source `label_parents`' Rust was written from (`rust_tests`).
+rerail-ukl-rust = { path = "../ukl_rust" }
 rerail-rr = { path = "../rr", default-features = false }
 rerail-rr-syntax = { path = "../rr_syntax" }
 rerail-store = { path = "../store" }
@@ -102,8 +106,6 @@ rerail-rules = { path = "../rules", default-features = false }
 rerail-accel = { path = "../../../accel" }
 # The GPU lane: its kernels and device joins (crate split 10d-3).
 rerail-accel-gpu = { path = "../../../accel/gpu" }
-# The join program's Rust on the host, and the texts it was written from (`program_pipe`: another is fatal).
-rerail-ukl-rust = { path = "../ukl_rust" }
 # The device layer's buffers and host-memory wraps, which the joins' and row programs' kernels bind (decision 0440).
 rerail-device = { path = "../../../gpu/device" }
 rerail-compiler = { path = "../compiler" }
