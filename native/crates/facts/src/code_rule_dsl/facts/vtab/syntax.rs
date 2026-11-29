@@ -1904,11 +1904,11 @@ fn cell_or_keyed(tape: bool, cells: Option<u32>, key: i64, x: u32, low: u32) -> 
     }
 }
 
-/// Whether a node's cell is its document's base in the growth and its tape position, 32 bits (decision 0724 §9),
-/// not its document's key above its position: `RERAIL_CELLS=base`, while the makers of cells are moved to it. A
-/// cell of the key's form (`1 << 32` or more) reads as before either way.
+/// Whether a node's cell is its document's base in the growth and its tape position, 32 bits (decision 0724 §9), the
+/// default, not its document's key above its position (`RERAIL_CELLS=keyed`, kept to compare until the keyed form is
+/// removed). A cell of the key's form (`1 << 32` or more) reads as before either way.
 pub fn cells_based() -> bool {
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| crate::code_rule_dsl::logic::profile::var("RERAIL_CELLS").as_deref() == Ok("base"))
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| crate::code_rule_dsl::logic::profile::var("RERAIL_CELLS").as_deref() != Ok("keyed"))
 }
 
 /// Whether this process numbers nodes per definition (`RERAIL_NODE_IDS=definition`); by default ids are tape positions
