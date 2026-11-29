@@ -191,3 +191,17 @@ tests' cases and the corpus.
     chunk's once, as it needs no entry), and the tokens, their ends (`END_BY`, then a search of the stops) and the
     layout read them; before, each token's end and each block's grammar starts made the masks again. `Stage::Starts`
     stops after them.
+16. **B reads the interpolations** (items 95, 104, 112): a block an interpolation is in is read in segments
+    (`b_segments`), each by the three layers from the bit it starts at (the block's masks shifted down, the bytes past
+    the block none, which leave every layer as it is). In strings, to the first interpolation's `{` in one of the
+    flag (the string's region closes there, its hidden bytes through it). In the interpolation's code, its strings by
+    the layers (a region opened there one deep, `d0`) and its brackets outside them by their level, to its `}` at
+    level 0 (the tail: the string goes on as its tail's kind, its bits from the carry in) or its format spec's `:`
+    (the spec to the byte before its `}`). B's carries hold where a block starts (`m`), the template's kind (`tk`),
+    the code's level (`lv`) and whether the string open is a tail; the lanes add a tail of each kind, a spec of each
+    and the code at each level below `MAX` (320 in all). What B leaves to variant A is each refused: an interpolation
+    in an interpolation's code (the nesting), a comment in code, past `MAX` frames, a `{` or a line end in a spec.
+    Over the corpus the maps read 230665 of 230843 chunks at 1 block a chunk (215933 before), 15134 of 15160 at 16
+    (11676), 2055 of 2069 at 256 (1168); the waits left are a chunk left in code with a string open (136 at 1 block,
+    none at 256), 10 interpolations left to A, 2 runs of four quotes, 2 guesses. Equal to the loop on the cases and
+    the corpus.

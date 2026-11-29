@@ -4305,6 +4305,13 @@ pub mod strata {
         pub sf: u64,
         pub cc: u64,
         pub taken: u64,
+        /// Where the block starts: in strings and code (0), an interpolation's code (1), its format spec (2).
+        pub m: u8,
+        /// The kind of string the interpolation is in (1 to 4, `TAILS`), its code's bracket level, and whether the
+        /// string open (`t0`, `s0`) is its tail.
+        pub tk: u8,
+        pub lv: u8,
+        pub tail: u8,
     }
 
     /// Variant B over block `q`'s bytes `live` (those from where none is open on), from the carries `k` into it (left as
@@ -4336,6 +4343,13 @@ pub mod strata {
         qesc: u64,
         fq: u64,
         iopen: u64,
+        opens: u64,
+        closes: u64,
+        rbrace: u64,
+        colon: u64,
+        /// The byte before each `}` (a format spec's closer), and the bytes a spec may not hold.
+        spec_c: u64,
+        bad_spec: u64,
     }
 
     #[inline(always)]
@@ -4374,13 +4388,47 @@ pub mod strata {
             qesc: ((m.b.get(q).map_or(0, |b| b.sq)) | (m.b.get(q).map_or(0, |b| b.dq))) & (m.b.get(q).map_or(0, |b| b.esc_bslash)) & live,
             fq: m_format_q(m, q),
             iopen: (m_i_open(m, q)) & live,
+            opens: (m.b.get(q).map_or(0, |b| b.opens)) & live,
+            closes: (m.b.get(q).map_or(0, |b| b.closes)) & live,
+            rbrace: (m.b.get(q).map_or(0, |b| b.rbrace)) & live,
+            colon: (m.b.get(q).map_or(0, |b| b.colon)) & live,
+            spec_c: ((m.b.get(q).map_or(0, |b| b.rbrace)) >> 1 | (m.b.get(q + 1).map_or(0, |b| b.rbrace)) << 63) & live,
+            bad_spec: ((m.b.get(q).map_or(0, |b| b.lbrace)) | (m.b.get(q).map_or(0, |b| b.lf))) & live,
         })
     }
 
-    /// Variant B's layers over a block from what it reads whatever its carries (`z`), from the carries `k` (left as
-    /// those out of it): its regions' bits ORed into `r`. 0, else why B's reading is wrong (a `WHY_*`).
+    /// What B's layers read of a block (its masks shifted so a segment starts at bit 0), from the carries `k`.
+    #[derive(Clone, Copy)]
+    struct Lay {
+        t_open: u64,
+        tl: u64,
+        th: u64,
+        ta: u64,
+        t_close: u64,
+        ex: u64,
+        ey: u64,
+        sl: u64,
+        sh: u64,
+        s_open: u64,
+        s_close: u64,
+        in1: u64,
+        comment: u64,
+        cstart: u64,
+        ft: u64,
+        fs: u64,
+        t1: u8,
+        s1: u8,
+        tf: u64,
+        sf: u64,
+        cc: u64,
+        wrong: u64,
+        /// The interpolations' openers in a string of the flag.
+        iev: u64,
+    }
+
+    /// B's three layers over a block from what it reads whatever its carries (`z`), from the carries `k`.
     #[inline(always)]
-    fn b_lane(z: &Sh, k: &mut RB, r: &mut R) -> u8 {
+    fn layers(z: &Sh, k: &RB) -> Lay {
         let Sh { qx, qy, r3x, r3y, close, rr, .. } = *z;
         // 1. Triples.
         let r3 = r3x | r3y;
@@ -4406,9 +4454,6 @@ pub mod strata {
         let lend = comment << 1 | cin;
         // The layers' guesses, checked.
         let wrong = (t_open & (sb | comment)) | (rr & sb & !tr & !lend) | (close & z.esc & sb & lend) | (z.qesc & !tr & !sb & !comment);
-        if wrong != 0 {
-            return WHY_GUESS;
-        }
         // Each region's kind, at its opener: of the flag or not, filled over its run.
         let fq = z.fq;
         let (mut tf, mut sf) = (k.tf, k.sf);
@@ -4417,31 +4462,234 @@ pub mod strata {
         let in1 = sa & !comment;
         let fs = run_fill(s_open & fq, in1, &mut sf);
         let (sl, sh) = (sl & !comment, sh & !comment);
-        // A string of the flag that holds an interpolation's opener: variant A's.
-        if z.iopen & ((ft & ta & !t_open) | (fs & in1 & !s_open)) != 0 {
-            return WHY_FLAG;
-        }
+        let iev = z.iopen & ((ft & ta & !t_open) | (fs & in1 & !s_open));
         let s_close = (ex | ey) & sb & !sa & !comment;
-        r.o[3] |= t_open & r3x & !fq;
-        r.o[7] |= t_open & r3x & fq;
-        r.o[4] |= t_open & r3y & !fq;
-        r.o[8] |= t_open & r3y & fq;
-        r.f[3] |= tl & !ft;
-        r.f[7] |= tl & ft;
-        r.f[4] |= th & !ft;
-        r.f[8] |= th & ft;
-        r.o[1] |= s_open & ex & !fq;
-        r.o[5] |= s_open & ex & fq;
-        r.o[2] |= s_open & ey & !fq;
-        r.o[6] |= s_open & ey & fq;
-        r.f[1] |= sl & !fs;
-        r.f[5] |= sl & fs;
-        r.f[2] |= sh & !fs;
-        r.f[6] |= sh & fs;
-        r.o[0] |= cstart;
-        r.f[0] |= comment;
-        r.hidden |= (ta & !t_open) | t_close | t_close << 1 | t_close << 2 | k.taken | (in1 & !s_open) | s_close | (comment & !cstart);
-        *k = RB { t0: t1, tf, s0: s1, sf, cc: u64::from(o1 | o2), taken: t_close >> 62 | t_close >> 63 };
+        Lay { t_open, tl, th, ta, t_close, ex, ey, sl, sh, s_open, s_close, in1, comment, cstart, ft, fs, t1, s1, tf, sf, cc: u64::from(o1 | o2), wrong, iev }
+    }
+
+    /// The layers' regions `l` written into `r` at bit `pos` on: their fills and openers below `kf`, their hidden bytes
+    /// below `kh`; the bits `cr` (a string carried in) are a tail's, of kind `tail`; `taken` the hidden bits a triple's
+    /// closer from the block before takes.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn put(l: &Lay, z: &Sh, kf: u64, kh: u64, cr: u64, tail: usize, pos: u32, taken: u64, r: &mut R) {
+        let fq = z.fq;
+        let (ft, fs) = (l.ft, l.fs);
+        let (tl, th, sl, sh) = (l.tl & !cr & kf, l.th & !cr & kf, l.sl & !cr & kf, l.sh & !cr & kf);
+        r.o[3] |= (l.t_open & z.r3x & !fq & kf) << pos;
+        r.o[7] |= (l.t_open & z.r3x & fq & kf) << pos;
+        r.o[4] |= (l.t_open & z.r3y & !fq & kf) << pos;
+        r.o[8] |= (l.t_open & z.r3y & fq & kf) << pos;
+        r.f[3] |= (tl & !ft) << pos;
+        r.f[7] |= (tl & ft) << pos;
+        r.f[4] |= (th & !ft) << pos;
+        r.f[8] |= (th & ft) << pos;
+        r.o[1] |= (l.s_open & l.ex & !fq & kf) << pos;
+        r.o[5] |= (l.s_open & l.ex & fq & kf) << pos;
+        r.o[2] |= (l.s_open & l.ey & !fq & kf) << pos;
+        r.o[6] |= (l.s_open & l.ey & fq & kf) << pos;
+        r.f[1] |= (sl & !fs) << pos;
+        r.f[5] |= (sl & fs) << pos;
+        r.f[2] |= (sh & !fs) << pos;
+        r.f[6] |= (sh & fs) << pos;
+        r.o[0] |= (l.cstart & kf) << pos;
+        r.f[0] |= (l.comment & kf) << pos;
+        if cr != 0 {
+            r.f[tail] |= (cr & kf) << pos;
+        }
+        r.hidden |= ((((l.ta & !l.t_open) | l.t_close | l.t_close << 1 | l.t_close << 2 | (l.in1 & !l.s_open) | l.s_close | (l.comment & !l.cstart)) & kh) << pos) | taken;
+    }
+
+    /// The template kinds (1 to 4: the flag's strings of X, Y, X's triples, Y's) each tail's kind.
+    const TAILS: [usize; 5] = [0, 9, 10, 11, 12];
+
+    /// The carries in the tail of template kind `tk` (its string open, of the flag).
+    #[inline(always)]
+    fn tail_rb(tk: u8) -> RB {
+        match tk {
+            1 | 2 => RB { s0: tk, sf: 1, tk, tail: 1, ..RB::default() },
+            _ => RB { t0: tk - 2, tf: 1, tk, tail: 1, ..RB::default() },
+        }
+    }
+
+    /// What B reads whatever its carries, its masks shifted down by `p` (a segment's bytes from bit 0; the bytes past
+    /// the block none of them, which leave every layer as it is).
+    #[inline(always)]
+    fn shifted(z: &Sh, p: u32) -> Sh {
+        if p == 0 {
+            return *z;
+        }
+        let (r3x, r3y) = (z.r3x >> p, z.r3y >> p);
+        Sh {
+            qx: z.qx >> p,
+            qy: z.qy >> p,
+            r3x,
+            r3y,
+            t: if r3x | r3y == 0 {
+                [hold(0, 0), hold(1, 0), hold(2, 0)]
+            } else {
+                let m3 = machine(r3x, r3y, 0);
+                [run_from(&m3, 0), run_from(&m3, 1), run_from(&m3, 2)]
+            },
+            close: z.close >> p,
+            rr: z.rr >> p,
+            esc: z.esc >> p,
+            open: z.open >> p,
+            qesc: z.qesc >> p,
+            fq: z.fq >> p,
+            iopen: z.iopen >> p,
+            opens: z.opens >> p,
+            closes: z.closes >> p,
+            rbrace: z.rbrace >> p,
+            colon: z.colon >> p,
+            spec_c: z.spec_c >> p,
+            bad_spec: z.bad_spec >> p,
+        }
+    }
+
+    /// Variant B's layers over a block from what it reads whatever its carries (`z`), from the carries `k` (left as
+    /// those out of it): its regions' bits ORed into `r`. 0, else why B's reading is wrong (a `WHY_*`).
+    #[inline(always)]
+    fn b_lane(z: &Sh, k: &mut RB, r: &mut R) -> u8 {
+        if k.m == 0 && k.tail == 0 {
+            let l = layers(z, k);
+            if l.iev == 0 {
+                if l.wrong != 0 {
+                    return WHY_GUESS;
+                }
+                put(&l, z, !0, !0, 0, 0, 0, k.taken, r);
+                *k = RB { t0: l.t1, tf: l.tf, s0: l.s1, sf: l.sf, cc: l.cc, taken: l.t_close >> 62 | l.t_close >> 63, ..RB::default() };
+                return 0;
+            }
+        }
+        b_segments(z, k, r)
+    }
+
+    /// Variant B over a block that an interpolation is in (item 104): its segments one after another, each read by the
+    /// layers from the bit it starts at. In strings, to the first interpolation's opener in one of the flag; in an
+    /// interpolation's code, its strings by the layers and its brackets by their level, to its `}` (the tail) or its
+    /// format spec's `:` at level 0; in a format spec, to the byte before its `}`. What B leaves to variant A: an
+    /// interpolation in one in code, a comment in code, past `MAX` frames, a `{` or a line end in a spec (each refused).
+    fn b_segments(z0: &Sh, k: &mut RB, r: &mut R) -> u8 {
+        let mut pos = 0u32;
+        let mut c = *k;
+        while pos < 64 {
+            let z = shifted(z0, pos);
+            let taken = if pos == 0 { c.taken } else { 0 };
+            match c.m {
+                0 => {
+                    let l = layers(&z, &c);
+                    let run = if c.tk >= 3 { l.ta } else { l.in1 };
+                    let cr = if c.tail != 0 { run & !run.wrapping_add(1) } else { 0 };
+                    let tail = TAILS[usize::from(c.tk)];
+                    if l.iev == 0 {
+                        if l.wrong != 0 {
+                            return WHY_GUESS;
+                        }
+                        put(&l, &z, !0, !0, cr, tail, pos, taken, r);
+                        let tc = l.t_close << pos;
+                        let still = c.tail != 0 && cr >> 63 == 1;
+                        *k = RB { t0: l.t1, tf: l.tf, s0: l.s1, sf: l.sf, cc: l.cc, taken: tc >> 62 | tc >> 63, m: 0, tk: if still { c.tk } else { 0 }, lv: 0, tail: u8::from(still) };
+                        return 0;
+                    }
+                    // The string closes at the interpolation's `{` (its hidden bytes through it); its code follows.
+                    let e = l.iev.trailing_zeros();
+                    let below = !(!0u64 << e);
+                    if l.wrong & below != 0 {
+                        return WHY_GUESS;
+                    }
+                    put(&l, &z, below, below | 1 << e, cr, tail, pos, taken, r);
+                    let tk = if l.ta >> e & 1 == 1 {
+                        if l.tl >> e & 1 == 1 { 3 } else { 4 }
+                    } else if l.sl >> e & 1 == 1 {
+                        1
+                    } else {
+                        2
+                    };
+                    c = RB { m: 1, tk, ..RB::default() };
+                    pos += e + 1;
+                }
+                1 => {
+                    let l = layers(&z, &c);
+                    // The bytes of the code's regions, and its brackets, spec and tail outside them by level.
+                    let cover = l.tl | l.th | l.sl | l.sh | l.comment | (l.ta & !l.t_open) | l.t_close | l.t_close << 1 | l.t_close << 2 | (l.in1 & !l.s_open) | l.s_close;
+                    let (op, cl, co) = (z.opens & !cover, z.closes & !cover, z.colon & !cover);
+                    let mut bits = op | cl | co;
+                    let (mut lv, mut ev, mut to_spec) = (c.lv, 64u32, false);
+                    while bits != 0 {
+                        let b = bits.trailing_zeros();
+                        bits &= bits - 1;
+                        if op >> b & 1 == 1 {
+                            if 1 + lv >= MAX {
+                                return WHY_NEST;
+                            }
+                            lv += 1;
+                        } else if cl >> b & 1 == 1 {
+                            if lv == 0 {
+                                if z.rbrace >> b & 1 == 1 {
+                                    ev = b;
+                                    break;
+                                }
+                                return WHY_NEST;
+                            }
+                            lv -= 1;
+                        } else if lv == 0 {
+                            (ev, to_spec) = (b, true);
+                            break;
+                        }
+                    }
+                    let keep = if ev == 64 { !0 } else { !(!0u64 << ev) };
+                    if (l.iev | l.comment) & keep != 0 {
+                        return WHY_NEST;
+                    }
+                    if l.wrong & keep != 0 {
+                        return WHY_GUESS;
+                    }
+                    put(&l, &z, keep, keep, 0, 0, pos, taken, r);
+                    // A region opened in an interpolation's code is one deep.
+                    r.d0 |= ((l.t_open | l.s_open) & keep) << pos;
+                    if ev == 64 {
+                        let tc = l.t_close << pos;
+                        *k = RB { t0: l.t1, tf: l.tf, s0: l.s1, sf: l.sf, cc: l.cc, taken: tc >> 62 | tc >> 63, m: 1, tk: c.tk, lv, tail: 0 };
+                        return 0;
+                    }
+                    let bit = 1u64 << (ev + pos);
+                    if to_spec {
+                        r.o[13] |= bit;
+                        r.f[13] |= bit;
+                        r.d0 |= bit;
+                        c = RB { m: 2, tk: c.tk, ..RB::default() };
+                    } else {
+                        let t = TAILS[usize::from(c.tk)];
+                        r.o[t] |= bit;
+                        r.f[t] |= bit;
+                        c = tail_rb(c.tk);
+                    }
+                    pos += ev + 1;
+                }
+                _ => {
+                    if z.spec_c == 0 {
+                        if z.bad_spec != 0 {
+                            return WHY_NEST;
+                        }
+                        r.f[13] |= !0 << pos;
+                        r.hidden |= !0 << pos;
+                        *k = c;
+                        return 0;
+                    }
+                    let e = z.spec_c.trailing_zeros();
+                    let below = !(!0u64 << e);
+                    if z.bad_spec & (below | 1 << e) != 0 {
+                        return WHY_NEST;
+                    }
+                    r.f[13] |= below << pos;
+                    r.hidden |= (below | 1 << e) << pos;
+                    c = RB { m: 1, tk: c.tk, ..RB::default() };
+                    pos += e + 1;
+                }
+            }
+        }
+        *k = c;
         0
     }
 
@@ -4533,7 +4781,9 @@ pub mod strata {
     /// The values of variant B's carries a chunk can be entered with, a lane each (item 100): the triples' machine's
     /// state (3), the one-line strings' (3), the comment's carry, the triple closer's taken bits (4), the triple's and
     /// the string's flags.
-    pub const LANES: usize = 288;
+    /// Then a tail of each template kind (4), its format spec (4), its code at each level below `MAX` (none of the code's
+    /// regions open).
+    pub const LANES: usize = 288 + 8 + 4 * MAX as usize;
 
     /// The lanes B's reading is wrong in, by cause (item 111): `WRONG + WHY_*`; a lane stays in its.
     pub const WRONG: u16 = LANES as u16;
@@ -4541,23 +4791,44 @@ pub mod strata {
     pub const WHY_QUOTES: u8 = 1;
     /// A layer's guess of where a region is, wrong (a triple's opener in a string, an escaped line end or quote).
     pub const WHY_GUESS: u8 = 2;
-    /// A string of the flag holding an interpolation's opener: variant A's.
-    pub const WHY_FLAG: u8 = 3;
+    /// An interpolation B leaves to variant A: one in an interpolation's code, a comment in code, past `MAX` frames, a
+    /// `{` or a line end in a format spec.
+    pub const WHY_NEST: u8 = 3;
     /// A region open at the text's end.
     pub const WHY_END: u8 = 4;
+    /// A chunk left in an interpolation where no lane is (its code's regions open).
+    pub const WHY_LANE: u8 = 5;
     /// The causes.
-    pub const WHYS: usize = 5;
+    pub const WHYS: usize = 6;
 
     /// Lane `l`'s carries.
     pub fn lane_rb(l: usize) -> RB {
-        let l = l as u64;
-        RB { t0: (l / 96) as u8, s0: (l / 32 % 3) as u8, cc: l / 16 & 1, taken: l / 4 & 3, tf: l / 2 & 1, sf: l & 1 }
+        let mx = usize::from(MAX);
+        match l {
+            0..288 => {
+                let l = l as u64;
+                RB { t0: (l / 96) as u8, s0: (l / 32 % 3) as u8, cc: l / 16 & 1, taken: l / 4 & 3, tf: l / 2 & 1, sf: l & 1, ..RB::default() }
+            }
+            288..292 => tail_rb((l - 287) as u8),
+            292..296 => RB { m: 2, tk: (l - 291) as u8, ..RB::default() },
+            _ => RB { m: 1, tk: ((l - 296) / mx + 1) as u8, lv: ((l - 296) % mx) as u8, ..RB::default() },
+        }
     }
 
-    /// The lane of carries `k`.
-    pub fn rb_lane(k: &RB) -> usize {
-        debug_assert!(k.t0 < 3 && k.s0 < 3 && k.cc < 2 && k.taken < 4 && k.tf < 2 && k.sf < 2, "a lane's carries");
-        usize::from(k.t0) * 96 + usize::from(k.s0) * 32 + (k.cc * 16 + k.taken * 4 + k.tf * 2 + k.sf) as usize
+    /// The lane of carries `k`, if one is.
+    pub fn rb_lane(k: &RB) -> Option<usize> {
+        let mx = usize::from(MAX);
+        if k.m == 0 && k.tail == 0 {
+            debug_assert!(k.t0 < 3 && k.s0 < 3 && k.cc < 2 && k.taken < 4 && k.tf < 2 && k.sf < 2 && k.tk == 0 && k.lv == 0, "a lane's carries");
+            return Some(usize::from(k.t0) * 96 + usize::from(k.s0) * 32 + (k.cc * 16 + k.taken * 4 + k.tf * 2 + k.sf) as usize);
+        }
+        let tk = usize::from(k.tk);
+        let l = match k.m {
+            0 => 287 + tk,
+            2 => 291 + tk,
+            _ => 296 + (tk - 1) * mx + usize::from(k.lv),
+        };
+        (usize::from(k.lv) < mx && lane_rb(l) == *k).then_some(l)
     }
 
     /// Pass 1 of chunk `from..to` (blocks of the text whose stratum 1 is `b`): from each lane, the lane it leaves in,
@@ -4587,15 +4858,26 @@ pub mod strata {
                     to_next.push(WRONG + u16::from(why));
                     continue;
                 }
-                let l = rb_lane(&k);
-                if at_lane[l] == u16::MAX {
-                    at_lane[l] = next.len() as u16;
-                    next.push(k);
-                }
-                to_next.push(at_lane[l]);
+                let at = match rb_lane(&k) {
+                    Some(l) => {
+                        if at_lane[l] == u16::MAX {
+                            at_lane[l] = next.len() as u16;
+                            next.push(k);
+                        }
+                        at_lane[l]
+                    }
+                    // Carries no lane is (a region open in an interpolation's code): found among the tracks'.
+                    None => next.iter().position(|j| *j == k).unwrap_or_else(|| {
+                        next.push(k);
+                        next.len() - 1
+                    }) as u16,
+                };
+                to_next.push(at);
             }
             for k in &next {
-                at_lane[rb_lane(k)] = u16::MAX;
+                if let Some(l) = rb_lane(k) {
+                    at_lane[l] = u16::MAX;
+                }
             }
             for t in &mut track {
                 if *t < WRONG {
@@ -4607,7 +4889,7 @@ pub mod strata {
         let map = core::array::from_fn(|l| match track[l] {
             t if t >= WRONG => t,
             t if to == b.len() && ks[usize::from(t)] != RB::default() => WRONG + u16::from(WHY_END),
-            t => rb_lane(&ks[usize::from(t)]) as u16,
+            t => rb_lane(&ks[usize::from(t)]).map_or(WRONG + u16::from(WHY_LANE), |l| l as u16),
         });
         (map, runs)
     }
@@ -4636,7 +4918,7 @@ pub mod strata {
                 if s.q > f {
                     continue;
                 }
-                let at = sum[rb_lane(&s.k)];
+                let at = rb_lane(&s.k).map_or(WRONG + u16::from(WHY_LANE), |l| sum[l]);
                 if at >= WRONG {
                     serial_to(&m, &mut e, &mut r, &mut s, t, step);
                     counts.waits += 1;

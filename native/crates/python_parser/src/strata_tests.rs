@@ -392,7 +392,7 @@ fn chunked_bad(texts: &[String]) -> (Vec<String>, [usize; 4], [usize; 4]) {
             }
         }
     }
-    eprintln!("the waits by cause (none, quotes, a guess, the flag, the end) at 1, 2, 16, 256 blocks: {why:?}");
+    eprintln!("the waits by cause (none, quotes, a guess, an interpolation left to A, the end, no lane) at 1, 2, 16, 256 blocks: {why:?}");
     (bad, by, all)
 }
 
@@ -423,4 +423,6 @@ fn corpus_the_strata_by_chunks_are_the_loop() {
     let (bad, by, all) = chunked_bad(&texts);
     eprintln!("{} texts; stratum 2's maps read {by:?} of {all:?} chunks of 1, 2, 16, 256 blocks", texts.len());
     assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
+    // B reads the interpolations: 99% of every chunk size's chunks by maps.
+    assert!(by.iter().zip(&all).all(|(b, a)| 100 * b >= 99 * a), "too few chunks read by maps: {by:?} of {all:?}");
 }
