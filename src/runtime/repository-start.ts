@@ -89,8 +89,8 @@ export function workspaceSetUp(workspace: string, databasePath = defaultRerailDa
 export function idRefusedStatus(location: RepositoryIdentityLocation, name: string, state: RepositoryStartState): string | undefined {
   const read = readCloneIdAt(location.identityPath);
   if (read.kind !== "refused") return undefined;
-  const on = state === "stopped" ? "" : `Rerail is on in ${name}, as recorded for this checkout.\n`;
-  return `${on}${idRefusedNotice(read.reason)}\n`;
+  const said = state === "stopped" ? `Rerail is stopped in ${name}.` : `Rerail is on in ${name}, as recorded for this checkout.`;
+  return `${said}\n${idRefusedNotice(read.reason)}\n`;
 }
 
 /**

@@ -14,12 +14,30 @@ import { startRerail } from "../../../../src/cli/index.js";
 import { hookRerailStarted } from "../../../../src/harness/index.js";
 import { idRefusedNotice, readCloneIdAt, repositoryIdentityLocation } from "../../../../src/engine/catalog/repository-identity.js";
 import { createCheckoutResolver, listRepositories, lookupCheckout, recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
+import { loadRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
+import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { codeRuleSchema } from "../../../../src/engine/code-rule/code-rule-schema.js";
 import { openRerailDatabase } from "../../../../src/engine/storage/database.js";
 import { startStateReader, workspaceStartState } from "../../../../src/runtime/index.js";
 import { fakeSetupEnvironment } from "../../../support/fake-setup-environment.js";
 import { symlinkOrSkip } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
+import { setUpTestRepository } from "../../../support/repository-rules.js";
 import { startTestRepository } from "../../../support/started-repository.js";
+
+/** A rule of the person's own, which a session's rule checks in the checkout run while its repository is set up. */
+const printRule = codeRuleSchema.parse({
+  clauses: [{
+    id: "test:no-print:check",
+    violation: { anchor: "witness.span", code: "FORBIDDEN_PRINT", message: "No print" },
+    forbid: { ast: { language: "python", rule: { pattern: "print($ARG)" } } },
+  }],
+  format: "rerail.policy/v1",
+  id: "test:no-print",
+  mode: "block",
+  revision: 1,
+  scope: { exclude: [], include: ["**/*.py"] },
+});
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -151,6 +169,25 @@ describe("a clone id file Rerail refuses", () => {
     await expect(startRerail(clone.clone, io, { databasePath: clone.databasePath, environment: fakeSetupEnvironment() })).rejects.toThrow(words);
     expect(lines).toEqual([]);
     expect(recorded(clone.databasePath)).toEqual(before);
+  });
+
+  it("goes on checking a session's edits by the checkout's rules while its id file is refused, and stops once the file is removed", async () => {
+    const clone = await startedClone();
+    setUpTestRepository(clone.clone, { library: [{ kind: "code", rule: printRule }] }, clone.databasePath);
+    const catalogs = new CheckoutCatalogs(clone.databasePath, { ruleCatalog: loadRuleCatalog() });
+    try {
+      const catalog = catalogs.catalog(clone.clone);
+      const ruleIds = (): string[] => catalog.snapshot().codeRules.map(({ id }) => id);
+      expect(ruleIds()).toEqual(["test:no-print"]);
+      writeFileSync(clone.identityPath, "");
+      catalog.refresh();
+      expect({ eligibility: catalogs.eligibility(clone.clone), rules: ruleIds() }).toEqual({ eligibility: "ok", rules: ["test:no-print"] });
+      rmSync(clone.identityPath);
+      catalog.refresh();
+      expect({ eligibility: catalogs.eligibility(clone.clone), rules: ruleIds() }).toEqual({ eligibility: "unrecorded", rules: [] });
+    } finally {
+      catalogs.close();
+    }
   });
 
   it("gives the dashboard the checkout recorded at the path, its rules, and why its id file is refused", async () => {
