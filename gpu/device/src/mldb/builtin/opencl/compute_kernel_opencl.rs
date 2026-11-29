@@ -1666,6 +1666,38 @@ impl ClBindContext<'_> {
 mod tests {
     use super::*;
 
+    /// A measurement aid: each OpenCL GPU's versions and what it says of device-side enqueue (OpenCL 2.0's queue on
+    /// the device, 3.0's `CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES`: optional there).
+    #[test]
+    #[ignore = "a probe of the host's OpenCL devices, not a check"]
+    fn opencl_devices_device_enqueue() {
+        let Ok(a) = api() else { return };
+        let mut np = 0u32;
+        unsafe { (a.get_platform_ids)(0, std::ptr::null_mut(), &mut np) };
+        let mut platforms = vec![std::ptr::null_mut(); np as usize];
+        unsafe { (a.get_platform_ids)(np, platforms.as_mut_ptr(), std::ptr::null_mut()) };
+        let word = |v: Vec<u8>| -> u64 { let mut w = [0u8; 8]; w[..v.len().min(8)].copy_from_slice(&v[..v.len().min(8)]); u64::from_ne_bytes(w) };
+        for p in platforms {
+            let mut nd = 0u32;
+            if unsafe { (a.get_device_ids)(p, CL_DEVICE_TYPE_GPU, 0, std::ptr::null_mut(), &mut nd) } != CL_SUCCESS {
+                continue;
+            }
+            let mut ds = vec![std::ptr::null_mut(); nd as usize];
+            unsafe { (a.get_device_ids)(p, CL_DEVICE_TYPE_GPU, nd, ds.as_mut_ptr(), std::ptr::null_mut()) };
+            for d in ds {
+                eprintln!(
+                    "OPENCL {} | {} | C {} | enqueue caps {:#x} | queue on device max {} | device queues max {}",
+                    device_info_string(a, d, CL_DEVICE_NAME),
+                    device_info_string(a, d, CL_DEVICE_VERSION),
+                    device_info_string(a, d, 0x103D),
+                    word(device_info_bytes(a, d, 0x1070)),
+                    word(device_info_bytes(a, d, 0x1052)),
+                    word(device_info_bytes(a, d, 0x1054)),
+                );
+            }
+        }
+    }
+
     /// A kernel of `text` compiled for the OpenCL device, apart from the process's device (these tests run whatever
     /// `RERAIL_GPU` is); none without an OpenCL GPU that shares the host's memory.
     fn compile(name: &str, text: &str) -> Option<(ClDevice, ClComputeFunctionLibrary)> {

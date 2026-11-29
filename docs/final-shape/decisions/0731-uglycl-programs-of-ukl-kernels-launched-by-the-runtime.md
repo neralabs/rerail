@@ -583,3 +583,31 @@ past its guess), so the arena is populated whole.
 `native_code` (a test's PTX of a kernel) compiles relocatable (`-rdc=true`), as the library's cubin does: its source,
 preprocessed for the device's `sm_`, declares its kernels' device-side launches, which NVRTC gives only relocatable
 code (`matrix_native_forms_take_the_units_instruction` was red since ddbb4acece).
+
+### `seeds ×10`: the GB10 against the M3 (2026-11-29)
+
+With the populate above (`measure_one_program_against_a_launch_a_level`, 5 runs; the M3 at a load of ~20):
+
+| ms | GB10 device | M3 device | GB10 wall | M3 wall |
+|---|---|---|---|---|
+| closure | 21.4 | 40.8 | 81.8 | 77.9 |
+| seeds | 13.9 | 8.3 | 41.4 | 30.6 |
+| seeds ×10 | 138.7 | 74.9 | 408.3 | 288.0 |
+| leveled reach | 18.2 | 25.9 | 64.3 | 45.7 |
+| leveled dist (min) | 18.1 | 20.4 | 80.8 | 35.5 |
+
+There is a gap at `seeds`' size: the GB10's device time is 1.7-1.85 times the M3's. Under the re-dispatcher (each phase its
+own kernel, so CUPTI times each), 5 of a run's 78 phase dispatches take ~145 ms of its ~160: two `PK_SCAN_SUMS` phases
+(18 scans each, 902 groups) at ~43 and ~38 ms, a `PK_STAGE_SCATTER` at ~25, a one-item `PK_SCAN_SUMS` at 2,716 groups
+at ~21 and a `PK_DEDUP_MARK` at ~18. Registers are not it: `--maxrregcount` 128 and 64 made `seeds ×10` slower
+(163, 195 ms). Not yet known: what each of those scans' tiles reads per row. `RERAIL_INDIRECT=redispatch` and a phase's
+kind and grid (a temporary print in `metal_join.rs`'s walk) found them.
+
+### OpenCL's device-side enqueue: which devices offer it (2026-11-29)
+
+`opencl_devices_device_enqueue` (rerail-device, ignored: run by name) prints each OpenCL GPU's versions and
+its device enqueue (OpenCL 3.0's `CL_DEVICE_DEVICE_ENQUEUE_CAPABILITIES`, 2.x's queue on the device). The GB10:
+`OpenCL 3.0 CUDA`, OpenCL C 1.2, no device enqueue (capabilities 0, queues 0). The Linux guests of the Intel and AMD
+PCs have no OpenCL driver, and the Windows sides could not build the probe that day (`rustc` exited
+`STATUS_ILLEGAL_INSTRUCTION` compiling `rerail-tape-format`, on both). OpenCL keeps the re-dispatcher until a device
+that offers enqueue can run the program.
