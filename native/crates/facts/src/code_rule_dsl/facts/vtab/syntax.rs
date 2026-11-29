@@ -7498,7 +7498,9 @@ pub fn unit_sources(
         .into_values()
         .map(|docs| {
             let inputs: Vec<Input> = docs.iter().map(|&i| chunk.docs.given_input(i)).collect();
-            let earlier = Earlier { held: None, session: false, chunks: vec![made.clone()] };
+            // In the chunk's block, where the documents it shares lie: a unit's rows of them are read where they lie,
+            // on the device too (`device_chunk::views_in_place`), not refused as of another block's.
+            let earlier = Earlier { held: None, session: false, chunks: vec![made.clone()], block: Some(Arc::clone(&chunk.block)) };
             with_matchers_from(store, inputs, sets, matchers, tests, binding, projection, &HashMap::new(), earlier)
         })
         .collect()
@@ -7513,6 +7515,9 @@ pub struct Earlier {
     pub session: bool,
     /// The run's chunks' made documents, shared where they are made alike (decision 0683).
     pub chunks: Vec<made::Projections>,
+    /// The block the batch is made in, where it is the chunk's whose documents it shares (a chunk's unit, decision
+    /// 0724 §9); else one of its own.
+    pub block: Option<Arc<Block>>,
 }
 
 /// [`with_matchers`]'s sources of a run's corpus batch, taking what `earlier` holds of its documents as made.
@@ -7532,6 +7537,9 @@ pub fn with_matchers_from(
     grower.growth.renew = earlier.held;
     grower.growth.keeps_strings = earlier.session;
     grower.growth.share = earlier.chunks;
+    if let Some(b) = earlier.block {
+        grower.growth.block = Some(b);
+    }
     grower.sources_of(store, inputs(documents), Some(matchers), tests, binding, projection, given, false).map(|(out, batch)| finish(out, &batch, sets, projection, binding))
 }
 

@@ -3819,6 +3819,23 @@ impl Own {
 }
 
 /// Whether `plan` reads the component's own relations (a delta probe's plan).
+/// `plan` over a store whose component relations lie `by` past its own: a component's units' relations held in one
+/// store (decision 0724 §9), their fixpoints one program of rounds (`fixpoint`).
+pub(in crate::code_rule_dsl) fn rebased(plan: &Plan, by: usize) -> Plan {
+    let mut p = plan.clone();
+    for s in &mut p.stages {
+        if let Kind::Own { rel, .. } = &mut s.kind {
+            *rel += by;
+        }
+    }
+    for h in p.head_from.iter_mut().flatten() {
+        if let HeadFrom::Own(r, _) = h {
+            *r += by;
+        }
+    }
+    p
+}
+
 pub(in crate::code_rule_dsl) fn reads_own(plan: &Plan) -> bool {
     plan.stages.iter().any(|s| matches!(s.kind, Kind::Own { .. }))
 }

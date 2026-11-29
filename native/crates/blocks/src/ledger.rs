@@ -741,12 +741,15 @@ pub struct Fence {
     /// ledger and pinned its region, so a bind of it again does nothing more. A pass binds the same buffers at each of
     /// its launches: one lookup each, not the ledger's and the pins' (decision 0641).
     done_binds: Mutex<std::collections::HashSet<(usize, bool), rustc_hash::FxBuildHasher>>,
+    /// The ledgers its uses hold (`uses`), by address: whether it holds one is a lookup, not a read of every use (a
+    /// wave of a chunk's units holds thousands, decision 0724 §9).
+    holding: Mutex<std::collections::HashSet<usize, rustc_hash::FxBuildHasher>>,
     signal: Condvar,
 }
 
 impl Fence {
     pub fn new() -> Arc<Fence> {
-        Arc::new(Fence { uses: Mutex::new(Vec::new()), after: Mutex::new(Vec::new()), done: AtomicBool::new(false), committed: AtomicBool::new(false), pinned: Mutex::new(Vec::new()), bound: Mutex::new(Default::default()), done_binds: Mutex::new(Default::default()), signal: Condvar::new() })
+        Arc::new(Fence { uses: Mutex::new(Vec::new()), after: Mutex::new(Vec::new()), done: AtomicBool::new(false), committed: AtomicBool::new(false), pinned: Mutex::new(Vec::new()), bound: Mutex::new(Default::default()), done_binds: Mutex::new(Default::default()), holding: Mutex::new(Default::default()), signal: Condvar::new() })
     }
 
     fn add(&self, ledger: &Arc<Ledger>, access: Access, chunk: Option<(usize, usize)>) {
@@ -757,6 +760,7 @@ impl Fence {
         }
         let (id, epoch) = ledger.begin(access, chunk);
         uses.push((ledger.clone(), id, epoch));
+        self.holding.lock().unwrap_or_else(|e| e.into_inner()).insert(Arc::as_ptr(ledger) as usize);
     }
 
     /// Its work reads or writes the block whose memory holds `addr` (a buffer bound for a kernel, by its contents),
@@ -784,7 +788,7 @@ impl Fence {
 
     /// Its work reads or writes the block of ledger `l` (found by an address, `of_address`), once however often.
     pub fn uses_ledger(&self, l: &Arc<Ledger>) {
-        let known = self.uses.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|u| Arc::ptr_eq(&u.0, l));
+        let known = self.holding.lock().unwrap_or_else(|e| e.into_inner()).contains(&(Arc::as_ptr(l) as usize));
         if !known {
             self.add(l, Access::Write, None);
         }
@@ -852,6 +856,7 @@ impl Fence {
         };
         self.bound.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.done_binds.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.holding.lock().unwrap_or_else(|e| e.into_inner()).clear();
         // Pins first: a region its work held may go now, its chunk freed while the block's use still holds it.
         let after = std::mem::take(&mut *self.after.lock().unwrap_or_else(|e| e.into_inner()));
         for f in after {

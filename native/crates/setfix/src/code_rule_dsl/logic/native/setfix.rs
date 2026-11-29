@@ -2212,6 +2212,9 @@ struct Component { store: Arc<RwLock<Store>>, edges: Vec<EdgeRule>, probes: Vec<
                    device_host: bool,
                    /// Device joins waiting in this thread's wave (`submit`): their ticket.
                    device_wait: Option<u64>,
+                   /// A recursive component's fixpoint run with its units' (`fixpoint_together`): per rule, seeds then
+                   /// deltas, the rows made and whether the device reached the fixpoint, and its relations' rows.
+                   device_done: Option<(std::result::Result<(Vector<u64>, bool), String>, Vec<Fresh>)>,
                    seed_specs: Vec<(usize, Join)>,
                    /// A wave stopped at a probe that spent its budget (decision 0206): resumed by the next `run`.
                    cut: Option<Cut>,
@@ -2289,7 +2292,7 @@ impl Component {
     /// Why it cannot run a unit at a time (decision 0724 §9), where it cannot: a form of the chunk's whole run.
     fn whole_only(&self) -> Option<&'static str> {
         if let Some(plans) = &self.device
-            && solver().is_some_and(|dev| plans.iter().any(|(_, p)| dev.reads_own(p)))
+            && solver().is_some_and(|dev| plans.iter().any(|(_, p)| dev.reads_own(p) && dev.rebased(p, 0).is_none()))
         {
             Some("on the device, recursive")
         } else if !self.maint.removes.is_empty() || !self.maint.adds.is_empty() || !self.maint.drivers.is_empty() {
@@ -3390,7 +3393,7 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
     }
     let store = Arc::new(RwLock::new(Store { rels, syms: symbols }));
     forgotten_on_close();
-    let mut comp = Component { store, edges, probes, gates, seeded: false, write, done: false, requests, produced, inner, form: None, waiting: None, device_wait: None,
+    let mut comp = Component { store, edges, probes, gates, seeded: false, write, done: false, requests, produced, inner, form: None, waiting: None, device_wait: None, device_done: None,
                                device: device_plans, device_host, seed_specs, deferred: Vec::new(), presenting: false, cut: None, last_cut: None, trial_rows: None, maint,
                                units: None, out_units: UnitRows::Whole };
     // A stratum placed on the device runs there whole: a recursive one as the device's rounds (`fixpoint`), not as
@@ -3554,8 +3557,10 @@ fn run_together(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String>
         let mut c = comp.lock().unwrap();
         if !c.units.as_ref().expect("a unit loop").submitted {
             c.units.as_mut().expect("a unit loop").submitted = true;
+            // A recursive one's units' fixpoints, one program of rounds; each unit's run takes its share.
+            fixpoint_together(&mut c);
             // Waiting for the level's wave on a device; the host form's ran, and its units are finished below.
-            if submit_together(&mut c) && !c.device_host {
+            if c.device_done.is_none() && submit_together(&mut c) && !c.device_host {
                 return Ok("0 1 0 0 0 0.0 0.0  3".to_owned());
             }
         }
@@ -3621,6 +3626,98 @@ fn submit_together(c: &mut Component) -> bool {
     }
     c.units = Some(units);
     went
+}
+
+/// A recursive component's units' fixpoints on the device as one (decision 0724 §9): every unit's instance's relations
+/// moved into one store, each unit's at its own offset, its plans rebased there (`SolverDevice::rebased`), and one
+/// fixpoint of them all (`SolverDevice::fixpoint`): its program of rounds goes on while any unit's heads grow, a unit's
+/// rounds after its own last over no rows. Each instance then holds its share (`device_done`): its rules' rows made,
+/// and its relations' rows, which its run takes as from its own fixpoint (`run_one`). A unit's rules read only its own
+/// relations and inputs, so its rows are those of its own fixpoint. Run apart, each unit's fixpoint was a program of
+/// its own: the units' launches, not one component's.
+fn fixpoint_together(c: &mut Component) {
+    let Some(dev) = solver() else { return };
+    let Some(mut units) = c.units.take() else { return };
+    {
+        let mut insts: Vec<&mut Component> = std::iter::once(&mut *c).chain(units.held.iter_mut().map(|(_, h)| h)).collect();
+        // Every instance's plans, partitioned as `run_one` does: seeds, then deltas.
+        let ready = insts.iter().all(|i| !i.seeded && i.cut.is_none() && i.device_wait.is_none() && i.device_done.is_none() && i.device.is_some()
+            && i.device.as_ref().is_some_and(|ps| ps.iter().any(|(_, p)| dev.reads_own(p)))
+            && i.device.as_ref().is_some_and(|ps| ps.iter().all(|(pi, _)| matches!(i.probes[*pi].body, Body::Join(_)))));
+        if insts.len() < 2 || !ready {
+            c.units = Some(units);
+            return;
+        }
+        let _host = insts[0].device_host.then(rerail_accel::gpu::shared::on_host);
+        let held: Vec<Arc<RwLock<Store>>> = insts.iter().map(|i| Arc::clone(&i.store)).collect();
+        let mut stores: Vec<_> = held.iter().map(|s| s.write().unwrap()).collect();
+        let syms = Arc::clone(&stores[0].syms);
+        let offsets: Vec<usize> = stores.iter().scan(0, |at, s| { let o = *at; *at += s.rels.len(); Some(o) }).collect();
+        let lens: Vec<usize> = stores.iter().map(|s| s.rels.len()).collect();
+        // Rebased plans, per instance in its rules' order, with their rules and heads.
+        let mut rebased: Vec<Vec<(JoinPlan, usize, usize, bool)>> = Vec::new();
+        for (i, inst) in insts.iter().enumerate() {
+            let mut rs = Vec::new();
+            for (pi, plan) in inst.device.as_ref().expect("device plans") {
+                let Some(p) = dev.rebased(plan, offsets[i]) else {
+                    drop(stores);
+                    c.units = Some(units);
+                    return;
+                };
+                rs.push((p, *pi, inst.probes[*pi].head + offsets[i], dev.reads_own(plan)));
+            }
+            rebased.push(rs);
+        }
+        let mut all = Store { rels: stores.iter_mut().flat_map(|s| std::mem::take(&mut s.rels)).collect(), syms: Arc::clone(&syms) };
+        let rule = |i: usize, pi: usize| -> &JoinRule { match &insts[i].probes[pi].body { Body::Join(j) => j, _ => unreachable!("a device plan is a join's") } };
+        let mut seeds: Vec<(&JoinPlan, &JoinRule, usize)> = Vec::new();
+        let mut deltas: Vec<(&JoinPlan, &JoinRule, usize)> = Vec::new();
+        // Per instance, its seeds' and deltas' places in the fixpoint's order.
+        let mut at: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+        for (i, rs) in rebased.iter().enumerate() {
+            let (mut s, mut d) = (Vec::new(), Vec::new());
+            for (p, pi, h, own) in rs {
+                if *own {
+                    d.push(deltas.len());
+                    deltas.push((p, rule(i, *pi), *h));
+                } else {
+                    s.push(seeds.len());
+                    seeds.push((p, rule(i, *pi), *h));
+                }
+            }
+            at.push((s, d));
+        }
+        let mut heads: Vector<usize> = seeds.iter().chain(&deltas).map(|r| r.2).collect();
+        heads.sort_unstable();
+        heads.dedup();
+        let mut fresh: Vec<Fresh> = vec![Fresh::default(); all.rels.len()];
+        let ran = {
+            let names = syms.read().unwrap();
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "units: one fixpoint".into());
+            dev.fixpoint(&seeds, &deltas, &heads, &all, &names, &mut fresh)
+        };
+        drop((seeds, deltas));
+        // Each instance's relations back, and its share.
+        let mut rels = std::mem::take(&mut all.rels).into_iter();
+        let mut fresh = fresh.into_iter();
+        let nseeds = at.iter().map(|(s, _)| s.len()).sum::<usize>();
+        let mut shares = Vec::new();
+        for (i, s) in stores.iter_mut().enumerate() {
+            s.rels = rels.by_ref().take(lens[i]).collect();
+            let mine: Vec<Fresh> = fresh.by_ref().take(lens[i]).collect();
+            let share = match &ran {
+                Ok((made, fixed)) => Ok((at[i].0.iter().map(|&x| made[x]).chain(at[i].1.iter().map(|&x| made[nseeds + x])).collect(), *fixed)),
+                Err(e) => Err(e.clone()),
+            };
+            shares.push((share, mine));
+        }
+        drop(stores);
+        for (inst, share) in insts.iter_mut().zip(shares) {
+            inst.device_done = Some(share);
+        }
+        units_trace(|| format!("{} units' fixpoints as one: {}", insts.len(), match &ran { Ok((_, true)) => "ran".to_owned(), Ok((_, false)) => "handed back".to_owned(), Err(e) => format!("refused: {e}") }));
+    }
+    c.units = Some(units);
 }
 
 /// A component's device plans as the device runs them (plan, rule, head), where all are seed joins (none reads the
@@ -3931,6 +4028,8 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
             per[pi].2 += cpu_now() - c0;
             raw.push((p.head, got));
         }
+        // Its units' fixpoint's share, where it ran with theirs (`fixpoint_together`).
+        let mut done_ahead = comp.device_done.take();
         let mut guard = comp.store.write().unwrap();
         let mut store = &mut *guard;
         let mut syms = &mut cursor;
@@ -3974,8 +4073,16 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
                 let mut heads: Vector<usize> = rules.iter().map(|r| r.2).collect();
                 heads.sort_unstable();
                 heads.dedup();
-                // Each rule's rows in `plans`' order, from the fixpoint's seeds-then-deltas order.
-                dev.fixpoint(&seeds, &deltas, &heads, store, syms, &mut dev_fresh).map(|(made, fixed)| {
+                // Each rule's rows in `plans`' order, from the fixpoint's seeds-then-deltas order. Its units' fixpoint
+                // run together, its share of it (`fixpoint_together`).
+                let ran = match done_ahead.take() {
+                    Some((ran, f)) => {
+                        dev_fresh = f;
+                        ran
+                    }
+                    None => dev.fixpoint(&seeds, &deltas, &heads, store, syms, &mut dev_fresh),
+                };
+                ran.map(|(made, fixed)| {
                     handed_back = !fixed;
                     let (mut s, mut d) = (made[..seeds.len()].iter(), made[seeds.len()..].iter());
                     rules.iter().map(|r| *if dev.reads_own(r.0) { d.next() } else { s.next() }.expect("a count per rule")).collect::<Vector<u64>>()
