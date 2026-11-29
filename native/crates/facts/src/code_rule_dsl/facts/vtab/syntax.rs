@@ -3534,7 +3534,10 @@ struct Extra {
     /// in no node's space, so its rows are these, never a node read's.
     match_reads: MatchReads,
     /// A line's own reads (decision 0724 §3, step 3), in core.rerail's shape: `line_number`, `line_document`,
-    /// `line_text`. A line's id is its number in its document (0 its whole source, `source`), in no node's space.
+    /// `line_text`. A line's id is its number in its document (0 its whole source, `source`) with its kind, the line
+    /// slot (decision 0724 §3: slot, line number, kind), in no node's space; so its text is read off the source by its
+    /// id where a rule binds it (`text_any`, decision 0353 row 7), on the host and the device alike, and these rows are
+    /// made only where a rule still reads it as rows.
     line_reads: LineReads,
     sources: Vector<[i64; 2]>,
     src_lines: Vector<[i64; 3]>,
@@ -3891,12 +3894,10 @@ impl Extra {
         self.file = i64::from(p.file());
         let key = i64::from(p.key());
         use granules::ExtraSpan;
-        // A line's id is its number where its reads are its own (decision 0724 §3), else a span's.
-        let own_lines = self.line_reads.own;
-        let span = |kind: ExtraSpan, i: usize| match kind {
-            ExtraSpan::Line if own_lines => Ok(rerail_blocks::located::Located::of(key, u32::try_from(i).unwrap_or(u32::MAX)).0),
-            _ => extra_span(key, kind, u32::try_from(i).unwrap_or(u32::MAX)),
-        };
+        // A line's id is its number with its kind, the line slot (decision 0724 §3), whether its reads are its own or
+        // its node counterparts': its text is then read in place by its id (`text_any`, decision 0353 row 7). As its bare
+        // number (`Located::of(key, l)`, 7622dea3e2), no reader could tell it from node l, and its text was made as rows.
+        let span = |kind: ExtraSpan, i: usize| extra_span(key, kind, u32::try_from(i).unwrap_or(u32::MAX));
         let source = f.source.as_str();
         self.later = 0;
         if self.comment && let Some(dialect) = dialect {

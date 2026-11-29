@@ -4060,12 +4060,14 @@ impl Lowerer {
         self.uses.insert(demand.to_owned());
         self.prog.declare_cols(demand, [("k", "sym")]);
         let s = match self.tv(key) {
-            // A constant key is a fact, as the reader takes a bodiless clause: printed and read back, it is the same.
+            // A constant key is a rule binding it (`rr_dir_req(k) :- k = "sub"`), as a computed key's is: the request
+            // is derived, so the cone of requests holds it and the load part asks it (decision 0065 §2a). Stated as a
+            // fact, no rule derived it, and every part's check of what derives a request (the cone, a part's answers
+            // and its asked record) left it out: the cross part read `dir_entry` unbound.
             T::Str(k) => {
-                let row: crate::code_rule_dsl::logic::front::List<Value> = [Value::Str(k.into())].into();
-                if !self.prog.fact_rows(demand).contains(&row) {
-                    self.prog.fields().add_facts(demand, &[row]);
-                }
+                let head = [self.var_tm("k")];
+                let (l, r) = (self.var_tm("k"), self.str_tm(&k));
+                self.fixed_rule_with(demand, &head, true, |me| me.emit_cmp(l, "=", r));
                 return Ok(());
             }
             T::Var(s) => s,

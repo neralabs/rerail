@@ -865,11 +865,11 @@ c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
 c_lang("c", "c", "gnu17").
 c_include_dir("c", 0, "sys", "angle").
 c_tu(p, "c") :- c_file(p).
-.decl entered(t: symbol, p: symbol)
+.decl entered(t: symbol, p: symbol) cross_file
 entered(t, p) :- c_pp_included(t, _, _, _, p, _).
-.decl uses(t: symbol, name: symbol, at: symbol)
+.decl uses(t: symbol, name: symbol, at: symbol) cross_file
 uses(t, n, p) :- c_pp_expansion(t, _, _, n, p, _, _, _, _).
-.decl active(t: symbol, p: symbol, end: number)
+.decl active(t: symbol, p: symbol, end: number) cross_file
 active(t, p, e) :- c_pp_active(t, _, p, _, e).
 .output entered, uses, active
 "#).unwrap();
@@ -2241,7 +2241,7 @@ fn a_cat_of_a_text_its_join_made_keeps_its_row() {
     let program = format!(r#"
 .decl g(p: symbol)
 .decl member(p: symbol, q: symbol)
-.decl name(p: symbol, m: symbol)
+.decl name(p: symbol, m: symbol) cross_file
 g("a"). g("b"). g("c").
 member("a", "x1{nonce}"). member("a", "x2{nonce}"). member("b", "y{nonce}"). member("c", "z1{nonce}"). member("c", "z2{nonce}"). member("c", "z3{nonce}").
 name(p, m) :- g(p), j = join q by q sep "+" : {{ member(p, q) }}, m = cat("core", ":", j).
@@ -2834,8 +2834,9 @@ fn a_files_entry_is_kept_under_its_own_imports_resolution() {
 /// rows are a fresh run's.
 #[test]
 fn a_files_entry_is_kept_under_the_stages_rows_it_reads() {
+    // `defined` is the route of `used`'s cross-file read, declared (decision 0729 rule 4).
     const PROGRAM: &str = r#"
-.decl defined(x: symbol)
+.decl defined(x: symbol) cross_file staged
 defined(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
 .decl used(n: node, p: symbol, x: symbol)
 used(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(x), docof(n, d), doc(d, p, _).
@@ -2876,17 +2877,19 @@ used(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(x
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Decision 0709 §1: a read leaving every location column open asks whether any file has such a row
-/// (`def(_, x)`: is `x` a function anywhere). The engine reads it from a relation of the names it fixes, which is staged:
-/// `called` is per-file, an edit adding `g` misses `a.py` and `b.py` (whose probe `g` has a row now) alone, and the rows
-/// are a fresh run's.
+/// Decision 0709 §1, under 0729 rule 4: whether any file has a row (`def(_, x)`: is `x` a function anywhere) is read
+/// from a relation of the names it fixes, declared `cross_file staged` (`def_named`): a per-file rule's `def(_, x)` is
+/// its own document's (rule 2). `called` is per-file, an edit adding `g` misses `a.py` and `b.py` (whose probe `g` has
+/// a row now) alone, and the rows are a fresh run's.
 #[test]
 fn an_existence_read_is_staged_as_a_relation_of_names() {
     const PROGRAM: &str = r#"
 .decl def(n: node, x: symbol)
 def(n, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl def_named(x: symbol) cross_file staged
+def_named(x) :- def(_, x).
 .decl called(n: node, p: symbol, x: symbol)
-called(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), def(_, x), docof(n, d), doc(d, p, _).
+called(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), def_named(x), docof(n, d), doc(d, p, _).
 .output called
 "#;
     let files = [("a.py", "def f():\n    pass\n"), ("b.py", "g()\n"), ("c.py", "h()\n"), ("d.py", "def h():\n    pass\n")];
@@ -2913,7 +2916,7 @@ called(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), def(_, 
     let dir = make("existence-memo", &[]);
     let (first, rows) = run(&dir);
     assert_eq!(rows, [row("c.py", "h")], "{rows:?}");
-    let any = format!("{}def_1", super::phases::ANY);
+    let any = "def_named";
     assert!(first.phase_runs.iter().any(|r| r.name.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE) && r.exports.iter().any(|(e, n)| *e == any && *n == 2)), "`{any}` is staged: {:?}", first.phase_runs.iter().map(|r| (&r.name, &r.exports)).collect::<Vec<_>>());
     std::fs::write(dir.join("ws").join(edit.0), edit.1).unwrap();
     let (edited, rows) = run(&dir);
@@ -3175,8 +3178,7 @@ fn py_names_run(dir: &std::path::Path, program: &str) -> (super::Report, std::co
     let rule = dir.join("program.rerail");
     std::fs::write(&rule, program).unwrap();
     // The Django pack's library, beside the program as beside the pack's rules (`lib/django.rerail`, #930).
-    std::fs::create_dir_all(dir.join("lib")).unwrap();
-    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/django/rules/lib/django.rerail"), dir.join("lib/django.rerail")).unwrap();
+    django_beside(dir);
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
     let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
@@ -3306,6 +3308,10 @@ fn django_beside(dir: &std::path::Path) {
     let lib = crate::source_tree::root().expect("a checkout").join("packs/django/rules/lib/django.rerail");
     std::fs::create_dir_all(dir.join("lib")).unwrap();
     let to = dir.join("lib/django.rerail");
+    // Placed once: a copy onto the hard link would truncate the pack's own file, read empty by every test after.
+    if to.exists() {
+        return;
+    }
     if std::fs::hard_link(&lib, &to).is_err() {
         std::fs::copy(&lib, &to).unwrap();
     }
@@ -3317,8 +3323,7 @@ fn py_classes_run(dir: &std::path::Path, program: &str) -> (super::Report, std::
     let rule = dir.join("program.rerail");
     std::fs::write(&rule, program).unwrap();
     // The Django pack's library, beside the program as beside the pack's rules (`lib/django.rerail`, #930).
-    std::fs::create_dir_all(dir.join("lib")).unwrap();
-    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/django/rules/lib/django.rerail"), dir.join("lib/django.rerail")).unwrap();
+    django_beside(dir);
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
     let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
@@ -3644,8 +3649,9 @@ const OPTION_READ: &str = r#"
 def(n, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
 .decl def_at(x: symbol, d: doc)
 def_at(x, d) :- def(n, x), docof(n, d).
-// An option's item that names a definition of any file (by its name: no node crosses, decision 0677).
-.decl dec_named(o: symbol) cross_file
+// An option's item that names a definition of any file (by its name: no node crosses, decision 0677), read by a
+// per-file rule: a relation of names, staged (decision 0729 rule 4).
+.decl dec_named(o: symbol) cross_file staged
 dec_named(o) :- option_item(o, _, q), def_at(q, _).
 .decl ver(v: symbol)
 ver(v) :- env("demo.version", v).
@@ -3811,9 +3817,9 @@ fn a_files_programs_are_kept_with_its_tape() {
 #[test]
 fn a_place_relation_with_spans_and_tape_values_is_read_on_the_cpu() {
     let program = "#include \"core.rerail\"\n.language python\n\
-        .decl ann_name(x: symbol, l: number)\nann_name(x, l) :- kind(s, \"string\"), parsed(s, \"annotation\", r), within(n, r), text(n, x), line(n, l).\n\
-        .decl host_name(x: symbol, l: number)\nhost_name(x, l) :- kind(n, \"identifier\"), text(n, x), line(n, l).\n\
-        .decl todo(l: number)\ntodo(l) :- source(_, sp), match_all(\"TODO\", sp, m), line(m, l).\n\
+        .decl ann_name(x: symbol, l: number)\nann_name(x, l) :- kind(s, \"string\"), parsed(s, \"annotation\", r), within(n, r), text(n, x), node_line_number(n, l).\n\
+        .decl host_name(x: symbol, l: number)\nhost_name(x, l) :- kind(n, \"identifier\"), text(n, x), node_line_number(n, l).\n\
+        .decl todo(l: number)\ntodo(l) :- source(_, sp), line_regex_match(\"TODO\", sp, m), match_line_number(m, l).\n\
         .decl lines(k: symbol, x: symbol, l: number)\nlines(\"ann\", x, l) :- ann_name(x, l).\nlines(\"host\", x, l) :- host_name(x, l).\nlines(\"todo\", \"TODO\", l) :- todo(l).\n.output lines\n";
     let file = "x: \"List[Node]\" = 1\n# TODO\ny = 2\n";
     let (_, rows) = batch_run_on("places-values-cpu", &[("a.py", file)], program, "lines", crate::code_rule_dsl::typing::file_local::Binding::Cpu);

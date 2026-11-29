@@ -356,9 +356,9 @@ fn an_unchanged_directory_listing_is_no_change_of_the_cross_part() {
     listing_is_no_change(r#"s = cat("su", "b"), dir_entry(s, n, 0)"#);
 }
 
-/// A constant directory lowers to a request fact (`rr_dir_req("sub")`), which no stratum derives: the stratum of
-/// its answers is not replayed from kept rows (none are kept of a fact) but runs, and the cross part's inputs are as
-/// they were.
+/// A constant directory lowers to a rule binding it (`rr_dir_req(k) :- k = "sub"`), as a computed one's: the request
+/// is in the cone of requests, `dir_entry` is answered for the cross part, and its inputs are as they were. Lowered
+/// to a fact, no rule derived the request, and the cross part read `dir_entry` unanswered (no statistics for it).
 #[test]
 fn an_unchanged_constant_directory_listing_is_no_change_of_the_cross_part() {
     listing_is_no_change(r#"dir_entry("sub", n, 0)"#);

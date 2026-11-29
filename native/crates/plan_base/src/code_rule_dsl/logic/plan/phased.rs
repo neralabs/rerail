@@ -18,6 +18,9 @@ pub mod git {
     pub const SOURCE_BLOB: &str = "git_selected_source_blob";
     pub const SELECTED_DIRECTORY: &str = "git_selected_directory";
     pub const INPUTS: [&str; 9] = [ROOT, VIEW, REPOSITORY, LOCATION, TREE, COMMIT, SELECTION, SOURCE_BLOB, SELECTED_DIRECTORY];
+    /// The relations the runner answers from Git's objects, asked by a request each (`corpus::git`): rows of the
+    /// repository, of no document.
+    pub const ANSWERS: [&str; 4] = ["git_view_revision_of", "git_revision_of", "git_object_of", "git_inventory_child_of"];
 }
 
 /// The analysis history's inputs (`corpus::analysis_history`).
@@ -36,6 +39,9 @@ pub mod source_languages {
     pub const SUFFIX: &str = "git_inventory_host_suffix";
     pub const NAME: &str = "git_inventory_host_name";
     pub const PATH: &str = "workspace_language_path";
+    /// The engine's own source-language facts (`corpus::inputs`): its grammars' suffixes, the registry's version and
+    /// the stored tapes' version, bound as facts where a program reads them. The run's rows, of no document.
+    pub const ENGINE: [&str; 3] = ["source_grammar_suffix", "source_grammar_registry", "source_tape_version"];
 
     pub fn is_input(relation: &str) -> bool {
         matches!(relation, REGISTRY | SUFFIX | NAME | PATH)

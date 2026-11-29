@@ -208,11 +208,41 @@ struct Ties {
     /// The keyed atoms every place of which is another document's (a guest's nodes, reached through a link): their
     /// rows are keyed by that document, which the host's part holds, so they are read at any (`_`), and tie nothing.
     apart: BTreeSet<u32>,
+    /// The head's columns that hold another document's place (`far`): a variable `foreign` here.
+    far_head: BTreeSet<usize>,
+}
+
+/// Each keyed relation's columns that hold another document's place in every rule of it (a guest's node, reached
+/// through a link in its rules): a reader's variable there is that document's too, as if the reader read the link
+/// itself. `ann_at(x, a) :- ann_node(m, x), docof(m, a)` over `ann_node(m, x) :- …, guest_of(m, n), …` reads the
+/// guest's document, which no row of the host's part is keyed by: tied to it, the rule made none. A fixpoint: a
+/// reader of such a column passes it on to its own head.
+fn far_columns(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<String, usize>) -> BTreeMap<String, BTreeSet<usize>> {
+    let mut far: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    loop {
+        let mut now: BTreeMap<String, Option<BTreeSet<usize>>> = BTreeMap::new();
+        for r in v.rules() {
+            let head = v.rel_name(r.head().rel());
+            if !keyed.contains(head) {
+                continue;
+            }
+            let t = ties(v, f, keyed, own, &far, r);
+            let e = now.entry(head.to_owned()).or_insert_with(|| Some(t.far_head.clone()));
+            if let Some(cols) = e {
+                cols.retain(|c| t.far_head.contains(c));
+            }
+        }
+        let next: BTreeMap<String, BTreeSet<usize>> = now.into_iter().filter_map(|(k, c)| c.filter(|c| !c.is_empty()).map(|c| (k, c))).collect();
+        if next == far {
+            return far;
+        }
+        far = next;
+    }
 }
 
 /// The ties of keyed rule `r` (decision 0729 rule 2): its positive document facts grouped by the variables their
 /// place and document columns share; a group joined to a keyed atom is tied already, each other is tied once.
-fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<String, usize>, r: RuleRef<'_>) -> Ties {
+fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<String, usize>, far: &BTreeMap<String, BTreeSet<usize>>, r: RuleRef<'_>) -> Ties {
     let name = |s: Slot| v.text(r.var(s)).to_owned();
     let mut t = Ties::default();
     // A head that names its document: that document is the rule's.
@@ -243,6 +273,21 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
             && let Some(&(_, other)) = LINKS.iter().find(|(n, _)| *n == v.rel_name(a.rel()))
         {
             foreign.extend(other.and_then(|c| var_at(a, c)));
+        }
+    }
+    // A keyed relation's column of another document's place (`far_columns`), where the rule asks its document
+    // (`docof(m, a)`): as its link. A rule that only passes the node on (a context's roots, read by the pass's kept and
+    // fresh roots, decision 0597 rule 8) reads it at its own document, as before.
+    let asked: BTreeSet<Slot> = r.body().filter_map(|l| match l.view() {
+        L::Atom(a) if !a.neg() && v.rel_name(a.rel()) == "docof" => var_at(a, 0),
+        _ => None,
+    }).collect();
+    for l in r.body() {
+        if let L::Atom(a) = l.view()
+            && !a.neg()
+            && let Some(cols) = far.get(v.rel_name(a.rel()))
+        {
+            foreign.extend(cols.iter().filter_map(|&c| var_at(a, c)).filter(|x| asked.contains(x)));
         }
     }
     let place_vars = |a: AtomRef<'_>| -> Vec<Slot> {
@@ -370,6 +415,7 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
         }
     }
     t.every = !bound && !head_tied;
+    t.far_head = r.head().args().enumerate().filter(|(_, x)| x.var().is_some_and(|x| foreign.contains(&x))).map(|(c, _)| c).collect();
     t
 }
 
@@ -397,11 +443,12 @@ impl ProgramPass for DocKey {
         let node_type = f.column_type("node", 1).unwrap_or("node").to_owned();
         let sym_type = f.column_type("doc", 1).or_else(|| f.column_type("node", 2)).unwrap_or("sym").to_owned();
         let mut needs: BTreeSet<&str> = BTreeSet::new();
+        let far = far_columns(v, &f, &keyed, &own);
         let mut made: Vec<(RuleRef<'_>, Ties)> = Vec::new();
         for r in v.rules() {
             let head = v.rel_name(r.head().rel());
             if keyed.contains(head) {
-                let t = ties(v, &f, &keyed, &own, r);
+                let t = ties(v, &f, &keyed, &own, &far, r);
                 if !t.through.is_empty() {
                     needs.insert("docof");
                 }

@@ -1808,12 +1808,14 @@ fn text_of_a_bound_node_is_read_in_place() {
         // A column a rule fills with the empty value (FAST002's `fast_param` of an unannotated parameter).
         (".decl t_ann(p: node, a: loc)\nt_ann(p, a) :- kind(p, \"typed_parameter\"), field(p, \"type\", a).\nt_ann(p, a) :- kind(p, \"identifier\"), unset(a).\nout(t) :- t_ann(_, a), text(a, t).", 1),
         ("out(t) :- text(n, t).", 0),
-        // A line's text, and its document's source's, is its own relation's (`line_text`, made where it is read:
-        // decision 0724 step 3, 7622dea3e2), no node read's; nor is a match's.
-        ("out(t) :- document_line(_, s), line_text(s, t).", 0),
-        ("out(t) :- document_source(_, s), line_text(s, t).", 0),
-        (".decl t_line(s: line)\nt_line(s) :- document_line(_, s), line_number(s, l), l > 1.\nout(t) :- t_line(s), line_text(s, t).", 0),
-        ("out(t) :- document_line(_, s), line_regex_match(\"x+\", s, m), place_text(m, t).", 0),
+        // A document's source and its lines are read off the source too (row 7); a match's span is not. Written as a
+        // program writes them (decision 0724 §4): `line_text` is read as `text`'s counterpart, and `document_line` is
+        // lowered to `src_line` in its rule. A line is a type of its own (0724 §3, 7622dea3e2), its id its number with
+        // the line slot's kind, so the read reads it by its id.
+        ("out(t) :- document_line(_, s), line_text(s, t).", 1),
+        ("out(t) :- document_source(_, s), line_text(s, t).", 1),
+        (".decl t_line(s: line)\nt_line(s) :- document_line(_, s), line_number(s, l), l > 1.\nout(t) :- t_line(s), line_text(s, t).", 1),
+        ("out(t) :- document_line(_, s), line_regex_match(\"x+\", s, m), match_text(m, t).", 0),
     ] {
         let program = crate::code_rule_dsl::logic::rr::parse_version(&format!("{prelude}\n.decl out(t: symbol)\n{rules}\n.output out\n")).unwrap();
         let (program, made) = crate::code_rule_dsl::logic::plan::corpus::preparation::text::text_by_node(program, Default::default()).unwrap();
@@ -1890,24 +1892,28 @@ fn t_shape_node_reads_answer_the_rows_node_rows_makes() {
 }
 
 /// Decision 0353 row 7: a document's `source` span's and its `src_line` spans' text, read off the source
-/// (`LongTexts::text_any`, as `@rr_node_text_any` reads it), is the text `Extra` makes their `text` rows with: every
-/// line, an empty one, a CRLF one and a last one with no terminator among them.
+/// (`LongTexts::text_any`, as `@rr_node_text_any` reads it), is the text `Extra` makes their rows with: every line, an
+/// empty one, a CRLF one and a last one with no terminator among them. A line is a type of its own (decision 0724 §3):
+/// its rows are its own reads' (`line_text`), and its id, its number with the line slot's kind, is what the read
+/// reads. (With the line's bare number as its id the read took it for a node and answered none, as no `text` row
+/// gave, so the comparison held of nothing.)
 #[test]
 fn a_line_spans_text_is_read_off_the_source_as_its_rows_give_it() {
     let store = ContentStore::open(&temp("line-span-text")).unwrap();
-    let reads: BTreeSet<String> = ["source", "src_line", "text", crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES].map(str::to_owned).into_iter().collect();
+    let reads: BTreeSet<String> = ["source", "src_line", "line_text", crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES].map(str::to_owned).into_iter().collect();
     use crate::code_rule_dsl::logic::front::ast::SpanIn;
     let projection = Projection { reads: Some(reads), text_spans: Some([SpanIn::Source, SpanIn::Line].into_iter().collect()), ..Projection::core() };
     let docs = vec![document(1, "m.py", "python", "import os\n\nx = 1\r\ny = 'z'"), document(2, "e.py", "python", ""), document(3, "n.py", "python", "a\n")];
     let sources = shaped(&store, docs, &projection).unwrap();
     let source = |name: &str| Arc::clone(&sources.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no {name}")).1);
-    let (text, long) = (source("text"), source(crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES));
+    let (text, long) = (source("line_text"), source(crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES));
     let rows: HashMap<i64, String> = (0..text.len()).map(|r| (text.value(r, 0), store.atom_value(text.value(r, 1) as u32).unwrap().unwrap())).collect();
     let mut spans: Vec<i64> = Vec::new();
     let (src, lines) = (source("source"), source("src_line"));
     spans.extend((0..src.len()).map(|r| src.value(r, 1)));
     spans.extend((0..lines.len()).map(|r| lines.value(r, 2)));
     assert!(spans.len() >= 9, "{} spans", spans.len());
+    assert_eq!(rows.len(), spans.len(), "a row a line");
     for sp in spans {
         assert_eq!(read_text(long.node_read("rr_node_text_any", sp, &[])), rows.get(&sp).cloned(), "span {sp}");
     }

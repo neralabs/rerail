@@ -48,7 +48,7 @@
         assert!(rules.iter().any(|r| r.1.ends_with("core.rerail") && !r.2.is_empty()) && rules.iter().any(|r| r.1.ends_with("components.rerail")), "{rules:?}");
         // A policy file the program reads (`.input … filename=`) is consulted: its edit runs it again.
         std::fs::write(src.join("allow.txt"), "a\n").unwrap();
-        let reads = "#include \"core.rerail\"\n.decl entry(n: number, e: symbol)\n.input entry(IO=lines, filename=\"allow.txt\")\n.decl listed(e: symbol)\nlisted(e) :- entry(_, e).\n.output listed\n";
+        let reads = "#include \"core.rerail\"\n.decl entry(n: number, e: symbol)\n.input entry(IO=lines, filename=\"allow.txt\")\n.decl listed(e: symbol) cross_file\nlisted(e) :- entry(_, e).\n.output listed\n";
         let reads = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_version(reads).unwrap()).unwrap();
         run(&reads);
         assert!(kept(&run(&reads)));
