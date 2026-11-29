@@ -3834,6 +3834,9 @@ fn a_value_admitted_into_the_batch_matches_no_file_again() {
         fn len(&self) -> usize {
             1
         }
+        fn identities(&self) -> Vec<[u8; 32]> {
+            vec![[0; 32]]
+        }
         fn matched(
             &self,
             tapes: &[(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)],

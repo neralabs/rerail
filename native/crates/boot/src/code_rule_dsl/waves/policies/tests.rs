@@ -138,3 +138,16 @@ fn rules_of_one_shape_are_one_rule_over_their_constants() {
     ]);
     assert_eq!(prog.columns_of("violation_shape_0").unwrap().iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["sym", "sym", "int"]);
 }
+
+/// A matcher's structural identity (`LoweredMatcher::identity`, the key its roots are kept by, `matcher_roots`) is its
+/// own: the same text lowered under a policy whose utils it does not use is the same matcher, as two phases' programs
+/// lower it; another text is another.
+#[test]
+fn a_matchers_identity_is_its_text_not_its_policys() {
+    let rule = |r: &str| format!(r#"{{"language": "python", "rule": {r}}}"#);
+    let base = serde_json::json!({"format": "rerail.policy/v1", "revision": 1, "mode": "block", "clauses": [{"id": "u", "define": {"language": "python", "utils": {"is_attr": {"kind": "attribute"}}}}]});
+    let identity = |text: &str, base: Option<&serde_json::Value>| lower_matcher(text, base).unwrap().0.identity();
+    let call = rule(r#"{"kind": "call"}"#);
+    assert_eq!(identity(&call, None), identity(&call, Some(&base)));
+    assert_ne!(identity(&call, None), identity(&rule(r#"{"kind": "attribute"}"#), None));
+}

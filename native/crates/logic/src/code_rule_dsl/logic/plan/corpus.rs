@@ -4843,6 +4843,16 @@ fn run_observed_within(
                         return Ok(Some((b.content, Ok(entry))));
                     }
                 }
+                // A file evaluated again whose entry is found (a rule's edit reached some of its relations, or all):
+                // its matchers' roots, read for themselves alone (`matcher_roots`).
+                if let (true, Some(found)) = (memoised && syntax::matcher_roots::saved(), b.found.as_ref()) {
+                    let _decode = crate::code_rule_dsl::logic::profile::span(|| "memo decode: the matchers' roots".into());
+                    if let Some(e) = found.projected(*d, &|r| r == syntax::matcher_roots::ROOTS).map_err(|e| Error::Plan(e.to_string()))?
+                        && let Some((1, rows)) = e.rows.get(syntax::matcher_roots::ROOTS)
+                    {
+                        syntax::matcher_roots::load(path, rows);
+                    }
+                }
                 let mut partial = None;
                 // A file on the kept route whose outputs missed (one reading a setting at its own path that changed,
                 // an asked phase's next round) is looked at whole: its entry may hold the other relations, and a
@@ -6515,6 +6525,17 @@ fn run_observed_within(
         // Per document of the chunk, what it hands on (`memo::Entry`), when the run is memoised. A row is its
         // document's by its first location column.
         let mut entries: HashMap<i64, memo::Entry> = if memoised { chunk_docs.iter().map(|(d, _, _, n, _, _)| (*d, memo::Entry { nodes: *n, ..memo::Entry::default() })).collect() } else { HashMap::new() };
+        // Each file's matchers' roots, saved with its entry (`matcher_roots`): a later run that evaluates the file
+        // again reads them, and runs no matcher whose identity they name.
+        if memoised && syntax::matcher_roots::saved() && !chunk_matchers.is_empty() {
+            let of = chunk_matchers.identities();
+            for (d, path, ..) in &chunk_docs {
+                let rows = syntax::matcher_roots::rows_of(path, &of);
+                if !rows.is_empty() {
+                    entries.get_mut(d).expect("made").rows.insert(syntax::matcher_roots::ROOTS.to_owned(), (1, rows.into_iter().collect()));
+                }
+            }
+        }
         let mut attributable = memoised && chunk_own.is_some();
         if memoised && chunk_own.is_none() {
             memo_why.insert("no tree counts measured for the chunk".to_owned());

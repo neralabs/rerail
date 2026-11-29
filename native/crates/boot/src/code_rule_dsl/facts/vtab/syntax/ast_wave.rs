@@ -11,6 +11,7 @@ type Lowered = Result<(Arc<crate::code_rule_dsl::transducer::packed::LoweredMatc
 #[derive(Default)]
 struct LoweredWaves(Mutex<HashMap<(String, String), Lowered>>);
 
+
 /// The engine's compiler of `ast` matchers (`waves::policies::lower_matcher`), registered at load.
 pub(crate) struct Compiler;
 
@@ -39,7 +40,8 @@ fn compiled(matchers: &[(String, String, Vec<String>)], demand: &[Option<rerail_
             };
             let (lowered, gates, captor) = got.map_err(|why| format!("{rel}: the matcher {text} does not lower: {why}"))?;
             let direct = field_captures(text, captures);
-            Ok(Matcher { rel: rel.clone(), lowered, gates, captures: captures.clone(), captor, demanded_by: demand.get(k).cloned().flatten(), direct })
+            let identity = lowered.identity();
+            Ok(Matcher { rel: rel.clone(), lowered, gates, captures: captures.clone(), captor, demanded_by: demand.get(k).cloned().flatten(), direct, identity })
         })
         .collect::<Result<Vec<_>, String>>()
         .and_then(Wave::new)
@@ -63,6 +65,8 @@ pub(crate) struct Matcher {
     /// "neighbor"}}` in the rule's top `all` (as `Absorb` writes them, decision 0106 §4): each capture's field and
     /// kind. Its rows are then read from the tape at each root the transducer matched, not by W's matcher there.
     pub(crate) direct: Option<Vec<(String, String)>>,
+    /// `LoweredMatcher::identity`, made once (`matcher_roots`' key).
+    pub(crate) identity: [u8; 32],
 }
 
 /// A matcher's captures as its root's field children ([`Matcher::direct`]), where its text has them so: every
@@ -149,6 +153,9 @@ impl Wave {
 impl AstWave for Wave {
     fn len(&self) -> usize {
         self.list.len()
+    }
+    fn identities(&self) -> Vec<[u8; 32]> {
+        self.list.iter().map(|m| m.identity).collect()
     }
     fn matched(
         &self,
@@ -322,15 +329,50 @@ fn matched(
     let docs: Vec<crate::code_rule_dsl::tape::TapeDoc> = held.iter().map(|&i| tapes[i].1.with_path(&tapes[i].2)).collect();
     let nodes: u64 = docs.iter().map(|d| d.transducer_len() as u64).sum();
     drop(gates);
+    // The roots this run found already, or read from the files' entries (`matcher_roots`): those matchers do not run
+    // on those tapes.
+    use crate::code_rule_dsl::facts::vtab::syntax::matcher_roots;
+    let kept_roots = matcher_roots::on();
+    let keys: Vec<([i64; 2], u64)> = if kept_roots {
+        let paths: Vec<u64> = held.iter().map(|&i| matcher_roots::path_key(&tapes[i].2)).collect();
+        matchers.list.iter().flat_map(|m| {
+            let id = matcher_roots::words(&m.identity);
+            paths.iter().map(move |&p| (id, p))
+        }).collect()
+    } else {
+        Vec::new()
+    };
+    let mut active = active;
+    let mut from_kept: Vec<Vec<Option<Arc<[u32]>>>> = vec![vec![None; docs.len()]; matchers.len()];
+    if kept_roots {
+        let mut got = matcher_roots::get(&keys).into_iter();
+        let (mut hits, mut asked) = (0usize, 0usize);
+        for (c, on) in active.iter_mut().enumerate() {
+            for (t, on) in on.iter_mut().enumerate() {
+                let roots = got.next().expect("a key a matcher-tape");
+                if !*on {
+                    continue;
+                }
+                asked += 1;
+                if let Some(roots) = roots {
+                    from_kept[c][t] = Some(roots);
+                    *on = false;
+                    hits += 1;
+                }
+            }
+        }
+        profile::decision("ast matcher roots found earlier in the run (matcher-tapes)", || format!("{hits} of {asked}"));
+    }
+    let n_docs = docs.len();
     let run_span = profile::span(|| "ast matcher wave run".into());
-    let (found, limited) = if docs.is_empty() || active.iter().all(|a| !a.iter().any(|&on| on)) {
+    let (mut found, limited) = if docs.is_empty() || active.iter().all(|a| !a.iter().any(|&on| on)) {
         (vec![vec![BTreeSet::new(); docs.len()]; matchers.len()], Vec::new())
     } else {
         // The GPU's form only once its generated kernels are at hand (decision 0395): till then, the cores'.
         // The batch's one tape format, the label kernels' constant (`DocTable::format`: 16, for 16 and 16z).
         let format = || 16;
         let gpu = cfg!(any(target_os = "macos", target_os = "linux", windows)) && metal && wave.metal_ready(format());
-        let program = MatcherWave { wave: Arc::clone(wave), tapes: docs, active, gpu };
+        let program = MatcherWave { wave: Arc::clone(wave), tapes: docs, active: active.clone(), gpu };
         let kernel = rerail_accel::Kernel::Program(rerail_accel::kernel::ProgramKernel(Arc::new(program)));
         let ex = crate::code_rule_dsl::logic::lanes::executor_for(metal);
         let (mut done, _) = crate::code_rule_dsl::logic::lanes::prof::run_on(&ex, "ast matcher wave", rerail_accel::Batch(vec![rerail_accel::Launch::new(kernel)])).map_err(StoreError::Invalid)?;
@@ -357,6 +399,25 @@ fn matched(
         }
         (found, run.limited)
     };
+    // Kept: each root set this wave found whole (not one over the work limit, which W confirms); given: those kept.
+    if kept_roots {
+        let mut made = Vec::new();
+        for (c, on) in active.iter().enumerate() {
+            for (t, _) in on.iter().enumerate().filter(|(_, on)| **on) {
+                if !limited.contains(&(c, t)) {
+                    made.push((keys[c * n_docs + t], found[c][t].iter().copied().collect::<Arc<[u32]>>()));
+                }
+            }
+        }
+        matcher_roots::put(made);
+        for (c, per) in from_kept.into_iter().enumerate() {
+            for (t, roots) in per.into_iter().enumerate() {
+                if let Some(roots) = roots {
+                    found[c][t] = roots.iter().copied().collect();
+                }
+            }
+        }
+    }
     profile::work(profile::Unit::Node, nodes);
     drop(run_span);
     let _rows_span = profile::span(|| "ast matcher rows".into());

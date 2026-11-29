@@ -69,6 +69,24 @@ pub struct LoweredMatcher {
     pub domain: Domain,
 }
 
+impl LoweredMatcher {
+    /// Its structural identity: its root program's digest, each label's key (`Label::key`, the labels it reads named
+    /// by their place in it) and its domain. Equal for matchers that find the same roots on every tape, whichever
+    /// program's policy they were lowered under (two phases' programs lower the same `ast` text apart).
+    pub fn identity(&self) -> [u8; 32] {
+        use sha2::{Digest as _, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"rerail/lowered matcher v1\0");
+        h.update(self.program.plain_digest().as_bytes());
+        for label in &self.labels.defs {
+            h.update([0]);
+            h.update(label.key().as_bytes());
+        }
+        h.update(format!("\0{:?}", self.domain).as_bytes());
+        h.finalize().into()
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Labels {
     /// By label id less `LABEL_BASE` and `offset`.

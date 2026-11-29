@@ -58,6 +58,7 @@ pub mod normalized;
 // cratify: `python_parts` is rerail-lang-python's (it mounts it)
 use core_rr::Family;
 pub mod guests;
+pub mod matcher_roots;
 pub mod granules;
 mod units;
 pub mod ranks;
@@ -5741,6 +5742,8 @@ pub fn with_nearest(
 pub trait AstWave: Send + Sync {
     /// How many matchers the wave runs.
     fn len(&self) -> usize;
+    /// Each matcher's structural identity (`matcher_roots`' key).
+    fn identities(&self) -> Vec<[u8; 32]>;
     /// Each matcher's relation over `tapes` (each a batch document's facts, tape and path, its projection `at`): its
     /// matched nodes, and the captures it binds, staged (a batch's group goes on in its block relation, decision 0494).
     fn matched(
@@ -5770,6 +5773,10 @@ impl Matchers {
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+    /// Its matchers' identities as `matcher_roots` names them.
+    pub fn identities(&self) -> Vec<[i64; 2]> {
+        self.0.as_ref().map_or_else(Vec::new, |wave| wave.identities().iter().map(matcher_roots::words).collect())
     }
     /// `AstWave::node_columns`.
     pub fn node_columns(&self) -> Vec<(String, Vec<usize>)> {
