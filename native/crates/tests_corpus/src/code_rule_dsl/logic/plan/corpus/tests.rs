@@ -937,6 +937,62 @@ unused(f) :- def(f, q), !used(q).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Decision 0123: an edit's cross part asks no statistics for lines whose kept plans it takes as they are, and makes
+/// none late. On callreal (291 files) each edit asked them for about 192 lines: the maintain mode's seed lines,
+/// which it never plans, and lines whose kept plan was the store's, not yet the run's ("no kept plan"); and 69
+/// were made late, a line at a time, for the mode's own lines. The plans stored hold each run line's work
+/// (`plans_to_store` panics where one does not).
+#[test]
+fn an_edits_cross_part_asks_no_statistics_for_the_plans_it_keeps() {
+    let marker = format!("# {:?}\n", std::time::SystemTime::now());
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("edit-statistics");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |file: &str, body: &str| std::fs::write(dir.join(file), format!("{marker}{body}")).unwrap();
+    write("a.py", "def f():\n    pass\ndef k():\n    pass\n");
+    write("b.py", "from a import f\ndef g():\n    pass\n");
+    write("c.py", "from a import k\ndef h():\n    pass\n");
+    let rule = dir.join("uses.rerail");
+    std::fs::write(&rule, r#"
+.decl def(n: node, q: symbol)
+def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
+.decl imp(n: node, q: symbol)
+imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
+.decl def_at(d: number, q: symbol)
+def_at(d, q) :- def(f, q), docof(f, d).
+.decl imp_at(d: number, q: symbol)
+imp_at(d, q) :- imp(n, q), docof(n, d).
+.decl uses(a: number, q: symbol) cross_file
+uses(a, q) :- imp_at(a, q), def_at(_, q).
+.decl used(q: symbol)
+used(q) :- uses(_, q).
+.decl unused(f: node)
+unused(f) :- def(f, q), !used(q).
+.output unused
+"#).unwrap();
+    let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    let out = dir.join("out");
+    let run = || {
+        super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("kept.sqlite")));
+        // The run's own scope, held here: its counts are the run's (decision 0442), read before it ends.
+        let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+        let report = super::run(&text, &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+        let counts = crate::code_rule_dsl::logic::plan::run_counts();
+        let [_, batched, late] = counts.statistics.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+        (report.cross_maintained.0, batched, late)
+    };
+    run();
+    // Two edits and back: the second and third take the plans the one before kept.
+    for (i, body) in ["def h():\n    pass\n", "from a import k\ndef h():\n    pass\n", "def h():\n    pass\n"].into_iter().enumerate() {
+        write("c.py", body);
+        let (maintained, batched, late) = run();
+        assert!(maintained > 0, "edit {i}: maintained from the kept rows");
+        if i > 0 {
+            assert_eq!((batched, late), (0, 0), "edit {i}: statistics asked in batches, and made late");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Decision 0173 (t36 item 7): a maintained run reads its programs as versions, in place: there is no tree form to
 /// decode one into (`front::tests::no_tree_program_comes_back`). The outputs are a run's with an empty store.
 #[test]
