@@ -7127,6 +7127,18 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let (mut clean_strata, mut held_again, mut held_rows) = (0usize, 0usize, 0usize);
     // Decision 0113: native strata issued ahead, as components on the executor's host stream, retired here in order.
     let mut board = (issue::on() && native.contains("program") && strata_kept.is_none() && maintaining.is_none()).then(|| issue::Board::new(&sccs, &deps));
+    // A timeline (dev, `RERAIL_TIMELINE`): whether the run's strata go to the scoreboard, and what kept them off it.
+    if super::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some()) {
+        super::profile::timeline_mark(&format!(
+            "planner run: {} strata, board {} (issue {}, program {}, kept strata {}, maintaining {})",
+            sccs.len(),
+            if board.is_some() { "on" } else { "off" },
+            issue::on(),
+            native.contains("program"),
+            strata_kept.is_some(),
+            maintaining.is_some()
+        ));
+    }
     // Decision 0592: with strata issued ahead, a relation goes when its last reader to finish does.
     let mut reads_left = board.as_ref().filter(|_| release_finished()).map(|_| ReadsLeft::new(f0, &run_vs, &sccs, &by_stratum, &run.views));
     let mut early = Early::default();

@@ -5263,11 +5263,17 @@ fn run_observed_within(
     // headroom took a cold run at 300 files to 2.3 GB.
     let at_once_allowed = std::sync::atomic::AtomicUsize::new(1);
     // A timeline (dev, `RERAIL_TIMELINE`): each chunk's size decided, and the room that set how many evaluate at once.
-    let sized_mark = |d: &sizing::Decided, (held, room): (usize, usize), m: &sizing::Measured| {
+    // The filed chunks' blocks held at their ends, for the timeline: what of them is still held (`Kept::bytes`).
+    let filed_kept: std::cell::RefCell<Vec<crate::code_rule_dsl::logic::native::setfix::Kept>> = Default::default();
+    let sized_mark = |d: &sizing::Decided, (held, room): (usize, usize), m: &sizing::Measured, kept: Option<&crate::code_rule_dsl::logic::native::setfix::Kept>| {
         if crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_TIMELINE").is_some()) {
+            let mut filed = filed_kept.borrow_mut();
+            filed.extend(kept.cloned());
+            let live = filed.iter().map(|k| k.bytes()).fold([0; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+            let (once, resident, blocks) = crate::code_rule_dsl::logic::native::setfix::Kept::resident(&filed);
             crate::code_rule_dsl::logic::profile::timeline_mark(&format!(
-                "sized chunk {} nodes {} at_once {} by {:?} per_node {:.0} room_left {} fit {} held {} room {} spread {:?} chunk_held {} chunk_bytes {}",
-                d.chunk, d.nodes, d.at_once, d.by, d.per_node, d.room, d.fit, held, room, d.spread, m.held, m.bytes
+                "sized chunk {} nodes {} at_once {} by {:?} per_node {:.0} room_left {} fit {} held {} room {} spread {:?} chunk_held {} chunk_bytes {} live_run {} live_source {} live_kept {} once {} resident {} blocks {}",
+                d.chunk, d.nodes, d.at_once, d.by, d.per_node, d.room, d.fit, held, room, d.spread, m.held, m.bytes, live[0], live[1], live[2], once, resident, blocks
             ));
         }
     };
@@ -5365,6 +5371,8 @@ fn run_observed_within(
         held: usize,
         /// What its blocks wrote (`in_chunk_measured`): its next chunks' size (`sizing`).
         written: crate::code_rule_dsl::logic::native::setfix::Written,
+        /// The blocks it held when it ended: what of them is still held as later chunks are sized (the timeline's).
+        kept: crate::code_rule_dsl::logic::native::setfix::Kept,
         /// The tape values its passes made rows of, each its entry (decision 0597 rule 8, `kept_rows`): key, grammar,
         /// text and rows.
         kept_values: Vec<(i64, String, String, memo::Entry)>,
@@ -5810,14 +5818,14 @@ fn run_observed_within(
             }
             t.iter().map(|(g, (made, placed, texts))| format!("{g}: {made} made in chunks, {placed} places more, {} texts in the run", texts.len())).collect::<Vec<_>>().join("; ")
         });
-        Ok(Evaluated { got, host_of, askers, answered, totals_add, export_rows, export_totals, base_counts, documents, projections, held, written: Default::default(), kept_values })
+        Ok(Evaluated { got, host_of, askers, answered, totals_add, export_rows, export_totals, base_counts, documents, projections, held, written: Default::default(), kept: Default::default(), kept_values })
     };
     // A chunk's relations go in blocks of its own, given back with it (Q58): not in blocks every chunk at once
     // shares, which a few rows of each kept whole and the memory line counted whole.
     // Within its view of the run's plans (Q88): what it planned, learnt and observed comes back with it.
     let evaluate = |mut task: Task, db: &Connection, modules: &Modules, hand: Option<Hand<'_>>| -> (Result<Evaluated>, crate::code_rule_dsl::logic::plan::ChunkPlans) {
         let view = task.view.take();
-        let ((mut got, plans), written) = crate::code_rule_dsl::logic::native::setfix::in_chunk_measured(|| {
+        let ((mut got, plans), written, kept) = crate::code_rule_dsl::logic::native::setfix::in_chunk_kept(|| {
             
             match view {
                 Some(v) => crate::code_rule_dsl::logic::plan::in_view(&v, || evaluate_in(task, db, modules, hand)),
@@ -5826,6 +5834,7 @@ fn run_observed_within(
         });
         if let Ok(ev) = &mut got {
             ev.written = written;
+            ev.kept = kept;
         }
         (got, plans)
     };
@@ -5986,7 +5995,7 @@ fn run_observed_within(
                         let n = s.counts().1;
                         let m = sizing::Measured { nodes: chunk_nodes_built, files: chunk_docs.len(), ..Default::default() };
                         let d = s.file(n, m);
-                        sized_mark(&d, s.held(), &m);
+                        sized_mark(&d, s.held(), &m, None);
                         at_once_allowed.store(d.at_once, std::sync::atomic::Ordering::Relaxed);
                     }
                     phase("local", statements.count());
@@ -6049,7 +6058,7 @@ fn run_observed_within(
         phase("wait", statements.count());
         statements.enter("local");
         let Ctx { chunk_nodes_built, chunk_docs, chunk_own, at_once, mut chunk_partials, cone } = ctx;
-        let Evaluated { got, host_of, askers, answered, totals_add, export_rows, export_totals, base_counts, documents, projections, held, written, kept_values } = ev;
+        let Evaluated { got, host_of, askers, answered, totals_add, export_rows, export_totals, base_counts, documents, projections, held, written, kept, kept_values } = ev;
         chunk_counts.add(base_counts);
         totals.absorb(&export_totals);
         drop(export_totals);
@@ -6076,7 +6085,7 @@ fn run_observed_within(
                 let n = s.counts().1;
                 let m = sizing::Measured { nodes: chunk_nodes_built, bytes: written.measure(), held: written.held, files: chunk_docs.len() };
                 let d = s.file(n, m);
-                sized_mark(&d, s.held(), &m);
+                sized_mark(&d, s.held(), &m, Some(&kept));
                 d
             };
             at_once_allowed.store(d.at_once, std::sync::atomic::Ordering::Relaxed);
@@ -9100,7 +9109,10 @@ fn run_observed_within(
                     // Decision 0117 step 3: with a kept part, the run walks the base program and makes a stratum's
                     // maintained form when a changed read reaches it (`Driver`); the inputs' deltas are taken here.
                     // `RERAIL_MAINTAIN_WHOLE` rewrites the whole program first, as before.
-                    let driven = cell.is_some() && drive;
+                    // A part that keeps nothing (its first run) is not driven: the driver would derive every stratum
+                    // again, one at a time on this thread, where the scoreboard runs them at once (decision 0736: on
+                    // the rules over `all`, 122 strata, 11.2 s on one core, 19 of them on the critical path).
+                    let driven = cell.as_ref().is_some_and(|c| !c.keeps_nothing()) && drive;
                     let mut seeds: Vec<String> = Vec::new();
                     let mut given_rels: BTreeSet<String> = BTreeSet::new();
                     let mut maintained = if driven {
