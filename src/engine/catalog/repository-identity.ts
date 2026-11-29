@@ -297,6 +297,7 @@ async function keptOnceTopPlaced(requested: string, options: GitReadOptions): Pr
   const acceptance = standingBelowTop(requested);
   const top = acceptance === undefined ? undefined : physicalTop(acceptance.location.workspaceRoot);
   if (top === undefined || placementInputs(top) === undefined) return undefined;
+  // A top level that could not be placed leaves the folder to Git, which reports its own failure.
   await placeWithoutBlocking(top, options).catch(() => undefined);
   return keptBelowTop(requested);
 }
