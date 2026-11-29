@@ -3393,13 +3393,15 @@ fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], st
         let rel = &store.rels[head];
         rep.distinct += distinct as u64;
         // The arena texts in the head, stored as symbols, all at once.
-        let arena: Vec<Option<HashMap<i64, i64>>> = plan.arena.iter().enumerate().map(|(c, &a)| -> Result<Option<HashMap<i64, i64>>, String> {
+        // By an integer hash: a std map's SipHash at every value and again at every row was 0.79 s of the 2.1 s this
+        // decode took on m3's `all` (the join program on the CPU), more than the rows' writes into the store.
+        let arena: Vec<Option<rustc_hash::FxHashMap<i64, i64>>> = plan.arena.iter().enumerate().map(|(c, &a)| -> Result<Option<rustc_hash::FxHashMap<i64, i64>>, String> {
             if !a {
                 return Ok(None);
             }
             let ar = r.arena.as_ref().ok_or("an arena text with no arena")?;
             // A node's text whose node the head holds: its term's atom (decision 0706 E1), the rest interned.
-            let mut symbols: HashMap<i64, i64> = HashMap::new();
+            let mut symbols: rustc_hash::FxHashMap<i64, i64> = rustc_hash::FxHashMap::default();
             if let (Some(nc), Some(source)) = (plan.arena_node[c], plan.nodes.as_deref().and_then(node_source)) {
                 use crate::code_rule_dsl::facts::vtab::Source as _;
                 // The run's table: its address and its database (an atom of the source's only where it is that table's).

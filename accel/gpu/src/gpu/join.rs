@@ -656,8 +656,12 @@ impl Pass {
         if self.error.borrow().is_some() {
             return;
         }
-        for (i, (b, _)) in buffers.iter().enumerate() {
-            self.holds(b, pipe.op, i, pipe.writes.get(i).copied().unwrap_or(true));
+        // Held once a chain, at its first dispatch: every later one binds the same buffers in the same pass, whose
+        // fence holds them already (each phase's region lookups were 0.3 s of the join program's staging on m3's `all`).
+        if chained != Some(false) {
+            for (i, (b, _)) in buffers.iter().enumerate() {
+                self.holds(b, pipe.op, i, pipe.writes.get(i).copied().unwrap_or(true));
+            }
         }
         // Charged before it is enqueued: past the budget, the hard failure (decision 0601).
         let (shape, indirect) = match &grid {
