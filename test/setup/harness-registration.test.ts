@@ -679,7 +679,7 @@ describe("Claude Code settings.json", () => {
   /**
    * Set-up on Windows with the launcher this package ships and `hookSource` as Claude Code's hook: the recorded node in a
    * folder cmd.exe reads whole only inside quotes, another node first on PATH, and a repository that holds a node.exe of
-   * its own, which the fallback must not run. Gives the entry set-up wrote, the recorded node, and a start of the entry
+   * its own, which the fallback must not run. Gives the recorded node and a start of the entry set-up wrote
    * as Claude Code starts an exec-form hook: no shell, no window, the event on stdin, from the repository.
    * A case that needs the recorded node or the launcher gone sets up an install without it rather than renaming or
    * removing a file once a hook has started: Windows may keep a program a process ran from open for a while after that
@@ -711,10 +711,9 @@ describe("Claude Code settings.json", () => {
     const [{ hooks: [entry] }] = (settings.hooks as { SessionStart: [{ hooks: [{ command: string; args: string[] }] }] }).SessionStart;
     // Every install these cases start is set up here, so each one checks that set-up wrote the cmd.exe entry whatever
     // the install holds: a `node` entry gives the same results in several of them.
-    expect(entry.command).toMatch(/cmd\.exe$/iu);
-    expect(entry.args).toEqual(cmdEntry(launcherPath, nodePath, hookPath).args);
+    expect(entry).toEqual(cmdEntry(launcherPath, nodePath, hookPath));
     const start = () => spawnSync(entry.command, entry.args, { cwd: repository, input: "{}", encoding: "utf8", windowsHide: true });
-    return { entry, nodePath, start };
+    return { nodePath, start };
   }
 
   /** Stands in for the hook: answers with the node that runs it, the program its parent process runs and the event. */
