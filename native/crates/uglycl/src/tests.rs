@@ -24,6 +24,7 @@ static CLEAR_ROWS: [DeclaredRow; 5] = [
 // The device tests' kernels (`Sim` runs each as Rust).
 static FILL_ROWS: [DeclaredRow; 4] =
     [row("RWBUFFER", "uint32_t", "out", "[n]"), row("ARGS", "FillArgs", "args", ""), row("DOMAIN", "uint32_t", "i", "[n]"), row("GRID", "uint32_t", "groups", "[ceilDiv(n, 4)]")];
+static PUT_ROWS: [DeclaredRow; 3] = [row("WOBUFFER", "uint32_t", "out", "[n]"), row("ARGS", "FillArgs", "args", ""), row("GRID", "uint32_t", "groups", "[1]")];
 static BUMP_ROWS: [DeclaredRow; 2] = [row("RWBUFFER", "uint32_t", "b", "[1]"), row("GRID", "uint32_t", "groups", "[1]")];
 static COUNT_DOWN_ROWS: [DeclaredRow; 2] = [row("WORD", "uint32_t", "c", "[1]"), row("GRID", "uint32_t", "groups", "[1]")];
 static SET_DEPTH_ROWS: [DeclaredRow; 3] = [row("WORD", "Depth", "depth", "[1]"), row("ARGS", "SetArgs", "args", ""), row("GRID", "uint32_t", "groups", "[1]")];
@@ -44,7 +45,7 @@ static KIND_ROWS: [DeclaredRow; 6] = [
 ];
 
 // Each item `i` emits `counts[i]` values (`i * 1000 + j`) into its room, taken at its need (`uglycl_room_take`);
-// `sum`, where passed, the values' count, which it resets itself (an accumulating buffer).
+// `sum`, where passed, the values' count, added to (an accumulating buffer).
 static EMIT_ROWS: [DeclaredRow; 7] = [
     row("ROBUFFER", "uint32_t", "counts", "[n]"),
     row("ROOM", "uint32_t", "out", "[outRoom[0]]"),
@@ -63,7 +64,7 @@ static EMIT_SUM_ROWS: [DeclaredRow; 6] = [
     row("GRID", "uint32_t", "groups", "[n]"),
 ];
 
-static KERNELS: [Declared; 11] = [
+static KERNELS: [Declared; 12] = [
     Declared { library: "lib", name: "splitKernel", rows: &SPLIT_ROWS },
     Declared { library: "lib", name: "clearKernel", rows: &CLEAR_ROWS },
     Declared { library: "lib", name: "fill", rows: &FILL_ROWS },
@@ -75,6 +76,7 @@ static KERNELS: [Declared; 11] = [
     Declared { library: "lib", name: "kindB", rows: &KIND_ROWS },
     Declared { library: "lib", name: "emit", rows: &EMIT_ROWS },
     Declared { library: "lib", name: "emitSum", rows: &EMIT_SUM_ROWS },
+    Declared { library: "lib", name: "put", rows: &PUT_ROWS },
 ];
 static STRUCTS: [DeclaredStruct; 6] = [
     DeclaredStruct { name: "ClearArgs", fields: &["nab"], types: &["uint32_t"] },
@@ -169,7 +171,7 @@ fn a_solved_scalar_need_not_be_passed_and_a_tuneable_may_be() {
 #[test]
 fn parse_errors_name_their_line() {
     assert_eq!(parse("(define (p n)\n  (do ((d 0 (+ d 2))) ((= d n))))").unwrap_err(), "line 2: a loop is `(do ((v lo (+ v 1))) ((= v hi)) body ...)`");
-    assert_eq!(parse("(define (p b)\n  (k b))").unwrap_err(), "line 2: k: each argument is by keyword (`#:row value`)");
+    assert_eq!(parse("(define (p b)\n  (k b))").unwrap_err(), "line 2: k: each argument is by keyword (`#:row value`), or `...` (each row not passed bound by its name)");
     // The grammar's parser refuses a list left open where it stopped, and tier 1 a byte no class has.
     assert_eq!(parse("(define (p b)\n  (k #:x b)").unwrap_err(), "line 2: not an s-expression from here (byte 25)");
     assert_eq!(parse("(define (p b)\n  [k #:x b])").unwrap_err(), "line 1: not a program: a byte no program has");
@@ -187,7 +189,7 @@ fn comments_are_extras_and_atoms_are_kinds() {
     let text = "; a program\n(define (p ; its parameters\n  n b)\n  ; a launch\n  (do ((d 0 (+ d 1))) ((= d n)) (k #:x b #:n 12)))";
     let p = parse(text).unwrap();
     assert_eq!(p.params, ["n", "b"]);
-    assert_eq!(p.sites, [Call { kernel: "k".into(), args: vec![("x".into(), Expr::Name("b".into())), ("n".into(), Expr::Int(12))], over: None, accumulates: Vec::new(), line: 5 }]);
+    assert_eq!(p.sites, [Call { kernel: "k".into(), args: vec![("x".into(), Expr::Name("b".into())), ("n".into(), Expr::Int(12))], over: None, accumulates: Vec::new(), rest: false, scope: Vec::new(), line: 5 }]);
 }
 
 // --- The gate's bytecode.
@@ -262,6 +264,8 @@ struct Sim {
     /// The scratch's arena: its bytes (the most a launch took), and each grow (room, bytes, kept).
     scratch: u64,
     grows: Vec<(usize, u64, u64)>,
+    /// Each reset's fill (its buffer, words and value).
+    fills: Vec<(Arg, u32, u32)>,
 }
 
 fn arg_of(l: &Launch, row: &str) -> Arg {
@@ -339,8 +343,7 @@ impl Launcher for Sim {
         let groups = self.groups(l)?;
         self.ran.push((l.kernel.name, groups));
         // Its scratch from the arena, its row's bytes: the arena the largest launch's.
-        for r in l.kernel.rows.iter().filter(|r| r.access == "SCRATCH") {
-            assert_eq!(arg_of(l, r.name), Arg::Scratch);
+        for r in l.kernel.rows.iter().filter(|r| r.access == "SCRATCH" && arg_of(l, r.name) == Arg::Scratch) {
             let n = gate::RowExpr::parse(r.bounds)?.eval(&|n| l.scalars.iter().find(|(m, _)| *m == n).map(|(_, v)| *v))?.iter().product::<i64>();
             self.scratch = self.scratch.max(4 * n as u64);
         }
@@ -362,7 +365,14 @@ impl Launcher for Sim {
                 }
                 if l.kernel.name == "emitSum" {
                     let sum = arg_of(l, "sum");
-                    self.set(sum, 0, total);
+                    let had = self.get(sum, 0);
+                    self.set(sum, 0, had + total);
+                }
+            }
+            "put" => {
+                let (n, v, out) = (scalar_of(l, "n"), scalar_of(l, "v"), arg_of(l, "out"));
+                for i in 0..n {
+                    self.set(out, i as usize, v);
                 }
             }
             "fill" => {
@@ -461,6 +471,12 @@ impl Launcher for Sim {
                             self.control[(base + 8 * a + 3) as usize] += 1;
                         }
                     }
+                }
+            }
+            Runtime::Fill { target, words, value } => {
+                self.fills.push((target, words, value));
+                for i in 0..words as usize {
+                    self.set(target, i, value);
                 }
             }
             Runtime::KindScatter { kinds, n, base, arms, sel } => {
@@ -750,36 +766,123 @@ fn a_grow_past_the_budget_dies_naming_its_need() {
     assert!(s.grows.is_empty());
 }
 
-/// A launch that may come up short runs again from its inputs: it writes no buffer it reads but those it declares
-/// accumulating (and resets itself); it is passed its room's control words; `#:accumulates` is only a short one's.
+/// A launch that may come up short runs again from its inputs: what it reads and writes is declared with its default
+/// (`#:accumulates`), written before each run; its room's control words are its own; `#:accumulates` is only a short
+/// one's, and only of what it reads and writes.
 #[test]
 fn a_launch_that_may_come_up_short_is_restartable() {
     let prog = |call: &str| format!("(define (p n counts total)\n  (room out uint32_t #:capacity 4)\n  {call})");
-    let e = checked(&prog("(emitSum #:counts counts #:out out #:outRoom out.control #:sum total #:n n)")).unwrap_err();
-    assert!(e.iter().any(|e| e.contains("writes #:sum (total), which it reads: declare it `#:accumulates (total)`")), "{e:#?}");
-    let c = checked(&prog("(emitSum #:counts counts #:out out #:outRoom out.control #:sum total #:n n #:accumulates (total))")).unwrap_or_else(|e| panic!("{e:#?}"));
+    let e = checked(&prog("(emitSum #:counts counts #:out out #:sum total #:n n)")).unwrap_err();
+    assert!(e.iter().any(|e| e.contains("emitSum may come up short and run again, and it reads and writes total (#:sum): declare it `#:accumulates ((total default))`")), "{e:#?}");
+    let c = checked(&prog("(emitSum #:counts counts #:out out #:sum total #:n n #:accumulates ((total 0)))")).unwrap_or_else(|e| panic!("{e:#?}"));
     assert_eq!(c.sites[0].rooms, vec![0]);
-    let mut s = Sim::new(vec![vec![], vec![4, 4], vec![0]]);
+    // 8 values in a room of 4: the sum reset to 0 before the run again, so it is that run's, not both runs'.
+    let mut s = Sim::new(vec![vec![], vec![4, 4], vec![5]]);
     let r = run(&c, &[("n", 2)], &mut s).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!((r.reruns, s.params[2][0]), (1, 8), "the rerun's sum, reset by the launch");
-    let e = checked(&prog("(emitSum #:counts counts #:out out #:outRoom out.control #:sum total #:n n #:accumulates (counts total))")).unwrap_err();
-    assert!(e.iter().any(|e| e.contains("#:accumulates counts, which it is not passed to read and write")), "{e:#?}");
+    assert_eq!((r.reruns, s.params[2][0]), (1, 8), "the rerun's sum, from its default");
+    assert_eq!(s.fills, vec![(Arg::Param(2), 1, 0), (Arg::Param(2), 1, 0)], "the default before each run, over #:sum's [1]");
+    let e = checked(&prog("(emitSum #:counts counts #:out out #:sum total #:n n #:accumulates ((counts 0) (total 0)))")).unwrap_err();
+    assert!(e.iter().any(|e| e.contains("#:accumulates counts, which it does not read and write")), "{e:#?}");
+    let e = checked(&prog("(emitSum #:counts counts #:out out #:sum total #:n n #:accumulates (total))")).unwrap_err();
+    assert!(e.iter().any(|e| e.contains("#:accumulates total, a buffer: give its default")), "{e:#?}");
     let e = checked(&prog("(emit #:counts counts #:out out #:outRoom total #:n n)")).unwrap_err();
     assert!(e.iter().any(|e| e.contains("it writes room out (#:out), and is not passed out.control")), "{e:#?}");
-    let e = checked("(define (p n v out) (fill #:out out #:n n #:v v #:accumulates (out)))").unwrap_err();
+    let e = checked("(define (p n v out) (fill #:out out #:n n #:v v #:accumulates ((out 0))))").unwrap_err();
     assert!(e.iter().any(|e| e.contains("#:accumulates on a launch that writes no room")), "{e:#?}");
 }
 
-/// A `SCRATCH` row is the run's arena's: never passed, and the arena the largest launch's scratch, not their sum.
+/// A `SCRATCH` row not passed is the run's arena's, the arena the largest launch's scratch, not their sum; passed
+/// (by hand), the buffer it is passed, and no part of the arena.
 #[test]
 fn scratch_is_the_arenas_and_its_peak_not_its_sum() {
-    let e = checked("(define (p n counts) (room out uint32_t #:capacity 64) (emit #:counts counts #:out out #:outRoom out.control #:tmp counts #:n n))").unwrap_err();
-    assert!(e.iter().any(|e| e.contains("#:tmp is scratch: the run's arena gives it")), "{e:#?}");
     let text = "
 (define (p counts)
   (room out uint32_t #:capacity 64)
-  (emit #:counts counts #:out out #:outRoom out.control #:n 8)
-  (emit #:counts counts #:out out #:outRoom out.control #:n 5))";
+  (emit #:counts counts #:out out #:n 8)
+  (emit #:counts counts #:out out #:n 5))";
     let (_, _, s) = sim(text, vec![vec![0; 8]], &[]);
     assert_eq!(s.scratch, 4 * 8);
+    let by_hand = "(define (p counts tmp) (room out uint32_t #:capacity 64) (emit #:counts counts #:out out #:tmp tmp #:n 8))";
+    let (c, _, s) = sim(by_hand, vec![vec![0; 8], vec![0; 8]], &[]);
+    assert_eq!(c.sites[0].buffers.iter().find(|(r, _)| *r == "tmp").map(|x| x.1), Some(Ref::Param(1)));
+    assert_eq!(s.scratch, 0, "a scratch row passed takes no part of the arena");
+}
+
+/// `...` binds each row not passed by its name: the program's name spelled as the row, or in Scheme's spelling
+/// (`numRows` by `num-rows`); what is passed is as passed; a name both ways, or none, is an error. A room's control
+/// words and a scratch row are the run's without it.
+#[test]
+fn dots_bind_the_rows_not_passed_by_their_names() {
+    let text = "(define (p n-levels naf buckets depth-info nab) (do ((d 0 (+ d 1))) ((= d n-levels)) (splitKernel ...) (clearKernel #:bucketsOut buckets ...)))";
+    let c = checked(text).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(c.sites[0].buffers, [("buckets", Ref::Param(2)), ("depthInfo", Ref::Param(3))]);
+    assert_eq!(c.sites[0].scalars, [("naf", Expr::Name("naf".into()))]);
+    assert_eq!(c.sites[1].buffers, [("bucketsOut", Ref::Param(2))]);
+    assert_eq!(c.sites[1].scalars, [("nab", Expr::Name("nab".into()))]);
+    let e = checked("(define (p naf buckets depth-info depthInfo) (splitKernel ...))").unwrap_err();
+    assert!(e.iter().any(|e| e.contains("`...` binds #:depthInfo to depthInfo or depth-info, and both are names of the program's: pass it")), "{e:#?}");
+    let e = checked("(define (p naf buckets) (splitKernel ...))").unwrap_err();
+    assert!(e.iter().any(|e| e.contains("splitKernel: no argument for #:depthInfo, and `...` finds no depthInfo or depth-info to bind it to")), "{e:#?}");
+    // A called program's `...` binds by its own names.
+    let text = "(define (p n-levels naf b d) (call levels #:naf naf #:buckets b #:depth-info d))\n(define (levels naf buckets depth-info) (splitKernel ...))";
+    let c = check(link(&parse_programs(text).unwrap(), "p").unwrap(), &KERNELS, &STRUCTS).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(c.sites[0].buffers, [("buckets", Ref::Param(2)), ("depthInfo", Ref::Param(3))]);
+    // The room's control words, from its row's bound (`[outRoom[0]]`), and the scratch: the run's.
+    let c = checked("(define (p n counts) (room out #:capacity 4) (emit ...))").unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(c.sites[0].buffers, [("counts", Ref::Param(1)), ("out", Ref::Room(0)), ("tmp", Ref::Scratch), ("outRoom", Ref::RoomControl(0))]);
+}
+
+/// A word's and a room's type may be left out: it is the type of the rows it is passed to, which must agree.
+#[test]
+fn a_words_and_a_rooms_type_are_their_rows() {
+    let c = checked("(define (p n counts) (room out #:capacity 4) (word depth) (setDepth #:depth depth #:active 1 #:buckets 1) (emit ...))").unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!((c.rooms[0].ty.as_str(), c.rooms[0].element_bytes, c.words[0].ty.as_str()), ("uint32_t", 4, "Depth"));
+    let e = checked("(define (p n out) (word c) (fill #:out out #:n n #:v 1))").unwrap_err();
+    assert!(e.iter().any(|e| e.contains("word c: no row it is passed to gives its type: give it")), "{e:#?}");
+    let e = checked("(define (p) (word c) (countDown #:c c) (setDepth #:depth c #:active 1 #:buckets 1))").unwrap_err();
+    assert!(e.iter().any(|e| e.contains("word c is passed to rows of uint32_t and Depth: give its type")), "{e:#?}");
+}
+
+/// A phase parks once, at its end, and runs all its launches again where a room they write came up short: the rooms
+/// back to their needs before the phase, what it reads and writes to its defaults (a buffer's by the runtime, a
+/// word's to its `#:init` by the gate).
+#[test]
+fn a_phase_parks_once_and_runs_again_together() {
+    let text = "
+(define (p n counts total)
+  (room out #:capacity 4)
+  (word c uint32_t #:init 5)
+  (phase #:accumulates ((total 0) c)
+    (emitSum #:counts counts #:out out #:sum total #:n n)
+    (countDown #:c c)
+    (emit ...)))";
+    let mut s = Sim::new(vec![vec![], vec![2, 3], vec![9]]);
+    let c = checked(text).unwrap_or_else(|e| panic!("{e:#?}"));
+    let r = run(&c, &[("n", 2)], &mut s).unwrap_or_else(|e| panic!("{e}"));
+    // 5 then 5 more in a room of 4: one park finds 10, the room grows, the phase runs again, one park finds it fits.
+    assert_eq!((r.parks, r.reruns, r.launches), (2, 1, 3));
+    assert_eq!(s.grows, vec![(0, 4 * (2 * 10 + ROOM_MARGIN), 0)]);
+    assert_eq!(r.needs, vec![10]);
+    assert_eq!(s.params[2][0], 5, "total from its default, the last run's");
+    assert_eq!(r.word(&c, "c"), Some(&[4][..]), "c from its #:init, counted down once");
+    let want: Vec<u32> = [0u32, 0, 1, 1, 1].iter().zip([0, 1, 0, 1, 2]).map(|(i, j)| i * 1000 + j).collect();
+    assert_eq!(&s.rooms[0][..10], &[&want[..], &want[..]].concat()[..]);
+}
+
+/// What a phase may not hold or leave unreset: each an error.
+#[test]
+fn a_phase_is_restartable_or_refused() {
+    let prog = |body: &str| format!("(define (p n counts total out2 v)\n  (room out uint32_t #:capacity 4)\n  (word c uint32_t)\n  (queue q #:capacity 8)\n  {body})");
+    let errs = |body: &str| checked(&prog(body)).unwrap_err();
+    let has = |e: &[String], s: &str| assert!(e.iter().any(|e| e.contains(s)), "{s}: {e:#?}");
+    has(&errs("(phase (fill #:out out2 #:n n #:v 1))"), "a phase whose launches write no room: it never runs again");
+    has(&errs("(phase (when (= c 1) (emit ...)))"), "a condition of the device's in a phase");
+    has(&errs("(phase (emit ...) (phase (emit ...)))"), "a phase in a phase");
+    has(&errs("(do ((i 0 (+ i 1))) ((= i 2)) (phase (emit ...) (break)))"), "a break out of a phase");
+    has(&errs("(phase (emit ...) (seed q #:from counts #:count 1))"), "no seed or launch by kind");
+    has(&errs("(phase (emit ...) (countDown #:c c))"), "the phase may come up short and run again, and it reads and writes c (#:c)");
+    has(&errs("(phase (emit ...) (bump #:b total #:accumulates ((total 0))))"), "bump: in a phase, #:accumulates is the phase's");
+    // Written first by the phase's own launch, then read: nothing to reset. Written first in a loop: not sure.
+    checked(&prog("(phase (put #:out out2 #:n n #:v 1) (bump #:b out2) (emit ...))")).unwrap_or_else(|e| panic!("{e:#?}"));
+    has(&errs("(phase (do ((i 0 (+ i 1))) ((= i 2)) (put #:out out2 #:n n #:v 1)) (bump #:b out2) (emit ...))"), "reads and writes out2 (#:out)");
 }

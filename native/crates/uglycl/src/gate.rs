@@ -248,6 +248,32 @@ pub fn chain(chain: &[Guard], out: &mut Code) {
 
 // --- A kernel's grid as the device makes it: its `GRID groups` row, over the knowns of its launch.
 
+/// The names a launch of `k` knows: the scalars it is passed, then each tuneable not passed at its default, and each
+/// solved name its row gives (`SOLVE`), as the rows order them.
+pub fn knowns(k: &'static rerail_ukl_rows::Declared, scalars: &[(&'static str, i64)]) -> Vec<(&'static str, i64)> {
+    let mut known: Vec<(&'static str, i64)> = scalars.to_vec();
+    // A row may name one after it: turns until nothing more is learned.
+    for _ in 0..k.rows.len() + 1 {
+        let mut learned = false;
+        for r in k.rows.iter().filter(|r| matches!(r.access, "TUNE" | "SOLVE")) {
+            if known.iter().any(|(n, _)| *n == r.name) {
+                continue;
+            }
+            let look = |n: &str| known.iter().find(|(m, _)| *m == n).map(|(_, v)| *v);
+            if let Ok(v) = RowExpr::parse(r.bounds).and_then(|e| e.eval(&look))
+                && let [v] = v[..]
+            {
+                known.push((r.name, v));
+                learned = true;
+            }
+        }
+        if !learned {
+            break;
+        }
+    }
+    known
+}
+
 /// An expression of a row's (`[ceilDiv(n, threads), 1]`): numbers, names, `+ - * /`, calls of `ceilDiv`, `min`,
 /// `max`, and a list at the top.
 #[derive(Clone, Debug, PartialEq)]

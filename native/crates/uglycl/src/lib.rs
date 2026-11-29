@@ -1,28 +1,33 @@
 //! UglyCL (decision 0731): a program of UKL kernel launches, written in Scheme. A program is an R7RS `define` of a
-//! procedure; its parameters are the run's buffers and host scalars. A kernel launch is a call of the kernel with an
-//! argument for each of its rows, by keyword (`#:row value`, Racket's and Guile's keyword arguments), so nothing is
-//! bound implicitly:
+//! procedure; its parameters are the run's buffers and host scalars. A kernel launch is a call of the kernel: an
+//! argument for a row is by keyword (`#:row value`, Racket's and Guile's keyword arguments: the kernel's row, then the
+//! program's name or expression), and `...` binds each row not passed by its name (the program's name spelled as the
+//! row, or in Scheme's spelling: `#:numRows` by `num-rows`). A room's control words and a scratch row not passed are
+//! the run's:
 //!
 //! ```scheme
-//! (define (levels n-levels nab buckets)
-//!   (word depth TreeDepthInfo)
+//! (define (levels n-levels naf nab buckets)
+//!   (word depth)
 //!   (do ((d 0 (+ d 1)))
 //!       ((= d n-levels))
-//!     (splitKernel #:buckets buckets #:depthInfo depth)
+//!     (splitKernel #:depthInfo depth ...)
 //!     (when (> depth.numActivePartitions 0)
-//!       (clearKernel #:buckets buckets #:nab nab #:over (bucket depth.numActiveBuckets)))))
+//!       (clearKernel #:bucketsOut buckets ... #:over (bucket depth.numActiveBuckets)))))
 //! ```
 //!
-//! - **Declarations** (first in a body): `(word w type)`, a value of the device's (a `uint32_t`, or a structure the
-//!   kernels reflect, read by its fields, `w.field`); `(room r type #:capacity e)`, a buffer of the run's; `(queue q
-//!   #:capacity e)`, a work queue (`ukl/workqueue.h`), its rows `q.slots` and `q.control`, its control words
-//!   `q.head`, `q.tail`, `q.active` and `q.overflow`, and `q.capacity`, a host value.
+//! - **Declarations** (first in a body): `(word w [type])`, a value of the device's (a `uint32_t`, or a structure the
+//!   kernels reflect, read by its fields, `w.field`); `(room r [type] #:capacity e)`, a buffer of the run's (a word's
+//!   and a room's type, left out, is that of the rows it is passed to); `(queue q #:capacity e)`, a work queue
+//!   (`ukl/workqueue.h`), its rows `q.slots` and `q.control`, its control words `q.head`, `q.tail`, `q.active` and
+//!   `q.overflow`, and `q.capacity`, a host value.
 //! - **Statements:** kernel calls (`#:over (dimension e)`: its grid made over `e`, an expression of words, on the
 //!   device); `begin`; `do` counting one variable by 1 up to a bound; `(loop #:most m [#:until c] body ...)`;
 //!   `(break)`; `when`, `unless`, `if`; `(seed q #:from b #:count n)`; `(drain q #:most m (worker ...))`, a loop
 //!   until the queue has no item active; `(by-kind #:kinds k #:n n [#:form f] (code (kernel ...)) ...)`, the
 //!   multi-kernel launch (decision 0731 §4); the library's operators (`scan`, `segmented-scan`, `compact`,
-//!   `histogram`, `radix-sort`); and `(call program #:param value ...)` of another program of the text.
+//!   `histogram`, `radix-sort`); `(call program #:param value ...)` of another program of the text; and `(phase
+//!   [#:accumulates ((name default) ...)] body ...)`, launches parked after once and run again together where a room
+//!   they write came up short, what they read and write written its default first (decision 0731 §3).
 //! - **Expressions** are integers, names, `+ - *`, `quotient`, `min` and `max`; conditions are `= < <= > >=`, and
 //!   `not`, `and`, `or` of them. A condition, a loop's end and a grid over a word may read words: the device decides
 //!   them (`gate`). The host reads host scalars only, and the device's words only at the end (decision 1).
@@ -178,9 +183,9 @@ pub mod gate;
 mod lower;
 mod program;
 
-pub use check::{binds, check, Checked, Kind, Named, Queue, Ref, Room, Site, Word, LIBRARY, QUEUE_FIELDS};
+pub use check::{binds, check, kebab, Checked, Kind, Named, Phase, Queue, Ref, ResetAt, Room, Site, Word, LIBRARY, QUEUE_FIELDS};
 pub use lower::{run, run_kept, Arg, Gated, Launch, Launcher, Layout, Report, RoomLayout, Rooms, Runtime, BY_KIND_STRIDED, RERUNS, ROOM_MARGIN};
-pub use program::{link, parse, parse_programs, Call, Cond, Decl, Env, Expr, Form, Program, Stmt, LIBRARY_OPS};
+pub use program::{link, parse, parse_programs, Call, Cond, Decl, Env, Expr, Form, Program, Reset, Stmt, LIBRARY_OPS};
 
 #[cfg(test)]
 mod tests;

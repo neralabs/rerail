@@ -12,6 +12,7 @@
 // - `uglycl_kind_item`: an arm kernel's thread's item, compacted or strided (the arm's block of 8 control words: its
 //   form, code, start, count, the list's length, its cursor).
 // - `uglycl_room_take`, `uglycl_grow`: a room's elements taken at its need, and a short room's grow (§3).
+// - `uglycl_fill`: a phase's reset (§3): a buffer it reads and writes, its default before each run of the phase.
 // - `uglycl_segment_fix`: a segmented scan from a global one.
 
 #pragma once
@@ -250,4 +251,21 @@ UKL_DEFINE_KERNEL(uglycl, uglycl_grow,
 {
     if (i < args.n)
         to[i] = from[i];
+}
+
+typedef struct UglyclFillArgs {
+    uint32_t n;
+    uint32_t value;
+} UglyclFillArgs;
+UKL_REFLECT_STRUCT(UglyclFillArgs, n, value)
+
+// Decision 0731 §3: a phase's reset, its buffer's first `n` 32-bit words each its default, before each run of the
+// phase (a buffer the phase both reads and writes, `#:accumulates`).
+UKL_DEFINE_KERNEL(uglycl, uglycl_fill,
+                  ARGS,     UglyclFillArgs, args, ,
+                  RWBUFFER, uint32_t,       out,  "[n]",
+                  GID0,     uint32_t,       i,    )
+{
+    if (i < args.n)
+        out[i] = args.value;
 }

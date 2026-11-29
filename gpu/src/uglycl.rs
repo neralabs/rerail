@@ -39,30 +39,9 @@ struct Shape {
     known: Vec<(&'static str, i64)>,
 }
 
-/// The names a launch of `k` knows: the scalars it is passed, then each tuneable not passed at its default, and each
-/// solved name its row gives (`SOLVE`), as the rows order them.
+/// The names a launch of `k` knows (`gate::knowns`).
 fn knowns(k: &'static Declared, scalars: &[(&'static str, i64)]) -> Result<Vec<(&'static str, i64)>, String> {
-    let mut known: Vec<(&'static str, i64)> = scalars.to_vec();
-    // A row may name one after it: turns until nothing more is learned.
-    for _ in 0..k.rows.len() + 1 {
-        let mut learned = false;
-        for r in k.rows.iter().filter(|r| matches!(r.access, "TUNE" | "SOLVE")) {
-            if known.iter().any(|(n, _)| *n == r.name) {
-                continue;
-            }
-            let look = |n: &str| known.iter().find(|(m, _)| *m == n).map(|(_, v)| *v);
-            if let Ok(v) = RowExpr::parse(r.bounds).and_then(|e| e.eval(&look))
-                && let [v] = v[..]
-            {
-                known.push((r.name, v));
-                learned = true;
-            }
-        }
-        if !learned {
-            break;
-        }
-    }
-    Ok(known)
+    Ok(gate::knowns(k, scalars))
 }
 
 fn shape(k: &'static Declared, scalars: &[(&'static str, i64)]) -> Result<Shape, String> {
@@ -292,7 +271,9 @@ impl Launcher for DeviceRun<'_> {
         let look = |n: &str| s.known.iter().find(|(m, _)| *m == n).map(|(_, v)| *v);
         let mut parts = Vec::new();
         let mut need = 0u64;
-        for r in k.rows.iter().filter(|r| r.access == "SCRATCH") {
+        // A scratch row passed a buffer (by hand) is that buffer's, no part of the arena.
+        let arena = |row: &str| l.buffers.iter().any(|&(r, a)| r == row && a == Arg::Scratch);
+        for r in k.rows.iter().filter(|r| r.access == "SCRATCH" && arena(r.name)) {
             let n: i64 = RowExpr::parse(r.bounds)?.eval(&look).map_err(|e| format!("its SCRATCH {}: {e}", r.name))?.iter().product();
             let each = rerail_ukl::declared::size_of(r.ty).ok_or_else(|| format!("its SCRATCH row {} of {}", r.name, r.ty))?;
             parts.push((r.name, need));
@@ -341,6 +322,10 @@ impl Launcher for DeviceRun<'_> {
             Runtime::KindCount { kinds, n, base, arms } => {
                 let groups = u64::from(n.max(1)).div_ceil(THREADS);
                 self.runtime_launch("uglycl_kind_count", &[n, base, arms], &[("kinds", kinds), ("control", Arg::Control(0))], groups, pre, gated)
+            }
+            Runtime::Fill { target, words, value } => {
+                let groups = u64::from(words.max(1)).div_ceil(THREADS);
+                self.runtime_launch("uglycl_fill", &[words, value], &[("out", target)], groups, pre, gated)
             }
             Runtime::KindScatter { kinds, n, base, arms, sel } => {
                 // The items' buffer, as large as the most items a launch by kind of it has had.

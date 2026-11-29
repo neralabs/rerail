@@ -1,7 +1,7 @@
 //! UglyCL's programs on the device (decision 0731 §2): each construct (a condition and a grid over a word, a loop
 //! until one, a break the device decides, a queue seeded and drained, a launch by kind in both forms, the library's
-//! operators, a call) run by `uglycl::DeviceRun`, its results the Rust references'; and the gate kernel equal to the
-//! gate's reference (`gate::run`) on random programs.
+//! operators, a call, a room that grows, a phase run again from its resets) run by `uglycl::DeviceRun`, its results
+//! the Rust references'; and the gate kernel equal to the gate's reference (`gate::run`) on random programs.
 
 use crate::device::{Buffer, ComputeFunction, ComputeQueue};
 use crate::kernels::{buffer_of, program, read, Program};
@@ -254,9 +254,9 @@ fn a_short_room_grows_and_runs_again_on_the_device() {
     let Some((kernels, structs, p)) = setup() else { return };
     let text = "
 (define (emits n m counts)
-  (room out uint32_t #:capacity 4)
-  (emit #:counts counts #:out out #:outRoom out.control #:n n)
-  (emit #:counts counts #:out out #:outRoom out.control #:n m))";
+  (room out #:capacity 4)
+  (emit ...)
+  (emit #:n m ...))";
     let c = rerail_uglycl::check(rerail_uglycl::parse(text).unwrap(), kernels, structs).unwrap_or_else(|e| panic!("{e:#?}"));
     let mut rng = crate::library_tests::Rng(0x0733);
     let (n, m) = (300u32, 200u32);
@@ -287,4 +287,26 @@ fn a_short_room_grows_and_runs_again_on_the_device() {
             assert_eq!((report.parks, report.reruns), (2, 0), "sized from the first run's need");
         }
     }
+}
+
+/// Decision 0731 §3 on the device: a phase parks once, at its end; short, its room grows and the phase runs again,
+/// what it reads and writes first written its default: a buffer's by the runtime (`uglycl_fill`), a word's by the
+/// gate (its `#:init`). Each is then as one run of the phase leaves it, not two.
+#[test]
+fn a_phase_runs_again_from_its_resets_on_the_device() {
+    let text = "
+(define (p n counts b)
+  (room out #:capacity 4)
+  (word c uint32_t #:init 9)
+  (phase #:accumulates ((b 7) c)
+    (bump #:b b)
+    (countDown #:c c)
+    (emit ...)))";
+    let n = 64u32;
+    let counts: Vec<u32> = (0..n).map(|i| i % 3).collect();
+    let Some((c, r, out)) = on_device(text, vec![vec![], counts.clone(), vec![100]], &[("n", i64::from(n))]) else { return };
+    assert_eq!((r.parks, r.reruns, r.launches), (2, 1, 3), "{r:?}");
+    assert_eq!(r.needs[0] as u32, counts.iter().sum::<u32>());
+    assert_eq!(out[2], vec![8], "b from its default, bumped once");
+    assert_eq!(r.word(&c, "c"), Some(&[8][..]), "c from its #:init, counted down once");
 }

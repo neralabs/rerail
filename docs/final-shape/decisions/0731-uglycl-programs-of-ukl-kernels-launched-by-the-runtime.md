@@ -266,3 +266,38 @@ you do"). The fixed kernels' cold compiles, each alone (`kernels compile --threa
   APIs' changes). Its sweep test, `a_misplanned_label_sweep_runs_again_and_finds_the_full_budgets_roots`, fails
   before and after the sweep's change alike: every matcher's run is refused `BackendCapacity`, so no clause is
   checked.
+
+## The user's request (2026-11-29)
+
+"1. it's too verbose now, there needs to be a balance
+2. what are the #: rows and what do they mean? Why do we need to write the types one each kernel call?
+3. we should still allow ..., that should bind things to their named slots and take care of all the rest like the
+scratch
+4. managing scratch memory by hand should be possible, not an error, but usually not needed
+5. addresss the root-writing. We probably need a way to expresss a default expression
+6. 15-20 second compiles are still far too long. Find a way to get that to a reasonable level"
+
+## Built (2026-11-29)
+
+- **`#:row value`** is a keyword argument: `#:row` is the kernel's row (its `UKL_DEFINE_KERNEL` parameter), the value
+  the program's name or expression. A call names no type. A `word`'s and a `room`'s type may be left out
+  (`(word depth)`, `(room out #:capacity 4)`): it is the type of the rows it is passed to, and rows of two types are
+  an error.
+- **`...`** in a call binds each row not passed to the program's name spelled as the row or in Scheme's spelling
+  (`#:numRows` by `num-rows`; both present is an error, neither for a needed row is the usual missing argument). It
+  binds buffers and the scalars a row's extent uses, not tuneables. A call names what it writes and leaves the rest
+  to `...`: the forest's program is one line a launch again, but for the launches that write several buffers.
+- **Bound without being written**, `...` or not: a room's control row (the row its `ROOM` row's extent reads,
+  `[outRoom[0]]`), a `SCRATCH` row (the arena's part, §3), and a launch by kind's `kindSel` and `kindInfo`. A scratch
+  row may be passed by hand: it is then the buffer passed, not the arena's.
+- **Phases and defaults** (item 5): `(phase #:accumulates ((b 7) c) body ...)` parks once, at its end: where a room
+  its launches write came up short, the rooms grow (what was written before the phase kept) and the whole phase runs
+  again. Each name it reads and writes must be declared: a buffer with its default (written by `uglycl_fill`, the
+  runtime's kernel, before the phase's first launch that binds it on each run), a word with its own (its `#:init`, or
+  the expression given, written by the gate). A launch that writes a room outside a phase is a phase of its own,
+  under the same rule (`#:accumulates` on the call). The checker refuses what a run again cannot repeat: a phase
+  without a room, a device condition, loop or break in it, a queue push, a nested phase, an undeclared
+  read-and-written name, a declared one not read and written, a buffer without its default.
+- Tests: `rerail-uglycl` 26; `rerail-gpu`'s `uglycl_tests` 9 (a phase that comes up short and runs again from its
+  defaults: a buffer from 7 bumped once, a word from 9 counted down once) on CUDA, Metal and the CPU device; the
+  forest's 27 on CUDA.

@@ -21,10 +21,11 @@ pub struct Program {
 /// room (a buffer of the run's, its capacity a host expression) or a work queue.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Decl {
-    /// `(word name type [#:init v | #:init ((field v) ...)])`: a `uint32_t` or a structure of the kernels'.
-    Word { name: String, ty: String, init: Vec<(String, i64)>, line: usize },
-    /// `(room name type #:capacity e [#:element-bytes b])`.
-    Room { name: String, ty: String, capacity: Expr, element_bytes: Option<i64>, line: usize },
+    /// `(word name [type] [#:init v | #:init ((field v) ...)])`: a `uint32_t` or a structure of the kernels'. Without
+    /// its type, it is its rows' (the checker's: every row it is passed to has one element type).
+    Word { name: String, ty: Option<String>, init: Vec<(String, i64)>, line: usize },
+    /// `(room name [type] #:capacity e [#:element-bytes b])`, its type as a word's.
+    Room { name: String, ty: Option<String>, capacity: Expr, element_bytes: Option<i64>, line: usize },
     /// `(queue name #:capacity e)`: `ukl/workqueue.h`'s linear queue of `e` items.
     Queue { name: String, capacity: Expr, line: usize },
 }
@@ -49,10 +50,24 @@ pub struct Call {
     pub kernel: String,
     pub args: Vec<(String, Expr)>,
     pub over: Option<(String, Expr)>,
-    /// `#:accumulates (name ...)`: the buffers a launch that may come up short (it writes a room) writes and reads,
-    /// declared safe to run again from its inputs: it resets them itself (decision 0731 §3).
-    pub accumulates: Vec<String>,
+    /// `#:accumulates ((name default) ...)`: what a launch that may come up short (it writes a room) writes and
+    /// reads, each reset to its default before every run of it, so that it runs again from its inputs (decision 0731
+    /// §3). A word's default may be left out (`name`): its `#:init`.
+    pub accumulates: Vec<Reset>,
+    /// `...` among its arguments: each row not passed is bound by its name (`Call::scope`).
+    pub rest: bool,
+    /// The names `...` binds by, where the call was inlined from another program (`link`): each of that program's
+    /// names, as the caller's expression. Empty: the program's own names.
+    pub scope: Vec<(String, Expr)>,
     pub line: usize,
+}
+
+/// A buffer or word a phase (or a launch, a phase of its own) both reads and writes, written its default before each
+/// of its runs (decision 0731 §3). `None`: a word's `#:init`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reset {
+    pub name: String,
+    pub default: Option<Expr>,
 }
 
 /// How a launch by kind gives each kind's kernel its items (decision 0731 §4).
@@ -84,6 +99,10 @@ pub enum Stmt {
     ByKind { kinds: String, n: Expr, form: Option<Form>, arms: Vec<(Expr, usize)>, line: usize },
     /// `(call program #:param value ...)`: gone once the text's programs are linked (`link`).
     Call { program: String, args: Vec<(String, Expr)>, line: usize },
+    /// `(phase [#:accumulates ((name default) ...)] body ...)`: launches the run parks after once, at its end, and runs
+    /// again together where a room they write came up short (decision 0731 §3). A launch that writes a room outside
+    /// a phase is a phase of its own.
+    Phase { accumulates: Vec<Reset>, body: Vec<Stmt>, line: usize },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -318,11 +337,11 @@ impl Parser {
         let name = items.get(1).and_then(Node::sym).ok_or_else(|| format!("line {line}: `({head} name ...)`: its name"))?.to_owned();
         match head {
             "word" => {
-                let ty = items.get(2).and_then(Node::sym).ok_or_else(|| format!("line {line}: `(word {name} type)`: its type"))?.to_owned();
-                let (kws, end) = keywords(&format!("word {name}"), &items, 3)?;
+                let ty = items.get(2).and_then(Node::sym).map(str::to_owned);
+                let (kws, end) = keywords(&format!("word {name}"), &items, if ty.is_some() { 3 } else { 2 })?;
                 only(n, &format!("word {name}"), &kws, &["init"])?;
                 if end != items.len() {
-                    return err(&items[end], format!("word {name}: `(word name type [#:init v])`"));
+                    return err(&items[end], format!("word {name}: `(word name [type] [#:init v])`"));
                 }
                 let init = match kw(&kws, "init") {
                     None => Vec::new(),
@@ -345,10 +364,10 @@ impl Parser {
                 Ok(Decl::Word { name, ty, init, line })
             }
             "room" => {
-                let ty = items.get(2).and_then(Node::sym).ok_or_else(|| format!("line {line}: `(room {name} type #:capacity e)`: its type"))?.to_owned();
-                let (kws, end) = keywords(&format!("room {name}"), &items, 3)?;
+                let ty = items.get(2).and_then(Node::sym).map(str::to_owned);
+                let (kws, end) = keywords(&format!("room {name}"), &items, if ty.is_some() { 3 } else { 2 })?;
                 only(n, &format!("room {name}"), &kws, &["capacity", "element-bytes"])?;
-                let Some(c) = kw(&kws, "capacity").filter(|_| end == items.len()) else { return err(n, format!("room {name}: `(room name type #:capacity e)`")) };
+                let Some(c) = kw(&kws, "capacity").filter(|_| end == items.len()) else { return err(n, format!("room {name}: `(room name [type] #:capacity e)`")) };
                 let element_bytes = match kw(&kws, "element-bytes").map(|b| b.atom()) {
                     None => None,
                     Some(Atom::Int(b)) => Some(b),
@@ -453,6 +472,15 @@ impl Parser {
                 }
                 out.push(Stmt::ByKind { kinds, n: self.expr(&count)?, form, arms, line });
             }
+            "phase" => {
+                let (kws, end) = keywords("phase", &items, 1)?;
+                only(n, "phase", &kws, &["accumulates"])?;
+                let accumulates = match kw(&kws, "accumulates") {
+                    Some(v) => self.resets("phase", &v)?,
+                    None => Vec::new(),
+                };
+                out.push(Stmt::Phase { accumulates, body: self.body(&items[end..])?, line });
+            }
             "call" => {
                 let program = items.get(1).and_then(Node::sym).ok_or_else(|| format!("line {line}: `(call program #:param value ...)`"))?.to_owned();
                 let (kws, end) = keywords(&format!("call {program}"), &items, 2)?;
@@ -476,26 +504,52 @@ impl Parser {
         Ok(())
     }
 
-    /// A kernel call, `(kernel #:row value ... [#:over (dimension expression)])`, as a site.
+    /// `#:accumulates ((name default) ...)`: each a name and its default (a host expression), or a word's name alone.
+    fn resets(&mut self, what: &str, v: &Node) -> Result<Vec<Reset>, String> {
+        let shape = format!("{what}: #:accumulates is `((name default) ...)`, or a word's `name` alone (its #:init)");
+        if !v.is_list() {
+            return err(v, shape);
+        }
+        let mut out = Vec::new();
+        for x in v.items() {
+            if let Some(name) = x.sym() {
+                out.push(Reset { name: name.to_owned(), default: None });
+                continue;
+            }
+            let [name, d] = &x.items()[..] else { return err(&x, shape) };
+            let Some(name) = name.sym() else { return err(&x, shape) };
+            out.push(Reset { name: name.to_owned(), default: Some(self.expr(d)?) });
+        }
+        Ok(out)
+    }
+
+    /// A kernel call, `(kernel #:row value ... [...] [#:over (dimension expression)])`, as a site.
     fn call(&mut self, n: &Node) -> Result<usize, String> {
         let Some(kernel) = n.head() else { return err(n, "a kernel call is `(kernel #:row value ...)`") };
         let items = n.items();
         let mut args: Vec<(String, Expr)> = Vec::new();
         let mut over = None;
-        let mut accumulates: Option<Vec<String>> = None;
+        let mut accumulates: Option<Vec<Reset>> = None;
+        let mut rest = false;
         let mut i = 1;
         while i < items.len() {
+            if items[i].atom() == Atom::Sym("...") {
+                if rest {
+                    return err(&items[i], format!("{kernel}: `...` twice"));
+                }
+                rest = true;
+                i += 1;
+                continue;
+            }
             let Atom::Kw(k) = items[i].atom() else {
-                return err(&items[i], format!("{kernel}: each argument is by keyword (`#:row value`)"));
+                return err(&items[i], format!("{kernel}: each argument is by keyword (`#:row value`), or `...` (each row not passed bound by its name)"));
             };
             let Some(v) = items.get(i + 1) else { return err(n, format!("{kernel}: #:{k} without its value")) };
             if args.iter().any(|(a, _)| a == k) || (k == "over" && over.is_some()) || (k == "accumulates" && accumulates.is_some()) {
                 return err(v, format!("{kernel}: #:{k} twice"));
             }
             if k == "accumulates" {
-                let names: Option<Vec<String>> = v.is_list().then(|| v.items().iter().map(|x| x.sym().map(str::to_owned)).collect()).flatten();
-                let Some(names) = names else { return err(v, format!("{kernel}: #:accumulates is `(name ...)`")) };
-                accumulates = Some(names);
+                accumulates = Some(self.resets(kernel, v)?);
             } else if k == "over" {
                 let [d, e] = &v.items()[..] else { return err(v, format!("{kernel}: #:over is `(dimension expression)`")) };
                 let Some(d) = d.sym() else { return err(v, format!("{kernel}: #:over is `(dimension expression)`")) };
@@ -505,7 +559,7 @@ impl Parser {
             }
             i += 2;
         }
-        self.sites.push(Call { kernel: kernel.to_owned(), args, over, accumulates: accumulates.unwrap_or_default(), line: n.line() });
+        self.sites.push(Call { kernel: kernel.to_owned(), args, over, accumulates: accumulates.unwrap_or_default(), rest, scope: Vec::new(), line: n.line() });
         Ok(self.sites.len() - 1)
     }
 
@@ -634,6 +688,11 @@ fn inline(programs: &[Program], body: &[Stmt], out: &mut Program, stack: &mut Ve
                 line: *line,
             },
             Stmt::Break { line } => Stmt::Break { line: *line },
+            Stmt::Phase { accumulates, body, line } => Stmt::Phase {
+                accumulates: accumulates.iter().map(|r| Ok(Reset { name: rename(&r.name)?, default: r.default.as_ref().map(|d| d.subst(m)).transpose()? })).collect::<Result<_, String>>()?,
+                body: inline(programs, body, out, stack, calls, m, base)?,
+                line: *line,
+            },
             Stmt::Seed { queue, from, count, line } => Stmt::Seed { queue: rename(queue)?, from: rename(from)?, count: count.subst(m)?, line: *line },
             Stmt::ByKind { kinds, n, form, arms, line } => Stmt::ByKind {
                 kinds: rename(kinds)?,
@@ -682,12 +741,33 @@ fn inline(programs: &[Program], body: &[Stmt], out: &mut Program, stack: &mut Ve
                 for c in &callee.sites {
                     let args = c.args.iter().map(|(a, e)| Ok((a.clone(), e.subst(&cm)?))).collect::<Result<_, String>>().map_err(at)?;
                     let over = c.over.as_ref().map(|(d, e)| Ok::<_, String>((d.clone(), e.subst(&cm)?))).transpose().map_err(at)?;
-                    let accumulates = c.accumulates.iter().map(|a| match cm.get(a) {
-                        Some(Expr::Name(x)) => Ok(x.clone()),
-                        Some(e) => Err(at(format!("#:accumulates {a} is bound to {e}, not a name"))),
-                        None => Ok(a.clone()),
-                    }).collect::<Result<_, String>>()?;
-                    out.sites.push(Call { kernel: c.kernel.clone(), args, over, accumulates, line: c.line });
+                    let accumulates = c
+                        .accumulates
+                        .iter()
+                        .map(|r| {
+                            let name = match cm.get(&r.name) {
+                                Some(Expr::Name(x)) => x.clone(),
+                                Some(e) => return Err(at(format!("#:accumulates {} is bound to {e}, not a name", r.name))),
+                                None => r.name.clone(),
+                            };
+                            Ok(Reset { name, default: r.default.as_ref().map(|d| d.subst(&cm)).transpose().map_err(at)? })
+                        })
+                        .collect::<Result<_, String>>()?;
+                    // `...` binds by the callee's names: each as the caller's expression (an inlined call's, through
+                    // its own scope).
+                    let scope = if !c.rest {
+                        Vec::new()
+                    } else if !c.scope.is_empty() {
+                        c.scope.iter().map(|(n, e)| Ok((n.clone(), e.subst(&cm)?))).collect::<Result<_, String>>().map_err(at)?
+                    } else {
+                        let mut names: Vec<String> = callee.params.clone();
+                        names.extend(callee.decls.iter().map(|d| d.name().to_owned()));
+                        let mut vars = Vec::new();
+                        loop_vars(&callee.body, &mut vars);
+                        names.extend(vars);
+                        names.iter().map(|n| (n.clone(), cm.get(n).cloned().unwrap_or_else(|| Expr::Name(n.clone())))).collect()
+                    };
+                    out.sites.push(Call { kernel: c.kernel.clone(), args, over, accumulates, rest: c.rest, scope, line: c.line });
                 }
                 stack.push(program.clone());
                 let b = inline(programs, &callee.body, out, stack, calls, &cm, cbase)?;
@@ -698,6 +778,11 @@ fn inline(programs: &[Program], body: &[Stmt], out: &mut Program, stack: &mut Ve
         });
     }
     Ok(res)
+}
+
+/// The loop variables of `body`, each once.
+pub(crate) fn loop_vars_of(body: &[Stmt], out: &mut Vec<String>) {
+    loop_vars(body, out);
 }
 
 fn loop_vars(body: &[Stmt], out: &mut Vec<String>) {
@@ -714,6 +799,7 @@ fn loop_vars(body: &[Stmt], out: &mut Vec<String>) {
                 loop_vars(then, out);
                 loop_vars(otherwise, out);
             }
+            Stmt::Phase { body, .. } => loop_vars(body, out),
             _ => {}
         }
     }

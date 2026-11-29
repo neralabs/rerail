@@ -9,13 +9,16 @@
 //! launch by kind's arms (8 words an arm: its form, code, start, count, the list's length, and its scatter's cursor).
 //! Each room has two (its capacity and its need, in its elements).
 //!
-//! Memory (decision 0731 §3): a launch that writes a room may come up short (its need past its capacity). The run
-//! parks after it (`Launcher::park`, the rooms' needs read through the driver), grows each short room
-//! (`Launcher::grow`, to the policy's capacity, `Rooms`), resets every room it writes to its need before it, and
-//! launches it again (`Launch::again`), at most `RERUNS` times. A grow past the run's budget ends the run, naming the
-//! bytes it needs. A `SCRATCH` row is the launcher's, from one arena a run (`Arg::Scratch`).
+//! Memory (decision 0731 §3): a launch that writes a room may come up short (its need past its capacity). Its phase
+//! (a `(phase ...)`, or the launch alone) parks once, at its end (`Launcher::park`, the rooms' needs read through
+//! the driver), grows each short room (`Launcher::grow`, to the policy's capacity, `Rooms`), resets every room it
+//! writes to its need before the phase, and runs the phase's launches again (`Launch::again`), at most `RERUNS`
+//! times. Before each run of a phase, what it both reads and writes is written its default (`#:accumulates`): a
+//! word's by the gate, a buffer's by the runtime (`Runtime::Fill`), at the first launch of the run that binds it. A
+//! grow past the run's budget ends the run, naming the bytes it needs. A `SCRATCH` row not passed is the
+//! launcher's, from one arena a run (`Arg::Scratch`).
 
-use crate::check::{Checked, Named, Ref};
+use crate::check::{Checked, Named, Phase, Ref};
 use crate::gate::{self, Code, Guard};
 use crate::program::{Env, Expr, Form, Stmt};
 use rerail_ukl_rows::Declared;
@@ -72,6 +75,8 @@ pub enum Runtime {
     KindCount { kinds: Arg, n: u32, base: u32, arms: u32 },
     /// Each item of an arm's code written at its arm's cursor (at 5, then one on) in launch by kind `sel`'s items.
     KindScatter { kinds: Arg, n: u32, base: u32, arms: u32, sel: usize },
+    /// A phase's reset (decision 0731 §3): `target`'s first `words` 32-bit words each written `value`.
+    Fill { target: Arg, words: u32, value: u32 },
 }
 
 /// A run's memory, before its first launch: its control words' first values (their length the control's), each
@@ -230,9 +235,18 @@ struct Slots {
     sites: Vec<u32>,
     by_kind: HashMap<usize, (u32, usize)>,
     loops: HashMap<usize, u32>,
+    /// Each phase's buffer resets' counts, by the phase (`PhaseKey`) and the reset.
+    fills: HashMap<(PhaseKey, usize), u32>,
 }
 
-fn key(s: &Stmt) -> usize {
+/// A phase: a `(phase ...)`, by its statement, or a launch that writes a room outside one, by its site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum PhaseKey {
+    Stmt(usize),
+    Site(usize),
+}
+
+pub(crate) fn key(s: &Stmt) -> usize {
     s as *const Stmt as usize
 }
 
@@ -254,6 +268,7 @@ fn breaks_on_device(c: &Checked, body: &[Stmt], device: bool) -> bool {
             let d = device || c.reads_device(cond);
             breaks_on_device(c, then, d) || breaks_on_device(c, otherwise, d)
         }
+        Stmt::Phase { body, .. } => breaks_on_device(c, body, device),
         // A break in an inner loop is that loop's.
         _ => false,
     })
@@ -270,6 +285,7 @@ fn assign(c: &Checked, body: &[Stmt], s: &mut Slots, sels: &mut usize) {
                 assign(c, then, s, sels);
                 assign(c, otherwise, s, sels);
             }
+            Stmt::Phase { body, .. } => assign(c, body, s, sels),
             Stmt::Do { body, .. } | Stmt::Loop { body, .. } => {
                 let device_until = matches!(st, Stmt::Loop { until: Some(u), .. } if c.reads_device(u));
                 if device_until || breaks_on_device(c, body, false) {
@@ -295,7 +311,7 @@ fn assign(c: &Checked, body: &[Stmt], s: &mut Slots, sels: &mut usize) {
 
 /// `checked`'s layout for a run of these host values: its words', queues', flags', counts' and arms' control words.
 fn layout(c: &Checked, env: &Env, kept: &Rooms) -> Result<(Layout, Slots), String> {
-    let mut s = Slots { of: HashMap::new(), next: 0, sites: Vec::new(), by_kind: HashMap::new(), loops: HashMap::new() };
+    let mut s = Slots { of: HashMap::new(), next: 0, sites: Vec::new(), by_kind: HashMap::new(), loops: HashMap::new(), fills: HashMap::new() };
     let mut l = Layout { device: c.device(), ..Default::default() };
     for w in &c.words {
         l.words.push(s.take(w.words, 4));
@@ -321,6 +337,15 @@ fn layout(c: &Checked, env: &Env, kept: &Rooms) -> Result<(Layout, Slots), Strin
         s.sites.push(at);
     }
     assign(c, &c.program.body, &mut s, &mut l.sels);
+    let phases = c.phases.iter().map(|(k, p)| (PhaseKey::Stmt(*k), p)).chain(c.sites.iter().enumerate().filter_map(|(i, x)| Some((PhaseKey::Site(i), x.phase.as_ref()?))));
+    for (k, p) in phases {
+        for (i, r) in p.resets.iter().enumerate() {
+            if matches!(r.target, Ref::Param(_)) {
+                let at = s.take(4, 4);
+                s.fills.insert((k, i), at);
+            }
+        }
+    }
     l.control = vec![0; s.next.max(1) as usize];
     for r in &l.rooms {
         l.control[r.control as usize] = r.capacity;
@@ -356,7 +381,7 @@ pub fn run_kept(checked: &Checked, scalars: &[(&str, i64)], launcher: &mut dyn L
     let bound = checked.launches.eval(&env).map_err(|e| format!("{}: its launch bound: {e}", p.name))?;
     launcher.begin(&layout).map_err(|e| format!("{}: {e}", p.name))?;
     let n = checked.rooms.len();
-    let mut w = Walk { c: checked, launcher, slots, layout, env, chain: Vec::new(), pending: Code::default(), loops: Vec::new(), report: Report { bound, ..Default::default() }, kept: rooms, fill: vec![0; n], written: vec![false; n] };
+    let mut w = Walk { c: checked, launcher, slots, layout, env, chain: Vec::new(), pending: Code::default(), loops: Vec::new(), report: Report { bound, ..Default::default() }, kept: rooms, fill: vec![0; n], written: vec![false; n], phase: None, again: false };
     w.body(&p.body).map_err(|e| format!("{}: {e}", p.name))?;
     if !w.pending.is_empty() {
         let code = std::mem::take(&mut w.pending);
@@ -404,6 +429,10 @@ struct Walk<'a> {
     /// writes it.
     fill: Vec<u64>,
     written: Vec<bool>,
+    /// The phase being walked: its key and resets, and whether each is written in this run of it.
+    phase: Option<(PhaseKey, Phase, Vec<bool>)>,
+    /// Whether the phase's launches run again (`Launch::again`).
+    again: bool,
 }
 
 impl Walk<'_> {
@@ -456,9 +485,151 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// Site `site`'s launch, gated by the chain (and over a word, or, an arm's, over its count).
+    /// Site `site`'s launch, gated by the chain (and over a word, or, an arm's, over its count): outside a phase, a
+    /// launch that writes a room is a phase of its own.
     fn launch(&mut self, site: usize, sel: Option<Arg>, info: Option<u32>, over_count: Option<u32>) -> Result<(), String> {
-        self.count()?;
+        let c = self.c;
+        if self.phase.is_none()
+            && let Some(p) = &c.sites[site].phase
+        {
+            let what = c.sites[site].kernel.name.to_owned();
+            return self.in_phase(PhaseKey::Site(site), p, &what, &mut |w| w.launch_once(site, sel, info, over_count).map(|()| Flow::On)).map(|_| ());
+        }
+        self.launch_once(site, sel, info, over_count)
+    }
+
+    /// The resets of the phase that launch `site`'s buffers bind and are not yet written in this run of it: each
+    /// written its default, a word's by the gate (where the chain holds), a buffer's over the extent of the row it
+    /// binds here (`Runtime::Fill`, gated as the launch is).
+    fn resets(&mut self, site: usize, buffers: &[(&'static str, Arg)], scalars: &[(&'static str, i64)]) -> Result<(), String> {
+        let Some((key, p, done)) = self.phase.as_ref() else { return Ok(()) };
+        let s = &self.c.sites[site];
+        let mut due = Vec::new();
+        for (i, r) in p.resets.iter().enumerate() {
+            if done[i] {
+                continue;
+            }
+            if let Some(&(row, _)) = s.buffers.iter().find(|(_, b)| *b == r.target) {
+                due.push((i, row, r.clone()));
+            }
+        }
+        let key = *key;
+        for (i, row, r) in due {
+            if let Some((_, _, done)) = self.phase.as_mut() {
+                done[i] = true;
+            }
+            let value = |w: &Self| -> Result<Option<u32>, String> {
+                r.default.as_ref().map(|d| gate::word(d.eval(&w.env)?, &format!("{}'s default", r.name))).transpose()
+            };
+            match r.target {
+                Ref::Word(wi) => {
+                    let word = &self.c.words[wi];
+                    let at = self.layout.words[wi];
+                    let v = value(self)?;
+                    for k in 0..word.words {
+                        let d = v.unwrap_or_else(|| word.init.iter().find(|(a, _)| *a == k).map_or(0, |x| x.1));
+                        // The word where the chain holds, else as it is: `w + holds * (d - w)`.
+                        self.pending.load(at + k);
+                        gate::chain(&self.chain, &mut self.pending);
+                        self.pending.konst(d);
+                        self.pending.load(at + k);
+                        self.pending.op(gate::SUB);
+                        self.pending.op(gate::MUL);
+                        self.pending.op(gate::ADD);
+                        self.pending.store(at + k);
+                    }
+                }
+                Ref::Param(_) => {
+                    let v = value(self)?.expect("a buffer's reset has its default (the checker's)");
+                    let target = buffers.iter().find(|(x, _)| *x == row).expect("the row it binds").1;
+                    let known = gate::knowns(s.kernel, scalars);
+                    let bounds = s.kernel.row(row).expect("its row").bounds;
+                    let look = |n: &str| known.iter().find(|(m, _)| *m == n).map(|(_, v)| *v);
+                    let n: i64 = gate::RowExpr::parse(bounds)?.eval(&look).map_err(|e| format!("{}'s reset: the extent of {}'s #:{row} ({bounds}): {e}", r.name, s.kernel.name))?.iter().product();
+                    let words = gate::word((n * i64::from(r.element_bytes)).div_euclid(4) + i64::from((n * i64::from(r.element_bytes)) % 4 != 0), &format!("{}'s reset", r.name))?;
+                    let counts = self.slots.fills[&(key, i)];
+                    self.runtime(Runtime::Fill { target, words, value: v }, counts)?;
+                }
+                _ => unreachable!("a reset is a parameter's or a word's (the checker's)"),
+            }
+        }
+        Ok(())
+    }
+
+    /// Phase `p` walked by `body`: parked once at its end, and walked again (its launches `again`) while a room it
+    /// writes is short, each short room grown first, keeping what the launches before the phase wrote.
+    fn in_phase(&mut self, key: PhaseKey, p: &Phase, what: &str, body: &mut dyn FnMut(&mut Self) -> Result<Flow, String>) -> Result<Flow, String> {
+        let rooms = p.rooms.clone();
+        let before: Vec<u64> = rooms.iter().map(|&r| self.fill[r]).collect();
+        self.phase = Some((key, p.clone(), vec![false; p.resets.len()]));
+        let walked = self.phase_turns(&rooms, &before, what, body);
+        self.phase = None;
+        self.again = false;
+        walked
+    }
+
+    fn phase_turns(&mut self, rooms: &[usize], before: &[u64], what: &str, body: &mut dyn FnMut(&mut Self) -> Result<Flow, String>) -> Result<Flow, String> {
+        let mut flow = body(self)?;
+        let mut again = 0;
+        loop {
+            if !self.pending.is_empty() {
+                let code = std::mem::take(&mut self.pending);
+                self.gate(&code.0)?;
+            }
+            let slots: Vec<u32> = rooms.iter().map(|&r| self.layout.rooms[r].control + 1).collect();
+            let needs = self.launcher.park(&slots).map_err(|e| format!("{what}: its park: {e}"))?;
+            self.report.parks += 1;
+            let short: Vec<(usize, u64)> = rooms.iter().zip(&needs).filter(|&(&r, &n)| n > self.layout.rooms[r].capacity).map(|(&r, &n)| (r, u64::from(n))).collect();
+            if short.is_empty() {
+                for (&r, &n) in rooms.iter().zip(&needs) {
+                    self.fill[r] = u64::from(n);
+                    self.written[r] = true;
+                }
+                return Ok(flow);
+            }
+            if again == RERUNS {
+                let names: Vec<String> = short.iter().map(|&(r, n)| format!("{} ({n} of {})", self.c.rooms[r].name, self.layout.rooms[r].capacity)).collect();
+                return Err(format!("{what}: short after {RERUNS} runs again: its rooms {}", names.join(", ")));
+            }
+            again += 1;
+            let mut code = Code::default();
+            for &(r, need) in &short {
+                let name = &self.c.rooms[r].name;
+                let at = rooms.iter().position(|&x| x == r).expect("a room of the phase");
+                let cap = self.kept.capacity(name, Some(need)).unwrap_or(need + ROOM_MARGIN).max(need + ROOM_MARGIN);
+                let room = self.layout.rooms[r];
+                let bytes = cap * u64::from(room.element_bytes);
+                let total: u64 = self.layout.rooms.iter().enumerate().map(|(i, x)| if i == r { bytes } else { x.bytes }).sum();
+                if total > self.kept.budget {
+                    return Err(format!("{what}: room {name} needs {need} elements ({} bytes; {bytes} grown), and the run's rooms {total} bytes, past its budget of {} bytes", need * u64::from(room.element_bytes), self.kept.budget));
+                }
+                let capacity = gate::word(cap as i64, &format!("room {name}'s capacity"))?;
+                self.launcher.grow(r, bytes, before[at] * u64::from(room.element_bytes)).map_err(|e| format!("{what}: room {name}'s grow: {e}"))?;
+                self.layout.rooms[r] = RoomLayout { capacity, bytes, ..room };
+                code.konst(capacity);
+                code.store(room.control);
+            }
+            // Every room it writes back to its need before the phase: its launches write them all again.
+            for (&r, &b) in rooms.iter().zip(before) {
+                code.konst(gate::word(b as i64, "a room's need")?);
+                code.store(self.layout.rooms[r].control + 1);
+            }
+            self.gate(&code.0)?;
+            self.report.reruns += 1;
+            self.again = true;
+            if let Some((_, _, done)) = self.phase.as_mut() {
+                done.iter_mut().for_each(|d| *d = false);
+            }
+            flow = body(self)?;
+        }
+    }
+
+    /// Site `site`'s launch, once: in a run of its phase again, launched as it was (its counts the gate's from the
+    /// first), not counted again.
+    fn launch_once(&mut self, site: usize, sel: Option<Arg>, info: Option<u32>, over_count: Option<u32>) -> Result<(), String> {
+        if !self.again {
+            self.count()?;
+        }
         let s = &self.c.sites[site];
         let mut buffers = Vec::with_capacity(s.buffers.len());
         for (row, r) in &s.buffers {
@@ -468,6 +639,7 @@ impl Walk<'_> {
         for (row, e) in &s.scalars {
             scalars.push((*row, e.eval(&self.env).map_err(|e| format!("{}'s #:{row}: {e}", s.kernel.name))?));
         }
+        self.resets(site, &buffers, &scalars)?;
         if s.library {
             // The library's launches are its own: never where the device decides whether they run.
             if !self.chain.is_empty() {
@@ -491,62 +663,18 @@ impl Walk<'_> {
             }
             _ => None,
         };
-        let pre = std::mem::take(&mut self.pending);
+        let mut pre = std::mem::take(&mut self.pending);
+        if self.again && !pre.is_empty() {
+            // Run again, a launch takes no gate code of its own: its resets' run first.
+            self.gate(&pre.0)?;
+            pre = Code::default();
+        }
         let gated = (!self.chain.is_empty() || over_extent.is_some()).then(|| Gated { counts: self.slots.sites[site], chain: &self.chain, over: over_extent.map(|e| (e, &over_code.0[..])) });
-        if gated.is_some() || !pre.is_empty() {
+        if !self.again && (gated.is_some() || !pre.is_empty()) {
             self.report.gates += 1;
         }
         let k = s.kernel;
-        self.launcher.launch(&Launch { site, kernel: k, buffers: &buffers, scalars: &scalars, pre: &pre.0, gated, again: false }).map_err(|e| format!("{}: {e}", k.name))?;
-        if s.rooms.is_empty() {
-            return Ok(());
-        }
-        // Decision 0731 §3: parked, and run again in grown rooms while it comes up short.
-        let rooms = &s.rooms;
-        let mut again = 0;
-        loop {
-            let slots: Vec<u32> = rooms.iter().map(|&r| self.layout.rooms[r].control + 1).collect();
-            let needs = self.launcher.park(&slots).map_err(|e| format!("{}: its park: {e}", k.name))?;
-            self.report.parks += 1;
-            let short: Vec<(usize, u64)> = rooms.iter().zip(&needs).filter(|&(&r, &n)| n > self.layout.rooms[r].capacity).map(|(&r, &n)| (r, u64::from(n))).collect();
-            if short.is_empty() {
-                for (&r, &n) in rooms.iter().zip(&needs) {
-                    self.fill[r] = u64::from(n);
-                    self.written[r] = true;
-                }
-                return Ok(());
-            }
-            if again == RERUNS {
-                let names: Vec<String> = short.iter().map(|&(r, n)| format!("{} ({n} of {})", self.c.rooms[r].name, self.layout.rooms[r].capacity)).collect();
-                return Err(format!("{}: short after {RERUNS} runs again: its rooms {}", k.name, names.join(", ")));
-            }
-            again += 1;
-            let mut code = Code::default();
-            for &(r, need) in &short {
-                let name = &self.c.rooms[r].name;
-                let cap = self.kept.capacity(name, Some(need)).unwrap_or(need + ROOM_MARGIN).max(need + ROOM_MARGIN);
-                let room = self.layout.rooms[r];
-                let bytes = cap * u64::from(room.element_bytes);
-                let total: u64 = self.layout.rooms.iter().enumerate().map(|(i, x)| if i == r { bytes } else { x.bytes }).sum();
-                if total > self.kept.budget {
-                    return Err(format!("{}: room {name} needs {need} elements ({} bytes; {bytes} grown), and the run's rooms {total} bytes, past its budget of {} bytes", k.name, need * u64::from(room.element_bytes), self.kept.budget));
-                }
-                let capacity = gate::word(cap as i64, &format!("room {name}'s capacity"))?;
-                self.launcher.grow(r, bytes, self.fill[r] * u64::from(room.element_bytes)).map_err(|e| format!("{}: room {name}'s grow: {e}", k.name))?;
-                self.layout.rooms[r] = RoomLayout { capacity, bytes, ..room };
-                code.konst(capacity);
-                code.store(room.control);
-            }
-            // Every room it writes back to its need before it: the launch writes them all again.
-            for &r in rooms {
-                code.konst(gate::word(self.fill[r] as i64, "a room's need")?);
-                code.store(self.layout.rooms[r].control + 1);
-            }
-            self.gate(&code.0)?;
-            self.report.reruns += 1;
-            let gated = (!self.chain.is_empty() || over_extent.is_some()).then(|| Gated { counts: self.slots.sites[site], chain: &self.chain, over: over_extent.map(|e| (e, &over_code.0[..])) });
-            self.launcher.launch(&Launch { site, kernel: k, buffers: &buffers, scalars: &scalars, pre: &[], gated, again: true }).map_err(|e| format!("{}: {e}", k.name))?;
-        }
+        self.launcher.launch(&Launch { site, kernel: k, buffers: &buffers, scalars: &scalars, pre: &pre.0, gated, again: self.again }).map_err(|e| format!("{}: {e}", k.name))
     }
 
     fn runtime(&mut self, op: Runtime, counts: u32) -> Result<(), String> {
@@ -743,6 +871,11 @@ impl Walk<'_> {
                 }
             }
             Stmt::Call { program, line, .. } => return Err(format!("line {line}: a call of {program} not linked")),
+            Stmt::Phase { body, line, .. } => {
+                let c = self.c;
+                let p = c.phases.get(&key(s)).ok_or_else(|| format!("line {line}: a phase not checked"))?;
+                return self.in_phase(PhaseKey::Stmt(key(s)), p, &format!("the phase at line {line}"), &mut |w| w.body(body));
+            }
         }
         Ok(Flow::On)
     }
