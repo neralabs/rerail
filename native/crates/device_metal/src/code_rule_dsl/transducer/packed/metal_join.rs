@@ -7129,4 +7129,52 @@ mod join_rust {
             .collect();
         assert_eq!(digests, rerail_ukl_rust::JOIN_PROGRAM, "join_stages.uglykl changed: bring rerail_ukl_rust::join_program to it, then its digests ({digests:#018x?})");
     }
+    /// Decision 0672: the G13's back end inlines every function of `join_run` (`UKL_LARGE` too) and numbers each
+    /// inlined loop's exits across the one function, its tests reading 8 bits. A candidate walk inlines the matcher tree
+    /// (`cand_matches`, the views' walks) wherever it is written, so the walk is written in these functions alone, once
+    /// each, and each is called from one site: every stage's item is `stage_one`'s, every lookup's and witness's probe
+    /// `probes_pass`'s. A new stage kind is a case of `stage_one`, never a body of its own; five bodies numbered the
+    /// exits to 843 (195 as one). Read from the source, so every host checks it, not the M1s alone.
+    #[test]
+    fn every_stage_walks_its_candidates_in_one_body() {
+        const WALKERS: [&str; 4] = ["stage_one", "look_probe", "aggregate", "row_strjoin"];
+        const ONE_SITE: [&str; 5] = ["stage_one", "probes_pass", "look_probe", "aggregate", "row_strjoin"];
+        let src = include_str!("join_stages.uglykl");
+        // The text less its comments, then each top-level definition's name and text (a line `UKL_* ... name(` at depth 0).
+        let mut code = String::new();
+        let mut rest = src;
+        while let Some(i) = rest.find("/*") {
+            code.push_str(&rest[..i]);
+            rest = rest[i..].split_once("*/").map_or("", |x| x.1);
+        }
+        code.push_str(rest);
+        let code: String = code.lines().map(|l| l.split_once("//").map_or(l, |x| x.0)).collect::<Vec<_>>().join("\n");
+        let mut defs: Vec<(String, String)> = Vec::new();
+        let mut depth = 0i32;
+        for line in code.lines() {
+            if depth == 0 && line.starts_with("UKL_") && let Some(open) = line.find('(') {
+                let name = line[..open].rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("").to_owned();
+                defs.push((name, String::new()));
+            }
+            if let Some(d) = defs.last_mut() && (depth > 0 || line.starts_with("UKL_")) {
+                d.1.push_str(line);
+                d.1.push('\n');
+            }
+            depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+        }
+        // Calls of `f` in `text`: `f(` not part of a longer name.
+        let calls = |text: &str, f: &str| {
+            text.match_indices(&format!("{f}(")).filter(|&(i, _)| !text[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_')).count()
+        };
+        let walkers: Vec<(&str, usize)> = defs.iter().filter(|(n, _)| n != "cand_next").map(|(n, t)| (n.as_str(), calls(t, "cand_next"))).filter(|&(_, k)| k > 0).collect();
+        let mut want: Vec<(&str, usize)> = WALKERS.iter().map(|&w| (w, 1)).collect();
+        let mut got = walkers.clone();
+        want.sort_unstable();
+        got.sort_unstable();
+        assert_eq!(got, want, "join_stages.uglykl: a candidate walk (`cand_next`) written outside {WALKERS:?}, or twice in one (decision 0672): make it a case of `stage_one`, its probes `probes_pass`'s");
+        for f in ONE_SITE {
+            let sites: usize = defs.iter().filter(|(n, _)| n != f).map(|(_, t)| calls(t, f)).sum();
+            assert_eq!(sites, 1, "join_stages.uglykl: `{f}` is called from {sites} sites, each inlining its walk (decision 0672): one site");
+        }
+    }
 }
