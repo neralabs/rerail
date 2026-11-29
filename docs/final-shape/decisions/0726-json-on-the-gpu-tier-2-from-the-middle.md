@@ -557,6 +557,28 @@ the host gives, and the host already repeated its formulas to size the buffers: 
 - The trees are numbered 0-8, so the arrivals take 9 strides, not 24. Tier 2 is 61 launches, at the same time (the M1
   Max, chunks of 16 records: 23.5 ms GPU for 2 MB).
 
+### 16. Version 4 of the four functions: anti-opens pushed, no sorts; step 1, B (2026-11-28)
+
+The user, 2026-11-28: "We have designed, and you have forgotten about, pushing both opens and anti-opens rather than
+making one a push and one a pop ... We should not need any sorts. Any sort is a design fault." Version 4 of the four
+functions page (https://claude.ai/artifact/EerkqiGXoCyi7aHonVecSV) is the design; the user: "build it EXACTLY AS
+WRITEN". Tier 1 outputs the lexemes; every tier 2 phase runs over chunks of them. Tier 2 is B (the brackets), Part 1
+(the place map's lanes carrying the counts), Part 2 (the rows, once), F1, F2 + Z1, Z2 and 16z with a hash table: about
+12 launches, no sorts.
+
+Step 1 is built: B over chunks of records (`b_run`, `b_merge`, `b_write` in `phases.in.rs`, printed into
+`tier2.uglykl`). Its record is the bracket word's counts `(a, o)` (`c = min(o, a')` cancelled), the same added (the
+pushes' places), and a chunk's first closer that meets another kind's open. BW pushes each chunk's anti-opens' and
+opens' kinds at those places. `b_find` is the walk on B's tree: level `l` at chunk `c`'s start is opened by the latest
+chunk before it whose low point is below `l`, found by going up while the left siblings stay at `l` or above and down
+to the rightmost leaf below it; `b_check` checks each anti-open against the open it meets. `tree_of` lays the CPU's
+tree as the device's. B and BW are the device program's first two phases (63 launches until steps 2-5 remove P1-P8).
+
+Tests: `rerail-json-aot`'s `brackets_give_each_chunk_the_serial_stack` (418 files, chunks of 1, 2, 3 and 16 records
+and random cuts, in order and at random: 54,764 chunks' 16.8 million levels the serial stack's, every refusal the
+serial one, the merge associative). `rerail-gpu`'s `json_tier2_phases_are_the_cpus` on the M1 Max: B's tree and pushes
+the CPU's word for word, and the printed walk on the device gives 119,711 levels the CPU's walk's.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

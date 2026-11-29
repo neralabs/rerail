@@ -28,7 +28,7 @@ pub mod middle {
     pub use crate::tier2::{At, CONT, CYCLE, CYCLES, Entry, Frame, NONE, Out, RETS, ROOT, Stop, TOKEN_FIRSTS, Token, each, in_order, token_at, tokens, Order, run_step, write_step, parse_phases, Phases, prefix, STEP_PLACES, STEP_RETS, STEP_CYCLES, STEP_CONT, STEP_CYCLE, STEP_DEPTH};
     /// Tier 2 as phases: each phase's summary and its merge.
     pub mod phases {
-        pub use crate::tier2::{Depth, Event, Item, Kids, Last, Places, SHAPE_W, Shape, STEP_ENDS, STEP_REFUSED, places_merge, places_unit, shape_words};
+        pub use crate::tier2::{B_W, Depth, Event, Item, Kids, Last, Places, SHAPE_W, Shape, STEP_ENDS, STEP_REFUSED, b_check, b_find, b_kind, b_merge, b_run, b_unit, b_write, places_merge, places_unit, shape_words, tree_of};
     }
 }
 

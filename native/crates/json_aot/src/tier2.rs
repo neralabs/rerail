@@ -1506,8 +1506,8 @@ pub fn t2_layout(size: u32, recs: u32, most: u32, k: u32) -> u32 {
     let echunks = (2 * most_ev + size - 1) / size;
     let zp = 4 * most;
     let zchunks = (zp + size - 1) / size;
-    // The trees (P1, P3, P4, P5, P8a, P8b, B, ZH, Z3), each at its leaves' bound, `w` words a node: its nodes (each
-    // level half the one below, rounded up), then two sum records a leaf.
+    // The trees (P1, P3, P4, P5, P8a, P8b, B the blocks', ZH, Z3, B the brackets'), each at its leaves' bound, `w` words a
+    // node: its nodes (each level half the one below, rounded up), then two sum records a leaf.
     let mut at = 280;
     let mut ms = 0;
     if k == 0 {
@@ -1594,47 +1594,51 @@ pub fn t2_layout(size: u32, recs: u32, most: u32, k: u32) -> u32 {
     if k == 18 {
         return at;
     }
-    if k == 43 {
+    at += (2 * chunks + 40) * 5;
+    if k == 19 {
+        return at;
+    }
+    at += 2 * chunks * 5;
+    ms = if 2 * chunks + 40 > ms { 2 * chunks + 40 } else { ms };
+    if k == 20 {
+        return at;
+    }
+    if k == 47 {
         return ms;
     }
     // Each tree's width (`LAY_WIDTHS + t`).
-    if k == 44 {
-        return 3;
-    }
-    if k == 45 {
-        return 2;
-    }
-    if k == 46 {
-        return 32;
-    }
-    if k == 47 {
-        return 10;
-    }
     if k == 48 {
-        return 2;
+        return 3;
     }
     if k == 49 {
-        return 3;
-    }
-    if k == 50 {
-        return 5;
-    }
-    if k == 51 {
         return 2;
     }
+    if k == 50 {
+        return 32;
+    }
+    if k == 51 {
+        return 10;
+    }
     if k == 52 {
+        return 2;
+    }
+    if k == 53 {
+        return 3;
+    }
+    if k == 54 {
+        return 5;
+    }
+    if k == 55 {
+        return 2;
+    }
+    if k == 56 {
         return 1;
+    }
+    if k == 57 {
+        return 5;
     }
     // The arrays, each at its bound.
     let mut aw = 0;
-    if k == 19 {
-        return aw;
-    }
-    aw += recs + 1;
-    if k == 20 {
-        return aw;
-    }
-    aw += 3 * items;
     if k == 21 {
         return aw;
     }
@@ -1642,27 +1646,27 @@ pub fn t2_layout(size: u32, recs: u32, most: u32, k: u32) -> u32 {
     if k == 22 {
         return aw;
     }
-    aw += recs + 1;
+    aw += 3 * items;
     if k == 23 {
         return aw;
     }
-    aw += chunks;
+    aw += recs + 1;
     if k == 24 {
         return aw;
     }
-    aw += 10 * chunks;
+    aw += recs + 1;
     if k == 25 {
         return aw;
     }
-    aw += 8 * most_ev;
+    aw += chunks;
     if k == 26 {
         return aw;
     }
-    aw += 6 * most_ev;
+    aw += 10 * chunks;
     if k == 27 {
         return aw;
     }
-    aw += 2 * most_ev;
+    aw += 8 * most_ev;
     if k == 28 {
         return aw;
     }
@@ -1670,53 +1674,53 @@ pub fn t2_layout(size: u32, recs: u32, most: u32, k: u32) -> u32 {
     if k == 29 {
         return aw;
     }
-    aw += zp;
+    aw += 2 * most_ev;
     if k == 30 {
         return aw;
     }
-    aw += zp;
+    aw += 6 * most_ev;
     if k == 31 {
+        return aw;
+    }
+    aw += zp;
+    if k == 32 {
+        return aw;
+    }
+    aw += zp;
+    if k == 33 {
         return aw;
     }
     aw += 3 * zp;
     // The sorts' buffers (the library's sort of rows, `<ukl/stages.h>`), for the most rows of the three: its keys at
     // even words; its histograms (`UKL_SORT_ROWS_HIST`) and its tiles' sums. Then 16z's pieces' repeats, stored
-    // bytes, starts and kinds.
+    // bytes, starts and kinds. Then B's pushes: the anti-opens' kinds and the opens'.
     let ns0 = if items > 2 * most_ev { items } else { 2 * most_ev };
     let ns = if ns0 > zp { ns0 } else { zp };
     aw += aw & 1;
-    if k == 32 {
-        return aw;
-    }
-    aw += 2 * ns;
-    if k == 33 {
-        return aw;
-    }
-    aw += 2 * ns;
     if k == 34 {
         return aw;
     }
-    aw += ns;
+    aw += 2 * ns;
     if k == 35 {
         return aw;
     }
-    aw += ns;
+    aw += 2 * ns;
     if k == 36 {
         return aw;
     }
-    aw += 256 * ((ns + 1023) / 1024) + 1;
+    aw += ns;
     if k == 37 {
         return aw;
     }
-    aw += 1024 + 1;
+    aw += ns;
     if k == 38 {
         return aw;
     }
-    aw += zp;
+    aw += 256 * ((ns + 1023) / 1024) + 1;
     if k == 39 {
         return aw;
     }
-    aw += zp;
+    aw += 1024 + 1;
     if k == 40 {
         return aw;
     }
@@ -1725,17 +1729,33 @@ pub fn t2_layout(size: u32, recs: u32, most: u32, k: u32) -> u32 {
         return aw;
     }
     aw += zp;
+    if k == 42 {
+        return aw;
+    }
+    aw += zp;
+    if k == 43 {
+        return aw;
+    }
+    aw += zp;
+    if k == 44 {
+        return aw;
+    }
+    aw += recs + 1;
+    if k == 45 {
+        return aw;
+    }
+    aw += recs + 1;
     aw
 }
 
 /// `t2_layout`'s words: the trees' (two a tree), the pool's room, the arrays' (`LAY_ARRAYS + x`), their room, the
 /// arrivals' stride, the trees' widths (`LAY_WIDTHS + t`).
 pub const LAY_TREES: u32 = 0;
-pub const LAY_ROOM: u32 = 18;
-pub const LAY_ARRAYS: u32 = 19;
-pub const LAY_AROOM: u32 = 42;
-pub const LAY_MS: u32 = 43;
-pub const LAY_WIDTHS: u32 = 44;
+pub const LAY_ROOM: u32 = 20;
+pub const LAY_ARRAYS: u32 = 21;
+pub const LAY_AROOM: u32 = 46;
+pub const LAY_MS: u32 = 47;
+pub const LAY_WIDTHS: u32 = 48;
 
 /// Record `r`'s bracket code (`n` the file's records; `n` its end, none): twice its kind, plus one where it opens;
 /// `NONE` for none.
@@ -1856,6 +1876,233 @@ pub unsafe fn p1_write(src: &[u8], starts: &[u32], n: usize, a: usize, b: usize,
 
 /// The keys of a level sort's digit.
 pub const KEYS: usize = 256;
+
+/// B's record (`B_W` words, decision 0726's four functions, version 4): the chunk's bracket word's counts, its
+/// anti-opens and opens left (`(a, o) · (a', o') = (a + a' - c, o + o' - c)`, `c = min(o, a')`); the same added
+/// without cancelling, the places of their pushes; the first record whose closer meets an open of another kind in the
+/// chunk (`NONE`), by a min.
+pub const B_W: usize = 5;
+
+pub unsafe fn b_unit(out: *mut Rec) {
+    unsafe { *out.add(0) = 0 };
+    unsafe { *out.add(1) = 0 };
+    unsafe { *out.add(2) = 0 };
+    unsafe { *out.add(3) = 0 };
+    unsafe { *out.add(4) = NONE };
+}
+
+pub unsafe fn b_merge(a: &[Rec], b: &[Rec], out: *mut Rec) {
+    let c = if a[1] < b[0] { a[1] } else { b[0] };
+    unsafe { *out.add(0) = a[0] + b[0] - c };
+    unsafe { *out.add(1) = a[1] + b[1] - c };
+    unsafe { *out.add(2) = a[2] + b[2] };
+    unsafe { *out.add(3) = a[3] + b[3] };
+    unsafe { *out.add(4) = if b[4] < a[4] { b[4] } else { a[4] } };
+}
+
+/// Record `r`'s bracket kind, `NONE` for none (`bracket_code`'s kind).
+pub fn b_kind(src: &[u8], starts: &[u32], n: usize, r: usize) -> u32 {
+    let x = bracket_code(src, starts, n, r);
+    if x == NONE {
+        return NONE;
+    }
+    x / 2
+}
+
+/// The open in records `a..r` a closer at `r` meets in the chunk: the last open the records between leave open.
+pub fn b_meets(src: &[u8], starts: &[u32], n: usize, a: usize, r: usize) -> usize {
+    let mut t = 0u32;
+    let mut q = r;
+    while q > a {
+        q -= 1;
+        let x = bracket_code(src, starts, n, q);
+        if x != NONE && x % 2 == 0 {
+            t += 1;
+        } else if x != NONE {
+            if t == 0 {
+                return q;
+            }
+            t -= 1;
+        }
+    }
+    r
+}
+
+/// B over records `a..b`: its bracket word's counts, and its first closer meeting another kind's open.
+pub unsafe fn b_run(src: &[u8], starts: &[u32], n: usize, a: usize, b: usize, out: *mut Rec) {
+    let mut h = 0u32;
+    let mut an = 0u32;
+    let mut bad = NONE;
+    for r in a..b {
+        let x = bracket_code(src, starts, n, r);
+        if x == NONE {
+            continue;
+        }
+        if x % 2 == 1 {
+            h += 1;
+        } else if h == 0 {
+            an += 1;
+        } else {
+            h -= 1;
+            let q = b_meets(src, starts, n, a, r);
+            if b_kind(src, starts, n, q) != x / 2 && bad == NONE {
+                bad = r as u32;
+            }
+        }
+    }
+    unsafe { *out.add(0) = an };
+    unsafe { *out.add(1) = h };
+    unsafe { *out.add(2) = an };
+    unsafe { *out.add(3) = h };
+    unsafe { *out.add(4) = bad };
+}
+
+/// B's pushes from chunk `a..b`'s sum `sum` and its own record `own`: each anti-open's kind at `anti[sum[2]..]`, in
+/// file order (the first closes the chunk's start depth), and each open it leaves open at `opens[sum[3]..]`, the
+/// outermost first. An open at a level the chunk leaves open is written again by a later open of that level, the
+/// last the one left open.
+pub unsafe fn b_write(src: &[u8], starts: &[u32], n: usize, a: usize, b: usize, sum: &[Rec], own: &[Rec], anti: *mut u32, opens: *mut u32) {
+    let mut h = 0u32;
+    let mut j = 0u32;
+    for r in a..b {
+        let x = bracket_code(src, starts, n, r);
+        if x == NONE {
+            continue;
+        }
+        if x % 2 == 1 {
+            h += 1;
+            if h <= own[1] {
+                unsafe { *opens.add((sum[3] + h - 1) as usize) = x / 2 };
+            }
+        } else if h == 0 {
+            unsafe { *anti.add((sum[2] + j) as usize) = x / 2 };
+            j += 1;
+        } else {
+            h -= 1;
+        }
+    }
+}
+
+/// Tree `nodes`'s level `k`'s first node (`leaves` leaves; each level half the one below, rounded up).
+pub fn tree_level(leaves: usize, k: usize) -> usize {
+    let mut base = 0;
+    let mut lv = leaves;
+    for _q in 0..k {
+        base += lv;
+        lv = (lv + 1) / 2;
+    }
+    base
+}
+
+/// The open of level `l` (1-based: the depth its opener leaves) at chunk `c`'s start, by a walk on B's tree `nodes`
+/// (`leaves` leaves of `B_W` words, each level the merges of pairs below it, a last odd node its child's): `dc` the
+/// chunk's start depth and `noc` the opens pushed before it (its sum's). The latest chunk `e < c` whose low point is
+/// below `l` opened it; its place in `opens`. `NONE` where no chunk did.
+pub fn b_find(nodes: &[u32], leaves: usize, c: usize, dc: u32, noc: u32, l: u32) -> u32 {
+    let mut lv = leaves;
+    let mut base = 0;
+    let mut x = c;
+    let mut k = 0;
+    let mut dl = dc;
+    let mut nol = noc;
+    let mut s = NONE as usize;
+    while lv > 1 {
+        if x % 2 == 1 {
+            let y = base + x - 1;
+            let start = dl + nodes[B_W * y] - nodes[B_W * y + 1];
+            if start < l + nodes[B_W * y] {
+                s = x - 1;
+                break;
+            }
+            dl = start;
+            nol -= nodes[B_W * y + 3];
+        }
+        base += lv;
+        lv = (lv + 1) / 2;
+        x = x / 2;
+        k += 1;
+    }
+    if s == NONE as usize {
+        return NONE;
+    }
+    while k > 0 {
+        k -= 1;
+        let below = tree_level(leaves, k);
+        let mut len = leaves;
+        for _q in 0..k {
+            len = (len + 1) / 2;
+        }
+        let r = 2 * s + 1;
+        if r < len {
+            let y = below + r;
+            let start = dl + nodes[B_W * y] - nodes[B_W * y + 1];
+            if start < l + nodes[B_W * y] {
+                s = r;
+                continue;
+            }
+            dl = start;
+            nol -= nodes[B_W * y + 3];
+        }
+        s = 2 * s;
+    }
+    let start = dl + nodes[B_W * s] - nodes[B_W * s + 1];
+    nol - nodes[B_W * s + 3] + l - (start - nodes[B_W * s]) - 1
+}
+
+/// Chunk `c` (records `a..b`, its sum `sum`, its record `own`)'s first anti-open that meets an open of another kind,
+/// or closes past the file's start: its record, `NONE` for none. Each anti-open's open by `b_find` on B's tree.
+pub fn b_check(src: &[u8], starts: &[u32], n: usize, a: usize, b: usize, sum: &[Rec], own: &[Rec], nodes: &[u32], leaves: usize, c: usize, opens: &[u32]) -> u32 {
+    if own[0] == 0 {
+        return NONE;
+    }
+    let dc = sum[1];
+    let mut h = 0u32;
+    let mut j = 0u32;
+    for r in a..b {
+        let x = bracket_code(src, starts, n, r);
+        if x == NONE {
+            continue;
+        }
+        if x % 2 == 1 {
+            h += 1;
+        } else if h == 0 {
+            if sum[0] > 0 || j >= dc {
+                return r as u32;
+            }
+            let at = b_find(nodes, leaves, c, dc, sum[3], dc - j);
+            if at == NONE || opens[at as usize] != x / 2 {
+                return r as u32;
+            }
+            j += 1;
+        } else {
+            h -= 1;
+        }
+    }
+    NONE
+}
+
+/// A scan's tree as the device lays it (`<ukl/phases_run.h>`): the leaves `outs` (`w` words each), then each level
+/// the merges of pairs below it, a last odd node its child's.
+pub fn tree_of(outs: &[u32], w: usize, merge: impl Fn(&[u32], &[u32], &mut [u32])) -> Vec<u32> {
+    let mut nodes = outs.to_vec();
+    let (mut base, mut lv) = (0, outs.len() / w);
+    while lv > 1 {
+        let up = (lv + 1) / 2;
+        for p in 0..up {
+            let l = base + 2 * p;
+            let mut m = vec![0u32; w];
+            if 2 * p + 1 < lv {
+                merge(&nodes[w * l..w * l + w], &nodes[w * (l + 1)..w * (l + 1) + w], &mut m);
+            } else {
+                m.copy_from_slice(&nodes[w * l..w * l + w]);
+            }
+            nodes.extend_from_slice(&m);
+        }
+        base += lv;
+        lv = up;
+    }
+    nodes
+}
 
 /// A sum of one word: no count.
 ///

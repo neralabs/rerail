@@ -472,3 +472,126 @@ fn the_lexers_newlines_are_the_line_index() {
     }
     eprintln!("{checked} line indexes from the lexer, each the scan's");
 }
+
+/// B, the brackets (decision 0726's four functions, version 4): its merge is associative on random triples; at
+/// chunks of 1, 2, 3 and 16 records and at random cuts, in order and in random orders, each chunk's levels at its
+/// start, read by `b_find` on B's tree from the kinds the chunks pushed, are the serial walk's stack, and the first
+/// refusal (`b_run`'s within a chunk, `b_check`'s across) is the serial walk's first closer without its open.
+#[test]
+fn brackets_give_each_chunk_the_serial_stack() {
+    use crate::middle::phases::{B_W, b_check, b_find, b_merge, b_run, b_unit, b_write, tree_of};
+    type R = [u32; B_W];
+    let merge = |a: &R, b: &R| {
+        let mut o = [0u32; B_W];
+        unsafe { b_merge(a, b, o.as_mut_ptr()) };
+        o
+    };
+    let unit = {
+        let mut u = [0u32; B_W];
+        unsafe { b_unit(u.as_mut_ptr()) };
+        u
+    };
+    // The merge, associative.
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    let mut next = |m: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % m) as u32
+    };
+    for _ in 0..10_000 {
+        let mut r = || {
+            let bad = if next(4) == 0 { next(1000) } else { u32::MAX };
+            let (a, o) = (next(6), next(6));
+            [a, o, a + next(3), o + next(3), bad]
+        };
+        let (a, b, c) = (r(), r(), r());
+        assert_eq!(merge(&merge(&a, &b), &c), merge(&a, &merge(&b, &c)), "{a:?} {b:?} {c:?}");
+        assert_eq!(merge(&unit, &a), a);
+        assert_eq!(merge(&a, &unit), a);
+    }
+    let cases: [&[u8]; 8] = [b"[1, 2}", b"{\"a\": [1]]", b"]", b"[[[{]]]", b"[[[[[[[[[[1]]]]]]]]]]", b"[{\"a\": [{}, [[], {}]]}, [1, {\"b\": [2]}]]", b"}{", b"[1, [2, [3, [4]]], {\"x\": {\"y\": {}}}] ]"];
+    let all: Vec<Vec<u8>> = files().into_iter().chain(trees()).chain(cases.iter().map(|c| c.to_vec())).collect();
+    let (mut levels, mut refusals, mut chunks) = (0usize, 0usize, 0usize);
+    for (k, f) in all.iter().enumerate() {
+        let buf = padded(f);
+        let lx = lex(&buf, f.len());
+        if lx.refused {
+            continue;
+        }
+        let (n, st) = (lx.count, &lx.starts[..]);
+        let kind = |r: usize| crate::middle::phases::b_kind(&buf, st, n, r);
+        let opens_at = |r: usize| buf[st[r] as usize] == b'[' || buf[st[r] as usize] == b'{';
+        // The serial walk's stack at each record, and its first closer without its open.
+        let (mut stack, mut at, mut first) = (Vec::new(), Vec::with_capacity(n + 1), None);
+        for r in 0..n {
+            at.push(stack.clone());
+            let kd = kind(r);
+            if kd == u32::MAX || first.is_some() {
+                continue;
+            }
+            if opens_at(r) {
+                stack.push(kd);
+            } else if stack.pop() != Some(kd) {
+                first = Some(r as u32);
+            }
+        }
+        at.push(stack.clone());
+        let mut cuts: Vec<Vec<(usize, usize)>> = [1usize, 2, 3, 16].iter().map(|&s| (0..n.div_ceil(s).max(1)).map(|c| (c * s, ((c + 1) * s).min(n))).collect()).collect();
+        let mut a = 0;
+        let mut rand = Vec::new();
+        while a < n || rand.is_empty() {
+            let b = (a + 1 + next(20) as usize).min(n);
+            rand.push((a, b));
+            a = b;
+        }
+        cuts.push(rand);
+        for (ci, cut) in cuts.iter().enumerate() {
+            for seed in [0u64, 1] {
+                let random = shuffled((k * 7 + ci) as u64 * 5 + seed);
+                let order: crate::middle::Order<'_> = if seed == 0 { &crate::middle::in_order } else { &random };
+                let outs: Vec<R> = cut
+                    .iter()
+                    .map(|&(a, b)| {
+                        let mut o = [0u32; B_W];
+                        unsafe { b_run(&buf, st, n, a, b, o.as_mut_ptr()) };
+                        o
+                    })
+                    .collect();
+                let sums = crate::middle::prefix(&outs, unit, order, merge);
+                let total = merge(sums.last().unwrap(), outs.last().unwrap());
+                let (mut anti, mut opens) = (vec![u32::MAX; total[2] as usize], vec![u32::MAX; total[3] as usize]);
+                for c in order(cut.len()) {
+                    unsafe { b_write(&buf, st, n, cut[c].0, cut[c].1, &sums[c], &outs[c], anti.as_mut_ptr(), opens.as_mut_ptr()) };
+                }
+                let words: Vec<u32> = outs.iter().flatten().copied().collect();
+                let nodes = tree_of(&words, B_W, |a, b, o| unsafe { b_merge(a, b, o.as_mut_ptr()) });
+                let mut refused = total[4];
+                for c in 0..cut.len() {
+                    let r = b_check(&buf, st, n, cut[c].0, cut[c].1, &sums[c], &outs[c], &nodes, cut.len(), c, &opens);
+                    refused = refused.min(r);
+                }
+                let want = first.unwrap_or(u32::MAX);
+                assert_eq!(refused, want, "file {k}, cut {ci}, order {seed}: the first refusal");
+                refusals += usize::from(want != u32::MAX);
+                // Each chunk's levels at its start, up to the refusal.
+                for c in 0..cut.len() {
+                    let a = cut[c].0;
+                    if a as u32 > want || (a as u32 == want && want != u32::MAX) {
+                        break;
+                    }
+                    let (dc, noc) = (sums[c][1], sums[c][3]);
+                    assert_eq!((sums[c][0], dc as usize), (0, at[a].len()), "file {k}, cut {ci}, order {seed}: chunk {c}'s start depth");
+                    for l in 1..=dc {
+                        let p = b_find(&nodes, cut.len(), c, dc, noc, l);
+                        assert!(p != u32::MAX, "file {k}, cut {ci}: chunk {c}'s level {l} found");
+                        assert_eq!(opens[p as usize], at[a][l as usize - 1], "file {k}, cut {ci}, order {seed}: chunk {c}'s level {l}");
+                        levels += 1;
+                    }
+                    chunks += 1;
+                }
+            }
+        }
+    }
+    eprintln!("{} files, chunks of 1, 2, 3 and 16 records and random cuts, in order and at random: {chunks} chunks' {levels} levels the serial stack's, {refusals} refusals the serial ones; the merge associative", all.len());
+}

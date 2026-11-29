@@ -1725,11 +1725,12 @@ DEFINE_KERNEL2(tier2, json_t2_sort,
 }
 #endif
 #define json_t2_LAY_TREES 0u
-#define json_t2_LAY_ROOM 18u
-#define json_t2_LAY_ARRAYS 19u
-#define json_t2_LAY_AROOM 42u
-#define json_t2_LAY_MS 43u
-#define json_t2_LAY_WIDTHS 44u
+#define json_t2_LAY_ROOM 20u
+#define json_t2_LAY_ARRAYS 21u
+#define json_t2_LAY_AROOM 46u
+#define json_t2_LAY_MS 47u
+#define json_t2_LAY_WIDTHS 48u
+#define json_t2_B_W 5u
 #define json_t2_STEP_PLACES 17u
 #define json_t2_STEP_DEPTH json_t2_DEPTH
 #define json_t2_STEP_REFUSED 255u
@@ -2087,8 +2088,8 @@ uint32_t most_ev = ((2u * (recs + 1u)) + 2u);
 uint32_t echunks = ((((2u * most_ev) + size) - 1u) / size);
 uint32_t zp = (4u * most);
 uint32_t zchunks = (((zp + size) - 1u) / size);
-// The trees (P1, P3, P4, P5, P8a, P8b, B, ZH, Z3), each at its leaves' bound, `w` words a node: its nodes (each
-// level half the one below, rounded up), then two sum records a leaf.
+// The trees (P1, P3, P4, P5, P8a, P8b, B the blocks', ZH, Z3, B the brackets'), each at its leaves' bound, `w` words a
+// node: its nodes (each level half the one below, rounded up), then two sum records a leaf.
 uint32_t at = 280u;
 uint32_t ms = 0u;
 if ((k == 0u)) {
@@ -2175,47 +2176,51 @@ ms = ((((2u * zchunks) + 40u) > ms) ? ((2u * zchunks) + 40u) : ms);
 if ((k == 18u)) {
 return at;
 }
-if ((k == 43u)) {
+at += (((2u * chunks) + 40u) * 5u);
+if ((k == 19u)) {
+return at;
+}
+at += ((2u * chunks) * 5u);
+ms = ((((2u * chunks) + 40u) > ms) ? ((2u * chunks) + 40u) : ms);
+if ((k == 20u)) {
+return at;
+}
+if ((k == 47u)) {
 return ms;
 }
 // Each tree's width (`LAY_WIDTHS + t`).
-if ((k == 44u)) {
-return 3u;
-}
-if ((k == 45u)) {
-return 2u;
-}
-if ((k == 46u)) {
-return 32u;
-}
-if ((k == 47u)) {
-return 10u;
-}
 if ((k == 48u)) {
-return 2u;
+return 3u;
 }
 if ((k == 49u)) {
-return 3u;
-}
-if ((k == 50u)) {
-return 5u;
-}
-if ((k == 51u)) {
 return 2u;
 }
+if ((k == 50u)) {
+return 32u;
+}
+if ((k == 51u)) {
+return 10u;
+}
 if ((k == 52u)) {
+return 2u;
+}
+if ((k == 53u)) {
+return 3u;
+}
+if ((k == 54u)) {
+return 5u;
+}
+if ((k == 55u)) {
+return 2u;
+}
+if ((k == 56u)) {
 return 1u;
+}
+if ((k == 57u)) {
+return 5u;
 }
 // The arrays, each at its bound.
 uint32_t aw = 0u;
-if ((k == 19u)) {
-return aw;
-}
-aw += (recs + 1u);
-if ((k == 20u)) {
-return aw;
-}
-aw += (3u * items);
 if ((k == 21u)) {
 return aw;
 }
@@ -2223,27 +2228,27 @@ aw += (recs + 1u);
 if ((k == 22u)) {
 return aw;
 }
-aw += (recs + 1u);
+aw += (3u * items);
 if ((k == 23u)) {
 return aw;
 }
-aw += chunks;
+aw += (recs + 1u);
 if ((k == 24u)) {
 return aw;
 }
-aw += (10u * chunks);
+aw += (recs + 1u);
 if ((k == 25u)) {
 return aw;
 }
-aw += (8u * most_ev);
+aw += chunks;
 if ((k == 26u)) {
 return aw;
 }
-aw += (6u * most_ev);
+aw += (10u * chunks);
 if ((k == 27u)) {
 return aw;
 }
-aw += (2u * most_ev);
+aw += (8u * most_ev);
 if ((k == 28u)) {
 return aw;
 }
@@ -2251,53 +2256,53 @@ aw += (6u * most_ev);
 if ((k == 29u)) {
 return aw;
 }
-aw += zp;
+aw += (2u * most_ev);
 if ((k == 30u)) {
 return aw;
 }
-aw += zp;
+aw += (6u * most_ev);
 if ((k == 31u)) {
+return aw;
+}
+aw += zp;
+if ((k == 32u)) {
+return aw;
+}
+aw += zp;
+if ((k == 33u)) {
 return aw;
 }
 aw += (3u * zp);
 // The sorts' buffers (the library's sort of rows, `<ukl/stages.h>`), for the most rows of the three: its keys at
 // even words; its histograms (`UKL_SORT_ROWS_HIST`) and its tiles' sums. Then 16z's pieces' repeats, stored
-// bytes, starts and kinds.
+// bytes, starts and kinds. Then B's pushes: the anti-opens' kinds and the opens'.
 uint32_t ns0 = ((items > (2u * most_ev)) ? items : (2u * most_ev));
 uint32_t ns = ((ns0 > zp) ? ns0 : zp);
 aw += (aw & 1u);
-if ((k == 32u)) {
-return aw;
-}
-aw += (2u * ns);
-if ((k == 33u)) {
-return aw;
-}
-aw += (2u * ns);
 if ((k == 34u)) {
 return aw;
 }
-aw += ns;
+aw += (2u * ns);
 if ((k == 35u)) {
 return aw;
 }
-aw += ns;
+aw += (2u * ns);
 if ((k == 36u)) {
 return aw;
 }
-aw += ((256u * ((ns + 1023u) / 1024u)) + 1u);
+aw += ns;
 if ((k == 37u)) {
 return aw;
 }
-aw += (1024u + 1u);
+aw += ns;
 if ((k == 38u)) {
 return aw;
 }
-aw += zp;
+aw += ((256u * ((ns + 1023u) / 1024u)) + 1u);
 if ((k == 39u)) {
 return aw;
 }
-aw += zp;
+aw += (1024u + 1u);
 if ((k == 40u)) {
 return aw;
 }
@@ -2306,7 +2311,216 @@ if ((k == 41u)) {
 return aw;
 }
 aw += zp;
+if ((k == 42u)) {
 return aw;
+}
+aw += zp;
+if ((k == 43u)) {
+return aw;
+}
+aw += zp;
+if ((k == 44u)) {
+return aw;
+}
+aw += (recs + 1u);
+if ((k == 45u)) {
+return aw;
+}
+aw += (recs + 1u);
+return aw;
+}
+
+UKL_INLINE void json_t2_b_unit(UKL_COHERENT uint32_t* out)
+{
+(*(out + 0u)) = 0u;
+(*(out + 1u)) = 0u;
+(*(out + 2u)) = 0u;
+(*(out + 3u)) = 0u;
+(*(out + 4u)) = json_t2_NONE;
+}
+
+UKL_INLINE void json_t2_b_merge(UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out)
+{
+uint32_t c = ((a[1u] < b[0u]) ? a[1u] : b[0u]);
+(*(out + 0u)) = ((a[0u] + b[0u]) - c);
+(*(out + 1u)) = ((a[1u] + b[1u]) - c);
+(*(out + 2u)) = (a[2u] + b[2u]);
+(*(out + 3u)) = (a[3u] + b[3u]);
+(*(out + 4u)) = ((b[4u] < a[4u]) ? b[4u] : a[4u]);
+}
+
+UKL_INLINE uint32_t json_t2_b_kind(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t r)
+{
+uint32_t x = json_t2_bracket_code(src, starts, n, r);
+if ((x == json_t2_NONE)) {
+return json_t2_NONE;
+}
+return (x / 2u);
+}
+
+UKL_INLINE uint32_t json_t2_b_meets(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t r)
+{
+uint32_t t = 0u;
+uint32_t q = r;
+while ((q > a)) {
+q -= 1u;
+uint32_t x = json_t2_bracket_code(src, starts, n, q);
+if (((x != json_t2_NONE) && ((x % 2u) == 0u))) {
+t += 1u;
+} else if ((x != json_t2_NONE)) {
+if ((t == 0u)) {
+return q;
+}
+t -= 1u;
+}
+}
+return r;
+}
+
+UKL_INLINE void json_t2_b_run(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out)
+{
+uint32_t h = 0u;
+uint32_t an = 0u;
+uint32_t bad = json_t2_NONE;
+for (uint32_t r = a; r < b; r++) {
+uint32_t x = json_t2_bracket_code(src, starts, n, r);
+if ((x == json_t2_NONE)) {
+continue;
+}
+if (((x % 2u) == 1u)) {
+h += 1u;
+} else if ((h == 0u)) {
+an += 1u;
+} else {
+h -= 1u;
+uint32_t q = json_t2_b_meets(src, starts, n, a, r);
+if (((json_t2_b_kind(src, starts, n, q) != (x / 2u)) && (bad == json_t2_NONE))) {
+bad = ((uint32_t)(r));
+}
+}
+}
+(*(out + 0u)) = an;
+(*(out + 1u)) = h;
+(*(out + 2u)) = an;
+(*(out + 3u)) = h;
+(*(out + 4u)) = bad;
+}
+
+UKL_INLINE void json_t2_b_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_COHERENT const uint32_t* own, UKL_GLOBAL uint32_t* anti, UKL_GLOBAL uint32_t* opens)
+{
+uint32_t h = 0u;
+uint32_t j = 0u;
+for (uint32_t r = a; r < b; r++) {
+uint32_t x = json_t2_bracket_code(src, starts, n, r);
+if ((x == json_t2_NONE)) {
+continue;
+}
+if (((x % 2u) == 1u)) {
+h += 1u;
+if ((h <= own[1u])) {
+(*(opens + ((uint32_t)(((sum[3u] + h) - 1u))))) = (x / 2u);
+}
+} else if ((h == 0u)) {
+(*(anti + ((uint32_t)((sum[2u] + j))))) = (x / 2u);
+j += 1u;
+} else {
+h -= 1u;
+}
+}
+}
+
+UKL_INLINE uint32_t json_t2_tree_level(uint32_t leaves, uint32_t k)
+{
+uint32_t base = 0u;
+uint32_t lv = leaves;
+for (uint32_t _q = 0u; _q < k; _q++) {
+base += lv;
+lv = ((lv + 1u) / 2u);
+}
+return base;
+}
+
+UKL_INLINE uint32_t json_t2_b_find(UKL_GLOBAL const uint32_t* nodes, uint32_t leaves, uint32_t c, uint32_t dc, uint32_t noc, uint32_t l)
+{
+uint32_t lv = leaves;
+uint32_t base = 0u;
+uint32_t x = c;
+uint32_t k = 0u;
+uint32_t dl = dc;
+uint32_t nol = noc;
+uint32_t s = ((uint32_t)(json_t2_NONE));
+while ((lv > 1u)) {
+if (((x % 2u) == 1u)) {
+uint32_t y = ((base + x) - 1u);
+uint32_t start = ((dl + nodes[(json_t2_B_W * y)]) - nodes[((json_t2_B_W * y) + 1u)]);
+if ((start < (l + nodes[(json_t2_B_W * y)]))) {
+s = (x - 1u);
+break;
+}
+dl = start;
+nol -= nodes[((json_t2_B_W * y) + 3u)];
+}
+base += lv;
+lv = ((lv + 1u) / 2u);
+x = (x / 2u);
+k += 1u;
+}
+if ((s == ((uint32_t)(json_t2_NONE)))) {
+return json_t2_NONE;
+}
+while ((k > 0u)) {
+k -= 1u;
+uint32_t below = json_t2_tree_level(leaves, k);
+uint32_t len = leaves;
+for (uint32_t _q = 0u; _q < k; _q++) {
+len = ((len + 1u) / 2u);
+}
+uint32_t r = ((2u * s) + 1u);
+if ((r < len)) {
+uint32_t y = (below + r);
+uint32_t start = ((dl + nodes[(json_t2_B_W * y)]) - nodes[((json_t2_B_W * y) + 1u)]);
+if ((start < (l + nodes[(json_t2_B_W * y)]))) {
+s = r;
+continue;
+}
+dl = start;
+nol -= nodes[((json_t2_B_W * y) + 3u)];
+}
+s = (2u * s);
+}
+uint32_t start = ((dl + nodes[(json_t2_B_W * s)]) - nodes[((json_t2_B_W * s) + 1u)]);
+return ((((nol - nodes[((json_t2_B_W * s) + 3u)]) + l) - (start - nodes[(json_t2_B_W * s)])) - 1u);
+}
+
+UKL_INLINE uint32_t json_t2_b_check(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_COHERENT const uint32_t* own, UKL_GLOBAL const uint32_t* nodes, uint32_t leaves, uint32_t c, UKL_GLOBAL const uint32_t* opens)
+{
+if ((own[0u] == 0u)) {
+return json_t2_NONE;
+}
+uint32_t dc = sum[1u];
+uint32_t h = 0u;
+uint32_t j = 0u;
+for (uint32_t r = a; r < b; r++) {
+uint32_t x = json_t2_bracket_code(src, starts, n, r);
+if ((x == json_t2_NONE)) {
+continue;
+}
+if (((x % 2u) == 1u)) {
+h += 1u;
+} else if ((h == 0u)) {
+if (((sum[0u] > 0u) || (j >= dc))) {
+return ((uint32_t)(r));
+}
+uint32_t at = json_t2_b_find(nodes, leaves, c, dc, sum[3u], (dc - j));
+if (((at == json_t2_NONE) || (opens[((uint32_t)(at))] != (x / 2u)))) {
+return ((uint32_t)(r));
+}
+j += 1u;
+} else {
+h -= 1u;
+}
+}
+return json_t2_NONE;
 }
 
 UKL_INLINE void ukl_ph_merge(uint32_t op, UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out)
@@ -2321,6 +2535,8 @@ UKL_INLINE void ukl_ph_merge(uint32_t op, UKL_COHERENT const uint32_t* a, UKL_CO
         json_t2_shape_merge(a, b, out);
     else if (op == UKL_T2_OP_KIDS)
         json_t2_kids_merge(a, b, out);
+    else if (op == UKL_T2_OP_B)
+        json_t2_b_merge(a, b, out);
 }
 UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_COHERENT uint32_t* out)
 {
@@ -2334,7 +2550,11 @@ UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_COHERENT uint32_t* out)
         json_t2_shape_unit(out);
     else if (op == UKL_T2_OP_KIDS)
         json_t2_kids_unit(out);
+    else if (op == UKL_T2_OP_B)
+        json_t2_b_unit(out);
 }
+UKL_INLINE void ukl_t2_b_run(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out) { json_t2_b_run(src, starts, n, a, b, out); }
+UKL_INLINE void ukl_t2_b_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_COHERENT const uint32_t* own, UKL_GLOBAL uint32_t* anti, UKL_GLOBAL uint32_t* opens) { json_t2_b_write(src, starts, n, a, b, sum, own, anti, opens); }
 UKL_INLINE void ukl_t2_p1_run(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out) { json_t2_p1_run(src, starts, n, a, b, out); }
 UKL_INLINE void ukl_t2_p3_run(UKL_GLOBAL const uint32_t* items, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out) { json_t2_p3_run(items, a, b, out); }
 UKL_INLINE void ukl_t2_p3_write(UKL_GLOBAL const uint32_t* items, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_GLOBAL uint32_t* container, UKL_GLOBAL uint32_t* head_at) { json_t2_p3_write(items, a, b, sum, container, head_at); }

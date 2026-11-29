@@ -1892,6 +1892,11 @@ DEFINE_KERNEL2(tier2, {p}tokens,
             ph.insert(format!("LAY_{n}"), format!("{p}LAY_{n}"));
             let _ = writeln!(out, "#define {p}LAY_{n} {v}u");
         }
+        // B's record's words.
+        if let Some(v) = l.strip_prefix("pub const B_W: usize = ").and_then(|r| r.strip_suffix(';')) {
+            ph.insert("B_W".into(), format!("{p}B_W"));
+            let _ = writeln!(out, "#define {p}B_W {v}u");
+        }
     }
     let places = lines
         .iter()
@@ -1916,6 +1921,8 @@ DEFINE_KERNEL2(tier2, {p}tokens,
         {p}shape_merge(a, b, out);
     else if (op == UKL_T2_OP_KIDS)
         {p}kids_merge(a, b, out);
+    else if (op == UKL_T2_OP_B)
+        {p}b_merge(a, b, out);
 }}
 UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_COHERENT uint32_t* out)
 {{
@@ -1929,7 +1936,11 @@ UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_COHERENT uint32_t* out)
         {p}shape_unit(out);
     else if (op == UKL_T2_OP_KIDS)
         {p}kids_unit(out);
+    else if (op == UKL_T2_OP_B)
+        {p}b_unit(out);
 }}
+UKL_INLINE void ukl_t2_b_run(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out) {{ {p}b_run(src, starts, n, a, b, out); }}
+UKL_INLINE void ukl_t2_b_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_COHERENT const uint32_t* own, UKL_GLOBAL uint32_t* anti, UKL_GLOBAL uint32_t* opens) {{ {p}b_write(src, starts, n, a, b, sum, own, anti, opens); }}
 UKL_INLINE void ukl_t2_p1_run(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out) {{ {p}p1_run(src, starts, n, a, b, out); }}
 UKL_INLINE void ukl_t2_p3_run(UKL_GLOBAL const uint32_t* items, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out) {{ {p}p3_run(items, a, b, out); }}
 UKL_INLINE void ukl_t2_p3_write(UKL_GLOBAL const uint32_t* items, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum, UKL_GLOBAL uint32_t* container, UKL_GLOBAL uint32_t* head_at) {{ {p}p3_write(items, a, b, sum, container, head_at); }}
@@ -2027,7 +2038,7 @@ UKL_INLINE void ukl_t2_p1_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const 
 }
 
 /// The phases' block operators the printer prints, in order (each after the ones it calls).
-const PHASE_FNS: &[&str] = &["bracket_code", "empty_close_at", "p1_unit", "p1_run", "p1_merge", "p1_write", "starts_level", "last_unit", "last_merge", "p3_run", "p3_write", "step_cont", "walk_depth_at", "known_rets", "places_unit_w", "places_merge_w", "shape_unit", "shape_merge", "p8a_write", "kids_unit", "kids_merge", "p8b_run", "p8b_write", "chunk_frames", "t2_layout"];
+const PHASE_FNS: &[&str] = &["bracket_code", "empty_close_at", "p1_unit", "p1_run", "p1_merge", "p1_write", "starts_level", "last_unit", "last_merge", "p3_run", "p3_write", "step_cont", "walk_depth_at", "known_rets", "places_unit_w", "places_merge_w", "shape_unit", "shape_merge", "p8a_write", "kids_unit", "kids_merge", "p8b_run", "p8b_write", "chunk_frames", "t2_layout", "b_unit", "b_merge", "b_kind", "b_meets", "b_run", "b_write", "tree_level", "b_find", "b_check"];
 
 /// Tier 2 as phases as UKL kernels (decision 0726), launched a phase at a time in order: `{p}phases` the program's
 /// phases, each lane its item, and `{p}zphases` those of group items (16z's).

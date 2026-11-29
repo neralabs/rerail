@@ -5,6 +5,8 @@
 //   The layout (each tree's and array's offset) is no phase: `t2_layout`, printed from the Rust, a function of what the
 //   host gives (the records a chunk, the records' room, the blocks' room), which each phase computes where it reads it
 //   and the host sizes the buffers by. So nothing can need more room than the host laid out.
+//   B    each chunk's bracket word's counts (`b_run`), a leaf of B's tree (`b_merge`); BW its anti-opens' and opens'
+//        kinds pushed at the places its sum gives (`b_write`), read later by a walk on the tree (`b_find`).
 //   P1   each chunk's depth summary (`p1_run`), a leaf of P1's tree (`p1_merge`).
 //   P1W  each chunk's sum walked down, its records' depths and items written from it (`p1_write`); item 0 says the
 //        items (P1's root), and the level sort's chunks (its trees' leaves).
@@ -113,13 +115,19 @@
 #define UKL_T2_O_ZSTORED 20u
 #define UKL_T2_O_ZSTART 21u
 #define UKL_T2_O_ZKIND 22u
+#define UKL_T2_O_ANTI 23u
+#define UKL_T2_O_OPENS 24u
 #define UKL_T2_LINE_BYTES 512u
 
-#define UKL_T2_PH_P1 0u
-#define UKL_T2_PH_P1W 1u
+// B, the brackets (decision 0726's four functions, version 4): each chunk's bracket word's counts, a leaf of its tree
+// (`b_run`, `b_merge`); BW each chunk's anti-opens' and opens' kinds pushed from its sum (`b_write`).
+#define UKL_T2_PH_B 0u
+#define UKL_T2_PH_BW 1u
+#define UKL_T2_PH_P1 2u
+#define UKL_T2_PH_P1W 3u
 // The level sort: `UKL_T2_SORT` stages of the library's sort of rows (`json_t2_sort`'s launches).
 #define UKL_T2_SORT UKL_SORT_ROWS_STAGES(16u)
-#define UKL_T2_PH_P2 2u
+#define UKL_T2_PH_P2 4u
 #define UKL_T2_PH_P3 (UKL_T2_PH_P2 + UKL_T2_SORT)
 #define UKL_T2_PH_P3W (UKL_T2_PH_P3 + 1u)
 #define UKL_T2_PH_P4 (UKL_T2_PH_P3 + 2u)
@@ -164,11 +172,14 @@
 // 16z's: the heads' (Last), the stored bytes'.
 #define UKL_T2_TZH 7u
 #define UKL_T2_TZ3 8u
+// B's (the brackets').
+#define UKL_T2_TBR 9u
 #define UKL_T2_OP_P1 0u
 #define UKL_T2_OP_LAST 3u
 #define UKL_T2_OP_PLACES 4u
 #define UKL_T2_OP_SHAPE 5u
 #define UKL_T2_OP_KIDS 6u
+#define UKL_T2_OP_B 7u
 // A place map's words (the grammar's places, at most this many), a shape's.
 #define UKL_T2_W_PLACES 32u
 #define UKL_T2_W_SHAPE 10u
@@ -203,6 +214,9 @@ UKL_INLINE uint32_t ukl_t2_walk_refused(void);
 UKL_INLINE uint32_t ukl_t2_walk(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t len, UKL_GLOBAL const uint32_t* toks,
                                 UKL_GLOBAL const uint32_t* depth, UKL_GLOBAL const uint32_t* container, uint32_t low, uint32_t a, uint32_t b, uint32_t pl,
                                 UKL_GLOBAL uint8_t* ret, UKL_PRIVATE uint32_t* s, bool write, UKL_GLOBAL uint32_t* ev, UKL_GLOBAL uint32_t* items, UKL_COHERENT const uint32_t* at);
+UKL_INLINE void ukl_t2_b_run(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT uint32_t* out);
+UKL_INLINE void ukl_t2_b_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum,
+                               UKL_COHERENT const uint32_t* own, UKL_GLOBAL uint32_t* anti, UKL_GLOBAL uint32_t* opens);
 UKL_INLINE void ukl_t2_p1_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t a, uint32_t b, UKL_COHERENT const uint32_t* sum,
                                 UKL_GLOBAL uint32_t* depth, UKL_GLOBAL uint32_t* items, UKL_GLOBAL uint32_t* head_at);
 
@@ -232,6 +246,8 @@ UKL_INLINE uint32_t ukl_ph_tree(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t k)
             return UKL_T2_OP_SHAPE;
         if (t == UKL_T2_TP8B)
             return UKL_T2_OP_KIDS;
+        if (t == UKL_T2_TBR)
+            return UKL_T2_OP_B;
         if (t == UKL_T2_TB || t == UKL_T2_TZ3)
             return UKL_PH_OP_ADD;
         return UKL_T2_OP_LAST;
@@ -958,7 +974,13 @@ UKL_INLINE void ukl_ph_item(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c)
 {
     UklPhPool m = r->m;
     uint32_t n = r->n, size = m[UKL_T2_SIZE], a = c * size, b = a + size < n + 1u ? a + size : n + 1u;
-    if (ph == UKL_T2_PH_P1) {
+    if (ph == UKL_T2_PH_B) {
+        ukl_t2_b_run(r->src, r->starts, n, a, b, ukl_ph_leaf(r, UKL_T2_TBR, c));
+        ukl_ph_up(r, UKL_T2_TBR, c);
+    } else if (ph == UKL_T2_PH_BW) {
+        ukl_t2_b_write(r->src, r->starts, n, a, b, ukl_ph_sum(r, UKL_T2_TBR, c), ukl_ph_leaf(r, UKL_T2_TBR, c), r->arrays + ukl_t2_at(m, UKL_T2_O_ANTI),
+                       r->arrays + ukl_t2_at(m, UKL_T2_O_OPENS));
+    } else if (ph == UKL_T2_PH_P1) {
         ukl_t2_p1_run(r->src, r->starts, n, a, b, ukl_ph_leaf(r, UKL_T2_TP1, c));
         ukl_ph_up(r, UKL_T2_TP1, c);
     } else if (ph == UKL_T2_PH_P1W) {
