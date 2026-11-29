@@ -16,24 +16,30 @@ fn the_tune_rows_sizes_are_the_types() {
     assert_eq!(row("getPartitionSplitsKernel", "wLocalSize"), "localBucketMem / 16");
 }
 
-/// A tree's levels (`randomforest_train.uglycl`) check against the kernels' declared rows: every buffer each launch
-/// binds is the program's, of its type and access, and every launch fact's names are known; its launches stay within
-/// its bound, seven a level.
+/// A tree's levels (`randomforest_train.scm`) check against the kernels' declared rows: each call passes every buffer
+/// row of its kernel a parameter, of the row's type, and every scalar its launch facts use; a parameter is a buffer or
+/// a scalar, and the loop reads scalars only. Its launches stay within the bound its loop gives, seven a level.
 #[test]
 fn the_training_program_checks_against_the_kernels() {
-    let (p, kernels) = crate::randomforest::train_levels().unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(kernels.len(), 7);
-    struct Count(Vec<&'static str>);
+    let c = crate::randomforest::train_levels().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(c.kernels.len(), 7);
+    assert_eq!(c.launches.to_string(), "(* levels 7)");
+    let scalars: Vec<&str> = c.program.params.iter().zip(&c.kinds).filter(|(_, k)| **k == rerail_uglycl::Kind::Scalar).map(|(p, _)| p.as_str()).collect();
+    assert_eq!(scalars, ["levels", "num-rows", "num-active-features", "num-active-buckets"]);
+    assert!(c.kinds.iter().all(|k| *k != rerail_uglycl::Kind::Unused), "every parameter is used");
+    struct Count(Vec<String>);
     impl rerail_uglycl::Launcher for Count {
-        fn launch(&mut self, _site: usize, kernel: &str, _scalars: &std::collections::HashMap<String, i64>) -> Result<(), String> {
-            self.0.push(declared::KERNELS.iter().find(|k| k.name == kernel).unwrap().name);
+        fn launch(&mut self, _site: usize, kernel: &'static rerail_ukl::declared::Declared, buffers: &[(&'static str, usize)], scalars: &[(&'static str, i64)]) -> Result<(), String> {
+            assert_eq!(buffers.len(), kernel.rows.iter().filter(|r| rerail_uglycl::binds(r.access).is_some()).count(), "{}", kernel.name);
+            self.0.push(format!("{} {scalars:?}", kernel.name));
             Ok(())
         }
     }
-    let mut c = Count(Vec::new());
-    let r = rerail_uglycl::run(p, &[("levels", 3), ("numRows", 10), ("numActiveFeatures", 2), ("numActiveBuckets", 8)], &mut c).unwrap();
-    assert_eq!(r.launches, 7 + 7 + 2);
-    assert_eq!(c.0[14..], ["getPartitionSplitsKernel", "bestPartitionSplitKernel"]);
+    let mut n = Count(Vec::new());
+    let r = rerail_uglycl::run(c, &[("levels", 3), ("num-rows", 10), ("num-active-features", 2), ("num-active-buckets", 8)], &mut n).unwrap();
+    assert_eq!((r.launches, r.bound), (7 + 7 + 2, 21));
+    assert_eq!(n.0[3..7], [r#"clearBucketsKernel [("numActiveBuckets", 8)]"#, r#"updatePartitionNumbersKernel [("numRows", 10)]"#, r#"updateBucketsKernel [("numRows", 10), ("numActiveFeatures", 2)]"#, r#"fixupBucketsKernel [("numActiveBuckets", 8)]"#]);
+    assert_eq!(n.0[14..], [r#"getPartitionSplitsKernel [("numActiveFeatures", 2)]"#, "bestPartitionSplitKernel []"]);
 }
 
 /// Every kernel's template is made from its rows, and has a parameter for each buffer and threadgroup row and each

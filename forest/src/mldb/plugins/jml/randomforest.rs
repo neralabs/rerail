@@ -316,42 +316,37 @@ fn run(queue: &ComputeQueue, name: &str, args: &[(&str, ComputeKernelArgument)],
     k.enqueue(args, grid, &mut ctx)
 }
 
-/// The levels of a tree's training: `randomforest_train.uglycl`, parsed and checked against the kernels' declared rows
-/// (once), and each launch site's kernel.
-pub(crate) fn train_levels() -> Result<(&'static rerail_uglycl::Program, &'static [&'static rerail_ukl::declared::Declared]), String> {
+/// The levels of a tree's training: `randomforest_train.scm`, read and checked against the kernels' declared rows
+/// (once).
+pub(crate) fn train_levels() -> Result<&'static rerail_uglycl::Checked, String> {
     use crate::randomforest_kernels_metal::declared;
-    type Checked = (rerail_uglycl::Program, Vec<&'static rerail_ukl::declared::Declared>);
-    static PROGRAM: std::sync::OnceLock<Result<Checked, String>> = std::sync::OnceLock::new();
-    let (p, k) = PROGRAM
+    static PROGRAM: std::sync::OnceLock<Result<rerail_uglycl::Checked, String>> = std::sync::OnceLock::new();
+    PROGRAM
         .get_or_init(|| {
-            let p = rerail_uglycl::parse(include_str!("randomforest_train.uglycl"))?;
-            rerail_uglycl::check(&p, declared::KERNELS, declared::STRUCTS).map_err(|e| e.join("\n"))?;
-            let k = p.sites.iter().map(|s| declared::KERNELS.iter().find(|k| k.name == s).unwrap()).collect();
-            Ok((p, k))
+            let p = rerail_uglycl::parse(include_str!("randomforest_train.scm"))?;
+            rerail_uglycl::check(p, declared::KERNELS, declared::STRUCTS).map_err(|e| e.join("\n"))
         })
         .as_ref()
-        .map_err(Clone::clone)?;
-    Ok((p, k))
+        .map_err(Clone::clone)
 }
 
-/// The interpreted lowering's launches for one tree: each kernel's buffer rows bound to the program's buffers of their
-/// names, its other knowns from the program's scalars, and each site planned once per shape of tree (`launch_site`).
+/// The interpreted lowering's launches for one tree: each kernel's buffer rows bound to the buffers the program's
+/// arguments name (`buffers`, by the program's parameter), and each site planned once per shape of tree
+/// (`launch_site`).
 struct Levels<'t, 'o, 'a, 'b> {
     part: &'t FeatureSamplingTrainerPartition<'o, 'a>,
-    kernels: &'static [&'static rerail_ukl::declared::Declared],
-    buffers: &'t [(&'static str, ComputeKernelArgument<'b>)],
-    scalars: &'t [(&'static str, i64)],
+    buffers: Vec<Option<ComputeKernelArgument<'b>>>,
+    params: &'static [String],
 }
 
 impl rerail_uglycl::Launcher for Levels<'_, '_, '_, '_> {
-    fn launch(&mut self, site: usize, kernel: &str, _scalars: &std::collections::HashMap<String, i64>) -> Result<(), String> {
-        let d = self.kernels[site];
-        let mut named = Vec::with_capacity(d.rows.len());
-        for r in d.rows.iter().filter(|r| rerail_uglycl::binds(r.access).is_some()) {
-            let a = self.buffers.iter().find(|(n, _)| *n == r.name).ok_or_else(|| format!("{kernel}: no buffer {}", r.name))?.1;
-            named.push((r.name, a));
+    fn launch(&mut self, _site: usize, kernel: &'static rerail_ukl::declared::Declared, buffers: &[(&'static str, usize)], scalars: &[(&'static str, i64)]) -> Result<(), String> {
+        let mut named = Vec::with_capacity(buffers.len());
+        for &(row, p) in buffers {
+            let a = self.buffers[p].ok_or_else(|| format!("#:{row}: no buffer for {}", self.params[p]))?;
+            named.push((row, a));
         }
-        self.part.launch_site(d.name, &named, self.scalars)
+        self.part.launch_site(kernel.name, &named, scalars)
     }
 }
 
@@ -776,32 +771,37 @@ impl<'o, 'a> FeatureSamplingTrainerPartition<'o, 'a> {
             }
         };
         let q = &self.depth_queue;
-        let (program, kernels) = train_levels()?;
+        let program = train_levels()?;
         let buffers = [
-            ("treeTrainingInfo", B(&self.device_tree_training_info)),
-            ("treeDepthInfo", B(&self.device_tree_depth_info)),
-            ("bucketNumbers", B(&self.device_bucket_numbers)),
-            ("activeFeatureList", B(&self.device_active_feature_list)),
-            ("featureIsOrdinal", B(&o.device_feature_is_ordinal)),
-            ("bucketData", B(&o.bucket_data)),
-            ("bucketDataOffsets", B(&o.device_bucket_data_offsets)),
-            ("bucketEntryBits", B(&o.device_bucket_entry_bits)),
-            ("decodedRows", B(data.decoded_rows(o))),
+            ("tree-training-info", B(&self.device_tree_training_info)),
+            ("tree-depth-info", B(&self.device_tree_depth_info)),
+            ("bucket-numbers", B(&self.device_bucket_numbers)),
+            ("active-feature-list", B(&self.device_active_feature_list)),
+            ("feature-is-ordinal", B(&o.device_feature_is_ordinal)),
+            ("bucket-data", B(&o.bucket_data)),
+            ("bucket-data-offsets", B(&o.device_bucket_data_offsets)),
+            ("bucket-entry-bits", B(&o.device_bucket_entry_bits)),
+            ("decoded-rows", B(data.decoded_rows(o))),
             ("buckets", B(&self.device_partition_bucket_pool)),
-            ("wAll", B(&self.device_w_all_pool)),
-            ("featurePartitionSplits", B(&self.device_feature_partition_splits_pool)),
-            ("allPartitionSplits", B(&splits_pool)),
-            ("partitionIndexes", B(&self.device_partition_index_pool)),
-            ("partitionInfo", B(&self.device_partition_info_pool)),
-            ("smallSideIndexes", B(&self.small_side_indexes)),
-            ("smallSideIndexToPartition", B(&self.small_side_index_to_partition_numbers)),
+            ("w-all", B(&self.device_w_all_pool)),
+            ("feature-partition-splits", B(&self.device_feature_partition_splits_pool)),
+            ("all-partition-splits", B(&splits_pool)),
+            ("partition-indexes", B(&self.device_partition_index_pool)),
+            ("partition-info", B(&self.device_partition_info_pool)),
+            ("small-side-indexes", B(&self.small_side_indexes)),
+            ("small-side-index-to-partition", B(&self.small_side_index_to_partition_numbers)),
             ("partitions", B(&self.device_partitions)),
             ("directions", B(&self.directions)),
-            ("nonZeroDirectionIndices", B(&self.non_zero_direction_indices)),
-            ("numNonZeroDirectionIndices", B(&self.num_non_zero_direction_indices)),
+            ("non-zero-direction-indices", B(&self.non_zero_direction_indices)),
+            ("num-non-zero-direction-indices", B(&self.num_non_zero_direction_indices)),
         ];
-        let scalars = [("levels", o.device_levels as i64 + 1), ("numRows", nr as i64), ("numActiveFeatures", naf as i64), ("numActiveBuckets", nab as i64)];
-        let mut launcher = Levels { part: self, kernels, buffers: &buffers, scalars: &scalars[1..] };
+        let scalars = [("levels", o.device_levels as i64 + 1), ("num-rows", nr as i64), ("num-active-features", naf as i64), ("num-active-buckets", nab as i64)];
+        let params = &program.program.params[..];
+        let mut bound = vec![None; params.len()];
+        for (name, b) in buffers {
+            *bound.get_mut(program.param(name).ok_or_else(|| format!("train-levels has no parameter {name}"))?).unwrap() = Some(b);
+        }
+        let mut launcher = Levels { part: self, buffers: bound, params };
         rerail_uglycl::run(program, &scalars, &mut launcher)?;
         q.enqueue_copy_between_device_regions(&self.device_tree_depth_info, &result_tree_depth_info, 0, 0, std::mem::size_of::<TreeDepthInfo>() as u64);
         let continuation = continuation_to.map(|(a, b, c)| {

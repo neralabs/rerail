@@ -138,7 +138,35 @@ each launch to a `Launcher`, and a run past the launch bound is an error.
 - The forest's tests (43, the two benchmarks aside), UglyCL's (5) and UKL's (19) pass on Metal (the M3, from an empty kernel store) and on CUDA
   (a Linux host), the device's trees equal to the host trainers'.
 
+**Programs in Scheme, read by a Bitlex grammar** (the user, 2026-11-28: "please make the training program some
+language that already exists, probably something lispy but open to other suggestions / that program is just too
+weired... kernel launches without parameters? what the hell?", and "make sure that you read the program with a
+bitlex parser and a tape, not a hand-coded reader").
+
+- A program is one R7RS `define`. Its parameters are the run's buffers and host scalars, untyped. Its body uses
+  `do` (counting one variable by 1), `when`, `unless`, `if` and `begin`, and calls its kernels. A call passes each
+  argument by keyword (`#:row value`, Racket's and Guile's keyword syntax): each buffer row a parameter, and each
+  scalar the kernel's facts use. Nothing is bound implicitly. A parameter's name is the program's (`w-all`), the
+  keyword is the row's (`#:wAll`).
+- The checker holds each call to its kernel's rows. Every buffer row is passed a parameter, and a parameter is passed
+  to rows of one element type and is a buffer or a scalar, never both. Every scalar the `DOMAIN`, `GRID`,
+  threadgroup rows and `ARGS` fields use is passed, except tuneables and what the solver learns from the rest. A call
+  may pass a tuneable, which overrides its default. A keyword that names nothing of the kernel's is an error, and a
+  condition or a loop's range reads scalars only. The launch bound is derived from the loops (`(* levels 7)` for the
+  forest's levels), no longer written, and a run past it is an error.
+- The reader is `native/crates/uglycl/uglycl.bitlex`: `(`, `)`, comments as extras, and numbers, symbols and
+  `#:` keywords as kinds of their own. Its tiers are the Bitlex compiler's Rust (`uglycl/src/tier1.rs`, `tier2.rs`,
+  generated; `rerail-parser-tests`' `uglycl_rust_is_current` checks them, `RERAIL_BLESS=1` writes them). Tier 2
+  writes a format 16 tape, and `parse` reads it in place (kinds from its code table, text from its spans, a list's
+  items as its children). The generator cannot run in `rerail-uglycl`'s own tests: `cpu_stream → metal → accel-gpu
+  → forest → uglycl` is a cycle.
+- The grammar's three `assume ... at starts` facts (a start is in code, a `;` there opens a comment, a word starts
+  there) let tier 1 tell a token by its first byte. Without them the generated loop read masks the generator emits
+  only under `test-hooks`, so the crate built only in test builds. That generator gap is open.
+- The forest's levels are `randomforest_train.scm` (was `randomforest_train.uglycl`). `schedule_training` binds its
+  buffers by the program's parameter names, and the launcher hands each call's rows and scalars to `launch_site`.
+
 Where this differs from the design page (§1, §2) is on its own page, for review
-(https://claude.ai/artifact/KziAgo79XMjfH7rdYc3zZR): the rows' four-field form, the `GRID` and `SOLVE` kinds, and the
-program's buffers as its parameters. §2's constructs the training program does not use are not built: `loop until`, `if`
+(https://claude.ai/artifact/KziAgo79XMjfH7rdYc3zZR): the rows' four-field form, the `GRID` and `SOLVE` kinds, the
+program's buffers as its parameters, Scheme with keyword arguments, and the Bitlex reader. §2's constructs the training program does not use are not built: `loop until`, `if`
 on a word, `over` a word, words and rooms declared in the body, `launch ... by kind`, queues, library operators and `call`.

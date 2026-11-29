@@ -5075,6 +5075,7 @@ dependencies = [
  "metal",
  "objc",
  "rayon",
+ "rerail-ukl",
  "rerail-ukl-rows",
  "rerail-ukl-rust",
 ]
@@ -9931,6 +9932,11 @@ dependencies = [
 name = "rerail-uglycl"
 version = "0.1.0"
 dependencies = [
+ "bitlex",
+ "rerail-bitlex",
+ "rerail-cpu-stream",
+ "rerail-simd8",
+ "rerail-tape-format",
  "rerail-uglycl",
  "rerail-ukl-rows",
 ]
