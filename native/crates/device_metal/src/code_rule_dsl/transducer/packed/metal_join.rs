@@ -145,6 +145,16 @@ pub(in crate::code_rule_dsl) const ROW_FIND: u32 = 1 << 10;
 /// With `ROW_FIND`: a text no atom is keeps its row, its value -1, so a negated atom keyed by it finds no row and
 /// passes, as the CPU's probe by its interned value finds none.
 pub(in crate::code_rule_dsl) const ROW_FIND_NONE: u32 = 1 << 11;
+/// With `ROW_FIND`: a text no atom is keeps its row, its value its own (an arena text, one a content where the arena
+/// is canonical): a head's made text, a symbol where its atom is, else named by the host once placed.
+pub(in crate::code_rule_dsl) const ROW_FIND_TEXT: u32 = 1 << 12;
+
+/// Whether heads' made texts are found on the device (`ROW_FIND_TEXT`), else named by the host
+/// (`RERAIL_TEXT_HEADS=named`); read once.
+pub(in crate::code_rule_dsl) fn found_heads() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RERAIL_TEXT_HEADS").map_or(true, |v| v != "named"))
+}
 pub(in crate::code_rule_dsl) const TEXTFN_LOWER: u32 = 0;
 pub(in crate::code_rule_dsl) const TEXTFN_HEAD: u32 = 1;
 pub(in crate::code_rule_dsl) const TEXTFN_DIR: u32 = 2;
@@ -1489,6 +1499,28 @@ impl Table {
         unsafe { std::slice::from_raw_parts(self.buffer.buffer.contents().cast::<i64>().add(slot * self.cap), n.min(self.cap)) }
     }
 
+    /// Slot `slot`'s first `n` values rewritten in place by `f` (a made text's arena value to its symbol), once the
+    /// command buffer that wrote them completed and before any that reads them is committed.
+    pub(in crate::code_rule_dsl) fn rewrite(&self, slot: usize, n: usize, mut f: impl FnMut(i64) -> i64) {
+        let (base, n) = match &self.place {
+            Some(p) => {
+                let (at, cap) = (p.rec.get(0) as usize, p.rec.get(1) as usize);
+                let arena = p.arena.borrow();
+                let Some(a) = arena.as_ref().filter(|_| at > 0) else { return };
+                assert!(8 * (at - 1 + self.slots * cap) <= a.buffer.length() as usize, "a placed table past its arena");
+                // SAFETY: as `column`'s; the arena is never freed while the table's place holds it.
+                (unsafe { a.buffer.contents().cast::<i64>().add(at - 1 + slot * cap) }, n.min(cap))
+            }
+            // SAFETY: the table holds `cap` values per slot.
+            None => (unsafe { self.buffer.buffer.contents().cast::<i64>().add(slot * self.cap) }, n.min(self.cap)),
+        };
+        for i in 0..n {
+            // SAFETY: within the slot's `n` values (above); no reference to the buffer is held, and no command reads
+            // or writes it now (the caller's).
+            unsafe { base.add(i).write(f(base.add(i).read())) };
+        }
+    }
+
     pub(in crate::code_rule_dsl) fn bytes(&self) -> usize {
         8 * self.slots.max(1) * self.cap
     }
@@ -1966,6 +1998,9 @@ pub(in crate::code_rule_dsl) struct Batch {
     /// The texts its jobs' text functions make, made the first time a job asks.
     arena: Option<std::rc::Rc<Arena>>,
     arena_cap: usize,
+    /// Whether its arena, once made, keeps its texts one value a content (`texts_canonical`): a batch whose heads'
+    /// made texts are found (`found_heads`), their rows made distinct by value.
+    canon_texts: bool,
     /// The indexes its work builds, marked built when it is done: those queued before a gate that stopped
     /// (`gated` then) alone.
     building: Vec<Building>,
@@ -2089,6 +2124,7 @@ impl Batch {
             dummy: Held::new(64)?,
             arena: None,
             arena_cap: cap,
+            canon_texts: false,
             building: Vec::new(),
             borrowed: Vec::new(),
             atoms: None,
@@ -2191,12 +2227,24 @@ impl Batch {
         Ok(b)
     }
 
-    /// Its text arena, shared by its jobs.
+    /// Its text arena, shared by its jobs: its texts one value a content where `texts_canonical` asked for it.
     pub(in crate::code_rule_dsl) fn arena(&mut self) -> Result<std::rc::Rc<Arena>, Error> {
         if self.arena.is_none() {
-            self.arena = Some(std::rc::Rc::new(Arena::new(self.arena_cap)?));
+            self.arena = Some(std::rc::Rc::new(if self.canon_texts { Arena::canonical(self.arena_cap)? } else { Arena::new(self.arena_cap)? }));
         }
         Ok(self.arena.clone().expect("the arena"))
+    }
+
+    /// Its arena's texts one value a content (`Arena::canonical`): a found head's rows are made distinct by value
+    /// (`ROW_FIND_TEXT`). An error where its arena was made already, plain.
+    pub(in crate::code_rule_dsl) fn texts_canonical(&mut self) -> Result<(), Error> {
+        match &self.arena {
+            Some(a) if a.canon.is_none() => Err(Error::BackendCapacity),
+            _ => {
+                self.canon_texts = true;
+                Ok(())
+            }
+        }
     }
 
     /// The open submission, for a launch made at once: the program of the levels queued before it launched first
@@ -5145,8 +5193,23 @@ impl Kit {
         for f in &blocks {
             let old = f.block.kept_device_buffer(device);
             let new = f.block.device_buffer(device).map_err(|_| Error::BackendCapacity)?;
-            if let Some((ob, len)) = old {
-                self.rebind(address(&ob)?, len as u64, &new)?;
+            // Every wrap of it the program reaches it through: its kept one, and those its jobs bound when they were
+            // encoded, which a later encoding may have wrapped again since (its kept wrap is then another). Each is
+            // the block's pages from its first (one block, one place: decision 0353), so the same offsets in the new.
+            let na = address(&new)?;
+            let host = new.contents() as usize;
+            let mut wraps: Vec<(u64, u64)> = old.iter().map(|(b, len)| Ok::<_, Error>((address(b)?, *len as u64))).collect::<Result<_, _>>()?;
+            for (b, _) in &self.uses {
+                if b.contents() as usize == host {
+                    wraps.push((address(b)?, b.length()));
+                }
+            }
+            wraps.sort_unstable();
+            wraps.dedup_by_key(|w| w.0);
+            for (at, len) in wraps {
+                if at != na {
+                    self.rebind(at, len, &new)?;
+                }
             }
         }
         // The index builds' rows, where they moved in their blocks.

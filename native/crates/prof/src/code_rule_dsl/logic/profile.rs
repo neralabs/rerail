@@ -3465,6 +3465,9 @@ pub struct Report {
     pub maps_grown: u32,
     /// Its programs: one a stratum (a wave's first stratum's report, its wave's).
     pub programs: u32,
+    /// Of those, the programs that placed its text heads once the host named their texts (`device::place_named`):
+    /// one for a stratum run alone, one for a whole wave (its first stratum's report).
+    pub named: u32,
     /// Runs again from an overflowing stage.
     pub reruns: u32,
     pub gpu_seconds: f64,

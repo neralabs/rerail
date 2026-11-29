@@ -4120,6 +4120,9 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
         let finds = s.agg[0] & (1 << 10) != 0;
         // `ROW_FIND_NONE` (bit 11): a text no atom is keeps its row, its value -1 (a negated atom's key: no row has it).
         let keep_none = s.agg[0] & (1 << 11) != 0;
+        // `ROW_FIND_TEXT` (bit 12): a text no atom is keeps its row, its value the text's (one a content in a
+        // canonical arena): a head's made text, its symbol the atom it is, else the host's to name.
+        let or_text = s.agg[0] & (1 << 12) != 0;
         let ksym = ksym as u32;
         if keeps {
             let e = text_find(vc, 0, pw(5), ksym);
@@ -4130,7 +4133,7 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                 if !full {
                     core::ptr::copy_nonoverlapping(e.add(16), (a as *mut u8).add(16 + off as usize), len as usize);
                 }
-                let value = if !full && finds { atom_of_text(a, off, len, d) } else { text_value(a, table, ctl, canon, off, len, full) };
+                let value = found_value(a, table, ctl, canon, off, len, full, finds, or_text, d);
                 made(ctl, vv, counts, r, value, full, keep_none);
                 continue;
             }
@@ -4315,7 +4318,7 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                 cache_done(vc, 0, e as u64);
             }
         }
-        let value = if !full && finds { atom_of_text(a, off, len, d) } else { text_value(a, table, ctl, canon, off, len, full) };
+        let value = found_value(a, table, ctl, canon, off, len, full, finds, or_text, d);
         if unheld {
             counter(4);
         }
@@ -4487,6 +4490,19 @@ unsafe fn text_value(a: *mut u32, t: *mut u32, ctl: *mut u32, canon: bool, off: 
     } else {
         arena_value(off, len)
     }
+}
+
+/// A made text's value: the atom it is where `finds` (`ROW_FIND`, -1 where none is), else or there its own
+/// (`text_value`) where `or_text` (`ROW_FIND_TEXT`).
+#[allow(clippy::too_many_arguments)]
+unsafe fn found_value(a: *mut u32, t: *mut u32, ctl: *mut u32, canon: bool, off: u32, len: u32, full: bool, finds: bool, or_text: bool, d: *const u8) -> i64 {
+    if !full && finds {
+        let id = atom_of_text(a, off, len, d);
+        if id >= 0 || !or_text {
+            return id;
+        }
+    }
+    text_value(a, t, ctl, canon, off, len, full)
 }
 
 /// A made text's row: its value (`text_value`) and its keep bit: none for a text no atom is (`ROW_FIND`), as the CPU

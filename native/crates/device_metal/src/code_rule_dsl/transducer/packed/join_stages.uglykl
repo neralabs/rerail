@@ -1908,6 +1908,9 @@ UKL_INLINE void row_text_one(Longs L, JSPACE uint32_t* A, JSPACE const uint32_t*
         bool finds = (s->agg[0] & (1u << 10)) != 0;
         // `ROW_FIND_NONE` (bit 11): a text no atom is keeps its row, its value -1 (a negated atom's key: no row has it).
         bool keep_none = (s->agg[0] & (1u << 11)) != 0;
+        // `ROW_FIND_TEXT` (bit 12): a text no atom is keeps its row, its value the text's (one a content in a
+        // canonical arena): a head's made text, its symbol the atom it is, else the host's to name.
+        bool or_text = (s->agg[0] & (1u << 12)) != 0;
         uint32_t ksym = 0;
         if (keeps) {
             int64_t kv = key_value(s, L, row, 7);
@@ -1929,7 +1932,8 @@ UKL_INLINE void row_text_one(Longs L, JSPACE uint32_t* A, JSPACE const uint32_t*
                     JSPACE uint8_t* o = (JSPACE uint8_t*)A + 16 + off;
                     for (uint32_t i = lane; i < len; i += SGW) o[i] = e[16 + i];
                 }
-                int64_t value = full ? -1 : finds ? atom_of_text(A, off, len, D, lane __UKL_ARGS) : (canon ? canon_text(A, T, off, len, ctl, lane __UKL_ARGS) : arena_value(off, len));
+                int64_t value = full ? -1 : finds ? atom_of_text(A, off, len, D, lane __UKL_ARGS) : -1;
+                if (!full && (!finds || (or_text && value < 0))) value = canon ? canon_text(A, T, off, len, ctl, lane __UKL_ARGS) : arena_value(off, len);
                 if (lane == 0) {
                     if (full) ukl_atomic_or(&ctl[6], 64u);
                     V[row] = value;
@@ -2121,7 +2125,8 @@ UKL_INLINE void row_text_one(Longs L, JSPACE uint32_t* A, JSPACE const uint32_t*
                 if (lane == 0) clif_cache_done(VC, 0ul, r & ~3ul);
             }
         }
-        int64_t value = full ? -1 : finds ? atom_of_text(A, off, len, D, lane __UKL_ARGS) : (canon ? canon_text(A, T, off, len, ctl, lane __UKL_ARGS) : arena_value(off, len));
+        int64_t value = full ? -1 : finds ? atom_of_text(A, off, len, D, lane __UKL_ARGS) : -1;
+        if (!full && (!finds || (or_text && value < 0))) value = canon ? canon_text(A, T, off, len, ctl, lane __UKL_ARGS) : arena_value(off, len);
         if (lane == 0) {
             if (full) ukl_atomic_or(&ctl[6], 64u);
             if (unheld && s->counter != NONE) ukl_atomic_or(&counters[s->counter], 4u);
