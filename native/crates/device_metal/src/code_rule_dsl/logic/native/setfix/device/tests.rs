@@ -2202,6 +2202,9 @@ use rerail_blocks::vector::Vector;
             format!("pos {a} v0 v1\nfunc rr_add v2 v0 v1\nfunc rr_sub v3 v1 i:3\nlt v3 v0\npos {b} v1 v4\nhead v0 v2 v4"),
             // A semi-join (the probed row's column unread), a compare of two slots after it.
             format!("pos {a} v0 v1\npos {b} v1 _\nlt v1 v0\nhead v0 v1"),
+            // Aggregates by a key: a count bound, the least of a column bound (a key of no rows has none).
+            format!("pos {b} v0 v1\ncount {a} _ v0 v2\nhead v1 v2"),
+            format!("pos {b} v0 v1\nmin {a} _ v0 0 v2\nhead v1 v2"),
         ];
         for (q, rule) in rules.iter().enumerate() {
             let mut got = Vec::new();

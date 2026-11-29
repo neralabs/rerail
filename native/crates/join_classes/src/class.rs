@@ -3,19 +3,20 @@
 //! both call: the executor instead of the program's stages, the lab to hold it to the program's rows.
 
 use crate::parts::{EmitSetup, ProbeSetup, STEPS_MOST, ScanSetup, TextLenSetup, Val};
-use crate::parts::{FilterSetup, MapSetup};
+use crate::parts::{AggSetup, FilterSetup, MapSetup};
 use crate::rowprog::{Bind, Read, RowProg, Src};
 use crate::text::{SubTextSetup, TextIsSetup};
 use rerail_blocks::relation::Relation;
 
 /// The slots a class's chunks hold (`Chunk`'s columns): a run whose stages reach a slot past them has no class.
-pub const SLOTS: usize = 9;
+pub const SLOTS: usize = 12;
 
 /// The program's stage modes the parts are of (`join_program::Stage::mode`).
 const JOIN: u32 = 0;
 const SEMI: u32 = 1;
 const ANTI: u32 = 2;
 const FILTER: u32 = 3;
+const AGG: u32 = 4;
 const STRCMP: u32 = 6;
 const TEXTOP: u32 = 7;
 const ROWTEXT: u32 = 10;
@@ -132,6 +133,7 @@ pub enum Part<'a> {
     Filter(FilterSetup),
     Map(MapSetup),
     Pass,
+    Agg(AggSetup<'a, SLOTS>),
     SubText(SubTextSetup),
     TextIs(TextIsSetup),
 }
@@ -147,6 +149,7 @@ impl Part<'_> {
             Part::Filter(_) => "Filter",
             Part::Map(_) => "Map",
             Part::Pass => "Pass",
+            Part::Agg(_) => "Agg",
             Part::SubText(_) => "SubText",
             Part::TextIs(_) => "TextIs",
         }
@@ -159,6 +162,8 @@ impl Part<'_> {
             Part::Scan(s) => s.passed.borrow().clone(),
             Part::Probe(s) => s.passed.borrow().clone(),
             Part::Filter(s) => s.passed.borrow().clone(),
+            // An aggregate's counter: set where a sum passed 64 bits.
+            Part::Agg(s) => vec![u64::from(s.over.get())],
             _ => Vec::new(),
         }
     }
@@ -251,7 +256,7 @@ fn bound(d: &[Desc], upto: usize) -> Vec<usize> {
     let mut b = std::collections::BTreeSet::new();
     for s in &d[..upto] {
         b.extend(s.bind_slot[..s.nbinds.min(16) as usize].iter().map(|&x| x as usize));
-        if matches!(s.mode, STRCMP | ROWTEXT) {
+        if matches!(s.mode, STRCMP | ROWTEXT) || (s.mode == AGG && (s.agg[0] >> 8) & 1 != 0) {
             b.insert(s.bind_slot[0] as usize);
         }
     }
@@ -269,6 +274,7 @@ enum Spec {
     Filter(RowProg),
     Map(Vec<(Read, usize)>),
     Pass,
+    Agg { keys: Vec<(Val, usize)>, cols: Vec<usize>, prog: RowProg, kind: u32, col: Option<usize>, bind: bool, slot: usize },
     SubText { f: u32, from: usize, n0: Val, n1: Val, to: usize },
     TextIs { src: usize, range: usize, y: Val, op: u32, keep: bool },
 }
@@ -284,6 +290,7 @@ impl Spec {
             Spec::Filter(_) => "Filter",
             Spec::Map(_) => "Map",
             Spec::Pass => "Pass",
+            Spec::Agg { .. } => "Agg",
             Spec::SubText { .. } => "SubText",
             Spec::TextIs { .. } => "TextIs",
         }
@@ -321,6 +328,37 @@ fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
                     return Err(at("a filter of keys, a relation's columns, or first".into()));
                 }
                 Spec::Filter(prog)
+            }
+            // An aggregate over a binding's matches by its keys (`aggregate`): its value bound, or its slot tested.
+            (_, AGG) => {
+                if s.rel.is_none() && !forms {
+                    return Err(at("no relation read where it lies".into()));
+                }
+                if s.nkeys == 0 || k == 0 || s.nbinds > 0 || s.agg[0] & 0xff > 3 {
+                    return Err(at(format!("an aggregate of no keys, binds, first, or of kind {}", s.agg[0] & 0xff)));
+                }
+                let keys = (0..s.nkeys.min(8) as usize).map(|i| Ok((key(s, i)?, s.key_rcol[i] as usize))).collect::<Result<Vec<_>, String>>().map_err(at)?;
+                let rcols: Vec<usize> = keys.iter().map(|k| k.1).collect();
+                let (mut cols, prog) = row_prog(s, &rcols).map_err(at)?;
+                let kind = s.agg[0] & 0xff;
+                let col = if s.agg[1] == NONE || kind == 0 {
+                    None
+                } else {
+                    let c = s.agg[1] as usize;
+                    Some(rcols.iter().position(|&k| k == c).unwrap_or_else(|| {
+                        cols.iter().position(|&x| x == c).map_or_else(
+                            || {
+                                cols.push(c);
+                                rcols.len() + cols.len() - 1
+                            },
+                            |i| rcols.len() + i,
+                        )
+                    }))
+                };
+                if !prog.ops.is_empty() || prog.last.is_some() {
+                    return Err(at("an aggregate's operations".into()));
+                }
+                Spec::Agg { keys, cols, prog, kind, col, bind: (s.agg[0] >> 8) & 1 != 0, slot: slot(s.bind_slot[0]).map_err(at)? }
             }
             (_, m) => match m {
             JOIN | SEMI | ANTI if s.rel.is_none() && !forms => return Err(at("no relation read where it lies".into())),
@@ -406,6 +444,9 @@ pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, out: &[usize]) -> Result<Vec<
                 Spec::Filter(prog) => Part::Filter(FilterSetup::new(prog)),
                 Spec::Map(binds) => Part::Map(MapSetup { binds }),
                 Spec::Pass => Part::Pass,
+                Spec::Agg { keys, cols, prog, kind, col, bind, slot } => {
+                    Part::Agg(AggSetup { probe: ProbeSetup::new(rel(), s.index, keys, cols, prog), kind, col, bind, slot, over: Default::default() })
+                }
                 Spec::SubText { f, from, n0, n1, to } => Part::SubText(SubTextSetup { atoms, f, from, n0, n1, to, unheld: Default::default() }),
                 Spec::TextIs { src, range, y, op, keep } => Part::TextIs(TextIsSetup::new(atoms, src, range, y, op, keep)),
             }

@@ -653,6 +653,15 @@ impl<'a, const S: usize> ProbeSetup<'a, S> {
         }
     }
 
+    /// Column `col` of the table's place `p`.
+    #[inline(always)]
+    fn at(&self, p: u32, col: usize) -> i64 {
+        match &self.table {
+            Table::N(t) => t[p as usize * self.width + col].wide(),
+            Table::W(t) => t[p as usize * self.width + col],
+        }
+    }
+
     /// Of `c`'s live rows, those with a match (that passes the program's tests) no longer live where `no`, else
     /// those with none.
     fn exists(&self, c: &mut Chunk<S>, no: bool) {
@@ -753,6 +762,80 @@ impl<const S: usize> Step<S> for Anti {
     #[inline(always)]
     fn run<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, true);
+        next(c);
+    }
+}
+
+/// An aggregate over each live row's matches (the program's `aggregate`, mode `AGG`): their count, or the sum, least
+/// or most of their column `col`; bound into `slot` (`bind`), else a row whose slot `slot` is not it no longer live.
+/// A least or most of no match is no row; a sum past 64 bits sets `over` (the program's counter: its stratum's rows
+/// are then the host's).
+pub struct Agg;
+pub struct AggSetup<'a, const S: usize> {
+    pub probe: ProbeSetup<'a, S>,
+    /// 0 a count, 1 a sum, 2 the least, 3 the most.
+    pub kind: u32,
+    /// The table's column of the value folded (none for a count).
+    pub col: Option<usize>,
+    pub bind: bool,
+    pub slot: usize,
+    pub over: core::cell::Cell<bool>,
+}
+
+impl<const S: usize> Step<S> for Agg {
+    type Setup<'a> = AggSetup<'a, S>;
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &AggSetup<'_, S>, c: &mut Chunk<S>, next: &mut N) {
+        let p = &s.probe;
+        let mut pairs = p.pairs.borrow_mut();
+        pairs.clear();
+        p.find(c, false, &mut pairs);
+        if !p.prog.tests.is_empty() {
+            p.kept(c, &mut pairs, true);
+        }
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        // Each live row's matches, in its order: the pairs are in the rows' order.
+        let mut q = 0;
+        for &r in &at[..n] {
+            let (mut cnt, mut sum, mut mn, mut mx, mut any, mut over) = (0i64, 0i64, 0i64, 0i64, false, false);
+            while q < pairs.len() && pairs[q].0 == r {
+                cnt += 1;
+                if let Some(col) = s.col {
+                    let x = p.at(pairs[q].1, col);
+                    let (y, o) = sum.overflowing_add(x);
+                    over |= o;
+                    sum = y;
+                    mn = if any { mn.min(x) } else { x };
+                    mx = if any { mx.max(x) } else { x };
+                    any = true;
+                }
+                q += 1;
+            }
+            let r = r as usize;
+            let v = match s.kind {
+                1 if over => {
+                    s.over.set(true);
+                    None
+                }
+                2 | 3 if !any => None,
+                0 => Some(cnt),
+                1 => Some(sum),
+                2 => Some(mn),
+                _ => Some(mx),
+            };
+            let keep = match v {
+                Some(v) if s.bind => {
+                    c.cols[s.slot][r] = v;
+                    true
+                }
+                Some(v) => c.cols[s.slot][r] == v,
+                None => false,
+            };
+            if !keep {
+                c.live[r / 64] &= !(1 << (r % 64));
+            }
+        }
         next(c);
     }
 }
