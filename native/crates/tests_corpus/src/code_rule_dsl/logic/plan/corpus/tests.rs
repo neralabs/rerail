@@ -2240,7 +2240,7 @@ fn a_cat_of_a_text_its_join_made_keeps_its_row() {
     let program = format!(r#"
 .decl g(p: symbol)
 .decl member(p: symbol, q: symbol)
-.decl name(p: symbol, m: symbol)
+.decl name(p: symbol, m: symbol) cross_file
 g("a"). g("b"). g("c").
 member("a", "x1{nonce}"). member("a", "x2{nonce}"). member("b", "y{nonce}"). member("c", "z1{nonce}"). member("c", "z2{nonce}"). member("c", "z3{nonce}").
 name(p, m) :- g(p), j = join q by q sep "+" : {{ member(p, q) }}, m = cat("core", ":", j).
@@ -2833,8 +2833,9 @@ fn a_files_entry_is_kept_under_its_own_imports_resolution() {
 /// rows are a fresh run's.
 #[test]
 fn a_files_entry_is_kept_under_the_stages_rows_it_reads() {
+    // `defined` is the route of `used`'s cross-file read, declared (decision 0729 rule 4).
     const PROGRAM: &str = r#"
-.decl defined(x: symbol)
+.decl defined(x: symbol) cross_file staged
 defined(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
 .decl used(n: node, p: symbol, x: symbol)
 used(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(x), docof(n, d), doc(d, p, _).
@@ -2875,17 +2876,19 @@ used(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(x
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Decision 0709 §1: a read leaving every location column open asks whether any file has such a row
-/// (`def(_, x)`: is `x` a function anywhere). The engine reads it from a relation of the names it fixes, which is staged:
-/// `called` is per-file, an edit adding `g` misses `a.py` and `b.py` (whose probe `g` has a row now) alone, and the rows
-/// are a fresh run's.
+/// Decision 0709 §1, under 0729 rule 4: whether any file has a row (`def(_, x)`: is `x` a function anywhere) is read
+/// from a relation of the names it fixes, declared `cross_file staged` (`def_named`): a per-file rule's `def(_, x)` is
+/// its own document's (rule 2). `called` is per-file, an edit adding `g` misses `a.py` and `b.py` (whose probe `g` has
+/// a row now) alone, and the rows are a fresh run's.
 #[test]
 fn an_existence_read_is_staged_as_a_relation_of_names() {
     const PROGRAM: &str = r#"
 .decl def(n: node, x: symbol)
 def(n, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl def_named(x: symbol) cross_file staged
+def_named(x) :- def(_, x).
 .decl called(n: node, p: symbol, x: symbol)
-called(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), def(_, x), docof(n, d), doc(d, p, _).
+called(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), def_named(x), docof(n, d), doc(d, p, _).
 .output called
 "#;
     let files = [("a.py", "def f():\n    pass\n"), ("b.py", "g()\n"), ("c.py", "h()\n"), ("d.py", "def h():\n    pass\n")];
@@ -2912,7 +2915,7 @@ called(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), def(_, 
     let dir = make("existence-memo", &[]);
     let (first, rows) = run(&dir);
     assert_eq!(rows, [row("c.py", "h")], "{rows:?}");
-    let any = format!("{}def_1", super::phases::ANY);
+    let any = "def_named";
     assert!(first.phase_runs.iter().any(|r| r.name.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE) && r.exports.iter().any(|(e, n)| *e == any && *n == 2)), "`{any}` is staged: {:?}", first.phase_runs.iter().map(|r| (&r.name, &r.exports)).collect::<Vec<_>>());
     std::fs::write(dir.join("ws").join(edit.0), edit.1).unwrap();
     let (edited, rows) = run(&dir);
