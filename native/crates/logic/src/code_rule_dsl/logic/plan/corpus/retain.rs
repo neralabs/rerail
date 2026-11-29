@@ -3293,6 +3293,8 @@ impl Retained {
         let whole: Vec<(&str, &Kept)> = derived.iter().copied()
             .filter(|rel| was.names.contains_key(*rel) && !cut.clean.contains(*rel) && !(unchanged.contains(*rel) && was.derived.contains_key(*rel)))
             .filter(|rel| !self.by_delta(was, rel, deltas))
+            // One handed off, or put as its last reader ended (its rows held to the run's end), has its digest.
+            .filter(|rel| !handed.contains_key(*rel))
             .filter_map(|rel| self.framed(rel).map(|k| (rel, k)))
             .collect();
         let mut made: HashMap<&str, u64> = {

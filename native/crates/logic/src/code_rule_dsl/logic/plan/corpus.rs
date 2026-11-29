@@ -1576,10 +1576,12 @@ pub fn run_handed(
         Ok(None) => {
             // The run's manifest names its frame (`reuse::Naming`), kept once it ends.
             let _naming = frame_key.map(reuse::Naming::enter);
-            run_observed(&texts, root, t_facts, out, modes, binding, chunk_nodes, typing, options, image.as_deref_mut()).and_then(|report| {
+            run_observed(&texts, root, t_facts, out, modes, binding, chunk_nodes, typing, options, image.as_deref_mut()).and_then(|mut report| {
                 refuse_unplaced(out)?;
+                // The outputs as written, for the frame: held no longer than this.
+                let written = report.outputs_image.take();
                 if let Some(key) = &frame_key {
-                    reuse::record(&texts, key, root, out, options, &report, image.as_deref().map(Vec::as_slice))?;
+                    reuse::record(&texts, key, root, out, options, &report, image.as_deref().map(Vec::as_slice).or(written.as_deref()))?;
                     return Ok(Report { frame: Some(*key), ..report });
                 }
                 Ok(report)
@@ -9267,13 +9269,23 @@ fn run_observed_within(
                         }
                         _ => None,
                     };
+                    // Read after the run (`wanted`) or written as an output: its rows are held to the run's end, but its
+                    // entry is put here as a handed one's is, once no later stratum reads it, so the store's writer packs
+                    // it while the run goes on, not after it (the cross part's largest, `public_candidate`, `rf_method`,
+                    // `rf_super_method`, were 0.5 s of puts written after the run). Its reads are told at the write.
+                    let put_early: std::cell::RefCell<HashMap<String, retain::Handed>> = std::cell::RefCell::new(HashMap::new());
                     // `false`: not taken, so the run holds it to its end as before.
                     let mut hand = |rel: &str| -> Result<bool> {
-                        if wanted.contains(rel) || fields.is_output(rel) || (driven && !derived_again.borrow().contains(rel)) {
+                        if driven && !derived_again.borrow().contains(rel) {
                             return Ok(false);
                         }
+                        let held_to_end = wanted.contains(rel) || fields.is_output(rel);
                         let Some(held) = crate::code_rule_dsl::logic::native::component::held(db, rel) else { return Ok(false) };
                         let Some(h) = retain::Handed::of(store, &cross_placed, &cross.domains, rel, &held, was_kept.as_ref()) else { return Ok(false) };
+                        if held_to_end {
+                            put_early.borrow_mut().insert(rel.to_owned(), h);
+                            return Ok(false);
+                        }
                         handed.borrow_mut().insert(rel.to_owned(), h);
                         Ok(true)
                     };
@@ -9554,7 +9566,7 @@ fn run_observed_within(
                         let written = if quiet && was.holds_all_stats(&semijoin_stats, &digests) {
                             0
                         } else {
-                            next.write_kept(store, was, &cross_placed, &cross.domains, &split.locations, &cross_sccs, &cut, &cross_inputs, &digests, &unchanged_rels, &run_deltas, handed, inputs_done, &semijoin_stats, &digest_only)?
+                            next.write_kept(store, was, &cross_placed, &cross.domains, &split.locations, &cross_sccs, &cut, &cross_inputs, &digests, &unchanged_rels, &run_deltas, handed.into_iter().chain(put_early.take()).collect(), inputs_done, &semijoin_stats, &digest_only)?
                         };
                         // The base relations' documents, as this run read them (decision 0458): the next run's change.
                         if !digest_only.is_empty() {
@@ -9723,6 +9735,7 @@ fn run_observed_within(
     crate::content_store::write_back::end_wave(crate::content_store::write_back::Boundary::Cross);
     statements.enter("write");
     let writing = crate::code_rule_dsl::logic::profile::span(|| "write the outputs".into());
+    let mut outputs_image: Option<Vec<u8>> = None;
     // Every output has its file, empty when nothing made a row: a run read whole from the memo hands no rows of a
     // file-local output no file made (`rr_embed_req`), which an evaluated run writes empty (O109).
     for rel in &head_outputs {
@@ -9901,9 +9914,14 @@ fn run_observed_within(
                 1
             }
         };
+        // The outermost run's outputs whole, for its frame (`reuse::record`): a nested run (a phase's) keeps none.
+        let whole_bytes = bytes.len();
+        if !nested && !capturing {
+            outputs_image = Some(bytes);
+        }
         if over.is_some() {
             crate::code_rule_dsl::logic::profile::decision("the outputs' overlay (0239 stage 4)", || {
-                format!("{} of {} outputs unchanged, {whole} written whole, {partly} by their rows gone and added ({changed} rows); {wrote} bytes written, where the outputs whole are {}; depth {depth}", made.len() - whole - partly, made.len(), bytes.len())
+                format!("{} of {} outputs unchanged, {whole} written whole, {partly} by their rows gone and added ({changed} rows); {wrote} bytes written, where the outputs whole are {}; depth {depth}", made.len() - whole - partly, made.len(), whole_bytes)
             });
         }
     }
@@ -10040,7 +10058,7 @@ fn run_observed_within(
         CorpusDocs { from_tape: built(&hit_docs_built.0), parsed: built(&hit_docs_built.1), made, documents }
     };
     crate::code_rule_dsl::logic::profile::decision("the corpus batch's documents (Q332)", || format!("{corpus_docs:?}"));
-    let report = Report { corpus_docs, parsed: core::parses(), phases, phase_instructions, phase_clock, files: docs.len(), nodes, native: native.len(), rows, chunks, typing: typed, text: (vocabulary.tests.len(), tested, text_cpu), phase_runs, memo: (memo_hits, memo_unattributed), memo_partial: partial_hits.load(std::sync::atomic::Ordering::Relaxed), settings: (!settings_scopes.is_empty()).then(|| settings.all()), memo_kept, stats_kept: stats_kept.into_inner(), prepared: origin, cross_strata, cross_kept, cone_kept, guests_unseen: guests_unseen.load(std::sync::atomic::Ordering::Relaxed), guest_parses: guest_parses.parsed(), programs: (programs_counted.0.load(std::sync::atomic::Ordering::Relaxed), programs_counted.1.load(std::sync::atomic::Ordering::Relaxed)), values_admitted: values_admitted.load(std::sync::atomic::Ordering::Relaxed), file_tapes: (file_tapes.0.load(std::sync::atomic::Ordering::Relaxed), file_tapes.1.load(std::sync::atomic::Ordering::Relaxed)), cone_rounds, cross_maintained: (cross_maintained, cross_recursive, cross_derived_again), cross_quiet, cross_skipped, cross_unseen, unfillable, language_asked, cross_handed, cross_unloaded, cross_changed, cross_again, cross_delta_counts, consulted, cone_inputs, not_per_document, files_observed: Default::default(), run: None, frame: None, plans: std::iter::once(memo::plan_digest(&memo_program)).chain(program_plans.iter().copied()).chain(part_keys.into_inner().expect("the parts' keys")).chain(nested_plans).collect() };
+    let report = Report { corpus_docs, parsed: core::parses(), phases, phase_instructions, phase_clock, files: docs.len(), nodes, native: native.len(), rows, chunks, typing: typed, text: (vocabulary.tests.len(), tested, text_cpu), phase_runs, memo: (memo_hits, memo_unattributed), memo_partial: partial_hits.load(std::sync::atomic::Ordering::Relaxed), settings: (!settings_scopes.is_empty()).then(|| settings.all()), memo_kept, stats_kept: stats_kept.into_inner(), prepared: origin, cross_strata, cross_kept, cone_kept, guests_unseen: guests_unseen.load(std::sync::atomic::Ordering::Relaxed), guest_parses: guest_parses.parsed(), programs: (programs_counted.0.load(std::sync::atomic::Ordering::Relaxed), programs_counted.1.load(std::sync::atomic::Ordering::Relaxed)), values_admitted: values_admitted.load(std::sync::atomic::Ordering::Relaxed), file_tapes: (file_tapes.0.load(std::sync::atomic::Ordering::Relaxed), file_tapes.1.load(std::sync::atomic::Ordering::Relaxed)), cone_rounds, cross_maintained: (cross_maintained, cross_recursive, cross_derived_again), cross_quiet, cross_skipped, cross_unseen, unfillable, language_asked, cross_handed, cross_unloaded, cross_changed, cross_again, cross_delta_counts, consulted, cone_inputs, not_per_document, files_observed: Default::default(), run: None, frame: None, outputs_image, plans: std::iter::once(memo::plan_digest(&memo_program)).chain(program_plans.iter().copied()).chain(part_keys.into_inner().expect("the parts' keys")).chain(nested_plans).collect() };
     handed.succeeded();
     Ok(report)
 }
@@ -12006,4 +12024,5 @@ fn once_keep<K: std::hash::Hash + Eq, T>(map: &mut HashMap<K, Once<T>>, key: K, 
         }
     }
 }
+
 

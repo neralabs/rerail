@@ -414,6 +414,7 @@ pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path,
         miss("not recorded: the program's summary does not encode");
         return Ok(());
     };
+    // The outputs whole: as the run wrote them (`Report::outputs_image`), else read back from `out`.
     let image = match captured {
         Some(bytes) => bytes.to_vec(),
         None => outputs_of(out, report.rows.keys().map(String::as_str)).into_iter().next().map(|(_, b)| b).unwrap_or_default(),
