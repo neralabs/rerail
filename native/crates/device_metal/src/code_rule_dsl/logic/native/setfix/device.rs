@@ -3578,22 +3578,10 @@ fn encode_place_units(units: &[PlaceUnit<'_, '_>], rep: &mut Report, b: &mut mj:
             if guess == 0 {
                 continue;
             }
-            // The union, in the head's columns, its rows the rules' counts on the device.
+            // The union, in the head's columns, its rows the rules' counts on the device (appended below, every
+            // unit's at once).
             let union = b.table(k, guess).map_err(e)?;
             let words = mj::Words::zeroed(3).map_err(e)?;
-            let cols: Vec<Vec<mj::Col>> = from.iter().map(|&x| {
-                let (plan, r) = (rules[x].0, &runs[x]);
-                plan.head.iter().zip(&plan.head_slots).map(|(c, s)| match c {
-                    Some(v) => mj::Col::Const(*v),
-                    None => mj::Col::From(r.uniq_cols.iter().position(|u| u == s).unwrap_or(0)),
-                }).collect()
-            }).collect();
-            let srcs: Vec<(&mj::Table, usize, &mj::Words, usize, &[mj::Col])> = from.iter().zip(&cols).map(|(&x, c)| {
-                let r = &runs[x];
-                let u = r.uniq.as_ref().expect("the head's distinct rows");
-                (u, u.cap, &r.totals, r.totals.len - 1, c.as_slice())
-            }).collect();
-            b.append_rows(&srcs, &union, (&words, 0)).map_err(e)?;
             // Its rows' key in its first order, where its bounds pack it in 64 bits (t58 increment A): made distinct
             // in that order, so the host takes them as they lie (the stage less its held rows, and the place, keep it).
             let key = bounds.get(&h).and_then(|bd| HeadKey::of(rel.first_order(), bd)).map(|hk| mj::SortKey {
@@ -3607,6 +3595,29 @@ fn encode_place_units(units: &[PlaceUnit<'_, '_>], rep: &mut Report, b: &mut mj:
             heads_all.push(Head { u, h, from, guess, rows: union, slot: Some(0), words, bound, key, one_sorted });
         }
         pres.push(pre);
+    }
+    // Every union's rows appended: every sum, then every copy (`append_rows_each`).
+    {
+        let cols: Vec<Vec<Vec<mj::Col>>> = heads_all.iter().map(|hd| {
+            let (runs, rules) = (units[hd.u].0, units[hd.u].1);
+            hd.from.iter().map(|&x| {
+                let (plan, r) = (rules[x].0, &runs[x]);
+                plan.head.iter().zip(&plan.head_slots).map(|(c, s)| match c {
+                    Some(v) => mj::Col::Const(*v),
+                    None => mj::Col::From(r.uniq_cols.iter().position(|u| u == s).unwrap_or(0)),
+                }).collect()
+            }).collect()
+        }).collect();
+        let srcs: Vec<Vec<(&mj::Table, usize, &mj::Words, usize, &[mj::Col])>> = heads_all.iter().zip(&cols).map(|(hd, cols)| {
+            let runs = units[hd.u].0;
+            hd.from.iter().zip(cols).map(|(&x, c)| {
+                let r = &runs[x];
+                let u = r.uniq.as_ref().expect("the head's distinct rows");
+                (u, u.cap, &r.totals, r.totals.len - 1, c.as_slice())
+            }).collect()
+        }).collect();
+        let unions: Vec<mj::AppendRows<'_>> = heads_all.iter().zip(&srcs).map(|(hd, s)| (s.as_slice(), &hd.rows, (&hd.words, 0))).collect();
+        b.append_rows_each(&unions).map_err(e)?;
     }
     // Every union of more than one rule's rows made distinct.
     for hd in &mut heads_all {

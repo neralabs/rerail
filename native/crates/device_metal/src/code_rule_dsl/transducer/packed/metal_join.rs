@@ -1367,6 +1367,10 @@ struct Rec {
     at: usize,
 }
 
+/// A union `append_rows` makes: its sources (each a table, its room, its count's words and slot, its columns), the
+/// union, and the words and slot its total goes to.
+pub(in crate::code_rule_dsl) type AppendRows<'a> = (&'a [(&'a Table, usize, &'a Words, usize, &'a [Col])], &'a Table, (&'a Words, usize));
+
 /// The records a slab holds (`Batch::rec`).
 const RECS_A_SLAB: usize = 1024;
 
@@ -1482,6 +1486,7 @@ impl Table {
 /// Words the host writes before a submission and reads after it: a rule's row counts per table (`totals`) and its
 /// fused steps' counts (`counters`). The device writes them too, and holders share them (`Rc`), so no reference to
 /// the buffer is ever made: each word is read or written through its address, one access at a time.
+#[derive(Clone)]
 pub(in crate::code_rule_dsl) struct Words {
     held: std::sync::Arc<Held>,
     /// Its first word's place in the buffer: past 0 for words of a slab (`WordsSlab`).
@@ -3210,7 +3215,7 @@ impl Batch {
             Rows::Table(_) => None,
         });
         let (s, src_rows, src_at, _, s_off) = src.of()?;
-        let (d, dst_rows, _, dst_rows_at, d_off) = dst.of()?;
+        let (d, dst_rows, dst_at, dst_rows_at, d_off) = dst.of()?;
         let src_from = match src {
             Rows::Rel(r) => r.from,
             Rows::Table(_) => 0,
@@ -3277,7 +3282,11 @@ impl Batch {
         job.desc.totals = job.reach(&totals.0, totals.1, false)?;
         job.rows = count.map(|(slot, _)| (job.desc.totals + 4 * slot as u64, 0));
         job.count = n;
-        job.span = Some(if at_len || live { (job.desc.o, 0, dst_rows.max(dst_off + n)) } else { (job.desc.o, dst_off, dst_off + n) });
+        job.off_word = off;
+        // Its rows written, of its destination: a relation's own (its descriptor's place in its block, `dst_at`), so
+        // copies into two relations of one block (a wave's units' heads, `Part::for_writes_beside`) are apart.
+        let dst_id = job.desc.o + dst_at;
+        job.span = Some(if at_len || live { (dst_id, 0, dst_rows.max(dst_off + n)) } else { (dst_id, dst_off, dst_off + n) });
         let mut reads = vec![src_key.unwrap_or(job.desc.l)];
         reads.extend(count.map(|_| job.desc.totals));
         reads.extend(off);
@@ -3292,44 +3301,59 @@ impl Batch {
     /// the device's (decision 0603 step 5d); past an unplaced one's room, the program stops before the copies (a
     /// gate).
     pub(in crate::code_rule_dsl) fn append_rows(&mut self, srcs: &[(&Table, usize, &Words, usize, &[Col])], dst: &Table, total: (&Words, usize)) -> Result<(), Error> {
-        if srcs.is_empty() {
-            total.0.set(total.1, 0);
-            return Ok(());
+        self.append_rows_each(&[(srcs, dst, total)])
+    }
+
+    /// `append_rows` for each of `unions`, level-major: every union's sum, then every one's copies. One union at a
+    /// time, its copies (the first phase of a level) after its sum gave each union a level of its own and the next
+    /// union's sum (a wave's units' heads, decision 0724 §9).
+    pub(in crate::code_rule_dsl) fn append_rows_each(&mut self, unions: &[AppendRows<'_>]) -> Result<(), Error> {
+        let mut offs: Vec<Option<(Words, u64)>> = Vec::with_capacity(unions.len());
+        for &(srcs, dst, total) in unions {
+            if srcs.is_empty() {
+                total.0.set(total.1, 0);
+                offs.push(None);
+                continue;
+            }
+            assert!(dst.placed() || srcs.iter().map(|s| s.1).sum::<usize>() <= dst.cap, "a union's room for its sources' rows");
+            let o = self.scratch(4 * srcs.len())?;
+            let mut job = Job::new(JobKind::Sum, 0, Stage::default());
+            let oa = o.reach(&mut job, 0, true)?;
+            let ta = total.0.reach(&mut job, 0, true)?;
+            let mut p: Vec<u64> = vec![srcs.len() as u64, ta + 4 * total.1 as u64];
+            let mut reads = Vec::new();
+            for (i, (_, _, w, slot, _)) in srcs.iter().enumerate() {
+                let wa = w.reach(&mut job, 0, false)?;
+                reads.push(wa);
+                p.extend([wa + 4 * *slot as u64, oa + 4 * i as u64]);
+            }
+            job.p = Some(as_bytes(&p).to_vec());
+            job.count = 1;
+            job.order(&reads, &[oa, ta]);
+            job.own_words.push(o.clone());
+            self.queue(job)?;
+            offs.push(Some((o, oa)));
         }
-        assert!(dst.placed() || srcs.iter().map(|s| s.1).sum::<usize>() <= dst.cap, "a union's room for its sources' rows");
-        let offs = Held::new(4 * srcs.len())?;
-        let mut job = Job::new(JobKind::Sum, 0, Stage::default());
-        let oa = job.reach(&offs.buffer, 0, true)?;
-        let ta = total.0.reach(&mut job, 0, true)?;
-        let mut p: Vec<u64> = vec![srcs.len() as u64, ta + 4 * total.1 as u64];
-        let mut reads = Vec::new();
-        for (i, (_, _, w, slot, _)) in srcs.iter().enumerate() {
-            let wa = w.reach(&mut job, 0, false)?;
-            reads.push(wa);
-            p.extend([wa + 4 * *slot as u64, oa + 4 * i as u64]);
+        for (&(srcs, dst, total), o) in unions.iter().zip(&offs) {
+            let Some((_, oa)) = o else { continue };
+            // A placed source's rows are the device's: past an unplaced destination's room, the program stops before
+            // the copies. A placed one is placed by them.
+            if !dst.placed() && srcs.iter().any(|s| s.0.placed()) {
+                self.gate(&[(At::Word(total.0, total.1), None, dst.cap)])?;
+            }
+            if dst.placed() {
+                // Placed by its sources' total, at the start of the level after the sum's (its copies' level).
+                let mut place = Job::new(JobKind::Place, 0, Stage::default());
+                let tw = total.0.reach(&mut place, 0, false)?;
+                place.makes_placed(dst, &[]);
+                place.o_rows = Some(OutRows::Word(tw + 4 * total.1 as u64));
+                place.order(&[tw], &[]);
+                self.queue(place)?;
+            }
+            for (i, (src, cap, w, slot, cols)) in srcs.iter().enumerate() {
+                self.copy(Rows::Table(src), *cap, Some((*slot, *w)), cols, Rows::Table(dst), 0, Some(oa + 4 * i as u64))?;
+            }
         }
-        job.p = Some(as_bytes(&p).to_vec());
-        job.count = 1;
-        job.order(&reads, &[oa, ta]);
-        self.queue(job)?;
-        // A placed source's rows are the device's: past an unplaced destination's room, the program stops before the
-        // copies. A placed one is placed by them.
-        if !dst.placed() && srcs.iter().any(|s| s.0.placed()) {
-            self.gate(&[(At::Word(total.0, total.1), None, dst.cap)])?;
-        }
-        if dst.placed() {
-            // Placed by its sources' total, at the start of the level after the sum's (its copies' level).
-            let mut place = Job::new(JobKind::Place, 0, Stage::default());
-            let tw = total.0.reach(&mut place, 0, false)?;
-            place.makes_placed(dst, &[]);
-            place.o_rows = Some(OutRows::Word(tw + 4 * total.1 as u64));
-            place.order(&[tw], &[]);
-            self.queue(place)?;
-        }
-        for (i, (src, cap, w, slot, cols)) in srcs.iter().enumerate() {
-            self.copy(Rows::Table(src), *cap, Some((*slot, *w)), cols, Rows::Table(dst), 0, Some(oa + 4 * i as u64))?;
-        }
-        self.program.hold.push(offs);
         Ok(())
     }
 
@@ -3626,8 +3650,9 @@ impl Batch {
             let (writes, reads) = (&ix.writes[p as usize], &ix.reads[p as usize]);
             let waw = job.writes.iter().any(|a| writes.get(a).is_some_and(|qs| qs.iter().any(|&q| {
                 let q = &self.queued[q as usize];
-                let apart = q.kind == JobKind::Copy && job.kind == JobKind::Copy && match (q.span, job.span) {
-                    (Some((a, a0, a1)), Some((b, b0, b1))) => a != b || a1 <= b0 || b1 <= a0,
+                let apart = q.kind == JobKind::Copy && job.kind == JobKind::Copy && match (q.off_word, job.off_word, q.span, job.span) {
+                    (Some(x), Some(y), _, _) => x != y,
+                    (None, None, Some((a, a0, a1)), Some((b, b0, b1))) => a != b || a1 <= b0 || b1 <= a0,
                     _ => false,
                 };
                 !apart
@@ -4056,6 +4081,7 @@ impl Batch {
         for mut j in jobs {
             prog.uses.append(&mut j.uses);
             prog.hold.append(&mut j.own);
+            prog.hold_words.append(&mut j.own_words);
         }
         prog.hold.push(params);
         if let Some((a, b, hist, _)) = sort {
@@ -4196,7 +4222,7 @@ impl Batch {
                 held.uses_address(b.contents() as usize);
             }
         }
-        let kit = Kit { held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, format, uses: prog.uses, hold: prog.hold, rooms: std::mem::take(&mut prog.rooms), maps_grown: false,
+        let kit = Kit { held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, format, uses: prog.uses, hold: prog.hold, hold_words: prog.hold_words, rooms: std::mem::take(&mut prog.rooms), maps_grown: false,
                         rebase: Rebase { ca, ops, scans: arena_scans, at: (da, sa, xa), ta: self.arena.as_ref().map_or(Ok(0), |a| address(&a.buffer()))?, tt: self.arena.as_ref().and_then(|a| a.canon_buffer()).map_or(Ok(0), |b| address(&b))? },
                         end };
         // What its jobs reach, held while the program lives (`Ran::holds`).
@@ -4933,6 +4959,7 @@ struct Kit {
     format: u32,
     uses: Vec<(Buffer, bool)>,
     hold: Vec<Held>,
+    hold_words: Vec<Words>,
     /// Its gates' rooms, mapped as its rows reach them (`Batch::gate_rooms`), and what a room grown re-points.
     rooms: Rooms,
     /// Whether the last growth grew a lattice head's map (`grow_rooms`): its release goes through the tail.
@@ -5495,6 +5522,8 @@ struct Program {
     uses: Vec<(Buffer, bool)>,
     /// Its levels' own buffers: parameter blocks, the jobs' own, the scans' sums, the sorts'.
     hold: Vec<Held>,
+    /// Its jobs' scratch words (`Batch::scratch`), held to its launch as `hold` is.
+    hold_words: Vec<Words>,
     /// Its rooms mapped as its rows reach them (`Kit::rooms`).
     rooms: Rooms,
 }
@@ -6033,6 +6062,9 @@ struct Job {
     lat_tail: bool,
     /// A copy's rows written: its destination's address, and its rows from and to.
     span: Option<(u64, usize, usize)>,
+    /// A copy's offset word (`append_rows`'s, its sum's): copies into one union at different offset words write
+    /// spans apart, as their sum made them (a union is appended once), though the host knows neither span.
+    off_word: Option<u64>,
     /// A copy's or a fold's rows' count on the device, and the threads past it its grids take (`Job::rows_word`).
     rows: Option<(u64, u32)>,
     /// A live index's relation's first row (`IxP::from`): its rows are its length past it, at most `count`.
@@ -6147,6 +6179,7 @@ impl Job {
             lattice: [0; 2],
             lat_tail: false,
             span: None,
+            off_word: None,
             rows: None,
             rows_from: 0,
             uses: Vec::new(),
