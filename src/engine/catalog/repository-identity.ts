@@ -927,11 +927,17 @@ function errorCode(error: unknown): string | undefined {
 }
 
 /**
- * The clone id `workspace` already has, without creating one; undefined before one is created. Throws the refusal's
- * words ({@link CloneIdRead}) for an id file Rerail refuses, which names no clone and is no missing one either.
+ * The clone id `workspace` already has, without creating one: undefined before one is created, and for an id file
+ * Rerail refuses, which names no clone. {@link readCloneIdAt} tells the two apart.
  */
 export function readCloneId(workspace: string): string | undefined {
-  return idOrThrow(readCloneIdAt(repositoryIdentityLocation(workspace).identityPath));
+  const read = readCloneIdAt(repositoryIdentityLocation(workspace).identityPath);
+  return read.kind === "id" ? read.cloneId : undefined;
+}
+
+/** {@link readCloneId}, but an id file Rerail refuses throws its words: for a command that must not take it for none. */
+export function readCloneIdOrThrow(workspace: string): string | undefined {
+  return readIdentityFile(repositoryIdentityLocation(workspace).identityPath);
 }
 
 /**

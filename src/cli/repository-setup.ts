@@ -9,7 +9,7 @@ import { CODING_AGENT_NAMES, type ConnectResult } from "../setup/coding-agents.j
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { HARNESSES, type Harness } from "../setup/harness-registration.js";
 import type { CheckoutContext, RepositoryKey, RepositoryStartState, RuleSetting } from "../engine/catalog/repository-model.js";
-import { readCloneId, repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
+import { readCloneIdOrThrow, repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
 import { listRepositories, lookupCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
 import {
   checkoutName,
@@ -1040,7 +1040,7 @@ export async function startRerail(workspace: string, io: RepositorySetupIo, opti
   const databasePath = options.databasePath ?? defaultRerailDatabasePath();
   // A clone id file Rerail refuses names no clone, so starting cannot record one: its words go out before any question,
   // which would otherwise be set-up's as for a new repository, failing only once answered.
-  readCloneId(workspace);
+  readCloneIdOrThrow(workspace);
   // Read-only: a repository that is not set up gets no identity until the person says yes.
   if (setUpState(workspace, databasePath) !== "set-up") return runRepositorySetup(workspace, io, options);
   const wholeRepository = options.repository === true;
