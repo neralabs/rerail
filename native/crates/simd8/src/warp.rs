@@ -28,9 +28,25 @@ pub fn up_v<T>(_x: T, before: T, _lane: usize) -> T {
     before
 }
 
-/// A one-bit carry's in at each lane: `f0` and `f1` the lane's carry out from an in of 0 and of 1, `cin` lane 0's in.
-pub fn carry_in<T>(_f0: T, _f1: T, cin: T, _lane: usize) -> T {
-    cin
+/// The lanes where `x` is not 0, a bit a lane.
+pub fn ballot<T: PartialEq + From<bool>>(x: T) -> u64 {
+    u64::from(x != T::from(false))
+}
+
+/// A one-bit carry's in at lane `lane` (`width()` and below; at `width()` the warp's out): `b0` and `b1` the lanes'
+/// outs from an in of 0 and of 1 (`ballot`), `cin` lane 0's in. A lane whose out is the same from either in sets the
+/// in of the lanes after it; each lane between that negates its in (out 1 from 0, 0 from 1) flips it, each that passes
+/// it on keeps it.
+pub fn carry_pick<T: PartialEq + From<bool>>(b0: u64, b1: u64, cin: T, lane: usize) -> T {
+    let below = if lane >= 64 { u64::MAX } else { (1u64 << lane) - 1 };
+    let fixed = !(b0 ^ b1) & below;
+    let (mut v, mut upto) = (cin != T::from(false), 0u64);
+    if fixed != 0 {
+        let j = 63 - fixed.leading_zeros();
+        v = b0 >> j & 1 != 0;
+        upto = if j >= 63 { u64::MAX } else { (2u64 << j) - 1 };
+    }
+    T::from(v ^ ((b0 & !b1 & below & !upto).count_ones() & 1 != 0))
 }
 
 /// The sum of `x` over the lanes before this one.

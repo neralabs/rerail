@@ -51,19 +51,21 @@ UKL_INLINE UklL ukl_w_up_v(UklL x, UklL before, uint32_t lane __UKL_PARAMS)
     return x;
 }
 
-// A one-bit carry's in at each lane, from each lane's carry out from an in of 0 (`f0`) and of 1 (`f1`), and lane 0's
-// in (`cin`): two ballots. A lane whose out is the same from either in sets the in of the lanes after it; each lane
-// between that negates its in (out 1 from 0, 0 from 1) flips it, each that passes it on (out its in) keeps it.
-UKL_INLINE ukl_lm ukl_w_carry_in(ukl_lm f0, ukl_lm f1, ukl_lm cin, uint32_t lane __UKL_PARAMS)
+// The lanes where `x` is not 0, a bit a lane: one ballot.
+UKL_INLINE uint64_t ukl_w_ballot(ukl_lm x __UKL_PARAMS) { return (uint64_t)ukl_sg_ballot(x != 0u __UKL_ARGS); }
+
+// A one-bit carry's in at lane `lane` (the group's width and below; at its width the group's out), from the lanes'
+// outs from an in of 0 (`b0`) and of 1 (`b1`) as ballots, and lane 0's in (`cin`): no operation across the lanes. A
+// lane whose out is the same from either in sets the in of the lanes after it; each lane between that negates its in
+// (out 1 from 0, 0 from 1) flips it, each that passes it on (out its in) keeps it.
+UKL_INLINE ukl_lm ukl_w_carry_pick(uint64_t b0, uint64_t b1, ukl_lm cin, uint32_t lane)
 {
-    uint64_t b0 = (uint64_t)ukl_sg_ballot(f0 != 0u __UKL_ARGS), b1 = (uint64_t)ukl_sg_ballot(f1 != 0u __UKL_ARGS);
-    uint64_t below = (1ull << lane) - 1ull;
+    uint64_t below = lane >= 64u ? ~0ull : (1ull << lane) - 1ull;
     uint64_t fixed = ~(b0 ^ b1) & below, v = (uint64_t)cin, upto = 0ull;
     if (fixed != 0ull) {
-        // Lane `j` below this one (at most 62): its out, and the lanes after it.
         uint32_t j = 63u - ukl_clz64(fixed);
         v = (b0 >> j) & 1ull;
-        upto = (2ull << j) - 1ull;
+        upto = j >= 63u ? ~0ull : (2ull << j) - 1ull;
     }
     return (ukl_lm)(v ^ (uint64_t)(ukl_popcount64(b0 & ~b1 & below & ~upto) & 1u));
 }

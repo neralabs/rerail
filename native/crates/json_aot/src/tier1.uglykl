@@ -193,15 +193,9 @@ kept |= ((ukl_lm)(((ukl_lm)(1u)) << i));
 }
 }
 nl += ((uint32_t)(ukl_lm_popcount(kept)));
-{
-uint32_t l = 0u;
-if ((met[l] == UKL_NONE)) {
-// mask escaped = escaped(backslash)
-ukl_lm v_m_escaped;
-{
-// The lane's out from an in of 0 and of 1, then its in, from every lane's.
+// m_escaped: its outs from an in of 0 and of 1, and the lanes' as ballots.
 ukl_lm w0_m_escaped = ((ukl_lm)(0u));
-ukl_lm _f0;
+ukl_lm f0_m_escaped;
 {
 ukl_lm bs = v_m_backslash;
 ukl_lm potential = (bs & ((ukl_lm)(~w0_m_escaped)));
@@ -209,10 +203,10 @@ ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaa
 ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
 ukl_lm escaped = (escape_and_terminal ^ (bs | w0_m_escaped));
 w0_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-_f0 = escaped;
+f0_m_escaped = escaped;
 }
 ukl_lm w1_m_escaped = ((ukl_lm)(1u));
-ukl_lm _f1;
+ukl_lm f1_m_escaped;
 {
 ukl_lm bs = v_m_backslash;
 ukl_lm potential = (bs & ((ukl_lm)(~w1_m_escaped)));
@@ -220,30 +214,23 @@ ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaa
 ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
 ukl_lm escaped = (escape_and_terminal ^ (bs | w1_m_escaped));
 w1_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-_f1 = escaped;
+f1_m_escaped = escaped;
 }
-ukl_lm wl_m_escaped = ukl_w_carry_in(w0_m_escaped, w1_m_escaped, c_m_escaped[l], lane);
-ukl_lm wv_m_escaped;
+uint64_t b0_m_escaped = ukl_w_ballot(w0_m_escaped);
+uint64_t b1_m_escaped = ukl_w_ballot(w1_m_escaped);
 {
-ukl_lm bs = v_m_backslash;
-ukl_lm potential = (bs & ((ukl_lm)(~wl_m_escaped)));
-ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaaaaaaaull))) - potential));
-ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
-ukl_lm escaped = (escape_and_terminal ^ (bs | wl_m_escaped));
-wl_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-wv_m_escaped = escaped;
-}
-c_m_escaped[l] = ukl_w_at(wl_m_escaped, last);
-v_m_escaped = wv_m_escaped;
-}
+uint32_t l = 0u;
+if ((met[l] == UKL_NONE)) {
+// mask escaped = escaped(backslash)
+ukl_lm wl_m_escaped = ukl_w_carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+c_m_escaped[l] = ukl_w_carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], (last + 1u));
+ukl_lm v_m_escaped = ((wl_m_escaped != 0u) ? f1_m_escaped : f0_m_escaped);
 // mask q = quote & ~escaped
 ukl_lm v_m_q = (v_m_quote & ((ukl_lm)(~v_m_escaped)));
 // in_string: the region `str`'s opener to its closer, `toggle(q)`
-ukl_lm v_m_in_string;
-{
-// The lane's out from an in of 0 and of 1, then its in, from every lane's.
+// m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
 ukl_lm w0_m_in_string = ((ukl_lm)(0u));
-ukl_lm _f0;
+ukl_lm f0_m_in_string;
 {
 ukl_lm x = v_m_q;
 uint32_t k = 1u;
@@ -253,10 +240,10 @@ k *= 2u;
 }
 x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - w0_m_in_string)));
 w0_m_in_string = (x >> (UKL_LM_BITS - 1u));
-_f0 = x;
+f0_m_in_string = x;
 }
 ukl_lm w1_m_in_string = ((ukl_lm)(1u));
-ukl_lm _f1;
+ukl_lm f1_m_in_string;
 {
 ukl_lm x = v_m_q;
 uint32_t k = 1u;
@@ -266,24 +253,13 @@ k *= 2u;
 }
 x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - w1_m_in_string)));
 w1_m_in_string = (x >> (UKL_LM_BITS - 1u));
-_f1 = x;
+f1_m_in_string = x;
 }
-ukl_lm wl_m_in_string = ukl_w_carry_in(w0_m_in_string, w1_m_in_string, c_m_in_string[l], lane);
-ukl_lm wv_m_in_string;
-{
-ukl_lm x = v_m_q;
-uint32_t k = 1u;
-while ((k < UKL_LM_BITS)) {
-x ^= ((ukl_lm)(x << k));
-k *= 2u;
-}
-x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - wl_m_in_string)));
-wl_m_in_string = (x >> (UKL_LM_BITS - 1u));
-wv_m_in_string = x;
-}
-c_m_in_string[l] = ukl_w_at(wl_m_in_string, last);
-v_m_in_string = wv_m_in_string;
-}
+uint64_t b0_m_in_string = ukl_w_ballot(w0_m_in_string);
+uint64_t b1_m_in_string = ukl_w_ballot(w1_m_in_string);
+ukl_lm wl_m_in_string = ukl_w_carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+c_m_in_string[l] = ukl_w_carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], (last + 1u));
+ukl_lm v_m_in_string = ((wl_m_in_string != 0u) ? f1_m_in_string : f0_m_in_string);
 // mask string_tail = in_string ^ q
 ukl_lm v_m_string_tail = (v_m_in_string ^ v_m_q);
 // mask structural_start = (op | (scalar & ~follows)) & ~string_tail
@@ -306,53 +282,15 @@ cnt[((l * 5u) + 3u)] += ((uint32_t)(ukl_lm_popcount((v_t5 & lm))));
 uint32_t l = 1u;
 if ((met[l] == UKL_NONE)) {
 // mask escaped = escaped(backslash)
-ukl_lm v_m_escaped;
-{
-// The lane's out from an in of 0 and of 1, then its in, from every lane's.
-ukl_lm w0_m_escaped = ((ukl_lm)(0u));
-ukl_lm _f0;
-{
-ukl_lm bs = v_m_backslash;
-ukl_lm potential = (bs & ((ukl_lm)(~w0_m_escaped)));
-ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaaaaaaaull))) - potential));
-ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
-ukl_lm escaped = (escape_and_terminal ^ (bs | w0_m_escaped));
-w0_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-_f0 = escaped;
-}
-ukl_lm w1_m_escaped = ((ukl_lm)(1u));
-ukl_lm _f1;
-{
-ukl_lm bs = v_m_backslash;
-ukl_lm potential = (bs & ((ukl_lm)(~w1_m_escaped)));
-ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaaaaaaaull))) - potential));
-ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
-ukl_lm escaped = (escape_and_terminal ^ (bs | w1_m_escaped));
-w1_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-_f1 = escaped;
-}
-ukl_lm wl_m_escaped = ukl_w_carry_in(w0_m_escaped, w1_m_escaped, c_m_escaped[l], lane);
-ukl_lm wv_m_escaped;
-{
-ukl_lm bs = v_m_backslash;
-ukl_lm potential = (bs & ((ukl_lm)(~wl_m_escaped)));
-ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaaaaaaaull))) - potential));
-ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
-ukl_lm escaped = (escape_and_terminal ^ (bs | wl_m_escaped));
-wl_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-wv_m_escaped = escaped;
-}
-c_m_escaped[l] = ukl_w_at(wl_m_escaped, last);
-v_m_escaped = wv_m_escaped;
-}
+ukl_lm wl_m_escaped = ukl_w_carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+c_m_escaped[l] = ukl_w_carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], (last + 1u));
+ukl_lm v_m_escaped = ((wl_m_escaped != 0u) ? f1_m_escaped : f0_m_escaped);
 // mask q = quote & ~escaped
 ukl_lm v_m_q = (v_m_quote & ((ukl_lm)(~v_m_escaped)));
 // in_string: the region `str`'s opener to its closer, `toggle(q)`
-ukl_lm v_m_in_string;
-{
-// The lane's out from an in of 0 and of 1, then its in, from every lane's.
+// m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
 ukl_lm w0_m_in_string = ((ukl_lm)(0u));
-ukl_lm _f0;
+ukl_lm f0_m_in_string;
 {
 ukl_lm x = v_m_q;
 uint32_t k = 1u;
@@ -362,10 +300,10 @@ k *= 2u;
 }
 x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - w0_m_in_string)));
 w0_m_in_string = (x >> (UKL_LM_BITS - 1u));
-_f0 = x;
+f0_m_in_string = x;
 }
 ukl_lm w1_m_in_string = ((ukl_lm)(1u));
-ukl_lm _f1;
+ukl_lm f1_m_in_string;
 {
 ukl_lm x = v_m_q;
 uint32_t k = 1u;
@@ -375,24 +313,13 @@ k *= 2u;
 }
 x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - w1_m_in_string)));
 w1_m_in_string = (x >> (UKL_LM_BITS - 1u));
-_f1 = x;
+f1_m_in_string = x;
 }
-ukl_lm wl_m_in_string = ukl_w_carry_in(w0_m_in_string, w1_m_in_string, c_m_in_string[l], lane);
-ukl_lm wv_m_in_string;
-{
-ukl_lm x = v_m_q;
-uint32_t k = 1u;
-while ((k < UKL_LM_BITS)) {
-x ^= ((ukl_lm)(x << k));
-k *= 2u;
-}
-x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - wl_m_in_string)));
-wl_m_in_string = (x >> (UKL_LM_BITS - 1u));
-wv_m_in_string = x;
-}
-c_m_in_string[l] = ukl_w_at(wl_m_in_string, last);
-v_m_in_string = wv_m_in_string;
-}
+uint64_t b0_m_in_string = ukl_w_ballot(w0_m_in_string);
+uint64_t b1_m_in_string = ukl_w_ballot(w1_m_in_string);
+ukl_lm wl_m_in_string = ukl_w_carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+c_m_in_string[l] = ukl_w_carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], (last + 1u));
+ukl_lm v_m_in_string = ((wl_m_in_string != 0u) ? f1_m_in_string : f0_m_in_string);
 // mask string_tail = in_string ^ q
 ukl_lm v_m_string_tail = (v_m_in_string ^ v_m_q);
 // mask structural_start = (op | (scalar & ~follows)) & ~string_tail
@@ -415,53 +342,15 @@ cnt[((l * 5u) + 3u)] += ((uint32_t)(ukl_lm_popcount((v_t5 & lm))));
 uint32_t l = 2u;
 if ((met[l] == UKL_NONE)) {
 // mask escaped = escaped(backslash)
-ukl_lm v_m_escaped;
-{
-// The lane's out from an in of 0 and of 1, then its in, from every lane's.
-ukl_lm w0_m_escaped = ((ukl_lm)(0u));
-ukl_lm _f0;
-{
-ukl_lm bs = v_m_backslash;
-ukl_lm potential = (bs & ((ukl_lm)(~w0_m_escaped)));
-ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaaaaaaaull))) - potential));
-ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
-ukl_lm escaped = (escape_and_terminal ^ (bs | w0_m_escaped));
-w0_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-_f0 = escaped;
-}
-ukl_lm w1_m_escaped = ((ukl_lm)(1u));
-ukl_lm _f1;
-{
-ukl_lm bs = v_m_backslash;
-ukl_lm potential = (bs & ((ukl_lm)(~w1_m_escaped)));
-ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaaaaaaaull))) - potential));
-ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
-ukl_lm escaped = (escape_and_terminal ^ (bs | w1_m_escaped));
-w1_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-_f1 = escaped;
-}
-ukl_lm wl_m_escaped = ukl_w_carry_in(w0_m_escaped, w1_m_escaped, c_m_escaped[l], lane);
-ukl_lm wv_m_escaped;
-{
-ukl_lm bs = v_m_backslash;
-ukl_lm potential = (bs & ((ukl_lm)(~wl_m_escaped)));
-ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaaaaaaaull))) - potential));
-ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
-ukl_lm escaped = (escape_and_terminal ^ (bs | wl_m_escaped));
-wl_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-wv_m_escaped = escaped;
-}
-c_m_escaped[l] = ukl_w_at(wl_m_escaped, last);
-v_m_escaped = wv_m_escaped;
-}
+ukl_lm wl_m_escaped = ukl_w_carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+c_m_escaped[l] = ukl_w_carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], (last + 1u));
+ukl_lm v_m_escaped = ((wl_m_escaped != 0u) ? f1_m_escaped : f0_m_escaped);
 // mask q = quote & ~escaped
 ukl_lm v_m_q = (v_m_quote & ((ukl_lm)(~v_m_escaped)));
 // in_string: the region `str`'s opener to its closer, `toggle(q)`
-ukl_lm v_m_in_string;
-{
-// The lane's out from an in of 0 and of 1, then its in, from every lane's.
+// m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
 ukl_lm w0_m_in_string = ((ukl_lm)(0u));
-ukl_lm _f0;
+ukl_lm f0_m_in_string;
 {
 ukl_lm x = v_m_q;
 uint32_t k = 1u;
@@ -471,10 +360,10 @@ k *= 2u;
 }
 x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - w0_m_in_string)));
 w0_m_in_string = (x >> (UKL_LM_BITS - 1u));
-_f0 = x;
+f0_m_in_string = x;
 }
 ukl_lm w1_m_in_string = ((ukl_lm)(1u));
-ukl_lm _f1;
+ukl_lm f1_m_in_string;
 {
 ukl_lm x = v_m_q;
 uint32_t k = 1u;
@@ -484,24 +373,13 @@ k *= 2u;
 }
 x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - w1_m_in_string)));
 w1_m_in_string = (x >> (UKL_LM_BITS - 1u));
-_f1 = x;
+f1_m_in_string = x;
 }
-ukl_lm wl_m_in_string = ukl_w_carry_in(w0_m_in_string, w1_m_in_string, c_m_in_string[l], lane);
-ukl_lm wv_m_in_string;
-{
-ukl_lm x = v_m_q;
-uint32_t k = 1u;
-while ((k < UKL_LM_BITS)) {
-x ^= ((ukl_lm)(x << k));
-k *= 2u;
-}
-x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - wl_m_in_string)));
-wl_m_in_string = (x >> (UKL_LM_BITS - 1u));
-wv_m_in_string = x;
-}
-c_m_in_string[l] = ukl_w_at(wl_m_in_string, last);
-v_m_in_string = wv_m_in_string;
-}
+uint64_t b0_m_in_string = ukl_w_ballot(w0_m_in_string);
+uint64_t b1_m_in_string = ukl_w_ballot(w1_m_in_string);
+ukl_lm wl_m_in_string = ukl_w_carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+c_m_in_string[l] = ukl_w_carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], (last + 1u));
+ukl_lm v_m_in_string = ((wl_m_in_string != 0u) ? f1_m_in_string : f0_m_in_string);
 // mask string_tail = in_string ^ q
 ukl_lm v_m_string_tail = (v_m_in_string ^ v_m_q);
 // mask structural_start = (op | (scalar & ~follows)) & ~string_tail
@@ -524,53 +402,15 @@ cnt[((l * 5u) + 3u)] += ((uint32_t)(ukl_lm_popcount((v_t5 & lm))));
 uint32_t l = 3u;
 if ((met[l] == UKL_NONE)) {
 // mask escaped = escaped(backslash)
-ukl_lm v_m_escaped;
-{
-// The lane's out from an in of 0 and of 1, then its in, from every lane's.
-ukl_lm w0_m_escaped = ((ukl_lm)(0u));
-ukl_lm _f0;
-{
-ukl_lm bs = v_m_backslash;
-ukl_lm potential = (bs & ((ukl_lm)(~w0_m_escaped)));
-ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaaaaaaaull))) - potential));
-ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
-ukl_lm escaped = (escape_and_terminal ^ (bs | w0_m_escaped));
-w0_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-_f0 = escaped;
-}
-ukl_lm w1_m_escaped = ((ukl_lm)(1u));
-ukl_lm _f1;
-{
-ukl_lm bs = v_m_backslash;
-ukl_lm potential = (bs & ((ukl_lm)(~w1_m_escaped)));
-ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaaaaaaaull))) - potential));
-ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
-ukl_lm escaped = (escape_and_terminal ^ (bs | w1_m_escaped));
-w1_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-_f1 = escaped;
-}
-ukl_lm wl_m_escaped = ukl_w_carry_in(w0_m_escaped, w1_m_escaped, c_m_escaped[l], lane);
-ukl_lm wv_m_escaped;
-{
-ukl_lm bs = v_m_backslash;
-ukl_lm potential = (bs & ((ukl_lm)(~wl_m_escaped)));
-ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaaaaaaaull))) - potential));
-ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
-ukl_lm escaped = (escape_and_terminal ^ (bs | wl_m_escaped));
-wl_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-wv_m_escaped = escaped;
-}
-c_m_escaped[l] = ukl_w_at(wl_m_escaped, last);
-v_m_escaped = wv_m_escaped;
-}
+ukl_lm wl_m_escaped = ukl_w_carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], lane);
+c_m_escaped[l] = ukl_w_carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped[l], (last + 1u));
+ukl_lm v_m_escaped = ((wl_m_escaped != 0u) ? f1_m_escaped : f0_m_escaped);
 // mask q = quote & ~escaped
 ukl_lm v_m_q = (v_m_quote & ((ukl_lm)(~v_m_escaped)));
 // in_string: the region `str`'s opener to its closer, `toggle(q)`
-ukl_lm v_m_in_string;
-{
-// The lane's out from an in of 0 and of 1, then its in, from every lane's.
+// m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
 ukl_lm w0_m_in_string = ((ukl_lm)(0u));
-ukl_lm _f0;
+ukl_lm f0_m_in_string;
 {
 ukl_lm x = v_m_q;
 uint32_t k = 1u;
@@ -580,10 +420,10 @@ k *= 2u;
 }
 x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - w0_m_in_string)));
 w0_m_in_string = (x >> (UKL_LM_BITS - 1u));
-_f0 = x;
+f0_m_in_string = x;
 }
 ukl_lm w1_m_in_string = ((ukl_lm)(1u));
-ukl_lm _f1;
+ukl_lm f1_m_in_string;
 {
 ukl_lm x = v_m_q;
 uint32_t k = 1u;
@@ -593,24 +433,13 @@ k *= 2u;
 }
 x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - w1_m_in_string)));
 w1_m_in_string = (x >> (UKL_LM_BITS - 1u));
-_f1 = x;
+f1_m_in_string = x;
 }
-ukl_lm wl_m_in_string = ukl_w_carry_in(w0_m_in_string, w1_m_in_string, c_m_in_string[l], lane);
-ukl_lm wv_m_in_string;
-{
-ukl_lm x = v_m_q;
-uint32_t k = 1u;
-while ((k < UKL_LM_BITS)) {
-x ^= ((ukl_lm)(x << k));
-k *= 2u;
-}
-x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - wl_m_in_string)));
-wl_m_in_string = (x >> (UKL_LM_BITS - 1u));
-wv_m_in_string = x;
-}
-c_m_in_string[l] = ukl_w_at(wl_m_in_string, last);
-v_m_in_string = wv_m_in_string;
-}
+uint64_t b0_m_in_string = ukl_w_ballot(w0_m_in_string);
+uint64_t b1_m_in_string = ukl_w_ballot(w1_m_in_string);
+ukl_lm wl_m_in_string = ukl_w_carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], lane);
+c_m_in_string[l] = ukl_w_carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string[l], (last + 1u));
+ukl_lm v_m_in_string = ((wl_m_in_string != 0u) ? f1_m_in_string : f0_m_in_string);
 // mask string_tail = in_string ^ q
 ukl_lm v_m_string_tail = (v_m_in_string ^ v_m_q);
 // mask structural_start = (op | (scalar & ~follows)) & ~string_tail
@@ -654,6 +483,10 @@ if ((met[l] == j)) {
 for (uint32_t x = 0u; x < 5u; x++) {
 cnt[((l * 5u) + x)] = (cnt[((l * 5u) + x)] + cnt[((j * 5u) + x)]);
 }
+// Its ends its root's (the lane it met already its root's): no index made at run time.
+c_m_escaped[l] = c_m_escaped[j];
+// Its ends its root's (the lane it met already its root's): no index made at run time.
+c_m_in_string[l] = c_m_in_string[j];
 }
 }
 }
@@ -661,13 +494,8 @@ for (uint32_t l = 0u; l < 4u; l++) {
 cnt[(((l * 5u) + 5u) - 1u)] = nl;
 }
 for (uint32_t l = 0u; l < json_t1_LANES; l++) {
-uint32_t k = l;
-while (met[k] != UKL_NONE) {
-uint32_t j = met[k];
-k = j;
-}
-ends_out[l].m_escaped = ((uint64_t)(c_m_escaped[k]));
-ends_out[l].m_in_string = ((uint64_t)(c_m_in_string[k]));
+ends_out[l].m_escaped = ((uint64_t)(c_m_escaped[l]));
+ends_out[l].m_in_string = ((uint64_t)(c_m_in_string[l]));
 
 }
 }
@@ -703,8 +531,8 @@ ukl_lm last_m_nonquote_scalar = ((ukl_lm)(0u));
 ukl_lm c_m_escaped = ((ukl_lm)(e.m_escaped));
 ukl_lm c_m_in_string = ((ukl_lm)(e.m_in_string));
 UklL error = ukl_l_splat(0u);
-UklL last_input = ukl_l_splat(0u);
-UklL last_incomplete = ukl_l_splat(0u);
+// Whether the file's last block leaves a sequence open (its lane's).
+uint32_t open = false;
 UklL max_value = ukl_l_tail(json_t1_MAX_VALUE);
 ukl_lm errors = ((ukl_lm)(0u));
 UKL_GLOBAL uint32_t* si = starts;
@@ -735,8 +563,6 @@ ukl_lm v_m_nonquote_scalar = (v_m_scalar & ((ukl_lm)(~v_m_quote)));
 last_m_nonquote_scalar = v_m_nonquote_scalar;
 // mask follows = prev(nonquote_scalar)
 ukl_lm v_m_follows = (((ukl_lm)(v_m_nonquote_scalar << 1u)) | (p_m_nonquote_scalar >> (UKL_LM_BITS - 1u)));
-last_input = v;
-last_incomplete = ukl_l_gt_bits(v, max_value);
 }
 uint32_t width = ukl_w_width();
 uint32_t q0 = from;
@@ -750,10 +576,17 @@ uint32_t qb = (live ? q : (to - 1u));
 uint32_t last = (((to - 1u) - q0) < (width - 1u) ? ((to - 1u) - q0) : (width - 1u));
 UKL_GLOBAL const uint8_t* b = src + (off + (UKL_LANE_BYTES * qb));
 UklL v = ukl_l_load(b);
-// The byte-pair check of the lane's block, its block before's words the lane before's.
-UklL inc = ukl_l_gt_bits(v, max_value);
-UklL prev_input = ukl_w_up_v(v, last_input, lane);
-UklL prev_incomplete = ukl_w_up_v(inc, last_incomplete, lane);
+// The byte-pair check of the lane's block, the block before it read where it lies (none before the file's
+// first): no block held from step to step.
+UklL prev_input = ukl_l_splat(0u);
+if ((qb > 0u)) {
+UKL_GLOBAL const uint8_t* pb = src + ((off + (UKL_LANE_BYTES * qb)) - UKL_LANE_BYTES);
+prev_input = ukl_l_load(pb);
+}
+UklL prev_incomplete = ukl_l_gt_bits(prev_input, max_value);
+if ((live && ((qb + 1u) == nw))) {
+open = (ukl_l_nonzero(ukl_l_gt_bits(v, max_value)) != 0u);
+}
 if (live) {
 // The byte-pair errors, as simdjson's `utf8_checker`: a block of ASCII holds one only where the block before left a
 // sequence open.
@@ -769,8 +602,6 @@ error = ukl_l_or(error, ukl_l_xor(sc, must23));
 // A sequence the block's last bytes leave open (`is_incomplete`): the bytes above `MAX_VALUE`'s.
 }
 }
-last_input = ukl_w_at_v(v, last);
-last_incomplete = ukl_w_at_v(inc, last);
 // The line ends (decision 0612): each terminator's last byte, the lane's.
 ukl_lm nlm = ((ukl_l_eq_mask(v, 0x0au) | ukl_l_eq_mask(v, 0x0du)) & lm);
 ukl_lm kept = ((ukl_lm)(0u));
@@ -805,11 +636,9 @@ ukl_lm v_m_control = json_t1_class_0_04(v);
 // class op
 ukl_lm v_m_op = json_t1_class_0_38(v);
 // mask escaped = escaped(backslash)
-ukl_lm v_m_escaped;
-{
-// The lane's out from an in of 0 and of 1, then its in, from every lane's.
+// m_escaped: its outs from an in of 0 and of 1, and the lanes' as ballots.
 ukl_lm w0_m_escaped = ((ukl_lm)(0u));
-ukl_lm _f0;
+ukl_lm f0_m_escaped;
 {
 ukl_lm bs = v_m_backslash;
 ukl_lm potential = (bs & ((ukl_lm)(~w0_m_escaped)));
@@ -817,10 +646,10 @@ ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaa
 ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
 ukl_lm escaped = (escape_and_terminal ^ (bs | w0_m_escaped));
 w0_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-_f0 = escaped;
+f0_m_escaped = escaped;
 }
 ukl_lm w1_m_escaped = ((ukl_lm)(1u));
-ukl_lm _f1;
+ukl_lm f1_m_escaped;
 {
 ukl_lm bs = v_m_backslash;
 ukl_lm potential = (bs & ((ukl_lm)(~w1_m_escaped)));
@@ -828,30 +657,19 @@ ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaa
 ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
 ukl_lm escaped = (escape_and_terminal ^ (bs | w1_m_escaped));
 w1_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-_f1 = escaped;
+f1_m_escaped = escaped;
 }
-ukl_lm wl_m_escaped = ukl_w_carry_in(w0_m_escaped, w1_m_escaped, c_m_escaped, lane);
-ukl_lm wv_m_escaped;
-{
-ukl_lm bs = v_m_backslash;
-ukl_lm potential = (bs & ((ukl_lm)(~wl_m_escaped)));
-ukl_lm series = ((ukl_lm)((((ukl_lm)(potential << 1u)) | ((ukl_lm)(0xaaaaaaaaaaaaaaaaull))) - potential));
-ukl_lm escape_and_terminal = (series ^ ((ukl_lm)(0xaaaaaaaaaaaaaaaaull)));
-ukl_lm escaped = (escape_and_terminal ^ (bs | wl_m_escaped));
-wl_m_escaped = ((escape_and_terminal & bs) >> (UKL_LM_BITS - 1u));
-wv_m_escaped = escaped;
-}
-c_m_escaped = ukl_w_at(wl_m_escaped, last);
-v_m_escaped = wv_m_escaped;
-}
+uint64_t b0_m_escaped = ukl_w_ballot(w0_m_escaped);
+uint64_t b1_m_escaped = ukl_w_ballot(w1_m_escaped);
+ukl_lm wl_m_escaped = ukl_w_carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped, lane);
+c_m_escaped = ukl_w_carry_pick(b0_m_escaped, b1_m_escaped, c_m_escaped, (last + 1u));
+ukl_lm v_m_escaped = ((wl_m_escaped != 0u) ? f1_m_escaped : f0_m_escaped);
 // mask q = quote & ~escaped
 ukl_lm v_m_q = (v_m_quote & ((ukl_lm)(~v_m_escaped)));
 // in_string: the region `str`'s opener to its closer, `toggle(q)`
-ukl_lm v_m_in_string;
-{
-// The lane's out from an in of 0 and of 1, then its in, from every lane's.
+// m_in_string: its outs from an in of 0 and of 1, and the lanes' as ballots.
 ukl_lm w0_m_in_string = ((ukl_lm)(0u));
-ukl_lm _f0;
+ukl_lm f0_m_in_string;
 {
 ukl_lm x = v_m_q;
 uint32_t k = 1u;
@@ -861,10 +679,10 @@ k *= 2u;
 }
 x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - w0_m_in_string)));
 w0_m_in_string = (x >> (UKL_LM_BITS - 1u));
-_f0 = x;
+f0_m_in_string = x;
 }
 ukl_lm w1_m_in_string = ((ukl_lm)(1u));
-ukl_lm _f1;
+ukl_lm f1_m_in_string;
 {
 ukl_lm x = v_m_q;
 uint32_t k = 1u;
@@ -874,24 +692,13 @@ k *= 2u;
 }
 x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - w1_m_in_string)));
 w1_m_in_string = (x >> (UKL_LM_BITS - 1u));
-_f1 = x;
+f1_m_in_string = x;
 }
-ukl_lm wl_m_in_string = ukl_w_carry_in(w0_m_in_string, w1_m_in_string, c_m_in_string, lane);
-ukl_lm wv_m_in_string;
-{
-ukl_lm x = v_m_q;
-uint32_t k = 1u;
-while ((k < UKL_LM_BITS)) {
-x ^= ((ukl_lm)(x << k));
-k *= 2u;
-}
-x = (x ^ ((ukl_lm)(((ukl_lm)(0ull)) - wl_m_in_string)));
-wl_m_in_string = (x >> (UKL_LM_BITS - 1u));
-wv_m_in_string = x;
-}
-c_m_in_string = ukl_w_at(wl_m_in_string, last);
-v_m_in_string = wv_m_in_string;
-}
+uint64_t b0_m_in_string = ukl_w_ballot(w0_m_in_string);
+uint64_t b1_m_in_string = ukl_w_ballot(w1_m_in_string);
+ukl_lm wl_m_in_string = ukl_w_carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string, lane);
+c_m_in_string = ukl_w_carry_pick(b0_m_in_string, b1_m_in_string, c_m_in_string, (last + 1u));
+ukl_lm v_m_in_string = ((wl_m_in_string != 0u) ? f1_m_in_string : f0_m_in_string);
 // mask string_tail = in_string ^ q
 ukl_lm v_m_string_tail = (v_m_in_string ^ v_m_q);
 // mask scalar = ~(op | ws)
@@ -969,7 +776,7 @@ bool refused = ukl_w_any((errors != 0u));
 // a string open at the end of the file: the carry out of the file's last block.
 refused |= ((to == nw) && (c_m_in_string != 0u));
 // The byte-pair errors, and at the file's end a sequence left open.
-refused |= (ukl_w_any((ukl_l_nonzero(error) != 0u)) || ((to == nw) && (ukl_l_nonzero(last_incomplete) != 0u)));
+refused |= ukl_w_any(((ukl_l_nonzero(error) != 0u) || open));
 (*end_out).m_escaped = ((uint64_t)(c_m_escaped));
 (*end_out).m_in_string = ((uint64_t)(c_m_in_string));
 return refused;

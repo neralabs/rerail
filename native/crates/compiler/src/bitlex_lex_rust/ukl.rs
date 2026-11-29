@@ -461,8 +461,8 @@ impl Fx<'_> {
                 None => self.var(n).cloned().unwrap_or(Ty::U32),
             },
             E::Path(m, f) if m == "w" => match f.as_str() {
-                "at" | "up" | "carry_in" if self.lane => Ty::Lm,
-                "at" | "up" | "carry_in" => Ty::U64,
+                "at" | "up" | "carry_pick" if self.lane => Ty::Lm,
+                "at" | "up" | "carry_pick" | "ballot" => Ty::U64,
                 "at_v" | "up_v" if self.lane => Ty::L,
                 "at_v" | "up_v" => Ty::B64,
                 "any" => Ty::Bool,

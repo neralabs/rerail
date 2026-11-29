@@ -2753,7 +2753,7 @@ impl Gen<'_> {
         // The passes as a warp's (`rerail_simd8::warp`, `<ukl/warp.h>`): a block a lane, the warp's width of blocks a
         // step. A line of the bytes alone reads the block before's words from the lane before (`w::up`, lane 0 the step
         // before's last lane's); a carry's in at each lane is the lanes' outs from an in of 0 and of 1 composed
-        // (`w::carry_in`), the step's out its last lane's; the records, each type's and the newlines each lane's at its
+        // (`w::ballot`, `w::carry_pick`), the step's out the in after its last lane; the records, each type's and the newlines each lane's at its
         // place among the lanes' (`w::exclusive_sum`). With one lane (the CPU's) each is `stage1_sum`'s and
         // `stage1_from`'s.
         let word = |code: &str, from: &str, to: &str| -> String {
@@ -2779,20 +2779,37 @@ impl Gen<'_> {
         };
         // Line `i` at a step: its carry's in from the lanes' outs (`chunk` the step's in, written back its out), or the
         // words the next lane reads of it.
-        let wline = |i: usize, chunk: &str, out: &mut String, pad: &str| {
+        // A carried line whose reads are of the bytes alone (no carry's but its own): its outs from an in of 0 and of
+        // 1 are every entry lane's, made once a step.
+        let shared = |i: usize| self.nodes[i].carry && ring_reads(&codes[i], &by_name).iter().all(|&(x, _)| x == i || !lane[x]);
+        let wouts = |i: usize, out: &mut String, pad: &str| {
+            let n = &self.nodes[i];
+            let code = wcode(i);
+            let c = format!("c_{}", n.name);
+            let at = |k: &str| indent(&word(&code, &c, &format!("{k}_{}", n.name)), pad);
+            let _ = writeln!(
+                out,
+                "{pad}// {}: its outs from an in of 0 and of 1, and the lanes' as ballots.\n{pad}let mut w0_{0} = 0 as M;\n{pad}let f0_{0} = {1};\n{pad}let mut w1_{0} = 1 as M;\n{pad}let f1_{0} = {2};\n{pad}let b0_{0} = w::ballot(w0_{0});\n{pad}let b1_{0} = w::ballot(w1_{0});",
+                n.name,
+                at("w0").trim(),
+                at("w1").trim(),
+            );
+        };
+        let wline = |i: usize, chunk: &str, out: &mut String, pad: &str, hoisted: bool| {
             let n = &self.nodes[i];
             let code = wcode(i);
             let _ = writeln!(out, "{pad}// {}", n.what);
             if n.carry && live[i] {
-                let c = format!("c_{}", n.name);
-                let at = |k: &str| indent(&word(&code, &c, &format!("{k}_{}", n.name)), &format!("{pad}    "));
+                // Its outs from an in of 0 and of 1 (`f0_`, `f1_`, `b0_`, `b1_`), here unless the entry lanes share
+                // them; each lane's in from the lanes' outs, and the step's out (the in after its last lane), from the
+                // two ballots alone; its word the one of its two its in picks.
+                if !(hoisted && shared(i)) {
+                    wouts(i, out, pad);
+                }
                 let _ = writeln!(
                     out,
-                    "{pad}let v_{0} = {{\n{pad}    // The lane's out from an in of 0 and of 1, then its in, from every lane's.\n{pad}    let mut w0_{0} = 0 as M;\n{pad}    let _f0 = {1};\n{pad}    let mut w1_{0} = 1 as M;\n{pad}    let _f1 = {2};\n{pad}    let mut wl_{0} = w::carry_in(w0_{0}, w1_{0}, {chunk}, lane);\n{pad}    let wv_{0} = {3};\n{pad}    {chunk} = w::at(wl_{0}, last);\n{pad}    wv_{0}\n{pad}}};",
-                    n.name,
-                    at("w0").trim(),
-                    at("w1").trim(),
-                    at("wl").trim()
+                    "{pad}let wl_{0} = w::carry_pick(b0_{0}, b1_{0}, {chunk}, lane);\n{pad}{chunk} = w::carry_pick(b0_{0}, b1_{0}, {chunk}, last + 1);\n{pad}let v_{0} = if wl_{0} != 0 {{ f1_{0} }} else {{ f0_{0} }};",
+                    n.name
                 );
             } else {
                 let _ = writeln!(out, "{pad}let v_{} = {};", n.name, indent(&code, pad).trim());
@@ -2858,18 +2875,22 @@ impl Gen<'_> {
         out.push_str(step);
         wload(&mut out, "        ", "qb");
         for i in (0..self.nodes.len()).filter(|&i| live[i] && !lane[i]) {
-            wline(i, "", &mut out, "        ");
+            wline(i, "", &mut out, "        ", false);
         }
         if terms.is_some() {
             newlines(&mut out);
             out.push_str("        nl += kept.count_ones() as usize;\n");
+        }
+        // The carried lines every entry lane shares: their outs once.
+        for i in (0..self.nodes.len()).filter(|&i| live[i] && lane[i] && shared(i)) {
+            wouts(i, &mut out, "        ");
         }
         // Each entry lane apart, its index a constant (its carries and counts registers, not memory indexed at run time).
         for l in 0..nl {
             let _ = writeln!(out, "        {{\n            let l = {l};\n            if met[l].is_none() {{");
             for i in (0..self.nodes.len()).filter(|&i| live[i] && lane[i]) {
                 let chunk = format!("c_{}[l]", self.nodes[i].name);
-                wline(i, &chunk, &mut out, "                ");
+                wline(i, &chunk, &mut out, "                ", true);
             }
             let _ = writeln!(out, "                cnt[l * K] += (v_{} & lm).count_ones() as usize;", self.nodes[index].name);
             for (t, &(_, ti, _)) in self.types.iter().enumerate() {
@@ -2879,9 +2900,10 @@ impl Gen<'_> {
         }
         let _ = writeln!(
             out,
-            "        // A lane whose carries are an earlier lane's at the step's end: from here on it is that lane.\n        for l in 1..RUN {{\n            for j in 0..l {{\n                if met[l].is_none() && met[j].is_none() && {} {{\n                    met[l] = Some(j);\n                    for x in 0..K {{\n                        cnt[l * K + x] = cnt[l * K + x].wrapping_sub(cnt[j * K + x]);\n                    }}\n                }}\n            }}\n        }}\n        q0 += width;\n    }}\n    // The warp's counts, its lanes' added.\n    for x in 0..RUN * K {{\n        cnt[x] = w::sum(cnt[x]);\n    }}\n    nl = w::sum(nl);\n    // A lane that met another: that lane's counts past the meeting, after its own (each met lane's before it).\n    for l in 1..RUN {{\n        for j in 0..l {{\n            if met[l] == Some(j) {{\n                for x in 0..K {{\n                    cnt[l * K + x] = cnt[l * K + x].wrapping_add(cnt[j * K + x]);\n                }}\n            }}\n        }}\n    }}\n    for l in 0..RUN {{\n        cnt[l * K + K - 1] = nl;\n    }}\n    core::array::from_fn(|l| {{\n        let mut k = l;\n        while let Some(j) = met[k] {{\n            k = j;\n        }}\n        Carries {{\n{}        }}\n    }})\n}}\n",
+            "        // A lane whose carries are an earlier lane's at the step's end: from here on it is that lane.\n        for l in 1..RUN {{\n            for j in 0..l {{\n                if met[l].is_none() && met[j].is_none() && {} {{\n                    met[l] = Some(j);\n                    for x in 0..K {{\n                        cnt[l * K + x] = cnt[l * K + x].wrapping_sub(cnt[j * K + x]);\n                    }}\n                }}\n            }}\n        }}\n        q0 += width;\n    }}\n    // The warp's counts, its lanes' added.\n    for x in 0..RUN * K {{\n        cnt[x] = w::sum(cnt[x]);\n    }}\n    nl = w::sum(nl);\n    // A lane that met another: that lane's counts past the meeting, after its own (each met lane's before it).\n    for l in 1..RUN {{\n        for j in 0..l {{\n            if met[l] == Some(j) {{\n                for x in 0..K {{\n                    cnt[l * K + x] = cnt[l * K + x].wrapping_add(cnt[j * K + x]);\n                }}\n{}                }}\n            }}\n        }}\n    for l in 0..RUN {{\n        cnt[l * K + K - 1] = nl;\n    }}\n    core::array::from_fn(|l| {{\n        Carries {{\n{}        }}\n    }})\n}}\n",
             same.join(" && "),
-            carries.iter().map(|c| format!("            {c}: c_{c}[k] as u64,\n")).collect::<String>()
+            carries.iter().map(|c| format!("                // Its ends its root's (the lane it met already its root's): no index made at run time.\n                c_{c}[l] = c_{c}[j];\n")).collect::<String>(),
+            carries.iter().map(|c| format!("            {c}: c_{c}[l] as u64,\n")).collect::<String>()
         );
         // Pass 2.
         let _ = writeln!(
@@ -2892,7 +2914,7 @@ impl Gen<'_> {
             let _ = writeln!(out, "    let mut c_{c} = e.{c} as M;");
         }
         if self.lookup.is_some() {
-            out.push_str("    let mut error = s::splat(0);\n    let mut last_input = s::splat(0);\n    let mut last_incomplete = s::splat(0);\n    let max_value = s::tail(&MAX_VALUE);\n");
+            out.push_str("    let mut error = s::splat(0);\n    // Whether the file's last block leaves a sequence open (its lane's).\n    let mut open = false;\n    let max_value = s::tail(&MAX_VALUE);\n");
         }
         out.push_str("    let mut errors = 0 as M;\n    let si = starts;\n    let mut count = at[0];\n");
         for t in 0..nt {
@@ -2904,14 +2926,12 @@ impl Gen<'_> {
         }
         out.push_str("    if from > 0 {\n        let q = from - 1;\n");
         warm(&mut out);
-        if self.lookup.is_some() {
-            out.push_str("        last_input = v;\n        last_incomplete = s::gt_bits(v, max_value);\n");
-        }
         out.push_str("    }\n");
         out.push_str(step);
         wload(&mut out, "        ", "qb");
         if let Some(l) = &self.lookup {
-            out.push_str("        // The byte-pair check of the lane's block, its block before's words the lane before's.\n        let inc = s::gt_bits(v, max_value);\n        let prev_input = w::up_v(v, last_input, lane);\n        let prev_incomplete = w::up_v(inc, last_incomplete, lane);\n        if live {\n");
+            let o = if self.prefix.is_some() { "off + BYTES * qb" } else { "BYTES * qb" };
+            let _ = writeln!(out, "        // The byte-pair check of the lane's block, the block before it read where it lies (none before the file's\n        // first): no block held from step to step.\n        let mut prev_input = s::splat(0);\n        if qb > 0 {{\n            let pb: &[u8; BYTES] = src[{o} - BYTES..{o}].try_into().expect(\"a padded block\");\n            prev_input = s::load(pb);\n        }}\n        let prev_incomplete = s::gt_bits(prev_input, max_value);\n        if live && qb + 1 == nw {{\n            open = s::nonzero(s::gt_bits(v, max_value)) != 0;\n        }}\n        if live {{");
             for x in lookup_code(l).lines() {
                 let t = x.trim();
                 if t == "prev_input = v;" || t == "prev_incomplete = s::gt_bits(v, max_value);" {
@@ -2919,7 +2939,7 @@ impl Gen<'_> {
                 }
                 let _ = writeln!(out, "    {x}");
             }
-            out.push_str("        }\n        last_input = w::at_v(v, last);\n        last_incomplete = w::at_v(inc, last);\n");
+            out.push_str("        }\n");
         }
         if terms.is_some() {
             newlines(&mut out);
@@ -2928,7 +2948,7 @@ impl Gen<'_> {
         }
         for i in (0..self.nodes.len()).filter(|&i| live[i]) {
             let chunk = format!("c_{}", self.nodes[i].name);
-            wline(i, &chunk, &mut out, "        ");
+            wline(i, &chunk, &mut out, "        ", false);
             for (why, _) in self.sinks.iter().filter(|(_, s)| *s == i) {
                 let _ = writeln!(out, "        // {why}\n        errors |= v_{} & lm;", self.nodes[i].name);
             }
@@ -2965,7 +2985,7 @@ impl Gen<'_> {
             }
         }
         if self.lookup.is_some() {
-            out.push_str("    // The byte-pair errors, and at the file's end a sequence left open.\n    refused |= w::any(s::nonzero(error) != 0) || to == nw && s::nonzero(last_incomplete) != 0;\n");
+            out.push_str("    // The byte-pair errors, and at the file's end a sequence left open.\n    refused |= w::any(s::nonzero(error) != 0 || open);\n");
         }
         let _ = writeln!(out, "    (refused, Carries {{\n{}    }})\n}}\n", carries.iter().map(|c| format!("        {c}: c_{c} as u64,\n")).collect::<String>());
         out.push_str("    };\n}\n\n");
