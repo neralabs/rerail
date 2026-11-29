@@ -1,38 +1,43 @@
 // ukl/lex_run.h: tier 1 from the bytes on the device (decision 0726), a launch a phase, the prefix sum of
 // `lex_typed_in` on the device: nothing but the source and its length comes from the host.
 //
-// The phases (`UKL_LEX_PH_*`), a SIMD group a chunk (`blocks` blocks of 64 bytes each, a block a lane, the group's
-// width of blocks a step: the grammar's warp passes), the grid the chunks' lanes:
+// A thread a span (`blocks` blocks of 64 bytes, from the source's start in order), a block of `UKL_LANE_BITS` bytes a
+// step, its carries and counts its own: no call crosses the lanes inside a span. A SIMD group's spans are a chunk;
+// its lanes meet once a phase, a scan of their spans' sums, and the chunks meet in a tree (`<ukl/phases_run.h>`'s:
+// a leaf stores its sum and arrives at its parent, the second child to arrive merging the two; a leaf's prefix is
+// walked down from the top, the left siblings' sums merged in file order). The phases (`UKL_LEX_PH_*`):
 //
-//   SUM     pass 1 (`stage1_sum`): from every entry lane at once, the chunk's end lane and its counts (its records,
-//           each type's, its newlines): stage 1's superposition, a leaf of the sums' tree, composed by the grammar's
-//           merge (`sum_merge`: a lane's end is the next chunk's end of it, its counts the next chunk's from there
-//           added). The root is the file's sum: from the file's start lane, the totals, and the records ended.
-//   WRITE   the chunk's sum of the chunks before it, walked down from the top: from the file's start lane, its entry
-//           lane and its first places (each type's list after the types before it); pass 2 (`stage1_from`) writing its
-//           records and each type's records' numbers there, and whether it refuses; each of its records' token none
-//           (`Token::NOT`), the token pass writing those of its types' records after.
+//   CARRY   the carries' pass (`stage1_carry_w`) from every entry lane: the span's map (each entry lane's end lane,
+//           4 bits an entry lane), stored; the group's maps composed, the chunk's a leaf of the maps' tree.
+//   COUNT   the span's entry lane: the chunk's (the maps before it, from the file's start lane 0), then the group's
+//           spans' before it; pass 2 (`stage1_from`) counting from it, nothing written: its records, each type's and
+//           its newlines. Its entry and its counts' sum over the group's spans before it stored; the chunk's counts a
+//           leaf of the counts' tree, whose root is the file's totals.
+//   WRITE   the span's first places (the chunks' counts before it, its group's before it, each type's list after the
+//           types before it); pass 2 from its entry writing its records and each type's records' numbers, and whether
+//           it refuses; each of its records' token none (`Token::NOT`), the token pass writing those of its types'.
 //
-// The tree is `<ukl/phases_run.h>`'s: a leaf stores its record and arrives at its parent, the second child to arrive
-// merging the two, so the root's record is the file's; a leaf's prefix is walked down from the top, a right child its
-// parent's after its left sibling's record.
-//
-// The grammar's (the printer's): `ukl_lex_sum` (a chunk's sum, every lane of its group calling it), `ukl_lex_merge` and
-// `ukl_lex_unit` (the sums' merge and unit), `ukl_lex_from` (pass 2 from an entry lane, every lane calling it), declared
-// here, and `UKL_LEX_LANES`, `UKL_LEX_TYPES`,
-// `UKL_LEX_W` (a sum's words) and `UKL_LEX_SK` (a lane's counts) defined before it is included.
+// The grammar's (the printer's): `ukl_lex_carry` (a span's map), `ukl_lex_from` (pass 2 of a span from an entry
+// lane), declared here, and `UKL_LEX_LANES`, `UKL_LEX_TYPES` defined before it is included.
 //
 // The pool (u32s, coherent): its header (`UKL_LEX_H` words: the host's layout, and what the phases say, which tier
-// 2's kernels read), then the sums' tree (`UKL_LEX_W` words a node).
+// 2's kernels read), the maps' tree (a word a node, at `UKL_LEX_OM`), the spans' words (`UKL_LEX_SPAN` a span, at
+// `UKL_LEX_OS`: its map, its entry lane, its counts' prefix in its group) and the counts' tree (`UKL_LEX_K` words a
+// node, at `UKL_LEX_OP`). The arrivals: the maps' tree's nodes, then the counts' (`UKL_LEX_TREE` words each).
 
 #pragma once
 #include <ukl/simd.h>
 
 #include <ukl/lex_pool.h>
 
-#define UKL_LEX_PH_SUM 0u
-#define UKL_LEX_PH_WRITE 1u
+#define UKL_LEX_PH_CARRY 0u
+#define UKL_LEX_PH_COUNT 1u
+#define UKL_LEX_PH_WRITE 2u
 #define UKL_LEX_NOT_KIND 4294967295u
+
+// A span's counts (its records, each type's, its newlines), and its words in the pool.
+#define UKL_LEX_K (UKL_LEX_TYPES + 2u)
+#define UKL_LEX_SPAN (UKL_LEX_K + 2u)
 
 typedef struct UklLex {
     UKL_GLOBAL const uint8_t* src;
@@ -42,55 +47,86 @@ typedef struct UklLex {
     UKL_GLOBAL uint32_t* starts;
     UKL_GLOBAL uint32_t* types;
     UKL_GLOBAL uint32_t* tokens;
-    // The tree's arrivals (`ukl_lex_meet`).
+    // The trees' arrivals (`ukl_lex_meet`).
     UKL_GLOBAL uint32_t* meet;
-    // The thread's SIMD group's stage: a word for each byte of a step (`UKL_SIMD_WIDTH` lanes' blocks), where pass 2
-    // puts a step's records, then each type's, before the group writes them out a word a lane.
-    UKL_LOCAL uint32_t* stage;
     uint32_t phase;
 } UklLex;
 
-// A threadgroup's threads (the host's launch), and its stage's words: each of its SIMD groups' own.
-#define UKL_LEX_GROUP 64u
-#define UKL_LEX_STAGE (UKL_LEX_GROUP * UKL_LANE_BYTES)
+// File `f`'s parts (its row of the table: its source in bytes, then its pool, records, types, tokens and arrivals in
+// words), for phase `ph`.
+UKL_INLINE void ukl_lex_file(UKL_PRIVATE UklLex* r, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL const uint8_t* src, UKL_GLOBAL uint32_t* pool,
+                             UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, UKL_GLOBAL uint32_t* tokens, UKL_GLOBAL uint32_t* meet,
+                             uint32_t ph)
+{
+    r->src = src + at[0];
+    r->m = (UklLexPool)(pool + at[1]);
+    r->starts = starts + at[2];
+    r->types = types + at[3];
+    r->tokens = tokens + at[4];
+    r->meet = meet + at[5];
+    r->phase = ph;
+}
 
-// Chunk `from..to`'s (blocks) sum at `out` (`UKL_LEX_W` words, lane 0's write); the sum `a` then `b` at `out` (never `a`
-// or `b`); the sum of no blocks; pass 2 from entry lane `lane`, lane `sg` of the chunk's group: the counts at `at` (each place where `write`), its records and
-// its types' written where `write`, and its newlines' bits into the line index's words at `lines` where `shape[3]`
-// (`[L, high bits' word, low parts' word, on]`); whether it refuses.
-UKL_INLINE void ukl_lex_sum(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, UKL_COHERENT uint32_t* out);
-UKL_INLINE void ukl_lex_merge(UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out);
-UKL_INLINE void ukl_lex_unit(UKL_COHERENT uint32_t* out);
-UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
+// Span `from..to`'s (blocks) map; pass 2 of it from entry lane `lane`: the counts at `at` (each place where `write`),
+// its records and its types' written where `write`, and its newlines' bits into the line index's words at `lines`
+// where `shape[3]` (`[L, high bits' word, low parts' word, on]`); whether it refuses.
+UKL_INLINE uint32_t ukl_lex_carry(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to);
+UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_PRIVATE uint32_t* at,
                              UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines,
-                             UKL_PRIVATE const uint32_t* shape, UKL_LOCAL uint32_t* stage);
+                             UKL_PRIVATE const uint32_t* shape);
 
-#define UKL_LEX_K (UKL_LEX_TYPES + 2u)
+// The maps: each entry lane's end lane, 4 bits an entry lane; none's (each lane its own), and `a` then `b`.
+UKL_INLINE uint32_t ukl_lex_map_unit(void)
+{
+    uint32_t u = 0u;
+    for (uint32_t l = 0u; l < UKL_LEX_LANES; l++)
+        u |= l << (4u * l);
+    return u;
+}
+UKL_INLINE uint32_t ukl_lex_map_then(uint32_t a, uint32_t b)
+{
+    uint32_t o = 0u;
+    for (uint32_t l = 0u; l < UKL_LEX_LANES; l++)
+        o |= ((b >> (4u * ((a >> (4u * l)) & 15u))) & 15u) << (4u * l);
+    return o;
+}
 
-// Node `x`'s record (leaves first, then each level's nodes).
-UKL_INLINE UKL_COHERENT uint32_t* ukl_lex_node(UKL_PRIVATE UklLex* r, uint32_t x) { return (UKL_COHERENT uint32_t*)r->m + r->m[UKL_LEX_OM] + x * UKL_LEX_W; }
-// Node `x` arrived at: whether its other child arrived first (`<ukl/phases_run.h>`'s `meet`: the run's epoch exchanged
-// into its word, which only ever holds an epoch).
-UKL_INLINE bool ukl_lex_meet(UKL_PRIVATE UklLex* r, uint32_t x)
+// The trees: the maps' (`t` 0, a word a node) and the counts' (`t` 1, `UKL_LEX_K` words a node), each `UKL_LEX_TREE`
+// nodes (leaves first, then each level's).
+#define UKL_LEX_TREE(m) (2u * (m)[UKL_LEX_CHUNKS] + 64u)
+UKL_INLINE UKL_COHERENT uint32_t* ukl_lex_node(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t x)
+{
+    UKL_COHERENT uint32_t* m = (UKL_COHERENT uint32_t*)r->m;
+    return t == 0u ? m + m[UKL_LEX_OM] + x : m + m[UKL_LEX_OP] + x * UKL_LEX_K;
+}
+// A span's words.
+UKL_INLINE UKL_COHERENT uint32_t* ukl_lex_span(UKL_PRIVATE UklLex* r, uint32_t s)
+{
+    UKL_COHERENT uint32_t* m = (UKL_COHERENT uint32_t*)r->m;
+    return m + m[UKL_LEX_OS] + s * UKL_LEX_SPAN;
+}
+// Tree `t`'s node `x` arrived at: whether its other child arrived first (`<ukl/phases_run.h>`'s `meet`: the run's
+// epoch exchanged into its word, which only ever holds an epoch).
+UKL_INLINE bool ukl_lex_meet(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t x)
 {
     uint32_t epoch = r->m[UKL_LEX_EPOCH];
     ukl_fence_device();
-    bool last = ukl_atomic_exchange(&r->meet[x], epoch) == epoch;
+    bool last = ukl_atomic_exchange(&r->meet[t * UKL_LEX_TREE(r->m) + x], epoch) == epoch;
     ukl_fence_device();
     return last;
 }
 
-// The root, its record the file's sum: from the file's start lane (0), the totals, and the records ended.
+// The counts' root: the file's totals, and the records ended.
 UKL_INLINE void ukl_lex_root(UKL_PRIVATE UklLex* r, uint32_t top)
 {
     UklLexPool m = r->m;
-    UKL_COHERENT const uint32_t* s = ukl_lex_node(r, top);
-    uint32_t count = s[UKL_LEX_LANES], typed = 0u;
+    UKL_COHERENT const uint32_t* s = ukl_lex_node(r, 1u, top);
+    uint32_t count = s[0], typed = 0u;
     for (uint32_t k = 1u; k <= UKL_LEX_TYPES; k++) {
-        m[UKL_LEX_TYPE0 + k - 1u] = s[UKL_LEX_LANES + k];
-        typed += s[UKL_LEX_LANES + k];
+        m[UKL_LEX_TYPE0 + k - 1u] = s[k];
+        typed += s[k];
     }
-    m[UKL_LEX_NEWLINES] = s[UKL_LEX_LANES + UKL_LEX_TYPES + 1u];
+    m[UKL_LEX_NEWLINES] = s[UKL_LEX_TYPES + 1u];
     m[UKL_LEX_TYPED] = typed;
     m[UKL_LEX_COUNT] = count;
     // Past the room: what the file needs, and nothing written.
@@ -104,27 +140,32 @@ UKL_INLINE void ukl_lex_root(UKL_PRIVATE UklLex* r, uint32_t top)
     r->starts[count + 2u] = 0u;
 }
 
-// Leaf `i`, its record stored: up while this item is the second child to arrive.
-UKL_INLINE void ukl_lex_up(UKL_PRIVATE UklLex* r, uint32_t i)
+// Tree `t`'s leaf `i`, its sum stored: up while this item is the second child to arrive.
+UKL_INLINE void ukl_lex_up(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t i)
 {
     UklLexPool m = r->m;
-    uint32_t lv = m[UKL_LEX_CHUNKS], base = 0u;
+    uint32_t lv = m[UKL_LEX_CHUNKS], base = 0u, w = t == 0u ? 1u : UKL_LEX_K;
     for (uint32_t level = 0u; level < 40u; level++) {
         if (lv <= 1u) {
-            ukl_lex_root(r, base);
+            if (t == 1u)
+                ukl_lex_root(r, base);
             return;
         }
         uint32_t up = base + lv, p = i >> 1;
         bool two = 2u * p + 1u < lv;
-        if (two && !ukl_lex_meet(r, up + p))
+        if (two && !ukl_lex_meet(r, t, up + p))
             return;
-        UKL_COHERENT uint32_t* to = ukl_lex_node(r, up + p);
-        if (two) {
-            ukl_lex_merge(ukl_lex_node(r, base + 2u * p), ukl_lex_node(r, base + 2u * p + 1u), to);
-        } else {
-            UKL_COHERENT const uint32_t* a = ukl_lex_node(r, base + 2u * p);
-            for (uint32_t k = 0u; k < UKL_LEX_W; k++)
+        UKL_COHERENT uint32_t* to = ukl_lex_node(r, t, up + p);
+        UKL_COHERENT const uint32_t* a = ukl_lex_node(r, t, base + 2u * p);
+        if (!two) {
+            for (uint32_t k = 0u; k < w; k++)
                 to[k] = a[k];
+        } else if (t == 0u) {
+            to[0] = ukl_lex_map_then(a[0], ukl_lex_node(r, t, base + 2u * p + 1u)[0]);
+        } else {
+            UKL_COHERENT const uint32_t* b = ukl_lex_node(r, t, base + 2u * p + 1u);
+            for (uint32_t k = 0u; k < w; k++)
+                to[k] = a[k] + b[k];
         }
         base = up;
         lv = (lv + 1u) >> 1;
@@ -132,14 +173,16 @@ UKL_INLINE void ukl_lex_up(UKL_PRIVATE UklLex* r, uint32_t i)
     }
 }
 
-// Leaf `i`'s prefix (the records before it, merged in file order) at `s`, walked down from the top (`t` its scratch).
-UKL_INLINE void ukl_lex_path(UKL_PRIVATE UklLex* r, uint32_t i, UKL_COHERENT uint32_t* s, UKL_COHERENT uint32_t* t)
+// Leaf `i`'s prefix in tree `t` (the sums before it, merged in file order), walked down from the top: the maps' (`t`
+// 0) returned, the counts' (`t` 1) at `s`.
+UKL_INLINE uint32_t ukl_lex_path(UKL_PRIVATE UklLex* r, uint32_t t, uint32_t i, UKL_PRIVATE uint32_t* s)
 {
     UklLexPool m = r->m;
-    uint32_t n = m[UKL_LEX_CHUNKS], lv = n, levels = 0u;
+    uint32_t n = m[UKL_LEX_CHUNKS], lv = n, levels = 0u, map = ukl_lex_map_unit();
     for (; levels < 40u && lv > 1u; levels++)
         lv = (lv + 1u) >> 1;
-    ukl_lex_unit(s);
+    for (uint32_t k = 0u; k < UKL_LEX_K; k++)
+        s[k] = 0u;
     for (uint32_t l = levels; l > 0u; l--) {
         uint32_t below = 0u, size = n;
         for (uint32_t k = 0u; k + 1u < l; k++) {
@@ -149,42 +192,85 @@ UKL_INLINE void ukl_lex_path(UKL_PRIVATE UklLex* r, uint32_t i, UKL_COHERENT uin
         uint32_t c = i >> (l - 1u);
         if (c % 2u == 0u)
             continue;
-        ukl_lex_merge(s, ukl_lex_node(r, below + c - 1u), t);
-        for (uint32_t k = 0u; k < UKL_LEX_W; k++)
-            s[k] = t[k];
+        UKL_COHERENT const uint32_t* a = ukl_lex_node(r, t, below + c - 1u);
+        if (t == 0u) {
+            map = ukl_lex_map_then(map, a[0]);
+        } else {
+            for (uint32_t k = 0u; k < UKL_LEX_K; k++)
+                s[k] += a[k];
+        }
     }
+    return map;
 }
 
-// Chunk `c`, lane `sg` of its group.
-UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uint32_t sg)
+// The group's maps composed over its lanes up to this one (`sg`), this one's among them.
+UKL_INLINE uint32_t ukl_lex_scan_maps(uint32_t map, uint32_t sg __UKL_PARAMS)
+{
+    for (uint32_t d = 1u; d < UKL_SIMD_WIDTH; d <<= 1) {
+        uint32_t before = ukl_sg_shuffle_up(map, d __UKL_ARGS);
+        if (sg >= d)
+            map = ukl_lex_map_then(before, map);
+    }
+    return map;
+}
+
+// Chunk `c`, lane `sg` of its group: span `c * UKL_SIMD_WIDTH + sg`.
+UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uint32_t sg __UKL_PARAMS)
 {
     UklLexPool m = r->m;
-    uint32_t n = m[UKL_LEX_LEN], blocks = m[UKL_LEX_BLOCKS], from = c * blocks, to = from + blocks;
-    if (ph == UKL_LEX_PH_SUM) {
-        ukl_lex_sum(r->src, n, from, to, sg, ukl_lex_node(r, c));
-        if (sg == 0u)
-            ukl_lex_up(r, c);
+    uint32_t span = c * UKL_SIMD_WIDTH + sg, n = m[UKL_LEX_LEN], blocks = m[UKL_LEX_BLOCKS], from = span * blocks, to = from + blocks;
+    UKL_COHERENT uint32_t* w = ukl_lex_span(r, span);
+    // (The line index's words: the device's line phases, decision 0726's step 4; none yet.)
+    uint32_t none[4] = {0u, 0u, 0u, 0u}, at[UKL_LEX_K];
+    if (ph == UKL_LEX_PH_CARRY) {
+        uint32_t map = ukl_lex_carry(r->src, n, from, to);
+        w[0] = map;
+        uint32_t all = ukl_sg_shuffle(ukl_lex_scan_maps(map, sg __UKL_ARGS), UKL_SIMD_WIDTH - 1u __UKL_ARGS);
+        if (sg == 0u) {
+            ukl_lex_node(r, 0u, c)[0] = all;
+            ukl_lex_up(r, 0u, c);
+        }
         return;
     }
-    // Its prefix, in its own words of the pool (`2 * UKL_LEX_W` a chunk past the tree), each lane the same.
-    UKL_COHERENT uint32_t* s = (UKL_COHERENT uint32_t*)m + m[UKL_LEX_OP] + 2u * UKL_LEX_W * c;
-    ukl_lex_path(r, c, s, s + UKL_LEX_W);
-    // From the file's start lane (0): its entry lane and its first places, each type's list after the types before it.
-    uint32_t lane = s[0], at[UKL_LEX_K];
-    for (uint32_t k = 0u; k < UKL_LEX_K; k++)
-        at[k] = s[UKL_LEX_LANES + k];
+    if (ph == UKL_LEX_PH_COUNT) {
+        // Its entry lane: the chunk's, from the file's start lane (0), then its group's spans' before it.
+        uint32_t chunk = ukl_lex_path(r, 0u, c, at) & 15u;
+        uint32_t upto = ukl_lex_scan_maps(w[0], sg __UKL_ARGS), before = ukl_sg_shuffle_up(upto, 1u __UKL_ARGS);
+        if (sg == 0u)
+            before = ukl_lex_map_unit();
+        uint32_t lane = (before >> (4u * chunk)) & 15u;
+        for (uint32_t k = 0u; k < UKL_LEX_K; k++)
+            at[k] = 0u;
+        ukl_lex_from(r->src, n, from, to, lane, at, r->starts, r->types, false, r->starts, none);
+        w[1] = lane;
+        UKL_COHERENT uint32_t* leaf = ukl_lex_node(r, 1u, c);
+        for (uint32_t k = 0u; k < UKL_LEX_K; k++) {
+            w[2u + k] = ukl_sg_exclusive_sum(at[k], sg __UKL_ARGS);
+            uint32_t all = ukl_sg_sum(at[k] __UKL_ARGS);
+            if (sg == 0u)
+                leaf[k] = all;
+        }
+        if (sg == 0u)
+            ukl_lex_up(r, 1u, c);
+        return;
+    }
+    // Its first places: the chunks' before it, its group's spans' before it, each type's list after the types before.
+    ukl_lex_path(r, 1u, c, at);
     uint32_t before = 0u;
+    for (uint32_t k = 0u; k < UKL_LEX_K; k++)
+        at[k] += w[2u + k];
     for (uint32_t k = 1u; k <= UKL_LEX_TYPES; k++) {
         at[k] += before;
         before += m[UKL_LEX_TYPE0 + k - 1u];
     }
-    uint32_t first = at[0], mine = ukl_lex_node(r, c)[UKL_LEX_LANES + lane * UKL_LEX_SK];
-    // (The line index's words: the device's line phases, decision 0726's step 4; none yet.)
-    uint32_t none[4] = {0u, 0u, 0u, 0u};
-    if (ukl_lex_from(r->src, n, from, to, sg, lane, at, r->starts, r->types, true, r->starts, none, r->stage) && sg == 0u)
+    uint32_t first = at[0];
+    if (ukl_lex_from(r->src, n, from, to, w[1], at, r->starts, r->types, true, r->starts, none))
         ukl_atomic_or(&m[UKL_LEX_REFUSED], 1u);
-    // Its records' tokens none, until the token pass writes its types': a record a lane.
-    for (uint32_t j = first + sg; j < first + mine; j += UKL_SIMD_WIDTH) {
+    // Its group's records' tokens none (its spans' records one run), a record a lane, until the token pass writes its
+    // types'.
+    uint32_t end = ukl_sg_shuffle(at[0], UKL_SIMD_WIDTH - 1u __UKL_ARGS);
+    first = ukl_sg_shuffle(first, 0u __UKL_ARGS);
+    for (uint32_t j = first + sg; j < end; j += UKL_SIMD_WIDTH) {
         r->tokens[5u * j] = 0u;
         r->tokens[5u * j + 1u] = UKL_LEX_NOT_KIND;
         r->tokens[5u * j + 2u] = 0u;
@@ -195,12 +281,12 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
 
 // Thread `t` of phase `r->phase`'s grid: lane `t % UKL_SIMD_WIDTH` of chunk `t / UKL_SIMD_WIDTH`'s group; none past the
 // chunks, and the writes none past the records' room (each a group's whole).
-UKL_INLINE void ukl_lex_thread(UKL_PRIVATE UklLex* r, uint32_t t)
+UKL_INLINE void ukl_lex_thread(UKL_PRIVATE UklLex* r, uint32_t t __UKL_PARAMS)
 {
     uint32_t ph = r->phase, c = t / UKL_SIMD_WIDTH, sg = t % UKL_SIMD_WIDTH;
     if (c >= r->m[UKL_LEX_CHUNKS])
         return;
     if (ph == UKL_LEX_PH_WRITE && ukl_atomic_poll(&r->m[UKL_LEX_SHORT]) != 0u)
         return;
-    ukl_lex_item(r, ph, c, sg);
+    ukl_lex_item(r, ph, c, sg __UKL_ARGS);
 }

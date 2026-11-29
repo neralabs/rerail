@@ -757,7 +757,6 @@ fn param_ty_of(t: &str, out: &str) -> Result<Ty, String> {
         _ if t.starts_with("[u32; ") => Ty::Ptr("UKL_PRIVATE const uint32_t*".into()),
         "*mut u32" => Ty::Ptr("UKL_GLOBAL uint32_t*".into()),
         // A warp's stage (`rerail_simd8::warp::Staged`): its threadgroup room.
-        "*mut w::Staged" => Ty::Ptr("UKL_LOCAL uint32_t*".into()),
         // A tree's record words (`<ukl/lex_run.h>`'s): what other groups of the launch read, coherent.
         "&[Rec]" => Ty::Ptr("UKL_COHERENT const uint32_t*".into()),
         "*mut Rec" => Ty::Ptr("UKL_COHERENT uint32_t*".into()),
@@ -1332,7 +1331,7 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         out.push_str(body);
     }
     // The functions of the passes, in their order.
-    let wanted = ["lane_carries", "stage_exact", "stage_numbers", "put_line", "stage1_sum_w", "sum_merge", "sum_unit", "stage1_from_w"];
+    let wanted = ["lane_carries", "write_exact", "write_numbers", "put_line", "stage1_carry_w", "stage1_from_w"];
     for f in wanted {
         names.insert(f.into(), format!("{p}{f}"));
     }
@@ -1401,51 +1400,42 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         };
         let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
         let _ = writeln!(out, "UKL_INLINE {cret} {p}{f}({plist})\n{{");
-        let lane = f == "stage1_sum_w" || f == "stage1_from_w";
+        let lane = f == "stage1_carry_w" || f == "stage1_from_w";
         let mut fx = Fx { p, names: &names, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane };
         let mut text = String::new();
         body(&mut fx, item(&lines, at)?, kind, &mut text)?;
         out.push_str(&text);
         out.push_str("}\n\n");
     }
-    // The program (`<ukl/lex_run.h>`): its hooks, from the passes, and its kernel.
+    // The program (`<ukl/lex_run.h>`): its hooks, from the passes, and its kernels.
     let c = format!("{p}Carries");
     let lane_of = fields.iter().enumerate().map(|(k, f)| format!("((uint32_t)(e[l].{f} & 1u) << {k}u)")).collect::<Vec<_>>().join(" | ");
     let _ = write!(
         out,
         r#"#define UKL_LEX_LANES {p}LANES
 #define UKL_LEX_TYPES {p}TYPES
-#define UKL_LEX_W {p}SUM_W
-#define UKL_LEX_SK {p}SUM_K
 #include <ukl/lex_run.h>
 
-// Pass 1 (`stage1_sum_w`), lane `lane` of the chunk's SIMD group: the chunk's sum, its record (`SUM_W`, lane 0's
-// writes): each entry lane's end lane (`lane_of`), then each lane's counts.
-UKL_INLINE void ukl_lex_sum(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_COHERENT uint32_t* out)
+// The carries' pass (`stage1_carry_w`) of a span (blocks `from..to`): its map, each entry lane's end lane (`lane_of`),
+// 4 bits an entry lane.
+UKL_INLINE uint32_t ukl_lex_carry(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to)
 {{
     {c} e[{p}LANES];
-    uint32_t cnt[{p}LANES * {p}SUM_K];
-    {p}stage1_sum_w(src, n, from, to, lane, cnt, e);
-    if (lane != 0u)
-        return;
+    {p}stage1_carry_w(src, n, from, to, 0u, e);
+    uint32_t map = 0u;
     for (uint32_t l = 0u; l < {p}LANES; l++)
-        out[l] = {lane_of};
-    for (uint32_t x = 0u; x < {p}LANES * {p}SUM_K; x++)
-        out[{p}LANES + x] = cnt[x];
+        map |= ({lane_of}) << (4u * l);
+    return map;
 }}
 
-// The sums' merge and unit (`sum_merge`, `sum_unit`).
-UKL_INLINE void ukl_lex_merge(UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out) {{ {p}sum_merge(a, b, out); }}
-UKL_INLINE void ukl_lex_unit(UKL_COHERENT uint32_t* out) {{ {p}sum_unit(out); }}
-
-// Pass 2 (`stage1_from_w`), lane `sg` of the chunk's SIMD group, from entry lane `lane` (`lane_carries`), its group's
-// stage `stage`.
-UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
+// Pass 2 (`stage1_from_w`) of a span, from entry lane `lane` (`lane_carries`): its counts from `at` on, its records and
+// its types' written where `write`; whether it refuses.
+UKL_INLINE bool ukl_lex_from(UKL_GLOBAL const uint8_t* src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_PRIVATE uint32_t* at,
                              UKL_GLOBAL uint32_t* starts, UKL_GLOBAL uint32_t* types, bool write, UKL_GLOBAL uint32_t* lines,
-                             UKL_PRIVATE const uint32_t* shape, UKL_LOCAL uint32_t* stage)
+                             UKL_PRIVATE const uint32_t* shape)
 {{
     {c} end;
-    return {p}stage1_from_w(src, n, from, to, sg, {p}lane_carries(lane), at, starts, types, write, lines, shape, stage, &end);
+    return {p}stage1_from_w(src, n, from, to, 0u, {p}lane_carries(lane), at, starts, types, write, lines, shape, &end);
 }}
 
 typedef struct {p}LArgs {{
@@ -1454,13 +1444,11 @@ typedef struct {p}LArgs {{
 }} {p}LArgs;
 UKL_REFLECT_STRUCT({p}LArgs, n, phase)
 
-// Tier 1 from the bytes (`<ukl/lex_run.h>`) of a batch's files, a kernel a phase (SUM, WRITE: each its own registers,
-// none held for the other's code): a SIMD group a chunk, the grid the widest file's chunks' lanes by the files. File
-// `f`'s row of `files` is where its parts lie in the buffers: its source (bytes), then its pool, records, types, tokens
-// and arrivals (words). Its pool's header is the host's layout and what the phases say (the records, the refusal, the
-// room they need past their room); its records take their three words after, its types each type's records' numbers,
-// its tokens each record's token none; its arrivals the tree's. (`args.phase` is the kernel's own.)
-DEFINE_KERNEL2(tier1, {p}sum,
+// Tier 1 from the bytes (`<ukl/lex_run.h>`) of a batch's files, a kernel a phase (CARRY, COUNT, WRITE): a SIMD group
+// a chunk, a lane a span of it, the grid the widest file's chunks' lanes by the files. File `f`'s row of `files` is
+// where its parts lie in the buffers: its source (bytes), then its pool, records, types, tokens and arrivals (words).
+// (`args.phase` is the kernel's own.)
+DEFINE_KERNEL2(tier1, {p}carry,
                ARGS,     {p}LArgs, args,   ,
                ROBUFFER, uint8_t,  src,    "[n + 64]",
                RWBUFFER, uint32_t, pool,   "[pool]",
@@ -1472,17 +1460,26 @@ DEFINE_KERNEL2(tier1, {p}sum,
                GID0,     uint32_t, gid,    ,
                GID1,     uint32_t, file,   )
 {{
-    UKL_GLOBAL const uint32_t* at = files + 6u * file;
     UklLex r;
-    r.src = src + at[0];
-    r.m = (UklLexPool)(pool + at[1]);
-    r.starts = starts + at[2];
-    r.types = types + at[3];
-    r.tokens = tokens + at[4];
-    r.meet = meet + at[5];
-    r.stage = (UKL_LOCAL uint32_t*)0;
-    r.phase = UKL_LEX_PH_SUM;
-    ukl_lex_thread(&r, gid);
+    ukl_lex_file(&r, files + 6u * file, src, pool, starts, types, tokens, meet, UKL_LEX_PH_CARRY);
+    ukl_lex_thread(&r, gid __UKL_ARGS);
+}}
+
+DEFINE_KERNEL2(tier1, {p}count,
+               ARGS,     {p}LArgs, args,   ,
+               ROBUFFER, uint8_t,  src,    "[n + 64]",
+               RWBUFFER, uint32_t, pool,   "[pool]",
+               RWBUFFER, uint32_t, starts, "[room + 3]",
+               RWBUFFER, uint32_t, types,  "[room]",
+               RWBUFFER, uint32_t, tokens, "[room * 5]",
+               RWBUFFER, uint32_t, meet,   "[tn]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               GID0,     uint32_t, gid,    ,
+               GID1,     uint32_t, file,   )
+{{
+    UklLex r;
+    ukl_lex_file(&r, files + 6u * file, src, pool, starts, types, tokens, meet, UKL_LEX_PH_COUNT);
+    ukl_lex_thread(&r, gid __UKL_ARGS);
 }}
 
 DEFINE_KERNEL2(tier1, {p}write,
@@ -1494,22 +1491,12 @@ DEFINE_KERNEL2(tier1, {p}write,
                RWBUFFER, uint32_t, tokens, "[room * 5]",
                RWBUFFER, uint32_t, meet,   "[tn]",
                ROBUFFER, uint32_t, files,  "[6 * nf]",
-               SHARED,   uint32_t, stage,  UKL_LEX_STAGE,
                GID0,     uint32_t, gid,    ,
-               GID1,     uint32_t, file,   ,
-               LID0,     uint32_t, lid,    )
+               GID1,     uint32_t, file,   )
 {{
-    UKL_GLOBAL const uint32_t* at = files + 6u * file;
     UklLex r;
-    r.src = src + at[0];
-    r.m = (UklLexPool)(pool + at[1]);
-    r.starts = starts + at[2];
-    r.types = types + at[3];
-    r.tokens = tokens + at[4];
-    r.meet = meet + at[5];
-    r.stage = stage + (lid / UKL_SIMD_WIDTH) * UKL_SIMD_WIDTH * UKL_LANE_BYTES;
-    r.phase = UKL_LEX_PH_WRITE;
-    ukl_lex_thread(&r, gid);
+    ukl_lex_file(&r, files + 6u * file, src, pool, starts, types, tokens, meet, UKL_LEX_PH_WRITE);
+    ukl_lex_thread(&r, gid __UKL_ARGS);
 }}
 "#
     );

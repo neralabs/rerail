@@ -11,11 +11,12 @@ typedef UKL_COHERENT uint32_t* UklLexPool;
 #endif
 
 #define UKL_LEX_H 32u
-// Set by the host: the chunks, the source's length, the blocks a chunk; the sums' tree's offset, and the writes'
-// prefixes' (two sums a chunk: its prefix and the walk's scratch).
+// Set by the host: the chunks (a SIMD group's spans each), the source's length, the blocks a span (a thread's); the
+// spans' words' offset, the maps' tree's and the counts' tree's (`<ukl/lex_run.h>`).
 #define UKL_LEX_CHUNKS 0u
 #define UKL_LEX_LEN 1u
 #define UKL_LEX_BLOCKS 2u
+#define UKL_LEX_OS 3u
 #define UKL_LEX_OM 4u
 #define UKL_LEX_OP 5u
 // Said by the phases: whether the file is refused, its records, its typed records (every type's), each type's.
