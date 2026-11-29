@@ -509,25 +509,25 @@ fn the_device_programs_numbers_are_the_layouts() {
     let defined = |name: &str| -> Option<u32> {
         header.lines().find_map(|l| l.strip_prefix(&format!("#define {name} "))).map(|v| v.trim().trim_end_matches('u').parse().expect("a number"))
     };
-    let trees = [("PART1", T_PART1), ("B", T_B), ("ZH", T_ZH), ("Z3", T_Z3), ("BR", T_BR)];
+    let trees = [("PART1", T_PART1), ("B", T_B), ("Z3", T_Z3), ("BR", T_BR)];
     assert_eq!(trees.len() as u32, LAY_NT);
     for (n, t) in trees {
         assert_eq!(defined(&format!("UKL_T2_T{n}")), Some(t), "tree {n}");
     }
     let arrays = [
-        ("AT", O_AT), ("ANTI", O_ANTI), ("OPENS", O_OPENS), ("FRAMES", O_FRAMES), ("KEPT", O_KEPT), ("ZR", O_ZR), ("ZL", O_ZL), ("ZITEMS", O_ZITEMS), ("SK1", O_SK1),
-        ("SK2", O_SK2), ("SV1", O_SV1), ("SV2", O_SV2), ("SHIST", O_SHIST), ("SSUMS", O_SSUMS), ("ZREP", O_ZREP), ("ZSTORED", O_ZSTORED), ("ZSTART", O_ZSTART), ("ZKIND", O_ZKIND),
+        ("AT", O_AT), ("ANTI", O_ANTI), ("OPENS", O_OPENS), ("FRAMES", O_FRAMES), ("KEPT", O_KEPT), ("ZR", O_ZR), ("ZL", O_ZL), ("ZKEY", O_ZKEY), ("ZTABLE", O_ZTABLE),
+        ("ZREP", O_ZREP), ("ZSTORED", O_ZSTORED), ("ZKIND", O_ZKIND),
     ];
     assert_eq!(arrays.len() as u32, LAY_NA);
     for (n, x) in arrays {
         assert_eq!(defined(&format!("UKL_T2_O_{n}")), Some(x), "array {n}");
     }
+    assert_eq!(defined("UKL_T2_Z_SLOTS"), Some(Z_SLOTS), "16z's table's slots a block");
     assert_eq!((LAY_ROOM, LAY_ARRAYS, LAY_AROOM, LAY_MS, LAY_WIDTHS), (LAY_TREES + 2 * LAY_NT, LAY_TREES + 2 * LAY_NT + 1, LAY_TREES + 2 * LAY_NT + 1 + LAY_NA, LAY_TREES + 2 * LAY_NT + 2 + LAY_NA, LAY_TREES + 2 * LAY_NT + 3 + LAY_NA));
     for (size, recs, most) in [(1, 1, 1), (16, 1000, 3), (64, 123_456, 200)] {
         let at = |k: u32| t2_layout(size, recs, most, k);
         assert!((LAY_TREES..LAY_ROOM).all(|k| at(k) < at(k + 1)), "the trees in order");
         assert!((LAY_ARRAYS..LAY_AROOM).all(|k| at(k) <= at(k + 1)), "the arrays in order");
-        assert_eq!(at(LAY_ARRAYS + O_SK1) % 2, 0, "the sort's keys at even words");
         assert_eq!(at(LAY_ARRAYS + O_KEPT) % 2, 0, "the kept entries at even words");
     }
     // A block's kept entries: a u64 a row of each side list (the writer's `kept_at`).
@@ -537,7 +537,7 @@ fn the_device_programs_numbers_are_the_layouts() {
 /// Every phase's merge is associative, on random triples (and its unit an identity).
 #[test]
 fn tier2_phase_merges_are_associative() {
-    use crate::middle::phases::{LANE_W, L_END, L_E, L_FO, L_LAST, L_LOW, L_N, L_NET, L_NODES, L_START, lane_cat, lane_unit, last_merge, last_unit, part1_merge, part1_unit, STEP_ENDS, STEP_REFUSED};
+    use crate::middle::phases::{LANE_W, L_END, L_E, L_FO, L_LAST, L_LOW, L_N, L_NET, L_NODES, L_START, lane_cat, lane_unit, part1_merge, part1_unit, STEP_ENDS, STEP_REFUSED};
     use crate::middle::STEP_PLACES;
     const D0: u32 = 1 << 30;
     let mut x = 0x9e37_79b9_7f4a_7c15u64;
@@ -548,19 +548,6 @@ fn tier2_phase_merges_are_associative() {
         x % m
     };
     for _ in 0..10_000 {
-        // 16z's segmented last-value (its heads' scan): a reset and a value, `NONE` none.
-        let l: Vec<[u32; 2]> = (0..3).map(|_| [u32::from(next(3) == 0), if next(2) == 0 { u32::MAX } else { next(100) as u32 }]).collect();
-        let last = |a: &[u32; 2], b: &[u32; 2]| {
-            let mut o = [0u32; 2];
-            // SAFETY: two words each.
-            unsafe { last_merge(a, b, o.as_mut_ptr()) };
-            o
-        };
-        let mut lu = [0u32; 2];
-        // SAFETY: two words.
-        unsafe { last_unit(lu.as_mut_ptr()) };
-        assert_eq!(last(&last(&l[0], &l[1]), &l[2]), last(&l[0], &last(&l[1], &l[2])));
-        assert_eq!(last(&lu, &l[0]), l[0]);
         // Part 1's lanes and its record of a lane a place: each lane's end refused, past the file's end or a place.
         let mut lane = || {
             let mut l = [0u32; LANE_W];

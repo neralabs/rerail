@@ -1842,10 +1842,11 @@ DEFINE_KERNEL2(tier2, {p}tokens,
         ph.insert((*f).into(), format!("{p}{f}"));
     }
     // The phases' named words: the layout's (`LAY_*`), its trees and arrays (`T_*`, `O_*`), B's record's and Part 1's
-    // lanes' (`B_W`, `L_*`, `LANE_W`), a block's kept entries' (`KEPT_WORDS`), each a number.
+    // lanes' (`B_W`, `L_*`, `LANE_W`), a block's kept entries' and 16z's table's slots (`KEPT_WORDS`, `Z_SLOTS`), each a
+    // number.
     for l in lines.iter() {
         let Some((n, v)) = l.strip_prefix("pub const ").and_then(|r| r.strip_suffix(';')).and_then(|r| r.split_once(": ")).and_then(|(n, r)| r.split_once(" = ").map(|(_, v)| (n, v))) else { continue };
-        if ["LAY_", "T_", "O_", "L_"].iter().any(|x| n.starts_with(x)) || ["B_W", "LANE_W", "KEPT_WORDS"].contains(&n) {
+        if ["LAY_", "T_", "O_", "L_"].iter().any(|x| n.starts_with(x)) || ["B_W", "LANE_W", "KEPT_WORDS", "Z_SLOTS"].contains(&n) {
             if !v.chars().all(|ch| ch.is_ascii_digit()) {
                 return Err(format!("as UKL: `{n}` is not a number"));
             }
@@ -1866,18 +1867,14 @@ DEFINE_KERNEL2(tier2, {p}tokens,
         out,
         r#"UKL_INLINE void ukl_ph_merge(uint32_t op, UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out)
 {{
-    if (op == UKL_T2_OP_LAST)
-        {p}last_merge(a, b, out);
-    else if (op == UKL_T2_OP_PART1)
+    if (op == UKL_T2_OP_PART1)
         {p}part1_merge(a, b, out);
     else if (op == UKL_T2_OP_B)
         {p}b_merge(a, b, out);
 }}
 UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_COHERENT uint32_t* out)
 {{
-    if (op == UKL_T2_OP_LAST)
-        {p}last_unit(out);
-    else if (op == UKL_T2_OP_PART1)
+    if (op == UKL_T2_OP_PART1)
         {p}part1_unit(out);
     else if (op == UKL_T2_OP_B)
         {p}b_unit(out);
@@ -2058,7 +2055,7 @@ UKL_INLINE bool {p}{o}_known(UKL_PRIVATE {p}{o}* d, UKL_GLOBAL const uint32_t* s
 }
 
 /// The phases' block operators the printer prints, in order (each after the ones it calls).
-const PHASE_FNS: &[&str] = &["bracket_code", "empty_close_at", "last_unit", "last_merge", "step_cont", "lay_count", "lay_leaves", "lay_width", "lay_array", "t2_layout", "b_unit", "b_merge", "b_kind", "b_meets", "b_run", "b_write", "tree_level", "b_find", "b_check", "b_depth", "b_rets", "lane_unit", "lane_cat", "lane_event", "frame_push", "part1_unit", "part1_merge", "part1_lane", "part1_sum", "f_find"];
+const PHASE_FNS: &[&str] = &["bracket_code", "empty_close_at", "step_cont", "lay_count", "lay_leaves", "lay_width", "lay_array", "t2_layout", "b_unit", "b_merge", "b_kind", "b_meets", "b_run", "b_write", "tree_level", "b_find", "b_check", "b_depth", "b_rets", "lane_unit", "lane_cat", "lane_event", "frame_push", "part1_unit", "part1_merge", "part1_lane", "part1_sum", "f_find"];
 
 /// Tier 2 as phases as UKL kernels (decision 0726), launched a phase at a time in order: `{p}phases` the program's
 /// phases, each lane its item, and `{p}zphases` those of group items (16z's).
@@ -2107,7 +2104,7 @@ DEFINE_KERNEL2(tier2, {p}phases,
     ukl_ph_worker(&r, lane __UKL_ARGS);
 }}
 
-// The program's phases of group items (16z's ZP1, ZF and ZP4): SIMD groups, a group a threadgroup, each its LZ4 table in
+// The program's phases of group items (16z's: the keys, the stored bytes, the pieces placed): SIMD groups, a group a threadgroup, each its LZ4 table in
 // threadgroup memory, taking an item at a time by ticket; 16z's tape at `z`.
 DEFINE_KERNEL2(tier2, {p}zphases,
                ARGS,     {p}PArgs, args,    ,
@@ -2140,42 +2137,6 @@ DEFINE_KERNEL2(tier2, {p}zphases,
     r.refused = lexed[UKL_LEX_REFUSED] != 0u || lexed[UKL_LEX_SHORT] != 0u;
     ukl_ph_worker_sg(&r, lane __UKL_ARGS);
 }}
-
-#if UKL_SIMD_WIDTH >= 8
-// The program's sort (16z's ZS): a stage of the library's sort of rows, the phase `args.phase` saying which stage,
-// its tiles the launch's threadgroups of `UKL_RADIX_THREADS` threads.
-DEFINE_KERNEL2(tier2, {p}sort,
-               ARGS,     {p}PArgs, args,    ,
-               ROBUFFER, uint32_t, lexed,   "[32]",
-               RWBUFFER, uint32_t, pool,    "[pool]",
-               RWBUFFER, uint32_t, arrays,  "[arrays]",
-               SHARED,   uint32_t, h,       UKL_RADIX_DIGITS,
-               SHARED,   uint32_t, counts,  UKL_RADIX_GROUPS * UKL_RADIX_DIGITS,
-               SHARED,   uint32_t, before,  UKL_RADIX_DIGITS,
-               SHARED,   uint32_t, base,    UKL_RADIX_DIGITS,
-               SHARED,   uint32_t, digits,  UKL_RADIX_SPILL,
-               SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,
-               GSZ0,     uint32_t, gsz,     ,
-               TGID0,    uint32_t, group,   ,
-               LID0,     uint32_t, lid,     ,
-               LSZ0,     uint32_t, lsz,     )
-{{
-    UklTiles t;
-    t.tiles = gsz / lsz;
-    t.tile = group;
-    t.lid = lid;
-    t.lsz = lsz;
-    UklSortLocal l;
-    l.h = h;
-    l.counts = counts;
-    l.before = before;
-    l.base = base;
-    l.digits = digits;
-    l.tile = (UKL_LOCAL uint32_t*)0;
-    bool refused = lexed[UKL_LEX_REFUSED] != 0u || lexed[UKL_LEX_SHORT] != 0u;
-    ukl_t2_sort_stage((UklPhPool)pool, refused, arrays, args.phase, t, l, scratch __UKL_ARGS);
-}}
-#endif
 "#
     );
 }

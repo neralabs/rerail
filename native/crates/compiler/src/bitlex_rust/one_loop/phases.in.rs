@@ -113,18 +113,18 @@ pub const MOST_RECORDS: usize = 1 << 29;
 pub type Rec = u32;
 
 /// The device program's trees (`<ukl/t2_phases.h>`'s `UKL_T2_T*`, the same names and numbers, held by
-/// `the_device_programs_numbers_are_the_layouts`), in the layout's order: Part 1's lanes, the blocks' laid bytes (F),
-/// 16z's heads and stored bytes, and B's brackets.
+/// `the_device_programs_numbers_are_the_layouts`), in the layout's order: Part 1's lanes, the blocks' laid bytes and
+/// faults (F1), 16z's pieces' stored bytes, and B's brackets.
 pub const T_PART1: u32 = 0;
 pub const T_B: u32 = 1;
-pub const T_ZH: u32 = 2;
-pub const T_Z3: u32 = 3;
-pub const T_BR: u32 = 4;
-pub const LAY_NT: u32 = 5;
+pub const T_Z3: u32 = 2;
+pub const T_BR: u32 = 3;
+pub const LAY_NT: u32 = 4;
 
 /// The device program's arrays (`UKL_T2_O_*`, the same names and numbers), in the layout's order: what later phases
 /// read. Each chunk's sum on Part 1's tree, B's anti-opens' and opens' kinds, the frames pushed, the kept side-list
-/// entries (Part 2b's), and 16z's.
+/// entries (Part 2b's), and 16z's: each piece's bytes, its LZ4 block's, its key, the table of the keys, each piece's
+/// repeat, stored bytes and kind.
 pub const O_AT: u32 = 0;
 pub const O_ANTI: u32 = 1;
 pub const O_OPENS: u32 = 2;
@@ -132,41 +132,36 @@ pub const O_FRAMES: u32 = 3;
 pub const O_KEPT: u32 = 4;
 pub const O_ZR: u32 = 5;
 pub const O_ZL: u32 = 6;
-pub const O_ZITEMS: u32 = 7;
-pub const O_SK1: u32 = 8;
-pub const O_SK2: u32 = 9;
-pub const O_SV1: u32 = 10;
-pub const O_SV2: u32 = 11;
-pub const O_SHIST: u32 = 12;
-pub const O_SSUMS: u32 = 13;
-pub const O_ZREP: u32 = 14;
-pub const O_ZSTORED: u32 = 15;
-pub const O_ZSTART: u32 = 16;
-pub const O_ZKIND: u32 = 17;
-pub const LAY_NA: u32 = 18;
+pub const O_ZKEY: u32 = 7;
+pub const O_ZTABLE: u32 = 8;
+pub const O_ZREP: u32 = 9;
+pub const O_ZSTORED: u32 = 10;
+pub const O_ZKIND: u32 = 11;
+pub const LAY_NA: u32 = 12;
 
 /// `t2_layout`'s words: each tree's values and sums (`LAY_TREES + 2t`, `+ 2t + 1`), the pool's room (`2 LAY_NT`),
 /// each array's offset (`LAY_ARRAYS + x`), the arrays' room (`LAY_ARRAYS + LAY_NA`), the arrivals' stride, each tree's
 /// width (`LAY_WIDTHS + t`).
 pub const LAY_TREES: u32 = 0;
-pub const LAY_ROOM: u32 = 10;
-pub const LAY_ARRAYS: u32 = 11;
-pub const LAY_AROOM: u32 = 29;
-pub const LAY_MS: u32 = 30;
-pub const LAY_WIDTHS: u32 = 31;
+pub const LAY_ROOM: u32 = 8;
+pub const LAY_ARRAYS: u32 = 9;
+pub const LAY_AROOM: u32 = 21;
+pub const LAY_MS: u32 = 22;
+pub const LAY_WIDTHS: u32 = 23;
 /// The pool's words before the trees: the runner's header and the program's.
 pub const LAY_HEAD: u32 = 280;
 
 /// A block's kept side-list entries' words (`writer16::kept_at`'s: a u64 a row of each of its four lists of 1024 rows,
 /// two words each).
 pub const KEPT_WORDS: u32 = 8192;
+/// 16z's table of the pieces' keys: its slots a block (two a piece, so at most half are taken), each a key and the
+/// first piece of it, two words.
+pub const Z_SLOTS: u32 = 8;
 
 /// A count the layout sizes by, from what the host gives (`size` records a chunk, `recs` the records' room, `most` the
-/// tape's blocks at most): 0 the chunks of records (and the end), 1 the blocks, 2 16z's chunks of pieces, 3 the
-/// records and the end, 4 the frames pushed at most (two a record, and the root's), 5 16z's pieces (its sort's rows),
-/// 6 the sort's histograms' words, 7 its tiles' sums'.
+/// tape's blocks at most): 0 the chunks of records (and the end), 1 the blocks, 2 the records and the end, 3 the frames
+/// pushed at most (two a record, and the root's), 4 16z's pieces (four a block).
 pub fn lay_count(kind: u32, size: u32, recs: u32, most: u32) -> u32 {
-    let zp = 4 * most;
     if kind == 0 {
         return (recs + 1 + size - 1) / size;
     }
@@ -174,30 +169,21 @@ pub fn lay_count(kind: u32, size: u32, recs: u32, most: u32) -> u32 {
         return most;
     }
     if kind == 2 {
-        return (zp + size - 1) / size;
-    }
-    if kind == 3 {
         return recs + 1;
     }
-    if kind == 4 {
+    if kind == 3 {
         return 2 * (recs + 1) + 2;
     }
-    if kind == 5 {
-        return zp;
-    }
-    if kind == 6 {
-        return 256 * ((zp + 1023) / 1024) + 1;
-    }
-    1024 + 1
+    4 * most
 }
 
-/// Tree `t`'s leaves (`lay_count`'s kind): the chunks of records, the blocks or 16z's chunks.
+/// Tree `t`'s leaves (`lay_count`'s kind): the chunks of records, the blocks or 16z's pieces.
 pub fn lay_leaves(t: u32) -> u32 {
     if t == T_B {
         return 1;
     }
-    if t == T_ZH || t == T_Z3 {
-        return 2;
+    if t == T_Z3 {
+        return 4;
     }
     0
 }
@@ -213,35 +199,27 @@ pub fn lay_width(t: u32) -> u32 {
     if t == T_BR {
         return B_W as u32;
     }
-    if t == T_Z3 {
-        return 1;
-    }
-    2
+    1
 }
 
 /// Array `x`'s words at its bound: its count (`lay_count`'s) times its words an entry.
 pub fn lay_array(x: u32, size: u32, recs: u32, most: u32) -> u32 {
-    let mut kind = 5;
+    let mut kind = 4;
     let mut w = 1;
     if x == O_AT {
         kind = 0;
         w = LANE_W as u32;
     } else if x == O_ANTI || x == O_OPENS {
-        kind = 3;
+        kind = 2;
     } else if x == O_FRAMES {
-        kind = 4;
+        kind = 3;
         w = FRAME_W as u32;
     } else if x == O_KEPT {
         kind = 1;
         w = KEPT_WORDS;
-    } else if x == O_ZITEMS {
-        w = 3;
-    } else if x == O_SK1 || x == O_SK2 {
-        w = 2;
-    } else if x == O_SHIST {
-        kind = 6;
-    } else if x == O_SSUMS {
-        kind = 7;
+    } else if x == O_ZTABLE {
+        kind = 1;
+        w = 2 * Z_SLOTS;
     }
     w * lay_count(kind, size, recs, most)
 }
@@ -250,7 +228,7 @@ pub fn lay_array(x: u32, size: u32, recs: u32, most: u32) -> u32 {
 /// given (`size` records a chunk, `recs` the records' room, `most` the tape's blocks at most), which every phase
 /// computes where it reads it and the host sizes its buffers by. Nothing lays it out before the phases. Each tree at
 /// its leaves' bound, `w` words a node: its nodes (each level half the one below, rounded up), then two sum records a
-/// leaf; each array at its bound, the kept entries' and the sort's 64-bit words at even words.
+/// leaf; each array at its bound, the kept entries' 64-bit words at even words.
 pub fn t2_layout(size: u32, recs: u32, most: u32, k: u32) -> u32 {
     if k >= LAY_WIDTHS {
         return lay_width(k - LAY_WIDTHS);
@@ -278,7 +256,7 @@ pub fn t2_layout(size: u32, recs: u32, most: u32, k: u32) -> u32 {
     }
     let mut aw = 0;
     for x in 0..LAY_NA {
-        if x == O_KEPT || x == O_SK1 {
+        if x == O_KEPT {
             aw += aw & 1;
         }
         if LAY_ARRAYS + x == k {
@@ -847,29 +825,6 @@ pub fn tree_of(outs: &[u32], w: usize, merge: impl Fn(&[u32], &[u32], &mut [u32]
         lv = up;
     }
     nodes
-}
-
-/// A segmented last-value's unit (`Last`'s: no reset, no value), two words.
-///
-/// # Safety
-/// `out` has room for two words.
-pub unsafe fn last_unit(out: *mut Rec) {
-    unsafe { *out.add(0) = 0 };
-    unsafe { *out.add(1) = NONE };
-}
-
-/// `Last::merge` in words: `b` where it resets, else `a`'s reset and `b`'s value where it has one, else `a`'s.
-///
-/// # Safety
-/// `a` and `b` hold two words each, `out` has room for two.
-pub unsafe fn last_merge(a: &[Rec], b: &[Rec], out: *mut Rec) {
-    if b[0] != 0 {
-        unsafe { *out.add(0) = b[0] };
-        unsafe { *out.add(1) = b[1] };
-    } else {
-        unsafe { *out.add(0) = a[0] };
-        unsafe { *out.add(1) = if b[1] != NONE { b[1] } else { a[1] } };
-    }
 }
 
 /// A writer frame's words (`<ukl/writer_mid.h>`'s): its node, its children so far, its last child (`NONE`: none), its

@@ -254,7 +254,7 @@ fn json_tier2_timings() {
 }
 
 /// The program's phases (`<ukl/t2_phases.h>`'s numbers) by the page's names: each name's first and past-last phase.
-const PHASE_GROUPS: [(&str, usize, usize); 10] = [("B", 0, 2), ("Part 1", 2, 3), ("Part 2a", 3, 4), ("MAKE", 4, 5), ("Part 2b", 5, 6), ("Part 2c", 6, 7), ("END", 7, 8), ("FIN", 8, 9), ("TAIL", 9, 11), ("16z", 11, 29)];
+const PHASE_GROUPS: [(&str, usize, usize); 9] = [("B", 0, 2), ("Part 1", 2, 3), ("Part 2a", 3, 4), ("Part 2b", 4, 5), ("Part 2c", 5, 6), ("F1", 6, 7), ("F2 + Z1", 7, 8), ("Z2", 8, 9), ("16z", 9, 12)];
 
 /// A JSON file of at least `bytes` bytes: a list of objects (numbers, strings, lists, a nest every 50), its numbers
 /// from `seed`.
@@ -905,11 +905,9 @@ struct Ph {
 }
 
 impl Ph {
-    /// The program's phases (`UKL_T2_PHASES`), and those of group items (16z's ZP1, ZF and ZP4).
-    const PHASES: u32 = 29;
-    const GROUP: [u32; 3] = [11, 25, 28];
-    /// The sort's stages (16z's ZS: the library's sort of rows, `json_t2_sort`).
-    const SORTS: [std::ops::Range<u32>; 1] = [12..24];
+    /// The program's phases (`UKL_T2_PHASES`), and those of group items (16z's three).
+    const PHASES: u32 = 12;
+    const GROUP: [u32; 3] = [9, 10, 11];
 
     /// The rooms of `lex`'s file in chunks of `size` records, from its records' bound; the writer `mw` (begun) hands
     /// its region over; the pool's header set.
@@ -963,16 +961,7 @@ impl Ph {
     /// Phase `phase`'s launch.
     fn launch(&self, q: &mut crate::device::ComputeQueue, p: &crate::kernels::Program, lex: &Lex, phase: u32) {
         let args = T2PArgs { phase, pad: 0 };
-        if Ph::SORTS.iter().any(|r| r.contains(&phase)) {
-            // The sort's tiles: at most the program's 1,024 (`UKL_T2_SORT_TILES`), of 256 threads.
-            launch(q, p.function("json_t2_sort").unwrap())
-                .value("args", &args)
-                .buffer_at("lexed", &lex.pool, lex.at[1])
-                .buffer("pool", &self.pb)
-                .buffer("arrays", &self.ab)
-                .run(&[(groups() as u64).min(1024)], &[256])
-                .unwrap();
-        } else if Ph::GROUP.contains(&phase) {
+        if Ph::GROUP.contains(&phase) {
             launch(q, p.function("json_t2_zphases").unwrap())
                 .value("args", &args)
                 .buffer_at("src", &lex.src, lex.at[0])

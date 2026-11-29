@@ -1093,6 +1093,21 @@ impl State {
         }
     }
 
+    /// 16z by phases: a piece's key in the table of the first piece of each key, the device's hash
+    /// (`<ukl/t2_phases.h>`'s `ukl_t2z_hash`): each four bytes' word (the last one's missing bytes 0) mixed with its
+    /// place, the mixes summed, with its length; `u32::MAX` (the table's empty key) taken as 0.
+    pub(crate) fn zkey(raw: &[u8]) -> u32 {
+        let mut h = 0u32;
+        for (k, w) in raw.chunks(4).enumerate() {
+            let v = w.iter().enumerate().fold(0u32, |v, (i, &b)| v | u32::from(b) << (8 * i));
+            let x = (v ^ (k as u32).wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b);
+            h = h.wrapping_add(x ^ (x >> 13));
+        }
+        let h = h.wrapping_add((raw.len() as u32).wrapping_mul(0xc2b2_ae35));
+        let h = h ^ (h >> 16);
+        if h == u32::MAX { 0 } else { h }
+    }
+
     /// 16z: a piece's hash (`zpiece`'s), its bytes at `raw` (8 bytes of room past them).
     pub(crate) fn zhash(raw: &[u8]) -> u64 {
         // SAFETY: the bytes and the word past them (`zpiece_raw`'s room).

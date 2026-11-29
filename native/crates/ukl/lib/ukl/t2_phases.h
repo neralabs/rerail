@@ -11,27 +11,26 @@
 //        a leaf of Part 1's tree (`part1_merge`); Part 2a each chunk's sum on the tree (`part1_sum`), the first chunk
 //        refused at its place (a min), and its frames pushed from its place (`ukl_t2_part2a`, `frame_push`), read later
 //        by a walk on the tree (`f_find`).
-//   MAKE each of the tape's blocks (`make_blocks`, from Part 1's nodes); Part 2b each chunk from its state (its
-//        place, B's levels, its frames by the frame walk, its sum's nodes and last start) on the cursor from the
-//        middle on the writer's region `t` (`ukl_t2_write`, `write_step`), its rows once, each side-list entry's row
-//        marked in its list's mask and the entry kept; Part 2c each chunk's nodes' kept entries at their ranks
-//        (`ukl_wmid_place`).
-//   F    END each block's side lists counted, the last block ending the middle (`end_middle`); FIN each block final,
-//        its laid bytes and faults a leaf of B (an add); TAIL the tail from B's root; PIECES each block's lists laid
-//        from its sum, and the newline index, where they go.
-//   Z    16z by phases (`Writer::finish_by_phases_with` and the device's encoder, `lz4_greedy`), from the finished
-//        tape: ZP1 each piece's bytes where they lie, their hash and their LZ4 block's length (a group a piece, its
-//        table the group's); ZS the pieces sorted by their hash's low 16 bits (the library's sort of rows,
-//        `<ukl/stages.h>`, a stage a launch of `json_t2_sort`); ZH each sorted piece's run of like hashes from its
-//        head (a Last scan) and ZF its first piece of the same bytes in it (a group a piece, its lanes comparing);
-//        ZP3 each piece's stored bytes (a repeat's 4, its LZ4 block's, or its own) and their prefix sum; ZP3W each
-//        one's place; ZP4 each piece at its place (a group a piece: its LZ4 block made again, written), the head, the piece
-//        index and the tail's runs.
+//        Part 2a's launch also makes each of the tape's blocks (`make_blocks`, from Part 1's nodes).
+//   Part 2b each chunk from its state (its place, B's levels, its frames by the frame walk, its sum's nodes and last
+//        start) on the cursor from the middle on the writer's region `t` (`ukl_t2_write`, `write_step`), its rows
+//        once, each side-list entry's row marked in its list's mask and the entry kept; Part 2c each chunk's nodes'
+//        kept entries at their ranks (`ukl_wmid_place`).
+//   F1   each block ended (its side lists counted from their masks; the last one ending the middle: `end_middle`) and
+//        made final: its presence and its laid bytes and faults, a leaf of the blocks' tree (an add).
+//   F2 + Z1  the tail from that tree's root: the parts' lengths, the last block's columns down to its rows, where
+//        each block's side lists, their starts and the newline index go, the header and the presence's words.
+//   Z2   each block's side lists, starts and faults where they go, and the newline index; 16z's table emptied.
+//   16z  by phases (`Writer::finish_by_phases_with` and the device's encoder, `lz4_greedy`), from the finished tape,
+//        a group a piece: ZKEY each piece's bytes where they lie, its LZ4 block's length and its key, put in the
+//        table, the first piece of a key by a min; ZSTORE each piece's repeat (the first piece of its key, where its
+//        bytes are the same) and its stored bytes (a repeat's 4, its LZ4 block's, or its own), a leaf of their tree;
+//        ZPLACE each piece at its place from that tree (its LZ4 block made again, written) and its entry in the piece
+//        index, the head, and the tail's runs.
 
 #pragma once
 #include <ukl/writer_mid.h>
 #include <ukl/z16_pieces.h>
-#include <ukl/stages.h>
 #define UKL_PH_GROUP
 #define UKL_PH_FIELDS UKL_GLOBAL const uint8_t* src; UKL_GLOBAL const uint32_t* starts; UKL_GLOBAL uint32_t* arrays; UKL_GLOBAL const uint32_t* toks; \
     UKL_GLOBAL uint8_t* rets; UKL_GLOBAL const uint8_t* t; UKL_GLOBAL uint32_t* f2; UKL_GLOBAL uint8_t* z; UKL_LOCAL uint32_t* table; uint32_t n; uint32_t len; bool refused;
@@ -50,8 +49,7 @@
 #define UKL_T2_NB (UKL_PH_H + 27u)
 // The host's: the blocks its region has room for.
 #define UKL_T2_MOST (UKL_PH_H + 28u)
-#define UKL_T2_G_END (UKL_PH_H + 29u)
-#define UKL_T2_ENDED (UKL_PH_H + 30u)
+// 1 once the tail is laid out (F2).
 #define UKL_T2_TAILED (UKL_PH_H + 31u)
 // The finish's layout (`UKL_T2_F_*` words from it).
 #define UKL_T2_F (UKL_PH_H + 32u)
@@ -64,11 +62,11 @@
 #define UKL_T2_F_COUNT 15u
 #define UKL_T2_F_LAID0 16u
 #define UKL_T2_F_SIZE 17u
-// 16z's: its room (the host's), its pieces, their chunks, its arrays, its tape's end.
+// 16z's: its room (the host's), its pieces, its tape's end.
 #define UKL_T2_ZROOM (UKL_PH_H + 50u)
 #define UKL_T2_NP (UKL_PH_H + 51u)
-#define UKL_T2_ZCHUNKS (UKL_PH_H + 52u)
 #define UKL_T2_ZEND (UKL_PH_H + 62u)
+// Z2's arrivals, and what it writes (the blocks and the newline index's runs).
 #define UKL_T2_G_FIN (UKL_PH_H + 64u)
 #define UKL_T2_FIN_TARGET (UKL_PH_H + 65u)
 // 1 once the tape is finished.
@@ -85,45 +83,34 @@
 #define UKL_T2_O_KEPT 4u
 #define UKL_T2_O_ZR 5u
 #define UKL_T2_O_ZL 6u
-#define UKL_T2_O_ZITEMS 7u
-#define UKL_T2_O_SK1 8u
-#define UKL_T2_O_SK2 9u
-#define UKL_T2_O_SV1 10u
-#define UKL_T2_O_SV2 11u
-#define UKL_T2_O_SHIST 12u
-#define UKL_T2_O_SSUMS 13u
-#define UKL_T2_O_ZREP 14u
-#define UKL_T2_O_ZSTORED 15u
-#define UKL_T2_O_ZSTART 16u
-#define UKL_T2_O_ZKIND 17u
+#define UKL_T2_O_ZKEY 7u
+#define UKL_T2_O_ZTABLE 8u
+#define UKL_T2_O_ZREP 9u
+#define UKL_T2_O_ZSTORED 10u
+#define UKL_T2_O_ZKIND 11u
+// 16z's table's slots a block (the layout's `Z_SLOTS`).
+#define UKL_T2_Z_SLOTS 8u
 #define UKL_T2_LINE_BYTES 512u
 
 // B, the brackets (decision 0726's four functions, version 4): each chunk's bracket word's counts, a leaf of its tree
 // (`b_run`, `b_merge`); BW each chunk's anti-opens' and opens' kinds pushed from its sum (`b_write`).
 #define UKL_T2_PH_B 0u
 #define UKL_T2_PH_BW 1u
-// Part 1 and Part 2a (above).
+// Part 1 and Part 2a (above; Part 2a's launch makes the blocks too).
 #define UKL_T2_PH_PART1 2u
 #define UKL_T2_PH_PART2A 3u
-// The tape's blocks made; Part 2b, the rows; Part 2c, the side lists' entries placed.
-#define UKL_T2_PH_MAKE 4u
-#define UKL_T2_PH_PART2B 5u
-#define UKL_T2_PH_PART2C 6u
-#define UKL_T2_PH_END 7u
-#define UKL_T2_PH_FIN 8u
-#define UKL_T2_PH_TAIL 9u
-#define UKL_T2_PH_PIECES 10u
-#define UKL_T2_PH_ZP1 11u
-// 16z's sort of the pieces by their hash: `UKL_T2_SORT` stages of the library's sort of rows (`json_t2_sort`'s
-// launches).
-#define UKL_T2_SORT UKL_SORT_ROWS_STAGES(16u)
-#define UKL_T2_PH_ZS 12u
-#define UKL_T2_PH_ZH (UKL_T2_PH_ZS + UKL_T2_SORT)
-#define UKL_T2_PH_ZF (UKL_T2_PH_ZH + 1u)
-#define UKL_T2_PH_ZP3 (UKL_T2_PH_ZH + 2u)
-#define UKL_T2_PH_ZP3W (UKL_T2_PH_ZH + 3u)
-#define UKL_T2_PH_ZP4 (UKL_T2_PH_ZH + 4u)
-#define UKL_T2_PHASES (UKL_T2_PH_ZH + 5u)
+// Part 2b, the rows; Part 2c, the side lists' entries placed.
+#define UKL_T2_PH_PART2B 4u
+#define UKL_T2_PH_PART2C 5u
+// The finish (above).
+#define UKL_T2_PH_F1 6u
+#define UKL_T2_PH_F2 7u
+#define UKL_T2_PH_Z2 8u
+// 16z's (group items): the keys into the table, the stored bytes, the pieces placed.
+#define UKL_T2_PH_ZKEY 9u
+#define UKL_T2_PH_ZSTORE 10u
+#define UKL_T2_PH_ZPLACE 11u
+#define UKL_T2_PHASES 12u
 // A repeat's fewest bytes, and its kind's (`writer16`'s REPEAT_MIN, RAW, LZ4, REPEAT).
 #define UKL_T2_REPEAT_MIN 8u
 #define UKL_T2_ZRAW 0u
@@ -132,17 +119,13 @@
 
 #define UKL_T2_TPART1 0u
 #define UKL_T2_TB 1u
-// 16z's: the heads' (Last), the stored bytes'.
-#define UKL_T2_TZH 2u
-#define UKL_T2_TZ3 3u
+// 16z's pieces' stored bytes'.
+#define UKL_T2_TZ3 2u
 // B's (the brackets').
-#define UKL_T2_TBR 4u
-#define UKL_T2_OP_LAST 3u
+#define UKL_T2_TBR 3u
 #define UKL_T2_OP_PART1 4u
 #define UKL_T2_OP_B 7u
 #define UKL_T2_NONE 4294967295u
-// The sorts' tiles at most (`json_t2_sort`'s threadgroups).
-#define UKL_T2_SORT_TILES 1024u
 
 // The grammar's block operators (the printer's).
 UKL_INLINE uint32_t ukl_t2_write(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const uint32_t* starts, uint32_t n, uint32_t len, UKL_GLOBAL const uint8_t* t,
@@ -183,7 +166,7 @@ UKL_INLINE uint32_t ukl_t2_at(UklPhPool m, uint32_t x) { return ukl_t2_lay_at(m,
 UKL_INLINE uint32_t ukl_t2_chunks(UKL_PRIVATE UklPh* r) { uint32_t size = r->m[UKL_T2_SIZE]; return (r->n + 1u + size - 1u) / size; }
 
 // The runner's trees (`<ukl/phases_run.h>`): tree `t`'s offsets and width the layout's, its op its phase's, its leaves
-// the file's chunks (Part 1's, B's) or what the phase before it counted (the blocks, 16z's pieces').
+// the file's chunks (Part 1's, B's) or what an earlier phase counted (the blocks, 16z's pieces).
 UKL_INLINE uint32_t ukl_ph_tree(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t k)
 {
     UklPhPool m = r->m;
@@ -196,40 +179,16 @@ UKL_INLINE uint32_t ukl_ph_tree(UKL_PRIVATE UklPh* r, uint32_t t, uint32_t k)
             return UKL_T2_OP_PART1;
         if (t == UKL_T2_TBR)
             return UKL_T2_OP_B;
-        if (t == UKL_T2_TB || t == UKL_T2_TZ3)
-            return UKL_PH_OP_ADD;
-        return UKL_T2_OP_LAST;
+        return UKL_PH_OP_ADD;
     }
     if (t == UKL_T2_TB)
         return m[UKL_T2_NB];
-    if (t == UKL_T2_TZH || t == UKL_T2_TZ3)
-        return m[UKL_T2_ZCHUNKS];
+    if (t == UKL_T2_TZ3)
+        return m[UKL_T2_NP];
     return ukl_t2_chunks(r);
 }
 
-// The sort (ZS, 16z's pieces by their hash's low 16 bits): `UKL_T2_SORT` stages of the library's stable sort of rows
-// (`<ukl/stages.h>`'s `ukl_sort_rows_stage`), a launch each of `json_t2_sort` over `UKL_T2_SORT_TILES` tiles at most,
-// the rows in place where they were written.
-UKL_INLINE bool ukl_t2_sorting(uint32_t ph) { return ph >= UKL_T2_PH_ZS && ph < UKL_T2_PH_ZH; }
-
-#if UKL_SIMD_WIDTH >= 8
-// The sort's stage `ph` on its tiles; nothing where the run stopped before it (its rows not written).
-UKL_INLINE void ukl_t2_sort_stage(UklPhPool m, bool refused, UKL_GLOBAL uint32_t* arrays, uint32_t ph, UklTiles t, UklSortLocal l, UKL_LOCAL uint32_t* scratch __UKL_PARAMS)
-{
-    if (refused || ukl_atomic_poll(&m[UKL_PH_FAIL]) != 0u || ukl_atomic_poll(&m[UKL_T2_DONE]) != 1u)
-        return;
-    UklSortRows b;
-    b.keys = (UKL_COHERENT uint64_t*)(arrays + ukl_t2_at(m, UKL_T2_O_SK1));
-    b.keys2 = (UKL_COHERENT uint64_t*)(arrays + ukl_t2_at(m, UKL_T2_O_SK2));
-    b.values = (UKL_COHERENT uint32_t*)(arrays + ukl_t2_at(m, UKL_T2_O_SV1));
-    b.values2 = (UKL_COHERENT uint32_t*)(arrays + ukl_t2_at(m, UKL_T2_O_SV2));
-    b.hist = (UKL_COHERENT uint32_t*)(arrays + ukl_t2_at(m, UKL_T2_O_SHIST));
-    b.sums = (UKL_COHERENT uint32_t*)(arrays + ukl_t2_at(m, UKL_T2_O_SSUMS));
-    ukl_sort_rows_stage(t, ph - UKL_T2_PH_ZS, m + UKL_T2_NP, 16u, (UKL_COHERENT uint32_t*)(arrays + ukl_t2_at(m, UKL_T2_O_ZITEMS)), b, l, scratch __UKL_ARGS);
-}
-#endif
-
-// ---- The finish (the old middle's, on the phases' pool and B's tree) --------------------------------------------
+// ---- The finish (F1, F2 + Z1, Z2, on the phases' pool and the blocks' tree) -------------------------------------
 
 // The first failure kept.
 UKL_INLINE void ukl_t2f_fail(UKL_PRIVATE UklPh* r, uint32_t code) { ukl_ph_fail(r, code); }
@@ -247,6 +206,14 @@ UKL_INLINE uint32_t ukl_t2f_nodes_blocks(uint32_t n)
 {
     uint32_t nb = (n + CLIF_W_Z - 1u) / CLIF_W_Z;
     return nb == 0u ? 1u : nb;
+}
+
+// The tape's blocks, from Part 1's root (once Part 1's tree is in).
+UKL_INLINE uint32_t ukl_t2_blocks(UKL_PRIVATE UklPh* r)
+{
+    uint32_t nodes = 0u, last_start = 0u;
+    ukl_t2_file(ukl_ph_total(r, UKL_T2_TPART1), &nodes, &last_start);
+    return ukl_t2f_nodes_blocks(nodes);
 }
 
 // `len` bytes from `from` to `to` in the region, each byte its own store at the ends (a neighbour's bytes another item
@@ -317,8 +284,9 @@ UKL_INLINE uint32_t ukl_t2f_laid_len(UKL_GLOBAL const uint8_t* t, uint64_t area,
     return l.count != 0u ? 2u * subs + l.count + l.count * (uint32_t)ukl_w_get32(t, 0u, CLIF_W_AT_VW + 4u * q) : 0u;
 }
 
-// FIN(b): block `b` final, as `finalize` makes it but where its bytes go: its presence (the document's by atomics, its
-// own where blocks are kept) and its table entry; its counts a leaf of B: each side list's laid bytes, its faults.
+// F1's block `b` final, as `finalize` makes it but where its bytes go: its presence (the document's by atomics, its
+// own where blocks are kept) and its table entry; its counts a leaf of the blocks' tree: each side list's laid bytes,
+// its faults.
 UKL_ONCE void ukl_t2f_fin(UKL_PRIVATE UklPh* r, uint32_t b)
 {
     UKL_GLOBAL const uint8_t* t = r->t;
@@ -373,9 +341,9 @@ UKL_ONCE void ukl_t2f_fin(UKL_PRIVATE UklPh* r, uint32_t b)
     ukl_ph_up(r, UKL_T2_TB, b);
 }
 
-// B's root (`finish_tail`'s): the state's lengths, the last block's columns down to its rows, the tail laid out and
-// its zeros written, the header, the presence's header and the document's words; then each block's pieces (FIN2) and
-// the newline index's (LINES) are written where they go.
+// F2 + Z1, from the blocks' tree's root (`finish_tail`'s): the state's lengths, the last block's columns down to its
+// rows, the tail laid out and its zeros written, the header, the presence's header and the document's words; then
+// Z2 writes each block's lists and the newline index where they go.
 UKL_ONCE bool ukl_t2f_tail(UKL_PRIVATE UklPh* r)
 {
     UKL_GLOBAL const uint8_t* t = r->t;
@@ -466,7 +434,7 @@ UKL_INLINE void ukl_t2f_finished(UKL_PRIVATE UklPh* r)
         ukl_atomic_store(&r->m[UKL_T2_DONE], 1u);
 }
 
-// FIN2(b), B's leaf: block `b`'s side lists laid where they go in the tape (`lay`'s bytes, a byte a store), their part
+// Z2's block `b`, from its sum on the blocks' tree: its side lists laid where they go in the tape (`lay`'s bytes, a byte a store), their part
 // starts, its faults in the ERRORS part and the presence, its own presence words.
 UKL_ONCE void ukl_t2f_fin2(UKL_PRIVATE UklPh* r, uint32_t b, UklPhPool before)
 {
@@ -532,7 +500,7 @@ UKL_ONCE void ukl_t2f_fin2(UKL_PRIVATE UklPh* r, uint32_t b, UklPhPool before)
     ukl_t2f_finished(r);
 }
 
-// LINES(k): bytes `512k..` of the newline index into the tail.
+// Z2's run `k` of the newline index: its bytes `512k..` into the tail.
 UKL_ONCE void ukl_t2f_lines(UKL_PRIVATE UklPh* r, uint32_t k)
 {
     UKL_GLOBAL const uint8_t* t = r->t;
@@ -543,43 +511,65 @@ UKL_ONCE void ukl_t2f_lines(UKL_PRIVATE UklPh* r, uint32_t k)
     ukl_t2f_finished(r);
 }
 
-// Every block ended (`end_middle`): `finish_blocks`' checks and the last node's slot; then each block final.
-UKL_ONCE void ukl_t2f_ended(UKL_PRIVATE UklPh* r)
+// F1(b): block `b` ended (its side lists' counts from their masks), the last one ending the middle (`end_middle`'s
+// state, `finish_blocks`' checks and the last node's slot), then made final (`ukl_t2f_fin`). Its rooms checked before
+// it writes: the free list (a side area a block, in block order) and the laid parts' entries.
+UKL_ONCE void ukl_t2f_f1(UKL_PRIVATE UklPh* r, uint32_t b)
 {
     UKL_GLOBAL const uint8_t* t = r->t;
     UklPhPool m = r->m;
-    uint32_t n = m[UKL_T2_NODES];
-    ukl_wmid_ended(t, 0u, n, m[UKL_T2_LAST_START]);
-    if (ukl_w_get32(t, 0u, CLIF_W_AT_BAD) != 0u || ukl_w_get32(t, 0u, CLIF_W_AT_OPEN_LEN) != 0u || ukl_w_is_z(t, 0u)) {
-        ukl_t2f_fail(r, 6u);
-        return;
-    }
-    if (n != 0u && clif_w_put(t, 0u, 0u, n - 1u, 1u) != 0u) {
-        ukl_t2f_fail(r, 7u);
-        return;
-    }
-    // The rooms the blocks write into at once: the free list (a side area a block, in block order), the laid parts'.
-    uint32_t nb = m[UKL_T2_NB];
+    uint32_t n = m[UKL_T2_NODES], nb = m[UKL_T2_NB];
     if (ukl_w_room(t, 0u, CLIF_W_PART_FREE, ukl_w_len(t, 0u, CLIF_W_PART_FREE) + 4u * (uint64_t)nb) != 0u
         || ukl_w_room(t, 0u, CLIF_W_PART_LAID_AT, (uint64_t)nb * CLIF_W_LAID_AT) != 0u) {
         ukl_t2f_fail(r, 4u);
         return;
     }
-    ukl_atomic_store(&m[UKL_T2_ENDED], 1u);
+    ukl_wmid_end_block(t, 0u, b);
+    if (b + 1u == nb) {
+        ukl_wmid_ended(t, 0u, n, m[UKL_T2_LAST_START]);
+        if (ukl_w_get32(t, 0u, CLIF_W_AT_BAD) != 0u || ukl_w_is_z(t, 0u)) {
+            ukl_t2f_fail(r, 6u);
+            return;
+        }
+        if (n != 0u && clif_w_put(t, 0u, 0u, n - 1u, 1u) != 0u) {
+            ukl_t2f_fail(r, 7u);
+            return;
+        }
+    }
+    ukl_t2f_fin(r, b);
 }
 
+// Part 2a's launch: block `b` of `nb` made (`make_blocks`), the first setting the parts' lengths.
+UKL_INLINE void ukl_t2_make(UKL_PRIVATE UklPh* r, uint32_t b, uint32_t nb)
+{
+    if (ukl_wmid_make_block(r->t, 0u, b) != 0u)
+        ukl_t2f_fail(r, 9u);
+    if (b == 0u && ukl_wmid_made(r->t, 0u, nb) != 0u)
+        ukl_t2f_fail(r, 10u);
+}
 
-// The rows' and F's items: phase `ph`'s item `c` (a block, or a chunk for Part 2b and Part 2c).
+// The rows' and F's items: phase `ph`'s item `c` (a chunk for Part 2b and Part 2c, a block for F1, the tail for F2, a
+// block or a run of the newline index for Z2).
 UKL_INLINE void ukl_t2_finish_item(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c)
 {
     UklPhPool m = r->m;
     UKL_GLOBAL const uint8_t* t = r->t;
     uint32_t nb = m[UKL_T2_NB];
-    if (ph == UKL_T2_PH_MAKE) {
-        if (ukl_wmid_make_block(t, 0u, c) != 0u)
-            ukl_t2f_fail(r, 9u);
-        if (c == 0u && ukl_wmid_made(t, 0u, nb) != 0u)
-            ukl_t2f_fail(r, 10u);
+    if (ph == UKL_T2_PH_F1) {
+        ukl_t2f_f1(r, c);
+    } else if (ph == UKL_T2_PH_F2) {
+        if (ukl_t2f_tail(r))
+            ukl_atomic_store(&m[UKL_T2_TAILED], 1u);
+    } else if (ph == UKL_T2_PH_Z2) {
+        if (c < nb) {
+            ukl_t2f_fin2(r, c, ukl_ph_sum(r, UKL_T2_TB, c));
+            // Its slots of 16z's table emptied (the keys `NONE`).
+            UKL_GLOBAL uint32_t* tab = r->arrays + ukl_t2_at(m, UKL_T2_O_ZTABLE);
+            for (uint32_t k = 2u * UKL_T2_Z_SLOTS * c; k < 2u * UKL_T2_Z_SLOTS * (c + 1u); k++)
+                tab[k] = UKL_T2_NONE;
+        } else {
+            ukl_t2f_lines(r, c - nb);
+        }
     } else if (ph == UKL_T2_PH_PART2B) {
         uint32_t n = r->n, size = m[UKL_T2_SIZE], a = c * size, b = a + size < n + 1u ? a + size : n + 1u, chunks = ukl_t2_chunks(r);
         UKL_GLOBAL const uint32_t* at = r->arrays + ukl_t2_at(m, UKL_T2_O_AT);
@@ -602,19 +592,6 @@ UKL_INLINE void ukl_t2_finish_item(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c
         UKL_GLOBAL const uint32_t* at = r->arrays + ukl_t2_at(m, UKL_T2_O_AT);
         uint32_t n = m[UKL_T2_NODES], from = ukl_t2_first_node(at, c), to = c + 1u < ukl_t2_chunks(r) ? ukl_t2_first_node(at, c + 1u) : n;
         ukl_wmid_place(t, 0u, r->arrays + ukl_t2_at(m, UKL_T2_O_KEPT), from < n ? from : n, to < n ? to : n);
-    } else if (ph == UKL_T2_PH_END) {
-        ukl_wmid_end_block(t, 0u, c);
-        if (ukl_t2f_arrive(r, UKL_T2_G_END, nb))
-            ukl_t2f_ended(r);
-    } else if (ph == UKL_T2_PH_FIN) {
-        ukl_t2f_fin(r, c);
-    } else if (ph == UKL_T2_PH_TAIL) {
-        if (ukl_t2f_tail(r))
-            ukl_atomic_store(&m[UKL_T2_TAILED], 1u);
-    } else if (c < nb) {
-        ukl_t2f_fin2(r, c, ukl_ph_sum(r, UKL_T2_TB, c));
-    } else {
-        ukl_t2f_lines(r, c - nb);
     }
 }
 
@@ -665,25 +642,52 @@ UKL_INLINE uint32_t ukl_t2z_hash(UklLz4Spans s, uint32_t n, uint32_t lane __UKL_
     return h ^ (h >> 16);
 }
 
-// Phase `ph`'s items: the pieces (or their chunks), once the tape is finished; ZP4's the pieces, the head, the tail's
-// runs.
+// Phase `ph`'s items: the pieces, once the tape is finished; ZPLACE's the pieces, the head, the tail's runs.
 UKL_INLINE uint32_t ukl_t2z_items(UKL_PRIVATE UklPh* r, uint32_t ph)
 {
     UklPhPool m = r->m;
     if (ukl_atomic_poll(&m[UKL_PH_FAIL]) != 0u || ukl_atomic_poll(&m[UKL_T2_DONE]) != 1u)
         return 0u;
-    if (ph == UKL_T2_PH_ZP1 || ph == UKL_T2_PH_ZF)
-        return m[UKL_T2_NP];
-    if (ph == UKL_T2_PH_ZP4) {
+    if (ph == UKL_T2_PH_ZPLACE) {
         UklZ16P p = ukl_z16_placement(ukl_t2z_tape(r));
         return m[UKL_T2_NP] + 1u + ukl_t2z_copies(&p);
     }
-    return m[UKL_T2_ZCHUNKS];
+    return m[UKL_T2_NP];
 }
 
-// ZP1 (group items), piece `j`: its bytes' number, its hash's key (where it can repeat), its LZ4 block's length where
-// it saves a tenth (`NONE` else); its item for the sort (key, piece, whether it can repeat).
-UKL_INLINE void ukl_t2z_zp1(UKL_PRIVATE UklPh* r, uint32_t j, uint32_t lane __UKL_PARAMS)
+// 16z's table of the keys: `Z_SLOTS` slots a block, each a key (`NONE`: empty) and the first piece of it. A key goes
+// in its slot or the next free one after it (`key % slots`, then on).
+UKL_INLINE uint32_t ukl_t2z_slots(UKL_PRIVATE UklPh* r) { return UKL_T2_Z_SLOTS * r->m[UKL_T2_NB]; }
+
+// Piece `j` of key `key` into the table: its slot's key set where empty, the first piece of the key by a min.
+UKL_INLINE void ukl_t2z_put(UKL_GLOBAL uint32_t* tab, uint32_t slots, uint32_t key, uint32_t j)
+{
+    uint32_t i = key % slots;
+    for (uint32_t k = 0u; k < slots; k++) {
+        uint32_t was = ukl_atomic_cas(&tab[2u * i], UKL_T2_NONE, key);
+        if (was == UKL_T2_NONE || was == key) {
+            ukl_atomic_min(&tab[2u * i + 1u], j);
+            return;
+        }
+        i = i + 1u == slots ? 0u : i + 1u;
+    }
+}
+
+// The first piece of key `key` in the table (`NONE`: not in it).
+UKL_INLINE uint32_t ukl_t2z_first(UKL_GLOBAL const uint32_t* tab, uint32_t slots, uint32_t key)
+{
+    uint32_t i = key % slots;
+    for (uint32_t k = 0u; k < slots && tab[2u * i] != UKL_T2_NONE; k++) {
+        if (tab[2u * i] == key)
+            return tab[2u * i + 1u];
+        i = i + 1u == slots ? 0u : i + 1u;
+    }
+    return UKL_T2_NONE;
+}
+
+// ZKEY (group items), piece `j`: its bytes' number, its LZ4 block's length where it saves a tenth (`NONE` else), and
+// where it can repeat its key (its hash, `NONE` taken as 0), put in the table.
+UKL_INLINE void ukl_t2z_key(UKL_PRIVATE UklPh* r, uint32_t j, uint32_t lane __UKL_PARAMS)
 {
     UklPhPool m = r->m;
     UKL_GLOBAL const uint8_t* t = ukl_t2z_tape(r);
@@ -700,19 +704,55 @@ UKL_INLINE void ukl_t2z_zp1(UKL_PRIVATE UklPh* r, uint32_t j, uint32_t lane __UK
     if (raw >= UKL_Z16_LZ4_MIN)
         len = ukl_lz4_encode2_sg(s, raw, r->z, raw * 9u / 10u, false, r->table, lane __UKL_ARGS);
     if (lane == 0u) {
-        bool keyed = raw >= UKL_T2_REPEAT_MIN;
-        UKL_GLOBAL uint32_t* items = r->arrays + ukl_t2_at(m, UKL_T2_O_ZITEMS);
+        uint32_t key = raw < UKL_T2_REPEAT_MIN ? UKL_T2_NONE : h != UKL_T2_NONE ? h : 0u;
         r->arrays[ukl_t2_at(m, UKL_T2_O_ZR) + j] = raw;
         r->arrays[ukl_t2_at(m, UKL_T2_O_ZL) + j] = len;
-        items[3u * j] = keyed ? h & 0xffffu : 0u;
-        items[3u * j + 1u] = j;
-        items[3u * j + 2u] = keyed ? 1u : 0u;
+        r->arrays[ukl_t2_at(m, UKL_T2_O_ZKEY) + j] = key;
+        if (key != UKL_T2_NONE)
+            ukl_t2z_put(r->arrays + ukl_t2_at(m, UKL_T2_O_ZTABLE), ukl_t2z_slots(r), key, j);
     }
 }
 
-// ZP4 (group items): piece `j` at its place (its LZ4 block made again, written; its bytes; or the piece it repeats),
-// its block's checkpoints with its first piece; then the head, its pads and the piece index; then the tail's runs.
-UKL_INLINE void ukl_t2z_zp4(UKL_PRIVATE UklPh* r, uint32_t i, uint32_t lane __UKL_PARAMS)
+// ZSTORE (group items), piece `j`: its repeat, the first piece of its key where that one's bytes are the same
+// (compared by the group's lanes together; itself where none is), its kind and stored bytes, a leaf of their tree.
+UKL_INLINE void ukl_t2z_store(UKL_PRIVATE UklPh* r, uint32_t j, uint32_t lane __UKL_PARAMS)
+{
+    UklPhPool m = r->m;
+    UKL_GLOBAL uint32_t* a = r->arrays;
+    uint32_t key = a[ukl_t2_at(m, UKL_T2_O_ZKEY) + j], e = j;
+    if (key != UKL_T2_NONE) {
+        uint32_t f = ukl_t2z_first(a + ukl_t2_at(m, UKL_T2_O_ZTABLE), ukl_t2z_slots(r), key);
+        if (f < j) {
+            UKL_GLOBAL const uint8_t* t = ukl_t2z_tape(r);
+            UklZ16P p = ukl_z16_placement(t);
+            uint32_t nf = 0u, nj = 0u;
+            UklLz4Spans sf = ukl_z16_piece(t, &p, f, &nf);
+            UklLz4Spans sj = ukl_z16_piece(t, &p, j, &nj);
+            if (nf == nj) {
+                bool differs = false;
+                for (uint32_t q = lane; q < nj && !differs; q += UKL_SIMD_WIDTH)
+                    differs = ukl_lz4e_byte(sf, q) != ukl_lz4e_byte(sj, q);
+                if (ukl_sg_count(differs __UKL_ARGS) == 0u)
+                    e = f;
+            }
+        }
+    }
+    if (lane == 0u) {
+        uint32_t zl = a[ukl_t2_at(m, UKL_T2_O_ZL) + j];
+        uint32_t k = e != j ? UKL_T2_ZREPEAT : zl != UKL_NONE ? UKL_T2_ZLZ4 : UKL_T2_ZRAW;
+        uint32_t n = k == UKL_T2_ZREPEAT ? 4u : k == UKL_T2_ZLZ4 ? zl : a[ukl_t2_at(m, UKL_T2_O_ZR) + j];
+        a[ukl_t2_at(m, UKL_T2_O_ZREP) + j] = e;
+        a[ukl_t2_at(m, UKL_T2_O_ZKIND) + j] = k;
+        a[ukl_t2_at(m, UKL_T2_O_ZSTORED) + j] = n;
+        ukl_ph_leaf(r, UKL_T2_TZ3, j)[0] = n;
+        ukl_ph_up(r, UKL_T2_TZ3, j);
+    }
+}
+
+// ZPLACE (group items): piece `i` at its place, its sum on the stored bytes' tree (its LZ4 block made again, written;
+// its bytes; or the piece it repeats), and its entry in the piece index; its block's checkpoints with its first piece;
+// then the head and its pads; then the tail's runs.
+UKL_INLINE void ukl_t2z_place(UKL_PRIVATE UklPh* r, uint32_t i, uint32_t lane __UKL_PARAMS)
 {
     UklPhPool m = r->m;
     UKL_GLOBAL const uint8_t* t = ukl_t2z_tape(r);
@@ -726,12 +766,18 @@ UKL_INLINE void ukl_t2z_zp4(UKL_PRIVATE UklPh* r, uint32_t i, uint32_t lane __UK
         return;
     }
     UKL_GLOBAL const uint32_t* stored = r->arrays + ukl_t2_at(m, UKL_T2_O_ZSTORED);
-    UKL_GLOBAL const uint32_t* start = r->arrays + ukl_t2_at(m, UKL_T2_O_ZSTART);
     UKL_GLOBAL const uint32_t* kind = r->arrays + ukl_t2_at(m, UKL_T2_O_ZKIND);
     if (i < np) {
-        uint32_t raw = 0u;
+        uint32_t raw = 0u, at = 0u;
+        if (lane == 0u) {
+            at = ukl_ph_sum(r, UKL_T2_TZ3, i)[0];
+            ukl_z16_put32(z + f[3] + 4u * i, at);
+            ukl_z16_put32(z + f[4] + 4u * i, stored[i]);
+            z[f[5] + i] = (uint8_t)kind[i];
+        }
+        at = ukl_sg_broadcast(at, 0u __UKL_ARGS);
         UklLz4Spans s = ukl_z16_piece(t, &p, i, &raw);
-        UKL_GLOBAL uint8_t* to = z + UKL_Z16_HEAD + start[i];
+        UKL_GLOBAL uint8_t* to = z + UKL_Z16_HEAD + at;
         if (kind[i] == UKL_T2_ZLZ4) {
             if (ukl_lz4_encode2_sg(s, raw, to, stored[i], true, r->table, lane __UKL_ARGS) != stored[i])
                 if (lane == 0u)
@@ -756,11 +802,6 @@ UKL_INLINE void ukl_t2z_zp4(UKL_PRIVATE UklPh* r, uint32_t i, uint32_t lane __UK
         ukl_z16_zeros(z + at, f[0] - at, lane);
         ukl_z16_zeros(z + f[2] - 8u, 8u, lane);
         ukl_z16_zeros(z + f[2] + lines, f[3] - f[2] - lines, lane);
-        for (uint32_t j = lane; j < np; j += UKL_SIMD_WIDTH) {
-            ukl_z16_put32(z + f[3] + 4u * j, start[j]);
-            ukl_z16_put32(z + f[4] + 4u * j, stored[j]);
-            z[f[5] + j] = (uint8_t)kind[j];
-        }
         if (lane == 0u)
             m[UKL_T2_ZEND] = f[6];
     } else {
@@ -780,115 +821,38 @@ UKL_INLINE void ukl_t2z_zp4(UKL_PRIVATE UklPh* r, uint32_t i, uint32_t lane __UK
     }
 }
 
-// 16z's lane items: the sort (ZS), the heads (ZH), each piece's first like it (ZF), the stored bytes (ZP3) and their
-// places (ZP3W), each over chunk `c` (of the sorted items, or of the pieces by number).
-UKL_INLINE void ukl_t2z_item(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c)
-{
-    UklPhPool m = r->m;
-    uint32_t np = m[UKL_T2_NP], size = m[UKL_T2_SIZE], a = c * size, b = a + size < np ? a + size : np;
-    UKL_GLOBAL uint32_t* items = r->arrays + ukl_t2_at(m, UKL_T2_O_ZITEMS);
-    UKL_GLOBAL uint32_t* rep = r->arrays + ukl_t2_at(m, UKL_T2_O_ZREP);
-    if (ph == UKL_T2_PH_ZH) {
-        // The last head's place in the chunk (a run of like keys starts at a head).
-        UklPhPool leaf = ukl_ph_leaf(r, UKL_T2_TZH, c);
-        uint32_t v = UKL_NONE;
-        for (uint32_t x = a; x < b; x++)
-            if (x == 0u || items[3u * (x - 1u)] != items[3u * x])
-                v = x;
-        leaf[0] = 0u;
-        leaf[1] = v;
-        ukl_ph_up(r, UKL_T2_TZH, c);
-    } else if (ph == UKL_T2_PH_ZP3) {
-        UKL_GLOBAL const uint32_t* zr = r->arrays + ukl_t2_at(m, UKL_T2_O_ZR);
-        UKL_GLOBAL const uint32_t* zl = r->arrays + ukl_t2_at(m, UKL_T2_O_ZL);
-        UKL_GLOBAL uint32_t* stored = r->arrays + ukl_t2_at(m, UKL_T2_O_ZSTORED);
-        UKL_GLOBAL uint32_t* kind = r->arrays + ukl_t2_at(m, UKL_T2_O_ZKIND);
-        uint32_t sum = 0u;
-        for (uint32_t j = a; j < b; j++) {
-            uint32_t k = rep[j] != j ? UKL_T2_ZREPEAT : zl[j] != UKL_NONE ? UKL_T2_ZLZ4 : UKL_T2_ZRAW;
-            uint32_t n = k == UKL_T2_ZREPEAT ? 4u : k == UKL_T2_ZLZ4 ? zl[j] : zr[j];
-            kind[j] = k;
-            stored[j] = n;
-            sum += n;
-        }
-        ukl_ph_leaf(r, UKL_T2_TZ3, c)[0] = sum;
-        ukl_ph_up(r, UKL_T2_TZ3, c);
-    } else {
-        UKL_GLOBAL const uint32_t* stored = r->arrays + ukl_t2_at(m, UKL_T2_O_ZSTORED);
-        UKL_GLOBAL uint32_t* start = r->arrays + ukl_t2_at(m, UKL_T2_O_ZSTART);
-        uint32_t at = ukl_ph_sum(r, UKL_T2_TZ3, c)[0];
-        for (uint32_t j = a; j < b; j++) {
-            start[j] = at;
-            at += stored[j];
-        }
-    }
-}
-
-// ZF (group items), sorted piece `x`: the first piece of its run of like hashes (from its head: ZH's sum, then its
-// chunk's items before it) with the same bytes, compared by the group's lanes together; itself where none is.
-UKL_INLINE void ukl_t2z_zf(UKL_PRIVATE UklPh* r, uint32_t x, uint32_t lane __UKL_PARAMS)
-{
-    UklPhPool m = r->m;
-    UKL_GLOBAL const uint32_t* items = r->arrays + ukl_t2_at(m, UKL_T2_O_ZITEMS);
-    uint32_t j = items[3u * x + 1u], e = j;
-    if (items[3u * x + 2u] != 0u) {
-        UKL_GLOBAL const uint8_t* t = ukl_t2z_tape(r);
-        UklZ16P p = ukl_z16_placement(t);
-        uint32_t size = m[UKL_T2_SIZE], c = x / size, v = ukl_ph_sum(r, UKL_T2_TZH, c)[1];
-        for (uint32_t y = c * size; y <= x; y++)
-            if (y == 0u || items[3u * (y - 1u)] != items[3u * y])
-                v = y;
-        uint32_t nj = 0u;
-        UklLz4Spans b = ukl_z16_piece(t, &p, j, &nj);
-        for (uint32_t k = v; k < x && e == j; k++) {
-            if (items[3u * k + 2u] == 0u)
-                continue;
-            uint32_t i = items[3u * k + 1u], ni = 0u;
-            UklLz4Spans a = ukl_z16_piece(t, &p, i, &ni);
-            if (ni != nj)
-                continue;
-            bool differs = false;
-            for (uint32_t q = lane; q < ni && !differs; q += UKL_SIMD_WIDTH)
-                differs = ukl_lz4e_byte(a, q) != ukl_lz4e_byte(b, q);
-            if (ukl_sg_count(differs __UKL_ARGS) == 0u)
-                e = i;
-        }
-    }
-    if (lane == 0u)
-        r->arrays[ukl_t2_at(m, UKL_T2_O_ZREP) + j] = e;
-}
-
 UKL_INLINE void ukl_ph_item_sg(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c, uint32_t lane __UKL_PARAMS)
 {
-    if (ph == UKL_T2_PH_ZP1)
-        ukl_t2z_zp1(r, c, lane __UKL_ARGS);
-    else if (ph == UKL_T2_PH_ZF)
-        ukl_t2z_zf(r, c, lane __UKL_ARGS);
+    if (ph == UKL_T2_PH_ZKEY)
+        ukl_t2z_key(r, c, lane __UKL_ARGS);
+    else if (ph == UKL_T2_PH_ZSTORE)
+        ukl_t2z_store(r, c, lane __UKL_ARGS);
     else
-        ukl_t2z_zp4(r, c, lane __UKL_ARGS);
+        ukl_t2z_place(r, c, lane __UKL_ARGS);
 }
 
+// Phase `ph`'s items: none where tier 1 or a chunk refused, or a phase failed; Part 2a's the chunks and the blocks.
 UKL_INLINE uint32_t ukl_ph_items(UKL_PRIVATE UklPh* r, uint32_t ph)
 {
+    UklPhPool m = r->m;
     if (r->refused)
         return 0u;
-    if (ukl_t2_sorting(ph))
+    if (ph >= UKL_T2_PH_PART2B && (ukl_atomic_poll(&m[UKL_T2_REFUSED_AT]) != UKL_T2_NONE || ukl_atomic_poll(&m[UKL_PH_FAIL]) != 0u))
         return 0u;
-    if (ph >= UKL_T2_PH_MAKE && ukl_atomic_poll(&r->m[UKL_T2_REFUSED_AT]) != UKL_T2_NONE)
-        return 0u;
-    if (ph >= UKL_T2_PH_MAKE && ukl_atomic_poll(&r->m[UKL_PH_FAIL]) != 0u)
-        return 0u;
-    if (ph >= UKL_T2_PH_ZP1)
+    if (ph >= UKL_T2_PH_ZKEY)
         return ukl_t2z_items(r, ph);
-    if (ph == UKL_T2_PH_MAKE || ph == UKL_T2_PH_END)
-        return r->m[UKL_T2_NB];
-    if (ph == UKL_T2_PH_FIN)
-        return ukl_atomic_poll(&r->m[UKL_T2_ENDED]) == 1u ? r->m[UKL_T2_NB] : 0u;
-    if (ph == UKL_T2_PH_TAIL)
-        return ukl_atomic_poll(&r->m[UKL_T2_ENDED]) == 1u ? 1u : 0u;
-    if (ph == UKL_T2_PH_PIECES)
-        return ukl_atomic_poll(&r->m[UKL_T2_TAILED]) == 1u ? r->m[UKL_T2_NB] + r->m[UKL_T2_NLINES] : 0u;
-    return ukl_t2_chunks(r);
+    uint32_t chunks = ukl_t2_chunks(r);
+    if (ph == UKL_T2_PH_PART2A) {
+        uint32_t nb = ukl_t2_blocks(r);
+        return nb > chunks && nb <= m[UKL_T2_MOST] ? nb : chunks;
+    }
+    if (ph == UKL_T2_PH_F1)
+        return m[UKL_T2_NB];
+    if (ph == UKL_T2_PH_F2)
+        return 1u;
+    if (ph == UKL_T2_PH_Z2)
+        return ukl_atomic_poll(&m[UKL_T2_TAILED]) == 1u ? m[UKL_T2_NB] + m[UKL_T2_NLINES] : 0u;
+    return chunks;
 }
 
 UKL_INLINE void ukl_ph_item(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c)
@@ -902,6 +866,13 @@ UKL_INLINE void ukl_ph_item(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c)
         ukl_t2_b_write(r->src, r->starts, n, a, b, ukl_ph_sum(r, UKL_T2_TBR, c), ukl_ph_leaf(r, UKL_T2_TBR, c), r->arrays + ukl_t2_at(m, UKL_T2_O_ANTI),
                        r->arrays + ukl_t2_at(m, UKL_T2_O_OPENS));
     } else if (ph == UKL_T2_PH_PART1 || ph == UKL_T2_PH_PART2A) {
+        if (ph == UKL_T2_PH_PART2A) {
+            uint32_t nb = ukl_t2_blocks(r);
+            if (c < nb && nb <= m[UKL_T2_MOST])
+                ukl_t2_make(r, c, nb);
+            if (c >= ukl_t2_chunks(r))
+                return;
+        }
         // Its levels B's: its sum, its own record, B's tree and its opens' kinds.
         UklPhPool bsum = ukl_ph_sum(r, UKL_T2_TBR, c), bown = ukl_ph_leaf(r, UKL_T2_TBR, c);
         UKL_GLOBAL const uint32_t* bnodes = (UKL_GLOBAL const uint32_t*)ukl_ph_node(r, UKL_T2_TBR, 0u);
@@ -920,7 +891,7 @@ UKL_INLINE void ukl_ph_item(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c)
         }
         if (c == 0u) {
             // The file's nodes and its last node's start (Part 1's root), the tape's blocks, 16z's pieces (four a
-            // block) and their chunks.
+            // block).
             uint32_t nodes = 0u, last_start = 0u;
             ukl_t2_file(ukl_ph_total(r, UKL_T2_TPART1), &nodes, &last_start);
             m[UKL_T2_NODES] = nodes;
@@ -928,13 +899,10 @@ UKL_INLINE void ukl_ph_item(UKL_PRIVATE UklPh* r, uint32_t ph, uint32_t c)
             uint32_t nb = ukl_t2f_nodes_blocks(nodes);
             m[UKL_T2_NB] = nb;
             m[UKL_T2_NP] = 4u * nb;
-            m[UKL_T2_ZCHUNKS] = (4u * nb + size - 1u) / size;
             if (nb > m[UKL_T2_MOST])
                 ukl_t2f_fail(r, 8u);
         }
-    } else if (ph >= UKL_T2_PH_ZP1) {
-        ukl_t2z_item(r, ph, c);
-    } else if (ph >= UKL_T2_PH_MAKE) {
+    } else if (ph >= UKL_T2_PH_PART2B) {
         ukl_t2_finish_item(r, ph, c);
     }
 }

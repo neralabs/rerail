@@ -637,6 +637,40 @@ files: 31,180 chunks' place, first node, frame depth, last start and last token'
 Max, `json_tier2_phases_are_the_cpus`: B's and Part 1's trees and the frames pushed the CPU's, 24 tapes finished on
 the device the serial walk's (754,320 bytes) and their 16z the CPU phases'; `json_batch_gives_each_files_tape`.
 
+### 19. Version 4, step 4: F and Z in three launches, 16z by a table (2026-11-28)
+
+The finish is three phases, as the page has it. F1, a block an item: the block ended (its side lists' counts from
+their masks), the last one ending the middle (its state, the checks, the last node's slot), then made final (its
+presence, its free-list entry, its laid bytes and faults a leaf of the blocks' tree). Each block checks the rooms it
+writes into first. F2 + Z1, one item, from the tree's root: the parts' lengths, the last block's columns down to its
+rows, where each list, its starts and the newline index go, the header and the presence's words. Z2: each block's
+lists, starts and faults where they go and the newline index. These were END, FIN, TAIL and PIECES. MAKE is gone as a
+phase: Part 2a's launch also makes the blocks, its items the chunks or the blocks, whichever is more, each block's
+count from Part 1's root.
+
+16z finds repeats by a hash table, not a sort, in three launches of group items. ZKEY: each piece's bytes, its LZ4
+block's length and its key (the device's hash, `NONE` taken as 0), put in the table: a slot by the key, open
+addressing, the first piece of a key by an atomic min. ZSTORE: each piece repeats the first piece of its key where
+their bytes are the same, else is stored itself; its stored bytes a leaf of their tree, a leaf a piece. ZPLACE: each
+piece at its sum on that tree, with its own entry in the piece index; the head; the tail's runs. The table is
+`Z_SLOTS` (8) slots a block, two a piece, emptied by Z2's block items before ZKEY. Removed, on both sides: the ZS sort
+(12 launches), ZH and its last-value scan (`last_unit`, `last_merge`, `OP_LAST`), ZF and ZP3W, 16z's chunks
+(`ZCHUNKS`), `json_t2_sort`, and the CPU's `phases::sort_by_key`. The CPU's 16z by phases uses the same key
+(`State::zkey`, the device's `ukl_t2z_hash` in Rust) and the same rule.
+
+The serial writer chains its buckets, so it finds the first piece of the same bytes exactly. The table keeps one
+first piece a key, so where two different pieces share a 32-bit key, a later copy of the second is stored itself, not
+as a repeat: bytes lost, never a wrong tape. The CPU phases and the device agree on it always; the serial 16z and
+the phases' agree wherever no two different pieces share a key, as in every test.
+
+The device program is 12 phases (B, BW, Part 1, Part 2a, Part 2b, Part 2c, F1, F2 + Z1, Z2, ZKEY, ZSTORE, ZPLACE),
+against 29 at step 3 and 61 before version 4, and none sorts. With tier 1's two that is 14 launches, the page's count.
+
+Tests: `the_finish_by_phases_is_the_finish` (12 tapes, 16z's 51 repeats by the table, each the serial finish's) and
+`the_writers_16z_by_phases_with_the_greedy_encoder_is_z_of`; json_aot's 10 tests; on the M1 Max,
+`json_tier2_phases_are_the_cpus` (24 tapes the serial walk's, their 16z the CPU phases' with 243 repeats) and
+`json_batch_gives_each_files_tape`.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

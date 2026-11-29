@@ -770,12 +770,12 @@ impl Writer {
 
     /// 16z's payload and tail by phases, F2 done (`blocks`: each block's side lists' bytes, and whether it was final
     /// before the end, as it was written: then its pieces are stored already, and the phases refuse). ZP1 each piece's
-    /// bytes, hash and LZ4 block, each on its own; ZP2 the repeats: the pieces sorted by hash (`phases::sort_by_key`),
-    /// each one's first piece of the same bytes found among the hashes like it (a segmented scan's heads), as `zpiece`'s
-    /// buckets find it; ZP3 each piece's stored bytes, their prefix sum its place; ZP4 each piece stored there, each
-    /// block's checkpoints at theirs; then the tail, each list's part starts by block from a prefix sum (Z1).
+    /// bytes, hash and LZ4 block, each on its own; ZP2 the repeats by a table of keys (the device's: `State::zkey`),
+    /// the first piece of a key by a min, a piece repeating it where their bytes are the same; ZP3 each piece's stored
+    /// bytes, their prefix sum its place; ZP4 each piece stored there, each block's checkpoints at theirs; then the
+    /// tail, each list's part starts by block from a prefix sum (Z1). No sort.
     fn zfinish_by_phases(&mut self, order: crate::phases::Order<'_>, blocks: Vec<([u32; 4], bool)>, encode: Option<&dyn Fn(&[u8]) -> Vec<u8>>) -> Result<Finished, String> {
-        use crate::phases::{each, prefix, sort_by_key};
+        use crate::phases::{each, prefix};
         use crate::writer16 as z;
         let why = |r: u32| format!("the writer's ops failed: {r:#x}");
         if blocks.iter().any(|b| b.1) {
@@ -812,25 +812,20 @@ impl Writer {
             });
             Piece { raw, h, z }
         });
-        // ZP2: the pieces by hash; each one's segment of like hashes from its head (the last head at or before it, a
-        // scan); its first piece of the same bytes the first like it in the segment (the sort is stable: by number).
+        // ZP2: each keyed piece's key, and the first piece of each key (a min, in any order); a piece repeats the first
+        // of its key where their bytes are the same, else it is stored itself.
         let keyed = |j: usize| ps[j].raw.len() as u64 >= z::REPEAT_MIN;
-        let by = sort_by_key(&ps.iter().map(|p| p.h).collect::<Vec<_>>(), 64, 64, order);
-        let heads: Vec<usize> = each(np, order, |i| if i == 0 || ps[by[i] as usize].h != ps[by[i - 1] as usize].h { i } else { 0 });
-        let (seg, _) = prefix(&heads, 0, order, |a, b| (*a).max(*b));
-        let first: Vec<usize> = each(np, order, |i| {
-            let j = by[i] as usize;
-            // The scan's sum before `i`, and `i` itself where it heads one.
-            let s = heads[i].max(seg[i]);
-            if !keyed(j) {
-                return j;
+        let keys: Vec<Option<u32>> = each(np, order, |j| keyed(j).then(|| z::State::zkey(&ps[j].raw)));
+        let mut first = std::collections::HashMap::new();
+        for j in order(np) {
+            if let Some(k) = keys[j] {
+                first.entry(k).and_modify(|f: &mut usize| *f = (*f).min(j)).or_insert(j);
             }
-            (s..i).map(|k| by[k] as usize).find(|&e| keyed(e) && ps[e].raw == ps[j].raw).unwrap_or(j)
-        });
-        let mut rep = vec![0usize; np];
-        for (i, &e) in first.iter().enumerate() {
-            rep[by[i] as usize] = e;
         }
+        let rep: Vec<usize> = each(np, order, |j| match keys[j] {
+            Some(k) if first[&k] < j && ps[first[&k]].raw == ps[j].raw => first[&k],
+            _ => j,
+        });
         // ZP3: each piece's stored bytes and kind; their prefix sum, each one's place in the payload.
         let stored: Vec<(u32, Vec<u8>)> = each(np, order, |j| {
             let p = &ps[j];

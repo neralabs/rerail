@@ -1623,7 +1623,7 @@ DEFINE_KERNEL2(tier2, json_t2_phases,
     ukl_ph_worker(&r, lane __UKL_ARGS);
 }
 
-// The program's phases of group items (16z's ZP1, ZF and ZP4): SIMD groups, a group a threadgroup, each its LZ4 table in
+// The program's phases of group items (16z's: the keys, the stored bytes, the pieces placed): SIMD groups, a group a threadgroup, each its LZ4 table in
 // threadgroup memory, taking an item at a time by ticket; 16z's tape at `z`.
 DEFINE_KERNEL2(tier2, json_t2_zphases,
                ARGS,     json_t2_PArgs, args,    ,
@@ -1656,48 +1656,11 @@ DEFINE_KERNEL2(tier2, json_t2_zphases,
     r.refused = lexed[UKL_LEX_REFUSED] != 0u || lexed[UKL_LEX_SHORT] != 0u;
     ukl_ph_worker_sg(&r, lane __UKL_ARGS);
 }
-
-#if UKL_SIMD_WIDTH >= 8
-// The program's sort (16z's ZS): a stage of the library's sort of rows, the phase `args.phase` saying which stage,
-// its tiles the launch's threadgroups of `UKL_RADIX_THREADS` threads.
-DEFINE_KERNEL2(tier2, json_t2_sort,
-               ARGS,     json_t2_PArgs, args,    ,
-               ROBUFFER, uint32_t, lexed,   "[32]",
-               RWBUFFER, uint32_t, pool,    "[pool]",
-               RWBUFFER, uint32_t, arrays,  "[arrays]",
-               SHARED,   uint32_t, h,       UKL_RADIX_DIGITS,
-               SHARED,   uint32_t, counts,  UKL_RADIX_GROUPS * UKL_RADIX_DIGITS,
-               SHARED,   uint32_t, before,  UKL_RADIX_DIGITS,
-               SHARED,   uint32_t, base,    UKL_RADIX_DIGITS,
-               SHARED,   uint32_t, digits,  UKL_RADIX_SPILL,
-               SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,
-               GSZ0,     uint32_t, gsz,     ,
-               TGID0,    uint32_t, group,   ,
-               LID0,     uint32_t, lid,     ,
-               LSZ0,     uint32_t, lsz,     )
-{
-    UklTiles t;
-    t.tiles = gsz / lsz;
-    t.tile = group;
-    t.lid = lid;
-    t.lsz = lsz;
-    UklSortLocal l;
-    l.h = h;
-    l.counts = counts;
-    l.before = before;
-    l.base = base;
-    l.digits = digits;
-    l.tile = (UKL_LOCAL uint32_t*)0;
-    bool refused = lexed[UKL_LEX_REFUSED] != 0u || lexed[UKL_LEX_SHORT] != 0u;
-    ukl_t2_sort_stage((UklPhPool)pool, refused, arrays, args.phase, t, l, scratch __UKL_ARGS);
-}
-#endif
 #define json_t2_T_PART1 0u
 #define json_t2_T_B 1u
-#define json_t2_T_ZH 2u
-#define json_t2_T_Z3 3u
-#define json_t2_T_BR 4u
-#define json_t2_LAY_NT 5u
+#define json_t2_T_Z3 2u
+#define json_t2_T_BR 3u
+#define json_t2_LAY_NT 4u
 #define json_t2_O_AT 0u
 #define json_t2_O_ANTI 1u
 #define json_t2_O_OPENS 2u
@@ -1705,26 +1668,21 @@ DEFINE_KERNEL2(tier2, json_t2_sort,
 #define json_t2_O_KEPT 4u
 #define json_t2_O_ZR 5u
 #define json_t2_O_ZL 6u
-#define json_t2_O_ZITEMS 7u
-#define json_t2_O_SK1 8u
-#define json_t2_O_SK2 9u
-#define json_t2_O_SV1 10u
-#define json_t2_O_SV2 11u
-#define json_t2_O_SHIST 12u
-#define json_t2_O_SSUMS 13u
-#define json_t2_O_ZREP 14u
-#define json_t2_O_ZSTORED 15u
-#define json_t2_O_ZSTART 16u
-#define json_t2_O_ZKIND 17u
-#define json_t2_LAY_NA 18u
+#define json_t2_O_ZKEY 7u
+#define json_t2_O_ZTABLE 8u
+#define json_t2_O_ZREP 9u
+#define json_t2_O_ZSTORED 10u
+#define json_t2_O_ZKIND 11u
+#define json_t2_LAY_NA 12u
 #define json_t2_LAY_TREES 0u
-#define json_t2_LAY_ROOM 10u
-#define json_t2_LAY_ARRAYS 11u
-#define json_t2_LAY_AROOM 29u
-#define json_t2_LAY_MS 30u
-#define json_t2_LAY_WIDTHS 31u
+#define json_t2_LAY_ROOM 8u
+#define json_t2_LAY_ARRAYS 9u
+#define json_t2_LAY_AROOM 21u
+#define json_t2_LAY_MS 22u
+#define json_t2_LAY_WIDTHS 23u
 #define json_t2_LAY_HEAD 280u
 #define json_t2_KEPT_WORDS 8192u
+#define json_t2_Z_SLOTS 8u
 #define json_t2_B_W 5u
 #define json_t2_L_END 0u
 #define json_t2_L_NODES 1u
@@ -1759,23 +1717,6 @@ uint32_t y = json_t2_bracket_code(src, starts, n, (r - 1u));
 return (((x != json_t2_NONE) && ((x % 2u) == 0u)) && (y == (x + 1u)));
 }
 
-UKL_INLINE void json_t2_last_unit(UKL_COHERENT uint32_t* out)
-{
-(*(out + 0u)) = 0u;
-(*(out + 1u)) = json_t2_NONE;
-}
-
-UKL_INLINE void json_t2_last_merge(UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out)
-{
-if ((b[0u] != 0u)) {
-(*(out + 0u)) = b[0u];
-(*(out + 1u)) = b[1u];
-} else {
-(*(out + 0u)) = a[0u];
-(*(out + 1u)) = ((b[1u] != json_t2_NONE) ? b[1u] : a[1u]);
-}
-}
-
 UKL_INLINE uint32_t json_t2_step_cont(uint32_t k)
 {
 return json_t2_step_cont_t(k);
@@ -1783,7 +1724,6 @@ return json_t2_step_cont_t(k);
 
 UKL_INLINE uint32_t json_t2_lay_count(uint32_t kind, uint32_t size, uint32_t recs, uint32_t most)
 {
-uint32_t zp = (4u * most);
 if ((kind == 0u)) {
 return ((((recs + 1u) + size) - 1u) / size);
 }
@@ -1791,21 +1731,12 @@ if ((kind == 1u)) {
 return most;
 }
 if ((kind == 2u)) {
-return (((zp + size) - 1u) / size);
-}
-if ((kind == 3u)) {
 return (recs + 1u);
 }
-if ((kind == 4u)) {
+if ((kind == 3u)) {
 return ((2u * (recs + 1u)) + 2u);
 }
-if ((kind == 5u)) {
-return zp;
-}
-if ((kind == 6u)) {
-return ((256u * ((zp + 1023u) / 1024u)) + 1u);
-}
-return (1024u + 1u);
+return (4u * most);
 }
 
 UKL_INLINE uint32_t json_t2_lay_leaves(uint32_t t)
@@ -1813,8 +1744,8 @@ UKL_INLINE uint32_t json_t2_lay_leaves(uint32_t t)
 if ((t == json_t2_T_B)) {
 return 1u;
 }
-if (((t == json_t2_T_ZH) || (t == json_t2_T_Z3))) {
-return 2u;
+if ((t == json_t2_T_Z3)) {
+return 4u;
 }
 return 0u;
 }
@@ -1830,35 +1761,27 @@ return 5u;
 if ((t == json_t2_T_BR)) {
 return ((uint32_t)(json_t2_B_W));
 }
-if ((t == json_t2_T_Z3)) {
 return 1u;
-}
-return 2u;
 }
 
 UKL_INLINE uint32_t json_t2_lay_array(uint32_t x, uint32_t size, uint32_t recs, uint32_t most)
 {
-uint32_t kind = 5u;
+uint32_t kind = 4u;
 uint32_t w = 1u;
 if ((x == json_t2_O_AT)) {
 kind = 0u;
 w = ((uint32_t)(json_t2_LANE_W));
 } else if (((x == json_t2_O_ANTI) || (x == json_t2_O_OPENS))) {
-kind = 3u;
+kind = 2u;
 } else if ((x == json_t2_O_FRAMES)) {
-kind = 4u;
+kind = 3u;
 w = ((uint32_t)(json_t2_FRAME_W));
 } else if ((x == json_t2_O_KEPT)) {
 kind = 1u;
 w = json_t2_KEPT_WORDS;
-} else if ((x == json_t2_O_ZITEMS)) {
-w = 3u;
-} else if (((x == json_t2_O_SK1) || (x == json_t2_O_SK2))) {
-w = 2u;
-} else if ((x == json_t2_O_SHIST)) {
-kind = 6u;
-} else if ((x == json_t2_O_SSUMS)) {
-kind = 7u;
+} else if ((x == json_t2_O_ZTABLE)) {
+kind = 1u;
+w = (2u * json_t2_Z_SLOTS);
 }
 return (w * json_t2_lay_count(kind, size, recs, most));
 }
@@ -1891,7 +1814,7 @@ return at;
 }
 uint32_t aw = 0u;
 for (uint32_t x = 0u; x < json_t2_LAY_NA; x++) {
-if (((x == json_t2_O_KEPT) || (x == json_t2_O_SK1))) {
+if ((x == json_t2_O_KEPT)) {
 aw += (aw & 1u);
 }
 if (((json_t2_LAY_ARRAYS + x) == k)) {
@@ -2374,18 +2297,14 @@ return 0u;
 
 UKL_INLINE void ukl_ph_merge(uint32_t op, UKL_COHERENT const uint32_t* a, UKL_COHERENT const uint32_t* b, UKL_COHERENT uint32_t* out)
 {
-    if (op == UKL_T2_OP_LAST)
-        json_t2_last_merge(a, b, out);
-    else if (op == UKL_T2_OP_PART1)
+    if (op == UKL_T2_OP_PART1)
         json_t2_part1_merge(a, b, out);
     else if (op == UKL_T2_OP_B)
         json_t2_b_merge(a, b, out);
 }
 UKL_INLINE void ukl_ph_unit(uint32_t op, UKL_COHERENT uint32_t* out)
 {
-    if (op == UKL_T2_OP_LAST)
-        json_t2_last_unit(out);
-    else if (op == UKL_T2_OP_PART1)
+    if (op == UKL_T2_OP_PART1)
         json_t2_part1_unit(out);
     else if (op == UKL_T2_OP_B)
         json_t2_b_unit(out);
