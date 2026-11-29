@@ -179,4 +179,5 @@ tests' cases and the corpus.
     read in order from their entries. `Counts` (the chunks, those the maps read, those that waited, the tracks'
     runs) and `lex_chunked_to`, stopped after a `Stage`.
 
-    Not built: the tracks' sets chosen by compares in vectors (items 114, 115).
+    The triples' machine run once a block from each of its three states (item 115), a lane's triples then a lookup
+    of its state; a block's next tracks found by the lane each one's carries are (item 114), not a search of them.

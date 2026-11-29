@@ -963,7 +963,8 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
         qy: u64,
         r3x: u64,
         r3y: u64,
-        m3: [[u64; 2]; 3],
+        /// The triples' machine run from each of its states (item 115).
+        t: [(u64, u64, u8); 3],
         close: u64,
         rr: u64,
         esc: u64,
@@ -996,7 +997,12 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
             qy,
             r3x,
             r3y,
-            m3: if r3 == 0 {{ [[0; 2]; 3] }} else {{ machine(r3x, r3y, 0) }},
+            t: if r3 == 0 {{
+                [hold(0, 0), hold(1, 0), hold(2, 0)]
+            }} else {{
+                let m3 = machine(r3x, r3y, 0);
+                [run_from(&m3, 0), run_from(&m3, 1), run_from(&m3, 2)]
+            }},
             close,
             rr: close & !({esc_q}),
             esc: {esc_q},
@@ -1014,7 +1020,7 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
         let Sh {{ qx, qy, r3x, r3y, close, rr, .. }} = *z;
         // 1. Triples.
         let r3 = r3x | r3y;
-        let (tl, th, t1) = if r3 == 0 {{ hold(k.t0, 0) }} else {{ run_from(&z.m3, k.t0) }};
+        let (tl, th, t1) = z.t[usize::from(k.t0)];
         let ta = tl | th;
         let tb = ta << 1 | u64::from(k.t0 != 0);
         let t_close = r3 & tb & !ta;
@@ -1190,6 +1196,8 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
         let mut ks: Vec<RB> = (0..LANES).map(lane_rb).collect();
         let mut x = R::default();
         let mut runs = 0usize;
+        // Each lane's track in the block's next tracks (`u16::MAX`: none yet), the entries a block set cleared after it.
+        let mut at_lane = [u16::MAX; LANES];
         for q in from..to {{
             let z = b_shared(&m, q, !0);
             runs += ks.len();
@@ -1201,11 +1209,15 @@ fn stratum2b(out: &mut String, ms: &mut Masks<'_>, r: &Regions) -> Result<(), St
                     to_next.push(WRONG);
                     continue;
                 }}
-                let at = next.iter().position(|j| *j == k).unwrap_or_else(|| {{
+                let l = rb_lane(&k);
+                if at_lane[l] == u16::MAX {{
+                    at_lane[l] = next.len() as u16;
                     next.push(k);
-                    next.len() - 1
-                }});
-                to_next.push(at as u16);
+                }}
+                to_next.push(at_lane[l]);
+            }}
+            for k in &next {{
+                at_lane[rb_lane(k)] = u16::MAX;
             }}
             for t in &mut track {{
                 if *t != WRONG {{
