@@ -27,7 +27,7 @@ use rerail_accel::stream::{Handle, Stream};
 use std::time::Instant;
 
 /// What a component's job gives back: its strand, how many members ran natively, and what stopped the next.
-pub(super) type Out<'a> = (Strand<'a>, usize, Option<Result<(Option<String>, Option<String>)>>, Vec<(Instant, Instant)>, crate::content_store::atoms::Reserved, Parked);
+pub(super) type Out<'a> = (Strand<'a>, usize, Option<Result<(Option<String>, Option<String>)>>, Vec<super::MemberTime>, crate::content_store::atoms::Reserved, Parked);
 
 /// Whether the components issued together share one device wave (decision 0123 §6). `RERAIL_LEVEL_WAVE=off` flushes
 /// one a component, as before (a measurement aid).
@@ -57,7 +57,7 @@ struct Waiting<'a> {
     strand: Strand<'a>,
     n: usize,
     stop: Option<Result<(Option<String>, Option<String>)>>,
-    times: Vec<(Instant, Instant)>,
+    times: Vec<super::MemberTime>,
     reserved: crate::content_store::atoms::Reserved,
     inline: bool,
     waiting: Vec<(usize, Box<Driving>)>,
@@ -180,13 +180,17 @@ struct Trace {
     rows: Vec<Option<(f64, f64, u8)>>,
     /// When each stratum's component was submitted to the stream (`RERAIL_STRATA_TRACE`'s last column), or -1.
     submitted: Vector<f64>,
+    /// Each stratum run in a component's job: its running segments' wall, own CPU and helped CPU (`MemberTime`).
+    segs: Vec<[f64; 3]>,
+    /// The stream's counts at the run's end (`drain`).
+    stream: Option<rerail_accel::stream::StreamCounts>,
     /// Why a stratum ran on the loop's thread, if it was looked at.
     why: std::cell::RefCell<Vec<&'static str>>,
     /// The loop thread's seconds by what it did (`SPENT`), for the trace's `loop` lines.
-    spent: std::cell::RefCell<[f64; 11]>,
+    spent: std::cell::RefCell<[f64; 12]>,
 }
 
-const SPENT: [&str; 11] = ["issue: pack", "issue: statistics", "issue: offer", "issue: submit", "collect", "help", "pause", "retire: wait or run", "issue: seed specs", "issue: item plans", "issue: joins wave"];
+const SPENT: [&str; 12] = ["issue: pack", "issue: statistics", "issue: offer", "issue: submit", "collect", "help", "pause", "retire: wait or run", "issue: seed specs", "issue: item plans", "issue: joins wave", "collect: a group's wave flushed"];
 
 fn env_f(name: &str, or: f64) -> f64 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
@@ -234,7 +238,7 @@ impl<'a> Board<'a> {
             level: rerail_blocks::vector::Vector::new(),
             // Always kept (a few words a stratum): the run's measured critical path reads it (decision 0208), and
             // `RERAIL_STRATA_TRACE` writes it.
-            trace: Some(Trace { t0: Instant::now(), at: None, by_component: false, rows: vec![None; sccs.len()], submitted: rerail_blocks::vector![-1.0; sccs.len()], why: std::cell::RefCell::new(vec![""; sccs.len()]), spent: Default::default() }),
+            trace: Some(Trace { t0: Instant::now(), at: None, by_component: false, rows: vec![None; sccs.len()], submitted: rerail_blocks::vector![-1.0; sccs.len()], segs: vec![[-1.0; 3]; sccs.len()], stream: None, why: std::cell::RefCell::new(vec![""; sccs.len()]), spent: Default::default() }),
             loaded: 0,
             items: Vec::new(),
             by_key: HashMap::new(),
@@ -291,7 +295,10 @@ impl<'a> Board<'a> {
             let from: Vec<String> = self.from[j].iter().map(usize::to_string).collect();
             let why = t.why.borrow()[j];
             let why = if why.is_empty() && comp < 0 { "not offered" } else { why };
-            out.push_str(&format!("s\t{j}\t{}\t{a:.7}\t{b:.7}\t{w}\t{comp}\t{}\t{}\t{why}\t{:.7}\n", level_of[j], from.join(","), sccs[j].first().unwrap_or(""), t.submitted[j]));
+            out.push_str(&format!("s\t{j}\t{}\t{a:.7}\t{b:.7}\t{w}\t{comp}\t{}\t{}\t{why}\t{:.7}\t{:.7}\t{:.7}\t{:.7}\n", level_of[j], from.join(","), sccs[j].first().unwrap_or(""), t.submitted[j], t.segs[j][0], t.segs[j][1], t.segs[j][2]));
+        }
+        if let Some(c) = &t.stream {
+            out.push_str(&format!("stream\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", c.by_caller, c.by_workers, c.workers, c.peak, c.nested, c.held_cores, c.held_floor));
         }
         for (k, s) in t.spent.borrow().iter().enumerate() {
             out.push_str(&format!("loop\t{}\t{s:.7}\n", SPENT[k]));
@@ -628,6 +635,9 @@ impl<'a> Board<'a> {
 
     /// Waits for the items still building (decision 0730): the run's end. Their errors are the run's.
     pub(super) fn drain<'s>(&mut self, stream: &Stream<'s, '_>) -> Result<()> {
+        if let Some(t) = self.trace.as_mut() {
+            t.stream = Some(stream.counts());
+        }
         // A planning that ends here offers items no stratum is left to wait for: not built.
         for i in std::mem::take(&mut self.building) {
             match std::mem::replace(&mut self.items[i].state, ItemState::Built) {
@@ -782,17 +792,31 @@ impl<'a> Board<'a> {
     {
         let t = Instant::now();
         self.built(stream, ambient)?;
+        let mut parked = Vec::new();
         let mut k = 0;
         while k < self.flying.len() {
             let c = self.flying[k];
             if matches!(&self.comps[c].state, State::Job(h) if stream.done(h)) {
                 self.flying.swap_remove(k);
                 self.finish(c, run, stream)?;
+                if matches!(self.comps[c].state, State::Parked(_)) {
+                    parked.push(c);
+                }
             } else {
                 k += 1;
             }
         }
-        self.spend(4, t);
+        let t = self.spend(4, t);
+        // A component whose members wait on their device wave (decision 0123 §6): the wave goes out once every
+        // component issued with it waits too or is done, not when the loop reaches the component's first stratum.
+        // Members parked until then waited for the loop's thread, and it for the jobs it ran meanwhile.
+        for c in parked {
+            let group = self.comps[c].group;
+            if matches!(self.comps[c].state, State::Parked(_)) && self.comps.iter().filter(|x| x.group == group).all(|x| matches!(x.state, State::Parked(_) | State::Done(..))) {
+                self.flush_group(c, run, stream, ambient)?;
+            }
+        }
+        self.spend(11, t);
         Ok(())
     }
 
@@ -830,7 +854,7 @@ impl<'a> Board<'a> {
 
     /// Absorbs component `c`'s strand once its members ran (`finish`, `flush_group`); those that ran retire.
     #[allow(clippy::too_many_arguments)]
-    fn taken(&mut self, c: usize, run: &mut Run<'a, '_>, strand: Strand<'a>, n: usize, stop: Option<Result<(Option<String>, Option<String>)>>, times: Vec<(Instant, Instant)>, reserved: crate::content_store::atoms::Reserved, inline: bool) {
+    fn taken(&mut self, c: usize, run: &mut Run<'a, '_>, strand: Strand<'a>, n: usize, stop: Option<Result<(Option<String>, Option<String>)>>, times: Vec<super::MemberTime>, reserved: crate::content_store::atoms::Reserved, inline: bool) {
         let comp = &mut self.comps[c];
         // Its strand's relations are those its members that ran made: the others' are not held.
         run.absorb(strand, &comp.own[0], &comp.digests);
@@ -841,8 +865,9 @@ impl<'a> Board<'a> {
         self.counts.ran += n;
         if let Some(t) = self.trace.as_mut() {
             for (k, &m) in comp.members.iter().enumerate().take(n) {
-                let (a, b) = times[k];
+                let (a, b, seg) = times[k];
                 t.rows[m] = Some(((a - t.t0).as_secs_f64(), (b - t.t0).as_secs_f64(), if inline { 2 } else { 1 }));
+                t.segs[m] = seg;
             }
         }
         comp.state = State::Done(n, stop);

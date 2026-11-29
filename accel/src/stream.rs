@@ -70,6 +70,11 @@ struct State<'s> {
     next: AtomicU64,
     /// Jobs run by the caller and by workers, and the workers started (for tests and the trace).
     by_caller: AtomicUsize,
+    /// Workers that claimed nothing, started on a thread inside a stream job; starts held back by the cores the
+    /// others' jobs take, and by the floor (for the trace).
+    nested: AtomicUsize,
+    held_cores: AtomicUsize,
+    held_floor: AtomicUsize,
     by_workers: AtomicUsize,
     workers: AtomicUsize,
     peak: AtomicUsize,
@@ -136,6 +141,9 @@ pub struct StreamCounts {
     pub by_workers: usize,
     pub workers: usize,
     pub peak: usize,
+    pub nested: usize,
+    pub held_cores: usize,
+    pub held_floor: usize,
 }
 
 impl<'s> Stream<'s, '_> {
@@ -179,7 +187,12 @@ impl<'s> Stream<'s, '_> {
         let free = cores.saturating_sub(1 + others);
         let floor = st.floor();
         for serving in (st.serving.load(Ordering::Acquire)..).take(jobs) {
-            if serving >= free || queued / (serving + 1) as f64 <= floor {
+            if serving >= free {
+                st.held_cores.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            if queued / (serving + 1) as f64 <= floor {
+                st.held_floor.fetch_add(1, Ordering::Relaxed);
                 return;
             }
             st.serving.fetch_add(1, Ordering::AcqRel);
@@ -196,6 +209,8 @@ impl<'s> Stream<'s, '_> {
                     while let Some(j) = state.claim(None, false) {
                         state.run(j, false);
                     }
+                } else {
+                    state.nested.fetch_add(1, Ordering::Relaxed);
                 }
                 state.serving.fetch_sub(1, Ordering::AcqRel);
             });
@@ -261,7 +276,7 @@ impl<'s> Stream<'s, '_> {
 
     pub fn counts(&self) -> StreamCounts {
         let st = &self.state;
-        StreamCounts { by_caller: st.by_caller.load(Ordering::Relaxed), by_workers: st.by_workers.load(Ordering::Relaxed), workers: st.workers.load(Ordering::Relaxed), peak: st.peak.load(Ordering::Relaxed) }
+        StreamCounts { by_caller: st.by_caller.load(Ordering::Relaxed), by_workers: st.by_workers.load(Ordering::Relaxed), workers: st.workers.load(Ordering::Relaxed), peak: st.peak.load(Ordering::Relaxed), nested: st.nested.load(Ordering::Relaxed), held_cores: st.held_cores.load(Ordering::Relaxed), held_floor: st.held_floor.load(Ordering::Relaxed) }
     }
 }
 
@@ -278,6 +293,9 @@ impl Executor {
                 board: self.board(),
                 next: AtomicU64::new(0),
                 by_caller: AtomicUsize::new(0),
+                nested: AtomicUsize::new(0),
+                held_cores: AtomicUsize::new(0),
+                held_floor: AtomicUsize::new(0),
                 by_workers: AtomicUsize::new(0),
                 workers: AtomicUsize::new(0),
                 peak: AtomicUsize::new(0),

@@ -1991,12 +1991,12 @@ impl<'a> Strand<'a> {
     /// reads one waiting on its device wave has that wave flushed first. The members still waiting when the last has
     /// run are left in `park` (decision 0123 §6): their launches go out with the level's wave, on the run's thread
     /// (`resume_parked`). With no `park`, the component flushes them as its own wave.
-    fn run_members(&mut self, members: &[(super::front::CompAt, Vec<RuleKey>)], times: &mut Vec<(std::time::Instant, std::time::Instant)>, reserved: &mut crate::content_store::atoms::Reserved, park: Option<&mut Vec<(usize, Box<Driving>)>>) -> (usize, Option<Result<(Option<String>, Option<String>)>>) {
+    fn run_members(&mut self, members: &[(super::front::CompAt, Vec<RuleKey>)], times: &mut Vec<MemberTime>, reserved: &mut crate::content_store::atoms::Reserved, park: Option<&mut Vec<(usize, Box<Driving>)>>) -> (usize, Option<Result<(Option<String>, Option<String>)>>) {
         let t0 = std::time::Instant::now();
         crate::code_rule_dsl::prof::count("walk callers: Strand::run_members calls", 1);
         crate::code_rule_dsl::prof::count("walk callers: Strand::run_members members", members.len());
         times.clear();
-        times.resize(members.len(), (t0, t0));
+        times.resize(members.len(), (t0, t0, [0.0; 3]));
         // The atoms it makes are its own until it retires (decision 0114 §4): reserved, then published.
         struct End<'r>(Option<crate::content_store::atoms::Reservation>, &'r mut crate::content_store::atoms::Reserved);
         impl Drop for End<'_> {
@@ -2010,13 +2010,13 @@ impl<'a> Strand<'a> {
         // Members that wait on their device wave (decision 0113 §3): the next members run meanwhile, and their
         // launches go out as one wave, when a member reads a waiting one or the component ends.
         let mut waiting: Vec<(usize, Box<Driving>)> = Vec::new();
-        let finish = |run: &mut Run<'a, 'static>, waiting: &mut Vec<(usize, Box<Driving>)>, times: &mut Vec<(std::time::Instant, std::time::Instant)>| -> Result<()> {
+        let finish = |run: &mut Run<'a, 'static>, waiting: &mut Vec<(usize, Box<Driving>)>, times: &mut Vec<MemberTime>| -> Result<()> {
             let ks: Vector<usize> = waiting.iter().map(|w| w.0).collect();
             while !waiting.is_empty() {
                 super::lanes::wave::flush(waiting.len()).map_err(Error::Plan)?;
                 for (k, d) in std::mem::take(waiting) {
                     let _span = super::profile::span(|| format!("stratum {} (in a job, after its device wave)", stratum_label(&members[k].0)));
-                    match run.native_resume(d)? {
+                    match segment(&mut times[k].2, || run.native_resume(d))? {
                         Native::Ran => {}
                         Native::Waiting(d) => waiting.push((k, d)),
                         Native::Declined => return Err(Error::Plan(format!("{:?}: a stratum that waited on its wave declined", members[k].0))),
@@ -2041,7 +2041,7 @@ impl<'a> Strand<'a> {
             times[k].0 = std::time::Instant::now();
             let ran = {
                 let _span = super::profile::span(|| format!("stratum {} (in a job)", stratum_label(scc)));
-                self.0.native_stratum(scc, rules)
+                segment(&mut times[k].2, || self.0.native_stratum(scc, rules))
             };
             let stop = match ran {
                 Ok(Native::Ran) => {
@@ -2081,7 +2081,7 @@ impl<'a> Strand<'a> {
     }
 
     /// Flushes the wave of the members `run_members` parked, on this thread, until none waits.
-    fn flush_parked(&mut self, members: &[(super::front::CompAt, Vec<RuleKey>)], waiting: &mut Vec<(usize, Box<Driving>)>, times: &mut [(std::time::Instant, std::time::Instant)]) -> Result<()> {
+    fn flush_parked(&mut self, members: &[(super::front::CompAt, Vec<RuleKey>)], waiting: &mut Vec<(usize, Box<Driving>)>, times: &mut [MemberTime]) -> Result<()> {
         while !waiting.is_empty() {
             super::lanes::wave::flush(waiting.len()).map_err(Error::Plan)?;
             self.resume_parked(members, waiting, times)?;
@@ -2091,10 +2091,10 @@ impl<'a> Strand<'a> {
 
     /// Resumes the members `run_members` parked (`waiting`) once the run's thread flushed their wave: those that wait
     /// on a wave again stay in `waiting`, for the next flush.
-    fn resume_parked(&mut self, members: &[(super::front::CompAt, Vec<RuleKey>)], waiting: &mut Vec<(usize, Box<Driving>)>, times: &mut [(std::time::Instant, std::time::Instant)]) -> Result<()> {
+    fn resume_parked(&mut self, members: &[(super::front::CompAt, Vec<RuleKey>)], waiting: &mut Vec<(usize, Box<Driving>)>, times: &mut [MemberTime]) -> Result<()> {
         for (k, d) in std::mem::take(waiting) {
             let _span = super::profile::span(|| format!("stratum {} (in a job, after its device wave)", stratum_label(&members[k].0)));
-            match self.0.native_resume(d)? {
+            match segment(&mut times[k].2, || self.0.native_resume(d))? {
                 Native::Ran => times[k].1 = std::time::Instant::now(),
                 Native::Waiting(d) => waiting.push((k, d)),
                 Native::Declined => return Err(Error::Plan(format!("{:?}: a stratum that waited on its wave declined", members[k].0))),
@@ -8707,6 +8707,22 @@ pub fn first_reads(f: Fields<'_>, vs: &body::Versions, sccs: &crate::code_rule_d
 /// `RERAIL_LEVEL_TRACE`, read once.
 fn level_trace() -> Option<String> {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_LEVEL_TRACE").ok())
+}
+
+/// A member's start and end in its component's job (`run_members`), and what its running segments took: their wall,
+/// this thread's CPU in them less what it ran for others while it waited (`exec::helped`), and that helped CPU. The
+/// rest of its start-to-end is time it was parked on its device wave (`RERAIL_STRATA_TRACE`'s columns).
+type MemberTime = (std::time::Instant, std::time::Instant, [f64; 3]);
+
+/// Runs `f`, one running segment of a member (`MemberTime`), adding its wall, own CPU and helped CPU to `acc`.
+fn segment<R>(acc: &mut [f64; 3], f: impl FnOnce() -> R) -> R {
+    let (w0, c0, h0) = (std::time::Instant::now(), thread_cpu(), rerail_accel::exec::helped());
+    let r = f();
+    let h = rerail_accel::exec::helped() - h0;
+    acc[0] += w0.elapsed().as_secs_f64();
+    acc[1] += thread_cpu() - c0 - h;
+    acc[2] += h;
+    r
 }
 
 /// This thread's CPU seconds (wasm32: `prof::single_thread_cpu`).

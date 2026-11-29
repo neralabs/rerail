@@ -61,6 +61,30 @@ Profiled (`RERAIL_PROFILE`, own CPU): the strata's own work is the same (the pro
 engine's joins, 23.8 s and 24.2 s), and the CPU under strata fell from 103.0 s to 94.6 s, the indexes built in them
 now built as items (4.1 s, against 7.9 s of the device's index waves). The planning, in jobs, takes about 4 s of CPU.
 
+### The strata's time, on an idle host
+
+The strata's summed time (each from its start to its end) rose from 64.8 s to 87.7 s in the runs above. That was the
+host's load, not the strata: m1max runs other checkouts' commands, at loads of 8 to 28. On an idle host (spark1, load
+under 5; `RERAIL_STRATA_TRACE`'s new columns, `MemberTime`):
+
+| | before 0730 | 0730 | 0730, waves flushed as their groups park |
+|---|---|---|---|
+| strata time | 95.1 s | 86.8 s | 86.2 s |
+| of it, members parked on their wave | 7.2 s | 4.4 s | 3.8 s |
+| of it, running: own CPU | 68.4 s | 66.4 s | 65.5 s |
+| of it, running: off CPU | 17.2 s | 13.9 s | 14.8 s |
+| no stratum running | 6.9 s | 5.0 s | 4.3 s |
+
+A member's time is its start to its end, so a member parked on its device wave (decision 0123 §6) counts the members
+its job runs after it, and its wait for the wave, as its own. That wave went out only when the loop's thread reached
+the component's first stratum (`retire_at`), and the loop's thread runs the stream's jobs while it waits (`help`): on a
+loaded host, where the stream starts fewer workers (`cores_slowdown`: 43,000 to 49,000 starts held for the cores at
+load 22, against 3,000 idle) and the loop's thread runs two thirds of the jobs itself, the members parked 52 s in all.
+So:
+
+6. **A group's wave goes out once every component issued with it is parked or done** (`Board::collect`), not when the
+   loop reaches it. At load 22: parked 52.3 s, then 39.4 s.
+
 ## What changes
 
 - `prefetch_indexes`, `prefetch_tables`, `prefetch_device_indexes` and `SolverDevice::build_indexes` are gone, for
