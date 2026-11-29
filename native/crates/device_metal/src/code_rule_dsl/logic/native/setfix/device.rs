@@ -1797,8 +1797,11 @@ struct Run<'p> {
     class: bool,
     /// Its class runs beside its program, and the two are held to one another's rows (`RERAIL_JOIN_CLASSES=check`).
     check: bool,
-    /// A round's rule run by its shape's class inside its program (`class_item`): its stages are the item's.
+    /// A rule run by its shape's class inside its program, its class job (`class_item`, `class_job`): its stages are
+    /// the job's.
     item: Option<Box<class_item::ClassItem>>,
+    /// Whether its class job grows into its last table's room (a round's, `RERAIL_CLASS_ITEM=grow`), else counts.
+    item_grows: bool,
 }
 
 /// `rel`'s rows where they lie in a block, and the columns there: a flat relation's (its dead rows marked by its
@@ -2124,7 +2127,7 @@ impl<'p> Run<'p> {
         if uniq_cols.len() > 16 {
             return Err("a head of more than 16 slots".into());
         }
-        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], autos: (0..plan.stages.len()).map(|_| None).collect(), made: None, witness: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false, item: None })
+        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], autos: (0..plan.stages.len()).map(|_| None).collect(), made: None, witness: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false, item: None, item_grows: false })
     }
 
     /// The space for stage `k`'s rows out, from its input's space.
@@ -2514,6 +2517,13 @@ impl<'p> Run<'p> {
             self.class_item(own.expect("a round's"), names)?;
             return Ok(true);
         }
+        // A class job in its first level, as a round's (`class_job`): its count places its last table, its head made
+        // distinct from it as its stages' would be. A head of made texts runs once the batch is done (`run_classes`):
+        // its class's texts are its own, not the program's arena's.
+        if !self.plan.arena.iter().any(|&a| a) && !classes_checked() {
+            self.class_job(names);
+            return Ok(true);
+        }
         // Its class runs once the batch is done (`run_classes`, `check_classes`): the indexes it probes are kept built
         // there, where another batch built one too (`Batch::read_after`).
         for (dev, ix) in self.rels.iter().flatten().map(|(r, ix)| (r, ix)).chain(self.probes.iter().flatten().flatten().map(|(r, ix, _)| (r, ix))) {
@@ -2554,7 +2564,19 @@ impl<'p> Run<'p> {
         // run holds the item; its program is done before the run is dropped. The rolling cache is the store's.
         let item = unsafe { class_item::ClassItem::new(&atoms, names.atoms.kept().cache(), held) };
         self.item = Some(Box::new(item));
+        self.item_grows = class_item::grows();
         Ok(())
+    }
+
+    /// Its class job (`class_item`'s, not a round's): counted, its last table placed from its count, then scattered
+    /// there.
+    fn class_job(&mut self, names: &Interner) {
+        let held: Vec<Rc<mj::DevRel>> = self.rels.iter().flatten().map(|(r, _)| r.clone()).collect();
+        let atoms: Vec<rerail_blocks::atoms::Run> = names.atoms.runs().iter().map(|(r, _)| *r).collect();
+        // SAFETY: as `class_item`'s.
+        let item = unsafe { class_item::ClassItem::new(&atoms, names.atoms.kept().cache(), held) };
+        self.item = Some(Box::new(item));
+        self.item_grows = false;
     }
 
     /// Encodes its class item into its first level (`encode_levels`): its last table, placed by its count (or its
@@ -2562,7 +2584,7 @@ impl<'p> Run<'p> {
     fn encode_item(&mut self, batch: &mut mj::Batch, rep: &mut Report) -> Result<(), String> {
         let last = self.io.last().map_or(0, |io| io.1);
         let cap = self.caps[last].max(1);
-        let grow = class_item::grows();
+        let grow = self.item_grows;
         let out = if grow { mj::Table::new(self.plan.nslots, cap) } else { batch.table(self.plan.nslots, cap) }.map_err(|e| format!("{e:?}: a class item's table of {cap} rows"))?;
         for (k, s) in self.plan.stages.iter().enumerate() {
             if let Some(c) = self.counter[k] {
@@ -2577,6 +2599,8 @@ impl<'p> Run<'p> {
         batch.class_item(&p, (&head, &recs), &[], last, &self.totals, &self.counters, &out, grow).map_err(|e| format!("{e:?}: a class item"))?;
         self.tables[last] = Some(out);
         rep.class_items += 1;
+        // A rule run by its class, its rows the job's.
+        rep.classed += 1;
         Ok(())
     }
 
@@ -2698,9 +2722,12 @@ impl<'p> Run<'p> {
     /// final. A placed table's room is its rows (decision 0603 step 5): never past, before its batch is done or after
     /// (`Table::device_sized`; `placed` is false once it is done, and its count is then past the host's guess).
     fn overflow(&self) -> Option<(usize, usize)> {
+        let last = self.io.last().map_or(0, |io| io.1);
         self.plan.stages.iter().enumerate().find_map(|(k, _)| {
             let (i, o) = self.io[k];
-            if i == o || self.tables[o].as_ref().is_some_and(mj::Table::device_sized) {
+            // A counted class job's stages make no tables but its last (`encode_item`): their counts are its class's. A
+            // grown one's past its room stops its round, which runs again at its exact size.
+            if i == o || self.tables[o].as_ref().is_some_and(mj::Table::device_sized) || (self.item.is_some() && !self.item_grows && o != last) {
                 return None;
             }
             let n = self.totals.get(o) as usize;
@@ -3234,6 +3261,16 @@ fn check_classes(runs: &[Run<'static>], names: &Interner, rep: &mut Report) -> R
     Ok(())
 }
 
+/// The parts a class was made of, by kind, into `rep`.
+fn tally_parts(rep: &mut Report, names: &[&str]) {
+    let n = |f: fn(&str) -> bool| names.iter().filter(|n| f(n)).count() as u32;
+    rep.class_views += n(|n| n.starts_with("View"));
+    rep.class_node_texts += n(|n| n == "NodeText");
+    rep.class_made_texts += n(|n| n == "MadeText");
+    rep.class_text_cmps += n(|n| n == "TextCmp");
+    rep.class_text_tests += n(|n| matches!(n, "TextTest" | "TextOp"));
+}
+
 /// The runs `runs` their shapes' classes run (`Run::class`), run once their batch built the indexes they probe: each
 /// one's distinct rows (`made`, made distinct by a hash of each row, in their first order) and each stage's rows out,
 /// where the program's would have left them (`totals`, `caps`): what `counted` and the head read. A text the atoms
@@ -3257,11 +3294,7 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
             made = Some((|| {
                 let descs = r.descs();
                 let parts = rerail_join_classes::class::parts(&descs, dir.root(), names.atoms.kept().cache(), &r.uniq_cols)?;
-                rep.class_views += rerail_join_classes::class::names(&parts).iter().filter(|n| n.starts_with("View")).count() as u32;
-                rep.class_node_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "NodeText").count() as u32;
-                rep.class_made_texts += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "MadeText").count() as u32;
-                rep.class_text_cmps += rerail_join_classes::class::names(&parts).iter().filter(|&&n| n == "TextCmp").count() as u32;
-                rep.class_text_tests += rerail_join_classes::class::names(&parts).iter().filter(|&&n| matches!(n, "TextTest" | "TextOp")).count() as u32;
+                tally_parts(rep, &rerail_join_classes::class::names(&parts));
                 // SAFETY: `dst` holds `w` columns of `cap` rows (`Table::written`'s, `slots.max(1) * cap` values),
                 // which only this class writes while `made`'s rows are taken.
                 let out = unsafe { rerail_join_classes::parts::Out::into(w, dst.as_mut_ptr(), cap) }.distinct(guess);
@@ -3397,6 +3430,10 @@ fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], st
         if again.is_empty() {
             if let Some(why) = runs.iter().find_map(Run::failed) {
                 return Err(why);
+            }
+            // The parts its class jobs were made of, each once.
+            for it in runs.iter().filter_map(|r| r.item.as_ref()) {
+                tally_parts(rep, &it.parts());
             }
             break;
         }

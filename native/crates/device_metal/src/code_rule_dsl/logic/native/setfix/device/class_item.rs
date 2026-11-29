@@ -57,4 +57,9 @@ impl ClassItem {
     pub(super) fn failed(&self) -> Option<String> {
         self.env.failed()
     }
+
+    /// The names of the parts its class was made of, once its program ran (`Env::parts`).
+    pub(super) fn parts(&self) -> Vec<&'static str> {
+        self.env.parts()
+    }
 }

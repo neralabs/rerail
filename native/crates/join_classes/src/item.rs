@@ -25,6 +25,8 @@ pub struct Env {
     atoms: *const u8,
     cache: *const u8,
     failed: RefCell<Option<String>>,
+    /// The names of the parts its class was made of, once a run made it (`class::names`).
+    parts: RefCell<Vec<&'static str>>,
 }
 
 impl Env {
@@ -34,7 +36,7 @@ impl Env {
     /// What `atoms` and `cache` point at lives as long as the environment; the program that calls its functions is
     /// done before it is dropped.
     pub unsafe fn new(atoms: *const u8, cache: *const u8) -> Env {
-        Env { atoms, cache, failed: RefCell::new(None) }
+        Env { atoms, cache, failed: RefCell::new(None), parts: RefCell::new(Vec::new()) }
     }
 
     /// A class job's `ClassP`: the functions, and this environment as their state (boxed: its address stays).
@@ -47,6 +49,11 @@ impl Env {
     /// Why a run of a class job failed, if one did.
     pub fn failed(&self) -> Option<String> {
         self.failed.borrow().clone()
+    }
+
+    /// The names of the parts its class was made of (`class::names`), once a run of it made it; none before.
+    pub fn parts(&self) -> Vec<&'static str> {
+        self.parts.borrow().clone()
     }
 
     fn fail(&self, why: String) {
@@ -64,6 +71,9 @@ impl Env {
         let c = unsafe { records(p) }.ok_or("a class job with no records")?;
         let descs = c.descs();
         let parts = crate::class::parts(&descs, self.atoms, self.cache, &c.slots)?;
+        if self.parts.borrow().is_empty() {
+            *self.parts.borrow_mut() = crate::class::names(&parts);
+        }
         let made = crate::class::run_into(&parts, &c.slots, out(&c.slots))?;
         if made.unheld > 0 {
             return Err("a text read of a symbol the atoms directory does not hold".to_owned());
