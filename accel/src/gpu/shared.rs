@@ -838,6 +838,18 @@ fn traced_new(bytes: usize) {
     }
 }
 
+/// An idle buffer of `class` bytes from the calling thread's shard (`Small`): a CPU device's small lease given back.
+fn take_small(class: usize) -> Option<DeviceBuffer> {
+    if class > CPU_POOLED_MAX {
+        return None;
+    }
+    let on = dev();
+    let mut s = on.small[small_shard()].lock().expect("a small shard");
+    let b = s.idle.get_mut(&class).and_then(Vec::pop)?;
+    s.held -= class;
+    Some(b)
+}
+
 /// A buffer of at least `bytes`. Its contents are a previous lease's: every reader writes it first.
 pub fn lease(bytes: usize) -> Result<Pooled, String> {
     // The process's device's memory, which the host's work reads in place too; the host's where it has none.
@@ -864,20 +876,9 @@ pub fn lease(bytes: usize) -> Result<Pooled, String> {
     // (`CPU_POOLED_MAX`) is kept, to `CPU_IDLE_MAX`, in the calling thread's shard (`Small`): the join program's
     // launches each lease several.
     if shared.device.is_cpu() {
-        if class <= CPU_POOLED_MAX {
-            let st_ = dev();
-            let again = {
-                let mut s = st_.small[small_shard()].lock().expect("a small shard");
-                let b = s.idle.get_mut(&class).and_then(Vec::pop);
-                if b.is_some() {
-                    s.held -= class;
-                }
-                b
-            };
-            if let Some(b) = again {
-                leased(&b);
-                return Ok(Pooled::of(b, true, false));
-            }
+        if let Some(b) = take_small(class) {
+            leased(&b);
+            return Ok(Pooled::of(b, true, false));
         }
         traced_new(class);
         let b = crate::score::phase("new buffer", || rerail_device::device::alloc_uninitialized_array_sync::<u8>(shared.device, class));
@@ -959,6 +960,18 @@ pub fn lease_within(bytes: usize) -> Result<Pooled, String> {
         RESERVE_LEFT.with(|r| r.set(r.get() - need));
         dev().reserved.fetch_sub(need, std::sync::atomic::Ordering::Relaxed);
         return lease(bytes);
+    }
+    // A small CPU lease the calling thread's shard holds idle, where the budget holds it: taken without making room.
+    // `make_room` trims the pool under its one lock, which every join worker met at each lease (0.11 s of the head's
+    // on-CPU 55.9 s on m3's `all`, 2026-11-29); an idle small buffer adds no memory, and one past the budget makes
+    // room (and warns) as before.
+    if need <= CPU_POOLED_MAX
+        && layer().or_else(|| is_on_host().then(host_layer)).is_some_and(|l| l.device.is_cpu())
+        && other() + dev().live.load(std::sync::atomic::Ordering::Relaxed) + reserved() + need <= crate::budget::metal()
+        && let Some(b) = take_small(need)
+    {
+        leased(&b);
+        return Ok(Pooled::of(b, true, false));
     }
     if let Err(why) = room_for(need, "a lease") {
         past_budget(&why, past_by(need));
