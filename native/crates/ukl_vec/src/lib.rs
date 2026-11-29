@@ -58,7 +58,14 @@ impl Source {
     pub fn place(&self, at: u32) -> String {
         match self.expanded.origin(at) {
             Some((o, off)) if o.exp == 0 => self.at(o.file, off),
-            Some((o, _)) => format!("{} (in an expansion)", self.at(o.file, o.off)),
+            // An expansion's text has no place of its own: the file's text just before it (its macro's use).
+            Some((o, _)) => {
+                let k = self.expanded.origins.partition_point(|x| x.at <= at);
+                match self.expanded.origins[..k].iter().rev().find(|x| x.exp == 0 && x.at < o.at) {
+                    Some(b) => format!("{} (in an expansion)", self.at(b.file, b.off + (o.at - b.at).saturating_sub(1))),
+                    None => "an expansion".to_string(),
+                }
+            }
             None => format!("byte {at}"),
         }
     }

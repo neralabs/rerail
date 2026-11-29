@@ -68,6 +68,25 @@ search runs on 64-bit `lo`, `hi` and `n`.
 
 With the scalar calls, the delta Rust is 2.16 MB (it was 1.82 MB before them).
 
+## 4. Fewer 64-bit lane operations: 1557 to 701
+
+The warnings showed where the 64-bit operations come from. Each step is measured as the count the delta kernels'
+Rust has at 8 lanes:
+
+| Change | Count |
+|---|---|
+| When the warning was built | 1557 |
+| A function written once for its calls has two instances: one for calls whose arguments are each one value (`one_valued`), one for the others. Joined into one instance, one call with a lane-varying argument made every call 64-bit lane code; `desc_row`'s table, the same for the whole launch, was each lane's pointer. | 1209 |
+| A phase's item is no longer each lane's. `delta_instance` returned the instance's first group through a pointer to a thread variable, and in vector code a write through such a pointer is each lane's. `delta_first` returns it as a value (`ukl/delta/op.h`). | 895 |
+| `desc_row`'s search is 32-bit (`rerail_blocks::gens::DESC_READS`). | 864 |
+| The atoms reads take a block's offsets, counts and ids as 32 bits (`ukl/delta/atoms.h`), a 64-bit word read at its low half, as the other delta reads do. The intern kernel's single-thread table insertion is a call (`intern_place`). | |
+| A branch only one lane can take runs its calls as the scalar version: the side of `lid == k`, alone or `&&` another condition (`one_lane`), and what follows `if (lid != k) return;`. That covers the sketch phase's thread that adds the rows. | 701 |
+
+The delta Rust is 2.10 MB. What is left is mostly the relation reads (`clif_col_at`, `clif_rel_group`,
+`clif_rel_get`), the sketch's decoder (`sk_decode_in`), and the window reads (`ukl_stc_window`, `ukl_ld_window`):
+64-bit values or byte offsets per lane in the kept formats. A text's hash (`atom_hash`, the host's `hash_bytes`) stays
+64 bits: changing it changes the format.
+
 ## Prior work
 
 No index in `prior-work/` covers vector code generation. Decision 0567 (UKL as Rust) is the generator's own

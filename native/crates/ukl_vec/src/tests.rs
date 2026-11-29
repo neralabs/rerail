@@ -1872,6 +1872,16 @@ fn a_cold_call_is_its_scalar_version_once_a_lane() {
         let called = at(w, cold, "    uint32_t v = out[lid];\n    out[lid] = slow(out, v & 15u);");
         let f = instances_of(&called, "slow");
         assert!(!f.is_empty() && f.iter().all(|h| !h.contains("R<")), "{w} lanes: `slow`'s instances all of one value: {f:?}\n{called}");
+        // One lane's: the side of `lid == 0` (alone, and with another condition), and what follows the others' return.
+        for body in [
+            "    uint32_t v = out[lid];\n    if (lid == 0u) { out[0] = rare(out, v & 15u); }",
+            "    uint32_t v = out[lid];\n    if (v != 9u && lid == 0u) { out[0] = rare(out, v & 15u); }",
+            "    uint32_t v = out[lid];\n    if (lid != 0u) return;\n    out[0] = rare(out, v & 15u);",
+        ] {
+            let one = at(w, rare, body);
+            let f = instances_of(&one, "rare");
+            assert!(!f.is_empty() && f.iter().all(|h| !h.contains("R<")), "{w} lanes, one lane's call: `rare`'s instances all of one value: {f:?}\n{one}");
+        }
         let plain = at(w, rare, "    uint32_t v = out[lid];\n    if (v == 7u) { v = rare(out, v & 15u); }\n    out[lid] = v;");
         assert!(!plain.contains(".count_ones() <=") || instances_of(&plain, "rare").iter().any(|h| h.contains("R<")), "{w} lanes: unhinted, the lanes' instance where many run:\n{plain}");
     }

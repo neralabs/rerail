@@ -90,6 +90,16 @@ UKL_INLINE Item scan_item(UKL_PRIVATE const Rr* r, CBlk syms, uint32_t nl, uint3
 // numbered by a scan and its bytes, end and hash written at their places; then one thread links them into the table,
 // in id order, as `atoms_append` would one at a time. An item found only sees the atoms made by the items before it.
 DELTA_COUNT(intern_scan_items) { return 1u; }
+// The round's `made` atoms (from `n`) placed in the table and counted, by one thread: a call, so that in vector code
+// its one lane runs the function's scalar version (rerail-ukl-vec's `one_calls`).
+UKL_INLINE void intern_place(Atoms a, uint32_t first_id, uint32_t n, uint32_t made, uint32_t placed, uint32_t blen, uint32_t bytes) {
+    if (made == 0u) return;
+    for (uint32_t e = n; e < n + made; e++) atoms_place(a, first_id + e, U64(a.b, atoms_span(a, ATOMS_HASHES_AT, 8u) + 8u * e));
+    atoms_set(a, ATOMS_PLACED_AT, placed + made);
+    atoms_set(a, ATOMS_BYTES_LEN_AT, blen + bytes);
+    atoms_set(a, ATOMS_COUNT_AT, n + made);
+}
+
 DELTA_GROUPS(intern_scan)
 {
     DELTA_GROUP_ITEM(k);
@@ -99,8 +109,8 @@ DELTA_GROUPS(intern_scan)
     uint32_t nn = rr_lang_names(r.lang);
     Text last = rr_lang_name(r.lang, nn - 1u);
     uint32_t nl = atoms_find(a, last, atom_hash(last)) == NONE ? nn : 0u, total = nl + 2u + 2u * syms_n(syms);
-    uint64_t first_id = atoms_word(a, ATOMS_FIRST_AT), cap = atoms_word(a, ATOMS_CAP_AT), bcap = atoms_word(a, ATOMS_BYTES_CAP_AT);
-    uint64_t room = (atoms_word(a, ATOMS_MASK_AT) + 1u) / 4u * 3u;
+    uint32_t first_id = atoms_word(a, ATOMS_FIRST_AT), cap = atoms_word(a, ATOMS_CAP_AT), bcap = atoms_word(a, ATOMS_BYTES_CAP_AT);
+    uint32_t room = (atoms_word(a, ATOMS_MASK_AT) + 1u) / 4u * 3u;
     UKL_LOCAL uint32_t* ids = sh + 2u * lsz;
     for (uint32_t base = 0u; base < total; base += lsz) {
         uint32_t q = base + lid;
@@ -122,33 +132,23 @@ DELTA_GROUPS(intern_scan)
         uint32_t len = first ? text_len(it.x) : 0u;
         UklScan rank = ukl_tg_exclusive_sum(first ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
         UklScan off = ukl_tg_exclusive_sum(len, lid, lsz, scratch __UKL_ARGS);
-        uint64_t n = atoms_word(a, ATOMS_COUNT_AT), blen = atoms_word(a, ATOMS_BYTES_LEN_AT), placed = atoms_word(a, ATOMS_PLACED_AT);
+        uint32_t n = atoms_word(a, ATOMS_COUNT_AT), blen = atoms_word(a, ATOMS_BYTES_LEN_AT), placed = atoms_word(a, ATOMS_PLACED_AT);
         // The firsts that fit, a prefix of them (each bound grows with the rank).
         bool fits = first && n + rank.exclusive < cap && blen + off.exclusive + len <= bcap && placed + rank.exclusive < room;
         uint32_t id = NONE;
         if (fits) {
-            uint64_t s = atoms_span(a, ATOMS_STRINGS_AT, 1u) + blen + off.exclusive;
+            uint32_t s = atoms_span(a, ATOMS_STRINGS_AT, 1u) + blen + off.exclusive;
             uint32_t xa = it.x.at, u, m;
             while ((m = text_next(it.x, &xa, &u)) != 0u && m != TEXT_BAD)
                 for (uint32_t j = 0u; j < m; j++) a.b[s++] = (uint8_t)(u >> (8u * j));
-            U64(a.b, atoms_span(a, ATOMS_ENDS_AT, 8u) + 8u * (n + rank.exclusive)) = blen + off.exclusive + len;
+            U64(a.b, atoms_span(a, ATOMS_ENDS_AT, 8u) + 8u * (n + rank.exclusive)) = (uint64_t)(blen + off.exclusive + len);
             U64(a.b, atoms_span(a, ATOMS_HASHES_AT, 8u) + 8u * (n + rank.exclusive)) = h;
-            id = (uint32_t)(first_id + n + rank.exclusive);
+            id = first_id + n + rank.exclusive;
         }
         ids[lid] = id;
         uint32_t made = ukl_tg_sum(fits ? 1u : 0u, lid, lsz, scratch __UKL_ARGS), bytes = ukl_tg_sum(fits ? len : 0u, lid, lsz, scratch __UKL_ARGS);
         ukl_tg_barrier_device();
-        if (lid == 0u && made > 0u) {
-            uint64_t table = atoms_span(a, ATOMS_TABLE_AT, 8u), mask = atoms_word(a, ATOMS_MASK_AT);
-            for (uint64_t e = n; e < n + made; e++) {
-                uint64_t g = U64(a.b, atoms_span(a, ATOMS_HASHES_AT, 8u) + 8u * e), i = g & mask;
-                while (U64(a.b, table + 8u * i) != 0u) i = (i + 1u) & mask;
-                U64(a.b, table + 8u * i) = (g & 0xFFFFFFFF00000000ull) | (uint64_t)(first_id + e + 1u);
-            }
-            U64(a.b, a.r + ATOMS_PLACED_AT) = placed + made;
-            U64(a.b, a.r + ATOMS_BYTES_LEN_AT) = blen + bytes;
-            U64(a.b, a.r + ATOMS_COUNT_AT) = n + made;
-        }
+        if (lid == 0u) intern_place(a, first_id, n, made, placed, blen, bytes);
         ukl_tg_barrier_device();
         if (it.want && it.to != NONE) {
             uint32_t v = found;

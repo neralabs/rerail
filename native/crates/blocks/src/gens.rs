@@ -231,12 +231,14 @@ typedef struct DescRow { uint32_t id; uint32_t kind; uint64_t version; CLIF_BLOC
 #define DESC_WORK_ROW 0xFFFFFFFFu
 UKL_STATIC_ASSERT(sizeof(DescRow) == 32, "DescRow: gens::Desc's size");
 // Block `id`'s row in the table at `t` (its row count, then its rows), or none (0) when the launch cannot reach it.
+// The search is of 32 bits (a launch's rows are far fewer than 2^32; the count's low word, every device little-endian):
+// of 64, a lane's search was 64-bit operations in vector code.
 UKL_INLINE CLIF_BLOCK_SPACE const DescRow* desc_row(CLIF_BLOCK_SPACE const uint8_t* t, uint32_t id) {
-    uint64_t n = *(CLIF_BLOCK_SPACE const uint64_t*)t;
+    uint32_t n = *(CLIF_BLOCK_SPACE const uint32_t*)t;
     CLIF_BLOCK_SPACE const DescRow* rows = (CLIF_BLOCK_SPACE const DescRow*)(t + 8);
-    uint64_t lo = 0, hi = n;
+    uint32_t lo = 0u, hi = n;
     while (lo < hi) {
-        uint64_t m = (lo + hi) / 2u;
+        uint32_t m = (lo + hi) / 2u;
         if (rows[m].id < id) lo = m + 1u; else hi = m;
     }
     return lo < n && rows[lo].id == id ? rows + lo : 0;

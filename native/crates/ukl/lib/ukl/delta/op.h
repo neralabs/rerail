@@ -101,16 +101,18 @@ UKL_INLINE void delta_wide_grid(UKL_GLOBAL uint32_t* meter, PhaseP ph) {
     w[2] = 1u;
 }
 
-// The instance whose part of the phase's grid holds threadgroup `g`, and its first threadgroup into `first`: NONE past
+// The instance whose part of the phase's grid holds threadgroup `g` (its first threadgroup `delta_first`'s): NONE past
 // the grid (a backend may launch more).
-UKL_INLINE uint32_t delta_instance(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t g, UKL_PRIVATE uint32_t* first) {
+UKL_INLINE uint32_t delta_instance(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t g) {
     UKL_GLOBAL const uint32_t* pre = delta_wide(meter, ph) + 3u;
     if (g >= pre[ph.w]) return NONE;
     uint32_t j = 0u;
     while (pre[j + 1u] <= g) j++;
-    *first = pre[j];
     return j;
 }
+// Instance `j`'s first group in the phase's grid. A value, not written through a pointer by `delta_instance`: a
+// thread variable written through its address is each lane's in vector code, so a group's item was each lane's.
+UKL_INLINE uint32_t delta_first(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t j) { return (delta_wide(meter, ph) + 3u)[j]; }
 
 // A phase's count kernel (one thread), its body a function returning its items: each instance's dispatch sized by
 // them (none once its launch is over), its first turn counted; then the phase's whole grid.
@@ -156,8 +158,9 @@ UKL_INLINE uint32_t delta_instance(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32
 // instance's, or returns past the phase's items.
 #define DELTA_LANES(name) DELTA_ARGS(name, GID0, uint32_t, i, )
 #define DELTA_ITEM(k)                                                                                               \
-    uint32_t k##_first = 0u, k##_of = delta_instance(meter, ph, i / DELTA_TG, &k##_first);                         \
+    uint32_t k##_of = delta_instance(meter, ph, i / DELTA_TG);                                                      \
     if (k##_of == NONE) return;                                                                                     \
+    uint32_t k##_first = delta_first(meter, ph, k##_of);                                                            \
     DELTA_MOVE_TO(k##_of);                                                                                          \
     uint32_t k = i - k##_first * DELTA_TG;                                                                          \
     if (k >= DELTA_N || DELTA_STOPPED) return
@@ -170,8 +173,9 @@ UKL_INLINE uint32_t delta_instance(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32
     DELTA_ARGS(name, SHARED, uint32_t, scratch, UKL_TG_SCRATCH, SHARED, uint32_t, sh, DELTA_SHARED, TGID0, uint32_t, \
                g, , LID0, uint32_t, lid, , LSZ0, uint32_t, lsz, )
 #define DELTA_GROUP_ITEM(k)                                                                                         \
-    uint32_t k##_first = 0u, k##_of = delta_instance(meter, ph, g, &k##_first);                                     \
+    uint32_t k##_of = delta_instance(meter, ph, g);                                                                 \
     if (k##_of == NONE) return;                                                                                     \
+    uint32_t k##_first = delta_first(meter, ph, k##_of);                                                            \
     DELTA_MOVE_TO(k##_of);                                                                                          \
     uint32_t k = g - k##_first;                                                                                     \
     if (lid == 0u) scratch[0] = (k >= DELTA_N || DELTA_STOPPED) ? 1u : 0u;                                          \

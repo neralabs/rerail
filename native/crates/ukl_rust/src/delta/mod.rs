@@ -142,20 +142,20 @@ mod cube_square_map;
 
 /// Each program's digest (`crate::digest` of its text, no defines).
 pub const PROGRAMS: [u64; 8] = [
-    0xbdd200ff91b49809, // cache
-    0xdfe875d81ae96dd4, // drop
-    0xac00763e274bb986, // semi
-    0x86cd6d4bb4f86dec, // k0
-    0x811981e167484883, // intern
-    0x486df2bf598088c4, // trace
-    0xa2997be2e7d4cf99, // square
-    0x5cec2ffe538ef9d5, // cube
+    0x69caa6b228698c7b, // cache
+    0x40f60af91ac2e2d6, // drop
+    0x6c1fad0885d7c164, // semi
+    0xa281d34a1a17b672, // k0
+    0x837f0370c33d7d4d, // intern
+    0x8da277e4da3015ea, // trace
+    0xb5939d485ae2f787, // square
+    0xc31d389c8518741b, // cube
 ];
 
 /// The kernels of the program of digest `d`, each its name and Rust; none for another.
 pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
     match d {
-        0xbdd200ff91b49809 => vec![
+        0x69caa6b228698c7b => vec![
             ("cache_open_open_items", cache_cache_open_open_items::cache_open_open_items_w8 as Kernel),
             ("cache_open_open", cache_cache_open_open::cache_open_open_w8 as Kernel),
             ("cache_commit_commit_items", cache_cache_commit_commit_items::cache_commit_commit_items_w8 as Kernel),
@@ -172,11 +172,11 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("order_seal_items", cache_order_seal_items::order_seal_items_w8 as Kernel),
             ("order_seal", cache_order_seal::order_seal_w8 as Kernel),
         ],
-        0xdfe875d81ae96dd4 => vec![
+        0x40f60af91ac2e2d6 => vec![
             ("drop_parts_drop_items", drop_drop_parts_drop_items::drop_parts_drop_items_w8 as Kernel),
             ("drop_parts_drop", drop_drop_parts_drop::drop_parts_drop_w8 as Kernel),
         ],
-        0xac00763e274bb986 => vec![
+        0x6c1fad0885d7c164 => vec![
             ("semi_change_semi_items", semi_semi_change_semi_items::semi_change_semi_items_w8 as Kernel),
             ("semi_change_semi", semi_semi_change_semi::semi_change_semi_w8 as Kernel),
             ("change_rows_change_items", semi_change_rows_change_items::change_rows_change_items_w8 as Kernel),
@@ -184,7 +184,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("replace_rows_replace_items", semi_replace_rows_replace_items::replace_rows_replace_items_w8 as Kernel),
             ("replace_rows_replace", semi_replace_rows_replace::replace_rows_replace_w8 as Kernel),
         ],
-        0x86cd6d4bb4f86dec => vec![
+        0xa281d34a1a17b672 => vec![
             ("docs_of_docs_of_items", k0_docs_of_docs_of_items::docs_of_docs_of_items_w8 as Kernel),
             ("docs_of_docs_of", k0_docs_of_docs_of::docs_of_docs_of_w8 as Kernel),
             ("room_of_room_of_items", k0_room_of_room_of_items::room_of_room_of_items_w8 as Kernel),
@@ -204,13 +204,13 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("k0_pass_keep_items", k0_k0_pass_keep_items::k0_pass_keep_items_w8 as Kernel),
             ("k0_pass_keep", k0_k0_pass_keep::k0_pass_keep_w8 as Kernel),
         ],
-        0x811981e167484883 => vec![
+        0x837f0370c33d7d4d => vec![
             ("intern_hash_items", intern_intern_hash_items::intern_hash_items_w8 as Kernel),
             ("intern_hash", intern_intern_hash::intern_hash_w8 as Kernel),
             ("intern_scan_items", intern_intern_scan_items::intern_scan_items_w8 as Kernel),
             ("intern_scan", intern_intern_scan::intern_scan_w8 as Kernel),
         ],
-        0x486df2bf598088c4 => vec![
+        0x8da277e4da3015ea => vec![
             ("consolidate_sort_items", trace_consolidate_sort_items::consolidate_sort_items_w8 as Kernel),
             ("consolidate_sort", trace_consolidate_sort::consolidate_sort_w8 as Kernel),
             ("consolidate_passes_items", trace_consolidate_passes_items::consolidate_passes_items_w8 as Kernel),
@@ -280,11 +280,11 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("merge_seal_items", trace_merge_seal_items::merge_seal_items_w8 as Kernel),
             ("merge_seal", trace_merge_seal::merge_seal_w8 as Kernel),
         ],
-        0xa2997be2e7d4cf99 => vec![
+        0xb5939d485ae2f787 => vec![
             ("square_map_items", square_square_map_items::square_map_items_w8 as Kernel),
             ("square_map", square_square_map::square_map_w8 as Kernel),
         ],
-        0x5cec2ffe538ef9d5 => vec![
+        0xc31d389c8518741b => vec![
             ("square_map_items", cube_square_map_items::square_map_items_w8 as Kernel),
             ("square_map", cube_square_map::square_map_w8 as Kernel),
         ],
