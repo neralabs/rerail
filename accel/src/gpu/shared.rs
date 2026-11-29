@@ -169,11 +169,17 @@ pub fn room_for(need: usize, what: &str) -> Result<(), String> {
     // What this thread's admission reserved and left it (none: no admission, or one spent), and what others reserve.
     let (left, admitted) = (RESERVE_LEFT.with(|r| r.get()), ADMITTED.with(|a| a.get()));
     let budget = crate::budget::metal();
-    let wanted = (other() + live + reserved() + need).div_ceil(256 << 20) * 256;
+    let wanted = metal_mb_holding(other() + live + reserved() + need);
     Err(format!(
         "{what} of {} MB past the Metal budget of {} MB ({} MB leased, {} MB idle, {} MB reserved by the buffer pool; this thread's admission {} MB, {} MB of it left, {} MB reserved in all; threads keep {} MB of join scratch): give it at least --metal-mb {wanted}",
         need >> 20, budget >> 20, live >> 20, idle >> 20, other() >> 20, admitted >> 20, left >> 20, reserved() >> 20, kept()[0].0 >> 20
     ))
+}
+
+/// The `--metal-mb` that holds `total` bytes in use: rounded up to 256 MB, and past the budget set (the hub's
+/// `more_device_memory`, 2ffa3996f3, which named it as the run died; under decision 0728 the warning names it).
+pub fn metal_mb_holding(total: usize) -> usize {
+    total.div_ceil(1 << 20).next_multiple_of(256).max((crate::budget::metal() >> 20) + 256)
 }
 
 /// The times the Metal budget was passed (`past_budget`), and the most bytes past it: a warning, never a refusal
@@ -984,8 +990,8 @@ thread_local! {
 }
 
 /// Runs `f` with this thread's device-join leases (`crate::gpu::join::Held`) bounded by the Metal budget
-/// (`lease_within`): for a caller that runs its work on the CPU when a lease is refused (the logic engine's device
-/// joins). Elsewhere (the executor's GPU lane, which has no such fallback) a lease is never refused.
+/// (`lease_within`): the logic engine's device joins, whose leases past it are taken with a warning (decision 0728),
+/// never refused to the CPU. Elsewhere (the executor's GPU lane) a lease is not bounded.
 pub fn within_budget<R>(f: impl FnOnce() -> R) -> R {
     let was = BOUNDED.with(|b| b.replace(true));
     let out = f();
@@ -1109,6 +1115,16 @@ mod tests {
         drop(first);
         drop(past);
         assert!(room_for(64 << 20, "a lease").is_ok(), "room again once the first is dropped");
+        crate::budget::METAL_TEST.with(|m| m.set(0));
+    }
+
+    /// The `--metal-mb` a pass of the budget names holds what is in use with the work past it, rounded up to 256 MB
+    /// and past the budget set (the hub's `a_refusal_names_the_metal_budget_that_holds_it`, 2ffa3996f3).
+    #[test]
+    fn a_pass_names_the_metal_budget_that_holds_it() {
+        crate::budget::METAL_TEST.with(|m| m.set(1 << 30));
+        assert_eq!(metal_mb_holding((1 << 30) + (300 << 20)), 1536);
+        assert_eq!(metal_mb_holding(10 << 20), 1280, "never below the budget set");
         crate::budget::METAL_TEST.with(|m| m.set(0));
     }
 

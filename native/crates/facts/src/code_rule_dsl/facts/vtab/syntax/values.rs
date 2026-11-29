@@ -1646,16 +1646,10 @@ mod tests {
         }
     }
 
-    /// The chunk's numbering of documents `keys`, as a growth numbers them (plan "Chunk node numbers"): each one's ids
-    /// taken, and set as the values' numbering. The id of a document's local id.
-    fn numbered(values: &Values, keys: impl IntoIterator<Item = u32>) -> impl Fn(u32, u32) -> i64 {
-        let block = Arc::new(rerail_blocks::Block::anon(rerail_blocks::block::kind::FACTS, 64 << 20));
-        let ids = Arc::new(super::super::made::Ids::new(&block));
-        for k in keys {
-            ids.base(&ids.numbered(k), || 16).expect("a document's ids");
-        }
-        assert!(values.ids.set(Arc::clone(&ids)).is_ok(), "the values' first numbering");
-        move |key, local| i64::from(ids.numbered_if(key).and_then(|d| d.id_of(local)).expect("a numbered document's id"))
+    /// The id of document `key`'s node `local`, as the values find a node's part: its located key (512f9b7cf5 took the
+    /// chunk's numbering out; a value's document is `Located::key`).
+    fn numbered(_values: &Values, _keys: impl IntoIterator<Item = u32>) -> impl Fn(u32, u32) -> i64 {
+        |key, local| rerail_blocks::located::Located::new(key, local).0
     }
 
     /// A part is found by the host nodes its rows name, not by its host's document: a probe of another node of that
