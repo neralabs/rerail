@@ -570,7 +570,7 @@ want(m) :- want(q), m = @pkg_up(q, 1), m != "".
 modpath(q, p) :- want(q), p = @replace_all(q, "\.", "/").
 .decl version(m: symbol, v: symbol)
 version(m, v) :- env("lib", r), f = cat(r, "/VERSIONS"), file_line(f, _, l), match("(?<m>[a-z_.]+): (?<v>.*)", l).
-.decl resolves(q: symbol, f: symbol)
+.decl resolves(q: symbol, f: symbol) staged
 resolves(q, f) :- modpath(q, p), env("lib", r), d = cat(r, "/", p), dir_entry(d, "__init__.pyi", 0), f = cat(d, "/__init__.pyi").
 resolves(q, f) :- want(q), split_dot(q, m, x), modpath(m, pm), env("lib", r), d = cat(r, "/", pm), dir_entry(d, n, 0), n = cat(x, ".pyi"), f = cat(d, "/", n).
 load(f, q, "python") :- resolves(q, f), version(@head(q), _).

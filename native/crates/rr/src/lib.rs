@@ -61,6 +61,7 @@ pub mod code_rule_dsl {
             pub mod aggregate_demand;
             pub mod check;
             pub mod clause;
+            pub mod document_rules;
             pub mod from_tape;
             pub mod library;
             /// The library `#include` reads from (a function, beside its module of the same name).

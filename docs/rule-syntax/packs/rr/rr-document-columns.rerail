@@ -189,12 +189,19 @@ dc_function("unparse_of").
 dc_function("splice_of").
 dc_function("split_dot").
 
-// dc_rows(o, r): program o's r holds a document's rows: it reads a base relation, or a per-file relation that does.
-// A relation that does not is an input (derived by no rule), a run constant, or derived from cross-file relations and
+// dc_rows(o, r): r, as program o declares it, holds a document's rows: a rule of it (in o, or in a program that sees
+// o's r: a library's relation another file derives) reads a base relation, or a per-file relation that does. A base
+// relation is one the program does not derive (a program in T's shape declares the engine's `node` as its input). A
+// relation that does not is an input (derived by no rule), a run constant, or derived from cross-file relations and
 // those alone: read anywhere.
 .decl dc_rows(o: symbol, r: symbol) staged
-dc_rows(o, r) :- dc_read(_, o, r, b), dc_base(b), !dc_declared(o, b).
-dc_rows(o, r) :- dc_read(_, o, r, x), dc_vis(o, x, o2), dc_rows(o2, x), !dc_cross(o2, x).
+dc_rows(o, r) :- dc_read(_, k, r, b), dc_base(b), !dc_defined(k, b), dc_vis(k, r, o).
+dc_rows(o, r) :- dc_read(_, k, r, x), dc_vis(k, x, o2), dc_rows(o2, x), !dc_cross(o2, x), dc_vis(k, r, o).
+// dc_callable(k, r): program k declares r `.callable`: the cross part asks it, and each ask is answered in the one
+// file its bound columns or its router name, a route as a staged relation is.
+.decl dc_callable(k: symbol, r: symbol) staged
+dc_callable(k, r) :- kind(x, "setting"), field(x, "name", n), text(n, "callable"), text(x, t),
+    match("(?s:.*?)callable[ \\t]+(?<r>[A-Za-z_][A-Za-z0-9_]*)(?s:.*)", t), docof(x, d), dc_key(d, k), !dc_tested(x).
 
 // ---- the findings ----------------------------------------------------------------------------------------------
 
@@ -203,9 +210,9 @@ dc_rows(o, r) :- dc_read(_, o, r, x), dc_vis(o, x, o2), dc_rows(o2, x), !dc_cros
 // A rule is the cross part's when its head is declared `cross_file` and not `staged`, or its head is staged and it
 // reads a cross-file relation that is not (`dc_stage_cross`).
 per_file_read_names_no_document(a, h, r) :- dc_read(a, k, h, r), dc_vis(k, h, oh), dc_qual(oh, h, "cross_file"), !dc_qual(oh, h, "staged"),
-    dc_vis(k, r, o), !dc_cross(o, r), dc_rows(o, r), !dc_has_doc(o, r).
+    dc_vis(k, r, o), !dc_cross(o, r), dc_rows(o, r), !dc_has_doc(o, r), !dc_callable(o, r).
 per_file_read_names_no_document(a, h, r) :- dc_read(a, k, h, r), dc_stage_cross(c), field(c, "body", b), within(a, b),
-    dc_vis(k, r, o), !dc_cross(o, r), dc_rows(o, r), !dc_has_doc(o, r).
+    dc_vis(k, r, o), !dc_cross(o, r), dc_rows(o, r), !dc_has_doc(o, r), !dc_callable(o, r).
 
 .violation cross_file_holds_a_place(at: node, r: symbol, t: symbol) code "RR321"
     "A cross-file relation declares a place column: no node, line, match or token crosses (decisions 0677, 0727). Hand on a symbol, a document key or a node path"

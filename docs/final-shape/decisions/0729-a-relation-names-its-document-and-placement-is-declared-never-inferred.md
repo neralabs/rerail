@@ -104,6 +104,19 @@ repository's were, and the check has no exemption.
 - Step 3, rule 4 in the engine: a relation declared `staged` is a stage's, whatever document columns it holds
   (`later(d: doc, t)`), and one declared `cross_file staged` too (cross-file in its stage); a staged flag is not
   applied last (0686). 0494's R4–R7, rewritten to these rules, pass with no base relation read in the cross part.
+- Step 3, rules 3 and 4 refused at load (`rr::document_rules`, beside `place_type`'s rule 1): what the lints find in
+  a rule file, the engine refuses in a program, each break by its code, its relation and the rewrite
+  (`the_engine_refuses_at_load_what_decision_0729s_lints_find`). It reads a module's includes held once by their
+  columns and qualifiers, as the lowering seeds them; a `.callable` relation is a route, as a staged one is. A
+  printed program keeps its `doc` columns (`doc_column`, beside `tape_column`), so a handed or combined program loads
+  again. The check found what the lints could not see: programs put together from pieces (`format!`), a library's
+  relation derived in another file (`c_tu`, `py_module_path`, `handed_obj`, now `staged`), and programs in T's shape
+  that declare the engine's facts as their own inputs. The lints read the last two now too (`dc_rows` by the
+  declaring program; a base relation is one the program does not derive), and `.callable`. T's `.rdl` forms of
+  `calls`, `calls_rust` and `workload` cross files by nodes and are refused.
+  Rule 2 (a per-file rule over one document) is not built: the engine still infers an aggregate over every file's
+  nodes as the cross part's (`ordering_nodes_follows_preorder_across_granules`, red as on HEAD), the inference step 4
+  deletes.
 - Step 5, a file's key (`memo::doc_keys`): its path's hash whatever the run's other paths and their order; of paths
   of one hash the least keeps it and the others probe, in path order, to keys no path hashes to
   (`colliding_paths_are_keyed_in_path_order`). A guest's key still hashes its host node's id (`at`), which moves with
