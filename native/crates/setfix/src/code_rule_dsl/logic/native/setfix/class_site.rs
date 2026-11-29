@@ -322,9 +322,16 @@ pub(super) enum Mode {
     Check,
 }
 
-/// A test's mode, over the run's (0: the run's; 1 + `Mode` as a number). A test runs in a process of its own.
-#[cfg(test)]
+/// A test's mode, over the run's (0: the run's; 1 off, 2 on, 3 check): a test's, or the relational lab's switch
+/// between the walk and the classes (`set_mode`). A test runs in a process of its own.
+#[cfg(any(test, feature = "test-hooks"))]
 pub(super) static TEST_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets the mode over the run's (`TEST_MODE`): the relational lab's walk (1) or classes (2), the run's again (0).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn set_mode(m: u8) {
+    TEST_MODE.store(m, std::sync::atomic::Ordering::Relaxed);
+}
 
 thread_local! {
     /// A check's walk running (`check`): it, and every join it runs, walked.
@@ -335,7 +342,7 @@ pub(super) fn mode() -> Mode {
     if WALK_ONLY.with(Cell::get) {
         return Mode::Off;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     match TEST_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         1 => return Mode::Off,
         2 => return Mode::On,
@@ -539,11 +546,23 @@ pub(super) fn run(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner,
     if limit.as_ref().and_then(|l| l.only.as_ref()).is_some_and(|o| o.0 != 0) {
         return None;
     }
+    // The walk's screen (decision 0488, `join_filter`), chosen as the walk chooses it: a screen of the first step's
+    // rows (`Screening::select`) is the class's too; one asked a binding at a time (a negated probe's, or past a first
+    // step with a key) is the walk's, its statistics with it.
+    let screen = if limit.is_none() && each.is_none() && paired.is_none() && preset.is_empty() { join_filter::JoinFilter::choose(j, store) } else { None };
+    if let Some(f) = &screen
+        && (f.scan_col().is_none() || !matches!(&j.steps[0], Step::Atom { keys, .. } if keys.is_empty()))
+    {
+        if crate::code_rule_dsl::prof::on() {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class unfit: a screen asked a binding at a time"), 1);
+        }
+        return None;
+    }
     if m == Mode::Check {
-        return check(j, plan, head, store, syms, fresh, preset, collect, paired, each, limit.take(), limited);
+        return check(j, plan, head, store, syms, fresh, preset, collect, paired, each, limit.take(), limited, screen.as_ref());
     }
     let limit = limit.take();
-    Some(run_class(j, plan, head, store, syms, fresh, preset, collect.as_deref_mut(), paired, each, limit, limited, None))
+    Some(run_class(j, plan, head, store, syms, fresh, preset, collect.as_deref_mut(), paired, each, limit, limited, screen.as_ref(), None))
 }
 
 /// Each probe's keys and each comparison's sides as `bound` holds the slots it presets (a value of `each`).
@@ -567,7 +586,8 @@ fn patch(parts: &mut [Part<'_, SetfixSite>], j: &JoinRule, bound: &[(usize, i64)
 #[allow(clippy::too_many_arguments)]
 fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], collect: Option<&mut Vector<i64>>,
              paired: Option<&level::Paired>, each: &mut Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, limit: Option<Limit>, limited: &mut Option<&mut Limited>,
-             counts_into: Option<&mut Vec<[u64; 2]>>) -> Result<u64> {
+             screen: Option<&join_filter::JoinFilter>, counts_into: Option<&mut Vec<[u64; 2]>>) -> Result<u64> {
+    let mut screening = join_filter::Screening::default();
     let t0 = crate::code_rule_dsl::prof::on().then(Instant::now);
     let nsteps = j.steps.len();
     let Step::Atom { src: src0, keys: keys0, .. } = &j.steps[0] else { unreachable!("a class's first step is an atom") };
@@ -686,7 +706,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
             r.within(&slots, j.cells.as_deref())
         });
         let (rows, found) = if keys0.is_empty() && within.is_none() { (rows0, cands0.clone()) } else { cands::candidates(j, src0, store, &key, keys0, &mut hints, &mut last, u64::MAX, within, false) };
-        let listed = !keys0.is_empty() || only.is_some() || !matches!(found, Cands::Range(..));
+        let listed = !keys0.is_empty() || only.is_some() || screen.is_some() || !matches!(found, Cands::Range(..));
         let (lo, n) = match &found {
             _ if listed => (0, 0),
             &Cands::Range(lo, hi) => (lo, hi - lo),
@@ -713,6 +733,13 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
                         false
                     });
                 }
+            }
+            // Screened (the walk's `Screening::select`): the rows whose key the screened step's filter may hold.
+            if let Some(c) = screen.and_then(join_filter::JoinFilter::scan_col) {
+                let f = screen.expect("a screen");
+                let kept = screening.select(f, ids.iter().copied(), |id| value(rows, id, c));
+                ids.clear();
+                ids.extend_from_slice(&kept);
             }
         }
         let (lo, n) = if listed { (0, ids.len() as u32) } else { (lo, n) };
@@ -754,6 +781,9 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
         }
     }
     drop(parts);
+    if let Some(f) = screen {
+        f.record(&screening);
+    }
     if let Some(c) = clock.0 {
         c.into_inner().end(j);
     }
@@ -885,7 +915,7 @@ fn candidates_of_src<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store) -> (Ro
 /// class makes each binding's rows, then the walk is run on each binding, its rows held to the class's.
 #[allow(clippy::too_many_arguments)]
 fn check(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], collect: &mut Option<&mut Vector<i64>>, paired: Option<&level::Paired>,
-         each: &mut Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, limit: Option<Limit>, limited: &mut Option<&mut Limited>) -> Ran {
+         each: &mut Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, limit: Option<Limit>, limited: &mut Option<&mut Limited>, screen: Option<&join_filter::JoinFilter>) -> Ran {
     let what = |n: &str| format!("setfix class {} of {} ({}): {n}", plan.names().join(","), store.rels.get(head).map_or("-", |r| r.table.as_str()), shape_key(j));
     let k = j.out.len().max(1);
     let rows_of_flat = |v: &[i64]| -> Vec<Vec<i64>> { v.chunks(k).map(<[i64]>::to_vec).collect() };
@@ -906,7 +936,7 @@ fn check(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Inter
         };
         let mut counts = Vec::new();
         let mut e: Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)> = Some((ys, &mut logging));
-        let ran = run_class(j, plan, head, store, syms, fresh, preset, collect.as_deref_mut(), None, &mut e, None, &mut None, Some(&mut counts));
+        let ran = run_class(j, plan, head, store, syms, fresh, preset, collect.as_deref_mut(), None, &mut e, None, &mut None, None, Some(&mut counts));
         drop(e);
         let n = match ran {
             Ok(n) => n,
@@ -953,7 +983,7 @@ fn check(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut Inter
     // Unlimited, over the rows the walk may read.
     let only = limit.as_ref().and_then(|l| l.only.clone());
     let unlimited = only.map(|o| Limit { budget: u64::MAX, only: Some(o) });
-    let ran = run_class(j, plan, head, store, syms, &mut mine, preset, collect.is_some().then_some(&mut rows), paired, &mut None, unlimited, &mut None, Some(&mut counts));
+    let ran = run_class(j, plan, head, store, syms, &mut mine, preset, collect.is_some().then_some(&mut rows), paired, &mut None, unlimited, &mut None, screen, Some(&mut counts));
     let Ok(n) = ran else { return None };
     let had = fresh.get(head).map(rows_of).unwrap_or_default();
     let from = collect.as_ref().map_or(0, |c| c.len());

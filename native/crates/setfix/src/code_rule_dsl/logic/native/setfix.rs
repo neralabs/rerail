@@ -117,6 +117,9 @@ pub use forms::executor_names;
 mod cands;
 /// A join's class at the walk's site (the "Drop-in Join Classes" design, step 2).
 mod class_site;
+/// The relational lab's switch between the walk and the classes (`class_site::set_mode`).
+#[cfg(any(test, feature = "test-hooks"))]
+pub use class_site::set_mode as set_class_mode;
 mod kinds;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use kinds::{batched_rows_for_tests as kind_batched_rows, force_for_tests as kind_batches_forced};

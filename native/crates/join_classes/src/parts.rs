@@ -108,8 +108,8 @@ impl<const S: usize, D: Site> Source<S> for Scan<D> {
                 }
                 s.prog.filter(&r, len, &mut keep, &mut s.passed.borrow_mut());
                 c.live = keep;
-                for k in 0..len.div_ceil(64) {
-                    let mut w = keep[k];
+                for (k, &w) in keep.iter().enumerate().take(len.div_ceil(64)) {
+                    let mut w = w;
                     while w != 0 {
                         let j = k * 64 + w.trailing_zeros() as usize;
                         s.prog.bind(&r, j, |slot, v| c.cols[slot][j] = v);
@@ -667,12 +667,12 @@ const MIX_LANES: usize = 8;
 #[inline(always)]
 pub fn mix_lanes(h: &mut [u64], vals: &[i64]) {
     use rerail_ukl_rust::lanes::{V, key_mix};
-    let (mut hs, mut vs) = (h.chunks_exact_mut(MIX_LANES), vals.chunks_exact(MIX_LANES));
-    for (h, v) in (&mut hs).zip(&mut vs) {
-        let v: [u64; MIX_LANES] = core::array::from_fn(|i| v[i] as u64);
+    let ((hs, hr), (vs, vr)) = (h.as_chunks_mut::<MIX_LANES>(), vals.as_chunks::<MIX_LANES>());
+    for (h, v) in hs.iter_mut().zip(vs) {
+        let v: [u64; MIX_LANES] = v.map(|x| x as u64);
         key_mix(V::<MIX_LANES>::from_slice(h), V::<MIX_LANES>::from_slice(&v)).copy_to_slice(h);
     }
-    for (h, &v) in hs.into_remainder().iter_mut().zip(vs.remainder()) {
+    for (h, &v) in hr.iter_mut().zip(vr) {
         *h = rerail_blocks::mix(*h, v);
     }
 }
