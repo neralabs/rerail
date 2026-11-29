@@ -21,6 +21,8 @@ const PARSERS: &[&str] = &["tree-sitter", "forte", "rr", "bitlex", "literal"];
 /// The grammars Rerail implements itself (`native:<name>`): no tree-sitter grammar backs them.
 const NATIVE_GRAMMARS: &[&str] = &[
     "forte",
+    // The C preprocessor's tape (`rerail_c_pp::tape`): an UglyKL kernel's own, its expansion the guest.
+    "c-pp",
     "rr",
     "percent-format",
     "brace-format",

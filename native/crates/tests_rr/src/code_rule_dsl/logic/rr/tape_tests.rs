@@ -230,6 +230,66 @@ fn a_rule_about_rules_runs_over_rule_files() {
     assert!(found[0].0.ends_with("a.rerail") && found[1].0.ends_with("c.rerail"), "{found:?}");
 }
 
+/// `packs/ukl/ukl-join-one-candidate-walk.rerail` (decision 0672) holds the join program's kernel to one candidate walk
+/// a body, each walker reached from one site: its own cases (a stage body of its own, a second walk, a walker called
+/// twice; the kernel's shape), then the kernel itself, `join_stages.uglykl`'s expansion read as C, with nothing to
+/// report.
+#[test]
+fn the_join_kernel_walks_its_candidates_in_one_body() {
+    let rule = crate::source_tree::native().join("../docs/rule-syntax/packs/ukl/ukl-join-one-candidate-walk.rerail");
+    let work = crate::code_rule_dsl::fixtures::temp().with_extension("ukl-one-walk");
+    let tests = super::testing::tests(&rule).unwrap();
+    assert_eq!(tests.len(), 2, "its cases");
+    for (k, t) in tests.iter().enumerate() {
+        let failures = super::testing::run(&rule, t, &work.join(format!("w{k}"))).unwrap().failures;
+        assert!(failures.is_empty(), "{}: {failures:#?}", t.name);
+    }
+    let kernel = crate::source_tree::native().join("crates/device_metal/src/code_rule_dsl/transducer/packed");
+    assert!(kernel.join("join_stages.uglykl").is_file());
+    let report = crate::code_rule_dsl::tools::run_rr(&rule, &kernel, &work.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&work);
+    let found = report["diagnostics"].as_array().unwrap();
+    assert!(found.is_empty(), "join_stages.uglykl: {report:#}");
+    // It read the kernel: its one file, and its expansion (the library's headers and the kernel), parsed.
+    assert_eq!(report["files"].as_u64(), Some(1), "{report:#}");
+    assert!(report["nodes"].as_u64().is_some_and(|n| n > 10_000), "{report:#}");
+}
+
+/// UglyKL is a language of its own (`languages/uglykl.json`), its expansion read with C's parser: a `c` rule reads
+/// `.c` files alone, an `uglykl` rule `.uglykl` files alone (their expansions, the context `expanded`, decision 0597),
+/// though the two files hold the same function. The kernel's own function stands at its line, the library header's
+/// (`<ukl/backend.h>`'s inline functions, in the expansion too) at its `#include`.
+#[test]
+fn uglykl_and_c_rules_read_their_own_files_alone() {
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension("uglykl-not-c");
+    std::fs::create_dir_all(&root).unwrap();
+    let body = "#include <ukl/backend.h>\nUKL_INLINE uint32_t twice(uint32_t x) { return x + x; }\n";
+    std::fs::write(root.join("k.uglykl"), body).unwrap();
+    std::fs::write(root.join("k.c"), body).unwrap();
+    for (language, file) in [("c", "k.c"), ("uglykl", "k.uglykl")] {
+        let rule = root.join(format!("{language}.rerail"));
+        // The kernel's functions are its expansion's: the context's, its finding the kernel's.
+        let reads = if language == "c" {
+            "f(n) :- kind(n, \"function_definition\").\n"
+        } else {
+            ".decl fn_in(at: node)\nfn_in(n) :- kind(n, \"function_definition\").\n.decl root(p: node, d: number)\nroot(p, d) :- kind(r, \"pp\"), parsed(r, \"uglykl-expanded\", p), docof(p, d).\n.context expanded of uglykl roots root exports fn_in\n.from expanded fn_in\nf(n) :- fn_in(n).\n"
+        };
+        std::fs::write(&rule, format!(".policy \"fns-{language}\" revision 1\n.description \"Function definitions.\"\n.language {language}\n.mode log\n.violation f(at: node) code \"F1\" \"a function\"\n{reads}")).unwrap();
+        let report = crate::code_rule_dsl::tools::run_rr(&rule, &root, &root.join(format!("out-{language}")), &serde_json::Value::Null).unwrap();
+        let found: Vec<(String, i64)> = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| (d["file"].as_str().or(d["path"].as_str()).unwrap_or("").to_owned(), d["line"].as_i64().or(d["start"]["line"].as_i64()).unwrap_or(-1)))
+            .collect();
+        assert!(found.iter().all(|(f, _)| f.ends_with(file)), "{language} read {found:?}");
+        assert_eq!(found.iter().filter(|(_, l)| *l == 2).count(), 1, "{language}: the function, at its line: {found:?}");
+        let header = found.iter().filter(|(_, l)| *l == 1).count();
+        assert!(if language == "c" { header == 0 && found.len() == 1 } else { header > 0 && header + 1 == found.len() }, "{language}: {found:?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A rule's performance is checked with rules over its file (`packs/rr/rr-strlen-of-a-text.rerail`): a text made only
 /// for `strlen` is `@text_len`'s. A clause whose text another literal or its head reads too is not reported.
 #[test]

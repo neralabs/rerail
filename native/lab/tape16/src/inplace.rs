@@ -441,13 +441,12 @@ impl<'a> E16<'a> {
         let to_lang = lang
             .table()
             .entries()
-            .iter()
             .map(|e| {
                 let kind = match &e.alias {
-                    Some(a) => 0x8000 | aliases.iter().position(|x| x == a).expect("the table's alias") as u16,
+                    Some((a, n)) => 0x8000 | aliases.iter().position(|(x, m)| x == a && m == n).expect("the table's alias") as u16,
                     None => e.kind,
                 };
-                codes.ids.get(&(kind, e.field as u8, e.flags, e.classes.clone())).copied().unwrap_or(u32::MAX)
+                codes.ids.get(&(kind, e.field as u8, e.flags, e.classes.to_vec())).copied().unwrap_or(u32::MAX)
             })
             .collect();
         E16 { bytes: image, view, to_lang }

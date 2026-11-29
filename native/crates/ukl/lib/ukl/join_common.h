@@ -1,7 +1,8 @@
 // What every join kernel shares (accel's `join.uglykl`, `join_sort.uglykl`, the probe's and the tile's, and the
-// engine's stages): the threadgroup, the parameter block, and a threadgroup's exclusive prefix sum. Joined in front
-// of each source as text (`join::COMMON`).
+// engine's stages): the threadgroup, the parameter block, and a threadgroup's exclusive prefix sum. Each includes it
+// (`#include <ukl/join_common.h>`; a kernel written in Rust by `join::COMMON`).
 
+#pragma once
 #include <ukl/backend.h>
 #include <ukl/simd.h>
 

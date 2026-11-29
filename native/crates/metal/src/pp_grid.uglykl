@@ -12,6 +12,8 @@
 // The kernels bind the arena (`arena`: every store at its offset, `lay` the offsets by slot, `S_*`), and the slab the
 // units' documents are in (`data`).
 
+#include <ukl/pp.h>
+
 // A store, as the passes read and write it: `PP_GLOBAL`, coherent on a GPU, since a phase reads what other tiles
 // wrote in the phases before. A store the host writes and the device only reads (`IN`: the files' views) is a plain
 // device pointer.

@@ -36,10 +36,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// What every join kernel's source starts with (`join_common.h`): `JoinP`, the threadgroup's prefix sum.
-pub const COMMON: &str = include_str!("join_common.h");
+/// What every join kernel shares (`<ukl/join_common.h>`, the UKL library's): `JoinP`, the threadgroup's prefix sum. A
+/// kernel file includes it itself; a kernel written here in Rust starts with this.
+pub const COMMON: &str = "#include <ukl/join_common.h>\n";
 
-/// The joins' fixed kernels: the scans, the pairs' keys, the column span, the fused sort and probe.
+/// The joins' fixed kernels: the scans, the pairs' keys, the column span, the fused sort and probe. The screen's reads
+/// are written here (`screen_reads`), after `join.uglykl`'s own includes.
 fn fixed_source() -> String {
     format!("{COMMON}{}{}", screen_reads(), include_str!("join.uglykl"))
 }
@@ -47,7 +49,7 @@ fn fixed_source() -> String {
 /// The radix sort's, the gather's and the column statistics' kernels for a column of `col`, its sort word
 /// `col.key()`.
 fn sort_source(col: Width) -> String {
-    format!("#define COL_T {}\n#define KEY_T {}\n{COMMON}{}", col.ty(), col.key().ty(), include_str!("join_sort.uglykl"))
+    format!("#define COL_T {}\n#define KEY_T {}\n{}", col.ty(), col.key().ty(), include_str!("join_sort.uglykl"))
 }
 
 /// Rows a threadgroup takes in the sort and the scans: 256 threads, four rows each.

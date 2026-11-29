@@ -141,6 +141,15 @@ pub fn tape_of_tokens(src: &[u8], toks: &[Tok], dialect: Dialect) -> Result<Tape
     parse::parse_tokens(src, toks, dialect)
 }
 
+/// [`tape_of_tokens`], the parser's writer writing to `finish`'s target and finished by it, as [`tape_into`]'s: a
+/// preprocessed unit's tape in the engine's format (an UglyKL kernel's expansion).
+pub fn tape_of_tokens_into<T>(src: &[u8], toks: &[Tok], dialect: Dialect, finish: &mut dyn rerail_tape_format::Sink<T>) -> Result<T, Refusal> {
+    if src.len() >= u32::MAX as usize / 2 {
+        return Err(Refusal::TooLarge);
+    }
+    parse::parse_tokens_into(src, toks, dialect, finish)
+}
+
 /// Stage 1 alone over `src` (its masks), for the cost examples: the text's first NUL, if any.
 #[doc(hidden)]
 pub fn stage1_only(src: &[u8]) -> Option<usize> {

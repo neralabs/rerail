@@ -8,7 +8,7 @@ description = "The lean parsers' adapters (`tape::<language>_lean`): each lean p
 [features]
 default = ["rerail-lang/default"]
 # The test hooks of the crates below.
-test-hooks = ["rerail-lang/test-hooks", "rerail-blocks/test-hooks", "rerail-python-lean/test-hooks", "rerail-ecma-lean/test-hooks", "rerail-rust-lean/test-hooks", "rerail-java-lean/test-hooks", "rerail-go-lean/test-hooks", "rerail-c-lean/test-hooks", "rerail-csharp-lean/test-hooks", "rerail-kotlin-lean/test-hooks", "rerail-swift-lean/test-hooks", "rerail-scala-lean/test-hooks", "rerail-php-lean/test-hooks", "rerail-html-lean/test-hooks", "rerail-css-lean/test-hooks", "rerail-markdown-lean/test-hooks", "rerail-markdown-inline-lean/test-hooks", "rerail-sql-lean/test-hooks", "rerail-vue-lean/test-hooks"]
+test-hooks = ["rerail-lang/test-hooks", "rerail-blocks/test-hooks", "rerail-python-lean/test-hooks", "rerail-ecma-lean/test-hooks", "rerail-rust-lean/test-hooks", "rerail-java-lean/test-hooks", "rerail-go-lean/test-hooks", "rerail-c-lean/test-hooks", "rerail-csharp-lean/test-hooks", "rerail-kotlin-lean/test-hooks", "rerail-swift-lean/test-hooks", "rerail-scala-lean/test-hooks", "rerail-php-lean/test-hooks", "rerail-html-lean/test-hooks", "rerail-css-lean/test-hooks", "rerail-markdown-lean/test-hooks", "rerail-markdown-inline-lean/test-hooks", "rerail-sql-lean/test-hooks", "rerail-vue-lean/test-hooks", "rerail-c-pp/test-hooks", "rerail-ukl/test-hooks"]
 
 [dependencies]
 # The tape, its grammars and the parser router the adapters are registered in.
@@ -35,6 +35,9 @@ rerail-markdown-lean = { path = "../markdown_lean" }
 rerail-markdown-inline-lean = { path = "../markdown_inline_lean" }
 rerail-sql-lean = { path = "../sql_lean" }
 rerail-vue-lean = { path = "../vue_lean" }
+# An UglyKL kernel's own tape, the preprocessor's (`tape::uglykl`), and its expansion by the UKL library.
+rerail-c-pp = { path = "../c_pp" }
+rerail-ukl = { path = "../ukl" }
 
 [dev-dependencies]
 # This crate's own test build turns on its test hooks, as the engine's does (`test-hooks`).

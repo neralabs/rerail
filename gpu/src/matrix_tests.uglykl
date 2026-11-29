@@ -114,11 +114,11 @@ DEFINE_KERNEL2(tests, t_mma_each,
         uint32_t ci = (f / fn) * UKL_MMA_M(f16), cj = (f % fn) * UKL_MMA_N(f16);
         ukl_mma_c_f32 c;
         ukl_mma_fill_c_f32(&c, 0.0f, at);
-        UKL_MMA_EACH(c, at, row, col, v) { v = (float)((ci + row) * 256u + cj + col); }
+        UKL_MMA_EACH(f32, c, at, row, col, v) { v = (float)((ci + row) * 256u + cj + col); }
         ukl_mma_store_c_f32(&c, Cf + ci * 64u + cj, 64u, UKL_ROW_MAJOR, at);
         ukl_mma_c_i32 d;
         ukl_mma_fill_c_i32(&d, 7, at);
-        UKL_MMA_EACH(d, at, row, col, v) { v += (int32_t)(row * 16u + col); }
+        UKL_MMA_EACH(i32, d, at, row, col, v) { v += (int32_t)(row * 16u + col); }
         ukl_mma_store_c_i32(&d, Ci + ci * 64u + cj, 64u, UKL_ROW_MAJOR, at);
     }
 }
