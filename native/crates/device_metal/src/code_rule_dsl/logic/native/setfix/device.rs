@@ -2422,13 +2422,26 @@ impl<'p> Run<'p> {
 
     /// Its rule's shape as setfix maps it (`setfix::join_shape_parts`, from `j`'s steps) against the parts its plan
     /// maps it to (`class::form_names`): the two counted where they agree, the first that differs kept (the
-    /// shape-mapping test's, the design "Drop-in Join Classes").
+    /// shape-mapping test's, the design "Drop-in Join Classes"). Profiled, each mapping is counted by its two names.
     fn map_shape(&self, j: &JoinRule, rep: &mut Report) {
         if !classes_on() {
             return;
         }
         let setfix = crate::code_rule_dsl::logic::native::setfix::join_shape_parts(j).map(|p| p.join(","));
         let device = rerail_join_classes::class::form_names(&self.descs()).map(|p| p.join(","));
+        if crate::code_rule_dsl::prof::on() {
+            fn name<E: std::fmt::Display>(r: &Result<String, E>) -> String {
+                match r {
+                    Ok(n) => n.clone(),
+                    Err(e) => format!("none ({e})"),
+                }
+            }
+            match (&setfix, &device) {
+                (Ok(a), Ok(b)) if a == b => rerail_prof::count_named_args(format_args!("shape mapping: alike: {a}"), 1),
+                (Err(_), Err(_)) => rerail_prof::count_named_args(format_args!("shape mapping: neither"), 1),
+                (a, b) => rerail_prof::count_named_args(format_args!("shape mapping: differs: setfix {}, the device {}", name(a), name(b)), 1),
+            }
+        }
         match (setfix, device) {
             (Ok(a), Ok(b)) if a == b => rep.shapes_mapped += 1,
             (Err(_), Err(_)) => {}
