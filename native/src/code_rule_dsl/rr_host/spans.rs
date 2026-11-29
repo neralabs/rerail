@@ -131,8 +131,8 @@ impl FileSpans {
     /// The span of the file's node or position `node` (`doc << 32 | low`), wherever it starts; `None` where the
     /// projection cannot name it exactly.
     pub fn node_span(&self, node: i64) -> Option<Span> {
-        let [start, end] = self.located((node & 0xffff_ffff) as u32)?;
-        Some(self.facts.lines.span(start as usize, end as usize))
+        let [start, end] = self.range(node)?;
+        Some(self.bytes(start as usize, end as usize))
     }
 
     /// The file's lines as the run counts them: the projection's (`Shape::Core` always has them).
@@ -140,20 +140,30 @@ impl FileSpans {
         self.projected.extra.as_ref().map(|extra| extra.lines())
     }
 
-    /// Node or position `low`'s span, where it starts on line `line`.
-    fn at(&self, low: u32, line: i64) -> Option<Span> {
-        let [start, end] = self.located(low)?;
-        (i64::from(self.lines()?.line(start)) == line).then(|| self.facts.lines.span(start as usize, end as usize))
-    }
-
-    /// Node or position `low`'s bytes, where the projection names them.
-    fn located(&self, low: u32) -> Option<[u32; 2]> {
+    /// Node or position `value`'s bytes (`doc << 32 | low`); none where the run may have withheld the position.
+    pub fn range(&self, value: i64) -> Option<[u32; 2]> {
         let p = &self.projected;
-        let local = p.local_of(low).filter(|&local| local < p.locs())?;
+        let local = p.local_of((value & 0xffff_ffff) as u32).filter(|&local| local < p.locs())?;
         if local >= p.len() && self.errors {
             return None;
         }
         Some(p.span(local))
+    }
+
+    /// The file's text.
+    pub fn source(&self) -> &str {
+        &self.facts.source
+    }
+
+    /// The span of the file's bytes from `start` to `end`.
+    pub fn bytes(&self, start: usize, end: usize) -> Span {
+        self.facts.lines.span(start, end)
+    }
+
+    /// Node or position `low`'s span, where it starts on line `line`.
+    fn at(&self, low: u32, line: i64) -> Option<Span> {
+        let [start, end] = self.range(i64::from(low))?;
+        (i64::from(self.lines()?.line(start)) == line).then(|| self.bytes(start as usize, end as usize))
     }
 
     /// Line `line`'s text, before its terminator; the file's start for line 0.
