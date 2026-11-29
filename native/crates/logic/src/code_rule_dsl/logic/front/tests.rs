@@ -134,7 +134,8 @@ fn matcher_atom_exports_captures() {
     let captures: Vec<(String, String)> = captures.map(|(c, x)| (p.text(c).to_owned(), p.text(r.var(x)).to_owned())).collect();
     assert_eq!(captures, [("FNAME".to_owned(), "n".to_owned())]);
     assert_eq!([p.text(r.var(document)), p.text(r.var(node))], ["d", "f"]);
-    assert!(crate::code_rule_dsl::logic::rr::print_version(&p).unwrap().contains(src));
+    // A kept `text` prints as its typed reader, `place_text` (`place_type::printed_name`, decision 0724 §4).
+    assert!(crate::code_rule_dsl::logic::rr::print_version(&p).unwrap().contains(&src.replace("text(n, s)", "place_text(n, s)")));
     assert!(matches!(parse("f(n) :- ast(d, f, {}, FNAME n)."), Err(Error::Syntax(_))));
 }
 
