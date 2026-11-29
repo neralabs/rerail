@@ -1,0 +1,9 @@
+[package]
+name = "rerail-join-classes"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Join shapes' classes (the join lab's design, §4): a shape's join as a chain of parts over chunks of rows, read where the data lies. Small on purpose: a change to a part rebuilds this crate and the lab, nothing else."
+
+[dependencies]
+rerail-blocks = { path = "../blocks" }

@@ -4368,6 +4368,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-join-classes"
+version = "0.1.0"
+dependencies = [
+ "rerail-blocks",
+]
+
+[[package]]
 name = "rerail-join-lab"
 version = "0.1.0"
 dependencies = [
