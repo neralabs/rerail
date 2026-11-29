@@ -86,6 +86,8 @@ mod maintain_mode_tests;
 #[cfg(test)]
 mod cut_tests;
 #[cfg(test)]
+mod class_site_tests;
+#[cfg(test)]
 mod refusal_tests;
 #[cfg(test)]
 mod key_tests;
@@ -113,6 +115,8 @@ mod forms;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use forms::executor_names;
 mod cands;
+/// A join's class at the walk's site (the "Drop-in Join Classes" design, step 2).
+mod class_site;
 mod kinds;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use kinds::{batched_rows_for_tests as kind_batched_rows, force_for_tests as kind_batches_forced};
@@ -1431,6 +1435,24 @@ impl Rel {
         let w = self.wave + 1;
         let (from, n, k) = (self.indexed, self.n, self.k);
         let split = lo.clamp(from, n);
+        // A delta of rows already in runs (a closure gone semi-naive from its seeds, `set_delta(0, n)` after the
+        // seeds' own): those rows are the delta's in every order too. Labelled with the wave they were indexed in,
+        // every read of the delta through an order (`find_at`'s `delta`: a delta's probe, a delta scan's range read)
+        // found none of them, while its scan of `lo..hi` read them all.
+        if lo < from {
+            for ix in &mut self.idx {
+                if lo == 0 {
+                    ix.restamp(w);
+                } else {
+                    let mut fresh = Index::led(ix.cols.clone());
+                    let known = |a: usize, b: usize| self.sorted.within(&fresh.cols, a as u32, b as u32);
+                    let (first, second) = (known(0, lo), known(lo, from));
+                    fresh.add_run_in(&self.data, k, 0, lo, 0, &first);
+                    fresh.add_run_in(&self.data, k, lo, from, w, &second);
+                    *ix = fresh;
+                }
+            }
+        }
         for ix in &mut self.idx {
             ix.settle(&self.data, k, w);
             let known = |a: usize, b: usize| self.sorted.within(&ix.cols, a as u32, b as u32);
@@ -9873,6 +9895,10 @@ pub struct JoinRule {
     /// The node cells of the chunk the rule is made in (`vtab::cells_of`, decision 0724 §9): what its document
     /// tests and `docof` read a cell's document by (`document`).
     pub cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>,
+    /// Its class at the walk's site (`class_site::plan`), chosen at its first walk: walked collecting (no cut at its
+    /// tail), then not; `Err`, why it has none.
+    // copy: not block data: the plan's steps named as parts, no rows.
+    class: [OnceLock<std::result::Result<class_site::Plan, String>>; 2],
 }
 
 impl std::ops::Deref for JoinRule {
@@ -9896,6 +9922,7 @@ impl JoinRule {
             est: Vector::new(),
             plan,
             cells: None,
+            class: Default::default(),
         }
     }
     /// The document of node cell `v` (`Step::Doc`, `Step::DocOf`, a fused test's `doc` columns and parameters): the
@@ -11148,6 +11175,12 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             while next(out, &mut vals) { out.clear(); }
         }
         return Ok(0);
+    }
+    // The rule's class, where it has one: the walk's work, read and written where the walk does (decision: the
+    // "Drop-in Join Classes" design).
+    let (mut collect, mut each, mut limit) = (collect, each, limit);
+    if let Some(ran) = class_site::run(j, head, store, syms, fresh, preset, &mut collect, paired, &mut each, &mut limit, &mut limited) {
+        return ran;
     }
     struct Ctx<'a, 'c> { j: &'a JoinRule, head: usize, store: &'a Store, syms: &'a mut Interner, fresh: &'a mut [Fresh], n: u64,
                      /// Per step, `Some` where a min or max is joined back at its extreme by the next step (the design's
