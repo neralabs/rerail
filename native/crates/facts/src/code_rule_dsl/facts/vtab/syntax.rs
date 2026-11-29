@@ -2921,6 +2921,9 @@ pub struct Growth {
     lines_of: Arc<parking_lot::RwLock<HashMap<u32, Arc<crate::code_rule_dsl::lines::LineTable>>>>,
     /// The batch a session's last run made, which the batch made next is renewed from (decision 0616).
     renew: Option<Arc<Batch>>,
+    /// The chunk whose unit the batch is (decision 0724 §9): its strings and lines are the batch's, and each group the
+    /// chunk made of the unit's documents alone is taken, its rows read where they lie (`make_every_by_file`).
+    unit_of: Option<Arc<Batch>>,
     /// Whether the batch made keeps its groups' strings, for a later run to renew from it (decision 0616).
     keeps_strings: bool,
     /// The run's chunks' made documents, which the batch made next shares where its projection makes them alike
@@ -4426,6 +4429,11 @@ impl Batch {
             grown.shared = Arc::clone(&h.shared);
             grown.lines_of = Arc::clone(h.docs.lines_of());
         }
+        let unit_of = grown.unit_of.take().filter(|c| renew.is_none() && !alone && grown.last.is_none() && same_projection(&c.projection, projection) && c.markers == markers && c.matches.iter().map(|r| r.as_str()).eq(matches.iter().map(|r| r.as_str())));
+        if let Some(c) = &unit_of {
+            grown.shared = Arc::clone(&c.shared);
+            grown.lines_of = Arc::clone(c.docs.lines_of());
+        }
         let last = grown.last.clone();
         if let Some(last) = &last {
             if !last.is_complete() {
@@ -4656,6 +4664,11 @@ impl Batch {
             .chain(guests::OWN_NODES.iter().map(|&(name, cols)| (name.to_owned(), cols.to_vec())))
             .collect();
         batch.rows = made::Rows::new(n, names, template, statics, prior.as_ref().map(|(whole, at)| (whole, at.clone())), &node_columns);
+        if let Some(c) = &unit_of {
+            let at: Vec<Option<usize>> = (0..c.docs.len()).map(|i| batch.docs.position(c.docs.key(i))).collect();
+            let [groups, docs, _, left] = batch.rows.take_groups(&c.rows, &at, false);
+            crate::code_rule_dsl::logic::profile::decision("a unit's rows taken from its chunk's groups (decision 0724 §9)", || format!("{groups} groups, {docs} of {} documents; {left} left past the segment limit", batch.docs.len()));
+        }
         if let (Some(h), Some(at)) = (&renew, &renewed_at) {
             let [groups, docs, runs, left] = batch.rows.take(&h.rows, at);
             let shared = at.iter().filter(|a| a.is_some()).count();
@@ -5097,7 +5110,7 @@ impl Batch {
     /// (`with_matchers_from`: decisions 0616, 0683), with no matchers.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn after(store: &dyn FactStore, documents: Vec<impl Into<Input>>, projection: &Projection, earlier: Earlier) -> StoreResult<Arc<Self>> {
-        let mut growth = Growth { renew: earlier.held, keeps_strings: earlier.session, share: earlier.chunks, block: earlier.block, ids: earlier.ids, ..Growth::default() };
+        let mut growth = Growth { renew: earlier.held, keeps_strings: earlier.session, share: earlier.chunks, block: earlier.block, ids: earlier.ids, unit_of: earlier.unit_of, ..Growth::default() };
         Self::add(&mut growth, store, inputs(documents), projection, &[], &[], false, None, &HashMap::new(), false).map(|(batch, _)| batch)
     }
     /// Its vocabulary's strings (`vocabulary`), sorted: a text test's scan reads them.
@@ -7451,7 +7464,7 @@ pub fn with_matchers(
 #[allow(clippy::too_many_arguments)]
 pub fn unit_sources(
     store: &dyn FactStore,
-    chunk: &Batch,
+    chunk: &Arc<Batch>,
     sets: &[(String, Vector<i64>)],
     matchers: &Matchers,
     tests: &Arc<crate::code_rule_dsl::logic::strings::Vocabulary>,
@@ -7469,7 +7482,7 @@ pub fn unit_sources(
             let inputs: Vec<Input> = docs.iter().map(|&i| chunk.docs.given_input(i)).collect();
             // In the chunk's block, where the documents it shares lie: a unit's rows of them are read where they lie,
             // on the device too (`device_chunk::views_in_place`), not refused as of another block's.
-            let earlier = Earlier { held: None, session: false, chunks: vec![made.clone()], block: Some(Arc::clone(&chunk.block)), ids: Some(Arc::clone(chunk.docs.ids())) };
+            let earlier = Earlier { held: None, session: false, chunks: vec![made.clone()], block: Some(Arc::clone(&chunk.block)), ids: Some(Arc::clone(chunk.docs.ids())), unit_of: Some(Arc::clone(chunk)) };
             with_matchers_from(store, inputs, sets, matchers, tests, binding, projection, &HashMap::new(), earlier)
         })
         .collect()
@@ -7490,6 +7503,8 @@ pub struct Earlier {
     /// The ids its documents are numbered in, where it is a chunk's unit: the chunk's (its documents are the chunk's,
     /// numbered there), not a page table of its own in the chunk's block (a unit's each filled the block).
     pub ids: Option<Arc<made::Ids>>,
+    /// The chunk it is a unit of: its rows are the chunk's groups of its documents (`Growth::unit_of`).
+    pub unit_of: Option<Arc<Batch>>,
 }
 
 /// [`with_matchers`]'s sources of a run's corpus batch, taking what `earlier` holds of its documents as made.
@@ -7515,6 +7530,7 @@ pub fn with_matchers_from(
     if let Some(ids) = earlier.ids {
         grower.growth.ids = Some(ids);
     }
+    grower.growth.unit_of = earlier.unit_of;
     grower.sources_of(store, inputs(documents), Some(matchers), tests, binding, projection, given, false).map(|(out, batch)| finish(out, &batch, sets, projection, binding))
 }
 

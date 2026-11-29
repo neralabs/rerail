@@ -5155,7 +5155,12 @@ fn run_observed_within(
             // Its documents made here, ahead of its evaluation, not inside its joins.
             .inspect(|(sources, _)| {
                 if let Some(batch) = sources.iter().find_map(|(_, s)| s.python_batch()) {
-                    batch.make_every();
+                    // A chunk run a unit at a time (decision 0724 §9): a group a file, which each unit's batch takes.
+                    if units_wanted() && narrowed.is_none() && !parsing {
+                        batch.make_every_by_file();
+                    } else {
+                        batch.make_every();
+                    }
                 }
             })
             .map(|sources| (sources, programs))
@@ -8219,7 +8224,7 @@ fn run_observed_within(
         crate::code_rule_dsl::logic::profile::decision("the corpus batch's row space (decision 0494)", || format!("{} of {} documents' views' counts kept", given.len(), all.len()));
         // A session's batch is renewed from its last run's (decision 0616): the unchanged documents' rows as made.
         // The chunks' projections are shared (decision 0683): the corpus batch makes only the memo hits' documents.
-        let earlier = syntax::Earlier { held: session_batch.take(), session: session_binds.is_some(), chunks: std::mem::take(&mut corpus_projections), block: None, ids: None };
+        let earlier = syntax::Earlier { held: session_batch.take(), session: session_binds.is_some(), chunks: std::mem::take(&mut corpus_projections), block: None, ids: None, unit_of: None };
         let sources = syntax::with_matchers_from(store, all, sets, &cross_matchers, &cross_vocabulary, binding, &cross_projection, &given, earlier)
         .map_err(|e| Error::Plan(e.to_string()))?;
         corpus_batch = sources.iter().find_map(|(_, s)| s.python_batch());

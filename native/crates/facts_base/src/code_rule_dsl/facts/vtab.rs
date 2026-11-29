@@ -2115,11 +2115,26 @@ impl Relation {
     /// they lie (`rows::Part::range`), no row copied (decision 0616). The rows a later `grown` adds go on in a
     /// relation of their own after them. Its orders are not known.
     pub fn of_runs(columns: &[String], runs: &[(&Relation, std::ops::Range<usize>)]) -> Self {
+        Self::of_runs_as(columns, runs, false)
+    }
+
+    /// `of_runs`, each run from its relation's first row that relation's prefix (`rows::Rows::runs_whole`): a run
+    /// that is a segment of its own (a chunk's unit's group, `then_segment`) is bound alone, in its block, as the
+    /// device binds a relation, where a range of a relation is read from that relation's first row.
+    pub fn of_runs_whole(columns: &[String], runs: &[(&Relation, std::ops::Range<usize>)]) -> Self {
+        Self::of_runs_as(columns, runs, true)
+    }
+
+    fn of_runs_as(columns: &[String], runs: &[(&Relation, std::ops::Range<usize>)], whole: bool) -> Self {
         let k = columns.len();
         let mut parts = Vec::new();
         for (r, range) in runs {
             assert!(r.columns.len() == columns.len() && r.columns.iter().zip(columns).all(|(a, b)| a == b), "a run of a relation of other columns");
-            parts.extend(r.cells().runs(range.start as u32, range.end as u32));
+            if whole {
+                parts.extend(r.cells().runs_whole(range.start as u32, range.end as u32));
+            } else {
+                parts.extend(r.cells().runs(range.start as u32, range.end as u32));
+            }
         }
         let cells = super::rows::Rows::of_parts(k, super::rows::Life::Source, parts);
         let rows = cells.rows();
@@ -2134,6 +2149,30 @@ impl Relation {
             bounds: OnceLock::new(),
             // A column of atoms where every run's relation writes atoms there.
             atoms: (0..k).map(|c| !runs.is_empty() && runs.iter().all(|(r, _)| r.atoms.get(c).copied().unwrap_or(false))).collect(),
+        }
+    }
+
+    /// These rows and then `more`'s, each a segment of its own (`rows::Rows::of_parts`), neither written again: a
+    /// chunk's rows made a unit at a time (decision 0724 §9), each unit's group a relation from its own first row,
+    /// which the unit's batch takes whole (`of_runs_whole`), and the chunk's read through their links. Its orders are
+    /// not known.
+    pub fn then_segment(&self, more: Relation) -> Relation {
+        assert_eq!(self.columns, more.columns, "a relation followed by rows of other columns");
+        let k = self.columns.len();
+        let mut parts = self.cells().runs_whole(0, self.rows as u32);
+        parts.extend(more.cells().runs_whole(0, more.rows as u32));
+        let cells = super::rows::Rows::of_parts(k, super::rows::Life::Source, parts);
+        let rows = cells.rows();
+        Relation {
+            columns: self.columns,
+            staged: Default::default(),
+            rows,
+            cells: OnceLock::from(cells),
+            cols: self.cols.iter().map(|_| Col::of(None)).collect(),
+            identity: OnceLock::new(),
+            grows: true,
+            bounds: OnceLock::new(),
+            atoms: self.atoms.iter().zip(&more.atoms).map(|(a, b)| *a && *b).collect(),
         }
     }
 
