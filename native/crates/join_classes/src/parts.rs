@@ -309,12 +309,11 @@ const OUT_RESERVE: usize = 1 << 32;
 #[cfg(not(any(unix, windows)))]
 const OUT_RESERVE: usize = 256 << 20;
 
-/// A class's rows: written into the table its consumer reads them from (`Out::into`: column-major, a column's room
+/// A class's rows: written into the table its consumer reads them from (`Out::into_cols`: column-major, a column's room
 /// `cap` rows after another's), past its room into a relation of its own; or into that relation alone (`Out::new`).
 /// Its relation holds a column a slot of its rows, in chunks that grow by quarter steps (`rerail_blocks::rows`),
 /// reserved for the rows the program guesses when its first rows are claimed: rows past the guess grow its chunks (no
-/// column copied), and rows short of it leave room unwritten (never resident). Made distinct (`Out::distinct`), it
-/// holds each row once, the first of its rows equal in its slots, in order.
+/// column copied), and rows short of it leave room unwritten (never resident).
 pub struct Out {
     width: usize,
     /// The consumer's table: column `c`'s row `r` at `dst + at[c] * cap + r`; null, none.
@@ -330,7 +329,6 @@ pub struct Out {
     own: core::cell::OnceCell<Own>,
     /// The rows its own relation reserves when made.
     guess: usize,
-    distinct: Option<core::cell::RefCell<Distinct>>,
 }
 
 /// A class's own relation: its rows past the consumer's table (all its rows, with none).
@@ -341,52 +339,16 @@ struct Own {
     lock: std::sync::Mutex<()>,
 }
 
-/// The rows an `Out` holds, each by its hash: an open-addressed table of `(hash's high 32 bits) << 32 | row + 1`
-/// (0 empty), its bucket the hash's high bits, grown at half full (its entries placed again by their own bits).
-struct Distinct {
-    slots: Vec<u64>,
-    n: usize,
-}
-
-impl Distinct {
-    fn new(rows: usize) -> Distinct {
-        // Empty buckets are 0: the allocator's fresh pages (`calloc`), never a reused buffer set.
-        Distinct { slots: vec![0; rows.max(512).next_power_of_two() * 2], n: 0 }
-    }
-
-    fn grow(&mut self) {
-        let mut slots = vec![0u64; self.slots.len() * 2];
-        let mask = slots.len() - 1;
-        for &e in self.slots.iter().filter(|&&e| e != 0) {
-            let mut i = (e >> 32) as usize & mask;
-            while slots[i] != 0 {
-                i = (i + 1) & mask;
-            }
-            slots[i] = e;
-        }
-        self.slots = slots;
-    }
-}
-
 impl Out {
     /// Room for a class's rows of `width` slots, its own: chunks for `rows` of them made when first claimed.
     pub fn new(width: usize, rows: usize) -> Out {
-        Out { width, dst: core::ptr::null_mut(), cap: 0, room: 0, at: Vec::new(), count_only: false, held: core::cell::Cell::new(0), own: core::cell::OnceCell::new(), guess: rows, distinct: None }
+        Out { width, dst: core::ptr::null_mut(), cap: 0, room: 0, at: Vec::new(), count_only: false, held: core::cell::Cell::new(0), own: core::cell::OnceCell::new(), guess: rows }
     }
 
     /// A class's rows of `width` slots counted, none held (its `len` their count): a class job's count, whose scatter
     /// writes them where the count placed its table (`into_cols_from`).
     pub fn counting(width: usize) -> Out {
         Out { count_only: true, ..Out::new(width, 0) }
-    }
-
-    /// A class's rows of `width` slots written into its consumer's table at `dst` (column-major, `cap` rows a
-    /// column), past its room into its own relation (`Out::new`'s, reserving `cap` rows).
-    ///
-    /// # Safety
-    /// `dst` holds `width * cap` values, written by nothing else while the `Out` lives.
-    pub unsafe fn into(width: usize, dst: *mut i64, cap: usize) -> Out {
-        Out { dst, cap, room: cap, at: (0..width).collect(), ..Out::new(width, cap) }
     }
 
     /// `into`, its column `c` the table's column `at[c]` (a stage's table, a column a slot: its rows' slots `at`).
@@ -406,12 +368,6 @@ impl Out {
         let from = from.min(cap);
         // SAFETY: the caller's: `dst` holds `cap` rows a column, `from` of them within.
         Out { dst: unsafe { dst.add(from) }, cap, room: cap - from, at: at.to_vec(), ..Out::new(at.len(), cap - from) }
-    }
-
-    /// The same, its rows made distinct as they are written: a row equal in its slots to one written before is not.
-    /// `rows`: the rows it guesses it holds.
-    pub fn distinct(self, rows: usize) -> Out {
-        Out { distinct: Some(core::cell::RefCell::new(Distinct::new(rows))), ..self }
     }
 
     fn own(&self) -> &Own {
@@ -565,24 +521,16 @@ impl<const S: usize, D: Site> Step<S> for Emit<D> {
     }
 }
 
-/// The program's rows: each slot's written to its column of the `Out`; of rows equal in them, the first alone where
-/// it is made distinct (each row's hash over its slots a column at a time, a vector of rows, `mix_lanes`; then each
-/// looked up among the rows written before, and this chunk's kept before it).
+/// The program's rows: each slot's written to its column of the `Out` (only counted, where it counts).
 impl Sink for Out {
     #[inline(always)]
     fn take<const S: usize>(&self, slots: &[usize], c: &Chunk<S>) {
         let mut at = [0u16; CHUNK];
-        let mut n = c.live_rows(&mut at);
+        let n = c.live_rows(&mut at);
         if n == 0 {
             return;
         }
         let out = self;
-        if let Some(d) = &out.distinct {
-            n = distinct(&mut d.borrow_mut(), out, slots, c, &mut at, n);
-            if n == 0 {
-                return;
-            }
-        }
         if out.count_only {
             out.held.set(out.held.get() + n);
             return;
@@ -602,66 +550,6 @@ impl Sink for Out {
     }
 }
 
-/// The chunk's live rows `at[..n]` less those equal in `slots` to a row `out` holds or one kept before them: the
-/// rows kept, in order, in `at[..m]`; `m`. Each kept row entered in `d` as the row it is written as.
-#[inline(never)]
-fn distinct<const S: usize>(d: &mut Distinct, out: &Out, slots: &[usize], c: &Chunk<S>, at: &mut [u16; CHUNK], n: usize) -> usize {
-    let mut h = [rerail_blocks::SEED; CHUNK];
-    let mut vals = [0i64; CHUNK];
-    for &slot in slots {
-        let col = &c.cols[slot];
-        // A chunk all live hashes its column as it lies; else its live rows gathered.
-        if n == c.n {
-            mix_lanes(&mut h[..n], &col[..n]);
-            continue;
-        }
-        for (v, &r) in vals[..n].iter_mut().zip(&at[..n]) {
-            *v = col[r as usize & (CHUNK - 1)];
-        }
-        mix_lanes(&mut h[..n], &vals[..n]);
-    }
-    let base = out.len();
-    // Room for the chunk's rows at once (grown before, never within the chunk), then each row's bucket read ahead
-    // of the probes: their loads independent of each other, their misses overlap (a plain load, no target's
-    // prefetch), and the probes find them in cache.
-    while 2 * (d.n + n) > d.slots.len() {
-        d.grow();
-    }
-    let mask = d.slots.len() - 1;
-    let mut m = 0;
-    for t in 0..n {
-        let tag = h[t] >> 32;
-        let row = at[t] as usize & (CHUNK - 1);
-        let mut i = tag as usize & mask;
-        let found = loop {
-            let e = d.slots[i];
-            if e == 0 {
-                break false;
-            }
-            if e >> 32 == tag {
-                let r = (e as u32 - 1) as usize;
-                // A row written before is read where it lies; one of this chunk's kept, from the chunk.
-                let same = if r >= base {
-                    let k = at[r - base] as usize & (CHUNK - 1);
-                    slots.iter().all(|&s| c.cols[s][k] == c.cols[s][row])
-                } else {
-                    slots.iter().enumerate().all(|(x, &s)| out.get(r, x) == c.cols[s][row])
-                };
-                if same {
-                    break true;
-                }
-            }
-            i = (i + 1) & mask;
-        };
-        if !found {
-            d.slots[i] = tag << 32 | (base + m + 1) as u64;
-            d.n += 1;
-            at[m] = at[t];
-            m += 1;
-        }
-    }
-    m
-}
 
 /// Slot `to` of each live row: the characters of the atom slot `from` names (`strlen` of a symbol, the program's
 /// `names` stage). An id no run of the atoms holds has none: its row's value is 0 and the setup's `unheld` counts it
@@ -1412,34 +1300,6 @@ mod tests {
         let want: Vec<i64> = (0..n).filter(|i| i % 7 == 3 && i % 5 < i % 7).flat_map(|i| [i, i % 5]).collect();
         assert_eq!((out.len(), out[..8.min(out.len())].to_vec()), (want.len(), want[..8].to_vec()));
         assert!(out == want);
-    }
-
-    /// `Emit` into its consumer's table, made distinct: each row once, the first of its equals, in order; the rows
-    /// past the table's room in its own relation, read on from the table's.
-    #[test]
-    fn a_distinct_emit_writes_each_row_once_into_its_table_and_past_it() {
-        let block = Block::anon(kind::FACTS, 16 << 20);
-        let n = 5_000;
-        let r = rel(&block, n);
-        let scan = ScanSetup::binding(r, &[(0, 0), (1, 1), (2, 2)]);
-        let (cap, mut table) = (20, vec![-1i64; 2 * 20]);
-        // SAFETY: `table` holds 2 columns of `cap` rows and outlives `out`; nothing else writes it.
-        let out = unsafe { Out::into(2, table.as_mut_ptr(), cap) }.distinct(8);
-        let emit = EmitSetup { slots: vec![1, 2], out: &out };
-        Join::<(Scan, Emit)>::run::<3>(&scan, &emit);
-        drop(emit);
-        // (i % 7, i % 5) differ for i in 0..35 and repeat after.
-        let want: Vec<i64> = (0..35).flat_map(|i| [i % 7, i % 5]).collect();
-        assert_eq!((out.held(), out.past()), (cap, 35 - cap));
-        assert!(rows(&out) == want);
-        drop(out);
-        assert_eq!(table[..cap].to_vec(), (0..20).map(|i| i % 7).collect::<Vec<i64>>());
-        // A class of no slots: one row, the rows' existence.
-        let none = Out::new(0, 4).distinct(4);
-        let emit = EmitSetup { slots: vec![], out: &none };
-        Join::<(Scan, Emit)>::run::<3>(&scan, &emit);
-        drop(emit);
-        assert_eq!(none.len(), 1);
     }
 
     /// A relation of `rows`, its hashed index on its column 0 built (`node_keyed`'s tests').

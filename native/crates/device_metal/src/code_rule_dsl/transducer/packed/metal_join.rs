@@ -2794,9 +2794,17 @@ impl Batch {
     /// room (not placed), which the gate holds its rows to. `reads`: the addresses of what it reads that its level's
     /// jobs may write, which order it after them.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::code_rule_dsl) fn class_item(&mut self, class: &[u8], records: (&[u64], &[ClassRecord]), reads: &[u64], out_slot: usize, totals: &Words, counters: &Words, out: &Table, grow: bool) -> Result<(), Error> {
+    pub(in crate::code_rule_dsl) fn class_item(&mut self, class: &[u8], records: (&[u64], &[ClassRecord]), reads: &[u64], out_slot: usize, totals: &Words, counters: &Words, out: &Table, grow: bool, texts: bool) -> Result<(), Error> {
         assert_eq!(out.placed(), !grow, "a class item's table placed by its count, or its room fixed where it grows");
-        let stage = Stage { cap_in: 1, cap_out: out.room() as u32, in_slot: 0, out_slot: out_slot as u32, counter: NONE, nslots: out.slots as u32, ..Stage::default() };
+        let mut stage = Stage { cap_in: 1, cap_out: out.room() as u32, in_slot: 0, out_slot: out_slot as u32, counter: NONE, nslots: out.slots as u32, ..Stage::default() };
+        // Its made texts into the batch's arena, as its stages' would go (`join_program::ClassArena`): bound, and
+        // whether canonical.
+        let arena = if texts { Some(self.arena()?) } else { None };
+        if let Some(a) = &arena {
+            use rerail_ukl_rust::join_program::{CLASS_ARENA, CLASS_CANON};
+            stage.agg[0] = CLASS_ARENA | if a.canon.is_some() { CLASS_CANON } else { 0 };
+        }
+        let (arena, canon) = (arena.as_ref().map(|a| a.buffer()), arena.as_ref().and_then(|a| a.canon_buffer()));
         let mut job = Job::new(if grow { JobKind::ClassGrow } else { JobKind::Class }, 0, stage);
         let mut p = class.to_vec();
         {
@@ -2825,7 +2833,13 @@ impl Batch {
         let dummy = self.dummy.buffer.clone();
         job.desc.l = job.reach(&dummy, 0, false)?;
         job.desc.r = job.desc.l;
-        job.desc.a = job.desc.l;
+        job.desc.a = match &arena {
+            Some(a) => job.reach(a, 0, true)?,
+            None => job.desc.l,
+        };
+        if let Some(c) = &canon {
+            job.desc.h = job.reach(c, 0, true)?;
+        }
         job.desc.f = job.desc.l;
         job.desc.d = job.desc.l;
         job.desc.totals = job.reach(&totals.buffer.buffer, 0, true)?;

@@ -16,7 +16,8 @@ use crate::class::{Desc, Form};
 use crate::parts::Out;
 use crate::view::BoundStage;
 use rerail_blocks::relation::Relation;
-use rerail_ukl_rust::join_program::{ClassP, Stage};
+use crate::text::Book;
+use rerail_ukl_rust::join_program::{ClassArena, ClassP, Stage};
 use std::cell::RefCell;
 
 /// What a class job's functions read past its records: the atoms' directory and the rolling cache its text parts
@@ -62,15 +63,24 @@ impl Env {
 
     /// The class of the job whose parameters are `p`, made from its records, run once into `out`: its stages' rows
     /// counted into `totals` (all but its last's) and the counters they passed added to `counters`, where `counted`.
-    /// Its rows.
+    /// Its rows. Its made texts go into `ar`'s arena where the job binds one, else into its own book.
     ///
     /// # Safety
     /// `p` is a class job's parameters, its records after its `ClassP`; `totals` and `counters` the run's words.
-    unsafe fn run(&self, p: *const u8, totals: *mut u32, counters: *mut u32, counted: bool, out: impl FnOnce(&[usize]) -> Out) -> Result<Out, String> {
+    /// `ar` is null or the program's arena for the job (`ClassArena`), live while it runs; `keeps`: its rows are
+    /// written (a scatter's, a grow's), its texts then made there.
+    unsafe fn run(&self, p: *const u8, ar: *const ClassArena, keeps: bool, totals: *mut u32, counters: *mut u32, counted: bool, out: impl FnOnce(&[usize]) -> Out) -> Result<Out, String> {
         // SAFETY: the caller's.
         let c = unsafe { records(p) }.ok_or("a class job with no records")?;
         let descs = c.descs();
-        let parts = crate::class::parts(&descs, self.atoms, self.cache, &c.slots)?;
+        // Its made texts into the program's arena, where its job binds one (as its stages' go there), when its rows
+        // are kept: a count's are not, its texts its own book's (none claimed twice, by its count and its scatter).
+        let book = match unsafe { ar.as_ref() }.filter(|ar| !ar.a.is_null() && keeps) {
+            // SAFETY: the program's arena, live while it runs the job (`ClassArena`'s).
+            Some(&ar) => unsafe { Book::in_arena(ar) },
+            None => Default::default(),
+        };
+        let parts = crate::class::parts_in(&descs, self.atoms, self.cache, &c.slots, book)?;
         if self.parts.borrow().is_empty() {
             *self.parts.borrow_mut() = crate::class::names(&parts);
         }
@@ -89,6 +99,10 @@ impl Env {
                 unsafe { *totals.add(o) = u32::try_from(n).map_err(|_| format!("a class's stage of {n} rows past a count's 32 bits"))? };
             }
         }
+        // None where it runs again for its texts (`join_program::text_item`): its passes are counted.
+        if counters.is_null() {
+            return Ok(made.out);
+        }
         for (k, passed) in made.passed.iter().enumerate() {
             if let Some(w) = c.counter[k] {
                 for (m, &n) in passed.iter().enumerate() {
@@ -102,11 +116,11 @@ impl Env {
 }
 
 /// `ClassP::count`: the class run, its rows counted (none held); their count.
-unsafe extern "C" fn count(ctx: *const u8, p: *const u8, totals: *mut u32, counters: *mut u32) -> u64 {
+unsafe extern "C" fn count(ctx: *const u8, p: *const u8, ar: *const ClassArena, totals: *mut u32, counters: *mut u32) -> u64 {
     // SAFETY: `ctx` is the environment `params` gave it, which the program's maker holds.
     let env = unsafe { &*ctx.cast::<Env>() };
     // SAFETY: the program's parameters and words for the job.
-    match unsafe { env.run(p, totals, counters, true, |slots| Out::counting(slots.len())) } {
+    match unsafe { env.run(p, ar, false, totals, counters, true, |slots| Out::counting(slots.len())) } {
         Ok(out) => out.len() as u64,
         Err(why) => {
             env.fail(why);
@@ -117,11 +131,11 @@ unsafe extern "C" fn count(ctx: *const u8, p: *const u8, totals: *mut u32, count
 
 /// `ClassP::scatter`: the class run again, its rows written into the table its count placed (`cap` rows a slot, each
 /// slot's column at its slot's), from row `at`.
-unsafe extern "C" fn scatter(ctx: *const u8, p: *const u8, o: *mut i64, cap: u32, at: u32) {
+unsafe extern "C" fn scatter(ctx: *const u8, p: *const u8, ar: *const ClassArena, o: *mut i64, cap: u32, at: u32) {
     // SAFETY: as `count`'s.
     let env = unsafe { &*ctx.cast::<Env>() };
     // SAFETY: the table holds `cap` rows a slot, placed from the count for this job's rows alone; no words counted.
-    let run = unsafe { env.run(p, core::ptr::null_mut(), core::ptr::null_mut(), false, |slots| Out::into_cols_from(slots, o, cap as usize, at as usize)) };
+    let run = unsafe { env.run(p, ar, true, core::ptr::null_mut(), core::ptr::null_mut(), false, |slots| Out::into_cols_from(slots, o, cap as usize, at as usize)) };
     if let Err(why) = run {
         env.fail(why);
     }
@@ -129,11 +143,11 @@ unsafe extern "C" fn scatter(ctx: *const u8, p: *const u8, o: *mut i64, cap: u32
 
 /// `ClassP::grow`: the class run straight into the table's room, each slot's column at its slot's; its rows (more
 /// than the room where it made more: the gate stops the program there).
-unsafe extern "C" fn grow(ctx: *const u8, p: *const u8, totals: *mut u32, counters: *mut u32, o: *mut i64, cap: u32) -> u64 {
+unsafe extern "C" fn grow(ctx: *const u8, p: *const u8, ar: *const ClassArena, totals: *mut u32, counters: *mut u32, o: *mut i64, cap: u32) -> u64 {
     // SAFETY: as `count`'s.
     let env = unsafe { &*ctx.cast::<Env>() };
     // SAFETY: the table's room is `cap` rows a slot, its slots' columns written by this job alone; the program's words.
-    match unsafe { env.run(p, totals, counters, true, |slots| Out::into_cols(slots, o, cap as usize)) } {
+    match unsafe { env.run(p, ar, true, totals, counters, true, |slots| Out::into_cols(slots, o, cap as usize)) } {
         Ok(out) => out.len() as u64,
         Err(why) => {
             env.fail(why);

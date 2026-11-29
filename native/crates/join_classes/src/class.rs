@@ -680,8 +680,12 @@ pub fn fits(d: &[Desc], out: &[usize]) -> Result<Vec<&'static str>, String> {
 /// `cache` is the store's rolling cache (decision 0478 R3: the verdicts and kept texts the program reads and keeps),
 /// null where none is: a verdict and a kept text are then made each time.
 pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, cache: *const u8, out: &[usize]) -> Result<Vec<Part<'a>>, String> {
+    parts_in(d, atoms, cache, out, Default::default())
+}
+
+/// `parts`, its made texts' values places in `book` (a program's arena's, `Book::in_arena`, where a class job's are).
+pub fn parts_in<'a>(d: &[Desc<'a>], atoms: *const u8, cache: *const u8, out: &[usize], book: Texts) -> Result<Vec<Part<'a>>, String> {
     let specs = specs(d, out, false)?;
-    let book: Texts = Default::default();
     Ok(specs
         .into_iter()
         .zip(d)
@@ -752,21 +756,6 @@ pub struct Made {
     pub texts: Option<Texts>,
 }
 
-/// A class's made texts, its rows let go (`Made::into_texts`): what its head's texts are read from.
-pub struct MadeTexts(Option<Texts>);
-
-impl MadeTexts {
-    /// The bytes of made text `v` (a `NodeText` part's value): none for a value no part made.
-    ///
-    /// # Safety
-    ///
-    /// The sources its texts lie in are live (its run's views').
-    pub unsafe fn text(&self, v: i64) -> Option<&[u8]> {
-        // SAFETY: as this function's.
-        unsafe { self.0.as_ref()?.borrow().get(v) }
-    }
-}
-
 impl Made {
     /// The bytes of made text `v` (a `NodeText` part's value): none for a value no part made.
     ///
@@ -776,11 +765,6 @@ impl Made {
     pub unsafe fn text(&self, v: i64) -> Option<&[u8]> {
         // SAFETY: as this function's.
         unsafe { self.texts.as_ref()?.borrow().get(v) }
-    }
-
-    /// Its made texts, its rows (their block) let go.
-    pub fn into_texts(self) -> MadeTexts {
-        MadeTexts(self.texts)
     }
 
     /// Its rows, row by row (a test's or the lab's comparison).

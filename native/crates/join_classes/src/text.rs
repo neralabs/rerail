@@ -1,5 +1,6 @@
 //! The text parts: a text a row makes, read where its atom's bytes lie, and the tests of it.
 
+use rerail_ukl_rust::join_program::ClassArena;
 use crate::chunk::{CHUNK, Chunk};
 use crate::parts::{Step, Val};
 
@@ -278,17 +279,28 @@ mod tests {
 
 /// A class run's made texts, one value a content (as the program's canonical arena keeps them, decision 0659): a
 /// text's value is its place here; its bytes where its source lies (a node's text, `lying`) or held here (`made`).
+/// Or a program's arena's (`in_arena`, a class job's): each text made into it as its stages' are, its value theirs.
 #[derive(Default)]
 pub struct Book {
     texts: Vec<(*const u8, usize)>,
     held: Vec<Box<[u8]>>,
     by_text: std::collections::HashMap<&'static [u8], i64>,
+    arena: Option<ClassArena>,
 }
 
 /// The book a class's text parts share (`class::parts` makes one a run).
 pub type Texts = std::rc::Rc<core::cell::RefCell<Book>>;
 
 impl Book {
+    /// The book of a program's arena `ar` (`join_program::arena_text`): its texts made there, as its stages' are.
+    ///
+    /// # Safety
+    ///
+    /// `ar`'s arena (and its canonical table, where canonical) is live while the book is.
+    pub unsafe fn in_arena(ar: ClassArena) -> Texts {
+        std::rc::Rc::new(core::cell::RefCell::new(Book { arena: Some(ar), ..Default::default() }))
+    }
+
     fn put(&mut self, b: &'static [u8]) -> i64 {
         let v = self.texts.len() as i64;
         self.texts.push((b.as_ptr(), b.len()));
@@ -302,6 +314,9 @@ impl Book {
     ///
     /// `b`'s bytes are live, unchanged, while the book is (its run's views').
     pub unsafe fn lying(&mut self, b: &[u8]) -> i64 {
+        if self.arena.is_some() {
+            return self.made(b);
+        }
         // SAFETY: as this function's.
         let b: &'static [u8] = unsafe { core::slice::from_raw_parts(b.as_ptr(), b.len()) };
         match self.by_text.get(b) {
@@ -312,6 +327,10 @@ impl Book {
 
     /// The value of text `b`, its bytes held here where no text of them is yet.
     pub fn made(&mut self, b: &[u8]) -> i64 {
+        if let Some(ar) = &self.arena {
+            // SAFETY: the arena is live while the book is (`in_arena`'s).
+            return unsafe { rerail_ukl_rust::join_program::arena_text(ar, b) };
+        }
         if let Some(&v) = self.by_text.get(b) {
             return v;
         }
@@ -328,6 +347,10 @@ impl Book {
     ///
     /// The sources its texts lie in are live (`lying`'s).
     pub unsafe fn get<'a>(&self, v: i64) -> Option<&'a [u8]> {
+        if let Some(ar) = &self.arena {
+            // SAFETY: as `made`'s.
+            return unsafe { rerail_ukl_rust::join_program::arena_text_bytes(ar.a, v) };
+        }
         let &(p, n) = self.texts.get(usize::try_from(v).ok()?)?;
         // SAFETY: as this function's; a held text's are the book's own.
         Some(if n == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p, n) } })

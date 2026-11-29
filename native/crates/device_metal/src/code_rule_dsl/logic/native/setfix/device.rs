@@ -1767,9 +1767,6 @@ struct Run<'p> {
     /// Per stage that reads a view (or the `has` axis) in place, its record as its stage binds it and its blocks'
     /// addresses (`mj::bound_right`): what its class's view part reads through (`descs`).
     views: Vec<Option<(Box<mj::Stage>, u64, u64)>>,
-    /// Its class's run, once made (`run_classes`): its made texts (`MadeTexts::text`), which its head's texts are
-    /// read from in place of the arena's; its rows taken into `uniq`, then let go.
-    made: Option<rerail_join_classes::class::MadeTexts>,
     /// Per witness stage, its probes' records as `Batch::witness` binds them and their blocks' addresses (as `views`).
     witness: Vec<Vec<(Box<mj::Stage>, u64, u64)>>,
     /// Per row-text stage with an automaton (a text test's, a verdict's, a replacement's), its bytes where the automata
@@ -1791,10 +1788,6 @@ struct Run<'p> {
     stratum: u64,
     /// Its join's shape's name (`shape_of`), made once its stages are encoded: its launches' labels name it.
     shape: std::cell::OnceCell<String>,
-    /// Run by its shape's class (the join lab's design, §4: `Run::class_inputs`), not its stages: on the CPU device, a
-    /// run whose every stage is a part of a built class. Its batch builds only the indexes its stages probe; the class
-    /// runs once the batch is done (`run_classes`).
-    class: bool,
     /// Its class runs beside its program, and the two are held to one another's rows (`RERAIL_JOIN_CLASSES=check`).
     check: bool,
     /// A rule run by its shape's class inside its program, its class job (`class_item`, `class_job`): its stages are
@@ -2127,7 +2120,7 @@ impl<'p> Run<'p> {
         if uniq_cols.len() > 16 {
             return Err("a head of more than 16 slots".into());
         }
-        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], autos: (0..plan.stages.len()).map(|_| None).collect(), made: None, witness: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), class: false, check: false, item: None, item_grows: false })
+        Ok(Run { plan: Rc::new(plan.clone()), _plan: std::marker::PhantomData, io, tables, caps, totals, counters, counter, rels: vec![None; plan.stages.len()], places: vec![None; plan.stages.len()], screens: vec![None; plan.stages.len()], key: None, consts: vec![Vec::new(); plan.stages.len()], views: vec![None; plan.stages.len()], autos: (0..plan.stages.len()).map(|_| None).collect(), witness: vec![Vec::new(); plan.stages.len()], probes: vec![None; plan.stages.len()], uniq: None, uniq_cols, raw: false, arena: None, stratum, shape: std::cell::OnceCell::new(), check: false, item: None, item_grows: false })
     }
 
     /// The space for stage `k`'s rows out, from its input's space.
@@ -2426,7 +2419,7 @@ impl<'p> Run<'p> {
             return Ok(false);
         }
         let rounds = own.is_some();
-        if rounds && (class_item::off() || classes_checked() || self.plan.arena.iter().any(|&a| a)) {
+        if rounds && (class_item::off() || classes_checked()) {
             return Ok(false);
         }
         if !self.plan.stages.iter().enumerate().all(|(k, s)| match &s.kind {
@@ -2518,26 +2511,20 @@ impl<'p> Run<'p> {
             return Ok(true);
         }
         // A class job in its first level, as a round's (`class_job`): its count places its last table, its head made
-        // distinct from it as its stages' would be. A head of made texts runs once the batch is done (`run_classes`):
-        // its class's texts are its own, not the program's arena's.
-        if !self.plan.arena.iter().any(|&a| a) && !classes_checked() {
+        // distinct from it as its stages' would be, its made texts in the program's arena.
+        if !classes_checked() {
             self.class_job(names);
             return Ok(true);
         }
-        // Its class runs once the batch is done (`run_classes`, `check_classes`): the indexes it probes are kept built
-        // there, where another batch built one too (`Batch::read_after`).
+        // Run by its stages, and its class beside them once the batch is done (`check_classes`): the indexes it probes
+        // are kept built there, where another batch built one too (`Batch::read_after`).
         for (dev, ix) in self.rels.iter().flatten().map(|(r, ix)| (r, ix)).chain(self.probes.iter().flatten().flatten().map(|(r, ix, _)| (r, ix))) {
             if let Some(ix) = ix {
                 batch.read_after(dev, ix);
             }
         }
-        if classes_checked() {
-            // Run as before, and its class beside it once it is done (`check_classes`).
-            self.check = true;
-            return Ok(false);
-        }
-        self.class = true;
-        Ok(true)
+        self.check = true;
+        Ok(false)
     }
 
     /// Its class item (`class_item`): its stages' tables guessed as a round's stages guess them (`encode_stage`), its
@@ -2558,7 +2545,7 @@ impl<'p> Run<'p> {
             self.caps[o] = self.guess(k, self.caps[i].max(1), nr.unwrap_or(right), &own.growth);
         }
         let held: Vec<Rc<mj::DevRel>> = self.rels.iter().flatten().map(|(r, _)| r.clone()).collect();
-        // The atoms' directory for its text reads, as `run_classes` makes it: the store's runs now.
+        // The atoms' directory for its text reads: the store's runs now.
         let atoms: Vec<rerail_blocks::atoms::Run> = names.atoms.runs().iter().map(|(r, _)| *r).collect();
         // SAFETY: what its records point at is the run's (its views' records, automata and relations: `held`), and the
         // run holds the item; its program is done before the run is dropped. The rolling cache is the store's.
@@ -2593,10 +2580,15 @@ impl<'p> Run<'p> {
                 }
             }
         }
+        // Its texts go into this batch's arena, as its text stages' would (`Batch::class_item`).
+        let texts = self.makes_texts();
+        if texts {
+            self.arena = Some(batch.arena().map_err(|e| format!("{e:?}"))?);
+        }
         let p = self.item.as_ref().expect("its item").params();
         // The chain's stage records, which each call of the job makes its class from (`rerail_join_classes::item`).
         let (head, recs) = self.records()?;
-        batch.class_item(&p, (&head, &recs), &[], last, &self.totals, &self.counters, &out, grow).map_err(|e| format!("{e:?}: a class item"))?;
+        batch.class_item(&p, (&head, &recs), &[], last, &self.totals, &self.counters, &out, grow, texts).map_err(|e| format!("{e:?}: a class item"))?;
         self.tables[last] = Some(out);
         rep.class_items += 1;
         // A rule run by its class, its rows the job's.
@@ -2640,7 +2632,7 @@ fn encode_levels(runs: &mut [(&mut Run<'_>, usize)], batch: &mut mj::Batch, rep:
                 r.encode_item(batch, rep)?;
                 continue;
             }
-            if k >= *from && k < r.plan.stages.len() && !r.class && r.item.is_none() {
+            if k >= *from && k < r.plan.stages.len() && r.item.is_none() {
                 let before = batch.records;
                 r.encode_stage(k, batch, rep, own, names)?;
                 records[x] += batch.records - before;
@@ -2648,13 +2640,13 @@ fn encode_levels(runs: &mut [(&mut Run<'_>, usize)], batch: &mut mj::Batch, rep:
         }
     }
     // A class item's head made distinct from its last table as its stages' would be (a lattice head's rule's).
-    for (r, _) in runs.iter_mut().filter(|(r, _)| !r.class) {
+    for (r, _) in runs.iter_mut() {
         r.encode_head(batch)?;
     }
     // The join lab's captures (`join_capture`): each run's shape, rule, work (its inputs' rows) and stage records,
     // named on the launch that runs it; a class item's rule named as one (`rule item:…`: no stage records).
     if batch.capturing() {
-        for (x, (r, _)) in runs.iter().enumerate().filter(|(_, (r, _))| !r.class) {
+        for (x, (r, _)) in runs.iter().enumerate() {
             let work = r.rels.iter().flatten().map(|(rel, _)| rel.rows as u64).sum::<u64>().max(1);
             let shape = r.shape.get_or_init(|| shape_of(r, &r.plan).name()).clone();
             let rule = format!("rule {}{:016x}", if r.item.is_some() { "item:" } else { "" }, r.plan.key);
@@ -2670,6 +2662,11 @@ impl<'p> Run<'p> {
     /// texts all in the new batch's arena.
     fn first_textfn(&self) -> Option<usize> {
         self.plan.stages.iter().position(|s| makes_text(s.desc.mode))
+    }
+
+    /// Whether it makes texts into its arena: a text stage's, or its head's.
+    fn makes_texts(&self) -> bool {
+        self.plan.stages.iter().any(|s| makes_text(s.desc.mode)) || self.plan.arena.iter().any(|&a| a)
     }
 
     /// Whether its texts found the arena full and it could not grow (`mj::Arena::grow`): its jobs wanted past its room.
@@ -3271,79 +3268,6 @@ fn tally_parts(rep: &mut Report, names: &[&str]) {
     rep.class_text_tests += n(|n| matches!(n, "TextTest" | "TextOp"));
 }
 
-/// The runs `runs` their shapes' classes run (`Run::class`), run once their batch built the indexes they probe: each
-/// one's distinct rows (`made`, made distinct by a hash of each row, in their first order) and each stage's rows out,
-/// where the program's would have left them (`totals`, `caps`): what `counted` and the head read. A text the atoms
-/// directory does not hold refuses the stratum, as the program's stage does (`Run::failed`).
-fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) -> Result<(), String> {
-    if !runs.iter().any(|r| r.class) {
-        return Ok(());
-    }
-    let _h = crate::code_rule_dsl::logic::lanes::prof::host("device join (decision 0095)", "classes: runs by their shapes' classes");
-    // The atoms' directory for the host's reads, its runs the store's.
-    let atoms: Vec<rerail_blocks::atoms::Run> = names.atoms.runs().iter().map(|(r, _)| *r).collect();
-    let dir = rerail_blocks::atoms::AtomsDir::host(&atoms);
-    for r in runs.iter_mut().filter(|r| r.class) {
-        // Its distinct rows written once, as its last part makes them, straight into the table its head's rows are
-        // read from and placed from (`uniq`), as the program's would be: the first of each in order, made distinct
-        // while their chunk is in cache (`Out::distinct`). Its room the rows guessed; rows past it go on in the
-        // class's own chunks, and the table is made again at their count (the guess's miss, its one copy).
-        let (w, guess) = (r.uniq_cols.len(), r.class_rows());
-        let mut made = None;
-        let uniq = mj::Table::written(w, guess, |dst, cap| {
-            made = Some((|| {
-                let descs = r.descs();
-                let parts = rerail_join_classes::class::parts(&descs, dir.root(), names.atoms.kept().cache(), &r.uniq_cols)?;
-                tally_parts(rep, &rerail_join_classes::class::names(&parts));
-                // SAFETY: `dst` holds `w` columns of `cap` rows (`Table::written`'s, `slots.max(1) * cap` values),
-                // which only this class writes while `made`'s rows are taken.
-                let out = unsafe { rerail_join_classes::parts::Out::into(w, dst.as_mut_ptr(), cap) }.distinct(guess);
-                rerail_join_classes::class::run_into(&parts, &r.uniq_cols, out)
-            })());
-        })
-        .map_err(|e| format!("{e:?}: a class's table of {guess} rows"))?;
-        let made = made.ok_or("a class's table never written")??;
-        if made.unheld > 0 {
-            return Err("a text read of a symbol the atoms directory does not hold".to_owned());
-        }
-        let word = |n: u64| u32::try_from(n).map_err(|_| format!("a class's {n} rows past a count's 32 bits"));
-        for (k, &n) in made.counts.iter().enumerate() {
-            let (i, o) = r.io[k];
-            if i != o {
-                r.totals.set(o, word(n)?);
-                r.caps[o] = n as usize;
-            }
-        }
-        // Each stage's counters as its program's count pass adds them: its matches, then each passed count.
-        for (k, passed) in made.passed.iter().enumerate() {
-            if let Some(c) = r.counter[k] {
-                for (m, &n) in passed.iter().enumerate() {
-                    r.counters.set(c + m, word(n)?);
-                }
-            }
-        }
-        let distinct = made.out.len();
-        let uniq = if made.out.past() == 0 {
-            uniq
-        } else {
-            let out = &made.out;
-            mj::Table::written(w, distinct, |dst, cap| {
-                for c in 0..w {
-                    out.read(c, 0, &mut dst[c * cap..c * cap + distinct]);
-                }
-            })
-            .map_err(|e| format!("{e:?}: a class's {distinct} rows"))?
-        };
-        r.totals.set(r.totals.len - 1, word(distinct as u64)?);
-        r.uniq = Some(uniq);
-        rep.classed += 1;
-        rep.class_rows += distinct as u64;
-        // Its made texts, which its head's are read from (`decode`); its rows are the table's now.
-        r.made = Some(made.into_texts());
-    }
-    Ok(())
-}
-
 /// Runs whose submission completed, finished: an overflowing stage run again from its exact count (in a batch of
 /// their own), then the rows into the store (`fresh`) and each step's counts. `rules` are the runs' rules, in order.
 /// `full`: the bytes its program's claims wanted where they passed its arena (decision 0603 step 5): every run again
@@ -3354,22 +3278,20 @@ fn run_classes(runs: &mut [Run<'static>], names: &Interner, rep: &mut Report) ->
 fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh], rep: &mut Report, mut full: usize, read_lost: u32,
             pre: Option<PrePlaced>) -> Result<Vector<u64>, String> {
     let reruns0 = rep.reruns;
-    // Indexes a class reads that its batch did not build (`Done::read_lost`: its program stopped before them, at a gate
-    // or past its arena): no class runs over them. The batch's class runs go again from their first stages, by their
-    // stages (`redo`; with every run where its arena passed, `full`).
+    // Indexes a checked class reads that its batch did not build (`Done::read_lost`: its program stopped before them,
+    // at a gate or past its arena): no class runs over them. The batch's checked runs go again from their first
+    // stages, unchecked (`redo`; with every run where its arena passed, `full`).
     let mut redo: Vec<usize> = Vec::new();
     if read_lost > 0 {
         for (k, r) in runs.iter_mut().enumerate() {
-            if r.class || r.check {
+            if r.check {
                 redo.push(k);
             }
-            (r.class, r.check) = (false, false);
+            r.check = false;
         }
-        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "class runs run again by their stages, an index they read not built by their batch", redo.len() as u64);
+        crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "checked class runs run again by their stages, an index they read not built by their batch", redo.len() as u64);
     }
-    // The runs their shapes' classes run, now that the batch built the indexes they probe: never run again below.
-    run_classes(&mut runs, names, rep)?;
-    let mut pending: Vector<usize> = (0..runs.len()).filter(|&k| !runs[k].class).collect();
+    let mut pending: Vector<usize> = (0..runs.len()).collect();
     let mut batch: Option<mj::Batch> = None;
     loop {
         if full > 0 {
@@ -3499,14 +3421,8 @@ fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], st
             if !a {
                 return Ok(None);
             }
-            // A class's made texts are its own (`Run::made`, read where their sources lie), else the arena's.
-            let ar = if r.made.is_some() { None } else { Some(r.arena.as_ref().ok_or("an arena text with no arena")?) };
-            // SAFETY: a class's texts lie in its run's views' sources, which its plan holds.
-            let text = |v: i64| match (&r.made, ar) {
-                (Some(m), _) => unsafe { m.text(v) },
-                (None, Some(ar)) => ar.text(v),
-                (None, None) => None,
-            };
+            let ar = r.arena.as_ref().ok_or("an arena text with no arena")?;
+            let text = |v: i64| ar.text(v);
             // A node's text whose node the head holds: its term's atom (decision 0706 E1), the rest interned.
             let mut symbols: HashMap<i64, i64> = HashMap::new();
             if let (Some(nc), Some(source)) = (plan.arena_node[c], plan.nodes.as_deref().and_then(node_source)) {
@@ -3815,8 +3731,8 @@ fn encode_place(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], stor
         let rel = &store.rels[h];
         let k = rel.k;
         let from: Vec<usize> = (0..runs.len()).filter(|&x| rules[x].2 == h).collect();
-        // A head a class's run makes rows of is read back (`complete`): its rows are the host's once the batch is done.
-        if from.iter().any(|&x| rules[x].0.arena.iter().any(|&a| a) || runs[x].class) || rel.folds() || k == 0 || k > 16 || (rel.n > 0 && k > mj::MAX_KEYS) {
+        // A head of made texts is read back (`complete`): its texts are the host's symbols once the batch is done.
+        if from.iter().any(|&x| rules[x].0.arena.iter().any(|&a| a)) || rel.folds() || k == 0 || k > 16 || (rel.n > 0 && k > mj::MAX_KEYS) {
             continue;
         }
         let guess: usize = from.iter().map(|&x| runs[x].uniq.as_ref().map_or(0, |u| u.cap)).sum();
@@ -3959,8 +3875,8 @@ fn place(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], store: &Sto
         let rel = &store.rels[h];
         let k = rel.k;
         let from: Vec<(usize, usize)> = runs.iter().enumerate().filter(|&(x, _)| rules[x].2 == h).map(|(x, r)| (x, r.totals.get(r.totals.len - 1) as usize)).collect();
-        // A head a class's run makes rows of is read back below: placing it here would be a launch of its own.
-        if from.iter().any(|&(x, _)| rules[x].0.arena.iter().any(|&a| a) || runs[x].class) || rel.folds() || k == 0 || k > 16 || (rel.n > 0 && k > mj::MAX_KEYS) {
+        // A head of made texts is read back below: placing it here would be a launch of its own.
+        if from.iter().any(|&(x, _)| rules[x].0.arena.iter().any(|&a| a)) || rel.folds() || k == 0 || k > 16 || (rel.n > 0 && k > mj::MAX_KEYS) {
             continue;
         }
         placed.heads.push(h);

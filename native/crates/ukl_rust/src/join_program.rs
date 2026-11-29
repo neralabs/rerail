@@ -92,15 +92,71 @@ const PK_CLASS_GROW: u32 = 36;
 #[derive(Clone, Copy)]
 pub struct ClassP {
     /// Runs the class over its input as it lies now: its stages' row counts into `totals` and their counters into
-    /// `counters` (the last stage's not: its scatter's), its rows counted, none held; their count.
-    pub count: unsafe extern "C" fn(ctx: *const u8, p: *const u8, totals: *mut u32, counters: *mut u32) -> u64,
+    /// `counters` (the last stage's not: its scatter's), its rows counted, none held; their count. Its made texts go
+    /// into `ar`'s arena, as its stages' would.
+    pub count: unsafe extern "C" fn(ctx: *const u8, p: *const u8, ar: *const ClassArena, totals: *mut u32, counters: *mut u32) -> u64,
     /// Runs the class again, its rows into the table its count placed: slot `k`'s column at `o + k * cap`, from row
     /// `at`.
-    pub scatter: unsafe extern "C" fn(ctx: *const u8, p: *const u8, o: *mut i64, cap: u32, at: u32),
+    pub scatter: unsafe extern "C" fn(ctx: *const u8, p: *const u8, ar: *const ClassArena, o: *mut i64, cap: u32, at: u32),
     /// Runs the class straight into a table of room `cap` (slot `k`'s column at `o + k * cap`), its stages' counts
     /// and counters written (its last stage's too, past its room where it made more); its rows.
-    pub grow: unsafe extern "C" fn(ctx: *const u8, p: *const u8, totals: *mut u32, counters: *mut u32, o: *mut i64, cap: u32) -> u64,
+    pub grow: unsafe extern "C" fn(ctx: *const u8, p: *const u8, ar: *const ClassArena, totals: *mut u32, counters: *mut u32, o: *mut i64, cap: u32) -> u64,
     pub ctx: *const u8,
+}
+
+/// A class job's text arena: the program's, where its made texts go as its stages' (`row_text`'s) would
+/// (`arena_text`). `a` null: its job binds none (its class makes no texts). Its stage's `agg[0]`: bit 1 its arena
+/// bound, bit 0 that arena canonical (`canon_text`, table `t`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ClassArena {
+    pub a: *mut u32,
+    pub t: *mut u32,
+    pub ctl: *mut u32,
+    pub canon: u32,
+}
+
+/// A class job's stage's `agg[0]` bits (`ClassArena`'s): its arena bound, and that arena canonical.
+pub const CLASS_ARENA: u32 = 2;
+pub const CLASS_CANON: u32 = 1;
+
+/// Text `b` made into the arena `ar`, as a stage's made text is (`row_text`'s `arena_claim`, then `text_value`): its
+/// value; -1 where the arena is full (its phase runs again) or its canonical table is (the phase parks).
+///
+/// # Safety
+///
+/// `ar` is a program's arena, live, its table where canonical.
+pub unsafe fn arena_text(ar: &ClassArena, b: &[u8]) -> i64 {
+    let canon = ar.canon != 0;
+    let len = b.len() as u32;
+    // A canonical text already in its table is that one's: none claimed again (a class job's count and its
+    // scatter each make its texts).
+    if canon && let Some(v) = canon_find(ar.a, ar.t, b) {
+        return v;
+    }
+    let (off, full) = arena_claim(ar.a, len, canon);
+    if !full {
+        core::ptr::copy_nonoverlapping(b.as_ptr(), (ar.a as *mut u8).add(16 + off as usize), b.len());
+    }
+    if full {
+        // Its phase parks, and runs its texts again once the host maps more (`made`'s flag).
+        at(ar.ctl.add(6)).fetch_or(64, SeqCst);
+    }
+    text_value(ar.a, ar.t, ar.ctl, canon, off, len, full)
+}
+
+/// The bytes of arena text `v` (`arena_value`'s) in arena `a`: none for -1 or a value past its room.
+///
+/// # Safety
+///
+/// `a` is a program's arena, live while the bytes are read.
+pub unsafe fn arena_text_bytes<'a>(a: *const u32, v: i64) -> Option<&'a [u8]> {
+    let off = ((v as u64) >> 24) & ((1u64 << 39) - 1);
+    let len = (v & 0xff_ffff) as u32;
+    if v == -1 || v >= 0 || off + len as u64 > *a.add(1) as u64 {
+        return None;
+    }
+    Some(core::slice::from_raw_parts(arena_bytes(a).add(off as usize), len as usize))
 }
 
 // ---- The records, as the source lays them out (its sizes and offsets asserted there, and here). ----
@@ -3629,6 +3685,16 @@ unsafe fn radix_scatter_tile(sp: &SortPass, n: u32, shift: u32, tiles: u32, tile
     });
 }
 
+/// Class job `j`'s text arena (`ClassArena`): the program's arena and its canonical table where its stage's bits
+/// say its job binds them, else none.
+unsafe fn class_arena(j: &Job, b: &Bufs, ctl: *mut u32) -> ClassArena {
+    let bits = (*j.s).agg[0];
+    if bits & CLASS_ARENA == 0 {
+        return ClassArena { a: core::ptr::null_mut(), t: core::ptr::null_mut(), ctl, canon: 0 };
+    }
+    ClassArena { a: j.a, t: b.h, ctl, canon: bits & CLASS_CANON }
+}
+
 // ---- Text rows: a SIMD group's on a GPU, a thread's here. ----
 
 /// Mode 10's rows of SIMD group `sg` (`row_text_one`): each row's keep bit and made text (`counts`, `V`).
@@ -4080,6 +4146,29 @@ unsafe fn canon_text(a: *mut u32, t: *mut u32, off: u32, len: u32, ctl: *mut u32
     -1
 }
 
+/// The value of the text of bytes `mine` already in canonical table `t` (`canon_text`'s probes), none where it is
+/// not.
+unsafe fn canon_find(a: *mut u32, t: *mut u32, mine: &[u8]) -> Option<i64> {
+    let len = mine.len() as u32;
+    let h = mine.iter().fold(0x811c_9dc5u32, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+    let mask = *t;
+    let mut p = 0;
+    while p < CANON_PROBES && p <= mask {
+        let i = h.wrapping_add(p) & mask;
+        p += 1;
+        let e = at(t.add(4 + i as usize)).load(SeqCst);
+        if e == 0 {
+            return None;
+        }
+        let theirs = arena_bytes(a).add(e as usize - 1);
+        let elen = u32::from_le_bytes(core::ptr::read_unaligned(theirs.sub(4) as *const [u8; 4]));
+        if elen == len && core::slice::from_raw_parts(theirs, len as usize) == mine {
+            return Some(arena_value(e - 1, len));
+        }
+    }
+    None
+}
+
 /// A made text's value: none where the arena was full (the phase runs again), its canonical one in a canonical
 /// arena (`canon_text`, table `t`), else its own.
 unsafe fn text_value(a: *mut u32, t: *mut u32, ctl: *mut u32, canon: bool, off: u32, len: u32, full: bool) -> i64 {
@@ -4291,7 +4380,7 @@ impl Prog {
             }
             let n = if ns == 0 { count } else { self.seg_text_items(self.segs.add((s0 + s) as usize), cap) };
             for i in 0..n {
-                if (*self.items.add((at_ + i) as usize)).what >> 24 != PK_ROW_TEXT {
+                if !self.text_item(at_ + i) {
                     continue;
                 }
                 if g == 0 {
@@ -4301,6 +4390,17 @@ impl Prog {
             }
         }
         (NONE, 0)
+    }
+
+    /// Whether item `i` makes texts into the arena, run again where its phase parked for them (`phase_texts`): a row
+    /// text's, or a class job's that writes its rows and binds the arena (`ClassArena`).
+    unsafe fn text_item(&self, i: u32) -> bool {
+        let what = (*self.items.add(i as usize)).what;
+        match what >> 24 {
+            PK_ROW_TEXT => true,
+            PK_CLASS_SCATTER | PK_CLASS_GROW => (*(*self.jobs.add((what & 0xff_ffff) as usize)).s).agg[0] & CLASS_ARENA != 0,
+            _ => false,
+        }
     }
 
     /// Phase `p`'s text items to run again (`phase_texts`): its count emptied, its items to count them; their number.
@@ -4316,7 +4416,7 @@ impl Prog {
                 ((*seg).first, self.seg_text_items(seg, cap))
             };
             for i in 0..n {
-                m += u32::from((*self.items.add((a + i) as usize)).what >> 24 == PK_ROW_TEXT);
+                m += u32::from(self.text_item(a + i));
             }
         }
         self.ctl(10 + (self.a.phases + p) as usize).store(m.max(1), SeqCst);
@@ -4575,7 +4675,8 @@ impl Prog {
             PK_CLASS_COUNT => {
                 let p = &*(j.p as *const ClassP);
                 if t0 == 0 && t1 > 0 {
-                    *b.c = u32::try_from((p.count)(p.ctx, j.p as *const u8, j.totals, j.counters)).unwrap_or(u32::MAX);
+                    let ar = class_arena(j, b, self.ctl);
+                    *b.c = u32::try_from((p.count)(p.ctx, j.p as *const u8, &ar, j.totals, j.counters)).unwrap_or(u32::MAX);
                 }
                 if t0 <= 1 && t1 > 1 {
                     *b.c.add(1) = 0;
@@ -4586,11 +4687,15 @@ impl Prog {
                 let cap = core::ptr::addr_of!((*s).cap_out).read_volatile();
                 let n = (*b.c.add(1)).wrapping_sub(*b.c);
                 *j.totals.add((*s).out_slot as usize) = n;
-                (p.scatter)(p.ctx, j.p as *const u8, b.o, cap, 0);
+                let ar = class_arena(j, b, self.ctl);
+                (p.scatter)(p.ctx, j.p as *const u8, &ar, b.o, cap, 0);
             }
             PK_CLASS_GROW if t0 == 0 && t1 > 0 => {
                 let (p, s) = (&*(j.p as *const ClassP), j.s);
-                let n = (p.grow)(p.ctx, j.p as *const u8, j.totals, j.counters, b.o, (*s).cap_out);
+                let ar = class_arena(j, b, self.ctl);
+                // Run again for its texts where its phase parked (`text_item`): its counters already hold its passes.
+                let counters = if self.ctl(3).load(SeqCst) & 2 != 0 { core::ptr::null_mut() } else { j.counters };
+                let n = (p.grow)(p.ctx, j.p as *const u8, &ar, j.totals, counters, b.o, (*s).cap_out);
                 *j.totals.add((*s).out_slot as usize) = u32::try_from(n).unwrap_or(u32::MAX);
             }
             PK_CLASS_SCATTER | PK_CLASS_GROW => {}
