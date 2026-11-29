@@ -350,6 +350,7 @@ fn print_written(v: &Version) -> Result<String, Error> {
     }
     let lattice = ProgramFields::lattice(v);
     let tapes = ProgramFields::tapes(v);
+    let docs = ProgramFields::docs(v);
     // A relation's qualifiers the source states (`.decl r(…) cross_file`, decision 0652; 0099's `inline`, …), so the
     // text reads back as the version: the words a pass adds (`strategy`, a part's) are not source and stay out.
     let qualifiers = ProgramFields::qualifiers(v);
@@ -381,6 +382,7 @@ fn print_written(v: &Version) -> Result<String, Error> {
                 // `core.rerail`'s `docof` over every place stays an input (`lower::projections`).
                 _ if i == 0 && name == "docof" && inputs.iter().any(|r| r == "docof") => printed.push(format!("{c}: place")),
                 _ if tapes.get(&name).is_some_and(|cols| cols.contains(&i)) => printed.push(format!("{c}: tape")),
+                _ if docs.get(&name).is_some_and(|cols| cols.contains(&i)) => printed.push(format!("{c}: doc")),
                 // A program's own place column: the lowering holds every place as a node (`lower::ty`, decision 0724
                 // §3), so which place it held is not known here; `place` lowers to the same column, and the type check
                 // takes it for the one type its rows' other columns give.

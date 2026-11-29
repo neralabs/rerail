@@ -936,6 +936,7 @@ struct Given {
     kindsets: BTreeMap<String, Vec<String>>,
     lattice: BTreeMap<String, LatticeDecl>,
     tapes: BTreeMap<String, BTreeSet<usize>>,
+    docs: BTreeMap<String, BTreeSet<usize>>,
     qualifiers: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -957,7 +958,7 @@ impl Given {
         // qualifiers `unseed` would take for the include's (`misc-seen`'s `rr_cover4` lost its `no_inline` to
         // `version`'s).
         let qualifiers = F::qualifiers(p).into_iter().filter(|(r, _)| !helpers.contains(r)).collect();
-        Given { decls, inputs, natives: F::natives(p), kindsets: F::kindsets(p), lattice: F::lattice(p), tapes: F::tapes(p), qualifiers }
+        Given { decls, inputs, natives: F::natives(p), kindsets: F::kindsets(p), lattice: F::lattice(p), tapes: F::tapes(p), docs: F::docs(p), qualifiers }
     }
 }
 
@@ -1009,6 +1010,7 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
         .collect();
     super::tape_type::check_in(&statements, &seeds.given)?;
     super::place_type::check_in(&statements, &seeds.given)?;
+    super::document_rules::check_in(&statements, &seeds.given, &seeds.l.prog.qualifiers())?;
     drop(typing);
     let reading = crate::code_rule_dsl::logic::profile::span(|| "read the statements".to_owned());
     let declares_docof = statements.iter().any(|s| s.what() == Some(S::Decl("docof")));
@@ -1351,6 +1353,7 @@ struct Seeded {
     kindsets: BTreeSet<String>,
     lattice: BTreeSet<String>,
     tapes: BTreeSet<String>,
+    docs: BTreeSet<String>,
     qualifiers: BTreeSet<String>,
     lattices: BTreeSet<String>,
     three: BTreeSet<String>,
@@ -1408,11 +1411,12 @@ impl Lowerer {
     /// Each module's header was read once (`Given`); the scope's natives, kind sets, lattice, tapes and qualifiers are
     /// gathered over its modules, in order, and each field stated once.
     fn seed(&mut self, scope: &[&Module]) -> Seeded {
-        let mut seeded = Seeded { decls: BTreeSet::new(), inputs: BTreeSet::new(), natives: BTreeSet::new(), kindsets: BTreeSet::new(), lattice: BTreeSet::new(), tapes: BTreeSet::new(), qualifiers: BTreeSet::new(), lattices: BTreeSet::new(), three: BTreeSet::new(), violations: Vec::new() };
+        let mut seeded = Seeded { decls: BTreeSet::new(), inputs: BTreeSet::new(), natives: BTreeSet::new(), kindsets: BTreeSet::new(), lattice: BTreeSet::new(), tapes: BTreeSet::new(), docs: BTreeSet::new(), qualifiers: BTreeSet::new(), lattices: BTreeSet::new(), three: BTreeSet::new(), violations: Vec::new() };
         let mut natives = BTreeMap::new();
         let mut kindsets = BTreeMap::new();
         let mut lattice = BTreeMap::new();
         let mut tapes: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        let mut docs: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         let mut qualifiers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for m in scope {
             let g = &m.given;
@@ -1434,6 +1438,10 @@ impl Lowerer {
             seeded.tapes.extend(g.tapes.keys().cloned());
             for (rel, cols) in &g.tapes {
                 tapes.entry(rel.clone()).or_default().extend(cols.iter().copied());
+            }
+            seeded.docs.extend(g.docs.keys().cloned());
+            for (rel, cols) in &g.docs {
+                docs.entry(rel.clone()).or_default().extend(cols.iter().copied());
             }
             seeded.qualifiers.extend(g.qualifiers.keys().cloned());
             for (rel, qs) in &g.qualifiers {
@@ -1470,6 +1478,9 @@ impl Lowerer {
         if !tapes.is_empty() {
             self.prog.edit(|b| b.tapes(), |t| Field::Tapes(t), |t| tapes.into_iter().for_each(|(rel, cols)| t.entry(rel).or_default().extend(cols)));
         }
+        if !docs.is_empty() {
+            self.prog.edit(|b| b.docs(), |t| Field::Docs(t), |t| docs.into_iter().for_each(|(rel, cols)| t.entry(rel).or_default().extend(cols)));
+        }
         if !qualifiers.is_empty() {
             self.prog.edit(|b| b.qualifiers(), |q| Field::Qualifiers(q), |q| qualifiers.into_iter().for_each(|(rel, qs)| q.entry(rel).or_default().extend(qs)));
         }
@@ -1491,6 +1502,7 @@ impl Lowerer {
         p.edit(|b| b.kindsets(), |k| Field::Kindsets(k), |k| k.retain(|r, _| !seeded.kindsets.contains(r) || uses.contains(r)));
         p.edit(|b| b.lattice(), |d| Field::Lattice(d), |d| d.retain(|r, _| !seeded.lattice.contains(r)));
         p.edit(|b| b.tapes(), |t| Field::Tapes(t), |t| t.retain(|r, _| !seeded.tapes.contains(r)));
+        p.edit(|b| b.docs(), |t| Field::Docs(t), |t| t.retain(|r, _| !seeded.docs.contains(r)));
         p.edit(|b| b.qualifiers(), |q| Field::Qualifiers(q), |q| q.retain(|r, _| !seeded.qualifiers.contains(r)));
         self.lattices.retain(|r, _| !seeded.lattices.contains(r));
         self.three.retain(|r| !seeded.three.contains(r));
@@ -1983,6 +1995,14 @@ pub fn append_fields(a: &mut (impl crate::code_rule_dsl::logic::program_image::f
         }
         a.set_field(Field::Tapes(&all));
     }
+    let more = b.docs();
+    if !more.is_empty() {
+        let mut all = a.docs();
+        for (rel, cols) in more {
+            all.entry(rel).or_default().extend(cols);
+        }
+        a.set_field(Field::Docs(&all));
+    }
     let more = b.shapes();
     if !more.is_empty() {
         let mut all = a.shapes();
@@ -2044,6 +2064,7 @@ fn renamed_fields(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_
     b.fields().set_field(Field::Kindsets(&keyed(F::kindsets(v), &to)));
     b.fields().set_field(Field::Qualifiers(&keyed(F::qualifiers(v), &to)));
     b.fields().set_field(Field::Tapes(&keyed(F::tapes(v), &to)));
+    b.fields().set_field(Field::Docs(&keyed(F::docs(v), &to)));
     let natives: BTreeMap<String, _> = F::natives(v).into_iter().map(|(k, mut n)| {
         n.rename_reads(to);
         (to(&k), n)
@@ -3357,6 +3378,11 @@ impl Lowerer {
         for (i, (c, t)) in cols.iter().enumerate() {
             if t == "tape" {
                 self.prog.edit(|b| b.tapes(), |t| Field::Tapes(t), |t| {
+                    t.entry(name.clone()).or_default().insert(i);
+                });
+            }
+            if t == "doc" {
+                self.prog.edit(|b| b.docs(), |t| Field::Docs(t), |t| {
                     t.entry(name.clone()).or_default().insert(i);
                 });
             }

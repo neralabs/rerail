@@ -764,7 +764,7 @@ fn wave0_session(tag: &str, rules: &str, files: &[(&str, &str)], edits: &[(&str,
 fn wave0_an_aggregate_inside_recursion() {
     wave0_case(
         "agg",
-        ".decl reach(a: number, b: number)\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c), n = count : { dep(_, b) }, n >= 2.\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol) staged\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
+        ".decl reach(a: number, b: number) cross_file\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c), n = count : { dep(_, b) }, n >= 2.\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol) cross_file staged\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
         &[("a.py", "from b import x\n"), ("b.py", "from c import y\n"), ("c.py", "from d import z\n"), ("d.py", "x = 1\n"), ("e.py", "x = 1\n")],
         &[("e.py", "from b import q\n"), ("e.py", "x = 2\n"), ("e.py", "from b import q\n")],
     );
@@ -776,7 +776,7 @@ fn wave0_an_aggregate_inside_recursion() {
 fn wave0_a_negation_gain_inside_recursion() {
     wave0_case(
         "neg",
-        ".decl blocked(b: number)\nblocked(b) :- dep(b, s), mod_doc(s, \"stop\").\n.decl reach(a: number, b: number)\nreach(a, b) :- dep(a, b), !blocked(b).\nreach(a, c) :- reach(a, b), dep(b, c), !blocked(c).\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol) staged\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
+        ".decl blocked(b: number) cross_file\nblocked(b) :- dep(b, s), mod_doc(s, \"stop\").\n.decl reach(a: number, b: number) cross_file\nreach(a, b) :- dep(a, b), !blocked(b).\nreach(a, c) :- reach(a, b), dep(b, c), !blocked(c).\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol) cross_file staged\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
         &[("a.py", "from b import x\n"), ("b.py", "from c import y\n"), ("c.py", "from stop import q\nfrom d import z\n"), ("d.py", "from e import w\n"), ("e.py", "x = 1\n"), ("stop.py", "q = 1\n")],
         &[("c.py", "from d import z\n"), ("c.py", "from stop import q\nfrom d import z\n"), ("c.py", "from d import z\n")],
     );
@@ -788,7 +788,7 @@ fn wave0_a_negation_gain_inside_recursion() {
 fn wave0_a_row_derived_again_from_survivors() {
     wave0_case(
         "diamond",
-        ".decl reach(a: number, b: number) no_reach\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c).\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol) staged\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
+        ".decl reach(a: number, b: number) no_reach cross_file\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c).\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol) cross_file staged\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
         &[("a.py", "from b import x\nfrom c import y\n"), ("b.py", "from d import z\n"), ("c.py", "from d import z\n"), ("d.py", "from e import w\n"), ("e.py", "x = 1\n")],
         &[("a.py", "from c import y\n"), ("c.py", "x = 2\n"), ("c.py", "from d import z\n"), ("a.py", "from b import x\nfrom c import y\n")],
     );
@@ -802,7 +802,7 @@ fn wave0_a_compacted_start() {
     let files: Vec<(&str, &str)> = chain.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     wave0_case(
         "compact",
-        ".decl reach(a: number, b: number) no_reach\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c).\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol) staged\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
+        ".decl reach(a: number, b: number) no_reach cross_file\nreach(a, b) :- dep(a, b).\nreach(a, c) :- reach(a, b), dep(b, c).\n.violation FAR(at: node) code \"FAR\" \"A module that reaches one it does not import.\"\n.decl far_mod(ma: symbol) cross_file staged\nfar_mod(ma) :- reach(a, c), !dep(a, c), mod_doc(a, ma).\nFAR(i) :- impmod(i, _), docof(i, a), doc(a, _, ma), far_mod(ma).\n",
         &files,
         &[("m2.py", "x = 2\n"), ("m2.py", "from m3 import x\n")],
     );

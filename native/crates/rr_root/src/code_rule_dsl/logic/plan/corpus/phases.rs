@@ -869,8 +869,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
         // readers' entries by every row.
         let read_name = |e: &str| if staging.staged.contains(e) { format!("{name}{}{e}", crate::code_rule_dsl::logic::plan::phased::SEP) } else { e.to_owned() };
         // Every reader, file-local here or not: the prepared program's split decides which are (a probe it places nowhere,
-        // or finds cross-file, keys nothing, and its export is read whole, `memo::StageDigests`; its crossing is the
-        // engine's, not the author's: `file_local::crossings_checked`).
+        // or finds cross-file, keys nothing, and its export is read whole, `memo::StageDigests`).
         // Only a rule the outputs read, through rules, is probed: a probe is an output, and one of a rule no output reads
         // keys no entry and keeps alive all it reads (python/names' resolution, under a program of two of its
         // relations, where the outputs read none of it and the demand leaves it out).
@@ -1061,22 +1060,6 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result
     held.push(HeldStage { name: name.clone(), program: stage, probes: probes.clone(), whole: whole.clone() });
     let bound = crate::code_rule_dsl::logic::profile::bind(Stages(std::sync::Arc::new(held)));
     Ok(Some((left, Staged { _bound: bound, name, exports, probes, whole })))
-}
-
-/// `v` with each flag over every file that only gates per-file work applied last (decision 0686,
-/// `FileLocal::flags_applied_last`), if one is. Not in a phase's or the constants' own run, nor with `RERAIL_FLAGS_LAST=off`.
-pub fn flags_last(v: &std::sync::Arc<Version>, options: &serde_json::Value) -> Result<Option<std::sync::Arc<Version>>> {
-    if options.get(super::constants::OWN).is_some() || declared(&**v).is_some() || std::env::var("RERAIL_FLAGS_LAST").is_ok_and(|s| s == "off") {
-        return Ok(None);
-    }
-    let (gated, last) = crate::code_rule_dsl::typing::file_local::FileLocal::flags_applied_last(v).map_err(Error::Plan)?;
-    for (flag, cone) in &last.flags {
-        crate::code_rule_dsl::logic::profile::decision("flags applied last", || format!("{flag}: {} relations derived under each value ({})", cone.len(), cone.iter().take(6).cloned().collect::<Vec<_>>().join(", ")));
-    }
-    for (flag, why) in &last.refused {
-        crate::code_rule_dsl::logic::profile::decision("flags applied last", || format!("{flag}: {why}"));
-    }
-    Ok(gated)
 }
 
 /// The prefix of an existence read's relation (`existence_reads`).

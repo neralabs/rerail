@@ -686,6 +686,8 @@ pub fn document_column(relation: &str) -> Option<usize> {
         // Decision 0597 rule 8: a pass's tape-local relations and their kept rows (`guests::TAPE`, `guests::KEPT`),
         // each row led by its tape value's document.
         _ if relation.ends_with("_rr_kept") || relation.ends_with("_rr_kd") => Some(0),
+        // Decision 0729 rule 2: a per-file relation keyed by its document (`preparation::doc_key`).
+        _ if relation.ends_with("_rr_dk") => Some(0),
         _ => None,
     }
 }

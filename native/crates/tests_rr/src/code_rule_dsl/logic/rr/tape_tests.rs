@@ -978,6 +978,11 @@ UNUSED(i) :- kind(i, "import"), text(i, m), !named(m), py_names__reads_at(_, m).
 reached(m) :- dep(a, _), mod_doc(a, m).
 .violation FAR(at: node) code "F" "x"
 FAR(i) :- kind(i, "import"), text(i, m), reached(m).
+.decl sg(m: symbol)
+.callable sg f
+sg(m) :- kind(n, "x"), text(n, m).
+.decl ask(m: symbol) cross_file
+ask(m) :- sg(m).
 "#;
     // A library file's relations as the program that includes it declares them (`py-names-handed` in `py_names`):
     // `res`, `cross_file staged`, is read per file; the library's cross-file `h_cls` reads the program's staged `cls`.
@@ -993,12 +998,21 @@ h_cls(q) :- cls(q).
 cls(q) :- kind(n, "class"), text(n, q).
 .decl handed(q: symbol)
 handed(q) :- res(_, q).
+#include "env.rerail"
+unit(t) :- kind(n, "unit"), text(n, t).
+.decl req(t: symbol) cross_file
+req(t) :- unit(t).
 "#;
-    let root = cross_base_root("rr-doc-columns", &[("bad.rerail", bad), ("good.rerail", good), ("lib/handed.rerail", handed), ("names.rerail", names)]);
+    // A library's relation another file derives from its own facts (`c_tu` of `c/env`, derived in
+    // `compile-commands`): its rows are a document's, as the library declares the relation.
+    let env = ".decl unit(t: symbol) extensible\n";
+    // A program in T's shape declares the engine's facts as its own inputs: they are a document's still.
+    let own = ".decl text(n: node, s: symbol)\n.input text\n.decl tn(s: symbol)\ntn(s) :- text(_, s).\n.decl tw(s: symbol) cross_file\ntw(s) :- tn(s).\n";
+    let root = cross_base_root("rr-doc-columns", &[("bad.rerail", bad), ("good.rerail", good), ("lib/handed.rerail", handed), ("lib/env.rerail", env), ("names.rerail", names), ("own.rerail", own)]);
     let found = document_findings(&root, &root.with_extension("out"));
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(root.with_extension("out"));
-    assert_eq!(found, ["bad.rerail:12 RR322 late dep", "bad.rerail:14 RR320 wide imp", "bad.rerail:4 RR320 dep imp", "bad.rerail:7 RR321 held node"]);
+    assert_eq!(found, ["bad.rerail:12 RR322 late dep", "bad.rerail:14 RR320 wide imp", "bad.rerail:4 RR320 dep imp", "bad.rerail:7 RR321 held node", "names.rerail:9 RR320 req unit", "own.rerail:6 RR320 tw tn"]);
 }
 
 /// The rule files of the repository against 0729's rules: every finding, by rule, as the size of the rewrite. Each
@@ -1111,6 +1125,10 @@ const NOT_RUN: &[(&str, &str, &str)] = &[
     ("crates/json_rules/src/code_rule_dsl/logic/json_rules/engine_dialect.rs", "F", "the input of `host_reads_by_text`, whose output declares no crossing"),
     ("crates/tests_lang/src/code_rule_dsl/facts/vtab/syntax/tests.rs", "call", "`text_rows_kept`'s input: the reason a cross-file node's text is rows"),
     ("crates/tests_lang/src/code_rule_dsl/facts/vtab/syntax/tests.rs", "out", "`text_rows_kept`'s input: the reason a cross-file node's text is rows"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr301_kinds", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR301 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr321_at", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR321 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr320_dep", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR320 case: refused at load"),
+    ("crates/tests_rr/src/code_rule_dsl/logic/rr/tests.rs", "rr322_seen", "`the_engine_refuses_at_load_what_decision_0729s_lints_find`'s RR322 case: refused at load"),
 ];
 
 /// The string literals of Rust source `src`: raw (`r#"…"#`) as written, plain ones with `\n`, `\"` and `\\` read.

@@ -457,23 +457,24 @@ listed(d) :- dbg_try(_, _, d, _), dir_entry(d, _, _).
 .export asked_at by_path 1, ask_in by_path, answer by_key, resolved by_key
 .decl asked_at(p: symbol, k: symbol)
 asked_at(p, @cat(m, x)) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x), docof(s, d), doc(d, p, _).
-.decl imp(m: symbol, x: symbol)
-imp(m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x).
-.decl asked(m: symbol, x: symbol)
-asked(m, x) :- imp(m, x).
-asked(m2, y) :- asked(m, x), k = @cat(m, x), forward(k, m2, y).
-.decl ask_in(p: symbol, x: symbol)
-.decl module_path(m: symbol, p: symbol)
-module_path(m, p) :- doc(_, p, m).
-ask_in(p, x) :- asked(m, x), module_path(m, p).
+.decl imp(d: doc, m: symbol, x: symbol)
+imp(d, m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x), docof(s, d).
+// The asks, followed across files: each to the file of the module it names (decision 0729 rule 3).
+.decl asked(m: symbol, x: symbol) cross_file
+asked(m, x) :- imp(_, m, x).
+asked(m2, y) :- asked(m, x), k = @cat(m, x), forward(_, k, m2, y).
+.decl ask_in(p: symbol, x: symbol) cross_file
+.decl module_path(d: doc, m: symbol, p: symbol)
+module_path(d, m, p) :- doc(d, p, m).
+ask_in(p, x) :- asked(m, x), module_path(_, m, p).
 .decl q__ask_in(p: symbol, x: symbol)
-.decl answer(k: symbol, q: symbol)
-answer(@cat(m, x), @cat(m, t)) :- doc(d, p, m), q__ask_in(p, x), kind(f, "function_definition"), docof(f, d), field(f, "name", i), text(i, x), field(f, "parameters", ps), text(ps, t0), t = @cat(x, t0).
-.decl forward(k: symbol, m2: symbol, y: symbol)
-forward(@cat(m, x), m2, x) :- doc(d, p, m), q__ask_in(p, x), kind(s, "import_from_statement"), docof(s, d), field(s, "module_name", mn), text(mn, m2), child(s, w, _), kind(w, "wildcard_import").
-.decl resolved(k: symbol, q: symbol)
-resolved(k, q) :- answer(k, q).
-resolved(k, q) :- forward(k, m2, y), k2 = @cat(m2, y), resolved(k2, q).
+.decl answer(k: symbol, q: symbol, d: doc)
+answer(@cat(m, x), @cat(m, t), d) :- doc(d, p, m), q__ask_in(p, x), kind(f, "function_definition"), docof(f, d), field(f, "name", i), text(i, x), field(f, "parameters", ps), text(ps, t0), t = @cat(x, t0).
+.decl forward(d: doc, k: symbol, m2: symbol, y: symbol)
+forward(d, @cat(m, x), m2, x) :- doc(d, p, m), q__ask_in(p, x), kind(s, "import_from_statement"), docof(s, d), field(s, "module_name", mn), text(mn, m2), child(s, w, _), kind(w, "wildcard_import").
+.decl resolved(k: symbol, q: symbol) cross_file
+resolved(k, q) :- answer(k, q, _).
+resolved(k, q) :- forward(_, k, m2, y), k2 = @cat(m2, y), resolved(k2, q).
 "#;
 
     /// `q`'s reader: each file's names resolved through its own asks, the asks no round answered (negated: read once
@@ -482,14 +483,14 @@ resolved(k, q) :- forward(k, m2, y), k2 = @cat(m2, y), resolved(k2, q).
 #include "core.rerail"
 .decl q__asked_at(p: symbol, k: symbol)
 .decl q__resolved(k: symbol, q: symbol)
-.decl q__answer(k: symbol, q: symbol)
+.decl q__answer(k: symbol, q: symbol, d: doc)
 .decl q__ask_in(p: symbol, x: symbol)
 .decl r(p: symbol, q: symbol)
 r(p, q) :- doc(_, p, _), q__asked_at(p, k), q__resolved(k, q).
 .decl unresolved(p: symbol, k: symbol)
 unresolved(p, k) :- doc(_, p, _), q__asked_at(p, k), !q__resolved(k, _).
 .decl answered(k: symbol, q: symbol)
-answered(k, q) :- q__answer(k, q).
+answered(k, q) :- q__answer(k, q, _).
 .decl asks(p: symbol, x: symbol)
 asks(p, x) :- q__ask_in(p, x).
 .output r, unresolved, answered, asks
@@ -663,19 +664,20 @@ ask_in(p, y) :- doc(_, p, _), g__ask_in(p, x), y = @cat(x, "x").
 #include "core.rerail"
 .phase s
 .export asked_at by_path 1, resolved by_key 1, params by_key
-.decl imp(p: symbol, m: symbol, x: symbol)
-imp(p, m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x), docof(s, d), doc(d, p, _).
+.decl imp(d: doc, p: symbol, m: symbol, x: symbol)
+imp(d, p, m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x), docof(s, d), doc(d, p, _).
 .decl asked_at(p: symbol, k: symbol)
-asked_at(p, @cat(m, x)) :- imp(p, m, x).
-.decl defn(m: symbol, x: symbol, t: symbol)
-defn(m, x, t) :- kind(f, "function_definition"), field(f, "name", i), text(i, x), field(f, "parameters", ps), text(ps, t), docof(f, d), doc(d, _, m).
-.decl resolved(k: symbol, q: symbol)
-.decl module_path(m: symbol, p: symbol)
-module_path(m, p) :- doc(_, p, m).
-resolved(k, q) :- asked_at(_, k), split_dot(k, m, x), imp(p2, m2, x), module_path(m, p2), q = @cat(m2, x).
-resolved(k, k) :- asked_at(_, k), split_dot(k, m, x), defn(m, x, _).
+asked_at(p, @cat(m, x)) :- imp(_, p, m, x).
+.decl defn(d: doc, m: symbol, x: symbol, t: symbol)
+defn(d, m, x, t) :- kind(f, "function_definition"), field(f, "name", i), text(i, x), field(f, "parameters", ps), text(ps, t), docof(f, d), doc(d, _, m).
+// An ask resolved across files: by a re-export in another module, or a definition there (decision 0729 rule 3).
+.decl resolved(k: symbol, q: symbol) cross_file
+.decl module_path(d: doc, m: symbol, p: symbol)
+module_path(d, m, p) :- doc(d, p, m).
+resolved(k, q) :- imp(_, _, m, x), k = @cat(m, x), imp(_, p2, m2, x), module_path(_, m, p2), q = @cat(m2, x).
+resolved(k, k) :- imp(_, _, m, x), k = @cat(m, x), defn(_, m, x, _).
 .decl params(q: symbol, t: symbol)
-params(@cat(m, x), t) :- defn(m, x, t).
+params(@cat(m, x), t) :- defn(_, m, x, t).
 "#;
         const READER: &str = r#"
 #include "core.rerail"
@@ -736,12 +738,13 @@ r(p, t) :- doc(_, p, _), s__asked_at(p, k), s__resolved(k, q), s__params(q, t).
 .export asked_at by_path 1, ask_in by_path, answer by_key, resolved by_key
 .decl asked_at(p: symbol, k: symbol)
 asked_at(p, @cat(m, x)) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x), docof(s, d), doc(d, p, _).
-.decl asked(m: symbol, x: symbol)
-asked(m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x).
-.decl ask_in(p: symbol, x: symbol)
-.decl module_path(m: symbol, p: symbol)
-module_path(m, p) :- doc(_, p, m).
-ask_in(p, x) :- asked(m, x), module_path(m, p).
+.decl asked(d: doc, m: symbol, x: symbol)
+asked(d, m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x), docof(s, d).
+// Each ask sent to the file of the module it names (decision 0729 rule 3).
+.decl ask_in(p: symbol, x: symbol) cross_file
+.decl module_path(d: doc, m: symbol, p: symbol)
+module_path(d, m, p) :- doc(d, p, m).
+ask_in(p, x) :- asked(_, m, x), module_path(_, m, p).
 .decl q__ask_in(p: symbol, x: symbol)
 .decl defn(f: node, x: symbol)
 defn(f, x) :- kind(f, "function_definition"), field(f, "name", i), text(i, x).
@@ -749,15 +752,16 @@ defn(f, x) :- kind(f, "function_definition"), field(f, "name", i), text(i, x).
 sig(f, x, t) :- defn(f, x), field(f, "parameters", ps), text(ps, t0), t = @cat(x, t0).
 .decl named(f: node, x: symbol, t: symbol)
 named(f, x, t) :- sig(f, x, t), docof(f, _).
-.decl answer(k: symbol, q: symbol)
-answer(@cat(m, x), @cat(m, t)) :- doc(d, p, m), q__ask_in(p, x), named(f, x, t), docof(f, d).
+.decl answer(k: symbol, q: symbol, d: doc)
+answer(@cat(m, x), @cat(m, t), d) :- doc(d, p, m), q__ask_in(p, x), named(f, x, t), docof(f, d).
 .decl resolved(k: symbol, q: symbol)
-resolved(k, q) :- answer(k, q).
+resolved(k, q) :- answer(k, q, _).
 "#;
 
     /// A later round's partial hits derive the rules that read the asks alone (decision 0705): the relations those
     /// read without reading an ask (`named`, a per-file relation made by three rules) are held in the file's entry
-    /// from round 1, so round 2's chunk of `m.py` runs `answer`'s rule and its copy `resolved`'s, not `named`'s, `sig`'s
+    /// from round 1, so round 2's chunk of `m.py` runs `answer`'s rule and its copy `resolved`'s (keyed by its document,
+    /// and located), not `named`'s, `sig`'s
     /// and `defn`'s. Where the split relays `named` into `answer`'s located form, the cone stops at the export it
     /// reads (`sig`), an entry's rows as well. Its
     /// constants are round 1's, not measured again (`phases::RoundsMeasured`).
@@ -770,9 +774,10 @@ resolved(k, q) :- answer(k, q).
         let q = report.phase_runs.iter().find(|r| r.name == "q").expect("q ran");
         assert_eq!(q.rounds.iter().map(|r| (r.asks, r.files - r.memo.0)).collect::<Vec<_>>(), [(1, 2), (1, 1)], "round 2 builds m.py alone");
         assert_eq!(q.rounds[0].partial_rules, 0, "round 1 has no partial hit");
-        // The rules that read the ask: `answer`'s and `resolved`'s (its copy), each at its located form (the split's
-        // `answer_at`, `resolved_at`); `named`, `sig` and `defn` are not among them.
-        assert_eq!(q.rounds[1].partial_rules, 2, "round 2's partial hit of m.py runs the rules that read the ask alone (answer's and resolved's), named read from its entry");
+        // The rules that read the ask: `answer`'s, and `resolved`'s (its copy) keyed by the document it reads (decision
+        // 0729 rule 2: `resolved_rr_dk`) and that form's located one (`resolved_at`); `named`, `sig` and `defn` are not
+        // among them.
+        assert_eq!(q.rounds[1].partial_rules, 3, "round 2's partial hit of m.py runs the rules that read the ask alone (answer's and resolved's), named read from its entry");
         assert_eq!((q.rounds[0].constants_measured, q.rounds[1].constants_measured), (1, 0), "round 2 reads its chunk's constants as round 1 measured them");
     }
 

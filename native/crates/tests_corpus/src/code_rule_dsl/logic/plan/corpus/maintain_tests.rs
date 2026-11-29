@@ -172,18 +172,19 @@ fanout(q, n) :- def_at(_, q), n = count : { uses(_, q) }.
 width(q, n) :- used(q), n = count : { def_child(_, q, _) }.
 .decl named(q: symbol, r: symbol) cross_file
 named(q, @dot(q, q)) :- imp_at(_, q), used(q).
-.decl edge(a: symbol, b: symbol)
-edge(a, b) :- kind(n, "import_statement"), field(n, "name", t), text(t, b), docof(n, d), doc(d, _, a).
-edge(a, b) :- kind(n, "import_from_statement"), field(n, "module_name", t), text(t, b), docof(n, d), doc(d, _, a).
-.decl reach(a: symbol, b: symbol)
-reach(a, b) :- edge(a, b).
-reach(a, c) :- reach(a, b), edge(b, c), b != "__none".
-.decl lonely(q: symbol)
+.decl edge(d: doc, a: symbol, b: symbol)
+edge(d, a, b) :- kind(n, "import_statement"), field(n, "name", t), text(t, b), docof(n, d), doc(d, _, a).
+edge(d, a, b) :- kind(n, "import_from_statement"), field(n, "module_name", t), text(t, b), docof(n, d), doc(d, _, a).
+// Module to module: across files, declared (decision 0729 rule 3).
+.decl reach(a: symbol, b: symbol) cross_file
+reach(a, b) :- edge(_, a, b).
+reach(a, c) :- reach(a, b), edge(_, b, c), b != "__none".
+.decl lonely(q: symbol) cross_file
 lonely(a) :- reach(a, a), a = "__none".
-.decl defq(d: number, q: symbol)
+.decl defq(d: number, q: symbol) cross_file
 defq(d, q) :- def_at(d, q).
 defq(d, q) :- lonely(q), def_at(d, q).
-.decl used_def(q: symbol)
+.decl used_def(q: symbol) cross_file
 used_def(q) :- defq(_, q), imp_at(_, q).
 .output unused
 .output fanout

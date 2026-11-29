@@ -1491,6 +1491,14 @@ impl Numbering {
         let (p, _) = self.p.as_ref()?;
         p.local_of(low).filter(|&l| l < p.len())
     }
+    /// The path (decision 0722) of the node whose id's low 32 bits are `low`, in the document at `path`, as its parts
+    /// (`DocPaths::spelled`): what names it whatever an edit above it renumbered. `None` where ids are not by
+    /// definition, or no path reaches the node.
+    pub fn node_path(&self, path: &str, low: u32) -> Option<(String, u64)> {
+        let (p, dialect) = self.p.as_ref()?;
+        let x = p.node(self.local(low)?);
+        paths::DocPaths::new(p, dialect, path)?.spelled(p, dialect, x)
+    }
     /// The node whose id's low 32 bits are `low`: its local id, core id and kind.
     pub fn at(&self, low: u32) -> Option<(u32, u32, &'static str)> {
         let (p, dialect) = self.p.as_ref()?;

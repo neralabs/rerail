@@ -580,11 +580,12 @@ fn a_finding_of_three_columns_held_cross_file_is_read_where_it_is() {
 def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
 .decl imp(n: node, q: symbol)
 imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
-.decl def_at(d: number, q: symbol)
+.decl def_at(d: doc, q: symbol)
 def_at(d, q) :- def(f, q), docof(f, d).
-.decl imp_at(d: number, q: symbol)
+.decl imp_at(d: doc, q: symbol)
 imp_at(d, q) :- imp(n, q), docof(n, d).
-.decl used(q: symbol)
+// One file's import of another's function (decision 0729 rule 3), read by each file's findings.
+.decl used(q: symbol) cross_file staged
 used(q) :- imp_at(_, q), def_at(_, q).
 .decl finding(category: symbol, q: symbol, n: node)
 finding("unused", q, f) :- def(f, q), !used(q).
@@ -1266,8 +1267,8 @@ imp_at(d, q) :- imp(n, q), docof(n, d).
 uses(a, q) :- imp_at(a, q), def_at(_, q).
 .output uses
 "#;
-    let unused = ".decl used(q: symbol)\nused(q) :- uses(_, q).\n.decl unused(q: symbol)\nunused(q) :- def_at(_, q), !used(q).\n.output unused\n";
-    let named = ".decl named(q: symbol)\nnamed(q) :- uses(_, q).\n.output named\n";
+    let unused = ".decl used(q: symbol) cross_file\nused(q) :- uses(_, q).\n.decl unused(q: symbol) cross_file\nunused(q) :- def_at(_, q), !used(q).\n.output unused\n";
+    let named = ".decl named(q: symbol) cross_file\nnamed(q) :- uses(_, q).\n.output named\n";
     let out = dir.join("out");
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("kept.sqlite")));
     let run = |extra: &str| {
@@ -2632,7 +2633,7 @@ fn a_file_read_from_the_memo_has_its_tape_values_for_a_cross_file_rule() {
 const RANK_OF_VALUES: &str = r#"
 #include "core.rerail"
 #include "python/upgrade-format.rerail"
-.decl field_of(v: symbol, k: number)
+.decl field_of(v: symbol, k: number) staged
 field_of(v, k) :- format_call(c, v), brace_arg(c, k, "").
 .decl slot(v: symbol, k: number, r: number) cross_file
 slot(v, k, r) :- field_of(v, k), r = count : { field_of(v, k2), k2 < k }.
@@ -3273,7 +3274,7 @@ const PY_CLASSES_OLD: &str = r#"
 .decl old_anc(p: symbol, q: symbol, b: symbol) cross_file
 .decl class_at(d: doc, p: symbol, q: symbol)
 class_at(d, p, q) :- class_def(c, q), docof(c, d), doc(d, p, _).
-.decl class_name(q: symbol)
+.decl class_name(q: symbol) staged
 class_name(q) :- class_def(_, q).
 old_anc(p, q, b) :- class_at(_, p, q), subclass(q, b).
 .output old_anc

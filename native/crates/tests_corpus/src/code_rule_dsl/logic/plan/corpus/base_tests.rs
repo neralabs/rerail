@@ -475,7 +475,7 @@ fn a_computed_pattern_is_matched_per_row() {
     let dir = corpus("computed-pattern", &[("a.py", source)]);
     let program = r#"
 .decl name(n: node, s: symbol)
-.decl named(s: symbol)
+.decl named(s: symbol) staged
 named(s) :- name(_, s).
 .decl twin(s: symbol, t: symbol) cross_file
 twin(s, t) :- named(s), named(t), x = cat(s, "_[a-z]+"), match(x, t).

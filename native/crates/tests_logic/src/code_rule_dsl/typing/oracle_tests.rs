@@ -563,16 +563,17 @@ fn imports_resolve_into_a_library_and_load_its_stubs() {
 .decl loaded(path: symbol, module: symbol, grammar: symbol)
 .decl imp(n: node, q: symbol)
 imp(n, q) :- kind(n, "import_statement"), field(n, "name", m), kind(m, "dotted_name"), text(m, q).
-.decl want(q: symbol)
-want(q) :- imp(_, q).
-want(m) :- want(q), m = @pkg_up(q, 1), m != "".
-.decl modpath(q: symbol, p: symbol)
-modpath(q, p) :- want(q), p = @replace_all(q, "\.", "/").
+// Each file's wanted modules and their paths name the file (decision 0729): the cross part's requests read them.
+.decl want(d: doc, q: symbol)
+want(d, q) :- imp(n, q), docof(n, d).
+want(d, m) :- want(d, q), m = @pkg_up(q, 1), m != "".
+.decl modpath(d: doc, q: symbol, p: symbol)
+modpath(d, q, p) :- want(d, q), p = @replace_all(q, "\.", "/").
 .decl version(m: symbol, v: symbol)
 version(m, v) :- env("lib", r), f = cat(r, "/VERSIONS"), file_line(f, _, l), match("(?<m>[a-z_.]+): (?<v>.*)", l).
-.decl resolves(q: symbol, f: symbol)
-resolves(q, f) :- modpath(q, p), env("lib", r), d = cat(r, "/", p), dir_entry(d, "__init__.pyi", 0), f = cat(d, "/__init__.pyi").
-resolves(q, f) :- want(q), split_dot(q, m, x), modpath(m, pm), env("lib", r), d = cat(r, "/", pm), dir_entry(d, n, 0), n = cat(x, ".pyi"), f = cat(d, "/", n).
+.decl resolves(q: symbol, f: symbol) staged
+resolves(q, f) :- modpath(_, q, p), env("lib", r), d = cat(r, "/", p), dir_entry(d, "__init__.pyi", 0), f = cat(d, "/__init__.pyi").
+resolves(q, f) :- want(_, q), split_dot(q, m, x), modpath(_, m, pm), env("lib", r), d = cat(r, "/", pm), dir_entry(d, n, 0), n = cat(x, ".pyi"), f = cat(d, "/", n).
 load(f, q, "python") :- resolves(q, f), version(@head(q), _).
 .decl doc_pkg(path: symbol, m: symbol, p: symbol)
 doc_pkg(path, m, p) :- doc(d, path, m), pkg(d, p).
