@@ -1195,6 +1195,91 @@ use rerail_blocks::vector::Vector;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The design "Drop-in Join Classes"'s device equivalence: one stratum's launch captured twice, its runs encoded
+    /// by their stages and by their class jobs. Each replay leaves what its launch left (its tables, totals and
+    /// counters among its regions), and the two launches make the same head rows, each stage's counts and its ranged
+    /// counts: the class jobs drop in for the stages they replace.
+    #[test]
+    fn a_launch_by_class_jobs_replays_as_the_one_by_stages() {
+        let _one = capturing();
+        let _run = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::profile::Shared::on(&crate::code_rule_dsl::logic::profile::Machine::new()));
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() || !rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let mut x = 23u64;
+        let mut next = |m: i64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((x >> 33) as i64).rem_euclid(m)
+        };
+        db.execute_batch("CREATE TEMP TABLE a (c0, c1); CREATE TEMP TABLE b (c0, c1); CREATE TEMP TABLE c (c0);").unwrap();
+        for _ in 0..1500 {
+            db.execute("INSERT INTO a VALUES (?1, ?2)", [next(500), next(200)]).unwrap();
+        }
+        for _ in 0..2000 {
+            db.execute("INSERT INTO b VALUES (?1, ?2)", [next(200), next(500)]).unwrap();
+        }
+        for _ in 0..300 {
+            db.execute("INSERT INTO c VALUES (?1)", [next(500)]).unwrap();
+        }
+        let src = |t: &str, cols: &str, types: &str| format!("t:x:{}:{}:{types}", hex(&format!("temp.{t}")), hex(cols));
+        let (a, b, c) = (src("a", "c0, c1", "ii"), src("b", "c0, c1", "ii"), src("c", "c0", "i"));
+        // Probes, an anti-join, comparisons, a semi-join, a scan by a constant, an aggregate.
+        let rules = [
+            format!("pos {a} v0 v1\npos {b} v1 v2\nhead v0 v2"),
+            format!("pos {a} v0 v1\npos {b} v1 v2\nlt v2 v0\nneg {c} v2\nhead v0 v2"),
+            format!("pos {c} v0\npos {a} v0 _\nhead v0 v0"),
+            format!("pos {c} v0\nneg {a} v0 _\nhead v0 v0"),
+            format!("pos {a} v0 i:3\npos {c} v0\nhead v0 i:7"),
+            format!("pos {c} v0\ncount {a} v0 _ v1\nhead v0 v1"),
+        ];
+        let mut got = Vec::new();
+        for classes in ["off", "on"] {
+            let _switch = {
+                use crate::code_rule_dsl::logic::profile;
+                let mut now = (*profile::bound::<profile::Switches>().0).clone();
+                now.push(("RERAIL_JOIN_CLASSES".to_owned(), classes.to_owned()));
+                profile::bind(profile::Switches(std::sync::Arc::new(now)))
+            };
+            db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+            let dir = std::env::temp_dir().join(format!("rerail-join-dropin-{classes}-{}", std::process::id()));
+            crate::code_rule_dsl::transducer::packed::join_capture::capture_to(dir.clone());
+            let mut spec = vec!["name dropin".to_owned(), "device".into(), "rel h0 ii empty".into()];
+            spec.extend(rules.iter().map(|r| format!("seed 0 {}", hex(r))));
+            super::super::open(&db, &spec.join("\n")).unwrap();
+            super::super::run(&db, "dropin", 0).unwrap();
+            let r = super::take_report().expect("a device report");
+            assert!(r.refused.is_none(), "classes {classes}: {r:?}");
+            assert_eq!(r.class_items > 0, classes == "on", "classes {classes}: its runs by their class jobs: {r:?}");
+            let counts = super::super::step_counts(&db, "dropin").unwrap();
+            let ranged = super::super::step_ranged(&db, "dropin").unwrap();
+            super::super::close(&db, "dropin").unwrap();
+            let waves = rerail_join_lab::Wave::all(&dir).unwrap();
+            assert!(!waves.is_empty(), "classes {classes}: a launch captured");
+            let items = waves.iter().flat_map(|w| &w.labels).filter(|l| l.rule.starts_with("rule item:")).count();
+            assert_eq!(items > 0, classes == "on", "classes {classes}: the launch's class jobs");
+            for w in &waves {
+                let mut l = w.load().unwrap();
+                l.run();
+                for d in l.compare(true).unwrap() {
+                    assert!(d.differ == 0, "classes {classes}, {}: the replay leaves what the launch left: {d:?}", w.dir.display());
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            rows.sort_unstable();
+            got.push((rows, counts, ranged));
+        }
+        assert!(got[0].0.len() > 100, "{} rows", got[0].0.len());
+        assert_eq!(got[1].0, got[0].0, "the class jobs' head rows are the stages'");
+        assert_eq!(got[1].1, got[0].1, "the class jobs' counts are the stages'");
+        assert_eq!(got[1].2, got[0].2, "the class jobs' ranged counts are the stages'");
+    }
+
     /// Decision 0603's test: a stratum is one launch and its budget's relaunches, whatever its rules and rounds. The
     /// closure's seed round and its rounds are one program, a chain of dispatches (decision 0674); with a chain of 8
     /// dispatches and a first arena of 16 bytes, its launches go again (each where its chain's dispatches ended with
