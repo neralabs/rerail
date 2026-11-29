@@ -864,11 +864,11 @@ c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
 c_lang("c", "c", "gnu17").
 c_include_dir("c", 0, "sys", "angle").
 c_tu(p, "c") :- c_file(p).
-.decl entered(t: symbol, p: symbol)
+.decl entered(t: symbol, p: symbol) cross_file
 entered(t, p) :- c_pp_included(t, _, _, _, p, _).
-.decl uses(t: symbol, name: symbol, at: symbol)
+.decl uses(t: symbol, name: symbol, at: symbol) cross_file
 uses(t, n, p) :- c_pp_expansion(t, _, _, n, p, _, _, _, _).
-.decl active(t: symbol, p: symbol, end: number)
+.decl active(t: symbol, p: symbol, end: number) cross_file
 active(t, p, e) :- c_pp_active(t, _, p, _, e).
 .output entered, uses, active
 "#).unwrap();
@@ -3174,8 +3174,7 @@ fn py_names_run(dir: &std::path::Path, program: &str) -> (super::Report, std::co
     let rule = dir.join("program.rerail");
     std::fs::write(&rule, program).unwrap();
     // The Django pack's library, beside the program as beside the pack's rules (`lib/django.rerail`, #930).
-    std::fs::create_dir_all(dir.join("lib")).unwrap();
-    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/django/rules/lib/django.rerail"), dir.join("lib/django.rerail")).unwrap();
+    django_beside(dir);
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
     let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
@@ -3305,6 +3304,10 @@ fn django_beside(dir: &std::path::Path) {
     let lib = crate::source_tree::root().expect("a checkout").join("packs/django/rules/lib/django.rerail");
     std::fs::create_dir_all(dir.join("lib")).unwrap();
     let to = dir.join("lib/django.rerail");
+    // Placed once: a copy onto the hard link would truncate the pack's own file, read empty by every test after.
+    if to.exists() {
+        return;
+    }
     if std::fs::hard_link(&lib, &to).is_err() {
         std::fs::copy(&lib, &to).unwrap();
     }
@@ -3316,8 +3319,7 @@ fn py_classes_run(dir: &std::path::Path, program: &str) -> (super::Report, std::
     let rule = dir.join("program.rerail");
     std::fs::write(&rule, program).unwrap();
     // The Django pack's library, beside the program as beside the pack's rules (`lib/django.rerail`, #930).
-    std::fs::create_dir_all(dir.join("lib")).unwrap();
-    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/django/rules/lib/django.rerail"), dir.join("lib/django.rerail")).unwrap();
+    django_beside(dir);
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
     let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
@@ -3643,8 +3645,9 @@ const OPTION_READ: &str = r#"
 def(n, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
 .decl def_at(x: symbol, d: doc)
 def_at(x, d) :- def(n, x), docof(n, d).
-// An option's item that names a definition of any file (by its name: no node crosses, decision 0677).
-.decl dec_named(o: symbol) cross_file
+// An option's item that names a definition of any file (by its name: no node crosses, decision 0677), read by a
+// per-file rule: a relation of names, staged (decision 0729 rule 4).
+.decl dec_named(o: symbol) cross_file staged
 dec_named(o) :- option_item(o, _, q), def_at(q, _).
 .decl ver(v: symbol)
 ver(v) :- env("demo.version", v).

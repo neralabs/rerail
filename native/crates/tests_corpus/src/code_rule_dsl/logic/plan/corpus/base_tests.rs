@@ -1202,7 +1202,8 @@ fn an_unbound_relation_is_named() {
         super::run(program, &dir, None, &dir.join(out), "program", Binding::Cpu, 1 << 18).err().map(|e| e.to_string()).unwrap_or_default()
     };
     // `git_tracked` is a functor now (`@git_tracked`); `signed_list` is still a core.rerail input no producer binds (O80).
-    let e = fails(".out-signed", ".decl v(p: symbol, e: symbol)\nv(p, e) :- signed_list(p, e).\n.output v\n");
+    // `v` holds no document (decision 0729 rule 3): declared the cross part's, it is refused for its unbound read alone.
+    let e = fails(".out-signed", ".decl v(p: symbol, e: symbol) cross_file\nv(p, e) :- signed_list(p, e).\n.output v\n");
     assert!(e.contains("signed_list is read, and nothing derives it or binds it"), "{e}");
     let e = fails(".out-str", ".decl v(n: node)\nv(n) :- str_part(n, 0, _, _, _).\n.output v\n");
     assert!(e.contains("str_part is read") && e.contains("CPython"), "{e}");
@@ -1753,6 +1754,7 @@ fn str_answered_on_request_holds_the_eager_rows() {
 /// negated, a node a row holds and one bound before, a kind constant and a kind another atom bound.
 #[test]
 fn a_kind_test_of_a_node_the_atom_bound_is_read_in_its_row_program() {
+    on_the_cpu_walk();
     let dir = corpus("view-tests", &[TREE]);
     let program = r#"
 .decl pair(n: node, p: node)
@@ -1824,13 +1826,14 @@ chained_probed(n, k) :- pair(n, p), up(p, g), kinds(g, k).
 /// that are not calls (`a.py`'s assignments, its odd lines).
 #[test]
 fn kind_tests_in_batches_give_each_rows_rows() {
+    on_the_cpu_walk();
     use crate::code_rule_dsl::logic::native::component::{kind_batched_rows, kind_batches_forced};
     let body: String = (0..400).map(|i| format!("x{i} = f{i}(a{i}, b{i}) + g(c{i})\nprint(x{i})\n")).collect();
     let files = [("a.py", body.as_str()), ("b.py", "def h(q):\n    return q(1, 2)\n\nh(len)\n")];
     let dir = corpus("kind-batches", &files);
     let program = r#"
 .decl at(n: node, p: symbol, l: number)
-at(n, p, l) :- docof(n, d), doc(d, p, _), line(n, l).
+at(n, p, l) :- docof(n, d), doc(d, p, _), node_line_number(n, l).
 .decl callee_ids(p: symbol, l: number)
 callee_ids(p, l) :- kind(c, "call"), child(c, n, _), kind(n, "identifier"), at(n, p, l).
 .decl not_calls(p: symbol, l: number, k: symbol)
@@ -1862,7 +1865,7 @@ fn aggregates_over_summaries_built_ahead_give_each_groups_rows() {
     let dir = corpus("summaries-ahead", &files);
     let program = r#"
 .decl calls(d: number, l: number)
-calls(d, l) :- kind(n, "call"), docof(n, d), line(n, l).
+calls(d, l) :- kind(n, "call"), docof(n, d), node_line_number(n, l).
 .decl ncalls(p: symbol, c: number)
 ncalls(p, c) :- doc(d, p, _), c = count : { calls(d, _) }.
 .decl first(p: symbol, l: number)
@@ -1894,7 +1897,7 @@ fn field_scans_over_a_value_index_built_ahead_give_each_fields_rows() {
     let dir = corpus("field-index", &files);
     let program = r#"
 .decl at(n: node, p: symbol, l: number)
-at(n, p, l) :- docof(n, d), doc(d, p, _), line(n, l).
+at(n, p, l) :- docof(n, d), doc(d, p, _), node_line_number(n, l).
 .decl lefts(p: symbol, l: number)
 lefts(p, l) :- field(_, "left", n), kind(n, "identifier"), at(n, p, l).
 .decl rights(p: symbol, l: number)
@@ -1923,13 +1926,14 @@ targets(p, l) :- field(a, "left", n), kind(a, "assignment"), at(n, p, l).
 /// `kind` unbound, so `kind` is the view, not rows made on demand for the tested nodes.
 #[test]
 fn kind_tests_by_a_bound_node_read_the_kinds_bits_built_ahead() {
+    on_the_cpu_walk();
     use crate::code_rule_dsl::logic::native::component::value_bit_tests;
     let sources: Vec<(String, String)> = (0..80).map(|i| (format!("g{i:02}.py"), (0..(i % 4 + 1)).map(|k| format!("a{k} = b{k} + c{k}\n")).collect())).collect();
     let files: Vec<(&str, &str)> = sources.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
     let dir = corpus("kind-bits", &files);
     let program = r#"
 .decl at(n: node, p: symbol, l: number)
-at(n, p, l) :- docof(n, d), doc(d, p, _), line(n, l).
+at(n, p, l) :- docof(n, d), doc(d, p, _), node_line_number(n, l).
 .decl lefts(p: symbol, l: number)
 lefts(p, l) :- field(_, "left", n), kind(n, "identifier"), at(n, p, l).
 .decl rights(p: symbol, l: number)
@@ -1956,6 +1960,7 @@ kinds(k) :- kind(_, k).
 /// identifiers by name, those named `hit`, and the pairs of lines that name one identifier.
 #[test]
 fn node_texts_read_as_term_atoms_give_the_texts_rows() {
+    on_the_cpu_walk();
     use crate::code_rule_dsl::logic::native::component::node_text_term_atoms;
     let names = ["alpha", "hit", "beta", "hit", "gamma_long_enough_to_pass_the_inline_bound_of_text", "alpha"];
     let source: String = names.iter().map(|n| format!("{n}\n")).collect();
@@ -1964,14 +1969,13 @@ fn node_texts_read_as_term_atoms_give_the_texts_rows() {
 .decl doc(d: number, path: symbol, module: symbol)
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .decl node_text(n: node, s: symbol)
-.decl line(n: loc, l: number)
-.input doc, node, node_text, line
+.input doc, node, node_text
 .decl ids(l: number, s: symbol)
-ids(l, s) :- node(_, n, "identifier", _, _), node_text(n, s), line(n, l).
+ids(l, s) :- node(_, n, "identifier", _, _), node_text(n, s), node_line_number(n, l).
 .decl hits(l: number)
-hits(l) :- node(_, n, "identifier", _, _), node_text(n, "hit"), line(n, l).
+hits(l) :- node(_, n, "identifier", _, _), node_text(n, "hit"), node_line_number(n, l).
 .decl same(a: number, b: number)
-same(a, b) :- node(d, n, "identifier", _, _), node_text(n, s), node(d, m, "identifier", _, _), node_text(m, s), n != m, line(n, a), line(m, b).
+same(a, b) :- node(d, n, "identifier", _, _), node_text(n, s), node(d, m, "identifier", _, _), node_text(m, s), n != m, node_line_number(n, a), node_line_number(m, b).
 .output ids, hits, same
 "#;
     let before = node_text_term_atoms();
@@ -1998,11 +2002,11 @@ fn node_reads_that_bind_in_batches_give_each_rows_rows() {
     let dir = corpus("node-reads", &[("a.py", body.as_str())]);
     let program = r#"
 .decl operands(l: number, f: symbol)
-operands(l, f) :- kind(n, "identifier"), field(p, f, n), kind(p, "binary_operator"), line(n, l).
+operands(l, f) :- kind(n, "identifier"), field(p, f, n), kind(p, "binary_operator"), node_line_number(n, l).
 .decl not_assigned(l: number, f: symbol)
-not_assigned(l, f) :- kind(n, "identifier"), field(p, f, n), !kind(p, "assignment"), line(n, l).
+not_assigned(l, f) :- kind(n, "identifier"), field(p, f, n), !kind(p, "assignment"), node_line_number(n, l).
 .decl left_kinds(l: number, k: symbol)
-left_kinds(l, k) :- kind(b, "binary_operator"), field(b, "left", x), node(_, x, k, _, _), line(x, l).
+left_kinds(l, k) :- kind(b, "binary_operator"), field(b, "left", x), node(_, x, k, _, _), node_line_number(x, l).
 .output operands, not_assigned, left_kinds
 "#;
     kind_batches_forced(Some(true));
@@ -2056,7 +2060,7 @@ pair(f, g) :- owner(n, f), owner(m, g), docof(f, d), docof(g, d), text(n, t), te
 .decl seen(n: number, f: number)
 seen(n, f) :- kind(n, "identifier"), within(n, f), kind(f, "function_definition").
 .decl counted(l: number, k: number)
-counted(l, k) :- owner(n, f), seen(n, f), pair(f, g), line(g, l), line(n, k).
+counted(l, k) :- owner(n, f), seen(n, f), pair(f, g), node_line_number(g, l), node_line_number(n, k).
 .output owner, pair, counted
 "#;
     keyed_batches_forced(Some(false));
@@ -2106,6 +2110,14 @@ far(n, g) :- owner(n, f), pair(f, g), n < g, !seen(n, g).
     assert_eq!(sets(&on), sets(&off));
 }
 
+/// Keeps the test's strata on the CPU walk (`RERAIL_DEVICE_JOINS=off`): a test of the walk's batches, row programs
+/// or term reads counts what the walk did, and a per-file stratum (decision 0729 rule 2) may be placed on the device,
+/// where none of it runs.
+fn on_the_cpu_walk() {
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe { std::env::set_var("RERAIL_DEVICE_JOINS", "off") };
+}
+
 /// Decision 0706 E5: `within(n, f)` with both nodes bound, and its negation, is asked a batch of pairs at a time
 /// (`within`'s interval walk). The rows are the same as each pair asked as it comes, and every identifier of a
 /// function's body is inside it, none outside. `held_out`'s pairs are the batched ones: each identifier on a function's
@@ -2116,8 +2128,7 @@ far(n, g) :- owner(n, f), pair(f, g), n < g, !seen(n, g).
 #[test]
 fn within_pairs_in_batches_give_each_pairs_rows() {
     use crate::code_rule_dsl::logic::native::component::{keyed_batched_rows, keyed_batches_forced};
-    // SAFETY: nextest runs each test in a process of its own.
-    unsafe { std::env::set_var("RERAIL_DEVICE_JOINS", "off") };
+    on_the_cpu_walk();
     let body: String = (0..100).map(|i| format!("def f{i}(a, c, e, g):\n    return a + b{i}\n")).collect();
     let body_on = format!("{body}# on\n");
     let (dir_off, dir_on) = (corpus("within-pairs-off", &[("a.py", body.as_str())]), corpus("within-pairs-on", &[("a.py", body_on.as_str())]));

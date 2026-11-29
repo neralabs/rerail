@@ -67,11 +67,13 @@ rr_cx_guest(g, h) :- rr_program(g, h, _), doc(g, _, _).
 // d depends on e.
 // Stored (decision 0099, priced by the recursion's delta plans): unfolded into rr_cx_reach's recursion, each new
 // reach row would scan every document's module.
-// The edges, the closure and what it sees join documents: the cross part's (decision 0729 rule 3).
-.decl rr_cx_edge(d: number, e: number) cross_file
+// The edges, the closure and what it sees join documents: the cross part's (decision 0729 rule 3). A guest's host is
+// a number in the guest's rows (one per-file relation names one document, RR303); an edge reads it as a document by
+// the host's own row (`rr_cx_own`), so the closure's `doc` columns are bound by documents (decision 0729).
+.decl rr_cx_edge(d: doc, e: doc) cross_file
 rr_cx_edge(d, e) :- rr_cx_imports(d, q), rr_cx_module(e, q), d != e.
-rr_cx_edge(g, h) :- rr_cx_guest(g, h).
-rr_cx_edge(h, g) :- rr_cx_guest(g, h).
+rr_cx_edge(g, h) :- rr_cx_guest(g, h), rr_cx_own(h).
+rr_cx_edge(h, g) :- rr_cx_guest(g, h), rr_cx_own(h).
 
 // d's closure: d and every document it depends on. A rule that looks a name up joins it, so that what it finds is in
 // the closure.

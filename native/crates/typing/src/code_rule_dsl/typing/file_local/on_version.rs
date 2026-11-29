@@ -806,14 +806,20 @@ impl<'v> Program<'v> {
     /// the run (`run_constant`), and no rule matches an AST pattern or asks for the nearest of a node. Such a program
     /// reads an earlier phase's exports and the run's options at most, and reads at least one of them.
     fn reads_no_document(&self) -> bool {
+        // Git's answers are the repository's rows (`phased::git::ANSWERS`), and the engine's grammar facts the run's
+        // (`phased::source_languages::ENGINE`): a program reading them and its Git inputs alone (`git-root-tree.rerail`,
+        // `git-inventory.rerail`) reads no document, nor does a native of such rows (its strings' match).
+        use crate::code_rule_dsl::logic::plan::phased::{git, source_languages};
+        let git_answer = |rel: &str| git::ANSWERS.contains(&rel) || source_languages::ENGINE.contains(&rel);
+        let no_document = |rel: &str| self.f.derives(rel) || self.run_constant(rel) || (self.fact(rel) && !self.f.is_input(rel)) || git_answer(rel);
         let mut phased = false;
-        let none = self.f.natives().is_empty()
+        let none = self.f.natives().iter().all(|n| n.reads.iter().all(|&r| no_document(self.v.rel_name(r))))
             && self.rules.iter().flat_map(|r| r.body()).all(|l| match l.view() {
                 L::Atom(a) | L::Agg { atom: a, .. } => {
                     let rel = self.v.rel_name(a.rel());
                     let constant = self.run_constant(rel);
-                    phased |= constant && !option_input(rel);
-                    self.f.derives(rel) || constant || (self.fact(rel) && !self.f.is_input(rel))
+                    phased |= (constant && !option_input(rel)) || git_answer(rel);
+                    no_document(rel)
                 }
                 L::Cmp { .. } => true,
                 _ => false,
@@ -1006,7 +1012,10 @@ impl<'v> Program<'v> {
         // 0065 §2a), as core declares `load` `cross_file`: the lowering's requests are placed so too.
         let request = |rel: &str| crate::code_rule_dsl::logic::rr::WORLD.iter().any(|&(_, q)| rel == q || rel.strip_suffix(q).is_some_and(|p| p.ends_with('_')));
         let declared = |rel: &str| self.f.qualified(rel, super::CROSS_FILE) || self.f.qualified(rel, super::READ_LOCATED) || request(rel);
-        let lowered = |rel: &str| rel.contains("rr_") && super::lowering_source(self.v, rel).is_some_and(|s| self.f.qualified(&s, super::CROSS_FILE));
+        // A relation the lowering of a `cross_file` relation made is the cross part's, unless it is keyed by its document
+        // (`_rr_dk`, decision 0729 rule 2): each row one document's, as the per-file relation it is made from. Taken as
+        // the cross part's, `seen`'s keyed `rr_cx_from_name_rr_dk` held its import nodes there (decision 0677).
+        let lowered = |rel: &str| rel.contains("rr_") && super::document_column(rel).is_none() && super::lowering_source(self.v, rel).is_some_and(|s| self.f.qualified(&s, super::CROSS_FILE));
         // A derived relation of values with stated facts besides its rules (`py_want("builtins")`): those rows are no
         // document's, so it is no union of one file's rows each (decision 0680).
         let stated = |r: usize| locs[r].is_empty() && self.fact(self.name(r as u32)) && !self.name(r as u32).starts_with(crate::code_rule_dsl::logic::plan::body::READER_DEMAND);
