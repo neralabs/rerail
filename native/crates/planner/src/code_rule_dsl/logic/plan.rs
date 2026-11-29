@@ -1883,9 +1883,11 @@ impl<'a> Run<'a, '_> {
             return Err("no atoms (a SQL run)");
         }
         let f = self.fields();
+        // A lattice runs as any native stratum does (decision 0124: `native_stratum`, its relation folded by key in
+        // its own model), so it runs in a job when its producers end, not when the loop's walk reaches it (decision
+        // 0741). One that `native_stratum` declines goes back to the loop's thread, as any member does.
         for r in scc {
-            let why = if f.lattice(r) { "a lattice" }
-                else if f.native(r).is_some() { "a native operator" }
+            let why = if f.native(r).is_some() { "a native operator" }
                 else if f.request(r) { "a request answered" }
                 else if f.produced(r) { "an answer produced" }
                 else if f.has_facts(r) { "facts" }
@@ -3235,7 +3237,9 @@ impl<'a> Run<'a, '_> {
                 Ok(lattice) => lattice,
                 Err(e) => return Some(format!("a lattice relation ({r}): {e}")),
             };
-            if !lattice.finite() && l.widen.is_none() {
+            // Unbounded height matters only where the relation reaches itself: one no rule of its stratum reads back
+            // (a group's least, `first`) is one fold of its seeds, which ends (decision 0741).
+            if !lattice.finite() && l.widen.is_none() && cyclic.contains(r) {
                 return Some(format!("a lattice relation ({r}) of unbounded height without `widen`"));
             }
             if scc.iter().any(|g| f.gate(g) || f.request(g)) {
@@ -3364,10 +3368,14 @@ impl<'a> Run<'a, '_> {
         // component copies it. `RERAIL_COPY_VIEWS` derives it as before (to measure what the view saves). Only a stratum whose
         // program makes it a view (`written`): one whose other rules join relations empty this run (`cparam`: a
         // file-local export's copy and a cross-file rule) is derived, kept, and maintained.
+        // A lattice's rows are the input's folded by its keys: the input's own only where a key column is the input's
+        // row column (`Source::row_column`, at most one row a value: `kind` by a node's id), else derived (decision
+        // 0741: `first(c, f, r) :- x(c, f, r)` held so kept every row of a group).
         if let ([rel], [r]) = (rels.as_slice(), rules.as_slice())
             && written == 1
             && gates.is_empty() && !asks && !facts
             && let Some((base, src, cols)) = self.input_view(*r)
+            && f.lattice_decl(rel).is_none_or(|l| src.row_column().is_some_and(|c| cols.iter().take(l.keys as usize).any(|&k| k == c)))
         {
             // Held in place (decisions 0329, 0353): no row read, none copied. Its statistics are counted when a plan
             // first reads them (`InPlaceView`, `SourceView`), unless its base's are held.

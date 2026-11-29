@@ -351,8 +351,10 @@ type StagedSlot = std::sync::Arc<std::sync::Mutex<Option<Result<Vec<StagedFile>,
 /// Not a reader record: it only grows (decision 0401 step 8), the record the chain holds joined in the commit's
 /// transaction (`write_chain`); staged alone, the newest wave's record hid every earlier one's, and the next run asked
 /// their entries again and wrote its record, a write in a warm run.
-fn stages(p: &KeptPut) -> bool {
-    p.rel != READERS && matches!(p.what, KeptWhat::Rows(_) | KeptWhat::Picked(_)) && !p.types.contains(&b's')
+/// An atom column is staged where the process is not forked (decision 0741): its ids are the store's already, and
+/// only a forked one maps them at its commit.
+fn stages(p: &KeptPut, forked: bool) -> bool {
+    p.rel != READERS && matches!(p.what, KeptWhat::Rows(_) | KeptWhat::Picked(_)) && (!forked || !p.types.contains(&b's'))
 }
 
 /// A kept gather's rows, written as it closes (`Gather::close`'s `now`): each space's in a file of its own, on the
@@ -845,6 +847,13 @@ type Gathered = (Vec<KeptPut>, std::collections::HashMap<(String, [u8; 32], i64)
 struct KeptGather {
     spaces: std::collections::BTreeMap<[u8; 32], Gathered>,
     bytes: usize,
+    /// The bytes its puts' rows are expected to pack into (`expected_bytes`), lent relations' among them: its
+    /// `weight`, so a run's gather closes, and its rows are staged and packed, while the run goes on (decision 0741:
+    /// a lent relation holds 64 bytes, and the cross part's gather closed only at the run's end, its 1.5 s of
+    /// packing on the writer after every stratum had run).
+    packing: usize,
+    /// The process is forked (decision 0170): its atom columns are mapped at the commit, not staged (`stages`).
+    forked: bool,
 }
 
 /// The bytes a put holds until written: a flat put's rows, and a little for the rest (a relation is lent, not held).
@@ -878,11 +887,13 @@ impl KeptGather {
         if !held.is_empty() && list.iter().any(|p| held.contains(&p.part) && p.rel != READERS) {
             let (kept, dropped): (Vec<KeptPut>, Vec<KeptPut>) = std::mem::take(list).into_iter().partition(|p| !held.contains(&p.part) || p.rel == READERS);
             self.bytes -= dropped.iter().map(held_bytes).sum::<usize>();
+            self.packing -= dropped.iter().map(|p| expected_bytes(&p.what)).sum::<usize>();
             *list = kept;
             *at = list.iter().enumerate().map(|(i, p)| ((p.rel.clone(), p.ident, p.part), i)).collect();
         }
         for p in puts {
             self.bytes += held_bytes(&p);
+            self.packing += expected_bytes(&p.what);
             let key = (p.rel.clone(), p.ident, p.part);
             match at.get(&key) {
                 Some(&i) => {
@@ -894,6 +905,8 @@ impl KeptGather {
                     } else if matches!(p.what, KeptWhat::Reads) && !matches!(was.what, KeptWhat::Reads | KeptWhat::Gone) {
                         was.reads = p.reads;
                     } else {
+                        // A put replaced: its rows are no longer packed.
+                        self.packing -= expected_bytes(&was.what);
                         *was = p;
                     }
                 }
@@ -924,10 +937,14 @@ impl super::write_back::Gather for KeptGather {
     fn bytes(&self) -> usize {
         self.bytes
     }
+    fn weight(&self) -> usize {
+        self.bytes + self.packing
+    }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
     fn close(self: Box<Self>) -> Option<super::write_back::Closed> {
+        let forked = self.forked;
         let spaces: Vec<([u8; 32], Vec<KeptPut>)> = self.spaces.into_iter().map(|(s, (puts, _))| (s, puts)).filter(|(_, p)| !p.is_empty()).collect();
         if spaces.is_empty() {
             return None;
@@ -936,7 +953,7 @@ impl super::write_back::Gather for KeptGather {
         // Its rows staged now (`KeptStage`); the rest, and the links, at its wave's commit.
         let (mut staged, mut rest, mut staged_bytes) = (Vec::new(), Vec::new(), 0);
         for (space, puts) in spaces {
-            let (now, later): (Vec<KeptPut>, Vec<KeptPut>) = puts.into_iter().partition(stages);
+            let (now, later): (Vec<KeptPut>, Vec<KeptPut>) = puts.into_iter().partition(|p| stages(p, forked));
             staged_bytes += now.iter().map(held_bytes).sum::<usize>();
             if !now.is_empty() {
                 staged.push((space, now));
@@ -976,7 +993,8 @@ impl super::ContentStore {
             puts.push(record);
         }
         let mut puts = Some(puts);
-        if self.gather("kept facts", KeptGather::default, |g| g.add(space, puts.take().expect("the puts"))) {
+        let forked = self.atoms.forked();
+        if self.gather("kept facts", || KeptGather { forked, ..Default::default() }, |g| g.add(space, puts.take().expect("the puts"))) {
             return;
         }
         // Outside a run's waves (or with no writer): its own job, its puts folded as a wave's are (a later put of a key

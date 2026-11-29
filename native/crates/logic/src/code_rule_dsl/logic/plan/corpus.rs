@@ -8903,11 +8903,15 @@ fn run_observed_within(
                     // rows (decision 0458), and the rows each was bound with: counted without making a document (a
                     // text test's, its kept statistics', which its `len`, a scan of the batch's strings, is not).
                     let digest_only: BTreeMap<String, Option<usize>> = stored.iter().map(|(r, _)| (r.clone(), totals.rows(r))).collect();
-                    // A base relation's digest was taken when its source was made: its documents' (decision 0458).
-                    let mut digests: HashMap<String, u64> = cross_inputs
-                        .iter()
-                        .map(|(rel, source)| (rel.clone(), input_digests.get(rel).copied().unwrap_or_else(|| retain::digest(source.as_ref(), &retain::cells_of(&store.atoms_handle(), &cross_placed, &cross.domains, rel, source.columns().len())))))
-                        .collect();
+                    // A base relation's digest was taken when its source was made: its documents' (decision 0458). The
+                    // others' are taken beside each other on the cores (decision 0741: 0.14 s on this thread before
+                    // the cross part's first stratum).
+                    let atoms = store.atoms_handle();
+                    let missing: Vec<_> = cross_inputs.iter().filter(|(rel, _)| !input_digests.contains_key(rel)).map(|(rel, source)| (rel, source)).collect();
+                    let made: Vec<(String, u64)> = crate::code_rule_dsl::logic::profile::par_pieces("an input's digest", &missing, 1, |piece| {
+                        piece.iter().map(|(rel, source)| ((*rel).clone(), retain::digest(source.as_ref(), &retain::cells_of(&atoms, &cross_placed, &cross.domains, rel, source.columns().len())))).collect()
+                    });
+                    let mut digests: HashMap<String, u64> = cross_inputs.iter().filter_map(|(rel, _)| input_digests.get(rel).map(|&d| (rel.clone(), d))).chain(made).collect();
                     drop(s);
                     let (ckey, binds) = retain::keys(&prepared_key, cross.digest()?);
                     // The Git functors' answers move between runs: an input of the strata that call them, by the

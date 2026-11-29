@@ -667,3 +667,23 @@ fn a_reader_whose_files_a_commit_swept_reads_the_last_commits() {
     let err = KeptSpace::read(&path, &c, &SPACE).err().expect("a file the last commit names, gone");
     assert!(err.to_string().contains("a space's kept facts"), "{err}");
 }
+
+/// Decision 0741: a kept gather weighs the rows it will pack, not only the bytes it holds (a lent relation holds 64),
+/// so a run's gather closes, and its rows are staged and packed, while the run goes on; a put replaced no longer
+/// weighs. Atom columns are staged where the process is not forked (its ids are the store's), and left to the
+/// commit where it is (they are mapped there).
+#[test]
+fn a_kept_gather_weighs_the_rows_it_packs_and_stages_atoms_unforked() {
+    use crate::content_store::write_back::Gather;
+    let mut g = KeptGather::default();
+    g.add(SPACE, vec![put("p", 0, 1, flat(&(0..2_000).collect::<Vec<i64>>())), put("q", 0, 2, flat(&[2, 2]))]);
+    assert_eq!(g.packing, 1_000 * 2 * 3 + 2 * 3, "about 3 bytes a value (`expected_bytes`)");
+    assert_eq!(g.weight(), g.bytes() + g.packing);
+    g.add(SPACE, vec![put("p", 0, 3, flat(&[5, 5]))]);
+    assert_eq!(g.packing, 2 * 3 + 2 * 3, "p's earlier rows are not packed");
+    let mut sym = put("s", 0, 4, flat(&[1, 2]));
+    sym.types = b"is".to_vec();
+    assert!(stages(&sym, false), "an atom column staged in a process that is not forked");
+    assert!(!stages(&sym, true), "an atom column left to a forked process's commit");
+    assert!(stages(&put("p", 0, 5, flat(&[1, 2])), true));
+}
