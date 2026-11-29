@@ -717,6 +717,9 @@ rerail_simd8::kernel! {
     pub fn stage1_from_best(src: &[u8], n: usize, from: usize, to: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4]) -> (bool, Carries) = stage1_from, on stage1_from_on;
 }
 
+/// Tier 1's warp passes, in a lane's word `M` and its block of `BYTES` bytes (`s`): each width's module's.
+macro_rules! warp_passes {
+    () => {
 /// `stage1_sum` as a warp's, lane `lane` of it: a block a lane, every lane given the warp's ends and counts.
 ///
 /// # Safety
@@ -726,15 +729,16 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
     const RUN: usize = 4;
     const K: usize = 5;
     let off = if src.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
-    let nw = (n - off).div_ceil(64);
-    let to = to.min(nw);
-    let mut last_m_nonquote_scalar = 0u64;
+    let nw = (n - off).div_ceil(BYTES);
+    let from = from * (64 / BYTES);
+    let to = (to * (64 / BYTES)).min(nw);
+    let mut last_m_nonquote_scalar = 0 as M;
 
-    let mut c_m_escaped = [0u64; RUN];
-    let mut c_m_in_string = [0u64; RUN];
+    let mut c_m_escaped = [0 as M; RUN];
+    let mut c_m_in_string = [0 as M; RUN];
     for l in 0..RUN {
-        c_m_escaped[l] = (l >> 0 & 1) as u64;
-        c_m_in_string[l] = (l >> 1 & 1) as u64;
+        c_m_escaped[l] = (l >> 0 & 1) as M;
+        c_m_in_string[l] = (l >> 1 & 1) as M;
     }
     let mut met: [Option<usize>; RUN] = [None; RUN];
     // Each lane's met lane's counts when it met it (this lane's part).
@@ -746,7 +750,7 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
     let mut nl = 0usize;
     if from > 0 && from - 1 < to {
         let q = from - 1;
-        let b: &[u8; 64] = src[off + 64 * q..off + 64 * q + 64].try_into().expect("a padded block");
+        let b: &[u8; BYTES] = src[off + BYTES * q..off + BYTES * q + BYTES].try_into().expect("a padded block");
         let v = s::load(b);
         let c0 = s::classify(v, &LO_0, &HI_0);
         // class quote
@@ -766,7 +770,7 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
         let v_m_nonquote_scalar = v_m_scalar & !v_m_quote;
         last_m_nonquote_scalar = v_m_nonquote_scalar;
         // mask follows = prev(nonquote_scalar)
-        let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> 63);
+        let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> (M::BITS - 1));
     }
     let width = w::width();
     let mut q0 = from;
@@ -775,10 +779,10 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
         // lane in the chunk.
         let q = q0 + lane;
         let live = q < to;
-        let lm = if live { !0u64 } else { 0 };
+        let lm = if live { !(0 as M) } else { 0 as M };
         let qb = if live { q } else { to - 1 };
         let last = (to - 1 - q0).min(width - 1);
-        let b: &[u8; 64] = src[off + 64 * qb..off + 64 * qb + 64].try_into().expect("a padded block");
+        let b: &[u8; BYTES] = src[off + BYTES * qb..off + BYTES * qb + BYTES].try_into().expect("a padded block");
         let v = s::load(b);
         let c0 = s::classify(v, &LO_0, &HI_0);
         // class quote
@@ -798,16 +802,16 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
         let p_m_nonquote_scalar = w::up(v_m_nonquote_scalar, last_m_nonquote_scalar, lane);
         last_m_nonquote_scalar = w::at(v_m_nonquote_scalar, last);
         // mask follows = prev(nonquote_scalar)
-        let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> 63);
+        let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> (M::BITS - 1));
         // The line ends (decision 0612): each terminator's last byte, the lane's.
         let mut nlm = (s::eq_mask(v, 0x0a) | s::eq_mask(v, 0x0d)) & lm;
-        let mut kept = 0u64;
+        let mut kept = 0 as M;
         while nlm != 0 {
             let i = nlm.trailing_zeros();
-            let o = off + 64 * qb + i as usize;
+            let o = off + BYTES * qb + i as usize;
             nlm &= nlm - 1;
             if o < n && ((src[o] == 0x0a) || (src[o] == 0x0d && src[o + 1] != 0x0a)) {
-                kept |= 1u64 << i;
+                kept |= (1 as M) << i;
             }
         }
         nl += kept.count_ones() as usize;
@@ -817,37 +821,37 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
                 // mask escaped = escaped(backslash)
                 let v_m_escaped = {
                     // The lane's out from an in of 0 and of 1, then its in, from every lane's.
-                    let mut w0_m_escaped = 0u64;
+                    let mut w0_m_escaped = 0 as M;
                     let _f0 = {
-                            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                            const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                             let bs = v_m_backslash;
                             let potential = bs & !w0_m_escaped;
                             let series = ((potential << 1) | ODD).wrapping_sub(potential);
                             let escape_and_terminal = series ^ ODD;
                             let escaped = escape_and_terminal ^ (bs | w0_m_escaped);
-                            w0_m_escaped = (escape_and_terminal & bs) >> 63;
+                            w0_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                             escaped
                         };
-                    let mut w1_m_escaped = 1u64;
+                    let mut w1_m_escaped = 1 as M;
                     let _f1 = {
-                            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                            const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                             let bs = v_m_backslash;
                             let potential = bs & !w1_m_escaped;
                             let series = ((potential << 1) | ODD).wrapping_sub(potential);
                             let escape_and_terminal = series ^ ODD;
                             let escaped = escape_and_terminal ^ (bs | w1_m_escaped);
-                            w1_m_escaped = (escape_and_terminal & bs) >> 63;
+                            w1_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                             escaped
                         };
                     let mut wl_m_escaped = w::carry_in(w0_m_escaped, w1_m_escaped, c_m_escaped[l], lane);
                     let wv_m_escaped = {
-                            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                            const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                             let bs = v_m_backslash;
                             let potential = bs & !wl_m_escaped;
                             let series = ((potential << 1) | ODD).wrapping_sub(potential);
                             let escape_and_terminal = series ^ ODD;
                             let escaped = escape_and_terminal ^ (bs | wl_m_escaped);
-                            wl_m_escaped = (escape_and_terminal & bs) >> 63;
+                            wl_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                             escaped
                         };
                     c_m_escaped[l] = w::at(wl_m_escaped, last);
@@ -858,43 +862,40 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
                 // in_string: the region `str`'s opener to its closer, `toggle(q)`
                 let v_m_in_string = {
                     // The lane's out from an in of 0 and of 1, then its in, from every lane's.
-                    let mut w0_m_in_string = 0u64;
+                    let mut w0_m_in_string = 0 as M;
                     let _f0 = {
                             let mut x = v_m_q;
-                            x ^= x << 1;
-                            x ^= x << 2;
-                            x ^= x << 4;
-                            x ^= x << 8;
-                            x ^= x << 16;
-                            x ^= x << 32;
-                            let x = x ^ 0u64.wrapping_sub(w0_m_in_string);
-                            w0_m_in_string = x >> 63;
+                            let mut k = 1;
+                            while k < M::BITS {
+                                x ^= x << k;
+                                k *= 2;
+                            }
+                            let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                            w0_m_in_string = x >> (M::BITS - 1);
                             x
                         };
-                    let mut w1_m_in_string = 1u64;
+                    let mut w1_m_in_string = 1 as M;
                     let _f1 = {
                             let mut x = v_m_q;
-                            x ^= x << 1;
-                            x ^= x << 2;
-                            x ^= x << 4;
-                            x ^= x << 8;
-                            x ^= x << 16;
-                            x ^= x << 32;
-                            let x = x ^ 0u64.wrapping_sub(w1_m_in_string);
-                            w1_m_in_string = x >> 63;
+                            let mut k = 1;
+                            while k < M::BITS {
+                                x ^= x << k;
+                                k *= 2;
+                            }
+                            let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                            w1_m_in_string = x >> (M::BITS - 1);
                             x
                         };
                     let mut wl_m_in_string = w::carry_in(w0_m_in_string, w1_m_in_string, c_m_in_string[l], lane);
                     let wv_m_in_string = {
                             let mut x = v_m_q;
-                            x ^= x << 1;
-                            x ^= x << 2;
-                            x ^= x << 4;
-                            x ^= x << 8;
-                            x ^= x << 16;
-                            x ^= x << 32;
-                            let x = x ^ 0u64.wrapping_sub(wl_m_in_string);
-                            wl_m_in_string = x >> 63;
+                            let mut k = 1;
+                            while k < M::BITS {
+                                x ^= x << k;
+                                k *= 2;
+                            }
+                            let x = x ^ (0u64 as M).wrapping_sub(wl_m_in_string);
+                            wl_m_in_string = x >> (M::BITS - 1);
                             x
                         };
                     c_m_in_string[l] = w::at(wl_m_in_string, last);
@@ -924,37 +925,37 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
                 // mask escaped = escaped(backslash)
                 let v_m_escaped = {
                     // The lane's out from an in of 0 and of 1, then its in, from every lane's.
-                    let mut w0_m_escaped = 0u64;
+                    let mut w0_m_escaped = 0 as M;
                     let _f0 = {
-                            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                            const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                             let bs = v_m_backslash;
                             let potential = bs & !w0_m_escaped;
                             let series = ((potential << 1) | ODD).wrapping_sub(potential);
                             let escape_and_terminal = series ^ ODD;
                             let escaped = escape_and_terminal ^ (bs | w0_m_escaped);
-                            w0_m_escaped = (escape_and_terminal & bs) >> 63;
+                            w0_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                             escaped
                         };
-                    let mut w1_m_escaped = 1u64;
+                    let mut w1_m_escaped = 1 as M;
                     let _f1 = {
-                            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                            const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                             let bs = v_m_backslash;
                             let potential = bs & !w1_m_escaped;
                             let series = ((potential << 1) | ODD).wrapping_sub(potential);
                             let escape_and_terminal = series ^ ODD;
                             let escaped = escape_and_terminal ^ (bs | w1_m_escaped);
-                            w1_m_escaped = (escape_and_terminal & bs) >> 63;
+                            w1_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                             escaped
                         };
                     let mut wl_m_escaped = w::carry_in(w0_m_escaped, w1_m_escaped, c_m_escaped[l], lane);
                     let wv_m_escaped = {
-                            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                            const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                             let bs = v_m_backslash;
                             let potential = bs & !wl_m_escaped;
                             let series = ((potential << 1) | ODD).wrapping_sub(potential);
                             let escape_and_terminal = series ^ ODD;
                             let escaped = escape_and_terminal ^ (bs | wl_m_escaped);
-                            wl_m_escaped = (escape_and_terminal & bs) >> 63;
+                            wl_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                             escaped
                         };
                     c_m_escaped[l] = w::at(wl_m_escaped, last);
@@ -965,43 +966,40 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
                 // in_string: the region `str`'s opener to its closer, `toggle(q)`
                 let v_m_in_string = {
                     // The lane's out from an in of 0 and of 1, then its in, from every lane's.
-                    let mut w0_m_in_string = 0u64;
+                    let mut w0_m_in_string = 0 as M;
                     let _f0 = {
                             let mut x = v_m_q;
-                            x ^= x << 1;
-                            x ^= x << 2;
-                            x ^= x << 4;
-                            x ^= x << 8;
-                            x ^= x << 16;
-                            x ^= x << 32;
-                            let x = x ^ 0u64.wrapping_sub(w0_m_in_string);
-                            w0_m_in_string = x >> 63;
+                            let mut k = 1;
+                            while k < M::BITS {
+                                x ^= x << k;
+                                k *= 2;
+                            }
+                            let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                            w0_m_in_string = x >> (M::BITS - 1);
                             x
                         };
-                    let mut w1_m_in_string = 1u64;
+                    let mut w1_m_in_string = 1 as M;
                     let _f1 = {
                             let mut x = v_m_q;
-                            x ^= x << 1;
-                            x ^= x << 2;
-                            x ^= x << 4;
-                            x ^= x << 8;
-                            x ^= x << 16;
-                            x ^= x << 32;
-                            let x = x ^ 0u64.wrapping_sub(w1_m_in_string);
-                            w1_m_in_string = x >> 63;
+                            let mut k = 1;
+                            while k < M::BITS {
+                                x ^= x << k;
+                                k *= 2;
+                            }
+                            let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                            w1_m_in_string = x >> (M::BITS - 1);
                             x
                         };
                     let mut wl_m_in_string = w::carry_in(w0_m_in_string, w1_m_in_string, c_m_in_string[l], lane);
                     let wv_m_in_string = {
                             let mut x = v_m_q;
-                            x ^= x << 1;
-                            x ^= x << 2;
-                            x ^= x << 4;
-                            x ^= x << 8;
-                            x ^= x << 16;
-                            x ^= x << 32;
-                            let x = x ^ 0u64.wrapping_sub(wl_m_in_string);
-                            wl_m_in_string = x >> 63;
+                            let mut k = 1;
+                            while k < M::BITS {
+                                x ^= x << k;
+                                k *= 2;
+                            }
+                            let x = x ^ (0u64 as M).wrapping_sub(wl_m_in_string);
+                            wl_m_in_string = x >> (M::BITS - 1);
                             x
                         };
                     c_m_in_string[l] = w::at(wl_m_in_string, last);
@@ -1031,37 +1029,37 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
                 // mask escaped = escaped(backslash)
                 let v_m_escaped = {
                     // The lane's out from an in of 0 and of 1, then its in, from every lane's.
-                    let mut w0_m_escaped = 0u64;
+                    let mut w0_m_escaped = 0 as M;
                     let _f0 = {
-                            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                            const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                             let bs = v_m_backslash;
                             let potential = bs & !w0_m_escaped;
                             let series = ((potential << 1) | ODD).wrapping_sub(potential);
                             let escape_and_terminal = series ^ ODD;
                             let escaped = escape_and_terminal ^ (bs | w0_m_escaped);
-                            w0_m_escaped = (escape_and_terminal & bs) >> 63;
+                            w0_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                             escaped
                         };
-                    let mut w1_m_escaped = 1u64;
+                    let mut w1_m_escaped = 1 as M;
                     let _f1 = {
-                            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                            const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                             let bs = v_m_backslash;
                             let potential = bs & !w1_m_escaped;
                             let series = ((potential << 1) | ODD).wrapping_sub(potential);
                             let escape_and_terminal = series ^ ODD;
                             let escaped = escape_and_terminal ^ (bs | w1_m_escaped);
-                            w1_m_escaped = (escape_and_terminal & bs) >> 63;
+                            w1_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                             escaped
                         };
                     let mut wl_m_escaped = w::carry_in(w0_m_escaped, w1_m_escaped, c_m_escaped[l], lane);
                     let wv_m_escaped = {
-                            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                            const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                             let bs = v_m_backslash;
                             let potential = bs & !wl_m_escaped;
                             let series = ((potential << 1) | ODD).wrapping_sub(potential);
                             let escape_and_terminal = series ^ ODD;
                             let escaped = escape_and_terminal ^ (bs | wl_m_escaped);
-                            wl_m_escaped = (escape_and_terminal & bs) >> 63;
+                            wl_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                             escaped
                         };
                     c_m_escaped[l] = w::at(wl_m_escaped, last);
@@ -1072,43 +1070,40 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
                 // in_string: the region `str`'s opener to its closer, `toggle(q)`
                 let v_m_in_string = {
                     // The lane's out from an in of 0 and of 1, then its in, from every lane's.
-                    let mut w0_m_in_string = 0u64;
+                    let mut w0_m_in_string = 0 as M;
                     let _f0 = {
                             let mut x = v_m_q;
-                            x ^= x << 1;
-                            x ^= x << 2;
-                            x ^= x << 4;
-                            x ^= x << 8;
-                            x ^= x << 16;
-                            x ^= x << 32;
-                            let x = x ^ 0u64.wrapping_sub(w0_m_in_string);
-                            w0_m_in_string = x >> 63;
+                            let mut k = 1;
+                            while k < M::BITS {
+                                x ^= x << k;
+                                k *= 2;
+                            }
+                            let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                            w0_m_in_string = x >> (M::BITS - 1);
                             x
                         };
-                    let mut w1_m_in_string = 1u64;
+                    let mut w1_m_in_string = 1 as M;
                     let _f1 = {
                             let mut x = v_m_q;
-                            x ^= x << 1;
-                            x ^= x << 2;
-                            x ^= x << 4;
-                            x ^= x << 8;
-                            x ^= x << 16;
-                            x ^= x << 32;
-                            let x = x ^ 0u64.wrapping_sub(w1_m_in_string);
-                            w1_m_in_string = x >> 63;
+                            let mut k = 1;
+                            while k < M::BITS {
+                                x ^= x << k;
+                                k *= 2;
+                            }
+                            let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                            w1_m_in_string = x >> (M::BITS - 1);
                             x
                         };
                     let mut wl_m_in_string = w::carry_in(w0_m_in_string, w1_m_in_string, c_m_in_string[l], lane);
                     let wv_m_in_string = {
                             let mut x = v_m_q;
-                            x ^= x << 1;
-                            x ^= x << 2;
-                            x ^= x << 4;
-                            x ^= x << 8;
-                            x ^= x << 16;
-                            x ^= x << 32;
-                            let x = x ^ 0u64.wrapping_sub(wl_m_in_string);
-                            wl_m_in_string = x >> 63;
+                            let mut k = 1;
+                            while k < M::BITS {
+                                x ^= x << k;
+                                k *= 2;
+                            }
+                            let x = x ^ (0u64 as M).wrapping_sub(wl_m_in_string);
+                            wl_m_in_string = x >> (M::BITS - 1);
                             x
                         };
                     c_m_in_string[l] = w::at(wl_m_in_string, last);
@@ -1138,37 +1133,37 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
                 // mask escaped = escaped(backslash)
                 let v_m_escaped = {
                     // The lane's out from an in of 0 and of 1, then its in, from every lane's.
-                    let mut w0_m_escaped = 0u64;
+                    let mut w0_m_escaped = 0 as M;
                     let _f0 = {
-                            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                            const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                             let bs = v_m_backslash;
                             let potential = bs & !w0_m_escaped;
                             let series = ((potential << 1) | ODD).wrapping_sub(potential);
                             let escape_and_terminal = series ^ ODD;
                             let escaped = escape_and_terminal ^ (bs | w0_m_escaped);
-                            w0_m_escaped = (escape_and_terminal & bs) >> 63;
+                            w0_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                             escaped
                         };
-                    let mut w1_m_escaped = 1u64;
+                    let mut w1_m_escaped = 1 as M;
                     let _f1 = {
-                            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                            const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                             let bs = v_m_backslash;
                             let potential = bs & !w1_m_escaped;
                             let series = ((potential << 1) | ODD).wrapping_sub(potential);
                             let escape_and_terminal = series ^ ODD;
                             let escaped = escape_and_terminal ^ (bs | w1_m_escaped);
-                            w1_m_escaped = (escape_and_terminal & bs) >> 63;
+                            w1_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                             escaped
                         };
                     let mut wl_m_escaped = w::carry_in(w0_m_escaped, w1_m_escaped, c_m_escaped[l], lane);
                     let wv_m_escaped = {
-                            const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                            const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                             let bs = v_m_backslash;
                             let potential = bs & !wl_m_escaped;
                             let series = ((potential << 1) | ODD).wrapping_sub(potential);
                             let escape_and_terminal = series ^ ODD;
                             let escaped = escape_and_terminal ^ (bs | wl_m_escaped);
-                            wl_m_escaped = (escape_and_terminal & bs) >> 63;
+                            wl_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                             escaped
                         };
                     c_m_escaped[l] = w::at(wl_m_escaped, last);
@@ -1179,43 +1174,40 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
                 // in_string: the region `str`'s opener to its closer, `toggle(q)`
                 let v_m_in_string = {
                     // The lane's out from an in of 0 and of 1, then its in, from every lane's.
-                    let mut w0_m_in_string = 0u64;
+                    let mut w0_m_in_string = 0 as M;
                     let _f0 = {
                             let mut x = v_m_q;
-                            x ^= x << 1;
-                            x ^= x << 2;
-                            x ^= x << 4;
-                            x ^= x << 8;
-                            x ^= x << 16;
-                            x ^= x << 32;
-                            let x = x ^ 0u64.wrapping_sub(w0_m_in_string);
-                            w0_m_in_string = x >> 63;
+                            let mut k = 1;
+                            while k < M::BITS {
+                                x ^= x << k;
+                                k *= 2;
+                            }
+                            let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                            w0_m_in_string = x >> (M::BITS - 1);
                             x
                         };
-                    let mut w1_m_in_string = 1u64;
+                    let mut w1_m_in_string = 1 as M;
                     let _f1 = {
                             let mut x = v_m_q;
-                            x ^= x << 1;
-                            x ^= x << 2;
-                            x ^= x << 4;
-                            x ^= x << 8;
-                            x ^= x << 16;
-                            x ^= x << 32;
-                            let x = x ^ 0u64.wrapping_sub(w1_m_in_string);
-                            w1_m_in_string = x >> 63;
+                            let mut k = 1;
+                            while k < M::BITS {
+                                x ^= x << k;
+                                k *= 2;
+                            }
+                            let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                            w1_m_in_string = x >> (M::BITS - 1);
                             x
                         };
                     let mut wl_m_in_string = w::carry_in(w0_m_in_string, w1_m_in_string, c_m_in_string[l], lane);
                     let wv_m_in_string = {
                             let mut x = v_m_q;
-                            x ^= x << 1;
-                            x ^= x << 2;
-                            x ^= x << 4;
-                            x ^= x << 8;
-                            x ^= x << 16;
-                            x ^= x << 32;
-                            let x = x ^ 0u64.wrapping_sub(wl_m_in_string);
-                            wl_m_in_string = x >> 63;
+                            let mut k = 1;
+                            while k < M::BITS {
+                                x ^= x << k;
+                                k *= 2;
+                            }
+                            let x = x ^ (0u64 as M).wrapping_sub(wl_m_in_string);
+                            wl_m_in_string = x >> (M::BITS - 1);
                             x
                         };
                     c_m_in_string[l] = w::at(wl_m_in_string, last);
@@ -1277,8 +1269,8 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
             k = j;
         }
         Carries {
-            m_escaped: c_m_escaped[k],
-            m_in_string: c_m_in_string[k],
+            m_escaped: c_m_escaped[k] as u64,
+            m_in_string: c_m_in_string[k] as u64,
         }
     })
 }
@@ -1291,17 +1283,18 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
 #[inline(always)]
 pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4]) -> (bool, Carries) {
     let off = if src.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
-    let nw = (n - off).div_ceil(64);
-    let to = to.min(nw);
-    let mut last_m_nonquote_scalar = 0u64;
+    let nw = (n - off).div_ceil(BYTES);
+    let from = from * (64 / BYTES);
+    let to = (to * (64 / BYTES)).min(nw);
+    let mut last_m_nonquote_scalar = 0 as M;
 
-    let mut c_m_escaped = e.m_escaped;
-    let mut c_m_in_string = e.m_in_string;
+    let mut c_m_escaped = e.m_escaped as M;
+    let mut c_m_in_string = e.m_in_string as M;
     let mut error = s::splat(0);
     let mut last_input = s::splat(0);
     let mut last_incomplete = s::splat(0);
-    let max_value = s::load(&MAX_VALUE);
-    let mut errors = 0u64;
+    let max_value = s::tail(&MAX_VALUE);
+    let mut errors = 0 as M;
     let si = starts;
     let mut count = at[0];
     let mut tc_0 = at[1];
@@ -1310,7 +1303,7 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
     let mut nl = at[4];
     if from > 0 {
         let q = from - 1;
-        let b: &[u8; 64] = src[off + 64 * q..off + 64 * q + 64].try_into().expect("a padded block");
+        let b: &[u8; BYTES] = src[off + BYTES * q..off + BYTES * q + BYTES].try_into().expect("a padded block");
         let v = s::load(b);
         let c0 = s::classify(v, &LO_0, &HI_0);
         // class quote
@@ -1330,7 +1323,7 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
         let v_m_nonquote_scalar = v_m_scalar & !v_m_quote;
         last_m_nonquote_scalar = v_m_nonquote_scalar;
         // mask follows = prev(nonquote_scalar)
-        let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> 63);
+        let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> (M::BITS - 1));
         last_input = v;
         last_incomplete = s::gt_bits(v, max_value);
     }
@@ -1341,10 +1334,10 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
         // lane in the chunk.
         let q = q0 + lane;
         let live = q < to;
-        let lm = if live { !0u64 } else { 0 };
+        let lm = if live { !(0 as M) } else { 0 as M };
         let qb = if live { q } else { to - 1 };
         let last = (to - 1 - q0).min(width - 1);
-        let b: &[u8; 64] = src[off + 64 * qb..off + 64 * qb + 64].try_into().expect("a padded block");
+        let b: &[u8; BYTES] = src[off + BYTES * qb..off + BYTES * qb + BYTES].try_into().expect("a padded block");
         let v = s::load(b);
         let c0 = s::classify(v, &LO_0, &HI_0);
         // The byte-pair check of the lane's block, its block before's words the lane before's.
@@ -1370,13 +1363,13 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
         last_incomplete = w::at_v(inc, last);
         // The line ends (decision 0612): each terminator's last byte, the lane's.
         let mut nlm = (s::eq_mask(v, 0x0a) | s::eq_mask(v, 0x0d)) & lm;
-        let mut kept = 0u64;
+        let mut kept = 0 as M;
         while nlm != 0 {
             let i = nlm.trailing_zeros();
-            let o = off + 64 * qb + i as usize;
+            let o = off + BYTES * qb + i as usize;
             nlm &= nlm - 1;
             if o < n && ((src[o] == 0x0a) || (src[o] == 0x0d && src[o + 1] != 0x0a)) {
-                kept |= 1u64 << i;
+                kept |= (1 as M) << i;
             }
         }
         let k = kept.count_ones() as usize;
@@ -1384,7 +1377,7 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
             let mut r = nl + w::exclusive_sum(k, lane);
             let mut m = kept;
             while m != 0 {
-                let o = off + 64 * qb + m.trailing_zeros() as usize;
+                let o = off + BYTES * qb + m.trailing_zeros() as usize;
                 m &= m - 1;
                 unsafe { put_line(lines, shape, r, o) };
                 r += 1;
@@ -1404,37 +1397,37 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
         // mask escaped = escaped(backslash)
         let v_m_escaped = {
             // The lane's out from an in of 0 and of 1, then its in, from every lane's.
-            let mut w0_m_escaped = 0u64;
+            let mut w0_m_escaped = 0 as M;
             let _f0 = {
-                    const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                    const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                     let bs = v_m_backslash;
                     let potential = bs & !w0_m_escaped;
                     let series = ((potential << 1) | ODD).wrapping_sub(potential);
                     let escape_and_terminal = series ^ ODD;
                     let escaped = escape_and_terminal ^ (bs | w0_m_escaped);
-                    w0_m_escaped = (escape_and_terminal & bs) >> 63;
+                    w0_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                     escaped
                 };
-            let mut w1_m_escaped = 1u64;
+            let mut w1_m_escaped = 1 as M;
             let _f1 = {
-                    const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                    const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                     let bs = v_m_backslash;
                     let potential = bs & !w1_m_escaped;
                     let series = ((potential << 1) | ODD).wrapping_sub(potential);
                     let escape_and_terminal = series ^ ODD;
                     let escaped = escape_and_terminal ^ (bs | w1_m_escaped);
-                    w1_m_escaped = (escape_and_terminal & bs) >> 63;
+                    w1_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                     escaped
                 };
             let mut wl_m_escaped = w::carry_in(w0_m_escaped, w1_m_escaped, c_m_escaped, lane);
             let wv_m_escaped = {
-                    const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+                    const ODD: M = (0xaaaa_aaaa_aaaa_aaaau64 as M);
                     let bs = v_m_backslash;
                     let potential = bs & !wl_m_escaped;
                     let series = ((potential << 1) | ODD).wrapping_sub(potential);
                     let escape_and_terminal = series ^ ODD;
                     let escaped = escape_and_terminal ^ (bs | wl_m_escaped);
-                    wl_m_escaped = (escape_and_terminal & bs) >> 63;
+                    wl_m_escaped = (escape_and_terminal & bs) >> (M::BITS - 1);
                     escaped
                 };
             c_m_escaped = w::at(wl_m_escaped, last);
@@ -1445,43 +1438,40 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
         // in_string: the region `str`'s opener to its closer, `toggle(q)`
         let v_m_in_string = {
             // The lane's out from an in of 0 and of 1, then its in, from every lane's.
-            let mut w0_m_in_string = 0u64;
+            let mut w0_m_in_string = 0 as M;
             let _f0 = {
                     let mut x = v_m_q;
-                    x ^= x << 1;
-                    x ^= x << 2;
-                    x ^= x << 4;
-                    x ^= x << 8;
-                    x ^= x << 16;
-                    x ^= x << 32;
-                    let x = x ^ 0u64.wrapping_sub(w0_m_in_string);
-                    w0_m_in_string = x >> 63;
+                    let mut k = 1;
+                    while k < M::BITS {
+                        x ^= x << k;
+                        k *= 2;
+                    }
+                    let x = x ^ (0u64 as M).wrapping_sub(w0_m_in_string);
+                    w0_m_in_string = x >> (M::BITS - 1);
                     x
                 };
-            let mut w1_m_in_string = 1u64;
+            let mut w1_m_in_string = 1 as M;
             let _f1 = {
                     let mut x = v_m_q;
-                    x ^= x << 1;
-                    x ^= x << 2;
-                    x ^= x << 4;
-                    x ^= x << 8;
-                    x ^= x << 16;
-                    x ^= x << 32;
-                    let x = x ^ 0u64.wrapping_sub(w1_m_in_string);
-                    w1_m_in_string = x >> 63;
+                    let mut k = 1;
+                    while k < M::BITS {
+                        x ^= x << k;
+                        k *= 2;
+                    }
+                    let x = x ^ (0u64 as M).wrapping_sub(w1_m_in_string);
+                    w1_m_in_string = x >> (M::BITS - 1);
                     x
                 };
             let mut wl_m_in_string = w::carry_in(w0_m_in_string, w1_m_in_string, c_m_in_string, lane);
             let wv_m_in_string = {
                     let mut x = v_m_q;
-                    x ^= x << 1;
-                    x ^= x << 2;
-                    x ^= x << 4;
-                    x ^= x << 8;
-                    x ^= x << 16;
-                    x ^= x << 32;
-                    let x = x ^ 0u64.wrapping_sub(wl_m_in_string);
-                    wl_m_in_string = x >> 63;
+                    let mut k = 1;
+                    while k < M::BITS {
+                        x ^= x << k;
+                        k *= 2;
+                    }
+                    let x = x ^ (0u64 as M).wrapping_sub(wl_m_in_string);
+                    wl_m_in_string = x >> (M::BITS - 1);
                     x
                 };
             c_m_in_string = w::at(wl_m_in_string, last);
@@ -1496,7 +1486,7 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
         let p_m_nonquote_scalar = w::up(v_m_nonquote_scalar, last_m_nonquote_scalar, lane);
         last_m_nonquote_scalar = w::at(v_m_nonquote_scalar, last);
         // mask follows = prev(nonquote_scalar)
-        let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> 63);
+        let v_m_follows = (v_m_nonquote_scalar << 1 | p_m_nonquote_scalar >> (M::BITS - 1));
         // mask structural_start = (op | (scalar & ~follows)) & ~string_tail
         let v_m_structural_start = (v_m_op | v_m_scalar & !v_m_follows) & !v_m_string_tail;
         // in_string & control
@@ -1524,10 +1514,10 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
         let mut tw_2 = tc_2 + w::exclusive_sum(k_2, lane);
         if write {
             let mut c = first;
-            unsafe { write_exact(si, &mut c, (off + 64 * qb) as u32, rec) };
-            unsafe { write_numbers(types[0], &mut tw_0, first, rec, ty_0) };
-            unsafe { write_numbers(types[1], &mut tw_1, first, rec, ty_1) };
-            unsafe { write_numbers(types[2], &mut tw_2, first, rec, ty_2) };
+            unsafe { write_exact(si, &mut c, (off + BYTES * qb) as u32, rec as u64) };
+            unsafe { write_numbers(types[0], &mut tw_0, first, rec as u64, ty_0 as u64) };
+            unsafe { write_numbers(types[1], &mut tw_1, first, rec as u64, ty_1 as u64) };
+            unsafe { write_numbers(types[2], &mut tw_2, first, rec as u64, ty_2 as u64) };
         }
         count += w::sum(k);
         tc_0 += w::sum(k_0);
@@ -1546,9 +1536,39 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
     // The byte-pair errors, and at the file's end a sequence left open.
     refused |= w::any(s::nonzero(error) != 0) || to == nw && s::nonzero(last_incomplete) != 0;
     (refused, Carries {
-        m_escaped: c_m_escaped,
-        m_in_string: c_m_in_string,
+        m_escaped: c_m_escaped as u64,
+        m_in_string: c_m_in_string as u64,
     })
+}
+
+    };
+}
+
+/// Tier 1's warp passes with 16 bytes a lane, its masks `u16` (decision 0726).
+pub mod w16 {
+    #![allow(unused_imports)]
+    use super::*;
+    use rerail_simd8::lane16 as s;
+    use rerail_simd8::lane16::{BYTES, M};
+    warp_passes!();
+}
+
+/// Tier 1's warp passes with 32 bytes a lane, its masks `u32` (decision 0726).
+pub mod w32 {
+    #![allow(unused_imports)]
+    use super::*;
+    use rerail_simd8::lane32 as s;
+    use rerail_simd8::lane32::{BYTES, M};
+    warp_passes!();
+}
+
+/// Tier 1's warp passes with 64 bytes a lane, its masks `u64` (decision 0726).
+pub mod w64 {
+    #![allow(unused_imports)]
+    use super::*;
+    use rerail_simd8::lane64 as s;
+    use rerail_simd8::lane64::{BYTES, M};
+    warp_passes!();
 }
 
 /// The order a pass runs its chunks in: a permutation of `0..n`, asked once each time a pass runs them. Each chunk is

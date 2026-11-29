@@ -946,6 +946,57 @@ fn show_in(e: &Expr) -> String {
     }
 }
 
+/// The word a mask's code is written in: stage 1's `u64`, or a warp lane's `M` (decision 0726: `M::BITS` bytes a lane,
+/// 16, 32 or 64; `rerail_simd8::lane16` and the like), one text at every width.
+#[derive(Clone, Copy)]
+enum Word {
+    U64,
+    Lane,
+}
+
+impl Word {
+    /// Its type.
+    fn ty(self) -> &'static str {
+        match self {
+            Word::U64 => "u64",
+            Word::Lane => "M",
+        }
+    }
+
+    /// Its top bit's place: a carry out's shift.
+    fn top(self) -> &'static str {
+        match self {
+            Word::U64 => "63",
+            Word::Lane => "(M::BITS - 1)",
+        }
+    }
+
+    /// Its bits less `k`: the shift that brings a word's last `k` bits to its first.
+    fn less(self, k: u32) -> String {
+        match self {
+            Word::U64 => (64 - k).to_string(),
+            Word::Lane => format!("(M::BITS - {k})"),
+        }
+    }
+
+    /// The constant `c` as a word (a lane's: `c` truncated to its bits; a shift by `k` past them is the passes' error at
+    /// build time, as a `prev` of more bytes than a lane has).
+    fn of(self, c: &str) -> String {
+        match self {
+            Word::U64 => c.to_owned(),
+            Word::Lane => format!("({}u64 as M)", c.trim_end_matches("u64")),
+        }
+    }
+
+    /// `x`'s prefix XOR in place, its lines at `pad`: each bit the parity of its own and those below it.
+    fn prefix_xor(self, x: &str, pad: &str) -> String {
+        match self {
+            Word::U64 => [1, 2, 4, 8, 16, 32].iter().map(|k| format!("{pad}{x} ^= {x} << {k};\n")).collect(),
+            Word::Lane => format!("{pad}let mut k = 1;\n{pad}while k < M::BITS {{\n{pad}    {x} ^= {x} << k;\n{pad}    k *= 2;\n{pad}}}\n"),
+        }
+    }
+}
+
 /// A mask of stage 1 (`Gen::stage1`), the one pass over the blocks: its word at block `q`, from its
 /// operands' words there.
 struct Node {
@@ -957,6 +1008,8 @@ struct Node {
     /// Its word at block `q`, as code: `lv` is the block's bits in the file, an operand's word its
     /// ring's at `q` (`q + 1` for a `next`).
     code: String,
+    /// Its code in a warp lane's word (`Word::Lane`): `code` with the word's width `M::BITS`, not 64.
+    wide: String,
     /// The blocks it is behind the classes: a `next` reads its operand's block after, so it is one
     /// block behind it.
     lag: u32,
@@ -1844,8 +1897,15 @@ impl Gen<'_> {
 
     /// A stage-1 mask of its own, `name`'s, with its word's code and lag.
     fn push_node(&mut self, key: String, name: String, what: String, code: String, lag: u32, carry: bool) -> usize {
+        let wide = code.clone();
+        self.push_node_wide(key, name, what, code, wide, lag, carry)
+    }
+
+    /// `push_node` of a mask whose code differs in a warp lane's word: `wide` its code there.
+    #[allow(clippy::too_many_arguments)]
+    fn push_node_wide(&mut self, key: String, name: String, what: String, code: String, wide: String, lag: u32, carry: bool) -> usize {
         let id = self.nodes.len();
-        self.nodes.push(Node { name, what, code, lag, kept: false, carry, class: None, also: Vec::new(), expr: None });
+        self.nodes.push(Node { name, what, code, wide, lag, kept: false, carry, class: None, also: Vec::new(), expr: None });
         self.node_of.insert(key, id);
         id
     }
@@ -1947,8 +2007,9 @@ impl Gen<'_> {
                     let (s, x) = (self.ring(s, "q"), self.ring(x, "q"));
                     // From each byte of `s` up to, not including, the next of `e`: one add, its carry
                     // the next block's.
-                    let code = format!("{{\n        let (s, e) = ({s}, {x});\n        let b = !e | s;\n        let into = s.wrapping_add(b).wrapping_add(c_{name}) ^ s ^ b;\n        let f = s | (!e & into);\n        c_{name} = f >> 63;\n        f & lv\n    }}");
-                    return Ok(self.push_node(key, name, what, code, lag, true));
+                    let code = |w: Word| format!("{{\n        let (s, e) = ({s}, {x});\n        let b = !e | s;\n        let into = s.wrapping_add(b).wrapping_add(c_{name}) ^ s ^ b;\n        let f = s | (!e & into);\n        c_{name} = f >> {};\n        f & lv\n    }}", w.top());
+                    let (code, wide) = (code(Word::U64), code(Word::Lane));
+                    return Ok(self.push_node_wide(key, name, what, code, wide, lag, true));
                 }
                 // `escaped_from(b, o)`: a field's write in a region token, read only by the field's windows
                 // (`field_on`, which knows the token's opener, and reads the run from after it). Its stage 1 mask, for
@@ -1959,17 +2020,19 @@ impl Gen<'_> {
                     let lag = self.nodes[a].lag;
                     let a = self.ring(a, "q");
                     // simdjson's escaped bytes: each byte after an odd run, one carry bit.
-                    let code = format!("{{\n        const ODD: u64 = 0xaaaa_aaaa_aaaa_aaaa;\n        let bs = {a};\n        let potential = bs & !c_{name};\n        let series = ((potential << 1) | ODD).wrapping_sub(potential);\n        let escape_and_terminal = series ^ ODD;\n        let escaped = escape_and_terminal ^ (bs | c_{name});\n        c_{name} = (escape_and_terminal & bs) >> 63;\n        escaped & lv\n    }}");
-                    return Ok(self.push_node(key, name, what, code, lag, true));
+                    let code = |w: Word| format!("{{\n        const ODD: {} = {};\n        let bs = {a};\n        let potential = bs & !c_{name};\n        let series = ((potential << 1) | ODD).wrapping_sub(potential);\n        let escape_and_terminal = series ^ ODD;\n        let escaped = escape_and_terminal ^ (bs | c_{name});\n        c_{name} = (escape_and_terminal & bs) >> {};\n        escaped & lv\n    }}", w.ty(), w.of("0xaaaa_aaaa_aaaa_aaaa"), w.top());
+                    let (code, wide) = (code(Word::U64), code(Word::Lane));
+                    return Ok(self.push_node_wide(key, name, what, code, wide, lag, true));
                 }
                 "toggle" => {
                     let a = self.node(ea(0)?)?;
                     let lag = self.nodes[a].lag;
                     let a = self.ring(a, "q");
                     // Each byte's parity of `a`'s bits up to it, the block before's carried (simdjson's `prefix_xor`).
-                    let code = format!("{{\n        let mut x = {a};\n        x ^= x << 1;\n        x ^= x << 2;\n        x ^= x << 4;\n        x ^= x << 8;\n        x ^= x << 16;\n        x ^= x << 32;\n        let x = x ^ 0u64.wrapping_sub(c_{name});\n        c_{name} = x >> 63;\n        x & lv\n    }}");
+                    let code = |w: Word| format!("{{\n        let mut x = {a};\n{}        let x = x ^ {}.wrapping_sub(c_{name});\n        c_{name} = x >> {};\n        x & lv\n    }}", w.prefix_xor("x", "        "), w.of("0u64"), w.top());
                     let operand = ea(0)?.clone();
-                    let id = self.push_node(key, name, what, code, lag, true);
+                    let (code, wide) = (code(Word::U64), code(Word::Lane));
+                    let id = self.push_node_wide(key, name, what, code, wide, lag, true);
                     self.toggles.insert(id, operand);
                     return Ok(id);
                 }
@@ -1977,19 +2040,21 @@ impl Gen<'_> {
                     let Some(Arg::S(t)) = args.first() else { return Err("tier 1 as Rust: `text` needs a string".into()) };
                     // Its first byte here, each later one `k` bytes on.
                     let mut terms = Vec::new();
+                    let mut wide = Vec::new();
                     for (k, &c) in t.iter().enumerate() {
                         let b = self.byte_node(c);
-                        terms.push(if k == 0 { self.ring(b, "q") } else { self.shifted(b, "next", k as u32) });
+                        terms.push(if k == 0 { self.ring(b, "q") } else { self.shifted(b, "next", k as u32, Word::U64) });
+                        wide.push(if k == 0 { self.ring(b, "q") } else { self.shifted(b, "next", k as u32, Word::Lane) });
                     }
                     let lag = u32::from(t.len() > 1);
-                    let code = format!("{} & lv", terms.join(" & "));
-                    return Ok(self.push_node(key, name, what, code, lag, false));
+                    let (code, wide) = (format!("{} & lv", terms.join(" & ")), format!("{} & lv", wide.join(" & ")));
+                    return Ok(self.push_node_wide(key, name, what, code, wide, lag, false));
                 }
                 _ => {}
             }
         }
-        let (code, lag) = self.pass_word(e)?;
-        Ok(self.push_node(key, name, what, code, lag, false))
+        let ((code, wide), lag) = self.pass_word(e)?;
+        Ok(self.push_node_wide(key, name, what, code, wide, lag, false))
     }
 
     /// Mask `id`'s word at block `at`.
@@ -1999,38 +2064,40 @@ impl Gen<'_> {
 
     /// `prev(id, k)` or `next(id, k)`'s word at block `q`: its own shifted, and the bits from the
     /// block before or after.
-    fn shifted(&self, id: usize, f: &str, k: u32) -> String {
+    fn shifted(&self, id: usize, f: &str, k: u32, w: Word) -> String {
         if f == "prev" {
-            format!("({} << {k} | {} >> {})", self.ring(id, "q"), self.ring(id, "(q + RING - 1)"), 64 - k)
+            format!("({} << {k} | {} >> {})", self.ring(id, "q"), self.ring(id, "(q + RING - 1)"), w.less(k))
         } else {
-            format!("({} >> {k} | {} << {})", self.ring(id, "q"), self.ring(id, "(q + 1)"), 64 - k)
+            format!("({} >> {k} | {} << {})", self.ring(id, "q"), self.ring(id, "(q + 1)"), w.less(k))
         }
     }
 
-    /// `e`'s word at block `q` in stage 1, and its lag.
-    fn pass_word(&mut self, e: &Expr) -> Result<(String, u32), String> {
+    /// `e`'s word at block `q` in stage 1, and in a warp lane's word (`Word::Lane`), and its lag.
+    fn pass_word(&mut self, e: &Expr) -> Result<((String, String), u32), String> {
+        let both = |w: String| (w.clone(), w);
         Ok(match e {
             Expr::Name(_) => {
                 let id = self.node(e)?;
-                (self.ring(id, "q"), self.nodes[id].lag)
+                (both(self.ring(id, "q")), self.nodes[id].lag)
             }
-            Expr::Empty => ("0".to_owned(), 0),
+            Expr::Empty => (both("0".to_owned()), 0),
             Expr::Not(a) => {
-                let (w, l) = self.pass_word(a)?;
-                (if matches!(**a, Expr::And(..)) || matches!(**a, Expr::Not(_)) { format!("!({w}) & lv") } else { format!("!{w} & lv") }, l)
+                let ((w, v), l) = self.pass_word(a)?;
+                let not = |w: String| if matches!(**a, Expr::And(..)) || matches!(**a, Expr::Not(_)) { format!("!({w}) & lv") } else { format!("!{w} & lv") };
+                ((not(w), not(v)), l)
             }
             Expr::And(a, b) => {
-                let ((x, l), (y, m)) = (self.pass_word(a)?, self.pass_word(b)?);
+                let (((x, xv), l), ((y, yv), m)) = (self.pass_word(a)?, self.pass_word(b)?);
                 let p = |w: String, e: &Expr| if matches!(e, Expr::Not(_)) { format!("({w})") } else { w };
-                (format!("{} & {}", p(x, a), p(y, b)), l.max(m))
+                ((format!("{} & {}", p(x, a), p(y, b)), format!("{} & {}", p(xv, a), p(yv, b))), l.max(m))
             }
             Expr::Or(a, b) => {
-                let ((x, l), (y, m)) = (self.pass_word(a)?, self.pass_word(b)?);
-                (format!("({x} | {y})"), l.max(m))
+                let (((x, xv), l), ((y, yv), m)) = (self.pass_word(a)?, self.pass_word(b)?);
+                ((format!("({x} | {y})"), format!("({xv} | {yv})")), l.max(m))
             }
             Expr::Xor(a, b) => {
-                let ((x, l), (y, m)) = (self.pass_word(a)?, self.pass_word(b)?);
-                (format!("({x} ^ {y})"), l.max(m))
+                let (((x, xv), l), ((y, yv), m)) = (self.pass_word(a)?, self.pass_word(b)?);
+                ((format!("({x} ^ {y})"), format!("({xv} ^ {yv})")), l.max(m))
             }
             Expr::Call(f, args) if f == "prev" || f == "next" => {
                 let Some(Arg::E(a)) = args.first() else { return Err(format!("tier 1 as Rust: `{f}` needs a mask")) };
@@ -2041,12 +2108,13 @@ impl Gen<'_> {
                 };
                 let id = self.node(a)?;
                 let l = self.nodes[id].lag;
+                let (w, v) = (self.shifted(id, f, k, Word::U64), self.shifted(id, f, k, Word::Lane));
                 // A `prev` takes bits from the block before, so past the file's end it holds there too.
-                if f == "prev" { (format!("{} & lv", self.shifted(id, f, k)), l) } else { (self.shifted(id, f, k), l + 1) }
+                if f == "prev" { ((format!("{w} & lv"), format!("{v} & lv")), l) } else { ((w, v), l + 1) }
             }
             Expr::Call(f, _) if matches!(f.as_str(), "fill" | "escaped" | "escaped_from" | "text" | "toggle") => {
                 let id = self.node(e)?;
-                (self.ring(id, "q"), self.nodes[id].lag)
+                (both(self.ring(id, "q")), self.nodes[id].lag)
             }
             Expr::Call(f, _) => return Err(format!("tier 1 as Rust: `{f}` is not written yet")),
             Expr::Test { .. } => return Err(format!("tier 1 as Rust: `{}` is not written yet", show(e))),
@@ -2704,7 +2772,11 @@ impl Gen<'_> {
             out.push_str(&code[last..]);
             out
         };
-        let wcode = |i: usize| -> String { without_lv(&local_reads(&codes[i], &by_name, &self.nodes, 0).replace(" & lv & lv", " & lv")) };
+        // A mask's code in the lane's word (`Node::wide`; a class's is its tables', the same at every width).
+        let wcode = |i: usize| -> String {
+            let code = if self.nodes[i].class.is_some() { &codes[i] } else { &self.nodes[i].wide };
+            without_lv(&local_reads(code, &by_name, &self.nodes, 0).replace(" & lv & lv", " & lv"))
+        };
         // Line `i` at a step: its carry's in from the lanes' outs (`chunk` the step's in, written back its out), or the
         // words the next lane reads of it.
         let wline = |i: usize, chunk: &str, out: &mut String, pad: &str| {
@@ -2716,7 +2788,7 @@ impl Gen<'_> {
                 let at = |k: &str| indent(&word(&code, &c, &format!("{k}_{}", n.name)), &format!("{pad}    "));
                 let _ = writeln!(
                     out,
-                    "{pad}let v_{0} = {{\n{pad}    // The lane's out from an in of 0 and of 1, then its in, from every lane's.\n{pad}    let mut w0_{0} = 0u64;\n{pad}    let _f0 = {1};\n{pad}    let mut w1_{0} = 1u64;\n{pad}    let _f1 = {2};\n{pad}    let mut wl_{0} = w::carry_in(w0_{0}, w1_{0}, {chunk}, lane);\n{pad}    let wv_{0} = {3};\n{pad}    {chunk} = w::at(wl_{0}, last);\n{pad}    wv_{0}\n{pad}}};",
+                    "{pad}let v_{0} = {{\n{pad}    // The lane's out from an in of 0 and of 1, then its in, from every lane's.\n{pad}    let mut w0_{0} = 0 as M;\n{pad}    let _f0 = {1};\n{pad}    let mut w1_{0} = 1 as M;\n{pad}    let _f1 = {2};\n{pad}    let mut wl_{0} = w::carry_in(w0_{0}, w1_{0}, {chunk}, lane);\n{pad}    let wv_{0} = {3};\n{pad}    {chunk} = w::at(wl_{0}, last);\n{pad}    wv_{0}\n{pad}}};",
                     n.name,
                     at("w0").trim(),
                     at("w1").trim(),
@@ -2730,13 +2802,13 @@ impl Gen<'_> {
             }
         };
         let wload = |out: &mut String, pad: &str, q: &str| {
-            let o = if self.prefix.is_some() { format!("off + 64 * {q}") } else { format!("64 * {q}") };
-            let _ = writeln!(out, "{pad}let b: &[u8; 64] = src[{o}..{o} + 64].try_into().expect(\"a padded block\");\n{pad}let v = s::load(b);");
+            let o = if self.prefix.is_some() { format!("off + BYTES * {q}") } else { format!("BYTES * {q}") };
+            let _ = writeln!(out, "{pad}let b: &[u8; BYTES] = src[{o}..{o} + BYTES].try_into().expect(\"a padded block\");\n{pad}let v = s::load(b);");
             for p in 0..pairs.len() {
                 let _ = writeln!(out, "{pad}let c{p} = s::classify(v, &LO_{p}, &HI_{p});");
             }
         };
-        let base_of = if self.prefix.is_some() { "off + 64 * qb" } else { "64 * qb" };
+        let base_of = if self.prefix.is_some() { "off + BYTES * qb" } else { "BYTES * qb" };
         // The block before the chunk, every lane's the same: the words of the bytes alone it leaves the first lane.
         let warm = |out: &mut String| {
             wload(out, "        ", "q");
@@ -2751,31 +2823,35 @@ impl Gen<'_> {
                 }
             }
         };
-        let step = "    let width = w::width();\n    let mut q0 = from;\n    while q0 < to {\n        // This lane's block (a lane past the chunk reads its last, and counts and writes nothing), and the step's last\n        // lane in the chunk.\n        let q = q0 + lane;\n        let live = q < to;\n        let lm = if live { !0u64 } else { 0 };\n        let qb = if live { q } else { to - 1 };\n        let last = (to - 1 - q0).min(width - 1);\n";
-        let lasts: String = (0..self.nodes.len()).filter(|&i| live[i] && needs_p[i]).map(|i| format!("    let mut last_{} = 0u64;\n", self.nodes[i].name)).collect();
+        let step = "    let width = w::width();\n    let mut q0 = from;\n    while q0 < to {\n        // This lane's block (a lane past the chunk reads its last, and counts and writes nothing), and the step's last\n        // lane in the chunk.\n        let q = q0 + lane;\n        let live = q < to;\n        let lm = if live { !(0 as M) } else { 0 as M };\n        let qb = if live { q } else { to - 1 };\n        let last = (to - 1 - q0).min(width - 1);\n";
+        let lasts: String = (0..self.nodes.len()).filter(|&i| live[i] && needs_p[i]).map(|i| format!("    let mut last_{} = 0 as M;\n", self.nodes[i].name)).collect();
+        // The lane's blocks: `BYTES` each; the chunk's ends, `from` and `to`, are 64-byte blocks (every width's).
         let off_line = match &self.prefix {
-            Some(b) => format!("    let off = if src.starts_with(&[{}]) {{ {} }} else {{ 0 }};\n    let nw = (n - off).div_ceil(64);\n", b.iter().map(|x| format!("{x:#04x}")).collect::<Vec<_>>().join(", "), b.len()),
-            None => "    let nw = n.div_ceil(64);\n".to_owned(),
-        };
+            Some(b) => format!("    let off = if src.starts_with(&[{}]) {{ {} }} else {{ 0 }};\n    let nw = (n - off).div_ceil(BYTES);\n", b.iter().map(|x| format!("{x:#04x}")).collect::<Vec<_>>().join(", "), b.len()),
+            None => "    let nw = n.div_ceil(BYTES);\n".to_owned(),
+        } + "    let from = from * (64 / BYTES);\n";
         let newlines = |out: &mut String| {
             if let Some((cand, keep)) = &terms {
-                let o = if self.prefix.is_some() { "off + 64 * qb" } else { "64 * qb" };
-                let _ = writeln!(out, "        // The line ends (decision 0612): each terminator's last byte, the lane's.\n        let mut nlm = ({cand}) & lm;\n        let mut kept = 0u64;\n        while nlm != 0 {{\n            let i = nlm.trailing_zeros();\n            let o = {o} + i as usize;\n            nlm &= nlm - 1;\n            if o < n{keep} {{\n                kept |= 1u64 << i;\n            }}\n        }}");
+                let o = if self.prefix.is_some() { "off + BYTES * qb" } else { "BYTES * qb" };
+                let _ = writeln!(out, "        // The line ends (decision 0612): each terminator's last byte, the lane's.\n        let mut nlm = ({cand}) & lm;\n        let mut kept = 0 as M;\n        while nlm != 0 {{\n            let i = nlm.trailing_zeros();\n            let o = {o} + i as usize;\n            nlm &= nlm - 1;\n            if o < n{keep} {{\n                kept |= (1 as M) << i;\n            }}\n        }}");
             }
         };
+        // The passes once, as a macro's items: each width's module (`w16`, `w32`, `w64`) has them in its lane's word
+        // and block (`M`, `BYTES`, `s` its `rerail_simd8::lane16` and the like).
+        out.push_str("/// Tier 1's warp passes, in a lane's word `M` and its block of `BYTES` bytes (`s`): each width's module's.\nmacro_rules! warp_passes {\n    () => {\n");
         // Pass 1.
         let _ = writeln!(
             out,
-            "/// `stage1_sum` as a warp's, lane `lane` of it: a block a lane, every lane given the warp's ends and counts.\n///\n/// # Safety\n/// Every lane of the warp runs it, with the same arguments but `lane`.\n#[inline(always)]\npub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, cnt: &mut [usize; {}]) -> [Carries; LANES] {{\n    const RUN: usize = {nl};\n    const K: usize = {sk};\n{off_line}    let to = to.min(nw);\n{lasts}",
+            "/// `stage1_sum` as a warp's, lane `lane` of it: a block a lane, every lane given the warp's ends and counts.\n///\n/// # Safety\n/// Every lane of the warp runs it, with the same arguments but `lane`.\n#[inline(always)]\npub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, cnt: &mut [usize; {}]) -> [Carries; LANES] {{\n    const RUN: usize = {nl};\n    const K: usize = {sk};\n{off_line}    let to = (to * (64 / BYTES)).min(nw);\n{lasts}",
             nl * sk
         );
         for c in &carries {
-            let _ = writeln!(out, "    let mut c_{c} = [0u64; RUN];");
+            let _ = writeln!(out, "    let mut c_{c} = [0 as M; RUN];");
         }
         let _ = writeln!(
             out,
             "    for l in 0..RUN {{\n{}    }}\n    let mut met: [Option<usize>; RUN] = [None; RUN];\n    // Each lane's met lane's counts when it met it (this lane's part).\n    let mut at_met = [0usize; {}];\n    for x in 0..RUN * K {{\n        cnt[x] = 0;\n        at_met[x] = 0;\n    }}\n    let mut nl = 0usize;\n    if from > 0 && from - 1 < to {{\n        let q = from - 1;",
-            carries.iter().enumerate().map(|(k, c)| format!("        c_{c}[l] = (l >> {k} & 1) as u64;\n")).collect::<String>(),
+            carries.iter().enumerate().map(|(k, c)| format!("        c_{c}[l] = (l >> {k} & 1) as M;\n")).collect::<String>(),
             nl * sk
         );
         warm(&mut out);
@@ -2806,26 +2882,26 @@ impl Gen<'_> {
             out,
             "        // A lane whose carries are an earlier lane's at the step's end: from here on it is that lane.\n        for l in 1..RUN {{\n            for j in 0..l {{\n                if met[l].is_none() && met[j].is_none() && {} {{\n                    met[l] = Some(j);\n                    for x in 0..K {{\n                        at_met[l * K + x] = cnt[j * K + x];\n                    }}\n                }}\n            }}\n        }}\n        q0 += width;\n    }}\n    // The warp's counts, its lanes' added.\n    for x in 0..RUN * K {{\n        cnt[x] = w::sum(cnt[x]);\n        at_met[x] = w::sum(at_met[x]);\n    }}\n    nl = w::sum(nl);\n    // A lane that met another: that lane's counts past the meeting, after its own (each met lane's before it).\n    for l in 1..RUN {{\n        for j in 0..l {{\n            if met[l] == Some(j) {{\n                for x in 0..K {{\n                    cnt[l * K + x] = cnt[l * K + x] + cnt[j * K + x] - at_met[l * K + x];\n                }}\n            }}\n        }}\n    }}\n    for l in 0..RUN {{\n        cnt[l * K + K - 1] = nl;\n    }}\n    core::array::from_fn(|l| {{\n        let mut k = l;\n        while let Some(j) = met[k] {{\n            k = j;\n        }}\n        Carries {{\n{}        }}\n    }})\n}}\n",
             same.join(" && "),
-            carries.iter().map(|c| format!("            {c}: c_{c}[k],\n")).collect::<String>()
+            carries.iter().map(|c| format!("            {c}: c_{c}[k] as u64,\n")).collect::<String>()
         );
         // Pass 2.
         let _ = writeln!(
             out,
-            "/// `stage1_from` as a warp's, lane `lane` of it: a block a lane, each record, each type's and each newline written by\n/// its block's lane at its place among the lanes'. Every lane given the warp's counts, verdict and end.\n///\n/// # Safety\n/// Every lane of the warp runs it, with the same arguments but `lane`; `stage1_from`'s.\n#[inline(always)]\npub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4]) -> (bool, Carries) {{\n{off_line}    let to = to.min(nw);\n{lasts}"
+            "/// `stage1_from` as a warp's, lane `lane` of it: a block a lane, each record, each type's and each newline written by\n/// its block's lane at its place among the lanes'. Every lane given the warp's counts, verdict and end.\n///\n/// # Safety\n/// Every lane of the warp runs it, with the same arguments but `lane`; `stage1_from`'s.\n#[inline(always)]\npub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4]) -> (bool, Carries) {{\n{off_line}    let to = (to * (64 / BYTES)).min(nw);\n{lasts}"
         );
         for c in &carries {
-            let _ = writeln!(out, "    let mut c_{c} = e.{c};");
+            let _ = writeln!(out, "    let mut c_{c} = e.{c} as M;");
         }
         if self.lookup.is_some() {
-            out.push_str("    let mut error = s::splat(0);\n    let mut last_input = s::splat(0);\n    let mut last_incomplete = s::splat(0);\n    let max_value = s::load(&MAX_VALUE);\n");
+            out.push_str("    let mut error = s::splat(0);\n    let mut last_input = s::splat(0);\n    let mut last_incomplete = s::splat(0);\n    let max_value = s::tail(&MAX_VALUE);\n");
         }
-        out.push_str("    let mut errors = 0u64;\n    let si = starts;\n    let mut count = at[0];\n");
+        out.push_str("    let mut errors = 0 as M;\n    let si = starts;\n    let mut count = at[0];\n");
         for t in 0..nt {
             let _ = writeln!(out, "    let mut tc_{t} = at[{}];", t + 1);
         }
         let _ = writeln!(out, "    let mut nl = at[{}];", nt + 1);
         for (_, id) in self.end_sinks.iter().filter(|(_, id)| !carried(*id)) {
-            let _ = writeln!(out, "    let mut end_{} = 0u64;", self.nodes[*id].name);
+            let _ = writeln!(out, "    let mut end_{} = 0 as M;", self.nodes[*id].name);
         }
         out.push_str("    if from > 0 {\n        let q = from - 1;\n");
         warm(&mut out);
@@ -2848,7 +2924,7 @@ impl Gen<'_> {
         }
         if terms.is_some() {
             newlines(&mut out);
-            let o = if self.prefix.is_some() { "off + 64 * qb" } else { "64 * qb" };
+            let o = if self.prefix.is_some() { "off + BYTES * qb" } else { "BYTES * qb" };
             let _ = writeln!(out, "        let k = kept.count_ones() as usize;\n        if write && shape[3] != 0 {{\n            let mut r = nl + w::exclusive_sum(k, lane);\n            let mut m = kept;\n            while m != 0 {{\n                let o = {o} + m.trailing_zeros() as usize;\n                m &= m - 1;\n                unsafe {{ put_line(lines, shape, r, o) }};\n                r += 1;\n            }}\n        }}\n        nl += w::sum(k);");
         }
         for i in (0..self.nodes.len()).filter(|&i| live[i]) {
@@ -2865,9 +2941,9 @@ impl Gen<'_> {
         for (t, &(_, ti, _)) in self.types.iter().enumerate() {
             let _ = writeln!(out, "        let ty_{t} = v_{} & lm;\n        let k_{t} = ty_{t}.count_ones() as usize;\n        let mut tw_{t} = tc_{t} + w::exclusive_sum(k_{t}, lane);", self.nodes[ti].name);
         }
-        let _ = writeln!(out, "        if write {{\n            let mut c = first;\n            unsafe {{ write_exact(si, &mut c, ({base_of}) as u32, rec) }};");
+        let _ = writeln!(out, "        if write {{\n            let mut c = first;\n            unsafe {{ write_exact(si, &mut c, ({base_of}) as u32, rec as u64) }};");
         for t in 0..nt {
-            let _ = writeln!(out, "            unsafe {{ write_numbers(types[{t}], &mut tw_{t}, first, rec, ty_{t}) }};");
+            let _ = writeln!(out, "            unsafe {{ write_numbers(types[{t}], &mut tw_{t}, first, rec as u64, ty_{t} as u64) }};");
         }
         out.push_str("        }\n        count += w::sum(k);\n");
         for t in 0..nt {
@@ -2884,13 +2960,20 @@ impl Gen<'_> {
                 let _ = writeln!(out, "    // {why}: the carry out of the file's last block.\n    refused |= to == nw && c_{name} != 0;");
             } else {
                 let o = if self.prefix.is_some() { "off" } else { "0" };
-                let _ = writeln!(out, "    // {why}: at the file's last byte.\n    refused |= to == nw && n > {o} && end_{name} >> ((n - 1 - {o}) % 64) & 1 != 0;");
+                let _ = writeln!(out, "    // {why}: at the file's last byte.\n    refused |= to == nw && n > {o} && end_{name} >> ((n - 1 - {o}) % BYTES) & 1 != 0;");
             }
         }
         if self.lookup.is_some() {
             out.push_str("    // The byte-pair errors, and at the file's end a sequence left open.\n    refused |= w::any(s::nonzero(error) != 0) || to == nw && s::nonzero(last_incomplete) != 0;\n");
         }
-        let _ = writeln!(out, "    (refused, Carries {{\n{}    }})\n}}\n", carries.iter().map(|c| format!("        {c}: c_{c},\n")).collect::<String>());
+        let _ = writeln!(out, "    (refused, Carries {{\n{}    }})\n}}\n", carries.iter().map(|c| format!("        {c}: c_{c} as u64,\n")).collect::<String>());
+        out.push_str("    };\n}\n\n");
+        for b in [16, 32, 64] {
+            let _ = writeln!(
+                out,
+                "/// Tier 1's warp passes with {b} bytes a lane, its masks `u{b}` (decision 0726).\npub mod w{b} {{\n    #![allow(unused_imports)]\n    use super::*;\n    use rerail_simd8::lane{b} as s;\n    use rerail_simd8::lane{b}::{{BYTES, M}};\n    warp_passes!();\n}}\n"
+            );
+        }
         let off_of = match &self.prefix {
             Some(b) => format!("if buf.starts_with(&[{}]) {{ {} }} else {{ 0 }}", b.iter().map(|x| format!("{x:#04x}")).collect::<Vec<_>>().join(", "), b.len()),
             None => "0".to_owned(),

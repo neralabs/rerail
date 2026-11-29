@@ -21,6 +21,10 @@ pub(crate) enum Ty {
     U32,
     Bool,
     B64,
+    /// A warp lane's mask (`M`, `<ukl/lane.h>`'s `ukl_lm`: `UKL_LANE_BITS` bits).
+    Lm,
+    /// A warp lane's block (`UklL`).
+    L,
     Carries,
     /// A pointer, its C type.
     Ptr(String),
@@ -45,6 +49,8 @@ impl Ty {
             Ty::U32 => "uint32_t".into(),
             Ty::Bool => "bool".into(),
             Ty::B64 => "UklB64".into(),
+            Ty::Lm => "ukl_lm".into(),
+            Ty::L => "UklL".into(),
             Ty::Carries => format!("{p}Carries"),
             Ty::Ptr(c) => c.clone(),
             Ty::Lists => "UKL_GLOBAL uint32_t*".into(),
@@ -414,6 +420,9 @@ pub(crate) struct Fx<'a> {
     /// Whether the walk's `Out` keeps the token pass's answers (`known`), and its C struct.
     pub(crate) known: bool,
     pub(crate) out: String,
+    /// A warp pass's (tier 1's `stage1_sum_w`, `stage1_from_w`): `s::` is a lane's block's (`<ukl/lane.h>`), its masks
+    /// and the warp's words `ukl_lm`.
+    pub(crate) lane: bool,
 }
 
 impl Fx<'_> {
@@ -452,13 +461,19 @@ impl Fx<'_> {
                 None => self.var(n).cloned().unwrap_or(Ty::U32),
             },
             E::Path(m, f) if m == "w" => match f.as_str() {
+                "at" | "up" | "carry_in" if self.lane => Ty::Lm,
                 "at" | "up" | "carry_in" => Ty::U64,
+                "at_v" | "up_v" if self.lane => Ty::L,
                 "at_v" | "up_v" => Ty::B64,
                 "any" => Ty::Bool,
                 _ => Ty::U32,
             },
+            // `M::BITS`.
+            E::Path(m, _) if m == "M" => Ty::U32,
             E::Path(_, f) => match f.as_str() {
+                "eq_mask" | "to_bitmask" | "nonzero" if self.lane => Ty::Lm,
                 "eq_mask" | "to_bitmask" | "nonzero" => Ty::U64,
+                _ if self.lane => Ty::L,
                 _ => Ty::B64,
             },
             E::Un("!", a) => self.ty(a),
@@ -474,6 +489,8 @@ impl Fx<'_> {
                     let (x, y) = (self.ty(a), self.ty(b));
                     if x == Ty::U64 || y == Ty::U64 {
                         Ty::U64
+                    } else if x == Ty::Lm || y == Ty::Lm {
+                        Ty::Lm
                     } else if x == Ty::Bool && y == Ty::Bool {
                         Ty::Bool
                     } else {
@@ -547,7 +564,9 @@ impl Fx<'_> {
                 format!("(({})({}))", cast_ty(m).c(self.p), self.c(x)?)
             }
             E::Path(m, f) => match m.as_str() {
+                "s" if self.lane => format!("ukl_l_{f}"),
                 "s" => format!("ukl_b64_{f}"),
+                "M" if f == "BITS" => "UKL_LM_BITS".into(),
                 // The warp's calls across its lanes (`rerail_simd8::warp`, `<ukl/warp.h>`).
                 "w" => format!("ukl_w_{f}"),
                 _ => return Err(format!("a path the printer does not take: {m}::{f}")),
@@ -555,6 +574,10 @@ impl Fx<'_> {
             E::Un("!", a) => {
                 if self.ty(a) == Ty::Bool {
                     format!("(!{})", self.c(a)?)
+                } else if self.ty(a) == Ty::Lm {
+                    // A lane's word narrower than C's `int` is promoted: each operation that sets bits above it is
+                    // cut back to it.
+                    format!("((ukl_lm)(~{}))", self.c(a)?)
                 } else {
                     format!("(~{})", self.c(a)?)
                 }
@@ -575,6 +598,7 @@ impl Fx<'_> {
                 let v: Vec<String> = bytes.iter().enumerate().map(|(j, b)| format!("{x}[{k} + {j}u] == {b:#04x}u")).collect();
                 format!("({})", v.join(" && "))
             }
+            E::Bin(op @ ("<<" | "+" | "-" | "*"), a, b) if self.ty(e) == Ty::Lm => format!("((ukl_lm)({} {op} {}))", self.c(a)?, self.c(b)?),
             E::Bin(op, a, b) => format!("({} {op} {})", self.c(a)?, self.c(b)?),
             E::Cast(a, t) => format!("(({})({}))", cast_ty(t).c(self.p), self.c(a)?),
             // A word of the line index ORed (`or_word`): the device's atomic OR.
@@ -632,10 +656,14 @@ impl Fx<'_> {
                 let x = if matches!(&**a, E::Range(..)) { String::new() } else { self.c(a)? };
                 let arg = |k: usize| args.get(k).ok_or_else(|| format!("`{m}` without its argument")).and_then(|e| self.c(e));
                 let wide = self.ty(a) == Ty::U64;
+                let lm = self.ty(a) == Ty::Lm;
                 match m.as_str() {
+                    "wrapping_sub" | "wrapping_add" | "wrapping_mul" if lm => format!("((ukl_lm)({x} {} {}))", &m[9..].replace("sub", "-").replace("add", "+").replace("mul", "*"), arg(0)?),
                     "wrapping_sub" => format!("({x} - {})", arg(0)?),
                     "wrapping_add" => format!("({x} + {})", arg(0)?),
                     "wrapping_mul" => format!("({x} * {})", arg(0)?),
+                    "trailing_zeros" if lm => format!("ukl_lm_ctz({x})"),
+                    "count_ones" if lm => format!("ukl_lm_popcount({x})"),
                     "trailing_zeros" => format!("{}({x})", if wide { "ukl_ctz64" } else { "ukl_ctz32" }),
                     "count_ones" => format!("{}({x})", if wide { "ukl_popcount64" } else { "ukl_popcount32" }),
                     "div_ceil" => {
@@ -698,6 +726,7 @@ impl Fx<'_> {
 pub(crate) fn cast_ty(t: &str) -> Ty {
     match t {
         "u64" => Ty::U64,
+        "M" => Ty::Lm,
         "bool" => Ty::Bool,
         _ => Ty::U32,
     }
@@ -1115,15 +1144,16 @@ fn body(fx: &mut Fx<'_>, lines: &[&str], ret: &str, out: &mut String) -> Result<
             };
             // A block's value.
             if rhs == "{" {
-                let _ = writeln!(out, "uint64_t {name};\n{{");
-                fx.declare(name, Ty::U64);
+                let t = if fx.lane { Ty::Lm } else { Ty::U64 };
+                let _ = writeln!(out, "{} {name};\n{{", t.c(fx.p));
+                fx.declare(name, t);
                 frames.push(Frame::Value(name.into()));
                 fx.scopes.push(Vec::new());
                 continue;
             }
             let rhs = rhs.strip_suffix(';').ok_or_else(|| why("a `let` without its `;`".into()))?;
             // A block of the padded source, where it lies.
-            if annot == Some("&[u8; 64]") {
+            if annot == Some("&[u8; 64]") || annot == Some("&[u8; BYTES]") {
                 let (from, _) = rhs.strip_prefix("src[").and_then(|r| r.split_once("..")).ok_or_else(|| why("a block's bytes".into()))?;
                 let from = fx.c(&parse(from).map_err(why)?).map_err(why)?;
                 let _ = writeln!(out, "UKL_GLOBAL const uint8_t* {name} = src + {from};");
@@ -1253,7 +1283,7 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "// Generated by native/crates/compiler/src/bitlex_lex_rust/ukl.rs from tier 1's Rust; do not edit. Tier 1's warp passes\n// as UKL: a SIMD group a chunk, a block of 64 bytes a lane, a launch a phase (decision 0726).\n\n#pragma once\n#include <ukl/blx64.h>\n#include <ukl/memory.h>\n#include <ukl/warp.h>\n"
+        "// Generated by native/crates/compiler/src/bitlex_lex_rust/ukl.rs from tier 1's Rust; do not edit. Tier 1's warp passes\n// as UKL: a SIMD group a chunk, a block of `UKL_LANE_BITS` bytes a lane (16, 32 or 64: `<ukl/lane.h>`; the Rust's `w16`,\n// `w32` and `w64` are one text), a launch a phase (decision 0726).\n\n#pragma once\n#include <ukl/memory.h>\n#include <ukl/warp.h>\n"
     );
     // The constants, the tables and the carries.
     let mut fields: Vec<String> = Vec::new();
@@ -1296,7 +1326,7 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
     // Each class a block's test reads, of its bytes (`byte_classes`).
     for (name, body) in &classes {
         names.insert(name.clone(), format!("{p}{name}"));
-        returns.insert(name.clone(), Ty::U64);
+        returns.insert(name.clone(), Ty::Lm);
         out.push_str(body);
     }
     // The functions of the passes, in their order.
@@ -1304,6 +1334,8 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
     for f in wanted {
         names.insert(f.into(), format!("{p}{f}"));
     }
+    // A lane's bytes (`rerail_simd8::lane16`'s `BYTES` and the like): `<ukl/lane.h>`'s, by `UKL_LANE_BITS`.
+    names.insert("BYTES".into(), "UKL_LANE_BYTES".into());
     returns.insert("lane_carries".into(), Ty::Carries);
     for f in wanted {
         let at = lines
@@ -1367,7 +1399,8 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         };
         let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
         let _ = writeln!(out, "UKL_INLINE {cret} {p}{f}({plist})\n{{");
-        let mut fx = Fx { p, names: &names, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new() };
+        let lane = f == "stage1_sum_w" || f == "stage1_from_w";
+        let mut fx = Fx { p, names: &names, returns: &returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: false, out: String::new(), lane };
         let mut text = String::new();
         body(&mut fx, item(&lines, at)?, kind, &mut text)?;
         out.push_str(&text);
@@ -1453,7 +1486,7 @@ DEFINE_KERNEL2(tier1, {p}lex,
 
 /// Tier 1's Rust with each class test of a block (`s::to_bitmask(s::test(cP, s::splat(K)))`, `cP` the block's
 /// classes by nibble tables `LO_P` and `HI_P`) a test of the class's bytes, a word at a time (`class_P_K(v)`, its C
-/// printed here: each run of the bytes a SWAR range or equality, `<ukl/blx64.h>`'s `ukl_swar_*`), and the
+/// printed here: each run of the bytes a SWAR range or equality in a lane's block, `<ukl/lane.h>`'s `ukl_swar32_*`), and the
 /// classifications no test reads gone. The device has no byte shuffle: a nibble table is a loop a byte.
 fn byte_classes(rust: &str, p: &str) -> Result<(String, Vec<(String, String)>), String> {
     let table = |n: &str| -> Option<Vec<u8>> {
@@ -1487,11 +1520,11 @@ fn byte_classes(rust: &str, p: &str) -> Result<(String, Vec<(String, String)>), 
                     while e + 1 < 256 && set[e + 1] && (e + 1) != 0x80 {
                         e += 1;
                     }
-                    tests.push(if b == e { format!("ukl_swar_eq(x, {b:#04x}u)") } else { format!("ukl_swar_in(x, {b:#04x}u, {e:#04x}u)") });
+                    tests.push(if b == e { format!("ukl_swar32_eq(x, {b:#04x}u)") } else { format!("ukl_swar32_in(x, {b:#04x}u, {e:#04x}u)") });
                     b = e + 1;
                 }
-                let test = if tests.is_empty() { "0ull".to_string() } else { tests.join(" | ") };
-                let body = format!("// Bit `i`: byte `i` of the block is of class `c{c} & {bits:#04x}`, its bytes' runs a word at a time.\nUKL_INLINE uint64_t {p}{name}(UklB64 v)\n{{\n    UklB64 a;\n    for (uint32_t j = 0u; j < 8u; j++) {{\n        uint64_t x = v.w[j & 7u];\n        a.w[j & 7u] = {test};\n    }}\n    return ukl_b64_gather_high(a);\n}}\n\n");
+                let test = if tests.is_empty() { "0u".to_string() } else { tests.join(" | ") };
+                let body = format!("// Bit `i`: byte `i` of the lane's block is of class `c{c} & {bits:#04x}`, its bytes' runs a word at a time.\nUKL_INLINE ukl_lm {p}{name}(UklL v)\n{{\n    UklL a;\n    for (uint32_t j = 0u; j < UKL_LW; j++) {{\n        uint32_t x = v.w[j];\n        a.w[j] = {test};\n    }}\n    return ukl_l_gather_high(a);\n}}\n\n");
                 classes.push((name.clone(), body));
             }
             text.replace_range(at..end + 3, &format!("{name}(v)"));
@@ -1578,7 +1611,7 @@ fn print_fn(lines: &[&str], f: &str, name: &str, out_c: &str, p: &str, names: &H
     };
     let plist = params.iter().map(|(n, t)| format!("{} {n}", t.c(p))).collect::<Vec<_>>().join(", ");
     let _ = writeln!(out, "UKL_INLINE {cret} {name}({plist})\n{{");
-    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ln"), out: out_c.to_string() };
+    let mut fx = Fx { p, names, returns, scopes: vec![params], consts: HashMap::new(), pre: Default::default(), tmp: Default::default(), known: out_c.ends_with("Sh") || out_c.ends_with("Ln"), out: out_c.to_string(), lane: false };
     body(&mut fx, item(lines, at)?, kind, out).map_err(|e| format!("`{f}`: {e}"))?;
     // Past the walk's loop, which every way out of returns from.
     if kind == "stop" {

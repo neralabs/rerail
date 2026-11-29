@@ -259,42 +259,58 @@ fn json_tier2_timings() {
 /// The program's phases (`<ukl/t2_phases.h>`'s numbers) by the page's names: each name's first and past-last phase.
 const PHASE_GROUPS: [(&str, usize, usize); 9] = [("B", 0, 2), ("Part 1", 2, 3), ("Part 2a", 3, 4), ("Part 2b", 4, 5), ("Part 2c", 5, 6), ("F1", 6, 7), ("F2 + Z1", 7, 8), ("Z2", 8, 9), ("16z", 9, 12)];
 
-/// Tier 1's warp passes (`stage1_sum_w`, `stage1_from_w`) with the CPU's warp of one lane are its passes: each
-/// chunk's ends and counts, and its records, types, verdict and end, `stage1_sum`'s and `stage1_from`'s.
+/// Tier 1's warp passes (`stage1_sum_w`, `stage1_from_w`) at each lane's width (`w16`, `w32`, `w64`) with the CPU's
+/// warp of one lane are its passes: each chunk's ends and counts, and its records, types, verdict and end,
+/// `stage1_sum`'s and `stage1_from`'s. The files cross the lanes' blocks with escapes, strings and UTF-8 sequences (one
+/// of them broken: refused).
 #[test]
 fn json_tier1_warp_of_one_lane_is_its_passes() {
     use rerail_json_aot::{Carries, LANES, SUM_K, TYPES};
-    for (k, f) in [json_of(300_000, 7), br#"{"a\\":"x\"y", "b" : [1, 2.5e3, true, null, "\\\\"]}"#.to_vec()].iter().enumerate() {
-        let buf = rerail_json_aot::padded(f);
-        let n = f.len();
-        for blocks in [1usize, 3, 256] {
-            let chunks = n.div_ceil(64).div_ceil(blocks);
-            for c in 0..chunks {
-                let (from, to) = (c * blocks, c * blocks + blocks);
-                let (mut a, mut b) = ([0usize; LANES * SUM_K], [0usize; LANES * SUM_K]);
-                // SAFETY: a padded source; the warp of one lane its only lane.
-                let (ea, eb) = unsafe { (rerail_json_aot::stage1_sum_best(&buf, n, from, to, &mut a), rerail_json_aot::stage1_sum_w(&buf, n, from, to, 0, &mut b)) };
-                assert!(ea == eb && a == b, "file {k}, blocks {blocks}, chunk {c}: pass 1");
-                for l in 0..LANES {
-                    let e = rerail_json_aot::lane_carries(l);
-                    let room = 64 * blocks + 64;
-                    let (mut sa, mut sb) = (vec![0u32; room], vec![0u32; room]);
-                    let (mut ta, mut tb) = (vec![0u32; TYPES * room], vec![0u32; TYPES * room]);
-                    let pa: [*mut u32; TYPES] = core::array::from_fn(|t| ta[t * room..].as_mut_ptr());
-                    let pb: [*mut u32; TYPES] = core::array::from_fn(|t| tb[t * room..].as_mut_ptr());
-                    let (mut ata, mut atb) = ([0usize; TYPES + 2], [0usize; TYPES + 2]);
-                    // SAFETY: each list has room for a chunk's records.
-                    let (ra, rb): ((bool, Carries), (bool, Carries)) = unsafe {
-                        (
-                            rerail_json_aot::stage1_from_best(&buf, n, from, to, e, &mut ata, sa.as_mut_ptr(), pa, true, core::ptr::null_mut(), [0; 4]),
-                            rerail_json_aot::stage1_from_w(&buf, n, from, to, 0, e, &mut atb, sb.as_mut_ptr(), pb, true, core::ptr::null_mut(), [0; 4]),
-                        )
-                    };
-                    assert!(ra == rb && ata == atb && sa == sb && ta == tb, "file {k}, blocks {blocks}, chunk {c}, lane {l}: pass 2");
+    let utf8 = format!("[{}]", (0..200).map(|k| format!("\"{}\u{e9}\u{1d11e}\\\"{}\"", "x".repeat(k % 7), "\u{20ac}".repeat(k % 3))).collect::<Vec<_>>().join(","));
+    let mut broken = utf8.clone().into_bytes();
+    broken[301] = 0xc3;
+    broken[302] = 0x28;
+    let files = [json_of(300_000, 7), br#"{"a\\":"x\"y", "b" : [1, 2.5e3, true, null, "\\\\"]}"#.to_vec(), utf8.into_bytes(), broken];
+    macro_rules! at {
+        ($w:ident) => {
+            for (k, f) in files.iter().enumerate() {
+                let buf = rerail_json_aot::padded(f);
+                let n = f.len();
+                for blocks in [1usize, 3, 256] {
+                    let chunks = n.div_ceil(64).div_ceil(blocks);
+                    for c in 0..chunks {
+                        let (from, to) = (c * blocks, c * blocks + blocks);
+                        let (mut a, mut b) = ([0usize; LANES * SUM_K], [0usize; LANES * SUM_K]);
+                        // SAFETY: a padded source; the warp of one lane its only lane.
+                        let (ea, eb) = unsafe { (rerail_json_aot::stage1_sum_best(&buf, n, from, to, &mut a), rerail_json_aot::$w::stage1_sum_w(&buf, n, from, to, 0, &mut b)) };
+                        assert!(ea == eb && a == b, "{}: file {k}, blocks {blocks}, chunk {c}: pass 1", stringify!($w));
+                        for l in 0..LANES {
+                            let e = rerail_json_aot::lane_carries(l);
+                            let room = 64 * blocks + 64;
+                            let (mut sa, mut sb) = (vec![0u32; room], vec![0u32; room]);
+                            let (mut ta, mut tb) = (vec![0u32; TYPES * room], vec![0u32; TYPES * room]);
+                            let pa: [*mut u32; TYPES] = core::array::from_fn(|t| ta[t * room..].as_mut_ptr());
+                            let pb: [*mut u32; TYPES] = core::array::from_fn(|t| tb[t * room..].as_mut_ptr());
+                            let (mut ata, mut atb) = ([0usize; TYPES + 2], [0usize; TYPES + 2]);
+                            // SAFETY: each list has room for a chunk's records.
+                            let (ra, rb): ((bool, Carries), (bool, Carries)) = unsafe {
+                                (
+                                    rerail_json_aot::stage1_from_best(&buf, n, from, to, e, &mut ata, sa.as_mut_ptr(), pa, true, core::ptr::null_mut(), [0; 4]),
+                                    rerail_json_aot::$w::stage1_from_w(&buf, n, from, to, 0, e, &mut atb, sb.as_mut_ptr(), pb, true, core::ptr::null_mut(), [0; 4]),
+                                )
+                            };
+                            assert!(ra == rb && ata == atb && sa == sb && ta == tb, "{}: file {k}, blocks {blocks}, chunk {c}, lane {l}: pass 2", stringify!($w));
+                        }
+                    }
                 }
             }
-        }
+        };
     }
+    at!(w16);
+    at!(w32);
+    at!(w64);
+    // The broken file is refused (its chunk's verdict at every width the passes').
+    assert!(rerail_json_aot::lex_typed(&rerail_json_aot::padded(&files[3]), files[3].len(), 16).lexed.refused, "the broken UTF-8 refused");
 }
 
 /// Tier 1 alone (`json_t1_lex`'s two launches, SUM then WRITE) on a batch of files of 2 MB at once
