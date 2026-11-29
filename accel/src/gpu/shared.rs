@@ -49,12 +49,36 @@ pub const SLAB_MIN: usize = 16 << 20;
 /// (`lease`): kept, those held 1.4 GB idle.
 const CPU_POOLED_MAX: usize = 1 << 20;
 
-/// The most a CPU device's idle leases hold (all of them under `CPU_POOLED_MAX`).
+/// The most a CPU device's idle leases hold (all of them under `CPU_POOLED_MAX`), over all its shards.
 const CPU_IDLE_MAX: usize = 64 << 20;
 
-/// The most `b`'s pool may keep idle: a CPU device's small leases' cap, else the budget's room alone.
-fn idle_cap(b: &DeviceBuffer) -> usize {
-    if matches!(b, DeviceBuffer::Cpu(_)) { CPU_IDLE_MAX } else { usize::MAX }
+/// The shards of a CPU device's idle small leases (`Small`): a thread takes and gives back in its own, so the join
+/// program's workers leasing at each launch meet at no one lock (the pool's was 0.37 s of lock and wake on m3's `all`).
+const SMALL_SHARDS: usize = 16;
+
+/// A shard of a CPU device's idle small leases, by class, and the bytes they hold.
+#[derive(Default)]
+struct Small {
+    idle: HashMap<usize, Vec<DeviceBuffer>>,
+    held: usize,
+}
+
+thread_local! {
+    /// This thread's shard of the small leases (`Small`), given out in turn.
+    static SMALL_SHARD: usize = {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % SMALL_SHARDS
+    };
+}
+
+/// The shard of the calling thread (its first, where its thread-locals are gone).
+fn small_shard() -> usize {
+    SMALL_SHARD.try_with(|s| *s).unwrap_or(0)
+}
+
+/// Whether `b` is a CPU device's small lease (`CPU_POOLED_MAX`), kept in the shards (`Small`), not the pool.
+fn small(b: &DeviceBuffer) -> bool {
+    matches!(b, DeviceBuffer::Cpu(_)) && b.length() as usize <= CPU_POOLED_MAX
 }
 /// The device's memory and pipelines on this machine (decision 0442: the machine's): the cap on idle slabs, the
 /// bytes leased, the pipelines made, the buffer pool.
@@ -67,6 +91,8 @@ pub(crate) struct Memory {
     #[cfg(target_os = "macos")]
     pipelines: Mutex<HashMap<String, Slot>>,
     pool: Mutex<Pool>,
+    /// A CPU device's idle small leases (`Small`), by shard.
+    small: [Mutex<Small>; SMALL_SHARDS],
     /// The admissions' bytes reserved and not yet leased (`reserve`, Q203): counted with the leases.
     reserved: std::sync::atomic::AtomicUsize,
     /// What threads keep on the device between strata (`Kept`), now and at most, for the profile and a refusal.
@@ -568,6 +594,15 @@ impl Drop for Back {
     fn drop(&mut self) {
         let b = self.buffer.clone();
         let class = b.length() as usize;
+        if small(&b) {
+            // To this thread's shard, while it has room; else let go.
+            let mut s = self.on.small[small_shard()].lock().expect("a small shard");
+            if s.held + class <= CPU_IDLE_MAX / SMALL_SHARDS {
+                s.held += class;
+                s.idle.entry(class).or_default().push(b);
+            }
+            return;
+        }
         let mut p = self.on.pool.lock().expect("the pool");
         p.returned += 1;
         let at = p.returned;
@@ -575,10 +610,9 @@ impl Drop for Back {
         if class >= SLAB_MIN {
             p.held_slabs += class;
         }
-        let cap = idle_cap(&b);
         p.idle.entry(class).or_default().push((at, b));
         let room = self.on.idle_room(&self.budgets, self.other.as_ref().map_or(0, |l| l.load(std::sync::atomic::Ordering::Acquire)), 0);
-        p.trim(room.min(cap), self.on.slab_idle_limit());
+        p.trim(room, self.on.slab_idle_limit());
     }
 }
 
@@ -827,12 +861,28 @@ pub fn lease(bytes: usize) -> Result<Pooled, String> {
     // (`dirty_decay_ms`): a lease of it is made and given back, never kept idle here. Kept, the pool held the freed
     // leases to the budget, their pages written and resident, on top of the allocator's: 1.4 GB of a 4.8 GB peak on
     // all at an 8 GB budget, for about 1% of the run's instructions (2026-11-27, m3, the CPU device). A small one
-    // (`CPU_POOLED_MAX`) is kept, to `CPU_IDLE_MAX`: the join program's launches each lease several.
-    if shared.device.is_cpu() && class > CPU_POOLED_MAX {
+    // (`CPU_POOLED_MAX`) is kept, to `CPU_IDLE_MAX`, in the calling thread's shard (`Small`): the join program's
+    // launches each lease several.
+    if shared.device.is_cpu() {
+        if class <= CPU_POOLED_MAX {
+            let st_ = dev();
+            let again = {
+                let mut s = st_.small[small_shard()].lock().expect("a small shard");
+                let b = s.idle.get_mut(&class).and_then(Vec::pop);
+                if b.is_some() {
+                    s.held -= class;
+                }
+                b
+            };
+            if let Some(b) = again {
+                leased(&b);
+                return Ok(Pooled::of(b, true, false));
+            }
+        }
         traced_new(class);
         let b = crate::score::phase("new buffer", || rerail_device::device::alloc_uninitialized_array_sync::<u8>(shared.device, class));
         leased(&b);
-        return Ok(Pooled::of(b, false, true));
+        return Ok(Pooled::of(b, class <= CPU_POOLED_MAX, true));
     }
     let st_ = dev();
     let mut p = st_.pool.lock().expect("the pool");
@@ -843,8 +893,7 @@ pub fn lease(bytes: usize) -> Result<Pooled, String> {
     }
     p.made += 1;
     // A new buffer: idle ones give way to it first, so the budget holds both.
-    let cap = if shared.device.is_cpu() { CPU_IDLE_MAX } else { usize::MAX };
-    p.trim(st_.idle_room(&crate::budget::budgets(), other(), class).min(cap), st_.slab_idle_limit());
+    p.trim(st_.idle_room(&crate::budget::budgets(), other(), class), st_.slab_idle_limit());
     drop(p);
     traced_new(class);
     let b = crate::score::phase("new buffer", || rerail_device::device::alloc_uninitialized_array_sync::<u8>(shared.device, class));
@@ -1061,6 +1110,9 @@ pub fn drop_idle() {
     p.held = 0;
     p.held_slabs = 0;
     drop(p);
+    for shard in &st_.small {
+        *shard.lock().expect("a small shard") = Small::default();
+    }
     #[cfg(target_os = "macos")]
     dev().pipelines.lock().expect("the pipelines").clear();
 }
