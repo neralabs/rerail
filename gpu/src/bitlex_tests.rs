@@ -214,12 +214,12 @@ fn json_tier2_timings() {
             let (g0, t) = (crate::device::gpu_seconds_awaited(), std::time::Instant::now());
             let lex = Lex::go(&mut q, &mut kept, p1, p, &buf, n, LEX_BLOCKS);
             let (gl, tl) = (crate::device::gpu_seconds_awaited(), t.elapsed());
-            let ph = Ph::lay(&mut kept, &lex, size, &mut m);
+            let phs = Phs::lay(&mut kept, &[&lex], size, std::slice::from_mut(&mut m));
             let tp = t.elapsed();
             let mut each = [0f64; Ph::PHASES as usize];
             for phase in 0..Ph::PHASES {
                 let g = crate::device::gpu_seconds_awaited();
-                ph.launch(&mut q, p, &lex, phase);
+                phs.launch(&mut q, p, phase);
                 q.barrier();
                 if timed {
                     q.flush().await_().unwrap();
@@ -232,6 +232,7 @@ fn json_tier2_timings() {
                 let groups: Vec<String> = PHASE_GROUPS.iter().map(|&(name, a, b)| format!("{name} {:.2}", each[a..b].iter().sum::<f64>() * 1e3)).collect();
                 eprintln!("  round {round}, each phase's GPU ms (a command buffer a phase): {}", groups.join(", "));
             }
+            let ph = &phs.files[0];
             assert_eq!(ph.verdict(), (0, 1), "chunks of {size}: the failure and the finish");
             let zb = ph.z();
             let done = ph.tape(&mut m);
@@ -311,8 +312,9 @@ fn json_batch_timings() {
                     m.begin(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, false, true, f.len() / 2 + 16);
                 }
                 let (g0, t) = (crate::device::gpu_seconds_awaited(), std::time::Instant::now());
-                let out = batch(&mut q, &mut kept[..count], p1, p, &inputs[..count], 16, &mut ms[..count]);
+                let (out, launches) = batch(&mut q, &mut kept[..count], p1, p, &inputs[..count], 16, &mut ms[..count]);
                 (wall, gpu) = (wall.min(t.elapsed()), gpu.min(crate::device::gpu_seconds_awaited() - g0));
+                assert_eq!(launches, LEX_PHASES + Ph::PHASES, "{count} files of {bytes}: the launches");
                 for (i, (_, z)) in out.iter().enumerate() {
                     assert!(z == &want_z[i], "{count} files of {bytes}: file {i}'s 16z");
                 }
@@ -430,45 +432,57 @@ pub(crate) fn json_writer(lang: &rerail_tape_format::f16::Lang, f: &[u8]) -> rer
     rerail_tape_format::f16::Writer::new(lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, false, true, f.len() / 2 + 16)
 }
 
-/// Files' chains from the bytes on the device at once (`files`, each padded, and its length): every file's phase
-/// launched, then a barrier, so the files' items fill the device together; each file in its own kept buffers (`kept`,
-/// a slot a file) and its own writer (begun). Tier 1 and the token pass of every file, then a wait (tier 2's rooms are
-/// sized by their records), then tier 2 as phases and 16z of every file. A file past tier 1's room runs again alone
-/// with what it needs. Each file's run and 16z bytes.
+/// Files' chains from the bytes on the device at once (`files`, each padded, and its length), each phase one launch
+/// of every file (its grid by the files), a barrier between phases; each file its own writer (begun), its rooms from
+/// its averages (`kept`, a slot a file), the batch's buffers the first slot's. Tier 1 and the token pass of every
+/// file, then a wait (tier 2's rooms are sized by their records); a file past tier 1's room runs the batch again with
+/// what it needs (every file in the one set of buffers). Then tier 2 as phases and 16z of every file. Each file's run
+/// and 16z bytes, and the launches.
 #[allow(clippy::too_many_arguments)]
-fn batch(q: &mut crate::device::ComputeQueue, kept: &mut [Kept], p1: &crate::kernels::Program, p: &crate::kernels::Program, files: &[(Vec<u8>, usize)], size: usize, ms: &mut [rerail_tape_format::f16::Writer]) -> Vec<(Ph, Vec<u8>)> {
+fn batch(q: &mut crate::device::ComputeQueue, kept: &mut [Kept], p1: &crate::kernels::Program, p: &crate::kernels::Program, files: &[(Vec<u8>, usize)], size: usize, ms: &mut [rerail_tape_format::f16::Writer]) -> (Vec<(Ph, Vec<u8>)>, u32) {
     q.set_concurrent(true);
-    // Tier 1 of every file at once: one launch a phase, in buffers the first slot holds for the batch.
-    let specs: Vec<(&[u8], usize, usize)> = files.iter().zip(kept.iter()).map(|((buf, n), k)| (&buf[..], *n, k.records_room(*n))).collect();
-    let all = Lexes::lay(&mut kept[0], LEX_BATCH, &specs, LEX_BLOCKS);
-    for phase in 0..LEX_PHASES {
-        all.launch(q, p1, p, phase);
-        q.barrier();
-    }
-    q.flush().await_().unwrap();
-    let mut lexes = all.files;
-    for (i, k) in kept.iter_mut().enumerate() {
-        if lexes[i].done(k).is_some() {
-            lexes[i] = Lex::go(q, k, p1, p, &files[i].0, files[i].1, LEX_BLOCKS);
+    let mut rooms: Vec<usize> = files.iter().zip(kept.iter()).map(|((_, n), k)| k.records_room(*n)).collect();
+    let mut launches = 0;
+    let all = loop {
+        let specs: Vec<(&[u8], usize, usize)> = files.iter().zip(&rooms).map(|((buf, n), &r)| (&buf[..], *n, r)).collect();
+        let all = Lexes::lay(&mut kept[0], LEX_BATCH, &specs, LEX_BLOCKS);
+        for phase in 0..LEX_PHASES {
+            all.launch(q, p1, p, phase);
+            launches += 1;
+            q.barrier();
         }
-    }
-    let phs: Vec<Ph> = lexes.iter().zip(kept.iter_mut()).zip(ms.iter_mut()).map(|((l, k), m)| Ph::lay(k, l, size, m)).collect();
+        q.flush().await_().unwrap();
+        let mut again = false;
+        for (i, k) in kept.iter_mut().enumerate() {
+            if let Some(need) = all.files[i].done(k) {
+                rooms[i] = need;
+                again = true;
+            }
+        }
+        if !again {
+            break all;
+        }
+    };
+    let lexes: Vec<&Lex> = all.files.iter().collect();
+    let phs = Phs::lay(&mut kept[0], &lexes, size, ms);
     for phase in 0..Ph::PHASES {
-        for (ph, l) in phs.iter().zip(&lexes) {
-            ph.launch(q, p, l, phase);
-        }
+        phs.launch(q, p, phase);
+        launches += 1;
         q.barrier();
     }
     q.flush().await_().unwrap();
     q.set_concurrent(false);
-    phs.into_iter()
+    let out = phs
+        .files
+        .into_iter()
         .enumerate()
         .map(|(i, ph)| {
             assert_eq!(ph.verdict(), (0, 1), "{}: file {i}: the failure and the finish", crate::device::backend());
             let z = ph.z();
             (ph, z)
         })
-        .collect()
+        .collect();
+    (out, launches)
 }
 
 /// A batch of files (`batch`) on the device at once gives each file its own tape and 16z, the serial walk's and the
@@ -508,13 +522,51 @@ fn json_batch_gives_each_files_tape() {
     let mut kept: Vec<Kept> = (0..inputs.len()).map(|_| Kept::default()).collect();
     for round in 0..2 {
         let mut ms: Vec<_> = kept_files.iter().map(|f| json_writer(&lang, f)).collect();
-        let out = batch(&mut q, &mut kept, p1, p, &inputs, 16, &mut ms);
+        let (out, launches) = batch(&mut q, &mut kept, p1, p, &inputs, 16, &mut ms);
+        assert_eq!(launches, LEX_PHASES + Ph::PHASES, "{}: round {round}: the launches", crate::device::backend());
         for (i, ((ph, z), m)) in out.iter().zip(ms.iter_mut()).enumerate() {
             assert!(z == &wants[i].1, "{}: round {round}, file {i}: the 16z tape", crate::device::backend());
             assert!(ph.tape(m).tape.as_bytes() == &wants[i].0[..], "{}: round {round}, file {i}: the tape", crate::device::backend());
         }
     }
     eprintln!("{}: {} files at once, twice: each file's tape and 16z its own", crate::device::backend(), inputs.len());
+}
+
+/// The launches are a fixed count, whatever the file (decision 0726's four functions, version 4, step 5): the
+/// smallest file (`[]`, one leaf) and the largest of the tests (2 MB), each alone and the two at once, from the bytes
+/// to 16z, each in `LEX_PHASES + Ph::PHASES` launches (tier 1's two and the token pass, tier 2's twelve), each file's
+/// tape and 16z its own.
+#[test]
+fn json_launches_are_fixed() {
+    let Some(shared) = crate::shared::get() else {
+        eprintln!("no device: the launches did not run");
+        return;
+    };
+    let mut q = crate::device::ComputeQueue::new(&shared.queue);
+    let p = program("json_tier2.uglykl", rerail_json_aot::TIER2_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+    let p1 = program("json_tier1.uglykl", rerail_json_aot::TIER1_UKL).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+    let lang = json_lang();
+    let (small, large) = (b"[]".to_vec(), json_of(2 << 20, 0));
+    let want: Vec<(Vec<u8>, Vec<u8>)> = [&small, &large]
+        .iter()
+        .map(|f| {
+            let mut w = json_writer(&lang, f);
+            rerail_json_aot::parse(&rerail_json_aot::padded(f), f.len(), &mut w).expect("parses");
+            (w.finish().expect("the serial tape").tape.as_bytes().to_vec(), phases_z(&lang, f).expect("the 16z tape by phases"))
+        })
+        .collect();
+    let mut kept = vec![Kept::default(), Kept::default()];
+    for which in [&[0usize][..], &[1], &[0, 1]] {
+        let inputs: Vec<(Vec<u8>, usize)> = which.iter().map(|&i| [&small, &large][i]).map(|f| (rerail_json_aot::padded(f), f.len())).collect();
+        let mut ms: Vec<_> = which.iter().map(|&i| json_writer(&lang, [&small, &large][i])).collect();
+        let (out, launches) = batch(&mut q, &mut kept[..which.len()], p1, p, &inputs, 16, &mut ms);
+        assert_eq!(launches, LEX_PHASES + Ph::PHASES, "{}: files {which:?}: the launches", crate::device::backend());
+        for ((ph, z), (m, &i)) in out.iter().zip(ms.iter_mut().zip(which)) {
+            assert!(z == &want[i].1, "{}: files {which:?}: file {i}'s 16z", crate::device::backend());
+            assert!(ph.tape(m).tape.as_bytes() == &want[i].0[..], "{}: files {which:?}: file {i}'s tape", crate::device::backend());
+        }
+    }
+    eprintln!("{}: the smallest file (2 bytes) and the largest ({} bytes), alone and at once: {} launches each", crate::device::backend(), large.len(), LEX_PHASES + Ph::PHASES);
 }
 
 /// The programs' threadgroups: `RERAIL_T2_GROUPS` (the timings' knob), else 512 (on the M3 Max, 2 MB of JSON: tier 2's
@@ -542,6 +594,9 @@ struct Lex {
     chunks: usize,
     /// The records' room.
     records: usize,
+    /// Its batch's table of places (`Lexes`'), and its row in it.
+    table: crate::device::Buffer,
+    row: usize,
 }
 
 /// A batch's files' tier 1, in shared buffers (`Lexes::lay`): each file's parts where its row of `table` says
@@ -773,14 +828,14 @@ impl Lexes {
             for k in 1..6 {
                 rows[6 * f + k] = (a[k] / 4) as u32;
             }
-            out.push(Lex { pool: pb.clone(), src: src.clone(), starts: starts.clone(), types: types.clone(), tokens: tokens.clone(), meet: meet.clone(), at: a, n, chunks, records });
+            out.push(Lex { pool: pb.clone(), src: src.clone(), starts: starts.clone(), types: types.clone(), tokens: tokens.clone(), meet: meet.clone(), at: a, n, chunks, records, table: table.clone(), row: f });
         }
         Lexes { files: out, table }
     }
 
     /// Phase `phase`: tier 1's two (`json_t1_lex`), each one launch of every file (a thread a chunk, the grid the
-    /// widest file's chunks by the files); then the token pass of each file, a thread a typed record (at most the
-    /// room's), 64 a group.
+    /// widest file's chunks by the files); then the token pass, one launch of every file (a thread a typed record, at
+    /// most the widest room's, 64 a group, the grid by the files).
     fn launch(&self, q: &mut crate::device::ComputeQueue, p1: &crate::kernels::Program, p2: &crate::kernels::Program, phase: u32) {
         if phase < 2 {
             let l = &self.files[0];
@@ -798,18 +853,20 @@ impl Lexes {
                 .unwrap();
             return;
         }
-        for l in &self.files {
-            let args = T2Args { n: l.records.next_multiple_of(64) as u32, count: l.records as u32 };
-            launch(q, p2.function("json_t2_tokens").unwrap())
-                .value("args", &args)
-                .buffer_at("src", &l.src, l.at[0])
-                .buffer_at("starts", &l.starts, l.at[2])
-                .buffer_at("list", &l.types, l.at[3])
-                .buffer_at("lexed", &l.pool, l.at[1])
-                .buffer_at("tokens", &l.tokens, l.at[4])
-                .run(&[l.records.div_ceil(64) as u64], &[64])
-                .unwrap();
-        }
+        // The token pass of every file: a thread a typed record (at most the widest room's), the grid by the files.
+        let l = &self.files[0];
+        let widest = self.files.iter().map(|f| f.records).max().unwrap_or(1).next_multiple_of(64);
+        let args = T2Args { n: widest as u32, count: widest as u32 };
+        launch(q, p2.function("json_t2_tokens").unwrap())
+            .value("args", &args)
+            .buffer("src", &l.src)
+            .buffer("starts", &l.starts)
+            .buffer("list", &l.types)
+            .buffer("lexed", &l.pool)
+            .buffer("tokens", &l.tokens)
+            .buffer("files", &self.table)
+            .run(&[(widest / 64) as u64, self.files.len() as u64], &[64, 1])
+            .unwrap();
     }
 }
 
@@ -885,17 +942,17 @@ fn phases_z(lang: &rerail_tape_format::f16::Lang, file: &[u8]) -> Option<Vec<u8>
     Some(zw.finish_by_phases_with(&rerail_tape_format::phases::in_order, Some(&rerail_tape_format::f16::lz4_greedy)).expect("the 16z tape by phases").tape.as_bytes().to_vec())
 }
 
-/// Tier 2 as phases on the device for one file (`<ukl/t2_phases.h>`: `json_t2_phases`, and `json_t2_zphases` for
-/// 16z's phases of group items), from tier 1's records and the token pass's answers: its rooms from the records'
-/// bound, the writer's region handed over, the tape finished there and stored as 16z.
+/// A file's tier 2 as phases on the device (`<ukl/t2_phases.h>`: `json_t2_phases`, and `json_t2_zphases` for 16z's
+/// phases of group items), its parts in its batch's buffers (`Phs`), from tier 1's records and the token pass's
+/// answers: its rooms from the records' bound, the writer's region handed over, the tape finished there and stored as
+/// 16z.
 struct Ph {
     pb: crate::device::Buffer,
     ab: crate::device::Buffer,
-    meet: crate::device::Buffer,
-    rb: crate::device::Buffer,
-    fb: crate::device::Buffer,
     tb: crate::device::Buffer,
     zb: crate::device::Buffer,
+    /// Its parts' places in the batch's buffers, in bytes: its pool, arrivals, arrays, levels, region, frames, 16z.
+    off: [u64; 7],
     room: usize,
     aroom: usize,
     region: usize,
@@ -904,53 +961,35 @@ struct Ph {
     lay: [u32; 3],
 }
 
+/// A batch's files' tier 2 (`Phs::lay`): each file's parts where its row of `table` says (the kernels' `files`), its
+/// tier 1's where its row of tier 1's table says, the same row; each phase launched once for every file, the grid the
+/// widest file's items by the files.
+struct Phs {
+    files: Vec<Ph>,
+    table: crate::device::Buffer,
+    /// Tier 1's buffers and table (every file's in the same ones).
+    lex: [crate::device::Buffer; 5],
+    meet: crate::device::Buffer,
+    rb: crate::device::Buffer,
+    fb: crate::device::Buffer,
+    /// The groups a file of the lane phases and of the group phases (the widest file's items).
+    groups: [u64; 2],
+}
+
 impl Ph {
     /// The program's phases (`UKL_T2_PHASES`), and those of group items (16z's three).
     const PHASES: u32 = 12;
     const GROUP: [u32; 3] = [9, 10, 11];
 
-    /// The rooms of `lex`'s file in chunks of `size` records, from its records' bound; the writer `mw` (begun) hands
-    /// its region over; the pool's header set.
-    fn lay(kept: &mut Kept, lex: &Lex, size: usize, mw: &mut rerail_tape_format::f16::Writer) -> Ph {
-        let count = lex.said().1;
-        let chunks = (lex.records + 1).div_ceil(size);
-        let most = 1 + count + lex.token_nodes();
-        let most_blocks = most.div_ceil(1024).max(1);
-        // The layout the phases compute (`t2_layout`), from the records' room and the blocks'.
-        let lay = [size as u32, lex.records as u32, most_blocks as u32];
-        let at = |k: u32| rerail_json_aot::layout::t2_layout(lay[0], lay[1], lay[2], k) as usize;
-        let (room, aroom, ms) = (at(rerail_json_aot::layout::LAY_ROOM), at(rerail_json_aot::layout::LAY_AROOM), at(rerail_json_aot::layout::LAY_MS));
-        // The writer's region, with room for the nodes the records and their tokens can make.
-        mw.reserve_run(most, (1024 + 1) * 3 + 1);
-        mw.final_as_written();
-        mw.reserve_device_finish(most);
-        let region = mw.device_region_len();
-        let tb = kept.get("phases region", region);
-        // SAFETY: the buffer holds `region` bytes; no launch runs while the host writes them.
-        mw.device_region_into(unsafe { std::slice::from_raw_parts_mut(tb.contents().cast::<u8>(), region) });
-        let zroom = region + 9 * 4 * most_blocks + 256;
-        let ph = Ph {
-            pb: kept.get("phases pool", 4 * room),
-            ab: kept.get("phases arrays", 4 * aroom),
-            meet: kept.meet("phases meet", 10 * ms),
-            rb: kept.get("phases rets", 1024 * chunks),
-            fb: kept.get("phases frames", 4 * 25 * (lex.records + 1 + chunks)),
-            tb,
-            zb: kept.get("phases z", zroom),
-            room,
-            aroom,
-            region,
-            zroom,
-            lay,
-        };
-        let epoch = kept.next_epoch();
-        let h = words_of(&ph.pb, T2_H);
-        h.fill(0);
-        (h[0], h[1]) = (epoch, ms as u32);
-        (h[PH_H], h[PH_H + 3], h[PH_H + 28], h[PH_H + 50]) = (size as u32, lex.records as u32, most_blocks as u32, zroom as u32);
-        // None refused at its place, none stopped.
-        (h[PH_H + 18], h[PH_H + 68]) = (u32::MAX, u32::MAX);
-        ph
+    /// Laid, every phase launched, a barrier between each, and waited for: a batch of one.
+    fn go(q: &mut crate::device::ComputeQueue, kept: &mut Kept, p: &crate::kernels::Program, lex: &Lex, size: usize, mw: &mut rerail_tape_format::f16::Writer) -> Ph {
+        let phs = Phs::lay(kept, &[lex], size, std::slice::from_mut(mw));
+        for phase in 0..Ph::PHASES {
+            phs.launch(q, p, phase);
+            q.barrier();
+        }
+        q.flush().await_().unwrap();
+        phs.files.into_iter().next().expect("the file")
     }
 
     /// Array `x`'s offset in the arrays (`t2_layout`'s, `<ukl/t2_phases.h>`'s `ukl_t2_at`).
@@ -958,68 +997,165 @@ impl Ph {
         rerail_json_aot::layout::t2_layout(self.lay[0], self.lay[1], self.lay[2], rerail_json_aot::layout::LAY_ARRAYS + x) as usize
     }
 
-    /// Phase `phase`'s launch.
-    fn launch(&self, q: &mut crate::device::ComputeQueue, p: &crate::kernels::Program, lex: &Lex, phase: u32) {
-        let args = T2PArgs { phase, pad: 0 };
-        if Ph::GROUP.contains(&phase) {
-            launch(q, p.function("json_t2_zphases").unwrap())
-                .value("args", &args)
-                .buffer_at("src", &lex.src, lex.at[0])
-                .buffer_at("starts", &lex.starts, lex.at[2])
-                .buffer_at("lexed", &lex.pool, lex.at[1])
-                .buffer("pool", &self.pb)
-                .buffer("meet", &self.meet)
-                .buffer("arrays", &self.ab)
-                .buffer("t", &self.tb)
-                .buffer("z", &self.zb)
-                .run(&[groups()], &[crate::device::simd_width() as u64])
-                .unwrap();
-        } else {
-            launch(q, p.function("json_t2_phases").unwrap())
-                .value("args", &args)
-                .buffer_at("src", &lex.src, lex.at[0])
-                .buffer_at("starts", &lex.starts, lex.at[2])
-                .buffer_at("lexed", &lex.pool, lex.at[1])
-                .buffer("pool", &self.pb)
-                .buffer("meet", &self.meet)
-                .buffer("arrays", &self.ab)
-                .buffer_at("toks", &lex.tokens, lex.at[4])
-                .buffer("rets", &self.rb)
-                .buffer("t", &self.tb)
-                .buffer("f2", &self.fb)
-                .run(&[groups()], &[64])
-                .unwrap();
-        }
+    /// Its pool's first `n` words, its arrays', its region's bytes and its 16z's.
+    fn pool(&self, n: usize) -> Vec<u32> {
+        Lex::part(&self.pb, self.off[0], n)
     }
-
-    /// Laid, every phase launched, a barrier between each, and waited for.
-    fn go(q: &mut crate::device::ComputeQueue, kept: &mut Kept, p: &crate::kernels::Program, lex: &Lex, size: usize, mw: &mut rerail_tape_format::f16::Writer) -> Ph {
-        let ph = Ph::lay(kept, lex, size, mw);
-        for phase in 0..Ph::PHASES {
-            ph.launch(q, p, lex, phase);
-            q.barrier();
-        }
-        q.flush().await_().unwrap();
-        ph
+    fn arrays(&self, n: usize) -> Vec<u32> {
+        Lex::part(&self.ab, self.off[2], n)
+    }
+    fn bytes(b: &crate::device::Buffer, at: u64, n: usize) -> Vec<u8> {
+        assert!(at as usize + n <= b.length() as usize);
+        // SAFETY: the buffer holds `n` bytes from `at`; no launch runs while the host reads them.
+        unsafe { std::slice::from_raw_parts(b.contents().cast::<u8>().add(at as usize), n).to_vec() }
     }
 
     /// The pool's header: the failure (0 none) and whether the tape finished.
     fn verdict(&self) -> (u32, u32) {
-        let m: Vec<u32> = read(&self.pb, T2_H);
+        let m = self.pool(T2_H);
         (m[2], m[PH_H + 66])
     }
 
     /// The finished tape, taken by the writer that handed its region over.
     fn tape(&self, mw: &mut rerail_tape_format::f16::Writer) -> rerail_tape_format::f16::Finished {
-        mw.from_device_region(&read::<u8>(&self.tb, self.region));
+        mw.from_device_region(&Ph::bytes(&self.tb, self.off[4], self.region));
         mw.finished_on_device().expect("the tape finished on the device")
     }
 
     /// The 16z tape.
     fn z(&self) -> Vec<u8> {
-        let end = read::<u32>(&self.pb, T2_H)[PH_H + 62] as usize;
+        let end = self.pool(T2_H)[PH_H + 62] as usize;
         assert!(end > 0 && end <= self.zroom, "{}: 16z's end {end} in its room of {}", crate::device::backend(), self.zroom);
-        read::<u8>(&self.zb, end)
+        Ph::bytes(&self.zb, self.off[6], end)
+    }
+}
+
+impl Phs {
+    /// The rooms of each of `lexes`' files (one batch's, in its rows' order) in chunks of `size` records, from its
+    /// records' bound, at its own places (256-byte aligned) in `kept`'s buffers; each writer of `ms` (begun) hands its
+    /// region over; each pool's header set; the table of places.
+    fn lay(kept: &mut Kept, lexes: &[&Lex], size: usize, ms: &mut [rerail_tape_format::f16::Writer]) -> Phs {
+        use rerail_json_aot::layout::{LAY_AROOM, LAY_MS, LAY_NT, LAY_ROOM, t2_layout};
+        assert!(lexes.iter().enumerate().all(|(f, l)| l.row == f && l.src.contents() == lexes[0].src.contents()), "one batch's files, in its rows' order");
+        let up = |x: usize| x.next_multiple_of(256);
+        struct Shape {
+            lay: [u32; 3],
+            room: usize,
+            aroom: usize,
+            ms: usize,
+            region: usize,
+            zroom: usize,
+            bytes: [usize; 7],
+            items: [usize; 2],
+        }
+        let shapes: Vec<Shape> = lexes
+            .iter()
+            .zip(ms.iter_mut())
+            .map(|(lex, mw)| {
+                let count = lex.said().1;
+                let chunks = (lex.records + 1).div_ceil(size);
+                let most = 1 + count + lex.token_nodes();
+                let most_blocks = most.div_ceil(1024).max(1);
+                // The layout the phases compute (`t2_layout`), from the records' room and the blocks'.
+                let lay = [size as u32, lex.records as u32, most_blocks as u32];
+                let at = |k: u32| t2_layout(lay[0], lay[1], lay[2], k) as usize;
+                let (room, aroom, ms) = (at(LAY_ROOM), at(LAY_AROOM), at(LAY_MS));
+                // The writer's region, with room for the nodes the records and their tokens can make.
+                mw.reserve_run(most, (1024 + 1) * 3 + 1);
+                mw.final_as_written();
+                mw.reserve_device_finish(most);
+                let region = mw.device_region_len();
+                let zroom = region + 9 * 4 * most_blocks + 256;
+                let bytes = [4 * room, 4 * LAY_NT as usize * ms, 4 * aroom, 1024 * chunks, region, 4 * 25 * (lex.records + 1 + chunks), zroom];
+                Shape { lay, room, aroom, ms, region, zroom, bytes, items: [chunks.max(4 * most_blocks), 4 * most_blocks + 64] }
+            })
+            .collect();
+        let mut ends = [0usize; 7];
+        let offs: Vec<[u64; 7]> = shapes
+            .iter()
+            .map(|sh| {
+                core::array::from_fn(|k| {
+                    let a = ends[k];
+                    ends[k] = up(a + sh.bytes[k]);
+                    a as u64
+                })
+            })
+            .collect();
+        let names = ["phases pool", "phases meet", "phases arrays", "phases rets", "phases region", "phases frames", "phases z"];
+        let pb = kept.get(names[0], ends[0]);
+        let meet = kept.meet(names[1], ends[1] / 4);
+        let (ab, rb, tb, fb, zb) = (kept.get(names[2], ends[2]), kept.get(names[3], ends[3]), kept.get(names[4], ends[4]), kept.get(names[5], ends[5]), kept.get(names[6], ends[6]));
+        let table = kept.get("phases files", 28 * lexes.len());
+        let rows = words_of(&table, 7 * lexes.len());
+        let mut files = Vec::new();
+        for (f, ((sh, off), mw)) in shapes.iter().zip(&offs).zip(ms.iter_mut()).enumerate() {
+            // SAFETY: the buffer holds the region from its place; no launch runs while the host writes it.
+            mw.device_region_into(unsafe { std::slice::from_raw_parts_mut(tb.contents().cast::<u8>().add(off[4] as usize), sh.region) });
+            let epoch = kept.next_epoch();
+            // SAFETY: the pool holds the file's header at its place; no launch runs.
+            let h = unsafe { std::slice::from_raw_parts_mut(pb.contents().cast::<u8>().add(off[0] as usize).cast::<u32>(), T2_H) };
+            h.fill(0);
+            (h[0], h[1]) = (epoch, sh.ms as u32);
+            (h[PH_H], h[PH_H + 3], h[PH_H + 28], h[PH_H + 50]) = (sh.lay[0], sh.lay[1], sh.lay[2], sh.zroom as u32);
+            // None refused at its place, none stopped.
+            (h[PH_H + 18], h[PH_H + 68]) = (u32::MAX, u32::MAX);
+            // Its row: the places in words, but the levels', the region's and 16z's in bytes.
+            for k in 0..7 {
+                rows[7 * f + k] = if matches!(k, 3 | 4 | 6) { off[k] as u32 } else { (off[k] / 4) as u32 };
+            }
+            files.push(Ph { pb: pb.clone(), ab: ab.clone(), tb: tb.clone(), zb: zb.clone(), off: *off, room: sh.room, aroom: sh.aroom, region: sh.region, zroom: sh.zroom, lay: sh.lay });
+        }
+        let widest = |k: usize| shapes.iter().map(|sh| sh.items[k]).max().unwrap_or(1);
+        let l = lexes[0];
+        Phs {
+            files,
+            table,
+            lex: [l.src.clone(), l.starts.clone(), l.pool.clone(), l.tokens.clone(), l.table.clone()],
+            meet,
+            rb,
+            fb,
+            groups: [groups().min(widest(0).div_ceil(64) as u64).max(1), groups().min(widest(1) as u64).max(1)],
+        }
+    }
+
+    /// Phase `phase`'s launch, every file's at once (the grid's rows the files).
+    fn launch(&self, q: &mut crate::device::ComputeQueue, p: &crate::kernels::Program, phase: u32) {
+        let args = T2PArgs { phase, pad: 0 };
+        let (f, [src, starts, lexed, toks, lexfiles]) = (&self.files[0], &self.lex);
+        let nf = self.files.len() as u64;
+        if Ph::GROUP.contains(&phase) {
+            launch(q, p.function("json_t2_zphases").unwrap())
+                .value("args", &args)
+                .buffer("src", src)
+                .buffer("starts", starts)
+                .buffer("lexed", lexed)
+                .buffer("pool", &f.pb)
+                .buffer("meet", &self.meet)
+                .buffer("arrays", &f.ab)
+                .buffer("t", &f.tb)
+                .buffer("z", &f.zb)
+                .buffer("lexfiles", lexfiles)
+                .buffer("files", &self.table)
+                .run(&[self.groups[1], nf], &[crate::device::simd_width() as u64, 1])
+                .unwrap();
+        } else {
+            launch(q, p.function("json_t2_phases").unwrap())
+                .value("args", &args)
+                .buffer("src", src)
+                .buffer("starts", starts)
+                .buffer("lexed", lexed)
+                .buffer("pool", &f.pb)
+                .buffer("meet", &self.meet)
+                .buffer("arrays", &f.ab)
+                .buffer("toks", toks)
+                .buffer("rets", &self.rb)
+                .buffer("t", &f.tb)
+                .buffer("f2", &self.fb)
+                .buffer("lexfiles", lexfiles)
+                .buffer("files", &self.table)
+                .run(&[self.groups[0], nf], &[64, 1])
+                .unwrap();
+        }
     }
 }
 
@@ -1085,8 +1221,8 @@ fn f_on_the_device(q: &mut crate::device::ComputeQueue, kept: &mut Kept, ph: &re
     let qb = kept.get("the frame walk's queries", 4 * qs.len());
     words_of(&qb, qs.len()).copy_from_slice(&qs);
     launch(q, p.function("json_t2_test_frames").unwrap())
-        .buffer("pool", &dev.pb)
-        .buffer("arrays", &dev.ab)
+        .buffer_at("pool", &dev.pb, dev.off[0])
+        .buffer_at("arrays", &dev.ab, dev.off[2])
         .buffer("q", &qb)
         .run(&[want.len().div_ceil(64) as u64], &[64])
         .unwrap();
@@ -1140,8 +1276,8 @@ fn b_on_the_device(q: &mut crate::device::ComputeQueue, kept: &mut Kept, ph: &re
     let qb = kept.get("B's queries", 4 * qs.len());
     words_of(&qb, qs.len()).copy_from_slice(&qs);
     launch(q, p.function("json_t2_test_levels").unwrap())
-        .buffer("pool", &dev.pb)
-        .buffer("arrays", &dev.ab)
+        .buffer_at("pool", &dev.pb, dev.off[0])
+        .buffer_at("arrays", &dev.ab, dev.off[2])
         .buffer("q", &qb)
         .run(&[want.len().div_ceil(64) as u64], &[64])
         .unwrap();
@@ -1203,8 +1339,8 @@ fn json_tier2_phases_are_the_cpus() {
             let dev = Ph::go(&mut q, &mut kept, p2, &lex, size, &mut mw);
             let (room, aroom, region, zroom) = (dev.room, dev.aroom, dev.region, dev.zroom);
             let lay = |k: u32| rerail_json_aot::layout::t2_layout(dev.lay[0], dev.lay[1], dev.lay[2], k) as usize;
-            let m: Vec<u32> = read(&dev.pb, room);
-            let arr: Vec<u32> = read(&dev.ab, aroom);
+            let m: Vec<u32> = dev.pool(room);
+            let arr: Vec<u32> = dev.arrays(aroom);
             let ph = middle::Phases::run(&buf, &typed.lexed, &toks, size, &middle::in_order);
             // B: its tree and its pushes the CPU's, word for word; the walk on the device the CPU's walk.
             brackets += b_on_the_device(&mut q, &mut kept, &ph, &dev, &m, &arr, &at);
@@ -1231,7 +1367,7 @@ fn json_tier2_phases_are_the_cpus() {
             }
             // Part 2b, Part 2c and F: the tape finished on the device, the serial walk's byte for byte.
             assert_eq!((m[2], m[PH_H + 66]), (0, 1), "{}", at(&format!("the failure and the finish (the first chunk stopped: {})", m[PH_H + 68])));
-            mw.from_device_region(&read::<u8>(&dev.tb, region));
+            mw.from_device_region(&Ph::bytes(&dev.tb, dev.off[4], region));
             let have = mw.finished_on_device().expect("the tape finished on the device").tape.as_bytes().to_vec();
             let want = want.as_ref().expect("the serial walk parses what the phases do");
             assert!(have == *want, "{}", at(&format!("the tape differs at byte {:?} of {} ({} bytes)", have.iter().zip(want).position(|(a, b)| a != b), want.len(), have.len())));
@@ -1240,7 +1376,7 @@ fn json_tier2_phases_are_the_cpus() {
             // Z: 16z by phases on the device, the CPU phases' with the device's encoder.
             let zend = m[PH_H + 62] as usize;
             assert!(zend > 0 && zend <= zroom, "{}", at(&format!("16z's end {zend} in its room of {zroom}")));
-            let z = read::<u8>(&dev.zb, zend);
+            let z = Ph::bytes(&dev.zb, dev.off[6], zend);
             let want_z = want_z.as_ref().expect("the 16z tape by phases");
             let fields = |t: &[u8]| (0..7).map(|k| u32::from_le_bytes(t[88 + 4 * k..92 + 4 * k].try_into().unwrap()) as usize).collect::<Vec<_>>();
             let kinds = |t: &[u8]| {

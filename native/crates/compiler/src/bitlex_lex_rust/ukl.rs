@@ -1804,9 +1804,11 @@ UKL_INLINE uint32_t {p}token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const 
 
 // Stage 2: the token at record `list[j]`, read on its own (`token_at`): its end, its first node's number among the
 // primitive's alternatives, its nodes, the last one's start, or the byte it is refused at (`err`, else `NONE`). The
-// list is tier 1's types' (`<ukl/lex_run.h>`), as many as its pool says (`lexed`); the grid `args.n` threads, at
-// least that many. A record that starts no token keeps the none tier 1 wrote. The tokens' nodes are summed in the
-// pool (`UKL_LEX_NODES`, a SIMD group's sum an add): with the records, tier 2's room for the tape's nodes.
+// list is tier 1's types' (`<ukl/lex_run.h>`), as many as its pool says (`lexed`); the grid `args.n` threads a file,
+// at least that many, by the batch's files (`files`, tier 1's rows: the source's place in bytes, then its pool's,
+// records', types' and tokens' in words). A record that starts no token keeps the none tier 1 wrote. The tokens'
+// nodes are summed in the pool (`UKL_LEX_NODES`, a SIMD group's sum an add): with the records, tier 2's room for the
+// tape's nodes.
 DEFINE_KERNEL2(tier2, {p}tokens,
                ARGS,     {p}TArgs, args,   ,
                ROBUFFER, uint8_t,  src,    "[n + 64]",
@@ -1814,15 +1816,19 @@ DEFINE_KERNEL2(tier2, {p}tokens,
                ROBUFFER, uint32_t, list,   "[n]",
                RWBUFFER, uint32_t, lexed,  "[32]",
                RWBUFFER, uint32_t, tokens, "[count * 5]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
                GID0,     uint32_t, j,      ,
+               TGID1,    uint32_t, file,   ,
                LANE,     uint16_t, lane,   )
 {{
+    UKL_GLOBAL const uint32_t* at = files + 6u * file;
+    UKL_GLOBAL uint32_t* lx = lexed + at[1];
     // Every lane goes on to the group's sum.
-    bool mine = j < args.n && j < lexed[UKL_LEX_TYPED] && lexed[UKL_LEX_REFUSED] == 0u && lexed[UKL_LEX_SHORT] == 0u;
-    uint32_t nodes = mine ? {p}token_at(src, starts, list, tokens, j) : 0u;
+    bool mine = j < args.n && j < lx[UKL_LEX_TYPED] && lx[UKL_LEX_REFUSED] == 0u && lx[UKL_LEX_SHORT] == 0u;
+    uint32_t nodes = mine ? {p}token_at(src + at[0], starts + at[2], list + at[3], tokens + at[4], j) : 0u;
     uint32_t sum = ukl_sg_sum(nodes __UKL_ARGS);
     if (lane == 0u && sum != 0u)
-        ukl_atomic_add(&((UklLexPool)lexed)[UKL_LEX_NODES], sum);
+        ukl_atomic_add(&((UklLexPool)lx)[UKL_LEX_NODES], sum);
 }}
 
 "#,
@@ -2063,9 +2069,12 @@ fn tier2_kernels(out: &mut String, p: &str) {
     let _ = write!(
         out,
         r#"
-// Tier 2 as phases (`<ukl/t2_phases.h>`), its phase `args.phase`: SIMD groups take the phase's items by ticket until
-// none is left. Tier 1's pool says the records (`lexed`); the phases' pool holds the host's layout words, the trees and
-// the arrays the phases write.
+// Tier 2 as phases (`<ukl/t2_phases.h>`), its phase `args.phase`, of a batch's files at once: the grid's rows the
+// files, each row's SIMD groups taking its file's items by ticket until none is left. File `f`'s parts are where its
+// rows say: tier 1's (`lexfiles`: the source's place in bytes, its pool's, records' and tokens' in words) and tier 2's
+// (`files`: its pool's, arrivals', arrays' in words, its levels' and the writer's region's in bytes, its frames' in
+// words, its 16z tape's in bytes). Tier 1's pool says the records (`lexed`); the phases' pool holds the host's layout
+// words, the trees and the arrays the phases write.
 typedef struct {p}PArgs {{
     uint32_t phase;
     uint32_t pad;
@@ -2083,29 +2092,36 @@ DEFINE_KERNEL2(tier2, {p}phases,
                RWBUFFER, uint8_t,  rets,    "[chunks * {p}DEPTH]",
                RWBUFFER, uint8_t,  t,       "[region]",
                RWBUFFER, uint32_t, f2,      "[(count + 1 + chunks) * 25]",
+               ROBUFFER, uint32_t, lexfiles, "[6 * nf]",
+               ROBUFFER, uint32_t, files,   "[7 * nf]",
+               TGID1,    uint32_t, file,    ,
                LANE,     uint16_t, lane,    )
 {{
+    UKL_GLOBAL const uint32_t* l = lexfiles + 6u * file;
+    UKL_GLOBAL const uint32_t* at = files + 7u * file;
+    UKL_GLOBAL const uint32_t* lx = lexed + l[1];
     UklPh r;
-    r.m = (UklPhPool)pool;
-    r.meet = meet;
+    r.m = (UklPhPool)(pool + at[0]);
+    r.meet = meet + at[1];
     r.phase = args.phase;
-    r.src = src;
-    r.starts = starts;
-    r.arrays = arrays;
-    r.toks = toks;
-    r.rets = rets;
-    r.t = t;
-    r.f2 = f2;
-    r.len = lexed[UKL_LEX_LEN];
-    r.n = lexed[UKL_LEX_COUNT];
-    r.refused = lexed[UKL_LEX_REFUSED] != 0u || lexed[UKL_LEX_SHORT] != 0u;
+    r.src = src + l[0];
+    r.starts = starts + l[2];
+    r.arrays = arrays + at[2];
+    r.toks = toks + l[4];
+    r.rets = rets + at[3];
+    r.t = t + at[4];
+    r.f2 = f2 + at[5];
+    r.len = lx[UKL_LEX_LEN];
+    r.n = lx[UKL_LEX_COUNT];
+    r.refused = lx[UKL_LEX_REFUSED] != 0u || lx[UKL_LEX_SHORT] != 0u;
     r.z = (UKL_GLOBAL uint8_t*)0;
     r.table = (UKL_LOCAL uint32_t*)0;
     ukl_ph_worker(&r, lane __UKL_ARGS);
 }}
 
-// The program's phases of group items (16z's: the keys, the stored bytes, the pieces placed): SIMD groups, a group a threadgroup, each its LZ4 table in
-// threadgroup memory, taking an item at a time by ticket; 16z's tape at `z`.
+// The program's phases of group items (16z's: the keys, the stored bytes, the pieces placed), of a batch's files at
+// once (their rows as `{p}phases`'): SIMD groups, a group a threadgroup, each its LZ4 table in threadgroup memory,
+// taking an item of its file at a time by ticket; 16z's tape at `z`.
 DEFINE_KERNEL2(tier2, {p}zphases,
                ARGS,     {p}PArgs, args,    ,
                ROBUFFER, uint8_t,  src,     "[len + 64]",
@@ -2116,25 +2132,31 @@ DEFINE_KERNEL2(tier2, {p}zphases,
                RWBUFFER, uint32_t, arrays,  "[arrays]",
                RWBUFFER, uint8_t,  t,       "[region]",
                RWBUFFER, uint8_t,  z,       "[zroom]",
+               ROBUFFER, uint32_t, lexfiles, "[6 * nf]",
+               ROBUFFER, uint32_t, files,   "[7 * nf]",
                SHARED,   uint32_t, table,   UKL_LZ4E_TABLE,
+               TGID1,    uint32_t, file,    ,
                LANE,     uint16_t, lane,    )
 {{
+    UKL_GLOBAL const uint32_t* l = lexfiles + 6u * file;
+    UKL_GLOBAL const uint32_t* at = files + 7u * file;
+    UKL_GLOBAL const uint32_t* lx = lexed + l[1];
     UklPh r;
-    r.m = (UklPhPool)pool;
-    r.meet = meet;
+    r.m = (UklPhPool)(pool + at[0]);
+    r.meet = meet + at[1];
     r.phase = args.phase;
-    r.src = src;
-    r.starts = starts;
-    r.arrays = arrays;
+    r.src = src + l[0];
+    r.starts = starts + l[2];
+    r.arrays = arrays + at[2];
     r.toks = (UKL_GLOBAL const uint32_t*)0;
     r.rets = (UKL_GLOBAL uint8_t*)0;
-    r.t = t;
+    r.t = t + at[4];
     r.f2 = (UKL_GLOBAL uint32_t*)0;
-    r.z = z;
+    r.z = z + at[6];
     r.table = table;
-    r.len = lexed[UKL_LEX_LEN];
-    r.n = lexed[UKL_LEX_COUNT];
-    r.refused = lexed[UKL_LEX_REFUSED] != 0u || lexed[UKL_LEX_SHORT] != 0u;
+    r.len = lx[UKL_LEX_LEN];
+    r.n = lx[UKL_LEX_COUNT];
+    r.refused = lx[UKL_LEX_REFUSED] != 0u || lx[UKL_LEX_SHORT] != 0u;
     ukl_ph_worker_sg(&r, lane __UKL_ARGS);
 }}
 "#

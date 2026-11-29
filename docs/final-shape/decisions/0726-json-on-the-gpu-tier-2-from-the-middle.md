@@ -671,6 +671,45 @@ Tests: `the_finish_by_phases_is_the_finish` (12 tapes, 16z's 51 repeats by the t
 `json_tier2_phases_are_the_cpus` (24 tapes the serial walk's, their 16z the CPU phases' with 243 repeats) and
 `json_batch_gives_each_files_tape`.
 
+### 20. Version 4, step 5: one launch a phase, the grid by the batch's files; timings (2026-11-28)
+
+Every launch now runs every file of a batch. Tier 2's kernels (`json_t2_phases`, `json_t2_zphases`) and the token
+pass (`json_t2_tokens`) take a table of places, a row a file, as tier 1's kernel already did (§14). The grid's rows
+(`TGID1`) are the files, and each row's SIMD groups take that file's items by ticket from its own pool. Tier 2's row
+gives its pool, arrivals, arrays, levels, writer's region, frames and 16z tape; tier 1's row, the same index, gives
+its source, records and tokens. Each row has as many groups as the widest file's items need (its chunks, or four
+pieces a block), up to the groups knob. One file is a batch of one (`Ph::go`). A file that runs past tier 1's records
+room runs the whole batch again with the room it says it needs, so every file stays in one set of buffers.
+
+Launches: tier 1's two, the token pass and tier 2's twelve, 15 for every file. `json_launches_are_fixed` holds that
+for a file of 2 bytes and one of 2 MB, alone and together, each tape and 16z its own. `json_batch_gives_each_files_tape`
+and `json_batch_timings` assert it for every batch.
+
+The page's launch 2 is "L3 + T", the token pass inside tier 1's second launch. That is not built: a token's answer
+(`token_at`) reads the records after its own, a string's closing quote among them, and those can be in the next
+chunk, written in the same launch by another thread. The host also sizes tier 2's rooms by the tokens' nodes. So the
+token pass stays a launch of its own: 15 launches, not 14.
+
+Timings: the M1 Max, the 2 MB file of §9, warm, the best of 5, GPU time by the device's clock, a release build at
+load averages of 2 to 4. The old program and the 61-launch version are from the runs of §13 (`--profile
+profiling`, loads 4 to 17) and §15 (loads 18 to 22), not run again.
+
+| GPU ms, one file of 2 MB | old program (§13) | 61 launches (§13, §15) | 15 launches |
+|---|---|---|---|
+| tier 2 and 16z, chunks of 16 records | 14.6 | 88.2; 23.5 after §15 | 17.1 |
+| chunks of 64 | 13.9 | 52.7 | 17.4 |
+| chunks of 256 | 32.5 | 99.3 | 30.5 |
+| tier 1 and the token pass | | 1.02 | 1.03 |
+| buffers held | 648 MB | 5,831 MB | 967 MB |
+| a batch of 8 files of 2 MB | 184 MB/s | 27 MB/s | 153 MB/s |
+| a batch of 16 | 189 MB/s | out of memory | 157 MB/s |
+| 256 files of 64 KB | | | 168 MB/s |
+
+Each phase's GPU time at chunks of 16 (64): B 1.1 (0.6), Part 1 4.2 (2.4), Part 2a 1.2 (0.8), Part 2b 5.9 (6.3),
+Part 2c 0.1, F1 1.7, F2 + Z1 0.2, Z2 0.9, 16z 1.7 ms. At chunks of 256, Part 2b is 15.1 ms. In a batch the GPU time
+grows with the files, about 13 ms a file of 2 MB, so the device is full at one file. The CPU's path to 16z is 9.4 ms
+on one thread, and 1,672 MB/s on the M1 Max's 10.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
