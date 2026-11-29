@@ -168,5 +168,50 @@ bitlex parser and a tape, not a hand-coded reader").
 
 Where this differs from the design page (§1, §2) is on its own page, for review
 (https://claude.ai/artifact/KziAgo79XMjfH7rdYc3zZR): the rows' four-field form, the `GRID` and `SOLVE` kinds, the
-program's buffers as its parameters, Scheme with keyword arguments, and the Bitlex reader. §2's constructs the training program does not use are not built: `loop until`, `if`
-on a word, `over` a word, words and rooms declared in the body, `launch ... by kind`, queues, library operators and `call`.
+program's buffers as its parameters, Scheme with keyword arguments, and the Bitlex reader.
+
+**The rest of the language, and the generated parser's tests** (the user, 2026-11-28: "Come on, the step is not done
+if it's not tested and there are bugs. Stop being lazy / 1. build and test the rest of the language / 2. fix the
+bitlex problem and add a testsuite for the generated parser").
+
+- The generated parser (02aa5f70c7). `rerail-parser-tests`' `uglycl_tests` holds UglyCL's generated tiers to the
+  grammar's reference parser: every file of up to 5 bytes of `()a1#:; \n[`, block edges and whole programs, and tier 1
+  without its `assume` facts. It found two bugs in the generator's template. A root ended at its last token, not at
+  the file's end (decision 0628). And an empty or comment-only file was taken, where the reference refuses it. Both
+  are fixed, with the other grammars' tiers reblessed. A loop read mask the product reads is no longer gated under
+  `test-hooks` (the gap above, closed): `gate_walk` keeps it when the product's code, with its test-only
+  statements taken out, names it.
+- Declarations, first in a body: `(word w type [#:init (field v) ...])`, a `uint32_t` or a reflected structure
+  read by its `uint32_t` fields (`w.field`; the fields' offsets from its definition, `DeclaredStruct::types`);
+  `(room r type #:capacity e)`; `(queue q #:capacity e)`, whose rows are `q.slots` and `q.control`, whose control
+  words are `q.head`, `q.tail`, `q.active` and `q.overflow`, and whose `q.capacity` is a host value. A `WORD` row takes
+  a word only.
+- Statements: `(loop #:most m [#:until c] ...)`, `(break)`, `when`, `unless` and `if` on a word, `#:over (dimension e)`
+  on a kernel call, `(seed q #:from b #:count n)`, `(drain q #:most m worker)`, `(by-kind #:kinds k #:n n [#:form
+  compacted|strided] (code (kernel ...)) ...)`, the library's `scan`, `segmented-scan`, `compact`, `histogram` and
+  `radix-sort`, and `(call program #:param value ...)`, inlined with the callee's words renamed. A recursive call is
+  an error.
+- What the device decides is a gate (`rerail_uglycl::gate`): a u32 stack program, run by one thread
+  (`ukl/uglycl.h`'s `uglycl_gate`) between launches over the run's control words. Those hold the words, the queues'
+  control, each condition's and loop's flag, each gated launch's counts and each launch by kind's arms. A launch
+  under a condition of the device's, or over a word, is an indirect launch from counts its gate wrote: the planned
+  groups times its guards, and over a word its `GRID groups` row of the word's value, at most the planned groups. A
+  loop until a word is launched its most turns, and the turns after the word holds run no groups. A break under a
+  condition of the device's clears its loop's flag. The host reads the control words once, at the end (decision 1).
+- A launch by kind (§4) is strided below `BY_KIND_STRIDED` items times arms (`RERAIL_TUNE_byKindStrided`), else
+  compacted. Compacted, the runtime counts each kind, a gate sets each arm's start, the runtime scatters the items,
+  and each arm launches over its own count. An arm's kernel reads its items through its `kindSel` and `kindInfo`
+  rows (`uglycl_kind_item`). The checker refuses a library operator under a condition of the device's (its
+  launches are its own) and an `over` whose dimension's extent is not one name.
+- `rerail-gpu`'s `uglycl::DeviceRun` runs a program on a queue. Each kernel's launch comes from its rows: `GRID
+  groups` and `GRID threads`, the tuneables' defaults, the `ARGS` structure laid out from its fields' types, and
+  `RWLOCAL` sizes. `rerail_ukl::declared::declarations_of` and `Declarations::leak` give a checker the declarations of
+  a text read at run time. The forest's levels launcher takes the new `Launch`; its program is all the host's.
+- Tests. `rerail-uglycl`'s 17 run every construct on a simulated device (the gate by its reference, the kernels as
+  Rust), with the checker's errors. `rerail-gpu`'s `uglycl_tests` (7) run every construct on the device, against Rust
+  references: the gate kernel equal to `gate::run` on 200 random programs, a queue drained by a binary tree's
+  workers, both forms of a launch by kind, the five library operators, and a call. They pass on CUDA (a Linux host),
+  on Metal (the M3) and on the CPU device (`RERAIL_GPU=cpu`). The forest's tests pass on both GPUs.
+
+Not built: §3, a room that runs out of its capacity parks the run, grows and runs again. A room's capacity is now
+fixed at the run's start.

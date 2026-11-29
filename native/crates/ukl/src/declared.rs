@@ -31,6 +31,9 @@ pub struct Kernel {
 pub struct Struct {
     pub name: String,
     pub fields: Vec<String>,
+    /// Each field's type, from the structure's definition (`struct_types`): empty where it is not a plain
+    /// `type name;` (an array, a bit field) or the definition is not found.
+    pub types: Vec<String>,
 }
 
 /// What a source declares: its kernels and its structures, each in the source's order.
@@ -40,14 +43,14 @@ pub struct Declarations {
     pub structs: Vec<Struct>,
 }
 
-pub use rerail_ukl_rows::{Declared, DeclaredRow, DeclaredStruct};
+pub use rerail_ukl_rows::{size_of, Declared, DeclaredRow, DeclaredStruct};
 
 /// `d` as Rust items, `pub static KERNELS: &[Declared]` and `pub static STRUCTS: &[DeclaredStruct]`, for a build
 /// step's output (`include!`).
 pub fn rust(d: &Declarations) -> String {
     let mut out = String::from("pub static STRUCTS: &[rerail_ukl::declared::DeclaredStruct] = &[\n");
     for s in &d.structs {
-        out += &format!("    rerail_ukl::declared::DeclaredStruct {{ name: {:?}, fields: &{:?} }},\n", s.name, s.fields);
+        out += &format!("    rerail_ukl::declared::DeclaredStruct {{ name: {:?}, fields: &{:?}, types: &{:?} }},\n", s.name, s.fields, s.types);
     }
     out += "];\npub static KERNELS: &[rerail_ukl::declared::Declared] = &[\n";
     for k in &d.kernels {
@@ -77,6 +80,31 @@ pub fn declarations(main: &str, dirs: &[&str]) -> Result<Declarations, String> {
     read(&text)
 }
 
+/// The kernels the source `text` defines (named `name`, its includes UKL's): `declarations` of a text a program
+/// holds, such as a run's own kernels compiled at run time (`rerail-gpu`'s `kernels::program`).
+pub fn declarations_of(name: &str, text: &str) -> Result<Declarations, String> {
+    let path = format!("/<kernels>/{name}");
+    let text = Preprocess::new(Backend::Cpu).define("UKL_DECLARATIONS", None).file(&path, text).run(&path).map_err(|e| format!("{name}: {e}"))?;
+    read(&text)
+}
+
+impl Declarations {
+    /// The declarations as the static tables a build step writes (`rust`), made once and kept for the process: what
+    /// a checker of declarations read at run time takes (`rerail_uglycl::check`).
+    pub fn leak(self) -> (&'static [Declared], &'static [DeclaredStruct]) {
+        fn s(v: String) -> &'static str {
+            Box::leak(v.into_boxed_str())
+        }
+        let structs = self.structs.into_iter().map(|t| DeclaredStruct { name: s(t.name), fields: t.fields.into_iter().map(s).collect::<Vec<_>>().leak(), types: t.types.into_iter().map(s).collect::<Vec<_>>().leak() });
+        let kernels = self.kernels.into_iter().map(|k| Declared {
+            library: s(k.library),
+            name: s(k.name),
+            rows: k.rows.into_iter().map(|r| DeclaredRow { access: s(r.access), ty: s(r.ty), name: s(r.name), bounds: s(r.bounds) }).collect::<Vec<_>>().leak(),
+        });
+        (kernels.collect::<Vec<_>>().leak(), structs.collect::<Vec<_>>().leak())
+    }
+}
+
 /// What a source preprocessed with `UKL_DECLARATIONS` declares: its markers, in the source's order.
 pub fn read(text: &str) -> Result<Declarations, String> {
     let mut structs = Vec::new();
@@ -86,7 +114,10 @@ pub fn read(text: &str) -> Result<Declarations, String> {
         let open = start + text[start..].find('(').ok_or("a marker without its arguments")?;
         let (name, i) = literal(text, open + 1)?;
         let (fields, i) = literal(text, i)?;
-        structs.push(Struct { name, fields: split_top(&fields).into_iter().filter(|f| !f.is_empty()).map(str::to_owned).collect() });
+        let fields: Vec<String> = split_top(&fields).into_iter().filter(|f| !f.is_empty()).map(str::to_owned).collect();
+        let declared = struct_types(text, &name);
+        let types = fields.iter().map(|f| declared.iter().find(|(n, _)| n == f).map(|(_, t)| t.clone()).unwrap_or_default()).collect();
+        structs.push(Struct { name, fields, types });
         at = i;
     }
     let mut out = Vec::new();
@@ -114,6 +145,54 @@ pub fn read(text: &str) -> Result<Declarations, String> {
         at = i;
     }
     Ok(Declarations { kernels: out, structs })
+}
+
+/// The fields of structure `name`'s definition in `text` (`struct name { ... }` or `typedef struct name { ... } name;`,
+/// or `typedef struct { ... } name;`): each plain `type field;` declaration's (field, type). Arrays, bit fields and
+/// declarations of several names are left out.
+fn struct_types(text: &str, name: &str) -> Vec<(String, String)> {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    // The body of the definition: after `struct name {`, or before `} name;` of a typedef.
+    let mut body = None;
+    let mut at = 0;
+    while let Some(f) = text[at..].find("struct") {
+        let s = at + f;
+        at = s + 6;
+        if text[..s].chars().next_back().is_some_and(is_ident) || text[at..].chars().next().is_some_and(is_ident) {
+            continue;
+        }
+        let rest = text[at..].trim_start();
+        let named = rest.strip_prefix(name).filter(|r| !r.starts_with(is_ident)).map(str::trim_start);
+        let open = match named {
+            Some(r) if r.starts_with('{') => text.len() - r.len(),
+            _ if rest.starts_with('{') => text.len() - rest.len(),
+            _ => continue,
+        };
+        let Some(close) = text[open..].find('}').map(|c| open + c) else { break };
+        // An anonymous typedef's body is `name`'s only where `} name;` follows it.
+        if named.is_none() && !text[close + 1..].trim_start().strip_prefix(name).is_some_and(|r| r.trim_start().starts_with(';')) {
+            continue;
+        }
+        body = Some(&text[open + 1..close]);
+        break;
+    }
+    let Some(body) = body else { return Vec::new() };
+    let mut out = Vec::new();
+    for decl in body.split(';') {
+        // Comments the preprocessor kept are gone; a line's leftover attributes are not fields.
+        let decl = decl.trim();
+        if decl.is_empty() || decl.contains(['[', ':', ',', '(']) {
+            continue;
+        }
+        let words: Vec<&str> = decl.split_whitespace().collect();
+        if let [ty @ .., field] = &words[..]
+            && !ty.is_empty()
+            && field.chars().all(is_ident)
+        {
+            out.push(((*field).to_owned(), ty.join(" ")));
+        }
+    }
+    out
 }
 
 /// The string literals from `i` on, adjacent ones joined (the preprocessor's stringizing writes one), and past them.
@@ -198,6 +277,22 @@ fn split_top(s: &str) -> Vec<&str> {
 mod tests {
     use super::*;
 
+    /// A structure's fields' types from its definition, in each form a source defines one; an array, a bit field and a
+    /// declaration of two names have none.
+    #[test]
+    fn a_structures_field_types_are_its_definitions() {
+        let text = "typedef struct Depth { uint32_t depth; uint32_t numActive; } Depth;\n\
+                    typedef struct { uint16_t a; unsigned int b; float c[4]; uint32_t d : 3; uint32_t e, f; } Anon;\n\
+                    struct DepthAfter { int x; };\n";
+        let own = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        assert_eq!(struct_types(text, "Depth"), own(&[("depth", "uint32_t"), ("numActive", "uint32_t")]));
+        assert_eq!(struct_types(text, "Anon"), own(&[("a", "uint16_t"), ("b", "unsigned int")]));
+        assert_eq!(struct_types(text, "DepthAfter"), own(&[("x", "int")]));
+        assert!(struct_types(text, "Missing").is_empty());
+        let d = rerail_ukl_rows::DeclaredStruct { name: "Anon", fields: &["a", "b"], types: &["uint16_t", "unsigned int"] };
+        assert_eq!((d.field("a"), d.field("b"), d.size()), (Some((0, "uint16_t")), Some((4, "unsigned int")), Some(8)));
+    }
+
     /// A kernel's rows as declared, its body not compiled; rows given as a macro are its own, expanded.
     #[test]
     fn a_sources_kernels_are_declared_with_their_rows() {
@@ -211,7 +306,7 @@ mod tests {
                    { }\n";
         let text = Preprocess::new(Backend::Cpu).define("UKL_DECLARATIONS", None).file("/k/main.ukl", src).run("/k/main.ukl").unwrap();
         let d = read(&text).unwrap();
-        assert_eq!(d.structs, [Struct { name: "Args".into(), fields: vec!["n".into(), "scale".into()] }]);
+        assert_eq!(d.structs, [Struct { name: "Args".into(), fields: vec!["n".into(), "scale".into()], types: vec!["uint32_t".into(), "float".into()] }]);
         let k = d.kernels;
         let row = |a: &str, t: &str, n: &str, b: &str| Row { access: a.into(), ty: t.into(), name: n.into(), bounds: b.into() };
         assert_eq!(

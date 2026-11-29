@@ -20,9 +20,48 @@ static CLEAR_ROWS: [DeclaredRow; 5] = [
     row("SOLVE", "uint32_t", "nab", "nab_plus_1 - 1"),
     row("GRID", "uint32_t", "groups", "[nab_plus_1]"),
 ];
-static KERNELS: [Declared; 2] = [Declared { library: "lib", name: "splitKernel", rows: &SPLIT_ROWS }, Declared { library: "lib", name: "clearKernel", rows: &CLEAR_ROWS }];
-static CLEAR_FIELDS: [&str; 1] = ["nab"];
-static STRUCTS: [DeclaredStruct; 1] = [DeclaredStruct { name: "ClearArgs", fields: &CLEAR_FIELDS }];
+
+// The device tests' kernels (`Sim` runs each as Rust).
+static FILL_ROWS: [DeclaredRow; 4] =
+    [row("RWBUFFER", "uint32_t", "out", "[n]"), row("ARGS", "FillArgs", "args", ""), row("DOMAIN", "uint32_t", "i", "[n]"), row("GRID", "uint32_t", "groups", "[ceilDiv(n, 4)]")];
+static BUMP_ROWS: [DeclaredRow; 2] = [row("RWBUFFER", "uint32_t", "b", "[1]"), row("GRID", "uint32_t", "groups", "[1]")];
+static COUNT_DOWN_ROWS: [DeclaredRow; 2] = [row("WORD", "uint32_t", "c", "[1]"), row("GRID", "uint32_t", "groups", "[1]")];
+static SET_DEPTH_ROWS: [DeclaredRow; 3] = [row("WORD", "Depth", "depth", "[1]"), row("ARGS", "SetArgs", "args", ""), row("GRID", "uint32_t", "groups", "[1]")];
+static VISIT_ROWS: [DeclaredRow; 5] = [
+    row("RWBUFFER", "uint32_t", "slots", "[capacity]"),
+    row("RWBUFFER", "uint32_t", "control", "[8]"),
+    row("RWBUFFER", "uint32_t", "visits", "[nodes]"),
+    row("ARGS", "VisitArgs", "args", ""),
+    row("GRID", "uint32_t", "groups", "[workers]"),
+];
+static KIND_ROWS: [DeclaredRow; 6] = [
+    row("ROBUFFER", "uint32_t", "kindSel", "[n]"),
+    row("ROBUFFER", "uint32_t", "kindInfo", "[8]"),
+    row("RWBUFFER", "uint32_t", "out", "[n]"),
+    row("ARGS", "KindArgs", "args", ""),
+    row("DOMAIN", "uint32_t", "item", "[n]"),
+    row("GRID", "uint32_t", "groups", "[ceilDiv(n, 2)]"),
+];
+
+static KERNELS: [Declared; 9] = [
+    Declared { library: "lib", name: "splitKernel", rows: &SPLIT_ROWS },
+    Declared { library: "lib", name: "clearKernel", rows: &CLEAR_ROWS },
+    Declared { library: "lib", name: "fill", rows: &FILL_ROWS },
+    Declared { library: "lib", name: "bump", rows: &BUMP_ROWS },
+    Declared { library: "lib", name: "countDown", rows: &COUNT_DOWN_ROWS },
+    Declared { library: "lib", name: "setDepth", rows: &SET_DEPTH_ROWS },
+    Declared { library: "lib", name: "visit", rows: &VISIT_ROWS },
+    Declared { library: "lib", name: "kindA", rows: &KIND_ROWS },
+    Declared { library: "lib", name: "kindB", rows: &KIND_ROWS },
+];
+static STRUCTS: [DeclaredStruct; 6] = [
+    DeclaredStruct { name: "ClearArgs", fields: &["nab"], types: &["uint32_t"] },
+    DeclaredStruct { name: "FillArgs", fields: &["n", "v"], types: &["uint32_t", "uint32_t"] },
+    DeclaredStruct { name: "SetArgs", fields: &["active", "buckets"], types: &["uint32_t", "uint32_t"] },
+    DeclaredStruct { name: "Depth", fields: &["active", "buckets"], types: &["uint32_t", "uint32_t"] },
+    DeclaredStruct { name: "VisitArgs", fields: &["nodes", "capacity", "workers"], types: &["uint32_t", "uint32_t", "uint32_t"] },
+    DeclaredStruct { name: "KindArgs", fields: &["n"], types: &["uint32_t"] },
+];
 
 const LEVELS: &str = "
 ;; A tree's levels.
@@ -34,12 +73,14 @@ const LEVELS: &str = "
       (clearKernel #:bucketsOut buckets #:nab nab))))
 ";
 
-/// The launches a run made: each kernel, its buffers' parameters and its scalars.
+/// The launches a run made: each kernel, its buffers and its scalars.
 struct Record(Vec<String>);
 
 impl Launcher for Record {
-    fn launch(&mut self, _site: usize, kernel: &'static Declared, buffers: &[(&'static str, usize)], scalars: &[(&'static str, i64)]) -> Result<(), String> {
-        self.0.push(format!("{} {buffers:?} {scalars:?}", kernel.name));
+    fn launch(&mut self, l: &Launch) -> Result<(), String> {
+        assert!(l.gated.is_none() && l.pre.is_empty(), "a host program's launches are the host's");
+        let buffers: Vec<(&str, usize)> = l.buffers.iter().map(|(r, a)| (*r, if let Arg::Param(i) = a { *i } else { usize::MAX })).collect();
+        self.0.push(format!("{} {buffers:?} {:?}", l.kernel.name, l.scalars));
         Ok(())
     }
 }
@@ -53,9 +94,10 @@ fn a_program_checks_and_runs_its_launches_with_their_arguments() {
     let c = checked(LEVELS).unwrap();
     assert_eq!(c.kinds, [Kind::Scalar, Kind::Scalar, Kind::Scalar, Kind::Buffer { ty: "W32".into(), written: true }, Kind::Buffer { ty: "TreeDepthInfo".into(), written: true }]);
     assert_eq!(c.launches.to_string(), "(* n-levels 2)");
+    assert!(!c.device());
     let mut rec = Record(Vec::new());
     let report = run(&c, &[("n-levels", 3), ("naf", 4), ("nab", 9)], &mut rec).unwrap();
-    assert_eq!(report, Report { launches: 5, bound: 6 });
+    assert_eq!((report.launches, report.bound, report.gates, report.runtime), (5, 6, 0, 0));
     let split = r#"splitKernel [("buckets", 3), ("depthInfo", 4)] [("naf", 4)]"#;
     let clear = r#"clearKernel [("bucketsOut", 3)] [("nab", 9)]"#;
     assert_eq!(rec.0, [split, clear, split, clear, split]);
@@ -68,7 +110,7 @@ fn the_checker_names_each_difference_from_the_rows() {
         .replace("(clearKernel #:bucketsOut buckets #:nab nab)", "(clearKernel #:bucketsOut naf) (sortKernel #:keys buckets)");
     let errs = checked(&text).unwrap_err();
     let want = [
-        "levels: line 6: splitKernel: #:depthInfo is a buffer: pass it a parameter",
+        "levels: line 6: splitKernel's #:depthInfo is a buffer: pass it a parameter",
         "levels: line 6: splitKernel: #:threads is none of its buffers or the scalars its rows use",
         "levels: line 8: no kernel sortKernel is declared",
         "levels: line 8: clearKernel: no argument for #:nab, which its rows use",
@@ -89,7 +131,7 @@ fn a_parameter_is_one_element_type() {
 }
 
 #[test]
-fn a_condition_reads_no_device_data() {
+fn a_condition_reads_no_buffer() {
     let errs = checked(&LEVELS.replace("(when (< d (- n-levels 1))", "(when (= depth 0)")).unwrap_err();
     assert_eq!(errs, ["levels: line 7: a condition names depth, a buffer: the host reads scalars only"]);
 }
@@ -109,6 +151,11 @@ fn parse_errors_name_their_line() {
     // The grammar's parser refuses a list left open where it stopped, and tier 1 a byte no class has.
     assert_eq!(parse("(define (p b)\n  (k #:x b)").unwrap_err(), "line 2: not an s-expression from here (byte 25)");
     assert_eq!(parse("(define (p b)\n  [k #:x b])").unwrap_err(), "line 1: not a program: a byte no program has");
+    assert_eq!(parse("(define (p b)\n  (k #:x b)\n  (word w uint32_t))").unwrap_err(), "line 3: `word` is a declaration: a program's declarations come before its statements");
+    assert_eq!(parse("(define (p b)\n  (loop (k #:x b)))").unwrap_err(), "line 2: a loop declares its most turns: `(loop #:most m [#:until c] body ...)`");
+    assert_eq!(parse("(define (p b)\n  (k #:x b #:over d))").unwrap_err(), "line 2: k: #:over is `(dimension expression)`");
+    assert_eq!(parse("(define (p b)\n  (by-kind #:kinds b #:n 2 (0 (k #:x b)) (1)))").unwrap_err(), "line 2: by-kind: an arm is `(code (kernel ...))`: `(by-kind #:kinds kinds #:n n [#:form compacted|strided] (code (kernel ...)) ...)`");
+    assert_eq!(parse("").unwrap_err(), "line 1: not a program: a byte no program has");
 }
 
 /// The reader reads the grammar's tape: a comment is an extra, inside a list or between its items, and a keyword,
@@ -118,5 +165,467 @@ fn comments_are_extras_and_atoms_are_kinds() {
     let text = "; a program\n(define (p ; its parameters\n  n b)\n  ; a launch\n  (do ((d 0 (+ d 1))) ((= d n)) (k #:x b #:n 12)))";
     let p = parse(text).unwrap();
     assert_eq!(p.params, ["n", "b"]);
-    assert_eq!(p.sites, [Call { kernel: "k".into(), args: vec![("x".into(), Expr::Name("b".into())), ("n".into(), Expr::Int(12))], line: 5 }]);
+    assert_eq!(p.sites, [Call { kernel: "k".into(), args: vec![("x".into(), Expr::Name("b".into())), ("n".into(), Expr::Int(12))], over: None, line: 5 }]);
+}
+
+// --- The gate's bytecode.
+
+/// Each operation of the gate's as `run` takes it: arithmetic that wraps, a quotient by 0 that is 0, comparisons and
+/// logic of 0 and 1; and the programs it refuses.
+#[test]
+fn the_gates_operations() {
+    use gate::*;
+    let eval = |ops: &[u32]| {
+        let mut code = ops.to_vec();
+        code.extend([STORE, 0]);
+        let mut c = vec![0u32; 1];
+        run(&code, &mut c).unwrap();
+        c[0]
+    };
+    let two = |a: u32, b: u32, op: u32| eval(&[CONST, a, CONST, b, op]);
+    assert_eq!([two(7, 3, ADD), two(3, 7, SUB), two(6, 7, MUL), two(7, 2, DIV), two(7, 0, DIV)], [10, u32::MAX - 3, 42, 3, 0]);
+    assert_eq!([two(7, 2, CEILDIV), two(8, 2, CEILDIV), two(7, 0, CEILDIV), two(3, 9, MIN), two(3, 9, MAX)], [4, 4, 0, 3, 9]);
+    assert_eq!([two(1, 2, LT), two(2, 2, LE), two(2, 2, EQ), two(2, 2, NE), two(3, 2, GT), two(1, 2, GE)], [1, 1, 1, 0, 1, 0]);
+    assert_eq!([two(5, 0, AND), two(5, 9, AND), two(0, 0, OR), two(0, 9, OR), eval(&[CONST, 0, NOT]), eval(&[CONST, 4, NOT])], [0, 1, 0, 1, 1, 0]);
+    let mut c = vec![5u32, 0];
+    run(&[LOAD, 0, CONST, 2, MUL, STORE, 1], &mut c).unwrap();
+    assert_eq!(c, [5, 10]);
+    assert_eq!(depth(&[ADD]).unwrap_err(), "operation 4 at 0 on a stack of 0");
+    assert_eq!(depth(&[CONST]).unwrap_err(), "operation 1 at 0 without its operand");
+    assert_eq!(depth(&[99]).unwrap_err(), "99 at 0 is no operation of the gate's");
+    assert_eq!(depth(&[CONST, 1].repeat(17)).unwrap_err(), "a gate's stack of 17, past its 16");
+    assert!(run(&[LOAD, 9, STORE, 0], &mut [0u32]).is_err());
+}
+
+/// A launch's counts: its groups where its guards hold, else 0; over a word, its `GRID groups` row of the word's
+/// value, at most what the host planned.
+#[test]
+fn a_gated_launchs_counts() {
+    use gate::*;
+    let fill = &KERNELS[2];
+    let mut c = vec![0u32; 12];
+    c[0] = 1; // a flag that holds
+    c[1] = 0; // one that does not
+    c[2] = 9; // a word
+    let chain = [Guard { slot: 0, negated: false }, Guard { slot: 1, negated: true }];
+    run(&counts(4, &chain, &[5, 2], None).unwrap().0, &mut c).unwrap();
+    assert_eq!(c[4..7], [5, 2, 1]);
+    run(&counts(4, &[Guard { slot: 1, negated: false }], &[5, 2], None).unwrap().0, &mut c).unwrap();
+    assert_eq!(c[4..7], [0, 0, 0]);
+    let known = |n: &str| (n == "n").then_some(100);
+    let value = [LOAD, 2];
+    let over = Over { kernel: fill, extent: "n", value: &value, known: &known };
+    run(&counts(8, &chain, &[25], Some(&over)).unwrap().0, &mut c).unwrap();
+    assert_eq!(c[8..11], [3, 1, 1], "ceilDiv(9, 4)");
+    run(&counts(8, &chain, &[2], Some(&over)).unwrap().0, &mut c).unwrap();
+    assert_eq!(c[8], 2, "at most the host's");
+}
+
+// --- A device in Rust: what a launcher with the runtime does, the gate by its reference.
+
+/// The run's memory: its buffers by parameter, its control words, rooms, queues' slots and launches by kind's
+/// items; each launch that ran and with how many groups; and the library's calls.
+#[derive(Default)]
+struct Sim {
+    params: Vec<Vec<u32>>,
+    control: Vec<u32>,
+    rooms: Vec<Vec<u32>>,
+    slots: Vec<Vec<u32>>,
+    sels: Vec<Vec<u32>>,
+    capacities: Vec<u32>,
+    /// Each queue's control words' first, in the run's control words.
+    queue_at: Vec<usize>,
+    ran: Vec<(&'static str, u32)>,
+    libs: Vec<String>,
+}
+
+fn arg_of(l: &Launch, row: &str) -> Arg {
+    l.buffers.iter().find(|(r, _)| *r == row).unwrap_or_else(|| panic!("{}: no row {row}", l.kernel.name)).1
+}
+
+fn scalar_of(l: &Launch, name: &str) -> u32 {
+    l.scalars.iter().find(|(r, _)| *r == name).map(|(_, v)| *v as u32).unwrap_or_else(|| panic!("{}: no scalar {name}", l.kernel.name))
+}
+
+impl Sim {
+    fn new(params: Vec<Vec<u32>>) -> Sim {
+        Sim { params, ..Default::default() }
+    }
+
+    fn mem(&mut self, a: Arg) -> (&mut Vec<u32>, usize) {
+        match a {
+            Arg::Param(i) => (&mut self.params[i], 0),
+            Arg::Room(r) => (&mut self.rooms[r], 0),
+            Arg::QueueSlots(q) => (&mut self.slots[q], 0),
+            Arg::Sel(s) => (&mut self.sels[s], 0),
+            Arg::Control(at) => (&mut self.control, at as usize),
+            Arg::Word(_) | Arg::QueueControl(_) => unreachable!("the lowering binds them as control words"),
+        }
+    }
+    fn get(&mut self, a: Arg, i: usize) -> u32 {
+        let (m, o) = self.mem(a);
+        m[o + i]
+    }
+    fn set(&mut self, a: Arg, i: usize, v: u32) {
+        let (m, o) = self.mem(a);
+        m[o + i] = v;
+    }
+
+    /// The groups of `l`: its `GRID groups` row over its scalars and its tuneables' defaults; gated, what the gate
+    /// wrote. The gate's code runs first.
+    fn groups(&mut self, l: &Launch) -> Result<u32, String> {
+        let known = |n: &str| -> Option<i64> {
+            if let Some((_, v)) = l.scalars.iter().find(|(r, _)| *r == n) {
+                return Some(*v);
+            }
+            let r = l.kernel.rows.iter().find(|r| r.access == "TUNE" && r.name == n)?;
+            gate::RowExpr::parse(r.bounds).ok()?.eval(&|_| None).ok().map(|v| v[0])
+        };
+        let most: Vec<u64> = gate::RowExpr::parse(gate::groups_row(l.kernel).unwrap())?.eval(&known)?.into_iter().map(|g| g as u64).collect();
+        let mut code = l.pre.to_vec();
+        if let Some(g) = &l.gated {
+            let over = g.over.map(|(extent, value)| gate::Over { kernel: l.kernel, extent, value, known: &known });
+            code.extend(gate::counts(g.counts, g.chain, &most, over.as_ref())?.0);
+        }
+        gate::run(&code, &mut self.control)?;
+        Ok(match &l.gated {
+            Some(g) => self.control[g.counts as usize..g.counts as usize + 3].iter().product(),
+            None => most.iter().product::<u64>() as u32,
+        })
+    }
+}
+
+impl Launcher for Sim {
+    fn begin(&mut self, layout: &Layout) -> Result<(), String> {
+        self.control = layout.control.clone();
+        self.rooms = layout.rooms.iter().map(|&b| vec![0; b as usize / 4]).collect();
+        self.slots = layout.queues.iter().map(|&(_, cap)| vec![0; cap as usize]).collect();
+        self.capacities = layout.queues.iter().map(|q| q.1).collect();
+        self.queue_at = layout.queues.iter().map(|q| q.0 as usize).collect();
+        self.sels = vec![Vec::new(); layout.sels];
+        Ok(())
+    }
+
+    fn gate(&mut self, code: &[u32]) -> Result<(), String> {
+        gate::run(code, &mut self.control)
+    }
+
+    fn launch(&mut self, l: &Launch) -> Result<(), String> {
+        let groups = self.groups(l)?;
+        self.ran.push((l.kernel.name, groups));
+        match l.kernel.name {
+            "fill" => {
+                let (n, v, out) = (scalar_of(l, "n"), scalar_of(l, "v"), arg_of(l, "out"));
+                for i in 0..groups * 4 {
+                    if i < n {
+                        self.set(out, i as usize, v);
+                    }
+                }
+            }
+            "bump" if groups > 0 => {
+                let b = arg_of(l, "b");
+                let v = self.get(b, 0);
+                self.set(b, 0, v + 1);
+            }
+            "countDown" if groups > 0 => {
+                let c = arg_of(l, "c");
+                let v = self.get(c, 0);
+                self.set(c, 0, v.saturating_sub(1));
+            }
+            "setDepth" if groups > 0 => {
+                let d = arg_of(l, "depth");
+                self.set(d, 0, scalar_of(l, "active"));
+                self.set(d, 1, scalar_of(l, "buckets"));
+            }
+            // A worker of each group takes one item (a budget of 1): the queue's protocol, one thread at a time.
+            "visit" => {
+                let (slots, control, visits, nodes) = (arg_of(l, "slots"), arg_of(l, "control"), arg_of(l, "visits"), scalar_of(l, "nodes"));
+                for _ in 0..groups {
+                    let (head, tail) = (self.get(control, 0), self.get(control, 1));
+                    if head >= tail {
+                        break;
+                    }
+                    self.set(control, 0, head + 1);
+                    let item = self.get(slots, head as usize) - 1;
+                    let v = self.get(visits, item as usize);
+                    self.set(visits, item as usize, v + 1);
+                    for c in [2 * item + 1, 2 * item + 2] {
+                        if c < nodes {
+                            let t = self.get(control, 1);
+                            self.set(slots, t as usize, c + 1);
+                            self.set(control, 1, t + 1);
+                            let a = self.get(control, 2);
+                            self.set(control, 2, a + 1);
+                        }
+                    }
+                    let a = self.get(control, 2);
+                    self.set(control, 2, a - 1);
+                }
+            }
+            // `ukl/uglycl.h`'s `uglycl_kind_item`: strided, a thread an item of the list, its own kind's; compacted,
+            // a thread an item of its range.
+            "kindA" | "kindB" => {
+                let (sel, info, out) = (arg_of(l, "kindSel"), arg_of(l, "kindInfo"), arg_of(l, "out"));
+                let inf: Vec<u32> = (0..5).map(|i| self.get(info, i)).collect();
+                for t in 0..groups * 2 {
+                    let item = if inf[0] == 0 {
+                        (t < inf[4] && self.get(sel, t as usize) == inf[1]).then_some(t)
+                    } else {
+                        (t < inf[3]).then(|| self.get(sel, (inf[2] + t) as usize))
+                    };
+                    if let Some(i) = item {
+                        self.set(out, i as usize, inf[1] * 100 + i);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn runtime(&mut self, op: &Runtime, pre: &[u32], gated: Option<Gated>) -> Result<(), String> {
+        let mut code = pre.to_vec();
+        if let Some(g) = &gated {
+            code.extend(gate::counts(g.counts, g.chain, &[1], None)?.0);
+        }
+        gate::run(&code, &mut self.control)?;
+        if gated.is_some_and(|g| self.control[g.counts as usize] == 0) {
+            return Ok(());
+        }
+        match *op {
+            Runtime::Seed { queue, from, count } => {
+                let cap = self.capacities[queue] as usize;
+                for i in 0..cap {
+                    let v = if i < count as usize { self.get(from, i) + 1 } else { 0 };
+                    self.slots[queue][i] = v;
+                }
+                let ctl = self.queue_at[queue];
+                self.control[ctl..ctl + 5].copy_from_slice(&[0, count, count, 0, 0]);
+            }
+            Runtime::KindCount { kinds, n, base, arms } => {
+                for i in 0..n as usize {
+                    let k = self.get(kinds, i);
+                    for a in 0..arms {
+                        if self.control[(base + 8 * a + 1) as usize] == k {
+                            self.control[(base + 8 * a + 3) as usize] += 1;
+                        }
+                    }
+                }
+            }
+            Runtime::KindScatter { kinds, n, base, arms, sel } => {
+                self.sels[sel] = vec![u32::MAX; n as usize];
+                for i in 0..n {
+                    let k = self.get(kinds, i as usize);
+                    for a in 0..arms {
+                        if self.control[(base + 8 * a + 1) as usize] == k {
+                            let at = (base + 8 * a + 5) as usize;
+                            let p = self.control[at];
+                            self.control[at] += 1;
+                            self.sels[sel][p as usize] = i;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn library(&mut self, op: &'static Declared, buffers: &[(&'static str, Arg)], scalars: &[(&'static str, i64)]) -> Result<(), String> {
+        self.libs.push(format!("{} {buffers:?} {scalars:?}", op.name));
+        if op.name == "scan" {
+            let (i, o) = (buffers[0].1, buffers[1].1);
+            let n = scalars[0].1 as usize;
+            let mut sum = 0u32;
+            for k in 0..=n {
+                self.set(o, k, sum);
+                if k < n {
+                    sum = sum.wrapping_add(self.get(i, k));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn end(&mut self) -> Result<Vec<u32>, String> {
+        Ok(self.control.clone())
+    }
+}
+
+/// `text` checked and run on a `Sim` holding `params` (each buffer parameter's values; a scalar's is empty).
+fn sim(text: &str, params: Vec<Vec<u32>>, scalars: &[(&str, i64)]) -> (Checked, Report, Sim) {
+    let c = checked(text).unwrap_or_else(|e| panic!("{e:#?}"));
+    let mut s = Sim::new(params);
+    let r = run(&c, scalars, &mut s).unwrap_or_else(|e| panic!("{e}"));
+    (c, r, s)
+}
+
+/// A condition on a word is the device's: the gate writes its flag, and each launch under it is launched with the
+/// counts the gate wrote. A grid over a word is that word's, at most the host's.
+#[test]
+fn a_condition_on_a_word_is_the_devices() {
+    let text = "
+(define (words n out flags)
+  (word c uint32_t #:init 3)
+  (word depth Depth)
+  (setDepth #:depth depth #:active 2 #:buckets 6)
+  (when (> depth.active 1)
+    (fill #:out out #:n n #:v 7 #:over (i depth.buckets)))
+  (if (= c 0)
+      (fill #:out flags #:n 1 #:v 1)
+      (fill #:out flags #:n 1 #:v 2)))";
+    let (c, r, s) = sim(text, vec![vec![], vec![0; 16], vec![0]], &[("n", 16)]);
+    assert!(c.device());
+    assert_eq!(s.params[1], [[7; 8], [0; 8]].concat(), "ceilDiv(6, 4) groups of 4");
+    assert_eq!(s.params[2], [2]);
+    assert_eq!((r.launches, r.bound), (4, 4));
+    assert_eq!(s.ran, [("setDepth", 1), ("fill", 2), ("fill", 0), ("fill", 1)]);
+    assert_eq!(r.word(&c, "depth"), Some(&[2, 6][..]));
+    assert_eq!(r.word(&c, "c"), Some(&[3][..]));
+    // Over a word past the host's most: the host's.
+    let (_, _, s) = sim(&text.replace("#:buckets 6", "#:buckets 600"), vec![vec![], vec![0; 16], vec![0]], &[("n", 16)]);
+    assert_eq!(s.params[1], [7; 16]);
+}
+
+/// A loop until a word holds: the host launches its most turns, the device runs those before the word holds.
+#[test]
+fn a_loop_until_a_word_ends_on_the_device() {
+    let text = "
+(define (countdown most b)
+  (word c uint32_t #:init 3)
+  (loop #:most most #:until (= c 0)
+    (countDown #:c c)
+    (bump #:b b)))";
+    let (c, r, s) = sim(text, vec![vec![], vec![0]], &[("most", 10)]);
+    assert_eq!(c.launches.to_string(), "(* most 2)");
+    assert_eq!((r.launches, r.bound), (20, 20));
+    assert_eq!(s.params[1], [3]);
+    assert_eq!(r.word(&c, "c"), Some(&[0][..]));
+    assert_eq!(s.ran.iter().filter(|(_, g)| *g > 0).count(), 6);
+    // Fewer turns than it needs: the word is where they left it.
+    let (c, r, s) = sim(text, vec![vec![], vec![0]], &[("most", 2)]);
+    assert_eq!((s.params[1][0], r.word(&c, "c")), (2, Some(&[1][..])));
+}
+
+/// A break under a condition of the device's clears its loop's flag: the rest of the turn and the turns after are
+/// launched and run no groups. A break under the host's ends the loop on the host.
+#[test]
+fn a_break_is_the_devices_or_the_hosts() {
+    let text = "
+(define (breaks n b hb)
+  (word c uint32_t #:init 2)
+  (do ((d 0 (+ d 1))) ((= d n))
+    (bump #:b b)
+    (when (= c d) (break))
+    (bump #:b hb)))";
+    let (_, r, s) = sim(text, vec![vec![], vec![0], vec![0]], &[("n", 5)]);
+    assert_eq!((s.params[1][0], s.params[2][0], r.launches), (3, 2, 10));
+    let (c, r, s) = sim(&text.replace("(= c d)", "(= d 2)"), vec![vec![], vec![0], vec![0]], &[("n", 5)]);
+    assert_eq!((s.params[1][0], s.params[2][0], r.launches, r.gates), (3, 2, 5, 0));
+    assert!(!c.sites.iter().any(|s| s.over.is_some()));
+    // A loop of its own: the inner break ends the inner loop.
+    let nested = "
+(define (nested n b)
+  (word c uint32_t #:init 1)
+  (do ((d 0 (+ d 1))) ((= d n))
+    (loop #:most 3
+      (bump #:b b)
+      (when (= c 1) (break)))))";
+    let (_, r, s) = sim(nested, vec![vec![], vec![0]], &[("n", 4)]);
+    assert_eq!((s.params[1][0], r.launches), (4, 12));
+}
+
+/// A queue seeded from a buffer and drained: each drain's turn launches the worker while an item is active; a tree's
+/// nodes, each pushing its children, are each visited once.
+#[test]
+fn a_queue_is_seeded_and_drained() {
+    let text = "
+(define (tree nodes workers visits start)
+  (queue work #:capacity nodes)
+  (seed work #:from start #:count 1)
+  (drain work #:most nodes
+    (visit #:slots work.slots #:control work.control #:visits visits
+           #:nodes nodes #:capacity work.capacity #:workers workers)))";
+    let (_, r, s) = sim(text, vec![vec![], vec![], vec![0; 10], vec![0]], &[("nodes", 10), ("workers", 2)]);
+    assert_eq!(s.params[2], [1; 10]);
+    let ctl = r.layout.queues[0].0 as usize;
+    assert_eq!(r.control[ctl..ctl + 4], [10, 10, 0, 0], "head, tail, none active, no overflow");
+    assert_eq!(r.launches, 10);
+    // Two workers a launch: 5 launches run, the rest none.
+    assert_eq!(s.ran.iter().filter(|(_, g)| *g > 0).count(), 5);
+    assert_eq!(r.runtime, 1);
+}
+
+/// A launch by kind, compacted or strided: each arm's kernel takes its own kind's items, and a kind no arm has is
+/// left; both forms write the same.
+#[test]
+fn a_launch_by_kind_in_both_forms() {
+    let text = "
+(define (kinds n kinds out)
+  (by-kind #:kinds kinds #:n n #:form compacted
+    (0 (kindA #:out out #:n n))
+    (1 (kindB #:out out #:n n))))";
+    let list = vec![0, 1, 2, 1, 0, 0, 1, 2, 1];
+    let want: Vec<u32> = list.iter().enumerate().map(|(i, &k)| if k < 2 { k * 100 + i as u32 } else { u32::MAX }).collect();
+    let (c, r, s) = sim(text, vec![vec![], list.clone(), vec![u32::MAX; 9]], &[("n", 9)]);
+    assert_eq!(s.params[2], want);
+    assert_eq!((r.launches, r.runtime), (2, 2));
+    assert_eq!(c.launches.to_string(), "2");
+    // The arms' groups are their counts': 4 items of kind 1, 3 of kind 0, 2 a group.
+    assert_eq!(s.ran, [("kindA", 2), ("kindB", 2)]);
+    for form in ["strided", ""] {
+        let t = text.replace("#:form compacted", if form.is_empty() { "" } else { "#:form strided" });
+        let (_, r, s) = sim(&t, vec![vec![], list.clone(), vec![u32::MAX; 9]], &[("n", 9)]);
+        assert_eq!((s.params[2].clone(), r.runtime), (want.clone(), 0), "{form:?}");
+    }
+}
+
+/// A library operator is called with its buffers and scalars.
+#[test]
+fn a_library_operator_is_called() {
+    let (_, r, s) = sim("(define (p n a b) (scan #:in a #:out b #:n n))", vec![vec![], vec![3, 1, 4, 1], vec![0; 5]], &[("n", 4)]);
+    assert_eq!(s.params[2], [0, 3, 4, 8, 9]);
+    assert_eq!(s.libs, [r#"scan [("in", Param(1)), ("out", Param(2))] [("n", 4)]"#]);
+    assert_eq!(r.launches, 1);
+}
+
+/// A call of another program is its body, its parameters the call's arguments and its words its own.
+#[test]
+fn a_call_is_the_called_programs_body() {
+    let text = "
+(define (main n out)
+  (call fillTwice #:o out #:m n)
+  (call fillTwice #:o out #:m 2))
+(define (fillTwice o m)
+  (word c uint32_t #:init 1)
+  (do ((d 0 (+ d 1))) ((= d 1))
+    (when (= c 1) (fill #:out o #:n m #:v m))))";
+    let (c, r, s) = sim(text, vec![vec![], vec![0; 4]], &[("n", 4)]);
+    assert_eq!(s.params[1], [2, 2, 4, 4]);
+    assert_eq!(c.words.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["fillTwice~1~c", "fillTwice~2~c"]);
+    assert_eq!(r.launches, 2);
+    let errs = parse("(define (a x) (call b #:y x))\n(define (b y) (call a #:x y))").unwrap_err();
+    assert_eq!(errs, "a: line 2: a calls itself (through a → b)", "at the call that closes the cycle");
+    assert_eq!(parse("(define (a x) (call b #:z x))\n(define (b y) (k #:y y))").unwrap_err(), "a: line 1: call b: #:z is none of its parameters");
+}
+
+/// The checker holds the device's names to the device: a word is no host value, a `WORD` row takes a word, a
+/// field is a `uint32_t` one, a grid is made over a dimension, and a library operator is not gated.
+#[test]
+fn the_checker_keeps_words_on_the_device() {
+    let base = "
+(define (p n out b)
+  (word c uint32_t)
+  (word depth Depth)
+  BODY)";
+    let errs = |body: &str| checked(&base.replace("BODY", body)).unwrap_err();
+    assert_eq!(errs("(fill #:out out #:n c #:v 1)"), ["p: line 5: fill's #:n names c, a word: the host reads no device data (decision 1)"]);
+    assert_eq!(errs("(do ((d 0 (+ d 1))) ((= d c)) (bump #:b b))"), ["p: line 5: loop d's range names c, a word: the host reads no device data (decision 1)"]);
+    assert_eq!(errs("(countDown #:c b)"), ["p: line 5: countDown's #:c is a WORD row: pass it a word (`(word name type)`), not the parameter b"]);
+    assert_eq!(errs("(when (> depth.nothing 0) (bump #:b b))"), ["p: line 5: a condition names depth.nothing: depth is a Depth, read by its uint32_t fields (`depth.field`)"]);
+    assert_eq!(errs("(when (> c 0) (scan #:in b #:out out #:n n))"), ["p: line 5: scan: a library operator under a condition of the device's: its launches are its own, not gated"]);
+    assert_eq!(errs("(break)"), ["p: line 5: `(break)` outside a loop"]);
+    assert_eq!(errs("(fill #:out out #:n n #:v 1 #:over (j c))"), ["p: line 5: fill: #:over j, which is none of its dimensions (`DOMAIN` rows)"]);
+    assert_eq!(errs("(setDepth #:depth c #:active 1 #:buckets 1)"), ["p: line 5: setDepth's #:depth is a Depth, and c is a uint32_t"]);
+    assert_eq!(errs("(by-kind #:kinds b #:n n (0 (kindA #:out out #:n n #:kindSel b)))"), ["p: line 5: kindA: #:kindSel is a launch by kind's: it binds it"]);
+    assert_eq!(errs("(by-kind #:kinds b #:n n (0 (fill #:out out #:n n #:v 1)))").len(), 2, "fill reads no kindSel or kindInfo");
 }

@@ -22,16 +22,18 @@ fn the_tune_rows_sizes_are_the_types() {
 #[test]
 fn the_training_program_checks_against_the_kernels() {
     let c = crate::randomforest::train_levels().unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(c.kernels.len(), 7);
+    assert_eq!(c.sites.len(), 7);
+    assert!(!c.device(), "the host decides every launch");
     assert_eq!(c.launches.to_string(), "(* levels 7)");
     let scalars: Vec<&str> = c.program.params.iter().zip(&c.kinds).filter(|(_, k)| **k == rerail_uglycl::Kind::Scalar).map(|(p, _)| p.as_str()).collect();
     assert_eq!(scalars, ["levels", "num-rows", "num-active-features", "num-active-buckets"]);
     assert!(c.kinds.iter().all(|k| *k != rerail_uglycl::Kind::Unused), "every parameter is used");
     struct Count(Vec<String>);
     impl rerail_uglycl::Launcher for Count {
-        fn launch(&mut self, _site: usize, kernel: &'static rerail_ukl::declared::Declared, buffers: &[(&'static str, usize)], scalars: &[(&'static str, i64)]) -> Result<(), String> {
-            assert_eq!(buffers.len(), kernel.rows.iter().filter(|r| rerail_uglycl::binds(r.access).is_some()).count(), "{}", kernel.name);
-            self.0.push(format!("{} {scalars:?}", kernel.name));
+        fn launch(&mut self, l: &rerail_uglycl::Launch) -> Result<(), String> {
+            assert_eq!(l.buffers.len(), l.kernel.rows.iter().filter(|r| rerail_uglycl::binds(r.access).is_some()).count(), "{}", l.kernel.name);
+            assert!(l.gated.is_none() && l.pre.is_empty() && l.buffers.iter().all(|(_, a)| matches!(a, rerail_uglycl::Arg::Param(_))));
+            self.0.push(format!("{} {:?}", l.kernel.name, l.scalars));
             Ok(())
         }
     }

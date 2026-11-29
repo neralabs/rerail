@@ -340,13 +340,16 @@ struct Levels<'t, 'o, 'a, 'b> {
 }
 
 impl rerail_uglycl::Launcher for Levels<'_, '_, '_, '_> {
-    fn launch(&mut self, _site: usize, kernel: &'static rerail_ukl::declared::Declared, buffers: &[(&'static str, usize)], scalars: &[(&'static str, i64)]) -> Result<(), String> {
-        let mut named = Vec::with_capacity(buffers.len());
-        for &(row, p) in buffers {
-            let a = self.buffers[p].ok_or_else(|| format!("#:{row}: no buffer for {}", self.params[p]))?;
-            named.push((row, a));
+    /// The levels are decided by the host (`begin` refuses a program with words, gates or queues): every launch is
+    /// direct, its buffers the program's parameters.
+    fn launch(&mut self, l: &rerail_uglycl::Launch) -> Result<(), String> {
+        let mut named = Vec::with_capacity(l.buffers.len());
+        for &(row, a) in l.buffers {
+            let rerail_uglycl::Arg::Param(p) = a else { return Err(format!("#:{row}: {a:?} is not a parameter")) };
+            let b = self.buffers[p].ok_or_else(|| format!("#:{row}: no buffer for {}", self.params[p]))?;
+            named.push((row, b));
         }
-        self.part.launch_site(kernel.name, &named, scalars)
+        self.part.launch_site(l.kernel.name, &named, l.scalars)
     }
 }
 

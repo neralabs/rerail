@@ -5495,6 +5495,7 @@ dependencies = [
  "rerail-blocks",
  "rerail-device",
  "rerail-tape-format",
+ "rerail-uglycl",
  "rerail-ukl",
  "rerail-ukl-rust",
  "rerail-ukl-vec",
@@ -6468,6 +6469,7 @@ dependencies = [
  "rerail-rr-syntax",
  "rerail-simdjson-native",
  "rerail-tape-format",
+ "rerail-uglycl",
  "tree-sitter",
  "tree-sitter-json",
 ]
@@ -9932,9 +9934,6 @@ dependencies = [
 name = "rerail-uglycl"
 version = "0.1.0"
 dependencies = [
- "bitlex",
- "rerail-bitlex",
- "rerail-cpu-stream",
  "rerail-simd8",
  "rerail-tape-format",
  "rerail-uglycl",
