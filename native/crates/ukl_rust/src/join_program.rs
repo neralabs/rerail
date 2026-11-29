@@ -80,66 +80,89 @@ const PK_SUM: u32 = 26;
 const PK_GATE: u32 = 27;
 const PK_ROUND: u32 = 28;
 const PK_SIZE: u32 = 29;
+/// A class item (CPU device only, `ClassP`): its class run over its input as it lies, its rows counted; then copied
+/// into the table its count placed. Or run straight into its table's room (`PK_CLASS_GROW`), the gate catching more.
+// After `PK_SCAN_PREP` (34): the class items are the CPU device's Rust alone, no kind of the UKL source.
+const PK_CLASS_COUNT: u32 = 35;
+const PK_CLASS_SCATTER: u32 = 36;
+const PK_CLASS_GROW: u32 = 37;
+
+/// A class item's parameters (`P`): a generated class (`rerail_join_classes`) its maker set up, run on the host
+/// CPU through the maker's functions, `ctx` theirs. The program holds the maker's state for its life.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ClassP {
+    /// Runs the class over its input as it lies now: its stages' row counts into `totals` and their counters into
+    /// `counters` (the last stage's not: its scatter's), its rows held; their count.
+    pub count: unsafe extern "C" fn(ctx: *const u8, totals: *mut u32, counters: *mut u32) -> u64,
+    /// The rows its count holds into a table: slot `k`'s column at `o + k * cap`, from row `at`.
+    pub scatter: unsafe extern "C" fn(ctx: *const u8, o: *mut i64, cap: u32, at: u32),
+    /// Runs the class straight into a table of room `cap` (slot `k`'s column at `o + k * cap`), its stages' counts
+    /// and counters written (its last stage's too, past its room where it made more); its rows.
+    pub grow: unsafe extern "C" fn(ctx: *const u8, totals: *mut u32, counters: *mut u32, o: *mut i64, cap: u32) -> u64,
+    pub ctx: *const u8,
+}
 
 // ---- The records, as the source lays them out (its sizes and offsets asserted there, and here). ----
 
+/// A stage's record, as the host lays it out (`metal_join::Stage`): read by the join lab through `records`.
 #[repr(C)]
-struct Stage {
-    key_const: [i64; 8],
-    par_const: [i64; 16],
-    r_at: u64,
-    r_dead: u64,
-    ops: [[u32; 4]; 64],
-    mode: u32,
-    nslots: u32,
-    cap_in: u32,
-    cap_out: u32,
-    in_slot: u32,
-    out_slot: u32,
-    nr: u32,
-    nkeys: u32,
-    r_index: u32,
-    ntests: u32,
-    nops: u32,
-    nparams: u32,
-    nbinds: u32,
-    npassed: u32,
-    last: u32,
-    counter: u32,
-    key_kind: [u32; 8],
-    key_slot: [u32; 8],
-    key_rcol: [u32; 8],
-    test_a: [u32; 8],
-    test_b: [u32; 8],
-    col_kind: [u32; 16],
-    col_idx: [u32; 16],
-    col_doc: [u32; 16],
-    par_kind: [u32; 16],
-    par_slot: [u32; 16],
-    par_doc: [u32; 16],
-    bind_slot: [u32; 16],
-    bind_kind: [u32; 16],
-    bind_idx: [u32; 16],
-    passed: [u32; 16],
-    outputs: [u32; 16],
-    noutputs: u32,
-    ncols: u32,
-    agg: [u32; 2],
-    arith: [[u32; 4]; 8],
-    v_dir: *const ViewDir,
-    r_view: u32,
-    v_parent: u32,
-    screen: u32,
-    screen_at: u32,
-    v_set: *const i64,
-    v_has: u32,
-    v_nset: u32,
-    r_from: u32,
-    r_len: u32,
+pub struct Stage {
+    pub key_const: [i64; 8],
+    pub par_const: [i64; 16],
+    pub r_at: u64,
+    pub r_dead: u64,
+    pub ops: [[u32; 4]; 64],
+    pub mode: u32,
+    pub nslots: u32,
+    pub cap_in: u32,
+    pub cap_out: u32,
+    pub in_slot: u32,
+    pub out_slot: u32,
+    pub nr: u32,
+    pub nkeys: u32,
+    pub r_index: u32,
+    pub ntests: u32,
+    pub nops: u32,
+    pub nparams: u32,
+    pub nbinds: u32,
+    pub npassed: u32,
+    pub last: u32,
+    pub counter: u32,
+    pub key_kind: [u32; 8],
+    pub key_slot: [u32; 8],
+    pub key_rcol: [u32; 8],
+    pub test_a: [u32; 8],
+    pub test_b: [u32; 8],
+    pub col_kind: [u32; 16],
+    pub col_idx: [u32; 16],
+    pub col_doc: [u32; 16],
+    pub par_kind: [u32; 16],
+    pub par_slot: [u32; 16],
+    pub par_doc: [u32; 16],
+    pub bind_slot: [u32; 16],
+    pub bind_kind: [u32; 16],
+    pub bind_idx: [u32; 16],
+    pub passed: [u32; 16],
+    pub outputs: [u32; 16],
+    pub noutputs: u32,
+    pub ncols: u32,
+    pub agg: [u32; 2],
+    pub arith: [[u32; 4]; 8],
+    pub v_dir: *const ViewDir,
+    pub r_view: u32,
+    pub v_parent: u32,
+    pub screen: u32,
+    pub screen_at: u32,
+    pub v_set: *const i64,
+    pub v_has: u32,
+    pub v_nset: u32,
+    pub r_from: u32,
+    pub r_len: u32,
     // The plan's range of the probed relation's column (`rng_col`, `rng`'s bits: the source's `Stage`).
-    rng_col: u32,
-    rng: u32,
-    rng_pad: [u32; 2],
+    pub rng_col: u32,
+    pub rng: u32,
+    pub rng_pad: [u32; 2],
 }
 const _: () = assert!(size_of::<Stage>() == 2368 && core::mem::offset_of!(Stage, ops) == 208);
 const _: () = assert!(core::mem::offset_of!(Stage, arith) == 2176 && core::mem::offset_of!(Stage, v_dir) == 2304);
@@ -470,6 +493,67 @@ unsafe fn text_open(t: *const u8, a0: u64, f: u32, sym: u32, len: u32) -> u64 {
 #[inline(always)]
 unsafe fn cache_done(t: *const u8, a0: u64, entry: u64) {
     cache::done(at_(t, a0), entry)
+}
+
+/// Test `test`'s verdict of symbol `sym` in the rolling cache at `vc` (decision 0478 R3): 0 none kept yet, 1 it fails,
+/// 2 it passes (`row_text`'s `verdict_get`).
+///
+/// # Safety
+///
+/// `vc` is the store's rolling cache, live while this runs.
+pub unsafe fn kept_verdict(vc: *const u8, test: u32, sym: u32) -> u32 {
+    // SAFETY: as this function's.
+    unsafe { verdict_get(vc, 0, test, sym) }
+}
+
+/// Keeps test `test`'s verdict of `sym` (1 fails, 2 passes) in the rolling cache at `vc` (`row_text`'s `verdict_put`).
+///
+/// # Safety
+///
+/// As `kept_verdict`'s.
+pub unsafe fn keep_verdict(vc: *const u8, test: u32, sym: u32, verdict: u32) {
+    // SAFETY: as this function's.
+    unsafe { verdict_put(vc, 0, test, sym, verdict) };
+}
+
+/// The text of functions `fns` of symbol `sym` kept in the rolling cache at `vc` (`row_text`'s `text_find`): its bytes
+/// in the cache's entry, to be copied before the cache is written again.
+///
+/// # Safety
+///
+/// As `kept_verdict`'s.
+pub unsafe fn kept_text<'a>(vc: *const u8, fns: u32, sym: u32) -> Option<&'a [u8]> {
+    // SAFETY: as this function's; a found entry's length at 12, its bytes at 16 (the kernels' layout).
+    unsafe {
+        let e = text_find(vc, 0, fns, sym);
+        if e & 3 != 0 {
+            return None;
+        }
+        let e = e as *const u8;
+        let len = (e.add(12) as *const u32).read_unaligned().wrapping_sub(16);
+        Some(core::slice::from_raw_parts(e.add(16), len as usize))
+    }
+}
+
+/// Keeps text `b` of functions `fns` of `sym` in the rolling cache at `vc`, as `row_text` keeps one it made (none past
+/// 4096 bytes, none whose entry another writer took).
+///
+/// # Safety
+///
+/// As `kept_verdict`'s.
+pub unsafe fn keep_text(vc: *const u8, fns: u32, sym: u32, b: &[u8]) {
+    if b.len() > 4096 {
+        return;
+    }
+    // SAFETY: as this function's; an entry taken is this writer's, its payload at 16.
+    unsafe {
+        let e = text_open(vc, 0, fns, sym, b.len() as u32);
+        if e & 3 == 1 {
+            let e = (e & !3) as *mut u8;
+            core::ptr::copy_nonoverlapping(b.as_ptr(), e.add(16), b.len());
+            cache_done(vc, 0, e as u64);
+        }
+    }
 }
 
 // ---- Views read in place (decision 0353 step 4d). ----
@@ -1723,6 +1807,17 @@ unsafe fn node_txt(s: &Stage, key: i64, lines: bool) -> Result<Txt, NoText> {
     }
 }
 
+/// Node `key`'s text as a row text's stage reads it with its lines (`node_txt`, `txt_of`'s operand kind 4): its bytes
+/// where its document's source lies, through the stage's node view (`Stage::v_dir`); none where the view holds no such
+/// node (the stratum is then the host's). What a class's node-text part reads.
+///
+/// # Safety
+///
+/// `s`'s view directory and the sources it reaches are live while the bytes are read.
+pub unsafe fn node_text<'a>(s: &Stage, key: i64) -> Option<&'a [u8]> {
+    node_txt(s, key, true).ok().map(|x| if x.al == 0 { &[][..] } else { core::slice::from_raw_parts(x.a, x.al as usize) })
+}
+
 /// Mode 7's test of pattern `x`'s bytes [xs, xs + lx) against subject `y`: by op 0 equal, 1 a prefix, 2 a suffix.
 unsafe fn textop_one(op: u32, x: &Txt, xs: u32, lx: u32, y: &Txt, ly: u32) -> bool {
     let fits = if op == 0 { lx == ly } else { ly >= lx };
@@ -1874,6 +1969,57 @@ impl Automaton {
         let q = x.parts().iter().fold(self.start, |q, &(_, p, n)| self.walk(q, p, n));
         let eoi = self.tab.add(256 + (self.s * self.c) as usize);
         *eoi.add(self.s as usize + *eoi.add(q as usize) as usize) != 0
+    }
+}
+
+/// A text test's automata (`text::table::Table`'s bytes at `tab`, `parts` of them: a row text's `P[2]`), as a row
+/// text's stage walks them: whether one accepts a text.
+pub struct TextTest(Automata);
+
+impl TextTest {
+    /// # Safety
+    ///
+    /// `tab` is the table's bytes, live while it is.
+    pub unsafe fn new(tab: *const u8, parts: u32) -> Self {
+        // SAFETY: as this function's.
+        TextTest(unsafe { Automata::new(tab, parts) })
+    }
+
+    /// Whether one of its parts accepts `x` (`Automata::verdict`).
+    pub fn accepts(&self, x: &[u8]) -> bool {
+        // SAFETY: its table is live (`new`'s), `x` the caller's.
+        unsafe { self.0.verdict(&Txt::raw(x.as_ptr(), x.len() as u32)) }
+    }
+}
+
+/// `replace_all` of the replacer whose bytes are at `g` (`text::table::Replacer`'s) in `x` by `z`, as a row text's
+/// stage makes it (`rx_replace_txt`).
+///
+/// # Safety
+///
+/// `g` is a replacer's bytes, live while this runs.
+pub unsafe fn rx_replace(g: *const u8, x: &[u8], z: &[u8]) -> Vec<u8> {
+    let (tx, tz) = (Txt::raw(x.as_ptr(), x.len() as u32), Txt::raw(z.as_ptr(), z.len() as u32));
+    // SAFETY: as this function's; the second walk writes the first's length into `out`'s room.
+    unsafe {
+        let n = rx_replace_txt(g, &tx, &tz, None) as usize;
+        let mut out = Vec::with_capacity(n);
+        rx_replace_txt(g, &tx, &tz, Some(out.as_mut_ptr()));
+        out.set_len(n);
+        out
+    }
+}
+
+/// `sql_replace`'s literal replacement of `y` in `x` by `z`, as a row text's stage makes it (`lit_replace_txt`).
+pub fn lit_replace(x: &[u8], y: &[u8], z: &[u8]) -> Vec<u8> {
+    let (tx, ty, tz) = (Txt::raw(x.as_ptr(), x.len() as u32), Txt::raw(y.as_ptr(), y.len() as u32), Txt::raw(z.as_ptr(), z.len() as u32));
+    // SAFETY: the texts are the caller's; the second walk writes the first's length into `out`'s room.
+    unsafe {
+        let n = lit_replace_txt(&tx, &ty, &tz, None) as usize;
+        let mut out = Vec::with_capacity(n);
+        lit_replace_txt(&tx, &ty, &tz, Some(out.as_mut_ptr()));
+        out.set_len(n);
+        out
     }
 }
 
@@ -2692,6 +2838,85 @@ unsafe fn scan_scatter_all(st: &St, c: &ScanCands, o: *mut i64, r: u32, a: u32, 
             let w = st.rget(id0 + q, from);
             *dst.add(q as usize) = if shift { cell_doc(s.v_dir, w) } else { w };
         }
+    }
+}
+
+/// A stage's relation, view or `has` axis read as the program reads it (`St`): its candidates by keys, each kept that
+/// has the keys and passes the stage's tests (`St::matches`), and their columns (`St::rget`). What a class's view and
+/// witness parts read through, so their matches are the program's by construction. Its binding's slots are not its to
+/// read: keys come as values.
+pub struct StageReader<'a> {
+    st: St<'a>,
+}
+
+impl<'a> StageReader<'a> {
+    /// Stage `s` (a record as the device bound it: its `v_dir`, `r_view`, `v_parent`, `v_has`, `r_at`, `r_index`) over
+    /// its relation's block `r` (the view's indexes' relation), whose far base lies in `rf` (null: its own).
+    ///
+    /// # Safety
+    ///
+    /// `s`'s view directory, its set, and the blocks `r` and `rf` are live while it is.
+    pub unsafe fn new(s: &'a Stage, r: *const u8, rf: *const u8) -> Self {
+        StageReader { st: St::new(s, core::ptr::null(), r as *const i64, rf) }
+    }
+
+    /// A join's matches of keys `kv` (`St::probe`, `each`, `matches`): each one's row to `f`, until it returns false.
+    ///
+    /// # Safety
+    ///
+    /// As `new`'s.
+    pub unsafe fn each(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
+        let w = self.st.probe(kv);
+        self.st.each(w, kv, |r, _, key| !self.st.matches(r, kv, key) || f(r));
+    }
+
+    /// A scan's rows of keys `kv` (constants: `scan_cands`, `scan_cand`, `matches`), each to `f` until it returns
+    /// false.
+    ///
+    /// # Safety
+    ///
+    /// As `new`'s.
+    pub unsafe fn scan(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
+        let s = self.st.s;
+        let rows = self.st.rows();
+        let c = if s.nkeys == 0 || s.v_parent == 1 || s.v_has != 0 || rows == 0 {
+            ScanCands { lo: s.r_from, n: rows, tag: 0, how: 0 }
+        } else {
+            let w = self.st.probe(kv);
+            ScanCands { lo: w.lo, n: w.hi.wrapping_sub(w.lo).min(rows), tag: w.tag, how: w.how }
+        };
+        for q in 0..c.n {
+            if let Some(id) = self.st.scan_cand(&c, q)
+                && self.st.matches(id, kv, false)
+                && !f(id)
+            {
+                return;
+            }
+        }
+    }
+
+    /// Whether keys `kv` have a match (`witness_probe`'s: its first ends the walk).
+    ///
+    /// # Safety
+    ///
+    /// As `new`'s.
+    pub unsafe fn exists(&self, kv: &[i64; 8]) -> bool {
+        let mut found = false;
+        self.each(kv, |_| {
+            found = true;
+            false
+        });
+        found
+    }
+
+    /// Column `col` of row `r` (`St::rget`: a `has` walk's, the row's id).
+    ///
+    /// # Safety
+    ///
+    /// As `new`'s; `r` a row `each` or `scan` gave.
+    #[inline]
+    pub unsafe fn get(&self, r: u32, col: u32) -> i64 {
+        self.st.rget(r, col)
     }
 }
 
@@ -4584,6 +4809,9 @@ pub fn item_kind_name(kind: usize) -> &'static str {
         PK_GATE => "gate",
         PK_ROUND => "round",
         PK_SIZE => "size",
+        PK_CLASS_COUNT => "class_count",
+        PK_CLASS_SCATTER => "class_scatter",
+        PK_CLASS_GROW => "class_grow",
         _ => "?",
     }
 }
@@ -5004,6 +5232,29 @@ impl Prog {
             PK_SUM if t0 == 0 && t1 > 0 => sum_one(j.p as *const SumP),
             PK_ROUND if t0 == 0 && t1 > 0 => round_one(j.p as *const RoundP, self.ctl),
             PK_SUM | PK_ROUND => {}
+            // A class item's thread 0 runs it; thread 1 is its counts' end (a scan's last, 0).
+            PK_CLASS_COUNT => {
+                let p = &*(j.p as *const ClassP);
+                if t0 == 0 && t1 > 0 {
+                    *b.c = u32::try_from((p.count)(p.ctx, j.totals, j.counters)).unwrap_or(u32::MAX);
+                }
+                if t0 <= 1 && t1 > 1 {
+                    *b.c.add(1) = 0;
+                }
+            }
+            PK_CLASS_SCATTER if t0 == 0 && t1 > 0 => {
+                let (p, s) = (&*(j.p as *const ClassP), j.s);
+                let cap = core::ptr::addr_of!((*s).cap_out).read_volatile();
+                let n = (*b.c.add(1)).wrapping_sub(*b.c);
+                *j.totals.add((*s).out_slot as usize) = n;
+                (p.scatter)(p.ctx, b.o, cap, 0);
+            }
+            PK_CLASS_GROW if t0 == 0 && t1 > 0 => {
+                let (p, s) = (&*(j.p as *const ClassP), j.s);
+                let n = (p.grow)(p.ctx, j.totals, j.counters, b.o, (*s).cap_out);
+                *j.totals.add((*s).out_slot as usize) = u32::try_from(n).unwrap_or(u32::MAX);
+            }
+            PK_CLASS_SCATTER | PK_CLASS_GROW => {}
             _ => {
                 for t in t0..t1 {
                     self.job(kind, j, b, t);
@@ -5166,6 +5417,90 @@ pub unsafe fn join_run_timed(argv: *const *const u8, l: &Launch, clock: *mut Ite
     prog.group(l.group[0]);
 }
 
+/// A stage's record in a launch, and the buffers its job reaches there (`Prog::item`'s `Bufs`): what the join lab
+/// sets a class's parts up from, read in place.
+pub struct Record {
+    /// The kind of its job's items (`item_kind_name`'s): a stage's count, a scan's, a witness's, a row text's, a map's.
+    pub kind: u32,
+    /// Its job's place in the launch's jobs.
+    pub job: u32,
+    pub stage: *const Stage,
+    /// Its left rows (its `in_slot`'s table) and its rows out (its `out_slot`'s), each a column `cap_in` (`cap_out`)
+    /// rows long.
+    pub l: *const i64,
+    pub o: *const i64,
+    /// The relation it probes: its block, where `Stage::r_at` places its descriptor, and its chain's far base's.
+    pub r: *const u8,
+    pub rf: *const u8,
+    /// The launch's tables' row counts, by slot.
+    pub totals: *const u32,
+    /// Its texts' symbols, arena and atoms (`Job::d`, `a`, `f`).
+    pub d: *const u8,
+    pub a: *const u32,
+    pub f: *const u8,
+    /// A witness's probes (`Stage::agg[0]` of them): each one's record and the blocks its relation and far base lie
+    /// in (`Job::bs`, `w`, `wf`).
+    pub witness: Vec<(*const Stage, *const u8, *const u8)>,
+    /// A row text's automaton (`Job::g`) and its numbers (`P[1..5]`: its scratch's states, a test table's parts):
+    /// none for another job.
+    pub auto: Option<(*const u8, [u32; 4])>,
+    /// A row text's rolling cache (`Job::vc`) and its id there (`P[5]`: a test's, or its text functions'); none for
+    /// another job.
+    pub kept: Option<(*const u8, u32)>,
+}
+
+/// The class items of the launch whose buffers `argv` holds, each once, in its jobs' order: its job, its kind (a
+/// count's, `PK_CLASS_COUNT`, or a grow's) and its parameters (`Job::p`: its `ClassP`, the records the engine wrote
+/// after it while capturing). Of the first `items` items.
+///
+/// # Safety
+///
+/// As `records`'.
+pub unsafe fn class_jobs(argv: *const *const u8, items: usize) -> Vec<(u32, u32, *mut u8)> {
+    let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
+    let (jobs, its) = (buf(0) as *const Job, buf(1) as *const Item);
+    let mut seen = std::collections::BTreeMap::new();
+    for i in 0..items {
+        let it = *its.add(i);
+        let (kind, x) = (it.what >> 24, it.what & 0xff_ffff);
+        if matches!(kind, PK_CLASS_COUNT | PK_CLASS_GROW) {
+            seen.entry(x).or_insert(kind);
+        }
+    }
+    seen.into_iter().map(|(x, kind)| (x, kind, (*jobs.add(x as usize)).p as *mut u8)).collect()
+}
+
+/// The stage records of the launch whose buffers `argv` holds (`join_run`'s), each once, in its jobs' order: the jobs
+/// of the first `items` items whose kind is a stage's.
+///
+/// # Safety
+///
+/// As `join_run`'s: `argv` the kernel's arguments, its items buffer at least `items` long.
+pub unsafe fn records(argv: *const *const u8, items: usize) -> Vec<Record> {
+    let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
+    let (jobs, its, counts) = (buf(0) as *const Job, buf(1) as *const Item, buf(8) as *mut u32);
+    let mut seen = std::collections::BTreeMap::new();
+    for i in 0..items {
+        let it = *its.add(i);
+        let (kind, x) = (it.what >> 24, it.what & 0xff_ffff);
+        if matches!(kind, PK_STAGE_COUNT | PK_SCAN_COUNT | PK_WITNESS_COUNT | PK_ROW_TEXT | PK_MAP) {
+            seen.entry(x).or_insert(kind);
+        }
+    }
+    let arena = counts as *mut i64;
+    seen.into_iter()
+        .map(|(x, kind)| {
+            let j = &*jobs.add(x as usize);
+            let jw = |k: usize| core::ptr::addr_of!(j.at).cast::<u32>().add(k).read_volatile();
+            let pick = |at: u32, own: *mut i64| if at != 0 { arena.add(at as usize - 1) } else { own };
+            let witness = if kind == PK_WITNESS_COUNT { (0..(*j.s).agg[0].min(3) as usize).map(|k| (j.bs.add(k), j.w[k] as *const u8, j.wf[k])).collect() } else { Vec::new() };
+            let auto = (kind == PK_ROW_TEXT && !j.g.is_null() && !j.p.is_null()).then(|| (j.g as *const u8, [1, 2, 3, 4].map(|k| *j.p.add(k))));
+            let kept = (kind == PK_ROW_TEXT && !j.vc.is_null() && !j.p.is_null()).then(|| (j.vc as *const u8, *j.p.add(5)));
+            Record { kind, job: x, stage: j.s, l: pick(jw(4), j.l as *mut i64), o: pick(jw(5), j.o), r: j.r as *const u8, rf: j.rf, totals: j.totals, d: j.d, a: j.a, f: j.f, witness, auto, kept }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5204,9 +5539,12 @@ mod tests {
         unsafe { witness_count_range(&St::new(&stage, core::ptr::null(), core::ptr::null(), core::ptr::null()), &job, &b, 0, cap + 1) };
         assert_eq!(counts[0], 0, "a witness of no bindings: its one count");
         assert!(counts[1..].iter().all(|&c| c == NEXT), "a witness: nothing written past its rows and one");
-        // A scan of a relation of `rows` rows (its rows its room, `r_len` 0) with no binding: none passes.
+        // A scan of a relation of `rows` rows (its rows its room, `r_len` 0) with no binding: none passes. Its prep's
+        // candidates (`scan_cands`: `lo, n, tag, how` at `v`) are none, as `scan_probe` finds them with no binding.
         counts.fill(NEXT);
         stage.nr = rows;
+        let mut prep = [0i64; 2];
+        let b = Bufs { v: prep.as_mut_ptr(), ..b };
         unsafe { scan_count_range(&St::new(&stage, core::ptr::null(), core::ptr::null(), core::ptr::null()), &job, &b, 0, cap + 1) };
         assert!(counts[..rows as usize].iter().all(|&c| c == 0), "a scan with no binding passes none");
         past(&counts, "a scan");

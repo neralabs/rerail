@@ -1,7 +1,7 @@
 //! A block: one mapping, reserved large and sparse, bump-allocated from the front, frozen once.
 //!
 //! The header is at offset 0. Its state and length are written last at freeze. A block read back from a file is
-//! valid only when its magic and kind match, its state is frozen, and its length is the file's. No checksum:
+//! valid only when its magic, kind and format match, its state is frozen, and its length is the file's. No checksum:
 //! corruption is the storage's and ECC's to handle.
 
 use crate::structure;
@@ -18,6 +18,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::*, fence};
 /// Apple Silicon's page: chunks of a page or more are page-aligned, so a part never written is never resident.
 pub const PAGE: usize = 16384;
 pub const MAGIC: u64 = u64::from_le_bytes(*b"RRBLOCK1");
+/// The layout a block's bytes are in. A block of another is not read (it is made again): 2, the key hash in 32-bit
+/// multiplies (`crate::mix`), so an index or map a block of 1 holds is placed by a hash no reader computes.
+pub const FORMAT: u32 = 2;
 pub const OPEN: u32 = 1;
 pub const FROZEN: u32 = 2;
 
@@ -569,7 +572,7 @@ impl Block {
         let h = unsafe { &mut *(self.base as *mut Header) };
         h.magic = MAGIC;
         h.kind = kind;
-        h.format = 1;
+        h.format = FORMAT;
         h.state = OPEN;
         h.reserved = self.reserved as u64;
         self.ext.kind.store(kind, Relaxed);
@@ -832,6 +835,9 @@ impl Block {
         if h.magic != MAGIC || h.kind != kind {
             return Err(invalid(format!("not a block of kind {kind}")));
         }
+        if h.format != FORMAT {
+            return Err(invalid(format!("a block of format {}, not {FORMAT}", h.format)));
+        }
         if h.state != OPEN && h.state != FROZEN {
             return Err(invalid(format!("state {}", h.state)));
         }
@@ -1076,6 +1082,9 @@ pub fn frozen_at(bytes: &[u8], kind: u32) -> Result<At, String> {
     if h.magic != MAGIC || h.kind != kind {
         return Err(format!("not a block of kind {kind}"));
     }
+    if h.format != FORMAT {
+        return Err(format!("a block of format {}, not {FORMAT}", h.format));
+    }
     if h.state != FROZEN {
         return Err(format!("not frozen (state {})", h.state));
     }
@@ -1096,7 +1105,7 @@ pub fn frame(kind: u32, root_len: usize) -> (Vec<u8>, Vec<u8>) {
     let h = Header {
         magic: MAGIC,
         kind,
-        format: 1,
+        format: FORMAT,
         state: FROZEN,
         delta: 0,
         length: length as u64,

@@ -720,10 +720,32 @@ UKL_INLINE uint64_t clif_rel_key_mix(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t 
  v1=a1;
  v2=a2;
  uint64_t v3=v1^v2;
- uint64_t v4=v3*((uint64_t)(11400714819323198485ul));
- uint64_t v5=((uint64_t)((uint64_t)(v4)>>(((uint32_t)(29))&63u)));
- uint64_t v6=v4^v5;
- return v6;
+ uint32_t v4=((uint32_t)(v3));
+ uint64_t v5=((uint64_t)((uint64_t)(v3)>>(((uint32_t)(32))&63u)));
+ uint32_t v6=((uint32_t)(v5));
+ uint32_t v7=((uint32_t)((uint32_t)(v6)<<(((uint32_t)(16))&31u)));
+ uint32_t v8=((uint32_t)((uint32_t)(v6)>>(((uint32_t)(16))&31u)));
+ uint32_t v9=v7|v8;
+ uint32_t v10=((uint32_t)((uint32_t)(v4)<<(((uint32_t)(16))&31u)));
+ uint32_t v11=((uint32_t)((uint32_t)(v4)>>(((uint32_t)(16))&31u)));
+ uint32_t v12=v10|v11;
+ uint32_t v13=v4^v9;
+ uint32_t v14=v13*((uint32_t)(18446744072069020081ul));
+ uint32_t v15=v6^v12;
+ uint32_t v16=v15*((uint32_t)(18446744071661406839ul));
+ uint32_t v17=((uint32_t)((uint32_t)(v14)>>(((uint32_t)(15))&31u)));
+ uint32_t v18=v14^v17;
+ uint32_t v19=((uint32_t)((uint32_t)(v16)>>(((uint32_t)(13))&31u)));
+ uint32_t v20=v16^v19;
+ uint32_t v21=((uint32_t)((uint32_t)(v20)>>(((uint32_t)(16))&31u)));
+ uint32_t v22=v18^v21;
+ uint32_t v23=((uint32_t)((uint32_t)(v18)>>(((uint32_t)(16))&31u)));
+ uint32_t v24=v20^v23;
+ uint64_t v25=((uint64_t)(v22));
+ uint64_t v26=((uint64_t)(v24));
+ uint64_t v27=((uint64_t)((uint64_t)(v26)<<(((uint32_t)(32))&63u)));
+ uint64_t v28=v27|v25;
+ return v28;
 }
 UKL_INLINE uint64_t clif_bloom_hash(CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0,uint64_t a1){
  uint64_t v0=0;

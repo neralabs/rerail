@@ -8,11 +8,16 @@
 //! holds what it left to what the engine's launch left.
 
 pub mod catalogue;
+pub mod chain;
+pub mod class;
 pub mod counters;
+pub mod generate;
+mod items;
 #[cfg(feature = "metal")]
 pub mod metal;
 pub mod page;
 pub mod sample;
+pub mod sealed;
 #[cfg(feature = "scalar")]
 pub mod scalar;
 
@@ -28,6 +33,8 @@ pub struct Label {
     pub work: u64,
     /// Its stratum's identity across runs (`setfix::replay`): `0` in a capture that does not name it.
     pub stratum: u64,
+    /// Its stage records in the launch (a witness's write one of them): 0 in a capture that does not count them.
+    pub records: usize,
 }
 
 /// A region a launch reached (`region` lines): its name, its role (one of `join_run`'s binds, `top`, `hold`, `text`,
@@ -114,7 +121,8 @@ impl Wave {
                 "unbound" => w.unbound = num(rest)?,
                 // Where they lie, and a few of them: what a capture's reader looks into.
                 "unresolved_in" => {}
-                // `label <shape> rule_<key> <work> [<stratum>]`: a shape's name may hold spaces, its rule's never.
+                // `label <shape> rule_<key> <work> [<stratum> [<records>]]`: a shape's name may hold spaces, its rule's
+                // never. An older capture names its stage records by their forms, hex by commas (`-`: none).
                 "label" => {
                     let words: Vec<&str> = rest.split(' ').collect();
                     let Some(r) = words.iter().rposition(|x| x.starts_with("rule_")).filter(|&r| r > 0 && r + 1 < words.len()) else { return Err(bad(format!("label: {line}"))) };
@@ -122,7 +130,12 @@ impl Wave {
                         Some(h) => u64::from_str_radix(h, 16).map_err(|e| bad(format!("label: {line}: {e}")))?,
                         None => 0,
                     };
-                    w.labels.push(Label { shape: words[..r].join(" "), rule: words[r].replace('_', " "), work: num(words[r + 1])?, stratum });
+                    let records = match words.get(r + 3) {
+                        Some(&"-") | None => 0,
+                        Some(f) if f.len() == 16 || f.contains(',') => f.split(',').count(),
+                        Some(n) => num(n)? as usize,
+                    };
+                    w.labels.push(Label { shape: words[..r].join(" "), rule: words[r].replace('_', " "), work: num(words[r + 1])?, stratum, records });
                 }
                 "region" => {
                     let f: Vec<&str> = rest.splitn(7, ' ').collect();
@@ -174,7 +187,7 @@ impl Wave {
     /// in order) of a capture its own device made. A device's threads claim places in the order they come, run to run
     /// (a Metal capture replayed on Metal differs so), so another's is held to it by what it makes (`compare`).
     pub fn exact_on(&self, e: Engine) -> bool {
-        e == Engine::Program && self.device == Some(Engine::Program)
+        matches!(e, Engine::Program) && self.device == Some(Engine::Program)
     }
 
     /// Its regions placed in this process, their addresses bound again where they lie now.
@@ -185,6 +198,12 @@ impl Wave {
     /// `load`, for engine `e`: its addresses those its kernels reach the regions by (the device's for `metal`, its
     /// wraps', a view's home's host word the host's).
     pub fn load_on(&self, e: Engine) -> io::Result<Loaded> {
+        self.load_in(e, false)
+    }
+
+    /// `load_on`, every region in memory of the lab's where `writable` (none mapped from its file): for an experiment
+    /// that writes the blocks the launch only reads (`sealed::unseal`).
+    pub fn load_in(&self, e: Engine, writable: bool) -> io::Result<Loaded> {
         if !self.done {
             return Err(bad(format!("{}: its capture did not finish (no after-images): the engine's launch never completed", self.dir.display())));
         }
@@ -200,7 +219,7 @@ impl Wave {
                 let m = Mem::reserve(r.len);
                 read_runs(&path, |at, bytes| m.write(at, bytes))?;
                 m
-            } else if !written.contains(r.name.as_str()) && !bound_in.contains(&mems.len()) {
+            } else if !writable && !written.contains(r.name.as_str()) && !bound_in.contains(&mems.len()) {
                 // A block the launch only reads: mapped from its file, read-only.
                 let b = Block::map_file(&path, r.kind, false).map_err(|e| bad(format!("{}: {e}", r.name)))?;
                 Mem::Mapped(b)
@@ -226,7 +245,7 @@ impl Wave {
         #[cfg(feature = "metal")]
         let wraps = match e {
             Engine::Metal => Some(metal::Wraps::of(&mems).map_err(bad)?),
-            Engine::Program | Engine::Class | Engine::Scalar => None,
+            Engine::Program | Engine::Scalar => None,
         };
         #[cfg(not(feature = "metal"))]
         if e == Engine::Metal {
@@ -290,7 +309,9 @@ impl Wave {
             binds[k] = mems[i].base() as u64;
             bind_regions[k] = i;
         }
-        Ok(Loaded {
+        let mut l = Loaded {
+            items: Vec::new(),
+            item_params: Vec::new(),
             #[cfg(feature = "metal")]
             wraps,
             wave: self.clone(),
@@ -299,7 +320,12 @@ impl Wave {
             bind_regions,
             relocations: bound,
             reverse: false,
-        })
+        };
+        // Its class items, made again from their records where the program's Rust runs it (the CPU device's).
+        if e == Engine::Program {
+            (l.items, l.item_params) = items::bind(&l).map_err(bad)?;
+        }
+        Ok(l)
     }
 }
 
@@ -417,6 +443,11 @@ impl Drop for Mem {
 
 /// A launch placed in the lab, ready to run (`run`), then to compare (`compare`).
 pub struct Loaded {
+    /// Its class items (`items::bind`), each one's functions and state in its parameters: dropped first, before the
+    /// regions they read.
+    pub items: Vec<Box<rerail_join_classes::item::Item>>,
+    /// Where each one's `ClassP` lies (its parameters' first bytes): the lab's functions and state, not compared.
+    item_params: Vec<usize>,
     /// Its regions' wraps for the device (the `metal` engine's): released before the memory they wrap, as a field
     /// before `mems`.
     #[cfg(feature = "metal")]
@@ -463,10 +494,6 @@ impl Loaded {
     pub fn run_on(&mut self, e: Engine) -> io::Result<Ran> {
         match e {
             Engine::Program => Ok(self.run()),
-            Engine::Class => Err(bad(match self.classes() {
-                Err(why) => why,
-                Ok(_) => "the classes' executor (the design's step 7) is not built".into(),
-            })),
             #[cfg(feature = "metal")]
             Engine::Metal => {
                 let w = self.wraps.as_ref().ok_or_else(|| bad("the metal engine: a launch loaded for another engine".into()))?;
@@ -479,9 +506,9 @@ impl Loaded {
         }
     }
 
-    /// The classes of its runs' shapes (`Wave::classes`).
-    pub fn classes(&self) -> Result<Vec<&'static rerail_join_shapes::parts::Class>, String> {
-        self.wave.classes()
+    /// `join_run`'s first nine arguments: the addresses of its buffers' addresses.
+    pub(crate) fn binds_argv(&self) -> Vec<*const u8> {
+        self.binds.iter().map(|b| (b as *const u64).cast::<u8>()).collect()
     }
 
     /// Its chain through `join_run`, as the CPU device runs it: each dispatch's groups the three words at its offset
@@ -498,7 +525,7 @@ impl Loaded {
         let prog = self.wave.args;
         // The shim's two arguments past the kernel's: no groups' counts, and the first group's position 0.
         let (counts, first): (*const u32, u32) = (std::ptr::null(), 0);
-        let mut argv: Vec<*const u8> = self.binds.iter().map(|b| (b as *const u64).cast::<u8>()).collect();
+        let mut argv = self.binds_argv();
         argv.push(prog.as_ptr().cast::<u8>());
         argv.extend([(&raw const counts).cast::<u8>(), (&raw const first).cast::<u8>()]);
         let start = std::time::Instant::now();
@@ -558,7 +585,11 @@ impl Loaded {
                 continue;
             }
             // The words bound again hold the lab's addresses, the after-image the engine's: not compared.
-            let skip: std::collections::HashSet<usize> = relocated.iter().filter(|q| q.0 == i).map(|q| q.1).collect();
+            let mut skip: std::collections::HashSet<usize> = relocated.iter().filter(|q| q.0 == i).map(|q| q.1).collect();
+            // A class item's `ClassP` holds the lab's functions and state, the after-image the engine's.
+            for &p in self.item_params.iter().filter(|&&p| m.base() <= p && p < m.base() + m.len()) {
+                skip.extend((p - m.base()..p - m.base() + size_of::<rerail_ukl_rust::join_program::ClassP>()).step_by(8));
+            }
             let mut d = Diff { region: name.clone(), compared: 0, differ: 0, first: None, words: Vec::new(), before: None };
             let mut hold = |at: usize, want: &[u8]| {
                 let got = m.bytes(at, want.len());
@@ -841,7 +872,7 @@ impl Loaded {
     /// counted equal where each holds an address at the same offset of the same region (an address its kernel wrote).
     /// With `across` (either not held byte for byte, `Wave::exact_on`), the regions `ORDERED` names not compared, and a made text's value held to the
     /// other's by its text.
-    fn against(&self, other: &Loaded, across: bool) -> Vec<(String, usize, Option<(usize, u64, u64)>)> {
+    pub fn against(&self, other: &Loaded, across: bool) -> Vec<(String, usize, Option<(usize, u64, u64)>)> {
         // The words bound again, by the capture's relocations and the codes' homes (whose device word is each
         // engine's own: none on the host, its wrap's on the device).
         let mut relocated: std::collections::HashSet<(usize, usize)> = self.relocated().unwrap_or_default().into_iter().collect();
@@ -952,8 +983,6 @@ pub fn first_divergence(w: &Wave, a: Engine, b: Engine) -> io::Result<Option<Div
 pub enum Engine {
     Program,
     Metal,
-    /// Its shapes' classes (`rerail_join_shapes::parts::CLASSES`), where each has one.
-    Class,
     /// Setfix's scalar joins over its strata, in the engine's run of them again (`scalar`, the `scalar` feature).
     Scalar,
 }
@@ -964,9 +993,8 @@ impl Engine {
         match name {
             "program" => Ok(Engine::Program),
             "metal" => Ok(Engine::Metal),
-            "class" => Ok(Engine::Class),
             "scalar" => Ok(Engine::Scalar),
-            _ => Err(format!("no engine {name} (engines: class, program, scalar, metal)")),
+            _ => Err(format!("no engine {name} (engines: program, scalar, metal)")),
         }
     }
 
@@ -974,7 +1002,6 @@ impl Engine {
         match self {
             Engine::Program => "program",
             Engine::Metal => "metal",
-            Engine::Class => "class",
             Engine::Scalar => "scalar",
         }
     }
@@ -984,18 +1011,6 @@ impl Wave {
     /// Its directory's name: the process and capture number (`<pid>-<id>`).
     pub fn name(&self) -> String {
         self.dir.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())
-    }
-
-    /// The classes of its runs' shapes (`rerail_join_shapes::parts::CLASSES`), or the shapes that have none.
-    pub fn classes(&self) -> Result<Vec<&'static rerail_join_shapes::parts::Class>, String> {
-        let (mut found, mut none) = (Vec::new(), Vec::new());
-        for l in &self.labels {
-            match rerail_join_shapes::parts::key_of(&l.shape).and_then(rerail_join_shapes::parts::class_of) {
-                Some(c) => found.push(c),
-                None => none.push(l.shape.as_str()),
-            }
-        }
-        if none.is_empty() { Ok(found) } else { Err(format!("no class: {}", none.join(" "))) }
     }
 
     /// The bytes its capture holds on disk: its own files, and the block files it names (each once).
@@ -1054,7 +1069,7 @@ pub fn replay_in(w: &Wave, e: Engine, reverse: bool) -> io::Result<Replay> {
 }
 
 /// The CPU time this thread has used, in seconds (`CLOCK_THREAD_CPUTIME_ID`).
-fn thread_cpu() -> f64 {
+pub fn thread_cpu() -> f64 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: a query of this thread's clock into a timespec of ours.
     unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
@@ -1105,12 +1120,24 @@ impl Profile {
 /// CPU time of its median run, and whether its last run left what the engine's launch left. On the program, one run
 /// more gives its items' time by kind. Its runs (not its loads) are `sampler`'s, tagged `tag`, where it is given.
 pub fn profile(w: &Wave, e: Engine, repeat: usize, sampler: Option<(&sample::Sampler, u32)>) -> io::Result<Profile> {
+    profile_unsealed(w, e, repeat, sampler, false)
+}
+
+/// `profile`, with each load's sealed chunks decoded first where `unseal` (`sealed::unseal`, untimed): the program's
+/// time where its joins read raw chunks only.
+pub fn profile_unsealed(w: &Wave, e: Engine, repeat: usize, sampler: Option<(&sample::Sampler, u32)>, unseal: bool) -> io::Result<Profile> {
     let counters = counters::Counters::open();
     let count = || counters.as_ref().map_or(counters::Counts::default(), counters::Counters::read);
     let mut times = Vec::with_capacity(repeat);
     let mut last = None;
     for _ in 0..repeat.max(1) {
-        let mut l = w.load_on(e)?;
+        let mut l = w.load_in(e, unseal)?;
+        let mut words = Vec::new();
+        if unseal {
+            let secs;
+            (words, secs) = sealed::unseal(&l.records());
+            eprintln!("join-lab: {} sealed chunks decoded in {:.2} ms", words.len(), secs * 1e3);
+        }
         if let Some((s, t)) = sampler {
             s.tag(t);
         }
@@ -1121,11 +1148,20 @@ pub fn profile(w: &Wave, e: Engine, repeat: usize, sampler: Option<(&sample::Sam
             s.tag(0);
         }
         let ran = ran?;
+        // SAFETY: the words `unseal` rewrote, in `l`'s memory, held here.
+        unsafe { sealed::reseal(&words) };
         times.push((ran.seconds, cpu, c));
         last = Some((ran, l));
     }
     let (ran, l) = last.expect("a run");
-    let same = l.compare(!w.exact_on(e))?.iter().all(|d| d.differ == 0);
+    let diffs = l.compare(!w.exact_on(e))?;
+    let same = diffs.iter().all(|d| d.differ == 0);
+    if unseal {
+        for d in diffs.iter().filter(|d| d.differ > 0) {
+            let words: Vec<String> = d.words.iter().map(|(o, g, w)| format!("{o:#x}: {g:#x} want {w:#x}")).collect();
+            eprintln!("join-lab: {} differs in {} of {} bytes: {}", d.region, d.differ, d.compared, words.join(", "));
+        }
+    }
     drop(l);
     let kinds = if e == Engine::Program { w.load()?.run_timed(true).kinds } else { ran.kinds.clone() };
     let mut sorted = times.clone();
