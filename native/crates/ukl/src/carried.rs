@@ -64,6 +64,10 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/reads/view_doc.h", include_str!("../lib/ukl/reads/view_doc.h")),
     ("ukl/reads/view.h", include_str!("../lib/ukl/reads/view.h")),
     ("ukl/body/view_reads.h", include_str!("../lib/ukl/body/view_reads.h")),
+    // The device's tape view the label and pattern kernels read: its helpers, after the reads, and the view.
+    ("ukl/body/device_tape.h", include_str!("../lib/ukl/body/device_tape.h")),
+    ("ukl/reads/doc_view.h", include_str!("../lib/ukl/reads/doc_view.h")),
+    ("ukl/tape_view.h", include_str!("../lib/ukl/tape_view.h")),
     // The tape's writer's ops for the kernels, written by hand (decisions 0434 §6, 0524).
     ("ukl/writer.h", include_str!("../lib/ukl/writer.h")),
     // What the C preprocessor's passes share (rerail-metal's evaluator), held from `pp_arena::prelude_ukl`: the

@@ -335,6 +335,13 @@ pub fn view_doc_ukl_source() -> String {
     format!("{made}#pragma once\n#include <ukl/reads/ids.h>\n{}", crate::view_reads::ukl())
 }
 
+/// A document's view as UKL (`view::ukl`, `DocView`): `<ukl/reads/doc_view.h>`, which the device's tape view includes
+/// (`<ukl/tape_view.h>`: the label and pattern kernels); made again by `the_view_kernels_reads_are_these`.
+pub fn doc_view_ukl_source() -> String {
+    let made = generated("doc_view_ukl_source", "a document's view (`view::TapeView`, decisions 0032, 0310)", "the_view_kernels_reads_are_these");
+    format!("{made}#pragma once\n#include <ukl/backend.h>\n{}", crate::view::ukl())
+}
+
 /// A document's lines' reads as UKL (decision 0612): `<ukl/reads/lines.h>`, its line index read at its base, which the
 /// views' reads call and a kernel that places spans includes; made again by `the_lines_reads_are_these`.
 pub fn lines_ukl_source() -> Result<String, String> {
@@ -2989,7 +2996,8 @@ mod tests {
     fn the_view_kernels_reads_are_these() {
         let (header, body) = super::view_ukl_source().unwrap();
         let doc = super::view_doc_ukl_source();
-        for (path, source) in [(format!("{}/view.h", super::ukl_reads()), header), (format!("{}/view_doc.h", super::ukl_reads()), doc), (format!("{}/../body/view_reads.h", super::ukl_reads()), body)] {
+        let docs = super::doc_view_ukl_source();
+        for (path, source) in [(format!("{}/doc_view.h", super::ukl_reads()), docs), (format!("{}/view.h", super::ukl_reads()), header), (format!("{}/view_doc.h", super::ukl_reads()), doc), (format!("{}/../body/view_reads.h", super::ukl_reads()), body)] {
             if std::env::var_os("RERAIL_WRITE_READS").is_some() {
                 std::fs::write(&path, &source).unwrap();
             }

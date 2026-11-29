@@ -4,8 +4,9 @@
 // over the batch's global nodes. `scratch` has a row per pass of the widest level (`Op::row`, a
 // pass's index in its level); `label_settle` moves a level's scratch into its labels.
 //
-// UKL (decision 0440 step C; was metal_label_passes.metal): compiled after the tape view's pieces
-// (`metal_label_passes.rs`'s `LABEL_VIEWS`), on every backend.
+// UKL (decision 0440 step C; was metal_label_passes.metal), on every backend: it includes the tape view, after the
+// loader's choice of reads and format read (`metal_program_backend::VIEW_PIECES`).
+#include <ukl/tape_view.h>
 #include <ukl/backend.h>
 #include <ukl/workqueue.h>
 typedef struct Result { uint32_t taskOrdinal,localOrdinal,start,label,captureStart,captureCount,propertyStart,propertyCount,dynamicStart,dynamicCount; } Result;

@@ -188,7 +188,7 @@ pub fn prepare_anchor_scan_with_eligibility(
     u32::try_from(table.nodes).map_err(|_| Error::BackendFailure)?;
     // UKL (decision 0440 step C): one thread a node, its document found among the views.
     let source = format!(
-        r#"{view}
+        r#"{view}#include <ukl/tape_view.h>
 typedef struct AnchorArgs {{ uint32_t count; uint32_t documents; }} AnchorArgs;
 UKL_REFLECT_STRUCT(AnchorArgs, count, documents)
 DEFINE_KERNEL2(anchor_scan, anchors,
