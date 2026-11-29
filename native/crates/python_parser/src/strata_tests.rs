@@ -517,3 +517,33 @@ fn b_reads_strings_in_an_interpolations_code() {
         assert!(5 * counts.waits < counts.chunks, "chunks of {blocks}: too few by maps: {counts:?}");
     }
 }
+
+/// Item 126: each token's kind from its first byte (`FIRST_KIND`) and its word from one load (`word_at`), on a text of
+/// every kind of token: names, keywords and soft keywords, each operator and delimiter, numbers of every base and
+/// form, strings of every prefix. The records (kinds, words, marks) the loop's, at once and by chunks.
+#[test]
+fn every_tokens_kind_and_word() {
+    let text = "import a.b as c\nfrom . import (d, e)\nasync def f(x: int = 0x1F, *a, y=0b101, **k) -> None:\n    \
+        global g\n    nonlocal h\n    return await x @ y // 0o17 % 1e-5 ** 2j + .5 - 3.\n\
+        class C(B, metaclass=M): pass\n\
+        match p:\n    case [1, *r] | {'k': v} if v >= 2: ...\n    case _: del q\n\
+        type T = list[int]\nx = lambda u, /, w: u if w else not u\n\
+        y = [i for i in range(10) if i != 3 and i <= 4 or i is None]\n\
+        z = {1: 2} | {3} & {4} ^ {5}; z <<= 1; z >>= 2; z |= 3; z &= 4; z ^= 5; z //= 6; z **= 7; z @= m; z %= 8\n\
+        w = (b'b', rb'r', Rb'R', u'u', r'r', f'f{z}', fr'{z}', 'a' 'b', \"\"\"t\"\"\", ~1, -1, +1) if (n := 1) < 2 > 0 == 1 else []\n\
+        try:\n    raise E from e\nexcept* E as e:\n    assert False, True\nfinally:\n    yield from w\n\
+        with open(p) as fh, q: break\nwhile 1: continue\nfor a, b in c: x[1:2:3] = y.z\n\
+        @dec\ndef g(): print(..., end='')\n";
+    let (buf, n) = (padded(text.as_bytes()), text.len());
+    let want = rerail_python_aot::lex(&buf, n);
+    assert!(!want.refused, "the loop refuses the text");
+    assert_eq!(records_differ(text), None, "the strata's records");
+    for blocks in [1, 2] {
+        assert_eq!(chunked_differs(text, blocks).0, None, "chunks of {blocks}");
+    }
+    // The text's tokens: 11 kinds and 80 words.
+    let kinds: std::collections::BTreeSet<u32> = want.recs.iter().map(|r| r.code & 0xff).collect();
+    let words: std::collections::BTreeSet<u32> = want.recs.iter().map(|r| r.code >> 8 & 0xff).collect();
+    eprintln!("{} records, {} kinds, {} words", want.recs.len(), kinds.len(), words.len());
+    assert!(kinds.len() >= 11 && words.len() >= 80, "too few kinds or words: {kinds:?}, {} words", words.len());
+}
