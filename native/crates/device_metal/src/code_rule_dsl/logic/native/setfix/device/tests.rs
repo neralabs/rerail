@@ -1400,8 +1400,16 @@ use rerail_blocks::vector::Vector;
             format!("pos {m} v0\npos {n} v1 v2\nlt v2 i:500\ncat v3 v0 {}\nne v3 v1\ntest prefix v1 v0 1\nhead v3 v2", sym("ts")),
         ];
         let mut got = Vec::new();
-        // The device first: the texts it makes are new symbols.
-        for device in [true, false] {
+        // The device first (the texts it makes are new symbols): by its runs' classes where they fit (`on`), beside
+        // the program (`check`), by the program alone (`off`); then the CPU.
+        let mut tested_by_classes = 0;
+        for (device, classes) in [(true, Some("on")), (true, Some("check")), (true, Some("off")), (false, None)] {
+            let _switch = classes.filter(|&c| c != "on").map(|c| {
+                use crate::code_rule_dsl::logic::profile;
+                let mut now = (*profile::bound::<profile::Switches>().0).clone();
+                now.push(("RERAIL_JOIN_CLASSES".to_owned(), c.to_owned()));
+                profile::bind(profile::Switches(std::sync::Arc::new(now)))
+            });
             db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
             let mut spec = vec!["name dev_text".to_owned()];
             if device {
@@ -1413,8 +1421,12 @@ use rerail_blocks::vector::Vector;
             super::super::run(&db, "dev_text", 0).unwrap();
             let report = super::take_report();
             assert_eq!(report.as_ref().is_some_and(|r| r.refused.is_none()), device, "{report:?}");
-            if device {
+            if classes == Some("off") {
                 assert!(report.as_ref().is_some_and(|r| r.made > 1000), "texts made on the device: {report:?}");
+            }
+            if classes == Some("on") {
+                let r = report.as_ref().expect("a device report");
+                tested_by_classes += r.class_text_tests;
             }
             let counts = super::super::step_counts(&db, "dev_text").unwrap();
             let ranged = super::super::step_ranged(&db, "dev_text").unwrap();
@@ -1423,14 +1435,19 @@ use rerail_blocks::vector::Vector;
             rows.sort_unstable();
             got.push((rows, counts, ranged));
         }
-        assert!(got[0].0.len() > 500, "{} rows", got[0].0.len());
+        let cpu = &got[3];
+        assert!(cpu.0.len() > 500, "{} rows", cpu.0.len());
         let longest: i64 = db.query_row("SELECT max(length(CAST(c0 AS BLOB))) FROM temp.n", [], |r| r.get(0)).unwrap();
         assert!(longest > 64, "a name past two chunks: {longest} bytes");
-        assert_eq!(got[1].0, got[0].0, "the device's text tests are the CPU's");
-        // The device's counts per step are the CPU's, but where the CPU read an atom as a range (`counts_agree`).
-        if let Err(e) = counts_agree(&got[1].1, &got[0].1, &got[1].2) {
-            panic!("the device's counts per step are the CPU's: {e}");
+        for (who, g) in [("classes", &got[0]), ("checked", &got[1]), ("the program", &got[2])] {
+            assert_eq!(g.0, cpu.0, "{who}: the device's text tests are the CPU's");
+            // The device's counts per step are the CPU's, but where the CPU read an atom as a range (`counts_agree`).
+            if let Err(e) = counts_agree(&cpu.1, &g.1, &cpu.2) {
+                panic!("{who}: the device's counts per step are the CPU's: {e}");
+            }
         }
+        assert_eq!(got[0].1, got[2].1, "the classes' counts per step are the program's");
+        assert!(tested_by_classes > 0, "texts tested by the classes' parts");
     }
 
     /// Decision 0478 R3: a text test on the device reads and keeps its verdicts in the store's one rolling cache, the

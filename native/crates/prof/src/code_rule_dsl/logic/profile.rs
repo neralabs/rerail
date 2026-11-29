@@ -3436,6 +3436,9 @@ pub struct Report {
     pub class_made_texts: u32,
     /// The text-order parts of the class runs (`rerail_join_classes::text::TextCmp`): `str_cmp`s and `instr`s.
     pub class_text_cmps: u32,
+    /// The text-test parts of the class runs (`rerail_join_classes::text::TextTest`, `TextOp`): automata's verdicts and
+    /// texts compared.
+    pub class_text_tests: u32,
     /// The first run whose stages no built class fits, and why (`class::fits`'s error).
     pub class_unfit: Option<String>,
     /// Runs again from an overflowing stage.

@@ -334,12 +334,14 @@ impl Book {
     }
 }
 
-/// A made text's operand (`txt_of`'s kinds): a symbol (0), a cat of two, dotted (1) or not (2), or a made text (3).
+/// A made text's operand (`txt_of`'s kinds): a symbol (0), a cat of two, dotted (1) or not (2), a made text (3), or a
+/// node's text (4), read through its stage's node view (the stage's record, live while the class runs).
 #[derive(Clone, Copy, Debug)]
 pub enum Opnd {
     Sym(Val),
     Cat(Val, Val, bool),
     Made(Val),
+    Node(Val, *const rerail_ukl_rust::join_program::Stage),
 }
 
 /// How a made text is made of its X (`row_text`'s): a cat of X and Y, dotted where X is not empty (op 0) or not
@@ -350,6 +352,10 @@ pub enum Make {
     Cat { dot: bool, y: Opnd },
     Copy,
     Between { y: Opnd, z: Opnd },
+    /// `replace_all` of the replacer at `g` (the stage's automaton) in X by Y.
+    Replace { g: *const u8, y: Opnd },
+    /// `sql_replace`: Y's every place in X (left to right, none overlapping) by Z.
+    LitReplace { y: Opnd, z: Opnd },
     Digits { n: Val, width: Option<Val> },
 }
 
@@ -363,13 +369,21 @@ pub struct MadeTextSetup {
     pub x: Opnd,
     pub make: Make,
     pub to: usize,
+    /// Kept in the store's rolling cache (`ROW_KEPT`): the cache, its functions' id and the source symbol (key 7).
+    pub kept: Option<(*const u8, u32, Val)>,
     pub unheld: core::cell::Cell<u64>,
     buf: core::cell::RefCell<Vec<u8>>,
 }
 
 impl MadeTextSetup {
     pub fn new(atoms: *const u8, book: Texts, x: Opnd, make: Make, to: usize) -> Self {
-        MadeTextSetup { atoms, book, x, make, to, unheld: Default::default(), buf: Default::default() }
+        MadeTextSetup { atoms, book, x, make, to, kept: None, unheld: Default::default(), buf: Default::default() }
+    }
+
+    /// Its texts kept as `kept` says (`MadeTextSetup::kept`'s).
+    pub fn kept(mut self, kept: Option<(*const u8, u32, Val)>) -> Self {
+        self.kept = kept;
+        self
     }
 
     fn put<const S: usize>(&self, o: Opnd, c: &Chunk<S>, r: usize, out: &mut Vec<u8>) -> bool {
@@ -405,6 +419,14 @@ fn opnd_bytes<const S: usize>(atoms: *const u8, book: &Texts, o: Opnd, c: &Chunk
                 }
                 true
             }
+            // SAFETY: the stage's node view is live while its run is (`Opnd::Node`'s).
+            Opnd::Node(v, st) => match unsafe { rerail_ukl_rust::join_program::node_text(&*st, val(v, c, r)) } {
+                Some(b) => {
+                    out.extend_from_slice(b);
+                    true
+                }
+                None => false,
+            },
         }
     }
 }
@@ -431,6 +453,13 @@ impl<const S: usize> Step<S> for MadeText {
         let mut yz = Vec::new();
         for &r in &at[..n] {
             let r = r as usize;
+            // A text kept by (functions, symbol): copied, not made (`row_text`'s `text_find`).
+            let ksym = s.kept.map(|(vc, fns, k)| (vc, fns, val(k, c, r))).filter(|k| (0..=u32::MAX as i64).contains(&k.2));
+            // SAFETY: the store's rolling cache, live while the class runs; the bytes copied before it is written.
+            if let Some(b) = ksym.and_then(|(vc, fns, sym)| unsafe { rerail_ukl_rust::join_program::kept_text(vc, fns, sym as u32) }) {
+                c.cols[s.to][r] = s.book.borrow_mut().made(b);
+                continue;
+            }
             buf.clear();
             let held_x = s.put(s.x, c, r, &mut buf);
             let mut held = held_x;
@@ -445,6 +474,23 @@ impl<const S: usize> Step<S> for MadeText {
                 Make::Digits { n, width } => {
                     buf.clear();
                     digits(val(n, c, r), width.map(|w| val(w, c, r)), &mut buf);
+                }
+                Make::Replace { g, y } => {
+                    yz.clear();
+                    held &= s.put(y, c, r, &mut yz);
+                    // SAFETY: the stage's replacer is live while its run is (`Desc::auto`).
+                    let made = unsafe { rerail_ukl_rust::join_program::rx_replace(g, &buf, &yz) };
+                    buf.clear();
+                    buf.extend_from_slice(&made);
+                }
+                Make::LitReplace { y, z } => {
+                    yz.clear();
+                    held &= s.put(y, c, r, &mut yz);
+                    let ly = yz.len();
+                    held &= s.put(z, c, r, &mut yz);
+                    let made = rerail_ukl_rust::join_program::lit_replace(&buf, &yz[..ly], &yz[ly..]);
+                    buf.clear();
+                    buf.extend_from_slice(&made);
                 }
                 Make::Between { y, z } => {
                     yz.clear();
@@ -464,6 +510,10 @@ impl<const S: usize> Step<S> for MadeText {
             }
             if !held {
                 s.unheld.set(s.unheld.get() + 1);
+            } else if let Some((vc, fns, sym)) = ksym {
+                // Made: kept for the next reader (`row_text`'s `text_open`), at most 4096 bytes.
+                // SAFETY: as the read's.
+                unsafe { rerail_ukl_rust::join_program::keep_text(vc, fns, sym as u32, &buf) };
             }
             c.cols[s.to][r] = s.book.borrow_mut().made(&buf);
         }
@@ -507,6 +557,121 @@ impl<const S: usize> Step<S> for TextCmp {
             } else {
                 x.cmp(&y) as i64
             };
+        }
+        next(c);
+    }
+}
+
+/// Each live row kept where the stage's automaton's verdict of its X is `want` (`row_text`'s op 3, a text test of a
+/// symbol, a cat or a made text; op 5, `verdict`: a symbol's), by the program's own walk (`TextTest`), its rolling
+/// cache of verdicts (a memo) not read. A symbol no run holds is counted `unheld` (the program's flag: its stratum is
+/// then the host's), its verdict false, a test's row no row; a verdict's value past a symbol's is no symbol, its
+/// verdict false, unflagged, as the program's.
+pub struct TextTest;
+pub struct TextTestSetup {
+    pub atoms: *const u8,
+    pub book: Texts,
+    pub test: rerail_ukl_rust::join_program::TextTest,
+    pub x: Opnd,
+    pub want: bool,
+    pub verdict: bool,
+    /// A verdict's rolling cache and its test's id there (decision 0478 R3): its verdicts read there first and kept
+    /// there once made, as the program's.
+    pub kept: Option<(*const u8, u32)>,
+    pub unheld: core::cell::Cell<u64>,
+}
+
+impl<const S: usize> Step<S> for TextTest {
+    type Setup<'a> = TextTestSetup;
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextTestSetup, c: &mut Chunk<S>, next: &mut N) {
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        let mut x = Vec::new();
+        for &r in &at[..n] {
+            let r = r as usize;
+            x.clear();
+            // An unheld symbol is not walked: a verdict of it is false, a test's row is no row (the program's).
+            let is = match s.x {
+                Opnd::Sym(v) if s.verdict && !(0..=u32::MAX as i64).contains(&val(v, c, r)) => Some(false),
+                // A verdict kept: read, not walked (`verdict_get`); one walked is kept (`verdict_put`).
+                Opnd::Sym(v) if s.verdict && s.kept.is_some() => {
+                    let ((vc, test), id) = (s.kept.expect("kept"), val(v, c, r) as u32);
+                    // SAFETY: the store's rolling cache, live while the class runs.
+                    match unsafe { rerail_ukl_rust::join_program::kept_verdict(vc, test, id) } {
+                        0 if !opnd_bytes(s.atoms, &s.book, s.x, c, r, &mut x) => {
+                            s.unheld.set(s.unheld.get() + 1);
+                            Some(false)
+                        }
+                        0 => {
+                            let passes = s.test.accepts(&x);
+                            // SAFETY: as the read's.
+                            unsafe { rerail_ukl_rust::join_program::keep_verdict(vc, test, id, if passes { 2 } else { 1 }) };
+                            Some(passes)
+                        }
+                        got => Some(got == 2),
+                    }
+                }
+                o if !opnd_bytes(s.atoms, &s.book, o, c, r, &mut x) => {
+                    s.unheld.set(s.unheld.get() + 1);
+                    s.verdict.then_some(false)
+                }
+                _ => Some(s.test.accepts(&x)),
+            };
+            if is != Some(s.want) {
+                c.live[r / 64] &= !(1 << (r % 64));
+            }
+        }
+        next(c);
+    }
+}
+
+/// Each live row kept where the program's `textop_pass` keeps it: X a pattern (or, `split`, a set of them, 0x1f
+/// between), Y passing where one is Y (`op` 0), Y's prefix (1) or its suffix (2, 3), the verdict held to `keep`. An
+/// unheld operand reads as none and is counted `unheld`, as is a set's separator where `host` (the program's flags:
+/// its stratum is then the host's).
+pub struct TextOp;
+pub struct TextOpSetup {
+    pub atoms: *const u8,
+    pub book: Texts,
+    pub x: Opnd,
+    pub y: Opnd,
+    pub op: u32,
+    pub keep: bool,
+    pub split: bool,
+    pub host: bool,
+    pub unheld: core::cell::Cell<u64>,
+}
+
+impl<const S: usize> Step<S> for TextOp {
+    type Setup<'a> = TextOpSetup;
+    #[inline(always)]
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextOpSetup, c: &mut Chunk<S>, next: &mut N) {
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        let (mut x, mut y) = (Vec::new(), Vec::new());
+        for &r in &at[..n] {
+            let r = r as usize;
+            x.clear();
+            y.clear();
+            let mut flagged = !(opnd_bytes(s.atoms, &s.book, s.x, c, r, &mut x) & opnd_bytes(s.atoms, &s.book, s.y, c, r, &mut y));
+            let one = |p: &[u8]| match s.op {
+                0 => p == &y[..],
+                1 => y.starts_with(p),
+                _ => y.ends_with(p),
+            };
+            let is = if s.split {
+                flagged |= s.host && x.contains(&0x1f);
+                x.split(|&b| b == 0x1f).any(one)
+            } else {
+                one(&x)
+            };
+            if flagged {
+                s.unheld.set(s.unheld.get() + 1);
+            }
+            if is != s.keep {
+                c.live[r / 64] &= !(1 << (r % 64));
+            }
         }
         next(c);
     }

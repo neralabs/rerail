@@ -466,6 +466,67 @@ unsafe fn cache_done(t: *const u8, a0: u64, entry: u64) {
     cache::done(at_(t, a0), entry)
 }
 
+/// Test `test`'s verdict of symbol `sym` in the rolling cache at `vc` (decision 0478 R3): 0 none kept yet, 1 it fails,
+/// 2 it passes (`row_text`'s `verdict_get`).
+///
+/// # Safety
+///
+/// `vc` is the store's rolling cache, live while this runs.
+pub unsafe fn kept_verdict(vc: *const u8, test: u32, sym: u32) -> u32 {
+    // SAFETY: as this function's.
+    unsafe { verdict_get(vc, 0, test, sym) }
+}
+
+/// Keeps test `test`'s verdict of `sym` (1 fails, 2 passes) in the rolling cache at `vc` (`row_text`'s `verdict_put`).
+///
+/// # Safety
+///
+/// As `kept_verdict`'s.
+pub unsafe fn keep_verdict(vc: *const u8, test: u32, sym: u32, verdict: u32) {
+    // SAFETY: as this function's.
+    unsafe { verdict_put(vc, 0, test, sym, verdict) };
+}
+
+/// The text of functions `fns` of symbol `sym` kept in the rolling cache at `vc` (`row_text`'s `text_find`): its bytes
+/// in the cache's entry, to be copied before the cache is written again.
+///
+/// # Safety
+///
+/// As `kept_verdict`'s.
+pub unsafe fn kept_text<'a>(vc: *const u8, fns: u32, sym: u32) -> Option<&'a [u8]> {
+    // SAFETY: as this function's; a found entry's length at 12, its bytes at 16 (the kernels' layout).
+    unsafe {
+        let e = text_find(vc, 0, fns, sym);
+        if e & 3 != 0 {
+            return None;
+        }
+        let e = e as *const u8;
+        let len = (e.add(12) as *const u32).read_unaligned().wrapping_sub(16);
+        Some(core::slice::from_raw_parts(e.add(16), len as usize))
+    }
+}
+
+/// Keeps text `b` of functions `fns` of `sym` in the rolling cache at `vc`, as `row_text` keeps one it made (none past
+/// 4096 bytes, none whose entry another writer took).
+///
+/// # Safety
+///
+/// As `kept_verdict`'s.
+pub unsafe fn keep_text(vc: *const u8, fns: u32, sym: u32, b: &[u8]) {
+    if b.len() > 4096 {
+        return;
+    }
+    // SAFETY: as this function's; an entry taken is this writer's, its payload at 16.
+    unsafe {
+        let e = text_open(vc, 0, fns, sym, b.len() as u32);
+        if e & 3 == 1 {
+            let e = (e & !3) as *mut u8;
+            core::ptr::copy_nonoverlapping(b.as_ptr(), e.add(16), b.len());
+            cache_done(vc, 0, e as u64);
+        }
+    }
+}
+
 // ---- Views read in place (decision 0353 step 4d). ----
 
 unsafe fn view_block(d: *const ViewDir) -> *const u8 {
@@ -1479,6 +1540,57 @@ impl Automaton {
         let q = x.parts().iter().fold(self.start, |q, &(_, p, n)| self.walk(q, p, n));
         let eoi = self.tab.add(256 + (self.s * self.c) as usize);
         *eoi.add(self.s as usize + *eoi.add(q as usize) as usize) != 0
+    }
+}
+
+/// A text test's automaton (`text::table::Table`'s bytes at `tab`, its states, classes and start: a row text's
+/// `P[2..5]`), as a row text's stage walks it: whether it accepts a text.
+pub struct TextTest(Automaton);
+
+impl TextTest {
+    /// # Safety
+    ///
+    /// `tab` is the table's bytes, live while it is.
+    pub unsafe fn new(tab: *const u8, states: u32, classes: u32, start: u32) -> Self {
+        // SAFETY: as this function's.
+        TextTest(unsafe { Automaton::new(tab, states, classes, start) })
+    }
+
+    /// Whether it accepts `x` (`Automaton::verdict`).
+    pub fn accepts(&self, x: &[u8]) -> bool {
+        // SAFETY: its table is live (`new`'s), `x` the caller's.
+        unsafe { self.0.verdict(&Txt::raw(x.as_ptr(), x.len() as u32)) }
+    }
+}
+
+/// `replace_all` of the replacer whose bytes are at `g` (`text::table::Replacer`'s) in `x` by `z`, as a row text's
+/// stage makes it (`rx_replace_txt`).
+///
+/// # Safety
+///
+/// `g` is a replacer's bytes, live while this runs.
+pub unsafe fn rx_replace(g: *const u8, x: &[u8], z: &[u8]) -> Vec<u8> {
+    let (tx, tz) = (Txt::raw(x.as_ptr(), x.len() as u32), Txt::raw(z.as_ptr(), z.len() as u32));
+    // SAFETY: as this function's; the second walk writes the first's length into `out`'s room.
+    unsafe {
+        let n = rx_replace_txt(g, &tx, &tz, None) as usize;
+        let mut out = Vec::with_capacity(n);
+        rx_replace_txt(g, &tx, &tz, Some(out.as_mut_ptr()));
+        out.set_len(n);
+        out
+    }
+}
+
+/// `sql_replace`'s literal replacement of `y` in `x` by `z`, as a row text's stage makes it (`lit_replace_txt`).
+pub fn lit_replace(x: &[u8], y: &[u8], z: &[u8]) -> Vec<u8> {
+    let (tx, ty, tz) = (Txt::raw(x.as_ptr(), x.len() as u32), Txt::raw(y.as_ptr(), y.len() as u32), Txt::raw(z.as_ptr(), z.len() as u32));
+    // SAFETY: the texts are the caller's; the second walk writes the first's length into `out`'s room.
+    unsafe {
+        let n = lit_replace_txt(&tx, &ty, &tz, None) as usize;
+        let mut out = Vec::with_capacity(n);
+        lit_replace_txt(&tx, &ty, &tz, Some(out.as_mut_ptr()));
+        out.set_len(n);
+        out
     }
 }
 
@@ -4617,6 +4729,12 @@ pub struct Record {
     /// A witness's probes (`Stage::agg[0]` of them): each one's record and the blocks its relation and far base lie
     /// in (`Job::bs`, `w`, `wf`).
     pub witness: Vec<(*const Stage, *const u8, *const u8)>,
+    /// A row text's automaton (`Job::g`) and its numbers (`P[1..5]`: its scratch's states, a test table's states,
+    /// classes, start): none for another job.
+    pub auto: Option<(*const u8, [u32; 4])>,
+    /// A row text's rolling cache (`Job::vc`) and its id there (`P[5]`: a test's, or its text functions'); none for
+    /// another job.
+    pub kept: Option<(*const u8, u32)>,
 }
 
 /// The stage records of the launch whose buffers `argv` holds (`join_run`'s), each once, in its jobs' order: the jobs
@@ -4643,7 +4761,9 @@ pub unsafe fn records(argv: *const *const u8, items: usize) -> Vec<Record> {
             let jw = |k: usize| core::ptr::addr_of!(j.at).cast::<u32>().add(k).read_volatile();
             let pick = |at: u32, own: *mut i64| if at != 0 { arena.add(at as usize - 1) } else { own };
             let witness = if kind == PK_WITNESS_COUNT { (0..(*j.s).agg[0].min(3) as usize).map(|k| (j.bs.add(k), j.w[k] as *const u8, j.wf[k])).collect() } else { Vec::new() };
-            Record { kind, job: x, stage: j.s, l: pick(jw(4), j.l as *mut i64), o: pick(jw(5), j.o), r: j.r as *const u8, rf: j.rf, totals: j.totals, d: j.d, a: j.a, f: j.f, witness }
+            let auto = (kind == PK_ROW_TEXT && !j.g.is_null() && !j.p.is_null()).then(|| (j.g as *const u8, [1, 2, 3, 4].map(|k| *j.p.add(k))));
+            let kept = (kind == PK_ROW_TEXT && !j.vc.is_null() && !j.p.is_null()).then(|| (j.vc as *const u8, *j.p.add(5)));
+            Record { kind, job: x, stage: j.s, l: pick(jw(4), j.l as *mut i64), o: pick(jw(5), j.o), r: j.r as *const u8, rf: j.rf, totals: j.totals, d: j.d, a: j.a, f: j.f, witness, auto, kept }
         })
         .collect()
 }

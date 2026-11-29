@@ -35,9 +35,11 @@ fn descs(chain: &Chain, upto: usize) -> Vec<Desc<'_>> {
             // A witness reads its first atom and its probes through the program's readers, a relation or a view alike.
             let witness = s.mode == 11;
             let by_consts = k == 0 && rerail_join_classes::class::first_by_consts(s.mode, s.nkeys, &s.key_kind);
-            let view = (witness || by_consts || s.r_view != 0 || s.v_has != 0 || (s.mode == 10 && !s.v_dir.is_null())).then_some(rerail_join_classes::view::BoundStage { stage: s, r: r.r, rf: r.rf });
+            let view = (witness || by_consts || s.r_view != 0 || s.v_has != 0 || (matches!(s.mode, 6 | 7 | 10) && !s.v_dir.is_null())).then_some(rerail_join_classes::view::BoundStage { stage: s, r: r.r, rf: r.rf });
             let mut d = rerail_join_classes::desc!(s, rel(r), s.r_index, rerail_join_classes::class::Form::Stage, view);
             // SAFETY: a probe's record, in the launch's buffers, which its `Loaded` holds.
+            d.auto = r.auto;
+            d.cache_id = r.kept.map(|k| k.1);
             d.witness = r.witness.iter().map(|&(b, w, wf)| rerail_join_classes::view::BoundStage { stage: unsafe { &*b }, r: w, rf: wf }).collect();
             d
         })
@@ -49,15 +51,20 @@ fn atoms(chain: &Chain) -> *const u8 {
     chain.records.iter().find(|r| matches!(stage(r).mode, 6 | 7 | 10)).map_or(chain.records[0].d, |r| r.d)
 }
 
+/// The launch's rolling cache, as its row texts' jobs bind it: null where none of the chain's does.
+fn cache(chain: &Chain) -> *const u8 {
+    chain.records.iter().find_map(|r| r.kept.map(|k| k.0)).unwrap_or(core::ptr::null())
+}
+
 /// The parts of a chain's first `upto` records, by name; the first record no part is of, named.
 pub fn parts(chain: &Chain, upto: usize, slots: &[usize]) -> Result<Vec<&'static str>, String> {
     let d = descs(chain, upto);
-    class::parts(&d, atoms(chain), slots).map(|p| class::names(&p))
+    class::parts(&d, atoms(chain), cache(chain), slots).map(|p| class::names(&p))
 }
 
 /// The class of a chain's first `upto` records, run: its rows' `slots`.
 pub fn run(chain: &Chain, upto: usize, slots: &[usize]) -> Result<Made, String> {
     let d = descs(chain, upto);
-    let parts = class::parts(&d, atoms(chain), slots)?;
+    let parts = class::parts(&d, atoms(chain), cache(chain), slots)?;
     class::run(&parts, slots)
 }

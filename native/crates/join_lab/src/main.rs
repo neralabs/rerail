@@ -258,6 +258,10 @@ fn main() {
                     }
                     // Its bound slots, less a made text's (a class's is a range of its atom, which only its test reads).
                     let slots: Vec<usize> = c.bound(upto).into_iter().filter(|&k| !(0..upto).any(|j| c.stage(j).mode == 10 && c.stage(j).bind_slot[0] as usize == k)).collect();
+                    if slots.is_empty() {
+                        println!("{} chain {i}: no slot bound in its first {upto} stages: its rows are none to compare", w.name());
+                        continue;
+                    }
                     let (width, rows) = c.rows_of(upto - 1);
                     let want: Vec<i64> = rows.chunks(width.max(1)).flat_map(|r| slots.iter().map(move |&k| r[k])).collect();
                     let mut best = f64::INFINITY;

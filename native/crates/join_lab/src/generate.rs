@@ -35,7 +35,7 @@ fn desc(s: &Stage) -> Result<Desc<'static>, String> {
     if form == Form::Stage && !matches!(input, "derived" | "none" | "view") {
         return Err(format!("a {} stage over {input}", s.kind));
     }
-    if matches!(s.kind.as_str(), "own" | "verdict") {
+    if s.kind == "own" {
         return Err(format!("a {} stage", s.kind));
     }
     let m = mode(&s.mode).ok_or_else(|| format!("a stage of mode {}", s.mode))?;
@@ -47,6 +47,8 @@ fn desc(s: &Stage) -> Result<Desc<'static>, String> {
         viewed: input == "view",
         view: None,
         witness: Vec::new(),
+        auto: None,
+        cache_id: None,
         nkeys: 0,
         key_kind: [0; 8],
         key_slot: [0; 8],

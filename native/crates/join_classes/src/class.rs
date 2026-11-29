@@ -5,7 +5,7 @@
 use crate::parts::{EmitSetup, ProbeSetup, STEPS_MOST, ScanSetup, TextLenSetup, Val};
 use crate::parts::{AggSetup, FilterSetup, MapSetup};
 use crate::rowprog::{Bind, Read, RowProg, Src};
-use crate::text::{Make, MadeTextSetup, Opnd, SubTextSetup, TextCmpSetup, TextIsSetup, Texts};
+use crate::text::{Make, MadeTextSetup, Opnd, SubTextSetup, TextCmpSetup, TextIsSetup, TextOpSetup, TextTestSetup, Texts};
 use crate::view::{BoundStage, NodeTextSetup, ViewSetup, WKey, WitnessSetup};
 use rerail_blocks::relation::Relation;
 
@@ -43,6 +43,11 @@ pub struct Desc<'a> {
     /// A witness's probes after its first atom, each its record as the device bound it (`WitnessSetup`); a
     /// catalogue's stage has none to read.
     pub witness: Vec<BoundStage<'a>>,
+    /// A row text's automaton as its stage reads it (`Job::g`'s bytes, live while the class runs) and its numbers
+    /// (`[its scratch's states, a test table's states, classes, start]`); a catalogue's stage has none.
+    pub auto: Option<(*const u8, [u32; 4])>,
+    /// A row text's id in the store's rolling cache (a test's verdicts, or its text functions' texts: `P[5]`).
+    pub cache_id: Option<u32>,
     pub nkeys: u32,
     pub key_kind: [u32; 8],
     pub key_slot: [u32; 8],
@@ -106,6 +111,8 @@ macro_rules! desc {
             viewed: view.is_some(),
             view,
             witness: Vec::new(),
+            auto: None,
+            cache_id: None,
             nkeys: s.nkeys,
             key_kind: s.key_kind,
             key_slot: s.key_slot,
@@ -159,6 +166,8 @@ pub enum Part<'a> {
     NodeText(NodeTextSetup<'a>),
     MadeText(MadeTextSetup),
     TextCmp(TextCmpSetup),
+    TextTest(TextTestSetup),
+    TextOp(TextOpSetup),
     Witness(WitnessSetup<'a>),
 }
 
@@ -183,6 +192,8 @@ impl Part<'_> {
             Part::NodeText(_) => "NodeText",
             Part::MadeText(_) => "MadeText",
             Part::TextCmp(_) => "TextCmp",
+            Part::TextTest(_) => "TextTest",
+            Part::TextOp(_) => "TextOp",
             Part::Witness(_) => "Witness",
         }
     }
@@ -210,6 +221,8 @@ impl Part<'_> {
             Part::NodeText(s) => s.unheld.get(),
             Part::MadeText(s) => s.unheld.get(),
             Part::TextCmp(s) => s.unheld.get(),
+            Part::TextTest(s) => s.unheld.get(),
+            Part::TextOp(s) => s.unheld.get(),
             _ => 0,
         }
     }
@@ -231,11 +244,12 @@ fn made_text(s: &Desc) -> bool {
     let (op, f) = (s.agg[0] & 15, (s.agg[0] >> 16) & 255);
     let kinds_ok = |k: u32| k <= 3;
     let made = match op {
-        0 | 1 => kinds_ok((s.agg[1] >> 4) & 15),
-        4 => matches!(f, 5 | 10 | 11) || (f == 12 && kinds_ok((s.agg[1] >> 4) & 15) && kinds_ok((s.agg[1] >> 8) & 15)),
+        0..=2 => kinds_ok((s.agg[1] >> 4) & 15),
+        4 => matches!(f, 5 | 6 | 10 | 11) || (f == 12 && kinds_ok((s.agg[1] >> 4) & 15) && kinds_ok((s.agg[1] >> 8) & 15)),
         _ => false,
     };
-    made && kinds_ok(s.agg[1] & 15) && s.agg[0] & (7 << 9) == 0
+    // Kept (bit 9) is the program's memo of a symbol's text in the rolling cache: the same text either way.
+    made && kinds_ok(s.agg[1] & 15) && s.agg[0] & (3 << 10) == 0
 }
 
 /// A text operand of kind `kind` (`txt_of`'s: a symbol, a cat of two, dotted or not, a made text) at key `k`.
@@ -243,7 +257,9 @@ fn opnd(s: &Desc, kind: u32, k: usize) -> Result<Opnd, String> {
     Ok(match kind {
         0 => Opnd::Sym(key(s, k)?),
         1 | 2 => Opnd::Cat(key(s, k)?, key(s, k + 1)?, kind == 1),
-        _ => Opnd::Made(key(s, k)?),
+        3 => Opnd::Made(key(s, k)?),
+        // A node's text: read through the stage's node view, bound as its record (`Desc::view`).
+        _ => Opnd::Node(key(s, k)?, s.view.ok_or("a node's text with no node view bound")?.stage),
     })
 }
 
@@ -346,6 +362,8 @@ enum Spec {
     NodeText { from: usize, to: usize },
     MadeText { x: Opnd, make: Make, to: usize },
     TextCmp { f: u32, x: Opnd, y: Opnd, to: usize },
+    TextTest { x: Opnd, want: bool, verdict: bool },
+    TextOp { x: Opnd, y: Opnd, op: u32, keep: bool, split: bool, host: bool },
     Witness { keys: Vec<Val>, probes: Vec<(Vec<WKey>, bool)> },
 }
 
@@ -370,6 +388,8 @@ impl Spec {
             Spec::NodeText { .. } => "NodeText",
             Spec::MadeText { .. } => "MadeText",
             Spec::TextCmp { .. } => "TextCmp",
+            Spec::TextTest { .. } => "TextTest",
+            Spec::TextOp { .. } => "TextOp",
             Spec::Witness { .. } => "Witness",
         }
     }
@@ -514,7 +534,7 @@ fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
             STRCMP if s.agg[0] == 1 && s.agg[1] & 15 == 0 && s.key_kind[0] == KEY_SLOT => Spec::TextLen { from: slot(s.key_slot[0]).map_err(at)?, to: slot(s.bind_slot[0]).map_err(at)? },
             // `str_cmp` (`agg[0]` 0) or `instr` (2) of operands of a symbol, a cat of two or a made text
             // (`strcmp_value`'s; a catalogue's record, which holds no keys, any).
-            STRCMP if matches!(s.agg[0], 0 | 2) && s.agg[1] & 15 <= 3 && s.agg[1] >> 4 <= 3 => {
+            STRCMP if matches!(s.agg[0], 0 | 2) && s.agg[1] & 15 <= 4 && s.agg[1] >> 4 <= 4 => {
                 if forms && s.nkeys == 0 {
                     let o = Opnd::Sym(Val::Const(0));
                     Spec::TextCmp { f: s.agg[0], x: o, y: o, to: 0 }
@@ -568,7 +588,13 @@ fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
                     let x = opnd(s.agg[1] & 15, 0).map_err(at)?;
                     let make = match (s.agg[0] & 15, (s.agg[0] >> 16) & 255) {
                         (op @ (0 | 1), _) => Make::Cat { dot: op == 0, y: opnd((s.agg[1] >> 4) & 15, 2).map_err(at)? },
+                        (2, _) => {
+                            let (g, _) = s.auto.ok_or_else(|| at("a replacement with no automaton bound".into()))?;
+                            Make::Replace { g, y: opnd((s.agg[1] >> 4) & 15, 2).map_err(at)? }
+                        }
                         (_, 10) => Make::Copy,
+                        // `sql_replace`'s pattern and replacement are symbols (`txt_of`'s kind 0, keys 2 and 4).
+                        (_, 6) => Make::LitReplace { y: Opnd::Sym(key(s, 2).map_err(at)?), z: Opnd::Sym(key(s, 4).map_err(at)?) },
                         (_, 12) => Make::Between { y: opnd((s.agg[1] >> 4) & 15, 2).map_err(at)?, z: opnd((s.agg[1] >> 8) & 15, 4).map_err(at)? },
                         (_, f) => Make::Digits { n: key(s, 5).map_err(at)?, width: if f == 11 { Some(key(s, 6).map_err(at)?) } else { None } },
                     };
@@ -577,6 +603,8 @@ fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
                         (n.mode == ROWTEXT && made_text(n) && ((q == 0 && n.agg[1] & 15 == 3) || (q == 2 && n.agg[0] & 15 <= 1 && (n.agg[1] >> 4) & 15 == 3)))
                             || (n.mode == TEXTOP && q == 0 && n.agg[0] & 32 == 0 && n.agg[1] & 15 == 3 && (n.agg[1] >> 4) & 15 == 0)
                             || (n.mode == STRCMP && matches!(n.agg[0], 0 | 2) && ((q == 0 && n.agg[1] & 15 == 3) || (q == 2 && n.agg[1] >> 4 == 3)))
+                            || (n.mode == ROWTEXT && n.agg[0] & 15 == 3 && q == 0 && n.agg[1] & 15 == 3)
+                            || (n.mode == TEXTOP && q == 2 && n.agg[1] & 15 != 3 && n.agg[1] >> 4 == 3)
                     };
                     let misread = d[k + 1..].iter().any(|n| {
                         (0..n.nkeys.min(8) as usize).any(|q| n.key_kind[q] == KEY_SLOT && n.key_slot[q] as usize == to && !as_operand(n, q))
@@ -589,6 +617,16 @@ fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
                     Spec::MadeText { x, make, to }
                 }
             }
+            // A text test by the stage's automaton (`row_text`'s op 3, of a symbol, a cat or a made text; op 5, a
+            // symbol's verdict): its rows those whose verdict is `want` (bit 8).
+            ROWTEXT if matches!(s.agg[0] & 15, 3 | 5) && s.agg[1] & 15 <= 3 && s.agg[0] & (7 << 9) == 0 => {
+                if !forms && s.auto.is_none() {
+                    return Err(at("a text test with no automaton bound".into()));
+                }
+                let (verdict, want) = (s.agg[0] & 15 == 5, (s.agg[0] >> 8) & 1 != 0);
+                let x = if forms && s.nkeys == 0 { Opnd::Sym(Val::Const(0)) } else if verdict { Opnd::Sym(key(s, 0).map_err(at)?) } else { opnd(s, s.agg[1] & 15, 0).map_err(at)? };
+                Spec::TextTest { x, want, verdict }
+            }
             // A made text tested against a symbol (`textop_pass`: one pattern, no set of them).
             TEXTOP if s.agg[0] & 32 == 0 && s.agg[1] & 15 == 3 && (s.agg[1] >> 4) & 15 == 0 => match specs.last() {
                 Some(&Spec::SubText { from, to, .. }) => Spec::TextIs { src: from, range: to, y: key(s, 2).map_err(at)?, op: (s.agg[0] >> 1) & 3, keep: s.agg[0] & 1 != 0, made: false },
@@ -598,6 +636,15 @@ fn specs(d: &[Desc], out: &[usize], forms: bool) -> Result<Vec<Spec>, String> {
                 }
                 _ => return Err(at("a text test of no made text before it".into())),
             },
+            // A text test of others (`textop_pass`): X a symbol, a cat or a node's text, Y any operand.
+            TEXTOP if s.agg[1] & 15 != 3 && s.agg[1] & 15 <= 4 && (s.agg[1] >> 4) <= 4 => {
+                let (x, y) = if forms && s.nkeys == 0 {
+                    (Opnd::Sym(Val::Const(0)), Opnd::Sym(Val::Const(0)))
+                } else {
+                    (opnd(s, s.agg[1] & 15, 0).map_err(at)?, opnd(s, s.agg[1] >> 4, 2).map_err(at)?)
+                };
+                Spec::TextOp { x, y, op: (s.agg[0] >> 1) & 3, keep: s.agg[0] & 1 != 0, split: s.agg[0] & 32 != 0, host: s.agg[0] & 64 != 0 }
+            }
             _ => return Err(at(format!("no part of it (agg {:?})", s.agg))),
             },
         };
@@ -627,7 +674,10 @@ pub fn fits(d: &[Desc], out: &[usize]) -> Result<Vec<&'static str>, String> {
 
 /// The parts of a run's stages `d`, its texts read through the atoms' directory `atoms`, its rows the slots `out`
 /// (`specs`), each probe's relation's columns read.
-pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, out: &[usize]) -> Result<Vec<Part<'a>>, String> {
+///
+/// `cache` is the store's rolling cache (decision 0478 R3: the verdicts and kept texts the program reads and keeps),
+/// null where none is: a verdict and a kept text are then made each time.
+pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, cache: *const u8, out: &[usize]) -> Result<Vec<Part<'a>>, String> {
     let specs = specs(d, out, false)?;
     let book: Texts = Default::default();
     Ok(specs
@@ -658,8 +708,20 @@ pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, out: &[usize]) -> Result<Vec<
                     Part::Witness(unsafe { WitnessSetup::new(s.view.expect("a bound witness"), keys, probes) })
                 }
                 Spec::NodeText { from, to } => Part::NodeText(NodeTextSetup::new(s.view.expect("a bound node view"), from, to, book.clone())),
-                Spec::MadeText { x, make, to } => Part::MadeText(MadeTextSetup::new(atoms, book.clone(), x, make, to)),
+                Spec::MadeText { x, make, to } => {
+                    // Kept (bit 9): by its functions' id and key 7's symbol in the rolling cache.
+                    let kept = (s.agg[0] & (1 << 9) != 0 && !cache.is_null()).then(|| (cache, s.cache_id.expect("a kept text's functions"), key(s, 7).expect("a kept text's symbol")));
+                    Part::MadeText(MadeTextSetup::new(atoms, book.clone(), x, make, to).kept(kept))
+                }
                 Spec::TextCmp { f, x, y, to } => Part::TextCmp(TextCmpSetup { atoms, book: book.clone(), f, x, y, to, unheld: Default::default() }),
+                Spec::TextOp { x, y, op, keep, split, host } => Part::TextOp(TextOpSetup { atoms, book: book.clone(), x, y, op, keep, split, host, unheld: Default::default() }),
+                Spec::TextTest { x, want, verdict } => {
+                    let (g, n) = s.auto.expect("a bound automaton");
+                    // SAFETY: a stage's automaton is live while its run is (`Desc::auto`).
+                    let test = unsafe { rerail_ukl_rust::join_program::TextTest::new(g, n[1], n[2], n[3]) };
+                    let kept = (verdict && !cache.is_null()).then(|| (cache, s.cache_id.expect("a verdict's test")));
+                    Part::TextTest(TextTestSetup { atoms, book: book.clone(), test, x, want, verdict, kept, unheld: Default::default() })
+                }
                 Spec::View { mode, first, keys, cols, prog, carry } => {
                     // SAFETY: the view a stage's record binds is live while its run is (the caller's buffers).
                     let v = unsafe { ViewSetup::new(s.view.expect("a bound view"), keys, cols, prog, carry) };
