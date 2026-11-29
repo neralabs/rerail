@@ -2828,23 +2828,24 @@ impl Source for MadeRows {
         let (_, rows) = self.rows_at(keys.into_iter().collect(), columns[lead], &values[lead..=lead], |r, row| columns.iter().zip(values).all(|(&c, &v)| Source::value(r, row, c) == v))?;
         Some(rows)
     }
+    /// A key column of the made rows (`Relation::keys_rows`: as many distinct values as rows). Before the rows are
+    /// made, none: the template holds none of them, and an empty or one-row table has every column a key, so a plan
+    /// made then (`setfix::at_most_one`) took `docof` by its document for a one-row lookup and kept one node a
+    /// document.
     fn keys_rows(&self, _column: usize) -> bool {
-        match self.done() {
-            Some(t) => t.keys_rows(_column),
-            None => self.template().keys_rows(_column),
-        }
+        self.done().is_some_and(|t| t.keys_rows(_column))
     }
     /// A batch of rows by their own id (decision 0706 E1; a fused row program's tests of the nodes it bound, t57
-    /// E6) as `keys_rows` answers: the relation's once made, else its template's (a view of the tape reads a node's
-    /// document in place, makes no document's rows).
+    /// E6): the relation's once made, else its template's (a view of the tape reads a node's document in place, makes
+    /// no document's rows). No key is claimed before the rows are made (`keys_rows`): this read is by own id alone.
     fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], cursor: &mut crate::code_rule_dsl::facts::vtab::ProbeCursor) -> bool {
         match self.done() {
             Some(t) => t.read_own_batch(column, values, reads, out, found, cursor),
             None => self.template().read_own_batch(column, values, reads, out, found, cursor),
         }
     }
-    /// A key column's row. `keys_rows` answers from the template before the rows are made, and a key's values are one
-    /// row each in any order of the rows: but a measure's sample makes its documents' groups first
+    /// A key column's row. `keys_rows` answers from the made rows, and a key's values are one row each in any order of
+    /// the rows: but a measure's sample makes its documents' groups first
     /// (`Batch::sample_groups`), so the made relation's rows may not be in the order of its ids, and its column then
     /// not a key it searches (`Relation::key_row`). Then the row is its index's (`sorted_rows`), nothing allocated.
     fn key_row(&self, _column: usize, _value: i64) -> Option<usize> {

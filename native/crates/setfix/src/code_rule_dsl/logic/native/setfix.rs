@@ -4791,11 +4791,44 @@ pub fn step_counts(conn: impl Scoped, name: &str) -> Result<Vec<Vec<(i64, i64)>>
     Ok(out)
 }
 
-/// A level's build ahead (decision 0706 step 1): the indexes its membership steps' use so far in the run pays for, on
-/// the relations `reads` that the run holds, built now into their blocks. Returns (indexes built, relations).
-pub fn prefetch_indexes(conn: &Connection, reads: &std::collections::BTreeSet<String>) -> (usize, usize) {
+/// What a stratum waits for before it runs (decision 0730), each an item built once by whoever takes it:
+/// - the indexes its membership steps' use so far in the run pays for, on the relations `reads` that the run holds
+///   (decision 0706 step 1);
+/// - the count tables its count reads `wants` that an earlier chunk found worth building (decision 0095 §5);
+/// - the indexes its seed joins `specs` probe their relations by, as the device would compile them (`host`: its join
+///   programs the host's; decision 0707), where the device is on.
+///
+/// Made from the connection's scope alone (its data: the derived relations, the bound sources, the memoized symbols;
+/// no SQL), so on any thread: a job of the stream, beside the strata (decision 0730). Built off it too.
+pub fn ahead_items(conn: impl Scoped, reads: &std::collections::BTreeSet<String>, wants: &std::collections::BTreeSet<(String, Vector<usize>)>, specs: &[&Join], device: Option<bool>) -> Result<Vec<crate::code_rule_dsl::logic::device::Ahead>> {
+    let conn = conn.db();
     let on = on(conn);
-    access::prefetch(reads, |name| on.derived.lock().get(name).cloned(), |name| crate::code_rule_dsl::facts::vtab::bound_source(conn, name))
+    let mut items = access::items(reads, |name| on.derived.lock().get(name).cloned(), |name| crate::code_rule_dsl::facts::vtab::bound_source(conn, name));
+    items.extend(table::items(wants, |name| on.derived.lock().get(name).cloned()));
+    let Some(host) = device else { return Ok(items) };
+    let Some(dev) = solver().filter(|d| d.join_available()) else { return Ok(items) };
+    if specs.is_empty() {
+        return Ok(items);
+    }
+    let _host = host.then(rerail_accel::gpu::shared::on_host);
+    let symbols = symbols(conn)?;
+    let mut syms = Interner::for_loading(&symbols);
+    let plans: Vec<JoinPlan> = specs.iter().filter_map(|spec| {
+        let j = join_rule(conn, spec, &mut syms).ok()?;
+        // No own texts: the plan's head is not read (`usize::MAX`).
+        dev.compile_join(&j, &spec.to_text(), &[], &[], usize::MAX).ok()
+    }).collect();
+    // Each built where the plans were compiled for (`on_host`): the job that builds it is the stream's, not this
+    // thread's, and does not carry the binding.
+    items.extend(dev.index_items(&plans.iter().collect::<Vec<_>>()).map_err(err)?.into_iter().map(|mut i| {
+        let build = i.build;
+        i.build = Box::new(move || {
+            let _host = host.then(rerail_accel::gpu::shared::on_host);
+            build()
+        });
+        i
+    }));
+    Ok(items)
 }
 
 /// The declared keys (`key` lines, decision 0361 step 6) a second row broke in component `name`'s relations since the
@@ -5772,7 +5805,7 @@ pub struct InRel { pub k: usize, n: usize, rows: Rows, pub view: Option<View>, b
                    /// Its count tables by key columns (decision 0098 §1, `table`), built when a count step's walks have
                    /// cost as much, or ahead in a level's device wave; shared by every step that counts it so.
                    tables: Mutex<HashMap<Vector<usize>, Arc<table::Table>>>,
-                   /// Indexes the level's builds ahead made in its block (decision 0706, `access::prefetch`): a reader
+                   /// Indexes the level's builds ahead made in its block (decision 0706, `access::items`): a reader
                    /// that found none looks again only when this has moved.
                    ahead: std::sync::atomic::AtomicU32,
                    /// The relation's table, once the run holds it by name (`r:` sources).
@@ -6652,7 +6685,7 @@ pub struct Csr { cols: Vector<usize>, source: bool, sorted: bool, chain: Option<
                  /// `access::orders_ahead`), found by its first probe after.
                  by_value: OnceLock<(crate::code_rule_dsl::facts::rows::InBlock, usize)>,
                  /// A test's membership filter on its key's columns in its relation's block (decision 0706 E2), built by
-                 /// the level's build ahead (`access::prefetch`), found at its first test: the filter, its number, and
+                 /// the level's build ahead (`access::items`), found at its first test: the filter, its number, and
                  /// the key's places in the filter's (sorted) column order.
                  filter: OnceLock<(crate::code_rule_dsl::facts::rows::InBlock, usize, Vector<u8>)>,
                  /// Its relation's `ahead` when it last found none of its node bits, filter and rows by value, plus one
@@ -8085,13 +8118,6 @@ impl InRel {
     }
 }
 
-/// A level's device wave (decision 0095 §5, 0098 §6): the count tables its strata read (`wants`, by relation and key
-/// columns) that an earlier chunk found worth building and that this run holds, built now as one batch. Returns the
-/// launches and the relations they read.
-pub fn prefetch_tables(conn: &Connection, wants: &std::collections::BTreeSet<(String, Vector<usize>)>) -> Result<(usize, usize)> {
-    let on = on(conn);
-    table::prefetch(wants, |name| on.derived.lock().get(name).cloned()).map_err(err)
-}
 
 /// The index-cost spike's growth totals (`InRel::grow_spike`): today's ms, the mixed ms, offers, rows held, today's
 /// bytes, the mixed bytes, the mixed ms by part (set, placed, orders); the delta path's offers, today's ms and copy
@@ -9146,7 +9172,7 @@ impl InRel {
         Some((ib, i))
     }
     /// Its rows' node-keyed index on column `col` in their block (decision 0694 step 1), built by the level's build
-    /// ahead (decision 0706, `access::prefetch`): found, never built here. `None` for a view, dead rows, rows in
+    /// ahead (decision 0706, `access::items`): found, never built here. `None` for a view, dead rows, rows in
     /// several parts, or none built.
     fn node_bits(&self, col: usize) -> Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
         if self.view.is_some() || self.k == 0 || self.ndead != 0 || col >= self.k {
@@ -10916,27 +10942,8 @@ fn run_seed(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner, fresh
 }
 
 /// Sends a level's seed joins as one batch (decision 0100 §5): the launches sent.
-pub fn prefetch_joins(conn: &Connection, specs: &[Join]) -> Result<usize> {
+pub fn prefetch_joins(conn: impl Scoped, specs: &[Join]) -> Result<usize> {
     level::prefetch(conn, specs)
-}
-
-/// Decision 0707: the indexes the joins `specs` probe their relations by, built on the device before the strata that
-/// run them (`SolverDevice::build_indexes`), as the device would compile them (`host`: its join programs the host's).
-/// How many it built; none with no device.
-pub fn prefetch_device_indexes(conn: &Connection, specs: &[&Join], host: bool) -> Result<usize> {
-    let Some(dev) = solver().filter(|d| d.join_available()) else { return Ok(0) };
-    let _host = host.then(rerail_accel::gpu::shared::on_host);
-    let symbols = symbols(conn)?;
-    let mut syms = Interner::for_loading(&symbols);
-    let plans: Vec<JoinPlan> = specs.iter().filter_map(|spec| {
-        let j = join_rule(conn, spec, &mut syms).ok()?;
-        // No own texts: the plan's head is not read (`usize::MAX`).
-        dev.compile_join(&j, &spec.to_text(), &[], &[], usize::MAX).ok()
-    }).collect();
-    if plans.is_empty() {
-        return Ok(0);
-    }
-    dev.build_indexes(&plans.iter().collect::<Vec<_>>()).map_err(err)
 }
 
 /// Drops a chunk's pending pairs and what the lanes keep for it.
@@ -12565,7 +12572,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                       factor, screen, batch: kinds::batches(j, share == u64::MAX || !collecting, screen.map(|f| f.step), None), screening: Default::default(), tally: [0; 10], failed, snap: rerail_blocks::vector::Vector::new(), skipped: 0, deep: 0, work: 0, budget: share, stop: false,
                                       only_step: usize::MAX, only: None, list0: None, cut_from,
                                       counts: j.counts.iter().map(|_| Default::default()).collect(), first: Some((rows_of_first(j, src, store), first)),
-                                      left0: None, clock: StepClock::start(j, store.rels.get(head).map_or("?", |r| r.table.as_str())), extreme: extremes(j) };
+                                      left0: None, clock: StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table)), extreme: extremes(j) };
                     let mut slots = slots.to_vec();
                     go(&mut w, 0, &mut slots);
                     flush_batches(&mut w);
@@ -12770,7 +12777,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                        work: 0, budget: limit.as_ref().map_or(u64::MAX, |l| l.budget), stop: false,
                        only_step: limit.as_ref().and_then(|l| l.only.as_ref()).map_or(usize::MAX, |o| o.0), only: limit.and_then(|l| l.only).map(|o| o.1), list0: None,
                        cut_from: usize::MAX, counts: j.counts.iter().map(|_| Default::default()).collect(), first: None, left0: None,
-                       clock: StepClock::start(j, store.rels.get(head).map_or("?", |r| r.table.as_str())), extreme: extremes(j) };
+                       clock: StepClock::start(j, store.rels.get(head).map_or("", |r| &*r.table)), extreme: extremes(j) };
     if cx.collect.is_none() { cx.cut_from = tail(j); }
     let t_setup = t_call.map(|t| t.elapsed());
     let mut slots = vec![0i64; j.nslots];

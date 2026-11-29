@@ -216,6 +216,9 @@ pub const READS: &[Read] = &[
     // key (the descriptor is the directory). Last, so no other read's number moves.
     Read { family: Family::Relation, name: "dir_doc_of_cell", params: &[I64, I32], ret: I32, hot: true, body: crate::view_reads::dir_doc_of_cell },
     Read { family: Family::Relation, name: "dir_pos_of_cell", params: &[I64], ret: I32, hot: true, body: crate::view_reads::dir_pos_of_cell },
+    // A numbered node's field atom (`nearest(n, a, S, c)`'s `f`, Plan A step 2: the device's solve carries the last
+    // hop). Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_label", params: &[I32], ret: I64, hot: false, body: crate::view_reads::label },
 ];
 
 /// The reads of format 16 alone: a side list's value, and a node's slot (16z's parent steps read it block by

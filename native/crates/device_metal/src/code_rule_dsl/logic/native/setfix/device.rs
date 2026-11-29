@@ -493,10 +493,11 @@ fn binds(d: &mut mj::Stage, f: &rowcode::Fused, filter: bool) {
 /// whole (no keys), the CPU makes them all too, and the device takes it.
 fn readable(rel: &InRel, keys: usize) -> Result<(), String> {
     match &rel.view {
+        // A walked axis (`has`, `inside`, `nearest`, containment) probed by either key or both is read off the tape
+        // (decision 0353 step 5, `resident`): nothing is made. Asked first: `complete_rows` chooses the batch's solve.
+        Some(v) if (1..=2).contains(&keys) && rel.ndead == 0 && v.src.has_walk().is_some() => Ok(()),
         // A kind-set axis or containment is made whole by the batch's solve, and read so (decision 0277).
-        // A walked axis probed by either key or both is read off the tape (decision 0353 step 5, `resident`): nothing
-        // is made. Asked first: `complete_rows` chooses the batch's solve.
-        Some(v) if keys > 0 && v.src.made_on_lookup() && !(keys <= 2 && rel.ndead == 0 && v.src.has_walk().is_some()) && !v.src.complete_rows() => Err("an atom read by keys over a relation made on lookup".into()),
+        Some(v) if keys > 0 && v.src.made_on_lookup() && !v.src.complete_rows() => Err("an atom read by keys over a relation made on lookup".into()),
         _ => Ok(()),
     }
 }
@@ -1893,11 +1894,11 @@ fn index_counted(rel: &Arc<InRel>, ix: &mj::DevIndex, rep: &mut Report) {
     }, ix, rep);
 }
 
-/// Indexes built: ahead of the strata that probe them (`build_indexes`, decision 0707), and by a stratum's own batch.
+/// Indexes built: ahead of the strata that probe them (`build_index`, decision 0707), and by a stratum's own batch.
 static INDEX_BUILDS: [std::sync::atomic::AtomicU64; 2] = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
 
 thread_local! {
-    /// Whether this thread builds indexes ahead (`build_indexes`).
+    /// Whether this thread builds indexes ahead (`build_index`).
     static BUILDING_AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -1934,7 +1935,7 @@ fn index_counted_as(what: impl FnOnce() -> String, ix: &mj::DevIndex, rep: &mut 
         let what: String = what().chars().take(80).collect();
         // Where: the planner's build ahead (decision 0707) or the stratum whose batch asked.
         let p = crate::code_rule_dsl::logic::profile::current_path();
-        let at = if p.contains("device wave (indexes)") { "ahead".to_owned() } else { p.split('/').rev().find_map(|c| c.strip_prefix("stratum ")).map_or("?", |c| c.trim_end_matches(" (in a job)")).chars().take(40).collect() };
+        let at = if p.contains("an index built ahead") { "ahead".to_owned() } else { p.split('/').rev().find_map(|c| c.strip_prefix("stratum ")).map_or("?", |c| c.trim_end_matches(" (in a job)")).chars().take(40).collect() };
         let how = if ix.built { "built" } else { "found" };
         crate::code_rule_dsl::prof::count_named_args(format_args!("device.index {how}: {what} by {:?} @ {at}", ix.cols), ix.rows);
         crate::code_rule_dsl::prof::count_named_args(format_args!("device.indexes {how}: {what} by {:?} @ {at}", ix.cols), 1);
@@ -2590,14 +2591,57 @@ fn on_lane<R>(form: &'static str, rules: usize, f: impl FnOnce() -> Result<R, St
     })
 }
 
-/// Decision 0707: the indexes the stages of `plans` probe their relations by, built before the strata that run them,
-/// in one batch of their own, done before it returns: each stratum then finds each built (`find_index_from`), and
-/// none builds its own. Concurrent strata each built the index no committed batch had, one given back when both
-/// were done (12.2 M of the 44 M rows indexed over the data layer's 50 files). A relation not read where it lies (its
-/// stratum's upload, a copy of its own) is left to its stratum. How many indexes it built.
-pub(in crate::code_rule_dsl) fn build_indexes(plans: &[&Plan]) -> Result<usize, String> {
-    on_lane("index builds", plans.len(), || {
+/// Decision 0707's indexes as items (decision 0730): the stages of `plan` whose index is built ahead of the strata
+/// that probe it, each with its index's key (`ahead_key`) and its relation's rows. A relation not read where it lies
+/// (its stratum's upload, a copy of its own) is left to its stratum.
+pub(in crate::code_rule_dsl) fn index_stages(plan: &Plan) -> Vec<(usize, String, usize)> {
+    let mut out = Vec::new();
+    for (i, s) in plan.stages.iter().enumerate() {
+        let Kind::Atom { rel, cols } = &s.kind else { continue };
+        // An axis its stage walks on the tape has no index to build; asking where its rows lie (`read_in_place`)
+        // would solve the whole axis on the host, ahead of the level (`Within::in_block`): 2,000 samples of the
+        // build ahead on `all` (2026-11-27).
+        if cols.is_empty() || walked_by(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) {
+            continue;
+        }
+        if crate::code_rule_dsl::logic::profile::on() {
+            let what = match &rel.view {
+                Some(view) => format!("{} ({})", view.of().unwrap_or("view"), view.src.columns().join(",")),
+                None => rel.table_name().unwrap_or("?").to_owned(),
+            };
+            let ok = read_in_place(rel) || filtered_in_place(rel, cols);
+            crate::code_rule_dsl::prof::count_named_args(format_args!("device.ahead {}: {what} by {cols:?}", if ok { "offered" } else { "not in place" }), 1);
+        }
+        if !(read_in_place(rel) || filtered_in_place(rel, cols)) {
+            continue;
+        }
+        out.push((i, ahead_key(rel, cols, s.desc.mode), rel.len()));
+    }
+    out
+}
+
+/// What the index a stage probing `rel` by `cols` reads is of (`resident`'s branches): the block its rows lie in, or
+/// the view's source and its constants, and the columns. Two strata's stages with one key read one index: it is built
+/// once (decision 0730).
+fn ahead_key(rel: &Arc<InRel>, cols: &[usize], mode: u32) -> String {
+    if let Some((b, _)) = placed(rel) {
+        let by: Vec<usize> = cols.iter().map(|&c| owner_col(rel, c)).collect();
+        return format!("block {:p}+{} rows {} by {by:?}", Arc::as_ptr(&b.facts), b.at, b.rows);
+    }
+    match &rel.view {
+        Some(v) => format!("view {:p} {:?} by {cols:?} mode {mode}", Arc::as_ptr(&v.src) as *const u8, v.eqs()),
+        None => format!("rel {:p} by {cols:?}", Arc::as_ptr(rel)),
+    }
+}
+
+/// Builds the index of stage `stage` of `plan` (`index_stages`) in a batch of its own, done before it returns: each
+/// stratum that probes it then finds it built (`find_index_from`), and none builds its own (decision 0707). Concurrent
+/// strata each built the index no committed batch had, one given back when both were done (12.2 M of the 44 M rows
+/// indexed over the data layer's 50 files): the caller builds each key once (decision 0730). How many it built.
+pub(in crate::code_rule_dsl) fn build_index(plan: &Plan, stage: usize) -> Result<usize, String> {
+    on_lane("index builds", 1, || {
         let _in = in_device();
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "an index built ahead (decision 0730)".into());
         BUILDING_AHEAD.set(true);
         struct Ahead;
         impl Drop for Ahead {
@@ -2607,33 +2651,12 @@ pub(in crate::code_rule_dsl) fn build_indexes(plans: &[&Plan]) -> Result<usize, 
         }
         let _ahead = Ahead;
         let _tag = rerail_ukl_rust::stage_prof::on().then(|| StageTag(rerail_ukl_rust::stage_prof::set_tag(rerail_ukl_rust::stage_prof::intern("(build ahead)"))));
+        let Some(s) = plan.stages.get(stage) else { return Ok(0) };
+        let Kind::Atom { rel, cols } = &s.kind else { return Ok(0) };
         let mut batch = direct_batch(None)?;
         let mut rep = Report::default();
-        let mut held = Vec::new();
-        for s in plans.iter().flat_map(|p| &p.stages) {
-            let Kind::Atom { rel, cols } = &s.kind else { continue };
-            // An axis its stage walks on the tape has no index to build; asking where its rows lie (`read_in_place`)
-            // would solve the whole axis on the host, ahead of the level (`Within::in_block`): 2,000 samples of the
-            // build ahead on `all` (2026-11-27).
-            if cols.is_empty() || walked_by(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) {
-                continue;
-            }
-            if crate::code_rule_dsl::logic::profile::on() {
-                let what = match &rel.view {
-                    Some(view) => format!("{} ({})", view.of().unwrap_or("view"), view.src.columns().join(",")),
-                    None => rel.table_name().unwrap_or("?").to_owned(),
-                };
-                let ok = read_in_place(rel) || filtered_in_place(rel, cols);
-                crate::code_rule_dsl::prof::count_named_args(format_args!("device.ahead {}: {what} by {cols:?}", if ok { "offered" } else { "not in place" }), 1);
-            }
-            if cols.is_empty() || !(read_in_place(rel) || filtered_in_place(rel, cols)) {
-                continue;
-            }
-            // One its stratum cannot read either is refused there, with why.
-            if let Ok(r) = resident(rel, &right_cols(&s.desc), cols, s.desc.mode, &mut batch, &mut rep) {
-                held.push(r);
-            }
-        }
+        // One its stratum cannot read either is refused there, with why.
+        let held = resident(rel, &right_cols(&s.desc), cols, s.desc.mode, &mut batch, &mut rep).ok();
         batch.finish().map_err(|e| format!("{e:?}"))?;
         drop(held);
         Ok(rep.sorts as usize)
@@ -3164,7 +3187,7 @@ fn made_before_encoding(rules: &[(&Plan, &JoinRule, usize)]) {
 }
 
 fn encode_runs(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batch, rep: &mut Report, names: &Interner, store: &Store) -> Result<Vec<Run<'static>>, String> {
-    // A lease past the Metal budget is refused here (decision 0126): the stratum then runs on the CPU, named.
+    // A lease past the Metal budget ends the run here, naming the `--metal-mb` it needs (decision 0126).
     rerail_accel::gpu::shared::within_budget(|| encode_runs_bounded(rules, batch, rep, names, store))
 }
 

@@ -8,6 +8,22 @@ use std::sync::Arc;
 use super::{Device, Refused};
 use crate::code_rule_dsl::logic::native::setfix::{Fresh, InRel, Interner, JoinRule, Store};
 
+/// One piece of work strata wait for before they run (decision 0730): an index or a count table that their steps
+/// read. `key` names what it makes, so two strata that need the same thing wait for one build; `seconds` is its
+/// estimate; `build` makes it where it lies (its relation's block), off the run's connection, on any thread, and
+/// returns how many it made (0 when it found it made).
+pub struct Ahead {
+    pub key: String,
+    pub seconds: f64,
+    pub build: Box<dyn FnOnce() -> Result<usize, String> + Send>,
+}
+
+impl std::fmt::Debug for Ahead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Ahead({}, {:.6} s)", self.key, self.seconds)
+    }
+}
+
 /// A join rule's plan on the device, as the device made it (`SolverDevice::compile_join`).
 #[derive(Clone)]
 pub struct JoinPlan(pub Arc<dyn Any + Send + Sync>);
@@ -44,9 +60,9 @@ pub trait SolverDevice: Device {
     }
     /// Finishes the joins `submit` sent with ticket `ticket`: their rows into `fresh`, per rule the rows made.
     fn resume(&self, ticket: u64, rules: &[(&JoinPlan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<Vector<u64>, String>;
-    /// The indexes the stages of `plans` probe their relations by, built in one batch of their own, done before it
-    /// returns: the strata that run the plans find each built (decision 0707). How many it built.
-    fn build_indexes(&self, plans: &[&JoinPlan]) -> Result<usize, String>;
+    /// The indexes the stages of `plans` probe their relations by (decision 0707), each an item of its own (`Ahead`):
+    /// built once, ahead of the strata that run the plans, by whoever takes it, beside the others.
+    fn index_items(&self, plans: &[&JoinPlan]) -> Result<Vec<Ahead>, String>;
     /// Whether the plan reads its own component's relations (a delta join of a recursive component).
     fn reads_own(&self, plan: &JoinPlan) -> bool;
     /// `plan` over a store whose component relations lie `by` past its own (decision 0724 §9: a component's units'

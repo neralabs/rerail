@@ -5076,7 +5076,7 @@ dependencies = [
  "libc",
  "metal",
  "objc",
- "rayon",
+ "rerail-context",
  "rerail-ukl",
  "rerail-ukl-rust",
 ]
@@ -6710,6 +6710,7 @@ dependencies = [
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
+ "rerail-context",
  "rerail-facts",
  "rerail-lang",
  "rerail-logic-core",
