@@ -2919,10 +2919,16 @@ fn open_spec_within(conn: impl Scoped, section: &Spec) -> Result<String> {
         let templates: Templates = Default::default();
         TEMPLATES.set(Some(Arc::clone(&templates)));
         let (name, mut comp) = build_component(conn, section)?;
-        let (mixed, read) = (opened.mixed(), opened.read());
+        let (mixed, read, shared) = (opened.mixed(), opened.read(), opened.shared());
         let deps = UNIT_DEPS.with_borrow_mut(std::mem::take);
         drop(opened);
-        let why = if mixed { Some("an input not by unit") } else if !read { None } else { comp.whole_only() };
+        // A component none of whose rules reads a unit's rows (`p0_lib(l) :- env("rerail.lib", l)`) has every unit's
+        // rows alike: it runs once, its relations read whole by each unit. One whose rules read some by unit and some
+        // not would make the shared rules' rows in every unit: it runs whole.
+        let why = if mixed { Some("an input not by unit") } else if !read { None } else if shared { Some("a rule that reads no unit's rows") } else { comp.whole_only() };
+        if !read && !mixed {
+            units_trace(|| format!("{name}: shared (no rule reads a unit's rows)"));
+        }
         match why {
             None if read => {
                 // Its units' seed joins share one wave: on a device, its launches; on the device's host form, one
@@ -5809,6 +5815,8 @@ thread_local! {
     static UNIT_MIXED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether an input bound for the unit was read by unit (its rows or its source the unit's).
     static UNIT_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether a rule made for the unit reads no unit's rows (`shared_rule`): its rows are every unit's alike.
+    static UNIT_SHARED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// What a unit's instance reads by unit (decision 0724 §9), recorded as its first unit's is opened: a unit with
     /// none of their rows derives nothing (every rule reads its unit's rows) and is not opened.
     static UNIT_DEPS: std::cell::RefCell<Vec<UnitDep>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -5917,6 +5925,8 @@ struct Template {
     /// Why it reads an input not by unit (`mixed_by`), if it does; whether it reads one by unit; what of them.
     mixed: Option<String>,
     read: bool,
+    /// Whether it reads no unit's rows (`UNIT_SHARED`).
+    shared: bool,
     deps: Vec<UnitDep>,
     /// Its inputs bound by unit, by their relation's address in `plan`, and their specs.
     inputs: Vec<(usize, spec::InputKey)>,
@@ -5937,6 +5947,9 @@ impl Template {
         }
         if self.read {
             UNIT_READ.set(true);
+        }
+        if self.shared {
+            UNIT_SHARED.set(true);
         }
         UNIT_DEPS.with_borrow_mut(|d| d.extend(self.deps.iter().cloned()));
         RULE_NEEDS.set(self.needs.clone());
@@ -6026,6 +6039,7 @@ impl InUnit {
     fn enter(u: Option<usize>) -> InUnit {
         UNIT_MIXED.set(false);
         UNIT_READ.set(false);
+        UNIT_SHARED.set(false);
         UNIT_DEPS.with_borrow_mut(Vec::clear);
         InUnit(UNIT.replace(u))
     }
@@ -6036,6 +6050,10 @@ impl InUnit {
     /// Whether an input bound since `enter` had no rows by unit.
     fn mixed(&self) -> bool {
         UNIT_MIXED.get()
+    }
+    /// Whether a rule made since `enter` reads no unit's rows.
+    fn shared(&self) -> bool {
+        UNIT_SHARED.get()
     }
 }
 
@@ -10294,7 +10312,7 @@ fn join_rule_bound(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
         let template = match have {
             Some(t) => t,
             None => {
-                let (mixed, read) = (UNIT_MIXED.replace(false), UNIT_READ.replace(false));
+                let (mixed, read, shared) = (UNIT_MIXED.replace(false), UNIT_READ.replace(false), UNIT_SHARED.replace(false));
                 let deps_at = UNIT_DEPS.with_borrow(Vec::len);
                 TRACKED.with_borrow_mut(Vec::clear);
                 WANTED.with_borrow_mut(Vec::clear);
@@ -10309,6 +10327,7 @@ fn join_rule_bound(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                     plan: made.plan.clone(),
                     mixed: UNIT_MIXED.get().then(|| UNIT_MIXED_BY.with_borrow(Clone::clone)),
                     read: UNIT_READ.get(),
+                    shared: UNIT_SHARED.get(),
                     deps: UNIT_DEPS.with_borrow_mut(|d| d.split_off(deps_at)),
                     inputs: TRACKED.with_borrow_mut(std::mem::take),
                     wanted: WANTED.with_borrow_mut(std::mem::take),
@@ -10316,6 +10335,7 @@ fn join_rule_bound(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                 });
                 UNIT_MIXED.set(mixed);
                 UNIT_READ.set(read);
+                UNIT_SHARED.set(shared);
                 templates.lock().insert(key, Arc::clone(&t));
                 t
             }
@@ -10641,7 +10661,7 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     };
     let multi = multi.into_iter().map(|(rel, cols)| steps::Multi { rel, cols }).collect();
     if UNIT.get().is_some() && !rule_local {
-        mixed_by(|| "a rule that reads no unit's rows".to_owned());
+        UNIT_SHARED.set(true);
     }
     RULE_NEEDS.set(Some(needs));
     let plan = steps::Plan { steps, out, nslots: bound.len(), multi, probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: level::digest(spec), from, plan_steps, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
