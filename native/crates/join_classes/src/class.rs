@@ -725,8 +725,14 @@ pub const UNBUILT: &str = "no class of the parts ";
 /// `cache` is the store's rolling cache (decision 0478 R3: the verdicts and kept texts the program reads and keeps),
 /// null where none is: a verdict and a kept text are then made each time.
 pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, cache: *const u8, out: &[usize]) -> Result<Vec<Part<'a>>, String> {
+    parts_in(d, atoms, cache, out, None)
+}
+
+/// `parts`, their made texts made into the batch's text arena `arena` where given (a class job's scatter or grow:
+/// `Book::in_arena`), as its stages make them.
+pub fn parts_in<'a>(d: &[Desc<'a>], atoms: *const u8, cache: *const u8, out: &[usize], arena: Option<rerail_ukl_rust::join_program::TextArena>) -> Result<Vec<Part<'a>>, String> {
     let specs = specs(d, out, false)?;
-    let book: Texts = Default::default();
+    let book: Texts = crate::text::Book::in_arena(arena);
     Ok(specs
         .into_iter()
         .zip(d)
@@ -784,32 +790,19 @@ pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, cache: *const u8, out: &[usiz
         .collect())
 }
 
-/// What a class's run made: its rows (a column a slot of its `out`, in chunks of their own), each stage's rows out
-/// (as the program's stage counts them), and the atoms no run held (a text read the program leaves to the host).
+/// What a class's run made: its rows (`Out`: written where its consumer reads them, or counted), each stage's rows
+/// out (as the program's stage counts them), its counters, and the atoms each part found no run holding (a text read
+/// the program leaves to the host).
 pub struct Made {
     pub out: Out,
     pub counts: Vec<u64>,
     /// Each stage's counters (`Part::passed`): its matches, then each passed count (none for a stage of none).
     pub passed: Vec<Vec<u64>>,
-    pub unheld: u64,
+    /// Each stage's atoms unheld (`Part::unheld`).
+    pub unheld: Vec<u64>,
     /// Its made texts (`NodeText`'s and `MadeText`'s), each where its source lies or held: none where no part made
     /// one.
     pub texts: Option<Texts>,
-}
-
-/// A class's made texts, its rows let go (`Made::into_texts`): what its head's texts are read from.
-pub struct MadeTexts(Option<Texts>);
-
-impl MadeTexts {
-    /// The bytes of made text `v` (a `NodeText` part's value): none for a value no part made.
-    ///
-    /// # Safety
-    ///
-    /// The sources its texts lie in are live (its run's views').
-    pub unsafe fn text(&self, v: i64) -> Option<&[u8]> {
-        // SAFETY: as this function's.
-        unsafe { self.0.as_ref()?.borrow().get(v) }
-    }
 }
 
 impl Made {
@@ -823,15 +816,10 @@ impl Made {
         unsafe { self.texts.as_ref()?.borrow().get(v) }
     }
 
-    /// Its made texts, its rows (their block) let go.
-    pub fn into_texts(self) -> MadeTexts {
-        MadeTexts(self.texts)
-    }
-
-    /// Its rows, row by row (a test's or the lab's comparison).
+    /// Its rows held, row by row (a test's comparison).
     pub fn rows(&self) -> Vec<i64> {
         let cols = self.out.cols();
-        (0..self.out.len()).flat_map(|r| cols.iter().map(move |c| c[r])).collect()
+        (0..self.out.held()).flat_map(|r| cols.iter().map(move |c| c[r])).collect()
     }
 }
 
@@ -845,14 +833,9 @@ pub fn built(names: &[&str]) -> bool {
     crate::classes::BUILT.contains(&names)
 }
 
-/// The class of `parts`, run: its rows' slots `out`, room made at once for `rows` of them (the program's guess of its
-/// last stage's rows: `Run::class_rows`, a stage's `cap_out`). The classes built are the generator's (`classes`, each
-/// `Join<..>` a type of its own); other parts are an error naming them.
-pub fn run(parts: &[Part], out: &[usize], rows: usize) -> Result<Made, String> {
-    run_into(parts, out, Out::new(out.len(), rows))
-}
-
-/// `run`, its rows written to `made` (into its consumer's table, made distinct, as it was made: `Out`).
+/// The class of `parts`, run: its rows' slots `out`, written to `made` (into its consumer's table, or counted: `Out`).
+/// The classes built are the generator's (`classes`, each `Join<..>` a type of its own); other parts are an error
+/// naming them.
 pub fn run_into(parts: &[Part], out: &[usize], made: Out) -> Result<Made, String> {
     let emit = EmitSetup { slots: out.to_vec(), out: &made };
     let counts: [core::cell::Cell<u64>; STEPS_MOST] = Default::default();
@@ -865,5 +848,5 @@ pub fn run_into(parts: &[Part], out: &[usize], made: Out) -> Result<Made, String
         Part::MadeText(s) => Some(s.book.clone()),
         _ => None,
     });
-    Ok(Made { out: made, counts: counts[..parts.len()].iter().map(core::cell::Cell::get).collect(), passed: parts.iter().map(Part::passed).collect(), unheld: parts.iter().map(Part::unheld).sum(), texts })
+    Ok(Made { out: made, counts: counts[..parts.len()].iter().map(core::cell::Cell::get).collect(), passed: parts.iter().map(Part::passed).collect(), unheld: parts.iter().map(Part::unheld).collect(), texts })
 }

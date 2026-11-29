@@ -68,8 +68,8 @@ use rerail_blocks::vector::Vector;
         let mut got = Vec::new();
         for device in [false, true] {
             let _rooms = rooms.filter(|_| device).map(|n| crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_ROOMS_MAPPED", n)]));
-            // The program's runs, whose heads it places in place (a class's run's head is read back: `run_classes`,
-            // held to the program by its own tests).
+            // The program's runs by their stages, whose heads it places in place (a class job's are held to them by
+            // its own tests).
             let _classes = device.then(|| {
                 use crate::code_rule_dsl::logic::profile;
                 let mut now = (*profile::bound::<profile::Switches>().0).clone();
@@ -1948,35 +1948,25 @@ use rerail_blocks::vector::Vector;
         assert!(in_place > 0, "the strata read their input in place");
     }
 
-    /// A wave's strata run by their classes, where the wave's batch lost an index they read after it (`Done::read_lost`:
-    /// its program stopped before the build): every stratum's runs go again by their stages, not only the first's to
-    /// resume, which took the wave's completion. A later one's classes ran over indexes never built, its heads short of
-    /// rows (the whole corpus with classes on, 2026-11-29: mn_dec_class 85,729 rows, 34,806 to 35,668).
+    /// A wave's strata run by their class jobs, each in its first stage's level of the wave's one program, its index
+    /// built there before it (each stratum probes an index of its own relation the batch builds): their rows those of
+    /// their runs alone. A class run after the batch once read an index a stopped program never built, and every
+    /// stratum's heads came up short (the whole corpus with classes on, 2026-11-29: mn_dec_class 85,729 rows, 34,806
+    /// to 35,668); a class job reads what its level's index phase built.
     #[test]
-    fn a_waves_strata_all_run_again_where_it_lost_an_index_their_classes_read() {
+    fn a_waves_strata_by_their_class_jobs_make_their_runs_rows() {
         if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
             return;
         }
         let _host = rerail_accel::gpu::shared::on_host();
-        // A stratum whose wave lost an index runs again, past its one launch (`RERAIL_ONE_LAUNCH_CHECK=log`: not this
-        // test's subject).
-        let _log = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_ONE_LAUNCH_CHECK", "log")]);
         use crate::code_rule_dsl::logic::lanes::wave;
-        use crate::code_rule_dsl::transducer::packed::metal_join::LOSE_READ_AFTER;
-        use std::sync::atomic::Ordering::Relaxed;
-        struct Lose;
-        impl Drop for Lose {
-            fn drop(&mut self) {
-                LOSE_READ_AFTER.store(false, Relaxed);
-            }
-        }
         let store = crate::code_rule_dsl::fixtures::temp();
         drop(crate::content_store::ContentStore::open(&store).unwrap());
         let db = Connection::open(&store).unwrap();
         crate::code_rule_dsl::logic::native::register(&db).unwrap();
         crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
         let mut got = Vec::new();
-        for (pass, (waves, lose)) in [(false, false), (true, false), (true, true)].into_iter().enumerate() {
+        for (pass, waves) in [false, true].into_iter().enumerate() {
             // A relation of its own each pass, the same rows: an index of it the pass's batch builds (one an earlier
             // pass built is found built, and none is lost).
             db.execute_batch(&format!("CREATE TEMP TABLE n{pass} (c0, c1);")).unwrap();
@@ -1984,7 +1974,7 @@ use rerail_blocks::vector::Vector;
                 db.execute(&format!("INSERT INTO n{pass} VALUES (?1, ?2)"), rusqlite::params![format!("s{}", k % 37), k]).unwrap();
             }
             let n = format!("t:x:{}:{}:si", hex(&format!("temp.n{pass}")), hex("c0, c1"));
-            // Each a probe of `n` by its first column: an index its batch builds, which its class reads after it.
+            // Each a probe of `n` by its first column: an index its batch builds, which its class job reads.
             let strata = [
                 ("lost_a", "h0", "ii", format!("pos {n} v0 v1\npos {n} v0 v2\nhead v1 v2")),
                 ("lost_b", "h1", "ii", format!("pos {n} v0 v1\npos {n} v0 v2\nhead v2 v1")),
@@ -2003,12 +1993,7 @@ use rerail_blocks::vector::Vector;
                         assert!(status.ends_with(" 3"), "{name} waits for its wave: {status}");
                     }
                 }
-                let _lose = lose.then(|| {
-                    LOSE_READ_AFTER.store(true, Relaxed);
-                    Lose
-                });
                 assert_eq!(wave::flush(strata.len()).unwrap(), 1, "one commit for the level's strata");
-                drop(_lose);
                 for (name, _, _, _) in &strata {
                     let status = super::super::run(&db, name, 0).unwrap();
                     assert!(!status.ends_with(" 3"), "{name} finished: {status}");
@@ -2022,11 +2007,8 @@ use rerail_blocks::vector::Vector;
                     assert!(super::take_report().is_some_and(|r| r.refused.is_none() && r.waved == 0));
                 }
             }
-            if waves && !lose {
-                assert!(classed.iter().all(|&c| c > 0), "each stratum run by its class in the wave: {classed:?}");
-            }
-            if lose {
-                assert_eq!(classed, vec![0; strata.len()], "no stratum's class run over the indexes its wave lost");
+            if waves {
+                assert!(classed.iter().all(|&c| c > 0), "each stratum run by its class job in the wave: {classed:?}");
             }
             let mut rows = Vec::new();
             for (name, h, _, _) in &strata {
@@ -2038,8 +2020,7 @@ use rerail_blocks::vector::Vector;
             }
             got.push(rows);
         }
-        assert_eq!(got[1], got[0], "the strata's rows by their classes in a wave are their runs' alone");
-        assert_eq!(got[2], got[0], "the strata's rows where their wave lost the indexes their classes read");
+        assert_eq!(got[1], got[0], "the strata's rows by their class jobs in a wave are their runs' alone");
     }
 
     /// Decision 0386, the queue's bound: a stratum that waits for its wave leaves no command buffer open on its
@@ -2424,8 +2405,8 @@ use rerail_blocks::vector::Vector;
         assert!(cmps_by_classes > 0, "names ordered and found by the classes' parts");
     }
 
-    /// The join lab's design, §4: on the CPU device a run whose stages are a built class's parts runs by the class, not
-    /// the program's stages (`Run::class_inputs`, `run_classes`): its rows and its steps' counts are the CPU's, and the
+    /// The join lab's design, §4: on the CPU device a run whose stages are a built class's parts runs by its class job,
+    /// not the program's stages (`Run::by_class`, `Batch::class_item`): its rows and its steps' counts are the CPU's, and the
     /// program's (the classes off). The shape is `public_candidate`'s (s-3b1dfa1126dc106e): a scan, a name's length,
     /// two joins, an anti-join, a join by a constant, an anti-join, and a name's first character tested.
     #[test]
@@ -4070,7 +4051,8 @@ use rerail_blocks::vector::Vector;
                     let r = report.as_ref().expect("a device report");
                     assert!(r.refused.is_none(), "rule {k} classes {classes:?}: {r:?}");
                     assert_eq!(r.classed > 0, classes == Some("on"), "rule {k} classes {classes:?}: the run by its class: {r:?}");
-                    assert_eq!(r.class_node_texts > 0, classes == Some("on"), "rule {k} classes {classes:?}: its texts the class's: {r:?}");
+                    // Its twin's a class job too where checked.
+                    assert_eq!(r.class_node_texts > 0, classes != Some("off"), "rule {k} classes {classes:?}: its texts the class's: {r:?}");
                     assert_eq!(r.class_checked > 0, classes == Some("check"), "rule {k} classes {classes:?}: the class held to the program: {r:?}");
                 }
                 let counts = super::super::step_counts(&db, "node_text_class").unwrap();

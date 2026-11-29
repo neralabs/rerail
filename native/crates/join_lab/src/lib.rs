@@ -309,7 +309,6 @@ impl Wave {
             bind_regions[k] = i;
         }
         let mut l = Loaded {
-            items: Vec::new(),
             item_params: Vec::new(),
             #[cfg(feature = "metal")]
             wraps,
@@ -320,9 +319,9 @@ impl Wave {
             relocations: bound,
             reverse: false,
         };
-        // Its class items, made again from their records where the program's Rust runs it (the CPU device's).
+        // Its class jobs, their functions the lab's where the program's Rust runs it (the CPU device's).
         if e == Engine::Program {
-            (l.items, l.item_params) = items::bind(&l).map_err(bad)?;
+            l.item_params = items::bind(&l).map_err(bad)?;
         }
         Ok(l)
     }
@@ -442,10 +441,8 @@ impl Drop for Mem {
 
 /// A launch placed in the lab, ready to run (`run`), then to compare (`compare`).
 pub struct Loaded {
-    /// Its class items (`items::bind`), each one's functions and state in its parameters: dropped first, before the
-    /// regions they read.
-    pub items: Vec<Box<rerail_join_classes::item::Item>>,
-    /// Where each one's `ClassP` lies (its parameters' first bytes): the lab's functions and state, not compared.
+    /// Where each class job's `ClassP` lies (its parameters' first bytes, `items::bind`): the lab's functions, not
+    /// compared.
     item_params: Vec<usize>,
     /// Its regions' wraps for the device (the `metal` engine's): released before the memory they wrap, as a field
     /// before `mems`.
@@ -585,7 +582,7 @@ impl Loaded {
             }
             // The words bound again hold the lab's addresses, the after-image the engine's: not compared.
             let mut skip: std::collections::HashSet<usize> = relocated.iter().filter(|q| q.0 == i).map(|q| q.1).collect();
-            // A class item's `ClassP` holds the lab's functions and state, the after-image the engine's.
+            // A class job's `ClassP` holds the functions of the lab's build (`items::bind`), the after-image the engine's.
             for &p in self.item_params.iter().filter(|&&p| m.base() <= p && p < m.base() + m.len()) {
                 skip.extend((p - m.base()..p - m.base() + size_of::<rerail_ukl_rust::join_program::ClassP>()).step_by(8));
             }
