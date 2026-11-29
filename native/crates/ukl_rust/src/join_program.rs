@@ -1810,6 +1810,38 @@ unsafe fn node_txt(s: &Stage, key: i64, lines: bool) -> Result<Txt, NoText> {
     }
 }
 
+/// Node `key`'s text and whether its name is the text whole (`KIND_VARIABLE`), as `@rr_node_name` reads it
+/// (`TEXTFN_NODE_NAME`, `reads::node_name_span`): `NoText::Line` (no row) for a node of no `name` kind or a line's span,
+/// `NoText::Unheld` (the host's) for a node the directory does not hold or whose kind's flags its entry has none of.
+unsafe fn node_name_txt(s: &Stage, key: i64) -> Result<(Txt, bool), NoText> {
+    use rerail_reads::views::{KIND_NAME, KIND_UNHELD, KIND_VARIABLE};
+    let d = s.v_dir;
+    if key < 0 || d.is_null() || (*d).ndocs == 0 {
+        return Err(NoText::Unheld);
+    }
+    let m = ViewDir::doc_of_key(d, ((key as u64) >> 32) as u32, NONE);
+    if m == NONE {
+        return Err(NoText::Unheld);
+    }
+    match reads::node_name_span(d, m, key as u64 as u32) {
+        None => Err(NoText::Unheld),
+        Some((_, _, KIND_UNHELD)) => Err(NoText::Unheld),
+        Some((p, n, f)) if f & u32::from(KIND_VARIABLE) != 0 => Ok((Txt::raw(p, n), true)),
+        Some((p, n, f)) if f & u32::from(KIND_NAME) != 0 => Ok((Txt::raw(p, n), false)),
+        Some(_) => Err(NoText::Line),
+    }
+}
+
+/// A byte of a name (`core_rr::name_of_text`, ASCII's): a letter or digit, `_`, `$`, `.`, `:`, `\\`.
+fn name_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$' | b'.' | b':' | b'\\')
+}
+
+/// An ASCII byte `char::is_whitespace` holds of: tab to carriage return, and the space.
+fn name_space(c: u8) -> bool {
+    matches!(c, 9..=13 | 32)
+}
+
 /// Mode 7's test of pattern `x`'s bytes [xs, xs + lx) against subject `y`: by op 0 equal, 1 a prefix, 2 a suffix.
 unsafe fn textop_one(op: u32, x: &Txt, xs: u32, lx: u32, y: &Txt, ly: u32) -> bool {
     let fits = if op == 0 { lx == ly } else { ly >= lx };
@@ -4154,15 +4186,34 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
     }
     // The regex group's thread lists (`rx_group_range`), grown to its program's states.
     let mut rx_scratch = Vec::new();
-    // A node's text (`TEXTFN_NODE_TEXT_ANY`, `TEXTFN_NODE_TEXT`): X is key 5's node's, read where its source lies.
+    // A node's text (`TEXTFN_NODE_TEXT_ANY`, `TEXTFN_NODE_TEXT`; `TEXTFN_NODE_NAME`'s, with its kind's flags): X is key
+    // 5's node's, read where its source lies.
     let fnk = (s.agg[0] >> 16) & 255;
-    let node_text = op == 4 && (fnk == 15 || fnk == 16);
+    let node_name = op == 4 && fnk == 24;
+    let node_text = op == 4 && (fnk == 15 || fnk == 16 || fnk == 24);
     let mut row = sg;
     while row < n {
         let r = row;
         row += groups;
         let mut unheld = false;
-        let x = if node_text {
+        let mut whole = false;
+        let x = if node_name {
+            match node_name_txt(s, st.key_value(r, 5)) {
+                Ok((x, w)) => {
+                    whole = w;
+                    x
+                }
+                Err(NoText::Unheld) => {
+                    unheld = true;
+                    Txt::raw(d, 0)
+                }
+                Err(NoText::Line) => {
+                    *vv.add(r as usize) = -1;
+                    *counts.add(r as usize) = 0;
+                    continue;
+                }
+            }
+        } else if node_text {
             match node_txt(s, st.key_value(r, 5), fnk == 15) {
                 Ok(x) => x,
                 Err(NoText::Unheld) => {
@@ -4222,6 +4273,8 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
             Lit(Txt, Txt),
             Join(u32, Txt, Txt),
             Range(u32),
+            /// A name's text less its spaces (`TEXTFN_NODE_NAME`).
+            Name,
         }
         let (make, len) = if op <= 1 {
             let dot = (op == 0 && lx > 0) as u32;
@@ -4297,6 +4350,33 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                 continue;
             }
             (Make::Range(0), lx)
+        } else if f == 24 {
+            // name(n): a `KIND_VARIABLE` node's text whole; a `KIND_NAME` node's less its spaces, where every other
+            // byte is a name's (`name_byte`) and one is; no row where one is not or none is. Past ASCII the host's
+            // (Unicode's letters and spaces).
+            if whole {
+                (Make::Range(0), lx)
+            } else {
+                let (mut kept, mut bad, mut high) = (0, false, false);
+                for i in 0..lx {
+                    let c = x.byte(i);
+                    high |= c >= 0x80;
+                    bad |= c < 0x80 && !name_space(c) && !name_byte(c);
+                    kept += u32::from(!name_space(c));
+                }
+                if high {
+                    counter(2);
+                    *vv.add(r as usize) = -1;
+                    *counts.add(r as usize) = 1;
+                    continue;
+                }
+                if bad || kept == 0 {
+                    *vv.add(r as usize) = -1;
+                    *counts.add(r as usize) = 0;
+                    continue;
+                }
+                (if kept == lx { Make::Range(0) } else { Make::Name }, kept)
+            }
         } else if (17..=21).contains(&f) {
             // The trims: spaces (17 both ends, 18 its start) or the characters of y (19 both ends, 20 its start, 21 its
             // end), a byte at a time; a set past ASCII is the host's (its characters, not its bytes).
@@ -4347,6 +4427,16 @@ unsafe fn row_text(st: &St, j: &Job, b: &Bufs, ctl: *mut u32, sg: u32) {
                 }
                 Make::Rx(y) => {
                     rx_replace_txt(g, &x, &y, Some(o));
+                }
+                Make::Name => {
+                    let mut k = 0;
+                    for i in 0..lx {
+                        let c = x.byte(i);
+                        if !name_space(c) {
+                            *o.add(k) = c;
+                            k += 1;
+                        }
+                    }
                 }
                 Make::Lit(y, z) => {
                     lit_replace_txt(&x, &y, &z, Some(o));

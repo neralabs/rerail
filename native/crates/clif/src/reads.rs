@@ -217,6 +217,9 @@ pub const READS: &[Read] = &[
     // A numbered node's field atom (`nearest(n, a, S, c)`'s `f`, Plan A step 2: the device's solve carries the last
     // hop). Last, so no other read's number moves.
     Read { family: Family::View, name: "view_label", params: &[I32], ret: I64, hot: false, body: crate::view_reads::label },
+    // A numbered node's kind flags (`granules::kind_flags`: a unit's, `name`'s), its code's byte in its language's
+    // table in its entry's `unit_flags`: what `@rr_node_name` reads of its kind. Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_kind_flags", params: &[I32], ret: I32, hot: false, body: crate::view_reads::kind_flags },
 ];
 
 /// The reads of format 16 alone: a side list's value, and a node's slot (16z's parent steps read it block by

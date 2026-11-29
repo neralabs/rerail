@@ -1154,6 +1154,25 @@ pub fn unit_step(b: &mut B<'_, '_>) -> Value {
     }, |_| next)
 }
 
+/// `view_kind_flags(l)`: numbered node `l`'s kind flags (`views::UNIT_DEF`, `UNIT_WRAPPER`, `KIND_NAME`, `KIND_VARIABLE`,
+/// …), its tape code's byte in its language's table (`ViewDoc::unit_flags`): `@rr_node_name`'s test of its kind.
+/// `KIND_UNHELD` where the entry holds no table (its program reads neither `def_unit` nor `name`) or none of its code.
+#[cfg(feature = "ir")]
+pub fn kind_flags(b: &mut B<'_, '_>) -> Value {
+    let l = b.arg(0);
+    let x = b.tape_node(l);
+    let code = b.call_tape("tape_number", &[x]);
+    let len = b.word_at(I64, b.tape, at::UNIT_FLAGS + std::mem::offset_of!(rerail_reads::ids::Run, len) as i32);
+    let code64 = b.f.ins().uextend(I64, code);
+    let held = b.f.ins().icmp(IntCC::UnsignedLessThan, code64, len);
+    b.either(I32, held, |b| {
+        let items = b.follow(b.tape, at::UNIT_FLAGS);
+        let p = b.item(items, code, 1);
+        let v = b.word_at(I8, p, 0);
+        b.f.ins().uextend(I32, v)
+    }, |b| b.c32(i64::from(KIND_UNHELD)))
+}
+
 /// `view_text_span(l)`: numbered node `l`'s text as its bytes' range in its document's own source, `start << 32 | end`
 /// (`tape_start`, `tape_end`: a guest's in its own program, not where its host places it). The text is the source's
 /// bytes there (`ViewRow::source`), read where they lie: the host's `Projected` text (`long_text`, `text_any`), and on

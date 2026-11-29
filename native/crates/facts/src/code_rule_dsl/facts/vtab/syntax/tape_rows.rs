@@ -586,8 +586,9 @@ pub(super) fn derive(batch: &Batch, doc: usize) {
     if batch.shape == Shape::Core && wants("text") {
         texts(batch, doc);
     }
-    // `def_unit`'s granule flags, read in place (`view_unit`): its language's one table.
-    if wants("def_unit") {
+    // `def_unit`'s granule flags, read in place (`view_unit`), and `name`'s kinds (`view_kind_flags`, `@rr_node_name`
+    // on the device): its language's one table.
+    if wants("def_unit") || wants("name") {
         unit_flags(batch, doc);
     }
     // `doc`'s row, read in place (`view_doc`): its atoms in its entry, a file's alone (a tape value has none).

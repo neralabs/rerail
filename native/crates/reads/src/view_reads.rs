@@ -877,6 +877,14 @@ impl<'a> Doc<'a> {
         };
         if l < self.entry.nodes { l } else { NO_ROW }
     }
+    /// `view_kind_flags(l)`: numbered node `l`'s kind flags, its tape code's byte in its language's table
+    /// (`ViewDoc::unit_flags`); `KIND_UNHELD` where the entry holds none of its code.
+    #[inline]
+    pub fn kind_flags(&self, l: u32) -> u32 {
+        // SAFETY: the entry's run of its language's flags by tape code, in its batch's block (`tape_rows::unit_flags`).
+        let flags = unsafe { self.entry.unit_flags.as_slice::<u8>() };
+        flags.get(self.tape.number(self.tape_node(l)) as usize).map_or(crate::views::KIND_UNHELD, |&f| u32::from(f))
+    }
     /// `view_text_span(l)`: numbered node `l`'s bytes' range in its document's own source, `start << 32 | end`.
     #[inline]
     pub fn text_span(&self, l: u32) -> u64 {

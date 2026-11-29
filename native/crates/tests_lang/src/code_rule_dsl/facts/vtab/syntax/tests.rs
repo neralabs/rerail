@@ -2280,9 +2280,10 @@ fn granule_kinds_are_a_table_by_kind_code() {
         let mut seen = 0;
         for code in 0..dialect.catalog.kind_count() {
             let name = dialect.catalog.kind_name(code as u16).unwrap_or("");
+            // A kind's flags to the granules, and to `name` (`core_rr::name_flags`, by its language's family).
             let want = granules::kind_flags(name);
             seen += usize::from(want != 0);
-            assert_eq!(dialect.granule_kind(code as u16), want, "{label}: {name}");
+            assert_eq!(dialect.granule_kind(code as u16), want | core_rr::name_flags(dialect.family(), name), "{label}: {name}");
         }
         assert!(seen > 0, "{label}: no kind starts or holds a granule");
     }
@@ -4385,7 +4386,7 @@ fn the_directorys_searches_are_the_jits() {
 /// source, 16z cache and codes at their homes), answer what their CLIF answers by the JIT, in each format a tape is made
 /// in (16z's read through the directory's shared cache, by both): every column of every row of every view of each
 /// document, and each walk (`view_child_first`, `child_next`, `up`, `end`, `number`, `loc_number`, `unit_wrapped`,
-/// `unit_step`, `unit_root`) from every node. The documents
+/// `unit_step`, `unit_root`) and node read (`kind_flags`) from every node. The documents
 /// include a docstring alone (no rows in some views), a broken one and a TypeScript one; the last document's rows are
 /// not bounded by a next one's, so a small one comes last and is not read.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -4403,7 +4404,7 @@ fn the_join_programs_view_reads_are_the_jits() {
     // A token's `Loc` views (`view_tok_*`, slots 13 to 16) are read by the node's (`view_loc_*`): a row is its position
     // (decision 0724 §3), so the JIT has no reads of their own.
     let rows: Vec<Row> = VIEWS.iter().map(|name| unsafe { std::mem::transmute::<*const u8, Row>(jit.function(&name.replace("view_tok_", "view_loc_"))) }).collect();
-    let walks: [Walk; 9] = ["view_child_first", "view_child_next", "view_up", "view_end", "view_number", "view_loc_number", "view_unit_wrapped", "view_unit_step", "view_unit_root"].map(|name| unsafe { std::mem::transmute::<*const u8, Walk>(jit.function(name)) });
+    let walks: [Walk; 10] = ["view_child_first", "view_child_next", "view_up", "view_end", "view_number", "view_loc_number", "view_unit_wrapped", "view_unit_step", "view_unit_root", "view_kind_flags"].map(|name| unsafe { std::mem::transmute::<*const u8, Walk>(jit.function(name)) });
     let python = |k: u32| format!("import os\n@dec\ndef f{k}(a, b=2):\n    '''doc'''\n    return [x for x in a if g(x, {k})]\n\nclass C(B):\n    def m(self):\n        return self.x\n");
     let mut tried = 0usize;
     for format in Format::ALL {
@@ -4481,6 +4482,8 @@ fn the_join_programs_view_reads_are_the_jits() {
                     assert_eq!(doc.unit_wrapped(x), walks[6](e, t, v, l, c, x), "{place}: unit_wrapped {x}");
                     assert_eq!(doc.unit_step(x), walks[7](e, t, v, l, c, x), "{place}: unit_step {x}");
                     assert_eq!(doc.unit_root(x), walks[8](e, t, v, l, c, x), "{place}: unit_root {x}");
+                    // Its kind's flags (`@rr_node_name`'s test of its kind on the device).
+                    assert_eq!(doc.kind_flags(x), walks[9](e, t, v, l, c, x), "{place}: kind_flags {x}");
                     let low = doc.node_id(x) as u32;
                     for q in [low, low ^ 1, low.wrapping_add(nodes), u32::MAX - 1] {
                         assert_eq!(doc.number(q), walks[4](e, t, v, l, c, q), "{place}: number {q:#x}");

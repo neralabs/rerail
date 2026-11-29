@@ -613,6 +613,12 @@ pub const UNIT_VIEW: usize = VIEWS.len() - 1;
 /// `ViewDoc::unit_flags`' bits (`granules::DEF`, `granules::WRAPPER`).
 pub const UNIT_DEF: u8 = 1;
 pub const UNIT_WRAPPER: u8 = 2;
+/// `ViewDoc::unit_flags`' bits of `name` (`granules::NAME`, `granules::VARIABLE`, `core_rr::name_flags`): a kind whose
+/// name is its text of name characters, less its spaces; a kind whose name is its text whole (rr's `variable`).
+pub const KIND_NAME: u8 = 64;
+pub const KIND_VARIABLE: u8 = 128;
+/// `view_kind_flags`' answer where the entry holds no flags of the node's code: its stratum is the host's.
+pub const KIND_UNHELD: u32 = 0x100;
 
 /// A field's byte offset in the entry.
 pub mod at {

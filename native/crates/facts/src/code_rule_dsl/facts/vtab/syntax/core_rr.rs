@@ -145,13 +145,37 @@ pub(super) fn is_spread(kind: &str) -> bool {
     matches!(kind, "spread_element" | "list_splat" | "dictionary_splat" | "spread_expression" | "variadic_unpacking")
 }
 
+/// Whether a node of `kind` has a `name` of its text (`name`): an identifier, or a dotted chain.
+fn name_chain(kind: &str) -> bool {
+    kind.contains("identifier")
+        || matches!(kind, "member_expression" | "attribute" | "dotted_name" | "scoped_identifier" | "field_expression" | "qualified_name" | "nested_identifier" | "name")
+}
+
+/// What a kind of `family` is to `name` (`granules::NAME`, `granules::VARIABLE`): the one definition `node_name` reads
+/// and its language's table holds by code for the device (`Dialect::granule_kind`, `view_kind_flags`).
+pub fn name_flags(family: Family, kind: &str) -> u8 {
+    if is_comment(kind) {
+        0
+    } else if name_chain(kind) {
+        super::granules::NAME
+    } else if family == Family::Rr && kind == "variable" {
+        super::granules::VARIABLE
+    } else {
+        0
+    }
+}
+
 /// `name`: an identifier's text, or a dotted chain's without spaces, when it holds only name characters.
 pub fn name(kind: &str, text: &str) -> Option<String> {
-    let chain = kind.contains("identifier")
-        || matches!(kind, "member_expression" | "attribute" | "dotted_name" | "scoped_identifier" | "field_expression" | "qualified_name" | "nested_identifier" | "name");
-    if !chain {
+    if !name_chain(kind) {
         return None;
     }
+    name_of_text(text)
+}
+
+/// A `name` kind's name: its text less its spaces, where it holds only name characters (letters and digits, `_`, `$`,
+/// `.`, `:`, `\\`) and some. The device's form (`join_stages`' `TEXTFN_NODE_NAME`) reads ASCII alone.
+pub fn name_of_text(text: &str) -> Option<String> {
     let mut s = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_whitespace() {
@@ -197,11 +221,12 @@ pub fn node_str(f: FactsIn<'_>, dialect: &Dialect, id: u32) -> Option<String> {
 /// Tape node `id`'s `name(n, s)` in `core.rerail`'s shape: an identifier's text, or a dotted chain's (`name`), or an
 /// rr `variable`'s text; none for a comment. What `CoreRows::node` makes and `@rr_node_name` reads (decision 0353 step 3).
 pub fn node_name(f: FactsIn<'_>, dialect: &Dialect, id: u32) -> Option<String> {
-    let (kind, text) = (dialect.name(f, id), f.text(id));
-    if is_comment(kind) {
-        return None;
+    let kind = dialect.name(f, id);
+    match name_flags(dialect.family, kind) {
+        super::granules::NAME => name_of_text(f.text(id)),
+        super::granules::VARIABLE => Some(f.text(id).to_owned()),
+        _ => None,
     }
-    name(kind, text).or_else(|| (dialect.family == Family::Rr && kind == "variable").then(|| text.to_owned()))
 }
 
 /// Tape node `id`'s `comment(n, s)`: a comment's text without its marker; none for another node (`@rr_node_comment`).

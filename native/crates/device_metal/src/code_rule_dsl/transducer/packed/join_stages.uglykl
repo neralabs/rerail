@@ -1072,6 +1072,54 @@ UKL_INLINE Txt node_txt(StageP s, JSPACE const uint8_t* D, int64_t key, bool lin
     return x;
 }
 
+// `views::KIND_NAME`, `KIND_VARIABLE`, `KIND_UNHELD` (`view_kind_flags`' answers; `metal_join`'s asserts hold them).
+#define KIND_NAME 64u
+#define KIND_VARIABLE 128u
+#define KIND_UNHELD 0x100u
+
+// Node `key`'s text as `@rr_node_name` reads it (`TEXTFN_NODE_NAME`, `join_program::node_name_txt`): as `node_txt`'s,
+// with its kind's flags (`clif_view_kind_flags`): `whole` for a `KIND_VARIABLE` kind's; `none` (no row) for a line's
+// span or a kind of no name; `unheld` (the host's) for a node the directory does not hold or whose kind's flags its
+// entry has none of.
+UKL_INLINE Txt node_name_txt(StageP s, JSPACE const uint8_t* D, int64_t key, UKL_PRIVATE bool* whole, UKL_PRIVATE bool* unheld, UKL_PRIVATE bool* none) {
+    Txt x;
+    x.a = D;
+    x.al = 0;
+    x.b = D;
+    x.bl = 0;
+    x.dot = 0;
+    UKL_GLOBAL const ViewDir* d = s->v_dir;
+    if (key < 0 || d == 0 || d->ndocs == 0u) { *unheld = true; return x; }
+    uint32_t m = clif_dir_doc_of_key(view_block(d), d->at, (uint32_t)((uint64_t)key >> 32), NONE);
+    if (m == NONE) { *unheld = true; return x; }
+    UKL_GLOBAL const ViewRow* e = &view_rows(d)[m];
+    UKL_GLOBAL const uint8_t* ch = view_block(d);
+    UKL_GLOBAL const uint8_t* t = view_tape(d, e);
+    UKL_GLOBAL const uint8_t* ls = view_lines_base(d, e);
+    uint32_t low = (uint32_t)((uint64_t)key & 0xfffffffful);
+    if (clif_view_line_span(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), low) != ~(uint64_t)0) { *none = true; return x; }
+    uint32_t l = clif_view_number(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), low);
+    if (l == NONE) { *unheld = true; return x; }
+    uint32_t f = clif_view_kind_flags(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), l);
+    if (f == KIND_UNHELD) { *unheld = true; return x; }
+    if ((f & (KIND_NAME | KIND_VARIABLE)) == 0u) { *none = true; return x; }
+    *whole = (f & KIND_VARIABLE) != 0u;
+    uint64_t span = clif_view_text_span(ch, e->entry, t, e->view, ls, e->lines, view_codes(d), l);
+    uint32_t from = (uint32_t)(span >> 32), to = (uint32_t)span;
+    x.a = (JSPACE const uint8_t*)view_source(d, e) + from;
+    x.al = to >= from ? to - from : 0u;
+    return x;
+}
+
+// A byte of a name (`core_rr::name_of_text`, ASCII's): a letter or digit, `_`, `$`, `.`, `:`, a backslash; and a space
+// `char::is_whitespace` holds of (tab to carriage return, the space), which a name leaves out.
+UKL_INLINE bool name_byte(uint8_t c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '$' || c == '.' || c == ':' || c == 92u;
+}
+UKL_INLINE bool name_space(uint8_t c) {
+    return (c >= 9u && c <= 13u) || c == 32u;
+}
+
 // Operand kind 0: key k's symbol; 1: `cat`'s text of keys k and k + 1 (b's alone when a's is empty); 2:
 // `str_concat`'s; 3: key k's arena text; 4: key k's node's text (`node_txt`). Symbols read in place through D
 // (`sym_text`).
@@ -1937,12 +1985,15 @@ UKL_INLINE void row_text_one(Longs L, JSPACE uint32_t* A, JSPACE const uint32_t*
         }
         return;
     }
-    // A node's text (`TEXTFN_NODE_TEXT_ANY`, `TEXTFN_NODE_TEXT`): X is key 5's node's, read where its source lies.
+    // A node's text (`TEXTFN_NODE_TEXT_ANY`, `TEXTFN_NODE_TEXT`; `TEXTFN_NODE_NAME`'s, with its kind's flags): X is key
+    // 5's node's, read where its source lies.
     uint32_t fn = (s->agg[0] >> 16) & 255;
-    bool node_text = op == 4 && (fn == 15u || fn == 16u);
+    bool node_name = op == 4 && fn == 24u;
+    bool node_text = op == 4 && (fn == 15u || fn == 16u || fn == 24u);
     for (uint32_t row = sg; row < n; row += groups) {
-        bool unheld = false, none = false;
-        Txt x = node_text ? node_txt(s, D, key_value(s, L, row, 5), fn == 15u, &unheld, &none) : txt_of(s, L, row, D, A, 0, s->agg[1] & 15, &unheld);
+        bool unheld = false, none = false, whole = false, spaced = false;
+        Txt x = node_name ? node_name_txt(s, D, key_value(s, L, row, 5), &whole, &unheld, &none)
+              : node_text ? node_txt(s, D, key_value(s, L, row, 5), fn == 15u, &unheld, &none) : txt_of(s, L, row, D, A, 0, s->agg[1] & 15, &unheld);
         if (none) {
             // No row: a line's span read by the long-text twin.
             if (lane == 0) {
@@ -2126,6 +2177,41 @@ UKL_INLINE void row_text_one(Longs L, JSPACE uint32_t* A, JSPACE const uint32_t*
             from = ukl_sg_shuffle(a0, 0u __UKL_ARGS);
             to = ukl_sg_shuffle(b0, 0u __UKL_ARGS);
             len = to - from;
+        } else if (f == 24u) {
+            // name(n): a `KIND_VARIABLE` node's text whole; a `KIND_NAME` node's less its spaces, where every other byte
+            // is a name's (`name_byte`) and one is; no row where one is not or none is. Past ASCII the host's
+            // (Unicode's letters and spaces). A byte a lane.
+            from = 0;
+            to = lx;
+            len = lx;
+            if (!whole) {
+                bool bad = false, high = false;
+                uint32_t kept = 0;
+                for (uint32_t k = 0; k < lx; k += SGW) {
+                    bool in = k + lane < lx;
+                    uint8_t c = in ? txt_byte(x, k + lane) : (uint8_t)'a';
+                    if (ukl_sg_ballot(in && c >= 0x80u __UKL_ARGS) != 0u) high = true;
+                    if (ukl_sg_ballot(in && c < 0x80u && !name_space(c) && !name_byte(c) __UKL_ARGS) != 0u) bad = true;
+                    kept += ukl_sg_sum(in && !name_space(c) ? 1u : 0u __UKL_ARGS);
+                }
+                if (high) {
+                    if (lane == 0) {
+                        if (s->counter != NONE) ukl_atomic_or(&counters[s->counter], 2u);
+                        V[row] = -1;
+                        counts[row] = 1;
+                    }
+                    continue;
+                }
+                if (bad || kept == 0u) {
+                    if (lane == 0) {
+                        V[row] = -1;
+                        counts[row] = 0;
+                    }
+                    continue;
+                }
+                spaced = kept != lx;
+                len = kept;
+            }
         } else if (f == 6) {
             // replace_all of a literal pattern (key 2) by key 4's text.
             y = txt_of(s, L, row, D, A, 2, 0, &unheld);
@@ -2152,6 +2238,18 @@ UKL_INLINE void row_text_one(Longs L, JSPACE uint32_t* A, JSPACE const uint32_t*
             if (op == 2) rx_replace_txt(G, x, y, true, o, fs, lane __UKL_ARGS);
             else if (op <= 1) for (uint32_t i = lane; i < len; i += SGW) o[i] = i < lx ? txt_byte(x, i) : (i < lx + dot ? (uint8_t)'.' : txt_byte(y, i - lx - dot));
             else if (f == 6) lit_replace_txt(x, y, z, true, o, lane __UKL_ARGS);
+            else if (f == 24u && spaced) {
+                // A name less its spaces: each chunk's kept bytes placed by a prefix count over the lanes.
+                uint32_t at = 0;
+                for (uint32_t k = 0; k < lx; k += SGW) {
+                    bool in = k + lane < lx;
+                    uint8_t c = in ? txt_byte(x, k + lane) : (uint8_t)32u;
+                    bool keep = in && !name_space(c);
+                    uint32_t before = ukl_sg_exclusive_sum(keep ? 1u : 0u, lane __UKL_ARGS);
+                    if (keep) o[at + before] = c;
+                    at += ukl_sg_sum(keep ? 1u : 0u __UKL_ARGS);
+                }
+            }
             else if (f == 22) {
                 uint32_t ly = txt_len(y);
                 for (uint32_t i = lane; i < len; i += SGW) o[i] = i < ly ? txt_byte(y, i) : (i < ly + dot ? txt_byte(x, i - ly) : txt_byte(z, i - ly - dot));

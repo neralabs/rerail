@@ -89,6 +89,24 @@ pub unsafe fn node_span(d: *const ViewDir, m: u32, low: u32) -> Option<(*const u
     Some((source.add(from as usize), to.saturating_sub(from), false))
 }
 
+/// Node `low`'s text in directory `d`'s document `m` as `@rr_node_name` reads it (`TEXTFN_NODE_NAME`): its bytes and
+/// its kind flags (`Doc::kind_flags`: `views::KIND_NAME`, `KIND_VARIABLE`, `KIND_UNHELD`); flags 0 for a line's span,
+/// which is no node and has no name. None for a node the document does not number.
+pub unsafe fn node_name_span(d: *const ViewDir, m: u32, low: u32) -> Option<(*const u8, u32, u32)> {
+    let doc = doc(d, m);
+    let source = doc.source.as_ptr();
+    if doc.line_span(low) != u64::MAX {
+        return Some((source, 0, 0));
+    }
+    let l = doc.number(low);
+    if l == rerail_reads::views::NO_ROW {
+        return None;
+    }
+    let span = doc.text_span(l);
+    let (from, to) = ((span >> 32) as u32, span as u32);
+    Some((source.add(from as usize), to.saturating_sub(from), doc.kind_flags(l)))
+}
+
 /// Node `low`'s preorder key in directory `d`'s document `m` (`@rr_node_order`, `ARITH_NODE_ORDER`; the `order`
 /// view's column 1, `Doc::order_row`): none for a node the document does not number, as the host's
 /// (`LongTexts::order_any`).
