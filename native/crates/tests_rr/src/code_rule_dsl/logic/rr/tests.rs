@@ -2366,6 +2366,33 @@ in_text(t, k) :- kind(n, "argument_list"), text(n, t), k = count : { match_all("
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A typed regex prints by its subject's type (decision 0724 §4): `line_regex_match` and the rest lower to the engine's
+/// `match_all` and `match_group`, which a `.rerail` program may not write over a place, so a printed program that
+/// wrote them was refused when parsed again (a test's program flattened by `print_version`).
+#[test]
+fn a_typed_regex_prints_by_its_subjects_type() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("typedregex");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rule = dir.join("m.rerail");
+    std::fs::write(&rule, r#"#include "core.rerail"
+.decl todo(l: number)
+todo(l) :- document_source(_, sp), line_regex_match("TODO", sp, m), place_line_number(m, l).
+.decl comma(l: number)
+comma(l) :- kind(n, "argument_list"), node_regex_match(",", n, m), place_line_number(m, l).
+.decl named(s: symbol)
+named(s) :- document_source(_, sp), line_regex_match("(?<x>a)b", sp, m), match_regex_group("(?<y>a)", m, mm, "y", g), place_text(g, s).
+.output todo, comma, named
+"#).unwrap();
+    let printed = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    for typed in ["line_regex_match(", "match_regex_group("] {
+        assert!(printed.contains(typed), "{typed} printed: {printed}");
+    }
+    let again = dir.join("again.rerail");
+    std::fs::write(&again, &printed).unwrap();
+    crate::code_rule_dsl::logic::rr::parse_file_version(&again).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `data-layer/noqa-sec-ratchet.rerail`, whose `match_all` over each line's span is what lowering refused (O80): every
 /// SEC code on a suppression line counts, inside the comment or not.
 #[test]

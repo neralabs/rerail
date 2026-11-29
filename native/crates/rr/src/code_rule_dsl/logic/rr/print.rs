@@ -196,10 +196,58 @@ impl<'v> Printer<'v> {
         let derived = self.v.rel(rel).is_some_and(|r| self.v.heads(r).next().is_some());
         let name = match super::place_type::printed_name(rel).filter(|_| !derived) {
             Some(typed) => typed.to_owned(),
-            None if builtin => rel.to_owned(),
+            // Over a place a regex is typed by its subject's type (decision 0724 §4): `line_regex_match` lowers to
+            // `match_all`, which a `.rerail` program may not write over a place.
+            None if builtin => match self.subject_type(r, a) {
+                Some(t) => format!("{t}_regex_{}", if rel == "match_all" { "match" } else { "group" }),
+                None => rel.to_owned(),
+            },
             None => relation(rel),
         };
         Ok(format!("{bang}{name}({})", self.args(r, a)?))
+    }
+
+    /// The place type of the subject of a `match_all(re, x, m)` or `match_group(re, x, m, name, g)` (`x`), as the
+    /// columns that bind it in `r` give it: a node, line, match or token. `None` over a symbol (`match_all(re, s)`).
+    fn subject_type(&self, r: RuleRef<'_>, a: AtomRef<'_>) -> Option<&'static str> {
+        let rel = self.v.rel_name(a.rel());
+        let wanted = if rel == "match_all" { 3 } else { 5 };
+        if a.args().count() != wanted {
+            return None;
+        }
+        let Some(TermRef::Var(x)) = a.args().nth(1) else { return None };
+        let atoms = std::iter::once(r.head()).chain(r.body().filter_map(|l| match l.view() {
+            Lit::Atom(b) => Some(b),
+            _ => None,
+        }));
+        for b in atoms {
+            let name = self.v.rel_name(b.rel());
+            for (i, t) in b.args().enumerate() {
+                if !matches!(t, TermRef::Var(s) if s == x) {
+                    continue;
+                }
+                // Another regex's match, or one of its groups.
+                if BUILTINS.contains(&name) && !self.v.declares(name) {
+                    if (name == "match_all" && i == 2) || (name == "match_group" && (i == 2 || i == 4)) {
+                        return Some("match");
+                    }
+                    continue;
+                }
+                // An engine read's as core.rerail writes it (`source`'s span is a line); the program's own as declared.
+                let ty = match super::place_type::core_column_type(name, i) {
+                    Some(t) => Some(t.to_owned()),
+                    None => self.v.columns_of(name).and_then(|c| c.get(i).map(|(_, t)| t.clone())),
+                };
+                match ty.as_deref() {
+                    Some("node" | "place") => return Some("node"),
+                    Some("line") => return Some("line"),
+                    Some("match") => return Some("match"),
+                    Some("token") => return Some("token"),
+                    _ => {}
+                }
+            }
+        }
+        None
     }
 
     fn literal(&self, r: RuleRef<'_>, l: LitRef<'_>) -> Result<String, Error> {

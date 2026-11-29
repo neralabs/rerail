@@ -3999,9 +3999,9 @@ fn a_files_programs_are_kept_with_its_tape() {
 #[test]
 fn a_place_relation_with_spans_and_tape_values_is_read_on_the_cpu() {
     let program = "#include \"core.rerail\"\n.language python\n\
-        .decl ann_name(x: symbol, l: number)\nann_name(x, l) :- kind(s, \"string\"), parsed(s, \"annotation\", r), within(n, r), text(n, x), line(n, l).\n\
-        .decl host_name(x: symbol, l: number)\nhost_name(x, l) :- kind(n, \"identifier\"), text(n, x), line(n, l).\n\
-        .decl todo(l: number)\ntodo(l) :- source(_, sp), match_all(\"TODO\", sp, m), line(m, l).\n\
+        .decl ann_name(x: symbol, l: number)\nann_name(x, l) :- kind(s, \"string\"), parsed(s, \"annotation\", r), within(n, r), text(n, x), node_line_number(n, l).\n\
+        .decl host_name(x: symbol, l: number)\nhost_name(x, l) :- kind(n, \"identifier\"), text(n, x), node_line_number(n, l).\n\
+        .decl todo(l: number)\ntodo(l) :- document_source(_, sp), line_regex_match(\"TODO\", sp, m), place_line_number(m, l).\n\
         .decl lines(k: symbol, x: symbol, l: number)\nlines(\"ann\", x, l) :- ann_name(x, l).\nlines(\"host\", x, l) :- host_name(x, l).\nlines(\"todo\", \"TODO\", l) :- todo(l).\n.output lines\n";
     let file = "x: \"List[Node]\" = 1\n# TODO\ny = 2\n";
     let (_, rows) = batch_run_on("places-values-cpu", &[("a.py", file)], program, "lines", crate::code_rule_dsl::typing::file_local::Binding::Cpu);
