@@ -211,3 +211,9 @@ tests' cases and the corpus.
     neighbours' too, as it reads the carried masks'. Before, each read made the mask again: `m_t_open` alone was
     written 341 times into stratum 5's code, the block's and its neighbours'. A carried mask's arguments are made in
     its own pass, before these. Equal to the loop on the cases and the corpus.
+18. **Each chunk's records on its own** (item 99): a run of tokens does to the records' writer what its `WalkRun`
+    says whatever the writer's state before it (the byte past them all, past the last, whether a grammar token is
+    among them, the token tests' bits after the last one), and two compose by `Walk::then`. By chunks, each chunk's
+    tokens (no entry), its run (pass 1), its writer's state by look-back over the runs in waves (pass 3), its records
+    from that state (pass 2); the tests' builds check each chunk's state out against the run's. A token's tests are
+    one function (`tests`) the records and the runs both call.

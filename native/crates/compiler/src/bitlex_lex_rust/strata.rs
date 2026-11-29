@@ -2043,14 +2043,58 @@ fn stratum5(out: &mut String, ms: &mut Masks<'_>, x: &super::Input<'_>, has: &dy
         }}
     }}
 
+    /// A token's tests: the bits it gives the next grammar token, and those it holds itself.
+    #[inline(always)]
+    fn tests(m: &M, t: &Tok) -> (u32, u32) {{
+        let (mut pending, mut hits) = (0u32, 0u32);
+        let _ = (m, &mut pending, &mut hits);
+{checks}        (pending, hits)
+    }}
+
+    /// What a run of tokens does to the records' writer (item 99), whatever its state before them: the byte past them
+    /// all, the byte past the last, whether a grammar token is among them, and the test bits after the last one (all
+    /// of the run's where none is).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct WalkRun {{
+        pub end: usize,
+        pub last: Option<usize>,
+        pub grammar: bool,
+        pub bits: u32,
+    }}
+
+    /// The run of tokens `ts`.
+    pub fn walk_run(m: &M, ts: &[Tok]) -> WalkRun {{
+        let mut w = WalkRun::default();
+        for t in ts {{
+            let (after, hits) = tests(m, t);
+            w.end = w.end.max(t.end);
+            w.last = Some(t.end);
+            if EXTRA[t.k] != 0 {{
+                w.bits |= after | hits;
+            }} else {{
+                (w.grammar, w.bits) = (true, 0);
+            }}
+        }}
+        w
+    }}
+
+    impl Walk {{
+        /// The writer's state after the run `r` from this one.
+        pub fn then(self, r: &WalkRun) -> Walk {{
+            Walk {{ past: self.past.max(r.end), gap: r.last.unwrap_or(self.gap), pending: if r.grammar {{ r.bits }} else {{ self.pending | r.bits }} }}
+        }}
+    }}
+
     /// The records of the tokens `ts` after `out`'s (the layout `lay`, a block each), from the writer's state `w` (left
     /// as it is after them).
     pub fn records_in(src: &[u8], m: &M, lay: &[[u64; LAYOUT]], ts: &[Tok], w: &mut Walk, out: &mut super::Lexed) {{
         let Walk {{ mut past, mut gap, mut pending }} = *w;
         let mut refused = false;
         for t in ts {{
-            let (mut marks, mut hits) = (0u32, 0u32);
-{checks}            if EXTRA[t.k] != 0 {{
+            let mut marks = 0u32;
+            let (after, hits) = tests(m, t);
+            pending |= after;
+            if EXTRA[t.k] != 0 {{
 {own_marks}                pending |= hits;
             }} else {{
                 let lw = lay[t.start / 64];
@@ -2246,11 +2290,24 @@ const LEX_CHUNKED: &str = r#"
             return stopped(counts);
         }
         let mut out = super::Lexed { recs: Vec::new(), extras: Vec::new(), refused: over };
-        let (mut w, mut ts) = (Walk::default(), Vec::new());
-        for &(f, t) in &chunks {
-            ts.clear();
-            out.refused |= tokens_in(&m, &s5, f, t, &mut ts) || refused_in(&m, f, t);
-            records_in(src, &m, &lay, &ts, &mut w, &mut out);
+        // Each chunk's records on its own (item 99): its tokens (no entry), its run of the writer (pass 1), each one's
+        // writer's state by look-back from the runs (pass 3), its records from that state (pass 2).
+        let mut w = Walk::default();
+        for wave in chunks.chunks(IN_FLIGHT) {
+            let mut toks: Vec<Vec<Tok>> = Vec::with_capacity(wave.len());
+            for &(f, t) in wave {
+                let mut ts = Vec::new();
+                out.refused |= tokens_in(&m, &s5, f, t, &mut ts) || refused_in(&m, f, t);
+                toks.push(ts);
+            }
+            let runs: Vec<WalkRun> = toks.iter().map(|ts| walk_run(&m, ts)).collect();
+            for (ts, run) in toks.iter().zip(&runs) {
+                let entry = w;
+                w = entry.then(run);
+                let mut at = entry;
+                records_in(src, &m, &lay, ts, &mut at, &mut out);
+                debug_assert_eq!(at, w, "a chunk's writer's state out of its run");
+            }
         }
         records_end(&m, &w, &mut out);
         (out, counts)
