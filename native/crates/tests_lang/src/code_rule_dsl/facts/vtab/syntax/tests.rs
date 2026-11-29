@@ -340,9 +340,16 @@ fn a_views_filter_scan_holds_the_rows_a_per_row_read_finds() {
             });
             assert_eq!(passed, per_row, "{name} {cols:?}: for_rows");
         }
-        // Each row's document (`documents_of`) is its column's value's high bits, for every column.
+        // Each row's document (`documents_of`): a node's, its cell's by its page in the batch (decision 0724 §9); any
+        // other value's its high bits (itself below `1 << 32`), for every column.
+        let cells = source.cells().expect("a view's cells");
+        let names = source.columns();
         for c in 0..width {
-            let per_row: Vec<(usize, i64)> = (0..n).map(|r| (r, source.value(r, c))).map(|(r, v)| (r, if v >= 1 << 32 { v >> 32 } else { v })).collect();
+            let node = ["n", "p", "c", "par"].contains(&names[c].as_str());
+            let per_row: Vec<(usize, i64)> = (0..n)
+                .map(|r| (r, source.value(r, c)))
+                .map(|(r, v)| (r, if node && v >= 0 { cells.document(v).expect("a node's document") } else if v >= 1 << 32 { v >> 32 } else { v }))
+                .collect();
             let mut docs = Vec::new();
             source.documents_of(c, &mut |r, d| docs.push((r, d)));
             assert_eq!(docs, per_row, "{name} column {c}: documents_of");
@@ -1399,6 +1406,21 @@ fn long_container_text_is_materialized_only_for_the_consumers_that_demand_it() {
         assert_eq!(has_text(relation("source").value(0, 1)), source_needed, "source: {body}");
         assert_eq!(has_text(relation("src_line").value(0, 2)), line_needed, "line: {body}");
     }
+}
+
+/// A document whose values W reads none of (a format's: JSON) has its literal values from `core_rr`, each by its
+/// node's document (`CoreRows::values_of`): a node's cell names its document by its page, not its high bits (decision
+/// 0724 §9), so a document keyed past 0 had none.
+#[test]
+fn a_formats_literal_values_are_its_documents() {
+    use crate::code_rule_dsl::facts::vtab::Cells;
+    let store = ContentStore::open(&temp("format-values")).unwrap();
+    let docs = vec![document(1, "a.py", "python", "x = 1\n"), document(2, "b.json", "json", "{\"a\": 1, \"b\": \"x\"}\n")];
+    let projection = Projection { reads: Some(["value"].map(str::to_owned).into_iter().collect()), ..Projection::core() };
+    let (batch, relations, _, _) = Batch::build(&store, docs, &projection, &[], &[], false).unwrap();
+    let value = &relations.iter().find(|(n, _)| *n == "value").expect("the value relation").1;
+    let json = (0..value.len()).filter(|&r| batch.document(value.value(r, 0)) == Some(2)).count();
+    assert!(json >= 2, "the JSON document's literals: {json} of {} rows", value.len());
 }
 
 #[test]

@@ -738,6 +738,15 @@ pub struct Layered {
 }
 
 impl Layered {
+    /// Column `column`'s kind as its base gives it (`ColKind`: a view's, a made relation's or `within`'s); `None` where
+    /// the base has none.
+    fn base_col_kind(&self, column: usize) -> Option<super::made::ColKind> {
+        let base = self.base.as_any();
+        base.and_then(|b| b.downcast_ref::<super::Viewed>())
+            .and_then(|v| v.col_kind(column))
+            .or_else(|| base.and_then(|b| b.downcast_ref::<super::made::MadeRows>()).and_then(|m| m.col_kind(column)))
+            .or_else(|| base.and_then(|b| b.downcast_ref::<super::within::Within>()).and_then(|w| w.col_kind(column)))
+    }
     pub fn new(name: &str, base: Arc<dyn Source>, values: Arc<Values>) -> Self {
         values.chunk_cells(base.cells());
         let made = base.made_on_lookup().then(Made::default);
@@ -1057,12 +1066,7 @@ impl Source for Layered {
     /// (`ColKind`): a value admitted later may hold anything there.
     fn col_bounds(&self, column: usize) -> Option<[i64; 2]> {
         use super::made::ColKind;
-        let base = self.base.as_any();
-        let kind = base
-            .and_then(|b| b.downcast_ref::<super::Viewed>())
-            .and_then(|v| v.col_kind(column))
-            .or_else(|| base.and_then(|b| b.downcast_ref::<super::made::MadeRows>()).and_then(|m| m.col_kind(column)))
-            .or_else(|| base.and_then(|b| b.downcast_ref::<super::within::Within>()).and_then(|w| w.col_kind(column)))?;
+        let kind = self.base_col_kind(column)?;
         let [lo, hi] = self.base.col_bounds(column)?;
         let keys = [1, (1i64 << 31) - 1];
         let [alo, ahi] = match kind {
@@ -1599,12 +1603,16 @@ impl Source for Layered {
     fn documents_of(&self, column: usize, each: &mut dyn FnMut(usize, i64)) {
         self.base.documents_of(column, each);
         if self.made.is_some() {
-            // A value's node is its document's: the key its id holds.
+            // A value's node is its document's: a cell's by its page in its batch (`Values::key_of`, decision 0724
+            // §9); another value its own (`memo::document_of`).
+            use super::made::ColKind;
+            let node = matches!(self.base_col_kind(column), Some(ColKind::Node | ColKind::NodeOrNone));
             let at = self.scan_at();
             self.scanned(|s| {
                 s.each(at, self.width.max(1), &mut |i, r| {
                     let id = r[column];
-                    each(i, rerail_blocks::located::document_of(id));
+                    let key = if node { self.values.key_of(id).map(i64::from) } else { None };
+                    each(i, key.unwrap_or_else(|| rerail_blocks::located::document_of(id)));
                     true
                 });
             });

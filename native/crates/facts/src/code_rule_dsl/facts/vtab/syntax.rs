@@ -5156,7 +5156,7 @@ impl Batch {
         ];
         relations.extend(g.relations(&atom, relation));
         if core {
-            extra.literal_values(c.values_of(&unvalued));
+            extra.literal_values(c.values_of(&unvalued, |n| self.cell_at(n, &mut 0).map(|(doc, _)| self.docs.key(doc))));
         }
         // In core.rerail's shape `Extra`'s spans' text is their own relation (none for a node or position: the `text`
         // view's), bound after the view's rows (`places::join`).
@@ -6322,14 +6322,24 @@ impl Source for Viewed {
     }
     /// A column that is a row's id, or its document (`node` and `core`'s first): every row of a document has its key.
     fn documents_of(&self, column: usize, each: &mut dyn FnMut(usize, i64)) {
+        // A view is its file's (decision 0652): a column of its row's own node, or of another node (a parent, a child,
+        // a field's), is its row's document's.
+        let kind = self.col_kind(column);
         let own = match self.view {
             View::Loc(_) => column == 0,
             View::Node | View::Core if column == 0 => true,
-            _ => self.reads_id(column),
+            _ => self.reads_id(column) || kind == Some(made::ColKind::Node),
         };
-        // A document keyed 0 has ids below `1 << 32`, each its own "document" (`memo::document_of`): read them.
-        if !own || self.batch.docs.keys().any(|k| k == 0) {
-            return self.for_rows(&[column], &mut |r, row| each(r, rerail_blocks::located::document_of(row[0])));
+        if !own {
+            // A node or -1 for none (a sibling before, an end point, a tape node's parent): a node's document by its
+            // cell's page (decision 0724 §9). Any other value its own "document" below `1 << 32` (`memo::document_of`).
+            let nodes = kind == Some(made::ColKind::NodeOrNone) || (matches!(self.view, View::Tape) && Self::columns(self.view).get(column) == Some(&"par"));
+            let mut memo = 0;
+            return self.for_rows(&[column], &mut |r, row| {
+                let v = row[0];
+                let d = if nodes && v >= 0 { self.batch.cell_at(v, &mut memo).map(|(doc, _)| i64::from(self.batch.docs.key(doc))) } else { None };
+                each(r, d.unwrap_or_else(|| rerail_blocks::located::document_of(v)));
+            });
         }
         let offsets = self.batch.firsts(self.view);
         let node = matches!(self.view, View::Node) && column == 0;
@@ -7381,12 +7391,15 @@ impl Batch {
             let d = &self.dialects[p.tag()];
             t.base.push(self.nodes().at(doc) as u32);
             t.file.push(i64::from(p.file()));
-            t.key.push(p.key());
+            // A node's id is its cell (its base and tape position, decision 0724 §9): 0 above it; a document with no
+            // base its key.
+            let key = if p.cells().is_some() { 0 } else { p.key() };
+            t.key.push(key);
             for l in 0..p.len() {
                 let x = p.node(l);
                 t.doc.push(doc as u32);
                 let id = p.global(l);
-                debug_assert_eq!(rerail_blocks::located::Located(id).key(), p.key());
+                debug_assert_eq!(rerail_blocks::located::Located(id).key(), key);
                 t.low.push(id as u32);
                 t.kind.push(u32::try_from(d.kind(p.f(), x)).expect("a kind atom is 32 bits"));
             }
@@ -7450,7 +7463,7 @@ impl Batch {
 
 /// SPIKE: `Batch::tree_core`'s arrays, one value a node row (each document's, one a document).
 pub struct TreeCore {
-    /// Each node's id's low 32 bits: its id is its document's `key` above them (`DocTape::global`).
+    /// Each node's id's low 32 bits: its id is its document's `key` above them (`DocTape::global`): 0 for a cell.
     pub low: Vec<u32>,
     pub kind: Vec<u32>,
     pub doc: Vec<u32>,

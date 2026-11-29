@@ -1610,7 +1610,7 @@ impl Rows {
 pub(super) enum ColKind {
     /// A document's key.
     Key,
-    /// A node's or a span's id, `key << 32 | slot`.
+    /// A node's cell (its document's base and tape position, decision 0724 §9) or a span's id, `key << 32 | slot`.
     Node,
     /// A node's or a span's id, or -1 for none (a node's sibling before it, its end point where the document's are
     /// not made).
