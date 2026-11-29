@@ -161,6 +161,35 @@ fn a_call_routed_by_its_key_is_answered_in_the_file_the_key_names() {
     assert_eq!(called, [["run", "f0", "f2", "x"], ["run", "f2", "f0", "x"]]);
 }
 
+/// A callable whose key names no file (a bare function name, which several files may define) is routed by an exact
+/// index of its keys' files: `nkeys(f, d)`, each file's (key, document) pairs, made where the file is and read by the
+/// asked key in the cross part (`nidx`), where its index on the key is built in its block. Each name asked goes to
+/// every file that defines it, and only those: the findings are those of `nsame` made whole, and no request is of
+/// no file.
+#[test]
+fn a_call_routed_by_an_index_of_its_keys_files_reaches_every_file_that_holds_the_key() {
+    let program = PROGRAM
+        .replace(".callable same_globals bbbf\n", "")
+        .replace(
+            ".decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol)\nunsafe_pair(b, f, g, v) :- runs_in(b, d, f), runs_in(b, d, g), same_globals(d, f, g, v).\n.output unsafe_pair\n",
+            ".decl nkeys(f: symbol, d: number)\nnkeys(f, d) :- touches(d, f, _).\n.decl nidx__ask(f: symbol)\n.decl nidx(f: symbol, d: number) cross_file\nnidx(f, d) :- nidx__ask(f), nkeys(f, d).\n.decl nsame(f: symbol, g: symbol, v: symbol)\n.callable nsame bbf by nidx\nnsame(f, g, v) :- touches(d, f, v), touches(d, g, v), f != g.\n.decl unsafe_pair(b: symbol, f: symbol, g: symbol, v: symbol)\nunsafe_pair(b, f, g, v) :- runs_in(b, _, f), runs_in(b, _, g), nsame(f, g, v).\n.output unsafe_pair\n",
+        );
+    assert!(program.contains(".callable nsame bbf by nidx"), "the program rewritten");
+    // `f0` and `f2` are defined in a.py and in d.py: a key held by two files.
+    let d = "x = 0\ndef f0():\n    return x\ndef f2():\n    return x\ndef call():\n    f0()\n    f2()\n";
+    let files = [("a.py", A), ("b.py", B), ("c.py", C), ("d.py", d)];
+    let dir = corpus("callable-indexed", &files);
+    let prof = dir.join("prof");
+    crate::code_rule_dsl::logic::profile::set(true);
+    crate::code_rule_dsl::logic::profile::set_directory(&prof);
+    let called = findings(&program, &dir);
+    let calls = decided(&prof, &["callable relations' calls"]);
+    assert!(calls.iter().any(|l| !l.contains("batches, 0 requests") && l.contains("(0 requests of no file)")), "{calls:?}");
+    let made = findings(&program.replace(".callable nsame bbf by nidx\n", ""), &corpus("callable-indexed-whole", &files));
+    assert_eq!(called, made);
+    assert!(called.iter().any(|r| r[..] == ["call", "f0", "f2", "x"]), "{called:?}");
+}
+
 /// Two callables asked before the caller waits are answered in one call (`Calls::answer_all`): one batch, each
 /// holder entered once for both, and each reader's answers those of its relation made whole.
 #[test]

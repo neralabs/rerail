@@ -415,3 +415,17 @@ The Bloom filter as a file's "certainly absent" test for a negated call: a file 
 the file already keys, which answer the test exactly; and a call's cost is the holders it enters (10 here, 5.7 ms
 each), which a filter skips only where every request into a holder misses. Inside a run, a negated step already
 reads its probe side's kept filter first (decision 0488, `join_filter`).
+
+**The exact index of a key's files, as a router** (2026-11-29). The probes' recommendation, sorted (key, file) pairs
+made where each file makes its rows and merged in the cross part, is a router the program writes from parts the
+engine has: a file-local projection of the key with its document (`nkeys(f, d) :- touches(d, f, _)`), which each
+file makes and the run keeps by file as it keeps any export, read by the asked key in the cross part (`nidx(f, d) :-
+nidx__ask(f), nkeys(f, d)`, declared `cross_file`), where the probe's index on the key is built in the relation's
+block. A key is an interned symbol, so the pairs are exact with no hash to check, and an edit changes only its file's
+pairs. Test: `callable_tests::a_call_routed_by_an_index_of_its_keys_files_reaches_every_file_that_holds_the_key`
+(a bare function name defined in two files, asked into both: the findings those of the relation made whole, no
+request of no file). Over PostHog's 291 files the keys not at home (`keys-home-posthog.tsv`) are mostly read inside
+the points-to solve's recursion (`pt_qn_t` by `pt_pv` and `pt_tv`, `pt_ibind_t` by `pt_bv`, `pt_bopen_l_1`,
+`pt_vopen_l_3`), whose requests read their own answers (above: made whole); the others are small (`attr_at` 2,180
+keys found, `obj_at` 1,060, the policy's `p2_ghw_drf_q` 69 and `p2_ghw_model_call` 12). No library relation is
+routed by an index yet.
