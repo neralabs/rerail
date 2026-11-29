@@ -45,7 +45,7 @@ pub unsafe fn consolidate_sketch_items_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i58462f7f1e78c9f3(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i85cc4e0949f9c5b0(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

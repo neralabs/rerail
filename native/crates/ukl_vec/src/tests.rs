@@ -1396,9 +1396,9 @@ fn the_nearest_kernels_rust_masks_only_where_its_lanes_part() {
     // (3) Mask tests of the mask's bits.
     assert!(rust.contains("fn any(") && !own_code(&rust).contains("minv(&") && !own_code(&rust).contains("vmaxvq_u32(vorrq_u32"), "mask tests by reductions:\n{rust}");
     // (4) No variable set by a mask's select; `steps` counted by its mask.
-    let selected: Vec<&&str> = lines.iter().filter(|l| { let t = l.trim_start(); t.starts_with('x') && t.contains(" = [vbslq_u32(") }).collect();
+    let selected: Vec<&&str> = lines.iter().filter(|l| { let t = l.trim_start(); t.starts_with('x') && t.contains(" = R([vbslq_u32(") }).collect();
     assert!(selected.is_empty(), "variables set by a select: {selected:?}\n{rust}");
-    assert!(lines.iter().any(|l| { let t = l.trim_start(); t.starts_with('x') && t.contains(" = [vsubq_u32(x") }), "`steps` not counted by its mask:\n{rust}");
+    assert!(lines.iter().any(|l| { let t = l.trim_start(); t.starts_with('x') && t.contains(" = R([vsubq_u32(x") }), "`steps` not counted by its mask:\n{rust}");
     // (5) In the loop, after every lane read its own cell of `state` (`_v0`, its address valid in each): the gather
     // of a lane that does not run reads its own cell, not a running lane's (no reduction for one); and the store of
     // `state[cell]`, whose every write is a thread's own cell (no other thread writes a lane's), writes back what is
@@ -1700,7 +1700,7 @@ fn the_label_leaves_kernels_rust_is_the_checked_in_one() {
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
     let k = super::vector::vectorize(&p, p.kernel("label_leaves").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
     let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()));
-    assert!(rust.contains(": [[uint32x4_t; 2]; 8] = [[vdupq_n_u32(0); 2]; 8];"), "the bits are not registers");
+    assert!(rust.contains(": [R<2>; 8] = [Z2; 8];"), "the bits are not registers");
     let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_rust/src/label_leaves_w8.rs");
     if std::env::var_os("UKL_RS_WRITE").is_some() {
         std::fs::write(at, &rust).unwrap();

@@ -45,7 +45,7 @@ pub unsafe fn cache_commit_commit_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			if93041d28ca45864(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i2ef66eaa344c2cf1(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

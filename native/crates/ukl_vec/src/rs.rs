@@ -571,7 +571,7 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
     if let Some(p) = e.pending.take() {
         return err(p);
     }
-    let out = merge_instances(&tidy(&fold(&std::mem::take(&mut e.out))));
+    let out = merge_instances(&tidy(&typed(&fold(&std::mem::take(&mut e.out)), e.p)));
     let mut joins = Joins::default();
     for (id, j) in &e.joined {
         if let Some(name) = tape_names.get(id) {
@@ -579,6 +579,274 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
         }
     }
     Ok((if one { outline_large(&out, GROUP_INLINED_LINES) } else { out }, joins))
+}
+
+/// The operations over the registers that are `R`'s operators (`typed`): each register's bitwise ones (of any
+/// count), and each lane's arithmetic, a 32-bit lane's of `p` registers (`add_r`) and a 64-bit one's of `2p`
+/// (`add64`); `mvn_r` is `!`.
+const OPERATORS: [(&str, &str); 10] = [("and_r", "&"), ("orr_r", "|"), ("eor_r", "^"), ("bic_r", "& !"), ("add_r", "+"), ("sub_r", "-"), ("mul_r", "*"), ("add64", "+"), ("sub64", "-"), ("mul64", "*")];
+
+/// `out`, a module's text, with its arrays of registers (`[uint32x4_t; n]`) the prelude's type `R<n>` (`r_type`):
+/// each value made of registers (`core::array::from_fn(|r| ...)`, a list or a repeat of them) one, the zeros of `p`
+/// and `2p` registers `Z{p}` and `Z{2p}`, and each operation of `OPERATORS` its operator.
+fn typed(out: &str, p: u32) -> String {
+    let mut o = String::with_capacity(out.len());
+    for line in out.split_inclusive('\n') {
+        let t = line.trim_start();
+        if t.starts_with("//") {
+            o.push_str(line);
+            continue;
+        }
+        o.push_str(&operators(&regs_made(&retype(line), p)));
+        if t.starts_with("const LANE: ") {
+            o.push_str(&r_type(p));
+        }
+    }
+    o
+}
+
+/// The prelude's type of registers `R`, its operators, and its zeros of `p` and of `2p` registers.
+fn r_type(p: u32) -> String {
+    let q = 2 * p;
+    let mut o = format!(
+        "\n/// Registers: a value's lanes, `{p}` of them each lane's 32 bits, `{q}` each lane's 64 (its low halves, then its high).\n\
+         /// `&`, `|`, `^` and `!` are each register's; `+`, `-` and `*` each lane's.\n\
+         #[derive(Clone, Copy)]\n#[repr(transparent)]\npub(super) struct R<const K: usize>(pub(super) [uint32x4_t; K]);\n\
+         impl<const K: usize> core::ops::Deref for R<K> {{\n\ttype Target = [uint32x4_t; K];\n\t#[inline(always)]\n\tfn deref(&self) -> &[uint32x4_t; K] {{\n\t\t&self.0\n\t}}\n}}\n\
+         impl<const K: usize> core::ops::DerefMut for R<K> {{\n\t#[inline(always)]\n\tfn deref_mut(&mut self) -> &mut [uint32x4_t; K] {{\n\t\t&mut self.0\n\t}}\n}}\n\
+         impl<const K: usize> core::ops::Not for R<K> {{\n\ttype Output = R<K>;\n\t#[inline(always)]\n\tfn not(self) -> R<K> {{\n\t\tunsafe {{ R(core::array::from_fn(|r| vmvnq_u32(self.0[r]))) }}\n\t}}\n}}\n"
+    );
+    for (tr, f, op) in [("BitAnd", "bitand", "vandq_u32"), ("BitOr", "bitor", "vorrq_u32"), ("BitXor", "bitxor", "veorq_u32")] {
+        o.push_str(&format!("impl<const K: usize> core::ops::{tr} for R<K> {{\n\ttype Output = R<K>;\n\t#[inline(always)]\n\tfn {f}(self, b: R<K>) -> R<K> {{\n\t\tunsafe {{ R(core::array::from_fn(|r| {op}(self.0[r], b.0[r]))) }}\n\t}}\n}}\n"));
+    }
+    for (n, sfx) in [(p, "_r"), (q, "64")] {
+        for (tr, f, h) in [("Add", "add", "add"), ("Sub", "sub", "sub"), ("Mul", "mul", "mul")] {
+            o.push_str(&format!("impl core::ops::{tr} for R<{n}> {{\n\ttype Output = R<{n}>;\n\t#[inline(always)]\n\tfn {f}(self, b: R<{n}>) -> R<{n}> {{\n\t\tunsafe {{ {h}{sfx}(self, b) }}\n\t}}\n}}\n"));
+        }
+    }
+    o.push_str(&format!("const Z{p}: R<{p}> = R([Z; {p}]);\nconst Z{q}: R<{q}> = R([Z; {q}]);\n"));
+    o
+}
+
+/// Line `s` with each array type of registers (`[uint32x4_t; n]`, `n` a number or a generic's `N` or `M`) `R<n>`.
+fn retype(s: &str) -> String {
+    const T: &str = "[uint32x4_t; ";
+    let mut o = String::with_capacity(s.len());
+    let mut at = 0;
+    while let Some(k) = s[at..].find(T) {
+        let from = at + k + T.len();
+        let n: &str = &s[from..from + s[from..].bytes().take_while(|c| c.is_ascii_alphanumeric()).count()];
+        if s[from + n.len()..].starts_with(']') && (n.bytes().all(|c| c.is_ascii_digit()) && !n.is_empty() || n == "N" || n == "M") {
+            o.push_str(&s[at..at + k]);
+            o.push_str(&format!("R<{n}>"));
+            at = from + n.len() + 1;
+        } else {
+            o.push_str(&s[at..from]);
+            at = from;
+        }
+    }
+    o.push_str(&s[at..]);
+    o
+}
+
+/// The end (past its closing quote) of the string literal at `s[i]`.
+fn string_end(s: &str, i: usize) -> usize {
+    let b = s.as_bytes();
+    let mut k = i + 1;
+    while k < b.len() {
+        match b[k] {
+            b'\\' => k += 2,
+            b'"' => return k + 1,
+            _ => k += 1,
+        }
+    }
+    b.len()
+}
+
+/// The index of the bracket that closes the one at `s[open]`, in `s` (outside its strings).
+fn closing(s: &str, open: usize) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut depth = 0i32;
+    let mut k = open;
+    while k < b.len() {
+        match b[k] {
+            b'"' => {
+                k = string_end(s, k);
+                continue;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(k);
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    None
+}
+
+/// Whether expression `t` begins with a register: the zero `Z`, or a NEON operation whose value is one (not a
+/// lanes' sum, largest or least, `vaddvq_u32`, nor one of signed lanes).
+fn register_first(t: &str) -> bool {
+    let t = t.trim_start();
+    if let Some(r) = t.strip_prefix('Z') {
+        return r.starts_with([';', ',', ']']);
+    }
+    let name = &t[..t.bytes().take_while(|c| c.is_ascii_alphanumeric() || *c == b'_').count()];
+    let rest = &t[name.len()..];
+    // A register of an array of them (`x[0]`), where a list's elements are each such a register or a NEON operation's.
+    // A register of an array (`x[0]`) or a pair (`x.0`) of them, where each of a list's elements is one or a NEON operation's.
+    let pick = |e: &str| {
+        let n = e.bytes().take_while(|c| c.is_ascii_alphanumeric() || *c == b'_').count();
+        let d = |x: &str| !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit());
+        n > 0 && !e.starts_with('v') && (e[n..].strip_prefix('[').and_then(|x| x.strip_suffix(']')).is_some_and(d) || e[n..].strip_prefix('.').is_some_and(d))
+    };
+    if !name.is_empty() && !name.starts_with('v') && (rest.starts_with('[') || rest.starts_with('.')) {
+        let list = &t[..closing(&format!("[{t}"), 0).map_or(t.len(), |e| e - 1)];
+        return top_args(list).iter().all(|e| pick(e) || (e.starts_with('v') && register_first(e)));
+    }
+    name.starts_with('v')
+        && (rest.starts_with('(') || rest.starts_with("::<"))
+        && ((name.ends_with("q_u32") && !name.ends_with("vq_u32")) || name.ends_with("q_n_u32") || name.starts_with("vreinterpretq_u32_") || name.starts_with("vmovl_") || (name.starts_with("vc") && name.ends_with("q_s32")))
+}
+
+/// Expression text `s` with each value made of registers an `R`: `core::array::from_fn(|r| ...)`, and a list or a
+/// repeat of registers (`[vandq_u32(a[0], b[0]), ...]`, `[Z; n]`; of `p` and `2p` zeros `Z{p}`, `Z{2p}`).
+fn regs_made(s: &str, p: u32) -> String {
+    const F: &str = "core::array::from_fn(|r| ";
+    let b = s.as_bytes();
+    let mut o = String::with_capacity(s.len() + 16);
+    let (mut i, mut copied) = (0, 0);
+    while i < b.len() {
+        if b[i] == b'"' {
+            i = string_end(s, i);
+            continue;
+        }
+        let word = i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b':');
+        if !word && s[i..].starts_with(F) {
+            let open = i + F.len() - "|r| ".len() - 1;
+            if let Some(end) = closing(s, open) {
+                o.push_str(&s[copied..i]);
+                o.push_str(&format!("R(core::array::from_fn(|r| {}))", regs_made(&s[open + 1 + "|r| ".len()..end], p)));
+                i = end + 1;
+                copied = i;
+                continue;
+            }
+        }
+        if b[i] == b'[' {
+            let before = s[..i].trim_end();
+            let keyword = ["return", "break", "in", "else"].iter().any(|k| before.strip_suffix(k).is_some_and(|r| !r.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')));
+            let index = !keyword && before.as_bytes().last().is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b']' || c == b')');
+            if !index
+                && register_first(&s[i + 1..])
+                && let Some(end) = closing(s, i)
+            {
+                let inner = &s[i + 1..end];
+                o.push_str(&s[copied..i]);
+                let zero = ["Z; ", "vdupq_n_u32(0); ", "vdupq_n_u32(0u32); "].iter().find_map(|z| inner.strip_prefix(z)).filter(|n| *n == p.to_string() || *n == (2 * p).to_string());
+                if let Some(n) = zero {
+                    o.push_str(&format!("Z{n}"));
+                } else {
+                    o.push_str(&format!("R([{}])", regs_made(inner, p)));
+                }
+                i = end + 1;
+                copied = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    o.push_str(&s[copied..]);
+    o
+}
+
+/// Expression text `s`'s operands split at its top's commas.
+fn top_args(s: &str) -> Vec<&str> {
+    let b = s.as_bytes();
+    let (mut depth, mut from, mut out) = (0i32, 0, Vec::new());
+    let mut k = 0;
+    while k < b.len() {
+        match b[k] {
+            b'"' => {
+                k = string_end(s, k);
+                continue;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b',' if depth == 0 => {
+                out.push(s[from..k].trim());
+                from = k + 1;
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    out.push(s[from..].trim());
+    out
+}
+
+/// Operand `x` of an operator: parenthesized where its top has a space (an operator's, a cast's).
+fn operand(x: &str) -> String {
+    let b = x.as_bytes();
+    let mut depth = 0i32;
+    let mut k = 0;
+    while k < b.len() {
+        match b[k] {
+            b'"' => {
+                k = string_end(x, k);
+                continue;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b' ' if depth == 0 => return format!("({x})"),
+            _ => {}
+        }
+        k += 1;
+    }
+    x.to_string()
+}
+
+/// Expression text `s` with each call of an operation of `OPERATORS` (and `mvn_r`) its operator, parenthesized
+/// (`tidy` takes off the parentheses its place does not need).
+fn operators(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut o = String::with_capacity(s.len());
+    let (mut i, mut copied) = (0, 0);
+    while i < b.len() {
+        if b[i] == b'"' {
+            i = string_end(s, i);
+            continue;
+        }
+        let word = i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'.' || b[i - 1] == b':');
+        let defined = s[..i].ends_with("fn ");
+        let op = OPERATORS.iter().map(|&(f, op)| (f, Some(op))).chain([("mvn_r", None)]).find(|(f, _)| s[i..].starts_with(f) && s[i + f.len()..].starts_with('('));
+        if !word
+            && !defined
+            && let Some((f, op)) = op
+            && let Some(end) = closing(s, i + f.len())
+        {
+            let args: Vec<String> = top_args(&s[i + f.len() + 1..end]).into_iter().map(|a| operand(&operators(a))).collect();
+            let e = match (op, args.as_slice()) {
+                (None, [a]) => Some(format!("(!{a})")),
+                (Some("& !"), [a, x]) => Some(format!("({a} & !{x})")),
+                (Some(op), [a, x]) => Some(format!("({a} {op} {x})")),
+                _ => None,
+            };
+            if let Some(e) = e {
+                o.push_str(&s[copied..i]);
+                o.push_str(&e);
+                i = end + 1;
+                copied = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    o.push_str(&s[copied..]);
+    o
 }
 
 /// `out`, a module's text, each line without the grouping parentheses (not a call's, a macro's, an index's) that
@@ -7337,9 +7605,9 @@ fn each_prelude(p: u32) -> String {
     o.push_str(&format!("#[inline(always)]\nunsafe fn shr64(a: [uint32x4_t; {q}], c: u32) -> [uint32x4_t; {q}] {{\n\tlet (n, u) = (vdupq_n_s32(-((c & 63) as i32)), vdupq_n_s32(32 - (c & 63) as i32));\n\tcore::array::from_fn(|r| if r < {p} {{ vorrq_u32(vshlq_u32(a[r], n), vshlq_u32(a[r + {p}], u)) }} else {{ vshlq_u32(a[r], n) }})\n}}\n"));
     o.push_str(&format!("#[inline(always)]\nunsafe fn sar64(a: [uint32x4_t; {q}], c: u32) -> [uint32x4_t; {q}] {{\n\tlet c = c & 63;\n\tlet sr = |x: uint32x4_t, k: i32| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vdupq_n_s32(-k)));\n\tif c >= 32 {{\n\t\treturn core::array::from_fn(|r| if r < {p} {{ sr(a[r + {p}], c as i32 - 32) }} else {{ sr(a[r], 31) }});\n\t}}\n\tcore::array::from_fn(|r| if r < {p} {{ vorrq_u32(vshlq_u32(a[r], vdupq_n_s32(-(c as i32))), vshlq_u32(a[r + {p}], vdupq_n_s32(32 - c as i32))) }} else {{ sr(a[r], c as i32) }})\n}}\n"));
     // A shift by each lane's count (below 64).
-    o.push_str(&format!("#[inline(always)]\nunsafe fn shlv64(a: [uint32x4_t; {q}], c: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| {{\n\t\tlet c = vreinterpretq_s32_u32(vandq_u32(c[r % {p}], vdupq_n_u32(63)));\n\t\tif r < {p} {{ vshlq_u32(a[r], c) }} else {{ vorrq_u32(vshlq_u32(a[r], c), vshlq_u32(a[r - {p}], vsubq_s32(c, vdupq_n_s32(32)))) }}\n\t}})\n}}\n"));
-    o.push_str(&format!("#[inline(always)]\nunsafe fn shrv64(a: [uint32x4_t; {q}], c: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| {{\n\t\tlet c = vreinterpretq_s32_u32(vandq_u32(c[r % {p}], vdupq_n_u32(63)));\n\t\tif r < {p} {{ vorrq_u32(vshlq_u32(a[r], vnegq_s32(c)), vshlq_u32(a[r + {p}], vsubq_s32(vdupq_n_s32(32), c))) }} else {{ vshlq_u32(a[r], vnegq_s32(c)) }}\n\t}})\n}}\n"));
-    o.push_str(&format!("#[inline(always)]\nunsafe fn sarv64(a: [uint32x4_t; {q}], c: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tlet sr = |x: uint32x4_t, k: int32x4_t| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vnegq_s32(k)));\n\tcore::array::from_fn(|r| {{\n\t\tlet c = vreinterpretq_s32_u32(vandq_u32(c[r % {p}], vdupq_n_u32(63)));\n\t\tif r < {p} {{\n\t\t\tlet big = vcgeq_s32(c, vdupq_n_s32(32));\n\t\t\tvbslq_u32(big, sr(a[r + {p}], vsubq_s32(c, vdupq_n_s32(32))), vorrq_u32(vshlq_u32(a[r], vnegq_s32(c)), vshlq_u32(a[r + {p}], vsubq_s32(vdupq_n_s32(32), c))))\n\t\t}} else {{\n\t\t\tsr(a[r], c)\n\t\t}}\n\t}})\n}}\n"));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn shlv64(a: [uint32x4_t; {q}], c: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tR(core::array::from_fn(|r| {{\n\t\tlet c = vreinterpretq_s32_u32(vandq_u32(c[r % {p}], vdupq_n_u32(63)));\n\t\tif r < {p} {{ vshlq_u32(a[r], c) }} else {{ vorrq_u32(vshlq_u32(a[r], c), vshlq_u32(a[r - {p}], vsubq_s32(c, vdupq_n_s32(32)))) }}\n\t}}))\n}}\n"));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn shrv64(a: [uint32x4_t; {q}], c: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tR(core::array::from_fn(|r| {{\n\t\tlet c = vreinterpretq_s32_u32(vandq_u32(c[r % {p}], vdupq_n_u32(63)));\n\t\tif r < {p} {{ vorrq_u32(vshlq_u32(a[r], vnegq_s32(c)), vshlq_u32(a[r + {p}], vsubq_s32(vdupq_n_s32(32), c))) }} else {{ vshlq_u32(a[r], vnegq_s32(c)) }}\n\t}}))\n}}\n"));
+    o.push_str(&format!("#[inline(always)]\nunsafe fn sarv64(a: [uint32x4_t; {q}], c: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tlet sr = |x: uint32x4_t, k: int32x4_t| vreinterpretq_u32_s32(vshlq_s32(vreinterpretq_s32_u32(x), vnegq_s32(k)));\n\tR(core::array::from_fn(|r| {{\n\t\tlet c = vreinterpretq_s32_u32(vandq_u32(c[r % {p}], vdupq_n_u32(63)));\n\t\tif r < {p} {{\n\t\t\tlet big = vcgeq_s32(c, vdupq_n_s32(32));\n\t\t\tvbslq_u32(big, sr(a[r + {p}], vsubq_s32(c, vdupq_n_s32(32))), vorrq_u32(vshlq_u32(a[r], vnegq_s32(c)), vshlq_u32(a[r + {p}], vsubq_s32(vdupq_n_s32(32), c))))\n\t\t}} else {{\n\t\t\tsr(a[r], c)\n\t\t}}\n\t}}))\n}}\n"));
     o.push_str(&format!("/// Each lane's signed 32-bit value as 64 bits.\n#[inline(always)]\nunsafe fn sx64(a: [uint32x4_t; {p}]) -> [uint32x4_t; {q}] {{\n\tcore::array::from_fn(|r| if r < {p} {{ a[r] }} else {{ vreinterpretq_u32_s32(vshrq_n_s32::<31>(vreinterpretq_s32_u32(a[r - {p}]))) }})\n}}\n"));
     for (name, f, not) in [("lt64", "vlt64q_u32", false), ("lt64s", "vlt64sq_u32", false), ("ge64", "vlt64q_u32", true), ("ge64s", "vlt64sq_u32", true), ("eq64", "veq64q_u32", false), ("ne64", "veq64q_u32", true)] {
         let e = format!("{f}(a[r], a[r + {p}], b[r], b[r + {p}])");
