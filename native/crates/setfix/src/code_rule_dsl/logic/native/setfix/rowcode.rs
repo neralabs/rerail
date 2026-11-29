@@ -27,6 +27,9 @@
 //!   (`Word::Call`, `Fused::calls`): the walk evaluates it as its own step does (`call`), so a value is the walk's
 //!   whichever way it reads it (a node read where it lies, a text's atom, a scratch text); a row with none fails, as
 //!   the walk's call does. `rf_same_qn`'s two orders and their comparison were three steps of 96 rows each.
+//! - a split at its last "." (`$q = @cat($b, $f)` with `$q` bound, `Step::Split::last`): one split a row, so each part
+//!   it binds is a call's value (`Call::part`), computed as the walk splits it (`last_split`); a row with no split
+//!   fails, as the walk's does. `rf_member_fn`'s split of each named function was a step of 80 rows of its own.
 //!
 //! The steps' observed fanouts (`JoinRule::counts`) stay exact: the program outputs each fused
 //! step's running mask, and its popcount is the rows that step passed on.
@@ -70,6 +73,8 @@ pub enum Word {
 pub struct Call {
     pub at: usize,
     pub args: Vec<(usize, Bind)>,
+    /// A split's part (`Step::Split` at its last "."): 0 its first, 1 its second. `None`: a function's value.
+    pub part: Option<u8>,
 }
 
 /// A test fused as a computed column: the step (after the atom) whose atom it asks, and each slot its keys read with
@@ -476,11 +481,44 @@ fn fused_in(binds: &[(usize, usize)], after: &[Step], ask: bool, lookups: &[bool
                     }
                 }
                 if ok {
-                    made.push(Call { at, args: slots });
+                    made.push(Call { at, args: slots, part: None });
                     let k = made.len() - 1;
                     b.column(Word::Call(k));
                     env.push((out, Val::Row(Word::Call(k))));
                     b.compare(Val::Row(Word::Has(k)), CmpOp::Eq, Val::Param(Param { key: Key::Const(1), doc: false })).map(Some)
+                } else {
+                    None
+                }
+            }
+            // A split at its last "." (`Step::Split::last`): one split a row, each part it binds a call (`Call::part`)
+            // and a test that the row has it; the whole and a tested part's key its arguments. The calls `calls`
+            // admits.
+            Step::Split { whole, a: sa, b: sb, ka, kb, last: true } if calls(&after[at]) && (sa.is_some() || sb.is_some()) => {
+                let mut slots = Vec::new();
+                let mut ok = true;
+                for k in [Some(whole), sa.is_none().then_some(ka), sb.is_none().then_some(kb)].into_iter().flatten() {
+                    let Key::Slot(slot) = k else { continue };
+                    match val(&env, k) {
+                        Val::Row(w @ (Word::Col(_) | Word::Look(..) | Word::Call(_))) => slots.push((slot, Bind::Column(usize::from(b.column(w))))),
+                        Val::Param(p @ Param { doc: false, .. }) => slots.push((slot, Bind::Param(usize::from(b.param(p))))),
+                        _ => ok = false,
+                    }
+                }
+                if ok {
+                    let mut mask = None;
+                    for (part, out) in [(0u8, sa), (1, sb)] {
+                        let Some(out) = out else { continue };
+                        made.push(Call { at, args: slots.clone(), part: Some(part) });
+                        let k = made.len() - 1;
+                        b.column(Word::Call(k));
+                        env.push((out, Val::Row(Word::Call(k))));
+                        let has = b.compare(Val::Row(Word::Has(k)), CmpOp::Eq, Val::Param(Param { key: Key::Const(1), doc: false })).expect("a row's column");
+                        mask = Some(match mask {
+                            Some(m) => b.op(BlockOp::And(m, has)),
+                            None => has,
+                        });
+                    }
+                    mask.map(Some)
                 } else {
                     None
                 }
@@ -641,7 +679,15 @@ fn view_test(b: &mut Build, env: &[(usize, Val)], val: impl Fn(&[(usize, Val)], 
 
 /// The slots the steps bind (`docof` into an unbound slot, `let`), in order.
 fn count_binds(steps: &[Step]) -> usize {
-    steps.iter().filter(|s| matches!(s, Step::DocOf { bind: true, .. } | Step::Let { .. } | Step::Func { bind: true, .. })).count()
+    steps
+        .iter()
+        .map(|s| match s {
+            Step::DocOf { bind: true, .. } | Step::Let { .. } | Step::Func { bind: true, .. } => 1,
+            // A fused split's parts (`Call::part`).
+            Step::Split { a, b, .. } => usize::from(a.is_some()) + usize::from(b.is_some()),
+            _ => 0,
+        })
+        .sum()
 }
 
 /// A chunk's columns and the program's values, kept from chunk to chunk.
