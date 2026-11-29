@@ -418,8 +418,12 @@ describe("a folder below a checkout's top level keeps Git's answer while what Gi
     const web = join(top, "packages", "web");
     mkdirSync(web, { recursive: true });
     expect(expectGitsAnswers(web)).toBe(1);
-    // The first Git off the thread is the top level's, which fails as it starts.
-    vi.mocked(runGitAsync).mockRejectedValueOnce(new Error("Git failed"));
+    // Each Git off the thread placing the top level fails as it starts; the folder's runs as it is.
+    const actual = vi.mocked(runGitAsync).getMockImplementation()!;
+    vi.mocked(runGitAsync).mockImplementation(async (cwd, ...ask) => (cwd === top ? await Promise.reject(new Error("Git failed")) : await actual(cwd, ...ask)));
+    cleanups.push(async () => {
+      vi.mocked(runGitAsync).mockImplementation(actual);
+    });
 
     const before = { web: locateCallsWithoutBlocking(web), top: locateCallsWithoutBlocking(top) };
     expect(await placeWithoutBlocking(web)).toEqual(gitsAnswer(web));
