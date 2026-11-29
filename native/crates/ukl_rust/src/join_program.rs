@@ -662,13 +662,13 @@ impl St<'_> {
     unsafe fn colval(&self, k: u32, t: u32, r: u32) -> i64 {
         let (s, k) = (self.s, k as usize);
         let v = if s.col_kind[k] == 0 { self.rget(r, s.col_idx[k]) } else { self.slot(s.col_idx[k], t) };
-        if s.col_doc[k] != 0 { v >> 32 } else { v }
+        if s.col_doc[k] != 0 { cell_doc(s.v_dir, v) } else { v }
     }
 
     unsafe fn parval(&self, k: u32, t: u32) -> i64 {
         let (s, k) = (self.s, k as usize);
         let v = if s.par_kind[k] == 0 { s.par_const[k] } else { self.slot(s.par_slot[k], t) };
-        if s.par_doc[k] != 0 { v >> 32 } else { v }
+        if s.par_doc[k] != 0 { cell_doc(s.v_dir, v) } else { v }
     }
 
     /// Arithmetic bind `j`'s value, as the CPU's checked arithmetic gives it: none on an overflow or a zero divisor.
@@ -2628,13 +2628,13 @@ unsafe fn scan_scatter_all(st: &St, c: &ScanCands, o: *mut i64, r: u32, a: u32, 
             let v = ln::rel_get::<N>(at_(st.r as *const u8, s.r_at), rows, from, st.far);
             for x in 0..N {
                 let w = v[x] as i64;
-                *dst.add((q as usize) + x) = if shift { w >> 32 } else { w };
+                *dst.add((q as usize) + x) = if shift { cell_doc(s.v_dir, w) } else { w };
             }
             q += N as u32;
         }
         for q in q..len {
             let w = st.rget(id0 + q, from);
-            *dst.add(q as usize) = if shift { w >> 32 } else { w };
+            *dst.add(q as usize) = if shift { cell_doc(s.v_dir, w) } else { w };
         }
     }
 }
@@ -3122,19 +3122,44 @@ unsafe fn fill_i64(dst: *mut i64, n: u32, v: i64) {
     }
 }
 
-/// `n` values from `src` to `dst`: one copy, or each shifted to its document (`doc`: its high word), 4 a step.
-unsafe fn copy_col(src: *const i64, dst: *mut i64, n: u32, doc: bool) {
-    if !doc {
+/// Node cell `v`'s document's key (decision 0724 §9, `join_stages`' `cell_doc`): a cell of its document's base and
+/// its tape position by its page in directory `d` (`ViewDir::doc_of_cell`), -1 where it names none or `d` is none; a
+/// keyed cell's its high word.
+#[inline]
+unsafe fn cell_doc(d: *const ViewDir, v: i64) -> i64 {
+    // A based cell is 32 bits, not negative (`located::is_based_cell`).
+    if u32::try_from(v).is_ok() {
+        if d.is_null() {
+            return -1;
+        }
+        let a = ViewDir::doc_of_cell(d, v, NONE);
+        return if a == NONE { -1 } else { i64::from((*view_rows(d).add(a as usize)).key) };
+    }
+    v >> 32
+}
+
+/// `n` values from `src` to `dst`: one copy, or each its document's key (`doc`, the stage's directory: `cell_doc`),
+/// keyed cells 4 a step.
+unsafe fn copy_col(src: *const i64, dst: *mut i64, n: u32, doc: Option<*const ViewDir>) {
+    let Some(d) = doc else {
         core::ptr::copy(src, dst, n as usize);
         return;
-    }
+    };
     let mut i = 0;
     while i + 4 <= n as usize {
-        st(dst.add(i), ld::<i64, 4>(src.add(i)) >> i64x4::splat(32));
+        let v = ld::<i64, 4>(src.add(i));
+        // Four keyed cells (each `1 << 32` or more): their high words. Else each its document's (`cell_doc`).
+        if v.simd_ge(i64x4::splat(1 << 32)).all() {
+            st(dst.add(i), v >> i64x4::splat(32));
+        } else {
+            for x in 0..4 {
+                *dst.add(i + x) = cell_doc(d, *src.add(i + x));
+            }
+        }
         i += 4;
     }
     for i in i..n as usize {
-        *dst.add(i) = *src.add(i) >> 32;
+        *dst.add(i) = cell_doc(d, *src.add(i));
     }
 }
 
@@ -3315,7 +3340,7 @@ unsafe fn stage_scatter_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
     kept_runs(offsets, o0, t0, t1.min(n), |t, a, len| {
         let len = below(a, len, s.cap_out);
         for k in 0..s.nslots {
-            copy_col(colp(st.l, k, s.cap_in, t), colp_mut(o, k, s.cap_out, a), len, false);
+            copy_col(colp(st.l, k, s.cap_in, t), colp_mut(o, k, s.cap_out, a), len, None);
         }
         for i in 0..len {
             st.write_binds(t + i, 0, o, a + i);
@@ -3335,10 +3360,10 @@ unsafe fn row_scatter_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
     kept_runs(offsets, o0, t0, t1.min(n), |t, a, len| {
         let len = below(a, len, s.cap_out);
         for k in 0..s.nslots {
-            copy_col(colp(st.l, k, s.cap_in, t), colp_mut(o, k, s.cap_out, a), len, false);
+            copy_col(colp(st.l, k, s.cap_in, t), colp_mut(o, k, s.cap_out, a), len, None);
         }
         if op != 3 && op != 5 {
-            copy_col(b.v.add(t as usize), colp_mut(o, s.bind_slot[0], s.cap_out, a), len, false);
+            copy_col(b.v.add(t as usize), colp_mut(o, s.bind_slot[0], s.cap_out, a), len, None);
         }
     });
 }
@@ -3521,7 +3546,7 @@ unsafe fn dedup_scatter_range(t: *const i64, totals: *mut u32, offsets: *const u
     kept_runs(offsets, o0, x0, x1.min(n), |x, a, len| {
         let len = below(a, len, d.ocap);
         for c in 0..d.ncols.min(16) {
-            copy_col(colp(t, d.cols[c as usize], d.cap, x), colp_mut(o, c, d.ocap, a), len, false);
+            copy_col(colp(t, d.cols[c as usize], d.cap, x), colp_mut(o, c, d.ocap, a), len, None);
         }
         if d.seen == 1 {
             dedup_lanes::dedup_place_lanes::<{ stage_lanes::LANES }>(t, hb, d, x, len, had + a);
@@ -3542,12 +3567,12 @@ unsafe fn stage_map_range(s: &Stage, bb: *mut i64, totals: *const u32, t0: u32, 
         if s.bind_kind[b] == 1 {
             if s.par_kind[k] == 0 {
                 let v = s.par_const[k];
-                fill_i64(dst, cnt, if s.par_doc[k] != 0 { v >> 32 } else { v });
+                fill_i64(dst, cnt, if s.par_doc[k] != 0 { cell_doc(s.v_dir, v) } else { v });
             } else {
-                copy_col(colp(bb, s.par_slot[k], s.cap_in, t0), dst, cnt, s.par_doc[k] != 0);
+                copy_col(colp(bb, s.par_slot[k], s.cap_in, t0), dst, cnt, (s.par_doc[k] != 0).then_some(s.v_dir));
             }
         } else {
-            copy_col(colp(bb, s.col_idx[k], s.cap_in, t0), dst, cnt, s.col_doc[k] != 0);
+            copy_col(colp(bb, s.col_idx[k], s.cap_in, t0), dst, cnt, (s.col_doc[k] != 0).then_some(s.v_dir));
         }
     }
 }
@@ -3574,7 +3599,7 @@ unsafe fn rows_copy_range(src: *const u8, rf: *const u8, dst: *mut u8, totals: *
         let d = colp_mut(dst as *mut i64, k, c.dst_stride, a);
         match c.src[k as usize] {
             NONE => fill_i64(d, t1 - t0, c.konst[k as usize]),
-            from => copy_col(colp(src as *const i64, from, c.src_stride, t0), d, t1 - t0, false),
+            from => copy_col(colp(src as *const i64, from, c.src_stride, t0), d, t1 - t0, None),
         }
     }
 }
