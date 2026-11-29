@@ -16,7 +16,7 @@ use super::shared::*;
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
 pub unsafe fn merge_seal_w32(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
-	assert!(n == 32, "merge_seal: a group of one SIMD group (32 threads)");
+	assert!(n == 32 && l.block[0] == 32, "merge_seal: a 1-D group of one SIMD group (32 threads)");
 	let arg0: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
 	let arg1: *const u8 = (*argv.add(1) as *const *const u8).read_unaligned();
 	let arg2: *const u8 = (*argv.add(2) as *const *const u8).read_unaligned();
@@ -25,19 +25,19 @@ pub unsafe fn merge_seal_w32(argv: *const *const u8, l: &Launch) {
 	let arg5: *const u8 = (*argv.add(5) as *const *const u8).read_unaligned();
 	let arg6: *const u8 = (*argv.add(6) as *const *const u8).read_unaligned();
 	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
-	let mut t758: bool = !(arg6).is_null();
-	if t758 {
-		let mut t759: bool = ((l.group[0]) >= ((arg6.wrapping_add((((x7) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
-		if !t759 {
-			t759 = ((l.group[1]) >= ((arg6.wrapping_add(((((x7).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+	let mut t642: bool = !(arg6).is_null();
+	if t642 {
+		let mut t643: bool = ((l.group[0]) >= ((arg6.wrapping_add((((x7) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		if !t643 {
+			t643 = ((l.group[1]) >= ((arg6.wrapping_add(((((x7).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		let mut t760: bool = t759;
-		if !t760 {
-			t760 = ((l.group[2]) >= ((arg6.wrapping_add(((((x7).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		let mut t644: bool = t643;
+		if !t644 {
+			t644 = ((l.group[2]) >= ((arg6.wrapping_add(((((x7).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		t758 = t760;
+		t642 = t644;
 	}
-	if t758 {
+	if t642 {
 		return;
 	}
 	{
@@ -45,7 +45,7 @@ pub unsafe fn merge_seal_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ibe9db167964050e9(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i38d32f983f1f286a(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

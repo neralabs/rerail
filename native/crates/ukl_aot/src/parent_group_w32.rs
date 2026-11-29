@@ -1146,71 +1146,67 @@ unsafe fn b1_r0r1g_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8) ->
 				}
 			}
 		}
-	} else if false {
-		let t25 = splat64(4294967295u64);
-		res = bsl_w(live, t25, res);
-		return res;
 	} else {
 		// Lanes part: the chunk's lanes on both sides of the bound.
-		let t26 = iota(gid0);
-		let t27 = [Z; 8];
-		let t28 = ceq_r(t26, t27);
-		let t29 = and_r(live, t28);
+		let t25 = iota(gid0);
+		let t26 = [Z; 8];
+		let t27 = ceq_r(t25, t26);
+		let t28 = and_r(live, t27);
 		{
-			let t30 = splat64(4294967295u64);
-			res = bsl_w(t29, t30, res);
-			live = bic_r(live, t29);
+			let t29 = splat64(4294967295u64);
+			res = bsl_w(t28, t29, res);
+			live = bic_r(live, t28);
 		}
 		if any(&live) {
 			x3 = gid0.wrapping_sub(1u32);
 			x4 = b4_r0r1i_p(l, lid0, live, arg0, arg1, x3);
-			let t31 = splat(1u32);
-			let t32 = and_r(lo(x4), t31);
-			let t33 = eq64(cat_w(t32, [Z; 8]), splat64(0u64));
-			let t34 = and_r(live, t33);
+			let t30 = splat(1u32);
+			let t31 = and_r(lo(x4), t30);
+			let t32 = eq64(cat_w(t31, [Z; 8]), splat64(0u64));
+			let t33 = and_r(live, t32);
 			{
-				let t35 = iota(x3);
-				let t36 = cat_w(lo(t35), [Z; 8]);
-				res = bsl_w(t34, t36, res);
-				live = bic_r(live, t34);
+				let t34 = iota(x3);
+				let t35 = cat_w(lo(t34), [Z; 8]);
+				res = bsl_w(t33, t35, res);
+				live = bic_r(live, t33);
 			}
 			if any(&live) {
-				let t37 = shr64(x4, ((2u64) as u32));
-				x5 = lo(t37);
-				let t38 = sub_r(x5, t31);
-				let t39 = cge_r(t38, t26);
-				let t40 = and_r(live, t39);
+				let t36 = shr64(x4, ((2u64) as u32));
+				x5 = lo(t36);
+				let t37 = sub_r(x5, t30);
+				let t38 = cge_r(t37, t25);
+				let t39 = and_r(live, t38);
 				{
-					let t41 = splat64(4294967295u64);
-					res = bsl_w(t40, t41, res);
-					live = bic_r(live, t40);
+					let t40 = splat64(4294967295u64);
+					res = bsl_w(t39, t40, res);
+					live = bic_r(live, t39);
 				}
 				if any(&live) {
-					x6 = sub_r(t26, x5);
-					let t42 = splat(2u32);
-					let t43 = and_r(lo(x4), t42);
-					let t44 = ne64(cat_w(t43, [Z; 8]), splat64(0u64));
-					let t45 = and_r(live, t44);
+					x6 = sub_r(t25, x5);
+					let t41 = splat(2u32);
+					let t42 = and_r(lo(x4), t41);
+					let t43 = ne64(cat_w(t42, [Z; 8]), splat64(0u64));
+					let t44 = and_r(live, t43);
 					{
-						let t46 = cat_w(lo(x6), [Z; 8]);
-						res = bsl_w(t45, t46, res);
-						live = bic_r(live, t45);
+						let t45 = cat_w(lo(x6), [Z; 8]);
+						res = bsl_w(t44, t45, res);
+						live = bic_r(live, t44);
 					}
 					if any(&live) {
-						let t47 = ceq_r(x6, t27);
-						let t48 = and_r(live, t47);
+						let t46 = ceq_r(x6, t26);
+						let t47 = and_r(live, t46);
 						{
-							let t49 = splat64(4294967295u64);
-							res = bsl_w(t48, t49, res);
-							live = bic_r(live, t48);
+							let t48 = splat64(4294967295u64);
+							res = bsl_w(t47, t48, res);
+							live = bic_r(live, t47);
 						}
 						if any(&live) {
-							let t50: u64 = (1u64).wrapping_shl((32u64) as u32);
-							let t51 = splat((t50) as u32);
-							let t52 = splat(((t50) >> 32) as u32);
-							let t53 = orr_r(t51, x6);
-							let t54 = cat_w(t53, lo(t52));
-							res = bsl_w(live, t54, res);
+							let t49: u64 = (1u64).wrapping_shl((32u64) as u32);
+							let t50 = splat((t49) as u32);
+							let t51 = splat(((t49) >> 32) as u32);
+							let t52 = orr_r(t50, x6);
+							let t53 = cat_w(t52, lo(t51));
+							res = bsl_w(live, t53, res);
 							live = bic_r(live, live);
 						}
 					}
@@ -1915,19 +1911,19 @@ pub unsafe fn parent_group_w32(argv: *const *const u8, l: &Launch) {
 	let x5: u32 = (*argv.add(5) as *const u32).read_unaligned();
 	let mut tg = [0u64; 128];
 	let arg6: *const u8 = tg.as_mut_ptr() as *const u8;
-	let mut t577: bool = !(arg4).is_null();
-	if t577 {
-		let mut t578: bool = ((l.group[0]) >= ((arg4.wrapping_add((((x5) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+	let mut t576: bool = !(arg4).is_null();
+	if t576 {
+		let mut t577: bool = ((l.group[0]) >= ((arg4.wrapping_add((((x5) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		if !t577 {
+			t577 = ((l.group[1]) >= ((arg4.wrapping_add(((((x5).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		}
+		let mut t578: bool = t577;
 		if !t578 {
-			t578 = ((l.group[1]) >= ((arg4.wrapping_add(((((x5).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+			t578 = ((l.group[2]) >= ((arg4.wrapping_add(((((x5).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		let mut t579: bool = t578;
-		if !t579 {
-			t579 = ((l.group[2]) >= ((arg4.wrapping_add(((((x5).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
-		}
-		t577 = t579;
+		t576 = t578;
 	}
-	if t577 {
+	if t576 {
 		return;
 	}
 	// Phases: each chunk's, then the next phase's (its barriers).
@@ -1946,8 +1942,8 @@ pub unsafe fn parent_group_w32(argv: *const *const u8, l: &Launch) {
 		}
 		if lid0 < n {
 			// Lanes part: the group's last threads, those under `n`.
-			let t580: [uint32x4_t; 8] = core::array::from_fn(|r| vcltq_u32(vaddq_u32(vdupq_n_u32(lid0), vld1q_u32(LANE[r].as_ptr())), vdupq_n_u32(n)));
-			let mut live = t580;
+			let t579: [uint32x4_t; 8] = core::array::from_fn(|r| vcltq_u32(vaddq_u32(vdupq_n_u32(lid0), vld1q_u32(LANE[r].as_ptr())), vdupq_n_u32(n)));
+			let mut live = t579;
 			let gid0 = l.group[0] * l.block[0] + lid0;
 			'chunk: {
 				b0_r0r1r2sr6gi_p(l, lid0, live, arg0, arg1, arg2, x3, arg6, lid0, phase, st.add((lid0 / 32) as usize * 1280));
@@ -1967,8 +1963,8 @@ pub unsafe fn parent_group_w32(argv: *const *const u8, l: &Launch) {
 		}
 		if lid0 < n {
 			// Lanes part: the group's last threads, those under `n`.
-			let t581: [uint32x4_t; 8] = core::array::from_fn(|r| vcltq_u32(vaddq_u32(vdupq_n_u32(lid0), vld1q_u32(LANE[r].as_ptr())), vdupq_n_u32(n)));
-			let mut live = t581;
+			let t580: [uint32x4_t; 8] = core::array::from_fn(|r| vcltq_u32(vaddq_u32(vdupq_n_u32(lid0), vld1q_u32(LANE[r].as_ptr())), vdupq_n_u32(n)));
+			let mut live = t580;
 			let gid0 = l.group[0] * l.block[0] + lid0;
 			'chunk: {
 				b0_r0r1r2sr6gi_p(l, lid0, live, arg0, arg1, arg2, x3, arg6, lid0, phase, st.add((lid0 / 32) as usize * 1280));

@@ -804,161 +804,158 @@ unsafe fn b0_r0r1r2sr4g_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], arg0: *cons
 						if ((x21) >= ((x3.wrapping_add(20u64 as usize) as *const u32).read_unaligned())) {
 							break 't51;
 						}
-						let t52 = and_r(t44, live);
-						if any(&t52) {
-							x22 = (arg1.wrapping_add((((x21) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-							x23 = ((x22) & (255u32));
-							x24 = (x22).wrapping_shr((8u32) as u32);
-							if ((x23) == (1u32)) {
-								let t53 = ldj_u16(|j| (t50[j] as *const u8) as *const u8);
-								let t54 = splat(x24);
-								let t55 = ceq_r(t53, t54);
-								x25 = bsl_r(t52, t55, x25);
+						x22 = (arg1.wrapping_add((((x21) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+						x23 = ((x22) & (255u32));
+						x24 = (x22).wrapping_shr((8u32) as u32);
+						if ((x23) == (1u32)) {
+							let t52 = ldj_u16(|j| (t50[j] as *const u8) as *const u8);
+							let t53 = splat(x24);
+							let t54 = ceq_r(t52, t53);
+							x25 = bsl_r(t44, t54, x25);
+						} else {
+							if ((x23) == (2u32)) {
+								let t55 = add64(x19, splat64(2u64));
+								let t56: [usize; 32] = core::array::from_fn(|j| t50[j].wrapping_add((2u64) as u64 as usize));
+								let t57 = ldj_u16(|j| (t56[j] as *const u8) as *const u8);
+								let t58 = splat(x24);
+								let t59 = ceq_r(t57, t58);
+								x25 = bsl_r(t44, t59, x25);
 							} else {
-								if ((x23) == (2u32)) {
-									let t56 = add64(x19, splat64(2u64));
-									let t57: [usize; 32] = core::array::from_fn(|j| t50[j].wrapping_add((2u64) as u64 as usize));
-									let t58 = ldj_u16(|j| (t57[j] as *const u8) as *const u8);
-									let t59 = splat(x24);
-									let t60 = ceq_r(t58, t59);
-									x25 = bsl_r(t52, t60, x25);
+								if ((x23) == (3u32)) {
+									x26 = ((x24) & (255u32));
+									x27 = (x24).wrapping_shr((8u32) as u32);
+									let t60 = add64(x19, splat64(4u64));
+									let t61: [usize; 32] = core::array::from_fn(|j| t50[j].wrapping_add((4u64) as u64 as usize));
+									let t62 = ldj_u8(|j| (t61[j] as *const u8) as *const u8);
+									let t63 = splat(x26);
+									let t64 = and_r(t62, t63);
+									let t65 = splat(x26);
+									let t66 = ceq_r(t64, t65);
+									let t67 = add64(x19, splat64(4u64));
+									let t68: [usize; 32] = core::array::from_fn(|j| t50[j].wrapping_add((4u64) as u64 as usize));
+									let t69 = ldj_u8(|j| (t68[j] as *const u8) as *const u8);
+									let t70 = splat(x27);
+									let t71 = and_r(t69, t70);
+									let t72 = ceq_r(t71, t0);
+									let t73 = and_r(t66, t72);
+									x25 = bsl_r(t44, t73, x25);
 								} else {
-									if ((x23) == (3u32)) {
-										x26 = ((x24) & (255u32));
-										x27 = (x24).wrapping_shr((8u32) as u32);
-										let t61 = add64(x19, splat64(4u64));
-										let t62: [usize; 32] = core::array::from_fn(|j| t50[j].wrapping_add((4u64) as u64 as usize));
-										let t63 = ldj_u8(|j| (t62[j] as *const u8) as *const u8);
-										let t64 = splat(x26);
-										let t65 = and_r(t63, t64);
-										let t66 = splat(x26);
-										let t67 = ceq_r(t65, t66);
-										let t68 = add64(x19, splat64(4u64));
-										let t69: [usize; 32] = core::array::from_fn(|j| t50[j].wrapping_add((4u64) as u64 as usize));
-										let t70 = ldj_u8(|j| (t69[j] as *const u8) as *const u8);
-										let t71 = splat(x27);
-										let t72 = and_r(t70, t71);
-										let t73 = ceq_r(t72, t0);
-										let t74 = and_r(t67, t73);
-										x25 = bsl_r(t52, t74, x25);
+									if ((x23) == (18u32)) {
+										let t74 = b3_r4al136r0l_p(l, lid0, t44, arg4, arg0, x6, x18);
+										let t75 = splat(4294967295u32);
+										let t76 = cne_r(t74, t75);
+										x25 = bsl_r(t44, t76, x25);
 									} else {
-										if ((x23) == (18u32)) {
-											let t75 = b3_r4al136r0l_p(l, lid0, t52, arg4, arg0, x6, x18);
-											let t76 = splat(4294967295u32);
-											let t77 = cne_r(t75, t76);
-											x25 = bsl_r(t52, t77, x25);
+										if ((x23) == (22u32)) {
+											let t77 = splat(if ((0i32) != 0) { u32::MAX } else { 0 });
+											x25 = bsl_r(t44, t77, x25);
+											let t78 = b4_r4al136r0l_p(l, lid0, t44, arg4, arg0, x6, x18);
+											x28 = bsl_r(t44, t78, x28);
+											let t79 = b5_r4al136r0ll_p(l, lid0, t44, arg4, arg0, x6, x18, x28);
+											x29 = bsl_r(t44, t79, x29);
+											let mut t80 = t44;
+											let mut t81 = [Z; 8];
+											loop {
+												// Lanes part: each its own rounds.
+												let t82 = splat(4294967295u32);
+												let t83 = cne_r(x29, t82);
+												t80 = core::array::from_fn(|r| vandq_u32(vbicq_u32(t80[r], t81[r]), t83[r]));
+												if !(any(&t80)) { break; }
+												let t84 = b6_r4al136r0l_p(l, lid0, t80, arg4, arg0, x6, x29);
+												let t85 = splat(1u32);
+												let t86 = and_r(t84, t85);
+												let t87 = cne_r(t86, t0);
+												let t88 = and_r(t80, t87);
+												if any(&t88) {
+													let t89 = splat(if ((1i32) != 0) { u32::MAX } else { 0 });
+													x25 = bsl_r(t88, t89, x25);
+													t81 = orr_r(t81, t88);
+												}
+												let t90: [uint32x4_t; 8] = core::array::from_fn(|r| vbicq_u32(vandq_u32(t80[r], live[r]), t81[r]));
+												let t91 = b5_r4al136r0ll_p(l, lid0, t90, arg4, arg0, x6, x29, x28);
+												x29 = bsl_r(t90, t91, x29);
+											}
 										} else {
-											if ((x23) == (22u32)) {
-												let t78 = splat(if ((0i32) != 0) { u32::MAX } else { 0 });
-												x25 = bsl_r(t52, t78, x25);
-												let t79 = b4_r4al136r0l_p(l, lid0, t52, arg4, arg0, x6, x18);
-												x28 = bsl_r(t52, t79, x28);
-												let t80 = b5_r4al136r0ll_p(l, lid0, t52, arg4, arg0, x6, x18, x28);
-												x29 = bsl_r(t52, t80, x29);
-												let mut t81 = t52;
-												let mut t82 = [Z; 8];
+											if ((x23) == (21u32)) {
+												let t92 = splat(if ((0i32) != 0) { u32::MAX } else { 0 });
+												x25 = bsl_r(t44, t92, x25);
+												let t93 = b7_r4al136r0l_p(l, lid0, t44, arg4, arg0, x6, x18);
+												x30 = bsl_r(t44, t93, x30);
+												let t94 = b8_r4al136r0l_p(l, lid0, t44, arg4, arg0, x6, x18);
+												x31 = bsl_r(t44, t94, x31);
+												let mut t95 = t44;
+												let mut t96 = [Z; 8];
 												loop {
 													// Lanes part: each its own rounds.
-													let t83 = splat(4294967295u32);
-													let t84 = cne_r(x29, t83);
-													t81 = core::array::from_fn(|r| vandq_u32(vbicq_u32(t81[r], t82[r]), t84[r]));
-													if !(any(&t81)) { break; }
-													let t85 = b6_r4al136r0l_p(l, lid0, t81, arg4, arg0, x6, x29);
-													let t86 = splat(1u32);
-													let t87 = and_r(t85, t86);
-													let t88 = cne_r(t87, t0);
-													let t89 = and_r(t81, t88);
-													if any(&t89) {
-														let t90 = splat(if ((1i32) != 0) { u32::MAX } else { 0 });
-														x25 = bsl_r(t89, t90, x25);
-														t82 = orr_r(t82, t89);
+													let t97 = splat(4294967295u32);
+													let t98 = cne_r(x31, t97);
+													t95 = core::array::from_fn(|r| vandq_u32(vbicq_u32(t95[r], t96[r]), t98[r]));
+													if !(any(&t95)) { break; }
+													let t99 = b6_r4al136r0l_p(l, lid0, t95, arg4, arg0, x6, x31);
+													let t100 = splat(1u32);
+													let t101 = and_r(t99, t100);
+													let t102 = cne_r(t101, t0);
+													let t103 = and_r(t95, t102);
+													if any(&t103) {
+														let t104 = splat(if ((1i32) != 0) { u32::MAX } else { 0 });
+														x25 = bsl_r(t103, t104, x25);
+														t96 = orr_r(t96, t103);
 													}
-													let t91: [uint32x4_t; 8] = core::array::from_fn(|r| vbicq_u32(vandq_u32(t81[r], live[r]), t82[r]));
-													let t92 = b5_r4al136r0ll_p(l, lid0, t91, arg4, arg0, x6, x29, x28);
-													x29 = bsl_r(t91, t92, x29);
+													let t105: [uint32x4_t; 8] = core::array::from_fn(|r| vbicq_u32(vandq_u32(t95[r], live[r]), t96[r]));
+													let t106 = b5_r4al136r0ll_p(l, lid0, t105, arg4, arg0, x6, x31, x30);
+													x31 = bsl_r(t105, t106, x31);
 												}
 											} else {
-												if ((x23) == (21u32)) {
-													let t93 = splat(if ((0i32) != 0) { u32::MAX } else { 0 });
-													x25 = bsl_r(t52, t93, x25);
-													let t94 = b7_r4al136r0l_p(l, lid0, t52, arg4, arg0, x6, x18);
-													x30 = bsl_r(t52, t94, x30);
-													let t95 = b8_r4al136r0l_p(l, lid0, t52, arg4, arg0, x6, x18);
-													x31 = bsl_r(t52, t95, x31);
-													let mut t96 = t52;
-													let mut t97 = [Z; 8];
+												if ((x23) == (19u32)) {
+													let t107 = b9_r4al136r0l_p(l, lid0, t44, arg4, arg0, x6, x18);
+													let t108 = splat(1u32);
+													let t109 = cgt_r(t107, t108);
+													x25 = bsl_r(t44, t109, x25);
+												} else {
+													let t110 = splat(if ((0i32) != 0) { u32::MAX } else { 0 });
+													x25 = bsl_r(t44, t110, x25);
+													x32 = 0u32;
+													let mut t111 = t44;
+													let mut t112 = [Z; 8];
 													loop {
 														// Lanes part: each its own rounds.
-														let t98 = splat(4294967295u32);
-														let t99 = cne_r(x31, t98);
-														t96 = core::array::from_fn(|r| vandq_u32(vbicq_u32(t96[r], t97[r]), t99[r]));
-														if !(any(&t96)) { break; }
-														let t100 = b6_r4al136r0l_p(l, lid0, t96, arg4, arg0, x6, x31);
-														let t101 = splat(1u32);
-														let t102 = and_r(t100, t101);
-														let t103 = cne_r(t102, t0);
-														let t104 = and_r(t96, t103);
-														if any(&t104) {
-															let t105 = splat(if ((1i32) != 0) { u32::MAX } else { 0 });
-															x25 = bsl_r(t104, t105, x25);
-															t97 = orr_r(t97, t104);
+														let t113 = add64(x19, splat64(5u64));
+														let t114: [usize; 32] = core::array::from_fn(|j| t50[j].wrapping_add((5u64) as u64 as usize));
+														let t115 = ldj_u8(|j| (t114[j] as *const u8) as *const u8);
+														let t116 = splat(x32);
+														let t117 = clt_r(t116, t115);
+														t111 = core::array::from_fn(|r| vandq_u32(vbicq_u32(t111[r], t112[r]), t117[r]));
+														if !(any(&t111)) { break; }
+														let t118 = add64(x19, splat64(8u64));
+														let t119: [usize; 32] = core::array::from_fn(|j| t50[j].wrapping_add((8u64) as u64 as usize));
+														let t120 = add64(t118, splat64((((x32) as u64)).wrapping_mul(2u64)));
+														let t121: [usize; 32] = core::array::from_fn(|j| t119[j].wrapping_add(((((x32) as u64)).wrapping_mul(2u64)) as u64 as usize));
+														let t122 = ldj_u16(|j| (t121[j] as *const u8) as *const u8);
+														let t123 = splat(x24);
+														let t124 = ceq_r(t122, t123);
+														let t125 = and_r(t111, t124);
+														if any(&t125) {
+															let t126 = splat(if ((1i32) != 0) { u32::MAX } else { 0 });
+															x25 = bsl_r(t125, t126, x25);
+															t112 = orr_r(t112, t125);
 														}
-														let t106: [uint32x4_t; 8] = core::array::from_fn(|r| vbicq_u32(vandq_u32(t96[r], live[r]), t97[r]));
-														let t107 = b5_r4al136r0ll_p(l, lid0, t106, arg4, arg0, x6, x31, x30);
-														x31 = bsl_r(t106, t107, x31);
-													}
-												} else {
-													if ((x23) == (19u32)) {
-														let t108 = b9_r4al136r0l_p(l, lid0, t52, arg4, arg0, x6, x18);
-														let t109 = splat(1u32);
-														let t110 = cgt_r(t108, t109);
-														x25 = bsl_r(t52, t110, x25);
-													} else {
-														let t111 = splat(if ((0i32) != 0) { u32::MAX } else { 0 });
-														x25 = bsl_r(t52, t111, x25);
-														x32 = 0u32;
-														let mut t112 = t52;
-														let mut t113 = [Z; 8];
-														loop {
-															// Lanes part: each its own rounds.
-															let t114 = add64(x19, splat64(5u64));
-															let t115: [usize; 32] = core::array::from_fn(|j| t50[j].wrapping_add((5u64) as u64 as usize));
-															let t116 = ldj_u8(|j| (t115[j] as *const u8) as *const u8);
-															let t117 = splat(x32);
-															let t118 = clt_r(t117, t116);
-															t112 = core::array::from_fn(|r| vandq_u32(vbicq_u32(t112[r], t113[r]), t118[r]));
-															if !(any(&t112)) { break; }
-															let t119 = add64(x19, splat64(8u64));
-															let t120: [usize; 32] = core::array::from_fn(|j| t50[j].wrapping_add((8u64) as u64 as usize));
-															let t121 = add64(t119, splat64((((x32) as u64)).wrapping_mul(2u64)));
-															let t122: [usize; 32] = core::array::from_fn(|j| t120[j].wrapping_add(((((x32) as u64)).wrapping_mul(2u64)) as u64 as usize));
-															let t123 = ldj_u16(|j| (t122[j] as *const u8) as *const u8);
-															let t124 = splat(x24);
-															let t125 = ceq_r(t123, t124);
-															let t126 = and_r(t112, t125);
-															if any(&t126) {
-																let t127 = splat(if ((1i32) != 0) { u32::MAX } else { 0 });
-																x25 = bsl_r(t126, t127, x25);
-																t113 = orr_r(t113, t126);
+														let t127: [uint32x4_t; 8] = core::array::from_fn(|r| vbicq_u32(vandq_u32(t111[r], live[r]), t112[r]));
+														if any(&t127) {
+															let t128 = add64(x19, splat64(8u64));
+															let t129: [usize; 32] = core::array::from_fn(|j| t50[j].wrapping_add((8u64) as u64 as usize));
+															let t130 = add64(t128, splat64((((x32) as u64)).wrapping_mul(2u64)));
+															let t131: [usize; 32] = core::array::from_fn(|j| t129[j].wrapping_add(((((x32) as u64)).wrapping_mul(2u64)) as u64 as usize));
+															let t132 = ldj_u16(|j| (t131[j] as *const u8) as *const u8);
+															let t133 = splat(x24);
+															let t134 = cgt_r(t132, t133);
+															let t135 = and_r(t127, t134);
+															if any(&t135) {
+																t112 = orr_r(t112, t135);
 															}
-															let t128: [uint32x4_t; 8] = core::array::from_fn(|r| vbicq_u32(vandq_u32(t112[r], live[r]), t113[r]));
-															if any(&t128) {
-																let t129 = add64(x19, splat64(8u64));
-																let t130: [usize; 32] = core::array::from_fn(|j| t50[j].wrapping_add((8u64) as u64 as usize));
-																let t131 = add64(t129, splat64((((x32) as u64)).wrapping_mul(2u64)));
-																let t132: [usize; 32] = core::array::from_fn(|j| t130[j].wrapping_add(((((x32) as u64)).wrapping_mul(2u64)) as u64 as usize));
-																let t133 = ldj_u16(|j| (t132[j] as *const u8) as *const u8);
-																let t134 = splat(x24);
-																let t135 = cgt_r(t133, t134);
-																let t136 = and_r(t128, t135);
-																if any(&t136) {
-																	t113 = orr_r(t113, t136);
-																}
-															}
-															let t137: [uint32x4_t; 8] = core::array::from_fn(|r| vbicq_u32(vandq_u32(t112[r], live[r]), t113[r]));
-															let t138 = x32;
-															x32 = (x32).wrapping_add(1u32);
 														}
+														let t136: [uint32x4_t; 8] = core::array::from_fn(|r| vbicq_u32(vandq_u32(t111[r], live[r]), t112[r]));
+														let t137 = x32;
+														x32 = (x32).wrapping_add(1u32);
 													}
 												}
 											}
@@ -966,43 +963,37 @@ unsafe fn b0_r0r1r2sr4g_p(l: &Launch, lid0: u32, k: [uint32x4_t; 8], arg0: *cons
 									}
 								}
 							}
-							let t139 = and_r(t52, live);
-							if any(&t139) {
-								let t140 = ((((x20) as u64)).wrapping_mul(4u64)) as usize / 4;
-								let t141: [uint32x4_t; 8] = core::array::from_fn(|r| vshrq_n_u32::<31>(x25[r]));
-								let t142: [uint32x4_t; 8] = core::array::from_fn(|r| vshlq_u32(t141[r], vdupq_n_s32(((x17) & 31) as i32)));
-								let t143 = orr_r(x15[t140], t142);
-								x15[t140] = bsl_r(t139, t143, x15[t140]);
-							}
 						}
-						let t144 = x20;
+						let t138 = ((((x20) as u64)).wrapping_mul(4u64)) as usize / 4;
+						let t139: [uint32x4_t; 8] = core::array::from_fn(|r| vshrq_n_u32::<31>(x25[r]));
+						let t140: [uint32x4_t; 8] = core::array::from_fn(|r| vshlq_u32(t139[r], vdupq_n_s32(((x17) & 31) as i32)));
+						let t141 = orr_r(x15[t138], t140);
+						x15[t138] = bsl_r(t44, t141, x15[t138]);
+						let t142 = x20;
 						x20 = (x20).wrapping_add(1u32);
 					}
-					let t145: [uint32x4_t; 8] = core::array::from_fn(|r| vbicq_u32(vandq_u32(t44[r], live[r]), t45[r]));
-					let t146 = x17;
+					let t143: [uint32x4_t; 8] = core::array::from_fn(|r| vbicq_u32(vandq_u32(t44[r], live[r]), t45[r]));
+					let t144 = x17;
 					x17 = (x17).wrapping_add(1u32);
 				}
-				let t147: [uint32x4_t; 8] = core::array::from_fn(|r| vbicq_u32(vandq_u32(t39[r], live[r]), t40[r]));
-				if any(&t147) {
-					x33 = 0u32;
-					loop {
-						// Rounds of one condition: every lane goes on.
-						let mut t148: bool = ((x33) < (8u32));
-						if t148 {
-							t148 = (((x14).wrapping_add(x33)) < ((x3.wrapping_add(20u64 as usize) as *const u32).read_unaligned()));
-						}
-						if !(t148) { break; }
-						let t149 = ((((x33) as u64)).wrapping_mul(4u64)) as usize / 4;
-						let t150 = splat(((x14).wrapping_add(x33)).wrapping_mul((x3.wrapping_add(32u64 as usize) as *const u32).read_unaligned()));
-						let t151 = add_r(t150, x10);
-						let t152 = add_r(t151, x11);
-						let t153 = words8(t152);
-						stj_u32(t147, x15[t149], |j| (arg2 as *mut u32).add(t153[j] as usize) as *mut u8);
-						let t154 = x33;
-						x33 = (x33).wrapping_add(1u32);
+				x33 = 0u32;
+				loop {
+					// Rounds of one condition: every lane goes on.
+					let mut t145: bool = ((x33) < (8u32));
+					if t145 {
+						t145 = (((x14).wrapping_add(x33)) < ((x3.wrapping_add(20u64 as usize) as *const u32).read_unaligned()));
 					}
+					if !(t145) { break; }
+					let t146 = ((((x33) as u64)).wrapping_mul(4u64)) as usize / 4;
+					let t147 = splat(((x14).wrapping_add(x33)).wrapping_mul((x3.wrapping_add(32u64 as usize) as *const u32).read_unaligned()));
+					let t148 = add_r(t147, x10);
+					let t149 = add_r(t148, x11);
+					let t150 = words8(t149);
+					stj_u32(t39, x15[t146], |j| (arg2 as *mut u32).add(t150[j] as usize) as *mut u8);
+					let t151 = x33;
+					x33 = (x33).wrapping_add(1u32);
 				}
-				let t155: [uint32x4_t; 8] = core::array::from_fn(|r| vbicq_u32(vandq_u32(t39[r], live[r]), t40[r]));
+				let t152: [uint32x4_t; 8] = core::array::from_fn(|r| vbicq_u32(vandq_u32(t39[r], live[r]), t40[r]));
 				x14 = (x14).wrapping_add(8u32);
 			}
 		}
@@ -2724,19 +2715,19 @@ pub unsafe fn label_leaves_w32(argv: *const *const u8, l: &Launch) {
 	let arg4: *const u8 = (*argv.add(4) as *const *const u8).read_unaligned();
 	let arg5: *const u8 = (*argv.add(5) as *const *const u8).read_unaligned();
 	let x6: u32 = (*argv.add(6) as *const u32).read_unaligned();
-	let mut t884: bool = !(arg5).is_null();
-	if t884 {
-		let mut t885: bool = ((l.group[0]) >= ((arg5.wrapping_add((((x6) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
-		if !t885 {
-			t885 = ((l.group[1]) >= ((arg5.wrapping_add(((((x6).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+	let mut t881: bool = !(arg5).is_null();
+	if t881 {
+		let mut t882: bool = ((l.group[0]) >= ((arg5.wrapping_add((((x6) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		if !t882 {
+			t882 = ((l.group[1]) >= ((arg5.wrapping_add(((((x6).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		let mut t886: bool = t885;
-		if !t886 {
-			t886 = ((l.group[2]) >= ((arg5.wrapping_add(((((x6).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		let mut t883: bool = t882;
+		if !t883 {
+			t883 = ((l.group[2]) >= ((arg5.wrapping_add(((((x6).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		t884 = t886;
+		t881 = t883;
 	}
-	if t884 {
+	if t881 {
 		return;
 	}
 	let mut lid0 = 0u32;
@@ -2750,8 +2741,8 @@ pub unsafe fn label_leaves_w32(argv: *const *const u8, l: &Launch) {
 	}
 	if lid0 < n {
 		// Lanes part: the group's last threads, those under `n`.
-		let t887: [uint32x4_t; 8] = core::array::from_fn(|r| vcltq_u32(vaddq_u32(vdupq_n_u32(lid0), vld1q_u32(LANE[r].as_ptr())), vdupq_n_u32(n)));
-		let mut live = t887;
+		let t884: [uint32x4_t; 8] = core::array::from_fn(|r| vcltq_u32(vaddq_u32(vdupq_n_u32(lid0), vld1q_u32(LANE[r].as_ptr())), vdupq_n_u32(n)));
+		let mut live = t884;
 		let gid0 = l.group[0] * l.block[0] + lid0;
 		'chunk: {
 			b0_r0r1r2sr4g_p(l, lid0, live, arg0, arg1, arg2, x3, arg4);

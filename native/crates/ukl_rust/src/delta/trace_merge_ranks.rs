@@ -16,7 +16,7 @@ use super::shared::*;
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
 pub unsafe fn merge_ranks_w32(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
-	assert!(n == 32, "merge_ranks: a group of one SIMD group (32 threads)");
+	assert!(n == 32 && l.block[0] == 32, "merge_ranks: a 1-D group of one SIMD group (32 threads)");
 	let arg0: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
 	let arg1: *const u8 = (*argv.add(1) as *const *const u8).read_unaligned();
 	let arg2: *const u8 = (*argv.add(2) as *const *const u8).read_unaligned();
@@ -25,19 +25,19 @@ pub unsafe fn merge_ranks_w32(argv: *const *const u8, l: &Launch) {
 	let arg5: *const u8 = (*argv.add(5) as *const *const u8).read_unaligned();
 	let arg6: *const u8 = (*argv.add(6) as *const *const u8).read_unaligned();
 	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
-	let mut t2309: bool = !(arg6).is_null();
-	if t2309 {
-		let mut t2310: bool = ((l.group[0]) >= ((arg6.wrapping_add((((x7) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
-		if !t2310 {
-			t2310 = ((l.group[1]) >= ((arg6.wrapping_add(((((x7).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+	let mut t2182: bool = !(arg6).is_null();
+	if t2182 {
+		let mut t2183: bool = ((l.group[0]) >= ((arg6.wrapping_add((((x7) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		if !t2183 {
+			t2183 = ((l.group[1]) >= ((arg6.wrapping_add(((((x7).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		let mut t2311: bool = t2310;
-		if !t2311 {
-			t2311 = ((l.group[2]) >= ((arg6.wrapping_add(((((x7).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		let mut t2184: bool = t2183;
+		if !t2184 {
+			t2184 = ((l.group[2]) >= ((arg6.wrapping_add(((((x7).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		t2309 = t2311;
+		t2182 = t2184;
 	}
-	if t2309 {
+	if t2182 {
 		return;
 	}
 	{
@@ -45,7 +45,7 @@ pub unsafe fn merge_ranks_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i5c301d07fee6320c(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i907ea589e1ef81a1(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

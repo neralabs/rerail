@@ -16,7 +16,7 @@ use super::shared::*;
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
 pub unsafe fn consolidate_count_w32(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
-	assert!(n == 32, "consolidate_count: a group of one SIMD group (32 threads)");
+	assert!(n == 32 && l.block[0] == 32, "consolidate_count: a 1-D group of one SIMD group (32 threads)");
 	let arg0: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
 	let arg1: *const u8 = (*argv.add(1) as *const *const u8).read_unaligned();
 	let arg2: *const u8 = (*argv.add(2) as *const *const u8).read_unaligned();
@@ -27,19 +27,19 @@ pub unsafe fn consolidate_count_w32(argv: *const *const u8, l: &Launch) {
 	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
 	let mut tg = [0u64; 530];
 	let arg8: *const u8 = tg.as_mut_ptr() as *const u8;
-	let mut t437: bool = !(arg6).is_null();
-	if t437 {
-		let mut t438: bool = ((l.group[0]) >= ((arg6.wrapping_add((((x7) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
-		if !t438 {
-			t438 = ((l.group[1]) >= ((arg6.wrapping_add(((((x7).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+	let mut t362: bool = !(arg6).is_null();
+	if t362 {
+		let mut t363: bool = ((l.group[0]) >= ((arg6.wrapping_add((((x7) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		if !t363 {
+			t363 = ((l.group[1]) >= ((arg6.wrapping_add(((((x7).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		let mut t439: bool = t438;
-		if !t439 {
-			t439 = ((l.group[2]) >= ((arg6.wrapping_add(((((x7).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		let mut t364: bool = t363;
+		if !t364 {
+			t364 = ((l.group[2]) >= ((arg6.wrapping_add(((((x7).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		t437 = t439;
+		t362 = t364;
 	}
-	if t437 {
+	if t362 {
 		return;
 	}
 	{
@@ -47,7 +47,7 @@ pub unsafe fn consolidate_count_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i305f9fbd97ce46c0(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg8, arg8.wrapping_add(144), l.group[0], lid0, l.block[0]);
+			i7e96e6b7903cecfe(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg8, arg8.wrapping_add(144), l.group[0], lid0, l.block[0]);
 		}
 	}
 }

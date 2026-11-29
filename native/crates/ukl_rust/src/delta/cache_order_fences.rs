@@ -16,7 +16,7 @@ use super::shared::*;
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
 pub unsafe fn order_fences_w32(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
-	assert!(n == 32, "order_fences: a group of one SIMD group (32 threads)");
+	assert!(n == 32 && l.block[0] == 32, "order_fences: a 1-D group of one SIMD group (32 threads)");
 	let arg0: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
 	let arg1: *const u8 = (*argv.add(1) as *const *const u8).read_unaligned();
 	let arg2: *const u8 = (*argv.add(2) as *const *const u8).read_unaligned();
@@ -25,19 +25,19 @@ pub unsafe fn order_fences_w32(argv: *const *const u8, l: &Launch) {
 	let arg5: *const u8 = (*argv.add(5) as *const *const u8).read_unaligned();
 	let arg6: *const u8 = (*argv.add(6) as *const *const u8).read_unaligned();
 	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
-	let mut t1259: bool = !(arg6).is_null();
-	if t1259 {
-		let mut t1260: bool = ((l.group[0]) >= ((arg6.wrapping_add((((x7) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
-		if !t1260 {
-			t1260 = ((l.group[1]) >= ((arg6.wrapping_add(((((x7).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+	let mut t1145: bool = !(arg6).is_null();
+	if t1145 {
+		let mut t1146: bool = ((l.group[0]) >= ((arg6.wrapping_add((((x7) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		if !t1146 {
+			t1146 = ((l.group[1]) >= ((arg6.wrapping_add(((((x7).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		let mut t1261: bool = t1260;
-		if !t1261 {
-			t1261 = ((l.group[2]) >= ((arg6.wrapping_add(((((x7).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		let mut t1147: bool = t1146;
+		if !t1147 {
+			t1147 = ((l.group[2]) >= ((arg6.wrapping_add(((((x7).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		t1259 = t1261;
+		t1145 = t1147;
 	}
-	if t1259 {
+	if t1145 {
 		return;
 	}
 	{
@@ -45,7 +45,7 @@ pub unsafe fn order_fences_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i87d5cc2b11e9981b(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i12dd9a9a4c3b69b1(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

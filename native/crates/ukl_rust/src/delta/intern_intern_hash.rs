@@ -16,7 +16,7 @@ use super::shared::*;
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
 pub unsafe fn intern_hash_w32(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
-	assert!(n == 32, "intern_hash: a group of one SIMD group (32 threads)");
+	assert!(n == 32 && l.block[0] == 32, "intern_hash: a 1-D group of one SIMD group (32 threads)");
 	let arg0: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
 	let arg1: *const u8 = (*argv.add(1) as *const *const u8).read_unaligned();
 	let arg2: *const u8 = (*argv.add(2) as *const *const u8).read_unaligned();
@@ -25,19 +25,19 @@ pub unsafe fn intern_hash_w32(argv: *const *const u8, l: &Launch) {
 	let arg5: *const u8 = (*argv.add(5) as *const *const u8).read_unaligned();
 	let arg6: *const u8 = (*argv.add(6) as *const *const u8).read_unaligned();
 	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
-	let mut t1620: bool = !(arg6).is_null();
-	if t1620 {
-		let mut t1621: bool = ((l.group[0]) >= ((arg6.wrapping_add((((x7) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
-		if !t1621 {
-			t1621 = ((l.group[1]) >= ((arg6.wrapping_add(((((x7).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+	let mut t1521: bool = !(arg6).is_null();
+	if t1521 {
+		let mut t1522: bool = ((l.group[0]) >= ((arg6.wrapping_add((((x7) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		if !t1522 {
+			t1522 = ((l.group[1]) >= ((arg6.wrapping_add(((((x7).wrapping_add(1u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		let mut t1622: bool = t1621;
-		if !t1622 {
-			t1622 = ((l.group[2]) >= ((arg6.wrapping_add(((((x7).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
+		let mut t1523: bool = t1522;
+		if !t1523 {
+			t1523 = ((l.group[2]) >= ((arg6.wrapping_add(((((x7).wrapping_add(2u32)) as u64)).wrapping_mul(4u64) as usize) as *const u32).read_unaligned()));
 		}
-		t1620 = t1622;
+		t1521 = t1523;
 	}
-	if t1620 {
+	if t1521 {
 		return;
 	}
 	{
@@ -45,7 +45,7 @@ pub unsafe fn intern_hash_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i54164c0356cc4501(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i796963cf479e9767(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

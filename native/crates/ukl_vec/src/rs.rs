@@ -1313,12 +1313,13 @@ impl Em<'_> {
         self.ind += 1;
         self.line("let n = l.block[0] * l.block[1] * l.block[2];");
         if self.one {
-            self.line(format!("assert!(n == {w}, \"{name}: a group of one SIMD group ({w} threads)\");"));
+            self.line(format!("assert!(n == {w} && l.block[0] == {w}, \"{name}: a 1-D group of one SIMD group ({w} threads)\");"));
         }
         self.top = self.out.len();
         self.hoisted.clear();
         self.runs.clear();
         self.iota_params.clear();
+        self.one_run();
         let cx = Cx { cur: "live".into(), divergent: false, live: "live".into(), res: None, brk: None, exit: None, next: None, cont: None, kernel: true, ctx: u32::MAX, body: u32::MAX, full: false, looped: None, region: None, chunk: false, phased: false, left: false };
         self.stmt(0, &cx)?;
         self.ind -= 1;
@@ -1599,6 +1600,7 @@ impl Em<'_> {
         }
         self.runs.clear();
         self.iota_params.clear();
+        self.one_run();
         for (k, &(off, m)) in params.iter().enumerate() {
             let name = format!("x{off}");
             // A parameter the function writes: a mutable binding.
@@ -3133,23 +3135,31 @@ impl Em<'_> {
                     let (all, none) = self.decided(*op, first, y);
                     let kids_c: Vec<usize> = self.v.children(c).collect();
                     let exits = self.exits(c);
-                    self.line(format!("if {none} {{"));
-                    self.ind += 1;
-                    if let Some(&e) = kids_c.get(2) {
-                        self.stmt(e, &cx)?;
+                    // A side no chunk takes whole (its test `false`: `!=`'s none, `==`'s all) is not written.
+                    let mut word = "if";
+                    if none != "false" {
+                        self.line(format!("{word} {none} {{"));
+                        self.ind += 1;
+                        if let Some(&e) = kids_c.get(2) {
+                            self.stmt(e, &cx)?;
+                        }
+                        if exits && !kids_c.get(2).is_some_and(|&e| self.ends(e)) {
+                            self.seq(rest, &cx, None)?;
+                        }
+                        self.ind -= 1;
+                        word = "} else if";
                     }
-                    if exits && !kids_c.get(2).is_some_and(|&e| self.ends(e)) {
-                        self.seq(rest, &cx, None)?;
+                    if all != "false" {
+                        self.line(format!("{word} {all} {{"));
+                        self.ind += 1;
+                        self.stmt(kids_c[1], &cx)?;
+                        if exits && !self.ends(kids_c[1]) {
+                            self.seq(rest, &cx, None)?;
+                        }
+                        self.ind -= 1;
+                        word = "} else if";
                     }
-                    self.ind -= 1;
-                    self.line(format!("}} else if {all} {{"));
-                    self.ind += 1;
-                    self.stmt(kids_c[1], &cx)?;
-                    if exits && !self.ends(kids_c[1]) {
-                        self.seq(rest, &cx, None)?;
-                    }
-                    self.ind -= 1;
-                    self.line("} else {");
+                    self.line(if word == "if" { "{" } else { "} else {" });
                     self.ind += 1;
                     self.line("// Lanes part: the chunk's lanes on both sides of the bound.");
                     let part = Cx { full: false, ..cx.clone() };
@@ -3175,8 +3185,11 @@ impl Em<'_> {
                 pre = None;
                 self.stmt(c, &cx)?;
             }
-            let varying = self.exits(c);
-            if !rest.is_empty() && (varying || self.masked_exit(mark, &cx)) {
+            // An exit written as Rust's (`return`, a label's `break`: under control of one value, all the lanes that
+            // run it or none) ends them all: the rest needs no mask. One written as a mask may end some.
+            let masked = self.masked_exit(mark, &cx);
+            let varying = self.exits(c) && masked;
+            if !rest.is_empty() && masked {
                 // Lanes left: the rest runs for those that remain, if any.
                 let t = self.refresh(&cx);
                 self.line(format!("if {} {{", self.any(&t)));
@@ -3434,6 +3447,17 @@ impl Em<'_> {
 
     /// Parameter `p` (a function's number and the parameter's) of consecutive lanes would take a chunk that crosses
     /// no `2^k`: its callers test theirs from the next pass (the smallest `k` asked, which serves every larger).
+    /// A chunk's lanes' ids in the group from a multiple of its width (`lid0`, each chunk's first), and of a kernel of
+    /// a group of one SIMD group (`one`) their ids in the grid too (`l.group[0] * w`): their chunk crosses no `2^k` of
+    /// `w` or more (`Sh::Run`), so an id shifted down by them (`i / 32`, the delta operations' item's threadgroup) is
+    /// one value, and what it reaches its SIMD group's.
+    fn one_run(&mut self) {
+        self.runs.insert("lid0".into(), self.w.trailing_zeros());
+        if self.one {
+            self.runs.insert(GID.into(), self.w.trailing_zeros());
+        }
+    }
+
     fn want(&mut self, p: (u32, usize), k: u32) {
         let w = self.wants.entry(p).or_insert(u32::MAX);
         if k < *w {
@@ -4941,16 +4965,28 @@ impl Em<'_> {
             // Consecutive lanes shifted down by `c`, or masked to their bits below `c`: where their chunk crosses no
             // `2^c` (`Sh::Run`), one value, or consecutive lanes; of a parameter that does not know, its callers are
             // asked to test their chunk (`Em::wants`).
-            (V::Iota(f, _), V::S(y, _)) | (V::S(y, _), V::Iota(f, _)) if (op == Op::Shr && matches!(a, V::Iota(..)) || op == Op::And) && m == M::U32 => {
+            // A quotient or remainder by a power of two is the shift or the mask.
+            (V::Iota(f, _), V::S(y, _)) | (V::S(y, _), V::Iota(f, _))
+                if (matches!(op, Op::Shr | Op::Div | Op::Rem) && matches!(a, V::Iota(..)) || op == Op::And) && m == M::U32 =>
+            {
+                let pow = |c: u32| c.is_power_of_two().then(|| c.trailing_zeros());
                 if let Some(c) = konst(y)
-                    && let Some(k) = if op == Op::Shr { Some(c) } else { (c != u32::MAX && (c + 1).is_power_of_two()).then(|| (c + 1).trailing_zeros()) }
+                    && let Some(k) = match op {
+                        Op::Shr => Some(c),
+                        Op::Div | Op::Rem => pow(c),
+                        _ => (c != u32::MAX).then(|| pow(c + 1)).flatten(),
+                    }
                     && k < 32
                     && (1u32 << k) >= self.w
                 {
                     if let Some(&b) = self.runs.get(f)
                         && b <= k
                     {
-                        return Ok(if op == Op::Shr { V::S(format!("({f} >> {c})"), m) } else { V::Iota(format!("({f} & {c}u32)"), m) });
+                        return Ok(match op {
+                            Op::Shr | Op::Div => V::S(format!("({f} >> {k})"), m),
+                            Op::Rem => V::Iota(format!("({f} & {}u32)", (1u64 << k) - 1), m),
+                            _ => V::Iota(format!("({f} & {c}u32)"), m),
+                        });
                     }
                     if let Some(&p) = self.iota_params.get(f) {
                         self.want(p, k);
