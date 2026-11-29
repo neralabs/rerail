@@ -4,7 +4,8 @@
  */
 import { isAbsolute } from "node:path";
 import { z } from "zod";
-import { LANGUAGE_NOT_SUPPORTED, codeRuleLanguageNotSupported, type CodeRuleLanguageNotSupported } from "../engine/code-rule/code-rule-language-support.js";
+import { INACTIVE_CODE_RULE_CODES, READS_LEFT_OUT_TOKEN_CODE } from "../engine/code-rule/code-rule-compile.js";
+import { codeRuleLanguageNotSupported } from "../engine/code-rule/code-rule-language-support.js";
 import { codeRuleSchema, codeRuleValueSchema } from "../engine/code-rule/code-rule-schema.js";
 import { RULE_SETTING_OWNER_KINDS, RULE_SETTING_TARGET_KINDS, RULE_SOURCE_KINDS, RULE_SUPPRESSIONS } from "../engine/catalog/repository-model.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
@@ -12,6 +13,9 @@ import { conversationRuleSchema } from "../engine/catalog/rule-schema.js";
 import { engineRegexIssues, type RegexIssue } from "../engine/catalog/rule-regexes.js";
 import { EngineUnavailableError } from "../engine/code-rule/code-rule-compile.js";
 import { RULE_APPROVAL_SUBJECTS, RULE_KINDS } from "../engine/storage/schema.js";
+import { conversationRulesEnabled, experimentOffMessage } from "../engine/experimental-features.js";
+import type { RerailRule } from "../engine/catalog/rerail-rules/rerail-rule.js";
+import type { RuleDocument } from "../engine/catalog/rule-store.js";
 
 const START_STATES = ["started", "stopped", "not-set-up"] as const;
 
@@ -80,18 +84,74 @@ export const approvalSubjectSchema = z.object({
   digest: z.string().describe("The digest of the content: approval holds for this content only, and an edit waits again."),
 }).strict();
 
-export const inactiveField = {
-  inactive: z
-    .object({ code: z.literal(LANGUAGE_NOT_SUPPORTED), reason: z.string() })
-    .strict()
-    .optional()
-    .describe("Present when the rule is stored but never evaluated: its language, or a capability it reads, is not supported yet."),
-};
+/**
+ * The code of a conversation rule kept while this daemon runs without conversation rules: listed, never checked, as
+ * the `404 experimental-off` of an operation of an experiment that is off.
+ */
+export const EXPERIMENTAL_OFF_CODE = "experimental-off";
 
-/** The `inactive` field for a code rule whose language, or a capability it reads, the engine does not read yet. */
-export function inactiveOf(kind: string, rule: unknown): { inactive?: CodeRuleLanguageNotSupported } {
-  const unsupported = kind === "code" ? codeRuleLanguageNotSupported(rule as Parameters<typeof codeRuleLanguageNotSupported>[0]) : undefined;
-  return unsupported === undefined ? {} : { inactive: unsupported };
+export const inactiveRuleSchema = z
+  .object({ code: z.enum([...INACTIVE_CODE_RULE_CODES, EXPERIMENTAL_OFF_CODE]), reason: z.string() })
+  .strict()
+  .describe("The rule is kept but never evaluated, whatever on says. language-not-supported: its language, or a capability it reads, is not supported yet. reads-left-out-token: this Rerail no longer runs the rule as its installed pack writes it; the pack's next version runs it again. experimental-off: a conversation rule, while the daemon runs without conversation rules (internal testing).");
+
+export type InactiveRule = z.infer<typeof inactiveRuleSchema>;
+
+export const inactiveField = { inactive: inactiveRuleSchema.optional() };
+
+/** Why a conversation rule is never checked: this process runs without conversation rules. */
+function conversationRuleInactive(): InactiveRule | undefined {
+  if (conversationRulesEnabled()) return undefined;
+  return { code: EXPERIMENTAL_OFF_CODE, reason: experimentOffMessage("CONVERSATION_RULES", "start the Rerail daemon with") };
+}
+
+/**
+ * Why a code rule is never evaluated: `notRun` when the catalog says this Rerail no longer runs its pack's document
+ * (`RuleCatalog.notRun`), else when the engine does not read its language, or a capability it reads, yet.
+ */
+function codeRuleInactive(rule: unknown, notRun: string | null | undefined): InactiveRule | undefined {
+  if (notRun !== undefined && notRun !== null) return { code: READS_LEFT_OUT_TOKEN_CODE, reason: notRun };
+  return codeRuleLanguageNotSupported(rule as Parameters<typeof codeRuleLanguageNotSupported>[0]);
+}
+
+/** The `inactive` field for a rule of `kind`: set when Rerail keeps the rule but never evaluates it. */
+export function inactiveOf(kind: string, rule: unknown, notRun?: string | null): { inactive?: InactiveRule } {
+  const inactive = kind === "conversation" ? conversationRuleInactive() : kind === "code" ? codeRuleInactive(rule, notRun) : undefined;
+  return inactive === undefined ? {} : { inactive };
+}
+
+/** A pack's rule written in `.rerail`, as the API returns it: what the engine reads from the file, and its text. */
+export const rerailRuleBodySchema = z.object({
+  id: z.string(),
+  revision: z.number().int(),
+  mode: z.enum(RULE_MODES).describe("The mode the file's .mode names; the effective mode is the record's own mode."),
+  description: z.string().nullable(),
+  language: z.string().nullable(),
+  scope: z.object({ include: z.array(z.string()), exclude: z.array(z.string()) }).strict(),
+  codes: z.array(z.string()).describe("The violation codes the rule reports."),
+  source: z.string().describe("The text of the rule's .rerail file."),
+}).strict().describe("A rule written in .rerail, which a rule pack ships. It takes no options, and only its pack holds it.");
+
+/** `rule` as the API returns it: everything but where the file and its includes are on this computer. */
+function rerailRuleBody(rule: RerailRule): z.infer<typeof rerailRuleBodySchema> {
+  const { id, revision, mode, description, language, scope, codes, source } = rule;
+  return { id, revision, mode, description, language, scope: { include: [...scope.include], exclude: [...scope.exclude] }, codes: [...codes], source };
+}
+
+/**
+ * A rule document as the API returns it: its kind and body, and for a JSON code rule or a conversation rule whether it
+ * is inactive ({@link inactiveOf}; `notRun`: why this Rerail no longer runs its pack's document, as
+ * `RuleCatalog.notRun` says).
+ */
+export function ruleDocumentRecord(document: RuleDocument, notRun?: string | null):
+  | { kind: "code"; rule: z.infer<typeof codeRuleSchema>; inactive?: InactiveRule }
+  | { kind: "conversation"; rule: z.infer<typeof conversationRuleSchema>; inactive?: InactiveRule }
+  | { kind: "rerail"; rule: z.infer<typeof rerailRuleBodySchema> } {
+  switch (document.kind) {
+    case "code": return { kind: "code", rule: document.rule, ...inactiveOf("code", document.rule, notRun) };
+    case "conversation": return { kind: "conversation", rule: document.rule, ...inactiveOf("conversation", document.rule) };
+    case "rerail": return { kind: "rerail", rule: rerailRuleBody(document.rule) };
+  }
 }
 
 const ruleSourceSchema = z.object({
@@ -127,7 +187,8 @@ const effectiveRuleBase = {
 };
 export const effectiveRuleSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("code"), rule: codeRuleSchema, ...effectiveRuleBase, ...inactiveField }).strict(),
-  z.object({ kind: z.literal("conversation"), rule: conversationRuleSchema, ...effectiveRuleBase }).strict(),
+  z.object({ kind: z.literal("conversation"), rule: conversationRuleSchema, ...effectiveRuleBase, ...inactiveField }).strict(),
+  z.object({ kind: z.literal("rerail"), rule: rerailRuleBodySchema, ...effectiveRuleBase }).strict(),
 ]);
 
 export const unavailableReferenceSchema = z.object({
@@ -206,7 +267,7 @@ const libraryRuleBase = {
 };
 export const libraryRuleRecordSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("code"), rule: codeRuleSchema, ...libraryRuleBase, ...inactiveField }).strict(),
-  z.object({ kind: z.literal("conversation"), rule: conversationRuleSchema, ...libraryRuleBase }).strict(),
+  z.object({ kind: z.literal("conversation"), rule: conversationRuleSchema, ...libraryRuleBase, ...inactiveField }).strict(),
 ]);
 
 export const quarantinedRuleSchema = z.object({
@@ -214,7 +275,7 @@ export const quarantinedRuleSchema = z.object({
   kind: z.enum(RULE_KINDS),
   owner: z.string(),
   reason: z.string(),
-  code: z.literal(LANGUAGE_NOT_SUPPORTED).optional(),
+  code: z.enum(INACTIVE_CODE_RULE_CODES).optional(),
 }).strict();
 
 export const libraryUpsertBodySchema = z.object({
@@ -261,7 +322,8 @@ export const libraryUpsertResultSchema = z.object({
 
 export const rerailRuleSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("code"), rule: codeRuleSchema, packId: z.string().nullable(), ...inactiveField }).strict(),
-  z.object({ kind: z.literal("conversation"), rule: conversationRuleSchema, packId: z.string().nullable() }).strict(),
+  z.object({ kind: z.literal("conversation"), rule: conversationRuleSchema, packId: z.string().nullable(), ...inactiveField }).strict(),
+  z.object({ kind: z.literal("rerail"), rule: rerailRuleBodySchema, packId: z.string().nullable() }).strict(),
 ]);
 
 export const startBodySchema = z.object({

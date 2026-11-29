@@ -158,6 +158,9 @@ const auditFailureSchema: z.ZodType<AuditFailure> = z.object({
 
 // `ruleProvenance` is the audit's provenance wherever the database keeps it; the id of its stored copy stays inside.
 export const auditRecordSchema = createSelectSchema(audits).omit({ ruleProvenanceId: true }).extend({
+  sessionId: z.string().nullable().describe("The session the audit belongs to; null for an audit the repository owns, of a change in another worktree that no session made."),
+  repositoryId: z.string().nullable().describe("Of an audit the repository owns, the repository's key; null for a session's."),
+  recordedBy: z.string().nullable().describe("Of an audit the repository owns, the session whose evaluator ran it; null for a session's."),
   paths: z.array(z.string()),
   violations: z.array(codeRuleViolationSchema),
   failures: z.array(auditFailureSchema),
@@ -325,7 +328,8 @@ const nextCursorSchema = z.string().nullable().describe("Pass as `cursor` for th
  * What the catalog knows about one rule's effect over a time range. Conversation rules never write an
  * audit, so they carry no evidence either way: `measured: false` says so rather than
  * reporting a zero that reads as "never triggered". A code rule kept
- * inactive (`inactive`) is not measured either: it is never evaluated.
+ * inactive (`inactive`) is not measured either: it is never evaluated. A conversation rule is inactive while the daemon
+ * runs without conversation rules.
  */
 const ruleActivitySchema = z.object({
   measured: z.boolean(),
@@ -352,14 +356,14 @@ interface RuleActivityCounts {
 
 /**
  * A catalog rule's activity. Every rule is reported, so a caller never has to infer absence from a missing key; a
- * conversation rule writes no audit (so nothing of it is steered or declined) and an inactive code rule is never
+ * conversation rule writes no audit (so nothing of it is steered or declined) and an inactive rule is never
  * evaluated, so neither is measured.
  */
 function catalogRuleActivity(
-  { id, kind, rule }: ReturnType<typeof activityRules>[number],
+  { id, kind, rule, notRun }: ReturnType<typeof activityRules>[number],
   counts: RuleActivityCounts,
 ): RuleActivity {
-  const { inactive } = inactiveOf(kind, rule);
+  const { inactive } = inactiveOf(kind, rule, notRun);
   const totals = kind === "conversation" ? undefined : counts.activity.get(id);
   return {
     measured: kind !== "conversation" && inactive === undefined,
@@ -392,10 +396,10 @@ const violationRecordSchema = z.object({
   path: z.string().nullable(),
   span: codeRuleSourceSpanSchema.nullable(),
   fix: codeRuleViolationFixSchema.nullable(),
-  sessionId: z.string(),
+  sessionId: z.string().nullable().describe("The session whose work the violation is in; null for one the repository's own audit recorded: a change in another worktree that no session made."),
   auditId: z.string(),
   at: z.number().int().describe("Start time of the audit that reported the violation."),
-  host: z.string().nullable().describe("The coding agent of the violation's session; null when the session is not recorded."),
+  host: z.string().nullable().describe("The coding agent of the violation's session; null when the session is not recorded, or there is none."),
   logged: z.boolean().describe("Rerail recorded the violation without telling the coding agent: the audit ran in Log mode, or the rule was in Log mode then. `mode` is the rule's mode alone."),
   declinedReasons: z.array(z.string()).describe("The reasons the coding agent recorded with `rerail feedback` for declining the steer of this violation's audit and rule, oldest first; empty when no note declined it, and always for a logged violation."),
 }).strict();
@@ -415,6 +419,7 @@ const codingAgentSchema = z.object({
   rerailData: z.object({
     access: z.enum(["kept-out", "file-tools", "open"]).describe("kept-out: neither its commands nor its file tools can read Rerail's data; file-tools: its file tools cannot, its shell commands can; open: nothing keeps it out."),
     why: z.string().describe("One sentence for a person saying why."),
+    fix: z.string().nullable().describe("One sentence for a person saying what they can do on this computer to keep the rest of its tools out too; null when Rerail knows of nothing."),
   }).strict().describe("Whether this coding agent's own tools can read Rerail's data (the Rerail home and the content cache), as far as its configuration on this computer shows. Rerail never changes it."),
 }).strict();
 
@@ -532,7 +537,7 @@ export const operations: readonly Operation[] = [
     id: "rule_packs_list",
     method: "GET",
     path: "/api/rule-packs",
-    summary: "List every rule pack installed on this machine: what it covers, its version, its npm package and publisher (rerail, or a third party Rerail has not reviewed) and its rules, each with a title, a group and the mode it starts in, and every installed pack left out with the reason. With a checkout (an MCP call defaults to the calling agent's), that checkout's own rules in .rerail/rules are listed too, as the pack worktree (publisher worktree), and every rule document there left out with the reason. Add a pack to a repository with repository_attachments_set.",
+    summary: "List every rule pack installed on this machine: what it covers, its version, its npm package and publisher (rerail, or a third party Rerail has not reviewed) and its rules, each with a title, a group, the mode it starts in and, where its pack gives them, its dimensions (risk, layer, severity, hazard), and every installed pack left out with the reason. With a checkout (an MCP call defaults to the calling agent's), that checkout's own rules in .rerail/rules are listed too, as the pack worktree (publisher worktree), and every rule document there left out with the reason. Add a pack to a repository with repository_attachments_set.",
     query: z.object({ checkout: targetShape.checkout }).strict(),
     output: rulePackListSchema,
     handler: (stores, input, caller) => {
@@ -550,7 +555,7 @@ export const operations: readonly Operation[] = [
             ...rest,
             ...(localSource === undefined ? {} : { installedFrom: localSource.kind }),
             ...(subject === undefined ? {} : { approval: { subject: { ...subject }, approved: approvals.has(approvalKey(subject)) } }),
-            rules: [...rules],
+            rules: rules.map(rule => ({ ...rule, ...inactiveOf(rule.kind, catalog.documents.get(rule.id)?.rule, catalog.notRun.get(rule.id)) })),
           };
         }),
         skipped: [...catalog.skipped],
@@ -610,10 +615,10 @@ export const operations: readonly Operation[] = [
     params: sessionId,
     body: auditRequestInputSchema,
     output: auditRequestSchema,
-    handler: (stores, input, caller) => {
+    handler: async (stores, input, caller) => {
       requireSession(stores, caller, input.sessionId);
       const { sessionId, ...request } = input;
-      const created = stores.auditControls().requestAudit(sessionId, request);
+      const created = await stores.auditControls().requestAudit(sessionId, request);
       // A session the daemon suspended while it was quiet keeps its owner, so its scan queues; it opens again to run it
       // now, as an open session would. The answer does not wait for that: it reads the session's ledger back.
       if (created.status === "queued") stores.resumeSession?.(sessionId);
@@ -712,7 +717,7 @@ export const operations: readonly Operation[] = [
       }, historyScope(stores, caller, input.repository));
       const view = violationView(caller);
       const roots = stores.audits.workspaceRoots([...new Set(page.violations.map(v => v.auditId))]);
-      const reasons = declineReasonsBySteer(stores.reader.placedDeclineNotes([...new Set(page.violations.map(v => v.sessionId))]));
+      const reasons = declineReasonsBySteer(stores.reader.placedDeclineNotes([...new Set(page.violations.flatMap(v => v.sessionId ?? []))]));
       return {
         total: page.total,
         violations: page.violations.map(({ violation: found, sessionId, auditId, at, host, logged }) => {
@@ -760,11 +765,12 @@ export const operations: readonly Operation[] = [
     output: sessionResponseSchema.extend({
       gaps: z.object({
         droppedEvents: z.number().int().nonnegative().describe("Events the coding agent never delivered, from its `events-dropped` records."),
+        lostEvents: z.number().int().nonnegative().describe("Events Rerail recorded whose records a power cut or an operating system crash took, from the `events-lost` records the session's next open writes: its ledger keeps each event's id, kind and time, never its content."),
         uncheckedBoundaries: z.number().int().nonnegative().describe("Boundaries that answered before the session's shell-write check finished."),
         codeRulesPendingBoundaries: z.number().int().nonnegative().describe("Boundaries that answered before the session's code rules were running."),
         ignoredEdits: z.number().int().nonnegative().describe("Tool edits of files no rule checked because Git ignores them (`ignored-edit` events name each file and the ignore file, line and pattern)."),
         ignoreRuleChanges: z.number().int().nonnegative().describe("Changes to Git's ignore rules seen during the session that can make them ignore more: a pattern added, a negation (`!pattern`) removed, or, in a file with a negation, its patterns reordered or repeated. Each `ignore-rules-changed` event names the file and those patterns; comments, blank lines and duplicates in a file without a negation are not changes."),
-        discoveryGaps: z.number().int().nonnegative().describe(`Places the session's shell-write check could not fully check, in the session's folder or the repository's other worktrees: a folder or file Rerail cannot read; a file over 1,000,000 bytes that a rule would read; a source or text file holding binary data, such as UTF-16 text; a walk that fails. Shell writes in such a place went unchecked. Each place is counted once in the session, by its path and its error's code, however many boundaries met it, across a reopened session and a daemon restart; its \`source-discovery-gap\` event holds the path, the reason and the first boundary, and is withheld from coding agents. The check records at most a bound of places in one session; this counts the places recorded, and \`discoveryGapsMore\` says whether it met more.`),
+        discoveryGaps: z.number().int().nonnegative().describe(`Places the session's shell-write check could not fully check, in the session's folder or the repository's other worktrees: a folder or file Rerail cannot read; a file over 1,000,000 bytes that a rule would read; a source or text file holding binary data, such as UTF-16 text; a walk that fails; another worktree whose first read found a file changed since the session opened that Git did not write and no rule checked, under the code \`UNCHECKED_FIRST_READ\`. Shell writes in such a place went unchecked. Each place is counted once in the session, by its path and its error's code, however many boundaries met it, across a reopened session and a daemon restart; its \`source-discovery-gap\` event holds the path, the reason and the first boundary, and is withheld from coding agents. The check records at most a bound of places in one session; this counts the places recorded, and \`discoveryGapsMore\` says whether it met more.`),
         discoveryGapsMore: z.boolean().describe("Whether the shell-write check met more places it could not fully check than the session's record takes: `discoveryGaps` counts those recorded, the first it met, and one more record says the rest went unrecorded."),
         discoveryGapPlaces: z.array(z.object({
           path: z.string().optional().describe("The place as the session folder names it (`.` for the folder itself, `../other/src` in another worktree); absent when a walk failed whole."),

@@ -17,7 +17,7 @@
 //   5. Unconditional rebinding: live_def, live_asg (which of several bindings of x survive to the end of the body).
 //   6. Qualified names: qn, then sym_of (python/names follows re-exports through the phase py_names).
 //   7. Interface (after "==== interface"): what rule files use: scope_node, binding, ref_site, sym_of, annotation,
-//      catches, class_def/class_base/subclass/mro_method, the site_* binding filters.
+//      catches, class_def/class_base (by symbol: class_named/class_extends)/subclass, the site_* binding filters.
 //   From layers 1-6, rules may also use: bound_in(s, x) (scope s binds x), walk(n, x, s) and look(n, x, s) (the
 //   scopes lookup visits from n, and the one it lands on), miss(n, x) and builtin_ref(n, x) (nothing in the file
 //   binds x), and builtin(x), typing_mod(m), py_keyword(x) (the tables at the end); python/calls also uses
@@ -230,11 +230,15 @@ gbind(s, x, t) :- decl(s, x, m), kind(m, "module"), tgt(t), kind(t, "identifier"
 // class body runs in order, so the read is looked up outside. A binding with no node (a `for` target, an import)
 // counts as early.
 .decl cls_late(n: node, x: symbol, s: node)
-cls_late(n, x, s) :- wstart(n, s), kind(s, "class_definition"), nameref(n, x), bound_in(s, x), !cls_early(n, x, s),
+cls_late(n, x, s) :- cls_read(n, x, s), bound_in(s, x), !cls_early(n, x, s),
     !otgt(s, x), !ibind(s, x, _), x != "__qualname__", x != "__module__".
 .decl cls_early(n: node, x: symbol, s: node)
-cls_early(n, x, s) :- wstart(n, s), kind(s, "class_definition"), nameref(n, x), defn(s, x, f), f < n.
-cls_early(n, x, s) :- wstart(n, s), kind(s, "class_definition"), nameref(n, x), asg(s, x, _, a), a < n, !within(n, a).
+cls_early(n, x, s) :- cls_read(n, x, s), defn(s, x, f), f < n.
+cls_early(n, x, s) :- cls_read(n, x, s), asg(s, x, _, a), a < n, !within(n, a).
+// cls_read(n, x, s): read n of x, looked up from class body s: the few reads the two above ask about, keyed by the
+// class and the name together, so a class's definitions and assignments meet only its reads of their names.
+.decl cls_read(n: node, x: symbol, s: node) no_inline
+cls_read(n, x, s) :- wstart(n, s), kind(s, "class_definition"), nameref(n, x).
 // wstart(n, s): where the lookup of n starts: its nearest scope or comprehension, except that a comprehension's
 // first iterable is looked up from the scope around the comprehension. (One level: an iterable nested in another
 // comprehension's first iterable starts at the outer comprehension.) A name in a string annotation's tree starts
@@ -244,6 +248,10 @@ cls_early(n, x, s) :- wstart(n, s), kind(s, "class_definition"), nameref(n, x), 
 // parent's, the exceptions read from their relations. The rules are its definition, and the form's tests' oracle;
 // the form's kinds are scope's, then comp_scope's.
 .form wstart python.wstart reads nameref def_outside in_first_iter host_node ann_start args module function_definition class_definition lambda / list_comprehension set_comprehension dictionary_comprehension generator_expression
+// One start a reference: the rules are apart, by `def_outside` and `in_first_iter` against their negations and by
+// `scope` against `comp_scope` (no kind in both); a string annotation's tree has no scope of its own. Declared, as
+// rules apart by kind sets are not inferred (decision 0361); the run checks it.
+.layout wstart key(n)
 wstart(n, s) :- nameref(n, _), nearest(n, s, lscope), kind(s, k), scope(k), !def_outside(n, _).
 wstart(n, c) :- nameref(n, _), nearest(n, c, lscope), kind(c, k), comp_scope(k), !in_first_iter(n, c).
 wstart(n, s) :- def_outside(n, f), nearest(f, s, lscope).
@@ -253,8 +261,8 @@ wstart(n, s) :- nameref(n, _), host_node(n, h), ann_start(h, s).   // a name of 
 // annotation, which run where the definition does: the lookup starts in the scope around f. One level: a lambda
 // default inside another definition's parameters starts at that definition.
 .decl def_outside(n: node, f: node)
-def_outside(n, f) :- nameref(n, _), !bind_only(n), nearest(n, f, lscope), (kind(f, "function_definition") ; kind(f, "lambda")),
-    (field(f, "parameters", p) ; field(f, "return_type", p)), within(n, p).
+def_outside(n, f) :- nameref(n, _), !bind_only(n), (nearest_in_field(n, f, lscope, "parameters") ; nearest_in_field(n, f, lscope, "return_type")),
+    (kind(f, "function_definition") ; kind(f, "lambda")).
 .decl in_first_iter(n: node, c: node)
 in_first_iter(n, c) :- nameref(n, _), nearest(n, c, lscope), comp_scope(k), kind(c, k), first_for(c, fc),
     field(fc, "right", e), (n = e ; within(n, e)).
@@ -284,6 +292,10 @@ tp_ref(n, x) :- tp_doc(d), docof(n, d), nameref(n, x), tp_name(o, x), docof(o, d
 tp_doc(d) :- tp_name(o, _), docof(o, d).
 // look(n, x, s): the lookup of reference n stops at scope s, which binds x. At most one s per reference.
 .decl look(n: node, x: symbol, s: node)
+// One scope a reference: its walk is one chain (one start, `scope_up` keyed by s) and stops at the first scope that
+// binds x (not a class binding it late) or declares it global before n. Declared, as a recursion's end is not
+// inferred (decision 0361); the run checks it.
+.layout look key(n)
 look(n, x, s) :- walk(n, x, s), bound_in(s, x), !cls_late(n, x, s).
 look(n, x, s) :- walk(n, x, s), !bound_in(s, x), gbefore(n, x, s).
 // Bound nowhere: a builtin, or (a star import, `globals()`) unknown.
@@ -595,18 +607,19 @@ class_def(c, q) :- kind(c, "class_definition"), qualname(c, q).
 .decl class_base(c: node, q: symbol)
 class_base(c, q) :- kind(c, "class_definition"), field(c, "superclasses", al), child(al, e, _),
     !kind(e, "keyword_argument"), sym_of(e, q).
+// class_named(q), class_extends(q, b): class_def and class_base by symbol, each stated in the class's own file. A rule
+// that joins classes of several files reads these, and holds no node (decision 0727).
+.decl class_named(q: symbol)
+class_named(q) :- class_def(_, q).
+.decl class_extends(q: symbol, b: symbol)
+class_extends(q, b) :- class_def(c, q), class_base(c, b).
 // subclass(q, b): q inherits from b, directly or transitively (recursive transitive closure).
 .decl subclass(q: symbol, b: symbol)
-subclass(q, b) :- class_def(c, q), class_base(c, b).
+subclass(q, b) :- class_extends(q, b).
 subclass(q, b) :- subclass(q, m), subclass(m, b).
 // method(cq, x, f): class cq defines method x as f, directly in its body.
 .decl method(cq: symbol, x: symbol, f: node)
 method(cq, x, f) :- class_def(c, cq), kind(f, "function_definition"), nearest(f, c, scope), def_name(f, x).
-// mro_method(cq, x, f): what `cq().x` may resolve to: its own method, else one from any ancestor. This is an
-// approximation of Python's MRO: with no own method it takes every ancestor's x (may), not the first in C3 order.
-.decl mro_method(cq: symbol, x: symbol, f: node)
-mro_method(cq, x, f) :- method(cq, x, f).
-mro_method(cq, x, f) :- class_def(_, cq), !method(cq, x, _), subclass(cq, b), method(b, x, f).
 // assigned_attr(f, obj, attr, rhs): in function f, `obj.attr = rhs` where obj is a plain name (typically
 // `self.x = ...` in `__init__`). obj is the name's text, not resolved.
 .decl assigned_attr(f: node, obj: symbol, attr: symbol, rhs: node)

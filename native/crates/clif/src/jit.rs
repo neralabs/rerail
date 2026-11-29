@@ -49,7 +49,7 @@ impl Reads {
         use cranelift_codegen::ir::{InstBuilder, UserFuncName};
         use cranelift_module::Linkage;
         let mut module = cranelift_jit::JITModule::new(builder().unwrap());
-        crate::inline::define_cold(&mut module, &mut |module, id, context| module.define_function(id, context)).unwrap();
+        crate::inline::define_cold(&mut module, &mut |module, id, context| module.define_function(id, context).map_err(Box::new)).unwrap();
         let mut ids = Vec::new();
         for read in crate::reads::READS {
             let signature = crate::reads::signature(read, module.isa().default_call_conv());
@@ -88,6 +88,12 @@ impl Reads {
         self.fns[name]
     }
 
+    /// Every compiled read in `READS`' order (each through its exported function, `call_{name}`): the table a
+    /// kernel's Rust calls them through by their places (`rerail_ukl_rust::Launch::reads`).
+    pub fn table(&self) -> Vec<*const u8> {
+        crate::reads::READS.iter().map(|read| self.fns[read.name]).collect()
+    }
+
     pub fn one(&self, name: &str, tape: &[u8], view: &TapeView, i: usize) -> u32 {
         // SAFETY: the read's signature: the tape's base, its view, a node.
         let f: extern "C" fn(*const u8, *const TapeView, u32) -> u32 = unsafe { std::mem::transmute(self.fns[name]) };
@@ -114,7 +120,8 @@ impl Writer {
     pub fn new() -> Self {
         // Its code in one reservation, so a call between the ops stays in a `bl`'s reach (`builder`): near.
         let mut module = cranelift_jit::JITModule::new(builder().unwrap());
-        let ids = crate::writer::define_ops(&mut module, cranelift_module::Linkage::Export, true).unwrap();
+        let cc = module.isa().default_call_conv();
+        let ids = crate::writer::define_ops(&mut module, cranelift_module::Linkage::Export, true, cc).unwrap();
         module.finalize_definitions().unwrap();
         let fns = ids.into_iter().map(|(name, (id, _))| (name, module.get_finalized_function(id))).collect();
         Self { _module: module, fns }

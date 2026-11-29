@@ -58,6 +58,8 @@ enum M<'v> {
     True,
     /// The rule's own negation or aggregate, gated: it waits for its relation's `done_` gate.
     Gated(LitRef<'v>),
+    /// `@doc(a) = @doc(b)`: what a left-out atom of a per-document relation said of its nodes (`same_documents`).
+    SameDoc(Slot, Slot),
 }
 
 /// The rules of the program being made, as a trial writes them: magic rules, adorned rules and views.
@@ -113,6 +115,10 @@ impl<'v> M<'v> {
                 term_vars(*call, &mut out);
             }
             M::True => {}
+            M::SameDoc(a, b) => {
+                out.insert(*a);
+                out.insert(*b);
+            }
         }
         out
     }
@@ -125,7 +131,7 @@ impl<'v> M<'v> {
             },
             M::Guard(rel, _) => Some(rel),
             M::True => Some("magic_true"),
-            M::Call(..) | M::Gated(_) => None,
+            M::Call(..) | M::Gated(_) | M::SameDoc(..) => None,
         }
     }
     /// The first term of a positive atom.
@@ -133,7 +139,7 @@ impl<'v> M<'v> {
         match self {
             M::Own(l) => l.atom().and_then(|a| a.args().next()).map(Tm::Own),
             M::Guard(_, args) => args.first().copied(),
-            M::True | M::Call(..) | M::Gated(_) => None,
+            M::True | M::Call(..) | M::Gated(_) | M::SameDoc(..) => None,
         }
     }
     /// The atom it reads: its relation, whether negated or aggregated.
@@ -146,7 +152,7 @@ impl<'v> M<'v> {
             },
             M::Guard(rel, _) => Some((rel, false, false)),
             M::True => Some(("magic_true", false, false)),
-            M::Call(..) => None,
+            M::Call(..) | M::SameDoc(..) => None,
         }
     }
     fn own_atom(&self) -> Option<AtomRef<'v>> {
@@ -171,8 +177,34 @@ impl<'v> M<'v> {
             M::Guard(rel, args) => format!("{rel}({})", args.iter().map(|t| show_tm(v, r, *t)).collect::<Vec<_>>().join(", ")),
             M::Call(n, call) => format!("$_m{n} = {}", v.show_term(r, *call)),
             M::True => "magic_true(0)".into(),
+            M::SameDoc(a, b) => format!("@doc({}) = @doc({})", v.show_term(r, TermRef::Var(*a)), v.show_term(r, TermRef::Var(*b))),
         }
     }
+}
+
+/// The same-document joins a magic rule keeps for a positive atom it leaves out (decision 0652). A relation not
+/// declared `cross_file` holds rows of one document each, so the atom's node variables lie in one document; left out,
+/// it would let the rule join them across files (python/compare.rerail's `same_pair`, left out to stay stratified,
+/// tied the two nodes the rule compares). The rule keeps `@doc(x) = @doc(y)` for each pair `bound` holds, from the
+/// first. Still wider than the atom, so the demand stays sound.
+fn same_documents<'v>(v: &'v Version, about: &About, l: &M<'v>, bound: &VarSet) -> Vec<M<'v>> {
+    let Some(a) = l.own_atom().filter(|a| !a.neg()) else { return Vec::new() };
+    let rel = v.rel_name(a.rel());
+    let Some(d) = v.decl_of(rel) else { return Vec::new() };
+    if super::demand::qualified(v, about, rel, "cross_file") {
+        return Vec::new();
+    }
+    let mut nodes: Vec<Slot> = Vec::new();
+    for (t, (_, ty)) in a.args().zip(d.cols()) {
+        if let TermRef::Var(s) = t
+            && v.text(ty) == "node"
+            && bound.contains(s)
+            && !nodes.contains(&s)
+        {
+            nodes.push(s);
+        }
+    }
+    nodes.iter().skip(1).map(|&s| M::SameDoc(nodes[0], s)).collect()
 }
 
 fn show_tm(v: &Version, r: RuleRef<'_>, t: Tm<'_>) -> String {
@@ -243,6 +275,7 @@ fn binds(v: &Version, r: RuleRef<'_>, l: &M<'_>, bound: &VarSet) -> Option<VarSe
         M::Guard(..) | M::True => Some(l.vars(r)),
         M::Call(n, call) => cmp_binds(v, r, Tm::Fresh(*n), CmpOp::Eq, *call, bound),
         M::Gated(x) => binds(v, r, &M::Own(*x), bound),
+        M::SameDoc(..) => l.vars(r).is_subset(bound).then(VarSet::new),
     }
 }
 
@@ -373,6 +406,150 @@ impl<'v> Ctx<'v, '_> {
         }
         ok
     }
+    /// Whether `rel`'s column `i` holds a node.
+    fn node_col(&self, rel: &str, i: usize) -> bool {
+        self.v.decl_of(rel).and_then(|d| d.cols().nth(i).map(|(_, ty)| self.v.text(ty) == "node")).unwrap_or(false)
+    }
+    /// Whether `l` ties nodes: a positive atom, a guard, `nearest` or an AST match.
+    fn ties(&self, l: &M<'v>) -> bool {
+        match l {
+            M::Own(x) => matches!(x.view(), Lit::Atom(a) if !a.neg()) || matches!(x.view(), Lit::Nearest { .. } | Lit::Ast { .. }),
+            M::Guard(..) => true,
+            _ => false,
+        }
+    }
+    /// The variables a rule's literals hold as a document's id: `docof(_, d)`, `doc(d, …)`, `node(d, …)`.
+    fn doc_vars(&self, pre: &[(M<'v>, bool)]) -> VarSet {
+        let mut out = VarSet::new();
+        for (l, _) in pre {
+            if let M::Own(x) = l
+                && let Lit::Atom(a) = x.view()
+                && !a.neg()
+            {
+                let col = match self.v.rel_name(a.rel()) {
+                    "docof" => 1,
+                    "doc" | "node" => 0,
+                    _ => continue,
+                };
+                if let Some(TermRef::Var(s)) = a.args().nth(col) {
+                    out.insert(s);
+                }
+            }
+        }
+        out
+    }
+    /// The variables literal `l` holds in node columns or as a document's id (`docs`): a positive atom's, a guard's
+    /// (its relation's bound columns), `nearest`'s two, an AST match's node and document.
+    fn node_vars(&self, r: RuleRef<'v>, l: &M<'v>, docs: &VarSet) -> VarSet {
+        let mut out = VarSet::new();
+        match l {
+            M::Own(x) => match x.view() {
+                Lit::Atom(a) if !a.neg() => {
+                    let rel = self.v.rel_name(a.rel());
+                    for (i, t) in a.args().enumerate() {
+                        if let TermRef::Var(s) = t
+                            && (self.node_col(rel, i) || docs.contains(s))
+                        {
+                            out.insert(s);
+                        }
+                    }
+                }
+                Lit::Nearest { n, a, .. } => {
+                    out.insert(n);
+                    out.insert(a);
+                }
+                Lit::Ast { document, node, .. } => {
+                    out.insert(node);
+                    out.insert(document);
+                }
+                _ => {}
+            },
+            M::Guard(name, args) => {
+                if let Some((rel, ad)) = name.strip_prefix("magic_").and_then(|n| n.rsplit_once('_')) {
+                    let cols: Vec<usize> = ad.bytes().enumerate().filter(|(_, x)| *x == b'b').map(|(i, _)| i).collect();
+                    for (t, &i) in args.iter().zip(&cols) {
+                        if self.node_col(rel, i) {
+                            tm_vars(r, *t, &mut out);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+    /// A magic rule's sideways literals for a relation whose bound columns are all nodes (`unparen_bf`, a node's own
+    /// rows): those tied to its arguments through node columns, and the filters over their variables. A node's demand
+    /// is its own document's, so a literal reached only through a value (a name, a symbol) joins another document's
+    /// rows to it and asks nothing more of this one: default-called-once's `magic_unparen_bf(v)` joined every call's
+    /// callee name to every field's class name (`t`), a crossing the split refuses (decision 0695). Leaving a literal
+    /// out only widens the demand. Unchanged when the tied literals would not bind the arguments.
+    fn tied(&self, r: RuleRef<'v>, rel: &str, ad: &str, args: &[Tm<'v>], pre: &[(M<'v>, bool)]) -> Vec<(M<'v>, bool)> {
+        let bound_cols: Vec<usize> = ad.bytes().enumerate().filter(|(_, x)| *x == b'b').map(|(i, _)| i).collect();
+        if bound_cols.is_empty() || !bound_cols.iter().all(|&i| self.node_col(rel, i)) {
+            return pre.to_vec();
+        }
+        let mut seeds = VarSet::new();
+        args.iter().for_each(|t| tm_vars(r, *t, &mut seeds));
+        let want = seeds.clone();
+        let docs = self.doc_vars(pre);
+        let mut taken = vec![false; pre.len()];
+        loop {
+            let mut more = false;
+            for (i, (l, _)) in pre.iter().enumerate() {
+                if taken[i] || !self.ties(l) {
+                    continue;
+                }
+                let nv = self.node_vars(r, l, &docs);
+                if !nv.is_disjoint(&seeds) {
+                    taken[i] = true;
+                    seeds.extend(&nv);
+                    more = true;
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        let mut held = VarSet::new();
+        for (i, (l, _)) in pre.iter().enumerate() {
+            if taken[i] {
+                held.extend(&l.vars(r));
+            }
+        }
+        if !want.is_subset(&held) {
+            return pre.to_vec();
+        }
+        // An atom over variables the tied literals hold only tests them (`seqkind(kl)`), and so does one whose other
+        // variables no other literal reads (`rifrom(s, x, m, y)` for x): it is kept.
+        let others = |i: usize| {
+            let mut o = VarSet::new();
+            for (j, (l, _)) in pre.iter().enumerate() {
+                if j != i && !taken[j] {
+                    o.extend(&l.vars(r));
+                }
+            }
+            o
+        };
+        let tests: Vec<usize> = (0..pre.len())
+            .filter(|&i| {
+                let vars = pre[i].0.vars(r);
+                !taken[i] && self.ties(&pre[i].0) && (vars.is_subset(&held) || (!vars.is_disjoint(&held) && vars.minus(&held).is_disjoint(&others(i))))
+            })
+            .collect();
+        for i in tests {
+            taken[i] = true;
+        }
+        let mut left = VarSet::new();
+        for (i, (l, _)) in pre.iter().enumerate() {
+            if !taken[i] && self.ties(l) {
+                left.extend(&l.vars(r));
+            }
+        }
+        // A filter goes with the literals it reads: out when a variable of it is bound only by one left out.
+        let gone = left.minus(&held);
+        pre.iter().enumerate().filter(|(i, (l, _))| taken[*i] || (!self.ties(l) && l.vars(r).is_disjoint(&gone))).map(|(_, x)| x.clone()).collect()
+    }
     /// The body in sideways order: filters as soon as they can run; then the left-most positive atom whose key is
     /// bound, an input before a derived one; else one sharing a bound variable (an input or view first); else the
     /// lowest one in the strata (inputs first) of those computed in full (`full`, or not derived), and only then a
@@ -481,8 +658,9 @@ impl<'v> Ctx<'v, '_> {
                             self.free_by.insert(arel.to_owned(), format!("{asked} by {}", v.show_rule(rule)));
                         }
                         if ad2.contains('b') {
-                            let args = a.args().zip(ad2.bytes()).filter(|(_, x)| *x == b'b').map(|(t, _)| Tm::Own(t)).collect();
-                            magic.push(((format!("magic_{arel}_{ad2}"), args), rule, pre.clone()));
+                            let args: Vec<Tm<'_>> = a.args().zip(ad2.bytes()).filter(|(_, x)| *x == b'b').map(|(t, _)| Tm::Own(t)).collect();
+                            let pre = self.tied(rule, arel, &ad2, &args, &pre);
+                            magic.push(((format!("magic_{arel}_{ad2}"), args), rule, pre));
                         }
                         todo.push((arel.to_owned(), ad2));
                     }
@@ -941,6 +1119,9 @@ fn keys_once<'v>(v: &'v Version, about: &About, demand: &[String]) -> Result<Opt
                     body.push(l.clone());
                 }
             }
+            for ((l, _), _) in pre.iter().zip(ks).filter(|(_, k)| !**k) {
+                body.extend(same_documents(v, about, l, &bound));
+            }
             let mut key = VarSet::new();
             tm_vars(*r, mh.1[0], &mut key);
             if !key.is_subset(&bound) && !is_const(mh.1[0]) {
@@ -1003,7 +1184,7 @@ fn drop_other_documents<'v>(v: &Version, r: RuleRef<'v>, key: &VarSet, pre: &[(M
         let document = crate::code_rule_dsl::logic::front::document_column(rel);
         for (i, (t, (_, ty))) in a.args().zip(d.cols()).enumerate() {
             if let TermRef::Var(x) = t
-                && (matches!(v.text(ty), "node" | "loc" | "span") || document == Some(i))
+                && (matches!(v.text(ty), "node" | "place") || document == Some(i))
             {
                 places.insert(x);
             }
@@ -1109,6 +1290,7 @@ fn attempt<'v>(cx: &mut Ctx<'v, '_>, full_in: &BTreeSet<String>, gate: bool) -> 
     }
     let mut keep: Vec<Vec<bool>> = magic.iter().map(|(_, _, pre)| pre.iter().map(|(_, extra)| !extra).collect()).collect();
     let views: Vec<Made<'_>> = v.rules().filter(|r| !cx.idb.contains(v.rel_name(r.head().rel()))).map(|rule| Made { rule, head: None, body: rule.body().map(M::Own).collect() }).collect();
+    let about0: &About = cx.about;
     // One magic rule's body, as `ks` keeps its literals.
     let one = |mh: &(String, Vec<Tm<'v>>), r: RuleRef<'v>, pre: &[(M<'v>, bool)], ks: &[bool]| -> Result<Vec<M<'v>>, Error> {
         let mut key = VarSet::new();
@@ -1133,7 +1315,7 @@ fn attempt<'v>(cx: &mut Ctx<'v, '_>, full_in: &BTreeSet<String>, gate: bool) -> 
                 M::Call(n, call) if is_cat(v, *call) => (l.vars(r), Some((Some(fresh(r, *n)), *call))),
                 M::Call(n, call) => (VarSet::of([fresh(r, *n)]), Some((Some(fresh(r, *n)), *call))),
                 // A gated negation gives nothing (and gates come after the magic rules' prefixes).
-                M::Gated(_) => (VarSet::new(), None),
+                M::Gated(_) | M::SameDoc(..) => (VarSet::new(), None),
             };
             if gives.is_disjoint(&need) {
                 continue;
@@ -1188,6 +1370,9 @@ fn attempt<'v>(cx: &mut Ctx<'v, '_>, full_in: &BTreeSet<String>, gate: bool) -> 
                 body.push(l.clone());
                 bound.extend(&b);
             }
+        }
+        for ((l, _), _) in pre.iter().zip(&ks).filter(|(_, k)| !**k) {
+            body.extend(same_documents(v, about0, l, &bound));
         }
         if !key.is_subset(&bound) {
             return Err(Error::UnboundDemand {
@@ -1457,7 +1642,7 @@ fn gate_negations<'v>(
                 },
                 M::Guard(rel, _) => Some(rel.as_str()),
                 M::True => Some("magic_true"),
-                M::Call(..) => None,
+                M::Call(..) | M::SameDoc(..) => None,
             })
             .filter(|rel| names.contains(*rel) && **rel != name)
             .map(str::to_owned)
@@ -1516,6 +1701,7 @@ fn write<'v>(v: &'v Version, w: RuleBuilder<'_, '_>, m: &Made<'v>) -> std::resul
             }
             M::Call(n, call) => w.cmp(T::Var(name_of(*n)), CmpOp::Eq, t_of(r, *call)),
             M::True => w.atom("magic_true", &[T::Int(0)]),
+            M::SameDoc(a, b) => w.cmp(T::Call("doc", vec![t_of(r, TermRef::Var(*a))]), CmpOp::Eq, T::Call("doc", vec![t_of(r, TermRef::Var(*b))])),
         };
     }
     w.finish()?;

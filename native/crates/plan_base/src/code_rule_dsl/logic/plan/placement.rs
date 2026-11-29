@@ -207,24 +207,6 @@ pub fn narrow_round_work() -> f64 {
     DEVICE_ROUND / CPU_PER_WORK
 }
 
-/// How long a stratum placed on the device may wait for the device's memory before it runs on the CPU instead (Q203):
-/// the CPU's price for its `work` units of planned work less the device's, at the prices it was placed by. Never
-/// negative.
-pub fn worth_waiting(work: f64) -> f64 {
-    ((CPU_PER_STRATUM + CPU_PER_WORK * work) - (GPU_PER_SUBMISSION + GPU_PER_WORK * work)).max(0.0)
-}
-
-/// The most work placed on the device waits for the device's memory (`gpu::shared::admit`), whatever the CPU's price
-/// for it: a wait past it is a wave held up, not a choice of the work's.
-const ADMIT_MAX: f64 = 0.5;
-
-/// How long work placed on the device (a stratum's tables, a matcher wave's workspace) waits for the device's memory to
-/// be admitted, for `work` units of its planned work: what waiting is worth (`worth_waiting`), at most `ADMIT_MAX`.
-/// Past it the work runs on the CPU, the price having chosen it (0334); the admission refuses at once where no lease
-/// coming back makes the room.
-pub fn admission_patience(work: f64) -> f64 {
-    worth_waiting(work).min(ADMIT_MAX)
-}
 
 /// `GPU_BIAS`, or `RERAIL_GPU_BIAS` when set: a measurement aid only, to refit the bias over runs at several.
 pub(in crate::code_rule_dsl) fn gpu_bias() -> f64 {
@@ -296,6 +278,8 @@ fn row_term(v: &Version, t: TermRef<'_>) -> bool {
         f => match device_fn(f) {
             Some(d) if d.arity() != args.len() => false,
             Some(DeviceFn::Arith(_)) => args.iter().all(|&a| row_term(v, a)),
+            // A node's preorder key, of a variable (a node bound by a row): read off its tape (`ARITH_NODE_ORDER`).
+            Some(DeviceFn::NodeOrder) => args.iter().all(|a| !is_call(a)),
             // The order of two symbols' names (`<` of symbols lowers to it), or a name's characters: of names or
             // cats' texts (compared from their parts, never made), or of texts the device makes.
             Some(DeviceFn::Names { .. }) => args.iter().all(|&a| !is_call(&a) || is_cat_of_rows(v, a) || is_text_fn_of_rows(v, a)),
@@ -335,7 +319,18 @@ fn is_text_fn_of_rows(v: &Version, t: TermRef<'_>) -> bool {
         Some((f, args)) if makes_text(f) && !args.is_empty() => {
             // A regex's and its replacement's texts are constants (the device's automaton is made before the run).
             let constants = device_fn(f) != Some(DeviceFn::RegexReplace) || args[1..].iter().all(|a| !matches!(a, TermRef::Var(_)));
-            constants && (!is_call(&args[0]) || is_text_fn_of_rows(v, args[0])) && args[1..].iter().all(|a| !is_call(a))
+            // Its numbers may be row code (`substr(s, 1, strlen(s) - 2)`: a name's characters, arithmetic), bound
+            // by stages before it; its other texts are variables or constants, but `str_between`'s, which may be cats
+            // (a cat compared with a bound text inverts to `n = str_between(c, cat(l, "/"), "")`).
+            let (texts, between) = match device_fn(f) {
+                Some(DeviceFn::Text { texts, f: tf, .. }) => (texts, tf == caps::TextFn::StrBetween),
+                _ => (args.len(), false),
+            };
+            constants
+                && (!is_call(&args[0]) || is_text_fn_of_rows(v, args[0]))
+                && args[1..].iter().enumerate().all(|(k, &a)| {
+                    !is_call(&a) || if k + 1 >= texts { row_term(v, a) } else { between && (is_made_cat(v, a) || is_text_fn_of_rows(v, a)) }
+                })
         }
         _ => false,
     }
@@ -577,6 +572,7 @@ pub fn record(key: &str, placed: &Placement, refused: Option<Option<String>>) {
     {
         use crate::code_rule_dsl::logic::profile;
         let (ran, device): (&'static str, Vec<String>) = match (placed.gpu, &refused) {
+            (true, Some(None)) if placed.host => ("host program", Vec::new()),
             (true, Some(None)) => ("Metal", Vec::new()),
             (true, Some(Some(why))) => ("native CPU", vec![format!("refused at run time: {why}")]),
             (true, None) => ("native CPU", vec!["placed, no device report".into()]),
@@ -616,6 +612,8 @@ pub fn device_on() -> bool {
 pub struct Placement {
     /// Whether it runs on the device.
     pub gpu: bool,
+    /// Whether its device run is the host's (the run bound to the CPU: `host_joins`).
+    pub host: bool,
     /// Whether the GPU's estimate is under `GPU_BIAS` times the CPU's.
     pub(in crate::code_rule_dsl) gpu_cheaper: bool,
     /// The forms the device lacks (none when it has them all).
@@ -726,8 +724,31 @@ pub fn place(shape: &Shape) -> Placement {
     let device = binding != Binding::Cpu;
     // The GPU while its price is under `GPU_BIAS` times the CPU's (decision 0321).
     let gpu_cheaper = device_s < cpu_work_s * gpu_bias();
-    let gpu = missing.is_empty() && (binding == Binding::Always || device && gpu_cheaper);
-    Placement { gpu, gpu_cheaper, missing, cpu_s, gpu_s, device, joins, lacking: shape.lacking(), terms }
+    // Bound to the CPU: the scalar joins, or with `RERAIL_CPU_JOINS=program` the device's join program on the host
+    // (`host_joins`) wherever it has every form, the scalar joins for what it lacks.
+    let host = !device && host_joins();
+    let gpu = missing.is_empty() && (binding == Binding::Always || device && gpu_cheaper || host);
+    Placement { gpu, host: gpu && host, gpu_cheaper, missing, cpu_s, gpu_s, device, joins, lacking: shape.lacking(), terms }
+}
+
+/// Whether a run bound to the CPU runs the device's join program on the host (`rerail_accel::gpu::shared::on_host`):
+/// `rerail_ukl_rust`'s `join_program`, on `rerail_simd`, with `RERAIL_CPU_JOINS=program` (or a caller's
+/// `set_host_joins`). By default the scalar joins (user decision, 2026-11-27): on `all` the join program took the
+/// CPU-bound strata at 213.7 s of CPU against 170.7 s on the scalar joins, while its line goes on changing it.
+pub fn host_joins() -> bool {
+    match rerail_prof::code_rule_dsl::logic::profile::bound::<HostJoins>().0 {
+        Some(on) => on,
+        None => rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_CPU_JOINS").is_ok_and(|v| v == "program")),
+    }
+}
+
+/// A caller's choice of `host_joins` (a test's), over the environment's.
+#[derive(Clone, Copy, Default)]
+struct HostJoins(Option<bool>);
+
+/// The CPU binding's joins on the join program (`on`) or the scalar joins, until the guard drops.
+pub fn set_host_joins(on: bool) -> rerail_prof::code_rule_dsl::logic::profile::Bound {
+    rerail_prof::code_rule_dsl::logic::profile::bind(HostJoins(Some(on)))
 }
 
 /// A measurement aid only: `RERAIL_DEVICE_JOINS=off` keeps every stratum's joins on the CPU under a device binding,
@@ -782,7 +803,9 @@ pub mod tests {
         assert!(p.gpu_cheaper && !p.gpu, "{p:?}");
         assert_eq!(p.missing, vec![Form::Computed]);
         assert!(p.why().contains("no computed term"), "{}", p.why());
-        // Without the computed head, under the Metal binding, the device takes it; under the CPU binding it does not.
+        // Without the computed head, under the Metal binding, the device takes it; under the CPU binding, the scalar
+        // joins by default, and with the join program on the host (`host_joins`, its Rust SIMD form) that program,
+        // wherever it has every form.
         let mut plain = Shape::default();
         adds(&mut plain, &[atom("kind", false), atom("within", true)], &[T::Var("x")], 4e6, false);
         assert!(plain.missing_none());
@@ -790,10 +813,16 @@ pub mod tests {
         let p = place(&plain);
         drop(device);
         assert!(p.gpu && p.missing.is_empty(), "{p:?}");
-        assert!(!place(&plain).gpu, "the CPU binding keeps it");
+        let p = place(&plain);
+        assert!(!p.gpu && !p.host && !p.device, "the CPU binding keeps it on the scalar joins: {p:?}");
+        let program = set_host_joins(true);
+        let p = place(&plain);
+        assert!(p.gpu && p.host && !p.device, "with the join program on the host, it runs there: {p:?}");
+        drop(program);
         // `@doc(x) = @doc(y)` and `@in(x, {…})` are row code, and so is `z = cat(x, y)` (a text the device makes);
-        // `sha256(x)` is not; `lower(x)` is (a text the device makes into its arena), and a cat or `lower(x)` in a
-        // recursive stratum too (decision 0661: its rounds keep each made text one value in their arena).
+        // `sha256(x)` is not; a cat in a recursive stratum is (its rounds keep their texts one value a content,
+        // decision 0661), and so is `lower(x)`, there or not (a text the device makes into the component's arena,
+        // decision 0659: `setfix::device` refuses a made text only in a lattice).
         let cmp = |l: T<'static>, r: T<'static>| Literal::Eq(l, r);
         let doc = |v: &'static str| T::Call("doc", vec![T::Var(v)]);
         let mut docs = Shape::default();
@@ -863,6 +892,16 @@ pub mod tests {
         let wide = at(1.5);
         assert!(wide.gpu && wide.gpu_s > wide.cpu_s, "the GPU taken though priced above the CPU: {wide:?}");
         assert!(!at(2.5).gpu, "{:?}", at(2.5));
+        // Bound to the CPU with the join program on the host, it is taken whatever its price: at 2.5 times, and at 100.
+        let cpu = set_device(false);
+        let program = set_host_joins(true);
+        for ratio in [2.5, 100.0] {
+            let p = at(ratio);
+            assert!(p.gpu && p.host && p.gpu_s > p.cpu_s, "the CPU binding's join program at {ratio} times the scalar joins' price: {p:?}");
+        }
+        drop(program);
+        assert!(!at(100.0).gpu, "the scalar joins by default");
+        drop(cpu);
         let cut = |walked: f64| Shape { work: 2e6, rows: 1e3, rules: 1, steps: 2, joins: vec![JoinEst { rel: "node".into(), input: 1e3, relation: 1e6, output: 1e3, walked: (1e3, walked), keys: 1, range: false, cost: 1.0 }], ..Shape::default() };
         assert!(place(&cut(1e3)).gpu_s < place(&cut(1e7)).gpu_s, "every row walked costs the device more");
         drop(device);

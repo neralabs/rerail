@@ -44,7 +44,7 @@ test-hooks = ["rerail-blocks/test-hooks", "rerail-program-image/test-hooks", "re
 # `\\?\` free canonical paths on Windows (std's are verbatim, which `/`-joined text and text comparisons break).
 dunce = "=1.0.5"
 libc = "0.2.189"
-arc-swap = "=1.9.3"
+arc-swap = "=1.9.5"
 base64 = "=0.22.1"
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
 ast-grep-core = "=0.51.0"
@@ -73,9 +73,9 @@ serde = { version = "1.0", features = ["derive"] }
 fancy-regex = "=0.17.0"
 regex = "=1.13.1"
 # The reach index (decision 0119): each start's closure as a compressed bitmap.
-roaring = "=0.11.5"
+roaring = "=0.12.0"
 regex-automata = "=0.4.18"
-regex-syntax = "=0.8.11"
+regex-syntax = "=0.8.12"
 rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab"] }
 fallible-iterator = "0.3"
 ruff_python_parser = "=0.0.10"
@@ -91,7 +91,7 @@ tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-
 tree-sitter = "=0.27.1"
 bitlex = { path = "../../../tools/bitlex", default-features = false }
 unicode-normalization = "=0.1.26"
-zstd = "=0.14.3"
+zstd = "=0.14.4"
 tempfile = { version = "=3.27.0", optional = true }
 rerail-lang = { path = "../lang", default-features = false }
 rerail-prof = { path = "../prof" }

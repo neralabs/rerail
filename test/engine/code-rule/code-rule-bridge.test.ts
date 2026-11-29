@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import type * as ChildProcess from "node:child_process";
 import { createHash } from "node:crypto";
-import { type Dirent, existsSync, readdirSync } from "node:fs";
+import { type BigIntStats, constants, type Dirent, existsSync, readdirSync, type Stats, writeFileSync } from "node:fs";
 import { appendFile, chmod, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, utimes, writeFile } from "node:fs/promises";
 import type * as FileSystem from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,14 +14,18 @@ import {
   CodeRuleBridge,
   filesystemClock,
   generatedEditPaths,
+  inputTextEdits,
   isCommandTool,
   ledgerPreimage,
   MAX_TOLD_AT_ONCE,
   MAX_TOLD_GAPS,
   type Preimage,
   type SourceObservationCache,
+  type TextEdit,
+  undoTextEdits,
+  unreadAfter,
 } from "../../../src/engine/code-rule/code-rule-bridge.js";
-import { MAX_FINISHED_CALLS, ToolCallWindows } from "../../../src/engine/code-rule/tool-call-windows.js";
+import { type CallPlace, MAX_FINISHED_CALLS, ToolCallWindows } from "../../../src/engine/code-rule/tool-call-windows.js";
 import { claudeCodeReportedPreimage, type ReportedPreimage } from "../../../src/engine/code-rule/tool-result/reported-preimage.js";
 import type { CodeRuleEditBatch, CodeRuleAuditor, CodeRuleResponse } from "../../../src/engine/code-rule/code-rule.js";
 import type { IgnoreRulesChange } from "../../../src/engine/code-rule/ignore-rule-files.js";
@@ -29,9 +33,11 @@ import type * as Git from "../../../src/engine/git.js";
 import type * as CrlfReader from "../../../src/engine/git-crlf-reader.js";
 import type * as HeadReader from "../../../src/engine/git-head-reader.js";
 import { readGitHead } from "../../../src/engine/git-head-reader.js";
+import { fileStamp } from "../../../src/engine/file-stamp.js";
 import { codeRuleDialectForPath } from "../../../src/engine/code-rule/code-rule-languages.js";
 import type * as WalkReads from "../../../src/engine/code-rule/walk-read-buffers.js";
 import { WorktreeWalks } from "../../../src/engine/code-rule/worktree-walks.js";
+import type { WorktreeListLearning } from "../../../src/engine/catalog/repository-identity.js";
 import { holdDeletePending } from "../../support/platform/delete-pending.js";
 import { denyAccess, restoreAccess } from "../../support/platform/deny-access.js";
 import { holdRemovals } from "../../support/platform/held-removal.js";
@@ -55,6 +61,13 @@ const discovery = vi.hoisted(() => ({
   opens: new Map<string, Array<() => Promise<void>>>(),
   /** The modified and change time `lstat` gives a file, as a copy that keeps its source's times leaves where no change time is kept. */
   stamps: new Map<string, number>(),
+  /**
+   * The device and file ids each `lstat` of the path gives in turn, the last for every `lstat` after it (`standIn`): two
+   * NTFS file ids past 2^53 that give one number.
+   */
+  ids: new Map<string, Array<{ dev: bigint; ino: bigint }>>(),
+  /** The device and file ids every `stat` of a handle opened at the path gives. */
+  openedIds: new Map<string, { dev: bigint; ino: bigint }>(),
 }));
 /**
  * The arguments of every Git process Rerail started without blocking, for the tests that pin what a pass costs, a Git
@@ -69,8 +82,8 @@ const asyncGitCalls = vi.hoisted(() => ({
   before: undefined as ((args: readonly string[]) => void) | undefined,
 }));
 /**
- * The listings of a checkout's changed files a test makes late: the next walk listing (`gitModifiedOrUntrackedPaths`) of
- * each checkout in `late`, and the next listing asked again (`gitModifiedOrUntrackedListing`) of each in `lateAgain`,
+ * The listings of a checkout's changed files a test makes late: the next walk listing (`gitModifiedOrUntrackedPaths`, or
+ * `gitFirstSightListing` in the walk of the other worktrees) of each checkout in `late`, and the next listing asked again (`gitModifiedOrUntrackedListing`) of each in `lateAgain`,
  * once per entry, answer as a Git still at work at its time limit does, and start no Git. While `held` is set, each
  * listing asked again waits for it first; each of the next ones asked again takes the first hold left in `next`, names
  * its checkout to it and waits for its release; each then waits `delayMs` before it asks Git. `calls` names each
@@ -137,6 +150,11 @@ vi.mock("node:child_process", async importOriginal => {
   const actual = await importOriginal<typeof ChildProcess>();
   // `git.ts` starts the Git of each read that does not block through `spawn`, with `-C <checkout>`; any other process
   // goes through unchanged.
+  // The option Git does not know goes before a `--`, past which Git takes every argument for a path.
+  const withUnknownOption = (args: readonly string[]): string[] => {
+    const end = args.includes("--") ? args.indexOf("--") : args.length;
+    return [...args.slice(0, end), "--no-such-option", ...args.slice(end)];
+  };
   const spawn = (...call: Parameters<typeof actual.spawn>) => {
     if (Array.isArray(call[1]) && call[1].includes("-C")) {
       const args = call[1] as readonly string[];
@@ -146,7 +164,7 @@ vi.mock("node:child_process", async importOriginal => {
       }
       const fails = asyncGitCalls.failing !== undefined && args.includes(asyncGitCalls.failing);
       const hangs = asyncGitCalls.hanging?.every(part => args.includes(part)) === true;
-      const forwarded = hangs ? [...args.slice(0, args.indexOf("-C") + 2), "cat-file", "--batch"] : fails ? [...args, "--no-such-option"] : [...args];
+      const forwarded = hangs ? [...args.slice(0, args.indexOf("-C") + 2), "cat-file", "--batch"] : fails ? withUnknownOption(args) : [...args];
       call[1] = forwarded;
       asyncGitCalls.args.push(forwarded);
       asyncGitCalls.before?.(forwarded);
@@ -187,6 +205,15 @@ vi.mock("node:fs/promises", async importOriginal => {
           closed();
         };
       }
+      // A path in `discovery.openedIds` gives those ids to every `stat` of a handle opened there (`idsAs`).
+      const opened = discovery.openedIds.get(String(args[0]));
+      if (opened !== undefined) {
+        const stat = handle.stat.bind(handle);
+        handle.stat = (async (...options: Parameters<typeof stat>) => {
+          const info = await stat(...options);
+          return Object.assign(Object.create(Object.getPrototypeOf(info) as object) as typeof info, info, idsAs(opened, typeof info.ino === "bigint"));
+        }) as typeof handle.stat;
+      }
       if (!readBuffers.watching) return handle;
       // Every form of `read` passes through unchanged; only the buffer it fills is noted.
       const read = handle.read.bind(handle) as (...call: unknown[]) => ReturnType<typeof handle.read>;
@@ -217,16 +244,13 @@ vi.mock("node:fs/promises", async importOriginal => {
     // the earlier `lstat`'s times whole; one in `discovery.stamps` reports its stamp as both its modified and change
     // time. A path in both keeps its held times: a stamp sets only the two numbers, so it would leave `mtime` and
     // `ctime` disagreeing with them. No case sets both: each case sets one map, and the clean-up after each case empties
-    // both.
+    // both. A path in `discovery.ids` gives its next ids (`standIn`).
     lstat: (async (...args: Parameters<typeof actual.lstat>) => {
       if (basename(String(args[0])) !== ".git" || !gitFileReads.reading.includes(dirname(String(args[0])))) {
         discovery.calls.lstat += 1;
         await discovery.lstats.get(String(args[0]))?.shift()?.();
       }
-      const info = await actual.lstat(...args);
-      const at = discovery.stamps.get(String(args[0]));
-      const times = heldTimes.get(String(args[0])) ?? (at === undefined ? undefined : { mtimeMs: at, ctimeMs: at });
-      return times === undefined ? info : Object.assign(Object.create(Object.getPrototypeOf(info) as object) as typeof info, info, times);
+      return standIn(String(args[0]), await actual.lstat(...args));
     }) as typeof actual.lstat,
     // A test can make Windows hold a folder for a moment (holdRemovals).
     rm: vi.fn(actual.rm),
@@ -263,6 +287,10 @@ vi.mock("../../../src/engine/git.js", async importOriginal => {
     gitModifiedOrUntrackedPaths: async (checkout: string, options?: Git.GitReadOptions) => {
       listings.calls.push(`walk ${checkout}`);
       return taken(listings.late, checkout) ? undefined : await actual.gitModifiedOrUntrackedPaths(checkout, options);
+    },
+    gitFirstSightListing: async (checkout: string, head: string | undefined, options?: Git.GitReadOptions): Promise<Git.FirstSightListing> => {
+      listings.calls.push(`walk ${checkout}`);
+      return taken(listings.late, checkout) ? { changed: undefined, byHead: undefined } : await actual.gitFirstSightListing(checkout, head, options);
     },
     gitModifiedOrUntrackedListing: async (checkout: string, options?: Git.GitReadOptions): Promise<Git.ChangedPathsListing> => {
       listings.calls.push(`again ${checkout}`);
@@ -364,6 +392,38 @@ function holdTimes(path: string, earlier: { mtimeMs: number; ctimeMs: number; mt
   return { release };
 }
 
+/**
+ * `info`, what `lstat` gave for `path`, with what a case set there: the times `heldTimes` holds, else the stamp
+ * `discovery.stamps` holds as both times, and the next ids `discovery.ids` holds. A read with `bigint` gets each time as
+ * the nanoseconds that a read without it gives as those milliseconds, and the ids whole; any other read gets each id as
+ * the number Node gives for it, which rounds an id past 2^53. Node fills a stat with `bigint` from signed 64-bit numbers
+ * and one without from unsigned ones, so an id given here as negative, an id past 2^63, reaches the other as positive.
+ */
+function standIn<Info extends Stats | BigIntStats>(path: string, info: Info): Info {
+  const at = discovery.stamps.get(path);
+  const times = heldTimes.get(path) ?? (at === undefined ? undefined : { mtimeMs: at, ctimeMs: at });
+  const ids = discovery.ids.get(path);
+  const id = ids !== undefined && ids.length > 1 ? ids.shift() : ids?.[0];
+  if (times === undefined && id === undefined) return info;
+  const exact = typeof info.ino === "bigint";
+  const standing = Object.create(Object.getPrototypeOf(info) as object) as Info;
+  return Object.assign(standing, info, times === undefined ? {} : timesAs(times, exact), id === undefined ? {} : idsAs(id, exact));
+}
+function timesAs(times: { mtimeMs: number; ctimeMs: number }, exact: boolean): object {
+  if (!exact) return times;
+  const mtimeNs = nanosecondsOf(times.mtimeMs);
+  const ctimeNs = nanosecondsOf(times.ctimeMs);
+  return { ...times, mtimeNs, ctimeNs, mtimeMs: mtimeNs / 1_000_000n, ctimeMs: ctimeNs / 1_000_000n };
+}
+/** The nanoseconds `lstat` with `bigint` gives for a time it gives without as `ms`: its whole seconds, then the rest. */
+function nanosecondsOf(ms: number): bigint {
+  const seconds = Math.floor(ms / 1_000);
+  return BigInt(seconds) * 1_000_000_000n + BigInt(Math.round((ms - seconds * 1_000) * 1e6));
+}
+function idsAs(id: { dev: bigint; ino: bigint }, exact: boolean): object {
+  return exact ? id : { dev: Number(BigInt.asUintN(64, id.dev)), ino: Number(BigInt.asUintN(64, id.ino)) };
+}
+
 /** Resolves once the next file handle opened at `path` is closed: a read of the file has ended. */
 function readEnded(path: string): Promise<void> {
   const ended = Promise.withResolvers<void>();
@@ -425,6 +485,8 @@ afterEach(async () => {
   discovery.inNameOrder = false;
   discovery.opens.clear();
   discovery.stamps.clear();
+  discovery.ids.clear();
+  discovery.openedIds.clear();
   heldGit.reads = 0;
   heldGit.started = undefined;
   asyncGitCalls.before = undefined;
@@ -547,6 +609,28 @@ describe("CodeRuleBridge", () => {
       "src/secrets.py": { withheld: { sha256: createHash("sha256").update(text).digest("hex"), bytes: Buffer.byteLength(text) } },
       "src/a.py": { text: "before\n" },
     });
+  });
+
+  it("reads a call begun with nothing captured, as from a ledger, whole, as nothing it holds gives its file's earlier text", async () => {
+    const root = await workspace();
+    const path = join(root, "src", "a.py");
+    await writeFile(path, "before\n");
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const bridge = createBridge(root, auditor(auditGeneratedEdits));
+    await bridge.openWorkspace("session-1");
+    // The session's first walk has run, so what it read of the file comes before the calls' sightings, not after them.
+    await bridge.checkpoint("turn");
+    await bridge.begin("edit-1", "write", { path: "src/a.py" });
+    await writeFile(path, "middle\n");
+    await bridge.finish("edit-1");
+    // The session last saw the file as the call before left it, but another write may have come since: no "before" is
+    // certain without the call's own text edits, so the rules read the whole text it left.
+    await expect(bridge.begin("edit-2", "write", { path: "src/a.py" }, {})).resolves.toEqual({});
+    await writeFile(path, "after\n");
+    await bridge.finish("edit-2");
+    expect(auditGeneratedEdits.mock.calls.at(-1)?.[1].edits).toEqual([
+      { path: "src/a.py", language: "python", previousReadError: "Original source was not captured for this tool call", generatedText: "after\n" },
+    ]);
   });
 
   // A link to a folder named like one holding secrets leads to the same files: `conf/config.py`, with `conf` a link (a
@@ -772,6 +856,84 @@ describe("CodeRuleBridge", () => {
     expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
       [{ path: "src/untracked.py", language: "python", previousText: "draft\n", generatedText: "draft\nmine\n" }],
     ]);
+  });
+
+  it("gives the thread back after finding each file's checkout as a walk reads its first sights", async () => {
+    const root = await workspace();
+    await writeFile(join(root, "src", "kept.py"), "kept\n");
+    commitAll(root);
+    const drafts = Array.from({ length: 12 }, (_, index) => join(root, "src", `draft${index}.py`));
+    for (const [index, draft] of drafts.entries()) await writeFile(draft, `draft ${index}\n`);
+    await awaitClockAfter(...drafts);
+    // Finding a file's checkout can build its rules; the walk itself asks its own view, so these are the reads' asks.
+    let located = 0;
+    let locatedAtTurn: number | undefined;
+    const view = { acceptsPath: () => true, ignoresPath: () => false };
+    const acceptsPath = (path: string): boolean => {
+      if (!path.includes("draft")) return true;
+      located += 1;
+      if (located === 1) setImmediate(() => { locatedAtTurn = located; });
+      return true;
+    };
+    const { auditGeneratedEdits } = await opened(root, { walkView: () => view, acceptsPath });
+    expect(located).toBeGreaterThanOrEqual(drafts.length);
+    // Without the turn, every file of a wave was located before anything else ran: 12.
+    expect(locatedAtTurn).toBe(1);
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+  });
+
+  it("fails a first-sight read whose checkout cannot be found as the walk's error, never as an unhandled one", async () => {
+    const root = await workspace();
+    await writeFile(join(root, "src", "kept.py"), "kept\n");
+    commitAll(root);
+    const drafts = [join(root, "src", "draft0.py"), join(root, "src", "draft1.py")];
+    for (const draft of drafts) await writeFile(draft, "draft\n");
+    await awaitClockAfter(...drafts);
+    const view = { acceptsPath: () => true, ignoresPath: () => false };
+    const acceptsPath = (path: string): boolean => {
+      if (path.includes("draft")) throw new Error("no owner for a draft");
+      return true;
+    };
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown): void => { unhandled.push(reason); };
+    process.on("unhandledRejection", note);
+    try {
+      const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+      const bridge = createBridge(root, { ...auditor(auditGeneratedEdits), walkView: () => view, acceptsPath }, { worktreeWalkGapMs: 0 });
+      await bridge.openWorkspace("session-1");
+      const turn = await bridge.checkpoint("turn");
+      expect(turn.failures.map(failure => failure.message).join("; ")).toContain("no owner for a draft");
+    } finally {
+      process.off("unhandledRejection", note);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
+  it("stops a walk whose list of the other worktrees was interrupted between its turns, and asks for no list in its place", async () => {
+    const root = await twoBranches();
+    const { roots, extra } = await withWorktree(root, join(await workspace(), "w"));
+    let interrupted = false;
+    // Asked in one run once the auditor is interrupted, the list records each worktree, and this one, naming none, would
+    // forget the worktree.
+    const worktreeRoots = vi.fn((): string[] => interrupted ? [] : roots);
+    const worktreeRootsInTurns = vi.fn(async (): Promise<readonly string[] | undefined> => interrupted ? undefined : roots);
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    // The walk of the other worktrees after the first comes a minute later: only the session walk lists them here.
+    const bridge = createBridge(root, { ...auditor(auditGeneratedEdits), ...extra, worktreeRoots, worktreeRootsInTurns }, { worktreeWalkGapMs: 60_000 });
+    try {
+      await bridge.openWorkspace("session-1");
+      await bridge.checkpoint("turn");
+      await bridge.settleWorktreeWalk();
+      interrupted = true;
+      const [lists, asked] = [worktreeRootsInTurns.mock.calls.length, worktreeRoots.mock.calls.length];
+      await bridge.checkpoint("turn");
+      await bridge.settleWalk();
+
+      expect(worktreeRootsInTurns.mock.calls.length).toBeGreaterThan(lists);
+      expect(worktreeRoots.mock.calls.length).toBe(asked);
+    } finally {
+      await bridge.close();
+    }
   });
 
   it("keeps first-sight text only within its budget, and measures a shell edit past it as before", async () => {
@@ -1470,6 +1632,70 @@ describe("CodeRuleBridge", () => {
     }
   });
 
+  // The walk reads each entry's ids whole and makes its other numbers as `lstat` without `bigint` gives them: a stamp
+  // that differed would make the walk read again every file a tool read stamped. For a time before 1970 Node adds the
+  // nanoseconds past the whole second to that second taken downward: on Linux it gives a file modified 0.1234567 s
+  // before 1970 as -123.45669999999996 ms, where the same sum from seconds and nanoseconds both cut toward zero gives
+  // -123.4567. Node's `utimes` takes a negative number of seconds as now, and on Windows Node reads a time before 1970 as
+  // one after 2106, so the row hands that time to every `lstat` of the file through `discovery.stamps`.
+  it.each<[string, number | undefined, bigint | undefined]>([
+    ["it was written", undefined, undefined],
+    ["0.1234567 s before 1970", -123.45669999999996, -123_456_700n],
+  ])("stamps a file it walks as lstat gives its numbers, with its modified time as %s", async (_name, at, nanoseconds) => {
+    const root = await workspace();
+    const file = join(root, "src", "a.py");
+    await writeFile(file, "a = 1\n");
+    if (at !== undefined) discovery.stamps.set(file, at);
+    const observations: SourceObservationCache = new Map();
+    const bridge = createBridge(root, auditor(vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch))), {
+      discoveryWaitMs: Number.POSITIVE_INFINITY, observations,
+    });
+    await bridge.openWorkspace("session-1");
+    await bridge.checkpoint("turn");
+    const { mtimeNs } = await lstat(file, { bigint: true });
+    expect(mtimeNs < 0n ? mtimeNs : undefined).toBe(nanoseconds);
+    expect(observations.get(root)?.get("src/a.py")?.stamp).toBe(fileStamp(await lstat(file)));
+  });
+
+  // An NTFS file id whose sequence number passes 32,767 is past 2^63: Node gives it negative to a stat with `bigint` and
+  // positive to one without, and the walk's stamp must hold the second, as `fileStamp` of any other reader's `lstat` does.
+  it("stamps a file it walks whose file id is past 2^63 as lstat gives its numbers", async () => {
+    const root = await workspace();
+    const file = join(root, "src", "a.py");
+    await writeFile(file, "a = 1\n");
+    discovery.ids.set(file, [{ dev: 7n, ino: BigInt.asIntN(64, 0x8001_0000_0000_0005n) }]);
+    const observations: SourceObservationCache = new Map();
+    const bridge = createBridge(root, auditor(vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch))), {
+      discoveryWaitMs: Number.POSITIVE_INFINITY, observations,
+    });
+    await bridge.openWorkspace("session-1");
+    await bridge.checkpoint("turn");
+    const info = await lstat(file);
+    expect(info.ino).toBe(Number(0x8001_0000_0000_0005n));
+    expect(observations.get(root)?.get("src/a.py")?.stamp).toBe(fileStamp(info));
+  });
+
+  // A tool's read takes a file only while its real path still names the file it opened: a link swapped in for a folder
+  // mid-read brings no bytes from elsewhere. Here the two are files whose NTFS ids give one number, 103582791429957568.
+  it("takes nothing from a file a tool wrote whose real path names another file by then, whose id gives the same number", async () => {
+    const root = await workspace();
+    const file = join(root, "src", "a.py");
+    await writeFile(file, "a = 1\n");
+    const audit = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const bridge = createBridge(root, auditor(audit), { discoveryWaitMs: Number.POSITIVE_INFINITY });
+    await bridge.openWorkspace("session-1");
+    await bridge.begin("write-1", "write", { path: ["src/a.py"] });
+    await writeFile(file, "a = 2\n");
+    const opened = { dev: 7n, ino: 103582791429957566n };
+    const named = { dev: 7n, ino: 103582791429957568n };
+    discovery.openedIds.set(file, opened);
+    // Windows has no O_NOFOLLOW: its open looks with lstat first and checks the opened file is the one that look found.
+    discovery.ids.set(file, constants.O_NOFOLLOW === undefined ? [opened, named] : [named]);
+    await bridge.finish("write-1");
+    expect(discovery.ids.get(file)).toEqual([named]);
+    expect(audit.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path))).not.toContain("src/a.py");
+  });
+
   describe("a walk that cannot read part of the folder", () => {
     /**
      * A bridge whose boundaries wait for their walk however long this machine takes, unless `options` set another wait:
@@ -1897,7 +2123,7 @@ describe("CodeRuleBridge", () => {
       await awaitClockAfter(join(root, "src", "a.py"), join(sub, "b.py"));
       // `.git` before `b.py`, as Windows lists them: a folder that failed at its `.git` would not have walked `b.py` yet.
       discovery.inNameOrder = true;
-      // As the router's walk view and owner lookup throw for a path removed as they ask: ENOENT, or on Windows EBADF.
+      // As the router's walk view and owner lookup throw for a path removed as they ask.
       const removed: Array<{ path: string; error: Error }> = [];
       const askedOf = (path: string): void => {
         const at = removed.findIndex(entry => entry.path === path);
@@ -1920,7 +2146,7 @@ describe("CodeRuleBridge", () => {
       const observed = (): string[] => [...observations.get(root)?.keys() ?? []].filter(path => path.endsWith(".py")).sort();
       expect(observed()).toEqual(["src/a.py", "src/sub/b.py"]);
 
-      for (const gone of [removedAs("src/sub", "ENOENT", "realpath"), removedAs("src/sub", "EBADF", "realpath"), removedAs("src/sub/.git", "ENOENT", "lstat")]) {
+      for (const gone of [removedAs("src/sub", "ENOENT", "realpath"), removedAs("src/sub/.git", "ENOENT", "lstat")]) {
         removed.push(gone);
         await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
         expect(removed).toEqual([]);
@@ -1937,6 +2163,26 @@ describe("CodeRuleBridge", () => {
         ["src/sub/b.py", "Source changed outside a tool with a captured preimage", "b = 2\n"],
       ]);
       expect(onDiscoveryGaps).not.toHaveBeenCalled();
+    });
+
+    it("records the folder that listed a child folder still there whose owner lookup fails with EBADF", async () => {
+      const root = await workspace();
+      const sub = join(root, "src", "sub");
+      await mkdir(sub);
+      await writeFile(join(sub, "b.py"), "b = 1\n");
+      // The lookup answers for a folder gone as it resolves it (`physicalPath`): one still there that fails is no removal.
+      const failure = Object.assign(new Error(`EBADF: bad file descriptor, realpath '${sub}'`), { code: "EBADF", syscall: "realpath", path: sub });
+      let failing = false;
+      const view = { acceptsPath: () => true, ignoresPath: (path: string) => { if (failing && path === "src/sub") throw failure; return false; } };
+      const onDiscoveryGaps = vi.fn();
+      const bridge = gapBridge(root, {
+        ...auditor(vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch))), walkView: () => view,
+      }, { onDiscoveryGaps });
+      await bridge.openWorkspace("session-1");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+      failing = true;
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`src: ${failure.message}`));
+      expect(onDiscoveryGaps.mock.calls).toEqual([[[toldGap("src", failure.message, "EBADF")]]]);
     });
 
     /** An error as Windows gives it for a path it refuses. */
@@ -2509,6 +2755,39 @@ describe("CodeRuleBridge", () => {
       expect(onDiscoveryGaps).not.toHaveBeenCalled();
     });
 
+    // NTFS gives file ids past 2^53, where a number holds only some of the values: a Windows 11 machine gave the first two
+    // ids to two files made one after the other, and Node gives both as 103582791429957568. Each order is a row, so a
+    // walk that reads either look's id as a number reads one file as the other.
+    it.each([
+      ["whose id rounds to the number of the first", { dev: 7n, ino: 103582791429957566n }, { dev: 7n, ino: 103582791429957568n }],
+      ["whose id is the number the first rounds to", { dev: 7n, ino: 103582791429957568n }, { dev: 7n, ino: 103582791429957566n }],
+      ["with the same file id on another device", { dev: 7n, ino: 5n }, { dev: 8n, ino: 5n }],
+    ])("says nothing of a file that refused it with EPERM and was another file %s, as one removed and made again", async (_name, found, made) => {
+      expect(Number(found.ino)).toBe(Number(made.ino));
+      expect(found).not.toEqual(made);
+      const root = await workspace();
+      const elsewhere = await workspace();
+      const onDiscoveryGaps = vi.fn();
+      const bridge = gapBridge(root, auditor(vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch))), { onDiscoveryGaps });
+      await bridge.openWorkspace("session-1");
+      await bridge.checkpoint("turn");
+      const file = join(root, "src", "x.py");
+      const next = join(elsewhere, "x.py");
+      await writeFile(file, "x = 1\n");
+      await writeFile(next, "x = 2\n");
+      // The walk's lstat finds the first file's ids, and every lstat after it the second's.
+      discovery.ids.set(file, [found, made]);
+      discovery.reads.set(file, [async () => {
+        await rename(next, file);
+        throw refusal("open", file);
+      }]);
+
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+      expect(onDiscoveryGaps).not.toHaveBeenCalled();
+      expect(discovery.ids.get(file)).toEqual([made]);
+    });
+
     it("ends a walk that met an EPERM in its usual time when the wall clock steps back 10 minutes during it", async () => {
       const root = await workspace();
       const denied = join(root, "src", "denied");
@@ -2573,7 +2852,7 @@ describe("CodeRuleBridge", () => {
   // opened, as a reopened session's first one in OMP, whose writes the turn's end reports.
   it.each([
     ["begun", false, (bridge: CodeRuleBridge) => bridge.begin("shell-1", "Bash", { command: "python3 generate.py" }), (bridge: CodeRuleBridge) => bridge.finish("shell-1")],
-    ["answered while the evaluator opened", true, (bridge: CodeRuleBridge) => bridge.unwatchedCall("shell-1", "Bash"), async (bridge: CodeRuleBridge) => {
+    ["answered while the evaluator opened", true, (bridge: CodeRuleBridge) => bridge.unwatchedCall("shell-1", { toolName: "Bash" }), async (bridge: CodeRuleBridge) => {
       await bridge.unwatchedResult("shell-1");
       await bridge.checkpoint("turn");
     }],
@@ -2654,7 +2933,7 @@ describe("CodeRuleBridge", () => {
   ] as const)("checks once, over its whole file, an edit a %s call answered while the evaluator opened made, at the next edit of the file before the first walk took it", async (tool, input) => {
     const root = await workspace();
     const test = await editedWhileOpening(root, async (bridge, path) => {
-      await bridge.unwatchedCall("first", tool, { ...input, ...("file_path" in input ? { file_path: path } : {}) });
+      await bridge.unwatchedCall("first", { toolName: tool, input: { ...input, ...("file_path" in input ? { file_path: path } : {}) } });
       await writeFile(path, "x = NEEDLE\n");
       await bridge.unwatchedResult("first");
     });
@@ -2679,7 +2958,7 @@ describe("CodeRuleBridge", () => {
   it("measures an edit from what the last checked edit left, though the call answered while the evaluator opened still runs", async () => {
     const root = await workspace();
     const test = await editedWhileOpening(root, async (bridge, path) => {
-      await bridge.unwatchedCall("first", "Write", { file_path: path, content: "x = NEEDLE\n" });
+      await bridge.unwatchedCall("first", { toolName: "Write", input: { file_path: path, content: "x = NEEDLE\n" } });
       await writeFile(path, "x = NEEDLE\n");
     });
     await test.bridge.begin("second", "write", { path: "src/a.py" });
@@ -2700,7 +2979,7 @@ describe("CodeRuleBridge", () => {
   it("answers a call while the evaluator opens though the session's folder is gone", async () => {
     const root = await workspace();
     const bridge = createBridge(join(root, "gone"), auditor(vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch))));
-    await expect(bridge.unwatchedCall("first", "Write", { file_path: "a.py", content: "x = 1\n" })).resolves.toBeUndefined();
+    await expect(bridge.unwatchedCall("first", { toolName: "Write", input: { file_path: "a.py", content: "x = 1\n" } })).resolves.toBeUndefined();
   });
 
   // A file a call answered while the evaluator opened did not name, or that changed after that call ended, is not the
@@ -2711,7 +2990,7 @@ describe("CodeRuleBridge", () => {
   ] as const)("measures the next edit of a file %s from what it holds", async (_kind, named, after) => {
     const root = await workspace();
     const test = await editedWhileOpening(root, async (bridge, path) => {
-      await bridge.unwatchedCall("first", "edit", { path: named });
+      await bridge.unwatchedCall("first", { toolName: "edit", input: { path: named } });
       if (!after) await writeFile(path, "x = OTHER\n");
       await bridge.unwatchedResult("first");
       if (after) {
@@ -2815,7 +3094,7 @@ describe("CodeRuleBridge", () => {
     heldFromReads(path);
     await bridge.finish("shell-1");
     const ends = edited ? 2 : 1;
-    expect(answered.mock.calls).toEqual([[ends, [{ after: ends - 1, through: ends }]]]);
+    expect(answered.mock.calls.map(([ends, held]) => [ends, held])).toEqual([[ends, [{ after: ends - 1, through: ends }]]]);
     await bridge.begin("shell-2", "Bash", { command: "ls" });
     await bridge.finish("shell-2");
     expect(audited(auditGeneratedEdits)).toEqual([
@@ -2823,7 +3102,7 @@ describe("CodeRuleBridge", () => {
       { mode: undefined, edits: [{ path: "src/a.py", generatedText: "x = 2\n", readError: undefined }] },
     ]);
     // The walk that read everything it met lets the calls go.
-    expect(answered).toHaveBeenLastCalledWith(ends + 1, []);
+    expect(answered).toHaveBeenLastCalledWith(ends + 1, [], expect.any(Function));
   });
 
   // So too for a folder the walk at a command's result could not list, as at main.
@@ -2948,7 +3227,7 @@ describe("CodeRuleBridge", () => {
       await bridge.finish(`shell-${index + 1}`);
     }
     // The walk at each result keeps the calls that ended up to its start, from shell-0's on, for the held file.
-    expect(answered.mock.calls).toEqual([1, 2, 3, 4].map(ends => [ends, [{ after: 0, through: ends }]]));
+    expect(answered.mock.calls.map(([ends, held]) => [ends, held])).toEqual([1, 2, 3, 4].map(ends => [ends, [{ after: 0, through: ends }]]));
     await bridge.close();
     expect(audited(auditGeneratedEdits)).toEqual([
       { mode: undefined, edits: [{ path: "src/held.py", generatedText: undefined, readError: expect.stringContaining("EBUSY") }] },
@@ -2988,13 +3267,13 @@ describe("CodeRuleBridge", () => {
     await awaitClockAfter(join(clock, "during-2"));
     await bridge.finish("shell-2");
     // shell-2's call stays, for the held file.
-    expect(answered.mock.calls).toEqual([[2, [{ after: 1, through: 2 }]], [3, [{ after: 1, through: 3 }]]]);
+    expect(answered.mock.calls.map(([ends, held]) => [ends, held])).toEqual([[2, [{ after: 1, through: 2 }]], [3, [{ after: 1, through: 3 }]]]);
 
     await writeFile(path, "y = 9\n");
     discovery.stamps.set(path, Math.max(during.mtimeMs, during.ctimeMs));
     await bridge.begin("shell-3", "Bash", { command: "ls" });
     await bridge.finish("shell-3");
-    expect(answered.mock.calls).toEqual([2, 3, 4].map(ends => [ends, [{ after: 1, through: ends }]]));
+    expect(answered.mock.calls.map(([ends, held]) => [ends, held])).toEqual([2, 3, 4].map(ends => [ends, [{ after: 1, through: ends }]]));
     expect(audited(auditGeneratedEdits).at(-1)).toEqual({ mode: "log", edits: [{ path: "src/a.py", generatedText: "y = 9\n", readError: undefined }] });
   });
 
@@ -3018,7 +3297,7 @@ describe("CodeRuleBridge", () => {
       await bridge.begin(id, "Bash", { command: "ls" });
       await bridge.finish(id);
     }
-    expect(answered.mock.calls).toEqual([1, 2, 3].map(ends => [ends, [{ after: 0, through: ends }]]));
+    expect(answered.mock.calls.map(([ends, held]) => [ends, held])).toEqual([1, 2, 3].map(ends => [ends, [{ after: 0, through: ends }]]));
     discovery.opens.delete(path);
     await bridge.begin("shell-4", "Bash", { command: "ls" });
     await bridge.finish("shell-4");
@@ -3053,7 +3332,7 @@ describe("CodeRuleBridge", () => {
     await bridge.begin("shell-4", "Bash", { command: "ls" });
     await bridge.finish("shell-4");
     // shell-1, the second call to end, stays through the walk at shell-4's result.
-    expect(answered.mock.calls).toEqual([1, 2, 3].map(ends => [ends, [{ after: 0, through: ends }]]));
+    expect(answered.mock.calls.map(([ends, held]) => [ends, held])).toEqual([1, 2, 3].map(ends => [ends, [{ after: 0, through: ends }]]));
     discovery.opens.delete(path);
     await bridge.begin("shell-3", "Bash", { command: "ls" });
     await bridge.finish("shell-3");
@@ -3219,7 +3498,7 @@ describe("CodeRuleBridge", () => {
     await bridge.finish("shell-4");
     expect(readEdits(auditGeneratedEdits)).toEqual([{ mode: undefined, path: "src/a.py", generatedText: "x = 1\n" }]);
     // The walk that could not list the folder answers for no call; the one after it keeps shell-1's for the file.
-    expect(answered.mock.calls).toEqual([[1, [{ after: 0, through: 1 }]], [4, [{ after: 0, through: 4 }]], [5, []]]);
+    expect(answered.mock.calls.map(([ends, held]) => [ends, held])).toEqual([[1, [{ after: 0, through: 1 }]], [4, [{ after: 0, through: 4 }]], [5, []]]);
   });
 
   // An edit tool's result could not read the file it wrote, nor could the walk after it: the next walk that reads the
@@ -3787,7 +4066,8 @@ describe("CodeRuleBridge", () => {
     expect(observations.size).toBe(0);
     baseline.release();
 
-    await vi.waitFor(() => expect([...observations.get(root)?.keys() ?? []]).toEqual(["src/a.py"]));
+    await bridge.settleWalk();
+    expect([...observations.get(root)?.keys() ?? []]).toEqual(["src/a.py"]);
     expect(observations.get(root)?.get("src/a.py")).toMatchObject({ language: "python", digest: expect.any(String), stamp: expect.any(String) });
   });
 
@@ -3800,7 +4080,8 @@ describe("CodeRuleBridge", () => {
     const observations: SourceObservationCache = new Map();
     const first = createBridge(root, auditor(vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch))), { observations });
     await first.openWorkspace("session-1");
-    await vi.waitFor(() => expect(observations.get(root)?.get("src/b.py")?.digest).toBeDefined());
+    await first.settleWalk();
+    expect(observations.get(root)?.get("src/b.py")?.digest).toBeDefined();
     const shared = new Map(observations.get(root));
     await first.close();
 
@@ -3811,7 +4092,8 @@ describe("CodeRuleBridge", () => {
     const unchangedRead = holdDiscovery("reads", join(root, "src", "b.py"));
     await second.openWorkspace("session-2");
     // The second baseline reuses b.py's digest by stamp and re-reads only the changed a.py.
-    await vi.waitFor(() => expect(observations.get(root)?.get("src/a.py")?.digest).not.toBe(shared.get("src/a.py")?.digest));
+    await second.settleWalk();
+    expect(observations.get(root)?.get("src/a.py")?.digest).not.toBe(shared.get("src/a.py")?.digest);
     expect(observations.get(root)?.get("src/b.py")).toEqual(shared.get("src/b.py"));
     expect(unchangedRead.started).toBe(false);
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
@@ -3836,12 +4118,14 @@ describe("CodeRuleBridge", () => {
         acceptsPath: path => path !== "src/skipped.py",
       }, { observations });
       await bridge.openWorkspace(sessionId);
+      // The baseline walk publishes what it observed as it is applied, however long it takes on a busy machine.
+      await bridge.settleWalk();
     };
     await open("session-1");
-    await vi.waitFor(() => expect(observations.get(root)?.get("src/read.py")?.digest).toBeDefined());
+    expect(observations.get(root)?.get("src/read.py")?.digest).toBeDefined();
     const first = observations.get(root)!;
     await open("session-2");
-    await vi.waitFor(() => expect(observations.get(root)).not.toBe(first));
+    expect(observations.get(root)).not.toBe(first);
     // Each live session keeps a baseline of every source of its checkout, so a copy each would cost a whole checkout's
     // observations a session.
     expect(observations.get(root)?.get("src/read.py")).toBe(first.get("src/read.py"));
@@ -4720,9 +5004,9 @@ async function opened(root: string, extra: Partial<CodeRuleAuditor> = {}, worktr
   await bridge.settleWorktreeWalk();
   return { bridge, auditGeneratedEdits };
 }
-/** Runs `run` as a shell tool call of `bridge`, and what the call's finish answered. */
-async function shell(bridge: CodeRuleBridge, run: () => void | Promise<void>): Promise<readonly CodeRuleResponse[]> {
-  await bridge.begin("shell-1", "shell", { command: "./run.sh" });
+/** Runs `run` as a shell tool call of `bridge`, in `cwd` where its host names one, and what the call's finish answered. */
+async function shell(bridge: CodeRuleBridge, run: () => void | Promise<void>, cwd?: string): Promise<readonly CodeRuleResponse[]> {
+  await bridge.begin("shell-1", "shell", { command: "./run.sh" }, undefined, cwd);
   await run();
   return await bridge.finish("shell-1");
 }
@@ -4791,6 +5075,95 @@ async function withWorktree(root: string, place: string, branch = "other") {
 }
 
 /**
+ * Starts the walk of the other worktrees that `bridge`'s last boundary asked for and waits until `gate` holds it. That
+ * walk waits out its gap, as long as the session's last walk took: a machine that stood still in that walk holds this
+ * one as long again, past a case's time limit. A settle starts it at once (`settleWorktreeWalk`). `settled` is that
+ * settle, which ends once the walk is released and each walk asked for meanwhile is taken.
+ */
+async function worktreeWalkHeld(bridge: CodeRuleBridge, gate: DiscoveryGate): Promise<{ settled: Promise<void> }> {
+  const settled = bridge.settleWorktreeWalk();
+  await gate.entered;
+  return { settled };
+}
+
+const once = (oldString: string, newString: string): TextEdit => ({ oldString, newString, replaceAll: false });
+const everywhere = (oldString: string, newString: string): TextEdit => ({ oldString, newString, replaceAll: true });
+
+describe("the text edits a tool call's input asks for", () => {
+  it("reads an Edit's one edit, made once unless it asks for every place", () => {
+    expect(inputTextEdits({ file_path: "a.py", old_string: "1", new_string: "2" })).toEqual([once("1", "2")]);
+    expect(inputTextEdits({ file_path: "a.py", old_string: "1", new_string: "2", replace_all: true })).toEqual([everywhere("1", "2")]);
+  });
+
+  it("reads a MultiEdit's edits in the order they are made", () => {
+    const input = { file_path: "a.py", edits: [{ old_string: "a", new_string: "b" }, { old_string: "b", new_string: "c", replace_all: true }] };
+    expect(inputTextEdits(input)).toEqual([once("a", "b"), everywhere("b", "c")]);
+  });
+
+  it("reads none from an input that asks for no text edit, or one whose fields are not of their kind", () => {
+    expect(inputTextEdits({ file_path: "a.py", content: "x" })).toBeUndefined();
+    expect(inputTextEdits({ file_path: "a.py", edits: [] })).toBeUndefined();
+    expect(inputTextEdits({ file_path: "a.py", edits: [{ old_string: "a", new_string: "b" }, { old_string: "b" }] })).toBeUndefined();
+    expect(inputTextEdits({ file_path: "a.py", old_string: "1", new_string: 2 })).toBeUndefined();
+    expect(inputTextEdits({ file_path: "a.py", old_string: "1", new_string: "2", replace_all: "yes" })).toBeUndefined();
+    expect(inputTextEdits("a.py")).toBeUndefined();
+    expect(inputTextEdits(null)).toBeUndefined();
+  });
+});
+
+describe("the text a tool call's edits were made on, from the text they left", () => {
+  it("puts an edit's old text back where the text holds its new text once", () => {
+    expect(undoTextEdits("def a():\n    print(1)\n    return 1\n", [once("    return 1", "    print(1)\n    return 1")])).toBe("def a():\n    return 1\n");
+  });
+
+  it("gives none where the text holds the new text more than once, or not at all, as the place is then unknown", () => {
+    expect(undoTextEdits("print(1)\nx\nprint(1)\n", [once("pass", "print(1)")])).toBeUndefined();
+    expect(undoTextEdits("aaa\n", [once("b", "aa")])).toBeUndefined();
+    expect(undoTextEdits("print(3)\n", [once("pass", "print(2)")])).toBeUndefined();
+  });
+
+  it("puts an edit made at every place back at every place, and gives none where the text no longer holds it", () => {
+    expect(undoTextEdits("y = 2\nz = 2\n", [everywhere("1", "2")])).toBe("y = 1\nz = 1\n");
+    expect(undoTextEdits("y = 3\n", [everywhere("1", "2")])).toBeUndefined();
+  });
+
+  it("gives none for an edit that removed its old text, as nothing marks where it was", () => {
+    expect(undoTextEdits("a\nb\n", [once("x\n", "")])).toBeUndefined();
+    expect(undoTextEdits("a\nb\n", [everywhere("x\n", "")])).toBeUndefined();
+  });
+
+  it("gives none where the tool could not have made the edits on the text undoing gives", () => {
+    // Undone, the text holds the old text twice, where the tool makes an edit of one place only on a text holding it once.
+    expect(undoTextEdits("b\nx\na\n", [once("a", "b")])).toBeUndefined();
+    // An Edit with an empty old text created its file: nothing was there to make it on.
+    expect(undoTextEdits("def a():\n", [once("", "def a():\n")])).toBeUndefined();
+  });
+
+  it("undoes a MultiEdit's edits from the last to the first", () => {
+    expect(undoTextEdits("c\n", [once("a", "b"), once("b", "c")])).toBe("a\n");
+    expect(undoTextEdits("b\n", [once("a", "b"), once("x", "y")])).toBeUndefined();
+  });
+
+  it("matches the edit's lines with CRLF in a text with CRLF line breaks, as an editor keeping them writes them", () => {
+    const edit = once("    return 1", "    print(1)\n    return 1");
+    expect(undoTextEdits("def a():\r\n    print(1)\r\n    return 1\r\n", [edit])).toBe("def a():\r\n    return 1\r\n");
+    expect(undoTextEdits("x = 2\r\n", [once("x = 1\ny = 1", "x = 2")])).toBe("x = 1\r\ny = 1\r\n");
+  });
+});
+
+describe("the files a session could not read, after a pass of noticed paths", () => {
+  const tooLarge = (stamp: string): { stamp: string; readError: string } => ({ stamp, readError: "too large to read" });
+
+  it("takes out each path the pass read, keeps the others as the last walk found them, and adds what the pass found unread", () => {
+    const unread = new Map([["src/big.ts", tooLarge("1")], ["src/other.ts", tooLarge("2")]]);
+
+    const after = unreadAfter(unread, new Map([["src/big.ts", undefined], ["src/new.ts", undefined]]), new Map([["src/new.ts", tooLarge("3")]]));
+
+    expect([...after].sort()).toEqual([["src/new.ts", tooLarge("3")], ["src/other.ts", tooLarge("2")]]);
+  });
+});
+
+/**
  * Puts a worktree of `third` at `worktree` in place of the one there, as `git worktree remove` then `git worktree add`
  * do, and writes `src/a.py` in it.
  */
@@ -4805,15 +5178,56 @@ function recordedIn(root: string, worktree: string, batches: readonly CodeRuleEd
   return batches.flatMap(batch => batch.edits).filter(edit => edit.path.startsWith(prefix))
     .map(edit => [basename(edit.path), edit.previousReadError ?? "none"]);
 }
-const FIRST_SIGHT = "Source changed during initial discovery without a captured preimage";
+/**
+ * An auditor's list of the other worktrees that learns Git's list before a walk takes it, as the router does
+ * (`learnWorktreeRoots`): `roots` stands for Git's registry. A list taken where none was learnt for the registry as it is
+ * now would start Git on the daemon's thread: `blocking` counts those.
+ */
+function learningRoots(roots: readonly string[]) {
+  const state: { blocking: number; learnt?: { readonly key: string; readonly list: readonly string[] } } = { blocking: 0 };
+  const key = (): string => roots.join("\0");
+  const learnWorktreeRoots = (git: Git.GitReads): WorktreeListLearning | undefined => {
+    if (state.learnt?.key === key()) return undefined;
+    // Read before Git runs, as the registry is: a change meanwhile leaves the list taken after it to Git.
+    const learnt = { key: key(), list: [...roots] };
+    return { kind: "learning", done: git.run(async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      state.learnt = learnt;
+    }) };
+  };
+  const worktreeRoots = (): string[] => {
+    let learnt = state.learnt;
+    if (learnt?.key !== key()) {
+      state.blocking += 1;
+      learnt = { key: key(), list: [...roots] };
+      state.learnt = learnt;
+    }
+    return [...learnt.list];
+  };
+  return { state, auditor: { learnWorktreeRoots, worktreeRoots } };
+}
 
 describe("CodeRuleBridge and every worktree of the repository", () => {
-  /** Runs `run` as a shell call, then lets the walk of the other worktrees, which the call does not wait for, find it. */
-  async function shellInWorktree(bridge: CodeRuleBridge, run: () => void | Promise<void>): Promise<void> {
-    await shell(bridge, run);
+  /**
+   * Runs `run` as a shell call, in `cwd` where given, then lets the walk of the other worktrees, which the call does not
+   * wait for, find it.
+   */
+  async function shellInWorktree(bridge: CodeRuleBridge, run: () => void | Promise<void>, cwd?: string): Promise<void> {
+    await shell(bridge, run, cwd);
     await bridge.settleWorktreeWalk();
     await bridge.checkpoint("turn");
     await bridge.settleWorktreeWalk();
+  }
+  /**
+   * Adds a line to `src/a.py` in `worktree` from a shell call that runs there, and returns the edits of it `batches`
+   * gained, each with its preimage: the session's own change, measured from what its walks last read of the file.
+   */
+  async function writtenThere(bridge: CodeRuleBridge, worktree: string, batches: () => readonly CodeRuleEditBatch[]) {
+    const file = join(worktree, "src", "a.py");
+    const before = batches().length;
+    const text = await readFile(file, "utf8");
+    await shellInWorktree(bridge, () => writeFile(file, `${text}later\n`), worktree);
+    return batches().slice(before).flatMap(batch => batch.edits).map(edit => [basename(edit.path), edit.previousText ?? edit.previousReadError]);
   }
 
   it("audits a shell write in a worktree outside the session's folder", async () => {
@@ -4837,12 +5251,14 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     await shellInWorktree(bridge, async () => {
       await writeFile(changed, "old\nviolation\nmine\n");
       await writeFile(kept, "b = 1\n");
-    });
+    }, worktree);
     const resume = await bridge.walkResume();
     await bridge.close();
     const digest = (text: string) => createHash("sha256").update(text).digest("hex");
     expect([changed, kept].map(file => resume?.held.get(repositoryPath(root, file))?.digest)).toEqual([digest("old\nviolation\nmine\n"), digest("b = 1\n")]);
-    // Another writer, while the session is suspended: its change is recorded, though the suspension kept no text of it.
+    // Another writer, while the session is suspended. The reopened walk has no read before it to tell the change from, so
+    // no session made it and none records it; the session, which held its text, audits the file again with no lines of
+    // its own, as it does in its own folder.
     await writeFile(changed, "old\nviolation\nmine\ntheirs\n");
     const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
     const second = createBridge(root, { ...auditor(auditGeneratedEdits), ...extra }, {
@@ -4856,24 +5272,126 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     await writeFile(kept, "b = 1\ntheirs\n");
     await second.checkpoint("turn");
     await second.settleWorktreeWalk();
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits, batch.mode])).toEqual([
+    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits, batch.mode, batch.owner])).toEqual([
       [[{
         path: repositoryPath(root, changed), language: "python",
-        previousReadError: "Source changed outside a tool with a captured preimage", generatedText: "old\nviolation\nmine\ntheirs\n",
-      }], "log"],
-      [[{ path: repositoryPath(root, kept), language: "python", previousText: "b = 1\n", generatedText: "b = 1\ntheirs\n" }], "log"],
+        previousText: "old\nviolation\nmine\ntheirs\n", generatedText: "old\nviolation\nmine\ntheirs\n",
+      }], "log", undefined],
+      [[{ path: repositoryPath(root, kept), language: "python", previousText: "b = 1\n", generatedText: "b = 1\ntheirs\n" }], "log", "repository"],
     ]);
   });
 
-  it("records a shell write in another worktree in Log, so it steers no session, and steers on one in its own folder", async () => {
+  // #535: the session that wrote a file in a worktree it works in from the shell was never steered on it.
+  it("steers a shell write in another worktree made by a call that ran there, as one in its own folder", async () => {
     const root = await twoBranches();
     const { worktree, extra } = await withWorktree(root, join(await workspace(), "w"));
     const { bridge, auditGeneratedEdits } = await opened(root, extra);
-    await shellInWorktree(bridge, () => writeFile(join(worktree, "src", "a.py"), "old\nviolation\nmine\n"));
+    await shellInWorktree(bridge, () => writeFile(join(worktree, "src", "a.py"), "old\nviolation\nmine\n"), join(worktree, "src"));
     await shell(bridge, () => writeFile(join(root, "src", "a.py"), "old\nmine\n"));
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits.map(edit => edit.path), batch.mode])).toEqual([
-      [[repositoryPath(root, join(worktree, "src", "a.py"))], "log"],
-      [["src/a.py"], undefined],
+    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits.map(edit => edit.path), batch.mode, batch.owner])).toEqual([
+      [[repositoryPath(root, join(worktree, "src", "a.py"))], undefined, undefined],
+      [["src/a.py"], undefined, undefined],
+    ]);
+  });
+
+  // Review of #738 (F2): the walk hands a change over once, so a rejected record has to wait for the retry itself.
+  it("records a change for the repository at the next walk when the evaluator rejected its record", async () => {
+    const root = await twoBranches();
+    const { worktree, extra } = await withWorktree(root, join(await workspace(), "w"));
+    const { bridge, auditGeneratedEdits } = await opened(root, extra);
+    auditGeneratedEdits.mockRejectedValueOnce(new Error("evaluator busy"));
+    await shellInWorktree(bridge, () => writeFile(join(worktree, "src", "a.py"), "old\nviolation\nmine\n"), root).catch(() => undefined);
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    const path = repositoryPath(root, join(worktree, "src", "a.py"));
+    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits.map(edit => edit.path), batch.mode, batch.owner]))
+      .toEqual([[[path], "log", "repository"], [[path], "log", "repository"]]);
+  });
+
+  // A walk leaves a source to the walk after a shell command of the session still running ends, as that command may be
+  // part way through writing it. A change no session made in another worktree waits with it: the shared walk hands it
+  // over once, so a record not kept for the later walk is never written.
+  it("records for the repository, once a command of the session running elsewhere ends, a change no session made in another worktree meanwhile", async () => {
+    const root = await twoBranches();
+    const { worktree, extra } = await withWorktree(root, join(await workspace(), "w"));
+    const { bridge, auditGeneratedEdits } = await opened(root, extra);
+    const recorded = () => auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits.map(edit => edit.path), batch.mode, batch.owner]);
+    await bridge.begin("shell-long", "Bash", { command: "./long.sh" }, undefined, root);
+    await writeFile(join(worktree, "src", "a.py"), "old\nviolation\nother\n");
+    // Another command's result walks while the first still runs, as Claude Code runs a turn's commands side by side.
+    await bridge.begin("shell-short", "Bash", { command: "ls" }, undefined, root);
+    await bridge.finish("shell-short");
+    await bridge.settleWorktreeWalk();
+    expect(recorded()).toEqual([]);
+    await bridge.finish("shell-long");
+    await bridge.settleWorktreeWalk();
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    expect(recorded()).toEqual([[[repositoryPath(root, join(worktree, "src", "a.py"))], "log", "repository"]]);
+  });
+
+  // The walk that leaves the change to the walk after the long command keeps the call that made it for that worktree:
+  // the long command runs elsewhere, so only that call can claim the change there.
+  it("steers the session, once a command of it running elsewhere ends, on its call's shell write in another worktree meanwhile", async () => {
+    const root = await twoBranches();
+    const { worktree, extra } = await withWorktree(root, join(await workspace(), "w"));
+    const { bridge, auditGeneratedEdits } = await opened(root, extra);
+    const recorded = () => auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits.map(edit => edit.path), batch.mode, batch.owner]);
+    await bridge.begin("shell-long", "Bash", { command: "./long.sh" }, undefined, root);
+    await bridge.begin("shell-w", "Bash", { command: "./w.sh" }, undefined, worktree);
+    await writeFile(join(worktree, "src", "a.py"), "old\nviolation\nother\n");
+    await bridge.finish("shell-w");
+    await bridge.settleWorktreeWalk();
+    expect(recorded()).toEqual([]);
+    await bridge.finish("shell-long");
+    await bridge.settleWorktreeWalk();
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    expect(recorded()).toEqual([[[repositoryPath(root, join(worktree, "src", "a.py"))], undefined, undefined]]);
+  });
+
+  // A read that gave up on a path (one gone as it looked, perhaps moved) saw none of what was written there: the call
+  // that wrote it claims it at the read that tries again.
+  it("steers the session on its call's shell write in another worktree that the walk at its result gave up on", async () => {
+    const root = await twoBranches();
+    const { worktree, extra } = await withWorktree(root, join(await workspace(), "w"));
+    const file = join(worktree, "src", "a.py");
+    let gone = false;
+    const view = {
+      acceptsPath: () => true,
+      ignoresPath: (path: string) => {
+        if (gone && resolve(root, path) === file) {
+          gone = false;
+          throw Object.assign(new Error(`ENOENT: gone, lstat '${file}'`), { code: "ENOENT", syscall: "lstat", path: file });
+        }
+        return false;
+      },
+    };
+    const { bridge, auditGeneratedEdits } = await opened(root, { ...extra, walkView: () => view });
+    const recorded = () => auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits.map(edit => `${edit.deleted === true ? "deleted" : "written"} ${edit.path}`), batch.mode, batch.owner]);
+    await bridge.begin("shell-w", "Bash", { command: "./w.sh" }, undefined, worktree);
+    await writeFile(file, "old\nviolation\nother\n");
+    gone = true;
+    await bridge.finish("shell-w");
+    await bridge.settleWorktreeWalk();
+    expect(gone).toBe(false);
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    // The read that gave up took the file as gone, with no stamp of its folder to credit: a deletion no session made.
+    // The read that tries again finds it written while the session's call ran there.
+    expect(recorded()).toEqual([
+      [[`deleted ${repositoryPath(root, file)}`], "log", "repository"],
+      [[`written ${repositoryPath(root, file)}`], undefined, undefined],
+    ]);
+  });
+
+  it("records once for the repository, in Log, a shell write in another worktree made by a call that ran elsewhere", async () => {
+    const root = await twoBranches();
+    const { worktree, extra } = await withWorktree(root, join(await workspace(), "w"));
+    const { bridge, auditGeneratedEdits } = await opened(root, extra);
+    await shellInWorktree(bridge, () => writeFile(join(worktree, "src", "a.py"), "old\nviolation\nmine\n"), root);
+    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits.map(edit => edit.path), batch.mode, batch.owner])).toEqual([
+      [[repositoryPath(root, join(worktree, "src", "a.py"))], "log", "repository"],
     ]);
   });
 
@@ -5093,6 +5611,18 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     ]);
   });
 
+  // The layout #535 came from: a worktree under the session checkout's ignored `.claude/worktrees/`, the agent `cd`'d in.
+  it("steers a shell write in a worktree in a folder the session's checkout ignores, made by a call that ran there", async () => {
+    const root = await twoBranches();
+    const { worktree, extra } = await withWorktree(root, join(root, ".claude", "worktrees", "w"));
+    const { bridge, auditGeneratedEdits } = await opened(root, {
+      ...extra, ignoresPath: (path, directory) => directory && path === ".claude",
+    });
+    await shellInWorktree(bridge, () => writeFile(join(worktree, "src", "a.py"), "old\nviolation\nmine\n"), worktree);
+    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits.map(edit => edit.path), batch.mode, batch.owner]))
+      .toEqual([[[".claude/worktrees/w/src/a.py"], undefined, undefined]]);
+  });
+
   it("audits a shell write in a worktree in a folder the session's checkout ignores", async () => {
     const root = await twoBranches();
     const { worktree, extra } = await withWorktree(root, join(root, ".ignored", "w"));
@@ -5138,6 +5668,560 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     await shellInWorktree(bridge, () => appendFile(join(worktree, ".gitignore"), "scratch/\n"));
     await shell(bridge, () => undefined);
     expect(changes).toEqual([{ path: join(worktree, ".gitignore"), via: "observed", ignoresMore: ["scratch/"] }]);
+  });
+
+  // A session that opens beside worktrees Git added before it sees each of them first, and its first sight takes none
+  // of their files: none is stamped since it opened. The shared walk still compared each one's index with its HEAD,
+  // three Git processes a worktree one after another, and a session takes nothing of a walk until it ends: on Windows
+  // 11, beside 104 worktrees, a new session's first walk took 26 to 78 s, and so did its record of a write its own
+  // command made in a new worktree meanwhile.
+  it("compares no index with HEAD at a session's first sight of a worktree with no file stamped since it opened", async () => {
+    const root = await twoBranches();
+    const { worktree, extra } = await withWorktree(root, join(await workspace(), "w"));
+    // A session opened in the same tick of the file clock as Git's checkout takes the worktree's files as stamped since.
+    await awaitClockAfter(...readdirSync(join(worktree, "src")).map(name => join(worktree, "src", name)));
+    asyncGitCalls.args.length = 0;
+    const { bridge, auditGeneratedEdits } = await opened(root, extra);
+    const named = (...words: string[]) => asyncGitCalls.args.filter(args => words.every(word => args.includes(word))).length;
+    expect({ moves: named("reflog"), staged: named("diff-index"), marked: named("ls-files", "-v") }).toEqual({ moves: 0, staged: 0, marked: 0 });
+    await shellInWorktree(bridge, () => writeFile(join(worktree, "src", "steer_bad.py"), "violation\n"));
+    expect(auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path))).toContain(repositoryPath(root, join(worktree, "src", "steer_bad.py")));
+  });
+
+  // The walk lists a worktree once for all the sessions it shows the worktree first. A session open before Git added
+  // the worktree takes each of its files at that first sight, as each is stamped since it opened, so the index listings
+  // follow the earliest of them, even beside a session opened after Git added it, which takes none.
+  it("judges a worktree's files without Git for a session open before Git added it, beside one opened after", async () => {
+    const root = await twoBranches();
+    const roots: string[] = [];
+    const walks = new WorktreeWalks({ gapMs: 0 });
+    const audit = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const session = () => createBridge(root, {
+      ...auditor(audit), sourceRoot: path => roots.find(known => resolve(root, path).startsWith(`${known}${sep}`)) ?? root, worktreeRoots: () => roots,
+    }, { worktreeWalks: walks, worktreeWalkGapMs: 0 });
+    const [early, late] = [session(), session()];
+    await early.openWorkspace("session-1");
+    await early.checkpoint("turn");
+    await early.settleWorktreeWalk();
+    const place = join(await workspace(), "w");
+    git(root, "worktree", "add", "--quiet", place, "other");
+    const worktree = await realpath(place);
+    roots.push(worktree);
+    await awaitClockAfter(...readdirSync(join(worktree, "src")).map(name => join(worktree, "src", name)));
+    await late.openWorkspace("session-2");
+    asyncGitCalls.args.length = 0;
+    await late.checkpoint("turn");
+    await late.settleWorktreeWalk();
+    await early.settleWorktreeWalk();
+    expect({ blobs: asyncGitCalls.args.filter(args => args.includes("cat-file")).length, audits: audit.mock.calls.length }).toEqual({ blobs: 0, audits: 0 });
+  });
+
+  // Every file of a worktree Git adds while the session runs is stamped after the session opened, so the session took
+  // each one at the worktree's first walk as a change for Git to judge: inside the session's queue, which a shell
+  // command's result waits on, a reading of the file's blob (`cat-file`) and of HEAD's moves (`reflog`), Git starts
+  // each, for every such worktree and every session watching it. The walk's listing of what Git sees changed in the
+  // worktree already says that none of its files was.
+  it("asks Git nothing of a worktree it first sees whose Git lists no file as changed", async () => {
+    const root = await twoBranches();
+    const roots: string[] = [];
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const bridge = createBridge(root, {
+      ...auditor(auditGeneratedEdits),
+      sourceRoot: path => roots.find(known => resolve(root, path).startsWith(`${known}${sep}`)) ?? root,
+      worktreeRoots: () => roots,
+    }, { worktreeWalkGapMs: 0 });
+    await bridge.openWorkspace("session-1");
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    const place = join(await workspace(), "w");
+    git(root, "worktree", "add", "--quiet", place, "other");
+    roots.push(await realpath(place));
+    asyncGitCalls.args.length = 0;
+    await shellInWorktree(bridge, () => undefined);
+    const named = (name: string) => asyncGitCalls.args.filter(args => args.includes(name)).length;
+    // The one `reflog` is the shared walk's, once for the worktree's first sight (`gitFirstSightListing`); a session's
+    // reading starts one more beside its `cat-file`.
+    expect({ blobs: named("cat-file"), moves: named("reflog") }).toEqual({ blobs: 0, moves: 1 });
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+  });
+
+  // Judged without Git, each file of such a worktree was still taken as a change, and each change is judged on the
+  // daemon's thread as the take is applied, its checkout asked once (`sourceRoot`): with eleven worktrees of 100,000
+  // files each, two sessions' first sights took 1,100,033 files each and held that thread for minutes, and every hook
+  // gave up waiting for the daemon. The walk asks for a checkout only at a `.git` entry it passes.
+  it("takes none of the files of a worktree it first sees whose Git lists no file as changed", async () => {
+    const root = await twoBranches();
+    const roots: string[] = [];
+    const asked: string[] = [];
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const bridge = createBridge(root, {
+      ...auditor(auditGeneratedEdits),
+      sourceRoot: path => {
+        asked.push(resolve(root, path));
+        return roots.find(known => resolve(root, path).startsWith(`${known}${sep}`)) ?? root;
+      },
+      worktreeRoots: () => roots,
+    }, { worktreeWalkGapMs: 0 });
+    await bridge.openWorkspace("session-1");
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    const place = join(await workspace(), "w");
+    git(root, "worktree", "add", "--quiet", place, "other");
+    const worktree = await realpath(place);
+    roots.push(worktree);
+    asked.length = 0;
+    await shellInWorktree(bridge, () => undefined);
+    expect(asked.filter(path => path.startsWith(`${join(worktree, "src")}${sep}`))).toEqual([]);
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+  });
+
+  // A session lets go of a worktree Git stopped listing, and one Git lists again at its path is new to it, but the
+  // evaluator still holds the text the session's edit left of a file there: the first sight takes the file, though
+  // Git's listing leaves it out, and audits it in `log` mode, which replaces that text with Git's.
+  it("records a file it edited in a worktree Git removed and added again at its path, which Git's listing leaves out", async () => {
+    const root = await twoBranches();
+    const { worktree, roots, extra } = await withWorktree(root, join(await workspace(), "w"));
+    const { bridge, auditGeneratedEdits } = await opened(root, extra);
+    const file = join(worktree, "src", "a.py");
+    await bridge.begin("edit-1", "write", { path: file });
+    await writeFile(file, "old\nviolation\nmine\n");
+    await bridge.finish("edit-1");
+    git(root, "worktree", "remove", "--force", worktree);
+    roots.length = 0;
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    git(root, "worktree", "add", "--quiet", worktree, "other");
+    roots.push(worktree);
+    auditGeneratedEdits.mockClear();
+    await shellInWorktree(bridge, () => undefined);
+    expect(editModes(auditGeneratedEdits)).toEqual([[repositoryPath(root, file), "log"]]);
+  });
+
+  // A worktree's first walk is its baseline for every change another writer made there before it (#534), but a change
+  // the session's own shell command made there, in a call that ran in the worktree, is the session's edit: each case
+  // below has that command make the change the walk's listings must name, or leave to Git's reading.
+  it("records a file the session's command added to a worktree before its first walk, which Git lists as untracked", async () => {
+    const root = await twoBranches();
+    const roots: string[] = [];
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const bridge = createBridge(root, {
+      ...auditor(auditGeneratedEdits),
+      sourceRoot: path => roots.find(known => resolve(root, path).startsWith(`${known}${sep}`)) ?? root,
+      worktreeRoots: () => roots,
+    }, { worktreeWalkGapMs: 0 });
+    await bridge.openWorkspace("session-1");
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    const place = join(await workspace(), "w");
+    git(root, "worktree", "add", "--quiet", place, "other");
+    const worktree = await realpath(place);
+    await shellInWorktree(bridge, async () => {
+      await writeFile(join(worktree, "src", "added.py"), "violation\n");
+      roots.push(worktree);
+    }, worktree);
+    const path = relative(root, join(worktree, "src", "added.py")).split(sep).join("/");
+    expect(auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits)).toEqual([
+      expect.objectContaining({ path, language: "python", generatedText: "violation\n" }),
+    ]);
+  });
+
+  it("records the session's change in a worktree Git added during the session whose first walk's listing ran past its time", async () => {
+    const root = await twoBranches();
+    const roots: string[] = [];
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const bridge = createBridge(root, {
+      ...auditor(auditGeneratedEdits),
+      sourceRoot: path => roots.find(known => resolve(root, path).startsWith(`${known}${sep}`)) ?? root,
+      worktreeRoots: () => roots,
+    }, { worktreeWalkGapMs: 0 });
+    await bridge.openWorkspace("session-1");
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    const place = join(await workspace(), "w");
+    git(root, "worktree", "add", "--quiet", place, "other");
+    const worktree = await realpath(place);
+    listings.late.push(worktree);
+    await shellInWorktree(bridge, async () => {
+      await writeFile(join(worktree, "src", "a.py"), "old\nviolation\nmine\n");
+      roots.push(worktree);
+    }, worktree);
+    const path = relative(root, join(worktree, "src", "a.py")).split(sep).join("/");
+    expect(editPaths(auditGeneratedEdits)).toContain(path);
+  });
+
+  /**
+   * A bridge on `twoBranches`, first `prepare`d, whose session opened before Git added a worktree of `other`; it walks
+   * the worktree once `roots` holds it, and the worktree owns its files once `roots` or `owned` holds it. A checkout in
+   * `owned` owns its files before one in `roots`. `named` gives a file of the worktree as the session names it. `extra`
+   * replaces what the auditor answers beyond its checkouts.
+   */
+  async function worktreeAddedLater(prepare: (root: string) => Promise<void> = async () => undefined, extra: Partial<CodeRuleAuditor> = {}) {
+    const root = await twoBranches();
+    await prepare(root);
+    const roots: string[] = [];
+    const owned: string[] = [];
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const bridge = createBridge(root, {
+      ...auditor(auditGeneratedEdits),
+      ...extra,
+      sourceRoot: path => [...owned, ...roots].find(known => resolve(root, path).startsWith(`${known}${sep}`)) ?? root,
+      worktreeRoots: () => roots,
+    }, { worktreeWalkGapMs: 0 });
+    await bridge.openWorkspace("session-1");
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    const place = join(await workspace(), "w");
+    git(root, "worktree", "add", "--quiet", place, "other");
+    const worktree = await realpath(place);
+    const named = (file: string): string => relative(root, join(worktree, file)).split(sep).join("/");
+    return { root, roots, owned, bridge, auditGeneratedEdits, worktree, named };
+  }
+  /** Each path the auditor was given an edit of. */
+  function editPaths(auditGeneratedEdits: { readonly mock: { readonly calls: ReadonlyArray<readonly [string, CodeRuleEditBatch]> } }) {
+    return auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path));
+  }
+  /** Each edit the auditor was given, as its path and its audit's mode. */
+  function editModes(auditGeneratedEdits: { readonly mock: { readonly calls: ReadonlyArray<readonly [string, CodeRuleEditBatch]> } }) {
+    return auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => [edit.path, batch.mode]));
+  }
+
+  // `git ls-files --modified` compares a file with the index, which `git add` made hold it: only the index's comparison
+  // with `HEAD` names the file.
+  it("records a file the session's command added and staged in a worktree before its first walk", async () => {
+    const { roots, bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater();
+    await shellInWorktree(bridge, async () => {
+      await writeFile(join(worktree, "src", "added.py"), "violation\n");
+      git(worktree, "add", "src/added.py");
+      roots.push(worktree);
+    }, worktree);
+    expect(editPaths(auditGeneratedEdits)).toContain(named("src/added.py"));
+  });
+
+  // At a first sight, a checkout whose newest move of `HEAD` is a commit holds no file as Git's text: the commit may hold
+  // what a command wrote.
+  it("records a file the session's command wrote and committed in a worktree before its first walk", async () => {
+    const { roots, bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater();
+    await shellInWorktree(bridge, async () => {
+      await writeFile(join(worktree, "src", "added.py"), "violation\n");
+      git(worktree, "add", "src/added.py");
+      git(worktree, "commit", "--quiet", "-m", "added");
+      roots.push(worktree);
+    }, worktree);
+    expect(editPaths(auditGeneratedEdits)).toContain(named("src/added.py"));
+  });
+
+  it("records a file the session's command changed in a worktree before its first walk whose listing failed", async () => {
+    const { roots, bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater();
+    asyncGitCalls.failing = "--modified";
+    try {
+      await shellInWorktree(bridge, async () => {
+        await writeFile(join(worktree, "src", "a.py"), "old\nviolation\nmine\n");
+        roots.push(worktree);
+      }, worktree);
+    } finally {
+      asyncGitCalls.failing = undefined;
+    }
+    expect(editPaths(auditGeneratedEdits)).toContain(named("src/a.py"));
+  });
+
+  // The walk reads a worktree's files before its Git lists them. A file the session's command changed there, that the
+  // walk read and something then put back to HEAD's text before the listing (`git checkout -- <file>`), is one Git names
+  // as holding that text, though the walk read the command's.
+  it("records a file the session's command changed in a worktree before its first walk, put back to HEAD's text before the walk's listing", async () => {
+    const { roots, bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater();
+    const file = join(worktree, "src", "a.py");
+    asyncGitCalls.before = args => {
+      if (!args.includes(worktree) || !args.includes("--modified")) return;
+      asyncGitCalls.before = undefined;
+      writeFileSync(file, "old\nviolation\n");
+    };
+    await shellInWorktree(bridge, async () => {
+      await writeFile(file, "old\nviolation\nmine\n");
+      roots.push(worktree);
+    }, worktree);
+    expect(editPaths(auditGeneratedEdits)).toContain(named("src/a.py"));
+  });
+
+  // Only a newest move of `HEAD` known to be no commit lets a first sight take the listings for Git's verdicts: a commit
+  // may hold what a command wrote, and a reflog Git cannot read does not say.
+  it("reads Git's verdicts in the session for a worktree it first sees whose reflog Git cannot read", async () => {
+    const { roots, bridge, auditGeneratedEdits, worktree } = await worktreeAddedLater();
+    asyncGitCalls.failing = "reflog";
+    asyncGitCalls.args.length = 0;
+    try {
+      await shellInWorktree(bridge, () => {
+        roots.push(worktree);
+      });
+    } finally {
+      asyncGitCalls.failing = undefined;
+    }
+    expect(asyncGitCalls.args.filter(args => args.includes("cat-file")).length).toBe(1);
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+  });
+
+  it("records a file the session's command added and staged in a worktree before its first walk whose listing of the index failed", async () => {
+    const { roots, bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater();
+    asyncGitCalls.failing = "diff-index";
+    try {
+      await shellInWorktree(bridge, async () => {
+        await writeFile(join(worktree, "src", "added.py"), "violation\n");
+        git(worktree, "add", "src/added.py");
+        roots.push(worktree);
+      }, worktree);
+    } finally {
+      asyncGitCalls.failing = undefined;
+    }
+    expect(editPaths(auditGeneratedEdits)).toContain(named("src/added.py"));
+  });
+
+  // `git ls-files --modified` takes a file whose index entry carries either mark as the index holds it, whatever it
+  // holds. A sparse checkout marks every file outside its cone skip-worktree.
+  it.each(["--skip-worktree", "--assume-unchanged"])("records a file marked %s that the session's command changed in a worktree before its first walk", async mark => {
+    const { roots, bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater();
+    git(worktree, "update-index", mark, "src/a.py");
+    await shellInWorktree(bridge, async () => {
+      await writeFile(join(worktree, "src", "a.py"), "old\nviolation\nmine\n");
+      roots.push(worktree);
+    }, worktree);
+    expect(editPaths(auditGeneratedEdits)).toContain(named("src/a.py"));
+  });
+
+  // A checkout inside the worktree is listed alone, against its own index, which `git add` made hold the change, and the
+  // worktree's own listings name no file of it: only Git's reading of that checkout, against its `HEAD`, finds it.
+  it("records a file the session's command changed and staged in a checkout inside a worktree before its first walk", async () => {
+    const { roots, owned, bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater();
+    const nested = join(worktree, "lib");
+    await mkdir(join(nested, "src"), { recursive: true });
+    await writeFile(join(nested, "src", "x.py"), "x = 1\n");
+    commitAll(nested);
+    await shellInWorktree(bridge, async () => {
+      await writeFile(join(nested, "src", "x.py"), "x = 1\nviolation\n");
+      git(nested, "add", "src/x.py");
+      owned.push(nested);
+      roots.push(worktree);
+    }, worktree);
+    expect(editPaths(auditGeneratedEdits)).toContain(named("lib/src/x.py"));
+  });
+
+  // A checkout inside the worktree has a `HEAD` of its own: the walk lists its index against no other. A clone of the
+  // same repository holds the worktree's `HEAD` commit, and its index measured against that commit names other files.
+  // No branch of the clone names that commit, so a file holding its text is no file restored from a branch.
+  it("records a file the session's command staged in a clone of the same repository inside a worktree before its first walk", async () => {
+    const { root, roots, owned, bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater();
+    const nested = join(worktree, "lib");
+    git(worktree, "clone", "--quiet", "-c", "core.autocrlf=false", root, nested);
+    git(nested, "update-ref", "-d", "refs/remotes/origin/other");
+    await shellInWorktree(bridge, async () => {
+      // The text `other`, the worktree's `HEAD`, holds there, where the clone's `HEAD` is `main`.
+      await writeFile(join(nested, "src", "a.py"), "old\nviolation\n");
+      git(nested, "add", "src/a.py");
+      owned.push(nested);
+      roots.push(worktree);
+    }, worktree);
+    expect(editPaths(auditGeneratedEdits)).toContain(named("lib/src/a.py"));
+  });
+
+  it("records a file marked assume-unchanged that the session's command changed in a worktree before its first walk whose listing of marked files failed", async () => {
+    const { roots, bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater();
+    git(worktree, "update-index", "--assume-unchanged", "src/a.py");
+    asyncGitCalls.failing = "-v";
+    try {
+      await shellInWorktree(bridge, async () => {
+        await writeFile(join(worktree, "src", "a.py"), "old\nviolation\nmine\n");
+        roots.push(worktree);
+      }, worktree);
+    } finally {
+      asyncGitCalls.failing = undefined;
+    }
+    expect(editPaths(auditGeneratedEdits)).toContain(named("src/a.py"));
+  });
+
+  // A binary file of no listed language is observed without a read: it has no read error, and no digest to judge it by.
+  it("records nothing of a binary file of no listed language that a worktree Git added during the session holds as committed", async () => {
+    const { roots, bridge, auditGeneratedEdits, worktree } = await worktreeAddedLater(async root => {
+      git(root, "switch", "--quiet", "other");
+      await writeFile(join(root, "src", "blob.raw"), "x\0y\n");
+      git(root, "add", "src/blob.raw");
+      git(root, "commit", "--quiet", "-m", "binary");
+      git(root, "switch", "--quiet", "main");
+      await awaitClockAfter(join(root, "src", "a.py"), join(root, "src", "gone.py"));
+    });
+    roots.push(worktree);
+    await shellInWorktree(bridge, () => undefined);
+    expect(editModes(auditGeneratedEdits)).toEqual([]);
+  });
+
+  // A committed source holding binary data, which Git's listings leave out as they do any file the index holds: with no
+  // text to judge it by, it goes to Git's reading, as at a first sight with no listing.
+  it("asks Git of a file of a worktree Git added during the session that its first walk could not read as text", async () => {
+    const { roots, bridge, auditGeneratedEdits, worktree } = await worktreeAddedLater(async root => {
+      git(root, "switch", "--quiet", "other");
+      await writeFile(join(root, "src", "bin.py"), "x = 1\0\n");
+      git(root, "add", "src/bin.py");
+      git(root, "commit", "--quiet", "-m", "binary");
+      git(root, "switch", "--quiet", "main");
+      await awaitClockAfter(join(root, "src", "a.py"), join(root, "src", "gone.py"));
+    });
+    roots.push(worktree);
+    asyncGitCalls.args.length = 0;
+    await shellInWorktree(bridge, () => undefined);
+    const blobs = asyncGitCalls.args.filter(args => args[args.indexOf("-C") + 1] === worktree && args.includes("cat-file"));
+    expect({ blobs: blobs.length, recorded: editPaths(auditGeneratedEdits) }).toEqual({ blobs: 1, recorded: [] });
+  });
+
+  // The session's reading measures a change in a worktree it knew from the `HEAD` it last saw there, which the walk's
+  // listings know nothing of. Git takes a file marked assume-unchanged as the index holds it, so `ls-files --modified` does
+  // not name it.
+  it("asks Git of a change in a worktree it knew whose walk is the first to read a folder there", async () => {
+    const root = await twoBranches();
+    const { worktree, extra } = await withWorktree(root, join(await workspace(), "w"));
+    await mkdir(join(worktree, "deep"));
+    await writeFile(join(worktree, "deep", "d.py"), "d\n");
+    git(worktree, "update-index", "--assume-unchanged", "src/a.py");
+    await awaitClockAfter(join(worktree, "deep", "d.py"), join(worktree, "src", "a.py"));
+    // Every walk the session's opening makes fails to list the folder.
+    const failing = async () => { throw new Error("EMFILE: too many open files"); };
+    discovery.directories.set(join(worktree, "deep"), Array.from({ length: 20 }, () => failing));
+    const { bridge, auditGeneratedEdits } = await opened(root, extra);
+    discovery.directories.delete(join(worktree, "deep"));
+    await shellInWorktree(bridge, () => writeFile(join(worktree, "src", "a.py"), "old\nviolation\nmine\n"));
+    expect(editModes(auditGeneratedEdits)).toContainEqual([repositoryPath(root, join(worktree, "src", "a.py")), "log"]);
+  });
+
+  // Only a worktree the session sees for the first time takes the walk's listings: a worktree it knew is read by Git,
+  // from the `HEAD` it last saw there, also where its walk is the first to read a folder.
+  it("asks Git of the files of a worktree it knew that Git lists as unchanged, where its walk is the first to read a folder there", async () => {
+    const root = await twoBranches();
+    git(root, "switch", "--quiet", "other");
+    await mkdir(join(root, "deep"));
+    await writeFile(join(root, "deep", "d.py"), "d\n");
+    git(root, "add", "deep/d.py");
+    git(root, "commit", "--quiet", "-m", "deep");
+    git(root, "switch", "--quiet", "main");
+    const { worktree, extra } = await withWorktree(root, join(await workspace(), "w"));
+    await writeFile(join(worktree, "src", "a.py"), "old\n");
+    await awaitClockAfter(join(worktree, "deep", "d.py"), join(worktree, "src", "a.py"));
+    const failing = async () => { throw new Error("EMFILE: too many open files"); };
+    discovery.directories.set(join(worktree, "deep"), Array.from({ length: 20 }, () => failing));
+    const { bridge } = await opened(root, extra);
+    discovery.directories.delete(join(worktree, "deep"));
+    asyncGitCalls.args.length = 0;
+    await shellInWorktree(bridge, () => { git(worktree, "checkout", "--", "src/a.py"); });
+    expect(asyncGitCalls.args.filter(args => args.includes("cat-file")).length).toBeGreaterThan(0);
+  });
+
+  /** Has the session observe the file at `path` through a write tool call that leaves it as it was: it audits nothing. */
+  async function observedByCall(bridge: CodeRuleBridge, path: string): Promise<void> {
+    await bridge.begin("write-1", "write", { path });
+    await bridge.finish("write-1");
+  }
+
+  // A session its runtime suspended carries over the `HEAD` it read of each worktree (`SessionWalkResume.gitSeen`), also
+  // of one Git removed meanwhile, and never read the `HEAD` of the worktree added there again. Knowing a `HEAD` of the
+  // checkout, a first sight sends a deletion there to Git's reading, which judges it against the kept `HEAD`: here the
+  // worktree was added again at that commit, so it records the deletion. A session that saw Git stop listing the
+  // worktree let go of its `HEAD` with it (`#forgetWorktrees`).
+  it("records a file it saw in a worktree removed while the session was suspended and added again at one commit, that its command deleted before the next walk", async () => {
+    const root = await twoBranches();
+    const place = join(await workspace(), "w");
+    const { worktree, roots } = await withWorktree(root, place);
+    // The worktree owns its files while Git does not list it.
+    const extra: Partial<CodeRuleAuditor> = {
+      sourceRoot: path => resolve(root, path).startsWith(`${worktree}${sep}`) ? worktree : root,
+      worktreeRoots: () => roots,
+    };
+    const { bridge } = await opened(root, extra);
+    const resume = await bridge.walkResume();
+    await bridge.close();
+    expect(resume?.gitSeen.heads.has(worktree)).toBe(true);
+    git(root, "worktree", "remove", worktree);
+    roots.length = 0;
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const second = createBridge(root, { ...auditor(auditGeneratedEdits), ...extra }, {
+      worktreeWalkGapMs: 0,
+      ...(resume === undefined ? {} : { resume }),
+    });
+    await second.openWorkspace("session-1");
+    await second.checkpoint("turn");
+    await second.settleWorktreeWalk();
+    git(root, "worktree", "add", "--quiet", place, "other");
+    const notes = join(worktree, "src", "notes.py");
+    await writeFile(notes, "notes\n");
+    await observedByCall(second, notes);
+    await shellInWorktree(second, async () => {
+      await rm(notes);
+      roots.push(worktree);
+    }, worktree);
+    expect(editPaths(auditGeneratedEdits)).toContain(repositoryPath(root, notes));
+  });
+
+  // A deletion neither listing names is of a path neither the index nor `HEAD` holds, which a reading with no `HEAD`
+  // known before takes for Git's too (`removedByGit`).
+  it("takes a file it saw in a worktree Git added during the session that a command deleted before its first walk for Git's, reading no blob", async () => {
+    const { roots, owned, bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater();
+    owned.push(worktree);
+    const notes = join(worktree, "src", "notes.py");
+    await writeFile(notes, "notes\n");
+    await observedByCall(bridge, notes);
+    asyncGitCalls.args.length = 0;
+    await shellInWorktree(bridge, async () => {
+      await rm(notes);
+      roots.push(worktree);
+    });
+    const started = (name: string) => asyncGitCalls.args.filter(args => args.includes(name)).length;
+    // The one `reflog` is the shared walk's (`gitFirstSightListing`): with no change left to ask of the checkout, the
+    // session starts no reading of Git's verdicts, which would start another.
+    expect({ deleted: editModes(auditGeneratedEdits).filter(([path]) => path === named("src/notes.py")), blobs: started("cat-file"), moves: started("reflog") })
+      .toEqual({ deleted: [], blobs: 0, moves: 1 });
+  });
+
+  /** A `prepare` of `worktreeAddedLater` that has Git ignore `pattern` in every worktree of the repository. */
+  function excluding(pattern: string): (root: string) => Promise<void> {
+    return async root => {
+      await mkdir(join(root, ".git", "info"), { recursive: true });
+      await appendFile(join(root, ".git", "info", "exclude"), `${pattern}\n`);
+    };
+  }
+
+  // A person who turned 'Follow .gitignore' off has the files Git ignores read: the auditor here ignores none, as such a
+  // lane's `ignoresPath` answers. Git's listings for a first sight leave out every file Git ignores and the index does
+  // not hold, so only a file Git names as holding `HEAD`'s text may be taken for Git's.
+  it("records a source Git ignores that the session's command wrote in a worktree before its first walk, where the session reads ignored files", async () => {
+    const { roots, bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater(excluding("src/ignored.py"));
+    await shellInWorktree(bridge, async () => {
+      await writeFile(join(worktree, "src", "ignored.py"), "violation\n");
+      roots.push(worktree);
+    }, worktree);
+    expect(editPaths(auditGeneratedEdits)).toContain(named("src/ignored.py"));
+  });
+
+  // With 'Follow .gitignore' on, no walk observes a file Git ignores, a new worktree's as any other's; the command's file
+  // Git does not ignore is recorded, so the case sees the take happen.
+  it("records only the file Git does not ignore of two the session's command wrote in a worktree before its first walk, where the session follows .gitignore", async () => {
+    const { roots, bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater(excluding("src/ignored.py"), {
+      ignoresPath: (path, directory) => !directory && basename(path) === "ignored.py",
+    });
+    await shellInWorktree(bridge, async () => {
+      await writeFile(join(worktree, "src", "ignored.py"), "violation\n");
+      await writeFile(join(worktree, "src", "kept.py"), "violation\n");
+      roots.push(worktree);
+    }, worktree);
+    expect(editPaths(auditGeneratedEdits)).toEqual([named("src/kept.py")]);
+  });
+
+  // Where Git ignores case (`core.ignorecase`, set on every Windows and macOS volume that does), it takes `src/A.py` for
+  // the index's `src/a.py`: `ls-files --others` leaves it out and `--modified` names it as the index does. On a volume
+  // that keeps case apart (Linux) the setting alone makes Git do the same.
+  it("records a file the session's command renamed to another case and changed in a worktree before its first walk, where Git ignores case", async () => {
+    const { roots, bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater(async root => {
+      git(root, "config", "core.ignorecase", "true");
+    });
+    await shellInWorktree(bridge, async () => {
+      await rename(join(worktree, "src", "a.py"), join(worktree, "src", "A.py"));
+      await writeFile(join(worktree, "src", "A.py"), "old\nviolation\nmine\n");
+      roots.push(worktree);
+    }, worktree);
+    expect(editPaths(auditGeneratedEdits)).toContain(named("src/A.py"));
   });
 
   it("walks a worktree inside the session's folder once", async () => {
@@ -5309,11 +6393,11 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     // The walk reads each level whole before the next, so this gate holds it after it has read `top.py`.
     const walk = holdDiscovery("directories", join(worktree, "deep", "deeper"));
     await bridge.checkpoint("turn");
-    await walk.entered;
+    const { settled } = await worktreeWalkHeld(bridge, walk);
     await writeFile(join(worktree, "top.py"), "old\nviolation\n");
     await bridge.checkpoint("turn");
     walk.release();
-    await bridge.settleWorktreeWalk();
+    await settled;
     expect(auditedPaths(auditGeneratedEdits)).toEqual([repositoryPath(root, join(worktree, "top.py"))]);
   });
 
@@ -5396,7 +6480,9 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     ]);
   });
 
-  it("records another writer's change in a worktree Git added during the session, made before that worktree's first walk", async () => {
+  // The walk's first read of a worktree is its baseline: a change before it is told from nothing, so it is no session's
+  // and the repository records none. Each session used to record every file stamped since it opened there (#534).
+  it("records no other writer's change in a worktree Git added during the session, made before that worktree's first walk", async () => {
     const root = await twoBranches();
     const roots: string[] = [];
     const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
@@ -5414,11 +6500,7 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     await writeFile(join(worktree, "src", "a.py"), "old\nviolation\nmine\n");
     roots.push(worktree);
     await shellInWorktree(bridge, () => undefined);
-    const path = relative(root, join(worktree, "src", "a.py")).split(sep).join("/");
-    // Whether Git's own write of src/new.py is recorded too depends on how its checkout wrote line breaks.
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits, batch.mode])).toEqual([[expect.arrayContaining([
-      { path, language: "python", previousReadError: "Source changed during initial discovery without a captured preimage", generatedText: "old\nviolation\nmine\n" },
-    ]), "log"]]);
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
   });
 
   it("records a file a shell command moved into another worktree, stamped before the session, and measures its next edit from that text", async () => {
@@ -5498,12 +6580,12 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     const { bridge, auditGeneratedEdits } = await opened(root, extra);
     const walk = holdDiscovery("directories", join(worktree, "deep"));
     await bridge.checkpoint("turn");
-    await walk.entered;
+    const { settled } = await worktreeWalkHeld(bridge, walk);
     git(root, "worktree", "remove", "--force", worktree);
     roots.length = 0;
     await bridge.checkpoint("turn");
     walk.release();
-    await bridge.settleWorktreeWalk();
+    await settled;
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
   });
 
@@ -5528,13 +6610,13 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     roots.push(nested);
     const walk = holdDiscovery("directories", deepest);
     await bridge.checkpoint("turn");
-    await walk.entered;
+    const { settled } = await worktreeWalkHeld(bridge, walk);
     git(root, "worktree", "remove", "--force", nested);
     roots.splice(roots.indexOf(nested), 1);
     // The session folder's walk finds the worktree gone: the held walk no longer takes its files as a baseline.
     await bridge.checkpoint("turn");
     walk.release();
-    await bridge.settleWorktreeWalk();
+    await settled;
     await bridge.checkpoint("turn");
     await bridge.settleWorktreeWalk();
     // No one wrote these files. A walk that kept their text recorded each one created, then deleted; a session that kept
@@ -5569,10 +6651,10 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     // The walk reads each level whole before the next, so this gate holds it once it has read every file there.
     const walk = holdDiscovery("directories", join(worktree, "deep", "deeper"));
     await bridge.checkpoint("turn");
-    await walk.entered;
+    const { settled } = await worktreeWalkHeld(bridge, walk);
     await rm(join(worktree, ".git"));
     walk.release();
-    await bridge.settleWorktreeWalk();
+    await settled;
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
   });
 
@@ -5665,9 +6747,12 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     git(root, "worktree", "remove", "--force", worktree);
     git(root, "worktree", "add", "--quiet", worktree, "third");
     roots.push(worktree);
-    await shellInWorktree(bridge, () => writeFile(join(worktree, "src", "again.py"), "violation\n"));
+    // The first read of the worktree added again is its baseline, as of any worktree new to the session (#534): a write
+    // there after it is the session's own when its call runs there.
+    await bothWalks();
+    await shellInWorktree(bridge, () => writeFile(join(worktree, "src", "again.py"), "violation\n"), worktree);
     const recorded = auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => [edit.path, batch.mode]));
-    expect(recorded).toContainEqual([repositoryPath(root, join(worktree, "src", "again.py")), "log"]);
+    expect(recorded).toContainEqual([repositoryPath(root, join(worktree, "src", "again.py")), undefined]);
   });
 
   // A session folder walk re-syncs the worktrees outside the queue the session's take of a walk of the other worktrees
@@ -5708,8 +6793,8 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
 
   // Git can stop listing a worktree as the session's take of a walk re-syncs, and list another one at that path while the
   // take waits on the evaluator (`git worktree add` there, which a session folder walk's re-sync sees): what the walk read
-  // of the removed worktree is none of the new one's, which the walk after takes as a first sight, and what it read of a
-  // worktree Git kept listing stays.
+  // of the removed worktree is none of the new one's, which the walk after reads as new, and what it read of a worktree
+  // Git kept listing stays.
   it("keeps no `HEAD` a walk read of a worktree Git listed again at its path while the session took the walk", async () => {
     const root = await twoBranches();
     git(root, "branch", "third", "main");
@@ -5750,13 +6835,48 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     // does, with no preimage from the removed worktree.
     const third = execFileSync("git", ["rev-parse", "third"], { cwd: root, encoding: "utf8" }).trim();
     expect((await bridge.walkResume())?.gitSeen.heads.get(worktree)).toBe(third);
-    expect(recordedIn(root, worktree, batches)).toEqual([["a.py", FIRST_SIGHT]]);
+    // Its first read is its baseline, as of any worktree new to the session (#534): nothing of the removed worktree is
+    // a preimage, and a write there after is measured from the new worktree's text.
+    expect(recordedIn(root, worktree, batches)).toEqual([]);
+    expect(await writtenThere(bridge, worktree, () => batches)).toEqual([["a.py", "old\nmine\n"]]);
+  });
+
+  // Each walk learns Git's list of the worktrees before it takes it (`learnWorktreeRoots`), so the lists that let go of a
+  // removed worktree and find another at its path start no Git on the daemon's thread, and each list taken still decides
+  // what the session holds of a worktree (`walkHeld`): what the walk running meanwhile read of the removed worktree is
+  // none of the new one's, which the walk after reads as new.
+  it("reads as new a worktree Git listed again at its path while a walk ran, each list learnt off the daemon's thread", async () => {
+    const root = await twoBranches();
+    git(root, "branch", "third", "main");
+    const { worktree, roots, extra } = await withWorktree(root, join(await workspace(), "w"));
+    const place = join(await workspace(), "kept");
+    git(root, "worktree", "add", "--quiet", "--detach", place, "main");
+    const kept = await realpath(place);
+    roots.push(kept);
+    const file = join(kept, "src", "a.py");
+    const registry = learningRoots(roots);
+    const { bridge, auditGeneratedEdits } = await opened(root, { ...extra, ...registry.auditor });
+    discovery.lstats.set(file, [async () => {
+      roots.splice(roots.indexOf(worktree), 1);
+      await bridge.checkpoint("turn");
+      await addedAgain(root, worktree);
+      roots.push(worktree);
+      await bridge.checkpoint("turn");
+    }]);
+    await shell(bridge, () => writeFile(file, "old\nmine\n"));
+    await bridge.settleWorktreeWalk();
+    expect(discovery.lstats.get(file)).toEqual([]);
+    // Its first read is its baseline, as of any worktree new to the session: a write there after is measured from the
+    // new worktree's text.
+    const batches = () => auditGeneratedEdits.mock.calls.map(([, batch]) => batch);
+    expect({ blocking: registry.state.blocking, recorded: recordedIn(root, worktree, batches()) }).toEqual({ blocking: 0, recorded: [] });
+    expect(await writtenThere(bridge, worktree, batches)).toEqual([["a.py", "old\nmine\n"]]);
   });
 
   // A session folder walk re-syncs the worktrees while a walk of the other worktrees reads them, so Git can stop listing
   // a worktree the walk has read, and list another one at its path, before the session takes the walk: what the walk
-  // found of the removed worktree is none of the new one's, which the walk after takes as a first sight.
-  it("takes as a first sight a worktree Git listed again at its path while a walk of the other worktrees ran", async () => {
+  // found of the removed worktree is none of the new one's, which the walk after reads as new.
+  it("reads as new a worktree Git listed again at its path while a walk of the other worktrees ran", async () => {
     const root = await twoBranches();
     git(root, "branch", "third", "main");
     const { worktree, roots, extra } = await withWorktree(root, join(await workspace(), "w"));
@@ -5777,14 +6897,64 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     await shell(bridge, () => writeFile(file, "old\nmine\n"));
     await bridge.settleWorktreeWalk();
     expect(discovery.lstats.get(file)).toEqual([]);
-    expect(recordedIn(root, worktree, auditGeneratedEdits.mock.calls.map(([, batch]) => batch))).toEqual([["a.py", FIRST_SIGHT]]);
+    // Its first read is its baseline, as of any worktree new to the session (#534): nothing of the removed worktree is
+    // a preimage, and a write there after is measured from the new worktree's text.
+    const batches = () => auditGeneratedEdits.mock.calls.map(([, batch]) => batch);
+    expect(recordedIn(root, worktree, batches())).toEqual([]);
+    expect(await writtenThere(bridge, worktree, batches)).toEqual([["a.py", "old\nmine\n"]]);
+  });
+
+  // Git can add worktrees while a walk of the other worktrees runs, and meanwhile stop listing a worktree the walk has
+  // read and list another one at its path. The walk after shows the session all of them first: the files of the new
+  // worktrees, which Git lists as unchanged, cost no Git read in the queue a shell command's result waits on, and the
+  // worktree listed again is read as new, with no preimage from the one removed.
+  it("asks Git nothing of worktrees added while Git listed another again at its path, and reads that one as new", async () => {
+    const root = await twoBranches();
+    git(root, "branch", "third", "main");
+    const { worktree, roots, extra } = await withWorktree(root, join(await workspace(), "w"));
+    const place = join(await workspace(), "kept");
+    git(root, "worktree", "add", "--quiet", "--detach", place, "main");
+    const kept = await realpath(place);
+    roots.push(kept);
+    const file = join(kept, "src", "a.py");
+    const { bridge, auditGeneratedEdits } = await opened(root, extra);
+    const added: string[] = [];
+    // The walk reads the worktrees in the order Git lists them: the first is read by the time it looks at the file.
+    discovery.lstats.set(file, [async () => {
+      roots.splice(roots.indexOf(worktree), 1);
+      await bridge.checkpoint("turn");
+      await addedAgain(root, worktree);
+      for (const name of ["n1", "n2"]) {
+        const at = join(await workspace(), name);
+        git(root, "worktree", "add", "--quiet", "--detach", at, "other");
+        added.push(await realpath(at));
+      }
+      roots.push(worktree, ...added);
+      await bridge.checkpoint("turn");
+    }]);
+    asyncGitCalls.args.length = 0;
+    await shell(bridge, () => writeFile(file, "old\nmine\n"));
+    await bridge.settleWorktreeWalk();
+    expect(discovery.lstats.get(file)).toEqual([]);
+    // The one `reflog` of each new worktree is the shared walk's (`gitFirstSightListing`); a session's reading of Git's
+    // verdicts starts one more beside its `cat-file`.
+    const startedIn = (checkout: string) => {
+      const there = asyncGitCalls.args.filter(args => args[args.indexOf("-C") + 1] === checkout);
+      return { blobs: there.filter(args => args.includes("cat-file")).length, moves: there.filter(args => args.includes("reflog")).length };
+    };
+    expect(added.map(startedIn)).toEqual([{ blobs: 0, moves: 1 }, { blobs: 0, moves: 1 }]);
+    // Its first read is its baseline, as of any worktree new to the session: a write there after is measured from the
+    // new worktree's text.
+    const batches = () => auditGeneratedEdits.mock.calls.map(([, batch]) => batch);
+    expect(recordedIn(root, worktree, batches())).toEqual([]);
+    expect(await writtenThere(bridge, worktree, batches)).toEqual([["a.py", "old\nmine\n"]]);
   });
 
   // Each start of the walk the sessions of a repository share lists the worktrees again for every session watching, so
   // Git can stop listing a worktree, and list another one at its path, while the evaluator weighs a change a walk found
-  // in it: when the evaluator then fails, what the session saw of the removed worktree is not put back, and the walk
-  // after takes the new one as a first sight.
-  it("takes as a first sight a worktree Git listed again at its path while the evaluator weighed a walk's change there, then failed", async () => {
+  // in it: when the evaluator then fails, neither what the session saw of the removed worktree nor the change it was to
+  // record for the repository is put back, and the walk after reads the new one as new.
+  it("reads as new a worktree Git listed again at its path while the evaluator weighed a walk's change there, then failed", async () => {
     const root = await twoBranches();
     git(root, "branch", "third", "main");
     const { worktree, roots, extra } = await withWorktree(root, join(await workspace(), "w"));
@@ -5829,7 +6999,10 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     await bridge.settleWorktreeWalk();
     await Promise.all(turns);
     await bridge.settleWorktreeWalk();
-    expect(recordedIn(root, worktree, batches)).toEqual([["a.py", "none"], ["a.py", FIRST_SIGHT]]);
+    // Its first read is its baseline, as of any worktree new to the session (#534): the failed record of the removed
+    // worktree's change is not made of the new one's file, and a write there after is measured from the new one's text.
+    expect(recordedIn(root, worktree, batches)).toEqual([["a.py", "none"]]);
+    expect(await writtenThere(bridge, worktree, () => batches)).toEqual([["a.py", "old\nmine\n"]]);
   });
 
   // A checkout inside the session folder can be deleted, or a file can take its folder's place: whichever way a kept
@@ -5929,18 +7102,36 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     }], "log"]]);
   });
 
-  // A walk shows the session first each file of a folder the last walk could not read, as of a worktree new to it.
+  // A walk shows the session first each file of a folder the last walk could not read, as of a worktree new to it: only
+  // the session's own write there is a change of its, here a command's that ran in the worktree.
   it("records nothing of a worktree whose `.git` entry went before a walk that first read a folder there read Git", async () => {
     const root = await twoBranches();
     const { worktree, extra } = await withWorktree(root, join(await workspace(), "w"));
     await mkdir(join(worktree, "deep"));
     discovery.directories.set(join(worktree, "deep"), [async () => { throw new Error("EMFILE: too many open files"); }]);
     const { bridge, auditGeneratedEdits } = await opened(root, extra);
-    await writeFile(join(worktree, "deep", "new.py"), "violation\n");
-    await rm(join(worktree, ".git"));
+    await shell(bridge, async () => {
+      await writeFile(join(worktree, "deep", "new.py"), "violation\n");
+      await rm(join(worktree, ".git"));
+    }, worktree);
     await bridge.checkpoint("turn");
     await bridge.settleWorktreeWalk();
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
+  });
+
+  // The session holds a read of the rest of the worktree, so it records for the repository what no session made there.
+  it("records for the repository a write no session made that a walk first reading a folder of a worktree finds there", async () => {
+    const root = await twoBranches();
+    const { worktree, extra } = await withWorktree(root, join(await workspace(), "w"));
+    await mkdir(join(worktree, "deep"));
+    discovery.directories.set(join(worktree, "deep"), [async () => { throw new Error("EMFILE: too many open files"); }]);
+    const { bridge, auditGeneratedEdits } = await opened(root, extra);
+    await writeFile(join(worktree, "deep", "new.py"), "violation\n");
+    await bridge.checkpoint("turn");
+    await bridge.settleWorktreeWalk();
+    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits.map(edit => edit.path), batch.mode, batch.owner])).toEqual([
+      [[repositoryPath(root, join(worktree, "deep", "new.py"))], "log", "repository"],
+    ]);
   });
 
   it("records a write a walk that first reads a folder of a worktree finds there, its `.git` entry kept", async () => {
@@ -5949,11 +7140,11 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     await mkdir(join(worktree, "deep"));
     discovery.directories.set(join(worktree, "deep"), [async () => { throw new Error("EMFILE: too many open files"); }]);
     const { bridge, auditGeneratedEdits } = await opened(root, extra);
-    await writeFile(join(worktree, "deep", "new.py"), "violation\n");
+    await shell(bridge, () => writeFile(join(worktree, "deep", "new.py"), "violation\n"), worktree);
     await bridge.checkpoint("turn");
     await bridge.settleWorktreeWalk();
     expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits.map(edit => edit.path), batch.mode])).toEqual([
-      [[repositoryPath(root, join(worktree, "deep", "new.py"))], "log"],
+      [[repositoryPath(root, join(worktree, "deep", "new.py"))], undefined],
     ]);
   });
 
@@ -6022,11 +7213,11 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     const { bridge, auditGeneratedEdits } = await opened(root, extra);
     const walk = holdDiscovery("directories", join(worktree, "src"));
     await bridge.checkpoint("turn");
-    await walk.entered;
+    const { settled } = await worktreeWalkHeld(bridge, walk);
     git(root, "worktree", "remove", worktree);
     roots.length = 0;
     walk.release();
-    await bridge.settleWorktreeWalk();
+    await settled;
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
   });
 });
@@ -6935,14 +8126,14 @@ describe("ToolCallWindows", () => {
   it("says when the first command still running as a walk began started, ordering ends and the walk by count, not by the clock", () => {
     const windows = new ToolCallWindows();
     windows.begin("edit", 5);
-    windows.begin("before", 10, true);
+    windows.begin("before", 10, { command: true });
     windows.finish("before", 20);
     const walk = windows.ends;
     expect(windows.commandSince(walk)).toBeUndefined();
-    windows.begin("running", 30, true);
+    windows.begin("running", 30, { command: true });
     expect(windows.commandSince(walk)).toBe(30);
     // Its end reads the same on the clock as the end of the call before the walk, yet it ended after the walk began.
-    windows.begin("ending", 15, true);
+    windows.begin("ending", 15, { command: true });
     windows.finish("ending", 20);
     expect(windows.commandSince(walk)).toBe(15);
     windows.finish("running", 40);
@@ -6961,6 +8152,34 @@ describe("ToolCallWindows", () => {
     expect(windows.ranDuring(MAX_FINISHED_CALLS * 10, MAX_FINISHED_CALLS * 10)).toBe(true);
   });
 
+  it("counts only the calls that ran or named a file where asked, and forgets one once the walks of all its places answered for it", () => {
+    const windows = new ToolCallWindows();
+    const placesOf = (call: CallPlace) => [call.folder === "../w" ? "../w" : undefined, ...call.paths.map(path => (path.startsWith("../w/") ? "../w" : undefined))];
+    const inWorktree = { place: "../w", counted: (call: CallPlace) => placesOf(call).includes("../w") };
+    const ownOnly = { counted: (call: CallPlace) => !inWorktree.counted(call) };
+    windows.begin("here", 10);
+    windows.finish("here", 20);
+    windows.begin("there", 10, { place: { folder: "../w", paths: [] } });
+    windows.finish("there", 20);
+    // An edit tool run from the session folder that writes into the worktree: two places, two walks.
+    windows.begin("edit", 22, { place: { folder: ".", paths: ["../w/src/a.py"] } });
+    windows.finish("edit", 24);
+    const walk = windows.ends;
+    // Ended after both walks began, though they may read the clock after this end.
+    windows.begin("late", 25, { place: { folder: "../w", paths: [] } });
+    windows.finish("late", 28);
+    windows.begin("running", 30, { place: { folder: ".", paths: [] } });
+    expect([windows.ranDuring(15, 15, inWorktree), windows.ranDuring(23, 23, inWorktree), windows.ranDuring(35, 35, inWorktree)]).toEqual([true, true, false]);
+    expect(windows.ranDuring(35, 35)).toBe(true);
+    // The session folder's walk answers for its own place: the calls with a place in the worktree wait for its walk.
+    windows.answered(walk, [], placesOf);
+    expect([windows.ranDuring(15, 15, ownOnly), windows.ranDuring(15, 15, inWorktree), windows.ranDuring(23, 23), windows.ranDuring(23, 23, inWorktree)])
+      .toEqual([false, true, false, true]);
+    windows.answeredIn("../w", { at: 30, ends: walk }, placesOf);
+    expect([windows.ranDuring(15, 24, inWorktree), windows.ranDuring(15, 24)]).toEqual([false, false]);
+    expect(windows.ranDuring(27, 27, inWorktree)).toBe(true);
+  });
+
   it(`keeps the newest ${MAX_FINISHED_CALLS} finished calls while a walk could not read a file, each for that file alone`, () => {
     const windows = new ToolCallWindows();
     for (let call = 0; call <= MAX_FINISHED_CALLS; call += 1) {
@@ -6969,15 +8188,16 @@ describe("ToolCallWindows", () => {
       windows.answered(windows.ends, [{ after: 0, through: windows.ends }]);
     }
     const held = { after: 0, through: windows.ends };
-    expect(windows.ranDuring(0, 0, held)).toBe(false);
-    expect(windows.ranDuring(10, 10, held)).toBe(true);
+    expect(windows.ranDuring(0, 0, { held })).toBe(false);
+    expect(windows.ranDuring(10, 10, { held })).toBe(true);
     expect(windows.ranDuring(10, 10)).toBe(false);
   });
 
-  it("says a call named a file and ran when it was written, from its start to its end, and only for the files it named", () => {
+  it("says a call answered while the evaluator opened named a file and ran when it was written, from its start to its end, and only for the files it named", () => {
     const windows = new ToolCallWindows();
-    windows.begin("write", 10, false, ["src/a.py"]);
-    windows.begin("command", 10, true);
+    windows.begin("write", 10, { unwatched: true, place: { folder: undefined, paths: ["src/a.py"] } });
+    windows.begin("command", 10, { command: true, unwatched: true });
+    windows.begin("begun", 10, { place: { folder: undefined, paths: ["src/b.py"] } });
     expect(windows.namedAt("src/a.py", 9)).toBe(false);
     expect(windows.namedAt("src/a.py", 10)).toBe(true);
     expect(windows.namedAt("src/b.py", 12)).toBe(false);

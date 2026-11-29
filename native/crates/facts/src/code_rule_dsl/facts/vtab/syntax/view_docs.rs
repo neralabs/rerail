@@ -1,11 +1,12 @@
 //! A document's entry for its views' reads (decision 0353 step 4c, `rerail_clif::view_reads::ViewDoc`): in the
-//! block its projection's numbering is in, which it refers to, with the derived table of its tape's codes (each
-//! code's kind atom and field atom, a few hundred u32s). No per-node column: a node's row is read off the tape. The
+//! block its projection's numbering is in, which it refers to. A code's kind atom and field atom are its language's,
+//! in the codes' directory the binary holds (decision 0697), which the reads are passed: no entry makes them. No
+//! per-node column: a node's row is read off the tape. The
 //! tape's rows' derived columns (`tape_rows::Derived`: a gap's or a digest's atom, a child's place, the visit order),
 //! where its program reads them, are runs of it too.
 
 use super::cells::{Block, Cells, Desc};
-use super::{Dialect, Placement, Projected, field_atom};
+use super::{Dialect, Placement, Projected};
 use rerail_clif::ids::Run;
 use rerail_clif::view_reads::ViewDoc;
 use std::sync::Arc;
@@ -19,51 +20,38 @@ pub struct ViewEntry {
 unsafe impl Send for ViewEntry {}
 unsafe impl Sync for ViewEntry {}
 
-/// An entry's codes' table: each code's kind atom, field atom and (where `op` is read) name atom.
-pub struct Codes {
-    _kinds: Cells<u32>,
-    _fields: Cells<u32>,
+/// What an entry's runs point at that it made itself: its codes' name atoms (where the batch reads `op`), and a
+/// guest's spans as its host places them (`ViewDoc::placed`), where no word of the entry maps them. A code's kind and
+/// field are its language's, in the codes' directory the binary holds (decision 0697): no entry makes them.
+pub struct Filled {
     _names: Option<Cells<u32>>,
     /// A string's normalized pieces' spans as its host places them (`ViewDoc::placed`), which no word of the entry maps.
     _placed: Option<Cells<u64>>,
     /// An embedder's program's segments (`ViewDoc::segments`).
     _segments: Option<Cells<u32>>,
+    /// The packed map of a numbered node's tape node (`ViewDoc::node_x`).
+    _node_x: Option<Cells<u32>>,
 }
 
 impl ViewEntry {
-    /// `p`'s entry, in `block` (its projection's, which its numbering is in), its kinds as `dialect` holds them, and
-    /// its codes' names interned in `names` where the batch reads `op`: written whole on the first ask, the same entry
-    /// after.
-    pub fn new(block: &Arc<Block>, p: &Projected, dialect: &Dialect, names: Option<&dyn crate::content_store::AtomTable>) -> Self {
+    /// `p`'s entry, in `block` (its projection's, which its numbering is in), and its codes' names (as `dialect` names
+    /// them) interned in `names` where the batch reads `op`: written whole on the first ask, the same entry after.
+    /// `dialect` `None`: a document with no grammar (a text read as text only), which has no nodes, so no name.
+    pub fn new(block: &Arc<Block>, p: &Projected, dialect: Option<&Dialect>, names: Option<&dyn crate::content_store::AtomTable>) -> Self {
         assert!(Arc::ptr_eq(p.block(), block), "an entry is in its projection's block");
-        let (desc, codes) = p.entry();
-        codes.get_or_init(|| Self::fill(block, p, dialect, desc, names));
+        let (desc, filled) = p.entry();
+        filled.get_or_init(|| Self::fill(block, p, dialect, desc, names));
         ViewEntry { desc: desc.as_ptr() }
     }
 
-    /// Writes the rest of `p`'s entry `desc` (its key, file and tag are there from the start), and returns its codes'
-    /// table.
-    fn fill(block: &Arc<Block>, p: &Projected, dialect: &Dialect, desc: &Desc<ViewDoc>, names: Option<&dyn crate::content_store::AtomTable>) -> Codes {
+    /// Writes the rest of `p`'s entry `desc` (its key, file and tag are there from the start), and returns what it
+    /// made itself.
+    fn fill(block: &Arc<Block>, p: &Projected, dialect: Option<&Dialect>, desc: &Desc<ViewDoc>, names: Option<&dyn crate::content_store::AtomTable>) -> Filled {
         let f = p.f();
         let n = f.code_count();
-        // copy: derived (each code's kind and field atom, computed once from the tape's code table and the dialect)
-        let kinds = Cells::build(block, n.max(1), |out| {
-            for (c, k) in out.iter_mut().enumerate().take(n) {
-                *k = dialect.kind_of_atom(f.code_entry(c as u32).0);
-            }
-            n
-        })
-        .expect("a batch's block holds its entries");
-        let fields = Cells::build(block, n.max(1), |out| {
-            for (c, k) in out.iter_mut().enumerate().take(n) {
-                *k = field_atom(p.tag(), f.code_entry(c as u32).1);
-            }
-            n
-        })
-        .expect("a batch's block holds its entries");
         // Each code's name atom: an interned text, the `op` view's `s` of an anonymous child of that code (decision
         // 0353 row 7), which the host and the kernels read here alone.
-        let names = names.map(|atoms| {
+        let names = names.zip(dialect).map(|(atoms, dialect)| {
             let named: Vec<&str> = (0..n).map(|c| dialect.atom_name(f.code_entry(c as u32).0)).collect();
             let interned = atoms.intern_all(&named).expect("the store's atoms intern the kinds' names");
             Cells::build(block, n.max(1), |out| {
@@ -81,7 +69,7 @@ impl ViewEntry {
             Cells::build(block, n.max(1), |out| {
                 for (l, o) in out.iter_mut().enumerate().take(n) {
                     let [s, e] = place.host(p.span(l as u32));
-                    *o = u64::from(s) << 32 | u64::from(e);
+                    *o = u64::from(s) << 32 | u64::from(e); // bits: a span's start and end
                 }
                 n
             })
@@ -101,35 +89,43 @@ impl ViewEntry {
             ),
             _ => None,
         });
+        // The packed map (`rerail_clif::packed`, about 1.25 bytes an entry): a numbered node's tape node by number.
+        let node_x = (p.len() > 0).then(|| {
+            let xs: Vec<u32> = super::granules::ids(p.table(), p.ranks(), super::ranks::Item::Node, p.len()).map(|(_, x, _)| x).collect();
+            // copy: derived (the numbering's answers, computed once from it, a byte an entry)
+            Cells::build(block, rerail_clif::packed::words(xs.len()), |out: &mut [u32]| rerail_clif::packed::build(&xs, out).0)
+                .expect("a batch's block holds its entries")
+        });
         let d = desc.as_ptr();
         // SAFETY: the entry is written by this alone (inside its projection's `OnceLock`), and its runs point at cells
         // of the same block (the numbering's descriptor among them), which live as long as it.
         unsafe {
-            (*d).preorder = u32::from(p.defs.is_none());
+            (*d).preorder = if p.tape_ids() { rerail_clif::view_reads::IDS_TAPE } else { u32::from(p.defs.is_none()) };
             (*d).nodes = p.len();
+            // Every numbered node's tape parent numbered (its root's too): the root's children walked as any parent's.
+            (*d).parented = u32::from(p.parented() == p.len());
+            if let Some(c) = &node_x {
+                Run::set(&raw mut (*d).node_x, c.as_ptr(), c.len());
+            }
             Run::set(&raw mut (*d).numbering, p.ranks().desc().cast::<rerail_clif::ids::Numbering>(), 1);
-            Run::set(&raw mut (*d).kinds, kinds.as_ptr(), kinds.len());
-            Run::set(&raw mut (*d).fields, fields.as_ptr(), fields.len());
             if let Some(names) = &names {
                 Run::set(&raw mut (*d).names, names.as_ptr(), names.len());
             }
-            // A node's place: read in its tape's auxiliary index (`tape_place`), or the derived column.
-            if p.places_by_index() {
-                (*d).places_by_index = 1;
-            } else {
-                let places = p.places_column();
-                Run::set(&raw mut (*d).places, places.as_ptr(), places.len());
-            }
+            // A node's place, read in its tape's auxiliary index (`tape_place`, `tape_place_past_comments`).
+            (*d).place = p.place_kind() as u32;
             // The tape's rows' derived columns made by now (`tape_rows::derive`: those its program reads).
-            let (columns, named) = p.derived.made();
-            let [before, after, visits, digests] = columns;
-            for (run, cells) in [(&raw mut (*d).gaps[0], before), (&raw mut (*d).gaps[1], after), (&raw mut (*d).visits, visits), (&raw mut (*d).digests, digests)] {
+            let (columns, named, digests) = p.derived.made();
+            let [before, after, visits] = columns;
+            for (run, cells) in [(&raw mut (*d).gaps[0], before), (&raw mut (*d).gaps[1], after), (&raw mut (*d).visits, visits)] {
                 if let Some(c) = cells {
                     Run::set(run, c.as_ptr(), c.len());
                 }
             }
             if let Some(c) = named {
                 Run::set(&raw mut (*d).named, c.as_ptr(), c.len());
+            }
+            if let Some(c) = digests {
+                Run::set(&raw mut (*d).digests, c.as_ptr(), c.len());
             }
             // core.rerail's positions (`Locs`), for the `Loc` views: their places are read in the lines the document's
             // row points at (`ViewRow::lines`: the file's `LineTable`, a guest's host's).
@@ -164,7 +160,7 @@ impl ViewEntry {
                 }
             }
         }
-        Codes { _kinds: kinds, _fields: fields, _names: names, _placed: placed, _segments: segments }
+        Filled { _names: names, _placed: placed, _segments: segments, _node_x: node_x }
     }
 
     /// `p`'s positions where the views' reads answer its `Loc` rows: core.rerail's; a guest's through its host's

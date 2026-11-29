@@ -91,7 +91,7 @@ impl Language for GrammarDialect {
 
     /// A dialect whose patterns are its parser's own trees (Blade's, Forte's) builds them so
     /// (`tape::TreeParser::build_pattern`); every other dialect's are tapes of tree-sitter trees, written as
-    /// documents are: no token the grammar implies (`tape::pattern_doc`, RER-131).
+    /// documents are: no token the grammar implies (`tape::pattern_doc`, decision 0161).
     fn build_pattern(&self, builder: &PatternBuilder) -> Result<Pattern, PatternError> {
         match crate::code_rule_dsl::tape::tree_parser(*self)
             .and_then(|parser| parser.build_pattern(builder))
@@ -452,7 +452,7 @@ pub fn rule_pattern(
 }
 
 /// The patterns one compilation of a query has compiled, by language and text (`pattern_key`). A pattern's tree is
-/// tree-sitter's parse of its text written as a tape (`tape::pattern_doc`, RER-131): a parse, an encode and a
+/// tree-sitter's parse of its text written as a tape (`tape::pattern_doc`, decision 0161): a parse, an encode and a
 /// restore. A query asks for the same pattern several times (the comparisons' captures for each of its dialects,
 /// its declared captures, the matcher), so its compilation compiles each once and hands out copies. The table is
 /// the compilation's and goes with it: nothing outlives the query (no process-wide memo, decision 0104). One that
@@ -655,6 +655,15 @@ pub fn label_named(name: &str) -> Option<&'static str> {
         .map(|dialect| dialect.label)
 }
 
+include!(concat!(env!("OUT_DIR"), "/repeated_fields.rs"));
+
+/// Whether a node of `lang`'s grammar may hold field `name` more than once (`node-types.json`'s `multiple`, any
+/// node's: `if_statement`'s `alternative`), from its grammar (`tape::field_multiplicity`); `None` where the dialect has
+/// no such list (a token grammar's, or one not understood). A field that repeats nowhere names one child of a parent.
+pub fn field_repeats(lang: GrammarDialect, name: &str) -> Option<bool> {
+    repeated_fields(lang).map(|fields| fields.binary_search_by(|f| (*f).cmp(name)).is_ok())
+}
+
 /// A dialect's persisted tape tag.
 pub fn tape_tag(lang: GrammarDialect) -> Option<u8> {
     let tag = dialect(lang).map(|dialect| dialect.tape_tag);
@@ -827,6 +836,8 @@ pub trait LanguageBase: Send + Sync {
     fn parsed_by_forte(&self) -> bool;
     /// The kinds of its parenthesized expressions (`ScopeRules::PAREN_KINDS`).
     fn paren_kinds(&self) -> &'static [&'static str];
+    /// Its node path tables (`Adapter::NODE_PATH`, decision 0722).
+    fn path_tables(&self) -> &'static crate::code_rule_dsl::path_tables::PathTables;
 }
 
 /// `family`'s base, where its pack is registered (a family left out of the build has none).

@@ -42,7 +42,14 @@ pub fn region_of(mut m: Mutable<u8>, keep: Keep) -> Region {
 /// Where a room's region lies: its block and its first byte's offset there (none for a region not in a block, a
 /// crate's own test's on the heap).
 pub fn place_of(r: &Region) -> Option<(&Arc<Block>, usize)> {
-    r.owner().downcast_ref::<Held>().map(|h| (h.0.region().block(), h.0.region().at()))
+    let owner = r.owner();
+    if let Some(h) = owner.downcast_ref::<Held>() {
+        return Some((h.0.region().block(), h.0.region().at()));
+    }
+    if let Some(l) = owner.downcast_ref::<crate::long::InLong>() {
+        return Some(l.place());
+    }
+    owner.downcast_ref::<crate::scratch::OnStack>().map(|s| s.place())
 }
 
 /// Where a vector lies (`rerail_vector::vector::Vector`): its block and its first `T`'s offset there.
@@ -64,10 +71,103 @@ impl Room for InBlock {
     }
 }
 
-/// The run's room: where a structure made with no room (`Default`) lives. The engine installs the facts layer's
-/// (`rows::run_room`: the run's open relation block) at load (`rerail_vector::install_default_room`); a crate's own
-/// tests, below it, take the heap's.
-pub use rerail_vector::{default_room, install_default_room};
+/// Free-listed blocks a thread keeps for its large regions (`scratch::LARGE` bytes and more, which its stack and its
+/// long room send to it: `FreeRoom::large`; decision 0342: big pieces, not millions of small ones), the next leased
+/// when one is full; a block goes when its last region does. Its lock is its thread's but for a free from another.
+pub struct FreeRoom {
+    open: std::sync::Mutex<Option<Arc<Block>>>,
+    /// The bytes each block reserves (address space; pages are touched as used).
+    block: usize,
+}
+
+/// The bytes a thread's large room's block reserves.
+const LARGE_BLOCK: usize = 64 << 20;
+
+impl FreeRoom {
+    /// A thread's room for its large regions.
+    pub fn large() -> Self {
+        FreeRoom { open: std::sync::Mutex::new(None), block: LARGE_BLOCK }
+    }
+}
+
+impl Room for FreeRoom {
+    fn region(&self, bytes: usize, align: usize, name: &'static str) -> Region {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = &*open
+            && let Some(r) = Mutable::alloc_aligned(b, bytes, align, name)
+        {
+            return region_of(r, self.counted(name, bytes));
+        }
+        // Room for the chunk the free list takes for `bytes` (its class, a power of two), aligned to its size up to
+        // `ALIGN_MAX` past the block's first byte, and a page.
+        let size = crate::free::class_of(bytes).1;
+        let need = size + align.max(size.min(crate::free::ALIGN_MAX)) + 4096;
+        let b = Arc::new(Block::anon(crate::block::kind::FACTS, self.block.max(need)).with_free_list());
+        let r = Mutable::alloc_aligned(&b, bytes, align, name).unwrap_or_else(|| panic!("a new block holds no {bytes} bytes for {name}"));
+        *open = Some(b);
+        region_of(r, self.counted(name, bytes))
+    }
+}
+
+impl FreeRoom {
+    /// The census's token for a region of it (`RERAIL_ANON_CENSUS`), when the census runs.
+    fn counted(&self, name: &'static str, bytes: usize) -> Keep {
+        crate::census::counted(crate::census::LARGE, name, bytes)
+    }
+}
+
+/// The room of a structure made with no room: its owner's while it makes it (`within`), else the calling thread's stack
+/// (`scratch::StackRoom`).
+pub fn default_room() -> Arc<dyn Room> {
+    run_room()
+}
+
+/// Installs the run's room as every crate's (`rerail_vector::default_room`): the engine's, at load (boot's, once a
+/// process). A crate's own tests, run without it, make their vectors with no room on the heap.
+pub fn install() {
+    rerail_vector::install_default_room("rerail-blocks", run_room);
+}
+
+thread_local! {
+    /// The room an owner's structures take on this thread while it makes them (`within`).
+    static WITHIN: std::cell::RefCell<Option<Arc<dyn Room>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `room` the room of every structure made on this thread with no room (`default_room`): an owner's
+/// family made in its room (a writer's parts, an image's tables), where a structure that outlives what is made after
+/// it belongs, not on the thread's stack (decision 0342, amended 2026-11-24). Scopes nest; the one before comes back
+/// at the end, a panic's included.
+pub fn within<R>(room: &Arc<dyn Room>, f: impl FnOnce() -> R) -> R {
+    struct Back(Option<Arc<dyn Room>>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let _ = WITHIN.try_with(|w| *w.borrow_mut() = self.0.take());
+        }
+    }
+    let _back = Back(WITHIN.with(|w| w.borrow_mut().replace(room.clone())));
+    f()
+}
+
+/// Runs `f` with the calling thread's long-lived room the room of every structure made with no room (`within`): what
+/// is known to outlive the work it is made in (decision 0342, amended 2026-11-24: one long-lived room a thread).
+pub fn long<R>(f: impl FnOnce() -> R) -> R {
+    thread_local! { static LONG: Arc<dyn Room> = Arc::new(crate::long::LongRoom::new()); }
+    match LONG.try_with(Arc::clone) {
+        Ok(room) => within(&room, f),
+        Err(_) => f(),
+    }
+}
+
+fn run_room() -> Arc<dyn Room> {
+    if let Some(room) = WITHIN.try_with(|w| w.borrow().clone()).ok().flatten() {
+        return room;
+    }
+    // The calling thread's stack (decision 0342, amended 2026-11-24): its handle made once a thread.
+    thread_local! {
+        static STACK: Arc<dyn Room> = Arc::new(crate::scratch::StackRoom);
+    }
+    STACK.try_with(Arc::clone).unwrap_or_else(|_| Arc::new(crate::scratch::StackRoom))
+}
 
 /// One structure's region: its first byte, kept beside the handle so a read is one load.
 struct Mem {
@@ -75,13 +175,17 @@ struct Mem {
     base: *mut u8,
 }
 
+// SAFETY: `base` is its region's first byte, and the region is `Send` and `Sync`: what reads or writes through it is
+// the structure's (`BlockHash`, `BlockSorted`, …), whose own impls state when that crosses threads.
+unsafe impl Send for Mem {}
+unsafe impl Sync for Mem {}
+
 impl Mem {
     fn new(room: &dyn Room, bytes: usize, align: usize, name: &'static str) -> Mem {
         let bytes = bytes.max(8);
         let mut region = room.region(bytes, align, name);
+        // Not zeroed (`Room`): its structure writes each byte before it reads it, its descriptor's every field first.
         let base = region.as_mut_ptr();
-        // SAFETY: the region's `bytes`, this structure's alone: zeroed, as a chunk from a free list may not be.
-        unsafe { std::ptr::write_bytes(base, 0, bytes) };
         Mem { region, base }
     }
 
@@ -167,11 +271,10 @@ impl<const N: usize> Key for [u64; N] {
 /// The engine's hash of a string's bytes: `mix` over its little-endian 8-byte words, then its length.
 pub fn hash_bytes(b: &[u8]) -> u64 {
     let mut h = crate::SEED;
-    let mut words = b.chunks_exact(8);
-    for w in &mut words {
-        h = crate::mix(h, i64::from_le_bytes(w.try_into().expect("8 bytes")));
+    let (words, rest) = b.as_chunks::<8>();
+    for w in words {
+        h = crate::mix(h, i64::from_le_bytes(*w));
     }
-    let rest = words.remainder();
     if !rest.is_empty() {
         let mut w = [0u8; 8];
         // copy: not block data: a hash's last, partial word
@@ -226,12 +329,15 @@ impl<K: Key, V: Pod + Copy> BlockHash<K, V> {
         let (kat, vat) = (up8(size_of::<HashDesc>()), up8(size_of::<HashDesc>()) + up8(n * size_of::<K>()));
         let mem = Mem::new(room, vat + n * size_of::<V>(), align_of::<K>().max(align_of::<V>()), "a hash map");
         let (d, keys, vals) = (mem.at::<HashDesc>(0), mem.at::<K>(kat), mem.at::<V>(vat));
-        // SAFETY: the region was just taken, zeroed, for these.
+        // SAFETY: the region was just taken for these.
         unsafe {
             for i in 0..n {
                 keys.add(i).write(K::GUARD);
             }
             (*d).log = log;
+            (*d).len = 0;
+            (*d).guard = 0;
+            (*d).pad = 0;
             (*d).kbytes = size_of::<K>() as u32;
             (*d).vbytes = size_of::<V>() as u32;
             Span::set(&raw const (*d).keys, keys.cast::<u8>(), n * size_of::<K>());
@@ -625,6 +731,7 @@ impl<K: Pod + Copy + Ord, V: Pod + Copy> BlockSorted<K, V> {
             (*d).len = len as u32;
             (*d).kbytes = size_of::<K>() as u32;
             (*d).vbytes = size_of::<V>() as u32;
+            (*d).pad = 0;
             Span::set(&raw const (*d).keys, keys.cast::<u8>(), len * size_of::<K>());
             Span::set(&raw const (*d).vals, vals.cast::<u8>(), len * size_of::<V>());
         }
@@ -791,6 +898,8 @@ impl BlockStrings {
         let d = mem.at::<StringsDesc>(0);
         // SAFETY: the region was just taken for these.
         unsafe {
+            (*d).len = 0;
+            (*d).pad = 0;
             Span::set(&raw const (*d).ends, mem.at::<u64>(eat), 0);
             Span::set(&raw const (*d).bytes, mem.at::<u8>(bat), 0);
         }
@@ -1161,7 +1270,8 @@ unsafe impl<T: Pod + Send> Send for BlockArray<T> {}
 unsafe impl<T: Pod + Sync> Sync for BlockArray<T> {}
 
 impl<T: Pod> BlockArray<T> {
-    pub fn zeroed(room: &dyn Room, n: usize) -> Self {
+    /// `n` `T`s not yet written: for `from_iter`, which writes each.
+    fn unwritten(room: &dyn Room, n: usize) -> Self {
         BlockArray { mem: Mem::new(room, n * size_of::<T>(), align_of::<T>(), "an array"), len: n, _t: PhantomData }
     }
 
@@ -1173,7 +1283,7 @@ impl<T: Pod> BlockArray<T> {
 impl<T: Pod + Copy> BlockArray<T> {
     /// The `T`s of `items` (exactly `n`).
     pub fn from_iter(room: &dyn Room, n: usize, items: impl IntoIterator<Item = T>) -> Self {
-        let mut a = BlockArray::zeroed(room, n);
+        let mut a = BlockArray::unwritten(room, n);
         let mut i = 0;
         for v in items.into_iter().take(n) {
             a[i] = v;
@@ -1187,7 +1297,7 @@ impl<T: Pod + Copy> BlockArray<T> {
 impl<T: Pod> std::ops::Deref for BlockArray<T> {
     type Target = [T];
     fn deref(&self) -> &[T] {
-        // SAFETY: `len` `T`s, zeroed or written.
+        // SAFETY: `len` `T`s, written (`from_iter`).
         unsafe { std::slice::from_raw_parts(self.mem.at::<T>(0), self.len) }
     }
 }
@@ -1241,114 +1351,6 @@ impl<T: Pod> std::ops::Deref for Rec<T> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// An id table in a block (`IdTable`, a set of row ids found by their rows' hashes) finds each id through growth,
-    /// removals that move ids probed past the removed one back, and an id written again in its slot; ids whose hashes
-    /// collide are told apart by their rows. (The engine's other id set in a block, `facts::rows::IdSet`, was merged
-    /// into it, with this test.)
-    #[test]
-    fn an_id_table_finds_each_id_through_growth_and_removals() {
-        // Rows are their ids' values; a hash of 8 values only, so many collide.
-        let row = |id: u32| u64::from(id) * 7 + 1;
-        let hash = |&id: &u32| row(id) % 8;
-        let mut set: IdTable<u32> = IdTable::new();
-        for id in 0..3000u32 {
-            assert_eq!(set.find(hash(&id), |&i| row(i) == row(id)), None);
-            set.insert_unique(hash(&id), id);
-        }
-        assert_eq!(set.len(), 3000);
-        for id in (0..3000u32).step_by(3) {
-            assert_eq!(set.remove(hash(&id), |&i| row(i) == row(id)), Some(id));
-        }
-        assert_eq!(set.len(), 2000);
-        for id in 0..3000u32 {
-            let want = (id % 3 != 0).then_some(id);
-            assert_eq!(set.find(hash(&id), |&i| row(i) == row(id)).copied(), want, "id {id}");
-        }
-        assert!(set.find_mut(hash(&1), |&i| i == 1).map(|v| *v = 1).is_some());
-        assert!(set.find_mut(hash(&0), |&i| i == 0).is_none(), "a removed id is not held");
-    }
-
-    /// Rows that differ only in a node's document (an id's high bits), hashed by Fx (whose `finish` leaves its high half
-    /// unmixed), spread over the slots: no run of used slots grows long. Placed by the hash's high half as it came,
-    /// they shared a handful of homes.
-    #[test]
-    fn an_id_table_spreads_fx_hashes_of_ids_that_differ_in_their_high_bits() {
-        use std::hash::Hasher as _;
-        let hash = |d: u64| {
-            let mut h = rustc_hash::FxHasher::default();
-            h.write_i64((d << 32 | 5 << 18) as i64);
-            h.finish()
-        };
-        let mut set: IdTable<u32> = IdTable::new();
-        for d in 0..20_000u32 {
-            set.insert_unique(hash(u64::from(d)), d);
-        }
-        assert!(set.longest_run() < 200, "a run of {} slots", set.longest_run());
-        for d in (0..20_000u32).step_by(7) {
-            assert_eq!(set.find(hash(u64::from(d)), |&i| i == d).copied(), Some(d));
-        }
-    }
-    use crate::block::kind;
-
-    fn room() -> Arc<dyn Room> {
-        Arc::new(InBlock(Arc::new(Block::anon(kind::FACTS, 1 << 24).with_free_list())))
-    }
-
-    #[test]
-    fn a_block_hash_holds_what_a_hash_map_holds() {
-        let mut m = BlockHash::<u64, u32>::new(room());
-        let mut want = std::collections::HashMap::new();
-        for i in 0..5000u64 {
-            let k = (i * 7919) % 3001;
-            if i % 5 == 4 {
-                assert_eq!(m.remove(&k), want.remove(&k));
-            } else {
-                assert_eq!(m.insert(k, i as u32), want.insert(k, i as u32));
-            }
-        }
-        m.insert(u64::MAX, 9);
-        want.insert(u64::MAX, 9);
-        assert_eq!(m.len(), want.len());
-        for (k, v) in &want {
-            assert_eq!(m.get(k), Some(v));
-        }
-        let mut got: Vec<_> = m.iter().collect();
-        got.sort();
-        let mut all: Vec<_> = want.into_iter().collect();
-        all.sort();
-        assert_eq!(got, all);
-    }
-
-    #[test]
-    fn a_sorted_map_finds_its_keys_and_keeps_the_last_value() {
-        let entries: Vec<(u32, u32)> = (0..1000u32).map(|i| ((i * 37) % 500, i)).collect();
-        let m = BlockSorted::build(&*room(), entries.len(), entries.iter().copied());
-        assert_eq!(m.len(), 500);
-        assert!(m.keys().windows(2).all(|w| w[0] < w[1]));
-        for (k, _) in &entries {
-            let last = entries.iter().rev().find(|(k2, _)| k2 == k).unwrap().1;
-            assert_eq!(m.get(k), Some(&last));
-        }
-    }
-
-    #[test]
-    fn an_interner_holds_each_string_once() {
-        let mut t = BlockInterner::new(room());
-        let words: Vec<String> = (0..3000).map(|i| format!("w{}", i % 1200)).collect();
-        let ids: Vec<usize> = words.iter().map(|w| t.intern(w)).collect();
-        assert_eq!(t.len(), 1200);
-        for (w, &i) in words.iter().zip(&ids) {
-            assert_eq!(t.get(i), w);
-            assert_eq!(t.find(w), Some(i));
-        }
-        assert_eq!(t.intern(""), 1200);
-        assert_eq!(t.get(1200), "");
-    }
-}
 impl<K: Key, V: Pod + Copy> std::panic::UnwindSafe for BlockHash<K, V> {}
 impl<K: Key, V: Pod + Copy> std::panic::RefUnwindSafe for BlockHash<K, V> {}
 impl<K: Pod + Copy + Ord, V: Pod + Copy> std::panic::UnwindSafe for BlockSorted<K, V> {}
@@ -1543,5 +1545,152 @@ impl<T: Pod + Copy> IdTable<T> {
 impl<T: Pod + Copy> Clone for IdTable<T> {
     fn clone(&self) -> Self {
         IdTable { tags: self.tags.clone(), vals: self.vals.clone(), len: self.len }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A structure made with no room inside an owner's scope (`within`) takes the owner's room; outside it, the
+    /// thread's stack; the scope before comes back at its end, nested or after a panic.
+    #[test]
+    fn a_structure_made_within_an_owner_takes_its_room() {
+        let owner = Arc::new(Block::anon(crate::block::kind::FACTS, 1 << 20));
+        let room: Arc<dyn Room> = Arc::new(InBlock(owner.clone()));
+        let in_owner = || {
+            let r = default_room().region(64, 8, "a test's");
+            Arc::ptr_eq(place_of(&r).expect("placed").0, &owner)
+        };
+        assert!(within(&room, in_owner), "the owner's block");
+        assert!(within(&room, || within(&room, in_owner) && in_owner()), "nested, and the outer scope after");
+        assert!(!in_owner(), "outside the scope, the thread's stack");
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| within(&room, || panic!("inside"))));
+        assert!(!in_owner(), "a panic's end restores the scope before");
+    }
+
+    /// What is made `long` lies in the thread's long-lived room (decision 0342, amended 2026-11-24), and the stack
+    /// is the room again after it.
+    #[test]
+    fn what_is_made_long_lies_in_the_threads_long_room() {
+        let r = long(|| default_room().region(64, 8, "a test's"));
+        assert!(r.owner().downcast_ref::<crate::long::InLong>().is_some(), "made long: a long room's slot");
+        let s = default_room().region(64, 8, "a test's");
+        assert!(s.owner().downcast_ref::<crate::scratch::OnStack>().is_some(), "after it: the stack");
+    }
+
+    /// An id table in a block (`IdTable`, a set of row ids found by their rows' hashes) finds each id through growth,
+    /// removals that move ids probed past the removed one back, and an id written again in its slot; ids whose hashes
+    /// collide are told apart by their rows. (The engine's other id set in a block, `facts::rows::IdSet`, was merged
+    /// into it, with this test.)
+    #[test]
+    fn an_id_table_finds_each_id_through_growth_and_removals() {
+        // Rows are their ids' values; a hash of 8 values only, so many collide.
+        let row = |id: u32| u64::from(id) * 7 + 1;
+        let hash = |&id: &u32| row(id) % 8;
+        let mut set: IdTable<u32> = IdTable::new();
+        for id in 0..3000u32 {
+            assert_eq!(set.find(hash(&id), |&i| row(i) == row(id)), None);
+            set.insert_unique(hash(&id), id);
+        }
+        assert_eq!(set.len(), 3000);
+        for id in (0..3000u32).step_by(3) {
+            assert_eq!(set.remove(hash(&id), |&i| row(i) == row(id)), Some(id));
+        }
+        assert_eq!(set.len(), 2000);
+        for id in 0..3000u32 {
+            let want = (id % 3 != 0).then_some(id);
+            assert_eq!(set.find(hash(&id), |&i| row(i) == row(id)).copied(), want, "id {id}");
+        }
+        assert!(set.find_mut(hash(&1), |&i| i == 1).map(|v| *v = 1).is_some());
+        assert!(set.find_mut(hash(&0), |&i| i == 0).is_none(), "a removed id is not held");
+    }
+
+    /// Rows that differ only in a node's document (an id's high bits), hashed by Fx (whose `finish` leaves its high half
+    /// unmixed), spread over the slots: no run of used slots grows long. Placed by the hash's high half as it came,
+    /// they shared a handful of homes.
+    #[test]
+    fn an_id_table_spreads_fx_hashes_of_ids_that_differ_in_their_high_bits() {
+        use std::hash::Hasher as _;
+        let hash = |d: u64| {
+            let mut h = rustc_hash::FxHasher::default();
+            h.write_i64((d << 32 | 5 << 18) as i64);
+            h.finish()
+        };
+        let mut set: IdTable<u32> = IdTable::new();
+        for d in 0..20_000u32 {
+            set.insert_unique(hash(u64::from(d)), d);
+        }
+        assert!(set.longest_run() < 200, "a run of {} slots", set.longest_run());
+        for d in (0..20_000u32).step_by(7) {
+            assert_eq!(set.find(hash(u64::from(d)), |&i| i == d).copied(), Some(d));
+        }
+    }
+    use crate::block::kind;
+
+    fn room() -> Arc<dyn Room> {
+        Arc::new(InBlock(Arc::new(Block::anon(kind::FACTS, 1 << 24).with_free_list())))
+    }
+
+    /// A region past half a new block's size, just over a power of two (the strings' table: 33,554,500 bytes), takes
+    /// a block of its own that holds the free list's chunk for it, aligned to its size.
+    #[test]
+    fn an_anonymous_room_holds_a_region_past_a_power_of_two() {
+        let room = FreeRoom::large();
+        for bytes in [(32 << 20) + 68, (64 << 20) + 1, 100] {
+            let r = room.region(bytes, 8, "a test's region");
+            assert_eq!(r.len(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_block_hash_holds_what_a_hash_map_holds() {
+        let mut m = BlockHash::<u64, u32>::new(room());
+        let mut want = std::collections::HashMap::new();
+        for i in 0..5000u64 {
+            let k = (i * 7919) % 3001;
+            if i % 5 == 4 {
+                assert_eq!(m.remove(&k), want.remove(&k));
+            } else {
+                assert_eq!(m.insert(k, i as u32), want.insert(k, i as u32));
+            }
+        }
+        m.insert(u64::MAX, 9);
+        want.insert(u64::MAX, 9);
+        assert_eq!(m.len(), want.len());
+        for (k, v) in &want {
+            assert_eq!(m.get(k), Some(v));
+        }
+        let mut got: Vec<_> = m.iter().collect();
+        got.sort();
+        let mut all: Vec<_> = want.into_iter().collect();
+        all.sort();
+        assert_eq!(got, all);
+    }
+
+    #[test]
+    fn a_sorted_map_finds_its_keys_and_keeps_the_last_value() {
+        let entries: Vec<(u32, u32)> = (0..1000u32).map(|i| ((i * 37) % 500, i)).collect();
+        let m = BlockSorted::build(&*room(), entries.len(), entries.iter().copied());
+        assert_eq!(m.len(), 500);
+        assert!(m.keys().windows(2).all(|w| w[0] < w[1]));
+        for (k, _) in &entries {
+            let last = entries.iter().rev().find(|(k2, _)| k2 == k).unwrap().1;
+            assert_eq!(m.get(k), Some(&last));
+        }
+    }
+
+    #[test]
+    fn an_interner_holds_each_string_once() {
+        let mut t = BlockInterner::new(room());
+        let words: Vec<String> = (0..3000).map(|i| format!("w{}", i % 1200)).collect();
+        let ids: Vec<usize> = words.iter().map(|w| t.intern(w)).collect();
+        assert_eq!(t.len(), 1200);
+        for (w, &i) in words.iter().zip(&ids) {
+            assert_eq!(t.get(i), w);
+            assert_eq!(t.find(w), Some(i));
+        }
+        assert_eq!(t.intern(""), 1200);
+        assert_eq!(t.get(1200), "");
     }
 }

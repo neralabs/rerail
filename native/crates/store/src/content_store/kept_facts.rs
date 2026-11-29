@@ -232,7 +232,7 @@ pub fn facts_dir(store: &Path) -> PathBuf {
 }
 
 pub fn space_dir(store: &Path, space: &[u8; 32]) -> PathBuf {
-    facts_dir(store).join(space.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    facts_dir(store).join(rerail_prof::code_rule_dsl::prof::lower_hex(&space[..]))
 }
 
 /// A space's chain as its rows name it, oldest first: (seq, name, tag).
@@ -369,6 +369,8 @@ struct StagedFile {
     space: [u8; 32],
     name: String,
     tag: u64,
+    /// The bytes its file takes on the disk, which its chain row records (`segments::file_bytes`).
+    bytes: u64,
     /// Its space's `STAGING_LOCK`, held shared until every copy of this is dropped: after its commit.
     _held: std::sync::Arc<std::fs::File>,
 }
@@ -382,7 +384,7 @@ type StagedSlot = std::sync::Arc<std::sync::Mutex<Option<Result<Vec<StagedFile>,
 /// transaction (`write_chain`); staged alone, the newest wave's record hid every earlier one's, and the next run asked
 /// their entries again and wrote its record, a write in a warm run.
 fn stages(p: &KeptPut) -> bool {
-    p.rel != READERS && matches!(p.what, KeptWhat::Rows(_) | KeptWhat::Picked(_)) && !p.types.contains(&b's')
+    p.rel != READERS && matches!(p.what, KeptWhat::Rows(_) | KeptWhat::Picked(_)) && !p.types.iter().any(|t| matches!(t, b's' | b'p'))
 }
 
 /// A kept gather's rows, written as it closes (`Gather::close`'s `now`): each space's in a file of its own, on the
@@ -431,13 +433,14 @@ fn stage_space(store: &Path, space: &[u8; 32], puts: &[KeptPut], flush: rerail_b
     }
     w.finish(flush).map_err(io)?;
     sync_dir(&dir, flush).map_err(io)?;
-    Ok(StagedFile { space: *space, name, tag, _held: std::sync::Arc::new(held) })
+    let bytes = super::segments::file_bytes(&path);
+    Ok(StagedFile { space: *space, name, tag, bytes, _held: std::sync::Arc::new(held) })
 }
 
 /// Links `f` as the newest file of its space's chain, in the commit's transaction.
 fn link_staged(t: &Connection, f: &StagedFile) -> StoreResult<()> {
     let seq = chain_rows(t, &f.space)?.last().map_or(1, |r| r.0 + 1);
-    t.prepare_cached("INSERT INTO main.facts_chain(space, seq, name, tag) VALUES (?1, ?2, ?3, ?4)")?.execute(rusqlite::params![&f.space[..], seq, f.name, f.tag as i64])?;
+    t.prepare_cached("INSERT INTO main.facts_chain(space, seq, name, tag, bytes) VALUES (?1, ?2, ?3, ?4, ?5)")?.execute(rusqlite::params![&f.space[..], seq, f.name, f.tag as i64, f.bytes as i64])?;
     Ok(())
 }
 
@@ -473,6 +476,53 @@ impl RowsIn for PutRows<'_> {
             PutRows::Picked(rows) => rows.get(r, c),
         }
     }
+    /// A relation's chunk read where it lies: rows from a position on, as a range of its column (`Rows::read_range`: a
+    /// chunk at a time, a sealed chunk decoded in one pass); rows by id, through the column resolved once (`reader`).
+    /// A continuation's rows, down its chain, row by row. A picked put's by its own read.
+    #[inline]
+    fn read(&self, c: usize, at: rerail_blocks::packed::At<'_>, out: &mut [i64]) {
+        use rerail_blocks::packed::At;
+        match self {
+            PutRows::Rel { rel, ids, .. } if !rel.continues() => match (ids, at) {
+                (None, At::From(r)) => rel.rows.read_range(c, r as u32, out),
+                (ids, at) => {
+                    let col = rel.rows.reader(c);
+                    let id = |r: usize| ids.as_ref().map_or(r as u32, |ids| ids[r]);
+                    match at {
+                        At::From(r) => {
+                            for (j, o) in out.iter_mut().enumerate() {
+                                *o = col.get(id(r + j));
+                            }
+                        }
+                        At::Rows(rows) => {
+                            for (o, &r) in out.iter_mut().zip(rows) {
+                                *o = col.get(id(r as usize));
+                            }
+                        }
+                    }
+                }
+            },
+            PutRows::Rel { rel, ids, .. } => {
+                let one = |r: usize| {
+                    let id = ids.as_ref().map_or(r as u32, |ids| ids[r]);
+                    if rel.continues() { rel.get(id, c) } else { rel.rows.get(id, c) }
+                };
+                match at {
+                    At::From(r) => {
+                        for (j, o) in out.iter_mut().enumerate() {
+                            *o = one(r + j);
+                        }
+                    }
+                    At::Rows(rows) => {
+                        for (o, &r) in out.iter_mut().zip(rows) {
+                            *o = one(r as usize);
+                        }
+                    }
+                }
+            }
+            PutRows::Picked(rows) => rows.read(c, at, out),
+        }
+    }
 }
 
 /// `rows` with each atom column's ids mapped (a forked process's to the store's, `map`): each column's distinct ids
@@ -497,20 +547,36 @@ impl RowsIn for Mapped<'_> {
             None => v,
         }
     }
+    #[inline]
+    fn read(&self, c: usize, at: rerail_blocks::packed::At<'_>, out: &mut [i64]) {
+        self.rows.read(c, at, out);
+        if let Some(t) = &self.tables[c] {
+            for v in out.iter_mut() {
+                *v = t[v];
+            }
+        }
+    }
 }
 
 impl<'a> Mapped<'a> {
     fn of(rows: &'a dyn RowsIn, types: &[u8], map: MapIds) -> StoreResult<Mapped<'a>> {
         let mut tables = Vec::with_capacity(rows.arity());
         for c in 0..rows.arity() {
-            if types.get(c) != Some(&b's') {
-                tables.push(None);
-                continue;
-            }
-            let mut ids: Vec<i64> = (0..rows.n()).map(|r| rows.get(r, c)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+            let path = match types.get(c) {
+                Some(b's') => false,
+                // A node path (decision 0722): its atom is its high 32 bits; its steps are as they are.
+                Some(b'p') => true,
+                _ => {
+                    tables.push(None);
+                    continue;
+                }
+            };
+            let values: std::collections::BTreeSet<i64> = (0..rows.n()).map(|r| rows.get(r, c)).collect();
+            let mut ids: Vec<i64> = if path { values.iter().map(|v| v >> 32).collect::<std::collections::BTreeSet<_>>().into_iter().collect() } else { values.iter().copied().collect() };
             let from = ids.clone();
             map(&mut ids)?;
-            tables.push(Some(from.into_iter().zip(ids).collect()));
+            let atoms: HashMap<i64, i64> = from.into_iter().zip(ids).collect();
+            tables.push(Some(if path { values.into_iter().map(|v| (v, atoms[&(v >> 32)] << 32 | (v & 0xffff_ffff))).collect() } else { atoms }));
         }
         Ok(Mapped { rows, tables })
     }
@@ -555,7 +621,12 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
     let (rows, levels) = rows_of(&p.what);
     let mapped = map.map(|m| Mapped::of(&rows, &p.types, m)).transpose()?;
     let rows: &dyn RowsIn = match &mapped { Some(m) => m, None => &rows };
+    // `RERAIL_KEPT_PUT_TRACE`: each put's relation, its values and the time its rows took to pack and write.
+    let traced = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEPT_PUT_TRACE").is_some()).then(std::time::Instant::now);
     w.put_rows(meta, rows, levels.as_deref(), given).map_err(StoreError::Io)?;
+    if let Some(t0) = traced {
+        eprintln!("RERAIL_KEPT_PUT {} values {} arity {} us {}", p.rel, expected_bytes(&p.what) / 3, p.types.len(), t0.elapsed().as_micros());
+    }
     Ok(())
 }
 
@@ -597,7 +668,7 @@ pub fn write_space(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<Kep
 
 /// Collection's roll-up of `space` in transaction `t` (decision 0401 F4): its next base, one file of the entries
 /// `keep` keeps, when it keeps fewer than the space holds; with none kept, the space is dropped (its rows; its files
-/// go once committed, `drop_space_files`). `None` when every entry stays.
+/// go once committed, `sweep_committed`). `None` when every entry stays.
 pub fn rewrite_space(store: &Path, t: &Connection, space: &[u8; 32], keep: &dyn Fn(&FactKey<'_>) -> bool) -> StoreResult<Option<ChainRows>> {
     write_chain(store, t, space, Vec::new(), None, Some(keep))
 }
@@ -779,7 +850,8 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
     if from < rows.len() {
         t.prepare_cached("DELETE FROM main.facts_chain WHERE space = ?1 AND seq >= ?2")?.execute(rusqlite::params![&space[..], rows[from].0])?;
     }
-    t.prepare_cached("INSERT INTO main.facts_chain(space, seq, name, tag) VALUES (?1, ?2, ?3, ?4)")?.execute(rusqlite::params![&space[..], seq, name, tag as i64])?;
+    let bytes = super::segments::file_bytes(&dir.join(&name)) as i64;
+    t.prepare_cached("INSERT INTO main.facts_chain(space, seq, name, tag, bytes) VALUES (?1, ?2, ?3, ?4, ?5)")?.execute(rusqlite::params![&space[..], seq, name, tag as i64, bytes])?;
     let mut now: ChainRows = rows[..from].to_vec();
     now.push((seq, name, tag));
     Ok(Some(now))
@@ -810,8 +882,15 @@ impl KeptWrite {
                 link_staged(t, f)?;
             }
             let mut written = Vec::new();
+            // The files each write unnames (a merge's), removed once the transaction commits (`remove_replaced`).
+            let mut replaced: Vec<([u8; 32], Vec<String>)> = Vec::new();
             for (space, puts) in spaces {
+                let before = chain_rows(t, &space)?;
                 if let Some(row) = write_space(&path, t, &space, puts, store.atoms.forked().then_some(&map as &dyn Fn(&mut [i64]) -> StoreResult<()>))? {
+                    let gone: Vec<String> = before.iter().filter(|(_, n, _)| !row.iter().any(|(_, m, _)| m == n)).map(|(_, n, _)| n.clone()).collect();
+                    if !gone.is_empty() {
+                        replaced.push((space, gone));
+                    }
                     written.push((space, row));
                 }
             }
@@ -820,8 +899,10 @@ impl KeptWrite {
                     written.push((f.space, chain_rows(t, &f.space)?));
                 }
             }
-            Ok(written)
+            Ok((written, replaced))
         })?;
+        let (written, replaced) = written;
+        remove_replaced(&path, &replaced);
         // Committed: the rows this process holds are the new ones (where it holds the store's rows at all).
         super::held::snapshot_kept(&path, |kept| {
             if let Some(rows) = kept {
@@ -829,6 +910,21 @@ impl KeptWrite {
             }
         });
         Ok(())
+    }
+}
+
+/// The files of each space a committed write no longer names (a merge replaced them), removed: their rows went in
+/// its transaction, and with them their bytes from the store's total (`store_bytes`), so the disk holds what the total
+/// says. A file's name is its maker's alone (its tag), never named again, and a process mapping one keeps reading it.
+/// Left to the next sweep (a process's first write of the space, a collection), a long run kept every file its merges
+/// replaced: 405 files beside 385 named over 10 files of the Python pack. Where one cannot be removed (mapped, on
+/// Windows), that sweep removes it.
+fn remove_replaced(store: &Path, replaced: &[([u8; 32], Vec<String>)]) {
+    for (space, names) in replaced {
+        let dir = space_dir(store, space);
+        for name in names {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
     }
 }
 
@@ -1075,8 +1171,10 @@ impl super::ContentStore {
                 }
             }
             let written = self.immediate_transaction(|t| {
+                // The mapping `kept_space` made above, where the chain is still the one it mapped: mapped again here,
+                // each space a commit changed was mapped twice a collection.
                 let rows = chain_rows(t, &space)?;
-                let old = KeptSpace::open(&path, &space, &rows)?;
+                let old = self.space_mapped(&space, rows)?;
                 let chain = old.view();
                 // The partitions whose holder the store no longer keeps (`HOLDER`).
                 let mut unheld = HashSet::new();
@@ -1172,12 +1270,31 @@ impl super::ContentStore {
     }
 }
 
+impl super::ContentStore {
+    /// Space `space`'s files as `rows` name them, the mapping kept (`MappedSpaces`) where it is of these rows.
+    fn space_mapped(&self, space: &[u8; 32], rows: ChainRows) -> StoreResult<Arc<KeptSpace>> {
+        let key = (self.database_path.clone(), *space);
+        let mapped = rerail_prof::code_rule_dsl::logic::profile::shared::<MappedSpaces>();
+        if let Some((was, kept)) = mapped.0.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+            && *was == rows
+        {
+            return Ok(Arc::clone(kept));
+        }
+        let kept = Arc::new(KeptSpace::open(&self.database_path, space, &rows)?);
+        mapped.0.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (rows, Arc::clone(&kept)));
+        Ok(kept)
+    }
+}
+
+/// A space's chain as mapped: the rows that named its files, and the mapping.
+type MappedChain = (ChainRows, Arc<KeptSpace>);
+
 /// Each space's chain as this process mapped it, by the store's file and the space, with the rows that named its
 /// files (`kept_space`): mapped again only when a commit changed them. A file a row names is never rewritten (a
 /// write makes a new file, and its row), so a mapping of the same rows reads what a new one would. The shared
 /// object's (decision 0442), shared by design by the runs on a store.
 #[derive(Default)]
-struct MappedSpaces(std::sync::Mutex<HashMap<(PathBuf, [u8; 32]), (ChainRows, Arc<KeptSpace>)>>);
+struct MappedSpaces(std::sync::Mutex<HashMap<(PathBuf, [u8; 32]), MappedChain>>);
 
 impl super::ContentStore {
     /// Notes `space`'s chain as a write in a transaction of this process's left it (`written`, from `write_space`),

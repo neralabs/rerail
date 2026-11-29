@@ -284,6 +284,13 @@ pub const AFTER_SHIFT: u32 = 16;
 
 /// The marks' tests' hits at token `s..=l` of rule `rule` (`AFTER_SHIFT`).
 pub fn check_hits(records: &Records, rule: u8, s: usize, l: usize, outputs: &[Vector<u64>]) -> u32 {
+    // A region open at the file's end (`ReadNone::Bad`) is no token of its kind: none of its
+    // kind's tests, as the readers read none.
+    if let Some(&EndRule::Read(i)) = records.rules.get(usize::from(rule))
+        && records.readers[usize::from(i)].open_kind(s, l, outputs).is_some()
+    {
+        return 0;
+    }
     records.checks.iter().filter(|c| c.rule == rule && test_holds(records, c, s, l, outputs)).fold(0, |a, c| match c.then {
         CheckThen::Escape | CheckThen::Cut => a,
         CheckThen::At(k) => a | 1 << k,
@@ -391,6 +398,15 @@ pub struct Reader {
     /// ends the record a template left open (`ReadArm::template`), or, closed at a template
     /// again, leaves it open over the next one's code.
     pub resumes: bool,
+    /// With templates that nest (`block::Level::nest`): the outputs of its regions' depth bits,
+    /// low first, and how deep they nest (2 to 4). The record a template left open is kept by
+    /// its string's depth: a template's string opens a record at its depth, and a read that
+    /// resumes ends the one at its own.
+    pub nest: Option<(u16, u16, u8)>,
+    /// A token that starts at a prefix before its region's opener (`Parts::prefix`, a string's letters): the output
+    /// whose first bit at or after its start is the opener, the last byte of its first piece. Its parts and its closer
+    /// come after that. None: the opener is the token's first byte.
+    pub open_last: Option<u16>,
 }
 
 /// Where a region read in parts is split into its tokens (`Reader::split`, decision 0323).
@@ -446,13 +462,25 @@ impl Reader {
 impl Reader {
     /// Every kind and marks it gives a token (`retag`, and its arms' own, `ReadArm::retag`).
     pub fn tags(&self) -> impl Iterator<Item = (u8, u32)> + '_ {
-        self.retag.into_iter().chain(self.arms.iter().filter_map(|a| a.retag))
+        let open = self.arms.iter().filter_map(|a| if let ReadNone::Bad(k) = a.none { Some((k, 0)) } else { None });
+        self.retag.into_iter().chain(self.arms.iter().filter_map(|a| a.retag)).chain(open)
     }
 
     /// The kind and marks it gives every token it reads, where they are one: its `retag`, with
     /// no arm of a kind of its own.
     pub fn tag(&self) -> Option<(u8, u32)> {
-        self.retag.filter(|&t| self.arms.iter().all(|a| a.retag.is_none_or(|x| x == t)))
+        self.retag.filter(|&t| self.arms.iter().all(|a| a.retag.is_none_or(|x| x == t) && !matches!(a.none, ReadNone::Bad(_))))
+    }
+
+    /// The kind of its token `s..=l` where the region it read is open at the file's end
+    /// (`ReadNone::Bad`): the first arm whose opener holds at `s` (as `read_end` reads it) with
+    /// no closer's first byte where the token's last says (`off` before it, after `s`). A word of
+    /// output at most: what the reader read, said again.
+    pub fn open_kind(&self, s: usize, l: usize, outputs: &[Vector<u64>]) -> Option<u8> {
+        let a = self.arms.iter().find(|a| bit_at(outputs, a.opener, s))?;
+        let ReadNone::Bad(k) = a.none else { return None };
+        let c = l.checked_add_signed(-isize::from(a.off)).filter(|&c| c > s);
+        (!c.is_some_and(|c| bit_at(outputs, a.closer, c))).then_some(k)
     }
 }
 
@@ -531,6 +559,9 @@ pub enum ReadNone {
     End,
     /// `else E bytes M`: the opener's first `M` bytes.
     Bytes(u8),
+    /// `open K`: to the file's end, a token of kind `K` (no word, none of the reader's marks), as
+    /// the lean lexer makes the rest of the file one `Bad` token where it finds no closer.
+    Bad(u8),
 }
 
 /// The first bit of output `o` at or after byte `from`, a word at a time; `None`, none.
@@ -552,8 +583,12 @@ pub fn first_bit(outputs: &[Vector<u64>], o: u16, from: usize) -> Option<usize> 
 /// bytes the last token. `None` where the closer never comes (the file is refused).
 pub fn read_parts(reader: &Reader, s: usize, outputs: &[Vector<u64>]) -> Option<Vec<(usize, usize)>> {
     let a = reader.arms.first()?;
-    let mut out = vec![(s, s)];
-    let mut at = s + 1;
+    let o = match reader.open_last {
+        Some(x) => first_bit(outputs, x, s)?,
+        None => s,
+    };
+    let mut out = vec![(s, o)];
+    let mut at = o + 1;
     loop {
         let c = first_bit(outputs, a.closer, at)?;
         let part = reader.parts.iter().filter_map(|p| first_bit(outputs, p.start, at).filter(|&e| e < c).map(|e| (e, p.bytes, p))).min_by_key(|&(e, n, p)| (e, n, p.start));
@@ -618,7 +653,7 @@ pub fn read_end(records: &Records, reader: &Reader, s: usize, bytes: &[u8], outp
         }
         return match a.none {
             ReadNone::Refuse => Err(()),
-            ReadNone::End => Ok((n.saturating_sub(1), false)),
+            ReadNone::End | ReadNone::Bad(_) => Ok((n.saturating_sub(1), false)),
             ReadNone::Bytes(m) => Ok((s + usize::from(m) - 1, false)),
         };
     }
@@ -759,7 +794,10 @@ pub fn walk(records: &Records, skip: u16, bytes: &[u8], outputs: &[Vector<u64>])
                         (s, false)
                     }
                 };
-                checked |= records.checks.iter().any(|c| c.rule == k && c.then == CheckThen::Escape && test_holds(records, c, s, l, outputs));
+                // A region open at the file's end (`ReadNone::Bad`) is no token of its kind: none
+                // of its kind's tests, as the lean lexer reads no escape in its `Bad`.
+                let bad = reader.open_kind(s, l, outputs).is_some();
+                checked |= !bad && records.checks.iter().any(|c| c.rule == k && c.then == CheckThen::Escape && test_holds(records, c, s, l, outputs));
                 // A region that resumes a token's: no record, the open one's end (decision 0600).
                 let opens = reader.arms.iter().any(|a| bit_at(outputs, a.opener, s));
                 if reader.resumes && opens {
@@ -776,8 +814,9 @@ pub fn walk(records: &Records, skip: u16, bytes: &[u8], outputs: &[Vector<u64>])
                     continue;
                 }
                 if template {
-                    // A template in a template's code: refused, as by the CPU's loop.
-                    read |= !open.is_empty();
+                    // A template in a template's code: refused, as by the CPU's loop, past how
+                    // deep templates nest (`Reader::nest`).
+                    read |= open.len() >= reader.nest.map_or(1, |n| usize::from(n.2));
                     open.push(starts.len());
                 }
                 l
@@ -978,6 +1017,13 @@ pub fn pass(records: &Records, table: &WordTable, bytes: &[u8], starts: &[u32], 
             if !t.part {
                 word = 0;
             }
+        }
+        // A region open at the file's end (`ReadNone::Bad`): its kind, no word, none of its
+        // reader's marks.
+        if let Some(EndRule::Read(i)) = rule
+            && let Some(k) = records.readers[usize::from(*i)].open_kind(s, l, outputs)
+        {
+            (kind, word, marks) = (u32::from(k), 0, 0);
         }
         let retagged: u32 = records.retags.iter().fold(0, |a, t| a | t.marks);
         for (k, &(o, w)) in records.marks.iter().enumerate().filter(|&(k, _)| retagged >> k & 1 == 0) {

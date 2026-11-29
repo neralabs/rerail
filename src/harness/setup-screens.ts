@@ -146,6 +146,29 @@ export function andList(names: readonly string[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
+/** How wide the summary's note about rules not run is wrapped, as its other lines are written. */
+const SUMMARY_NOTE_WIDTH = 72;
+
+/** An installed pack with rules this Rerail does not run (`RuleCatalog.notRun`), and how many. */
+export interface PackNotRun {
+  readonly name: string;
+  readonly version: string | null;
+  readonly ruleCount: number;
+}
+
+/**
+ * Which installed packs have rules this Rerail does not run, and what runs them again; undefined when every rule runs.
+ * Said after an update and at set-up, which both keep a pack at the version installed.
+ */
+export function notRunLine(packs: readonly PackNotRun[]): string | undefined {
+  if (packs.length === 0) return undefined;
+  const total = packs.reduce((sum, pack) => sum + pack.ruleCount, 0);
+  const which = andList(packs.map(pack => `${clean(pack.name)}${pack.version === null ? "" : ` ${clean(pack.version)}`} (${pack.ruleCount})`));
+  const [they, them] = total === 1 ? ["it tests", "it"] : ["they test", "them"];
+  const next = packs.length === 1 ? "The pack's next version" : "Each pack's next version";
+  return `This Rerail does not run ${plural(total, "rule")} of ${which}: ${they} a token parsed files now leave out. ${next} runs ${them} again; rerail packs list names ${them}.`;
+}
+
 function agentNames(agents: readonly CodingAgent[]): string[] {
   return agents.map(agent => clean(agent.name));
 }
@@ -423,7 +446,7 @@ export function readRepoQuestion(input: ReadRepoInput): QuestionForm {
     lead: [],
     prompt: `Find rule packs for ${repo}?`,
     trail: [
-      "Rule packs are ready-made rules, mostly the same ones linters use",
+      "Rule packs are best practices, mostly the same ones linters use",
       "(ESLint, Ruff, Clippy…).",
       "",
       "How they differ from your linter: your linter checks code after it’s",
@@ -436,6 +459,9 @@ export function readRepoQuestion(input: ReadRepoInput): QuestionForm {
       "  ✓ It also reads the ESLint, oxlint or Ruff config at the repo’s root:",
       "    rules that config turns off start off in Rerail too.",
       "  ✓ Nothing is installed or turned on until you say yes.",
+      "",
+      "Tip: Rerail can enforce your linter rules as your agent writes. We",
+      "recommend turning those rules off in your linter to avoid duplicate checks.",
     ],
     choices: [
       { answer: "yes", label: `Yes, scan ${repo}`, args: [SETUP_FLAGS.answer, "yes", ...repoFlag] },
@@ -510,7 +536,7 @@ function explicitRow(setting: LintConfigInputSetting, style: Style): string {
 
 /**
  * The settings a linter's defaults or a preset decide, one row per state and reason with how many rules it covers:
- * there can be hundreds, and one reason (`eslint.config.js does not turn it on`) covers them all.
+ * there can be hundreds, and one reason (`not turned on in eslint.config.js`) covers them all.
  */
 function implicitRows(settings: readonly LintConfigInputSetting[], style: Style): string[] {
   const groups = Map.groupBy(settings, setting => `${String(setting.on)}\0${setting.because}`);
@@ -518,6 +544,7 @@ function implicitRows(settings: readonly LintConfigInputSetting[], style: Style)
     const [{ on, because }] = group as [LintConfigInputSetting];
     const state = on ? "on" : "off";
     const count = group.length === 1 ? `1 rule starts ${state}` : `${group.length} rules start ${state}`;
+
     return `    ${count}  ${style.dim(clean(because))}`;
   });
 }
@@ -882,6 +909,8 @@ export interface AgentsConnection {
   readonly codexTrust?: boolean;
   /** OMP also loads its own plugin install of Rerail (`omp plugin install`), so two copies run until the person removes it. */
   readonly ompPlugin?: boolean;
+  /** cmd.exe ran no command at set-up, so Claude Code's hooks start with `node` from its PATH. */
+  readonly nodeHookFallback?: boolean;
   /** Whether any coding agent was found on this computer. */
   readonly anyFound: boolean;
   /** Every coding agent Rerail works with, named when none is connected. */
@@ -892,7 +921,10 @@ export interface SummaryInput {
   readonly repoName: string;
   /** The rule packs now on, by name. Never the rules themselves. */
   readonly packNames: readonly string[];
+  /** The rules on that run: those this Rerail does not run (`notRun`) are left out. */
   readonly ruleCount: number;
+  /** The packs added with rules on here that this Rerail does not run, and how many: `ruleCount` leaves those out. */
+  readonly notRun?: readonly PackNotRun[];
   readonly dashboard: DashboardLink;
   /** Other repos where Rerail is already started; empty on a first set-up. */
   readonly otherStartedRepos?: readonly string[];
@@ -951,6 +983,23 @@ function ompPluginRows(agents: AgentsConnection): string[] {
     : [];
 }
 
+/** cmd.exe ran no command at set-up, so Claude Code's hooks start with node: what that costs, and how to try again. */
+function nodeHookRows(agents: AgentsConnection): string[] {
+  return agents.nodeHookFallback === true
+    ? summaryRow("Claude", [
+      "cmd.exe could not run a test command, so Rerail’s hooks start",
+      "with node. Where Claude Code’s PATH finds another Node first,",
+      "each hook event starts a second Node.",
+      "Run rerail install --refresh to try cmd.exe again.",
+    ])
+    : [];
+}
+
+/** What the person does in a coding agent after set-up connected it: trust Codex's hooks, and the like. */
+function agentStepRows(agents: AgentsConnection): string[] {
+  return [...codexTrustRows(agents), ...ompPluginRows(agents), ...nodeHookRows(agents)];
+}
+
 /**
  * In place of the rows that need a coding agent, when none is connected and none failed to connect (the failure says
  * what to do): none is connected, which ones Rerail works with, and how to connect one.
@@ -995,12 +1044,13 @@ function summaryLines(input: SummaryInput, style: Style): string[] {
     "to watch Rerail catch and fix a broken rule.",
     ...otherFormLines(connected, "rerail-show-me"),
   ]);
+  const notRun = notRunLine(input.notRun ?? []);
   return [
     bullet(`Rerail is on in ${repo} · ${packsOn}`, style),
+    ...(notRun === undefined ? [] : wrapWords(notRun.split(" "), SUMMARY_NOTE_WIDTH).map(row => `  ${row}`)),
     ...connectionNotes(agents, style),
     "",
-    ...codexTrustRows(agents),
-    ...ompPluginRows(agents),
+    ...agentStepRows(agents),
     ...noAgentRows(agents),
     ...tryIt,
     ...summaryRow("Manage", manageRows(input.dashboard, style)),
@@ -1182,18 +1232,18 @@ export function renderWslNote(input: WslNoteInput, lane: SetupLane): string {
   ]);
 }
 
-// ── E3 · No repo here ──────────────────────────────────────────────────────
+// ── E3 · No Git repository here ────────────────────────────────────────────
 
 export interface NoRepoInput {
   readonly setupCommand?: SetupCommand;
 }
 
-/** E3: no repo where set-up ran; ask which project to start with. Choosing a folder is the go-ahead to read it. */
+/** E3: no Git repository where set-up ran; ask which project to start with. Choosing a folder is the go-ahead to read it. */
 export function noRepoQuestion(input: NoRepoInput, lane: SetupLane): QuestionForm {
   const style = styleFor(lane);
   return {
     id: "no-repo",
-    lead: [`${style.yellow("△")} No repo found here.  ${style.dim("Rerail needs one project to read.")}`],
+    lead: [`${style.yellow("△")} No Git repository here.  ${style.dim("Rerail needs one project to read.")}`],
     prompt: "Which project do you want to start with?",
     trail: ["Rerail reads it on this computer only, to suggest rule packs."],
     choices: [
@@ -1275,8 +1325,7 @@ export function renderSkipped(agents: AgentsConnection, lane: SetupLane): string
     bullet("Rerail is installed · not on in any repo yet", style),
     ...connectionNotes(agents, style),
     "",
-    ...codexTrustRows(agents),
-    ...ompPluginRows(agents),
+    ...agentStepRows(agents),
     ...noAgentRows(agents),
     ...start,
     "",
@@ -1298,7 +1347,7 @@ export interface StoppedRepoInput {
 export function renderStoppedRepo(input: StoppedRepoInput, lane: SetupLane): string {
   const style = styleFor(lane);
   const start = lane === "terminal" ? "rerail start" : commandIn(input.agents?.connected ?? [], "rerail-start");
-  const notes = input.agents === undefined ? [] : [...connectionNotes(input.agents, style), ...codexTrustRows(input.agents), ...ompPluginRows(input.agents)];
+  const notes = input.agents === undefined ? [] : [...connectionNotes(input.agents, style), ...agentStepRows(input.agents)];
   return lines([`  ${style.dim("○")} Rerail is set up in ${clean(input.repoName)}, and stopped there. Start it again with ${start}.`, ...notes]);
 }
 

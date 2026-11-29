@@ -21,8 +21,9 @@ use super::granules;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-/// The places core.rerail's shape reads as the `Loc` view, with rows only for `Extra`'s spans.
-pub(super) const NAMES: [&str; 4] = ["line", "end_line", "col", "docof"];
+/// The places core.rerail's shape reads as the `Loc` view, with rows only for `Extra`'s spans; and `text`, the `Text`
+/// view's likewise (decision 0656 step 4: a node's or position's text is read off the tape, a span's is made with it).
+pub(super) const NAMES: [&str; 5] = ["line", "end_line", "col", "docof", "text"];
 
 /// A place relation: the `Loc` view's rows (`view`), then the rows of `Extra`'s spans (`spans`), numbered past them.
 pub struct Places {
@@ -31,6 +32,9 @@ pub struct Places {
     /// Where the device reads it, made on the first ask (`device_view`); `None` where it cannot.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     device: std::sync::OnceLock<Option<OnDevice>>,
+    /// Where the host's join programs read it (`rerail_accel::gpu::shared::on_host`), made on the first ask there.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    host: std::sync::OnceLock<Option<OnHost>>,
 }
 
 /// Whether id `id` is one of `Extra`'s spans (`granules::ExtraSpan`), not a node, token or position.
@@ -53,20 +57,87 @@ struct PlacedDir {
 
 /// The kernels' `VIEW_PLACED`: a kind's bit for a placed relation, whose directory is a `PlacedDir`.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub const VIEW_PLACED: u32 = 16;
+pub const VIEW_PLACED: u32 = 64;
 
 /// A placed relation on the device: its `PlacedDir` (a buffer of its own: addresses, no rows), the buffer its reads
 /// reach past the view's (the spans' block), the spans' relation held while it is read, and its relation of no
 /// columns, which its indexes go in (decision 0478 step 3).
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 struct OnDevice {
-    dir: rerail_device::device::Buffer,
+    /// Held by a ledger at its address (decision 0491 step 2), as a pooled lease is: a launch that binds it holds it.
+    dir: rerail_blocks::ledger::Tracked<rerail_device::device::Buffer>,
     tail: rerail_device::device::Buffer,
     _spans: crate::code_rule_dsl::facts::rows::InBlock,
     home: crate::code_rule_dsl::facts::rows::Part,
 }
 
+/// A placed relation as the host reads it: its `PlacedDir` at host addresses (the view's directory's, the spans'
+/// block's), the spans' relation held while it is read, and its relation of no columns, as `OnDevice`'s.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+struct OnHost {
+    dir: Box<PlacedDir>,
+    _spans: crate::code_rule_dsl::facts::rows::InBlock,
+    home: crate::code_rule_dsl::facts::rows::Part,
+}
+
+/// A placed relation whose view's rows are another directory's (`values::Layered`: a chunk's and its values'
+/// documents', of `rows` rows), these spans' rows past them: its `PlacedDir`, where the join programs read it.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub(super) enum Over {
+    Host(OnHost),
+    Device(OnDevice),
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl Over {
+    /// `v`, the view read through the other directory, made this placed relation's read.
+    pub(super) fn apply(&self, v: &mut crate::code_rule_dsl::facts::vtab::ViewInPlace) -> Option<()> {
+        match self {
+            Over::Host(on) => v.dir = std::ptr::from_ref::<PlacedDir>(&on.dir) as u64,
+            Over::Device(on) => {
+                v.dir = on.dir.device_address()?;
+                v.buffers.push((*on.dir).clone());
+                v.buffers.push(on.tail.clone());
+            }
+        }
+        v.kind |= VIEW_PLACED;
+        Some(())
+    }
+    /// Its relation of no columns, which its indexes go in, where it keeps it.
+    pub(super) fn home(&self) -> crate::code_rule_dsl::facts::rows::Part {
+        match self {
+            Over::Host(on) => on.home.clone(),
+            Over::Device(on) => on.home.clone(),
+        }
+    }
+}
+
+/// A placed relation's relation of no columns, of `rows` rows, which its probes' indexes go in: room for as many
+/// as a relation takes (`ADDED_INDEXES`, its address space; pages taken as each is written), as a view's home has,
+/// so every probe's index is built there and found again (with room for one, each probe by another key built its
+/// index in a home of its own, never found again).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn home(rows: usize) -> Option<crate::code_rule_dsl::facts::rows::Part> {
+    crate::code_rule_dsl::facts::rows::Part::for_device_indexed(0, rows, rerail_blocks::relation::ADDED_INDEXES).ok()
+}
+
 impl Places {
+    /// Its spans' rows, past the view's.
+    pub(super) fn spans_len(&self) -> usize {
+        self.spans.len()
+    }
+
+    /// Its spans past `rows` rows of a view read through the directory at `view_dir` (`values::Layered`'s, of the
+    /// chunk's documents and its values'), where the join programs here read it.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub(super) fn over(&self, view_dir: u64, rows: usize) -> Option<Over> {
+        if super::device_chunk::ViewsInPlace::read_on_host() {
+            self.on_host(view_dir, rows).map(Over::Host)
+        } else {
+            self.on_device(view_dir, rows).map(Over::Device)
+        }
+    }
+
     pub fn new(view: Arc<dyn Source>, spans: Arc<dyn Source>) -> Self {
         debug_assert_eq!(view.columns().len(), spans.columns().len());
         Places {
@@ -74,6 +145,8 @@ impl Places {
             spans,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             device: std::sync::OnceLock::new(),
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            host: std::sync::OnceLock::new(),
         }
     }
 
@@ -108,17 +181,30 @@ impl Places {
     /// The view's directory and the spans' rows where they lie, in a `PlacedDir` (`view_dir`: the view's, read in
     /// place). `None` where the spans' rows are in no block, or the device's buffers have no addresses.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    fn on_device(&self, view_dir: u64) -> Option<OnDevice> {
+    fn on_device(&self, view_dir: u64, rows: usize) -> Option<OnDevice> {
         let device = crate::code_rule_dsl::tape::placed::device()?;
         let spans = self.spans.in_block()?;
         let tail = spans.facts.block.device_buffer(device).ok()?;
         let base = tail.device_address()?;
         let dir = rerail_device::device::alloc_uninitialized_array_sync::<u8>(device, std::mem::size_of::<PlacedDir>());
-        let placed = PlacedDir { dir: view_dir, tail: base, at: spans.at as u64, rows: self.first() as u32, pad: 0 };
+        let placed = PlacedDir { dir: view_dir, tail: base, at: spans.at as u64, rows: rows as u32, pad: 0 };
         // SAFETY: the buffer's bytes, shared with the host, `PlacedDir`'s size, read by no stage yet.
         unsafe { dir.contents().cast::<PlacedDir>().write_unaligned(placed) };
-        let home = crate::code_rule_dsl::facts::rows::Part::for_device(0, self.len()).ok()?;
+        let at = dir.contents().cast::<u8>();
+        let dir = rerail_blocks::ledger::Tracked::new(dir, at, std::mem::size_of::<PlacedDir>());
+        let home = home(rows + self.spans.len())?;
         Some(OnDevice { dir, tail, _spans: spans, home })
+    }
+
+    /// `on_device`'s `PlacedDir` at the host's addresses (`view_dir`: the view's directory's host address), for the
+    /// host's join programs: the spans' block where it lies here, no device buffer.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn on_host(&self, view_dir: u64, rows: usize) -> Option<OnHost> {
+        let spans = self.spans.in_block()?;
+        let tail = spans.facts.block.base_ptr() as u64;
+        let dir = Box::new(PlacedDir { dir: view_dir, tail, at: spans.at as u64, rows: rows as u32, pad: 0 });
+        let home = home(rows + self.spans.len())?;
+        Some(OnHost { dir, _spans: spans, home })
     }
 }
 
@@ -135,10 +221,20 @@ impl Source for Places {
             return Some(d);
         }
         let v = &mut d.in_place;
-        let on = self.device.get_or_init(|| self.on_device(v.dir)).as_ref()?;
+        // Where the join programs run on the host, the view's directory is at its host address (`device_view` of
+        // the syntax source), and so is this one.
+        if super::device_chunk::ViewsInPlace::read_on_host() {
+            let on = self.host.get_or_init(|| self.on_host(v.dir, self.first())).as_ref()?;
+            v.dir = std::ptr::from_ref::<PlacedDir>(&on.dir) as u64;
+            v.kind |= VIEW_PLACED;
+            d.rows = self.len();
+            d.home = on.home.clone();
+            return Some(d);
+        }
+        let on = self.device.get_or_init(|| self.on_device(v.dir, self.first())).as_ref()?;
         v.dir = on.dir.device_address()?;
         v.kind |= VIEW_PLACED;
-        v.buffers.push(on.dir.clone());
+        v.buffers.push((*on.dir).clone());
         v.buffers.push(on.tail.clone());
         d.rows = self.len();
         d.home = on.home.clone();
@@ -156,11 +252,15 @@ impl Source for Places {
     fn estimated_len(&self) -> usize {
         self.view.estimated_len() + self.spans.estimated_len()
     }
+    fn known_len(&self) -> Option<usize> {
+        Some(self.view.known_len()? + self.spans.known_len()?)
+    }
     fn value(&self, row: usize, column: usize) -> i64 {
         let first = self.first();
         if row < first { self.view.value(row, column) } else { self.spans.value(row - first, column) }
     }
     fn row_at(&self, row: usize, columns: &[usize], out: &mut [i64]) {
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
         let first = self.first();
         if row < first { self.view.row_at(row, columns, out) } else { self.spans.row_at(row - first, columns, out) }
     }
@@ -209,7 +309,7 @@ impl Source for Places {
         let mut all = columns.to_vec();
         all.push(column);
         let k = columns.len();
-        let docs: BTreeSet<u32> = spans.iter().map(|&s| (s >> 32) as u32).collect();
+        let docs: BTreeSet<u32> = spans.iter().map(|&s| rerail_blocks::located::Located(s).key()).collect();
         if let Some(rows) = self.spans.rows_of_documents(&docs) {
             let mut row = vec![0; all.len()];
             for r in rows {
@@ -252,6 +352,9 @@ impl Source for Places {
     fn keys_documents(&self, column: usize) -> bool {
         self.view.keys_documents(column)
     }
+    fn keys_nodes(&self, column: usize) -> bool {
+        self.view.keys_nodes(column)
+    }
     fn lookup_cost(&self, column: usize) -> f64 {
         self.view.lookup_cost(column).max(self.spans.lookup_cost(column))
     }
@@ -279,6 +382,9 @@ impl Source for Places {
     /// filtered, and read): a place relation's probe reads no row of the view a point read each. By a row's id, the
     /// side that holds it alone (`is_span`). Only the view may refuse, before any row is given; the spans always answer.
     fn lookup_read_at(&self, column: usize, value: i64, columns: &[usize], cursor: &mut super::super::ProbeCursor, each: &mut dyn FnMut(usize, &[i64])) -> bool {
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        let outer = each;
+        let each: &mut dyn FnMut(usize, &[i64]) = &mut |r, v| { let _caller = _kind.paused(); outer(r, v) };
         let width = columns.len();
         if width > 8 {
             return false;
@@ -309,6 +415,19 @@ impl Source for Places {
         }
         true
     }
+    /// By a row's id (decision 0706 E1): a node's or a position's place is the view's batch read; a span's is probed
+    /// as one row (`found` 2).
+    fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], cursor: &mut super::super::ProbeCursor) -> bool {
+        if column != 0 || !self.view.read_own_batch(column, values, reads, out, found, cursor) {
+            return false;
+        }
+        for (f, &v) in found.iter_mut().zip(values) {
+            if is_span(v) {
+                *f = 2;
+            }
+        }
+        true
+    }
     fn made_on_lookup(&self) -> bool {
         self.spans.made_on_lookup()
     }
@@ -321,13 +440,31 @@ impl Source for Places {
     /// Counted in an array in a block of the run's (`place_statistics`). Counted as a view's rows by `RelStats`, its counts took 48 bytes a row on the heap (`line`'s and `col`'s 49.5 MB each at the
     /// M3's 300-file peak, ab160).
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
-        place_statistics(self)
+        place_statistics(self, false)
+    }
+    /// `statistics`, or with its spans not made, their sample's added (`place_statistics`).
+    fn estimated_statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
+        place_statistics(self, true)
     }
     fn failure(&self) -> Option<String> {
         self.view.failure().or_else(|| self.spans.failure())
     }
     fn failed(&self) -> Option<String> {
         self.view.failed().or_else(|| self.spans.failed())
+    }
+}
+
+/// Each read of a line, a match and a token (`facts::core::TYPED_READS`, decision 0724 step 3) bound where `out` binds
+/// its node counterpart: the same relation, which answers a node's and a span's ids alike, until each type's ids are its
+/// own. A program reads it by its value's type (`lowering_tail::TypedReads`).
+pub fn typed<N: AsRef<str> + From<&'static str>>(out: &mut Vec<(N, Arc<dyn Source>)>) {
+    for (read, _, node) in crate::code_rule_dsl::facts::core::TYPED_READS {
+        if out.iter().any(|(n, _)| n.as_ref() == read) {
+            continue;
+        }
+        if let Some(source) = out.iter().find(|(n, _)| n.as_ref() == node).map(|(_, s)| Arc::clone(s)) {
+            out.push((N::from(read), source));
+        }
     }
 }
 
@@ -359,7 +496,7 @@ impl Pairs {
     }
     /// A row of `id` (the first column: its document is the high half) and `value`.
     fn add(&mut self, id: i64, value: i64) {
-        self.0.push([value, id >> 32]);
+        self.0.push([value, rerail_blocks::located::Located::key_wide(id)]);
     }
     /// `(rows, distinct values, the sum of their postings' squares, that sum within each document)`.
     fn measure(mut self) -> (i64, i64, i64, i64) {
@@ -383,14 +520,20 @@ impl Pairs {
 /// walk of the spans made the whole batch: `col`'s measure did, ab175). Rows add; the second column's values (lines,
 /// columns, documents) are the view's mostly, the spans' among them, so its distinct values are the more of the two's,
 /// and its postings' squares add with their cross term at its most (each value's postings in both, in proportion).
-fn place_statistics(p: &Places) -> Option<Vec<(String, i64, i64, i64, i64)>> {
+/// With its spans not made, only an estimate (`estimate`) counts them, on their sample: the exact statistics are
+/// counted where the spans lie (the chunks'), and a walk of them here would make them.
+fn place_statistics(p: &Places, estimate: bool) -> Option<Vec<(String, i64, i64, i64, i64)>> {
     let names = p.columns();
-    if names.len() != 2 {
+    // `text`'s second column is a text: counted by value, every text of the batch would be interned to measure it.
+    if names.len() != 2 || names[1] == "s" {
         return None;
     }
     let mut view = Pairs::new();
     let unmade = p.spans.as_any().and_then(|a| a.downcast_ref::<super::made::MadeRows>()).is_some_and(|s| !s.is_done());
-    let sampled = if unmade { p.spans.statistics() } else { None };
+    if unmade && !estimate {
+        return None;
+    }
+    let sampled = if unmade { p.spans.estimated_statistics() } else { None };
     p.view.for_rows(&[0, 1], &mut |_, row| view.add(row[0], row[1]));
     if sampled.is_none() {
         p.spans.for_rows(&[0, 1], &mut |_, row| view.add(row[0], row[1]));

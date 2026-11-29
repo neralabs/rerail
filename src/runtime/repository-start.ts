@@ -23,6 +23,7 @@ import { clearSetupReview } from "../engine/catalog/setup-review.js";
 import { ADAPTER_CAPABILITIES, type RerailHost } from "../engine/adapter-contract.js";
 import { collectAnalysisCaches, queueAnalysisScopeReleases, settleAnalysisScopeReleases } from "../engine/native/analysis-scope.js";
 import { isMainRerailBuild } from "../engine/native/rerail-build.js";
+import { conversationRulesEnabled } from "../engine/experimental-features.js";
 import type { SessionNoteRules } from "../engine/code-rule/rerail-steer.js";
 
 const STOPPED: RepositoryStatus = { started: false, setUp: false, startedBy: "repository" };
@@ -152,7 +153,8 @@ export class RepositoryStartWatch {
 
   /**
    * The checkout whose start state this watch reads, looked up as `started` looks it up: in a Git repository Git runs
-   * once for the folder, then only the database is read. Undefined where Rerail records no checkout there.
+   * once for the folder, then only the database is read, with the config files of a checkout Rerail has not recorded,
+   * whose remote Git reads again once they change. Undefined where Rerail records no checkout there.
    */
   checkout(): CheckoutContext | undefined {
     return this.#resolveCheckout(this.#workspace);
@@ -227,15 +229,42 @@ function checkoutRules(database: RerailDatabase, checkout: CheckoutContext): rea
     .rules;
 }
 
-/** The rules that are on in `checkout`, at any folder of its repository, as its own and its parents' settings leave them. */
+/**
+ * Whether a rule switched on runs: not when its options do not apply (`configError`), this Rerail no longer runs its
+ * pack's document (`notRun`), or it is a conversation rule while this process runs without them, as the compiled
+ * catalog and conversation rules the session note counts leave each out.
+ */
+const runs = (rule: EffectiveRule): boolean => rule.on && rule.configError === null && rule.notRun === null
+  && (rule.document.kind !== "conversation" || conversationRulesEnabled());
+
+/** The rules that are on and run in `checkout`, at any folder of its repository, as its own and its parents' settings leave them. */
 export function onRuleCount(database: RerailDatabase, checkout: CheckoutContext): number {
-  return checkoutRules(database, checkout).filter(rule => rule.on).length;
+  return checkoutRules(database, checkout).filter(runs).length;
 }
 
 /** {@link onRuleCount}, and how many rules and packs that are on there run in Log waiting for a person's approval. */
 export function checkoutRuleCounts(database: RerailDatabase, checkout: CheckoutContext): { on: number; awaitingApproval: number } {
   const rules = checkoutRules(database, checkout);
-  return { on: rules.filter(rule => rule.on).length, awaitingApproval: awaitingApprovalOf(rules) };
+  return { on: rules.filter(runs).length, awaitingApproval: awaitingApprovalOf(rules) };
+}
+
+/**
+ * The packs whose rules on in `checkout` this Rerail does not run (`EffectiveRule.notRun`), each with how many. With
+ * {@link onRuleCount} they need not add up to the rules switched on there: neither counts a rule whose options do not
+ * apply (`configError`), nor a conversation rule while this process runs without conversation rules.
+ */
+export function checkoutRulesNotRun(database: RerailDatabase, checkout: CheckoutContext): { name: string; version: string | null; ruleCount: number }[] {
+  const catalog = loadRuleCatalog();
+  const byPack = new Map<string, Set<string>>();
+  for (const rule of checkoutRules(database, checkout)) {
+    const packId = catalog.packOf.get(rule.document.rule.id);
+    if (!rule.on || rule.notRun === null || packId === undefined) continue;
+    byPack.set(packId, (byPack.get(packId) ?? new Set()).add(rule.document.rule.id));
+  }
+  return [...catalog.packs.values()].flatMap(pack => {
+    const ids = byPack.get(pack.id);
+    return ids === undefined ? [] : [{ name: pack.name, version: pack.version, ruleCount: ids.size }];
+  });
 }
 
 /** Start or stop a repository as a whole: its own value, with every checkout's own setting cleared. */

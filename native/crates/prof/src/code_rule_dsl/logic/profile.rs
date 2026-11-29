@@ -52,7 +52,11 @@ pub use roofline::Unit;
 struct On(bool);
 impl Default for On {
     fn default() -> Self {
-        On(setting(|| std::env::var_os("RERAIL_PROFILE").is_some()))
+        let on = setting(|| std::env::var_os("RERAIL_PROFILE").is_some());
+        if on {
+            rerail_prof::work::start();
+        }
+        On(on)
     }
 }
 
@@ -73,6 +77,9 @@ pub fn on() -> bool {
 /// Turns profiling of this caller's runs on or off (a test that profiles without the environment variable), for the
 /// rest of the extent under way here.
 pub fn set(on: bool) {
+    if on {
+        rerail_prof::work::start();
+    }
     bind_here(On(on));
 }
 
@@ -119,6 +126,12 @@ pub struct SpanTotal {
     /// How far the process's footprint high-water mark rose while it was open, in all and less the spans inside it.
     pub rise: u64,
     pub own_rise: u64,
+    /// The cycles and instructions its thread retired while it was open (macOS's `thread_selfcounts`; elsewhere
+    /// none), in all and less the spans inside it.
+    pub cycles: u64,
+    pub own_cycles: u64,
+    pub instructions: u64,
+    pub own_instructions: u64,
 }
 
 #[derive(Default, Clone)]
@@ -143,6 +156,10 @@ pub struct State {
     /// By (span path, plan text): per step, and last its head's rows made, the CPU seconds its walks spent there
     /// (`setfix::step_cpu`), where the engine timed them.
     pub native_step_cpu: BTreeMap<(String, String), Vec<f64>>,
+    /// By (span path, a join's steps as setfix names them): per step, its `Rows::each` calls' shapes
+    /// (`setfix::SHAPES`: calls and candidates walked by call site, calls by candidates' kind, calls by candidates
+    /// walked), where the engine counted them.
+    pub native_shapes: BTreeMap<(String, String), Vec<Vec<u64>>>,
     pub notes: BTreeMap<String, String>,
     pub join_rows: BTreeMap<String, (usize, usize)>,
     /// Run-level decisions by (topic, text): how many times made, or stated by a reused version that made them
@@ -204,6 +221,10 @@ impl State {
             s.freed += t.freed;
             s.rise += t.rise;
             s.own_rise += t.own_rise;
+            s.cycles += t.cycles;
+            s.own_cycles += t.own_cycles;
+            s.instructions += t.instructions;
+            s.own_instructions += t.own_instructions;
         }
         for (k, t) in o.sql {
             let s = self.sql.entry(k).or_default();
@@ -222,6 +243,9 @@ impl State {
         }
         for (k, t) in o.native_step_cpu {
             add_cpu(self.native_step_cpu.entry(k).or_default(), &t);
+        }
+        for (k, t) in o.native_shapes {
+            add_shapes(self.native_shapes.entry(k).or_default(), &t);
         }
         for (k, t) in o.notes {
             self.notes.entry(k).or_insert(t);
@@ -296,6 +320,7 @@ impl State {
             s.device |= t.device;
             s.forms = t.forms;
             s.missing = t.missing;
+            s.lacking = t.lacking;
             s.planned_work += t.planned_work;
             s.planned_scanned += t.planned_scanned;
             s.steps += t.steps;
@@ -349,10 +374,14 @@ pub struct Blocked {
 pub struct PlacedTotal {
     pub runs: u64,
     pub on_gpu: u64,
+    /// Its runs the placement put on the device (or the CPU binding's join program), whether or not they ran there.
+    pub placed_device: u64,
     pub gpu_cheaper: u64,
     pub device: bool,
     pub forms: Vec<&'static str>,
     pub missing: Vec<&'static str>,
+    /// The operations behind the forms the device lacks (`Shape::lacking`), each `form: operation`.
+    pub lacking: Vec<String>,
     pub planned_work: f64,
     /// Of the planned work, the rows its scans read (`Shape::scanned`), and its rules' steps, over its runs.
     pub planned_scanned: f64,
@@ -703,6 +732,8 @@ pub fn merged() -> Held {
 }
 
 pub struct Open {
+    /// Its id in the CPU sampler's words (`rerail_prof::work`; 0 off): the span path's, as the heap sampler's.
+    work: u32,
     path: String,
     start: f64,
     children: f64,
@@ -714,6 +745,12 @@ pub struct Open {
     children_rise: u64,
     /// Its id in the heap sampler (`rerail_prof::heap::intern`; 0 off).
     heap: u32,
+    /// The tick counter and this thread's account (`ACCOUNTED`) when it opened: it closes accounting for its time.
+    ticks: u64,
+    accounted: (u64, f64),
+    /// This thread's instructions and cycles when it opened, and those the spans inside it retired.
+    counts: [u64; 2],
+    children_counts: [u64; 2],
 }
 
 /// A thread's open spans and the SQL statement it runs, where a dump on another thread can read them (`watch`).
@@ -1365,6 +1402,69 @@ pub fn statement(text: Option<String>) {
 /// An open span; it closes when dropped.
 pub struct Span(bool);
 
+/// The processor's tick counter: the virtual counter on ARM (24 MHz on Apple's), the time-stamp counter on x86. A
+/// fine-grained clock (a walk's steps, `setfix::StepClock`) reads it where a thread-CPU clock read (a few hundred ns)
+/// would cost more than what it times; its unit cancels when its ticks are scaled to the thread's CPU.
+#[inline(always)]
+pub fn ticks() -> u64 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let t: u64;
+        // SAFETY: reads the virtual counter, which user code may read on every platform the engine runs on.
+        unsafe { std::arch::asm!("mrs {}, cntvct_el0", out(reg) t, options(nomem, nostack, preserves_flags)) };
+        t
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: the time-stamp counter is readable from user code.
+        unsafe { core::arch::x86_64::_rdtsc() }
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        0
+    }
+}
+
+thread_local! {
+    /// This thread's time that a closed scope accounts for (t56 step 1): the ticks and CPU of every span closed, and
+    /// every walk's steps (`setfix::StepClock`) ended, on it. A scope closing sets it to its value at the scope's open
+    /// plus the scope's whole time, so what ran inside it, nested to any depth, is counted once. A scope enclosing
+    /// another subtracts what this grew by while it ran: a probe's step is not charged a batch made inside the probe
+    /// (a span), a wait for another thread's make, or another join a waiting thread ran from the pool.
+    static ACCOUNTED: std::cell::Cell<(u64, f64)> = const { std::cell::Cell::new((0, 0.0)) };
+}
+
+/// This thread's accounted ticks (`ACCOUNTED`), read at a walk's every step switch.
+#[inline(always)]
+pub fn accounted_ticks() -> u64 {
+    ACCOUNTED.with(|a| a.get().0)
+}
+
+/// This thread's accounted ticks and CPU (`ACCOUNTED`).
+#[inline]
+pub fn accounted() -> (u64, f64) {
+    ACCOUNTED.with(std::cell::Cell::get)
+}
+
+/// A scope closes that opened when the account read `at_open` and ran `ticks` and `cpu` (both inclusive): it now
+/// accounts for all of it.
+#[inline]
+pub fn account_scope(at_open: (u64, f64), ticks: u64, cpu: f64) {
+    ACCOUNTED.with(|a| a.set((at_open.0.wrapping_add(ticks), at_open.1 + cpu)));
+}
+
+/// `cell`'s value, made by `make` if it is not yet: where it is not (the first read, which makes it, or a read that
+/// waits for another thread's), in a span named `what`, so that a read's step is not charged the make or the wait
+/// (t56 step 1). The read of a made value is `OnceLock::get`'s.
+#[inline]
+pub fn once<'a, T>(cell: &'a std::sync::OnceLock<T>, what: &'static str, make: impl FnOnce() -> T) -> &'a T {
+    if let Some(v) = cell.get() {
+        return v;
+    }
+    let _span = span(|| what.to_owned());
+    cell.get_or_init(make)
+}
+
 /// This thread's innermost open span's path (only when profiling): a worker the thread starts opens its spans under
 /// it (`span_at`), so the worker's work is charged to what started it (a phase's run, say).
 pub fn here() -> Option<String> {
@@ -1515,7 +1615,12 @@ fn open(path: String) -> Span {
             0
         };
         rerail_prof::heap::set_span(heap);
-        s.opens.push(Open { path, start, children: 0.0, alloc, peak: memory::peak_sampled(), children_alloc: 0, children_rise: 0, heap });
+        // The CPU sampler's word of what this thread is doing: this span from now (`rerail_prof::work`).
+        let work = if rerail_context::work::on() { if heap != 0 { heap } else { rerail_prof::heap::intern(&path) } } else { 0 };
+        if work != 0 {
+            rerail_context::work::set_part(rerail_context::work::SPAN, u64::from(work));
+        }
+        s.opens.push(Open { work, path, start, children: 0.0, alloc, peak: memory::peak_sampled(), children_alloc: 0, children_rise: 0, heap, ticks: ticks(), accounted: accounted(), counts: thread_counts(), children_counts: [0; 2] });
     });
     Span(true)
 }
@@ -1541,14 +1646,22 @@ impl Drop for Span {
                 None => 0,
             };
             rerail_prof::heap::set_span(after);
+            if open.work != 0 {
+                rerail_context::work::set_part(rerail_context::work::SPAN, u64::from(s.opens.last().map_or(0, |o| o.work)));
+            }
             let total = now - open.start;
+            account_scope(open.accounted, ticks().wrapping_sub(open.ticks), total);
             if s.opens.is_empty() {
                 s.covered += total;
                 s.between = Some((open.path.clone(), now));
             }
             let alloc = allocated.saturating_sub(open.alloc.0);
             let rise = peak.saturating_sub(open.peak);
+            let c = thread_counts();
+            let ran = [c[0].wrapping_sub(open.counts[0]), c[1].wrapping_sub(open.counts[1])];
             if let Some(parent) = s.opens.last_mut() {
+                parent.children_counts[0] += ran[0];
+                parent.children_counts[1] += ran[1];
                 parent.children += total;
                 parent.children_alloc += alloc;
                 parent.children_rise += rise;
@@ -1563,6 +1676,10 @@ impl Drop for Span {
             t.freed += freed.saturating_sub(open.alloc.1);
             t.rise += rise;
             t.own_rise += rise.saturating_sub(open.children_rise);
+            t.instructions += ran[0];
+            t.own_instructions += ran[0].saturating_sub(open.children_counts[0]);
+            t.cycles += ran[1];
+            t.own_cycles += ran[1].saturating_sub(open.children_counts[1]);
         });
     }
 }
@@ -1598,6 +1715,29 @@ pub fn peaks() -> String {
         if !rerail_prof::heap::snapshot_frames().is_empty() || std::env::var_os("RERAIL_HEAP_FRAMES").is_some() { let _ = std::fs::write(dir.join("heap-frames.tsv"), memory::heap_frames_tsv()); }
     }
     r
+}
+
+/// This thread's instructions and cycles retired so far (macOS's `thread_selfcounts`); elsewhere none.
+fn thread_counts() -> [u64; 2] {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn thread_selfcounts(kind: i32, buf: *mut u64, nbytes: usize) -> i32;
+        }
+        let mut b = [0u64; 2];
+        // SAFETY: kind 1 fills two u64s, this thread's instructions and cycles.
+        unsafe { thread_selfcounts(1, b.as_mut_ptr(), 16) };
+        b
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        [0, 0]
+    }
+}
+
+/// This thread's open span's path, `-` outside any (a measurement aid's tag, `stage_prof`).
+pub fn current_path() -> String {
+    current()
 }
 
 /// This thread's open span's path, `-` outside any.
@@ -1656,7 +1796,7 @@ const INSIDE: u8 = 2;
 #[derive(Clone, Copy, Default)]
 struct Stage(u8);
 
-pub use rerail_context::{var, var_os, vars, Switches, AnyArc, Cores, is_main_thread, cores_scope, cores_spawn, cores_spawn_fifo, cores_threads, on_cores, Bound, Caller, Machine, bind, bind_here, bound, caller, holds, job_run, with_bound, RUN, RunOwn, RunValues, Shared, default_shared, engine_pool, engine_thread, enter, left_run, run_ended, local, local_if_any, machine, misses, run_own, setting, shared, shared_here, shared_object, starter_object, with_local, with_shared, within};
+pub use rerail_context::{var, var_os, vars, Switches, AnyArc, Cores, is_main_thread, cores_scope, cores_spawn, cores_spawn_fifo, cores_threads, on_cores, Bound, Caller, Machine, bind, bind_here, bound, caller, holds, job_run, with_bound, read_bound, RUN, RunOwn, RunValues, Shared, default_shared, engine_pool, engine_thread, enter, left_run, run_ended, local, local_if_any, machine, misses, run_own, setting, shared, shared_here, shared_object, starter_object, with_local, with_shared, within};
 
 /// A run starts on this thread (`plan::corpus`): before its first wave, unless it is nested in a run inside its
 /// waves, until the guard drops.
@@ -2101,6 +2241,29 @@ pub fn work(unit: Unit, n: u64) {
 /// made 243,092 rows as 1 (`kind__sup0`, O125).
 pub fn plan_work(steps: &[(u64, u64)]) -> u64 {
     steps.iter().map(|(a, _)| a).sum::<u64>() + steps.last().map_or(0, |s| s.1)
+}
+
+/// Adds `add`'s per-step counts to `to`'s.
+fn add_shapes(to: &mut Vec<Vec<u64>>, add: &[Vec<u64>]) {
+    if to.len() < add.len() {
+        to.resize(add.len(), Vec::new());
+    }
+    for (t, a) in to.iter_mut().zip(add) {
+        if t.len() < a.len() {
+            t.resize(a.len(), 0);
+        }
+        for (x, y) in t.iter_mut().zip(a) {
+            *x += y;
+        }
+    }
+}
+
+/// Adds a join's `Rows::each` call shapes per step (`setfix::SHAPES`), `join` its steps as setfix names them, to the
+/// current span.
+pub fn native_shapes(join: String, steps: &[Vec<u64>]) {
+    let path = current();
+    let mut state = state();
+    add_shapes(state.native_shapes.entry((path, join)).or_default(), steps);
 }
 
 /// Adds a native plan's rows in and out per step, its probes' CPU seconds, and their CPU seconds per step and last
@@ -3225,21 +3388,22 @@ pub struct Report {
     pub stages: u32,
     pub submissions: u32,
     pub dispatches: u32,
-    /// Of the launches, programs launched again (decision 0648): a stack's next, where a program's walk went on past
-    /// its stack, and an arena's, where a size script parked and the arena's pages were mapped for it.
+    /// Of the launches, programs launched again (decisions 0603 point 5, 0674): a budget's, where a launch's chain
+    /// ran its dispatches with phases left, and an arena's, where a size script parked and the arena's pages were
+    /// mapped for it; the programs' items taken over all their launches; and a launch's budget of dispatches, the
+    /// least of theirs.
     pub relaunches: u32,
     pub remaps: u32,
     /// Of the remaps, a gate's rooms' (a recursive component's rows mapped as its rounds reach them).
     pub room_remaps: u32,
+    pub taken: u64,
+    pub launch_items: u64,
     /// Of those, the ones that grew a lattice head's key map.
     pub maps_grown: u32,
     /// Its programs: one a stratum (a wave's first stratum's report, its wave's).
     pub programs: u32,
     /// Runs again from an overflowing stage.
     pub reruns: u32,
-    /// Times it waited for the device's memory before it encoded (`gpu::shared::admit`, Q203), and the seconds.
-    pub admit_waits: u32,
-    pub admit_seconds: f64,
     pub gpu_seconds: f64,
     /// This thread's CPU: encoding (sorts' encoding included), waiting, and reading the rows back into
     /// the store.
@@ -3254,6 +3418,8 @@ pub struct Report {
     pub placed: u64,
     /// Relations read where they lie, in their block (decision 0325).
     pub in_place: u32,
+    /// Of those, the `node` view probed by its kind, its batches' lists read (`Batch::by_kind`), no index of it built.
+    pub kind_walks: u32,
     pub sorts: u32,
     pub sort_hits: u32,
     /// Rows the heads made (before the store's set), and bindings the stages made.

@@ -17,7 +17,7 @@ import { reportQuarantinedRule, type QuarantinedRule } from "../catalog/rule-qua
 import { languageNotSupportedOf } from "./code-rule-language-support.js";
 import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../native/native.js";
 import type { RepositoryAuditRuleProvenance, AuditRuleProvenance, RulePlacementDecision } from "../audit/audit.js";
-import { bundledCodeRuleDslDirectory, relationalRulesOff } from "./code-rule-compile.js";
+import { bundledCodeRuleDslDirectory, READS_LEFT_OUT_TOKEN_CODE, relationalRulesOff } from "./code-rule-compile.js";
 import {
   folderContains,
   type RuleCatalog,
@@ -28,18 +28,23 @@ import {
   type CodeRulePlacementEntry,
   type RepositoryStatus,
 } from "../catalog/repository-model.js";
-import { repositoryIdentityLocation, type RepositoryIdentityLocation } from "../catalog/repository-identity.js";
+import { WorktreeRegistryPass } from "../catalog/repository-identity.js";
 import {
   followsGitignore,
+  isOwnRow,
+  locationNow,
   recordedCheckoutsReader,
   recordedCheckoutsVersionReader,
   recordStartedWorktree,
+  stillPlaces,
+  type KeptLocation,
   type RecordedCheckouts,
   type RecordedCheckoutStatus,
 } from "../catalog/repository-registry.js";
 import { loadCheckoutRuleSet, ruleConfigurationSignature, ruleConfigurationVersionReader } from "../catalog/rule-configuration.js";
 import { LIBRARY_OWNER, quarantinedLibraryRules } from "../catalog/rule-library.js";
 import type { ConversationRule } from "../catalog/rule-schema.js";
+import type { RerailRule, RerailScope } from "../catalog/rerail-rules/rerail-rule.js";
 import { audits, checkouts, ruleAttachments, ruleSettings } from "../storage/schema.js";
 import { compareDeterministicStrings, ruleSourceText, stableJsonText } from "../stable-json.js";
 
@@ -79,9 +84,9 @@ type HeldOutcome =
  * daemon keeps no earlier versions; two repositories configuring one rule differently each keep theirs.
  *
  * An executable is held weakly: the catalogs of the checkouts that run it hold it, and once the daemon closes the last
- * runtime using it (`IDLE_RUNTIME_MS` after its repository's last session ended) the engine frees its program. Most
- * rules compile to 0.3 MB, the Node pack's builtins rule to 512 MB, so keeping every rule ever compiled kept a daemon
- * with no session open at its busiest size.
+ * runtime using it (`KeptRuntimes`: 15 minutes after its repository's last session ended, while the daemon is short of
+ * room) the engine frees its program. Most rules compile to 0.3 MB, the Node pack's builtins rule to 512 MB, so keeping
+ * every rule ever compiled kept a daemon with no session open at its busiest size.
  */
 export class CompiledRuleCache {
   readonly #outcomes = new Map<string, { readonly sourceDigest: string; readonly outcome: HeldOutcome }>();
@@ -318,17 +323,41 @@ export interface CompiledCodeRuleDslEntry {
   readonly title?: string | undefined;
 }
 
+/**
+ * A rule written in `.rerail` that the checkout runs, placed per folder as a compiled rule is. The `.rerail` runner
+ * runs it over the files on disk (`src/engine/rr/`); the native workspace never holds it.
+ */
+export interface RerailRuleEntry {
+  readonly id: string;
+  /** The rule's file, installed in its pack. */
+  readonly path: string;
+  /** The files the rule reads, as its run selects them (`RerailScope`). */
+  readonly scope: RerailScope;
+  /** The language its `.language` names, or null. */
+  readonly language: string | null;
+  /**
+   * The rule file, then every file it includes, each with the SHA-256 of the bytes the catalog read: a run checks
+   * them first, since the runner reads the files from disk.
+   */
+  readonly files: readonly { readonly path: string; readonly sha256: string }[];
+  readonly placement: CodeRulePlacement;
+  readonly provenance: RepositoryAuditRuleProvenance;
+}
+
 /** Immutable provenance and executables used to construct one native evaluation workspace. */
 export interface CompiledCodeRuleDslSnapshot {
   readonly version: string;
   readonly codeRules: readonly CompiledCodeRuleDslEntry[];
+  /** The provenance of `codeRules`. */
   readonly provenance: readonly AuditRuleProvenance[];
+  /** The rules written in `.rerail` the checkout runs, each with its own provenance. */
+  readonly rerailRules: readonly RerailRuleEntry[];
 }
 
 export interface CodeRuleDslCatalogStatus {
-  /** Code rules compiled and placed somewhere in the checkout. */
+  /** Code rules placed somewhere in the checkout: those compiled, and those written in `.rerail`. */
   readonly ruleCount: number;
-  /** Digest of the compiled set: capabilities, and each code rule's id, source, source digest and placement. */
+  /** Digest of the placed set: capabilities, and each code rule's id, source, source digest and placement. */
   readonly version: string;
   /** Source identity captured before loading; never advanced by presentation reads or failed compilation. */
   readonly sourceSignature: string;
@@ -428,8 +457,8 @@ export interface PlannedRule {
   readonly config: string;
 }
 
-/** One load's code rules in id order: each one to compile, or left out with the reason. */
-export type PlanEntry = { readonly compile: PlannedRule } | { readonly skip: QuarantinedRule };
+/** One load's code rules in id order: each one to compile, a rule written in `.rerail` kept for its runner, or left out with the reason. */
+export type PlanEntry = { readonly compile: PlannedRule } | { readonly rerail: BuiltRerailRule } | { readonly skip: QuarantinedRule };
 
 /** What a catalog builds from one load: the configuration, and every code rule placed somewhere, in id order. */
 export interface CatalogPlan {
@@ -449,16 +478,17 @@ function catalogPlan(loaded: LoadedCheckoutRules): CatalogPlan {
   const ruleSet = loaded.ruleSet;
   const placed = ruleSet === undefined ? new Map<string, PlacedRule>() : placedRules(ruleSet, loaded.folders);
   const entries = [...placed.keys()].sort(compareDeterministicStrings)
-    .flatMap(policyId => planEntry(policyId, placed.get(policyId)!, loaded.folders) ?? []);
+    .flatMap(policyId => planEntry(policyId, placed.get(policyId)!, loaded) ?? []);
   return { ruleSet, quarantined: loaded.quarantined, entries };
 }
 
-/** The rule `policyId` to compile, or left out with why; undefined where it is placed nowhere. */
-function planEntry(policyId: string, { rule, decisions }: PlacedRule, folders: readonly string[]): PlanEntry | undefined {
+/** The rule `policyId` to compile, or kept for the `.rerail` runner, or left out with why; undefined where it is placed nowhere. */
+function planEntry(policyId: string, { rule, decisions }: PlacedRule, { ruleSet, folders }: LoadedCheckoutRules): PlanEntry | undefined {
   const placement = placementOf(decisions, folders);
   if (placement.length === 0) return undefined;
   const skipped = refusedBeforeCompile(policyId, rule);
   if (skipped !== undefined) return { skip: skipped };
+  if (rule.document.kind === "rerail") return { rerail: rerailBuilt(ruleSet!, { id: policyId, rule, decisions, placement }, rule.document.rule) };
   const source = ruleSourceText(rule.document.rule);
   if (source === undefined) throw new Error(`Policy ${policyId} is not JSON representable`);
   return { compile: { policyId, rule, decisions, placement, sourceText: source.text, sourceDigest: source.digest, config: stableJsonText(rule.config) ?? "" } };
@@ -516,6 +546,14 @@ export class CheckoutCodeRuleCatalog implements CodeRuleDslCatalog {
     return this.#state.quarantined;
   }
 
+  /**
+   * The signature of the rules' source as it is now, read as `refresh` reads it but loading nothing; `status` names the
+   * one the rules were loaded at.
+   */
+  sourceSignature(): string {
+    return this.#source.signature();
+  }
+
   refresh(): boolean {
     const sourceSignature = this.#source.signature();
     if (sourceSignature === this.#state.status.sourceSignature) return false;
@@ -532,16 +570,21 @@ export class CheckoutCodeRuleCatalog implements CodeRuleDslCatalog {
     return this.#stateOf({ plan, outcomes, sourceSignature });
   }
 
-  /** The catalog of a plan whose rules have compiled: each placed rule that compiled, and each left out with why. */
+  /**
+   * The catalog of a plan whose rules have compiled: each placed rule that compiled, each rule written in `.rerail`,
+   * kept for its runner, and each left out with why.
+   */
   #stateOf({ plan, outcomes, sourceSignature }: CompiledPlan): CatalogState {
     const quarantined = [...plan.quarantined];
     const built: BuiltRule[] = [];
+    const rerail: BuiltRerailRule[] = [];
     plan.entries.forEach((entry, index) => {
+      if ("rerail" in entry) return void rerail.push(entry.rerail);
       const compiled = "skip" in entry ? { quarantined: entry.skip } : builtRule(entry.compile, outcomes[index]!, plan.ruleSet!.checkout);
       if ("quarantined" in compiled) quarantined.push(compiled.quarantined);
       else built.push(compiled);
     });
-    return catalogState({ capabilitiesDigest: this.#capabilities.digest, label: this.#source.label, sourceSignature }, built, quarantined);
+    return catalogState({ capabilitiesDigest: this.#capabilities.digest, label: this.#source.label, sourceSignature }, { built, rerail }, quarantined);
   }
 }
 
@@ -595,7 +638,8 @@ function builtRule(planned: PlannedRule, outcome: CompileOutcome, checkout: Chec
   const { policyId: id, rule, decisions, placement, sourceDigest } = planned;
   if (!outcome.ok) return { quarantined: refusedRule(id, rule, outcome.reason) };
   return {
-    entry: { id, executable: outcome.executable, placement, crossFile: outcome.crossFile, title: rule.document.rule.title },
+    // A rule written in `.rerail` is planned for its runner, never compiled (`planEntry`).
+    entry: { id, executable: outcome.executable, placement, crossFile: outcome.crossFile, title: rule.document.kind === "rerail" ? undefined : rule.document.rule.title },
     provenance: {
       ruleId: id, revision: rule.revision, payloadHash: rule.payloadHash, source: { ...rule.source },
       repositoryKey: checkout.repositoryKey, checkoutPath: checkout.checkoutPath, placement: decisions,
@@ -611,6 +655,29 @@ interface BuiltRule {
   readonly versioned: unknown;
 }
 
+/** A rule written in `.rerail` the catalog keeps for the `.rerail` runner, and its line of the catalog's version. */
+interface BuiltRerailRule {
+  readonly rerail: RerailRuleEntry;
+  readonly versioned: unknown;
+}
+
+/** A placed rule written in `.rerail`, kept with its placement; its line of the version digests its content. */
+function rerailBuilt(
+  ruleSet: CheckoutRuleSet,
+  { id, rule, decisions, placement }: { readonly id: string; readonly rule: EffectiveRule; readonly decisions: RulePlacementDecision[]; readonly placement: CodeRulePlacement },
+  document: RerailRule,
+): BuiltRerailRule {
+  const { repositoryKey, checkoutPath } = ruleSet.checkout;
+  return {
+    rerail: {
+      id, path: document.path, scope: document.scope, language: document.language, placement,
+      files: [{ path: document.path, sha256: document.sha256 }, ...document.includes],
+      provenance: { ruleId: id, revision: rule.revision, payloadHash: rule.payloadHash, source: { ...rule.source }, repositoryKey, checkoutPath, placement: decisions },
+    },
+    versioned: { id, kind: "rerail", sourceDigest: rule.payloadHash, placement, source: rule.source },
+  };
+}
+
 /**
  * Why a placed rule is quarantined before it compiles: the repository's config for it does not apply, or it is a
  * relational rule while relational rules are off. Undefined when it goes on to compile.
@@ -618,6 +685,8 @@ interface BuiltRule {
 function refusedBeforeCompile(id: string, rule: EffectiveRule): QuarantinedRule | undefined {
   if (rule.configError !== null)
     return { ruleId: id, kind: "code", owner: RERAIL_OWNER, reason: `The repository's config for this rule does not apply: ${rule.configError}` };
+  // An installed pack's rule this Rerail no longer runs is kept and shown as not running, never a failure.
+  if (rule.notRun !== null) return { ruleId: id, kind: "code", owner: RERAIL_OWNER, reason: rule.notRun, code: READS_LEFT_OUT_TOKEN_CODE };
   const relationalOff = rule.document.kind === "code" ? relationalRulesOff(rule.document.rule) : undefined;
   if (relationalOff === undefined) return undefined;
   return { ruleId: id, kind: "code", owner: rule.source.kind === "library_rule" ? LIBRARY_OWNER : RERAIL_OWNER, reason: relationalOff };
@@ -639,17 +708,18 @@ function refusedRule(id: string, rule: EffectiveRule, reason: string): Quarantin
 /** The catalog's state from the rules it built and those it quarantined, each quarantined one without a code reported. */
 function catalogState(
   catalog: { readonly capabilitiesDigest: string; readonly label: string; readonly sourceSignature: string },
-  built: readonly BuiltRule[],
+  { built, rerail }: { readonly built: readonly BuiltRule[]; readonly rerail: readonly BuiltRerailRule[] },
   quarantined: readonly QuarantinedRule[],
 ): CatalogState {
   for (const entry of quarantined) if (entry.code === undefined) reportQuarantinedRule(catalog.label, entry);
-  const policies = built.map(rule => rule.versioned);
+  const policies = [...built.map(rule => rule.versioned), ...rerail.map(rule => rule.versioned)];
   const canonical = stableJsonText({ capabilitiesDigest: catalog.capabilitiesDigest, format: "rerail.policy-dsl-catalog/v3", policies });
   if (canonical === undefined) throw new Error("Policy catalog version is not JSON representable");
   const codeRules = built.map(rule => rule.entry);
+  const rerailRules = rerail.map(rule => rule.rerail);
   return {
-    status: { ruleCount: codeRules.length, version: digest(canonical), sourceSignature: catalog.sourceSignature },
-    snapshot: { version: digest(canonical), codeRules, provenance: built.map(rule => rule.provenance) },
+    status: { ruleCount: codeRules.length + rerailRules.length, version: digest(canonical), sourceSignature: catalog.sourceSignature },
+    snapshot: { version: digest(canonical), codeRules, provenance: built.map(rule => rule.provenance), rerailRules },
     quarantined,
   };
 }
@@ -674,7 +744,13 @@ interface CheckoutEntry {
   building?: { readonly users: Set<object> | undefined; readonly done: Promise<void> } | undefined;
   /** The open sessions its catalog was built ahead for, while nothing else asked for it; undefined once something did. */
   heldAheadFor?: Set<object> | undefined;
-  location: RepositoryIdentityLocation | undefined;
+  /** The folder's location as last read, and what was there then ({@link KeptLocation}). */
+  location: KeptLocation | undefined;
+  /**
+   * The clone id of the row last weighed, the location it was weighed against, and whether that row is the folder's own
+   * (`isOwnRow`).
+   */
+  weighed?: { readonly cloneId: string; readonly placed: KeptLocation; readonly own: boolean } | undefined;
   checkout: CheckoutContext | undefined;
   parents: readonly string[];
   status: RepositoryStatus | undefined;
@@ -753,18 +829,26 @@ export class CheckoutCatalogs {
   /** Re-read `root`'s record, start state and set-up; returns its eligibility. */
   refresh(root: string): CheckoutEligibility {
     const entry = this.#entry(root, false);
-    this.#read([entry]);
+    this.#read([entry], false);
     return entry.eligibility;
   }
 
   /**
    * `refresh` of every one of `roots`, the recorded ones read in one statement: what a session that knows every worktree
-   * of its repository asks at every event. Returns each root's eligibility.
+   * of its repository asks at every event. Returns each root's eligibility. A folder is asked about only where its row
+   * changed since the last read (`ownRow`); whether it is still the clone recorded is read when its rules are
+   * (`#signature`), and at the next read once `placeAgain` named it.
    */
   refreshAll(roots: Iterable<string>): Map<string, CheckoutEligibility> {
     const entries = [...roots].map(root => this.#entry(root, false));
-    this.#read(entries);
+    this.#read(entries, false);
     return new Map(entries.map(entry => [entry.root, entry.eligibility]));
+  }
+
+  /** Has the next read of `root` weigh its row against its folder as it is then (`ownRow`), as a read of its rules does. */
+  placeAgain(root: string): void {
+    const entry = this.#entries.get(root);
+    if (entry !== undefined) entry.weighed = undefined;
   }
 
   /**
@@ -901,21 +985,27 @@ export class CheckoutCatalogs {
         parents: [], status: undefined, eligibility: "unrecorded", catalog: undefined,
       };
       this.#entries.set(root, entry);
-      if (read) this.#read([entry]);
+      if (read) this.#read([entry], false);
     }
     return entry;
   }
 
   /**
-   * Only a recorded checkout is eligible; its row names its repository, so Git is asked once per checkout. The recorded
-   * ones are read in one statement, with their parents and start state (`RecordedCheckouts.read`). A worktree of a
-   * started clone that no session started in is recorded here, the first time a path in it is looked up.
+   * Only a recorded checkout is eligible, and only by its folder's own row (`ownRow`): a row recorded at its path for
+   * another clone, as one removed and replaced there leaves, is taken as no row. The recorded ones are read in one
+   * statement, with their parents and start state (`RecordedCheckouts.read`). A worktree of a started clone that no
+   * session started in is recorded here, the first time a path in it is looked up, and so is one that replaced a
+   * recorded checkout. `placeAgain`: each recorded folder is asked whether it is still the clone it was read as.
    */
-  #read(entries: readonly CheckoutEntry[]): void {
+  #read(entries: readonly CheckoutEntry[], placeAgain: boolean): void {
     const roots = entries.map(entry => entry.root);
-    let recorded = this.#recorded.read(roots);
-    // A worktree recorded here may hold another of the entries, so all of them are read again with its row.
-    if (entries.filter(entry => !recorded.has(entry.root) && this.#recordWorktree(entry)).length > 0) recorded = this.#recorded.read(roots);
+    let recorded = ownRows(entries, this.#recorded.read(roots), placeAgain);
+    // One pass over Git's registries for every worktree this read records, and a worktree recorded here may hold another
+    // of the entries, so all of them are read again with its row.
+    const registries = new WorktreeRegistryPass();
+    if (entries.filter(entry => !recorded.has(entry.root) && this.#recordWorktree(entry, registries)).length > 0) {
+      recorded = ownRows(entries, this.#recorded.read(roots), false);
+    }
     for (const entry of entries) this.#apply(entry, recorded.get(entry.root));
   }
 
@@ -927,8 +1017,7 @@ export class CheckoutCatalogs {
       entry.eligibility = "unrecorded";
       return;
     }
-    entry.location ??= repositoryIdentityLocation(entry.root);
-    const { git, main } = entry.location;
+    const { git, main } = (entry.location ??= locationNow(entry.root)).location;
     const { status } = recorded;
     entry.checkout = { checkoutPath: entry.root, repositoryKey: recorded.repositoryKey, cloneId: recorded.cloneId, git, main };
     entry.parents = recorded.parents;
@@ -937,17 +1026,20 @@ export class CheckoutCatalogs {
     else entry.eligibility = status.setUp ? "ok" : "not-set-up";
   }
 
-  /** Records `entry` when it is a worktree of a started clone (`recordStartedWorktree`); whether it did. */
-  #recordWorktree(entry: CheckoutEntry): boolean {
-    // A folder outside Git may become a checkout, so only a Git location is kept.
-    const location = entry.location ?? repositoryIdentityLocation(entry.root);
-    if (location.git) entry.location = location;
-    return recordStartedWorktree(this.database, entry.root, location);
+  /** Records `entry` when it is a worktree of a started clone (`recordStartedWorktree`) by `registries`; whether it did. */
+  #recordWorktree(entry: CheckoutEntry, registries: WorktreeRegistryPass): boolean {
+    // A folder outside Git may become a checkout, so a location outside Git is read afresh and only a Git one is kept.
+    const kept = entry.location?.location.git === true ? entry.location : locationNow(entry.root);
+    if (kept.location.git) entry.location = kept;
+    return recordStartedWorktree(this.database, entry.root, kept.location, registries);
   }
 
-  /** `<eligibility>` while unrecorded, else `<eligibility>\0<configuration signature>`; see `configurationSignatureOf`. */
+  /**
+   * `<eligibility>` while unrecorded, else `<eligibility>\0<configuration signature>`; see `configurationSignatureOf`.
+   * Read as the checkout's rules are, so its folder is asked whether it is still the clone recorded there.
+   */
   #signature(entry: CheckoutEntry): string {
-    this.#read([entry]);
+    this.#read([entry], true);
     if (entry.checkout === undefined) return entry.eligibility;
     const signature = ruleConfigurationSignature(this.database, this.#ruleCatalogOf(entry.root), entry.checkout.repositoryKey, this.ownerCheckoutPaths(entry.root));
     return `${entry.eligibility}\0${signature}`;
@@ -978,6 +1070,38 @@ export class CheckoutCatalogs {
     const quarantined = quarantinedLibraryRules(this.database).filter(rule => rule.kind === "code" && missingLibrary.has(rule.ruleId));
     return { ruleSet, folders, quarantined };
   }
+}
+
+/** The rows of `rows` that are their entries' folders' own (`ownRow`), by root. */
+function ownRows(entries: readonly CheckoutEntry[], rows: ReadonlyMap<string, RecordedCheckoutStatus>, placeAgain: boolean): Map<string, RecordedCheckoutStatus> {
+  const own = new Map<string, RecordedCheckoutStatus>();
+  for (const entry of entries) {
+    const row = rows.get(entry.root);
+    if (row !== undefined && ownRow(entry, row.cloneId, placeAgain)) own.set(entry.root, row);
+  }
+  return own;
+}
+
+/**
+ * Whether the row recorded at `entry`'s root with clone id `cloneId` is its folder's own ({@link isOwnRow}). A row with
+ * the clone id last weighed keeps that answer while the entry keeps the location it was weighed against, unless
+ * `placeAgain`, so a read of many recorded checkouts asks their folders nothing; a row written since, a location read
+ * since (`#recordWorktree`), and every row when `placeAgain`, is weighed against the folder as it is now.
+ */
+function ownRow(entry: CheckoutEntry, cloneId: string, placeAgain: boolean): boolean {
+  const { weighed } = entry;
+  if (!placeAgain && weighed?.cloneId === cloneId && weighed.placed === entry.location) return weighed.own;
+  const placed = placedNow(entry);
+  const own = isOwnRow(cloneId, placed);
+  entry.weighed = { cloneId, placed, own };
+  return own;
+}
+
+/** `entry`'s folder as it is now: its kept location while that still places it ({@link stillPlaces}), else read afresh. */
+function placedNow(entry: CheckoutEntry): KeptLocation {
+  const kept = entry.location;
+  entry.location = kept !== undefined && stillPlaces(kept) ? kept : locationNow(entry.root);
+  return entry.location;
 }
 
 /**

@@ -10,7 +10,7 @@ use crate::code_rule_dsl::logic::program_facts::Field;
 use crate::code_rule_dsl::logic::program_image::{AggRef, AtomRef, Lit, RuleId, RuleRef, Slot, T, TermRef, Version, t_of};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) const PREFIX: &str = "rr_reader_demand_";
+pub(super) const PREFIX: &str = crate::code_rule_dsl::logic::plan::body::READER_DEMAND;
 
 fn is_demand(rel: &str) -> bool {
     rel.starts_with(PREFIX) || rel.starts_with(PRODUCT)
@@ -438,7 +438,7 @@ fn node_columns(program: &Program<'_>, rel: &str) -> Vector<usize> {
         .unwrap_or_default()
         .iter()
         .enumerate()
-        .filter(|(_, (_, ty))| matches!(ty.as_str(), "node" | "loc"))
+        .filter(|(_, (_, ty))| matches!(ty.as_str(), "node" | "place"))
         .map(|(i, _)| i)
         .collect()
 }

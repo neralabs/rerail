@@ -272,7 +272,7 @@ impl Exports {
                                 hashes[..m].fill(Held::hash(std::iter::empty()));
                             }
                             for c in 0..width {
-                                p.fill(c, at, &mut col[..m]);
+                                p.read_range(c, at, &mut col[..m]);
                                 if c == 0 {
                                     hashes[..m].iter_mut().zip(&col[..m]).for_each(|(h, &v)| *h = Held::mix(0, v));
                                 } else {

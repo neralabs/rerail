@@ -501,6 +501,11 @@ pub fn split(v: &Arc<Version>) -> Result<Option<Split>, String> {
     let mut b = Builder::derive(v);
     let routed_by: BTreeMap<String, BTreeSet<String>> = callables.iter().filter_map(|c| c.by.as_ref()).map(|(h, _)| (h.clone(), reading_asks(&reads, h))).collect();
     let copied: BTreeSet<&str> = routed_by.values().flatten().map(String::as_str).collect();
+    // A router reads its asks: else the request reads a copy the split never writes (a router cut from the program
+    // before the split, as staging cut `pt_tm_file`, or one whose rules read no ask).
+    if let Some((h, _)) = routed_by.iter().find(|(h, names)| !names.contains(*h)) {
+        return Err(format!("router {h} has no rule that reads its asks {h}{ASK}: the split routes no ask through it"));
+    }
     let qualifiers = ProgramFields::qualifiers(&**v);
     struct Renamed<'a> {
         v: &'a Version,

@@ -57,9 +57,11 @@ pub fn placed(key: &str, p: &crate::code_rule_dsl::logic::plan::placement::Place
         }
     }
     t.gpu_cheaper += u64::from(p.gpu_cheaper);
+    t.placed_device += u64::from(p.gpu);
     t.device |= p.device;
     t.forms = shape.forms.iter().map(|f| f.name()).collect();
     t.missing = p.missing.iter().map(|f| f.name()).collect();
+    t.lacking = shape.lacking();
     t.planned_work += shape.work;
     t.planned_scanned += shape.scanned.min(shape.work).max(0.0);
     t.steps += shape.steps as u64;
@@ -259,9 +261,9 @@ pub fn write(dir: &Path, header: &str) -> std::io::Result<()> {
     }
     std::fs::write(dir.join("gaps.tsv"), gaps_tsv)?;
     let state = super::merged();
-    let mut spans_tsv = String::from("path\tcalls\tcpu_s\town_s\talloc_bytes\town_alloc_bytes\tfreed_bytes\tpeak_rise_bytes\town_peak_rise_bytes\n");
+    let mut spans_tsv = String::from("path\tcalls\tcpu_s\town_s\talloc_bytes\town_alloc_bytes\tfreed_bytes\tpeak_rise_bytes\town_peak_rise_bytes\tcycles\town_cycles\tinstructions\town_instructions\n");
     for (p, t) in &state.spans {
-        let _ = writeln!(spans_tsv, "{p}\t{}\t{:.4}\t{:.4}\t{}\t{}\t{}\t{}\t{}", t.calls, t.total, t.own, t.alloc, t.own_alloc, t.freed, t.rise, t.own_rise);
+        let _ = writeln!(spans_tsv, "{p}\t{}\t{:.4}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", t.calls, t.total, t.own, t.alloc, t.own_alloc, t.freed, t.rise, t.own_rise, t.cycles, t.own_cycles, t.instructions, t.own_instructions);
     }
     std::fs::write(dir.join("spans.tsv"), spans_tsv)?;
     std::fs::write(dir.join("memory.tsv"), memory::sampled_tsv())?;
@@ -286,15 +288,27 @@ pub fn write(dir: &Path, header: &str) -> std::io::Result<()> {
         let _ = writeln!(native_tsv, "{p}\t{}\t{}\t{plan}\t{cpu:.4}\t{}", work(steps), s.join(","), stepped.join(","));
     }
     std::fs::write(dir.join("native.tsv"), native_tsv)?;
-    let mut placement_tsv = String::from("stratum\truns\ton_gpu\tgpu_cheaper\tplanned_work\twork\tcpu_s\tcpu_estimate_s\tgpu_estimate_s\tforms\tmissing\tplanned_scanned\tsteps\tgpu_cpu_s\tgpu_encode_s\tgpu_wait_s\tgpu_decode_s\tgpu_submissions\tgpu_waved\tgpu_rules\tgpu_steps\tgpu_sorts\tgpu_values\tgpu_rows\tgpu_joins_s\tgpu_other_work\tgpu_sorts_made\tgpu_rows_made\trules\tgpu_views\tgpu_s\tgpu_rounds\tgpu_handed\n");
+    // Per join and step, its `Rows::each` calls' shapes (`setfix::SHAPES`), where counted.
+    let mut shapes_tsv = String::from("span\tjoin\tstep\tcalls_gather\tcalls_walk\tcalls_list0\tcands_gather\tcands_walk\tcands_list0\trange\tslice\towned\tshared\truns\tpending\tread\tstream\tn0\tn1\tn2_3\tn4_15\tn16_255\tn256_\tm0\tm1\tm2_\tdirect\tto_head\tto_lookup\tto_other\tr_other\tr_view\tr_derived_part_key\tr_derived_no_index\n");
+    for ((p, join), steps) in &state.native_shapes {
+        for (i, c) in steps.iter().enumerate() {
+            if c.iter().all(|&x| x == 0) {
+                continue;
+            }
+            let cs: Vec<String> = c.iter().map(u64::to_string).collect();
+            let _ = writeln!(shapes_tsv, "{p}\t{join}\t{i}\t{}", cs.join("\t"));
+        }
+    }
+    std::fs::write(dir.join("native_shapes.tsv"), shapes_tsv)?;
+    let mut placement_tsv = String::from("stratum\truns\ton_gpu\tgpu_cheaper\tplanned_work\twork\tcpu_s\tcpu_estimate_s\tgpu_estimate_s\tforms\tmissing\tplanned_scanned\tsteps\tgpu_cpu_s\tgpu_encode_s\tgpu_wait_s\tgpu_decode_s\tgpu_submissions\tgpu_waved\tgpu_rules\tgpu_steps\tgpu_sorts\tgpu_values\tgpu_rows\tgpu_joins_s\tgpu_other_work\tgpu_sorts_made\tgpu_rows_made\trules\tgpu_views\tgpu_s\tgpu_rounds\tgpu_handed\tlacking\n");
     for (key, t) in &state.placements {
         let _ = writeln!(
             placement_tsv,
-            "{key}\t{}\t{}\t{}\t{:.0}\t{}\t{:.4}\t{:.4}\t{:.4}\t{}\t{}\t{:.0}\t{}\t{:.5}\t{:.5}\t{:.5}\t{:.5}\t{}\t{}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.6}\t{:.0}\t{}\t{}\t{}\t{:.0}\t{:.5}\t{}\t{}",
+            "{key}\t{}\t{}\t{}\t{:.0}\t{}\t{:.4}\t{:.4}\t{:.4}\t{}\t{}\t{:.0}\t{}\t{:.5}\t{:.5}\t{:.5}\t{:.5}\t{}\t{}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{:.6}\t{:.0}\t{}\t{}\t{}\t{:.0}\t{:.5}\t{}\t{}\t{}",
             t.runs, t.on_gpu, t.gpu_cheaper, t.planned_work, t.work, t.cpu, t.cpu_estimate, t.gpu_estimate, t.forms.join(","), t.missing.join(","), t.planned_scanned, t.steps,
             t.gpu_cpu, t.gpu.encode, t.gpu.wait, t.gpu.decode, t.gpu.submissions, t.gpu.waved,
             t.gpu_terms[0], t.gpu_terms[1], t.gpu_terms[2], t.gpu_terms[3], t.gpu_terms[4], t.gpu_terms[5], t.gpu_terms[6],
-            t.gpu.sorts, t.gpu.rows, t.rules, t.gpu_terms[7], t.gpu.gpu, t.gpu.rounds, t.gpu.handed
+            t.gpu.sorts, t.gpu.rows, t.rules, t.gpu_terms[7], t.gpu.gpu, t.gpu.rounds, t.gpu.handed, t.lacking.join("; ")
         );
     }
     std::fs::write(dir.join("placement.tsv"), placement_tsv)?;
@@ -306,6 +320,12 @@ pub fn write(dir: &Path, header: &str) -> std::io::Result<()> {
     r.push_str(header);
     let _ = writeln!(r, "Memory budgets (decision 0126): overall {} MB, Metal {} MB on top of it", rerail_accel::budget::memory() >> 20, rerail_accel::budget::metal() >> 20);
     cpu_by_thread(&mut r, &threads, &gaps);
+    // The CPU sampler's table (`rerail_prof::work`): CPU time by span, join, step and kind of work, first.
+    std::fs::write(dir.join("work.tsv"), rerail_prof::work::tsv())?;
+    let sampled = rerail_prof::work::report(40);
+    if !sampled.is_empty() {
+        let _ = writeln!(r, "\n== {sampled}");
+    }
     let (analysis_text, analysis_json) = analysis_report::report(&state);
     std::fs::write(dir.join("analysis.txt"), &analysis_text)?;
     std::fs::write(dir.join("analysis.json"), serde_json::to_vec_pretty(&analysis_json)?)?;
@@ -482,6 +502,12 @@ pub fn write(dir: &Path, header: &str) -> std::io::Result<()> {
     // Warnings: the shapes that usually explain a slow rule.
     let _ = writeln!(r, "\n== Warnings");
     let mut warned = 0;
+    // The Metal budget passed (decision 0728): the leases and reservations taken past it, a warning, never a refusal.
+    let (passed, most) = rerail_accel::gpu::shared::budget_passed();
+    if passed > 0 {
+        let _ = writeln!(r, "- the Metal budget ({} MB) was passed {passed} times, by {} MB at most: the device's leases and reservations went on past it (decision 0728). RERAIL_METAL_MB moves the line.", rerail_accel::budget::metal() >> 20, most >> 20);
+        warned += 1;
+    }
     // A device path that failed and ran on the CPU instead.
     for ((topic, why), n) in &state.decisions {
         if topic.contains("fell back to the CPU") {
@@ -691,6 +717,10 @@ fn metal_summary(r: &mut String, state: &State) {
             "no device form for one of its steps (== Executor hazards, GPU support missing)"
         } else if t.refused.is_some() {
             "placed on the GPU, refused there at run time (== Placement, refused)"
+        } else if t.placed_device > t.on_gpu {
+            // Placed on the device (bound to the CPU: its join program, whatever the price), run on the CPU with no
+            // refusal from it.
+            "placed on the device, run on the CPU with no device report (== Placement)"
         } else {
             "priced cheaper on the CPU (== Placement; grain: CPU ms a run)"
         };

@@ -9,11 +9,11 @@ use crate::program::*;
 use crate::Error;
 use std::collections::{HashMap, HashSet};
 
-pub use crate::stream_ir::{ByteSwitch, DEAD, GONE, KEEP, REFUSE, REMEMBERED, Reading, Readings, WORD_KIND};
+pub use crate::stream_ir::{ByteSwitch, DEAD, ERROR_LEAF, GONE, KEEP, REFUSE, REMEMBERED, Reading, Readings, WORD_KIND};
 
 /// Whether a word is one of tier 2's.
 pub fn is_stream(opcode: u8) -> bool {
-    (TOKEN..=SETTLE).contains(&opcode)
+    (TOKEN..=INDENT).contains(&opcode)
 }
 
 /// The operand rules of tier 2's words, and of the words a tier-2 program may hold besides
@@ -44,7 +44,10 @@ pub fn validate_word(program: &Words, pc: usize, opcode: u8, mode: u8, operand: 
         // The word is the record's (its code), so the program's strings are the records' words.
         WORD_IS => mode <= 1 && program.strings.get(usize::from(operand)).is_some_and(|s| !s.is_empty() && s.len() <= 64) && records.is_some_and(|r| r.words == program.strings),
         // A level's word's kind (`REMEMBERED`) only as a moved or relabelled node's.
-        OPEN | NODE_SUPER => mode == 0 && operand != REMEMBERED,
+        // `m=1`: at the end of the record before the token (an `attached` rule's).
+        OPEN => mode <= 1 && operand != REMEMBERED,
+        // `m=1`: the moved node's slot, after a `WRAP`.
+        NODE_SUPER => mode <= 1 && operand != 0 && operand != REMEMBERED,
         // `m=1`: an extra's leaf, deferred; `m=2`: an extra's leaf placed now, never the node
         // made last at its level.
         // `m=3`: a token the grammar implies, no node.
@@ -59,8 +62,12 @@ pub fn validate_word(program: &Words, pc: usize, opcode: u8, mode: u8, operand: 
         // `m=1`: the node a wrap moved; `m=2`: the node made last at this level (`relabel`);
         // `m=3` (a field): the node that one, a wrap, holds first. `RETAG m=3`: that node and
         // the nodes inside it, read by reading `operand` (`reread`).
-        RETAG => (mode <= 2 && (mode != 0 || operand != REMEMBERED)) || (mode == 3 && usize::from(operand) < program.readings.maps.len()),
-        NODE_FIELD => mode <= 4 && operand != 0,
+        // `m=4`: a test, which skips the next word where the node made last at this level is
+        // not of kind `operand` (`ending`).
+        RETAG => (mode <= 2 && (mode != 0 || operand != REMEMBERED)) || (mode == 3 && usize::from(operand) < program.readings.maps.len()) || (mode == 4 && operand != REMEMBERED),
+        // `m=2` with none: `decide`, the node made last has no field of its own (its call's, where it returns).
+        // `m=5`: the node the innermost open node, a wrap, holds first (`retag K inner G`).
+        NODE_FIELD => mode <= 5 && (operand != 0 || mode == 2),
         // `m=1`: the open node's two leaves, one (`fold`).
         MERGE => mode <= 1 && operand != REMEMBERED,
         WRAP => mode == 0 && operand != REMEMBERED,
@@ -68,18 +75,28 @@ pub fn validate_word(program: &Words, pc: usize, opcode: u8, mode: u8, operand: 
         REMEMBER if operand == WORD_KIND => mode == 0 && !program.word_kinds.is_empty() && records.is_some_and(|r| r.words == program.strings),
         REMEMBER => mode == 0 && operand != 0 && operand != REMEMBERED,
         FLAG => mode <= 2 && operand < 16,
+        INDENT => mode == 0 && operand == 0,
         COUNT => mode <= 1 && usize::from(operand) < program.counts.len(),
         CHECK => mode == 0 && usize::from(operand) < program.local_checks.len(),
         // `m=2`, `m=3+f`: a mark's `loses`, the second where flag `f` is set.
         // A settle's mask, or a `drops`'s or `loses`'s gap pattern (`Words::gap_patterns`).
         SETTLE if mode == 0 => operand < 32 && program.block_programs.first().and_then(|b| b.records.as_ref()).is_some_and(|r| r.own >> operand & 1 == 1),
         SETTLE => mode < SETTLE_MOVE + 1 + 16 && program.gap_patterns.get(usize::from(operand)).is_some_and(|m| usize::from(operand) == 0 || program.gap_patterns[usize::from(operand) - 1].order != m.order),
-        CLOSE => mode <= 1 && operand == 0,
+        // `m=1`: at the token's end; `m=2`: an indented level's node, which keeps the extras
+        // pending at least as deep as the level's indent.
+        CLOSE => mode <= 2 && operand == 0,
         // `m`: the flag the call runs with (`push_flag`), of 16.
         PUSH => mode <= 32 && usize::from(operand) < words,
         RETURN => mode <= 1 && operand == 0,
         // `m=1`: the token's end is its record's (operand 0).
         SPAN => (mode == 0 && operand != 0) || (mode == 1 && operand == 0),
+        // Right after the root's first `TOKEN`, with the patterns where a statement resumes; a pattern's `first`
+        // reads tier 1's line ends.
+        STATEMENT => {
+            let line_ends = block.and_then(|b| b.newline_output()).is_some() || program.recover.iter().all(|r| !r.first);
+            let plain = program.recover.iter().all(|r| !r.elems.is_empty() && r.elems.iter().all(|e| !e.not && !e.run && e.nests.is_empty() && e.ending.is_none() && e.with == 0 && e.without == 0));
+            mode == 0 && operand == 0 && pc > 0 && split(program.words[pc - 1]).0 == TOKEN && line_ends && plain
+        }
         _ => return Err(Error::InvalidOpcode(pc)),
     };
     if ok { Ok(()) } else { Err(Error::InvalidOperand(pc)) }
@@ -128,7 +145,9 @@ pub fn validate(program: &Words) -> Result<(), Error> {
         .collect();
     // A state: `TOKEN`, a `MARK` and its way (`GOTO` or `STOP`) per mark it tests, `SWITCH`; or
     // a state that only calls (decision 0492): `TOKEN`, then its call's code (its guards, acts,
-    // `PUSH`), or a `GOTO` to it, with no mark test.
+    // `PUSH`; a `WRAP` around what a call made, where a call returns to it), or a `GOTO` to it,
+    // with no mark test. Its acts may close nodes first (a prefix operator's node, its operand's
+    // call returned, closed before the call after it).
     // After the `TOKEN`, a call's field on the node it made (`NODE_FIELD m=4`), where both
     // returns land (`RETURN m=0` at the `TOKEN`, `m=1` past it). A mark that loses (`, loses`)
     // has its `SETTLE m=2` right before its `MARK`, and one that refuses (`, refuses`) its
@@ -137,7 +156,9 @@ pub fn validate(program: &Words) -> Result<(), Error> {
     let asks = |q: usize| words.get(q).is_some_and(|&w| split(w).0 == SETTLE && split(w).1 >= 2);
     let lose = |q: usize| (q..).take_while(|&i| asks(i)).count();
     let state = |p: usize| {
-        let mut q = p + 1;
+        // The root's statement head (`STATEMENT`) right after its `TOKEN`.
+        let st = usize::from(words.get(p + 1).is_some_and(|&w| split(w).0 == STATEMENT));
+        let mut q = p + 1 + st;
         if words.get(q).is_some_and(|&w| split(w).0 == NODE_FIELD && split(w).1 == 4) {
             q += 1;
         }
@@ -155,7 +176,7 @@ pub fn validate(program: &Words) -> Result<(), Error> {
             }
             q += 2;
         }
-        split(words[p]).0 == TOKEN && words.get(q).is_some_and(|&w| split(w).0 == SWITCH || q == p + 1 + usize::from(split(words[p + 1]).0 == NODE_FIELD) && matches!(split(w).0, GOTO | PUSH | OPEN | FLAG | REMEMBER | SETTLE))
+        split(words[p]).0 == TOKEN && words.get(q).is_some_and(|&w| split(w).0 == SWITCH || q == p + 1 + st + usize::from(split(words[p + 1 + st]).0 == NODE_FIELD) && matches!(split(w).0, GOTO | PUSH | OPEN | CLOSE | FLAG | REMEMBER | SETTLE | WRAP))
     };
     for &p in &returns {
         if !state(p) {
@@ -188,6 +209,7 @@ pub fn validate(program: &Words) -> Result<(), Error> {
             RETURN => returns.iter().map(|&p| p + usize::from(mode)).collect(),
             WORD_IS if mode == 1 => vec![pc + 1, pc + 2],
             FLAG if mode == 2 => vec![pc + 1, pc + 2],
+            RETAG if mode == 4 => vec![pc + 1, pc + 2],
             MARK | ROW => vec![pc + 1, pc + 2],
             _ => vec![pc + 1],
         }
@@ -311,6 +333,7 @@ pub fn phases(program: &Words) -> Result<Vec<u8>, Error> {
             }
             WORD_IS if mode != 0 => work.extend([(pc + 1, after), (pc + 2, after)]),
             FLAG if mode == 2 => work.extend([(pc + 1, after), (pc + 2, after)]),
+            RETAG if mode == 4 => work.extend([(pc + 1, after), (pc + 2, after)]),
             MARK | ROW => work.extend([(pc + 1, after), (pc + 2, after)]),
             _ => work.push((pc + 1, after)),
         }
@@ -332,8 +355,19 @@ pub struct Node {
     pub size: u32,
 }
 
-/// A language of `nodes`' codes (a test's): each distinct kind, field, extra's flag (where its kind is one of
-/// `extras`) and supertypes, in the order the nodes first use them. The table the tests write the interpreter's tape in
+/// A node's code as a language's table holds it (`f16::Lang::number`): its kind, field, supertypes and the extra's flag
+/// where `extra`. A statement recovered (`ERROR_LEAF`, decision 0650) is the tape's ERROR code: `ERROR_CODE` with the
+/// error flag, of no field or class, as the lean parsers write it.
+pub fn entry_of(kind: u16, field: u16, classes: &[u16], extra: bool) -> rerail_tape_format::tape::Entry {
+    if kind == ERROR_LEAF {
+        return rerail_tape_format::tape::Entry { kind: rerail_tape_format::ERROR_CODE, field: 0, flags: rerail_tape_format::CODE_ERROR, alias: None, classes: Vec::new() };
+    }
+    let flags = if extra { rerail_tape_format::CODE_EXTRA } else { 0 };
+    rerail_tape_format::tape::Entry { kind, field, flags, alias: None, classes: classes.to_vec() }
+}
+
+/// A language of `nodes`' codes (a test's): each distinct code (`entry_of`: kind, field, extra's flag where its kind is
+/// one of `extras`, and supertypes; a recovered statement's ERROR), in the order the nodes first use them. The table the tests write the interpreter's tape in
 /// (`image16`) and read the compiled tier 2's against: a key tier 2 makes that the interpreter's nodes lack has no
 /// number there, the writer's failure.
 pub fn lang_of(nodes: &[Node], extras: &[u16]) -> rerail_tape_format::f16::Lang {
@@ -343,8 +377,7 @@ pub fn lang_of(nodes: &[Node], extras: &[u16]) -> rerail_tape_format::f16::Lang 
         let mut classes = n.supers.clone();
         classes.sort_unstable();
         classes.dedup();
-        let flags = if extras.contains(&n.kind) { rerail_tape_format::CODE_EXTRA } else { 0 };
-        let e = rerail_tape_format::tape::Entry { kind: n.kind, field: n.field, flags, alias: None, classes };
+        let e = entry_of(n.kind, n.field, &classes, extras.contains(&n.kind));
         if seen.insert(e.clone()) {
             entries.push(e);
         }
@@ -353,14 +386,12 @@ pub fn lang_of(nodes: &[Node], extras: &[u16]) -> rerail_tape_format::f16::Lang 
 }
 
 /// The format 16 tape of `nodes`, in preorder as `run` gives them, over `src` (decisions 0434, 0631): each node's code
-/// (its kind, field and supertypes; flagged an extra where its kind is one of `extras`) numbered in `lang`'s table,
+/// (`entry_of`: its kind, field and supertypes, flagged an extra where its kind is one of `extras`; a recovered
+/// statement's ERROR) numbered in `lang`'s table,
 /// written by format 16's ops in one pass with each block's presence, its lines those `terminators` end, as the
 /// format 16 tier 2's run writes it. The interpreter's tape: the meaning the compiled tiers' tapes are checked against.
 pub fn image16(nodes: &[Node], extras: &[u16], lang: &rerail_tape_format::f16::Lang, terminators: rerail_tape_format::newlines::Terminators, tag: u8, src: &[u8]) -> Result<rerail_tape_format::f16::Written, String> {
-    let number = |kind: u16, field: u16, classes: &[u16], extra: bool| {
-        let flags = if extra { rerail_tape_format::CODE_EXTRA } else { 0 };
-        lang.number(&rerail_tape_format::tape::Entry { kind, field, flags, alias: None, classes: classes.to_vec() })
-    };
+    let number = |kind: u16, field: u16, classes: &[u16], extra: bool| lang.number(&entry_of(kind, field, classes, extra));
     image16_by(nodes, extras, &number, Form16 { lang, terminators, tag, z: false }, src)
 }
 
@@ -412,8 +443,86 @@ pub fn split_reader(r: &crate::records::Records, b: u8) -> Option<&crate::record
     }
 }
 
+/// The tokens `run` reads, in order, each its first byte, its last and its code: tier 1's records, each one a region
+/// tier 2 splits (`Split::Tier2`, decision 0323) its parts (`records::read_parts`) with their codes (`records::pass`),
+/// the first with the record's marks; and a string's parts going on at its template's `}` (decision 0600), before
+/// the next record. As `run_seen` takes them; `None` where a region has no closer. A writer that splits the regions
+/// in tier 1 (a string reader's, decision 0698) writes these as its records. Each its first byte, its last, its code,
+/// and whether it is a part after its region's first.
+pub fn tokens(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun) -> Option<Vec<(u32, u32, u32, bool)>> {
+    let none: Vec<u32> = Vec::new();
+    let starts: &[u32] = program.words.iter().map(|&w| split(w)).find(|&(o, _, _)| o == TOKEN).map_or(&none, |(_, _, x)| &tier1.positions[usize::from(x)]);
+    let records = program.block_programs.first().and_then(|b| b.records.as_ref());
+    let lasts: &[u32] = records.map_or(&none, |r| &tier1.positions[usize::from(r.lasts)]);
+    let late = records.filter(|r| r.readers.iter().any(|rd| !rd.parts.is_empty() && rd.split == crate::records::Split::Tier2)).map(|r| (r, crate::records::WordTable::new(&r.words).expect("verified: the words fit a table")));
+    let resumers: Vec<u16> = records.map(|r| r.readers.iter().filter(|rd| rd.resumes).flat_map(|rd| rd.arms.iter().map(|a| a.opener)).collect()).unwrap_or_default();
+    let count = starts.len().min(lasts.len());
+    let mut out = Vec::with_capacity(count);
+    let mut parts: std::collections::VecDeque<(u32, u32, u32, bool)> = std::collections::VecDeque::new();
+    let (mut strings, mut next, mut rec_end) = (0usize, 0usize, 0u32);
+    loop {
+        if let Some(t) = parts.pop_front() {
+            out.push(t);
+            rec_end = t.1 + 1;
+            continue;
+        }
+        let resume = if strings == 0 { None } else { resumers.iter().filter_map(|&o| crate::records::first_bit(&tier1.outputs, o, rec_end as usize)).min().filter(|&p| next == count || (p as u32) < starts[next]) };
+        let (start, last, code) = match resume {
+            Some(p) => (p as u32, p as u32 + 1, 0),
+            None if next == count => break,
+            None => {
+                next += 1;
+                (starts[next - 1], lasts[next - 1], tier1.codes.get(next - 1).copied().unwrap_or(0))
+            }
+        };
+        rec_end = last + 1;
+        if let Some((r, rd, table)) = late.as_ref().and_then(|(r, t)| Some((*r, split_reader(r, bytes.get(start as usize).copied()?)?, t))) {
+            let opens = rd.arms.first().is_some_and(|a| tier1.outputs.get(usize::from(a.opener)).and_then(|w| w.get(start as usize / 64)).is_some_and(|w| w >> (start % 64) & 1 == 1));
+            if opens && rec_end > start + 1 {
+                let tokens = crate::records::read_parts(rd, start as usize, &tier1.outputs)?;
+                let template = tokens.last().is_some_and(|&(c, _)| rd.arms.iter().any(|a| a.template.is_some_and(|t| crate::records::first_bit(&tier1.outputs, t, c) == Some(c))));
+                if rd.resumes && !template {
+                    strings = strings.saturating_sub(1);
+                } else if !rd.resumes && template {
+                    strings += 1;
+                }
+                let (s, l): (Vec<u32>, Vec<u32>) = tokens.iter().map(|&(a, b)| (a as u32, b as u32)).unzip();
+                let (codes, _) = crate::records::pass(r, table, bytes, &s, &l, &tier1.outputs);
+                let low = (1u32 << crate::records::MARK_SHIFT) - 1;
+                parts.extend(s.iter().zip(&l).zip(&codes).enumerate().map(|(i, ((&a, &b), &c))| (a, b, if i == 0 { c & low | code & !low } else { c }, i > 0)));
+                continue;
+            }
+        }
+        out.push((start, last, code, false));
+    }
+    Some(out)
+}
+
 pub fn run(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun) -> Result<Vec<Node>, Refused> {
     run_seen(program, bytes, tier1, &mut |_| {})
+}
+
+/// A token's column (decision 0698): the bytes from the start of its line, the byte after the last
+/// line break before it, to its start.
+/// The wrappers outside node `at` in its base's chain (outermost first, `head` then `link`): a wrap
+/// opened inside another that moved the same node. Its records follow theirs, so its size counts
+/// none of them.
+fn outside(head: &HashMap<usize, usize>, link: &HashMap<usize, usize>, base: usize, at: usize) -> usize {
+    let mut n = 0;
+    let mut c = head.get(&base).copied();
+    while let Some(x) = c {
+        if x == at {
+            return n;
+        }
+        n += 1;
+        c = link.get(&x).copied();
+    }
+    0
+}
+
+pub fn column(bytes: &[u8], start: u32) -> u32 {
+    let s = (start as usize).min(bytes.len());
+    s as u32 - bytes[..s].iter().rposition(|&b| b == b'\n').map_or(0, |i| i as u32 + 1)
 }
 
 /// `run`, with `seen` told the place of each word it runs, in order: the words' profile (which
@@ -487,29 +596,69 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
     // A reading dropped a node (`GONE`): its record stays, of kind `DEAD`, left out at `ACCEPT`.
     let mut dead = false;
     // Each call's return, with its caller's word (`REMEMBER`), given back where it returns.
-    let mut returns: Vec<(u16, u16, u16)> = Vec::new();
+    let mut returns: Vec<(u16, u16, u16, u32)> = Vec::new();
     let mut word: u16 = 0;
+    // The level's indent (`INDENT`, decision 0698): the caller's comes back where a call returns.
+    let mut indent: u32 = 0;
     // The level's flags (`FLAG`), a bit each: the caller's come back where a call returns.
     let mut flags: u16 = 0;
     // The counts of tokens (`COUNT`).
     let mut counts: Vec<u32> = vec![0; program.counts.len()];
     // An extra a mark lost (`SETTLE m=2`), made again by the next `TOKEN`.
     let mut lost: Option<u16> = None;
-    // A refusal at the token being read.
+    // A refusal at the token being read: by its syntax (`refuse`), which a statement recovers from where the grammar
+    // recovers (`STATEMENT`, decision 0650); or a limit (`limit`: the depth, a count, a check, tier 1's), which
+    // refuses the file.
     macro_rules! refuse {
+        ($step:lifetime, $pc:expr, $why:expr) => {
+            break $step ($pc, $why)
+        };
+    }
+    macro_rules! limit {
         ($pc:expr, $why:expr) => {
             Err(Refused { pc: $pc, why: $why, at: Some(start) })
         };
     }
-    loop {
+    // The statement's mark (`STATEMENT`): where it starts, and what a statement changes of the state, as the lean
+    // parser's `mark`. At a root's head no call is open; the levels are the root's and the statement's before, whole.
+    struct Mark {
+        first: usize,
+        nodes: usize,
+        levels: Vec<(usize, usize, Option<(usize, usize)>)>,
+        pending: usize,
+        keep: u32,
+        last_end: u32,
+        moved: usize,
+        dead: bool,
+        word: u16,
+        flags: u16,
+        indent: u32,
+        counts: Vec<u32>,
+        strings: usize,
+    }
+    let mut stmt: Option<Mark> = None;
+    // A token mark refused the token (`TOKEN`), where statements recover: refused in the statement that takes it.
+    let recovers = !program.recover.is_empty();
+    let mut held = false;
+    // Where a statement resumes: the `TOKEN` of the root's first head, where none is open.
+    let restart = words.iter().position(|&w| split(w).0 == STATEMENT).map_or(0, |p| p - 1);
+    let line_ends = block.and_then(|b| b.newline_output()).map(|(o, _)| &tier1.outputs[o]);
+    let extra_bit = program.extras.first().map(|e| u32::from(e.0));
+    let is_extra = |c: u32| extra_bit.is_some_and(|b| c >> (crate::records::MARK_SHIFT + b) & 1 == 1);
+    'run: loop {
         seen(pc);
         let (opcode, mode, operand) = split(words[pc]);
         pc += 1;
+        let (at, why) = 'step: {
         match opcode {
             TOKEN if !need => {}
             TOKEN => {
+                // A token a refusing mark held, taken: its statement fails here (`held`).
+                if std::mem::take(&mut held) {
+                    refuse!('step, pc - 1, "a token mark that refuses");
+                }
                 if at_end {
-                    return refuse!(pc - 1, "a token past the stream's end");
+                    refuse!('step, pc - 1, "a token past the stream's end");
                 }
                 need = false;
                 // An extra a mark lost at the token taken (`SETTLE m=2`): after its leaf, of
@@ -549,7 +698,7 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                         let opens = rd.arms.first().is_some_and(|a| tier1.outputs.get(usize::from(a.opener)).and_then(|w| w.get(start as usize / 64)).is_some_and(|w| w >> (start % 64) & 1 == 1));
                         if opens && rec_end > start + 1 {
                             let Some(tokens) = crate::records::read_parts(rd, start as usize, &tier1.outputs) else {
-                                return refuse!(pc - 1, "a region with no closer");
+                                return limit!(pc - 1, "a region with no closer");
                             };
                             // Closed at a template: the string's record open over its code.
                             let template = tokens.last().is_some_and(|&(c, _)| rd.arms.iter().any(|a| a.template.is_some_and(|t| crate::records::first_bit(&tier1.outputs, t, c) == Some(c))));
@@ -560,6 +709,11 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                             }
                             let (s, l): (Vec<u32>, Vec<u32>) = tokens.iter().map(|&(a, b)| (a as u32, b as u32)).unzip();
                             let (codes, _) = crate::records::pass(r, table, bytes, &s, &l, &tier1.outputs);
+                            // The first part's gap is the record's, not the one from the file's
+                            // start the parts' own pass sees: it takes the record's marks (a
+                            // string after a block's indent has none of its line break's).
+                            let low = (1u32 << crate::records::MARK_SHIFT) - 1;
+                            let codes: Vec<u32> = codes.iter().enumerate().map(|(i, &c)| if i == 0 { c & low | code & !low } else { c }).collect();
                             parts.extend(s.iter().zip(&l).zip(&codes).map(|((&a, &b), &c)| (a, b, c)));
                             let (s, l, c) = parts.pop_front().expect("the opener");
                             (start, end, rec_end, code) = (s, s, l + 1, c);
@@ -584,8 +738,12 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                 // its tokens following, the file is refused.
                 let extra_bit = program.extras.first().map(|e| u32::from(e.0));
                 let refused = !at_end && program.token_marks.iter().any(|t| t.refuses && code >> (crate::records::MARK_SHIFT + u32::from(t.order)) & 1 == 1 && token_mark_holds(t, &tier1.codes, next, extra_bit));
-                if refused {
-                    return refuse!(pc - 1, "a token mark that refuses");
+                // Where statements recover, the statement's that takes the token: refused at the next `TOKEN` that
+                // takes one, or at `STATEMENT` where it is the next statement's first. A level that reads it ahead, to
+                // end, may be the statement's before.
+                held = refused && recovers;
+                if refused && !recovers {
+                    refuse!('step, pc - 1, "a token mark that refuses");
                 }
             }
             SPAN => {
@@ -593,7 +751,7 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                 // which must be its record's.
                 let e = if mode == 0 { start + u32::from(operand) } else { rec_end };
                 if e != rec_end {
-                    return refuse!(pc - 1, "a token's length not its record's");
+                    refuse!('step, pc - 1, "a token's length not its record's");
                 }
                 end = e;
                 need = true;
@@ -621,7 +779,7 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                     }
                 };
                 if t == REFUSE {
-                    return refuse!(pc - 1, "no state takes the token");
+                    refuse!('step, pc - 1, "no state takes the token");
                 }
                 pc = usize::from(t);
             }
@@ -632,7 +790,7 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                     (_, true) => {}
                     // A test: the next word is the keyword's way; a token that is not the word skips it.
                     (1, false) => pc += 1,
-                    _ => return refuse!(pc - 1, "not the keyword"),
+                    _ => refuse!('step, pc - 1, "not the keyword"),
                 }
             }
             MARK => {
@@ -660,6 +818,15 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                 // Its entries together (`patterns_hold`): `unless before`s and `before`s.
                 let extra_bit = program.extras.first().map(|e| u32::from(e.0));
                 let here = here && (at_end || program.token_marks.iter().position(|m| u32::from(m.order) == k).is_none_or(|i| crate::program::patterns_hold(&program.token_marks, i, &mut |m| token_mark_holds(m, &tier1.codes, next, extra_bit))));
+                // Its column's question, against this level's indent (decision 0698); the file's
+                // end at column 0.
+                let col = if at_end { 0 } else { column(bytes, start) };
+                let here = here
+                    && match program.column(k as u8) {
+                        1 => col > indent,
+                        2 => col < indent,
+                        _ => true,
+                    };
                 if live >> k & 1 == 1 && here {
                     // Taken: it and the marks before it are done at this token. Kept: its arm
                     // calls the level that takes it.
@@ -690,7 +857,7 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                 // `refuses`: where the question holds at the token, at the mark's level.
                 let at_level = mode == SETTLE_REFUSE || flags >> (mode - SETTLE_REFUSE - 1) & 1 == 1;
                 if at_level && gap_at(operand, next, at_end) {
-                    return refuse!(pc - 1, "a mark's question that refuses");
+                    refuse!('step, pc - 1, "a mark's question that refuses");
                 }
             }
             SETTLE if mode >= 2 => {
@@ -736,15 +903,21 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                     pending -= settled;
                 }
             }
+            // The node made last at this level of kind `operand`: the next word; else the one after.
+            RETAG if mode == 4 => {
+                if !matches!(lasts_made.last(), Some(Some((r, _))) if nodes[*r].kind == operand) {
+                    pc += 1;
+                }
+            }
             RETAG if mode == 1 => {
-                let Some(k) = kind_of(operand, word) else { return refuse!(pc - 1, "a word's kind, and no word") };
+                let Some(k) = kind_of(operand, word) else { refuse!('step, pc - 1, "a word's kind, and no word") };
                 nodes[moved].kind = k;
             }
             RETAG if mode == 3 => {
                 // The node made last at this level and the nodes inside it, the records from its
                 // base to the pending extras, each base's chain of wraps first (outermost first,
                 // as `ACCEPT` places them): read, a kind each.
-                let Some(Some((r, base))) = lasts_made.last().copied() else { return refuse!(pc - 1, "a reread with no node before it") };
+                let Some(Some((r, base))) = lasts_made.last().copied() else { refuse!('step, pc - 1, "a reread with no node before it") };
                 let reading = &program.readings.maps[usize::from(operand)];
                 let end = nodes.len() - pending;
                 let mut i = base;
@@ -769,7 +942,7 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                             Some(w) if n == r => Some(w),
                             _ => reading.kinds.iter().find(|x| x.0 == nodes[n].kind).map(|x| x.1),
                         };
-                        let Some(to) = way else { return refuse!(pc - 1, "a node the reading does not name") };
+                        let Some(to) = way else { refuse!('step, pc - 1, "a node the reading does not name") };
                         if n != r
                             && let Some(&(_, g)) = reading.fields.iter().find(|x| x.0 == nodes[n].field)
                         {
@@ -787,7 +960,7 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                                 dead = true;
                             }
                             k => {
-                                let Some(k) = kind_of(k, word) else { return refuse!(pc - 1, "a word's kind, and no word") };
+                                let Some(k) = kind_of(k, word) else { refuse!('step, pc - 1, "a word's kind, and no word") };
                                 nodes[n].kind = k;
                             }
                         }
@@ -803,23 +976,30 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
             NODE_FIELD if mode == 3 => {
                 // A wrap's frame base is the first record of the node it moved: that node, unless
                 // it is a wrap too (then an older wrap is linked before this one).
-                let Some(Some((r, base))) = lasts_made.last().copied() else { return refuse!(pc - 1, "a relabel with no node before it") };
+                let Some(Some((r, base))) = lasts_made.last().copied() else { refuse!('step, pc - 1, "a relabel with no node before it") };
                 if !wraps.contains(&r) || link.contains_key(&r) {
-                    return refuse!(pc - 1, "an inner field on a node that is no wrap of a plain node");
+                    refuse!('step, pc - 1, "an inner field on a node that is no wrap of a plain node");
+                }
+                nodes[base].field = operand;
+            }
+            NODE_FIELD if mode == 5 => {
+                let (Some(&at), Some(&base)) = (open.last(), bases.last()) else { refuse!('step, pc - 1, "an inner field with no open node") };
+                if !wraps.contains(&at) || link.contains_key(&at) {
+                    refuse!('step, pc - 1, "an inner field on an open node that is no wrap of a plain node");
                 }
                 nodes[base].field = operand;
             }
             // A call's field where it returns: on the node it made, where that has none.
             NODE_FIELD if mode == 4 => {
-                let Some(Some((r, _))) = lasts_made.last().copied() else { return refuse!(pc - 1, "a call's field with no node before it") };
+                let Some(Some((r, _))) = lasts_made.last().copied() else { refuse!('step, pc - 1, "a call's field with no node before it") };
                 if nodes[r].field == 0 {
                     nodes[r].field = operand;
                 }
             }
             RETAG | NODE_FIELD if mode == 2 => {
-                let Some(Some((r, _))) = lasts_made.last().copied() else { return refuse!(pc - 1, "a relabel with no node before it") };
+                let Some(Some((r, _))) = lasts_made.last().copied() else { refuse!('step, pc - 1, "a relabel with no node before it") };
                 if opcode == RETAG {
-                    let Some(k) = kind_of(operand, word) else { return refuse!(pc - 1, "a word's kind, and no word") };
+                    let Some(k) = kind_of(operand, word) else { refuse!('step, pc - 1, "a word's kind, and no word") };
                     nodes[r].kind = k;
                     if k == DEAD {
                         // `drop`: the node goes (a token the grammar implies), left out at
@@ -834,18 +1014,38 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                 }
             }
             RETAG => {
-                let Some(&at) = open.last() else { return refuse!(pc - 1, "a retag with no open node") };
+                let Some(&at) = open.last() else { refuse!('step, pc - 1, "a retag with no open node") };
                 nodes[at].kind = operand;
             }
             WRAP => {
-                let Some(Some((r, base))) = lasts_made.last().copied() else { return refuse!(pc - 1, "a wrap with no node before it") };
+                let Some(Some((r, base))) = lasts_made.last().copied() else { refuse!('step, pc - 1, "a wrap with no node before it") };
                 let w = nodes.len();
-                let (field, start) = (nodes[r].field, nodes[r].start);
+                // The wrapper stands where the moved node stood: its field and its slot.
+                let (field, start, slot) = (nodes[r].field, nodes[r].start, std::mem::take(&mut nodes[r].supers));
                 nodes[r].field = 0;
-                nodes.push(Node { kind: operand, field, supers: vec![], start, end: 0, size: 0 });
+                nodes.push(Node { kind: operand, field, supers: slot, start, end: 0, size: 0 });
                 wraps.insert(w);
-                if let Some(h) = head.insert(base, w) {
-                    link.insert(w, h);
+                // The wrapper stands just outside the moved node in its base's chain (outermost
+                // first): the chain's head where the node is (a wrap of the node so far), else
+                // inside the wraps open around it (`wrap type _ wrap union_type _`: the second
+                // moves the node the first moved).
+                let mut outside = None;
+                let mut c = head.get(&base).copied();
+                while let Some(x) = c.filter(|&x| x != r) {
+                    outside = Some(x);
+                    c = link.get(&x).copied();
+                }
+                match outside {
+                    None => {
+                        if let Some(h) = head.insert(base, w) {
+                            link.insert(w, h);
+                        }
+                    }
+                    Some(o) => {
+                        if let Some(h) = link.insert(o, w) {
+                            link.insert(w, h);
+                        }
+                    }
                 }
                 moved = r;
                 pending = 0;
@@ -855,9 +1055,9 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
             }
             MERGE if mode == 1 => {
                 // The innermost open node holds two leaves and nothing else, no extra pending.
-                let Some(&o) = open.last() else { return refuse!(pc - 1, "a fold with no open node") };
+                let Some(&o) = open.last() else { refuse!('step, pc - 1, "a fold with no open node") };
                 if nodes.len() != o + 3 || pending != 0 || nodes[o + 1].size != 1 || nodes[o + 2].size != 1 {
-                    return refuse!(pc - 1, "a fold of no two leaves");
+                    refuse!('step, pc - 1, "a fold of no two leaves");
                 }
                 let second = nodes.pop().expect("two leaves");
                 nodes[o + 1].kind = operand;
@@ -871,7 +1071,7 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                 let n = nodes.len();
                 let leaf = n.checked_sub(pending + 1);
                 if leaf.is_none_or(|l| nodes[l].size != 1 || open.last().is_some_and(|&o| o >= l)) {
-                    return refuse!(pc - 1, "a merge with no leaf before it");
+                    refuse!('step, pc - 1, "a merge with no leaf before it");
                 }
                 nodes.truncate(n - pending);
                 pending = 0;
@@ -884,17 +1084,28 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                 open.push(nodes.len());
                 bases.push(nodes.len());
                 lasts_made.push(None);
+                let start = if mode == 1 { last_end } else { start };
                 nodes.push(Node { kind: operand, field: 0, supers: vec![], start, end: 0, size: 0 });
             }
             CLOSE => {
-                let Some(at) = open.pop() else { return refuse!(pc - 1, "a close with no open node") };
+                let Some(at) = open.pop() else { refuse!('step, pc - 1, "a close with no open node") };
                 let base = bases.pop().expect("a frame per open node");
                 lasts_made.pop();
                 if let Some(l) = lasts_made.last_mut() {
                     *l = Some((at, base));
                 }
+                if mode == 2 {
+                    // The leading extras pending at least as deep as the indent: the node's own
+                    // (tree-sitter's scanner dedents only past the comments as deep as the block).
+                    let first = nodes.len() - pending;
+                    let settled = (0..pending).take_while(|&i| column(bytes, nodes[first + i].start) >= indent).count();
+                    if settled > 0 {
+                        keep = nodes[first + settled - 1].end;
+                        pending -= settled;
+                    }
+                }
                 nodes[at].end = if mode == 1 { end } else if pending > 0 { keep } else { last_end };
-                nodes[at].size = (nodes.len() - pending - base) as u32;
+                nodes[at].size = (nodes.len() - pending - base - outside(&head, &link, base, at)) as u32;
             }
             // A token the grammar implies (`implied`): no node; the extras pending stay where
             // they are, as a leaf's would.
@@ -907,7 +1118,7 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                     let w = crate::records::word_of(code).checked_sub(1);
                     match w.and_then(|w| program.word_kinds.binary_search_by_key(&(w as u16), |&(s, _)| s).ok()) {
                         Some(i) => program.word_kinds[i].1,
-                        None => return refuse!(pc - 1, "a keyword's leaf at a token of no keyword"),
+                        None => refuse!('step, pc - 1, "a keyword's leaf at a token of no keyword"),
                     }
                 };
                 if mode == 1 && pending == 0 {
@@ -924,13 +1135,28 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
             }
             NODE_FIELD if mode == 1 => nodes[moved].field = operand,
             NODE_FIELD => nodes.last_mut().expect("a node before its field").field = operand,
-            NODE_SUPER => nodes.last_mut().expect("a node before its supertype").supers.push(operand),
+            // A node's slot (decision 0698): its first `NODE_SUPER`; its classes are filled in at the end.
+            // The node a wrap moved into a slot: one of the slot's kinds (a row of its table), else
+            // the grammar read as the slot's what tree-sitter reads as another kind (a list as an
+            // assignment's target is a `list_pattern`), and the file is refused.
+            NODE_SUPER if mode == 1 => {
+                if !program.super_classes.iter().any(|r| r.0 == operand && r.1 == nodes[moved].kind) {
+                    return limit!(pc - 1, "a node moved into a slot not of its kind");
+                }
+                nodes[moved].supers = vec![operand];
+            }
+            NODE_SUPER => {
+                let n = nodes.last_mut().expect("a node before its supertype");
+                if n.supers.is_empty() {
+                    n.supers.push(operand);
+                }
+            }
             PUSH => {
                 // Calls nested at most `DEPTH` deep, as tier 2's runs and simdjson's `DEFAULT_MAX_DEPTH` (0537).
                 if returns.len() >= DEPTH as usize {
-                    return refuse!(pc - 1, "calls nested past the depth");
+                    return limit!(pc - 1, "calls nested past the depth");
                 }
-                returns.push((operand, word, flags));
+                returns.push((operand, word, flags, indent));
                 match push_flag_of(mode) {
                     Some((k, true)) => flags |= 1 << k,
                     Some((k, false)) => flags &= !(1 << k),
@@ -941,14 +1167,15 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                 let w = crate::records::word_of(code).checked_sub(1);
                 match w.and_then(|w| program.word_kinds.binary_search_by_key(&(w as u16), |&(s, _)| s).ok()) {
                     Some(i) => word = program.word_kinds[i].1,
-                    None => return refuse!(pc - 1, "a keyword's word at a token of no keyword"),
+                    None => refuse!('step, pc - 1, "a keyword's word at a token of no keyword"),
                 }
             }
             REMEMBER => word = operand,
+            INDENT => indent = column(bytes, start),
             COUNT if mode == 0 => {
                 counts[usize::from(operand)] += 1;
                 if counts[usize::from(operand)] > u32::from(program.counts[usize::from(operand)]) {
-                    return refuse!(pc - 1, "a count past its most");
+                    return limit!(pc - 1, "a count past its most");
                 }
             }
             COUNT => counts[usize::from(operand)] = counts[usize::from(operand)].saturating_sub(1),
@@ -960,7 +1187,7 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                 let before = &lasts[..next.saturating_sub(1).min(lasts.len())];
                 let ended = |j: usize| before.binary_search(&(j as u32)).is_ok();
                 if crate::program::token_value(c, bytes, start as usize, end, &ended) {
-                    return refuse!(pc - 1, "a token's check holds");
+                    return limit!(pc - 1, "a token's check holds");
                 }
             }
             CHECK => {
@@ -976,7 +1203,7 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                     }
                     j += w.trailing_zeros();
                     if j < end && local_value(&c.ops, bytes, i64::from(j) + i64::from(c.delay)) {
-                        return refuse!(pc - 1, "a local check holds");
+                        return limit!(pc - 1, "a local check holds");
                     }
                     j += 1;
                 }
@@ -989,13 +1216,13 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                 }
             }
             RETURN => {
-                let Some((p, w, fl)) = returns.pop() else { return refuse!(pc - 1, "a return with no call") };
-                (word, flags) = (w, fl);
+                let Some((p, w, fl, ind)) = returns.pop() else { refuse!('step, pc - 1, "a return with no call") };
+                (word, flags, indent) = (w, fl, ind);
                 pc = usize::from(p) + usize::from(mode);
             }
             ACCEPT => {
                 if !at_end || open.len() != 1 || !returns.is_empty() {
-                    return refuse!(pc - 1, "the file ends inside a node");
+                    refuse!('step, pc - 1, "the file ends inside a node");
                 }
                 let at = open[0];
                 // A padded root (`m=1`): from its first token or comment (none: the file's end),
@@ -1005,8 +1232,11 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
                 }
                 nodes[at].end = bytes.len() as u32;
                 nodes[at].size = (nodes.len() - at) as u32;
-                if nodes.iter().any(|n| n.kind != DEAD && n.field != 0 && program.readings.provisional.contains(&n.field)) {
-                    return refuse!(pc - 1, "a provisional field at the file's end");
+                // Each node's supertypes: its slot's and its kind's.
+                for n in &mut nodes {
+                    if let Some(&s) = n.supers.first() {
+                        n.supers = program.classes_of(s, n.kind);
+                    }
                 }
                 if head.is_empty() && !dead {
                     return Ok(nodes);
@@ -1049,12 +1279,112 @@ pub fn run_seen(program: &Words, bytes: &[u8], tier1: &crate::block::BlockRun, s
             }
             EMPTY => {
                 if tier1.totals[usize::from(operand)] != 0 {
-                    return refuse!(pc - 1, "tier 1 sends the file to tree-sitter");
+                    return limit!(pc - 1, "tier 1 sends the file to tree-sitter");
                 }
             }
             GOTO => pc = usize::from(operand),
-            _ => return refuse!(pc - 1, "the stream program refuses here"),
+            STATEMENT => {
+                // A region read in parts has no mark (as the calls form's `recover`, not yet).
+                stmt = (!at_end && late.is_none() && parts.is_empty()).then(|| Mark {
+                    first: next - 1,
+                    nodes: nodes.len(),
+                    levels: open.iter().zip(&bases).zip(&lasts_made).map(|((&o, &b), &l)| (o, b, l)).collect(),
+                    pending,
+                    keep,
+                    last_end,
+                    moved,
+                    dead,
+                    word,
+                    flags,
+                    indent,
+                    counts: counts.clone(),
+                    strings,
+                });
+                if std::mem::take(&mut held) {
+                    refuse!('step, pc - 1, "a token mark that refuses");
+                }
+            }
+            _ => refuse!('step, pc - 1, "the stream program refuses here"),
         }
+        continue 'run;
+        };
+        // A refusal by its syntax: where a statement is marked, it is cut back to the mark and made one ERROR leaf, to
+        // the resume point (`Words::recover`), and read on from there (the lean parser's `recover`). Else the file.
+        let Some(m) = stmt.take() else { return Err(Refused { pc: at, why, at: Some(start) }) };
+        nodes.truncate(m.nodes);
+        open.clear();
+        bases.clear();
+        lasts_made.clear();
+        for &(o, b, l) in &m.levels {
+            open.push(o);
+            bases.push(b);
+            lasts_made.push(l);
+        }
+        returns.clear();
+        // The wraps made since: each chain's head back to its first wrap from before.
+        let heads: Vec<(usize, Option<usize>)> = head
+            .iter()
+            .filter(|&(&b, &w)| b >= m.nodes || w >= m.nodes)
+            .map(|(&b, &w)| {
+                let mut c = Some(w);
+                while let Some(x) = c.filter(|&x| x >= m.nodes) {
+                    c = link.get(&x).copied();
+                }
+                (b, c.filter(|_| b < m.nodes))
+            })
+            .collect();
+        for (b, c) in heads {
+            match c {
+                Some(w) => head.insert(b, w),
+                None => head.remove(&b),
+            };
+        }
+        link.retain(|&w, _| w < m.nodes);
+        wraps.retain(|&w| w < m.nodes);
+        // The statement before, open at the head, closed at its last token, as its `CLOSE` does.
+        (pending, keep, last_end) = (m.pending, m.keep, m.last_end);
+        while open.len() > 1 {
+            let (at, base) = (open.pop().expect("a level"), bases.pop().expect("a frame per open node"));
+            lasts_made.pop();
+            if let Some(l) = lasts_made.last_mut() {
+                *l = Some((at, base));
+            }
+            nodes[at].end = if pending > 0 { keep } else { last_end };
+            nodes[at].size = (nodes.len() - pending - base - outside(&head, &link, base, at)) as u32;
+        }
+        held = false;
+        (moved, dead, word, flags, indent, counts, strings, lost) = (m.moved, m.dead, m.word, m.flags, m.indent, m.counts, m.strings, None);
+        // The resume point: the first record after the statement's first token where a pattern holds, `at` it or
+        // `past` it; the extras skipped.
+        let count = starts.len().min(lasts.len());
+        let codes = &tier1.codes;
+        let on_line = |j: usize| j == 0 || line_ends.is_some_and(|w| any_bit(w, lasts[j - 1] as usize + 1, starts[j] as usize));
+        let holds = |past: bool, j: usize| program.recover.iter().any(|r| r.past == past && (!r.first || on_line(j)) && recover_holds(r, codes, j, extra_bit));
+        let mut k = m.first + 1;
+        while k < count {
+            if !is_extra(codes[k]) {
+                if holds(false, k) {
+                    break;
+                }
+                if holds(true, k) {
+                    k += 1;
+                    break;
+                }
+            }
+            k += 1;
+        }
+        // The leaf: from the first token to the last before the resume point; the extras inside it its text. The
+        // extras pending before it stay before it, as a leaf's; those after it, and the next token, are the head's
+        // `TOKEN`'s.
+        let g = (m.first..k.min(count)).rev().find(|&j| !is_extra(codes[j])).unwrap_or(m.first);
+        let leaf_end = lasts[g] + 1;
+        pending = 0;
+        if let Some(l) = lasts_made.last_mut() {
+            *l = Some((nodes.len(), nodes.len()));
+        }
+        nodes.push(Node { kind: ERROR_LEAF, field: 0, supers: vec![], start: starts[m.first], end: leaf_end, size: 1 });
+        (next, end, need, at_end) = (g + 1, leaf_end, true, false);
+        pc = restart;
     }
 }
 
@@ -1146,10 +1476,10 @@ pub fn validate_token_marks(program: &Words) -> Result<(), Error> {
         // `TOKEN` test is the one entry's), and none an `unless` alone of a refusing mark.
         let rising = i == 0 || program.token_marks[i - 1].order < m.order || (program.token_marks[i - 1].order == m.order && !m.refuses && !program.token_marks[i - 1].refuses);
         let rising = rising && !(m.refuses && m.unless);
-        // One run at most, after the mark's token, not last, of no `end`.
-        let runs = m.elems.iter().filter(|e| e.run).count();
+        // Its runs after the mark's token, none last or right after another, of no `end`.
         let last = m.elems.last().is_some_and(|e| e.run);
-        let rising = rising && runs <= 1 && !last && m.elems.iter().all(|e| !e.run || (e.offset > 0 && !e.end));
+        let twice = m.elems.windows(2).any(|w| w[0].run && w[1].run);
+        let rising = rising && !twice && !last && m.elems.iter().all(|e| !e.run || (e.offset > 0 && !e.end));
         let offsets = m.elems.windows(2).all(|w| w[0].offset < w[1].offset) && m.elems.iter().any(|e| e.offset == 0) && m.elems.first().is_some_and(|e| e.offset >= -1);
         // A `not` or an `end` only after the mark's token, but for the token before's `not`,
         // which has an `end` (no token before holds), and the mark's own token's `not`, a gap
@@ -1165,6 +1495,7 @@ pub fn validate_token_marks(program: &Words) -> Result<(), Error> {
                 && e.ending.as_ref().is_none_or(|x| !x.not && !x.end && !x.run && x.nests.is_empty() && x.ending.is_none())
                 && e.nests.iter().all(|n| usize::from(n.counter) < crate::program::NESTS && !n.test.not && !n.test.end && !n.test.run && n.test.nests.is_empty())
                 && counters(true) == counters(false)
+                && e.whole & !counters(true) == 0
         });
         let words = m.elems.iter().flat_map(|e| e.words.iter().chain(e.nests.iter().flat_map(|n| &n.test.words))).all(|&s| usize::from(s) < program.strings.len());
         let words = words && nests;
@@ -1208,6 +1539,29 @@ pub fn token_mark_holds(m: &TokenMark, codes: &[u32], next: usize, extra_bit: Op
     token_follows(&rest, Some(here), None, codes, &after)
 }
 
+/// Whether a bit of `words` lies in `from..to`, read a word at a time.
+fn any_bit(words: &[u64], from: usize, to: usize) -> bool {
+    let mut i = from;
+    while i < to {
+        let n = (to - i).min(64 - i % 64);
+        let w = words.get(i / 64).copied().unwrap_or(0) >> (i % 64);
+        if w & (u64::MAX >> (64 - n)) != 0 {
+            return true;
+        }
+        i += n;
+    }
+    false
+}
+
+/// Whether `recover`'s pattern `r` holds at record `at` (`Words::recover`, decision 0650): its elements from it on,
+/// the extras skipped, as a token mark's.
+pub fn recover_holds(r: &crate::program::Recover, codes: &[u32], at: usize, extra_bit: Option<u32>) -> bool {
+    let is_extra = |c: u32| extra_bit.is_some_and(|b| c >> (crate::records::MARK_SHIFT + b) & 1 == 1);
+    let after = |j: usize| (j + 1..codes.len()).find(|&k| !is_extra(codes[k]));
+    let elems: Vec<&crate::program::TokenElem> = r.elems.iter().collect();
+    token_follows(&elems, Some(at), None, codes, &after)
+}
+
 /// Whether gap pattern `m`'s entry holds at record `here`, the token's (`Words::gap_patterns`):
 /// each element at its offset from it among the records as the lexer wrote them, extras
 /// included; one past either end, an element with `end` holds there (a `~` before the first).
@@ -1238,7 +1592,7 @@ fn token_follows(rest: &[&crate::program::TokenElem], at: Option<usize>, last: O
                 return true;
             }
             match at {
-                Some(j) if e.holds(Some(codes[j])) => match crate::program::nest_step(&e.nests, depth, codes[j]) {
+                Some(j) if !crate::program::tests_at(e.whole, depth) || e.holds(Some(codes[j])) => match crate::program::nest_step(&e.nests, depth, codes[j]) {
                     Some(d) => {
                         depth = d;
                         last = Some(j);
@@ -1340,6 +1694,7 @@ pub fn validate_rules(program: &Words) -> Result<(), Error> {
             TOKEN => vec![pc + 1],
             WORD_IS if mode != 0 => vec![pc + 1, pc + 2],
             FLAG if mode == 2 => vec![pc + 1, pc + 2],
+            RETAG if mode == 4 => vec![pc + 1, pc + 2],
             MARK | ROW => vec![pc + 1, pc + 2],
             _ => vec![pc + 1],
         };

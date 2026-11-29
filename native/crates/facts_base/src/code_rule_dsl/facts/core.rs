@@ -99,11 +99,12 @@ pub fn tape_queued(cache: &dyn crate::content_store::FactStore, file: &dyn Sourc
 }
 
 pub const NONE: u32 = u32::MAX;
-/// Kind codes per dialect (the tape's `KIND_LIMIT`).
-pub const KIND_STRIDE: u32 = 1024;
-
-/// Tree-sitter's ERROR symbol, past every grammar's kinds and so past the stride.
-const ERROR_SYMBOL: u16 = u16::MAX;
+/// Kind codes per dialect, ERROR's symbol and a kind's atom: the shipped tables' (decision 0697), whose codes'
+/// atoms the binary holds. ERROR's atom takes code 0, the grammar's end symbol, which never labels a node (the tape's
+/// own `ERROR_CODE`), so every atom of a dialect stays in its stride: `tag * 1024 + 0xffff` would read as another
+/// dialect's kind.
+pub use rerail_tape_format::codes::{KIND_STRIDE, kind_atom};
+use rerail_tape_format::codes::ERROR_SYMBOL;
 
 /// The codes a test of a document reads, as its table holds them.
 #[derive(Clone, Copy)]
@@ -117,12 +118,6 @@ enum Codes {
     Faults,
 }
 
-/// The atom of kind `code` in the dialect whose tape tag is `tag`. ERROR's atom takes code 0, the grammar's end
-/// symbol, which never labels a node (the tape's own `ERROR_CODE`), so every atom of a dialect stays in its stride:
-/// `tag * 1024 + 0xffff` would read as another dialect's kind.
-pub fn kind_atom(tag: u8, code: u16) -> u32 {
-    u32::from(tag) * KIND_STRIDE + if code == ERROR_SYMBOL { 0 } else { u32::from(code) }
-}
 
 /// The tape tag of a kind atom's dialect.
 pub fn kind_tag(atom: u32) -> u8 {
@@ -156,10 +151,6 @@ pub struct Facts {
     grammar: Option<Arc<crate::code_rule_dsl::tape::Grammar>>,
     /// The ERROR and MISSING nodes, ascending, found on first ask (a scan of the codes): few, and most files have none.
     errors: std::sync::OnceLock<Vector<u32>>,
-    /// Its index's bytes (decision 0656 step 4, `DocIndex`), built on the first read that needs it where its tape's
-    /// home holds none (a format 15 tape, one stored before layout 8); a home's own is read where it lies
-    /// (`FactsIn::index`).
-    index: std::sync::OnceLock<Vec<u8>>,
     /// Computed only for a demanded Python syntax verdict; shared by every projection of this tape. `Err`: `ast.parse`
     /// raises another exception than `SyntaxError` (`facts::vtab::syntax::python_syntax`).
     pub python_syntax: std::sync::OnceLock<Result<Option<(u32, String)>, String>>,
@@ -236,7 +227,7 @@ fn record_parse(file: &dyn SourceFile, reader: &'static str) {
     if prof::on() {
         use sha2::{Digest as _, Sha256};
         let digest = Sha256::digest(file.source().as_bytes()).into();
-        prof::count_named(format!("source_tape.input.{reader}.{}.{}", file.language(), crate::content_store::observe::hex(&digest)), 1);
+        prof::count_named_args(format_args!("source_tape.input.{reader}.{}.{}", file.language(), crate::content_store::observe::hex(&digest)), 1);
     }
 }
 
@@ -383,6 +374,12 @@ fn queued_image(stored: &crate::content_store::ObjectBytes, grammar: &Arc<crate:
         }
         _ => {}
     }
+    // A parse's image the writer took as it lies (`placed_parse` with no device room): the image itself.
+    if let crate::content_store::ObjectBytes::Tape(held) = stored
+        && let Ok(image) = (Arc::clone(held) as Arc<dyn std::any::Any + Send + Sync>).downcast::<crate::code_rule_dsl::tape::StoredImage>()
+    {
+        return Ok(image.0.clone());
+    }
     crate::code_rule_dsl::prof::count("tape.queued_read_apart", 1);
     // copy (0353 step 4a): a queued tape in no room (a gathered segment's entry, mapped or decompressed) written into
     // the room a device reads it in. It goes when a segment's load writes its frames there.
@@ -407,8 +404,19 @@ fn placed_where_read(image: crate::code_rule_dsl::tape::TapeImage, grammar: &Arc
     Ok(image)
 }
 
+/// A parse's tape and the bytes the store's writer takes: in a slab's room where a device reads tapes (one write, read
+/// there by the host and the device), else the image as the parser made it, its bytes taken where they lie
+/// (`StoredImage`): a CPU run copied every tape into a vector for the writer alone (t57 §8, the cost case
+/// `a_tape_is_not_copied_into_its_room`).
 fn placed_parse(image: crate::code_rule_dsl::tape::TapeImage, grammar: &Arc<crate::code_rule_dsl::tape::Grammar>) -> Result<(crate::content_store::TapeBytes, crate::code_rule_dsl::tape::TapeImage), String> {
     use crate::code_rule_dsl::tape::TapeImage;
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    let roomless = crate::code_rule_dsl::tape::placed::device().is_none();
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    let roomless = true;
+    if roomless {
+        return Ok((Arc::new(crate::code_rule_dsl::tape::StoredImage(image.clone())), image));
+    }
     let home = image.place_stored()?;
     // Written in its room by its parser (`placed::rooms`), or in no room: the image is the one read.
     if !home.placed() || image.placed() {
@@ -558,8 +566,9 @@ fn build_in_wave_as(
             let parse = crate::code_rule_dsl::logic::profile::span(|| "tape parse".into());
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, file.source().len() as u64);
             let parsed = match fragment {
-                Some(f) => TapeImage::parse_from(&grammar, file.source(), f.start, &|| false),
-                None => TapeImage::parse(&grammar, file.source(), &|| false),
+                // The source's digest, taken as it was read: the tape's writer takes none of its own.
+                Some(f) => TapeImage::parse_from(&grammar, tape::Source { text: file.source(), sha256: Some(digest) }, f.start, &|| false),
+                None => TapeImage::parse(&grammar, tape::Source { text: file.source(), sha256: Some(digest) }, &|| false),
             };
             let Some(image) = parsed else {
                 return Ok((Built::Unparsed, None));
@@ -743,7 +752,6 @@ pub fn from_tape(doc: &TapeDoc, lines: Arc<LineTable>) -> Result<Facts, String> 
         tape: Some(Arc::clone(doc.doc_tape())),
         grammar: Some(Arc::clone(doc.grammar())),
         errors: Default::default(),
-        index: Default::default(),
         python_syntax: Default::default(),
         programs: None,
         tape_verdict: false,
@@ -763,7 +771,7 @@ pub fn from_image(source: Arc<crate::code_rule_dsl::tape::Text>, grammar: &Arc<c
 
 /// The facts of `tape` (checked), of `source` in `grammar`'s dialect.
 fn holding(tape: Arc<crate::code_rule_dsl::tape::formats::DocTape>, source: Arc<crate::code_rule_dsl::tape::Text>, grammar: &Arc<crate::code_rule_dsl::tape::Grammar>, tag: u8, lines: Arc<LineTable>) -> Facts {
-    Facts { tag, source, lines, tape: Some(tape), grammar: Some(Arc::clone(grammar)), errors: Default::default(), index: Default::default(), python_syntax: Default::default(), programs: None, tape_verdict: false }
+    Facts { tag, source, lines, tape: Some(tape), grammar: Some(Arc::clone(grammar)), errors: Default::default(), python_syntax: Default::default(), programs: None, tape_verdict: false }
 }
 
 /// The tape tag of a text-only document's facts (`text`): no dialect has it.
@@ -773,13 +781,13 @@ pub const TEXT: u8 = u8::MAX;
 /// for a file with no language (`lines::terminators_of(None)`: `\r\n`, `\r`, `\n`, U+2028, U+2029).
 pub fn text(source: Arc<crate::code_rule_dsl::tape::Text>) -> Facts {
     let lines = Arc::new(LineTable::new(&source, crate::code_rule_dsl::lines::terminators_of(None)));
-    Facts { tag: TEXT, source, lines, tape: None, grammar: None, errors: std::sync::OnceLock::from(rerail_blocks::vector::Vector::new()), index: Default::default(), python_syntax: Default::default(), programs: None, tape_verdict: false }
+    Facts { tag: TEXT, source, lines, tape: None, grammar: None, errors: std::sync::OnceLock::from(rerail_blocks::vector::Vector::new()), python_syntax: Default::default(), programs: None, tape_verdict: false }
 }
 
 /// The text document of parsed file `f` (decision 0512: a file the run reads for its programs): its source and line
 /// table, shared, and no tree.
 pub fn text_of(f: &Facts) -> Facts {
-    Facts { tag: TEXT, source: Arc::clone(&f.source), lines: Arc::clone(&f.lines), tape: None, grammar: None, errors: std::sync::OnceLock::from(rerail_blocks::vector::Vector::new()), index: Default::default(), python_syntax: Default::default(), programs: None, tape_verdict: false }
+    Facts { tag: TEXT, source: Arc::clone(&f.source), lines: Arc::clone(&f.lines), tape: None, grammar: None, errors: std::sync::OnceLock::from(rerail_blocks::vector::Vector::new()), python_syntax: Default::default(), programs: None, tape_verdict: false }
 }
 
 /// Counts a read of the facts' `$part` of node `$node` (E17, `tape::reads`); nothing without `tape-reads`.
@@ -965,8 +973,9 @@ impl<'a> FactsIn<'a> {
             deepest as u32
         })
     }
-    /// The node's children, in order.
-    pub fn children(&self, id: u32) -> Vector<u32> {
+    /// The node's children, in order: on the stack (a node's children are few; past 16, on the heap). A caller that
+    /// reads each once takes `each_child`.
+    pub fn children(&self, id: u32) -> rerail_blocks::frame::InlineVec<u32, 16> {
         on_tape!(self, |t| rerail_tape_format::tape::children(&t, id as usize).map(|c| c as u32).collect())
     }
     /// `id`'s children in order, each handed to `f`, read off the tape with no list made (a probe's).
@@ -986,7 +995,7 @@ impl<'a> FactsIn<'a> {
         on_tape!(self, |t| t.subtree_end(id as usize) == id as usize + 1)
     }
     /// `id`'s anonymous children in source order: the tokens the tape stores (the grammar's implied
-    /// ones are not, RER-131).
+    /// ones are not, decision 0161).
     pub fn tokens(&self, id: u32) -> Vec<Token> {
         self.children(id)
             .into_iter()
@@ -1001,23 +1010,22 @@ impl<'a> FactsIn<'a> {
     pub fn token_text(&self, token: &Token) -> &'a str {
         &self.facts.source[token.start as usize..token.end as usize]
     }
-    /// The document's index (decision 0656 step 4): its tape home's, read where it lies, else built once for it
-    /// (`DocIndex::build`). Every count, listed code, text test and place the facts answer from it goes through it.
+    /// The document's index (decision 0656 step 4), read in its tape's home, where every tape holds one
+    /// (`TapeImage::doc_index`). Every count, listed code, text test, term and place the facts answer from it goes
+    /// through it.
     pub fn index(&self) -> rerail_tape_format::doc_index::DocIndex<'a> {
-        use rerail_tape_format::doc_index::DocIndex;
         let facts: &'a Facts = self.facts;
-        if let Some(x) = facts.tape.as_deref().and_then(|t| t.image().aux_bytes()).and_then(|b| DocIndex::read(b).ok()) {
-            return x;
-        }
-        let bytes = facts.index.get_or_init(|| {
-            let _span = crate::code_rule_dsl::logic::profile::span(|| "a document's index, built (its home holds none)".into());
-            let grammar = facts.grammar.as_ref().expect("a document's index, of facts with a tape");
-            on_tape!(self, |t| {
-                let named = crate::code_rule_dsl::tape::formats::named_codes(t.table(), grammar.lang);
-                DocIndex::build(&t, facts.source.as_bytes(), &named).unwrap_or_else(|e| panic!("a document's index: {e}"))
-            })
-        });
-        DocIndex::read(bytes).expect("the index built")
+        facts.tape.as_deref().expect("a document's index, of facts with a tape").image().doc_index()
+    }
+    /// Named node `id`'s place among its parent's named children that are no comment (T's shape's places), read in
+    /// the document's index (`DocIndex::place_past_comments`).
+    pub fn place_past_comments(&self, id: u32) -> u32 {
+        let index = self.index();
+        on_tape!(self, |t| index.place_past_comments(&t, id))
+    }
+    /// Node `id`'s code in its tape's table (what its index keys codes by).
+    pub fn code(&self, id: u32) -> u32 {
+        on_tape!(self, |t| t.code(id as usize))
     }
     /// Named node `id`'s place among its parent's named children (0 for the first, and the root's), read in the
     /// document's index (`DocIndex::place`).
@@ -1030,9 +1038,15 @@ impl<'a> FactsIn<'a> {
     /// language's (decision 0336 §7). The document's index (`index`) answers whether it holds one, and lists the nodes
     /// of a code few nodes have; else a scan of the codes, 64 nodes at a time.
     fn matching(&self, codes: Codes) -> Vector<u32> {
+        let mut out = rerail_blocks::vector::Vector::new();
+        self.each_matching(codes, &mut |x| out.push(x));
+        out
+    }
+    /// `matching`'s nodes, ascending, each given to `each`: none collected.
+    fn each_matching(&self, codes: Codes, each: &mut dyn FnMut(u32)) {
         use rerail_tape_format::tape::CodeSet;
         if self.is_empty() {
-            return rerail_blocks::vector::Vector::new();
+            return;
         }
         let index = self.index();
         on_tape!(self, |t| {
@@ -1056,7 +1070,7 @@ impl<'a> FactsIn<'a> {
                 Codes::Faults => table.faults(),
             };
             if set.is_empty() {
-                return rerail_blocks::vector::Vector::new();
+                return;
             }
             // Whether the document holds one, from the smaller side: the set's numbers searched among the codes it
             // holds, or each code it holds tested.
@@ -1066,24 +1080,25 @@ impl<'a> FactsIn<'a> {
                 _ => index.counts().any(|(c, _)| set.contains(c)),
             };
             if !meets {
-                return rerail_blocks::vector::Vector::new();
+                return;
             }
-            // Codes few nodes have: their nodes as the index lists them, no scan.
+            // Codes few nodes have: their nodes as the index lists them, no scan; several codes' lists, each in
+            // preorder, merged.
             if let Some(numbers) = numbers
                 && numbers.iter().all(|&n| index.listed(n).is_some())
             {
-                let mut out: Vector<u32> = numbers.iter().flat_map(|&n| index.listed(n).into_iter().flatten()).collect();
-                out.sort_unstable();
-                return out;
+                let mut lists: Vec<_> = numbers.iter().filter_map(|&n| index.listed(n)).map(Iterator::peekable).collect();
+                while let Some(i) = (0..lists.len()).filter_map(|i| lists[i].peek().map(|&x| (x, i))).min().map(|(_, i)| i) {
+                    each(lists[i].next().expect("the list peeked"));
+                }
+                return;
             }
-            let mut out = rerail_blocks::vector::Vector::new();
             t.match_groups(&set, |base, mut m| {
                 while m != 0 {
-                    out.push((base + m.trailing_zeros() as usize) as u32);
+                    each((base + m.trailing_zeros() as usize) as u32);
                     m &= m - 1;
                 }
             });
-            out
         })
     }
     /// The nodes of kind `kind` (an atom), by id.
@@ -1094,6 +1109,12 @@ impl<'a> FactsIn<'a> {
         // `atom`'s inverse: the codes of the kind with no ERROR flag; for slot 0 (ERROR's atom, which kind 0's shares)
         // also every ERROR code and kind 0's.
         self.matching(Codes::Kind(kind_code(kind)))
+    }
+    /// `of_kind`'s nodes, ascending, each given to `each`: none collected.
+    pub fn each_of_kind(&self, kind: u32, each: &mut dyn FnMut(u32)) {
+        if kind_tag(kind) == self.tag {
+            self.each_matching(Codes::Kind(kind_code(kind)), each);
+        }
     }
     /// Nodes of the abstract class `class` (a supertype's kind atom), by id.
     pub fn of_class(&self, class: u32) -> Vector<u32> {
@@ -1189,13 +1210,27 @@ impl<'a> FactsIn<'a> {
 pub fn digest(f: &Facts) -> [u8; 32] {
     use sha2::{Digest as _, Sha256};
     let mut hash = Sha256::new();
-    hash.update(b"rerail.core-facts/v2\0");
+    hash.update(b"rerail.core-facts/v4\0");
+    let image = f.tape.as_ref().map(|t| t.image());
+    // The source by its digest: the one its tape's writer took as it read the source (`TapeImage::source_digest`),
+    // else (a tape read from the store, or none) taken here.
+    let source: [u8; 32] = match image.and_then(|i| i.source_digest) {
+        Some(d) => d,
+        None => {
+            crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, f.source.len() as u64);
+            Sha256::digest(f.source.as_bytes()).into()
+        }
+    };
     hash.update((f.source.len() as u64).to_le_bytes());
-    hash.update(f.source.as_bytes());
-    let tape = f.tape.as_ref().and_then(|t| t.image().to_bytes().ok()).unwrap_or_default();
-    hash.update((tape.len() as u64).to_le_bytes());
-    hash.update(&tape);
-    crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, (f.source.len() + tape.len()) as u64);
+    // The tape by its identity, the store's key (`TapeImage::identity`: the source, its tag, the grammar and its
+    // format); with none, the source alone. Its bytes are not read.
+    match image {
+        Some(i) => hash.update(i.identity(&source)),
+        None => {
+            hash.update(source);
+            hash.update([0xff; 2]);
+        }
+    }
     hash.finalize().into()
 }
 
@@ -1238,8 +1273,60 @@ pub fn input_column_name(rel: &str, name: &str) -> Option<&'static str> {
     input_columns(rel)?.get(i).copied()
 }
 
+/// The types a place read of core.rerail reads (decision 0724 §3): each its own, and nothing converts between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PlaceType {
+    Node,
+    Line,
+    Match,
+    Token,
+}
+
+/// core.rerail's reads of a line, a match and a token, each a base relation of its own (decision 0724 step 3), and the
+/// node read it is the counterpart of: a node's are `text`, `docof`, `line`, `end_line`, `col`, `token_before` and
+/// `token_after`, read over nodes alone. A pass that knows a node read by name knows each of these by its counterpart
+/// (`counterpart`), and reads the one of its value's type (`typed_read`).
+pub const TYPED_READS: [(&str, PlaceType, &str); 15] = [
+    ("line_text", PlaceType::Line, "text"),
+    ("line_document", PlaceType::Line, "docof"),
+    ("line_number", PlaceType::Line, "line"),
+    ("match_text", PlaceType::Match, "text"),
+    ("match_document", PlaceType::Match, "docof"),
+    ("match_line_number", PlaceType::Match, "line"),
+    ("match_end_line_number", PlaceType::Match, "end_line"),
+    ("match_start_column", PlaceType::Match, "col"),
+    ("token_text", PlaceType::Token, "text"),
+    ("token_document", PlaceType::Token, "docof"),
+    ("token_line_number", PlaceType::Token, "line"),
+    ("token_end_line_number", PlaceType::Token, "end_line"),
+    ("token_start_column", PlaceType::Token, "col"),
+    ("token_previous", PlaceType::Token, "token_before"),
+    ("token_next", PlaceType::Token, "token_after"),
+];
+
+/// Typed read `rel`'s type and its node counterpart (`TYPED_READS`).
+pub fn typed(rel: &str) -> Option<(PlaceType, &'static str)> {
+    TYPED_READS.iter().find(|(r, _, _)| *r == rel).map(|&(_, t, n)| (t, n))
+}
+
+/// The node read `rel` is the counterpart of: itself where it is no typed read.
+pub fn counterpart(rel: &str) -> &str {
+    typed(rel).map_or(rel, |(_, n)| n)
+}
+
+/// The read of type `ty` whose node counterpart is `node_read`; `None` where that type has none (a line's column).
+pub fn typed_read(ty: PlaceType, node_read: &str) -> Option<&'static str> {
+    if ty == PlaceType::Node {
+        return ["text", "docof", "line", "end_line", "col", "token_before", "token_after"].into_iter().find(|r| *r == node_read);
+    }
+    TYPED_READS.iter().find(|(_, t, n)| *t == ty && *n == node_read).map(|&(r, _, _)| r)
+}
+
 /// The columns of the planner's base relations (T's input schema). Others are `c0`, `c1`, ….
 pub fn input_columns(rel: &str) -> Option<&'static [&'static str]> {
+    if let Some((_, node)) = typed(rel) {
+        return input_columns(node);
+    }
     Some(match rel {
         "node" => &["d", "n", "kind", "start", "end_"],
         "line" => &["n", "l"],
@@ -1329,7 +1416,7 @@ pub fn input_columns(rel: &str) -> Option<&'static [&'static str]> {
         "within" => &["n", "a"],
         "span_within" => &["inner", "outer"],
         // The transducer's `nearest` rows, and the tree axes' (`facts::vtab::syntax::with_nearest`).
-        rel if crate::code_rule_dsl::logic::front::ast::is_transduced(rel) => &["n", "a"],
+        rel if crate::code_rule_dsl::logic::front::ast::is_transduced(rel) => crate::code_rule_dsl::logic::front::ast::transduced_columns(rel),
         rel if rel.starts_with(crate::code_rule_dsl::logic::strings::RELATION) => &["s"],
         // An `ast` matcher's matched nodes (decision 0106).
         rel if rel.starts_with(ast_matches::PREFIX) => ast_matches::columns(rel),

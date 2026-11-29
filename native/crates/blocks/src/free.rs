@@ -42,9 +42,10 @@ mod tests {
         Block::anon(kind::FACTS, 8 << 20).with_free_list()
     }
 
-    /// A chunk given back is taken by the next chunk of its size, zeroed; one of another size is not.
+    /// A chunk given back is taken by the next chunk of its size, not zeroed (it says it is not fresh); one of another
+    /// size is not.
     #[test]
-    fn a_freed_chunk_is_taken_by_the_next_of_its_size_zeroed() {
+    fn a_freed_chunk_is_taken_by_the_next_of_its_size() {
         let b = block();
         let a = b.try_alloc_chunk(4096, 64).unwrap();
         unsafe { std::ptr::write_bytes(b.ptr::<u8>(a), 0xab, 4096) };
@@ -53,11 +54,10 @@ mod tests {
         assert_eq!(b.free_bytes(), free + 4096);
         let other = b.try_alloc_chunk(8192, 64).unwrap();
         assert_ne!(other, a, "another size does not take it");
-        let again = b.try_alloc_chunk(4096, 64).unwrap();
+        let (again, fresh) = b.try_alloc_chunk_fresh(4096, 64).unwrap();
         assert_eq!(again, a, "the next of its size takes it");
+        assert!(!fresh, "a reused chunk is not fresh");
         assert_eq!(b.free_bytes(), free);
-        let bytes = unsafe { std::slice::from_raw_parts(b.ptr::<u8>(again), 4096) };
-        assert!(bytes.iter().all(|&x| x == 0), "a reused chunk reads zero, as a fresh one");
         assert_eq!(b.used(), top + 8192, "only the other size bumped");
     }
 
@@ -102,11 +102,13 @@ mod tests {
         assert_eq!(b.used(), top, "nothing from the front");
     }
 
-    /// A chunk's pages go to the OS once no live chunk shares them: freed beside a live chunk the page stays; when
-    /// the last chunk in it is freed it goes, and a chunk handed out in it again reads zero.
+    /// A chunk's pages go to the OS only once no live chunk shares them and its free chunk, merged, is of
+    /// `ledger::GIVE_MIN` or more: freed beside a live chunk the page stays; when the last chunk in it is freed, the
+    /// rest of the block live, its free chunk is a page and stays too, for the next chunk of its class (taken with no
+    /// fault). A free that merges past `GIVE_MIN` gives its pages (`ledger`'s `a_small_free_keeps_its_pages`).
     #[cfg(target_vendor = "apple")]
     #[test]
-    fn a_page_goes_back_once_no_live_chunk_shares_it() {
+    fn a_page_stays_while_a_live_chunk_shares_it_or_its_free_chunk_is_small() {
         let b = block();
         let page = b.try_alloc_chunk(PAGE, 64).unwrap();
         drain(&b);
@@ -117,10 +119,8 @@ mod tests {
         b.free_chunk(a, PAGE / 2);
         assert!(crate::mem::tests::modified(b.ptr::<u8>(a)), "a live chunk shares the page");
         b.free_chunk(c, PAGE / 2);
-        assert!(!crate::mem::tests::modified(b.ptr::<u8>(a)), "given back with its last chunk");
+        assert!(crate::mem::tests::modified(b.ptr::<u8>(a)), "its free chunk a page, under GIVE_MIN: kept");
         assert_eq!(b.try_alloc_chunk(PAGE, 64), Some(page), "the merged page taken again");
-        let bytes = unsafe { std::slice::from_raw_parts(b.ptr::<u8>(page), PAGE) };
-        assert!(bytes.iter().all(|&x| x == 0), "zeroed, as a fresh one reads");
     }
 
     /// A block made for a chunk (`facts::rows`' `2 * need` and its 1 MB margin) holds it: a large chunk lies aligned
@@ -212,22 +212,20 @@ mod tests {
         assert_eq!(unsafe { (*f.ptr::<u64>(before), *f.ptr::<u64>(after)) }, (7, 9));
     }
 
-    /// A chunk written before it is read (a relation's rows) is taken again as it was left: no bytes are zeroed
-    /// for it. One asked zeroed is, and the bytes zeroed are counted (the run's count: other tests zero too).
+    /// A chunk taken again is never zeroed, and says it is not fresh; one from the front of a new block is fresh
+    /// (it reads zero, as the mapping gave it), and a holder's clear state is written only where it is not.
     #[test]
-    fn a_chunk_written_before_read_is_not_zeroed() {
-        let _run = rerail_context::test_run();
+    fn a_chunk_taken_again_is_not_zeroed() {
         let b = block();
-        let a = b.try_alloc_chunk(4096, 64).unwrap();
+        let (a, fresh) = b.try_alloc_chunk_fresh(4096, 64).unwrap();
+        assert!(fresh, "from the front of a new block");
         unsafe { std::ptr::write_bytes(b.ptr::<u8>(a), 0xab, 4096) };
-        b.free_chunk(a, 4096);
-        let zeroed = crate::block::zeroed_bytes();
-        assert_eq!(b.try_alloc_chunk_any(4096, 64), Some(a));
-        assert_eq!(unsafe { *b.ptr::<u8>(a + 100) }, 0xab, "left as it was");
-        assert_eq!(crate::block::zeroed_bytes(), zeroed, "nothing zeroed");
-        b.free_chunk(a, 4096);
-        assert_eq!(b.try_alloc_chunk(4096, 64), Some(a));
-        assert_eq!(unsafe { *b.ptr::<u8>(a + 100) }, 0, "zeroed when asked");
-        assert!(crate::block::zeroed_bytes() >= zeroed + 4096, "and counted");
+        b.free_chunk_resident(a, 4096);
+        let (again, fresh) = b.try_alloc_chunk_fresh(4096, 64).unwrap();
+        assert_eq!(again, a);
+        assert!(!fresh, "taken again");
+        assert_ne!(unsafe { *b.ptr::<u8>(a + 100) }, 0, "not zeroed");
+        unsafe { b.clear_where_used(a, 4096, fresh) };
+        assert_eq!(unsafe { *b.ptr::<u8>(a + 100) }, 0, "a clear state written where it is not fresh");
     }
 }

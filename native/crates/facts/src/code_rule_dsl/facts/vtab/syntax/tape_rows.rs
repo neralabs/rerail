@@ -15,7 +15,7 @@
 //! `doc`'s rows are a batch's documents themselves, one each, of what the documents are given.
 
 use super::cells::Cells;
-use super::made::ViewCounts;
+use super::made::{ColKind, ViewCounts};
 use super::ranks::Item;
 use super::tokens::TokRel;
 use super::{Batch, Projected, Shape};
@@ -37,15 +37,21 @@ pub struct Derived {
     named: OnceLock<Cells<[u32; 2]>>,
     /// Each node's place in `visit_index`'s order, by local id.
     visits: OnceLock<Cells<u32>>,
-    /// Each node's `tree_digest` atom, by local id.
-    digests: OnceLock<Cells<u32>>,
+    /// Each node's `tree_digest` hash, its 32 bytes, by local id.
+    digests: OnceLock<Cells<[u8; 32]>>,
+    /// `doc`'s row of a file: its path's and module's atoms (`DocRow::doc`'s), for its entry (`ViewDoc::doc_path`).
+    doc: OnceLock<[u32; 2]>,
 }
 
 impl Derived {
-    /// The columns made so far, as the view entry's runs take them: `[gaps before, gaps after, visits, digests]`, and
-    /// `named`.
-    pub(super) fn made(&self) -> ([Option<&Cells<u32>>; 4], Option<&Cells<[u32; 2]>>) {
-        ([self.gaps[0].get(), self.gaps[1].get(), self.visits.get(), self.digests.get()], self.named.get())
+    /// The columns made so far, as the view entry's runs take them: `[gaps before, gaps after, visits]`, `named`
+    /// and the digests.
+    pub(super) fn made(&self) -> ([Option<&Cells<u32>>; 3], Option<&Cells<[u32; 2]>>, Option<&Cells<[u8; 32]>>) {
+        ([self.gaps[0].get(), self.gaps[1].get(), self.visits.get()], self.named.get(), self.digests.get())
+    }
+    /// `doc`'s atoms, where its program reads `doc` (`derive`).
+    pub(super) fn doc(&self) -> Option<[u32; 2]> {
+        self.doc.get().copied()
     }
 }
 
@@ -125,6 +131,11 @@ pub(super) trait TapeRows: Send + Sync + 'static {
     fn row(&self, at: &At, d: &Self::Doc, item: u32, k: u32, out: &mut [i64]);
     /// The tape nodes under tape node `x` that may have a row whose `parent()` column is `x`, in order.
     fn under(&self, _at: &At, _x: u32, _each: &mut dyn FnMut(u32)) {}
+    /// What column `column` holds where the batch alone bounds it (`Batch::bounds_of`, `Source::col_bounds`): none
+    /// said.
+    fn col_kind(&self, _column: usize) -> Option<ColKind> {
+        None
+    }
     /// Whether a lookup on `column` finds its items (`find`).
     fn keyed(&self, column: usize) -> bool {
         column == self.own() || Some(column) == self.parent()
@@ -132,7 +143,7 @@ pub(super) trait TapeRows: Send + Sync + 'static {
     /// The items (each with its document) a lookup of `value` on a `keyed` column may find, with a row or not: by the
     /// row's own id, its tape node; by a parent's, the nodes under it.
     fn find(&self, batch: &Batch, column: usize, value: i64, each: &mut dyn FnMut(usize, u32)) {
-        let Some(doc) = batch.doc(value >> 32, &mut 0) else { return };
+        let Some(doc) = batch.doc(rerail_blocks::located::Located::key_wide(value), &mut 0) else { return };
         let at = At { batch, doc };
         let p = at.p();
         let Some(local) = p.local_of((value & 0xffff_ffff) as u32) else { return };
@@ -149,6 +160,25 @@ pub(super) trait TapeRows: Send + Sync + 'static {
     fn statistics(&self, _batch: &Batch) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         None
     }
+    /// Its view's device code (`device_chunk::VIEW_*`), where the views' reads read its rows in place (decision 0353
+    /// step 4), and whether document `doc`'s entry holds what they read: `None` where no read does.
+    fn device_read(&self, _batch: &Batch, _doc: usize) -> Option<(u32, bool)> {
+        None
+    }
+}
+
+/// Whether every entry of `batch`'s documents holds what view `view`'s read reads of it (`TapeRows::device_read`):
+/// `doc`'s atoms where its program reads it. A reader over several batches' directory (`values::Layered`, its tape
+/// values') asks it of each: a batch whose projection reads no `doc` holds none.
+pub(super) fn entries_hold(view: u32, batch: &Batch) -> bool {
+    if view != super::device_chunk::VIEW_DOC {
+        return true;
+    }
+    let held = (0..batch.docs.len()).all(|doc| DocRow.device_read(batch, doc).is_some_and(|(_, held)| held));
+    if !held {
+        crate::code_rule_dsl::prof::count("views.refused.not_derived", 1);
+    }
+    held
 }
 
 /// A document's rows of a `TapeRows`.
@@ -165,12 +195,15 @@ pub(super) struct RowsView<R: TapeRows> {
     batch: Arc<Batch>,
     rows: R,
     per: Box<[OnceLock<Per<R::Doc>>]>,
+    /// Its index's home where the device reads it in place (`device_view`), as a view's (`Viewed::home`): room for an
+    /// index at every entry of its directory, found again by every later binding.
+    home: OnceLock<Option<crate::code_rule_dsl::facts::rows::Part>>,
 }
 
 impl<R: TapeRows> RowsView<R> {
     pub(super) fn new(batch: &Arc<Batch>, rows: R) -> Self {
         let per = (0..batch.docs.len()).map(|_| OnceLock::new()).collect();
-        RowsView { batch: Arc::clone(batch), rows, per }
+        RowsView { batch: Arc::clone(batch), rows, per, home: OnceLock::new() }
     }
 
     fn at(&self, doc: usize) -> At<'_> {
@@ -217,6 +250,25 @@ impl<R: TapeRows> Source for RowsView<R> {
     fn syntax_batch(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         Some(Arc::clone(&self.batch) as _)
     }
+    /// Its rows read in place through the batch's views' directory (decision 0353 step 4), as a view's
+    /// (`Viewed::device_view`), where a view's read reads them (`TapeRows::device_read`) and every document's entry
+    /// holds what it reads; nothing makes its rows.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn device_view(&self) -> Option<crate::code_rule_dsl::facts::vtab::DeviceView> {
+        if self.batch.docs.is_empty() {
+            return None;
+        }
+        // The directory first: its documents made, their derived columns with them (`derive`).
+        let in_place = super::device_chunk::views_in_place(&self.batch)?;
+        let (view, _) = self.rows.device_read(&self.batch, 0)?;
+        if !entries_hold(view, &self.batch) {
+            return None;
+        }
+        let in_place = in_place.read_of(view, Arc::clone(&self.batch) as Arc<dyn std::any::Any + Send + Sync>)?;
+        let rows = self.len();
+        let home = self.home.get_or_init(|| crate::code_rule_dsl::facts::rows::Part::for_device_indexed(0, rows, rerail_blocks::relation::ADDED_INDEXES).ok()).clone()?;
+        Some(crate::code_rule_dsl::facts::vtab::DeviceView { view, rows, in_place, home })
+    }
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -241,6 +293,10 @@ impl<R: TapeRows> Source for RowsView<R> {
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         self.rows.statistics(&self.batch)
     }
+    /// By what the column holds (`TapeRows::col_kind`), from the batch's documents: no row made.
+    fn col_bounds(&self, column: usize) -> Option<[i64; 2]> {
+        self.rows.col_kind(column).map(|k| self.batch.bounds_of(k))
+    }
     fn failure(&self) -> Option<String> {
         self.batch.docs.failure()
     }
@@ -251,6 +307,7 @@ impl<R: TapeRows> Source for RowsView<R> {
         out[column]
     }
     fn row_at(&self, row: usize, columns: &[usize], out: &mut [i64]) {
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
         let (doc, k) = self.locate(row);
         let mut all = [0; COLUMNS];
         self.read(doc, k, &mut all);
@@ -304,25 +361,33 @@ impl<R: TapeRows> Source for RowsView<R> {
         if !self.rows.keyed(column) {
             return None;
         }
-        let firsts = self.firsts();
         let mut rows = Vector::new();
-        for &v in values {
-            self.rows.find(&self.batch, column, v, &mut |doc, x| {
-                let per = self.per(doc);
-                let at = self.at(doc);
-                let rank = match per.rows {
-                    Rows::Ranked { .. } => per.rows.rank(at.p(), x),
-                    Rows::Doc => (x == 0).then_some(0),
-                    Rows::None => None,
-                };
-                if let Some(k) = rank {
-                    rows.push(firsts.at(doc) + k as usize);
-                }
-            });
-        }
+        self.found(column, values, &mut |r| rows.push(r));
         rows.sort_unstable();
         rows.dedup();
         Some(rows)
+    }
+    /// `lookup`'s rows in its order, sorted in the probe's frame: a list made a probe was 2.07 M on cold PostHog.
+    fn lookup_each(&self, column: usize, values: &[i64], each: &mut dyn FnMut(usize)) -> bool {
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        let outer = each;
+        let each: &mut dyn FnMut(usize) = &mut |r| { let _caller = _kind.paused(); outer(r) };
+        if !self.rows.keyed(column) {
+            return false;
+        }
+        rerail_blocks::frame::op(|fr| {
+            let mut rows = fr.vec::<u64>();
+            self.found(column, values, &mut |r| rows.push(r as u64));
+            rows.sort_unstable();
+            let mut last = None;
+            for &r in rows.iter() {
+                if last != Some(r) {
+                    each(r as usize);
+                    last = Some(r);
+                }
+            }
+        });
+        true
     }
 }
 
@@ -419,7 +484,7 @@ pub(super) fn derive(batch: &Batch, doc: usize) {
             }
         }
         if wants(DIGEST) {
-            TreeDigest::atoms(&at);
+            TreeDigest::hashes(&at);
         }
     }
     if wants(NAMED) {
@@ -427,6 +492,20 @@ pub(super) fn derive(batch: &Batch, doc: usize) {
     }
     if wants(VISIT) {
         VisitIndex::places(&at);
+    }
+    // `doc`'s row, read in place (`view_doc`): its atoms in its entry, a file's alone (a tape value has none).
+    // Written into the entry here, whenever its other fields were (`view_docs::ViewEntry::fill`): these two are
+    // `derive`'s alone, written once, before a directory over the entry is made.
+    if wants(DOC) && DocRow::is_file(batch, doc) {
+        let p = at.p();
+        p.derived.doc.get_or_init(|| {
+            let [path, module] = DocRow.doc(&at).map(|a| u32::try_from(a).expect("an atom of 32 bits"));
+            let e = p.entry().0.as_ptr();
+            // SAFETY: the entry lies in the projection's block from its making; its `doc_path` and `doc_module` are
+            // written by this alone, inside the `OnceLock`, and read once a directory over it is made, after.
+            unsafe { ((*e).doc_path, (*e).doc_module) = (path, module) };
+            [path, module]
+        });
     }
 }
 
@@ -451,11 +530,6 @@ pub(super) fn strings(batch: &Batch, wants: &dyn Fn(&str) -> bool, each: &mut dy
         let source = p.facts.source.as_str();
         for g in &gaps {
             g.walk(p, &mut |_, a, b| each(if a < b { &source[a as usize..b as usize] } else { "" }));
-        }
-    }
-    if batch.shape == Shape::Core && wants(DIGEST) {
-        for d in 0..batch.docs.len() {
-            TreeDigest::hexes(&At { batch, doc: d }, &mut |_, h| each(h));
         }
     }
 }
@@ -491,7 +565,7 @@ impl Gap {
     /// Each row's gap, `(tape node, from, to)` in bytes of the source, in the tape's order of their parents.
     fn walk(&self, p: &Projected, each: &mut dyn FnMut(u32, u32, u32)) {
         let f = p.f();
-        if f.len() > 0 && p.local_of_node(0) != NONE {
+        if !f.is_empty() && p.local_of_node(0) != NONE {
             match self.0 {
                 Side::Before => each(0, 0, f.start(0)),
                 Side::After => each(0, f.end(0), p.facts.source.len() as u32),
@@ -703,7 +777,7 @@ impl TapeRows for DocRow {
         DOC
     }
     fn slot(&self) -> usize {
-        TAPE + 5
+        rerail_clif::view_reads::DOC_VIEW
     }
     fn columns(&self) -> &'static [&'static str] {
         &["d", "path", "module"]
@@ -729,13 +803,23 @@ impl TapeRows for DocRow {
         out[1] = d[0];
         out[2] = d[1];
     }
+    /// Its document's key; its path's and module's atoms.
+    fn col_kind(&self, column: usize) -> Option<ColKind> {
+        Some(if column == 0 { ColKind::Key } else { ColKind::Atom })
+    }
     fn keyed(&self, column: usize) -> bool {
         column < 3
     }
     /// By its key, its document; by its path or module, the documents the batch's interned paths and modules name.
     fn find(&self, batch: &Batch, column: usize, value: i64, each: &mut dyn FnMut(usize, u32)) {
         let keys = match column {
-            0 => u32::try_from(value).ok().into_iter().collect(),
+            // By its key: the one document, no list made (a list of the key a probe was 2.06 M on cold PostHog).
+            0 => {
+                if let Ok(k) = u32::try_from(value) && let Some(doc) = batch.docs.position(k) {
+                    each(doc, 0);
+                }
+                return;
+            }
             1 => batch.keys_of_paths(&[value]).unwrap_or_default(),
             _ => batch.keys_of_modules(&[value]).unwrap_or_default(),
         };
@@ -744,6 +828,11 @@ impl TapeRows for DocRow {
                 each(doc, 0);
             }
         }
+    }
+    /// `view_doc`, its atoms in the entry where its program reads it (`derive`); a tape value's entry holds no row.
+    fn device_read(&self, batch: &Batch, doc: usize) -> Option<(u32, bool)> {
+        let held = !Self::is_file(batch, doc) || batch.docs[doc].derived.doc().is_some();
+        Some((super::device_chunk::VIEW_DOC, held))
     }
     fn statistics(&self, batch: &Batch) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         batch.doc_statistics()
@@ -809,37 +898,34 @@ impl TapeRows for VisitIndex {
 }
 
 /// `tree_digest(n, h)` (`@tree_digest(n)`): a structural hash of each node's subtree (`core_rr::digests`), of the
-/// nodes of a document with a grammar that parsed (a withheld one numbers none). A row a node (`Item::Node`); a hash
-/// is of the whole subtree, which the tape holds no digest of: each node's is kept as its atom, 4 bytes a node,
-/// interned on the document's first read (`// copy: derived`). Made as rows it was 6.8 MB of each chunk's block of
-/// sources at the M3's 300-file peak (ab200).
+/// nodes of a document with a grammar that parsed (a withheld one numbers none). A row a node (`Item::Node`); `h` is
+/// the hash's 64-bit value (`core_rr::digest_value`), a number, no text. A hash is of the whole subtree, which the
+/// tape holds no digest of: each node's 32 bytes are a derived column of the projection's block, 32 bytes a node,
+/// made on the document's first read, and read in place by the row and by `@tree_digest_hex` (the 64 hex digits, a
+/// text made only where a rule asks a node's). They were the nodes' atoms, interned on the first read: every node's
+/// 64 digits, 9,484 of the 15,048 hex atoms of the Python pack over 10 files, for PYI062's few Literal members. Made
+/// as rows it was 6.8 MB of each chunk's block of sources at the M3's 300-file peak (ab200).
 pub(super) struct TreeDigest;
 
 impl TreeDigest {
-    /// Each node of the projection of `at` (by local id, in order) with its digest's symbol; none for a document
-    /// with no grammar, or withheld.
-    fn hexes(at: &At, each: &mut dyn FnMut(u32, &str)) {
-        let Some(dialect) = at.batch.dialects.get(at.batch.docs.tag(at.doc)) else { return };
-        if at.batch.docs.withheld(at.doc) {
-            return;
-        }
-        let p = at.p();
-        let (hash, _) = super::core_rr::digests(p.f(), dialect, true, false);
-        let mut text = [0u8; 64];
-        for (local, id, _) in p.node_ids() {
-            each(local, super::core_rr::hex_into(&hash[id as usize], &mut text));
-        }
-    }
-
-    /// Each node's digest's atom, by local id: made on the document's first read of a row.
-    fn atoms<'a>(at: &'a At) -> &'a Cells<u32> {
+    /// Each node's hash, by local id: made on the document's first read; zero for a document with no grammar, or
+    /// withheld.
+    pub(super) fn hashes<'a>(at: &'a At) -> &'a Cells<[u8; 32]> {
         let p = at.p();
         p.derived.digests.get_or_init(|| {
-            // Every node's 64 digits in one buffer, each a slice of it.
-            let mut digits: Vec<u8> = vec![b'0'; 64 * p.len() as usize];
-            Self::hexes(at, &mut |l, h| digits[64 * l as usize..64 * (l as usize + 1)].copy_from_slice(h.as_bytes()));
-            let texts: Vec<&str> = digits.chunks_exact(64).map(|d| std::str::from_utf8(d).expect("hex digits")).collect();
-            interned(at, &texts, "a document's digests")
+            let len = p.len() as usize;
+            let dialect = at.batch.dialects.get(at.batch.docs.tag(at.doc)).filter(|_| !at.batch.docs.withheld(at.doc));
+            // copy: derived (the subtrees' hashes: the tape holds the nodes, not their digests)
+            Cells::build(p.block(), len.max(1), |out: &mut [[u8; 32]]| {
+                if let Some(dialect) = dialect {
+                    let (hash, _) = super::core_rr::digests(p.f(), dialect, true, false);
+                    for (local, id, _) in p.node_ids() {
+                        out[local as usize] = hash[id as usize];
+                    }
+                }
+                len.max(1)
+            })
+            .expect("a projection's block holds a view's digests")
         })
     }
 }
@@ -867,6 +953,27 @@ impl TapeRows for TreeDigest {
     fn doc(&self, _: &At) {}
     fn row(&self, at: &At, _: &(), _: u32, k: u32, out: &mut [i64]) {
         out[0] = at.p().global(k);
-        out[1] = i64::from(Self::atoms(at)[k as usize]);
+        out[1] = super::core_rr::digest_value(&Self::hashes(at)[k as usize]);
+    }
+}
+
+impl<R: TapeRows> RowsView<R> {
+    /// The rows `find` gives of `values` on `column` (a keyed one), each given to `each`, unsorted and maybe twice.
+    fn found(&self, column: usize, values: &[i64], each: &mut dyn FnMut(usize)) {
+        let firsts = self.firsts();
+        for &v in values {
+            self.rows.find(&self.batch, column, v, &mut |doc, x| {
+                let per = self.per(doc);
+                let at = self.at(doc);
+                let rank = match per.rows {
+                    Rows::Ranked { .. } => per.rows.rank(at.p(), x),
+                    Rows::Doc => (x == 0).then_some(0),
+                    Rows::None => None,
+                };
+                if let Some(k) = rank {
+                    each(firsts.at(doc) + k as usize);
+                }
+            });
+        }
     }
 }

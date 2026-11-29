@@ -26,7 +26,7 @@
 //!   (`Lowerer::negated_conjunction`); `!(a ; b)` is one per alternative;
 //! - other disjunctions are one rule per alternative.
 //!
-//! - `.violation V(at: loc, …)` declares V as an output, and each row of V is a finding
+//! - `.violation V(at: place, …)` declares V as an output, and each row of V is a finding
 //!   `violation(policy, V, code, path, line)`: at a node, its document's path and its line; at a span, its `docof`
 //!   document and its line; a head `V(@place(path, line), …)` writes V's place relation, and a `@place(path, line)`
 //!   value elsewhere (the loc value `-2 - (path << 32 | line)`) is found at that path and line. The code is V,
@@ -96,11 +96,12 @@ pub(super) fn test_of(rel: &str) -> Option<&'static str> {
 /// The built-ins that take a relation, and its position.
 /// Relations the lowering makes itself rather than a `.decl` (`check::undeclared`): regex matches, tree axes and
 /// walks, the dotted-name split.
-pub(super) const BUILT_INS: &[&str] = &["match_all", "match_group", "nearest", "inside", "has", "within", "within_stop", "precedes_stop", "split_dot", "ast", "unset"];
+pub(super) const BUILT_INS: &[&str] = &["match_all", "match_group", "nearest", "nearest_in_field", "inside", "has", "within", "within_stop", "precedes_stop", "split_dot", "ast", "unset"];
 
-pub(super) const RELATION_ARG: [(&str, &[usize]); 13] = [
+pub(super) const RELATION_ARG: [(&str, &[usize]); 14] = [
     ("within_stop", &[2]),
     ("nearest", &[2]),
+    ("nearest_in_field", &[2]),
     ("precedes_stop", &[2]),
     ("inside", &[2]),
     ("has", &[2]),
@@ -133,7 +134,9 @@ fn ty(t: &str) -> String {
         // A tape, a digest and a blob are stored as symbols (their content keys, decision 0103 §3); `tape_type` checks
         // them before lowering.
         "symbol" | "tape" | "digest" | "blob" => "sym".to_owned(),
-        "span" | "loc" => "node".to_owned(),
+        // The place types (decision 0724 §3) are ids alike to the engine; the type check (`place_type`) keeps them
+        // apart in the rules. `place` is core.rerail's own: a read of the engine's that takes any of them.
+        "line" | "match" | "token" | "place" => "node".to_owned(),
         // A float column holds floats' keys (`float_key`).
         "float" => "int".to_owned(),
         other => other.to_owned(),
@@ -191,7 +194,7 @@ enum Logged {
     Skip(usize),
     /// An outlined literal's alternatives (`outline_put`): those kept in the rule, those of the helper relation, and
     /// the variables it shares with the rule, its columns.
-    Kept(Vector<usize>, Vector<usize>, Vec<String>),
+    Kept(Box<(Vector<usize>, Vector<usize>, Vec<String>)>),
 }
 
 /// What the literals a helper's rules are written with say of their variables, in the order written (decision 0276
@@ -593,7 +596,7 @@ pub fn holds_helper(name: &str, stems: &[&str]) -> bool {
 /// The first 128 bits of `bytes`' SHA-256, in hex: a helper's name's digest (decision 0639, Collisions 1).
 fn name_digest(bytes: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(bytes)[..16].iter().map(|b| format!("{b:02x}")).collect()
+    rerail_prof::code_rule_dsl::prof::lower_hex(&sha2::Sha256::digest(bytes)[..16])
 }
 
 /// A module's own digest, as its walk wrote it: its rules (each head and template), its declarations, its header's
@@ -787,13 +790,13 @@ pub fn reads_tool_calls(settings: &[(String, String)]) -> bool {
     settings.iter().any(|(k, t)| k == "scope" && t.trim() == "tool_calls")
 }
 
-/// Whether a `.violation`'s `at` is a node; a span, a loc and a tool call's id (a symbol, in a `.scope tool_calls`
+/// Whether a `.violation`'s `at` is a node; a line, a match, a token and a tool call's id (a symbol, in a `.scope tool_calls`
 /// policy: `findings::tool_call_findings`) are not, and anything else is no `at`.
 fn at_is_node(name: &str, at: &str) -> Result<bool, Error> {
     match at {
         "node" => Ok(true),
-        "span" | "loc" | "symbol" => Ok(false),
-        _ => Err(Error::Syntax(format!(".violation {name}: `at` is a node, a span, a loc or a tool call (symbol), not a {at}"))),
+        "line" | "match" | "token" | "place" | "symbol" => Ok(false),
+        _ => Err(Error::Syntax(format!(".violation {name}: `at` is a node, a line, a match, a token, a place or a tool call (symbol), not a {at}"))),
     }
 }
 
@@ -1004,6 +1007,7 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
         })
         .collect();
     super::tape_type::check_in(&statements, &seeds.given)?;
+    super::place_type::check_in(&statements, &seeds.given)?;
     drop(typing);
     let reading = crate::code_rule_dsl::logic::profile::span(|| "read the statements".to_owned());
     let declares_docof = statements.iter().any(|s| s.what() == Some(S::Decl("docof")));
@@ -1095,6 +1099,8 @@ pub fn lower_module_seeded_written(statements: Statements, seeds: &Seeds) -> Res
                 if let [h] = st.heads().as_slice()
                     && firsts.dropped.contains(*h)
                 {
+                    // Its join shapes (`.shape` after it) are dropped with it.
+                    last_heads = Some(Vec::new());
                     continue;
                 }
                 l.start_clause(st.file().clone());
@@ -1196,7 +1202,12 @@ fn shapes_hold(version: &crate::code_rule_dsl::logic::program_image::Version, sh
     };
     for (shape, line) in shapes {
         let rules: Vec<RuleRef<'_>> = version.rules().filter(|r| version.rel_name(r.head().rel()) == shape.head).collect();
-        let reads = |rel: &str| rules.iter().any(|r| r.body().filter_map(|l| l.atom()).any(|a| version.rel_name(a.rel()) == rel));
+        // A `nearest(n, a, set)` literal reads the relation preparation makes of it (`rr_nearest_<set>`), the name the
+        // planner joins and EXPLAIN prints.
+        let reads = |rel: &str| rules.iter().any(|r| r.body().any(|l| match l.view() {
+            crate::code_rule_dsl::logic::program_image::Lit::Nearest { kindset, .. } => rel.strip_prefix(crate::code_rule_dsl::logic::front::NEAREST) == Some(version.text(kindset)),
+            _ => l.atom().is_some_and(|a| version.rel_name(a.rel()) == rel),
+        }));
         let missing = match &shape.wait {
             _ if !reads(&shape.lit) => Some(format!("no rule of `{}` reads `{}`", shape.head, shape.lit)),
             ShapeWait::After(a) if !reads(a) => Some(format!("no rule of `{}` reads `{a}`", shape.head)),
@@ -1579,6 +1590,16 @@ fn moved_past(v: &crate::code_rule_dsl::logic::program_image::Version, merged: &
     modal.into_iter().map(|(i, s)| (i - dropped.partition_point(|&d| d < i), s)).collect()
 }
 
+/// The names of the named groups (`(?<name>…)`) in `text`.
+fn regex_groups(text: &str) -> BTreeSet<String> {
+    text.match_indices("(?<").filter_map(|(at, _)| {
+        let rest = &text[at + 3..];
+        let end = rest.find('>')?;
+        let name = &rest[..end];
+        (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')).then(|| name.to_owned())
+    }).collect()
+}
+
 /// A module's program, from version `v`, as `Lowerer::link` leaves it: each relation renamed by `rename`, then the
 /// first `k` rules of each helper `merged` into another (`(name, made, k)`, in order) and its declaration dropped and
 /// the helper read as that one; its header renamed the same (`renamed_fields`). No rule is decoded.
@@ -1625,11 +1646,18 @@ pub fn relinked(v: &crate::code_rule_dsl::logic::program_image::Version, rename:
             b.copy(v, r);
             continue;
         }
-        // A variable named as a renamed relation is renamed too, as `rename_relations` renames it.
+        // A variable named as a renamed relation is renamed too, as `rename_relations` renames it. A helper named by
+        // its content names its rules' other variables by their places: helpers of one content name are one, and so
+        // one text, whichever module's spelling the link keeps (decision 0639 §4). A variable a regex's named group
+        // binds (`(?<c>…)`) keeps its name, the group's, which its content holds: `match` binds it by that name.
+        let content = to(head).is_some_and(|h| h.starts_with("rr_h_"));
+        let groups: BTreeSet<String> = if content { regex_groups(&String::from_utf8_lossy(&template_bytes(v, r))) } else { BTreeSet::new() };
         let mut vars = BTreeMap::new();
         for (i, a) in r.vars().enumerate() {
             if let Some(new) = to(v.text(a)) {
                 vars.insert(Slot(i as u32), b.atom(&new));
+            } else if content && !groups.contains(v.text(a)) {
+                vars.insert(Slot(i as u32), b.atom(&format!("rr_v{i}")));
             }
         }
         let mut rw = Renamed { v, to: &to, vars };
@@ -1664,6 +1692,9 @@ pub struct LinkedVersions {
 pub struct LinkedLibrary {
     header: std::sync::Arc<crate::code_rule_dsl::logic::program_image::Version>,
     state: LinkState,
+    /// The library's union alone, made at its first link: a program's link is a union on it (`Version::union_on`),
+    /// so what is kept of the library (its analyses) is found from every program linked from it.
+    union: std::sync::OnceLock<std::sync::Arc<crate::code_rule_dsl::logic::program_image::Version>>,
 }
 
 /// What a link knows as it adds modules: the lowerer (the first module's, the rest linked into it), the parts, the
@@ -1722,28 +1753,44 @@ pub fn link_library(modules: Vec<Module>) -> Result<LinkedLibrary, Error> {
     for m in modules {
         state.add(&mut header, m)?;
     }
-    Ok(LinkedLibrary { header: header.base_version().map_err(Error::Syntax)?, state })
+    Ok(LinkedLibrary { header: header.base_version().map_err(Error::Syntax)?, state, union: std::sync::OnceLock::new() })
 }
 
 impl LinkedLibrary {
     /// The library's union, and `own` linked after its modules (a program's own module): its header an overlay of the
     /// library's with the module's names and fields, so only its own are interned and stated, and no rule is copied.
+    /// With a module, the union is one on the library's own (`Version::union_on`).
     pub fn with(&self, own: Option<Module>) -> Result<LinkedVersions, Error> {
+        use crate::code_rule_dsl::logic::program_image::Version;
         let mut state = self.state.clone();
-        let header = match own {
-            Some(m) => {
-                let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(&self.header);
-                state.add(&mut b, m)?;
-                b.finish_overlay().map_err(Error::Syntax)?
-            }
-            None => std::sync::Arc::clone(&self.header),
+        let Some(m) = own else {
+            let lowered = whole_front(state.l)?;
+            return Ok(LinkedVersions { version: self.union()?, lowered });
+        };
+        let header = {
+            let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(&self.header);
+            state.add(&mut b, m)?;
+            b.finish_overlay().map_err(Error::Syntax)?
         };
         let lowered = whole_front(state.l)?;
-        if state.parts.is_empty() {
-            return Ok(LinkedVersions { version: empty_version()?, lowered });
+        let version = match self.state.parts.is_empty() {
+            true => Version::union(header, state.parts),
+            false => Version::union_on(&self.union()?, header, state.parts),
         }
-        let version = crate::code_rule_dsl::logic::program_image::Version::union(header, state.parts).map_err(Error::Syntax)?;
+        .map_err(Error::Syntax)?;
         Ok(LinkedVersions { version, lowered })
+    }
+
+    /// The library's union alone (an empty version for a library of no module), made once.
+    fn union(&self) -> Result<std::sync::Arc<crate::code_rule_dsl::logic::program_image::Version>, Error> {
+        if let Some(u) = self.union.get() {
+            return Ok(std::sync::Arc::clone(u));
+        }
+        let made = match self.state.parts.is_empty() {
+            true => empty_version()?,
+            false => crate::code_rule_dsl::logic::program_image::Version::union(std::sync::Arc::clone(&self.header), self.state.parts.clone()).map_err(Error::Syntax)?,
+        };
+        Ok(std::sync::Arc::clone(self.union.get_or_init(|| made)))
     }
 }
 
@@ -1976,19 +2023,10 @@ fn renamed_fields(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_
         if into.contains_key(rename.get(&rel).map_or(rel.as_str(), String::as_str)) {
             continue;
         }
-        // A helper named by its content (`content_names`) has its columns named by their places where the walk made
-        // their variables (`rr_any4`): its content names it whatever the walk's count, so two lowerings that make one
-        // helper (a module's and the library's together, decision 0639 §3) declare it alike.
-        let renamed = rename.contains_key(&rel);
-        let cols: Vec<(String, String)> = F::columns_of(v, &rel)
-            .unwrap_or_default()
-            .into_iter()
-            .enumerate()
-            .map(|(i, (c, t))| {
-                let named = to(&c);
-                if renamed && named == c && c.starts_with("rr_") { (format!("rr_c{i}"), t) } else { (named, t) }
-            })
-            .collect();
+        // A helper named by its content names its columns by their places, so it is declared alike wherever it was
+        // lowered (decision 0639 §4: its key holds its columns' types alone, and two modules name them their ways).
+        let content = to(&rel).starts_with("rr_h_");
+        let cols: Vec<(String, String)> = F::columns_of(v, &rel).unwrap_or_default().into_iter().enumerate().map(|(i, (c, t))| (if content { format!("rr_c{i}") } else { to(&c) }, t)).collect();
         let pairs: Vec<(&str, &str)> = cols.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
         FieldsMut::declare(&mut b.fields(), &to(&rel), &pairs);
     }
@@ -2122,7 +2160,8 @@ impl Seeds {
 /// `sets`, `widen_cyclic_contexts`) make of it `rr::link_seeded_version` makes on the version.
 fn whole_front(mut l: Lowerer) -> Result<Lowered, Error> {
     let analyses = crate::code_rule_dsl::logic::profile::span(|| "the program's analyses (findings, spans, kinds)".to_owned());
-    let rewritten: Vec<String> = self::core::REWRITTEN.into_iter().filter(|r| l.rewritten(r)).map(str::to_owned).collect();
+    let aliases = self::core::ALIASES.iter().map(|(r, _, _)| *r).filter(|r| !l.derived.contains(*r));
+    let rewritten: Vec<String> = self::core::REWRITTEN.into_iter().filter(|r| l.rewritten(r)).chain(aliases).map(str::to_owned).collect();
     drop(analyses);
     let findings = PendingFindings { violations: std::mem::take(&mut l.violations), next: l.next };
     Ok(Lowered { sets: l.sets, rewritten, docof_of_locs: l.docof_of_locs, findings, three: l.three, modal: l.modal })
@@ -2252,6 +2291,8 @@ fn spans(p: &SpanProgram<'_>, patterns: bool) -> Result<(SpanPatterns, SpanColum
         body.iter().filter(|b| !b.neg).find_map(|b| match (b.rel, b.args.as_slice()) {
             ("source", [_, Term::Var(y)]) if *y == x => Some([SpanIn::Source].into()),
             ("src_line", [_, _, Term::Var(y)]) if *y == x => Some([SpanIn::Line].into()),
+            // core.rerail's `document_line(d, l)` (decision 0724), lowered to `src_line` after the spans are read.
+            ("document_line", [_, Term::Var(y)]) if *y == x => Some([SpanIn::Line].into()),
             ("kind", [Term::Var(y), Term::Str(k)]) if *y == x && *k == "comment" => Some([SpanIn::Comment].into()),
             ("kind", [Term::Var(y), Term::Str(k)]) if *y == x => Some([SpanIn::Kind(k.to_string())].into()),
             ("rx_span", [Term::Str(p), _, _, Term::Str(g), Term::Var(y)]) if *y == x => Some([SpanIn::Capture(p.to_string(), g.to_string())].into()),
@@ -2436,7 +2477,7 @@ fn spans(p: &SpanProgram<'_>, patterns: bool) -> Result<(SpanPatterns, SpanColum
 /// nodes): rules, which the planner reads from `node` in place, not inputs, where a rule reads them (the prelude
 /// declares both for every program). `core.rerail`'s `docof(x: loc, d)` stays an input, for spans have a document
 /// too. (`precedes` is core.rerail's tree arithmetic, `core::rewrite`.)
-/// The rules to add go first, each where `projection_at` puts it; `read` is what the rules read (`reads`), `derives_node`
+/// Returns the projections to write (`write_projection`); `read` is what the rules read (`reads`), `derives_node`
 /// whether a rule derives `node`. `prog` may be a header alone (a version's).
 pub fn projections(prog: &mut (impl crate::code_rule_dsl::logic::program_image::fields::FieldsMut + ?Sized), read: &BTreeSet<(String, usize)>, docof_of_locs: bool, derives_node: bool) -> Vec<&'static str> {
     let mut made = Vec::new();
@@ -2463,12 +2504,6 @@ pub fn write_projection(b: &mut crate::code_rule_dsl::logic::program_image::Buil
         other => unreachable!("no projection {other}"),
     };
     b.rule().head(rel, &head).atom("node", &node).finish()
-}
-
-/// Where `projections` puts its rule of `rel`, given the program's first rule's head: first, kind before docof (where
-/// T's programs wrote them).
-pub fn projection_at(rel: &str, first_head: Option<&str>) -> usize {
-    usize::from(rel == "docof" && first_head == Some("kind"))
 }
 
 /// The three-valued relations: those declared so, and every relation a rule of which reads one (`rules`: each rule's
@@ -2727,9 +2762,12 @@ impl Lowerer {
         if !neg {
             let cols = self.prog.columns_of(rel);
             let axis = crate::code_rule_dsl::logic::front::is_axis(rel);
+            let near = crate::code_rule_dsl::logic::front::near_child(rel).is_some();
             for (i, t) in args.iter().enumerate() {
                 if let Some(v) = tm_var(&self.prog, t) {
-                    if axis {
+                    if near {
+                        typed.push((v.to_owned(), crate::code_rule_dsl::logic::front::NEAR_CHILD_TYPES[i].to_owned()));
+                    } else if axis {
                         typed.push((v.to_owned(), "node".to_owned()));
                     } else if let Some((_, ty)) = cols.as_ref().and_then(|c| c.get(i)) {
                         typed.push((v.to_owned(), ty.clone()));
@@ -2777,10 +2815,14 @@ impl Lowerer {
             if let Some(x) = tm_var(&self.prog, l) {
                 match r {
                     _ if tm_var(&self.prog, r).is_some() => equal = Some((x.to_owned(), tm_var(&self.prog, r).expect("a variable").to_owned())),
-                    // A computed value: a number from arithmetic and the functions of numbers, else a symbol.
+                    // A computed value: a number from arithmetic and the functions of numbers (those the catalogue
+                    // says return one: `@text_len`, `@semver_valid`, …), else a symbol.
                     Tm::Int(_) => typed.push((x.to_owned(), "int".to_owned())),
                     _ if let Some((f, _)) = tm_call(&self.prog, r) => {
-                        let number = matches!(f, "add" | "sub" | "mul" | "div" | "mod" | "max" | "min" | "strlen" | "to_number" | "to_float" | "count_matches") || f.starts_with("float_") && f != "float_str";
+                        use crate::code_rule_dsl::logic::strings::functions::{Kind, native_call};
+                        let number = matches!(f, "add" | "sub" | "mul" | "div" | "mod" | "max" | "min" | "strlen" | "to_number" | "to_float" | "count_matches")
+                            || f.starts_with("float_") && f != "float_str"
+                            || native_call(f).is_some_and(|(_, _, ret)| matches!(ret, Kind::Number));
                         typed.push((x.to_owned(), if number { "int" } else { "sym" }.to_owned()));
                     }
                     Tm::Str(_) | Tm::StrAtom(_) => typed.push((x.to_owned(), "sym".to_owned())),
@@ -3308,7 +3350,7 @@ impl Lowerer {
             }
         }
         if name == "docof" {
-            self.docof_of_locs = cols.first().is_some_and(|(_, t)| t == "loc");
+            self.docof_of_locs = cols.first().is_some_and(|(_, t)| t == "place");
         }
         let mut out = Vec::new();
         for (i, (c, t)) in cols.iter().enumerate() {
@@ -3677,14 +3719,15 @@ impl Lowerer {
                     self.prog.edit(|b| b.tapes(), |t| Field::Tapes(t), |t| t.entry(rel.to_owned()).or_default().extend(super::tape_type::tape_columns(rel)));
                 }
             }
-            // `@tree_digest(n)` reads the tree: a variable bound by the engine's `tree_digest(n, h)`.
+            // `@tree_digest(n)` reads the tree: a variable bound by the engine's `tree_digest(n, h)`, the digest's 64-bit
+            // value (a number; `@tree_digest_hex(n)`, a node read, spells all 64 digits).
             T::Call { name, functor: true, args } if name == "tree_digest" && args.len() == 1 => {
                 self.hoist(&args[0], base, sub, out, true);
                 let s = place(self, sub, "digest");
                 out.push(LitAt::Op(n, s));
                 if !self.prog.has_input("tree_digest") {
                     self.prog.fields().add_input("tree_digest");
-                    self.prog.declare_cols("tree_digest", [("n", "node"), ("s", "sym")]);
+                    self.prog.declare_cols("tree_digest", [("n", "node"), ("s", "int")]);
                 }
             }
             T::Call { args, .. } => args.iter().for_each(|x| self.hoist(x, base, sub, out, true)),
@@ -4042,9 +4085,9 @@ impl Lowerer {
         let (keep, out, shared) = match self.replay {
             Some(at) => {
                 debug_assert_eq!(at, end);
-                let Some(Logged::Kept(keep, out, shared)) = self.log.get(at).cloned() else { panic!("a replayed outline reads its alternatives") };
+                let Some(Logged::Kept(kept)) = self.log.get(at).cloned() else { panic!("a replayed outline reads its alternatives") };
                 self.replay = Some(at + 1);
-                (keep, out, shared)
+                *kept
             }
             None => {
                 let scans = (0..n).map(|p| self.scan_alternative(start, |me| f(me, p))).collect::<Result<Vec<_>, _>>()?;
@@ -4053,7 +4096,7 @@ impl Lowerer {
                 // `unset(x)` is lowered in a rule's own body only (`emit_atom`).
                 let (out, keep): (Vector<usize>, Vector<usize>) = (0..n).partition(|&p| !scans[p].unset && scans[p].grounds(&shared));
                 let (keep, out) = if out.len() < 2 { (keep.into_iter().chain(out).collect(), Vector::new()) } else { (keep, out) };
-                self.log.push(Logged::Kept(keep.clone(), out.clone(), shared.clone()));
+                self.log.push(Logged::Kept(Box::new((keep.clone(), out.clone(), shared.clone()))));
                 (keep, out, shared)
             }
         };
@@ -4119,7 +4162,34 @@ impl Lowerer {
     /// the rule asks about (`cross_product`, PR #508's 3fe6f8227, t47).
     fn negated_conjunction(&mut self, lits: &[LitAt], outer: &BTreeSet<String>) -> Result<(String, Vec<Tm>), Error> {
         let shared: Vec<String> = self.shared_vars(lits).into_iter().filter(|v| outer.contains(v)).collect();
-        let bound: BTreeSet<String> = self.body_vars(&lits.iter().filter(|l| self.binds_columns(l)).cloned().collect::<Vec<_>>());
+        let mut bound: BTreeSet<String> = self.body_vars(&lits.iter().filter(|l| self.binds_columns(l)).cloned().collect::<Vec<_>>());
+        // `x = t` with t ground binds x too, as in a rule's own body: `!(doc_sphinx(s, c), k = 1)` needs no context
+        // for k. A context of k alone would hold no location, a join of documents the split refuses once the atoms
+        // beside it are per-file (decision 0695).
+        loop {
+            let more: Vec<String> = lits
+                .iter()
+                .filter_map(|l| match self.lit(l) {
+                    L::Cmp { l: a, op: "=", r: b } => {
+                        let ground = |t: &At| {
+                            let mut vs = Vec::new();
+                            self.term_vars(t, &mut vs);
+                            vs.iter().all(|v| bound.contains(v))
+                        };
+                        let var = |t: &At| match self.tv(t) {
+                            T::Var(v) if !bound.contains(&v) => Some(v),
+                            _ => None,
+                        };
+                        var(&a).filter(|_| ground(&b)).or_else(|| var(&b).filter(|_| ground(&a)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            bound.extend(more);
+        }
         let needed: Vec<String> =
             if cross_product(self, lits, &shared, &bound) { shared.clone() } else { shared.iter().filter(|v| !bound.contains(*v)).cloned().collect() };
         let siblings = self.siblings.clone();
@@ -4533,7 +4603,7 @@ impl Lowerer {
         // unread), and the head declared (if it is) with the native's columns. Over a node or span (`piece(t: loc)`)
         // the matches are spans placed in the file, which `text_matches` makes.
         let types = |rel: &str| self.prog.columns_of(rel).map(|cols| cols.into_iter().map(|(_, t)| t).collect::<Vec<String>>());
-        if !types(input).is_some_and(|t| t.len() == 1 + places.len() && t[0] == "sym" && t[1..].iter().all(|t| matches!(t.as_str(), "node" | "loc"))) {
+        if !types(input).is_some_and(|t| t.len() == 1 + places.len() && t[0] == "sym" && t[1..].iter().all(|t| matches!(t.as_str(), "node" | "place"))) {
             return false;
         }
         let made: Vec<&str> = std::iter::repeat_n("sym", 1 + gs.len()).chain(std::iter::repeat_n("int", coordinates.len())).collect();
@@ -4764,7 +4834,7 @@ impl Lowerer {
         })
     }
 
-    /// Whether a sibling binds `v` to a `source` or `src_line` span or a comment, the spans `rx_span` runs over.
+    /// Whether a sibling binds `v` to a `source`, `src_line` or `document_line` span or a comment, the spans `rx_span` runs over.
     fn span_container(&self, v: &str) -> Option<SpanIn> {
         self.siblings.iter().find_map(|l| match self.lit(l) {
             L::Atom { rel, args, neg: false } => {
@@ -4772,6 +4842,8 @@ impl Lowerer {
                 match (rel.as_str(), args.as_slice()) {
                     ("source", [_, x]) if is(x) => Some(SpanIn::Source),
                     ("src_line", [_, _, x]) if is(x) => Some(SpanIn::Line),
+                    // core.rerail's `document_line(d, l)` (decision 0724), lowered to `src_line` after this.
+                    ("document_line", [_, x]) if is(x) => Some(SpanIn::Line),
                     ("kind", [x, k]) if is(x) && matches!(self.tv(k), T::Str(k) if k == "comment") => Some(SpanIn::Comment),
                     _ => None,
                 }
@@ -5005,6 +5077,22 @@ impl Lowerer {
             ("nearest", [n, _, set]) => {
                 let set = self.set_name(rel, set)?;
                 return Ok((format!("{AXIS}{set}"), vec![self.term_tm(n)?, Tm::Wild]));
+            }
+            // `nearest(n, a, set, c)`: a is n's nearest ancestor in the set and c the child of a that holds n strictly
+            // below it, `(n, a, c)` rows the transducer makes (one sweep of each tape, `nearest_child_all`).
+            ("nearest", [n, a, set, c]) => {
+                let set = self.set_name(rel, set)?;
+                let mut tm = terms(self, &[n, a, c])?;
+                tm.push(Tm::Wild);
+                return Ok((format!("{}{set}", crate::code_rule_dsl::logic::front::NEAREST_CHILD), tm));
+            }
+            // `nearest_in_field(n, a, set, f)`: the same, with the field the child hangs by (`field(a, f, c)`).
+            ("nearest_in_field", [n, a, set, f]) => {
+                let set = self.set_name(rel, set)?;
+                let mut tm = terms(self, &[n, a])?;
+                tm.push(Tm::Wild);
+                tm.extend(terms(self, &[f])?);
+                return Ok((format!("{}{set}", crate::code_rule_dsl::logic::front::NEAREST_CHILD), tm));
             }
             // `inside(n, a, set)`: a is an ancestor of n in the set; `has(a, n, set)`: n is a descendant of a in the
             // set. Both are `(n, a)` rows the transducer makes.
@@ -6397,9 +6485,11 @@ pub const FILE_SYSTEM: [(&str, &str); 4] = [("dir_entry", "rr_dir_req"), ("file_
 
 /// The engine's other answers and their requests: a module's lowering, a Git view's revisions, objects, payloads and
 /// inventory, and the analysis history's scans. Each request is of several columns, made by rules (`git.rerail`, `analysis.rerail`).
-pub const ENGINE_ANSWERS: [(&str, &str); 7] = [
+pub const ENGINE_ANSWERS: [(&str, &str); 8] = [
     // A module's lowering (decision 0639 §3), asked by phase 0.
     ("p0_module_lowered", "p0_lower_req"),
+    // A module's tail (decision 0639 §6a), asked by phase 0.
+    ("p0_module_tailed", "p0_tail_req"),
     ("git_view_revision_of", "git_view_revision_request"),
     ("git_revision_of", "git_revision_request"),
     ("git_object_of", "git_object_request"),

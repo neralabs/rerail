@@ -65,9 +65,13 @@ structure! {
         /// (`ORDER`), `rows` is every row in the key's order, and `offs` is empty.
         pub offs: Span<u32>,
         pub rows: Span<u32>,
+        /// A hashed index's: each place's mark (decision 0671), as many as `rows`, after them in their chunk: its
+        /// key's tag (`mark_tag`) and `MARK_SAME`. Empty in a sorted order.
+        pub marks: Span<u32>,
         /// A sorted order's (`ORDER`, `ORDER_ROWS`; decision 0478 step 5b): the leading column's value at every
-        /// `FENCE`th row of the order, each row's tag (an order tagged by its lead's hash), each row's key print (an
-        /// order probed by whole keys). Empty when the order keeps none.
+        /// `FENCE`th row of the order, each row's key print (an order probed by whole keys). Empty when the order keeps
+        /// none. `tags` is always empty: orders sorted by their lead's hash are gone (decision 0187 P1), and the span
+        /// stays so an entry is laid out as kept files written before hold it.
         pub fences: Span<i64>,
         pub tags: Span<u16>,
         pub prints: Span<u8>,
@@ -83,6 +87,42 @@ structure! {
     }
 }
 
+/// `Index::marks`' bit 0 (decision 0671): the place's key is its bucket's previous place of its tag's, that place
+/// among the `MARK_REACH` before it. Clear where there is none or it holds another key. A walk that met that place
+/// has its verdict; one that did not (its first place of the tag, wherever in the group the walk starts) compares.
+pub const MARK_SAME: u32 = 1;
+/// The places before one a builder looks back over for its tag (decision 0671).
+pub const MARK_REACH: usize = 8;
+
+/// A key's tag, from its hash (`key_hash`): its high 32 bits but bit 0, which is `MARK_SAME`'s. A bucket is the
+/// hash's low bits, so the two are independent.
+#[inline]
+pub fn mark_tag(h: u64) -> u32 {
+    (h >> 32) as u32 & !MARK_SAME
+}
+
+/// A hashed index's rows' chunk for `n` rows: the rows, then their marks.
+#[inline]
+pub fn index_rows_bytes(n: usize) -> usize {
+    8 * n.max(1)
+}
+
+/// The marks of an index's places (decision 0671): `tag(t)` of place `t`'s key, `same(t, u)` whether places `t` and
+/// `u` hold one key. Each place's tag, and `MARK_SAME` where its bucket's previous place of the tag is among the
+/// `MARK_REACH` before it and holds its key. The device's builder writes them as these are.
+pub fn fill_marks(offs: &[u32], marks: &mut [u32], tag: &dyn Fn(usize) -> u32, same: &dyn Fn(usize, usize) -> bool) {
+    for (t, m) in marks.iter_mut().enumerate() {
+        *m = tag(t);
+    }
+    for b in 0..offs.len().saturating_sub(1) {
+        let (lo, hi) = (offs[b] as usize, offs[b + 1] as usize);
+        for t in lo..hi {
+            let prev = (t.saturating_sub(MARK_REACH).max(lo)..t).rev().find(|&u| marks[u] & !MARK_SAME == marks[t] & !MARK_SAME);
+            marks[t] |= u32::from(prev.is_some_and(|u| same(u, t)));
+        }
+    }
+}
+
 /// An index entry given back (`Relation::give_back_index`): no reader finds it, and a reservation takes it.
 pub const DEAD: u32 = 1;
 
@@ -93,6 +133,233 @@ pub const ORDER: u32 = 2;
 /// `Index::ordered`: a sorted order of the rows `lo..hi` themselves, already in the key's order (`mask` holds
 /// `lo << 32 | hi`), so no list of them is kept.
 pub const ORDER_ROWS: u32 = 3;
+/// `Index::ordered`: a node-keyed index of one column (`Relation::try_add_node_index`, decision 0694): its values as
+/// bits (`NodeIndex`). `rows` is its chunk; no other field is its. No hashed index's or order's finder finds it.
+pub const NODE_BITS: u32 = 4;
+/// `Index::ordered`: a node-keyed index of one column with each value's rows (`NodeIndex::rows`): `rows` its bits'
+/// chunk, as `NODE_BITS`'s, and `offs` its rows' chunk. No other finder finds it.
+pub const NODE_ROWS: u32 = 5;
+
+/// A value's low bits within its `NodeIndex` group: below `ID_SPLIT` (a granule's index; by tape position, a place
+/// in a stretch of 2^18).
+#[inline]
+fn node_low(v: i64) -> u32 {
+    (v & ((1 << crate::packed::ID_SPLIT) - 1)) as u32
+}
+
+/// A node-keyed index's head, at the start of its bits' chunk.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NodeHead {
+    pub groups: u32,
+    pub words: u32,
+    /// Its distinct values (`NODE_ROWS`; 0 for `NODE_BITS`).
+    pub values: u32,
+    /// The relation's rows it holds, `0..rows`.
+    pub rows: u32,
+}
+
+/// A group of a node-keyed index: the values whose bits above `ID_SPLIT` are `key`, a bit each from `base` (the
+/// least one's low bits), in words from `start` to the next group's.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NodeGroup {
+    pub key: i64,
+    pub base: u32,
+    pub start: u32,
+}
+
+/// A node-keyed index read in place (`Relation::node_index`): its bits' chunk is its head, its groups by key, their
+/// words, and for `NODE_ROWS` each word's rank (the values before it); its rows' chunk is each value's first row's
+/// place and the end (`values + 1`), then the rows, by value, each value's in row order.
+#[derive(Clone, Copy)]
+pub struct NodeIndex<'a> {
+    pub head: &'a NodeHead,
+    pub groups: &'a [NodeGroup],
+    pub words: &'a [u64],
+    rank: &'a [u32],
+    offs: &'a [u32],
+    ids: &'a [u32],
+}
+
+impl<'a> NodeIndex<'a> {
+    /// The groups' place in the bits' chunk: past the head.
+    const GROUPS: usize = std::mem::size_of::<NodeHead>();
+
+    /// The bits' chunk's bytes: its head, groups, words, and their ranks where it keeps rows.
+    fn bits_bytes(groups: usize, words: usize, ranked: bool) -> usize {
+        Self::GROUPS + std::mem::size_of::<NodeGroup>() * groups + 8 * words + if ranked { 4 * words } else { 0 }
+    }
+
+    /// The groups' and words' places in a bits' chunk of `groups` and `words`.
+    fn places(groups: usize) -> (usize, usize) {
+        (Self::GROUPS, Self::GROUPS + std::mem::size_of::<NodeGroup>() * groups)
+    }
+
+    /// # Safety
+    /// `base` is a built node index's bits' chunk (`try_add_node_index`), 8-aligned, unchanged for `'a`; `rows` its
+    /// rows' chunk where it keeps rows.
+    unsafe fn at(base: *const u8, rows: Option<&'a [u32]>) -> Self {
+        // SAFETY: the caller's.
+        unsafe {
+            let head = &*base.cast::<NodeHead>();
+            let (g, w) = Self::places(head.groups as usize);
+            let groups = std::slice::from_raw_parts(base.add(g).cast::<NodeGroup>(), head.groups as usize);
+            let words = std::slice::from_raw_parts(base.add(w).cast::<u64>(), head.words as usize);
+            let (rank, offs, ids) = match rows {
+                Some(r) => {
+                    let rank = std::slice::from_raw_parts(base.add(w + 8 * head.words as usize).cast::<u32>(), head.words as usize);
+                    let (offs, ids) = r.split_at(head.values as usize + 1);
+                    (rank, offs, ids)
+                }
+                None => (&[][..], &[][..], &[][..]),
+            };
+            NodeIndex { head, groups, words, rank, offs, ids }
+        }
+    }
+
+    /// A bits' chunk made by `node_bits_chunk` (no rows), read in place.
+    ///
+    /// # Safety
+    /// `base` is such a chunk, 8-aligned, unchanged for `'a`.
+    #[inline]
+    pub unsafe fn in_chunk(base: *const u8) -> Self {
+        // SAFETY: the caller's.
+        unsafe { Self::at(base, None) }
+    }
+
+    /// Whether it holds `v`. `hint` is the group of the last probe: tried first, then the one after it, then searched.
+    #[inline]
+    pub fn has(&self, v: i64, hint: &mut u32) -> bool {
+        node_place(self.groups, self.words.len(), v, hint).is_some_and(|(w, b)| self.words[w] >> b & 1 != 0)
+    }
+
+    /// The rows whose column holds `v`, in row order (`NODE_ROWS`; none for `NODE_BITS`): its rank among the bits,
+    /// then its rows. `hint` as `has`'s.
+    #[inline]
+    pub fn rows(&self, v: i64, hint: &mut u32) -> &'a [u32] {
+        let Some((w, b)) = node_place(self.groups, self.words.len(), v, hint) else { return &[] };
+        let word = self.words[w];
+        if self.offs.is_empty() || word >> b & 1 == 0 {
+            return &[];
+        }
+        let x = (self.rank[w] + (word & ((1u64 << b) - 1)).count_ones()) as usize;
+        &self.ids[self.offs[x] as usize..self.offs[x + 1] as usize]
+    }
+}
+
+/// A node-keyed index's bits' chunk in `block` over values `at(0..n)` (`try_add_node_index`'s, and a view's set of
+/// nodes by a constant, `NodeIndex::in_chunk`): its head, groups and words written, and with `ranked` room for each
+/// word's rank (left for the caller). Read where they lie, with no copy and no sort of them: once for each group's span
+/// (a group's values mostly lie together; only those runs are sorted and merged), once for the bits. Refused
+/// (`None`) where a value is negative, the groups or words would be more than `max_words`, or `block` has no room.
+/// Returns the chunk's place, its kept size and its bytes.
+pub fn node_bits_chunk(block: &Block, n: u32, at: impl Fn(u32) -> i64, ranked: bool, max_words: usize) -> Option<(usize, usize, usize)> {
+    if n == 0 {
+        return None;
+    }
+    // A group's runs as one, by key: at most one entry a group after.
+    fn merge(spans: &mut Vec<(i64, u32, u32)>) {
+        spans.sort_unstable_by_key(|s| s.0);
+        spans.dedup_by(|b, a| {
+            let same = a.0 == b.0;
+            if same {
+                (a.1, a.2) = (a.1.min(b.1), a.2.max(b.2));
+            }
+            same
+        });
+    }
+    // Each run of values of one group: its key, least and greatest low bits. Merged as they grow: more groups than
+    // the bound would take more words than it.
+    let mut spans: Vec<(i64, u32, u32)> = Vec::new();
+    let mut cap = 1024;
+    for r in 0..n {
+        let v = at(r);
+        if v < 0 {
+            return None;
+        }
+        let (key, l) = (v >> crate::packed::ID_SPLIT, node_low(v));
+        match spans.last_mut() {
+            Some(s) if s.0 == key => (s.1, s.2) = (s.1.min(l), s.2.max(l)),
+            _ => spans.push((key, l, l)),
+        }
+        if spans.len() == cap {
+            merge(&mut spans);
+            if spans.len() > max_words {
+                return None;
+            }
+            cap = (2 * spans.len()).max(1024);
+        }
+    }
+    merge(&mut spans);
+    let words: usize = spans.iter().map(|&(_, least, most)| (most - least) as usize / 64 + 1).sum();
+    if words > max_words {
+        return None;
+    }
+    let groups = spans.len();
+    let bytes = NodeIndex::bits_bytes(groups, words, ranked);
+    let (b_at, b_kept, b_fresh) = block.try_alloc_chunk_fit_fresh(bytes, 8)?;
+    let base = block.ptr::<u8>(b_at);
+    let (g_at, w_at) = NodeIndex::places(groups);
+    // SAFETY: the chunk was just allocated, `bytes` long and 8-aligned, the caller's alone until it is marked built;
+    // its head, groups and words lie apart.
+    let (group, w) = unsafe {
+        // Its head and groups written whole below, its ranks by the caller; its words' bits set one by one, so cleared
+        // where the chunk was used before (never zeroed fresh: its pages stay untouched until written).
+        block.clear_where_used(b_at + w_at, 8 * words, b_fresh);
+        *base.cast::<NodeHead>() = NodeHead { groups: groups as u32, words: words as u32, values: 0, rows: n };
+        let group = std::slice::from_raw_parts_mut(base.add(g_at).cast::<NodeGroup>(), groups);
+        let w = std::slice::from_raw_parts_mut(base.add(w_at).cast::<u64>(), words);
+        (group, w)
+    };
+    let mut start = 0u32;
+    for (g, &(key, least, most)) in group.iter_mut().zip(&spans) {
+        *g = NodeGroup { key, base: least, start };
+        start += (most - least) / 64 + 1;
+    }
+    drop(spans);
+    let group = &*group;
+    // The group of the value before: the next value's most often.
+    let mut hint = 0u32;
+    for r in 0..n {
+        let (word, bit) = node_place(group, words, at(r), &mut hint).expect("every value has its place");
+        w[word] |= 1 << bit;
+    }
+    Some((b_at, b_kept, bytes))
+}
+
+/// Where value `v`'s bit lies among `groups` and their `words` words: its word and bit; `None` where no group holds
+/// it. `hint` the last probe's group: tried first, then the one after it (probes in node order), then searched.
+#[inline]
+fn node_place(groups: &[NodeGroup], words: usize, v: i64, hint: &mut u32) -> Option<(usize, u32)> {
+    let key = v >> crate::packed::ID_SPLIT;
+    let h = *hint as usize;
+    let k = if groups.get(h).is_some_and(|g| g.key == key) {
+        h
+    } else if groups.get(h + 1).is_some_and(|g| g.key == key) {
+        h + 1
+    } else {
+        let k = groups.partition_point(|g| g.key < key);
+        if groups.get(k).is_none_or(|g| g.key != key) {
+            return None;
+        }
+        k
+    };
+    *hint = k as u32;
+    let g = groups[k];
+    let x = node_low(v).checked_sub(g.base)?;
+    let w = g.start as usize + x as usize / 64;
+    let end = groups.get(k + 1).map_or(words, |n| n.start as usize);
+    (w < end).then_some((w, x % 64))
+}
+
+/// `Index::ordered`: a membership filter on `key` (`try_add_filter`, decision 0706 E2): `fences` its words, in
+/// `bloom`'s format (decision 0488, the reads written once in CLIF), `mask` the rows it holds. A key it answers "no" for is in no row; one it answers
+/// "maybe" for is probed. No hashed index's or order's finder finds it.
+pub const FILTER: u32 = 6;
+/// A membership filter's bits a row (`try_add_filter`): a power of two of `bloom`'s words at least this many bits a
+/// row, so about one absent key in 400 passes (`bloom::K` bits a key).
+pub const FILTER_BITS: usize = 16;
 
 /// A chunk of a relation's block an order is given (`Relation::try_add_order`): its offset, its items, and the bytes
 /// its chunk keeps (0: one it does not own, given back by its owner).
@@ -111,13 +378,12 @@ pub enum OrderRows {
     Range(u32, u32),
 }
 
-/// An order given to a relation's directory (`Relation::try_add_order`): its rows, and its fences, tags and prints,
-/// each a chunk of the block written already.
+/// An order given to a relation's directory (`Relation::try_add_order`): its rows, and its fences and prints, each a
+/// chunk of the block written already.
 #[derive(Clone, Copy, Debug)]
 pub struct GivenOrder {
     pub rows: OrderRows,
     pub fences: Given,
-    pub tags: Given,
     pub prints: Given,
 }
 
@@ -186,6 +452,8 @@ pub struct IndexRoom {
     pub index: usize,
     pub offs: usize,
     pub rows: usize,
+    /// Its marks' offset in the block (decision 0671): after its rows, as many.
+    pub marks: usize,
     pub mask: u64,
     pub rows_n: u32,
     /// Its key's columns: `ncols` of `key`.
@@ -221,6 +489,8 @@ impl Relation {
         let p: *mut Relation = block.ptr(at);
         let cols: *mut crate::rows::ColDir = block.ptr(at + Relation::DIRS_AT);
         unsafe {
+            // Every field written: the chunk holds what was there.
+            Relation::write_empty(p);
             (*p).arity = spec.widths.len() as u32;
             (*p).flags.store(if base.is_some() { DELTA } else { 0 }, Relaxed);
             (*p).base_rows = base.map_or(0, |b| {
@@ -513,6 +783,14 @@ impl Relation {
         &ix.rows.as_slice()[offs[b] as usize..offs[b + 1] as usize]
     }
 
+    /// Index `i`'s buckets, each its rows before liveness and key equality (`group`'s, every one): none for an index
+    /// of no buckets.
+    pub fn buckets(&self, i: usize) -> impl Iterator<Item = &[u32]> + '_ {
+        let ix = self.index_at(i);
+        let (offs, rows) = (ix.offs.as_slice(), ix.rows.as_slice());
+        offs.windows(2).map(move |w| &rows[w[0] as usize..w[1] as usize])
+    }
+
     /// The index whose key is `cols` over its rows `0..rows` (a hashed one: an ordered index holds no buckets), built.
     /// An index of fewer rows (built before the relation grew) is not it.
     pub fn find_index(&self, cols: &[u16], rows: u32) -> Option<usize> {
@@ -631,7 +909,7 @@ impl Relation {
     /// As `try_reserve_index`'s: this relation's descriptor is the caller's to change.
     unsafe fn next_entry(&self, block: &Block) -> Option<usize> {
         if self.indexes.is_empty() {
-            let (at, _) = block.try_alloc_chunk_fit_zeroed(ADDED_INDEXES * size_of::<Index>(), 8)?;
+            let (at, _) = block.try_alloc_chunk_fit(ADDED_INDEXES * size_of::<Index>(), 8)?;
             let me = std::ptr::from_ref(self).cast_mut();
             // SAFETY: the caller's.
             unsafe { Span::set(&raw mut (*me).indexes, block.ptr::<Index>(at), ADDED_INDEXES) };
@@ -642,8 +920,14 @@ impl Relation {
         // An entry given back is taken first (`give_back_index`) when its room is the block's already; one that keeps
         // its room (a block of no free list) is left for an index that fits it (`dead_room`), and taken last.
         let dead = |i: usize, room: bool| ix[i].state == DEAD && (!ix[i].offs.is_empty()) == room;
-        // Its taker marks it live (`state` 0) once its room is had.
-        (0..n).find(|&i| dead(i, false)).or((n < ix.len()).then_some(n)).or_else(|| (0..n).find(|&i| dead(i, true)))
+        // Its taker marks it live (`state` 0) once its room is had. A new entry is written empty first: the directory's
+        // chunk holds what was there, and an entry past `nindex` is read by none.
+        let i = (0..n).find(|&i| dead(i, false)).or((n < ix.len()).then_some(n)).or_else(|| (0..n).find(|&i| dead(i, true)))?;
+        if i == n {
+            // SAFETY: the caller's: this relation's descriptor, its directory among it, is ours to change.
+            unsafe { Index::write_empty(std::ptr::from_ref(&ix[i]).cast_mut()) };
+        }
+        Some(i)
     }
 
     /// A dead entry whose room (kept: its block has no free list) holds `buckets` buckets and `n` rows: its number.
@@ -673,7 +957,7 @@ impl Relation {
                 (*ix).state = DEAD;
                 return;
             }
-            let (offs, rows) = (4 * (*ix).offs.len(), 4 * (*ix).rows.len().max(1));
+            let (offs, rows) = (4 * (*ix).offs.len(), index_rows_bytes((*ix).rows.len()));
             let (o, r) = (block.offset_of((*ix).offs.as_ptr()), block.offset_of((*ix).rows.as_ptr()));
             if self.flags.load(Acquire) & REWRITTEN != 0 {
                 block.free_chunk_resident(o, offs);
@@ -682,9 +966,9 @@ impl Relation {
                 block.free_chunk_fit_resident(o, block.fit_kept(offs));
                 block.free_chunk_fit_resident(r, block.fit_kept(rows));
             }
-            for s in [&(*ix).offs, &(*ix).rows] {
-                s.off.store(0, Relaxed);
-                s.len.store(0, Relaxed);
+            for (off, len) in [(&(*ix).offs.off, &(*ix).offs.len), (&(*ix).rows.off, &(*ix).rows.len), (&(*ix).marks.off, &(*ix).marks.len)] {
+                off.store(0, Relaxed);
+                len.store(0, Relaxed);
             }
             (*ix).key = [0; MAX_KEY];
             (*ix).state = DEAD;
@@ -701,7 +985,7 @@ impl Relation {
     /// it after.
     pub unsafe fn try_add_order(&self, block: &Block, cols: &[u16], order: GivenOrder) -> Option<usize> {
         assert!(!cols.is_empty() && cols.len() <= MAX_KEY, "a key of {} columns", cols.len());
-        let GivenOrder { rows, fences, tags, prints } = order;
+        let GivenOrder { rows, fences, prints } = order;
         // SAFETY: the caller's: this relation's descriptor is ours to change.
         unsafe {
             let i = self.next_entry(block)?;
@@ -744,14 +1028,236 @@ impl Relation {
                 unsafe { Span::set(dst, block.ptr::<T>(g.at), g.len) }
             }
             set(block, &raw mut (*ix).fences, fences);
-            set(block, &raw mut (*ix).tags, tags);
+            clear(&raw mut (*ix).tags);
             set(block, &raw mut (*ix).prints, prints);
-            (*ix).held = [ids.kept as u64, fences.kept as u64, tags.kept as u64, prints.kept as u64];
+            (*ix).held = [ids.kept as u64, fences.kept as u64, 0, prints.kept as u64];
             self.nindex.fetch_max(i as u32 + 1, Release);
             std::sync::atomic::fence(Release);
             std::ptr::write_volatile(&raw mut (*ix).ncols, cols.len() as u32);
             Some(i)
         }
+    }
+
+    /// Gives this relation a node-keyed index on column `col` of its rows `0..n` (decision 0694 step 1): its values
+    /// as bits, in groups of a value's bits above `ID_SPLIT` (a document and a granule's slot; by tape position, a
+    /// stretch of 2^18), a bit a value from its group's least (`NodeIndex`). With `rows` (`NODE_ROWS`), also each
+    /// value's rows in row order, found by the value's rank among the bits: the shape kernel's keyed read, a probe by
+    /// position, not a search of an order's runs.
+    ///
+    /// Made from the rows read where they lie, with no copy and no sort of them: once for each group's span (a
+    /// group's rows mostly lie together; only those runs are sorted and merged), once for the bits, and with `rows`
+    /// twice more (each value's count, then its rows). Refused (`None`) where a value is negative or the words would
+    /// be more than 4 bytes a row: a probe then reads the hashed index, as without it (a sorted copy of the values and
+    /// words up to 16 bytes a row held 1.5 GB of the heap in a run on `all`, d2036b8dfa). Also `None` when the
+    /// directory is full or `block` has no room.
+    ///
+    /// # Safety
+    /// As `try_reserve_index`'s: this relation's descriptor is the caller's to change, its rows `0..n` written.
+    pub unsafe fn try_add_node_index(&self, block: &Block, col: u16, n: u32, rows: bool) -> Option<usize> {
+        if n == 0 || col as usize >= self.rows.ncols as usize {
+            return None;
+        }
+        let at = |r: u32| self.get(r, col as usize);
+        let (b_at, b_kept, bytes) = node_bits_chunk(block, n, at, rows, n as usize / 2)?;
+        let base = block.ptr::<u8>(b_at);
+        // SAFETY: the chunk is this index's alone until it is marked built (`node_bits_chunk`'s).
+        let (head, group, w, rank) = unsafe {
+            let head = &mut *base.cast::<NodeHead>();
+            let (groups, words) = (head.groups as usize, head.words as usize);
+            let (g_at, w_at) = NodeIndex::places(groups);
+            let group = std::slice::from_raw_parts(base.add(g_at).cast::<NodeGroup>(), groups);
+            let w = std::slice::from_raw_parts(base.add(w_at).cast::<u64>(), words);
+            let rank = std::slice::from_raw_parts_mut(base.add(w_at + 8 * words).cast::<u32>(), if rows { words } else { 0 });
+            (head, group, w, rank)
+        };
+        let words = w.len();
+        let mut hint = 0u32;
+        let mut more = (0, 0);
+        if rows {
+            // Each word's rank: the values before it.
+            let mut values = 0u32;
+            for (k, &word) in w.iter().enumerate() {
+                rank[k] = values;
+                values += word.count_ones();
+            }
+            head.values = values;
+            let v1 = values as usize + 1;
+            let Some((r_at, r_kept, r_fresh)) = block.try_alloc_chunk_fit_fresh(4 * (v1 + n as usize), 8) else {
+                block.free_chunk_fit(b_at, b_kept);
+                return None;
+            };
+            // SAFETY: as the bits' chunk's.
+            let (offs, ids) = unsafe {
+                let p = block.ptr::<u32>(r_at);
+                // The counts are added to: clear where used; the rows are written each.
+                block.clear_where_used(r_at, 4 * v1, r_fresh);
+                (std::slice::from_raw_parts_mut(p, v1), std::slice::from_raw_parts_mut(p.add(v1), n as usize))
+            };
+            let rank = &*rank;
+            let value = |v: i64, hint: &mut u32| {
+                let (word, bit) = node_place(group, words, v, hint).expect("every row's value has its place");
+                (rank[word] + (w[word] & ((1u64 << bit) - 1)).count_ones()) as usize
+            };
+            // Each value's rows, in row order: their counts (at `offs[value + 1]`), their starts, then the rows
+            // placed, each start moving to its value's end; the ends moved back to be the starts.
+            for r in 0..n {
+                offs[value(at(r), &mut hint) + 1] += 1;
+            }
+            for k in 1..v1 {
+                offs[k] += offs[k - 1];
+            }
+            for r in 0..n {
+                let x = value(at(r), &mut hint);
+                ids[offs[x] as usize] = r;
+                offs[x] += 1;
+            }
+            offs.copy_within(..values as usize, 1);
+            offs[0] = 0;
+            more = (r_at, r_kept);
+        }
+        let values = head.values as usize;
+        // SAFETY: the caller's: this relation's descriptor is ours to change.
+        unsafe {
+            let Some(i) = self.next_entry(block) else {
+                block.free_chunk_fit(b_at, b_kept);
+                if more.1 > 0 {
+                    block.free_chunk_fit(more.0, more.1);
+                }
+                return None;
+            };
+            let e = std::ptr::from_ref(&self.indexes.as_slice()[i]).cast_mut();
+            (*e).ncols = 0;
+            (*e).from = 0;
+            (*e).state = 0;
+            let mut key = [0u16; MAX_KEY];
+            key[0] = col;
+            (*e).key = key;
+            (*e).ordered = if rows { NODE_ROWS } else { NODE_BITS };
+            (*e).mask = 0;
+            for s in [&raw mut (*e).offs, &raw mut (*e).marks] {
+                (*s).off.store(0, Relaxed);
+                (*s).len.store(0, Relaxed);
+            }
+            (*e).fences.off.store(0, Relaxed);
+            (*e).fences.len.store(0, Relaxed);
+            (*e).tags.off.store(0, Relaxed);
+            (*e).tags.len.store(0, Relaxed);
+            (*e).prints.off.store(0, Relaxed);
+            (*e).prints.len.store(0, Relaxed);
+            // Its bits' chunk in `rows`, and with rows their chunk in `offs` (`node_index`).
+            Span::set(&raw mut (*e).rows, base.cast::<u32>(), bytes / 4);
+            if more.1 > 0 {
+                Span::set(&raw mut (*e).offs, block.ptr::<u32>(more.0), values + 1 + n as usize);
+            }
+            (*e).held = [b_kept as u64, more.1 as u64, 0, 0];
+            self.nindex.fetch_max(i as u32 + 1, Release);
+            std::sync::atomic::fence(Release);
+            std::ptr::write_volatile(&raw mut (*e).ncols, 1);
+            Some(i)
+        }
+    }
+
+    /// Gives this relation a membership filter on `cols` of its rows `0..n` (decision 0706 E2): a blocked Bloom filter
+    /// in `bloom`'s format, `FILTER_BITS` a row at least (its words a power of two), each row's key placed by
+    /// `bloom::key` of its `cols`, in order. A probe whose key it rejects reads no row. Its number; `None` when its
+    /// directory is full or `block` has no room.
+    ///
+    /// # Safety
+    /// As `try_reserve_index`'s: this relation's descriptor is the caller's to change, its rows `0..n` written.
+    pub unsafe fn try_add_filter(&self, block: &Block, cols: &[u16], n: u32) -> Option<usize> {
+        if n == 0 || cols.is_empty() || cols.len() > MAX_KEY || cols.iter().any(|&c| c as usize >= self.rows.ncols as usize) {
+            return None;
+        }
+        let words = (n as usize * FILTER_BITS).div_ceil(64).next_power_of_two();
+        let (w_at, w_kept, w_fresh) = block.try_alloc_chunk_fit_fresh(8 * words, 8)?;
+        let w = block.ptr::<u64>(w_at);
+        // SAFETY: the chunk was just allocated, this index's alone until it is marked built.
+        unsafe {
+            // Its bits are set one by one: clear where the chunk was used before.
+            block.clear_where_used(w_at, 8 * words, w_fresh);
+            let mut key = [0i64; MAX_KEY];
+            for id in 0..n {
+                for (k, &c) in key.iter_mut().zip(cols) {
+                    *k = self.get(id, c as usize);
+                }
+                let (i, mask) = crate::bloom::place(crate::bloom::key(&key[..cols.len()]), words);
+                *w.add(i) |= mask;
+            }
+        }
+        // SAFETY: the caller's: this relation's descriptor is ours to change.
+        unsafe {
+            let Some(i) = self.next_entry(block) else {
+                block.free_chunk_fit(w_at, w_kept);
+                return None;
+            };
+            let ix = std::ptr::from_ref(&self.indexes.as_slice()[i]).cast_mut();
+            (*ix).ncols = 0;
+            (*ix).from = 0;
+            (*ix).state = 0;
+            let mut key = [0u16; MAX_KEY];
+            key[..cols.len()].copy_from_slice(cols);
+            (*ix).key = key;
+            (*ix).ordered = FILTER;
+            (*ix).mask = u64::from(n);
+            (*ix).offs.off.store(0, Relaxed);
+            (*ix).offs.len.store(0, Relaxed);
+            (*ix).tags.off.store(0, Relaxed);
+            (*ix).tags.len.store(0, Relaxed);
+            (*ix).prints.off.store(0, Relaxed);
+            (*ix).prints.len.store(0, Relaxed);
+            Span::set(&raw mut (*ix).rows, w.cast::<u32>(), 0);
+            Span::set(&raw mut (*ix).fences, w.cast::<i64>(), words);
+            (*ix).held = [0, w_kept as u64, 0, 0];
+            self.nindex.fetch_max(i as u32 + 1, Release);
+            std::sync::atomic::fence(Release);
+            std::ptr::write_volatile(&raw mut (*ix).ncols, cols.len() as u32);
+            Some(i)
+        }
+    }
+
+    /// The membership filter on `cols` over its rows `0..rows` (`try_add_filter`), built: its number.
+    pub fn find_filter(&self, cols: &[u16], rows: u32) -> Option<usize> {
+        let n = (self.nindex.load(Acquire) as usize).min(self.indexes.len());
+        let ix = self.indexes.as_slice();
+        // SAFETY: as `find_index`'s.
+        let built = |i: usize| unsafe { std::ptr::read_volatile(&raw const ix[i].ncols) } as usize;
+        let found = (0..n).find(|&i| ix[i].ordered == FILTER && built(i) == cols.len() && ix[i].key[..cols.len()] == *cols && ix[i].mask == u64::from(rows));
+        std::sync::atomic::fence(Acquire);
+        found
+    }
+
+    /// Whether filter `i` (`find_filter`) may hold the key `bloom::key` places at `h`: `false` is certain (no row has
+    /// it), `true` is to be probed.
+    #[inline]
+    pub fn filter_may_hold(&self, i: usize, h: u64) -> bool {
+        let f = self.index_at(i).fences.as_slice();
+        let (w, mask) = crate::bloom::place(h, f.len());
+        f[w] as u64 & mask == mask
+    }
+
+    /// The node-keyed index of `kind` (`NODE_BITS`, `NODE_ROWS`) on `col` over its rows `0..rows`
+    /// (`try_add_node_index`), built: its number.
+    pub fn find_node_index(&self, kind: u32, col: u16, rows: u32) -> Option<usize> {
+        let n = (self.nindex.load(Acquire) as usize).min(self.indexes.len());
+        let ix = self.indexes.as_slice();
+        // SAFETY: as `find_index`'s.
+        let built = |i: usize| unsafe { std::ptr::read_volatile(&raw const ix[i].ncols) } as usize;
+        (0..n).find(|&i| {
+            let found = ix[i].ordered == kind && built(i) == 1 && ix[i].key[0] == col;
+            // Its head read after it is seen built.
+            std::sync::atomic::fence(Acquire);
+            found && self.node_index(i).head.rows == rows
+        })
+    }
+
+    /// Node-keyed index `i` (`find_node_index`), read in place.
+    #[inline]
+    pub fn node_index(&self, i: usize) -> NodeIndex<'_> {
+        let e = self.index_at(i);
+        let rows = (e.ordered == NODE_ROWS).then(|| e.offs.as_slice());
+        // SAFETY: a built node index's `rows` is its bits' chunk and `offs` its rows' (`try_add_node_index`),
+        // unchanged once built, as long as the relation.
+        unsafe { NodeIndex::at(e.rows.as_ptr().cast::<u8>(), rows) }
     }
 
     /// Room for an index on `cols` of rows `0..n` in `block`, which holds this relation: its directory's entry, its
@@ -815,9 +1321,10 @@ impl Relation {
         assert!(!cols.is_empty() && cols.len() <= MAX_KEY, "a key of {} columns", cols.len());
         // SAFETY: the caller's: this relation's descriptor is ours to change.
         unsafe {
-            // Chunks the block's free list takes back when the index is forgotten (`forget_indexes`), zeroed as an
-            // allocation is.
-            let (ob, rb) = (4 * (cap + 1), 4 * (n as usize).max(1));
+            // Chunks the block's free list takes back when the index is forgotten (`forget_indexes`). Its buckets
+            // written clear where the chunk was used before (the builders count into them); its rows and marks are
+            // its builder's to write, every one.
+            let (ob, rb) = (4 * (cap + 1), index_rows_bytes(n as usize));
             // In a block of no free list, an index given back keeps its room for one that fits it (`give_back_index`).
             let reused = if block.has_free_list() || self.indexes.is_empty() { None } else { self.dead_room(cap + 1, n as usize) };
             let i = match reused {
@@ -827,23 +1334,23 @@ impl Relation {
             let (offs_at, rows_at) = if let Some(d) = reused {
                 let d = &self.indexes.as_slice()[d];
                 let (o, r) = (block.offset_of(d.offs.as_ptr()), block.offset_of(d.rows.as_ptr()));
-                // Zeroed, as a new chunk is (the builders count into the buckets).
-                block.ptr::<u8>(o).write_bytes(0, ob);
-                block.ptr::<u8>(r).write_bytes(0, rb);
+                block.clear_where_used(o, ob, false);
                 (o, r)
             } else if self.flags.load(Acquire) & REWRITTEN != 0 {
-                let o = block.try_alloc_chunk(ob, 8)?;
+                let (o, fresh) = block.try_alloc_chunk_fresh(ob, 8)?;
                 let Some(r) = block.try_alloc_chunk(rb, 8) else {
                     block.free_chunk(o, ob);
                     return None;
                 };
+                block.clear_where_used(o, ob, fresh);
                 (o, r)
             } else {
-                let (o, _) = block.try_alloc_chunk_fit_zeroed(ob, 8)?;
-                let Some((r, _)) = block.try_alloc_chunk_fit_zeroed(rb, 8) else {
+                let (o, _, fresh) = block.try_alloc_chunk_fit_fresh(ob, 8)?;
+                let Some((r, _)) = block.try_alloc_chunk_fit(rb, 8) else {
                     block.free_chunk_fit(o, block.fit_kept(ob));
                     return None;
                 };
+                block.clear_where_used(o, ob, fresh);
                 (o, r)
             };
             let (offs, rows): (*mut u32, *mut u32) = (block.ptr(offs_at), block.ptr(rows_at));
@@ -859,8 +1366,10 @@ impl Relation {
             (*ix).mask = (cap - 1) as u64;
             Span::set(&raw mut (*ix).offs, offs, cap + 1);
             Span::set(&raw mut (*ix).rows, rows, n as usize);
+            Span::set(&raw mut (*ix).marks, rows.add(n as usize), n as usize);
             self.nindex.fetch_max(i as u32 + 1, Release);
-            Some(IndexRoom { index: i, offs: block.offset_of(offs), rows: block.offset_of(rows), mask: (cap - 1) as u64, rows_n: n, key: (*ix).key, ncols: cols.len(), from: 0 })
+            let marks = block.offset_of(rows.add(n as usize));
+            Some(IndexRoom { index: i, offs: block.offset_of(offs), rows: block.offset_of(rows), marks, mask: (cap - 1) as u64, rows_n: n, key: (*ix).key, ncols: cols.len(), from: 0 })
         }
     }
 
@@ -875,43 +1384,57 @@ impl Relation {
         let ix = std::ptr::from_ref(&self.indexes.as_slice()[index]).cast_mut();
         // SAFETY: the caller's: the entry is ours, and no reader runs.
         unsafe {
-            let (old, len) = (block.offset_of((*ix).rows.as_ptr()), 4 * (*ix).rows.len().max(1));
+            let (old, len) = (block.offset_of((*ix).rows.as_ptr()), index_rows_bytes((*ix).rows.len()));
             if (n as usize) <= (*ix).rows.len() {
                 return Some(old);
             }
-            let rb = 4 * n as usize;
+            let rb = index_rows_bytes(n as usize);
             let rewritten = self.flags.load(Acquire) & REWRITTEN != 0;
-            let r = if rewritten { block.try_alloc_chunk(rb, 8)? } else { block.try_alloc_chunk_fit_zeroed(rb, 8)?.0 };
+            let r = if rewritten { block.try_alloc_chunk(rb, 8)? } else { block.try_alloc_chunk_fit(rb, 8)?.0 };
             if rewritten {
                 block.free_chunk_resident(old, len);
             } else {
                 block.free_chunk_fit_resident(old, block.fit_kept(len));
             }
             Span::set(&raw mut (*ix).rows, block.ptr::<u32>(r), n as usize);
+            Span::set(&raw mut (*ix).marks, block.ptr::<u32>(r).add(n as usize), n as usize);
             Some(r)
         }
     }
 
     /// Fills index `room` on the host: each row's bucket by its key's hash, the buckets' starts, then the rows in id
-    /// order within each bucket, as the device's builder places them.
+    /// order within each bucket, as the device's builder places them, and their marks (decision 0671).
     ///
     /// # Safety
     /// `room` is this relation's, reserved and not yet built, and nothing reads it meanwhile.
     pub unsafe fn build_index(&self, room: &IndexRoom) {
         let key = &room.key[..room.ncols];
-        // A continuation's values are of every row it reads (its base's first); a delta's its own rows'.
-        let value = |i: u32, c: u16| if self.continues() { self.get(i, c as usize) } else { self.rows.get(i, c as usize) };
+        // A continuation's values are of every row it reads (its base's first); a delta's its own rows'. By row id.
+        let value = |i: u32, c: u16| if self.continues() { self.get(i, c as usize) } else { self.rows.get(i - self.base_rows, c as usize) };
+        let first = if self.continues() { 0 } else { self.base_rows };
+        let hash = |i: u32| key.iter().fold(crate::SEED, |h, &c| crate::mix(h, value(first + i, c)));
+        let same = |a: u32, b: u32| key.iter().all(|&c| value(a, c) == value(b, c));
         // SAFETY: the caller's.
-        unsafe { self.build_index_hashed(room, &|i| key.iter().fold(crate::SEED, |h, &c| crate::mix(h, value(i, c)))) }
+        unsafe { self.build_index_with(room, &hash, &same) }
     }
 
     /// `build_index`, each row's key hash given (`hash(i)` for its row `i`: `SEED` mixed with its key's values, as
     /// `key_hash`): for a relation whose key values are read elsewhere (a view's home of no columns, decision 0478
-    /// step 5e).
+    /// step 5e). Its keys are not compared: no mark says `MARK_SAME` (decision 0671).
     ///
     /// # Safety
     /// As `build_index`'s.
     pub unsafe fn build_index_hashed(&self, room: &IndexRoom, hash: &dyn Fn(u32) -> u64) {
+        // SAFETY: the caller's.
+        unsafe { self.build_index_with(room, hash, &|_, _| false) }
+    }
+
+    /// `build_index` of each row's key hash (`hash(i)` of its `i`th row from its first) and whether two rows (by id)
+    /// hold one key.
+    ///
+    /// # Safety
+    /// As `build_index`'s.
+    unsafe fn build_index_with(&self, room: &IndexRoom, hash: &dyn Fn(u32) -> u64, same: &dyn Fn(u32, u32) -> bool) {
         let ix = &self.indexes.as_slice()[room.index];
         let n = room.rows_n as usize;
         // SAFETY: the caller's: the room's spans are ours to write.
@@ -934,6 +1457,10 @@ impl Relation {
             rows[at[b as usize] as usize] = base + i as u32;
             at[b as usize] += 1;
         }
+        // SAFETY: the caller's: the marks are the room's, as many as its rows.
+        let marks = unsafe { std::slice::from_raw_parts_mut(ix.marks.as_slice().as_ptr().cast_mut(), ix.marks.len()) };
+        let rows = &rows[..];
+        fill_marks(offs, &mut marks[..n], &|t| mark_tag(hash(rows[t] - base)), &|t, u| same(rows[t], rows[u]));
     }
 
     /// Index `room` built (by the host or the device): `find_index` finds it from now on.
@@ -973,8 +1500,17 @@ impl Relation {
                 unsafe { (*std::ptr::from_ref(ix).cast_mut()).state = 0 };
                 continue;
             }
-            if ix.ordered == ORDER || ix.ordered == ORDER_ROWS {
-                // A sorted order's chunks, each as it was given (`try_add_order`).
+            if ix.ordered == NODE_BITS || ix.ordered == NODE_ROWS {
+                // A node-keyed index's bits' chunk, and its rows' (`try_add_node_index`).
+                for (p, kept) in [(ix.rows.as_ptr().cast::<u8>(), ix.held[0]), (ix.offs.as_ptr().cast(), ix.held[1])] {
+                    if kept > 0 {
+                        block.free_chunk_fit(block.offset_of(p), kept as usize);
+                    }
+                }
+                continue;
+            }
+            if ix.ordered == ORDER || ix.ordered == ORDER_ROWS || ix.ordered == FILTER {
+                // A sorted order's chunks, each as it was given (`try_add_order`), and a membership filter's.
                 let spans = [(ix.rows.as_ptr().cast::<u8>(), ix.held[0]), (ix.fences.as_ptr().cast(), ix.held[1]), (ix.tags.as_ptr().cast(), ix.held[2]), (ix.prints.as_ptr().cast(), ix.held[3])];
                 for (p, kept) in spans {
                     if kept > 0 {
@@ -983,7 +1519,7 @@ impl Relation {
                 }
                 continue;
             }
-            let (offs, rows) = (4 * ix.offs.len(), 4 * ix.rows.len().max(1));
+            let (offs, rows) = (4 * ix.offs.len(), index_rows_bytes(ix.rows.len()));
             let (o, r) = (block.offset_of(ix.offs.as_ptr()), block.offset_of(ix.rows.as_ptr()));
             // Left resident, as an index's room was before it went back (a few bytes a row; the next index takes it).
             if self.flags.load(Acquire) & REWRITTEN != 0 {
@@ -1009,7 +1545,7 @@ impl Relation {
             (cap - n) * width,
             0,
             ix.iter().map(|i| i.offs.len() * 4).sum(),
-            ix.iter().map(|i| i.rows.len() * 4).sum(),
+            ix.iter().map(|i| i.rows.len() * 4 + i.marks.len() * 4).sum(),
             self.dead.len() * 8,
             size_of::<Relation>() + self.rows.ncols as usize * size_of::<crate::rows::ColDir>() + size_of::<crate::rows::ColDir>(),
         ]
@@ -1020,15 +1556,29 @@ impl Relation {
         let cap = crate::rows::capacity(self.rows.nchunks.load(Relaxed), self.rows.min_log) as usize;
         let width: usize = (0..self.rows.ncols as usize).map(|c| self.rows.col(c).width as usize).sum();
         let ix: usize =
-            self.indexes.as_slice().iter().map(|i| i.offs.len() * 4 + i.rows.len() * 4).sum();
+            self.indexes.as_slice().iter().map(|i| i.offs.len() * 4 + i.rows.len() * 4 + i.marks.len() * 4).sum();
         cap * width + self.dead.len() * 8 + ix + size_of::<Relation>()
+    }
+
+    /// The bytes of its indexes in memory now (`mem::resident`: their buckets, rows and marks, an order's fences,
+    /// tags and prints): a profile's measure.
+    pub fn index_resident(&self) -> usize {
+        fn of<T>(s: &crate::refs::Span<T>) -> usize {
+            crate::mem::resident(s.as_ptr() as usize, s.len() * size_of::<T>())
+        }
+        let n = (self.nindex.load(Acquire) as usize).min(self.indexes.len());
+        self.indexes.as_slice()[..n]
+            .iter()
+            .filter(|ix| ix.ncols > 0 && ix.state != DEAD)
+            .map(|ix| of(&ix.offs) + of(&ix.rows) + of(&ix.marks) + of(&ix.fences) + of(&ix.tags) + of(&ix.prints))
+            .sum()
     }
 
     /// Bytes this relation's values, order, indexes and bits take (what a reader may touch: a continuation's chain's
     /// rows too, decision 0384 step 7).
     pub fn bytes(&self) -> usize {
         let ix: usize =
-            self.indexes.as_slice().iter().map(|i| i.offs.len() * 4 + i.rows.len() * 4).sum();
+            self.indexes.as_slice().iter().map(|i| i.offs.len() * 4 + i.rows.len() * 4 + i.marks.len() * 4).sum();
         self.rows.value_bytes() + self.chain_value_bytes() + self.dead.len() * 8 + ix
     }
 
@@ -1370,11 +1920,19 @@ pub fn freeze_in(block: &Block, rel: &Relation, spec: &Spec, base: Option<&Relat
         let mask = (cap - 1) as u64;
         // One counting pass: each row's bucket, the buckets' sizes, then the rows placed in order.
         let bucket: &mut [u32] = scratch.take(live);
-        let bp: *mut u32 = block.alloc_t(cap + 1);
-        let rp: *mut u32 = block.alloc_t(live.max(1));
+        let tags: &mut [u32] = scratch.take(live);
+        // Its buckets, counted into: written clear where the block's memory was used before.
+        let (b_at, fresh) = block.try_alloc_fresh(4 * (cap + 1), 8).unwrap_or_else(|| panic!("block full: an index's {} buckets", cap + 1));
+        // SAFETY: just taken, this build's alone.
+        unsafe { block.clear_where_used(b_at, 4 * (cap + 1), fresh) };
+        let bp: *mut u32 = block.ptr(b_at);
+        // The rows, then their marks (decision 0671).
+        let rp: *mut u32 = block.alloc_t(2 * live.max(1));
         let offs = unsafe { std::slice::from_raw_parts_mut(bp, cap + 1) };
         for (j, b) in bucket.iter_mut().enumerate() {
-            *b = (key_hash(&kv(j)[..nk]) & mask) as u32;
+            let h = key_hash(&kv(j)[..nk]);
+            *b = (h & mask) as u32;
+            tags[j] = mark_tag(h);
             offs[*b as usize + 1] += 1;
         }
         for b in 0..cap {
@@ -1387,10 +1945,15 @@ pub fn freeze_in(block: &Block, rel: &Relation, spec: &Spec, base: Option<&Relat
             rows_out[at[b as usize] as usize] = (br + j) as u32;
             at[b as usize] += 1;
         }
+        let marks = unsafe { std::slice::from_raw_parts_mut(rp.add(live), live) };
+        let rows_out = &rows_out[..live];
+        let j = |t: usize| rows_out[t] as usize - br;
+        fill_marks(offs, marks, &|t| tags[j(t)], &|t, u| kv(j(t))[..nk] == kv(j(u))[..nk]);
         ix.mask = mask;
         unsafe {
             Span::set(&raw mut ix.offs, bp, cap + 1);
             Span::set(&raw mut ix.rows, rp, live);
+            Span::set(&raw mut ix.marks, rp.add(live), live);
         }
     }
 
@@ -1720,6 +2283,64 @@ mod tests {
     use super::*;
     use crate::block::kind;
     use std::collections::BTreeSet;
+
+    /// Decision 0671: a place's mark is its key's tag, with `MARK_SAME` where its bucket's previous place of the tag
+    /// (among the `MARK_REACH` before it) holds its key; another key of the tag there, or none, leaves it clear.
+    #[test]
+    fn a_places_mark_says_whether_its_previous_of_its_tag_holds_its_key() {
+        // One bucket of 13 places: keys by place, tags by key (keys 1 and 2 share tag 6).
+        let keys = [1, 1, 2, 2, 1, 3, 3, 4, 5, 6, 7, 8, 3];
+        let tag = |k: i32| if k <= 2 { 6u32 } else { 10 * k as u32 };
+        let offs = [0u32, keys.len() as u32];
+        let mut marks = [0u32; 13];
+        fill_marks(&offs, &mut marks, &|t| tag(keys[t]), &|t, u| keys[t] == keys[u]);
+        let same: Vec<u32> = marks.iter().map(|m| m & MARK_SAME).collect();
+        // A place's previous of its tag: the same key (places 1, 3, 6), another key of the tag (2, 4), none (0, 5, the
+        // single keys); place 12's is place 6, 6 places back.
+        assert_eq!(same, [0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1]);
+        assert!(marks.iter().zip(keys).all(|(m, k)| m & !MARK_SAME == tag(k)), "each place's tag");
+    }
+
+    /// A built index's marks: each place's tag its key's hash's, and each `MARK_SAME` place's key its previous place of
+    /// its tag's.
+    #[test]
+    fn a_built_indexs_marks_are_its_keys() {
+        let block = Block::anon(kind::FACTS, 16 << 20).with_free_list();
+        let spec = Spec { widths: vec![8, 8], order: Vec::new(), indexes: Vec::new(), min_log: crate::rows::MIN_LOG };
+        let r = Relation::try_create(&block, &spec, None).unwrap();
+        let n = 5_000u32;
+        assert!(r.rows.try_reserve(&block, u64::from(n)));
+        unsafe {
+            r.rows.claim_reserved(n);
+            for i in 0..n {
+                r.rows.put(i, 0, i64::from(i * 7 % 997));
+                r.rows.put(i, 1, i64::from(i));
+            }
+        }
+        // 1024 buckets for 997 keys, about one key a bucket (as an index is sized), some two or more.
+        let room = unsafe { r.try_reserve_index_buckets(&block, &[0], n, 1024) }.unwrap();
+        unsafe {
+            r.build_index(&room);
+            r.index_built(&room);
+        }
+        let ix = r.index_at(room.index);
+        let (offs, rows, marks) = (ix.offs.as_slice(), ix.rows.as_slice(), ix.marks.as_slice());
+        assert_eq!(marks.len(), rows.len());
+        let key = |t: usize| r.rows.get(rows[t], 0);
+        let mut known = 0;
+        for b in 0..offs.len() - 1 {
+            for t in offs[b] as usize..offs[b + 1] as usize {
+                assert_eq!(marks[t] & !MARK_SAME, mark_tag(key_hash(&[key(t)])), "place {t}'s tag");
+                if marks[t] & MARK_SAME != 0 {
+                    let lo = (offs[b] as usize).max(t.saturating_sub(MARK_REACH));
+                    let prev = (lo..t).rev().find(|&u| marks[u] & !MARK_SAME == marks[t] & !MARK_SAME).unwrap();
+                    assert_eq!(key(prev), key(t), "place {t}: its previous of its tag's key");
+                    known += 1;
+                }
+            }
+        }
+        assert!(known > n as usize / 2, "most places' keys known by the place before of their tag: {known}");
+    }
 
     /// Decision 0384 step 7: a continuation reads its ids below `base_rows` in its base (in the same block) and its
     /// own after, by the read written once (`rel_get`); its index is of every id; a kills delta of it marks any; its

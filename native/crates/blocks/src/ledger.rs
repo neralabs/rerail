@@ -16,7 +16,7 @@
 use crate::block::{Extent, PAGE};
 use crate::free::MIN_LOG;
 use std::sync::atomic::{AtomicBool, Ordering::*};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// How a GPU use reaches the block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +71,9 @@ struct State {
     lists: Vec<std::collections::BTreeSet<usize>>,
     /// A bit a page: given to the OS, and marked in use again when a chunk handed out reaches it.
     given: Vec<u64>,
+    /// The bytes of free chunks under `GIVE_MIN` freed since their pages were last given, less those taken again: about
+    /// what the lists hold in memory. Past `RESIDENT_FREE_MAX` the block trims (`trim_locked`).
+    resident_free: usize,
 }
 
 /// A block's ledger. The block holds it, and so does every fence with a use of the block, so its memory outlives the
@@ -80,6 +83,9 @@ pub struct Ledger {
     /// GPU uses of chunks queued now (`State::chunks`' length): with none, a CPU access is checked without the lock
     /// (a block's arrays are read and written at every value, `cpu_read`, `cpu_write`).
     chunk_uses: std::sync::atomic::AtomicUsize,
+    /// GPU uses queued now, of the block or a chunk (`State::open`'s counts): whether it is quiet, without the lock (a
+    /// thread's stack asks at each pop, `scratch::Stack::settle`).
+    uses: std::sync::atomic::AtomicUsize,
     /// The block's own region while a handle holds it (`region::whole`, decision 0491 step 3): what a kernel's bind
     /// of the block, found by address, pins (`region::bind_address`).
     pub(crate) root: Mutex<std::sync::Weak<crate::region::Region>>,
@@ -99,6 +105,21 @@ fn fail(v: Verdict) {
 }
 
 const G: usize = 1 << MIN_LOG;
+
+/// The least free chunk, merged with its free buddies (`Ledger::put`), whose pages a free gives to the OS: a smaller
+/// one stays on its list with its pages, for the next chunk of its class. A run's short-lived vectors and rows free and
+/// take chunks of a few KB thousands of times a second; giving each one's pages back and faulting them in again at the
+/// next take was a `madvise` a free and a page fault a page (t57 §8: about 2,000 of 163,000 working samples in
+/// give-back and reuse on the M3's `all`, and the kernel's page faults 30,000). A chunk of this size or more (a dead
+/// relation's chunks, which interleave with a live neighbour's and so never merge: `rows`' Q76 test), or a small one
+/// whose merge reaches it, goes back at once, as before.
+pub(crate) const GIVE_MIN: usize = 256 << 10;
+
+/// The most a block's free chunks under `GIVE_MIN` hold in memory before it gives every free chunk's whole pages to
+/// the OS (`trim_locked`). A run's churn of small vectors takes back what it frees, so its lists stay under it and keep
+/// their pages (t57 §8); what is freed and not taken again (a dead stratum's indexes and scratch) goes once it adds up.
+/// On the 300-file bench the lists held 376 MB in memory at the footprint's peak, over about 80 blocks.
+pub(crate) const RESIDENT_FREE_MAX: usize = 8 << 20;
 
 fn bits_range(bits: &[u64], from: usize, to: usize, mut each: impl FnMut(u64, u64) -> bool) -> bool {
     // Calls `each(word, mask)` over the words covering bits `from..to`; stops at the first `false`.
@@ -149,8 +170,8 @@ fn bit(bits: &[u64], i: usize) -> bool {
 
 impl Ledger {
     pub(crate) fn new(base: *mut u8, len: usize, pages: bool, ext: Arc<Extent>) -> Arc<Ledger> {
-        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, pages, ext });
-        let mut live = blocks();
+        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, pages, ext });
+        let mut live = blocks_mut();
         // After any at the same address: memory an outer ledger holds (a pooled lease) made a block's (`Block::over`)
         // or `Tracked`, the inner ledger is the one its address finds (`of_address`).
         let i = live.partition_point(|e| e.0 <= l.base);
@@ -160,8 +181,9 @@ impl Ledger {
 
     /// Its block keeps only its first `len` bytes now (a freeze gave the rest of its reservation back).
     pub(crate) fn resized(&self, len: usize) {
-        if let Some(e) = blocks().iter_mut().find(|e| std::ptr::eq(e.2.as_ptr(), self)) {
-            e.1 = self.base + len;
+        let mut live = blocks_mut();
+        if let Some(i) = entry_of(&live, self.base, std::ptr::from_ref(self) as usize) {
+            live[i].1 = self.base + len;
         }
     }
 
@@ -233,6 +255,7 @@ impl Ledger {
                 s.lists[c].insert(at + (1usize << (MIN_LOG as usize + c)));
             }
             self.ext.free.fetch_sub(size, Relaxed);
+            s.resident_free = s.resident_free.saturating_sub(size);
             (at, self.take_in(&mut s, at, size, true))
         };
         fail(v);
@@ -247,16 +270,18 @@ impl Ledger {
             return;
         }
         let (class, size) = crate::free::class_of(size);
-        Self::put(&mut s, at, class);
+        let (merged, merged_size) = Self::put(&mut s, at, class);
         self.ext.free.fetch_add(size, Relaxed);
-        if self.pages {
-            self.give_free_pages(&mut s, at, size);
+        if self.pages && merged_size >= GIVE_MIN {
+            self.give_free_pages(&mut s, merged, merged_size);
+            s.resident_free = s.resident_free.saturating_sub(merged_size - size);
         }
+        // Never live, never written: no page of it is in memory, so it adds nothing to what the lists hold.
     }
 
     /// A free chunk of `class` at `at` (aligned to its size, or to `ALIGN_MAX`) onto its list, merged with its buddy
-    /// while the buddy is free.
-    fn put(s: &mut State, mut at: usize, mut class: usize) {
+    /// while the buddy is free. The free chunk it ends in: its offset and size.
+    fn put(s: &mut State, mut at: usize, mut class: usize) -> (usize, usize) {
         loop {
             if s.lists.len() <= class + 1 {
                 s.lists.resize_with(class + 2, Default::default);
@@ -270,7 +295,7 @@ impl Ledger {
                 continue;
             }
             s.lists[class].insert(at);
-            return;
+            return (at, size);
         }
     }
 
@@ -291,9 +316,9 @@ impl Ledger {
                 p += 1;
             }
             set(&mut s.given, q0, p, false);
+            self.ext.given.fetch_sub((p - q0) * PAGE, Relaxed);
             // SAFETY: pages of the block given back earlier; their chunk is the taker's now.
             unsafe { crate::mem::reuse_pages((self.base + q0 * PAGE) as *mut u8, (p - q0) * PAGE) };
-            self.ext.given.fetch_sub((p - q0) * PAGE, Relaxed);
         }
     }
 
@@ -315,12 +340,64 @@ impl Ledger {
                 p += 1;
             }
             set(&mut s.given, q0, p, true);
+            self.ext.given.fetch_add((p - q0) * PAGE, Relaxed);
             // SAFETY: whole pages of the block, none live (above).
             given += unsafe { crate::mem::give_back((self.base + q0 * PAGE) as *mut u8, (p - q0) * PAGE) };
-            // Counted as marked: `reuse_in` takes back what the bits mark, whatever the call gave.
-            self.ext.given.fetch_add((p - q0) * PAGE, Relaxed);
         }
         given
+    }
+
+    /// Every free chunk's whole pages with no live byte, to the OS, small ones too: what a run leaves on the lists
+    /// when it ends (`trim_all`). A free keeps a chunk under `GIVE_MIN` resident for the next of its class; once the
+    /// run is over no next one comes, and its fragments held 12 MB after the cost cases' run. The bytes given.
+    pub fn trim(&self) -> usize {
+        if !self.pages {
+            return 0;
+        }
+        let mut s = self.lock();
+        self.trim_locked(&mut s)
+    }
+
+    /// `trim` where the lists' small free chunks hold more than `RESIDENT_FREE_MAX` in memory. The bytes given.
+    fn trim_past_max(&self, s: &mut State) -> usize {
+        if s.resident_free <= RESIDENT_FREE_MAX {
+            return 0;
+        }
+        self.trim_locked(s)
+    }
+
+    /// `trim`, under the lock.
+    fn trim_locked(&self, s: &mut State) -> usize {
+        if !s.listed {
+            return 0;
+        }
+        s.resident_free = 0;
+        let chunks: Vec<(usize, usize)> = s.lists.iter().enumerate().flat_map(|(c, l)| l.iter().map(move |&at| (at, 1usize << (MIN_LOG as usize + c)))).collect();
+        chunks.into_iter().map(|(at, size)| self.give_free_pages(s, at, size)).sum()
+    }
+
+    /// `free_kept_split` of this block: its free chunks' bytes in pages not given back, by whether a live chunk
+    /// reaches the page.
+    fn free_kept_split(&self) -> (usize, usize) {
+        const PER: usize = PAGE / G;
+        let s = self.lock();
+        if !s.listed {
+            return (0, 0);
+        }
+        let (mut givable, mut pinned) = (0, 0);
+        for (c, l) in s.lists.iter().enumerate() {
+            let size = 1usize << (MIN_LOG as usize + c);
+            for &at in l {
+                for p in at / PAGE..(at + size).div_ceil(PAGE) {
+                    if bit(&s.given, p) {
+                        continue;
+                    }
+                    let overlap = (at + size).min((p + 1) * PAGE) - at.max(p * PAGE);
+                    if any(&s.live, p * PER, (p + 1) * PER) { pinned += overlap } else { givable += overlap }
+                }
+            }
+        }
+        (givable, pinned)
     }
 
     /// The tail `at + keep..at + size` of a chunk just handed out is not the holder's (never written).
@@ -366,20 +443,32 @@ impl Ledger {
         let mut given = 0;
         let mut piece_at = at;
         let mut left = len;
+        // A free chunk holds no link: every page it reaches with no live byte left goes, where it is a free chunk of
+        // `GIVE_MIN` or more (a listed block's: a piece merged with its buddies; pages given already are passed over),
+        // or the block keeps no lists.
+        let give = how.pages && self.pages;
         while left > 0 {
             // A chunk of its class whole, a fitted one in its pieces (`free::piece`).
             let piece = crate::free::piece(piece_at, left);
             if s.listed {
                 let (class, size) = crate::free::class_of(piece);
-                Self::put(s, piece_at, class);
+                let (m, m_size) = Self::put(s, piece_at, class);
                 self.ext.free.fetch_add(size, Relaxed);
+                if give && m_size >= GIVE_MIN {
+                    given += self.give_free_pages(s, m, m_size);
+                    s.resident_free = s.resident_free.saturating_sub(m_size.saturating_sub(size));
+                } else if give {
+                    s.resident_free += size;
+                }
             }
             piece_at += piece;
             left = left.saturating_sub(piece);
         }
-        if how.pages && self.pages {
-            // A free chunk holds no link: every page it reaches with no live byte left goes.
+        if give && !s.listed {
             given += self.give_free_pages(s, at, len);
+        }
+        if give {
+            given += self.trim_past_max(s);
         }
         given
     }
@@ -426,7 +515,7 @@ impl Ledger {
 
     /// Whether no GPU use of the block is queued.
     pub fn quiet(&self) -> bool {
-        self.lock().open.is_empty()
+        self.uses.load(std::sync::atomic::Ordering::Acquire) == 0
     }
 
     /// Chunks freed but held by queued GPU work.
@@ -442,6 +531,7 @@ impl Ledger {
             Some((e, n)) if *e == epoch => *n += 1,
             _ => s.open.push((epoch, 1)),
         }
+        self.uses.fetch_add(1, std::sync::atomic::Ordering::Release);
         let id = s.next_id;
         s.next_id += 1;
         if let Some((at, len)) = chunk {
@@ -459,6 +549,7 @@ impl Ledger {
             self.chunk_uses.store(s.chunks.len(), std::sync::atomic::Ordering::Release);
             if let Some(i) = s.open.iter().position(|(e, _)| *e == epoch) {
                 s.open[i].1 -= 1;
+                self.uses.fetch_sub(1, std::sync::atomic::Ordering::Release);
                 if s.open[i].1 == 0 {
                     s.open.remove(i);
                 }
@@ -491,11 +582,16 @@ impl Ledger {
     /// The block is dropped: `release` lets its memory go, now when no GPU use is queued, else when the last one
     /// completes (R5).
     pub(crate) fn let_go(&self, release: Box<dyn FnOnce() + Send>) {
-        let me = std::ptr::from_ref(self) as usize;
+        let (me, base) = (std::ptr::from_ref(self) as usize, self.base);
         let release: Box<dyn FnOnce() + Send> = Box::new(move || {
             // No longer found by its address before another mapping can take it; an outer ledger of the same memory
-            // (a lease's) stays.
-            blocks().retain(|e| e.2.as_ptr() as usize != me);
+            // (a lease's) stays. Found among the entries at its base (the list is in base order), not by a scan of
+            // every live block: on `all` the scan was 16% of the device joins' host side.
+            let mut live = blocks_mut();
+            if let Some(i) = entry_of(&live, base, me) {
+                live.remove(i);
+            }
+            drop(live);
             release()
         });
         let now = {
@@ -556,12 +652,74 @@ impl<T: Send + 'static> Drop for Tracked<T> {
 }
 
 /// The live blocks' address ranges, the lowest first, each with its ledger: how a buffer bound for a kernel is found
-/// to be a block's (`Fence::uses_address`), whoever made the buffer.
+/// to be a block's (`Fence::uses_address`), whoever made the buffer. Read by every bind of every dispatch, on every
+/// thread that encodes one, and written only as a block is made, resized or let go: a reader shares it. As a mutex,
+/// the CPU's join programs' binds queued on it (the data-layer rules over 50 files: 20 of 52 s of CPU in its waits
+/// and wakes, 2026-11-25).
 // state: bookkeeping (the blocks in the process, by address: what is mapped, not what a relation has)
-static BLOCKS: Mutex<Vec<(usize, usize, std::sync::Weak<Ledger>)>> = Mutex::new(Vec::new());
+static BLOCKS: RwLock<Vec<(usize, usize, std::sync::Weak<Ledger>)>> = RwLock::new(Vec::new());
 
-fn blocks() -> MutexGuard<'static, Vec<(usize, usize, std::sync::Weak<Ledger>)>> {
-    BLOCKS.lock().unwrap_or_else(|e| e.into_inner())
+type Live = Vec<(usize, usize, std::sync::Weak<Ledger>)>;
+
+fn blocks() -> RwLockReadGuard<'static, Live> {
+    BLOCKS.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn blocks_mut() -> RwLockWriteGuard<'static, Live> {
+    BLOCKS.write().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The place in `live` (in base order) of ledger `me`'s entry, whose base is `base`: among the entries at that base.
+fn entry_of(live: &Live, base: usize, me: usize) -> Option<usize> {
+    let lo = live.partition_point(|e| e.0 < base);
+    live[lo..].iter().take_while(|e| e.0 == base).position(|e| e.2.as_ptr() as usize == me).map(|i| lo + i)
+}
+
+/// The free chunks' bytes the live anonymous blocks keep in memory, split: those in pages no live chunk reaches (a give
+/// would take them: `GIVE_MIN`'s small chunks kept for the next of their class), and those in pages a live chunk
+/// shares (no give takes them: the blocks' fragmentation). A profile's measure.
+pub fn free_kept_split() -> (usize, usize) {
+    let ledgers: Vec<Arc<Ledger>> = blocks().iter().filter_map(|(_, _, l)| l.upgrade()).collect();
+    ledgers.iter().filter(|l| l.pages).map(|l| l.free_kept_split()).fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
+}
+
+/// The bytes in memory of every live ledger's memory (`mem::resident`): the anonymous blocks' by their kind
+/// (`block::kind`, 0 for none set), and the rest's (pooled leases and the blocks over them, file mappings). A range
+/// inside another (a block over a lease) is counted once. A profile's measure.
+pub fn resident_split() -> ([usize; 9], usize) {
+    // An anonymous block's memory is its used extent (`Extent::top`), not its reservation: `mincore` over every
+    // block's whole reservation took the profile's memory sampler a core (8,388 of a 30 s sample's, the data layer,
+    // 2026-11-28). A lease's or mapping's range is all its own.
+    let ranges: Vec<(usize, usize, Option<u32>)> = blocks()
+        .iter()
+        .filter_map(|(a, b, l)| {
+            l.upgrade().map(|l| {
+                let kind = l.pages.then(|| l.ext.kind.load(Relaxed));
+                let end = if l.pages { (*b).min(a.saturating_add(l.ext.top.load(Relaxed))) } else { *b };
+                (*a, end, kind)
+            })
+        })
+        .collect();
+    let (mut anon, mut rest, mut end) = ([0; 9], 0, 0);
+    for (a, b, kind) in ranges {
+        if b <= end {
+            continue;
+        }
+        let from = a.max(end);
+        let r = crate::mem::resident(from, b - from);
+        match kind {
+            Some(k) => anon[(k as usize).min(8)] += r,
+            None => rest += r,
+        }
+        end = b;
+    }
+    (anon, rest)
+}
+
+/// Every live block's free chunks' pages to the OS (`Ledger::trim`): a run's end. The bytes given.
+pub fn trim_all() -> usize {
+    let ledgers: Vec<Arc<Ledger>> = blocks().iter().filter_map(|(_, _, l)| l.upgrade()).collect();
+    ledgers.iter().map(|l| l.trim()).sum()
 }
 
 /// The ledger of the live block whose memory holds `addr`: the innermost, where one ledger's memory lies in
@@ -586,13 +744,17 @@ pub struct Fence {
     /// The addresses its binds by address held already (`region::bind_address`), each with the ledger it found, or
     /// none (a buffer of no block's): a program's stack binds the same buffers at each of its thousands of
     /// dispatches (decision 0641).
-    bound: Mutex<std::collections::HashMap<usize, Option<Arc<Ledger>>>>,
+    bound: Mutex<std::collections::HashMap<usize, Option<Arc<Ledger>>, rustc_hash::FxBuildHasher>>,
+    /// The binds by address done already, by address and access (`region::bind_address`): each a bind that held its
+    /// ledger and pinned its region, so a bind of it again does nothing more. A pass binds the same buffers at each of
+    /// its launches: one lookup each, not the ledger's and the pins' (decision 0641).
+    done_binds: Mutex<std::collections::HashSet<(usize, bool), rustc_hash::FxBuildHasher>>,
     signal: Condvar,
 }
 
 impl Fence {
     pub fn new() -> Arc<Fence> {
-        Arc::new(Fence { uses: Mutex::new(Vec::new()), after: Mutex::new(Vec::new()), done: AtomicBool::new(false), committed: AtomicBool::new(false), pinned: Mutex::new(Vec::new()), bound: Mutex::new(std::collections::HashMap::new()), signal: Condvar::new() })
+        Arc::new(Fence { uses: Mutex::new(Vec::new()), after: Mutex::new(Vec::new()), done: AtomicBool::new(false), committed: AtomicBool::new(false), pinned: Mutex::new(Vec::new()), bound: Mutex::new(Default::default()), done_binds: Mutex::new(Default::default()), signal: Condvar::new() })
     }
 
     fn add(&self, ledger: &Arc<Ledger>, access: Access, chunk: Option<(usize, usize)>) {
@@ -611,10 +773,10 @@ impl Fence {
         self.held_at(addr).is_some()
     }
 
-    /// The ledger `addr` lies in, its block's use held by it (once however often it is bound). Found once a fence
-    /// and address: it holds the ledger until it completes, so nothing frees what lies there and puts another block
-    /// there before. An address no ledger held at its first bind is none of a ledger's at the next: the buffer
-    /// bound there, held by its submission, keeps the memory from any block for the fence's life.
+    /// The ledger `addr` lies in, its block's use held by it (once however often it is bound, `uses_ledger`). Found
+    /// once a fence and address: it holds the ledger until it completes, so nothing frees what lies there and puts
+    /// another block there before. An address no ledger held at its first bind is none of a ledger's at the next:
+    /// the buffer bound there, held by its submission, keeps the memory from any block for the fence's life.
     pub(crate) fn held_at(&self, addr: usize) -> Option<Arc<Ledger>> {
         if let Some(l) = self.bound.lock().unwrap_or_else(|e| e.into_inner()).get(&addr) {
             return l.clone();
@@ -623,12 +785,27 @@ impl Fence {
             self.bound.lock().unwrap_or_else(|e| e.into_inner()).insert(addr, None);
             return None;
         };
-        let known = self.uses.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|u| Arc::ptr_eq(&u.0, &l));
-        if !known {
-            self.add(&l, Access::Write, None);
-        }
+        self.uses_ledger(&l);
         self.bound.lock().unwrap_or_else(|e| e.into_inner()).insert(addr, Some(Arc::clone(&l)));
         Some(l)
+    }
+
+    /// Its work reads or writes the block of ledger `l` (found by an address, `of_address`), once however often.
+    pub fn uses_ledger(&self, l: &Arc<Ledger>) {
+        let known = self.uses.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|u| Arc::ptr_eq(&u.0, l));
+        if !known {
+            self.add(l, Access::Write, None);
+        }
+    }
+
+    /// Whether a bind of `addr` for this access (`write`) was done already: its ledger held and its region pinned.
+    pub(crate) fn bound_already(&self, addr: usize, write: bool) -> bool {
+        self.done_binds.lock().unwrap_or_else(|e| e.into_inner()).contains(&(addr, write))
+    }
+
+    /// A bind of `addr` for this access is done: its ledger held and its region pinned (`bound_already`).
+    pub(crate) fn note_bound(&self, addr: usize, write: bool) {
+        self.done_binds.lock().unwrap_or_else(|e| e.into_inner()).insert((addr, write));
     }
 
     /// Whether `key` (a region, with its access) is pinned on it for the first time now.
@@ -682,6 +859,7 @@ impl Fence {
             std::mem::take(&mut *uses)
         };
         self.bound.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.done_binds.lock().unwrap_or_else(|e| e.into_inner()).clear();
         // Pins first: a region its work held may go now, its chunk freed while the block's use still holds it.
         let after = std::mem::take(&mut *self.after.lock().unwrap_or_else(|e| e.into_inner()));
         for f in after {
@@ -720,6 +898,22 @@ impl Fence {
 impl Drop for Fence {
     fn drop(&mut self) {
         self.complete();
+    }
+}
+
+/// A block's ledger as a region's guard (`rerail_vector::Region::guarded`): a vector in the block has each CPU read and
+/// write checked against the device's queued uses (R4).
+impl rerail_vector::Guard for Ledger {
+    #[inline]
+    fn cpu_read(&self, at: usize, len: usize) {
+        Ledger::cpu_read(self, at, len)
+    }
+    #[inline]
+    fn cpu_write(&self, at: usize, len: usize) {
+        Ledger::cpu_write(self, at, len)
+    }
+    fn queued(&self) -> &std::sync::atomic::AtomicUsize {
+        &self.chunk_uses
     }
 }
 
@@ -822,6 +1016,58 @@ mod tests {
         b.ledger().cpu_read(next, 4096);
         // A use on a complete fence fails.
         assert!(fails(|| r.reads(&b)));
+    }
+
+    /// R4 through a vector in the block (`Region::guarded`): read freely while nothing is queued on the block
+    /// (`Region::device_queued`: no guard call), refused while a device write of its chunk is queued, read again once that
+    /// fence completes.
+    #[test]
+    fn a_vector_in_a_block_is_checked_while_a_use_of_it_is_queued() {
+        struct InBlock(Arc<Block>, std::sync::atomic::AtomicUsize);
+        impl crate::maps::Room for InBlock {
+            fn region(&self, bytes: usize, align: usize, name: &'static str) -> crate::maps::Region {
+                let (at, kept) = self.0.try_alloc_chunk_fit(bytes, align).expect("room in the block");
+                self.1.store(at, Relaxed);
+                // SAFETY: the chunk was taken for this region, `kept` bytes at `at`.
+                let m = unsafe { crate::region::Mutable::<u8>::adopt(&self.0, at, bytes, kept, name) };
+                crate::maps::region_of(m, None).guarded(self.0.ledger().clone(), at)
+            }
+        }
+        let b = Arc::new(listed());
+        let room = Arc::new(InBlock(b.clone(), std::sync::atomic::AtomicUsize::new(0)));
+        let mut v = crate::vector::Vector::<u64>::new_in(room.clone());
+        v.extend_from_slice(&[1, 2, 3]);
+        assert_eq!(v.iter().sum::<u64>(), 6, "nothing queued: read");
+        let other = b.try_alloc_chunk(4096, 64).unwrap();
+        let w = Fence::new();
+        w.writes_chunk(&b, other, 4096);
+        assert_eq!(v.iter().sum::<u64>(), 6, "a use of another chunk queued: read");
+        let mine = Fence::new();
+        mine.writes_chunk(&b, room.1.load(Relaxed), 64);
+        assert!(fails(|| { std::hint::black_box(v.iter().sum::<u64>()); }), "its own chunk written by the device: refused");
+        mine.complete();
+        w.complete();
+        v.push(4);
+        assert_eq!(v.iter().sum::<u64>(), 10, "the fences complete: read and written");
+    }
+
+    /// A region of a block asks its guard only while the device has uses of the block queued (`device_queued`, an
+    /// inline load): with none, a CPU access makes no call; with one, the guard checks it, and still refuses.
+    #[test]
+    fn a_guarded_region_asks_its_guard_only_while_uses_are_queued() {
+        let b = listed();
+        let at = b.try_alloc_chunk(4096, 64).unwrap();
+        let guard: Arc<dyn rerail_vector::Guard> = b.ledger().clone();
+        // SAFETY: the chunk's bytes are this test's alone while the region lives.
+        let region = unsafe { rerail_vector::Region::new(b.ptr::<u8>(at), 4096, Box::new(())) }.guarded(guard, at);
+        assert!(!region.device_queued());
+        let r = Fence::new();
+        r.reads_chunk(&b, at, 4096);
+        assert!(region.device_queued());
+        let (g, off) = region.guard().expect("a guard");
+        assert!(fails(|| g.cpu_write(*off + 8, 8)));
+        r.complete();
+        assert!(!region.device_queued());
     }
 
     struct Watched {
@@ -938,14 +1184,15 @@ mod tests {
         assert_eq!(unsafe { *b.ptr::<u64>(small) }, 7);
         #[cfg(target_vendor = "apple")]
         assert!(crate::mem::tests::modified(b.ptr::<u8>(small)), "the live chunk's page kept");
-        // A retiring chunk's pages wait too, and its neighbours' pages are not given back when it finishes.
-        let big = b.try_alloc_chunk(2 * PAGE, 64).unwrap();
+        // A retiring chunk's pages wait too, and its neighbours' pages are not given back when it finishes. One of
+        // `GIVE_MIN`: a smaller free chunk keeps its pages for the next of its class (`a_small_free_keeps_its_pages`).
+        let big = b.try_alloc_chunk(GIVE_MIN, 64).unwrap();
         let after = b.try_alloc_chunk(64, 64).unwrap();
         unsafe { *b.ptr::<u64>(after) = 9 };
-        unsafe { std::ptr::write_bytes(b.ptr::<u8>(big), 0xab, 2 * PAGE) };
+        unsafe { std::ptr::write_bytes(b.ptr::<u8>(big), 0xab, GIVE_MIN) };
         let f = Fence::new();
         f.reads(&b);
-        b.free_chunk(big, 2 * PAGE);
+        b.free_chunk(big, GIVE_MIN);
         #[cfg(target_vendor = "apple")]
         assert!(crate::mem::tests::modified(b.ptr::<u8>(big)), "a retiring chunk's pages wait");
         f.complete();
@@ -955,6 +1202,87 @@ mod tests {
         // The page's modified bit is macOS's `mincore` alone; elsewhere the byte read back says it.
         #[cfg(target_vendor = "apple")]
         assert!(crate::mem::tests::modified(b.ptr::<u8>(after)), "its neighbour's page kept");
+    }
+
+    /// A free chunk smaller than `GIVE_MIN` keeps its pages (the next chunk of its class takes them with no fault), and
+    /// gives them back once a free merges it into a free chunk of `GIVE_MIN`.
+    #[test]
+    #[cfg(target_vendor = "apple")]
+    fn a_small_free_keeps_its_pages() {
+        let b = listed();
+        let size = crate::free::class_of(4 * PAGE).1;
+        let per = GIVE_MIN / size;
+        assert!(per >= 2);
+        // Small chunks handed out in a row, past the block's front: a `GIVE_MIN`-aligned window of `per` of them.
+        let chunks: Vec<usize> = (0..3 * per).map(|_| b.try_alloc_chunk(4 * PAGE, 64).unwrap()).collect();
+        let w = chunks.iter().copied().find(|&c| c % GIVE_MIN == 0 && (0..per).all(|k| chunks.contains(&(c + k * size)))).expect("an aligned window");
+        for k in 0..per {
+            unsafe { std::ptr::write_bytes(b.ptr::<u8>(w + k * size), 0xcd, 4 * PAGE) };
+        }
+        // All but the last freed: their free chunks merge to less than `GIVE_MIN`, and keep their pages.
+        for k in 0..per - 1 {
+            b.free_chunk(w + k * size, 4 * PAGE);
+            assert!(crate::mem::tests::modified(b.ptr::<u8>(w + k * size)), "a small free, under GIVE_MIN: its pages kept");
+        }
+        // The last one's free merges the window to `GIVE_MIN`: every page of it goes.
+        b.free_chunk(w + (per - 1) * size, 4 * PAGE);
+        for k in 0..per {
+            assert!(!crate::mem::tests::modified(b.ptr::<u8>(w + k * size)), "merged to GIVE_MIN: given back");
+        }
+    }
+
+    /// A block whose small free chunks hold more than `RESIDENT_FREE_MAX` in memory gives their pages back
+    /// (`trim_past_max`): chunks freed beside live ones, which never merge to `GIVE_MIN`, keep their pages until they
+    /// add up to it, and then go; a live chunk's stay. A churn that takes back what it frees never trims.
+    #[test]
+    #[cfg(target_vendor = "apple")]
+    fn small_frees_past_the_most_held_give_their_pages_back() {
+        let b = Block::anon(kind::FACTS, 4 * RESIDENT_FREE_MAX).with_free_list();
+        let size = crate::free::class_of(4 * PAGE).1;
+        // Pairs of a chunk and a live neighbour, so no free merges with its buddy.
+        let pairs: Vec<(usize, usize)> = (0..RESIDENT_FREE_MAX / size + 2).map(|_| (b.try_alloc_chunk(4 * PAGE, 64).unwrap(), b.try_alloc_chunk(4 * PAGE, 64).unwrap())).collect();
+        for &(x, y) in &pairs {
+            unsafe { std::ptr::write_bytes(b.ptr::<u8>(x), 0xcd, 4 * PAGE) };
+            unsafe { std::ptr::write_bytes(b.ptr::<u8>(y), 0xcd, 4 * PAGE) };
+        }
+        // A churn: freed and taken again, many times what the most allows. Its pages stay.
+        let (c, _) = pairs[0];
+        for _ in 0..4 * RESIDENT_FREE_MAX / size {
+            b.free_chunk(c, 4 * PAGE);
+            assert_eq!(b.try_alloc_chunk(4 * PAGE, 64), Some(c), "the freed chunk is the one taken again");
+        }
+        unsafe { std::ptr::write_bytes(b.ptr::<u8>(c), 0xcd, 4 * PAGE) };
+        assert!(crate::mem::tests::modified(b.ptr::<u8>(c)), "a churn that takes back what it frees keeps its pages");
+        let n = RESIDENT_FREE_MAX / size;
+        for &(x, _) in &pairs[..n] {
+            b.free_chunk(x, 4 * PAGE);
+        }
+        assert!(crate::mem::tests::modified(b.ptr::<u8>(pairs[0].0)), "up to the most, small frees keep their pages");
+        b.free_chunk(pairs[n].0, 4 * PAGE);
+        for &(x, y) in &pairs[..=n] {
+            assert!(!crate::mem::tests::modified(b.ptr::<u8>(x)), "past the most, every free chunk's pages go");
+            assert!(crate::mem::tests::modified(b.ptr::<u8>(y)), "a live chunk's stay");
+        }
+    }
+
+    /// A run's end gives back what its frees kept (`Ledger::trim`): a small free chunk's pages go then, and a live
+    /// chunk's stay.
+    #[test]
+    #[cfg(target_vendor = "apple")]
+    fn a_trim_gives_back_the_small_free_chunks_pages() {
+        let b = listed();
+        let size = crate::free::class_of(4 * PAGE).1;
+        let (kept, live) = (b.try_alloc_chunk(4 * PAGE, 64).unwrap(), b.try_alloc_chunk(4 * PAGE, 64).unwrap());
+        for c in [kept, live] {
+            unsafe { std::ptr::write_bytes(b.ptr::<u8>(c), 0xcd, 4 * PAGE) };
+        }
+        assert!(size < GIVE_MIN);
+        b.free_chunk(kept, 4 * PAGE);
+        assert!(crate::mem::tests::modified(b.ptr::<u8>(kept)), "a small free keeps its pages");
+        assert!(b.ledger().trim() >= 4 * PAGE);
+        assert!(!crate::mem::tests::modified(b.ptr::<u8>(kept)), "trimmed: given back");
+        assert!(crate::mem::tests::modified(b.ptr::<u8>(live)), "a live chunk's pages stay");
+        assert_eq!(b.ledger().trim(), 0, "pages given already are passed over");
     }
 
     /// A buffer bound for a kernel is found to be its block's by its address, and holds the block's memory as any
@@ -991,18 +1319,5 @@ mod tests {
         let b = Block::anon(kind::FACTS, 1 << 20);
         let (slab, _) = watched();
         drop(b.relocate(slab));
-    }
-}
-
-/// A block's ledger as a region's guard (`rerail_vector::Region::guarded`): a vector in the block has each CPU read and
-/// write checked against the device's queued uses (R4).
-impl rerail_vector::Guard for Ledger {
-    #[inline]
-    fn cpu_read(&self, at: usize, len: usize) {
-        Ledger::cpu_read(self, at, len)
-    }
-    #[inline]
-    fn cpu_write(&self, at: usize, len: usize) {
-        Ledger::cpu_write(self, at, len)
     }
 }

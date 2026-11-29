@@ -138,6 +138,10 @@ pub(super) struct Board<'a> {
     /// ran it), and each stratum's start, end and where it ran (0 the loop's thread, 1 a job, 2 a component run at
     /// its retire).
     trace: Option<Trace>,
+    /// The strata below it had their inputs bound (`load_through`).
+    loaded: usize,
+    /// Of those, the ones whose load refused (kept strata, decision 0113's sessions): asked again when issued.
+    refused: BTreeSet<usize>,
 }
 
 struct Trace {
@@ -202,6 +206,8 @@ impl<'a> Board<'a> {
             // Always kept (a few words a stratum): the run's measured critical path reads it (decision 0208), and
             // `RERAIL_STRATA_TRACE` writes it.
             trace: Some(Trace { t0: Instant::now(), at: None, by_component: false, rows: vec![None; sccs.len()], submitted: rerail_blocks::vector![-1.0; sccs.len()], why: std::cell::RefCell::new(vec![""; sccs.len()]), spent: Default::default() }),
+            loaded: 0,
+            refused: BTreeSet::new(),
         }
     }
 
@@ -331,6 +337,7 @@ impl<'a> Board<'a> {
         sccs: &std::sync::Arc<crate::code_rule_dsl::logic::front::Components>,
         rules_of: &dyn Fn(usize) -> Vec<RuleKey>,
         wants_of: &[BTreeSet<(String, Vector<usize>)>],
+        reads_of: &[BTreeSet<String>],
         waved: &mut [bool],
         load: &mut dyn FnMut(usize, &Run<'a, '_>) -> Result<bool>,
         stream: &Stream<'s, '_>,
@@ -436,9 +443,11 @@ impl<'a> Board<'a> {
         // The issued components' count tables and seed joins, as one device batch (§3, step 6).
         let mut wants: BTreeSet<(String, Vector<usize>)> = BTreeSet::new();
         let mut specs = Vec::new();
+        let mut reads: BTreeSet<String> = BTreeSet::new();
         for &c in &issued {
             for k in 0..self.comps[c].members.len() {
                 let m = self.comps[c].members[k];
+                reads.extend(reads_of[m].iter().cloned());
                 if !std::mem::replace(&mut waved[m], true) {
                     wants.extend(wants_of[m].iter().cloned());
                     specs.extend(run.seed_specs(&sccs[m], &rules_of(m)));
@@ -446,11 +455,14 @@ impl<'a> Board<'a> {
             }
         }
         let db: &Connection = &run.db;
+        super::super::native::component::prefetch_indexes(db, &reads);
         if !wants.is_empty() {
             let _wave = super::super::profile::span(|| "device wave (count tables, issued components)".into());
             super::super::native::component::prefetch_tables(db, &wants)?;
         }
         if !specs.is_empty() {
+            super::indexes_first(db, &specs.iter().map(|s| &s.0).collect::<Vec<_>>())?;
+            let specs: Vec<_> = specs.into_iter().filter_map(|(s, pairs)| pairs.then_some(s)).collect();
             let _wave = super::super::profile::span(|| "device wave (joins, issued components)".into());
             super::super::native::component::prefetch_joins(db, &specs)?;
         }
@@ -494,7 +506,7 @@ impl<'a> Board<'a> {
     /// Whether `j` may be issued with the relations `held` (its component's earlier members') taken as held: the
     /// relations its strand holds (`Run::strand_reads_with`).
     #[allow(clippy::too_many_arguments)]
-    fn eligible(&self, j: usize, run: &Run<'a, '_>, sccs: &crate::code_rule_dsl::logic::front::Components, rules_of: &dyn Fn(usize) -> Vec<RuleKey>, load: &mut dyn FnMut(usize, &Run<'a, '_>) -> Result<bool>, held: &BTreeSet<String>) -> Result<Option<BTreeSet<String>>> {
+    fn eligible(&mut self, j: usize, run: &Run<'a, '_>, sccs: &crate::code_rule_dsl::logic::front::Components, rules_of: &dyn Fn(usize) -> Vec<RuleKey>, load: &mut dyn FnMut(usize, &Run<'a, '_>) -> Result<bool>, held: &BTreeSet<String>) -> Result<Option<BTreeSet<String>>> {
         if sccs[j].iter().all(|r| run.views.contains(r)) {
             if let Some(t) = &self.trace {
                 t.why.borrow_mut()[j] = "views only";
@@ -512,7 +524,7 @@ impl<'a> Board<'a> {
             }
             return Ok(None);
         }
-        if !load(j, run)? {
+        if !self.load_through(j, run, load)? {
             if let Some(t) = &self.trace {
                 t.why.borrow_mut()[j] = "kept strata: it may be clean, or it reads kept rows not held yet";
             }
@@ -527,6 +539,31 @@ impl<'a> Board<'a> {
                 Ok(None)
             }
         }
+    }
+
+    /// Binds the inputs the loop binds at the strata up to `j` (`load`, each stratum's: those it is the first reader
+    /// of), those not bound yet. A stratum issued ahead may read an input whose first reader the loop has not reached
+    /// and that is not issued with it; until then the input's binding is the run's placeholder (a cross-file run's
+    /// export is bound empty), and the stratum's job read that.
+    fn load_through(&mut self, j: usize, run: &Run<'a, '_>, load: &mut dyn FnMut(usize, &Run<'a, '_>) -> Result<bool>) -> Result<bool> {
+        let from = self.loaded;
+        self.loaded = from.max(j + 1);
+        for k in from..j {
+            if !load(k, run)? {
+                self.refused.insert(k);
+            }
+        }
+        // `j` itself is asked again while its load refuses (kept strata: its kept rows may be held by then).
+        if j < from && !self.refused.contains(&j) {
+            return Ok(true);
+        }
+        let ok = load(j, run)?;
+        if ok {
+            self.refused.remove(&j);
+        } else {
+            self.refused.insert(j);
+        }
+        Ok(ok)
     }
 
     /// Collects the components whose jobs ended, out of order (decision 0114 §1): each is absorbed and its members

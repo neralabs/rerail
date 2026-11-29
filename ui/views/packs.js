@@ -1,8 +1,12 @@
 /**
- * Add rule packs (`#packs`; `#rule-packs` before v8): every rule pack installed on this machine, alphabetical, filtered
- * by kind, as a list or as cards; each added or not, with Add pack or a quiet Remove pack that asks first, its
- * question on a line of its own under the pack's text. A pack removed here reads Removed with Undo until the page is
- * left. A pack is added whole: its rules arrive as the pack starts them, opt-in ones off. The review
+ * Add rule packs (`#packs`; `#rule-packs` before v8): every rule pack installed on this machine, then, once the daemon
+ * has read them from npm, every other published pack that fits this Rerail, each part alphabetical, filtered by kind,
+ * as a list or as cards; once the recommendations are read, the packs Rerail suggests for this repository first, each
+ * with why, then the others. Each installed pack has its version and where it stands (Added, or Removed with Undo
+ * until the page is left) on a line under its name, and Add pack or a quiet Remove pack that asks first, its question
+ * on a line of its own under the pack's text. A pack is added whole: its rules arrive as the pack starts them, opt-in
+ * ones off. A pack only published has its version on npm and the command that installs it, with Copy; once it is
+ * installed it reads as the others, with Add pack. The review
  * (`#packs?review=1`, set-up's `#rule-packs?review=1`): the packs set-up picked for this repository, each with why
  * and a switch, then the others with Add pack. The person starts Rerail back in the terminal or coding agent.
  */
@@ -10,11 +14,11 @@ import { h, setContent, icon } from "../dom.js";
 import { failed, fmt, plural } from "../format.js";
 import { isRerailPack, isRunning, isWorktreePack, publisherLabel } from "../derive.js";
 import { data, ui, isAttached, repoName, stateHere, isSetUp, keptPacks, runningCount } from "../state.js";
-import { loadRecommendations } from "../poll.js";
+import { captureScope, inScope, publishedPacksFor, recommendationsFor } from "../poll.js";
 import { invalidate, toast } from "../shell.js";
 import { commonActions, keepPack } from "../actions.js";
-import { catalogKinds, catalogPacks } from "../pack-model.js";
-import { packAction, packIcon, packKind, removePackControl } from "../render/pack-panel.js";
+import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, suggestedReason, suggestedSplit } from "../pack-model.js";
+import { packAction, packIcon, packKind, removePackControl, suggestedBox } from "../render/pack-panel.js";
 
 export const needs = ["rules", "packs", "activity"];
 
@@ -41,30 +45,72 @@ function catalogState(pack) {
   return { status: null, action: packAction(pack, { quiet: true }) };
 }
 
-/** A pack as a card of the catalog's card view: its name and kind, where it stands, what it covers, and its action. */
+/** The line under a pack's name: its version, then where it stands here (Added, Removed); `null` when there is neither. */
+function statusLine(pack, status) {
+  const version = pack.version ? h("span.badge.pver", { title: `${pack.name} ${pack.version}, on this computer` }, `v${pack.version}`) : null;
+  return version || status ? h("span.pstate", null, version, status) : null;
+}
+
+/** "Why suggested", for a pack Rerail suggests for this repository with a reason. */
+function whyBox(pack) {
+  const reason = suggestedReason(data.recommendations, pack.id);
+  return reason ? suggestedBox("Why suggested", reason) : null;
+}
+
+/**
+ * A pack as a card of the catalog's card view: its name and kind, its status line, what it covers, why it is suggested,
+ * and its counts and action.
+ */
 const catalogCard = (pack, status, action, question) => h("div.pcard", { "data-act": "viewpack", "data-i": pack.id, role: "button", tabindex: "0" },
-  h("div.pc-top", null, packIcon(pack), h("div.pc-name", null, h("b", null, pack.name), h("span.kind", null, packKind(pack))),
-    status ? h("span.pstatus", null, status) : null),
+  h("div.pc-top", null, packIcon(pack), h("div.pc-name", null, h("b", null, pack.name), h("span.kind", null, packKind(pack)))),
+  statusLine(pack, status),
   h("span.sub", { title: pack.covers }, pack.covers),
+  whyBox(pack),
   question,
   h("div.pc-foot", null, h("span.meta", null, packMeta(pack)), action));
 
-function catalogItem(pack) {
+/**
+ * A pack published on npm that is not installed: its version there, what it covers, why it is suggested, its rule
+ * count, and the command that installs it, with Copy. It opens no sheet: its rules are read once it is installed.
+ */
+function publishedItem(pack) {
+  const command = installCommand(pack), n = pack.ruleCount;
+  const status = h("span.pstate", null, h("span.badge.pver", { title: `${pack.name} ${pack.version}, on npm` }, `v${pack.version}`), h("span.notinst", null, "Not installed"));
+  const why = pack.reason === undefined ? null : suggestedBox("Why suggested", pack.reason);
+  const how = h("span.meta.how", null, "Install it with ", h("code", null, command), ", then add it here.");
+  const copy = h("button.btn.sm", { "data-act": "cmdcopy", "data-i": command, title: `${command}, to run in a terminal` }, icon("copy"), "Copy command");
+  const meta = `${fmt(n)} ${plural(n, "rule")}`;
+  if (ui.catView === "cards") {
+    return h("div.pcard.pub", null,
+      h("div.pc-top", null, packIcon(pack), h("div.pc-name", null, h("b", null, pack.name), h("span.kind", null, packKind(pack)))),
+      status, h("span.sub", { title: pack.covers }, pack.covers), why, how,
+      h("div.pc-foot", null, h("span.meta", null, meta), copy));
+  }
+  return h("div.prow2.pub", null,
+    packIcon(pack), h("div.pt2", null, h("b", null, pack.name), status, h("span.sub", { title: pack.covers }, pack.covers), why,
+      h("span.meta", null, isRerailPack(pack) ? meta : `${meta} · ${publisherLabel(pack)}`), how),
+    h("div.pend", null, copy));
+}
+
+/** A pack of the catalog: one only published on npm, or one installed. */
+const catalogItem = pack => (pack.published ? publishedItem(pack) : installedItem(pack));
+
+function installedItem(pack) {
   const asking = ui.removeAsk === pack.id;
   const { status, action } = asking ? { status: null, action: null } : catalogState(pack);
   const question = asking ? h("div.rmline", null, removePackControl(pack)) : null;
   if (ui.catView === "cards") return catalogCard(pack, status, action, question);
   return h("div.prow2", { "data-act": "viewpack", "data-i": pack.id, role: "button", tabindex: "0" },
-    packIcon(pack), h("div.pt2", null, h("b", null, pack.name), h("span.sub", { title: pack.covers }, pack.covers),
+    packIcon(pack), h("div.pt2", null, h("b", null, pack.name), statusLine(pack, status), h("span.sub", { title: pack.covers }, pack.covers), whyBox(pack),
       h("span.meta", null, isRerailPack(pack) ? packMeta(pack) : `${packMeta(pack)} · ${publisherLabel(pack)}`)),
-    asking ? null : h("div.pend", null, h("span.pstatus", null, status), action),
+    asking ? null : h("div.pend", null, action),
     question);
 }
 
-const CATALOG_LINE = "Rule packs are ready-made rules, mostly the same ones linters use (ESLint, Ruff, Clippy…), checked while your coding agent writes. Add one to this repo, or remove it later.";
+const CATALOG_LINE = "Rule packs are best practices, mostly the same ones linters use (ESLint, Ruff, Clippy…), checked while your coding agent writes. Add one to this repo, or remove it later.";
 
 function catalog() {
-  const all = listed(), kinds = catalogKinds(all);
+  const all = catalogEntries(listed(), data.publishedPacks), kinds = catalogKinds(all);
   if (!kinds.some(([k]) => k === kind)) kind = "all";
   const shown = catalogPacks(all, kind);
   const added = shown.filter(isAttached).length;
@@ -77,8 +123,40 @@ function catalog() {
       h("div.rangectl.viewctl", { role: "group", "aria-label": "View" },
         h("button", { "data-act": "catview", "data-i": "list", "aria-pressed": String(ui.catView === "list") }, "List"),
         h("button", { "data-act": "catview", "data-i": "cards", "aria-pressed": String(ui.catView === "cards") }, "Cards"))),
-    ui.catView === "cards" ? h("div.cards", null, shown.map(catalogItem)) : h("div.list", null, shown.map(catalogItem)));
+    catalogBody(shown),
+    publishedNote());
 }
+
+/** Under the packs, while the published ones are read, or why they could not be. */
+function publishedNote() {
+  const published = data.publishedPacks;
+  if (published === null) return h("p.pubnote", { role: "status" }, "Reading the other rule packs published on npm…");
+  return published.unread === null ? null : h("p.pubnote", { role: "status" }, failed("Couldn’t read the other rule packs published on npm", published.unread));
+}
+
+/** Packs as the view chosen shows them: cards or a list. */
+const packBox = packs => (ui.catView === "cards" ? h("div.cards", null, packs.map(catalogItem)) : h("div.list", null, packs.map(catalogItem)));
+
+/** A group's heading in the catalog: its title, its count, and one line. */
+const groupHead = (title, n, line) => h("div.ghead.grp", null, h("h3", null, title, h("span.n2", null, fmt(n))), h("p", null, line));
+
+/**
+ * The catalog's packs: one list until the recommendations or the published packs are read and suggest a pack; then the
+ * packs suggested for this repository, then the others.
+ */
+function catalogBody(shown) {
+  const split = suggestedSplit(shown, catalogSuggestions(data.recommendations, shown));
+  if (split === null) return packBox(shown);
+  const repo = repoName() || "this repo", { suggested, others } = split;
+  return h("div.groups", null,
+    suggested.length ? [groupHead(`Suggested for ${repo}`, suggested.length, `Rerail picked these from what ${repo} is built with.`), packBox(suggested)] : null,
+    others.length ? [othersHead(repo, others.length, suggested.length > 0), packBox(others)] : null);
+}
+
+/** The other packs' heading; when the kind chosen has no suggested pack, its packs are simply the rule packs. */
+const othersHead = (repo, n, afterSuggested) => (afterSuggested
+  ? groupHead("Other rule packs", n, `Not matched to ${repo}. Add any you want.`)
+  : groupHead("Rule packs", n, "None of these is suggested for this kind of pack."));
 
 /* ---------- the review ---------- */
 
@@ -122,16 +200,48 @@ function review() {
 
 export function render(root) {
   const view = ui.view;
-  const sig = JSON.stringify([view, kind, data.packs.map(p => p.id), [...data.attachedPacks.keys()], isSetUp(), data.recommendations, ui.catView, ui.removeAsk,
+  const sig = JSON.stringify([view, kind, data.packs.map(p => [p.id, p.version]), [...data.attachedPacks.keys()], isSetUp(), data.recommendations, data.publishedPacks, ui.catView, ui.removeAsk,
     [...ui.removedPacks], repoName(), stateHere(), runningCount()]);
   setContent(root, sig, () => (view === "review" ? review() : catalog()));
 }
 
-/** The catalog opens on every kind; the review reads the repository for the packs set-up would pick, once per repository. */
+/**
+ * The catalog opens on every kind; both it and the review read the repository for the packs Rerail suggests, once per
+ * repository, and the catalog the packs published on npm on each visit (`readPublished`).
+ */
 export function enter() {
   if (ui.view === "packs") kind = "all";
-  if (ui.view !== "review" || ui.scope === null || data.recommendations !== null) return;
-  loadRecommendations().then(invalidate, error => toast(failed(`Couldn’t read ${repoName() || "this repo"} to pick rule packs`, error)));
+  if (ui.scope === null) return;
+  const scope = captureScope(), repo = repoName() || "this repo", view = ui.view;
+  if (view === "packs") readPublished(scope);
+  if (data.recommendations !== null) return;
+  recommendationsFor(scope).then(invalidate, error => readFailed(scope, view, `Couldn’t read ${repo} to pick rule packs`, error));
+}
+
+/**
+ * The scope whose published packs are being read, so a visit while that read is out does not ask again. A read still
+ * out for another repository holds no visit back: its answer is dropped, so the repository shown asks for its own.
+ */
+let readingPublished = null;
+
+/**
+ * The published packs, asked for on each visit to the catalog: the daemon answers with the list it holds at once, and
+ * reads npm when it holds none, its list is a day old, or its last read failed a while ago. While the last answer was
+ * a failure, the page says it is reading again.
+ */
+function readPublished(scope) {
+  if (readingPublished !== null && inScope(readingPublished)) return;
+  readingPublished = scope;
+  if (data.publishedPacks?.unread) data.publishedPacks = null;
+  publishedPacksFor(scope).finally(() => { if (readingPublished === scope) readingPublished = null; }).then(invalidate);
+}
+
+/**
+ * A failed read of the recommendations says so on the review, which cannot list its picks without them, while the person
+ * is still on it for that repository. The catalog says nothing: it stays one list, and the next visit reads again.
+ */
+function readFailed(scope, view, title, error) {
+  if (view === "review" && ui.view === "review" && inScope(scope)) toast(failed(title, error));
 }
 
 export const actions = {

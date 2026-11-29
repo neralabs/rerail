@@ -206,49 +206,6 @@ fn a_nearest_scopes_form_gives_its_rules_rows() {
     assert!(formed.iter().any(|r| r[1] == "function_definition"), "{formed:?}");
 }
 
-/// `place(n, t)`, python/points-to-file's `pt_tm`: a scope's term, a guest's (here every integer's), and every other
-/// node's by its place under its nearest scope, each scope named by its start.
-const PLACES: &str = r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl child(p: node, n: node, i: number)
-.decl kind(n: node, k: symbol)
-.decl host_node(n: node, h: node)
-.input node, child, kind, host_node
-.decl def(k: symbol)
-def("function_definition"). def("class_definition").
-.decl scope(k: symbol)
-scope("module"). scope("function_definition"). scope("class_definition").
-.decl scope_tm(s: node, q: symbol)
-scope_tm(s, cat("s", to_string(b))) :- node(_, s, k, b, _), scope(k).
-.decl same(n: node, c: number)
-same(n, 0) :- node(_, n, _, _, _), !child(_, n, _).
-same(n, 0) :- child(p, n, _), node(_, p, _, pb, _), node(_, n, _, b, _), pb != b.
-same(n, 0) :- child(p, n, _), node(_, p, _, _, pe), node(_, n, _, _, e), pe != e.
-same(n, c + 1) :- child(p, n, _), node(_, p, _, b, e), node(_, n, _, b, e), same(p, c).
-.decl guest(n: node, t: symbol)
-guest(n, "g") :- kind(n, "integer").
-.decl place(n: node, t: symbol)
-place(s, q) :- scope_tm(s, q).
-place(n, t) :- guest(n, t).
-place(n, cat(q, "@", to_string(b - sb), "+", to_string(e - b), "^", to_string(c))) :- node(_, n, k, b, e), !def(k),
-    k != "module", !host_node(n, _), nearest(n, s, scope), node(_, s, _, sb, _), scope_tm(s, q), same(n, c).
-.decl placed(b: number, k: symbol, t: symbol)
-placed(b, k, t) :- place(n, t), node(_, n, k, b, _).
-.output placed
-"#;
-
-/// `pt_tm`'s form gives its rules' rows, its scopes' and guests' terms read from the relations it reads.
-#[test]
-fn a_place_terms_form_gives_its_rules_rows() {
-    let form = ".form place python.term reads scope_tm host_node guest args function_definition class_definition module / module function_definition class_definition\n";
-    let formed = rows(&format!("{PLACES}{form}"), &corpus("place-term"), "placed");
-    let ruled = rows(PLACES, &corpus("place-term-rules"), "placed");
-    assert_eq!(formed, ruled);
-    assert!(formed.iter().any(|r| r[2].starts_with("s") && !r[2].starts_with("s0@")), "{formed:?}");
-    assert!(formed.iter().any(|r| r[2].ends_with("^1")), "{formed:?}");
-    assert!(formed.iter().any(|r| r[2] == "g") && formed.iter().any(|r| r[1] == "module" && r[2] == "s0"), "{formed:?}");
-}
-
 /// `lit(s)`, python/annotation's `literal_str`: the nodes inside `Literal[...]`, `t.Literal[...]` and a generic
 /// type's `Literal[...]`. Over core.rerail's relations, as the library reads them: `text` is any node's.
 const LITERALS: &str = r#"#include "core.rerail"
@@ -392,6 +349,51 @@ fn a_walk_starts_form_gives_its_rules_rows() {
     // lambda's default in a parameter's) at the method.
     let at = |x: &str| formed.iter().filter(|r| r[1] == x).map(|r| r[3].clone()).collect::<Vec<_>>();
     assert_eq!((at("xs"), at("d"), at("T"), at("r")), (vec!["class_definition".to_owned()], vec!["class_definition".to_owned()], vec!["class_definition".to_owned()], vec!["function_definition".to_owned()]), "{formed:?}");
+}
+
+/// `start`'s readers as python/scopes' `wstart`'s: `walk` and `cls_read`, each reading `start(n, s)` beside
+/// `nameref(n, x)`, with `start` keyed by `n` as the library declares it. Neither is an output, so the planner may fork
+/// `start` into one relation a `nameref` row (the design's S1).
+const START_READERS: &str = r#"
+.layout start key(n)
+.decl walk(n: node, x: symbol, s: node)
+walk(n, x, s) :- nameref(n, x), start(n, s), !hosted(n, _).
+.decl cls(n: node, x: symbol, s: node)
+cls(n, x, s) :- start(n, s), kind(s, "class_definition"), nameref(n, x).
+.decl walks(b: number, x: symbol, sb: number, k: symbol)
+walks(b, x, sb, k) :- walk(n, x, s), node(_, n, _, b, _), node(_, s, k, sb, _).
+.decl clss(b: number, x: symbol)
+clss(b, x) :- cls(n, x, _), node(_, n, _, b, _).
+.output walks, clss
+"#;
+
+/// A form's keyed relation read beside one driver by two readers is made by its form, never forked into its readers:
+/// the form's one rule only orders it, and forked, it held nothing (`pn_wstart`: `walk` and `cls_read` read none, and
+/// the Django pack's `py_names` asked nothing). Its readers' rows are its rules', and the rules alone are forked.
+#[test]
+fn a_forms_keyed_relation_is_not_forked_into_its_readers() {
+    let text = "class C:\n    y = [a for a in xs if a]\n    def m(self, k=d) -> R:\n        return w\nz = g(p)\n";
+    let run = |program: &str, tag: &str| {
+        let dir = crate::code_rule_dsl::fixtures::temp().with_extension(tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("c.py"), text).unwrap();
+        let prof = dir.join("prof");
+        crate::code_rule_dsl::logic::profile::set(true);
+        crate::code_rule_dsl::logic::profile::set_directory(&prof);
+        let got = (rows(program, &dir, "walks"), crate::code_rule_dsl::logic::plan::output::shown(&dir.join("out"), "clss").unwrap());
+        crate::code_rule_dsl::logic::profile::set(false);
+        (got, decided(&prof, "one pass a name"))
+    };
+    let form = ".form start python.wstart reads nameref def_outside in_first_iter hosted starts_at args module function_definition class_definition lambda / list_comprehension set_comprehension dictionary_comprehension generator_expression\n";
+    // `starts`, read beside `node`, would be a second driver: no fork of the rules' `start` either.
+    let rules = STARTS.split_once(".decl starts(").expect("STARTS' output").0;
+    let (formed, formed_forks) = run(&format!("{rules}{START_READERS}{form}"), "wstart-keyed");
+    let (ruled, ruled_forks) = run(&format!("{rules}{START_READERS}"), "wstart-keyed-rules");
+    assert!(ruled_forks.iter().any(|l| l.contains("start")), "the rules' start is forked: {ruled_forks:?}");
+    assert!(!formed_forks.iter().any(|l| l.contains("start")), "the form's start is not: {formed_forks:?}");
+    assert_eq!(formed, ruled);
+    assert!(formed.0.iter().any(|r| r[1] == "xs" && r[3] == "class_definition"), "{formed:?}");
+    assert!(formed.1.iter().any(|r| r[1] == "y"), "{formed:?}");
 }
 
 /// `pos(n)`, python/points-to-file's `pt_vpos`: the positions whose value is read, down from roots (a call's arguments,

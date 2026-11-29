@@ -56,6 +56,24 @@ pub fn mark_word_rows(out: &mut String, mark_words: &[(u8, u16)]) {
     }
 }
 
+/// The marks that ask their token's column: `markcolumn K C` (`Words::mark_columns`).
+pub fn mark_column_rows(out: &mut String, mark_columns: &[(u8, u8)]) {
+    for &(k, c) in mark_columns {
+        let _ = writeln!(out, "  markcolumn {k} {c}");
+    }
+}
+
+/// A node's supertypes by its slot and kind: `superclass #S #K #C…` (`Words::super_classes`).
+pub fn super_class_rows(out: &mut String, rows: &[(u16, u16, Vec<u16>)]) {
+    for (s, k, cs) in rows {
+        let _ = write!(out, "  superclass #{s} #{k}");
+        for c in cs {
+            let _ = write!(out, " #{c}");
+        }
+        out.push('\n');
+    }
+}
+
 /// The marks each mark passes: `markpasses K MASK` (`Words::mark_passes`).
 pub fn mark_pass_rows(out: &mut String, mark_passes: &[(u8, u64)]) {
     use std::fmt::Write as _;
@@ -87,11 +105,32 @@ pub fn gap_pattern_rows(out: &mut String, patterns: &[crate::program::TokenMark]
     mark_rows(out, "gappattern", patterns);
 }
 
+/// `recover`'s patterns (`Words::recover`, decision 0650): `recover at|past [first]`, then a token mark's elements.
+pub fn recover_rows(out: &mut String, patterns: &[crate::program::Recover]) {
+    for r in patterns {
+        out.push_str(if r.past { "  recover past" } else { "  recover at" });
+        if r.first {
+            out.push_str(" first");
+        }
+        elem_rows(out, &r.elems);
+        out.push('\n');
+    }
+}
+
 fn mark_rows(out: &mut String, row: &str, marks: &[crate::program::TokenMark]) {
     use std::fmt::Write as _;
     for m in marks {
         let _ = write!(out, "  {row} {}{}{}", m.order, if m.refuses { " refuses" } else { "" }, if m.unless { " unless" } else { "" });
-        for e in &m.elems {
+        elem_rows(out, &m.elems);
+        out.push('\n');
+    }
+}
+
+/// A token mark's elements, as its row writes them.
+fn elem_rows(out: &mut String, elems: &[crate::program::TokenElem]) {
+    use std::fmt::Write as _;
+    {
+        for e in elems {
             let _ = write!(out, " o{} k{:x}", e.offset, e.kinds);
             if e.rows != 0 {
                 let _ = write!(out, " r{:x}", e.rows);
@@ -113,6 +152,9 @@ fn mark_rows(out: &mut String, row: &str, marks: &[crate::program::TokenMark]) {
             }
             if e.since {
                 out.push_str(" since");
+            }
+            if e.whole != 0 {
+                let _ = write!(out, " whole{:x}", e.whole);
             }
             if e.without != 0 {
                 let _ = write!(out, " w{:x}", e.without);
@@ -151,7 +193,6 @@ fn mark_rows(out: &mut String, row: &str, marks: &[crate::program::TokenMark]) {
                 }
             }
         }
-        out.push('\n');
     }
 }
 
@@ -232,7 +273,7 @@ pub fn rule_rows(out: &mut String, rules: &[u16]) {
 }
 
 /// A reading's rows: `reading N #K as #M`, `reading N #K gone`, `reading N #K keep`,
-/// `reading N field #F as #G`; then `provisional #F`; then `extra #K`, the extras' kinds.
+/// `reading N field #F as #G`; then `extra #K`, the extras' kinds.
 pub fn reading_rows(out: &mut String, readings: &crate::stream_ir::Readings) {
     use std::fmt::Write as _;
     for (at, r) in readings.maps.iter().enumerate() {
@@ -252,9 +293,6 @@ pub fn reading_rows(out: &mut String, readings: &crate::stream_ir::Readings) {
             Some(crate::stream_ir::GONE) => writeln!(out, "  reading {at} root gone"),
             Some(m) => writeln!(out, "  reading {at} root as #{m}"),
         };
-    }
-    for f in &readings.provisional {
-        let _ = writeln!(out, "  provisional #{f}");
     }
     for k in &readings.extras {
         let _ = writeln!(out, "  extra #{k}");

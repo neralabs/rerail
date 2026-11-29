@@ -5,7 +5,7 @@
  */
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { defaultRerailHome, installedPacksPrefix, rulePackPackageOf } from "../../src/engine/index.js";
+import { defaultRerailHome, installedPacksPrefix, rulePackPackageOf, type ConversationRule } from "../../src/engine/index.js";
 import type { PackStore } from "../../src/setup/index.js";
 import { fixturesPath, repositoryPath } from "./oracles.js";
 import { removeFolderSync } from "./platform/remove-folder.js";
@@ -68,6 +68,40 @@ export function removeInstalledPacks(home: string = defaultRerailHome()): void {
 export function fileSpecDirectory(spec: string): string | undefined {
   const at = spec.indexOf("@file:");
   return at === -1 ? undefined : spec.slice(at + "@file:".length);
+}
+
+/**
+ * A copy in `copy` of the pack in `source`, as one published for an earlier Rerail: its rule `ruleId` asks for the
+ * `print` token of Python 2's `print >>f, x`, which a print statement implies and parsed files now leave out, so this
+ * Rerail loads the pack and does not run that rule. Returns `copy`.
+ */
+export function withOlderTokenRule(source: string, copy: string, ruleId: string): string {
+  for (const entry of ["pack.json", "package.json", "rules"]) cpSync(join(source, entry), join(copy, entry), { recursive: true });
+  const path = join(copy, "rules", `${ruleId}.json`);
+  const document = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  writeFileSync(path, JSON.stringify({
+    ...document,
+    clauses: [{
+      id: "print-token",
+      violation: { anchor: "witness.start", code: "PRINT", message: "never" },
+      forbid: { ast: { language: "python", rule: { regex: "^print$", inside: { kind: "print_statement" } } } },
+    }],
+  }));
+  return copy;
+}
+
+/**
+ * A copy in `copy` of the pack in `source` that also ships the conversation rule `rule`, filed under group Git and
+ * started as the rule's own document says (on, in its mode). Returns `copy`.
+ */
+export function withConversationRule(source: string, copy: string, rule: ConversationRule): string {
+  for (const entry of ["pack.json", "package.json", "rules"]) cpSync(join(source, entry), join(copy, entry), { recursive: true });
+  writeFileSync(join(copy, "rules", `${rule.id}.json`), JSON.stringify(rule));
+  const manifest = join(copy, "pack.json");
+  const pack = JSON.parse(readFileSync(manifest, "utf8")) as { rules: object[] };
+  pack.rules.push({ id: rule.id, document: `rules/${rule.id}.json`, title: rule.title ?? rule.id, group: "Git" });
+  writeFileSync(manifest, JSON.stringify(pack));
+  return copy;
 }
 
 /**

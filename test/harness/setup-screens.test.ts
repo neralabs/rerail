@@ -25,6 +25,7 @@ import {
   renderRecommendedPacks,
   renderSkipped,
   renderSummary,
+  notRunLine,
   renderTips,
   renderUnsupportedPlatform,
   renderWslNote,
@@ -229,7 +230,7 @@ describe("T3 / C3 ask before reading", () => {
   it.each(LANES)("names the repo, says what scanning does, and offers three answers (%s)", lane => {
     const text = stripAnsi(renderReadRepoQuestion(input, lane));
     expect(text).toContain("Find rule packs for acme-web?");
-    expect(text).toContain("Rule packs are ready-made rules, mostly the same ones linters use\n(ESLint, Ruff, Clippy…).\n");
+    expect(text).toContain("Rule packs are best practices, mostly the same ones linters use\n(ESLint, Ruff, Clippy…).\n");
     expect(text).toContain("Rerail checks while your coding agent writes it, so the agent\nfixes problems in the same turn, before review or CI.");
     expect(text).toContain([
       "  ✓ Your linter and CI stay as they are. Rerail doesn’t change them.",
@@ -238,7 +239,12 @@ describe("T3 / C3 ask before reading", () => {
       "  ✓ It also reads the ESLint, oxlint or Ruff config at the repo’s root:",
       "    rules that config turns off start off in Rerail too.",
     ].join("\n"));
-    expect(text).toContain("  ✓ Nothing is installed or turned on until you say yes.");
+    expect(text).toContain([
+      "  ✓ Nothing is installed or turned on until you say yes.",
+      "",
+      "Tip: Rerail can enforce your linter rules as your agent writes. We",
+      "recommend turning those rules off in your linter to avoid duplicate checks.",
+    ].join("\n"));
     expect(text).toContain("1. Yes, scan acme-web");
     expect(text).toMatch(/2\. Scan a different repo… +e\.g\. ~\/code\/landing-page/);
     expect(text).toMatch(/3\. Skip, I’ll pick packs +Rerail won’t scan/);
@@ -396,7 +402,7 @@ describe("T4 / C4 recommended rule packs", () => {
       ...PACKS,
       lintConfig: {
         settings: [
-          ...Array.from({ length: 87 }, (_, index) => implicit(index, false, "eslint.config.js does not turn it on")),
+          ...Array.from({ length: 87 }, (_, index) => implicit(index, false, "not turned on in eslint.config.js")),
           implicit(100, true, "eslint.config.js: js.configs.recommended"),
           { ruleId: "eslint-no-console", folder: "", on: true, config: { allow: ["warn"] }, explicit: false, because: "eslint.config.js: js.configs.recommended" },
           ...Array.from({ length: 6 }, (_, index) => ({ ruleId: `eslint-off-${index}`, folder: "", on: false, config: null, explicit: true, because: `eslint.config.js: "off-${index}": "off"` })),
@@ -406,7 +412,7 @@ describe("T4 / C4 recommended rule packs", () => {
     }, "agent");
     expect(text).toContain([
       "  From your lint config (read as data, never run):",
-      "    87 rules start off  eslint.config.js does not turn it on",
+      "    87 rules start off  not turned on in eslint.config.js",
       "    1 rule starts on  eslint.config.js: js.configs.recommended",
       "    eslint-no-console starts on with allow = [\"warn\"]  eslint.config.js: js.configs.recommended",
       "    eslint-off-0 starts off  eslint.config.js: \"off-0\": \"off\"",
@@ -561,6 +567,25 @@ describe("T6 / C6 summary", () => {
     expect(text).not.toMatch(/close this/i);
   });
 
+  it.each(LANES)("says which added packs have rules this Rerail does not run, under the count that leaves them out (%s)", lane => {
+    const notRun = [{ name: "JavaScript", version: "0.1.9", ruleCount: 4 }, { name: "TypeScript", version: "0.1.8", ruleCount: 2 }];
+    const lines = stripAnsi(renderSummary({ ...SUMMARY, ruleCount: 160, notRun }, lane)).split("\n");
+    const at = lines.indexOf("● Rerail is on in acme-web · 2 rule packs, 160 rules");
+    const note = lines.slice(at + 1, lines.indexOf("", at));
+    expect(note.every(line => line.startsWith("  ") && line.length <= 74)).toBe(true);
+    expect(note.map(line => line.trim()).join(" ")).toBe(
+      "This Rerail does not run 6 rules of JavaScript 0.1.9 (4) and TypeScript 0.1.8 (2): they test a token parsed files now leave out. Each pack's next version runs them again; rerail packs list names them.",
+    );
+    expect(stripAnsi(renderSummary(SUMMARY, lane))).not.toContain("does not run");
+  });
+
+  it("says the same of one rule of one pack in the singular", () => {
+    expect(notRunLine([{ name: "Python", version: "0.1.10", ruleCount: 1 }])).toBe(
+      "This Rerail does not run 1 rule of Python 0.1.10 (1): it tests a token parsed files now leave out. The pack's next version runs it again; rerail packs list names it.",
+    );
+    expect(notRunLine([])).toBeUndefined();
+  });
+
   it("puts the tips below the divider, after the link, in the terminal", () => {
     const text = stripAnsi(renderSummary(SUMMARY, "terminal"));
     const link = text.indexOf("Manage");
@@ -620,6 +645,19 @@ describe("T6 / C6 summary", () => {
     const text = stripAnsi(renderSummary({ ...SUMMARY, agents: { ...CONNECTED, ompPlugin: true } }, "terminal"));
     expect(text).toContain("  OMP       OMP also loads Rerail from its plugin install, so two copies run.\n            Run omp plugin uninstall @neralabs/rerail, then restart OMP.\n");
     expect(stripAnsi(renderSummary(SUMMARY, "terminal"))).not.toContain("omp plugin uninstall");
+  });
+
+  it("says Claude Code's hooks start with node, what that costs and how to try cmd.exe again, where cmd.exe ran no command", () => {
+    const agents = { ...CONNECTED, nodeHookFallback: true };
+    const row = [
+      "  Claude    cmd.exe could not run a test command, so Rerail’s hooks start",
+      "            with node. Where Claude Code’s PATH finds another Node first,",
+      "            each hook event starts a second Node.",
+      "            Run rerail install --refresh to try cmd.exe again.\n",
+    ].join("\n");
+    expect(stripAnsi(renderSummary({ ...SUMMARY, agents }, "terminal"))).toContain(row);
+    expect(stripAnsi(renderSkipped(agents, "terminal"))).toContain(row);
+    expect(stripAnsi(renderSummary(SUMMARY, "terminal"))).not.toContain("install --refresh");
   });
 
   it("names Codex's form of the commands beside the others' where Codex is one of several agents", () => {
@@ -703,7 +741,7 @@ describe("E1 coding agent can't install", () => {
 describe("E3 no repo here", () => {
   it.each(LANES)("asks which project to start with, folder first (%s)", lane => {
     const text = stripAnsi(renderNoRepoQuestion({}, lane));
-    expect(text).toContain("△ No repo found here.  Rerail needs one project to read.");
+    expect(text).toContain("△ No Git repository here.  Rerail needs one project to read.");
     expect(text).toContain("Which project do you want to start with?");
     expect(text).toContain("Rerail reads it on this computer only, to suggest rule packs.");
     expect(text).toMatch(/1\. Type the folder… +for example “~\/code\/acme-web”/);

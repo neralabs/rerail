@@ -128,6 +128,35 @@
         assert!(super::composed_here(&super::Seed::File(lib.join("python/env.rerail"))).unwrap().is_none());
     }
 
+    /// Seeds composed of the library's modules take the modules none holds from one run for them all, not a run a seed:
+    /// a build's first run composed its 300 rule files' graphs one after another, each its modules' run (36 runs).
+    #[test]
+    fn composed_seeds_take_their_modules_from_one_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let seeds: Vec<super::Seed> = [("a.rerail", "python/env.rerail"), ("b.rerail", "python/conditions.rerail")]
+            .iter()
+            .map(|(name, module)| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, format!("#include \"core.rerail\"\n#include \"{module}\"\n.decl {}(s: symbol)\n", &name[..1])).unwrap();
+                super::Seed::File(dunce::canonicalize(&path).unwrap())
+            })
+            .collect();
+        // No images, as a build's first run finds none.
+        super::without_images(|| {
+            let before = super::derive_runs();
+            let graphs = super::graphs(&seeds).unwrap();
+            assert_eq!(graphs.len(), 2);
+            assert_eq!(super::derive_runs() - before, 1, "the seeds' modules in one run");
+            for s in &seeds {
+                assert!(super::composed_here(s).unwrap().is_some(), "{s:?} is composed of the library's modules");
+            }
+            for (s, g) in seeds.iter().zip(&graphs) {
+                let derived = super::derive(std::slice::from_ref(s)).unwrap().of(s, 0);
+                assert!(super::same_graph(g, &derived), "{s:?}: {}", g.differences(&derived));
+            }
+        });
+    }
+
     /// A phase program's graph from a run shared with other file seeds is its own (`Graph::of`): its walk through the
     /// phase programs' includes names no other seed's `core.rerail` (a module that was a seed of the run names it as a
     /// file seed), which held `<the module's dir>/core.rerail` absent in every graph that reached it.
@@ -369,23 +398,38 @@
         let lib = dunce::canonicalize(crate::code_rule_dsl::logic::rr::library()).unwrap();
         let text = crate::code_rule_dsl::logic::settings::program_text(&lib.join("python/conditions.rerail")).unwrap();
         let seed = crate::code_rule_dsl::logic::rr::text_seed(&text).unwrap().expect("includes");
+        // The plan's modules this process lowered since `before`, by key: tests beside this one lower their own, and
+        // the template, made in this process when the build is new, lowers every module (made first, here).
+        let _ = crate::code_rule_dsl::logic::plan::corpus::test_store::template();
+        let before = crate::code_rule_dsl::logic::rr::planned_modules_made();
+        macro_rules! made {
+            ($graph:expr) => {
+                $graph
+                    .plan
+                    .values()
+                    .map(|m| m.key.clone())
+                    .filter(|k| crate::code_rule_dsl::logic::rr::planned_module_made(k) && crate::code_rule_dsl::logic::rr::planned_key(k).is_some_and(|h| !before.contains(&h)))
+                    .collect::<Vec<String>>()
+            };
+        }
         let graph = super::derive(std::slice::from_ref(&seed)).unwrap().of(&seed, 0);
         assert!(!graph.plan.is_empty(), "{}", graph.describe());
         assert_eq!(graph.lowered.len(), graph.plan.len(), "every planned module lowered: {:?}", graph.lowered);
-        let before = crate::code_rule_dsl::logic::rr::planned_modules_lowered();
+        assert_eq!(made!(graph), Vec::<String>::new(), "the template's modules, lowered again");
         let again = super::derive(std::slice::from_ref(&seed)).unwrap().of(&seed, 0);
         assert_eq!(again.lowered, graph.lowered, "the same images");
-        assert_eq!(crate::code_rule_dsl::logic::rr::planned_modules_lowered(), before, "the process's modules, lowered again");
+        assert_eq!(made!(again), Vec::<String>::new(), "the process's modules, lowered again");
         // A module of the program's own directory, beside it: lowered once.
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("extra.rerail"), ".decl extra(x: number)\nextra(1).\n").unwrap();
         std::fs::write(dir.path().join("p.rerail"), "#include \"python/env.rerail\"\n#include \"extra.rerail\"\n.decl y(x: number)\ny(x) :- extra(x).\n.output y\n").unwrap();
         let p = super::Seed::File(dunce::canonicalize(dir.path().join("p.rerail")).unwrap());
         let graph = super::derive(std::slice::from_ref(&p)).unwrap().of(&p, 0);
-        assert_eq!(crate::code_rule_dsl::logic::rr::planned_modules_lowered(), before + 1, "the new module alone: {}", graph.describe());
+        let new = made!(graph);
+        assert_eq!(new.len(), 1, "the new module alone: {}", graph.describe());
         assert_eq!(graph.lowered.len(), graph.plan.len());
-        let _ = super::derive(std::slice::from_ref(&p)).unwrap();
-        assert_eq!(crate::code_rule_dsl::logic::rr::planned_modules_lowered(), before + 1, "lowered once");
+        let again = super::derive(std::slice::from_ref(&p)).unwrap().of(&p, 0);
+        assert_eq!(made!(again), new, "lowered once");
     }
 
     /// T9 (decision 0639 §4): a module's key names its scope's files by their interfaces (`p0_interface`), so an
@@ -417,6 +461,71 @@
         assert_ne!(decl[&2], fact[&2], "a fact in its scope: top's key");
     }
 
+    /// T14 (decision 0639 §6a): a module's tail key (`p0_tail_key`) names its scope's files by their bytes, so an edit
+    /// of a rule's body in its scope tails it again and lowers nothing again: its key, by its scope's interfaces, stays.
+    /// Phase 0 keeps every planned module's tail (`p0_module_tailed`).
+    #[test]
+    fn a_body_edit_in_a_scope_tails_its_readers_again_and_lowers_none_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // Each module's (key, tail key): base.rerail's (1) and top.rerail's (2).
+        let keys = |base: &str| -> std::collections::BTreeMap<i64, (String, String)> {
+            std::fs::write(dir.path().join("base.rerail"), base).unwrap();
+            std::fs::write(dir.path().join("top.rerail"), "#include \"base.rerail\"\n.decl top(x: number)\ntop(x) :- base(x).\n").unwrap();
+            std::fs::write(dir.path().join("p.rerail"), "#include \"top.rerail\"\n.decl y(x: number)\ny(x) :- top(x).\n.output y\n").unwrap();
+            let p = super::Seed::File(dunce::canonicalize(dir.path().join("p.rerail")).unwrap());
+            let graph = super::derive(std::slice::from_ref(&p)).unwrap().of(&p, 0);
+            assert_eq!(graph.tailed.len(), graph.plan.len(), "every planned module tailed: {}", graph.describe());
+            assert!(graph.plan.values().all(|m| graph.tailed.contains_key(&m.tail)), "{}", graph.describe());
+            let of = |file: &str| -> (String, String) {
+                let d = graph.digests.iter().find(|(p, _)| p.ends_with(file)).map(|(_, d)| d.iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap_or_else(|| panic!("{file}: {}", graph.describe()));
+                graph.plan.iter().find(|(name, _)| name.ends_with(&d)).map(|(_, m)| (m.key.clone(), m.tail.clone())).unwrap_or_else(|| panic!("{file}'s module: {}", graph.describe()))
+            };
+            [(1, of("base.rerail")), (2, of("top.rerail"))].into()
+        };
+        let before = keys(".decl c(x: number)\nc(1).\n.decl base(x: number)\nbase(x) :- c(x).\n");
+        let body = keys(".decl c(x: number)\nc(1).\n.decl base(x: number)\nbase(x) :- c(x), x > 0.\n");
+        assert_ne!(before[&1], body[&1], "base's own file changed: its keys");
+        // Top's image is the one kept under its key, which the edit leaves: it is not lowered again.
+        assert_eq!(before[&2].0, body[&2].0, "a rule's body in its scope: top's key as it was");
+        assert_ne!(before[&2].1, body[&2].1, "a rule's body in its scope: top's tail key");
+        // By key, as tests beside this one lower and tail their own modules.
+        use crate::code_rule_dsl::logic::rr::{planned_module_made, planned_tail_made};
+        assert!(planned_module_made(&body[&1].0), "base lowered again");
+        assert!(planned_tail_made(&body[&1].1) && planned_tail_made(&body[&2].1), "base and top tailed again");
+    }
+
+    /// A graph read back from the store's kept facts or the shipped image is the graph kept: its module plan and
+    /// its modules' images too (decision 0639 §1, §3). The kept facts (t33 step 2) held no plan, and every text whose
+    /// graph was composed of a module read back from them failed ("core.rerail: in no module of phase 0's plan").
+    #[test]
+    fn a_graph_kept_and_read_back_keeps_its_plan() {
+        let lib = dunce::canonicalize(crate::code_rule_dsl::logic::rr::library()).unwrap();
+        let seed = super::Seed::File(lib.join("core.rerail"));
+        let graph = super::graph(&seed).unwrap();
+        assert!(!graph.plan.is_empty(), "core.rerail's graph plans its own module");
+        let (facts, image) = super::through_kept_forms(&graph).expect("the forms read back");
+        for (form, g) in [("kept facts", &facts), ("image", &image)] {
+            assert!(super::same_graph(g, &graph), "{form}: {}", g.differences(&graph));
+            assert_eq!(g.plans, graph.plans, "{form}: the plans");
+        }
+    }
+
+    /// A graph read back from the facts a store keeps it as (t33 step 2) holds its module plan and its modules' images
+    /// (decision 0639): kept without them, a later process's run found every library file in no module of its plan,
+    /// and refused to link.
+    #[test]
+    fn a_kept_graph_reads_back_with_its_module_plan() {
+        let lib = dunce::canonicalize(crate::code_rule_dsl::logic::rr::library()).unwrap();
+        let text = crate::code_rule_dsl::logic::settings::program_text(&lib.join("python/conditions.rerail")).unwrap();
+        let seed = crate::code_rule_dsl::logic::rr::text_seed(&text).unwrap().expect("includes");
+        let graph = super::graph(&seed).unwrap();
+        assert!(!graph.plan.is_empty(), "{}", graph.describe());
+        let read = graph.kept_and_read().expect("the kept graph reads");
+        assert_eq!(read.plan, graph.plan, "the module plan, as made");
+        assert_eq!(read.lowered, graph.lowered, "the modules' images, as made");
+        assert!(super::same_graph(&read, &graph), "{}", graph.differences(&read));
+    }
+
     /// T5 (decision 0639 §3): a graph whose module's image the store does not hold does not hold (`Graph::holds`), so
     /// `graphs` derives it again in that store, which asks for the lowering; a reused run of phase 0 checks its answer
     /// by the same look (`rr::planned_module_held`, the record's `p0_lower_req` entry).
@@ -445,7 +554,7 @@
         let seed = crate::code_rule_dsl::logic::rr::text_seed(&text).unwrap().expect("includes");
         let graph = super::graph(&seed).unwrap();
         assert!(!graph.plan.is_empty(), "{}", graph.describe());
-        let back = graph.kept_as_facts().expect("the graph read back from its facts");
+        let back = graph.kept_and_read().expect("the graph read back from its facts");
         assert_eq!(back.plan, graph.plan, "the module plan");
         assert_eq!(back.lowered, graph.lowered, "the modules' images");
         assert_eq!(back.digests, graph.digests, "the modules' digests");
@@ -454,10 +563,11 @@
         std::fs::write(dir.path().join("r.rerail"), "#include \"python/ruff-classes.rerail\"\n#include \"../packs/python/ruff-ruf013-implicit-optional.stdlib.rerail\"\n.decl k(m: symbol)\nk(m) :- stdlib_module(m).\n.output k\n").unwrap();
         let seed = super::Seed::File(dunce::canonicalize(dir.path().join("r.rerail")).unwrap());
         let graph = super::derive(std::slice::from_ref(&seed)).unwrap().of(&seed, 0);
-        let back = graph.kept_as_facts().expect("the graph read back from its facts");
+        let back = graph.kept_and_read().expect("the graph read back from its facts");
         assert!(!graph.plan.is_empty(), "{}", graph.describe());
-        // One spelling a file: the pack's table is `packs/…`, as a program's canonical list of its files has it, not
-        // `lib/../packs/…` (`Library::scope` compares them).
-        assert!(!format!("{graph:?}").contains("/../"), "{}", graph.describe());
+        // The pack's table keeps its include's spelling here (`lib/../packs/…`, a module of the library, decision 0639
+        // §2), and is the program's canonical `packs/…` spelled once (`Library::scope`).
+        let table = lib.join("../packs/python/ruff-ruf013-implicit-optional.stdlib.rerail");
+        assert_eq!(crate::code_rule_dsl::logic::rr::one_spelling(&table), dunce::canonicalize(&table).unwrap(), "one spelling");
         assert_eq!(format!("{back:#?}"), format!("{graph:#?}"), "the graph, as its facts keep it");
     }

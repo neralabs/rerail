@@ -21,6 +21,7 @@ pub mod callable;
 pub mod prune;
 pub mod rank;
 pub mod forms;
+pub mod rules_pass;
 pub mod simplify;
 mod nearest;
 pub mod parts;
@@ -100,22 +101,35 @@ pub fn head_bound(v: &Version) -> Result<(), String> {
 }
 
 /// An input no rule reads is never bound or measured: it is not an input of what runs (an output stays one). A node read
-/// (`typing::file_local::reads_a_node`) reads the long-text nodes' binding, though no atom names it.
+/// (`typing::file_local::reads_a_node`) reads the long-text nodes' binding, though no atom names it: declared an input
+/// here where a rule reads a node, whichever pass wrote the read (`lowering_tail::OrderNodes`' `@rr_node_order`
+/// declares none), so the cross-file part binds the batch its node reads read (`twice(f) :- field(p, f, a),
+/// field(p, f, b), a < b` read no key there, and made no row).
 pub struct InputsRead;
 
 impl ProgramPass for InputsRead {
     const NAME: &'static str = "the inputs the rules read";
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
+        use crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES;
         let v = cx.v();
         let mut read: HashSet<u32> = v.rules().flat_map(|r| r.body().filter_map(|l| l.atom()).map(|a| a.rel().0).collect::<Vec<_>>()).collect();
-        if let Some(long) = v.rel(crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES).filter(|_| v.rules().any(|r| crate::code_rule_dsl::typing::file_local::reads_a_node(v, r))) {
+        let reads_a_node = v.rules().any(|r| crate::code_rule_dsl::typing::file_local::reads_a_node(v, r));
+        if let Some(long) = v.rel(LONG_TEXT_NODES).filter(|_| reads_a_node) {
             read.insert(long.0);
         }
         let outputs: HashSet<&str> = v.outputs().map(|a| v.text(a)).collect();
         let inputs: Vec<&str> = v.inputs().map(|a| v.text(a)).collect();
-        let kept: Vec<&str> = inputs.iter().copied().filter(|i| v.rel(i).is_some_and(|r| read.contains(&r.0)) || outputs.contains(i)).collect();
-        if kept.len() != inputs.len() {
-            w.on()?.fields().set_inputs(&kept);
+        let mut kept: Vec<&str> = inputs.iter().copied().filter(|i| v.rel(i).is_some_and(|r| read.contains(&r.0)) || outputs.contains(i)).collect();
+        let declare = reads_a_node && !kept.contains(&LONG_TEXT_NODES);
+        if declare {
+            kept.push(LONG_TEXT_NODES);
+        }
+        if kept.len() != inputs.len() || declare {
+            let b = w.on()?;
+            if declare {
+                b.fields().declare(LONG_TEXT_NODES, &[("n", "node")]);
+            }
+            b.fields().set_inputs(&kept);
         }
         Ok(())
     }
@@ -214,7 +228,12 @@ impl Deferral {
         let on = !loading_run && matches!(mode.as_str(), "auto" | "on" | "adaptive");
         let adaptive = mode != "on";
         let base = Deferral { on, adaptive, cache_pairs: adaptive, ..Default::default() };
-        crate::code_rule_dsl::logic::profile::with_bound::<Replans, _>(|r| r.0.as_ref().and_then(|r| r.lock().get(key).cloned())).filter(|_| on).unwrap_or(base)
+        // The rounds made eager stand with the deferral off too: what drew an answer across may be the demand.
+        match crate::code_rule_dsl::logic::profile::with_bound::<Replans, _>(|r| r.0.as_ref().and_then(|r| r.lock().get(key).cloned())) {
+            Some(d) if on => d,
+            Some(d) => Deferral { undone: d.undone, ..base },
+            None => base,
+        }
     }
 
     /// What the next try changes, when `rel`, answered by a function of its node's document, landed in the cross-file
@@ -237,6 +256,20 @@ impl Deferral {
             return None;
         }
         crate::code_rule_dsl::logic::profile::decision("deferred join placement", || format!("project {rel} in its source document before reading its factors"));
+        Some(next)
+    }
+
+    /// `self` with the round answering `rel` made eager, its answers projected in their documents, whatever drew the
+    /// answer into the cross-file part: the program's own demand, which preparation applies (decision 0174, RUF034
+    /// alone), as well as the deferred joins. `None` where that round is eager already, or none answers `rel`.
+    pub fn with_round_undone(&self, rel: &str) -> Option<Deferral> {
+        use crate::code_rule_dsl::logic::rr::lower::ON_REQUEST;
+        let round = ON_REQUEST.iter().position(|round| round.iter().any(|a| a.rel == rel))?;
+        let mut next = self.clone();
+        if !next.undone.insert(round) {
+            return None;
+        }
+        crate::code_rule_dsl::logic::profile::decision(&format!("{rel} on request"), || "no: preparing put its answer in the cross-file part, which holds no documents to read; its round eager (decision 0174 §6)".into());
         Some(next)
     }
 
@@ -313,12 +346,16 @@ pub(super) fn front_of(version: Arc<Version>, dialect: crate::code_rule_dsl::lan
     let simplified = simplify::passes(&mut p)?;
     simplify::decide(&simplified);
     p.program(&mut prune::Prune::default());
+    // A recursion's `nearest` read from its near end, through a helper made once (t57 §8, E1). The engine's, not T's
+    // front end's: the lowered program stays T's.
+    p.program(&mut lowering_tail::NearEnds);
     if whole {
         p.program(&mut super::product_demand::BoundProducts::Whole);
     }
     // Joins deferred to what their readers request (`product_demand::deferred`, decision 0488): the requested pairs or
     // endpoints drive the producer, or the two factors meet in each reader. A part prepared alone lacks its readers.
-    if deferral.on && whole {
+    // The rounds made eager (`Deferral::with_round_undone`), before the deferred joins and the demand read them.
+    if whole {
         if !deferral.undone.is_empty() {
             let undone = deferral.undone.clone();
             p.made("rounds the deferral makes eager", 1, &deferral.settings(), |v| {
@@ -331,7 +368,9 @@ pub(super) fn front_of(version: Arc<Version>, dialect: crate::code_rule_dsl::lan
             });
             p.program(&mut prune::Prune::default());
         }
-        p.program(&mut super::product_demand::deferred::DeferJoins::new(deferral));
+        if deferral.on {
+            p.program(&mut super::product_demand::deferred::DeferJoins::new(deferral));
+        }
     }
     let mut reach = demand::ReachForm::default();
     p.program(&mut reach);
@@ -413,7 +452,7 @@ pub fn run(version: Arc<Version>, factorize: bool, last: Option<Run>, bound: imp
     for line in &demand.lines {
         crate::code_rule_dsl::logic::profile::decision("export demand", || line.clone());
     }
-    let located = crate::code_rule_dsl::typing::file_local::locate_all(&mut p);
+    let located = crate::code_rule_dsl::typing::file_local::locate_all(&mut p, &mut pushed);
     let mut merge = MergeIdentical::default();
     let mut repeats = DropRepeated::default();
     if std::env::var("RERAIL_SAME").is_ok_and(|v| v == "off") {

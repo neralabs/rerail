@@ -321,6 +321,25 @@ fn a_routers_table_of_the_files_is_each_files_relation() {
     assert!(pre.exports.iter().any(|x| x == "fdoc"), "fdoc is not exported: {:?}", pre.exports);
 }
 
+/// A router that reads the files' own table (python/points-to-solve's `pt_tm_file`, a node path's file looked up
+/// in `pt_tm_file_path`) is a relation of names over file rows, and its asks have no rules until the callable split
+/// writes them: staging (decision 0709) took it into a stage, the split found it with no rules, and the request read
+/// a router copy it never declared ("pt_tm_file__by_pt_vopen_l_8 is not a relation of the program"). It stays the
+/// program's: run, the findings are those of `qsame` made whole.
+#[test]
+fn a_router_over_the_files_table_is_not_staged_and_routes_its_asks() {
+    let program = ROUTED.replace(
+        r#"qhome(q, d) :- qhome__ask(q), match("(?<x>[0-9]+):.*", q), d = to_number(x)."#,
+        ".decl fdoc(d: number, x: symbol)\nfdoc(d, to_string(d)) :- node(d, _, \"module\", _, _).\nqhome(q, d) :- qhome__ask(q), match(\"(?<x>[0-9]+):.*\", q), fdoc(d, x).",
+    );
+    assert!(program.contains("fdoc(d, x)"), "{program}");
+    let files = [("a.py", A), ("b.py", B), ("c.py", C)];
+    let called = findings(&program, &corpus("callable-routed-table", &files));
+    let made = findings(&program.replace(".callable qsame bbf by qhome\n", ""), &corpus("callable-routed-table-whole", &files));
+    assert_eq!(called, made);
+    assert_eq!(called, [["run", "f0", "f2", "x"], ["run", "f2", "f0", "x"]]);
+}
+
 /// A call names one file, its column 0, and reads that file's relations alone: `go` in b.py calls `f0`, defined in
 /// a.py, so the asks about it are answered from b.py, which defines no `f0`, and give nothing.
 #[test]
@@ -346,6 +365,65 @@ fn an_edit_invalidates_what_called_into_the_file() {
     // And an edit to a file nothing calls into (c.py) changes nothing, its asks none.
     std::fs::write(dir.join("c.py"), "def lone():\n    return 1\n").unwrap();
     assert_eq!(findings(PROGRAM, &dir), fresh);
+}
+
+/// A rule edit of `calls_in` that gives back the calls of `f2` the first program left out: the cross part asks
+/// anew, into a.py, where `run` calls `f0` and `f2`, and the callable's answers grow from none to two. `tag` names the
+/// corpus; `extra` is added to both programs. Each file is led by a marker, so no other run's entries are found for it.
+/// Returns the edit's report, its pairs, its calls' decision, and a fresh run's pairs.
+fn edit_to_calls(tag: &str, extra: &str) -> (crate::code_rule_dsl::logic::plan::corpus::Report, Vec<Vec<String>>, Vec<String>, Vec<Vec<String>>) {
+    let edited = format!("{PROGRAM}{extra}");
+    let program = edited.replace("field(c, \"function\", x), text(x, g).", "field(c, \"function\", x), text(x, g), g != \"f2\".");
+    assert_ne!(edited, program, "calls_in's rule edited");
+    let led = |marker: &str| [("a.py", format!("{marker}{A}")), ("b.py", format!("{marker}{B}")), ("c.py", format!("{marker}{C}"))];
+    let files = led(&format!("# {tag} {:?}\n", std::time::SystemTime::now()));
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, s)| (*n, s.as_str())).collect();
+    let dir = corpus(tag, &files);
+    let run = |program: &str, dir: &Path| {
+        let out = dir.join("out");
+        let report = crate::code_rule_dsl::logic::plan::corpus::run(program, dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap_or_else(|e| panic!("{e}"));
+        (report, crate::code_rule_dsl::logic::plan::output::shown(&out, "unsafe_pair").unwrap())
+    };
+    assert_eq!(run(&program, &dir).1, Vec::<Vec<String>>::new(), "no pair without f2's calls");
+    let prof = dir.join("prof");
+    crate::code_rule_dsl::logic::profile::set(true);
+    crate::code_rule_dsl::logic::profile::set_directory(&prof);
+    let (report, again) = run(&edited, &dir);
+    crate::code_rule_dsl::logic::profile::set(false);
+    let calls = decided(&prof, &["callable relations' calls"]);
+    let fresh_files = led(&format!("# {tag} fresh {:?}\n", std::time::SystemTime::now()));
+    let fresh_files: Vec<(&str, &str)> = fresh_files.iter().map(|(n, s)| (*n, s.as_str())).collect();
+    let fresh = run(&edited, &corpus(&format!("{tag}-fresh"), &fresh_files)).1;
+    (report, again, calls, fresh)
+}
+
+/// A rule edit that changes a callable's answers: the maintained cross part asks the stratum of its answers again
+/// whole, and its readers read the answers it gave. The maintained program holds each kept relation as an input, and
+/// a produced relation's answers were dropped as an input's (its rows the caller's to write): `same_globals` kept its
+/// last rows (none), its delta was empty, and `unsafe_pair`, held quiet (decision 0563 B), lost both its pairs.
+#[test]
+fn a_rule_edit_that_changes_a_callables_answers_reaches_their_readers() {
+    let (_, again, calls, fresh) = edit_to_calls("callable-answers-edit", "");
+    assert_eq!(again, fresh, "{calls:?}");
+    assert_eq!(again.len(), 2, "{again:?}");
+    assert!(calls.iter().any(|l| !l.contains("batches, 0 requests")), "the edit's run asked anew: {calls:?}");
+}
+
+/// An edit that reaches some of a file's relations and not the callable's reads (`calls_in`'s rule, which every file
+/// derives, beside `defs`, which it leaves as it was: an entry whose every relation the edit reached is built again
+/// whole) makes each file a partial memo hit (decision 0225 §2), its chunk deriving its cone alone, and the callable
+/// is asked into them: held where the chunk read it, its entries' rows and the cone's own inputs. Refused, every edit
+/// of the Django pack's program failed ("a call into document …, a partial memo hit"): a stage's rows its files'
+/// probes read change their entries' identities (decision 0709), so an edit of a staged name made most files partial
+/// hits. The run after the edit equals a fresh run of the edited program.
+#[test]
+fn a_call_into_a_partial_memo_hit_reads_its_rows_where_its_chunk_held_them() {
+    let defs = ".decl defs(s: symbol, d: number) cross_file\ndefs(s, d) :- fname(d, _, s).\n.output defs\n";
+    let (report, again, calls, fresh) = edit_to_calls("callable-partial", defs);
+    assert_eq!(report.memo_partial, 3, "every file a partial hit");
+    assert_eq!(again, fresh, "{calls:?}");
+    assert_eq!(again.len(), 2, "{again:?}");
+    assert!(calls.iter().any(|l| !l.contains("batches, 0 requests")), "the edit's run asked into them: {calls:?}");
 }
 
 /// An edit asks again only into the file it changed: the cross-file part asks its callable itself (the program reads

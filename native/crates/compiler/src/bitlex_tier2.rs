@@ -154,8 +154,8 @@ enum Pre {
 /// whether it is a run of its choices (`program::TokenElem`), a run's depths' sides: each its
 /// counter, whether it opens, its kinds' names and its words (`program::Nest`), and a run's
 /// `ending`'s kinds and words, and the marks it holds with or without (`with M`, `without M`:
-/// each its name and whether with).
-pub type TokenElemRow = (i8, Vec<String>, Vec<u16>, bool, bool, bool, Vec<NestRow>, Option<(Vec<String>, Vec<u16>)>, Vec<(String, bool)>);
+/// each its name and whether with), and the depths it takes whole (bits of the counters).
+pub type TokenElemRow = (i8, Vec<String>, Vec<u16>, bool, bool, bool, Vec<NestRow>, Option<(Vec<String>, Vec<u16>)>, Vec<(String, bool)>, u8);
 
 /// One side of a run's depth, as `TokenElemRow` holds it: counter, opens, kinds, words.
 pub type NestRow = (u8, bool, Vec<String>, Vec<u16>);
@@ -183,6 +183,9 @@ pub struct Lowered {
     /// The `drops` and `loses` questions (`Words::gap_patterns`), in the order `SETTLE` names
     /// them: each entry's pattern, whether it is an `unless`, and its elements (`GapElemRow`).
     pub gap_patterns: Vec<(u8, bool, Vec<GapElemRow>)>,
+    /// `recover`'s patterns (decision 0650; `Words::recover`): each one's `past`, its `first`, and its elements, each
+    /// its kinds' names and its words (strings). Empty: no statement recovers.
+    pub recover: Vec<(bool, bool, Vec<(Vec<String>, Vec<u16>)>)>,
 }
 
 /// One element of a gap pattern, as `Lowered::gap_patterns` holds it: its offset from the token,
@@ -253,6 +256,9 @@ pub struct Mark {
     /// `, ends`: hidden, and a level that may end where it holds and does not take it ends
     /// there, its caller to take it.
     pub ends: bool,
+    /// `, deeper`, `, shallower` (decision 0698): it holds only where the column of its token
+    /// is past, or less than, the asking level's indent (`Words::mark_columns`).
+    pub column: Option<::bitlex::syntax::Column>,
 }
 
 impl Mark {
@@ -282,6 +288,9 @@ struct Emit<'a> {
     /// where an extra opens the root (`grammar::with_extras`).
     token_extras: bool,
     whole: bool,
+    /// The root's statements recover (`recover`, decision 0650): each of its states between them (where it may end)
+    /// has `STATEMENT` after its `TOKEN`.
+    recover: bool,
     /// A `whole padded` root: `ACCEPT m=1`, its start its first token's or comment's.
     padded: bool,
     /// The counts of tokens (`COUNT`): each one's ups' and downs' kinds.
@@ -361,7 +370,7 @@ impl Emit<'_> {
     /// `flags`: the arm's flags (`flags_of`), `i` the call's: with a function a rule, one flag
     /// the call runs with is its `PUSH`'s (`push_flag`), as a parameter, so the callee is entered
     /// at its one entry; else they are the first words after it.
-    fn call(&mut self, ret: u16, callee: u16, flags: &[(u8, u16, bool)], i: usize) {
+    fn call(&mut self, ret: u16, callee: u16, flags: &[(u8, u16, bool)], indents: &[u8], i: usize) {
         let mine: Vec<(u16, bool)> = flags.iter().filter(|f| usize::from(f.0) == i).map(|f| (f.1, f.2)).collect();
         let on_push = self.by_rules && mine.len() == 1;
         let mode = if on_push { push_flag(mine[0].0, mine[0].1) } else { 0 };
@@ -373,6 +382,10 @@ impl Emit<'_> {
         }
         if !on_push {
             self.flags_of(flags, i);
+        }
+        // An `indented` level's indent: its first token's column (decision 0698).
+        if indents.iter().any(|&c| usize::from(c) == i) {
+            self.push("INDENT", 0, Arg::None);
         }
     }
 
@@ -409,6 +422,41 @@ impl Emit<'_> {
 
     /// A call's field, set on the node it made where it returns to state `st`
     /// (`StateRow::returned_field`): on the node made last at the level, where it has none.
+    /// A level's end at a state: the `c` closes inside it, its endings, then (`own`) its own
+    /// node's close, each `CLOSE m=mode`. Every way a level ends comes here.
+    fn end_closes(&mut self, st: &StateRow, c: u8, mode: u8, own: bool) {
+        for _ in 0..c {
+            self.push("CLOSE", mode, Arg::None);
+        }
+        self.endings(st);
+        if own {
+            // An indented level's node: the comment lines pending at least as deep as its
+            // indent are its own (`CLOSE m=2`), as tree-sitter's scanner dedents after them.
+            self.push("CLOSE", if st.indented && mode == 0 { 2 } else { mode }, Arg::None);
+        }
+    }
+
+    /// Where a level ends, after the closes inside it and before its own: its endings
+    /// (`StateRow::endings`), each a test of the node made last at it (`RETAG m=4`) before each
+    /// word. A relabel's words in the order that keeps the kind tested to the last.
+    fn endings(&mut self, st: &StateRow) {
+        for &(kind, moved, inner) in &st.endings {
+            if moved == 0 {
+                self.push("RETAG", 4, Arg::Kind(kind));
+                self.push("STOP", 0, Arg::None);
+                continue;
+            }
+            if inner != 0 {
+                self.push("RETAG", 4, Arg::Kind(kind));
+                self.push("NODE_FIELD", 3, Arg::Field(inner));
+            }
+            self.push("RETAG", 4, Arg::Kind(kind));
+            self.push("NODE_FIELD", 2, Arg::Field(0));
+            self.push("RETAG", 4, Arg::Kind(kind));
+            self.push("RETAG", 2, Arg::Kind(moved));
+        }
+    }
+
     fn returned_field(&mut self, st: &StateRow) {
         if st.returned_field != 0 {
             self.push("NODE_FIELD", 4, Arg::Field(st.returned_field));
@@ -524,6 +572,8 @@ impl Emit<'_> {
         let mut remember = None;
         // Each call's flags (`with F R`), after its `PUSH`: (call, flag, set).
         let mut flags: Vec<(u8, u16, bool)> = Vec::new();
+        // The calls into an `indented` level, each its indent after its `PUSH`.
+        let mut indents: Vec<u8> = Vec::new();
         let a = &self.arms[arm];
         for act in a.acts.clone() {
             let (supers, field) = match act {
@@ -531,8 +581,9 @@ impl Emit<'_> {
                     self.push("CLOSE", 0, Arg::None);
                     continue;
                 }
-                Act::Open { kind, field, supers } => {
-                    self.push("OPEN", 0, Arg::Kind(kind));
+                Act::Open { kind, field, supers, attached } => {
+                    // `m=1`: at the end of the record before the token (an `attached` rule's).
+                    self.push("OPEN", u8::from(attached), Arg::Kind(kind));
                     (supers, field)
                 }
                 Act::Leaf { field, supers, kind } => {
@@ -574,6 +625,11 @@ impl Emit<'_> {
                     self.push("RETAG", 0, Arg::Kind(kind));
                     continue;
                 }
+                // Mode 5: the node the open node, a wrap, holds first.
+                Act::Inner { field } => {
+                    self.push("NODE_FIELD", 5, Arg::Field(field));
+                    continue;
+                }
                 Act::Merge { kind } => {
                     self.push("MERGE", 0, Arg::Kind(kind));
                     continue;
@@ -596,6 +652,10 @@ impl Emit<'_> {
                     flags.push((call, flag, set));
                     continue;
                 }
+                Act::Indent { call } => {
+                    indents.push(call);
+                    continue;
+                }
                 Act::Unless { .. } => continue,
                 Act::Relabel { field, moved, inner } => {
                     // Mode 2: the node made last at this level; mode 3: the node its wrap holds
@@ -604,18 +664,22 @@ impl Emit<'_> {
                         self.push("NODE_FIELD", 3, Arg::Field(inner));
                     }
                     if field != 0 {
-                        self.push("NODE_FIELD", 2, Arg::Field(field));
+                        // `decide`: no field of its own, its call's set where it returns.
+                        self.push("NODE_FIELD", 2, Arg::Field(if field == crate::grammar::DECIDED { 0 } else { field }));
                     }
                     if moved != 0 {
                         self.push("RETAG", 2, Arg::Kind(moved));
                     }
                     continue;
                 }
-                Act::Wrap { kind, field, moved } => {
-                    // The wrap takes the moved node's field; then the moved node gets its own.
+                Act::Wrap { kind, field, moved, slot } => {
+                    // The wrap takes the moved node's field and slot; then the moved node gets its own.
                     self.push("WRAP", 0, Arg::Kind(kind));
                     if field != 0 {
                         self.push("NODE_FIELD", 1, Arg::Field(field));
+                    }
+                    if slot != 0 {
+                        self.push("NODE_SUPER", 1, Arg::Kind(slot));
                     }
                     if moved != 0 {
                         self.push("RETAG", 1, Arg::Kind(moved));
@@ -626,7 +690,9 @@ impl Emit<'_> {
             if field != 0 {
                 self.push("NODE_FIELD", 0, Arg::Field(field));
             }
-            for s in supers {
+            // A node's slot: the outermost supertype it is reached through; its classes are the
+            // slot's and its kind's (`Words::super_classes`, decision 0698).
+            if let Some(&s) = supers.first() {
                 self.push("NODE_SUPER", 0, Arg::Kind(s));
             }
         }
@@ -643,17 +709,16 @@ impl Emit<'_> {
             (Some((&p, outer)), Some(c)) if ends_at_once => {
                 for (i, &o) in outer.iter().enumerate() {
                     let callee = outer.get(i + 1).copied().unwrap_or(p);
-                    self.call(o, callee, &flags, i);
+                    self.call(o, callee, &flags, &indents, i);
                 }
-                for _ in 0..c + u8::from(st.own) {
-                    self.push("CLOSE", 1, Arg::None);
-                }
+                let st = st.clone();
+                self.end_closes(&st, c, 1, st.own);
                 self.push("GOTO", 0, Arg::State(p));
             }
             _ => {
                 for (i, &p) in ret.iter().enumerate() {
                     let callee = ret.get(i + 1).copied().unwrap_or(to);
-                    self.call(p, callee, &flags, i);
+                    self.call(p, callee, &flags, &indents, i);
                 }
                 if let Some(k) = remember {
                     // A keyword's: its kind from the token's word, as a keyword's leaf's.
@@ -1101,8 +1166,9 @@ impl Emit<'_> {
         let nested = st.level != self.root;
         self.entry[s] = self.pc();
         self.marked[s] = self.pc();
-        if nested && mine.is_empty() {
-            let Some(c) = st.end else { return Err(format!("state {s} takes no token and may not end: {st:?}")) };
+        // A nested level's state of no arms ends there. One that does not end either (`refused`) refuses every token,
+        // as a file's level's does: a switch of no arms, below.
+        if let (true, true, Some(c)) = (nested, mine.is_empty(), st.end) {
             // A nested choice's level has no node of its own to close. Its nodes end at the
             // token taken (`CLOSE m=1`); after a mark's arm, which took none, at the last token
             // taken (`m=0`).
@@ -1113,9 +1179,7 @@ impl Emit<'_> {
                 if mode == 0 {
                     self.marked[s] = self.pc();
                 }
-                for _ in 0..c + u8::from(st.own) {
-                    self.push("CLOSE", mode, Arg::None);
-                }
+                self.end_closes(&st, c, mode, st.own);
                 // After a mark, the token is not taken: the caller switches on it again
                 // (`RETURN m=1`), as a return lands past `TOKEN` only where none was taken.
                 self.push("RETURN", u8::from(mode == 0), Arg::None);
@@ -1126,6 +1190,11 @@ impl Emit<'_> {
         // at the stream's end) and none elsewhere, so a state's mark tests fail on a register.
         let extras = if self.token_extras && (s != 0 || self.whole) { crate::program::TOKEN_EXTRAS } else { 0 };
         self.push("TOKEN", self.any_mark.map_or(0, |k| k as u8 + 1) | extras, Arg::Num(STARTS));
+        // A statement starts at each of the root's states where it may end (`recover`), where both returns land: at the
+        // token read.
+        if !nested && st.end.is_some() && self.recover {
+            self.push("STATEMENT", 0, Arg::None);
+        }
         // Past the `TOKEN`, where both returns land (`m=0` at it, `m=1` past it).
         self.returned_field(&st);
         if self.direct[s] {
@@ -1210,9 +1279,7 @@ impl Emit<'_> {
             None => REFUSE,
             Some(c) => {
                 let pc = self.pc();
-                for _ in 0..c + u8::from(nested && st.own) {
-                    self.push("CLOSE", 0, Arg::None);
-                }
+                self.end_closes(&st, c, 0, nested && st.own);
                 self.push(if nested { "RETURN" } else { "ACCEPT" }, u8::from(nested || self.padded), Arg::None);
                 pc
             }
@@ -1401,8 +1468,12 @@ impl Emit<'_> {
             self.switches[t].words = keep;
         }
         // The marks' arms: their acts, no bytes taken (the next state switches on this token).
+        // A mark's arm the flags guard (`unless F`): where the flag is set, the mark is not asked here, as if the arm were
+        // not there (the reference's `starts_flagged`): the state's next test, after the mark's.
         for (jump, a) in mark_arms {
+            let default = std::mem::replace(&mut self.default, jump + 1);
             let to = self.body(a);
+            self.default = default;
             self.words[jump as usize].2 = Arg::Pc(to);
         }
         Ok(())
@@ -1444,12 +1515,18 @@ fn tests_of(states: &[StateRow], arms: &[ArmRow], marks: &[Mark]) -> Vec<Vec<usi
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark], any_mark: Option<u16>, meets: &[Vec<bool>], empties: u16, (whole, padded): (bool, bool), survey: bool, rules: bool, token_extras: bool, counts: &[(Vec<u16>, Vec<u16>)], checks: &[(Vec<u16>, Option<u16>)]) -> Result<Lowered, String> {
+pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark], any_mark: Option<u16>, meets: &[Vec<bool>], empties: u16, (whole, padded): (bool, bool), survey: bool, rules: bool, token_extras: bool, counts: &[(Vec<u16>, Vec<u16>)], checks: &[(Vec<u16>, Option<u16>)], recover: &[::bitlex::syntax::RecoverClause]) -> Result<Lowered, String> {
+    // The statements' heads (decision 0650): the root's states where it may end, the first its first, where no
+    // statement is open.
+    if !recover.is_empty() && states.first().is_none_or(|s| s.end.is_none()) {
+        return Err("recover: the root's first state may not end, so no statement loop".into());
+    }
     let mut e = Emit {
         counts: counts.to_vec(),
         checks: checks.to_vec(),
         token_extras,
         whole,
+        recover: !recover.is_empty(),
         padded,
         rule_of: Vec::new(),
         rule: 0,
@@ -1495,12 +1572,16 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
         let to = arms.iter().find(|a| usize::from(a.from) == s).map(|a| usize::from(a.to)).expect("an arm");
         e.at_switch[to] = false;
     }
-    // The keywords' strings first, in the order of their kinds, as the lean parser numbers its
-    // words: a keyword's leaf kind is then its word plus a constant over each run of kinds
-    // (`word_kind`), one add, not a compare tree.
-    let mut keywords: Vec<(u16, Vec<u8>)> = rows.iter().flat_map(|r| r.keywords.iter().chain(&r.soft)).map(|(w, k)| (*k, w.clone())).collect();
+    // The keywords' strings first, the hard ones (a row's `keywords`) before the soft, each row's in its order, as the
+    // lean parser numbers its words (hard keywords, then `w::SOFT` on), by class: a name that is no hard keyword is a
+    // word past them, one compare (`bitlex_rust`'s `kind_test`), not a list, and a class a grammar lists together is a
+    // run, one range. A keyword's leaf kind is its word's (`word_kinds`), whatever its number.
+    // Row by row, so that a row's hard keywords are one run (a name row's: the words a name is not). The soft ones in
+    // their row's order: a grammar lists them by class, as the lean parser lists its words (`w`), so that a class of
+    // them (a modifier) is a run of words, one range (`bitlex_rust`'s word tests), not a list.
+    let mut keywords: Vec<(bool, usize, u16, Vec<u8>)> = rows.iter().enumerate().flat_map(|(i, r)| r.keywords.iter().enumerate().map(move |(j, (w, _))| (false, i, j as u16, w.clone())).chain(r.soft.iter().enumerate().map(move |(j, (w, _))| (true, i, j as u16, w.clone())))).collect();
     keywords.sort();
-    for (_, w) in &keywords {
+    for (_, _, _, w) in &keywords {
         e.string(w);
     }
     // The token marks' words, and their elements by offset.
@@ -1521,14 +1602,14 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
                 let (mut kinds, mut words, mut end, mut without) = (Vec::new(), Vec::new(), false, Vec::new());
                 let none_nest = Vec::new();
                 let none_ending = Vec::new();
-                let (not, run, choices, nests, ending) = match choices.as_slice() {
-                    [::bitlex::syntax::TokenElem::Not(inner)] => (true, false, inner.as_slice(), &none_nest, &none_ending),
-                    // A run of tokens none of the choices.
+                let (not, run, choices, nests, ending): (bool, bool, Vec<::bitlex::syntax::TokenElem>, _, _) = match choices.as_slice() {
+                    [::bitlex::syntax::TokenElem::Not(inner)] => (true, false, inner.clone(), &none_nest, &none_ending),
+                    // A run of tokens none of the choices, each with or without the marks after them.
                     [::bitlex::syntax::TokenElem::Many(inner, nests, ending)] => match inner.as_slice() {
-                        [::bitlex::syntax::TokenElem::Not(none)] => (true, true, none.as_slice(), nests, ending),
-                        _ => (false, true, inner.as_slice(), nests, ending),
+                        [::bitlex::syntax::TokenElem::Not(none), marks @ ..] => (true, true, none.iter().chain(marks).cloned().collect(), nests, ending),
+                        _ => (false, true, inner.clone(), nests, ending),
                     },
-                    c => (false, false, c, &none_nest, &none_ending),
+                    c => (false, false, c.to_vec(), &none_nest, &none_ending),
                 };
                 // The run's `ending` (Q342).
                 let ending_row = if ending.is_empty() {
@@ -1546,6 +1627,8 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
                 };
                 // The run's depths (Q339): each side its counter's.
                 let mut nest_rows = Vec::new();
+                // The depths whose contents it takes whole (decision 0633).
+                let whole = nests.iter().enumerate().filter(|(_, n)| n.whole).fold(0u8, |a, (k, _)| a | 1 << k);
                 for (k, n) in nests.iter().enumerate() {
                     for (open, side) in [(true, &n.open), (false, &n.close)] {
                         let (mut ks, mut ws) = (Vec::new(), Vec::new());
@@ -1559,7 +1642,7 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
                         nest_rows.push((k as u8, open, ks, ws));
                     }
                 }
-                for c in choices {
+                for c in &choices {
                     match c {
                         ::bitlex::syntax::TokenElem::Kind(name) => kinds.push(name.clone()),
                         ::bitlex::syntax::TokenElem::Word(w) => words.push(e.string(w)),
@@ -1572,7 +1655,7 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
                 }
                 // The token before, `~`: it holds with no token before too (`end` there).
                 let end = end || (offset == -1 && not);
-                elems.push((offset, kinds, words, not, end, run, nest_rows, ending_row, without));
+                elems.push((offset, kinds, words, not, end, run, nest_rows, ending_row, without, whole));
             }
             // A refusing one's word: its bit in the record is the word's alone (no state tests
             // it, so no `MARK` names the word).
@@ -1585,6 +1668,23 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
     }
     for w in marks.iter().flat_map(|m| m.unless.iter()) {
         e.string(w);
+    }
+    // `recover`'s patterns: their elements' kinds and words.
+    let mut recovers = Vec::new();
+    for c in recover {
+        let mut elems = Vec::new();
+        for choices in &c.seq {
+            let (mut kinds, mut words) = (Vec::new(), Vec::new());
+            for x in choices {
+                match x {
+                    ::bitlex::syntax::TokenElem::Kind(name) => kinds.push(name.clone()),
+                    ::bitlex::syntax::TokenElem::Word(w) => words.push(e.string(w)),
+                    _ => return Err("recover: a pattern of kinds and words".into()),
+                }
+            }
+            elems.push((kinds, words));
+        }
+        recovers.push((c.past, c.first, elems));
     }
     // The `drops` and `loses` questions, a pattern each (`bitlex_masks` numbers their entries
     // in this order), their elements at offsets from the token: `after`'s before it, the last
@@ -1669,9 +1769,8 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
         e.push("SWITCH", 0, Arg::Table(t as u16));
         let end = e.pc();
         e.switches.push(Switch { offset: 0, targets: vec![end; 256], end, words: Vec::new() });
-        for _ in 0..c + u8::from(st.own) {
-            e.push("CLOSE", 0, Arg::None);
-        }
+        let st = st.clone();
+        e.end_closes(&st, c, 0, st.own);
         e.push("RETURN", 1, Arg::None);
         returns.insert(p, at);
     }
@@ -1734,6 +1833,12 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
     crate::rir_text::mark_word_rows(&mut text, &mark_words);
     let mark_passes: Vec<(u8, u64)> = marks.iter().enumerate().filter(|(_, m)| m.passes != 0).map(|(k, m)| (k as u8, m.passes)).collect();
     crate::rir_text::mark_pass_rows(&mut text, &mark_passes);
+    let mark_columns: Vec<(u8, u8)> = marks
+        .iter()
+        .enumerate()
+        .filter_map(|(k, m)| m.column.map(|c| (k as u8, if c == ::bitlex::syntax::Column::Deeper { 1 } else { 2 })))
+        .collect();
+    crate::rir_text::mark_column_rows(&mut text, &mark_columns);
     let word_kinds: Vec<(u16, u16)> = e.word_kinds.iter().map(|(&s, &k)| (s, k)).collect();
     crate::rir_text::word_kind_rows(&mut text, &word_kinds);
     crate::rir_text::rule_rows(&mut text, &firsts);
@@ -1761,7 +1866,7 @@ pub fn lower(states: &[StateRow], arms: &[ArmRow], rows: &[Row], marks: &[Mark],
         let _ = std::fs::write(at, &text);
     }
     let rule_ids = firsts.iter().map(|&pc| kept_rules[usize::from(pc)]).collect();
-    Ok(Lowered { text, switches, strings: e.strings, tested: e.tested.into_iter().collect(), rules: firsts, rule_ids, mark_words, token_marks, gap_patterns })
+    Ok(Lowered { text, switches, strings: e.strings, tested: e.tested.into_iter().collect(), rules: firsts, rule_ids, mark_words, token_marks, gap_patterns, recover: recovers })
 }
 
 /// The words laid out as compiled code is, with no jump a layout can spare (the lean parser's
@@ -2006,6 +2111,7 @@ fn ways(words: &[(&'static str, u8, Arg)], switches: &[Switch], pc: usize) -> (V
         }
         "WORD" if mode != 0 => (vec![], 2),
         "FLAG" if mode >= 2 => (vec![], 2),
+        "RETAG" if mode == 4 => (vec![], 2),
         "MARK" | "ROW" => (vec![], 2),
         _ => (vec![], 1),
     }

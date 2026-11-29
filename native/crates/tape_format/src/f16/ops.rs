@@ -69,7 +69,8 @@ const ZBLOCK_MAX: usize = 4 * PIECE_MAX + w::lz4_bound(PIECE_MAX as u64) as usiz
 const FRESH: u8 = if cfg!(test) { 0xa5 } else { 0 };
 
 /// What a writer writes a tape of (`Writer::begin_with`): a document of `source` in `lang`, of about `nodes` nodes,
-/// the producer's `tag`, in 16z where `z`, with each block's presence where `blocks`.
+/// the producer's `tag`, in 16z where `z`, with each block's presence where `blocks`. `sha256`: the source's digest
+/// where its reader took it already (the observer's, as it read the file), so the writer takes none of its own.
 pub struct Document<'a> {
     pub lang: &'a Lang,
     pub source: &'a [u8],
@@ -77,6 +78,14 @@ pub struct Document<'a> {
     pub z: bool,
     pub blocks: bool,
     pub nodes: usize,
+    pub sha256: Option<[u8; 32]>,
+}
+
+impl<'a> Document<'a> {
+    /// A document of no known hash.
+    pub fn new(lang: &'a Lang, source: &'a [u8], tag: u8, z: bool, blocks: bool, nodes: usize) -> Self {
+        Document { lang, source, tag, z, blocks, nodes, sha256: None }
+    }
 }
 
 /// Format 16 or 16z written in one pass as a parser goes (decision 0434 §2), by the writer's ops in CLIF (§6)
@@ -97,6 +106,14 @@ pub struct Writer {
     /// given, it is `parts[OUT]`, a vector of the writer's own.
     rooms: Option<std::sync::Arc<dyn crate::home::Rooms>>,
     region: Option<Box<dyn crate::home::Region>>,
+    /// Each node as the ops were given it, its edits included (`retag`, `set_start`): what its auxiliary index is laid
+    /// from (`Finished::nodes`), so the tape is not read back for it. A producer that writes its nodes through the
+    /// state itself (`state_address`) leaves it short, and its index is read off its tape.
+    nodes: crate::aux_index::Nodes,
+    /// The nodes opened and not yet closed, innermost last.
+    opened: Vec<u32>,
+    /// The source's SHA-256, taken at `begin`, where the newline index reads the source.
+    digest: Option<super::SourceDigest>,
     /// A part held at its capacity (a test's: the device's region, which the host does not grow).
     #[cfg(test)]
     fixed: Option<(u32, u64)>,
@@ -110,14 +127,37 @@ impl Writer {
     /// presence where `blocks`. Its parts' room is reserved for `nodes` nodes, their side lists' usual share and the
     /// source's newline index: more nodes grow them.
     pub fn new(lang: &Lang, source: &[u8], terminators: crate::newlines::Terminators, tag: u8, z: bool, blocks: bool, nodes: usize) -> Self {
+        // (`Writers::take_for` takes the machine's writer between documents instead.)
         let mut w = Writer::empty();
-        w.begin(lang, source, terminators, tag, z, blocks, nodes);
+        w.begin(&Document { lang, source, tag, z, blocks, nodes, sha256: None }, terminators);
         w
+    }
+
+    /// The writer's tapes go to `rooms` from its next document (decision 0353 step 4a, row 17; `placing`): a region
+    /// left from other rooms is not this document's.
+    pub fn place_in(&mut self, rooms: Option<std::sync::Arc<dyn crate::home::Rooms>>) {
+        let same = match (&self.rooms, &rooms) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.region = None;
+        }
+        self.rooms = rooms;
+    }
+
+    /// The writer between documents, kept for the next (`Writers::give`): its rooms and their region stay with their
+    /// run, so a writer kept holds no run's memory. Its tape, once finished, is the document's own: `finish` took it
+    /// out.
+    pub fn release_rooms(&mut self) {
+        self.region = None;
+        self.rooms = None;
     }
 
     /// A writer of no document yet, its parts empty: `begin` starts each.
     pub fn empty() -> Self {
-        Writer { state: Box::default(), parts: Default::default(), presence_words: (0, 0), keep_blocks: false, z: false, given: (0, 0), rooms: None, region: None, #[cfg(test)] fixed: None, #[cfg(test)] jit: None }
+        Writer { state: Box::default(), parts: Default::default(), presence_words: (0, 0), keep_blocks: false, z: false, given: (0, 0), nodes: Default::default(), opened: Vec::new(), digest: None, rooms: None, region: None, #[cfg(test)] fixed: None, #[cfg(test)] jit: None }
     }
 
     /// A writer of no document yet whose tapes go to `rooms` where it is given them (decision 0353 step 4a): each
@@ -131,20 +171,29 @@ impl Writer {
     /// the next. A buffer's bytes are the last document's: the ops write each byte before they read it (in tests every
     /// part kept is filled with `FRESH`, so a byte read before it is written shows).
     /// The line index is of the source's lines as its language's `terminators` end them (decision 0612).
-    pub fn begin(&mut self, lang: &Lang, source: &[u8], terminators: crate::newlines::Terminators, tag: u8, z: bool, blocks: bool, nodes: usize) {
-        self.begin_with(&Document { lang, source, tag, z, blocks, nodes }, |out| crate::newlines::index_into(out, source, terminators));
+    pub fn begin(&mut self, doc: &Document<'_>, terminators: crate::newlines::Terminators) {
+        self.begin_with(doc, |out| crate::newlines::index_into(out, doc.source, terminators));
     }
 
     /// `begin`, the newline index written into its part by `lines` (`newlines::index_of`), in the part's own buffer: a
     /// producer that has the source's newlines (tier 1's bits) makes it with no scan of the source.
     pub fn begin_with(&mut self, doc: &Document<'_>, lines: impl FnOnce(&mut crate::Vector<u8>)) {
-        let &Document { lang, source, tag, z, blocks, nodes } = doc;
+        let &Document { lang, source, tag, z, blocks, nodes, sha256 } = doc;
         let source_len = source.len() as u64;
         let wd = lang.widths;
         let cw = bytes_for(source_len);
         let mut index = std::mem::take(&mut self.parts[part::LINES as usize]);
         lines(&mut index);
         let lines = index;
+        // The source's digest: its reader's, else read with it as the newline index was: the document's one hash of
+        // its source.
+        self.digest = Some(match sha256 {
+            Some(sha256) => super::SourceDigest::taken(sha256, source),
+            None => super::SourceDigest::of(source),
+        });
+        self.nodes.clear();
+        self.nodes.reserve(nodes);
+        self.opened.clear();
         let newlines = crate::newlines::count(&lines).unwrap_or(0);
         let (kind_words, field_words) = lang.presence_words();
         let w3 = [wd[0] as u32, wd[1] as u32, wd[2] as u32];
@@ -168,7 +217,11 @@ impl Writer {
             ..State::default()
         });
         debug_assert_eq!(state.stride, w::stride_of(w3, cw as u32));
-        let kinds: crate::Vector<u8> = lang.table().entries().flat_map(|e| super::presence::kind_word(e.kind, e.field, e.flags).to_le_bytes()).collect();
+        // The language's kinds' part, made once with it (`Lang::kinds_part`), into this part's own buffer: built from
+        // the code table at each document, it was a third of a small document's writer (a rule file's).
+        let mut kinds = std::mem::take(&mut self.parts[part::KINDS as usize]);
+        kinds.clear();
+        kinds.extend_from_slice(lang.kinds_part());
         let words = 8 * (kind_words + field_words);
         let count = nodes.div_ceil(Z).max(1);
         let buckets = (4 * count).next_power_of_two().max(64);
@@ -192,7 +245,9 @@ impl Writer {
             count * TABLE as usize,
             2 * SIDE_AREA as usize,
             64,
-            LAID_MAX,
+            // A block's laid parts, and the 8 bytes past them `reserve` keeps: the first node's `reserve_final` asks
+            // for that much, and a part held at `LAID_MAX` was moved to twice it at once.
+            LAID_MAX + 8,
             count * LAID_AT as usize,
             words * (1 + if blocks { count + 1 } else { 0 }) + 8,
             lines.len() + 8,
@@ -202,8 +257,8 @@ impl Writer {
             if z { 4 * buckets + 8 } else { 8 },
             if z { count * (Z / K) * cw + 8 } else { 8 },
             if z { w::LZ_TABLES as usize + 8 } else { 8 },
-            // The faults: a few a document, grown as blocks are made final (`reserve_final`).
-            64,
+            // The faults: room for a block's (each node may be one), as the first node's `reserve_final` asks.
+            4 * Z + 8,
         ];
         // The kinds' table and the newline index are their parts, made where they are computed.
         self.parts[part::KINDS as usize] = kinds;
@@ -460,6 +515,12 @@ impl Writer {
         std::ptr::from_mut::<State>(&mut self.state).cast::<u8>()
     }
 
+    /// The state's address and the record of the nodes, for a walk that writes both itself
+    /// (`writer16::Cursor::recording`): its tape's auxiliary index is then laid from the record (`Finished::nodes`).
+    pub fn cursor_parts(&mut self) -> (*mut u8, *mut crate::aux_index::Nodes) {
+        (std::ptr::from_mut::<State>(&mut self.state).cast::<u8>(), &raw mut self.nodes)
+    }
+
     /// The nodes so far.
     pub fn len(&self) -> usize {
         self.state.n as usize
@@ -478,6 +539,8 @@ impl Writer {
         let desc = self.desc();
         // SAFETY: the state's parts lie in their buffers, each with the room the op can need, reserved above.
         call!(self, w_open(desc, number, start));
+        self.nodes.push(number, u32::MAX, start as u32, 0);
+        self.opened.push(i as u32);
         i
     }
 
@@ -523,6 +586,11 @@ impl Writer {
         let desc = self.desc();
         // SAFETY: as `open`'s.
         call!(self, w_close(desc, end));
+        if let Some(i) = self.opened.pop() {
+            let n = self.nodes.len() as u32;
+            self.nodes.end[i as usize] = n;
+            self.nodes.stop[i as usize] = end as u32;
+        }
     }
 
     /// A closed node with no children.
@@ -532,6 +600,7 @@ impl Writer {
         let desc = self.desc();
         // SAFETY: as `open`'s.
         call!(self, w_leaf(desc, number, start, end));
+        self.nodes.push(number, i as u32 + 1, start as u32, end as u32);
         i
     }
 
@@ -549,6 +618,9 @@ impl Writer {
         let desc = self.desc();
         // SAFETY: as `open`'s; a code's entry takes no room past its list's.
         call!(self, w_retag(desc, i as u32, number));
+        if let Some(c) = self.nodes.code.get_mut(i) {
+            *c = number;
+        }
     }
 
     /// Node `i`'s start made `start` (`w_set_start`): an edit of a node not yet final.
@@ -556,6 +628,9 @@ impl Writer {
         let desc = self.desc();
         // SAFETY: as `open`'s.
         call!(self, w_set_start(desc, i as u32, start));
+        if let Some(s) = self.nodes.start.get_mut(i) {
+            *s = start as u32;
+        }
     }
 
     /// The failure the ops kept, as a code and its node.
@@ -569,12 +644,17 @@ impl Writer {
         self.finish_laid(None)
     }
 
-    /// `finish`, with the tape's auxiliary index laid in its home after its presence where `lay` builds one from the
-    /// tape (decision 0656 step 3). In a region (decision 0353 row 17), the index is built from the tape where it lies
-    /// and laid after its presence before the region gives the room out, so the tape, its presence and its index are
+    /// `finish`, with the tape's auxiliary index laid in its home after its presence where `lay` is given (decision
+    /// 0656 step 3), built from the writer's record of its nodes, never read back off the tape (decision 0703). In a
+    /// region (decision 0353 row 17), it is laid after its presence before the region gives the room out, so the tape, its presence and its index are
     /// one room, never written after it is given; in the tape's own bytes, by `Written::lay_aux`.
     pub fn finish_laid(&mut self, lay: Option<super::LayAux<'_>>) -> Result<Finished, String> {
         self.finish_ops()?;
+        // The nodes as the ops had them, where every node was given through them (what the index is laid from), and
+        // the source's digest the writer took.
+        let whole = self.nodes.len() == self.state.n as usize && self.opened.is_empty();
+        let nodes = whole.then(|| std::mem::take(&mut self.nodes));
+        let digest = self.digest.take();
         let count = (self.state.n as usize).div_ceil(Z);
         let end = self.len_of(part::OUT);
         let faults = self.len_of(part::ERRORS);
@@ -589,14 +669,17 @@ impl Writer {
             let at_tape = free.as_ptr();
             let mut home = len;
             if let Some(lay) = lay {
-                // The tape read where it lies, its bytes lent while the index is built from them: nothing writes the
-                // region until the reader is gone.
+                // The index built from the writer's record of its nodes (decision 0703), the tape lent where it lies
+                // for its header: nothing writes the region until the reader is gone.
+                let record = nodes.as_ref().ok_or("a tape in a room without the record of its nodes, for its index")?;
                 let lent: std::sync::Arc<dyn crate::home::Room> = std::sync::Arc::new(Lent(at_tape, len));
                 let built = {
                     let tape = self.written(crate::home::Home::Placed(lent.clone()))?;
-                    lay(&tape)?
+                    Some(lay(&tape, record, digest.as_ref())?)
                 };
-                assert_eq!(std::sync::Arc::strong_count(&lent), 1, "a lent tape is not held past its index's build");
+                if std::sync::Arc::strong_count(&lent) != 1 {
+                    return Err("a tape lent to its index's maker was kept".into());
+                }
                 drop(lent);
                 if let Some(bytes) = built {
                     crate::aux_index::AuxIndex::read(&bytes)?;
@@ -620,7 +703,7 @@ impl Writer {
                 let room = region.give(home);
                 let tape = self.written(crate::home::Home::Placed(room))?;
                 self.given = (0, 0);
-                return Ok(Finished { tape });
+                return Ok(Finished { tape, nodes, digest });
             }
         }
         let mut out = std::mem::take(&mut self.parts[part::OUT as usize]);
@@ -630,12 +713,14 @@ impl Writer {
         let mut f = finished(out, &low[part::PRESENCE as usize], &mut high[0][..faults], self.presence_words, blocks, self.z)?;
         let aux = match (aux, lay) {
             (Some(bytes), _) => Some(bytes),
-            (None, Some(lay)) => lay(&f.tape)?,
+            (None, Some(lay)) => Some(lay(&f.tape, nodes.as_ref().ok_or("a tape without the record of its nodes, for its index")?, digest.as_ref())?),
             (None, None) => None,
         };
         if let Some(bytes) = aux {
             f.tape.lay_aux(&bytes)?;
         }
+        f.nodes = nodes;
+        f.digest = digest;
         Ok(f)
     }
 
@@ -734,7 +819,7 @@ fn finished(mut out: crate::Vector<u8>, presence: &[u8], faults: &mut [u8], word
     in_preorder(faults);
     super::presence::lay_words(&mut out, words, count, &mut (0..(words.0 + words.1) * count).map(word), faults);
     let tape = if z { Written::F16Z(Tape16Z::from_bytes(out)?) } else { Written::F16(Tape16::from_bytes(out)?) };
-    Ok(Finished { tape })
+    Ok(Finished { tape, nodes: None, digest: None })
 }
 
 

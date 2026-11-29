@@ -29,7 +29,7 @@ import { readLibraryRow } from "./rule-library.js";
 import type { CodeRuleDslValue } from "../code-rule/code-rule.js";
 import type { RuleMode } from "./rule-mode.js";
 import type { RulePackRule } from "./rule-packs.js";
-import type { RuleDocument } from "./rule-store.js";
+import { ruleKindOf, type RuleDocument } from "./rule-store.js";
 import { libraryRules, repositories, ruleApprovals, ruleAttachments, ruleSettings, type RuleKind } from "../storage/schema.js";
 import { clearSetupReview } from "./setup-review.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../stable-json.js";
@@ -306,6 +306,20 @@ export function ruleConfigurationVersionReader(db: RerailDatabase): () => string
   return () => JSON.stringify(statement.get());
 }
 
+/**
+ * {@link ruleConfigurationVersionReader}'s text, and each repository's name and on/off, which that leaves out: it
+ * differs whenever any process changed what a repository's rules for the repository alone ({@link listRepositoryRules}
+ * without a checkout) or its listing read. A session's records leave it as it is, unlike the database's own version.
+ */
+export function repositoryRulesVersionReader(db: RerailDatabase): () => string {
+  const rules = ruleConfigurationVersionReader(db);
+  const listed = db.select({
+    repositories: sql<string>`(SELECT json_group_array(json_array(${repositories.repositoryKey}, ${repositories.displayName},
+      ${repositories.started})) FROM ${repositories})`,
+  }).from(sql`(SELECT 1)`).prepare();
+  return () => `${rules()}|${listed.get()?.repositories ?? ""}`;
+}
+
 /** A rule present at a path, before its settings are applied. */
 interface Presence {
   readonly document: RuleDocument;
@@ -326,7 +340,30 @@ function compareSettings(left: SettingRow, right: SettingRow): number {
 }
 
 function bundledPresenceFields(document: RuleDocument): Pick<Presence, "revision" | "payloadHash"> {
-  return { revision: document.kind === "code" ? document.rule.revision : 1, payloadHash: ruleDocumentDigest(document) };
+  return { revision: document.kind === "conversation" ? 1 : document.rule.revision, payloadHash: ruleDocumentDigest(document) };
+}
+
+/**
+ * The document each rule runs as at each mode, by the rule: nothing changes a rule once read, so every checkout whose
+ * settings run one rule at one mode, in every runtime, gets one document, and what is worked out from it once (its
+ * stable text and digest, `ruleSourceText`) serves every checkout's catalog. A copy per checkout made each catalog
+ * build serialize every rule again: a session's first take of 190 worktrees held the daemon's thread for seconds.
+ */
+const runningDocuments = new WeakMap<object, Map<RuleMode, RuleDocument>>();
+
+/** `rule` of a document of `kind` at `mode`; a rule belongs to one document, so its kind never varies. */
+function runningDocument(kind: RuleDocument["kind"], rule: RuleDocument["rule"], mode: RuleMode): RuleDocument {
+  let byMode = runningDocuments.get(rule);
+  if (byMode === undefined) {
+    byMode = new Map();
+    runningDocuments.set(rule, byMode);
+  }
+  let document = byMode.get(mode);
+  if (document === undefined) {
+    document = { kind, rule: { ...rule, mode } } as RuleDocument;
+    byMode.set(mode, document);
+  }
+  return document;
 }
 
 /** Resolves effective rules at any path from rows read once. */
@@ -377,7 +414,7 @@ class ConfigurationResolver {
   /** Every rule present at `path` (relative to the repository root), with its effective `on` and `mode`. */
   at(path: string, kind: RuleKind): EffectiveRule[] {
     return [...this.#presences(path).values()]
-      .filter(presence => presence.document.kind === kind)
+      .filter(presence => ruleKindOf(presence.document) === kind)
       .map(presence => this.#effective(presence, path))
       .sort((left, right) => compareDeterministicStrings(left.document.rule.id, right.document.rule.id));
   }
@@ -447,6 +484,11 @@ class ConfigurationResolver {
     return undefined;
   }
 
+  /** `#decide` for a present rule: its id, and its pack's. */
+  #decideFor<T>(presence: Presence, path: string, field: (setting: SettingRow) => T | null): { value: T; decider: Decider } | undefined {
+    return this.#decide(presence.document.rule.id, presence.source.packId, path, field);
+  }
+
   rrMode(policy: RrPolicySource, path: string, packId: string | null): RuleMode | null {
     if (this.#decide(policy.id, packId, path, setting => setting.on)?.value === false) return null;
     if (!this.#approvals.has(approvalKey(ruleSubject(policy.id, policy.payloadHash)))) return "log";
@@ -455,16 +497,22 @@ class ConfigurationResolver {
 
   /**
    * The option values settings give a code rule by Rerail, per option: the nearest owner's setting for the rule over
-   * the whole repository (folder `""`) that sets the option. A library rule takes none.
+   * the whole repository (folder `""`) that sets the option. A library rule takes none. A rule written in `.rerail`
+   * takes none either, and values given it are reported as a configuration error (`configureBundledCodeRule`).
    */
   #config(presence: Presence): { config: RuleConfig | null; deciders: Record<string, Decider> } {
+    if (presence.document.kind === "conversation" || presence.source.kind === "library_rule") return { config: null, deciders: {} };
+    return this.#ruleConfig(presence.document.rule.id);
+  }
+
+  /** The option values the settings of each owner, nearest first, give rule `id` over the whole repository. */
+  #ruleConfig(id: string): { config: RuleConfig | null; deciders: Record<string, Decider> } {
     const config: Record<string, CodeRuleDslValue> = {};
     const deciders: Record<string, Decider> = {};
-    if (presence.document.kind !== "code" || presence.source.kind === "library_rule") return { config: null, deciders };
-    const id = presence.document.rule.id;
+    const configures = (setting: SettingRow): setting is SettingRow & { config: RuleConfig } =>
+      setting.targetKind === "rule" && setting.targetId === id && setting.folder === "" && setting.config !== null;
     for (const owner of this.#owners) {
-      for (const setting of this.#settingsByOwner.get(`${owner.kind}\0${owner.id}`) ?? []) {
-        if (setting.targetKind !== "rule" || setting.targetId !== id || setting.folder !== "" || setting.config === null) continue;
+      for (const setting of (this.#settingsByOwner.get(`${owner.kind}\0${owner.id}`) ?? []).filter(configures)) {
         for (const [name, value] of Object.entries(setting.config)) {
           if (Object.hasOwn(config, name)) continue;
           config[name] = value;
@@ -489,45 +537,80 @@ class ConfigurationResolver {
   }
 
   #effective(presence: Presence, path: string): EffectiveRule {
-    const { packRule } = presence;
-    const packId = presence.source.packId;
-    const id = presence.document.rule.id;
-    const start = packRule === null || packId === null ? undefined : { rule: packRule, decider: { by: "pack-start", packId } as Decider };
-    const ruleDefault: Decider = { by: "rule-default" };
-    const on = this.#decide<boolean>(id, packId, path, setting => setting.on)
-      ?? (start === undefined ? { value: true, decider: ruleDefault } : { value: start.rule.on, decider: start.decider });
-    const configuredMode = this.#decide<RuleMode>(id, packId, path, setting => setting.mode)
-      ?? (start === undefined ? { value: presence.document.rule.mode, decider: ruleDefault } : { value: start.rule.mode, decider: start.decider });
-    const subject = this.#approvalSubject(presence);
-    const approval = subject === undefined ? undefined : { subject, approved: this.#approvals.has(approvalKey(subject)) };
-    // Content no one approved is recorded, and never steers.
-    const mode = approval?.approved === false && configuredMode.value !== "log"
-      ? { value: "log" as RuleMode, decider: { by: "awaiting-approval" } as Decider }
-      : configuredMode;
-    const pack = packId === null ? undefined : this.#ruleCatalog.packs.get(packId);
-    const suppressions = this.#decide<RuleSuppressions>(id, packId, path, setting => setting.suppressions)
-      ?? (start === undefined || pack === undefined
-        ? { value: "honour", decider: ruleDefault }
-        : { value: pack.honourSuppressionComments ? "honour" : "ignore", decider: start.decider });
-    const { config, deciders } = this.#config(presence);
-    const configured = config === null ? undefined : configureBundledCodeRule(this.#ruleCatalog, presence.document.rule.id, config);
-    const rule = configured?.ok === true ? configured.rule : presence.document.rule;
-    const document = { kind: presence.document.kind, rule: { ...rule, mode: mode.value } } as RuleDocument;
+    const start = packStart(presence);
+    const on = this.#decideFor<boolean>(presence, path, setting => setting.on)
+      ?? (start === undefined ? { value: true, decider: { by: "rule-default" } as Decider } : { value: start.rule.on, decider: start.decider });
+    const approval = this.#approval(presence);
+    const mode = this.#mode(presence, path, start, approval);
+    const suppressions = this.#suppressions(presence, path, start);
+    const { rule, config, deciders, configError } = this.#configured(presence);
     return {
-      document,
+      document: runningDocument(presence.document.kind, rule, mode.value),
       source: presence.source,
       attachmentFolder: presence.folder,
       on: on.value,
       mode: mode.value,
       suppressions: suppressions.value,
       config,
-      configError: configured?.ok === false ? configured.reason : null,
+      configError,
+      // A rule created by you under a pack rule's id shadows it: its document is its own, not the pack's.
+      notRun: presence.source.kind === "library_rule" ? null : this.#ruleCatalog.notRun.get(presence.document.rule.id) ?? null,
       decidedBy: { on: on.decider, mode: mode.decider, suppressions: suppressions.decider, config: deciders },
       revision: presence.revision,
       payloadHash: presence.payloadHash,
       ...(approval === undefined ? {} : { approval }),
     };
   }
+
+  /** Whether a person approved the rule's content, where it waits for one (`#approvalSubject`). */
+  #approval(presence: Presence): EffectiveRule["approval"] {
+    const subject = this.#approvalSubject(presence);
+    return subject === undefined ? undefined : { subject, approved: this.#approvals.has(approvalKey(subject)) };
+  }
+
+  /** The rule's mode at `path`: a setting's, else its pack's start, else the rule's own; Log while its content awaits approval. */
+  #mode(presence: Presence, path: string, start: PackStart | undefined, approval: EffectiveRule["approval"]): Decided<RuleMode> {
+    const configured: Decided<RuleMode> = this.#decideFor<RuleMode>(presence, path, setting => setting.mode)
+      ?? (start === undefined ? { value: presence.document.rule.mode, decider: { by: "rule-default" } } : { value: start.rule.mode, decider: start.decider });
+    // Content no one approved is recorded, and never steers.
+    return approval?.approved === false && configured.value !== "log" ? { value: "log", decider: { by: "awaiting-approval" } } : configured;
+  }
+
+  /** Whether the rule honours suppression comments at `path`: a setting's answer, else its pack's, else it honours them. */
+  #suppressions(presence: Presence, path: string, start: PackStart | undefined): Decided<RuleSuppressions> {
+    const packId = presence.source.packId;
+    const pack = packId === null ? undefined : this.#ruleCatalog.packs.get(packId);
+    return this.#decideFor<RuleSuppressions>(presence, path, setting => setting.suppressions)
+      ?? (start === undefined || pack === undefined
+        ? { value: "honour", decider: { by: "rule-default" } }
+        : { value: pack.honourSuppressionComments ? "honour" : "ignore", decider: start.decider });
+  }
+
+  /** The rule as its settings' options configure it, those options and who set each, and why they do not apply when they do not. */
+  #configured(presence: Presence): { rule: RuleDocument["rule"]; config: RuleConfig | null; deciders: Record<string, Decider>; configError: string | null } {
+    const { config, deciders } = this.#config(presence);
+    const configured = config === null ? undefined : configureBundledCodeRule(this.#ruleCatalog, presence.document.rule.id, config);
+    if (configured === undefined) return { rule: presence.document.rule, config, deciders, configError: null };
+    return configured.ok ? { rule: configured.rule, config, deciders, configError: null } : { rule: presence.document.rule, config, deciders, configError: configured.reason };
+  }
+}
+
+/** A value of a rule's configuration and who decided it. */
+interface Decided<T> {
+  readonly value: T;
+  readonly decider: Decider;
+}
+
+/** The on and mode a pack starts one of its rules at, and the pack as their decider. */
+interface PackStart {
+  readonly rule: RulePackRule;
+  readonly decider: Decider;
+}
+
+function packStart(presence: Presence): PackStart | undefined {
+  const { packRule } = presence;
+  const packId = presence.source.packId;
+  return packRule === null || packId === null ? undefined : { rule: packRule, decider: { by: "pack-start", packId } };
 }
 
 function deciderOf(owner: Owner, setting: SettingRow): Decider {

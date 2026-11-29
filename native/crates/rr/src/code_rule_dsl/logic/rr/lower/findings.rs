@@ -22,6 +22,11 @@ pub const HEAD: [&str; 8] = ["policy", "clause", "code", "path", "line", "at", "
 /// writer composes `message` from them and the template and writes the row without them (decision 0225 §3).
 pub const HOLE: &str = "hole";
 
+/// A hole that carries a node path for the writer to read (decision 0722 §7): `hole{j}` then this, then `_file` or
+/// `_line` for `{p.file}` and `{p.line}`. The path is read in its own document's tape, whichever file the finding is
+/// in, so the rule carries the word and the writer spells it.
+pub const PATH_HOLE: &str = "_path";
+
 /// The index of `message` in a finding's row (`HEAD`).
 pub const MESSAGE_COLUMN: usize = 6;
 
@@ -64,7 +69,7 @@ fn diagnostic_name(policy: &str, clause: &str, location: Location) -> String {
     h.update([0, location as u8]);
     let d: [u8; 32] = h.finalize().into();
     let prefix = if location == Location::Commit { COMMIT_PREFIX } else { PREFIX };
-    format!("{prefix}{}", d[..8].iter().map(|b| format!("{b:02x}")).collect::<String>())
+    format!("{prefix}{}", rerail_prof::code_rule_dsl::prof::lower_hex(&d[..8]))
 }
 
 /// The setting that keeps a finding's message template beside the program (`.message B101 "…"`): what `rr::print`
@@ -129,7 +134,7 @@ pub fn message_of(template: &str, values: &[String]) -> String {
 fn column_type(ty: &str) -> &str {
     match ty {
         "symbol" | "sym" => "sym",
-        "node" | "span" | "loc" => "node",
+        t if super::super::place_type::is_place(t) => "node",
         "number" | "int" => "int",
         other => other,
     }
@@ -711,7 +716,7 @@ impl<'p> Findings<'_, 'p> {
     fn error_diagnostic(&mut self, policy: &str, clause: &str, code: &str, body: &dyn Fn(&mut Self, &mut Open)) -> Result<(), Error> {
         let finding = Violation {
             name: clause.to_owned(), arity: 1, code: FindingCode::Constant(code.to_owned()), node: false,
-            places: true, columns: vec![("at".to_owned(), "span".to_owned())], message: String::new(), tag: None,
+            places: true, columns: vec![("at".to_owned(), "place".to_owned())], message: String::new(), tag: None,
         };
         self.diagnostic_rule(policy, &finding, &[Tm::Int(0)], Tm::Int(0), Location::File, body)
     }
@@ -865,8 +870,28 @@ impl<'p> Findings<'_, 'p> {
         let (_, keys) = message_parts(&finding.message).map_err(|e| Error::Syntax(format!(".violation {} message: {e}", finding.name)))?;
         let mut holes = Vec::new();
         let mut reads = Vec::new();
+        // Each hole's suffix after `hole{j}`: a node path's kind (`PATH_HOLE`), else none.
+        let mut kinds: Vec<&'static str> = Vec::new();
+        let path_column = |i: usize| finding.columns[i].1 == "node_path";
         for key in &keys {
             let value = self.fresh("message");
+            let (node, property) = key.split_once('.').map_or((key.as_str(), None), |(n, p)| (n, Some(p)));
+            if !key.contains('(') && column(node).is_ok_and(path_column) {
+                let i = column(node)?;
+                if i == 0 {
+                    return Err(Error::Syntax(format!(".violation {}: a finding is placed on a node, not a node path", finding.name)));
+                }
+                kinds.push(match property {
+                    None => "_path",
+                    Some("file") => "_path_file",
+                    Some("line") => "_path_line",
+                    Some(_) => return Err(Error::Syntax(format!(".violation {} message: a node path has no property {key} (its own, .file or .line)", finding.name))),
+                });
+                holes.push(cols[i].clone());
+                reads.push(Reads::Nothing);
+                continue;
+            }
+            kinds.push("");
             let (term, read) = if let Some((node, property)) = key.split_once('.') {
                 let i = column(node)?;
                 match property {
@@ -894,7 +919,7 @@ impl<'p> Findings<'_, 'p> {
                 (self.v(&value), Reads::Relation(relation.to_owned(), i, value))
             } else {
                 let i = column(key)?;
-                if matches!(finding.columns[i].1.as_str(), "node" | "span" | "loc") {
+                if super::super::place_type::is_place(&finding.columns[i].1) {
                     if i == 0 && place { (self.s(""), Reads::Nothing) } else { (self.v(&value), Reads::Text(i, value)) }
                 } else { (string_column(self, i), Reads::Nothing) }
             };
@@ -940,8 +965,8 @@ impl<'p> Findings<'_, 'p> {
             args.push(self.s(name));
             args.push(cols[i].clone());
         }
-        for (j, hole) in holes.into_iter().enumerate() {
-            decl.push((format!("{HOLE}{j}"), "sym".to_owned()));
+        for (j, (hole, kind)) in holes.into_iter().zip(kinds).enumerate() {
+            decl.push((format!("{HOLE}{j}{kind}"), if kind.is_empty() { "sym" } else { "node_path" }.to_owned()));
             args.push(hole);
         }
         let rel = diagnostic_name(policy, &finding.name, location);

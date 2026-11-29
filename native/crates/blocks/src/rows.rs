@@ -137,6 +137,20 @@ impl ColDir {
         }
     }
 
+    /// The key runs' table: its count, and run `m`'s first row and high bits (`high`'s table), where the column has
+    /// runs.
+    ///
+    /// # Safety
+    /// The column's runs were set (`Rows::set_runs`).
+    #[inline]
+    unsafe fn runs_table(&self) -> (*const u32, u32) {
+        // SAFETY: the caller's, as `high`'s.
+        unsafe {
+            let t = std::ptr::from_ref(self).cast::<u64>().offset(self.runs as isize).cast::<u32>();
+            (t, *t)
+        }
+    }
+
     /// Chunk `k`'s values in the frozen encoding, where it is sealed (decision 0622).
     #[inline(always)]
     pub fn sealed(&self, k: usize) -> Option<&crate::col::IntCol> {
@@ -211,41 +225,57 @@ impl ColRead {
         unsafe { (*self.dir).get(self.min_log, i) }
     }
 
-    /// Rows `first..first + out.len()`'s values into `out`, in order, as `get` gives them: each chunk found once for
-    /// its run of the rows, not once a row; a raw chunk's values read as one slice, a sealed one's decoded where it
-    /// lies (`Dec::fill`, decision 0622). For a reader of many consecutive rows into a window of its own.
-    pub fn fill(&self, first: u32, out: &mut [i64]) {
-        // SAFETY: the directory is its relation's, which outlives the reader; the rows were claimed and reserved.
+    /// Rows `lo..hi`' values in turn, as `get` reads each: a chunk's place found once, then its values where they
+    /// lie, one after another (a column with runs reads each row's high bits, as `get` does).
+    #[inline(always)]
+    pub fn each(&self, lo: u32, hi: u32, mut f: impl FnMut(i64)) {
+        // SAFETY: as `get`'s: rows `lo..hi` were claimed and reserved, and a chunk's rows lie in it one after another
+        // at the column's width (`ColDir::at`).
         let d = unsafe { &*self.dir };
-        let (mut i, mut o) = (first, 0usize);
-        while o < out.len() {
+        if d.has_runs() {
+            for i in lo..hi {
+                f(self.get(i));
+            }
+            return;
+        }
+        let mut i = lo;
+        while i < hi {
             let (chunk, place) = chunk_of(i, self.min_log);
-            let len = (chunk_rows(chunk, self.min_log) as usize - place).min(out.len() - o);
-            let dst = &mut out[o..o + len];
+            let n = ((chunk_rows(chunk, self.min_log) - place as u64).min(u64::from(hi - i))) as usize;
+            // A sealed chunk's values lie packed (decision 0622): read as `get` reads them.
             if let Some(sealed) = d.sealed(chunk) {
-                sealed.dec().fill(place, dst);
-            } else {
-                let p = d.at(self.min_log, i);
-                // SAFETY: `len` values of the chunk from row `i`'s place, at the column's width, all reserved.
-                unsafe {
-                    if self.width == 4 {
-                        let s = std::slice::from_raw_parts(p.cast::<u32>(), len);
-                        if d.has_runs() {
-                            for (j, (v, &low)) in dst.iter_mut().zip(s).enumerate() {
-                                *v = i64::from(d.high(i + j as u32)) << 32 | i64::from(low);
-                            }
-                        } else {
-                            dst.iter_mut().zip(s).for_each(|(v, &low)| *v = i64::from(low));
-                        }
-                    } else {
-                        // copy: not block data: a window of the reader's own, read where the chunk lies.
-                        dst.copy_from_slice(std::slice::from_raw_parts(p.cast::<i64>(), len));
-                    }
+                (place..place + n).for_each(|q| f(sealed.get(q)));
+                i += n as u32;
+                continue;
+            }
+            let p = d.at(self.min_log, i);
+            unsafe {
+                if self.width == 4 {
+                    std::slice::from_raw_parts(p.cast::<u32>(), n).iter().for_each(|&v| f(i64::from(v)));
+                } else {
+                    std::slice::from_raw_parts(p.cast::<i64>(), n).iter().for_each(|&v| f(v));
                 }
             }
-            i += len as u32;
-            o += len;
+            i += n as u32;
         }
+    }
+
+    /// Where row `i`'s value lies and the rows of its chunk from it on, each next value 8 bytes on: a reader of a
+    /// stretch of rows resolves it once, and reads and writes each value with one access. `None` for a column whose
+    /// values are not each 8 bytes where they lie (4 bytes wide, or the chunk sealed, decision 0622).
+    ///
+    /// # Safety
+    /// Row `i` is reserved: its chunk is made.
+    #[inline]
+    pub unsafe fn run(&self, i: u32) -> Option<(*mut i64, u32)> {
+        let (chunk, place) = chunk_of(i, self.min_log);
+        // SAFETY: the caller's; the directory is its relation's, which outlives the reader.
+        let d = unsafe { &*self.dir };
+        if self.width != 8 || d.sealed(chunk).is_some() {
+            return None;
+        }
+        let left = chunk_rows(chunk, self.min_log) - place as u64;
+        Some((d.at(self.min_log, i).cast::<i64>(), left.min(u64::from(u32::MAX)) as u32))
     }
 }
 
@@ -273,17 +303,20 @@ impl Rows {
         true
     }
 
-    /// `init` with the columns' directories at `cols` (zeroed, `widths.len()` of them, in the same block).
+    /// `init` with the columns' directories at `cols` (`widths.len()` of them, in the same block): it and they written
+    /// whole, empty but for their widths.
     ///
     /// # Safety
     /// As `init`, and `cols` as said.
     pub unsafe fn init_in(this: *mut Rows, cols: *mut ColDir, widths: &[u32], min_log: u32) {
         assert!(min_log >= MIN_LOG, "min_log {min_log} under {MIN_LOG}");
         unsafe {
+            Rows::write_empty(this);
             for (c, &w) in widths.iter().enumerate() {
                 assert!(w == 4 || w == 8);
+                // Every field written: its memory holds what was there.
+                ColDir::write_empty(cols.add(c));
                 (*cols.add(c)).width = w;
-                (*cols.add(c)).runs = 0;
             }
             (*this).min_log = min_log;
             (*this).ncols = widths.len() as u32;
@@ -299,6 +332,24 @@ impl Rows {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// The bytes of its columns' chunks made that are in memory now (`mem::resident`; a sealed chunk's piece is
+    /// not read): a profile's measure beside the room they reserve.
+    pub fn resident(&self) -> usize {
+        let n = self.nchunks.load(Acquire) as usize;
+        (0..self.ncols as usize)
+            .map(|c| {
+                let d = self.col(c);
+                (0..n.min(d.chunk.len()))
+                    .filter(|&s| d.chunk[s].load(Relaxed) & SEALED == 0)
+                    .map(|s| {
+                        let start = std::ptr::from_ref(d).cast::<u8>().wrapping_offset(d.chunk[s].load(Relaxed) as isize);
+                        crate::mem::resident(start as usize, chunk_rows(s, self.min_log) as usize * d.width as usize)
+                    })
+                    .sum::<usize>()
+            })
+            .sum()
     }
 
     /// The rows the chunks made hold.
@@ -403,7 +454,7 @@ impl Rows {
                 let d = self.col(c);
                 let bytes = rows * d.width as usize;
                 // Not zeroed: a value is read only below `len`, written before its row is claimed (0325 step 5).
-                let Some(off) = block.try_alloc_chunk_any(bytes, align(bytes)) else {
+                let Some(off) = block.try_alloc_chunk(bytes, align(bytes)) else {
                     // The chunks this round took go back (to the free list, when the block keeps one).
                     for (c2, &at) in taken.iter().enumerate().take(c.min(8)) {
                         block.free_chunk(at, rows * self.col(c2).width as usize);
@@ -490,11 +541,14 @@ impl Rows {
                 if bytes * 4 > held * 3 {
                     continue;
                 }
-                let Some(at) = block.try_alloc_chunk_any(bytes, 64) else { continue };
-                // SAFETY: a fresh piece of `bytes` in this block: the descriptor, then its words.
+                let Some((at, fresh)) = block.try_alloc_chunk_fresh(bytes, 64) else { continue };
+                // SAFETY: a piece of `bytes` in this block, just taken: the descriptor, then its words, whose bits
+                // are set as packed (clear where the piece was used before).
                 unsafe {
-                    std::ptr::write_bytes(block.ptr::<u8>(at), 0, bytes);
                     let this = block.ptr::<crate::col::IntCol>(at);
+                    crate::col::IntCol::write_empty(this);
+                    let head = std::mem::size_of::<crate::col::IntCol>();
+                    block.clear_where_used(at + head, bytes - head, fresh);
                     let words = block.ptr::<u8>(at).add(std::mem::size_of::<crate::col::IntCol>()).cast::<u64>();
                     let (data, runs) = crate::col::IntCol::lay_out_at(this, words, &choice);
                     crate::col::write(&choice, &vals, data, runs);
@@ -566,6 +620,45 @@ impl Rows {
             .map(|(_, len, p)| unsafe { std::slice::from_raw_parts(p as *const u32, len) })
     }
 
+    /// Column `c`'s values at rows `from..from + out.len()` into `out`, read where they lie a chunk at a time: a
+    /// sealed chunk's decoded in one pass (`Dec::fill`), a raw chunk's as a slice; no per-row chunk arithmetic or
+    /// encoding dispatch (`get`'s). The rows are reserved.
+    pub fn read_range(&self, c: usize, from: u32, out: &mut [i64]) {
+        let d = self.col(c);
+        let end = u64::from(from) + out.len() as u64;
+        let mut done = 0usize;
+        while done < out.len() {
+            let i = from + done as u32;
+            let (k, place) = chunk_of(i, self.min_log);
+            let first = chunk_first(k, self.min_log);
+            let len = (chunk_rows(k, self.min_log).min(end - first) as usize) - place;
+            let o = &mut out[done..done + len];
+            if let Some(sealed) = d.sealed(k) {
+                sealed.dec().fill(place, o);
+            } else {
+                let (_, _, p) = self.chunk_raw(c, k, end).expect("a reserved row's chunk");
+                if d.width == 4 {
+                    // SAFETY: the chunk holds its rows' 4-byte values from `p`, `place + len` of them reserved.
+                    let s = unsafe { std::slice::from_raw_parts((p as *const u32).add(place), len) };
+                    if d.has_runs() {
+                        for (j, (o, &v)) in o.iter_mut().zip(s).enumerate() {
+                            // SAFETY: the column's runs are set (`set_runs`).
+                            *o = i64::from(unsafe { d.high(i + j as u32) }) << 32 | i64::from(v);
+                        }
+                    } else {
+                        for (o, &v) in o.iter_mut().zip(s) {
+                            *o = i64::from(v);
+                        }
+                    }
+                } else {
+                    // SAFETY: as above, 8-byte values.
+                    o.copy_from_slice(unsafe { std::slice::from_raw_parts((p as *const i64).add(place), len) });
+                }
+            }
+            done += len;
+        }
+    }
+
     /// Column `c`'s first `n` values into `out`, a chunk at a time (no per-row chunk arithmetic).
     pub fn read_col(&self, c: usize, n: u32, out: &mut [i64]) {
         let d = self.col(c);
@@ -626,6 +719,13 @@ impl Rows {
         if lo >= hi {
             return lo;
         }
+        // A column under key runs is ordered as its rows lie: by run (the high bits, unsigned), then by low bits, a
+        // value's `u64` order. A document's key past 2^31 makes its ids negative as `i64`, so a signed search of
+        // those rows answers out of that order. (This was `0..1 << 63`, which on an `i64` is `0..i64::MIN`, empty:
+        // the runs were never searched.)
+        if self.col(c).has_runs() {
+            return self.lower_bound_in_runs(c, lo, hi, key);
+        }
         let ml = self.min_log;
         let r = self.reader(c);
         let (mut ka, _) = chunk_of(lo, ml);
@@ -645,14 +745,6 @@ impl Rows {
         let a = (lo as u64).saturating_sub(start) as usize;
         let at = if let Some(sealed) = self.col(c).sealed(k) {
             sealed.lower_bound(a, len, key)
-        } else if self.col(c).has_runs() {
-            // A value's high bits are its run's: the search reads each row's value.
-            let (mut l, mut h) = (a, len);
-            while l < h {
-                let m = l + (h - l) / 2;
-                if r.get(start as u32 + m as u32) < key { l = m + 1 } else { h = m }
-            }
-            l
         } else if r.width == 4 {
             let s = unsafe { std::slice::from_raw_parts(p as *const u32, len) };
             a + s[a..].partition_point(|&v| (v as i64) < key)
@@ -663,14 +755,81 @@ impl Rows {
         start as u32 + at as u32
     }
 
+    /// `lower_bound` of a column under key runs (its values' high bits its runs', a document's key under a node id):
+    /// the runs searched for `key`'s high bits once, then the low bits of that run's rows alone. A search by `get`
+    /// searched the runs again for every row it read: `text(n, s)` by `n` at about 230 ns a probe of 17 k rows.
+    fn lower_bound_in_runs(&self, c: usize, lo: u32, hi: u32, key: i64) -> u32 {
+        let d = self.col(c);
+        // The high bits ordered as the values are, signed (a run of high bits 2^31 or more holds negative values).
+        let (kh, kl) = ((key >> 32) as i32, key as u32);
+        // SAFETY: the column has runs; run `m`'s first row is at `2 + 2m`, its high bits at `3 + 2m`.
+        let (t, count) = unsafe { d.runs_table() };
+        let first = |m: u32| unsafe { *t.add(2 + 2 * m as usize) };
+        let high = |m: u32| unsafe { *t.add(3 + 2 * m as usize) };
+        // The column sorted over `lo..hi`: its runs' high bits nondecreasing there. The first run of `key`'s high bits
+        // or above, and the first above them.
+        let (mut a, mut b) = (0u32, count);
+        while a < b {
+            let m = a + (b - a) / 2;
+            if (high(m) as i32) < kh { a = m + 1 } else { b = m }
+        }
+        let start = if a < count { first(a).max(lo) } else { hi };
+        if a == count || high(a) as i32 > kh || start >= hi {
+            return start.min(hi);
+        }
+        let mut e = a + 1;
+        while e < count && high(e) as i32 == kh {
+            e += 1;
+        }
+        let end = if e < count { first(e).min(hi) } else { hi };
+        // Rows `start..end` share `key`'s high bits: their low bits ordered, read as they lie.
+        self.lower_bound_low(c, start, end, kl, key)
+    }
+
+    /// The first row in `lo..hi` (rows of one high bits' run) whose low bits are not below `kl` (`key`'s): the chunks'
+    /// first rows, then the chunk's 4-byte slice, or its sealed encoding's search by the whole key.
+    fn lower_bound_low(&self, c: usize, lo: u32, hi: u32, kl: u32, key: i64) -> u32 {
+        if lo >= hi {
+            return lo;
+        }
+        let (ml, d) = (self.min_log, self.col(c));
+        let low = |i: u32| unsafe { d.low(ml, i) };
+        let (mut ka, _) = chunk_of(lo, ml);
+        let (kb, _) = chunk_of(hi - 1, ml);
+        let first = |k: usize| (chunk_first(k, ml) as u32).max(lo);
+        let mut b = kb;
+        while ka < b {
+            let m = (ka + b).div_ceil(2);
+            if low(first(m)) < kl { ka = m } else { b = m - 1 }
+        }
+        let k = ka;
+        if low(first(k)) >= kl {
+            return first(k);
+        }
+        let (start, len, p) = self.chunk_raw(c, k, hi as u64).expect("a chunk in range");
+        let a = (lo as u64).saturating_sub(start) as usize;
+        let at = if let Some(sealed) = d.sealed(k) {
+            sealed.lower_bound(a, len, key)
+        } else {
+            // SAFETY: the chunk's `len` rows of 4 bytes, from `p`.
+            let s = unsafe { std::slice::from_raw_parts(p as *const u32, len) };
+            a + s[a..].partition_point(|&v| v < kl)
+        };
+        start as u32 + at as u32
+    }
+
     /// The first row in `lo..hi` whose column `c` is greater than `key`, every row before `lo` being at most
     /// `key`: galloping forward from `lo`, for a key whose rows are few.
     pub fn upper_from(&self, c: usize, lo: u32, hi: u32, key: i64) -> u32 {
         let r = self.reader(c);
+        // A column under key runs in its rows' order, a value's `u64` (`lower_bound`): another document's negative
+        // ids after `key`'s rows are past it, not at most it.
+        let runs = self.col(c).has_runs();
+        let at_most = |v: i64| if runs { (v as u64) <= (key as u64) } else { v <= key };
         // Rows lo..lo + step are at most key; find a step past which a row is greater.
         let mut step = 1u32;
         let mut a = lo;
-        while a < hi && r.get(a) <= key {
+        while a < hi && at_most(r.get(a)) {
             a = lo + step;
             step *= 2;
         }
@@ -678,7 +837,7 @@ impl Rows {
         let (mut l, mut h) = (lo + (step / 4).min(hi - lo), a.min(hi));
         while l < h {
             let m = l + (h - l) / 2;
-            if r.get(m) <= key { l = m + 1 } else { h = m }
+            if at_most(r.get(m)) { l = m + 1 } else { h = m }
         }
         l
     }
@@ -772,6 +931,18 @@ mod tests {
                 assert_eq!(r.get(i), want);
                 assert_eq!(back[i as usize], want);
             }
+            // Ranges from inside a chunk, across chunks' ends, to the last row (`read_range`).
+            for (from, len) in [(0u32, n), (1, 9), (63, 2), (1_000, 7_777), (n - 300, 300), (12_345, 1)] {
+                let mut got = vec![0i64; len as usize];
+                rows.read_range(c, from, &mut got);
+                for (j, &g) in got.iter().enumerate() {
+                    assert_eq!(g, col(c, i64::from(from) + j as i64), "row {} of column {c}, read from {from}", from as usize + j);
+                }
+                // A chunk at a time (`ColRead::each`), sealed chunks included.
+                let mut each = Vec::with_capacity(len as usize);
+                r.each(from, from + len, |v| each.push(v));
+                assert_eq!(each, got, "column {c}'s rows from {from}, a chunk at a time");
+            }
         }
         let vals: Vec<i64> = (0..n).map(|i| col(0, i64::from(i))).collect();
         for key in (-3..vals[vals.len() - 1] + 4).step_by(997) {
@@ -844,13 +1015,14 @@ mod tests {
     /// high bits are not its row's run's is refused.
     #[test]
     fn a_columns_key_runs_read_as_its_values() {
-        let block = Block::anon(kind::FACTS, 64 << 20);
+        let block = Block::anon(kind::FACTS, 64 << 20).with_free_list();
         let lock = Mutex::new(());
         let rows: &Rows = unsafe { &*block.alloc_t::<Rows>(1) };
         unsafe { Rows::init(rows as *const Rows as *mut Rows, &block, &[4, 4], MIN_LOG) };
-        // Documents of uneven rows (one of a single row), keys ascending, past a u32 once shifted.
+        // Documents of uneven rows (one of a single row), keys ascending, past a u32 once shifted: the last the most a
+        // column sorted as its values are can hold (`i32::MAX`: above it, its values are negative).
         let firsts = [0u32, 1, 2_900, 2_901, 7_000, 19_999];
-        let keys = [3u32, 9, 10, 4_000_000, 4_000_001, u32::MAX];
+        let keys = [3u32, 9, 10, 4_000_000, 4_000_001, i32::MAX as u32];
         let t = alloc_runs(&block, firsts.len());
         for (k, (&f, &key)) in firsts.iter().zip(&keys).enumerate() {
             unsafe { put_run(t, k, f, key) };
@@ -873,14 +1045,26 @@ mod tests {
         let mut back = vec![0i64; vals.len()];
         rows.read_col(0, n, &mut back);
         assert_eq!(back, vals);
-        for key in [vals[0] - 1, vals[0], vals[1], vals[2_899] + 1, vals[2_901], vals[12_345], vals[19_999], i64::MAX] {
-            for (lo, hi) in [(0, n), (17, n - 5), (4_000, 4_100)] {
-                let want_lo = lo + vals[lo as usize..hi as usize].partition_point(|&v| v < key) as u32;
-                assert_eq!(rows.lower_bound(0, lo, hi, key), want_lo, "lower {key} in {lo}..{hi}");
-                let want_hi = lo.max(want_lo) + vals[want_lo as usize..hi as usize].partition_point(|&v| v <= key) as u32;
-                assert_eq!(rows.upper_from(0, want_lo, hi, key), want_hi, "upper {key} in {lo}..{hi}");
+        // The searches, the runs searched once and then a run's low bits (`lower_bound_in_runs`), raw and then sealed
+        // (a sealed chunk holds whole values, searched by the whole key). Keys between runs, inside a run, past its
+        // last low bits, and below and past every row. The rows are in their values' `u64` order: the last document's
+        // key, `u32::MAX`, makes its ids negative as `i64` (keys `i64::MIN` and -1 fall before and past them).
+        assert!(vals.windows(2).all(|w| (w[0] as u64) <= (w[1] as u64)), "the rows in their values' u64 order");
+        let keys = [vals[0] - 1, vals[0], vals[1], vals[2_899] + 1, vals[2_900] - 1, vals[2_901], vals[12_345], vals[12_345] + 1, vals[19_998] + 2, vals[19_999], 5 << 32, i64::MAX, i64::MIN, -1];
+        let search = |what: &str| {
+            for key in keys {
+                for (lo, hi) in [(0, n), (17, n - 5), (4_000, 4_100), (2_899, 2_902), (2_901, 2_901), (19_990, n)] {
+                    let want_lo = lo + vals[lo as usize..hi as usize].partition_point(|&v| (v as u64) < (key as u64)) as u32;
+                    assert_eq!(rows.lower_bound(0, lo, hi, key), want_lo, "{what}: lower {key:#x} in {lo}..{hi}");
+                    let want_hi = lo.max(want_lo) + vals[want_lo as usize..hi as usize].partition_point(|&v| (v as u64) <= (key as u64)) as u32;
+                    assert_eq!(rows.upper_from(0, want_lo, hi, key), want_hi, "{what}: upper {key:#x} in {lo}..{hi}");
+                }
             }
-        }
+        };
+        search("raw");
+        let (_, sealed) = unsafe { rows.seal(&block) };
+        assert!(sealed > 0 && (0..rows.nchunks.load(Relaxed) as usize).any(|k| rows.col(0).sealed(k).is_some()), "some chunk of the runs column sealed");
+        search("sealed");
         // Row 1's run is key 9's: a value of another document's key is refused.
         let refused = std::panic::catch_unwind(|| unsafe { rows.put(1, 0, 3 << 32 | 7) });
         assert!(refused.is_err(), "a value under another run's high bits");
