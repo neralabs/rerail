@@ -14,10 +14,11 @@
 use crate::code_rule_dsl::language::GrammarDialect;
 use crate::code_rule_dsl::tape::{FileImage, Grammar, TapeImage, TemplateError, TreeParser, Source};
 
-/// The parser's dialect for `grammar`'s language (`None`: neither C nor C++).
+/// The parser's dialect for `grammar`'s language (`None`: neither C, UglyKL nor C++).
 fn dialect(grammar: &Grammar) -> Option<rerail_c_lean::Dialect> {
     match grammar.lang {
-        GrammarDialect::C => Some(rerail_c_lean::Dialect::C),
+        // UglyKL is C to the parser; its tape carries its own tag (the grammar's, `lean_named`).
+        GrammarDialect::C | GrammarDialect::Uglykl => Some(rerail_c_lean::Dialect::C),
         GrammarDialect::Cpp => Some(rerail_c_lean::Dialect::Cpp),
         _ => None,
     }

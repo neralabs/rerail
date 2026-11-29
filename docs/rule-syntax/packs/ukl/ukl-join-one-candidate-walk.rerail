@@ -1,6 +1,6 @@
 .policy "ukl-join-one-candidate-walk" revision 1
 .description "The join program's kernel walks a binding's candidates in one body each for stages, probes, aggregates and string joins, each reached from one site: the M1's back end numbers every inlined loop's exits in one function and its tests read 8 bits."
-.language c
+.language uglykl
 .mode steer
 .scope include "**/join_stages.uglykl"
 // Decision 0672: Apple's G13 (the M1s) back end inlines every function of `join_run` (`UKL_LARGE` ones too), numbers

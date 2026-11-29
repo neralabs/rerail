@@ -254,6 +254,26 @@ fn the_join_kernel_walks_its_candidates_in_one_body() {
     assert!(report["nodes"].as_u64().is_some_and(|n| n > 10_000), "{report:#}");
 }
 
+/// UglyKL is a language of its own (`languages/uglykl.json`), read with C's parser: a `c` rule reads `.c` files
+/// alone, an `uglykl` rule `.uglykl` files alone, though the two files hold the same function.
+#[test]
+fn uglykl_and_c_rules_read_their_own_files_alone() {
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension("uglykl-not-c");
+    std::fs::create_dir_all(&root).unwrap();
+    let body = "UKL_INLINE uint32_t twice(uint32_t x) { return x + x; }\n";
+    std::fs::write(root.join("k.uglykl"), body).unwrap();
+    std::fs::write(root.join("k.c"), body).unwrap();
+    for (language, file) in [("c", "k.c"), ("uglykl", "k.uglykl")] {
+        let rule = root.join(format!("{language}.rerail"));
+        std::fs::write(&rule, format!(".policy \"fns-{language}\" revision 1\n.description \"Function definitions.\"\n.language {language}\n.mode log\n.violation f(at: node) code \"F1\" \"a function\"\nf(n) :- kind(n, \"function_definition\").\n")).unwrap();
+        let report = crate::code_rule_dsl::tools::run_rr(&rule, &root, &root.join(format!("out-{language}")), &serde_json::Value::Null).unwrap();
+        let files: Vec<String> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["file"].as_str().or(d["path"].as_str()).unwrap_or("").to_owned()).collect();
+        assert_eq!(files.len(), 1, "{language}: {report:#}");
+        assert!(files[0].ends_with(file), "{language} read {files:?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A rule's performance is checked with rules over its file (`packs/rr/rr-strlen-of-a-text.rerail`): a text made only
 /// for `strlen` is `@text_len`'s. A clause whose text another literal or its head reads too is not reported.
 #[test]

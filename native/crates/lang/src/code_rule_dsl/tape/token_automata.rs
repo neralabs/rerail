@@ -33,6 +33,10 @@ pub(crate) const GRAMMARS: [(&str, &str); 21] = [
     ("Cpp", "token-grammars/cpp"),
 ];
 
+/// Dialects read with another's grammar (`languages/*.json`: the same `grammar`), each with that dialect's variant:
+/// they share its automata, built once. UglyKL is read with tree-sitter-c.
+pub(crate) const SHARED: [(&str, &str); 1] = [("Uglykl", "C")];
+
 /// The grammars of `GRAMMARS` only tests parse (`GrammarDialect`'s test-only dialects): their arms are built
 /// under `cfg(any(test, feature = "test-hooks"))`, as the dialects are. None now: Kotlin, Swift and Scala are
 /// product languages (decision 0326).

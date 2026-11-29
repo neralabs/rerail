@@ -772,8 +772,7 @@ export const LANGUAGE_REGISTRY = /* registry */ [
         "label": "c",
         "variant": "C",
         "suffixes": [
-          ".c",
-          ".uglykl"
+          ".c"
         ],
         "parser": "tree-sitter",
         "grammar": "ast-grep:C",
@@ -849,13 +848,40 @@ export const LANGUAGE_REGISTRY = /* registry */ [
       "formatArgs": "refused"
     },
     "suppressions": []
+  },
+  {
+    "format": "rerail.language/v1",
+    "id": "uglykl",
+    "status": "supported",
+    "family": "c",
+    "dialects": [
+      {
+        "label": "uglykl",
+        "variant": "Uglykl",
+        "suffixes": [
+          ".uglykl"
+        ],
+        "parser": "tree-sitter",
+        "grammar": "ast-grep:C",
+        "tapeTag": 35
+      }
+    ],
+    "builtWith": "c",
+    "capabilities": {
+      "scope": "not-supported-yet",
+      "value": "not-supported-yet",
+      "arguments": "not-supported-yet",
+      "calls": "not-supported-yet",
+      "formatArgs": "not-supported-yet"
+    },
+    "suppressions": []
   }
 ] /* end registry */ as const;
 
 /** Every language a rule may name: supported, then planned. */
-export const CODE_RULE_LANGUAGE_IDS = ["python", "typescript", "javascript", "php", "blade", "rust", "sql", "vue", "rr", "json", "python-format", "eslint-directive", "java", "csharp", "html", "css", "markdown", "kotlin", "swift", "scala", "go", "c", "cpp", "regex"] as const;
+export const CODE_RULE_LANGUAGE_IDS = ["python", "typescript", "javascript", "php", "blade", "rust", "sql", "vue", "rr", "json", "python-format", "eslint-directive", "java", "csharp", "html", "css", "markdown", "kotlin", "swift", "scala", "go", "c", "cpp", "regex", "uglykl"] as const;
 /** The languages the engine reads. */
-export const CODE_RULE_AST_LANGUAGES = ["python", "typescript", "javascript", "php", "blade", "rust", "sql", "vue", "rr", "json", "python-format", "eslint-directive", "java", "csharp", "html", "css", "markdown", "kotlin", "swift", "scala", "go", "c", "cpp", "regex"] as const;
+export const CODE_RULE_AST_LANGUAGES = ["python", "typescript", "javascript", "php", "blade", "rust", "sql", "vue", "rr", "json", "python-format", "eslint-directive", "java", "csharp", "html", "css", "markdown", "kotlin", "swift", "scala", "go", "c", "cpp", "regex", "uglykl"] as const;
 /** The languages a rule may name that the engine does not read yet. */
 export const CODE_RULE_PLANNED_LANGUAGES = [] as const;
 /** The semantic families of the supported languages. */

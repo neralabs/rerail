@@ -2014,6 +2014,7 @@ fn the_lean_parsers_are_their_languages_top_tier() {
         (GrammarDialect::Java, "lean Java parser"),
         (GrammarDialect::Go, "lean Go parser"),
         (GrammarDialect::C, "lean C parser"),
+        (GrammarDialect::Uglykl, "lean UglyKL parser"),
         (GrammarDialect::Cpp, "lean C++ parser"),
         (GrammarDialect::CSharp, "lean C# parser"),
         (GrammarDialect::Php, "lean PHP parser"),
@@ -4779,6 +4780,21 @@ fn c_tapes_from_the_lean_parser_are_tree_sitters() {
         "int x = 1 +;\n",
     ];
     c_lean_matches_tree_sitter(GrammarDialect::C, &sources, &invalid);
+}
+
+/// UglyKL (`languages/uglykl.json`) is read by the lean C parser as C, its tapes under its own tag (35), the ones
+/// tree-sitter-c's tree encodes to under it. A kernel's shapes the parser reads: a step walk, a struct, a switch.
+#[test]
+fn uglykl_tapes_from_the_lean_parser_are_tree_sitters() {
+    assert_eq!(crate::code_rule_dsl::language::tape_tag(GrammarDialect::Uglykl), Some(35));
+    let sources = [
+        "",
+        "typedef struct { uint32_t lo; uint32_t hi; uint32_t ncols; uint32_t arith[8][4]; } StageP;\n",
+        "uint32_t cand_next(StageP s, uint32_t how, uint32_t q) { return how == 0u ? q + 1u : s.lo; }\n",
+        "void stage_one(StageP s, uint32_t* out) {\n  uint32_t at = 0u;\n  for (uint32_t q = s.lo; q < s.hi && at < 16u; q = cand_next(s, 0u, q)) {\n    switch (q & 3u) { case 1u: case 2u: out[at++] = q; break; default: continue; }\n  }\n}\n",
+    ];
+    let invalid = ["void f( {\n", "uint32_t x = (1u,\n"];
+    c_lean_matches_tree_sitter(GrammarDialect::Uglykl, &sources, &invalid);
 }
 
 #[test]

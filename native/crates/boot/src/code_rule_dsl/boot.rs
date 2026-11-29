@@ -357,6 +357,8 @@ pub fn install_languages(tests: bool) {
             // The lean C parser (`tape::c_lean`, decision 0317); a file it refuses goes to
             // tree-sitter-c.
             parsers.push(tape::ParserImpl { dialect: language::GrammarDialect::C, name: "lean C parser", rank: 0, runs: true, parser: &tape::c_lean::Lean });
+            // UglyKL (`languages/uglykl.json`, built with C) is read by the same parser as C, as a language of its own.
+            parsers.push(tape::ParserImpl { dialect: language::GrammarDialect::Uglykl, name: "lean UglyKL parser", rank: 0, runs: true, parser: &tape::c_lean::Lean });
         }
         if cfg!(feature = "lang-cpp") {
             // The lean C++ parser (`tape::c_lean`, decision 0317); a file it refuses goes to

@@ -8,8 +8,7 @@
       "label": "c",
       "variant": "C",
       "suffixes": [
-        ".c",
-        ".uglykl"
+        ".c"
       ],
       "parser": "tree-sitter",
       "grammar": "ast-grep:C",

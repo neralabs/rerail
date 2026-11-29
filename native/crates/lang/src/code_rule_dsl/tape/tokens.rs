@@ -503,7 +503,8 @@ pub fn grammar_json(lang: GrammarDialect) -> Option<&'static str> {
         GrammarDialect::Swift => grammar!("token-grammars/swift"),
         GrammarDialect::Scala => grammar!("token-grammars/scala"),
         GrammarDialect::Go => grammar!("token-grammars/go"),
-        GrammarDialect::C => grammar!("token-grammars/c"),
+        // UglyKL is read with tree-sitter-c (`languages/uglykl.json`): C's tokens.
+        GrammarDialect::C | GrammarDialect::Uglykl => grammar!("token-grammars/c"),
         GrammarDialect::Cpp => grammar!("token-grammars/cpp"),
         _ => return None,
     })
