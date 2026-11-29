@@ -6335,7 +6335,13 @@ pub mod tests {
             let (d, w) = (r.index_at(ix.index as usize), h.index_at(hosts));
             if std::ptr::eq(dev, &placed) {
                 let end = dev.home.as_ref().unwrap().block.offset_of(d.rows.as_slice().as_ptr()) + 4 * n;
-                assert!(end as u64 > placed.buffer.buffer.length(), "the case: the index past the buffer its relation was bound by");
+                // A device binds a block by a wrap of its used extent; the host (the CPU device) by its whole
+                // reservation, which no index outgrows (`Block::device_buffer`): there the case cannot arise.
+                if rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.is_cpu()) {
+                    assert!(end as u64 <= placed.buffer.buffer.length(), "the host's bind holds the index: its block's whole reservation");
+                } else {
+                    assert!(end as u64 > placed.buffer.buffer.length(), "the case: the index past the buffer its relation was bound by");
+                }
             }
             assert_eq!(d.mask, w.mask);
             assert_eq!(d.offs.as_slice(), w.offs.as_slice(), "{cols:?}: the buckets");
