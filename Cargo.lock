@@ -5689,6 +5689,7 @@ name = "rerail-python-aot"
 version = "0.1.0"
 dependencies = [
  "rerail-python-aot",
+ "rerail-simd",
  "rerail-simd8",
  "rerail-tape-format",
 ]
