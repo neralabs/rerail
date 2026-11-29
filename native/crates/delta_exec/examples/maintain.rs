@@ -1,12 +1,15 @@
-//! Decision 0328's spike: maintenance on 0266's blocks, from the deltas alone.
+//! Decision 0328's spike: maintenance from the deltas alone, each relation a trace (decision 0686).
 //!
 //! The question (the user, 2026-11-17): with immutable blocks and deltas, is anything needed beyond reading the
 //! deltas? Here a run keeps nothing but the relations themselves: no counts, no levels, no support relations, no
-//! maintained forms. The last run's block is the old state, read in place; this run's delta block is the new one.
-//! A relation's change in this run is read off its delta: its kills past the carried ones, its rows past the carried
-//! ones.
+//! maintained forms. Each relation is a trace (`rerail_delta_exec::trace::Trace`): a chain of frozen layers, each
+//! continuing the one below by block id, so a run writes only its change. The kept state, read in place through a
+//! launch over the traces' heads, is the old state; each stratum's change is committed as its traces' new layers,
+//! the new state; a relation's change in this run is read off its trace (`Trace::change`, in the change's size). At
+//! the run's end each trace's layers of the run roll up into one, then the geometric policy merges the layers below
+//! (`Trace::roll_up_run`): nothing is carried from run to run.
 //!
-//! The program, one `Facts` block in five strata, over documents' `def`, `imp` and `call` rows:
+//! The program, ten traces in five strata, over documents' `def`, `imp` and `call` rows:
 //!
 //! ```text
 //! S1  edge(a, b)          :- imp(a, n), def(b, n), a != b.          a projection: many derivations a row
@@ -19,9 +22,10 @@
 //!     uses(a, b)          :- resolved(a, _, b).
 //! ```
 //!
-//! Each edit is applied three ways, each from the same kept block, each into a delta of its own:
+//! Each edit's change of each derived stratum is found five ways, each from the same old and new states (the
+//! strata below committed), and the five must agree; it is committed once:
 //!
-//! - **again:** every derived stratum derived again into scratch, then diffed into the delta (what 0090 §4's
+//! - **again:** every derived stratum derived again into scratch, then diffed against the old state (what 0090 §4's
 //!   threshold falls back to);
 //! - **delta:** each non-recursive stratum joined from its reads' deltas (removed rows over the old state, added over
 //!   the new), its removal candidates rechecked by a probe over the new state, and the recursive stratum derived
@@ -32,19 +36,23 @@
 //! - **delta+levels:** the same, and the recursive stratum by 0090's *levels, checked*: each row's level (one more
 //!   than its derivation's highest), kept; a removal candidate survives when a derivation from lower levels does.
 //!   The kept levels are the one piece of state beyond the relations. Here they are a side map computed outside the
-//!   timed part (in a block they would be a column); the levels the edit changes are counted.
+//!   timed part (in a trace they would be a column, 0364); the levels the edit changes are counted.
 //!
-//! Every result is checked against a derive from scratch, by every relation's digest.
+//! Every edit's state is checked against a derive from scratch, every relation's rows.
 //!
 //! The last edit is a big one: one document's every definition removed.
 //!
 //! Usage: `maintain [docs] [edits]`.
 
-use rerail_blocks::facts::{Facts, FrozenFacts, RelDef, Schema};
-use rerail_blocks::relation::{Spec, View};
+use rerail_blocks::bistate::{ColumnIndex, Read, RowId};
+use rerail_blocks::gens::Table;
+use rerail_blocks::layer::{ColType, IndexSpec, Shape};
+use rerail_blocks::relation::View;
 use rerail_blocks::{footprint, retired};
+use rerail_delta_exec::dir::{BlockId, Directory, Launch};
+use rerail_delta_exec::op::{Runner, Tiling};
+use rerail_delta_exec::trace::{RollUp, Trace};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
 
 // ---- the program ----
 
@@ -81,26 +89,37 @@ const USES: usize = 9;
 const INPUTS: [usize; 3] = [DEF, IMP, CALL];
 const NREL: usize = 10;
 
-fn spec(widths: &[u32], indexes: &[&[u16]]) -> Spec {
-    Spec { widths: widths.to_vec(), sort: Some(0), indexes: indexes.iter().map(|k| k.to_vec()).collect(), min_log: 10 }
+/// A relation: its name, its stratum, its columns and the columns its trace's layers index (a hash index each).
+struct Rel {
+    name: &'static str,
+    stratum: usize,
+    arity: usize,
+    index: &'static [u16],
 }
 
-fn schema() -> Arc<Schema> {
-    let two = || spec(&[4, 4], &[&[0], &[1]]);
-    let three = || spec(&[4, 4, 4], &[&[0], &[2]]);
-    let rels: Vec<(&str, usize, Spec)> = vec![
-        ("def", 0, two()),
-        ("imp", 0, two()),
-        ("call", 0, three()),
-        ("edge", 1, two()),
-        ("defined", 1, spec(&[4], &[&[0]])),
-        ("unresolved", 2, three()),
-        ("resolved", 2, three()),
-        ("reach", 3, two()),
-        ("tainted", 4, spec(&[4], &[&[0]])),
-        ("uses", 4, two()),
-    ];
-    Arc::new(Schema { rels: rels.into_iter().map(|(n, s, sp)| RelDef { name: n.into(), stratum: s, spec: sp }).collect(), nstrata: 5 })
+const RELS: [Rel; NREL] = [
+    Rel { name: "def", stratum: 0, arity: 2, index: &[0, 1] },
+    Rel { name: "imp", stratum: 0, arity: 2, index: &[0, 1] },
+    Rel { name: "call", stratum: 0, arity: 3, index: &[0, 2] },
+    Rel { name: "edge", stratum: 1, arity: 2, index: &[0, 1] },
+    Rel { name: "defined", stratum: 1, arity: 1, index: &[0] },
+    Rel { name: "unresolved", stratum: 2, arity: 3, index: &[0, 2] },
+    Rel { name: "resolved", stratum: 2, arity: 3, index: &[0, 2] },
+    Rel { name: "reach", stratum: 3, arity: 2, index: &[0, 1] },
+    Rel { name: "tainted", stratum: 4, arity: 1, index: &[0] },
+    Rel { name: "uses", stratum: 4, arity: 2, index: &[0, 1] },
+];
+const NSTRATA: usize = 5;
+
+fn in_stratum(s: usize) -> impl Iterator<Item = usize> {
+    (0..NREL).filter(move |&r| RELS[r].stratum == s)
+}
+
+/// Relation `r`'s trace's shape: 32-bit columns in their order, partitioned by the first, a hash index of each of its
+/// `index` columns.
+fn shape(r: usize) -> Shape {
+    let a = RELS[r].arity;
+    Shape { indexes: RELS[r].index.iter().map(|&c| IndexSpec::Hash(vec![c])).collect(), ..Shape::run(vec![ColType::I32; a], (0..a as u16).collect(), Some(0)) }
 }
 
 fn program() -> Vec<Rule> {
@@ -130,48 +149,26 @@ trait Src {
     }
 }
 
-/// A frozen relation: a full block's, or a base and its delta read as one (`View`), through its hash indexes.
-struct VSrc<'a>(View<'a>);
+/// A trace's state, read where its layers lie (`relation::View::chain`): a probe by its layers' indexes
+/// (`Read::matching`), a scan in its canonical order (`Read::scan`).
+struct TSrc<'a>(View<'a>);
 
-impl Src for VSrc<'_> {
+impl Src for TSrc<'_> {
     fn probe(&self, cols: &[usize], key: &[i64], f: &mut dyn FnMut(&[i64]) -> bool) -> bool {
         let v = &self.0;
         let a = v.arity();
         let mut row = [0i64; 8];
-        let mut emit = |id: u32| -> bool {
+        let mut emit = |id: RowId| -> bool {
             for (c, cell) in row.iter_mut().enumerate().take(a) {
-                *cell = v.get(id, c);
-            }
-            if !cols.iter().zip(key).all(|(&c, &k)| row[c] == k) {
-                return true;
+                *cell = Read::get(v, id, ColumnIndex::new(c as u16));
             }
             f(&row[..a])
         };
-        // The index whose columns are all bound, the widest.
-        let ixs = v.rel().indexes.as_slice();
-        let best = ixs.iter().enumerate().filter(|(_, ix)| ix.key[..ix.ncols as usize].iter().all(|c| cols.contains(&(*c as usize)))).max_by_key(|(_, ix)| ix.ncols);
-        match best {
-            Some((i, ix)) => {
-                let mut k = [0i64; 4];
-                for (j, c) in ix.key[..ix.ncols as usize].iter().enumerate() {
-                    k[j] = key[cols.iter().position(|x| *x == *c as usize).unwrap()];
-                }
-                let k = &k[..ix.ncols as usize];
-                for id in v.probe_iter(i, k) {
-                    if !emit(id) {
-                        return false;
-                    }
-                }
-            }
-            None => {
-                for id in v.ordered_iter() {
-                    if !emit(id) {
-                        return false;
-                    }
-                }
-            }
+        if cols.is_empty() {
+            return Read::scan(v).all(&mut emit);
         }
-        true
+        let cs: Vec<ColumnIndex> = cols.iter().map(|&c| ColumnIndex::new(c as u16)).collect();
+        Read::matching(v, &cs, key).all(&mut emit)
     }
 }
 
@@ -457,48 +454,23 @@ fn edit(doc: &mut Doc, d: u64, seed: u64) {
     }
 }
 
-// ---- blocks ----
+// ---- the kept state: a trace a relation ----
 
-fn reserve() -> usize {
-    std::env::var("MAINTAIN_RESERVE_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(1024usize) << 20
-}
-
-fn push_all(f: &Facts, r: usize, rows: impl Iterator<Item = Vec<i64>>) {
-    let w = f.w(r);
-    let flat: Vec<i64> = rows.flatten().collect();
-    w.extend(&flat);
-}
-
-/// Each relation of a block as a source (`Missing` where not made).
-fn srcs_of<'a>(views: &'a [Option<VSrc<'a>>]) -> Vec<&'a dyn Src> {
+/// Each relation of a state as a source (`Missing` where not made).
+fn srcs_of<S: Src>(views: &[Option<S>]) -> Vec<&dyn Src> {
     views.iter().map(|v| v.as_ref().map_or(&MISSING as &dyn Src, |v| v as &dyn Src)).collect()
 }
 
-/// Derives stratum `s` of `f` from scratch (every lower stratum frozen in `f`), its relations made, then frozen.
-fn derive_stratum(f: &Facts, prog: &[Rule], s: usize, stats: &mut Stats) {
-    let rels: Vec<usize> = f.schema.in_stratum(s).collect();
-    let views: Vec<Option<VSrc>> = (0..NREL).map(|r| (f.schema.rels[r].stratum < s).then(|| VSrc(f.view(r)))).collect();
-    let mut mems: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(f.schema.rels[r].spec.widths.len()))).collect();
-    let rules: Vec<&Rule> = prog.iter().filter(|r| rels.contains(&r.head)).collect();
-    fixpoint(&rules, &rels, &views, &mut mems, None, stats);
-    for &r in &rels {
-        f.create(r);
-        push_all(f, r, std::mem::take(&mut mems.get_mut(&r).unwrap().rows).into_iter());
-        f.freeze_rel(r);
-    }
-}
-
 /// Semi-naive: the rules' heads in `rels` (held in `mems`, read as they grow), from `start` (rows already in `mems`,
-/// the first wave's delta) or from the rules that read none of `rels`. Other relations are read in `views`.
-fn fixpoint(rules: &[&Rule], rels: &[usize], views: &[Option<VSrc>], mems: &mut BTreeMap<usize, Mem>, start: Option<BTreeMap<usize, Vec<Vec<i64>>>>, stats: &mut Stats) {
+/// the first wave's delta) or from the rules that read none of `rels`. Other relations are read in `srcs`.
+fn fixpoint(rules: &[&Rule], rels: &[usize], srcs: &[&dyn Src], mems: &mut BTreeMap<usize, Mem>, start: Option<BTreeMap<usize, Vec<Vec<i64>>>>, stats: &mut Stats) {
     let mut delta: BTreeMap<usize, Vec<Vec<i64>>> = match start {
         Some(d) => d,
         None => {
             let mut d: BTreeMap<usize, Vec<Vec<i64>>> = BTreeMap::new();
             for rule in rules.iter().filter(|r| !rels.iter().any(|&h| reads(r, h))) {
-                let srcs = srcs_of(views);
                 let mut found = Vec::new();
-                solve(rule, (1 << rule.body.len()) - 1, &mut [None; 8], &srcs, stats, &mut |e| {
+                solve(rule, (1 << rule.body.len()) - 1, &mut [None; 8], srcs, stats, &mut |e| {
                     found.push(head_of(rule, e));
                     true
                 });
@@ -519,7 +491,7 @@ fn fixpoint(rules: &[&Rule], rels: &[usize], views: &[Option<VSrc>], mems: &mut 
                 let Some(rows) = delta.get(r).filter(|_| rels.contains(r)) else { continue };
                 let mut found = Vec::new();
                 {
-                    let mut srcs = srcs_of(views);
+                    let mut srcs = srcs.to_vec();
                     for (&m, mem) in mems.iter() {
                         srcs[m] = mem;
                     }
@@ -536,83 +508,128 @@ fn fixpoint(rules: &[&Rule], rels: &[usize], views: &[Option<VSrc>], mems: &mut 
     }
 }
 
-/// A full block derived from the documents: the oracle, and the cold run.
-fn cold(sc: &Arc<Schema>, prog: &[Rule], docs: &[Doc], stats: &mut Stats) -> FrozenFacts {
-    let f = Facts::full(1, sc.clone(), reserve());
-    f.begin(0);
+/// Every relation derived from the documents, in memory: the oracle, and the cold run's rows.
+fn derive(prog: &[Rule], docs: &[Doc], stats: &mut Stats) -> Vec<Mem> {
+    let mut mems: Vec<Mem> = (0..NREL).map(|r| Mem::new(RELS[r].arity)).collect();
     for (k, &r) in INPUTS.iter().enumerate() {
-        f.create(r);
-        push_all(&f, r, docs.iter().flat_map(|d| d.rows[k].iter().cloned()));
-        f.freeze_rel(r);
+        for row in docs.iter().flat_map(|d| &d.rows[k]) {
+            mems[r].insert(row);
+        }
     }
-    f.end(0);
-    for s in 1..sc.nstrata {
-        f.begin(s);
-        derive_stratum(&f, prog, s, stats);
-        f.end(s);
+    for s in 1..NSTRATA {
+        let rels: Vec<usize> = in_stratum(s).collect();
+        let rules: Vec<&Rule> = prog.iter().filter(|r| rels.contains(&r.head)).collect();
+        let mut own: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(RELS[r].arity))).collect();
+        {
+            let srcs: Vec<&dyn Src> = (0..NREL).map(|r| if RELS[r].stratum < s { &mems[r] as &dyn Src } else { &MISSING }).collect();
+            fixpoint(&rules, &rels, &srcs, &mut own, None, stats);
+        }
+        for (r, m) in own {
+            mems[r] = m;
+        }
     }
-    seal(f)
+    mems
 }
 
-fn seal(f: Facts) -> FrozenFacts {
-    f.freeze()
-}
-
-/// The id of `row` in `v`, if live.
-fn find(v: &View, row: &[i64]) -> Option<u32> {
-    v.probe_iter(0, &row[..1]).find(|&id| (0..row.len()).all(|c| v.get(id, c) == row[c]))
-}
-
-/// Where this run's changes of each relation start: its rows and kills once carried.
-#[derive(Clone, Copy, Default)]
-struct Mark {
-    rows: u32,
-    kills: u32,
-}
-
-/// A relation's change in this run, read off the delta: the rows it lost (from the old block) and gained.
+/// A relation's change in this run, read off its trace: the rows it lost and gained.
 #[derive(Default)]
 struct Change {
     removed: Vec<Vec<i64>>,
     added: Vec<Vec<i64>>,
 }
 
-/// Read before the relation is frozen: freezing sorts a delta's own rows in place, so past it the rows this run pushed
-/// are no longer the ones past the carried mark. This run's kills name rows of the old block (`old`'s ids, which the
-/// carry kept); its pushes are its own rows past the mark. The new state is the old one less the rows killed plus the
-/// rows pushed, so a pushed row the old block holds live, or one also killed, is no change, and a killed row pushed
-/// again is none either.
-fn change(old: &FrozenFacts, f: &Facts, r: usize, m: Mark) -> Change {
-    let rel = f.rel(r).unwrap();
-    assert!(!rel.is_frozen(), "a change is read before its relation freezes");
-    let ov = old.view(r);
-    let a = rel.arity as usize;
-    let killed: Vec<Vec<i64>> = (m.kills..rel.killed.len()).map(|k| ov.row(rel.killed.get(k, 0) as u32)).collect();
-    let pushed: HashSet<Vec<i64>> = (m.rows..rel.rows.len()).map(|i| (0..a).map(|c| rel.rows.get(i, c)).collect()).collect();
-    let mut seen = HashSet::new();
-    let removed = killed.iter().filter(|row| !pushed.contains(*row) && seen.insert(*row)).cloned().collect();
-    let mut added: Vec<Vec<i64>> = pushed.into_iter().filter(|row| find(&ov, row).is_none()).collect();
-    added.sort();
-    Change { removed, added }
+/// Rows to write into a trace: each with its diff (`-1` a row killed, `1` a row added).
+type Pairs = BTreeMap<usize, Vec<(Vec<i64>, i32)>>;
+
+/// The kept state: a trace a relation, its layers' blocks in `dir`, committed by `ops` (the CPU's runner). Its traces
+/// never roll up while a run goes (`RollUp::Never`): a run's before is a layer of its chain until the run's changes are
+/// read; `end` rolls the run up.
+struct Kept {
+    ops: Runner,
+    dir: Directory,
+    traces: Vec<Trace>,
 }
 
-/// A delta of `kept`, opened: its base, and the block to carry from.
-fn open_delta(kept: &FrozenFacts) -> (Facts, Option<FrozenFacts>) {
-    let (base, old) = match &kept.base {
-        Some(b) => ((**b).clone(), Some(kept.clone())),
-        None => (kept.clone(), None),
-    };
-    (Facts::open(rerail_blocks::block::kind::FACTS, 1, kept.schema.clone(), reserve(), Some(base)), old)
-}
-
-/// Makes relation `r` in the delta, carried from the last delta when there is one; returns its mark.
-fn make(f: &Facts, carry_from: &Option<FrozenFacts>, r: usize) -> Mark {
-    match carry_from {
-        Some(o) => _ = f.carry(o, r),
-        None => _ = f.create(r),
+impl Kept {
+    fn new() -> Kept {
+        Kept {
+            ops: Runner::new().expect("the CPU's runner"),
+            dir: Directory::default(),
+            traces: (0..NREL).map(|r| Trace::new(&shape(r)).expect("a trace's shape").with_roll_up(RollUp::Never)).collect(),
+        }
     }
-    let rel = f.rel(r).unwrap();
-    Mark { rows: rel.rows.len(), kills: rel.killed.len() }
+
+    fn heads(&self) -> Vec<Option<BlockId>> {
+        self.traces.iter().map(Trace::head).collect()
+    }
+
+    /// A launch over the traces' heads: their layers, read where they lie while it is held.
+    fn launch(&self) -> Launch {
+        let ids: Vec<BlockId> = self.heads().into_iter().flatten().collect();
+        self.dir.read("maintain", &ids).expect("a launch over the traces")
+    }
+
+    /// Each relation's state in `table` (`None` where `made` says it is not made yet).
+    fn states<'t>(&self, table: &'t Table<'t>, made: impl Fn(usize) -> bool) -> Vec<Option<TSrc<'t>>> {
+        (0..NREL).map(|r| made(r).then(|| TSrc(self.traces[r].state(table, self.traces[r].head()).expect("a trace's state")))).collect()
+    }
+
+    /// `pairs` written into `rels`' traces and committed, each one's new layer over its head, in one launch.
+    fn commit(&mut self, rels: &[usize], pairs: &Pairs) {
+        for &r in rels {
+            if let Some(p) = pairs.get(&r).filter(|p| !p.is_empty()) {
+                self.traces[r].write(&self.ops, &mut self.dir, p).expect("the rows written");
+            }
+        }
+        let mut ts: Vec<&mut Trace> = self.traces.iter_mut().enumerate().filter(|(r, _)| rels.contains(r)).map(|(_, t)| t).collect();
+        Trace::commit_open(&self.ops, &mut self.dir, &mut ts, Tiling::WHOLE).expect("the layers committed");
+    }
+
+    /// Each of `rels`' change since `before` (its heads at the run's start), read off its trace in the change's size.
+    fn changes(&self, rels: &[usize], before: &[Option<BlockId>], into: &mut [Change]) {
+        let l = self.launch();
+        let table = l.table();
+        for &r in rels {
+            let t = &self.traces[r];
+            let b = t.change(&table, before[r], t.head()).expect("a trace's change");
+            let row = |v: &View, id: RowId| -> Vec<i64> { (0..RELS[r].arity).map(|c| Read::get(v, id, ColumnIndex::new(c as u16))).collect() };
+            let removed = b.gone().map(|id| row(b.before().expect("a row gone from the state before"), id)).collect();
+            let added = b.added().map(|id| row(b.after(), id)).collect();
+            into[r] = Change { removed, added };
+        }
+    }
+
+    /// The run's end: each trace's layers since `before` rolled up into one, then the geometric policy below it.
+    fn end(&mut self, before: &[Option<BlockId>]) {
+        for (r, t) in self.traces.iter_mut().enumerate() {
+            t.roll_up_run(&self.ops, &mut self.dir, before[r], Tiling::WHOLE).expect("the run rolled up");
+        }
+    }
+
+    /// Each relation's rows, sorted: the check against the derive from scratch.
+    fn rows(&self) -> Vec<Vec<Vec<i64>>> {
+        let l = self.launch();
+        let table = l.table();
+        self.states(&table, |_| true)
+            .iter()
+            .map(|v| {
+                let mut rows = Vec::new();
+                v.as_ref().unwrap().probe(&[], &[], &mut |r| {
+                    rows.push(r.to_vec());
+                    true
+                });
+                rows.sort();
+                rows
+            })
+            .collect()
+    }
+
+    /// Each trace's layers.
+    fn layers(&self) -> Vec<usize> {
+        let l = self.launch();
+        let table = l.table();
+        self.traces.iter().map(|t| t.state(&table, t.head()).expect("a trace's state").layers().count()).collect()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -624,112 +641,131 @@ enum Way {
     DeltaLevels,
 }
 
-/// One edit's run: the inputs' deltas, then every derived stratum by `way`. Returns the new kept block and the
-/// instructions of the derived strata.
-fn maintained(way: Way, kept: &FrozenFacts, prog: &[Rule], docs: &[Doc], edited: &[usize], lv: &Levels, stats: &mut Stats) -> (FrozenFacts, u64) {
-    let sc = kept.schema.clone();
-    let (f, from) = open_delta(kept);
-    let mut marks = [Mark::default(); NREL];
+const WAYS: [Way; 5] = [Way::Again, Way::Delta, Way::DeltaDred, Way::DeltaPart, Way::DeltaLevels];
+
+/// `rows` each sorted, without the relations of none: two ways' results compared.
+fn sorted(mut rows: Rows) -> Rows {
+    rows.retain(|_, v| !v.is_empty());
+    rows.values_mut().for_each(|v| v.sort());
+    rows
+}
+
+/// One edit's run on `kept`: the inputs' changes committed, then each derived stratum's change found every way from
+/// the same states (the old state, and the new one of the strata below), checked equal, and committed as its
+/// traces' new layers; at the end the run rolled up. Returns each way's instructions of the derived strata, and its
+/// statistics.
+fn maintained(kept: &mut Kept, prog: &[Rule], docs: &[Doc], edited: &[usize], lv: &Levels) -> ([u64; 5], [Stats; 5]) {
+    let before = kept.heads();
+    let l_old = kept.launch();
+    let t_old = l_old.table();
+    let old_views = kept.states(&t_old, |_| true);
+    let old = srcs_of(&old_views);
     let mut changes: Vec<Change> = (0..NREL).map(|_| Change::default()).collect();
-    // The inputs: the edited documents' rows diffed against the old block's.
-    f.begin(0);
+    // The inputs: the edited documents' rows diffed against the old state's.
+    let mut pairs = Pairs::new();
     for (k, &r) in INPUTS.iter().enumerate() {
-        marks[r] = make(&f, &from, r);
-        let ov = kept.view(r);
-        let w = f.w(r);
+        let p = pairs.entry(r).or_default();
         for &d in edited {
-            let mut was: Vec<(Vec<i64>, u32)> = ov.probe_iter(0, &[d as i64]).map(|id| (ov.row(id), id)).collect();
+            let mut was: Vec<Vec<i64>> = Vec::new();
+            old[r].probe(&[0], &[d as i64], &mut |row| {
+                was.push(row.to_vec());
+                true
+            });
             was.sort();
             let now = &docs[d].rows[k];
             let (mut i, mut j) = (0, 0);
             while i < was.len() || j < now.len() {
                 match (was.get(i), now.get(j)) {
-                    (Some((a, _)), Some(b)) if a == b => (i, j) = (i + 1, j + 1),
-                    (Some((a, id)), Some(b)) if a < b => {
-                        w.kill(*id);
+                    (Some(a), Some(b)) if a == b => (i, j) = (i + 1, j + 1),
+                    (Some(a), Some(b)) if a < b => {
+                        p.push((a.clone(), -1));
                         i += 1;
                     }
-                    (Some((_, id)), None) => {
-                        w.kill(*id);
+                    (Some(a), None) => {
+                        p.push((a.clone(), -1));
                         i += 1;
                     }
                     (_, Some(b)) => {
-                        w.push(b);
+                        p.push((b.clone(), 1));
                         j += 1;
                     }
                     (None, None) => unreachable!(),
                 }
             }
         }
-        changes[r] = change(kept, &f, r, marks[r]);
-        f.freeze_rel(r);
     }
-    f.end(0);
-    let t0 = retired();
-    let old_views: Vec<Option<VSrc>> = (0..NREL).map(|r| Some(VSrc(kept.view(r)))).collect();
-    let old_srcs = srcs_of(&old_views);
-    for s in 1..sc.nstrata {
-        f.begin(s);
-        let rels: Vec<usize> = sc.in_stratum(s).collect();
+    kept.commit(&INPUTS, &pairs);
+    kept.changes(&INPUTS, &before, &mut changes);
+    let mut insn = [0u64; 5];
+    let mut stats = [Stats::default(); 5];
+    for s in 1..NSTRATA {
+        let rels: Vec<usize> = in_stratum(s).collect();
         let rules: Vec<&Rule> = prog.iter().filter(|r| rels.contains(&r.head)).collect();
         let recursive = rules.iter().any(|r| rels.iter().any(|&h| reads(r, h)));
         let moved = rules.iter().any(|r| (0..NREL).any(|x| reads(r, x) && (!changes[x].removed.is_empty() || !changes[x].added.is_empty())));
-        for &r in &rels {
-            marks[r] = make(&f, &from, r);
-        }
+        let mut pairs = Pairs::new();
         if moved {
-            let new_views: Vec<Option<VSrc>> = (0..NREL).map(|r| (sc.rels[r].stratum < s).then(|| VSrc(f.view(r)))).collect();
-            let (kill, add) = match (way, recursive) {
-                (Way::Again, _) | (Way::Delta, true) => again(&sc, &rules, &rels, &new_views, kept, stats),
-                (_, false) => by_deltas(&rules, &rels, &changes, &old_srcs, &new_views, kept, stats),
-                (Way::DeltaDred, true) => dred(&rules, &rels, &changes, Views { old: &old_views, new: &new_views }, kept, stats),
-                (Way::DeltaPart, true) => match partition_col(&rules, &rels) {
-                    true => by_partition(&rules, &rels, &changes, &old_srcs, &new_views, kept, stats),
-                    false => again(&sc, &rules, &rels, &new_views, kept, stats),
-                },
-                (Way::DeltaLevels, true) => by_levels(&rules, &rels, &changes, Views { old: &old_views, new: &new_views }, kept, lv, stats),
-            };
+            let l_new = kept.launch();
+            let t_new = l_new.table();
+            let new_views = kept.states(&t_new, |r| RELS[r].stratum < s);
+            let new = srcs_of(&new_views);
+            let mut first: Option<(Rows, Rows)> = None;
+            for (w, &way) in WAYS.iter().enumerate() {
+                let st = &mut stats[w];
+                let t0 = retired();
+                let (kill, add) = match (way, recursive) {
+                    (Way::Again, _) | (Way::Delta, true) => again(&rules, &rels, &new, &old, st),
+                    (_, false) => by_deltas(&rules, &rels, &changes, &old, &new, st),
+                    (Way::DeltaDred, true) => dred(&rules, &rels, &changes, &old, &new, st),
+                    (Way::DeltaPart, true) => match partition_col(&rules, &rels) {
+                        true => by_partition(&rules, &rels, &changes, &old, &new, st),
+                        false => again(&rules, &rels, &new, &old, st),
+                    },
+                    (Way::DeltaLevels, true) => by_levels(&rules, &rels, &changes, &old, &new, lv, st),
+                };
+                insn[w] += retired() - t0;
+                let got = (sorted(kill), sorted(add));
+                st.kills += got.0.values().map(|v| v.len() as u64).sum::<u64>();
+                st.adds += got.1.values().map(|v| v.len() as u64).sum::<u64>();
+                match &first {
+                    None => first = Some(got),
+                    Some(f) => assert!(*f == got, "stratum {s}, {way:?}: a change not again's"),
+                }
+            }
+            let (kill, add) = first.expect("a way");
             for &r in &rels {
-                let w = f.w(r);
-                let ov = kept.view(r);
-                for row in kill.get(&r).into_iter().flatten() {
-                    w.kill(find(&ov, row).expect("a killed row is live in the old block"));
-                }
-                for row in add.get(&r).into_iter().flatten() {
-                    w.push(row);
-                }
-                stats.kills += kill.get(&r).map_or(0, |k| k.len() as u64);
-                stats.adds += add.get(&r).map_or(0, |k| k.len() as u64);
+                let p = pairs.entry(r).or_default();
+                p.extend(kill.get(&r).into_iter().flatten().map(|row| (row.clone(), -1)));
+                p.extend(add.get(&r).into_iter().flatten().map(|row| (row.clone(), 1)));
             }
         }
-        for &r in &rels {
-            changes[r] = change(kept, &f, r, marks[r]);
-            f.freeze_rel(r);
-        }
-        f.end(s);
+        kept.commit(&rels, &pairs);
+        kept.changes(&rels, &before, &mut changes);
     }
-    let derived = retired() - t0;
-    (seal(f), derived)
+    drop(old);
+    drop(old_views);
+    drop(l_old);
+    kept.end(&before);
+    (insn, stats)
 }
 
 type Rows = BTreeMap<usize, Vec<Vec<i64>>>;
 
-/// The stratum derived again into scratch from the new state, and diffed against the old block's rows.
-fn again(sc: &Arc<Schema>, rules: &[&Rule], rels: &[usize], new_views: &[Option<VSrc>], kept: &FrozenFacts, stats: &mut Stats) -> (Rows, Rows) {
-    let mut mems: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(sc.rels[r].spec.widths.len()))).collect();
-    fixpoint(rules, rels, new_views, &mut mems, None, stats);
+/// The stratum derived again into scratch from the new state, and diffed against the old state's rows.
+fn again(rules: &[&Rule], rels: &[usize], new: &[&dyn Src], old: &[&dyn Src], stats: &mut Stats) -> (Rows, Rows) {
+    let mut mems: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(RELS[r].arity))).collect();
+    fixpoint(rules, rels, new, &mut mems, None, stats);
     let (mut kill, mut add) = (Rows::new(), Rows::new());
     for &r in rels {
-        let ov = kept.view(r);
         let mem = &mems[&r];
         let mut old_rows = HashSet::new();
-        for id in ov.ordered_iter() {
-            let row = ov.row(id);
-            if !mem.has(&row) {
-                kill.entry(r).or_default().push(row.clone());
+        old[r].probe(&[], &[], &mut |row| {
+            if !mem.has(row) {
+                kill.entry(r).or_default().push(row.to_vec());
             }
-            old_rows.insert(row);
-        }
+            old_rows.insert(row.to_vec());
+            true
+        });
         for row in &mem.rows {
             if !old_rows.contains(row) {
                 add.entry(r).or_default().push(row.clone());
@@ -742,9 +778,8 @@ fn again(sc: &Arc<Schema>, rules: &[&Rule], rels: &[usize], new_views: &[Option<
 /// A non-recursive stratum from its reads' deltas. Candidates for removal: the heads a removed row (or a row added
 /// to a negated read) took part in, over the old state. Each is rechecked over the new state, and killed when no
 /// rule derives it. Additions: the heads an added row (or a row removed from a negated read) makes over the new
-/// state, less those the old block holds.
-fn by_deltas(rules: &[&Rule], rels: &[usize], changes: &[Change], old: &[&dyn Src], new_views: &[Option<VSrc>], kept: &FrozenFacts, stats: &mut Stats) -> (Rows, Rows) {
-    let new = srcs_of(new_views);
+/// state, less those the old state holds.
+fn by_deltas(rules: &[&Rule], rels: &[usize], changes: &[Change], old: &[&dyn Src], new: &[&dyn Src], stats: &mut Stats) -> (Rows, Rows) {
     let mut cand: BTreeMap<usize, HashSet<Vec<i64>>> = BTreeMap::new();
     let mut ins: BTreeMap<usize, HashSet<Vec<i64>>> = BTreeMap::new();
     for rule in rules {
@@ -762,25 +797,24 @@ fn by_deltas(rules: &[&Rule], rels: &[usize], changes: &[Change], old: &[&dyn Sr
             }
             if !gain.is_empty() {
                 let c = ins.entry(rule.head).or_default();
-                from_seed(rule, i, gain, &new, stats, &mut |h| _ = c.insert(h));
+                from_seed(rule, i, gain, new, stats, &mut |h| _ = c.insert(h));
             }
         }
     }
     let (mut kill, mut add) = (Rows::new(), Rows::new());
     for &r in rels {
-        let ov = kept.view(r);
         let ins_r = ins.remove(&r).unwrap_or_default();
         for h in cand.remove(&r).unwrap_or_default() {
             stats.candidates += 1;
-            if ins_r.contains(&h) || find(&ov, &h).is_none() {
+            if ins_r.contains(&h) || !old[r].contains(&h) {
                 continue;
             }
-            if !rules.iter().filter(|x| x.head == r).any(|x| derives(x, &h, &new, stats)) {
+            if !rules.iter().filter(|x| x.head == r).any(|x| derives(x, &h, new, stats)) {
                 kill.entry(r).or_default().push(h);
             }
         }
         for h in ins_r {
-            if find(&ov, &h).is_none() {
+            if !old[r].contains(&h) {
                 add.entry(r).or_default().push(h);
             }
         }
@@ -788,25 +822,16 @@ fn by_deltas(rules: &[&Rule], rels: &[usize], changes: &[Change], old: &[&dyn Sr
     (kill, add)
 }
 
-/// The views of every relation over the old state and over the new one (`None`: not yet made in the new), which a
-/// recursive stratum's maintenance reads both of.
-#[derive(Clone, Copy)]
-struct Views<'a, 'v> {
-    old: &'a [Option<VSrc<'v>>],
-    new: &'a [Option<VSrc<'v>>],
-}
-
 /// A recursive stratum by delete and rederive, from the deltas alone. Overdelete: the old rows a removed read
 /// reached, and what they reach in turn, over the old state. Rederive: of those, the rows some rule still derives
 /// directly over the new state, the stratum's own rows being the old ones less the overdeleted. Insert: semi-naive
 /// from those and the added reads, over that state.
-fn dred(rules: &[&Rule], rels: &[usize], changes: &[Change], views: Views<'_, '_>, kept: &FrozenFacts, stats: &mut Stats) -> (Rows, Rows) {
-    let old = srcs_of(views.old);
+fn dred(rules: &[&Rule], rels: &[usize], changes: &[Change], old: &[&dyn Src], new: &[&dyn Src], stats: &mut Stats) -> (Rows, Rows) {
     let own = |r: usize| rels.contains(&r);
     // Overdelete, over the old state.
     let mut del: BTreeMap<usize, HashSet<Vec<i64>>> = rels.iter().map(|&r| (r, HashSet::new())).collect();
     let mut wave: Rows = Rows::new();
-    let old_has = |r: usize, h: &[i64]| find(&kept.view(r), h).is_some();
+    let old_has = |r: usize, h: &[i64]| old[r].contains(h);
     for rule in rules {
         for (i, l) in rule.body.iter().enumerate() {
             let (r, neg) = match l {
@@ -822,7 +847,7 @@ fn dred(rules: &[&Rule], rels: &[usize], changes: &[Change], views: Views<'_, '_
                 continue;
             }
             let mut found = Vec::new();
-            from_seed(rule, i, lose, &old, stats, &mut |h| found.push(h));
+            from_seed(rule, i, lose, old, stats, &mut |h| found.push(h));
             for h in found {
                 if old_has(rule.head, &h) && del.get_mut(&rule.head).unwrap().insert(h.clone()) {
                     wave.entry(rule.head).or_default().push(h);
@@ -837,7 +862,7 @@ fn dred(rules: &[&Rule], rels: &[usize], changes: &[Change], views: Views<'_, '_
                 let L::A(r, _) = l else { continue };
                 let Some(rows) = wave.get(r).filter(|_| own(*r)) else { continue };
                 let mut found = Vec::new();
-                from_seed(rule, i, rows, &old, stats, &mut |h| found.push(h));
+                from_seed(rule, i, rows, old, stats, &mut |h| found.push(h));
                 for h in found {
                     if old_has(rule.head, &h) && del.get_mut(&rule.head).unwrap().insert(h.clone()) {
                         next.entry(rule.head).or_default().push(h);
@@ -850,11 +875,11 @@ fn dred(rules: &[&Rule], rels: &[usize], changes: &[Change], views: Views<'_, '_
     stats.candidates += del.values().map(|d| d.len() as u64).sum::<u64>();
     // Rederive, one pass over the new state with the stratum's rows the old less `del`: the overdeleted rows some
     // rule still derives directly. What they support comes back in the insert phase, as additions do.
-    let mut plus: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(kept.view(r).arity()))).collect();
+    let mut plus: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(RELS[r].arity))).collect();
     let mut start = Rows::new();
     {
         let overlays: Vec<(usize, Overlay)> = rels.iter().map(|&r| (r, Overlay { base: old[r], minus: &del[&r], plus: &plus[&r] })).collect();
-        let mut srcs = srcs_of(views.new);
+        let mut srcs = new.to_vec();
         for (r, o) in &overlays {
             srcs[*r] = o;
         }
@@ -903,7 +928,7 @@ fn dred(rules: &[&Rule], rels: &[usize], changes: &[Change], views: Views<'_, '_
         let mut found_all: Vec<(usize, Vec<i64>)> = Vec::new();
         {
             let overlays: Vec<(usize, Overlay)> = rels.iter().map(|&r| (r, Overlay { base: old[r], minus: &del[&r], plus: &plus[&r] })).collect();
-            let mut srcs = srcs_of(views.new);
+            let mut srcs = new.to_vec();
             for (r, o) in &overlays {
                 srcs[*r] = o;
             }
@@ -926,7 +951,7 @@ fn dred(rules: &[&Rule], rels: &[usize], changes: &[Change], views: Views<'_, '_
         }
         delta = next;
     }
-    // Kills: overdeleted and not back. Adds: in `plus` and not rows of the old block (a rederived row is one).
+    // Kills: overdeleted and not back. Adds: in `plus` and not rows of the old state (a rederived row is one).
     let (mut kill, mut add) = (Rows::new(), Rows::new());
     for &r in rels {
         for h in &del[&r] {
@@ -958,10 +983,9 @@ fn partition_col(rules: &[&Rule], rels: &[usize]) -> bool {
 
 /// A recursive stratum partitioned by its first column, from the deltas: the keys a changed read reaches (the heads'
 /// first columns its rows make, over the old state for removed rows and over the new for added ones) are derived
-/// again, each with its key bound, and diffed against the old block's rows of those keys. No other key is read.
-fn by_partition(rules: &[&Rule], rels: &[usize], changes: &[Change], old: &[&dyn Src], new_views: &[Option<VSrc>], kept: &FrozenFacts, stats: &mut Stats) -> (Rows, Rows) {
+/// again, each with its key bound, and diffed against the old state's rows of those keys. No other key is read.
+fn by_partition(rules: &[&Rule], rels: &[usize], changes: &[Change], old: &[&dyn Src], new: &[&dyn Src], stats: &mut Stats) -> (Rows, Rows) {
     let own = |r: usize| rels.contains(&r);
-    let new = srcs_of(new_views);
     let mut keys: HashSet<i64> = HashSet::new();
     for rule in rules {
         for (i, l) in rule.body.iter().enumerate() {
@@ -974,24 +998,24 @@ fn by_partition(rules: &[&Rule], rels: &[usize], changes: &[Change], old: &[&dyn
                 continue;
             }
             let (lose, gain) = if neg { (&changes[r].added, &changes[r].removed) } else { (&changes[r].removed, &changes[r].added) };
-            // A seed's heads over the old state: the stratum's own atoms read the old block.
+            // A seed's heads over the old state: the stratum's own atoms read the old state.
             from_seed(rule, i, lose, old, stats, &mut |h| _ = keys.insert(h[0]));
-            // Over the new state the own atoms are not known yet; the old block's rows stand in. A key the change
+            // Over the new state the own atoms are not known yet; the old state's rows stand in. A key the change
             // reaches only through rows the edit adds is reached through an earlier key's rows, already a key here.
-            from_seed(rule, i, gain, &mixed(old, &new, rels), stats, &mut |h| _ = keys.insert(h[0]));
+            from_seed(rule, i, gain, &mixed(old, new, rels), stats, &mut |h| _ = keys.insert(h[0]));
         }
     }
     stats.candidates += keys.len() as u64;
     let (mut kill, mut add) = (Rows::new(), Rows::new());
     for &k in &keys {
-        let mut mems: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(kept.view(r).arity()))).collect();
+        let mut mems: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(RELS[r].arity))).collect();
         let mut start = Rows::new();
         for rule in rules.iter().filter(|r| !rels.iter().any(|&h| reads(r, h))) {
             let T::V(x) = rule.args[0] else { unreachable!() };
             let mut env = [None; 8];
             env[x] = Some(k);
             let mut found = Vec::new();
-            solve(rule, (1 << rule.body.len()) - 1, &mut env, &new, stats, &mut |e| {
+            solve(rule, (1 << rule.body.len()) - 1, &mut env, new, stats, &mut |e| {
                 found.push(head_of(rule, e));
                 true
             });
@@ -1001,18 +1025,17 @@ fn by_partition(rules: &[&Rule], rels: &[usize], changes: &[Change], old: &[&dyn
                 }
             }
         }
-        fixpoint(rules, rels, new_views, &mut mems, Some(start), stats);
+        fixpoint(rules, rels, new, &mut mems, Some(start), stats);
         for &r in rels {
-            let ov = kept.view(r);
             let mem = &mems[&r];
             let mut was = HashSet::new();
-            for id in ov.probe_iter(0, &[k]) {
-                let row = ov.row(id);
-                if !mem.has(&row) {
-                    kill.entry(r).or_default().push(row.clone());
+            old[r].probe(&[0], &[k], &mut |row| {
+                if !mem.has(row) {
+                    kill.entry(r).or_default().push(row.to_vec());
                 }
-                was.insert(row);
-            }
+                was.insert(row.to_vec());
+                true
+            });
             for row in &mem.rows {
                 if !was.contains(row) {
                     add.entry(r).or_default().push(row.clone());
@@ -1023,7 +1046,7 @@ fn by_partition(rules: &[&Rule], rels: &[usize], changes: &[Change], old: &[&dyn
     (kill, add)
 }
 
-/// The new state for the other strata's relations and the old block's for the stratum's own.
+/// The new state for the other strata's relations and the old state's for the stratum's own.
 fn mixed<'a>(old: &[&'a dyn Src], new: &[&'a dyn Src], rels: &[usize]) -> Vec<&'a dyn Src> {
     (0..NREL).map(|r| if rels.contains(&r) { old[r] } else { new[r] }).collect()
 }
@@ -1031,25 +1054,24 @@ fn mixed<'a>(old: &[&'a dyn Src], new: &[&'a dyn Src], rels: &[usize]) -> Vec<&'
 /// Each recursive stratum's rows and their levels: a base rule's rows 1, a row first derived in wave `k` level `k`.
 type Levels = BTreeMap<usize, HashMap<Vec<i64>, u32>>;
 
-/// The levels of `kept`'s recursive strata, from scratch (outside the timed part: in a block a column, kept).
-fn levels_of(kept: &FrozenFacts, prog: &[Rule]) -> Levels {
-    let sc = &kept.schema;
+/// The levels of the recursive strata of the state `old`, from scratch (outside the timed part: in a trace a column,
+/// kept, 0364).
+fn levels_of(old: &[&dyn Src], prog: &[Rule]) -> Levels {
     let mut out = Levels::new();
     let mut st = Stats::default();
-    for s in 1..sc.nstrata {
-        let rels: Vec<usize> = sc.in_stratum(s).collect();
+    for s in 1..NSTRATA {
+        let rels: Vec<usize> = in_stratum(s).collect();
         let rules: Vec<&Rule> = prog.iter().filter(|r| rels.contains(&r.head)).collect();
         if !rules.iter().any(|r| rels.iter().any(|&h| reads(r, h))) {
             continue;
         }
-        let views: Vec<Option<VSrc>> = (0..NREL).map(|r| (sc.rels[r].stratum < s).then(|| VSrc(kept.view(r)))).collect();
-        let mut mems: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(sc.rels[r].spec.widths.len()))).collect();
+        let views: Vec<&dyn Src> = (0..NREL).map(|r| if RELS[r].stratum < s { old[r] } else { &MISSING as &dyn Src }).collect();
+        let mut mems: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(RELS[r].arity))).collect();
         let mut lv: BTreeMap<usize, HashMap<Vec<i64>, u32>> = rels.iter().map(|&r| (r, HashMap::new())).collect();
         let mut delta = Rows::new();
         for rule in rules.iter().filter(|r| !rels.iter().any(|&h| reads(r, h))) {
-            let srcs = srcs_of(&views);
             let mut found = Vec::new();
-            solve(rule, (1 << rule.body.len()) - 1, &mut [None; 8], &srcs, &mut st, &mut |e| {
+            solve(rule, (1 << rule.body.len()) - 1, &mut [None; 8], &views, &mut st, &mut |e| {
                 found.push(head_of(rule, e));
                 true
             });
@@ -1070,7 +1092,7 @@ fn levels_of(kept: &FrozenFacts, prog: &[Rule]) -> Levels {
                     let Some(rows) = delta.get(r).filter(|_| rels.contains(r)) else { continue };
                     let mut found = Vec::new();
                     {
-                        let mut srcs = srcs_of(&views);
+                        let mut srcs = views.clone();
                         for (&m, mem) in mems.iter() {
                             srcs[m] = mem;
                         }
@@ -1138,8 +1160,7 @@ fn level_of(rule: &Rule, env: &[Option<i64>; 8], rels: &[usize], lv: &BTreeMap<u
 /// new state's other reads); a row that does not is killed, and the rows it took part in become candidates in turn.
 /// Then the killed rows some rule derives at any level, and the added reads' heads, are inserted semi-naive, each at
 /// one more than its derivation's highest level. Kept rows keep their levels.
-fn by_levels(rules: &[&Rule], rels: &[usize], changes: &[Change], views: Views<'_, '_>, kept: &FrozenFacts, lv0: &Levels, stats: &mut Stats) -> (Rows, Rows) {
-    let old = srcs_of(views.old);
+fn by_levels(rules: &[&Rule], rels: &[usize], changes: &[Change], old: &[&dyn Src], new: &[&dyn Src], lv0: &Levels, stats: &mut Stats) -> (Rows, Rows) {
     let own = |r: usize| rels.contains(&r);
     let old_has = |r: usize, h: &[i64]| lv0[&r].contains_key(h);
     let mut lv: Levels = rels.iter().map(|&r| (r, lv0[&r].clone())).collect();
@@ -1162,20 +1183,20 @@ fn by_levels(rules: &[&Rule], rels: &[usize], changes: &[Change], views: Views<'
             }
             let lose = if neg { &changes[r].added } else { &changes[r].removed };
             let mut found = Vec::new();
-            from_seed(rule, i, lose, &old, stats, &mut |h| found.push(h));
+            from_seed(rule, i, lose, old, stats, &mut |h| found.push(h));
             for h in found {
                 push(&mut heap, rule.head, h, &lv);
             }
         }
     }
     let mut killed: BTreeMap<usize, HashSet<Vec<i64>>> = rels.iter().map(|&r| (r, HashSet::new())).collect();
-    let empty: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(kept.view(r).arity()))).collect();
+    let empty: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(RELS[r].arity))).collect();
     let bound = std::cell::Cell::new(0u32);
     while let Some(std::cmp::Reverse((l, r, h))) = heap.pop() {
         stats.candidates += 1;
         let survives = {
             let belows: Vec<(usize, Below)> = rels.iter().map(|&x| (x, Below { base: old[x], minus: &killed[&x], plus: &empty[&x], lv: &lv[&x], bound: &bound })).collect();
-            let mut srcs = srcs_of(views.new);
+            let mut srcs = new.to_vec();
             for (x, b) in &belows {
                 srcs[*x] = b;
             }
@@ -1192,7 +1213,7 @@ fn by_levels(rules: &[&Rule], rels: &[usize], changes: &[Change], views: Views<'
                     continue;
                 }
                 let mut found = Vec::new();
-                from_seed(rule, i, std::slice::from_ref(&h), &old, stats, &mut |x| found.push(x));
+                from_seed(rule, i, std::slice::from_ref(&h), old, stats, &mut |x| found.push(x));
                 for x in found {
                     if !killed[&rule.head].contains(&x) {
                         push(&mut heap, rule.head, x, &lv);
@@ -1203,7 +1224,7 @@ fn by_levels(rules: &[&Rule], rels: &[usize], changes: &[Change], views: Views<'
     }
     // Insert: the killed rows derivable at any level, and the added reads' heads, then semi-naive. A row's level is
     // one more than its derivation's highest.
-    let mut plus: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(kept.view(r).arity()))).collect();
+    let mut plus: BTreeMap<usize, Mem> = rels.iter().map(|&r| (r, Mem::new(RELS[r].arity))).collect();
     for &r in rels {
         for h in &killed[&r] {
             lv.get_mut(&r).unwrap().remove(h);
@@ -1212,7 +1233,7 @@ fn by_levels(rules: &[&Rule], rels: &[usize], changes: &[Change], views: Views<'
     let mut wave: Vec<(usize, Vec<i64>, u32)> = Vec::new();
     {
         let overlays: Vec<(usize, Overlay)> = rels.iter().map(|&r| (r, Overlay { base: old[r], minus: &killed[&r], plus: &plus[&r] })).collect();
-        let mut srcs = srcs_of(views.new);
+        let mut srcs = new.to_vec();
         for (r, o) in &overlays {
             srcs[*r] = o;
         }
@@ -1281,7 +1302,7 @@ fn by_levels(rules: &[&Rule], rels: &[usize], changes: &[Change], views: Views<'
         let mut found_all: Vec<(usize, Vec<i64>, u32)> = Vec::new();
         {
             let overlays: Vec<(usize, Overlay)> = rels.iter().map(|&r| (r, Overlay { base: old[r], minus: &killed[&r], plus: &plus[&r] })).collect();
-            let mut srcs = srcs_of(views.new);
+            let mut srcs = new.to_vec();
             for (r, o) in &overlays {
                 srcs[*r] = o;
             }
@@ -1336,38 +1357,47 @@ fn by_levels(rules: &[&Rule], rels: &[usize], changes: &[Change], views: Views<'
 
 /// `MAINTAIN_EDGES=DIR`: `edge`'s rows of state `n` to `DIR/edge-<n>.tsv` (the cold state 00, then each edit's), for
 /// counting yes/no/maybe on this closure (`scripts/profiling/o125/recursion/ynm_reach.py`).
-fn dump_edges(f: &FrozenFacts, n: usize) {
+fn dump_edges(rows: &[Vec<Vec<i64>>], n: usize) {
     let Ok(dir) = std::env::var("MAINTAIN_EDGES") else { return };
-    let mut out = String::new();
-    VSrc(f.view(EDGE)).probe(&[], &[], &mut |r| {
-        out.push_str(&format!("{}\t{}\n", r[0], r[1]));
-        true
-    });
+    let out: String = rows[EDGE].iter().map(|r| format!("{}\t{}\n", r[0], r[1])).collect();
     std::fs::write(format!("{dir}/edge-{n:02}.tsv"), out).expect("write the edges");
 }
 
-fn digests(f: &FrozenFacts) -> Vec<u64> {
-    (0..NREL).map(|r| f.view(r).digest()).collect()
+/// Each relation's rows of a derive in memory, sorted.
+fn rows_of(mems: &[Mem]) -> Vec<Vec<Vec<i64>>> {
+    mems.iter()
+        .map(|m| {
+            let mut rows = m.rows.clone();
+            rows.sort();
+            rows
+        })
+        .collect()
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let ndocs: u64 = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(300);
     let nedits: usize = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(8);
-    let sc = schema();
     let prog = program();
     let mut docs: Vec<Doc> = (0..ndocs).map(make_doc).collect();
 
     let mut st = Stats::default();
     let t = retired();
-    let mut kept = cold(&sc, &prog, &docs, &mut st);
+    let mut kept = Kept::new();
+    let mems = derive(&prog, &docs, &mut st);
+    // A stratum's traces a commit, as a run's: each trace's `consolidate` is about 20 launches of an evaluation's 200.
+    let pairs: Pairs = mems.iter().enumerate().map(|(r, m)| (r, m.rows.iter().map(|row| (row.clone(), 1)).collect())).collect();
+    for s in 0..NSTRATA {
+        kept.commit(&in_stratum(s).collect::<Vec<_>>(), &pairs);
+    }
+    kept.end(&[None; NREL]);
     let cold_insn = retired() - t;
-    dump_edges(&kept, 0);
-    let sizes: Vec<String> = (0..NREL).map(|r| format!("{} {}", sc.rels[r].name, kept.view(r).live_len())).collect();
+    dump_edges(&rows_of(&mems), 0);
+    let sizes: Vec<String> = (0..NREL).map(|r| format!("{} {}", RELS[r].name, mems[r].rows.len())).collect();
     println!("{ndocs} documents; cold {:.1} M insn; rows: {}", cold_insn as f64 / 1e6, sizes.join(", "));
 
     let mut r = rng(11);
-    let mut sum: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    let mut sum = [0u64; 5];
     println!("{:>4} {:>5} {:>10} {:>10} {:>10} {:>10} {:>10}  part: keys, rechecks, kills, adds; dred: overdeleted, rechecks; levels: candidates, level writes", "edit", "doc", "again M", "delta M", "+dred M", "+part M", "+levels M");
     for e in 1..=nedits + 1 {
         let d = (r() % ndocs) as usize;
@@ -1379,51 +1409,30 @@ fn main() {
             edit(&mut docs[d], d as u64, 1000 + e as u64);
         }
         let mut so = Stats::default();
-        let oracle = cold(&sc, &prog, &docs, &mut so);
-        dump_edges(&oracle, e);
-        let want = digests(&oracle);
-        let mut out = Vec::new();
-        let mut next = None;
-        let mut shown = Stats::default();
-        let mut dred_shown = Stats::default();
-        let lv = levels_of(&kept, &prog);
-        let mut lv_shown = Stats::default();
-        for way in [Way::Again, Way::Delta, Way::DeltaDred, Way::DeltaPart, Way::DeltaLevels] {
-            let mut s = Stats::default();
-            let (f, insn) = maintained(way, &kept, &prog, &docs, &[d], &lv, &mut s);
-            let got = digests(&f);
-            for (i, (a, b)) in got.iter().zip(&want).enumerate() {
-                assert_eq!(a, b, "edit {e}, {way:?}: {} differs from the derive from scratch", sc.rels[i].name);
-            }
-            let k = match way {
-                Way::Again => "again",
-                Way::Delta => "delta",
-                Way::DeltaDred => "delta+dred",
-                Way::DeltaPart => "delta+part",
-                Way::DeltaLevels => "delta+levels",
-            };
-            let x = sum.entry(k).or_default();
-            x.0 += insn;
-            x.1 += 1;
-            out.push(insn);
-            if way == Way::DeltaPart {
-                next = Some(f);
-                shown = s;
-            }
-            if way == Way::DeltaDred {
-                dred_shown = s;
-            }
-            if way == Way::DeltaLevels {
-                lv_shown = s;
-            }
+        let want = rows_of(&derive(&prog, &docs, &mut so));
+        dump_edges(&want, e);
+        let lv = {
+            let l = kept.launch();
+            let table = l.table();
+            let views = kept.states(&table, |_| true);
+            levels_of(&srcs_of(&views), &prog)
+        };
+        let (insn, stats) = maintained(&mut kept, &prog, &docs, &[d], &lv);
+        let got = kept.rows();
+        for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+            assert!(a == b, "edit {e}: {} differs from the derive from scratch ({} rows, {} wanted)", RELS[i].name, a.len(), b.len());
         }
-        kept = next.unwrap();
-        let m = |i: usize| out[i] as f64 / 1e6;
-        println!("{e:>4} {:>5} {:>10.2} {:>10.2} {:>10.2} {:>10.2} {:>10.2}  {}, {}, {}, {}; {}, {}; {}, {}", d, m(0), m(1), m(2), m(3), m(4), shown.candidates, shown.rechecks, shown.kills, shown.adds, dred_shown.candidates, dred_shown.rechecks, lv_shown.candidates, lv_shown.level_writes);
-        // Never rolled up here: the roll-up is the trace's (decision 0686 O5).
+        for (s, x) in sum.iter_mut().zip(insn) {
+            *s += x;
+        }
+        let m = |i: usize| insn[i] as f64 / 1e6;
+        let (part, dred, levels) = (&stats[3], &stats[2], &stats[4]);
+        println!("{e:>4} {d:>5} {:>10.2} {:>10.2} {:>10.2} {:>10.2} {:>10.2}  {}, {}, {}, {}; {}, {}; {}, {}", m(0), m(1), m(2), m(3), m(4), part.candidates, part.rechecks, part.kills, part.adds, dred.candidates, dred.rechecks, levels.candidates, levels.level_writes);
     }
-    for (k, (insn, n)) in &sum {
-        println!("{k:>11}: mean {:.2} M insn an edit's derived strata", *insn as f64 / 1e6 / *n as f64);
+    for (way, insn) in WAYS.iter().zip(sum) {
+        println!("{way:>12?}: mean {:.2} M insn an edit's derived strata", insn as f64 / 1e6 / (nedits + 1) as f64);
     }
-    println!("checks: every edit, every way, every relation equal to the derive from scratch; footprint {} MB", footprint() >> 20);
+    let layers: Vec<String> = kept.layers().iter().enumerate().map(|(r, n)| format!("{} {n}", RELS[r].name)).collect();
+    println!("layers after the roll-ups: {}", layers.join(", "));
+    println!("checks: every edit, every way's change of every stratum equal, every relation equal to the derive from scratch; footprint {} MB", footprint() >> 20);
 }
