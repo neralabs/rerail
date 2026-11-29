@@ -832,7 +832,8 @@ fn every_executor_and_shape_has_an_oracle_case() {
 /// two probes, the last a witness past the tail; a first step keyed by a constant; a probe narrowed by a later
 /// comparison's range; an anti-join; a comparison of two slots (fused into the scan, as the device fuses it); a
 /// semi-join; an arithmetic function and a comparison of its value (two filters, the device's); a count and a most of
-/// each binding's matches.
+/// each binding's matches; a witness past the tail (an atom that binds, then a semi- and an anti-join keyed by its
+/// columns, the device's `Witness`).
 #[test]
 fn setfix_join_classes_make_the_walks_rows_and_counts() {
     let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
@@ -856,6 +857,7 @@ fn setfix_join_classes_make_the_walks_rows_and_counts() {
         ("arith", 2, format!("pos {d} v0 v1\nfunc rr_add v2 v0 i:3\nlt v2 i:9\nhead v0 v2")),
         ("count", 2, format!("pos {d} v0 v1\ncount {p} _ v0 _ v2\nhead v0 v2")),
         ("max", 2, format!("pos {d} v0 v1\nmax {p} _ v0 _ 0 v2\nhead v0 v2")),
+        ("witness", 1, format!("pos {d} v0 v1\npos {p} v2 v0 v3\npos {f} v3 _\nneg {f} v2 i:4\nhead v0")),
     ];
     for (shape, width, join) in &shapes {
         let mut runs = Vec::new();

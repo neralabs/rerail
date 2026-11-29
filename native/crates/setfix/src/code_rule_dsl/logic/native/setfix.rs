@@ -8862,6 +8862,22 @@ pub fn checking_join_classes<R>(f: impl FnOnce() -> R) -> R {
 /// The most keys a device stage holds (`metal_join::MAX_KEYS`, asserted equal there).
 pub const STAGE_KEYS: usize = 8;
 
+/// The most tests a device stage holds (`metal_join::MAX_TESTS`, asserted equal there).
+pub const STAGE_TESTS: usize = 8;
+
+/// The most probes a device witness takes after its first atom (`metal_join::WITNESS_PROBES`, asserted equal there).
+pub const WITNESS_PROBES: usize = 3;
+
+/// Why the device cannot read `rel` by `keys` keys (`device::readable`): a kind-set axis or containment is made whole
+/// by the batch's solve, and read so (decision 0277); a `has` axis probed by one key is read off the tape (decision
+/// 0353 step 5, `device_read`): nothing is made.
+pub fn device_readable(rel: &InRel, keys: usize) -> Result<(), &'static str> {
+    match &rel.view {
+        Some(v) if keys > 0 && v.src.made_on_lookup() && !v.src.complete_rows() && !(keys == 1 && rel.ndead == 0 && v.src.has_walk().is_some()) => Err("an atom read by keys over a relation made on lookup"),
+        _ => Ok(()),
+    }
+}
+
 /// Where the device reads an input (decisions 0325 and 0353; `device::resident` acts on it): the one choice its
 /// stage's form, and a class's name of that stage, follow. A view read in place is a view's part (`ViewJoin`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

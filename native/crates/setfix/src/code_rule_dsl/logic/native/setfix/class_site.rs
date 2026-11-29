@@ -9,7 +9,7 @@
 use std::cell::{Cell, RefCell};
 
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::view::ViewSetup;
+use rerail_join_classes::view::{ViewSetup, WKey, WitnessSetup};
 use rerail_join_classes::parts::{AggSetup, At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
 use rerail_join_classes::{CHUNK, Chunk};
@@ -76,6 +76,15 @@ impl rerail_join_classes::view::ViewRead for Viewed<'_> {
     #[inline(always)]
     unsafe fn get(&self, r: u32, col: u32) -> i64 {
         self.probed.data.get(r, col as usize)
+    }
+    #[inline(always)]
+    unsafe fn exists(&self, kv: &[i64; 8]) -> bool {
+        let mut found = false;
+        self.rows(kv, |_| {
+            found = true;
+            false
+        });
+        found
     }
 }
 
@@ -516,6 +525,9 @@ enum Kind {
     ViewJoin,
     ViewSemi,
     ViewAnti,
+    /// The rest of the steps past the tail as one witness per binding (`device::witness_stage`, decision 0277): an
+    /// atom over an input that binds, then its probes (`witness_at`).
+    Witness,
 }
 
 impl Kind {
@@ -533,6 +545,7 @@ impl Kind {
             Kind::ViewJoin => "ViewJoin",
             Kind::ViewSemi => "ViewSemi",
             Kind::ViewAnti => "ViewAnti",
+            Kind::Witness => "Witness",
         }
     }
 }
@@ -615,8 +628,9 @@ fn record_prog(f: &rowcode::Fused, col: &mut dyn FnMut(usize) -> Col, par: &mut 
 }
 
 /// The class of `j`, where its shape has one: every step an atom of a component relation or of an input held as
-/// rows (no view) probed by its order; its first a positive scan with no key; past the tail (`tail`) at most its last
-/// step, a semi-join (one witness, as the walk's `cut_from` takes); its head slots and constants; and the chain of
+/// rows (no view) probed by its order; its first a positive scan with no key; past the tail (`tail`) one witness, as
+/// the walk's `cut_from` takes (`chain`: the device's `Witness`, or parts that make at most a row a binding, a last
+/// step that binds a semi-join); its head slots and constants; and the chain of
 /// parts built (`classes::BUILT`). `None`: it walks.
 pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     let Chain { kinds, cut, before, steps: spans, fused } = chain(j)?;
@@ -636,8 +650,8 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
         _ => false,
     };
     let paired = |k: &[Kind]| pairs.then(|| [&[Kind::Scan][..], &k[2..]].concat()).and_then(built);
-    let (pcut, pall) = (cut.as_deref().and_then(paired), paired(&kinds));
-    let (cut, all) = (cut.and_then(built), built(kinds));
+    let (pcut, pall) = (cut.as_deref().and_then(paired), kinds.as_deref().and_then(paired));
+    let (cut, all) = (cut.and_then(built), kinds.and_then(built));
     if cut.is_none() && all.is_none() && pcut.is_none() && pall.is_none() {
         return Err("no class of its parts built");
     }
@@ -647,7 +661,8 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
 /// A rule's chain of parts (`chain`): each part's kind (every step's, `kinds`; an offering walk's, `cut`), the slots
 /// bound before it, its steps (the first, how many), and its fused row program.
 struct Chain {
-    kinds: Vec<Kind>,
+    /// None where a step past a witness has no part (the offering walk's witness takes them).
+    kinds: Option<Vec<Kind>>,
     cut: Option<Vec<Kind>>,
     before: Vec<Vec<usize>>,
     steps: Vec<(usize, usize)>,
@@ -656,8 +671,9 @@ struct Chain {
 
 /// The parts of `j`'s steps, built or not, as the device's plan of them stages them (the shape's one form): an atom
 /// with the filters after it fused (`JoinRule::device_fused_at`), a run of filters one, a run of slots set one. Every
-/// step's (`kinds`), and an offering walk's past its tail (`cut`: one witness, its last step a semi-join there; none
-/// where more steps lie past it). Why it has none: a step no part is of.
+/// step's (`kinds`; none where a step past a witness has no part), and an offering walk's past its tail (`cut`: one
+/// witness, the device's where it stages one, else parts that make at most a row a binding, a last step that binds a
+/// semi-join; none where an atom that binds lies past it, not last). Why it has none: a step no part is of.
 fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     let steps = &j.steps;
     if steps.is_empty() || j.nslots > SLOTS || steps.len() + 1 > STEPS_MOST {
@@ -667,15 +683,113 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         return Err("a joined head");
     }
     let cut = tail(j);
-    let mut c = Chain { kinds: Vec::new(), cut: None, before: Vec::new(), steps: Vec::new(), fused: Vec::new() };
+    let (mut kinds, mut before, mut spans, mut fuseds) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut bound: Vec<usize> = Vec::new();
-    // A fused program's fit to a record, its reads aside.
-    let fits = |f: &rowcode::Fused, filter: bool| record_prog(f, &mut |x| Col::Col(x), &mut |_| Ok(Col::Const(0)), filter, &mut RowProg::default());
+    // Where the steps past the tail are one witness, as the device stages them: its part's place, and its step.
+    let mut witness: Option<(usize, usize)> = None;
+    let mut whole = true;
     let mut i = 0;
     while i < steps.len() {
-        let step = &steps[i];
-        c.before.push(bound.clone());
-        let (kind, span, fused) = match step {
+        if witness.is_none() && i > 0 && witness_at(j, i, &bound) {
+            witness = Some((kinds.len(), i));
+        }
+        before.push(bound.clone());
+        let (kind, span, fused) = match part_at(j, i, &bound) {
+            Ok(p) => p,
+            // The walk that offers its rows runs the witness; one that collects walks.
+            Err(_) if witness.is_some() => {
+                whole = false;
+                break;
+            }
+            Err(e) => return Err(e),
+        };
+        for s in &steps[i..i + span] {
+            bound.extend(binds_of(s));
+        }
+        kinds.push(kind);
+        spans.push((i, span));
+        fuseds.push(fused);
+        i += span;
+    }
+    let c = if let Some((p, w)) = witness {
+        // Its part's slots bound before it, its first step (the rest its probes), no program.
+        let cut = [&kinds[..p], &[Kind::Witness][..]].concat();
+        if !whole {
+            before.truncate(p + 1);
+            spans.truncate(p);
+            fuseds.truncate(p);
+            spans.push((w, 1));
+            fuseds.push(None);
+        }
+        Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds }
+    } else {
+        // Past the tail one witness: its parts each make at most one row a binding (a filter, a map, a semi- or
+        // anti-join, an aggregate), so the walk's first row made ends nothing they would make; a last step there that
+        // binds its own part, a semi-join. A part past it that makes more (an atom that binds, not last), walks.
+        let mut k = kinds.clone();
+        let mut one = true;
+        for (p, &(i, span)) in spans.iter().enumerate().filter(|&(_, &(i, _))| i >= cut) {
+            match k[p] {
+                Kind::Probe | Kind::ViewJoin if span == 1 && i + 1 == steps.len() && i > 0 => {
+                    k[p] = if k[p] == Kind::Probe { Kind::Semi } else { Kind::ViewSemi };
+                }
+                Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin => one = false,
+                _ => {}
+            }
+        }
+        let cut = one.then_some(k);
+        Chain { kinds: Some(kinds), cut, before, steps: spans, fused: fuseds }
+    };
+    Ok(c)
+}
+
+/// Whether `j`'s steps from `i` are one witness as the device stages them (`device::witness_stage`, decision 0277),
+/// `bound` the slots bound before `i`: past the tail (`tail`), an atom over an input that binds slots, then at most
+/// `WITNESS_PROBES` atoms (or negated atoms) over inputs, keyed by slots bound before `i`, constants or the first
+/// atom's columns; none with a fused program, each within a stage's keys and tests, each read where the device reads
+/// it (`device_readable`).
+fn witness_at(j: &JoinRule, i: usize, bound: &[usize]) -> bool {
+    if i < tail(j) {
+        return false;
+    }
+    let Step::Atom { src: Src::In(rel, ix), neg: false, keys, binds, tests } = &j.steps[i] else { return false };
+    let rest = &j.steps[i + 1..];
+    if binds.is_empty() || j.device_fused_at(i).is_some() || rest.len() > super::WITNESS_PROBES || keys.len() > super::STAGE_KEYS || tests.len() > super::STAGE_TESTS {
+        return false;
+    }
+    if super::device_readable(j.src_in(rel, ix).0, keys.len()).is_err() {
+        return false;
+    }
+    rest.iter().enumerate().all(|(m, st)| {
+        let Step::Atom { src: Src::In(r, rx), keys: bk, tests: bt, .. } = st else { return false };
+        j.device_fused_at(i + 1 + m).is_none()
+            && bk.len() <= super::STAGE_KEYS
+            && bt.len() <= super::STAGE_TESTS
+            && super::device_readable(j.src_in(r, rx).0, bk.len()).is_ok()
+            && bk.iter().all(|&(_, k)| match k {
+                Key::Slot(x) => bound.contains(&x) || binds.iter().any(|&(_, b)| b == x),
+                Key::Const(_) => true,
+            })
+    })
+}
+
+/// A witness's reader of an atom's rows (`Kind::Witness`): setfix's probe of `src` by `keys`, checked against them
+/// and the atom's `tests` (`Viewed`); a row's columns read by the relation's.
+fn witness_reader<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(usize, Key)], tests: &[(usize, usize)]) -> Viewed<'a> {
+    let (cols, mut prog) = prog_of(keys, &[], tests);
+    let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+    let tests = std::mem::take(&mut prog.tests);
+    Viewed { probed: ordered(j, store, src, &kcols, cols, None), nkeys: keys.len(), ends: Vec::new(), tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()) }
+}
+
+/// Step `i`'s part, `bound` the slots bound before it: its kind, how many steps it spans, and its fused program.
+/// Why none: a step no part is of.
+fn part_at(j: &JoinRule, i: usize, bound: &[usize]) -> Result<(Kind, usize, Option<rowcode::Fused>), &'static str> {
+    let steps = &j.steps;
+    let step = &steps[i];
+    // A fused program's fit to a record, its reads aside.
+    let fits = |f: &rowcode::Fused, filter: bool| record_prog(f, &mut |x| Col::Col(x), &mut |_| Ok(Col::Const(0)), filter, &mut RowProg::default());
+    Ok(match step {
             Step::Scalar { src, keys, col, kind, out, bind, bound: None, .. } if i > 0 => {
                 // A sum may pass 64 bits (the walk's pending sum), and a least or most joined back at its extreme
                 // reads its rows there (`back_at_extreme`): both walk.
@@ -726,7 +840,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
             }
             Step::Lt { .. } | Step::Eq { .. } | Step::Ne { .. } | Step::Doc { .. } | Step::DocOf { bind: false, .. } | Step::In { .. } if i > 0 => {
                 // The filters over the bindings, every slot bound so far a column of its own (the device's).
-                let mut slots = bound.clone();
+                let mut slots = bound.to_vec();
                 slots.sort_unstable();
                 slots.dedup();
                 let slots: Vec<(usize, usize)> = slots.into_iter().map(|s| (s, s)).collect();
@@ -747,33 +861,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
                 (Kind::Map, n, None)
             }
             _ => return Err(unparted(step)),
-        };
-        for s in &steps[i..i + span] {
-            bound.extend(binds_of(s));
-        }
-        c.kinds.push(kind);
-        c.steps.push((i, span));
-        c.fused.push(fused);
-        i += span;
-    }
-    // Past the tail one witness: a last step there its own part, a semi-join; more steps past it, or a first, walk.
-    let last = c.steps.len() - 1;
-    c.cut = match cut {
-        x if x >= steps.len() => Some(c.kinds.clone()),
-        x if x + 1 == steps.len() && x > 0 => {
-            let mut k = c.kinds.clone();
-            if c.steps[last] == (x, 1) {
-                k[last] = match k[last] {
-                    Kind::Probe => Kind::Semi,
-                    Kind::ViewJoin => Kind::ViewSemi,
-                    other => other,
-                };
-            }
-            Some(k)
-        }
-        _ => None,
-    };
-    Ok(c)
+        })
 }
 
 /// Step `step`'s integer arithmetic, where it is one the device's filter computes (`caps::device_fn`'s): its
@@ -836,7 +924,7 @@ fn unparted(step: &Step) -> &'static str {
 /// past its tail.
 pub fn shape_parts(j: &JoinRule) -> Result<Vec<&'static str>, &'static str> {
     let Chain { cut, .. } = chain(j)?;
-    Ok(cut.ok_or("more than its last step past its tail")?.iter().map(|k| k.name()).collect())
+    Ok(cut.ok_or("an atom past its tail that binds, not its last step")?.iter().map(|k| k.name()).collect())
 }
 
 impl Plan {
@@ -1149,7 +1237,12 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let mut first: Option<First<'_, '_>> = None;
     let mut lefts = 0u64;
     // Each part's steps (the first, how many): from a level's pairs, the pairs' scan the second step's part's.
-    let spans = &plan.steps[shift..];
+    // A witness's part its first step and the rest (its probes).
+    let mut spans = plan.steps[shift..][..kinds.len()].to_vec();
+    if kinds.last() == Some(&Kind::Witness) {
+        let w = spans.last_mut().expect("a witness's part");
+        *w = (w.0, j.steps.len() - w.0);
+    }
     if let Some(p) = paired {
         let (scan, l) = pairs_scan(j, p, &val, plan.fused[1].as_ref());
         parts.push(Part::Scan(scan));
@@ -1214,6 +1307,30 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             }
             Kind::Pass => {
                 parts.push(Part::Pass);
+                continue;
+            }
+            Kind::Witness => {
+                // Its first atom read by its keys, then each probe by its own (setfix's probes, `Viewed`); a probe's
+                // key a slot bound before, a constant, or a column of the first atom's match (`witness_at`).
+                let Step::Atom { src, keys, binds, tests, .. } = step else { unreachable!("a witness's first step an atom (`witness_at`)") };
+                let probes = j.steps[i + 1..]
+                    .iter()
+                    .map(|st| {
+                        let Step::Atom { src: ps, neg, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
+                        let wk = pk
+                            .iter()
+                            .map(|&(_, k)| match k {
+                                Key::Slot(x) if !before.contains(&x) => WKey::Col(binds.iter().find(|&&(_, b)| b == x).expect("a probe's key the first atom's column (`witness_at`)").0 as u32),
+                                k => match val(k) {
+                                    Val::Slot(x) => WKey::Slot(x),
+                                    Val::Const(v) => WKey::Const(v),
+                                },
+                            })
+                            .collect();
+                        (witness_reader(j, store, ps, pk, pt), wk, *neg)
+                    })
+                    .collect();
+                parts.push(Part::Witness(WitnessSetup::over(witness_reader(j, store, src, keys, tests), keys.iter().map(|&(_, k)| val(k)).collect(), probes)));
                 continue;
             }
             Kind::Agg => {
@@ -1442,6 +1559,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             Part::Probe(s) => s.passed.borrow().clone(),
             Part::Filter(s) => s.passed.borrow().clone(),
             Part::ViewScan(s) | Part::ViewJoin(s) => s.passed.borrow().clone(),
+            Part::Witness(s) => s.passed.borrow().clone(),
             _ => Vec::new(),
         };
         for q in 0..span {

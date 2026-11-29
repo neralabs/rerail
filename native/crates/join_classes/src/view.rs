@@ -40,6 +40,12 @@ pub trait ViewRead {
     ///
     /// As `each`'s; `r` is a row it gave.
     unsafe fn get(&self, r: u32, col: u32) -> i64;
+    /// Whether keys `kv` have a row (a semi- or anti-join's test).
+    ///
+    /// # Safety
+    ///
+    /// As `each`'s.
+    unsafe fn exists(&self, kv: &[i64; 8]) -> bool;
 }
 
 impl ViewRead for StageReader<'_> {
@@ -57,6 +63,11 @@ impl ViewRead for StageReader<'_> {
     unsafe fn get(&self, r: u32, col: u32) -> i64 {
         // SAFETY: as this function's.
         unsafe { StageReader::get(self, r, col) }
+    }
+    #[inline(always)]
+    unsafe fn exists(&self, kv: &[i64; 8]) -> bool {
+        // SAFETY: as this function's.
+        unsafe { StageReader::exists(self, kv) }
     }
 }
 
@@ -355,12 +366,15 @@ pub enum WKey {
 
 /// A witness (`witness_count_one`, decision 0277): each live row kept where its first atom has a match whose every
 /// probe after holds (a row of its keys, an anti-join's none), as the CPU's walk takes them; its rows otherwise as
-/// they came (no bind). Read through the program's readers, so its witnesses are the program's.
-pub struct Witness;
-pub struct WitnessSetup<'a> {
-    main: StageReader<'a>,
+/// they came (no bind). Read through its site's readers (`Site::View`), so its witnesses are the site's. It counts,
+/// as the walk does, the first atom's matches it tried and each probe's rows that held (`passed`).
+pub struct Witness<D: Site = Program>(core::marker::PhantomData<D>);
+pub struct WitnessSetup<'a, D: Site = Program> {
+    main: D::View<'a>,
     keys: Vec<Val>,
-    probes: Vec<(StageReader<'a>, Vec<WKey>, bool)>,
+    probes: Vec<(D::View<'a>, Vec<WKey>, bool)>,
+    /// The first atom's matches tried, then each probe's that held.
+    pub passed: core::cell::RefCell<Vec<u64>>,
 }
 
 impl<'a> WitnessSetup<'a> {
@@ -372,20 +386,29 @@ impl<'a> WitnessSetup<'a> {
     pub unsafe fn new(main: BoundStage<'a>, keys: Vec<Val>, probes: Vec<(BoundStage<'a>, Vec<WKey>, bool)>) -> Self {
         // SAFETY: as this function's.
         unsafe {
-            WitnessSetup {
-                main: StageReader::new(main.stage, main.r, main.rf),
+            WitnessSetup::over(
+                StageReader::new(main.stage, main.r, main.rf),
                 keys,
-                probes: probes.into_iter().map(|(b, k, anti)| (StageReader::new(b.stage, b.r, b.rf), k, anti)).collect(),
-            }
+                probes.into_iter().map(|(b, k, anti)| (StageReader::new(b.stage, b.r, b.rf), k, anti)).collect(),
+            )
         }
     }
 }
 
-impl<const S: usize> Step<S> for Witness {
-    type Setup<'a> = WitnessSetup<'a>;
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &WitnessSetup<'_>, c: &mut Chunk<S>, next: &mut N) {
+impl<'a, D: Site> WitnessSetup<'a, D> {
+    /// A witness of `main` (its site's reader) by `keys`, its probes each `(reader, keys, anti)`.
+    pub fn over(main: D::View<'a>, keys: Vec<Val>, probes: Vec<(D::View<'a>, Vec<WKey>, bool)>) -> Self {
+        let passed = core::cell::RefCell::new(vec![0; 1 + probes.len()]);
+        WitnessSetup { main, keys, probes, passed }
+    }
+}
+
+impl<const S: usize, D: Site> Step<S> for Witness<D> {
+    type Setup<'a> = WitnessSetup<'a, D>;
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &WitnessSetup<'_, D>, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
+        let mut passed = s.passed.borrow_mut();
         for &r in &at[..n] {
             let r = r as usize;
             let mut kv = [0i64; 8];
@@ -399,7 +422,8 @@ impl<const S: usize> Step<S> for Witness {
             // SAFETY: the readers' relations are live (`new`); `row` is one the first atom's gave.
             unsafe {
                 s.main.each(&kv, |row| {
-                    let all = s.probes.iter().all(|(p, keys, anti)| {
+                    passed[0] += 1;
+                    let all = s.probes.iter().zip(passed[1..].iter_mut()).all(|((p, keys, anti), n)| {
                         let mut pk = [0i64; 8];
                         for (x, k) in pk.iter_mut().zip(keys) {
                             *x = match *k {
@@ -408,7 +432,9 @@ impl<const S: usize> Step<S> for Witness {
                                 WKey::Const(v) => v,
                             };
                         }
-                        p.exists(&pk) != *anti
+                        let held = p.exists(&pk) != *anti;
+                        *n += u64::from(held);
+                        held
                     });
                     found |= all;
                     !all

@@ -174,7 +174,7 @@ pub enum Part<'a, D: Site = Program> {
     TextCmp(TextCmpSetup),
     TextTest(TextTestSetup),
     TextOp(TextOpSetup),
-    Witness(WitnessSetup<'a>),
+    Witness(WitnessSetup<'a, D>),
 }
 
 impl<D: Site> Part<'_, D> {

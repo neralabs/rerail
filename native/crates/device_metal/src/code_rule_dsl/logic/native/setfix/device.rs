@@ -484,12 +484,7 @@ fn binds(d: &mut mj::Stage, f: &rowcode::Fused, filter: bool) {
 /// axis, `within`) is read by the CPU a key at a time, and the device's upload would make every row of it. Read
 /// whole (no keys), the CPU makes them all too, and the device takes it.
 fn readable(rel: &InRel, keys: usize) -> Result<(), String> {
-    match &rel.view {
-        // A kind-set axis or containment is made whole by the batch's solve, and read so (decision 0277).
-        // A `has` axis probed by one key is read off the tape (decision 0353 step 5, `resident`): nothing is made.
-        Some(v) if keys > 0 && v.src.made_on_lookup() && !v.src.complete_rows() && !(keys == 1 && rel.ndead == 0 && v.src.has_walk().is_some()) => Err("an atom read by keys over a relation made on lookup".into()),
-        _ => Ok(()),
-    }
+    super::device_readable(rel, keys).map_err(String::from)
 }
 
 /// The witness form of `j`'s steps from `i` (decision 0277), where every slot the head reads is bound before `i`
@@ -1797,6 +1792,8 @@ fn placed(rel: &Arc<InRel>) -> Option<(crate::code_rule_dsl::facts::rows::InBloc
 
 // A stage's keys, as setfix's naming of a shape counts them (`setfix::device_read`).
 const _: () = assert!(mj::MAX_KEYS == crate::code_rule_dsl::logic::native::setfix::STAGE_KEYS);
+const _: () = assert!(mj::MAX_TESTS == crate::code_rule_dsl::logic::native::setfix::STAGE_TESTS);
+const _: () = assert!(mj::WITNESS_PROBES == crate::code_rule_dsl::logic::native::setfix::WITNESS_PROBES);
 
 // A class's view part reads the device's stage record as the program's (`Run::descs`): the two are one layout.
 const _: () = assert!(size_of::<mj::Stage>() == size_of::<rerail_ukl_rust::join_program::Stage>());

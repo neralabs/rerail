@@ -184,7 +184,7 @@ pub fn classes(entries: &[&Entry], top: usize, also: &[Vec<String>], invocation:
         let pat: Vec<String> = c.iter().enumerate().map(|(i, n)| if n == "Pass" { "P::Pass".to_owned() } else { format!("P::{n}(a{i})") }).collect();
         let args: Vec<String> = c.iter().enumerate().map(|(i, n)| if n == "Pass" { "&()".to_owned() } else { format!("a{i}") }).collect();
         // The parts that read a site's relations, indexes and rows are its own (`Site`): the class monomorphised over it.
-        let types: Vec<String> = c.iter().map(|n| if matches!(n.as_str(), "Scan" | "Probe" | "Anti" | "Semi" | "Agg" | "ViewScan" | "ViewJoin" | "ViewSemi" | "ViewAnti") { format!("{n}<D>") } else { n.clone() }).collect();
+        let types: Vec<String> = c.iter().map(|n| if matches!(n.as_str(), "Scan" | "Probe" | "Anti" | "Semi" | "Agg" | "ViewScan" | "ViewJoin" | "ViewSemi" | "ViewAnti" | "Witness") { format!("{n}<D>") } else { n.clone() }).collect();
         f.push_str(&format!(
             "        [{}] => Join::<({}, Emit<D>)>::run_clocked::<SLOTS, K>(counts, clock, {}, emit),\n",
             pat.join(", "),
