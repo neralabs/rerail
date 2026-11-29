@@ -2195,7 +2195,7 @@ impl<'p> Run<'p> {
         totals.set(0, 1);
         let counters = slab.zeroed(ncounters.max(1)).map_err(|e| format!("{e:?}: {} counters", ncounters.max(1)))?;
         let mut tables: Vec<Option<mj::Table>> = (0..=slot).map(|_| None).collect();
-        tables[0] = Some(mj::Table::one(plan.nslots, &[]).map_err(|e| format!("{e:?}"))?);
+        tables[0] = Some(mj::Table::one(slab, plan.nslots, &[]).map_err(|e| format!("{e:?}"))?);
         let mut caps = rerail_blocks::vector![0; slot + 1];
         caps[0] = 1;
         let mut uniq_cols: Vector<usize> = rerail_blocks::vector::Vector::new();
