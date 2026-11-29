@@ -1828,8 +1828,8 @@ fn group_rust(prelude: &str, body: &str) -> Result<String, String> {
     group_rust_at(prelude, "LID0,     uint32_t, lid, ", body, 32)
 }
 
-/// Kernel `body`'s Rust (`out` and `params` its parameters) for groups of one SIMD group of `w` lanes.
-fn group_rust_at(prelude: &str, params: &str, body: &str, w: u32) -> Result<String, String> {
+/// Kernel `body` (`out` and `params` its parameters) of SIMD groups of `w` lanes, lowered and vectorized.
+fn group_kernel(prelude: &str, params: &str, body: &str, w: u32) -> (super::lower::Program, super::vector::Kernel) {
     let text = format!(
         "#include <ukl/memory.h>\n#include <ukl/group.h>\n{prelude}\nUKL_DEFINE_KERNEL(rule, t_rule,\n               RWBUFFER, uint32_t, out, \"[64]\",\n               {params})\n{{\n{body}\n}}\n"
     );
@@ -1838,7 +1838,59 @@ fn group_rust_at(prelude: &str, params: &str, body: &str, w: u32) -> Result<Stri
     let tape = super::c_tape(&src).unwrap();
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
     let k = super::vector::vectorize(&p, p.kernel("t_rule").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    (p, k)
+}
+
+/// Kernel `body`'s Rust (`out` and `params` its parameters) for groups of one SIMD group of `w` lanes.
+fn group_rust_at(prelude: &str, params: &str, body: &str, w: u32) -> Result<String, String> {
+    let (p, k) = group_kernel(prelude, params, body, w);
     super::rs::kernel_group(&p, &k, w).map_err(|e| format!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()))
+}
+
+/// The headers of function `f`'s instances in Rust `rust`: each the first `unsafe fn` line below a doc line
+/// `/// \`f\``.
+fn instances_of<'a>(rust: &'a str, f: &str) -> Vec<&'a str> {
+    let doc = format!("/// `{f}`");
+    let lines: Vec<&str> = rust.lines().collect();
+    (0..lines.len()).filter(|&i| lines[i].starts_with(&doc)).filter_map(|i| lines[i + 1..].iter().take(3).find(|l| l.contains("unsafe fn ")).copied()).collect()
+}
+
+/// A call on a cold path (the side of an `if` `UKL_UNLIKELY` says few lanes take, where the lanes part) and a call of
+/// a cold function (`UKL_COLD`) are each running lane's call of the function's scalar version (its instance of one
+/// value) in turn: no instance of the function takes the lanes' registers. A call of a function written as a call
+/// where the lanes are apart, with no hint, is the scalar version's where few lanes run and the lanes' otherwise.
+#[test]
+fn a_cold_call_is_its_scalar_version_once_a_lane() {
+    let at = |w: u32, pre: &str, body: &str| group_rust_at(pre, "LID0,     uint32_t, lid, ", body, w).unwrap_or_else(|e| panic!("{w} lanes: {e}"));
+    let rare = "UKL_INLINE uint32_t rare(UKL_GLOBAL uint32_t* out, uint32_t i) { uint32_t s = 0u; for (uint32_t k = 0u; k < i; k++) s += out[k & 63u]; return s; }\n";
+    let cold = "UKL_COLD uint32_t slow(UKL_GLOBAL uint32_t* out, uint32_t i) { uint32_t s = 0u; for (uint32_t k = 0u; k < i; k++) s += out[(k * 7u) & 63u]; return s; }\n";
+    for w in [8, 32] {
+        let hinted = at(w, rare, "    uint32_t v = out[lid];\n    if (UKL_UNLIKELY(v == 7u)) { v = rare(out, v & 15u); }\n    out[lid] = v;");
+        let f = instances_of(&hinted, "rare");
+        assert!(!f.is_empty() && f.iter().all(|h| !h.contains("R<")), "{w} lanes: `rare`'s instances all of one value: {f:?}\n{hinted}");
+        assert!(hinted.contains(".trailing_zeros() as usize;") && !hinted.contains(".count_ones() <="), "{w} lanes: a loop over the lanes, no test of how many:\n{hinted}");
+        let called = at(w, cold, "    uint32_t v = out[lid];\n    out[lid] = slow(out, v & 15u);");
+        let f = instances_of(&called, "slow");
+        assert!(!f.is_empty() && f.iter().all(|h| !h.contains("R<")), "{w} lanes: `slow`'s instances all of one value: {f:?}\n{called}");
+        let plain = at(w, rare, "    uint32_t v = out[lid];\n    if (v == 7u) { v = rare(out, v & 15u); }\n    out[lid] = v;");
+        assert!(!plain.contains(".count_ones() <=") || instances_of(&plain, "rare").iter().any(|h| h.contains("R<")), "{w} lanes: unhinted, the lanes' instance where many run:\n{plain}");
+    }
+}
+
+/// The compiler warns of each operation of each lane's 64 bits (`rs::wide_ops`), at its statement's place in the
+/// source: a 64-bit product and a sign extension of each lane, not their 32-bit forms, a value of one lane's, or an
+/// address (a buffer's base and a lane's 32-bit index).
+#[test]
+fn the_compiler_warns_of_each_lanes_64_bit_operations() {
+    let ops = |body: &str| {
+        let (p, k) = group_kernel("", "LID0,     uint32_t, lid, ", body, 8);
+        super::rs::wide_ops(&p, &k, 8).unwrap_or_else(|e| panic!("{}", e.0))
+    };
+    let narrow = ops("    uint32_t v = out[lid] * 3u;\n    uint64_t one = (uint64_t)out[0] * 5u;\n    out[lid + 1u] = v + (uint32_t)(one >> 3);");
+    assert!(narrow.is_empty(), "32-bit lanes, one lane's 64 bits and addresses: no warning: {narrow:?}");
+    let wide = ops("    uint64_t x = (uint64_t)out[lid] * (uint64_t)out[lid + 1u];\n    int64_t s = (int64_t)(int32_t)out[lid];\n    out[lid] = (uint32_t)(x >> 7) + (uint32_t)(s >> 3);");
+    assert!(wide.iter().any(|w| w.contains("64-bit Mul") && w.contains("rule.uglykl:")), "the product warned of, at its line: {wide:?}");
+    assert!(wide.iter().any(|w| w.contains("sign-extended")), "the sign extension warned of: {wide:?}");
 }
 
 /// A whole kernel of SIMD-group operations and barriers (a group's scan and sum, a shuffle, a ballot) is Rust of a

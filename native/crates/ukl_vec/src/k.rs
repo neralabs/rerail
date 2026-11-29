@@ -81,7 +81,7 @@ pub enum Kind {
     Data,
     /// Statements in order (as an expression, an initializer list's stores: its value 0).
     Block,
-    /// An expression evaluated for its effect: one child.
+    /// `[site]`: an expression evaluated for its effect: one child.
     Expr,
     /// `[site]`: `cond, then [, else]`.
     If,

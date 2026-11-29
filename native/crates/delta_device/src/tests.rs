@@ -499,7 +499,7 @@ fn the_cpu_programs_rust_is_the_checked_in_one() {
         }
         return;
     }
-    let files = rerail_ukl_vec::delta_files(&programs).unwrap_or_else(|e| panic!("{}", e.0));
+    let (files, _) = rerail_ukl_vec::delta_files(&programs).unwrap_or_else(|e| panic!("{}", e.0));
     if write {
         std::fs::create_dir_all(dir).unwrap();
         for e in std::fs::read_dir(dir).unwrap() {

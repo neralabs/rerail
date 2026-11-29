@@ -145,8 +145,9 @@ pub fn group_rust(path: &str, text: &str, w: u32) -> Result<Vec<(String, String)
 
 /// `group_rust` of several programs (each its path and text) at once: each function that is written once for its
 /// calls (`rs::Joins`) of one shape in all their kernels, its calls' shapes in every kernel joined, so the kernels'
-/// instances of a function the programs share are one (`rs::share`). Rounds until the shapes settle.
-pub fn group_rust_joined(programs: &[(String, String)], w: u32) -> Result<Vec<Vec<(String, String)>>, Error> {
+/// instances of a function the programs share are one (`rs::share`). Rounds until the shapes settle. The 64-bit lane
+/// operations their Rust has (`rs::wide_ops`) are added to `wide`.
+pub fn group_rust_joined(programs: &[(String, String)], w: u32, wide: &mut std::collections::BTreeSet<String>) -> Result<Vec<Vec<(String, String)>>, Error> {
     let progs: Vec<_> = programs.iter().map(|(path, text)| program(&preprocess_at(w).file(path.as_str(), text.as_str()), path)).collect::<Result<_, _>>()?;
     let mut kernels = Vec::new();
     for p in &progs {
@@ -167,13 +168,15 @@ pub fn group_rust_joined(programs: &[(String, String)], w: u32) -> Result<Vec<Ve
     let mut alone: Vec<String> = Vec::new();
     let mut seed = rs::Joins::default();
     'rounds: for _ in 0..64 {
+        // A round's operations are its Rust's: the last round's stand.
+        wide.clear();
         let mut next = seed.clone();
         let mut out = Vec::new();
         for (p, ks) in progs.iter().zip(&kernels) {
             let mut o = Vec::new();
             for (name, vk) in ks {
                 let mut failed = None;
-                let (rust, mut joins) = match rs::kernel_group_joined(p, vk, w, &seed, &mut failed) {
+                let (rust, mut joins, ops) = match rs::kernel_group_joined(p, vk, w, &seed, &mut failed) {
                     Ok(x) => x,
                     Err(_) => match failed {
                         Some(f) if seed.remove(&f) => {
@@ -183,7 +186,8 @@ pub fn group_rust_joined(programs: &[(String, String)], w: u32) -> Result<Vec<Ve
                         // Of a function the shapes reach through its callers: the kernel's own joins alone, and none
                         // of its shapes given to the others.
                         _ => match rs::kernel_group_joined(p, vk, w, &rs::Joins::default(), &mut None) {
-                            Ok((rust, _)) => {
+                            Ok((rust, _, ops)) => {
+                                wide.extend(ops);
                                 o.push((name.clone(), rust));
                                 continue;
                             }
@@ -195,6 +199,7 @@ pub fn group_rust_joined(programs: &[(String, String)], w: u32) -> Result<Vec<Ve
                     joins.remove(f);
                 }
                 next.join(&joins);
+                wide.extend(ops);
                 o.push((name.clone(), rust));
             }
             out.push(o);
@@ -216,6 +221,9 @@ pub fn delta_digest(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// Files, each its name and text.
+pub type Files = Vec<(String, String)>;
+
 /// A delta program's group on the CPU, from its text (`#define DELTA_TG {n}u`, rerail-delta-device's `program_text`):
 /// one SIMD group, so its SIMD groups' width too. `None` for a text of the GPU's groups (no define).
 pub fn delta_group(text: &str) -> Option<u32> {
@@ -225,7 +233,9 @@ pub fn delta_group(text: &str) -> Option<u32> {
 /// The files of rerail-ukl-rust's `delta` (the CPU device's Rust of the delta operations' programs, each its module's
 /// name and text as rerail-delta-device's `program_text` makes it for the CPU's groups, `delta_group`, one width for
 /// all): each kernel's module, what they share (`rs::share`), and `mod.rs`, the programs by digest (`delta_digest`).
-pub fn delta_files(programs: &[(String, String)]) -> Result<Vec<(String, String)>, Error> {
+/// With them, the compiler's warnings: each 64-bit operation of each lane the kernels' Rust makes (`rs::wide_ops`),
+/// `site: function: operation`, once.
+pub fn delta_files(programs: &[(String, String)]) -> Result<(Files, Vec<String>), Error> {
     let widths: std::collections::BTreeSet<Option<u32>> = programs.iter().map(|(_, text)| delta_group(text)).collect();
     let w = match widths.into_iter().collect::<Vec<_>>()[..] {
         [Some(w)] if matches!(w, 4 | 8 | 16 | 32) => w,
@@ -235,7 +245,8 @@ pub fn delta_files(programs: &[(String, String)]) -> Result<Vec<(String, String)
     let (mut mods, mut index, mut arms) = (String::new(), String::new(), String::new());
     // Every program's kernels at once, so a function the programs share is one instance of its calls' shapes joined.
     let texts: Vec<(String, String)> = programs.iter().map(|(module, text)| (format!("/<kernels>/delta_{module}.uglykl"), text.clone())).collect();
-    let all = group_rust_joined(&texts, w)?;
+    let mut wide = std::collections::BTreeSet::new();
+    let all = group_rust_joined(&texts, w, &mut wide)?;
     for ((module, text), kernels) in programs.iter().zip(all) {
         let d = delta_digest(text);
         index.push_str(&format!("    {d:#018x}, // {module}\n"));
@@ -275,7 +286,7 @@ pub fn delta_files(programs: &[(String, String)]) -> Result<Vec<(String, String)
          pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {{\n    match d {{\n{arms}        _ => Vec::new(),\n    }}\n}}\n"
     );
     files.push(("mod.rs".into(), index));
-    Ok(files)
+    Ok((files, wide.into_iter().collect()))
 }
 
 /// The C tape of `source` (tree-sitter-c's, from its tokens), or where the parser refused it.

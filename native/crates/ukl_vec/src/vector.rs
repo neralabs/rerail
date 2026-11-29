@@ -1706,7 +1706,7 @@ impl Checker<'_> {
         let w = match kind(self.b, n) {
             Kind::Builtin => self.b.word(n, 3),
             Kind::Return => self.b.word(n, 1),
-            Kind::If | Kind::While | Kind::For | Kind::Do | Kind::Break | Kind::Continue | Kind::Switch => self.b.word(n, 0),
+            Kind::If | Kind::While | Kind::For | Kind::Do | Kind::Break | Kind::Continue | Kind::Switch | Kind::Expr => self.b.word(n, 0),
             Kind::Cond => return "a ?: expression".into(),
             Kind::Call => return format!("the call of {}", self.p.funcs[self.b.word(n, 0) as usize].name),
             Kind::Logic => return "a && or || expression".into(),

@@ -336,6 +336,10 @@ struct Cx {
     /// Whether the lanes are apart only by returns, at the function's own level (no loop or branch of lanes
     /// around): a lane off has returned, so it reads none of the function's variables again.
     left: bool,
+    /// Whether the statements are a cold path's: the side of an `if` its hint says few lanes take (`UKL_UNLIKELY`'s
+    /// first, `UKL_LIKELY`'s second), where its lanes part. A call there runs its instance of one value once a lane
+    /// (`one_calls`).
+    cold: bool,
 }
 
 /// A function's instance: its number, its parameters' shapes, whether all its lanes run (`_f`, else `_p`), and the
@@ -445,6 +449,14 @@ struct Em<'a> {
     /// What this pass could not write, which a later pass may (a call's result it finds of each lane): an error if the
     /// passes settle with it.
     pending: Option<String>,
+    /// The program's sites (`Program::sites`), the statement being written's (its index), and the operations of
+    /// each lane's 64 bits this pass wrote (`wide_op`): by function, its site and the operation.
+    sites: Vec<String>,
+    site: Option<u32>,
+    wide_ops: std::collections::BTreeSet<(String, String, String)>,
+    /// Each source function's `cold` (`UKL_COLD`, `UKL_RARE`): a call of it runs its instance of one value once a
+    /// lane (`one_calls`).
+    cold: Vec<bool>,
     /// The group is one chunk, one SIMD group (`kernel_group`): its threads run in step, so a barrier is met where
     /// it is written, and a SIMD group's operation is one across the chunk's lanes.
     one: bool,
@@ -483,6 +495,13 @@ pub fn kernel(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32) -
     Ok(emit(prog, k, w, false, &Joins::default(), false, &mut None)?.0)
 }
 
+/// The operations of each lane's 64 bits in kernel `k`'s Rust of groups of one SIMD group of `w` lanes
+/// (`kernel_group`): each `site: function: operation`, once. Vector code holds a 64-bit lane in two registers' halves,
+/// so each is two or more operations of 32 bits, a carry between them, and twice the registers: a compiler's warning.
+pub fn wide_ops(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32) -> R<Vec<String>> {
+    Ok(emit(prog, k, w, true, &Joins::default(), false, &mut None)?.2)
+}
+
 /// The Rust of kernel `k` for groups of one SIMD group of `w` threads (4, 8, 16 or 32: `UKL_SIMD_WIDTH`, which `k`
 /// was vectorized at), each group one chunk of `w` lanes: its barriers, anywhere (in a loop, a branch every thread
 /// takes, a called function), are met in step, and its SIMD groups' operations are the chunk's. A launch of other
@@ -492,13 +511,13 @@ pub fn kernel_group(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: 
 }
 
 /// `kernel_group`'s Rust, each function written once for its calls (`Em::joins`) of the shapes `seed` joined with
-/// this kernel's calls' (other kernels', so their instances are one), and those shapes. A refusal names, in `failed`,
-/// the function whose instance it is of.
-pub fn kernel_group_joined(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, seed: &Joins, failed: &mut Option<String>) -> R<(String, Joins)> {
+/// this kernel's calls' (other kernels', so their instances are one), those shapes, and its 64-bit lane operations
+/// (`wide_ops`). A refusal names, in `failed`, the function whose instance it is of.
+pub fn kernel_group_joined(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, seed: &Joins, failed: &mut Option<String>) -> R<(String, Joins, Vec<String>)> {
     emit(prog, k, w, true, seed, true, failed)
 }
 
-fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bool, seed: &Joins, sharing: bool, failed: &mut Option<String>) -> R<(String, Joins)> {
+fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bool, seed: &Joins, sharing: bool, failed: &mut Option<String>) -> R<(String, Joins, Vec<String>)> {
     if !matches!(w, 4 | 8 | 16 | 32) {
         return err(format!("{w} lanes: 4, 8, 16 or 32"));
     }
@@ -509,7 +528,7 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
             bodies.insert(v.w(i, 0), i);
         }
     }
-    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / 4, bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, store_at: None, again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new(), narrow: HashSet::new(), mw: w };
+    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / 4, bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, store_at: None, again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new(), narrow: HashSet::new(), mw: w, sites: prog.sites.clone(), site: None, wide_ops: Default::default(), cold: prog.funcs.iter().map(|f| f.cold).collect() };
     if sharing && w == 32 {
         e.narrow = narrow_calls(prog, &k.tape);
     }
@@ -537,6 +556,8 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
         e.seen.clear();
         e.writes.clear();
         e.pending = None;
+        e.wide_ops.clear();
+        e.site = None;
         // Where the last pass stopped, if a refusal ended it: nothing of it goes on.
         e.ind = 0;
         e.memo.clear();
@@ -594,7 +615,8 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
             joins.join(&Joins([(name.clone(), j.clone())].into_iter().collect()));
         }
     }
-    Ok((if one { outline_large(&out, GROUP_INLINED_LINES) } else { out }, joins))
+    let wide = e.wide_ops.iter().map(|(f, site, op)| format!("{}: {f}: {op}", if site.is_empty() { "?" } else { site })).collect();
+    Ok((if one { outline_large(&out, GROUP_INLINED_LINES) } else { out }, joins, wide))
 }
 
 /// The prelude's functions at `p` registers: of masks, of lanes' values (`each_prelude`, with `generic` its functions
@@ -1980,7 +2002,7 @@ impl Em<'_> {
         self.runs.clear();
         self.iota_params.clear();
         self.one_run();
-        let cx = Cx { cur: "live".into(), divergent: false, live: "live".into(), res: None, brk: None, exit: None, next: None, cont: None, kernel: true, ctx: u32::MAX, body: u32::MAX, full: false, looped: None, region: None, chunk: false, phased: false, left: false };
+        let cx = Cx { cur: "live".into(), divergent: false, live: "live".into(), res: None, brk: None, exit: None, next: None, cont: None, kernel: true, ctx: u32::MAX, body: u32::MAX, full: false, looped: None, region: None, chunk: false, phased: false, left: false, cold: false };
         self.stmt(0, &cx)?;
         self.ind -= 1;
         self.line("}");
@@ -2455,7 +2477,7 @@ impl Em<'_> {
             let any = self.any("live");
             self.line(format!("if !{any} {{ return{}; }}", if res.is_some() { " res" } else { "" }));
         }
-        let cx = Cx { cur: "live".into(), divergent: false, live: "live".into(), res: res.clone(), brk: None, exit: None, next: None, cont: None, kernel: false, ctx, body: id, full, looped: None, region: None, chunk: false, phased: false, left: false };
+        let cx = Cx { cur: "live".into(), divergent: false, live: "live".into(), res: res.clone(), brk: None, exit: None, next: None, cont: None, kernel: false, ctx, body: id, full, looped: None, region: None, chunk: false, phased: false, left: false, cold: false };
         self.risky = false;
         if let Some(phases) = phases {
             // Its phases, between its barriers: the one the kernel runs now, its state the last phase's.
@@ -3127,6 +3149,12 @@ impl Em<'_> {
     fn stmt(&mut self, n: usize, cx: &Cx) -> R<()> {
         let v = &self.v;
         let kids: Vec<usize> = v.children(n).collect();
+        // The statement's place in the source, for a warning of what it is written as (`wide_op`).
+        match v.kind(n) {
+            Kind::Expr | Kind::If | Kind::While | Kind::For | Kind::Do | Kind::Switch => self.site = Some(v.w(n, 0)),
+            Kind::Return => self.site = Some(v.w(n, 1)),
+            _ => {}
+        }
         match v.kind(n) {
             Kind::Func => {
                 // The kernel's: its parameters the launch's arguments, then its body.
@@ -4070,11 +4098,12 @@ impl Em<'_> {
         let cur = cx.cur.clone();
         let rejoins = !self.exits(n);
         let t = if cx.full { k.to_string() } else { self.map(|r| format!("vandq_u32({cur}[{r}], {k}[{r}])")) };
-        let inner = Cx { cur: t.clone(), divergent: true, left: false, full: false, looped: None, region: Some(kids[1]), ..cx.clone() };
+        let hint = self.v.w(n, 1);
+        let inner = Cx { cur: t.clone(), divergent: true, left: false, full: false, looped: None, region: Some(kids[1]), cold: cx.cold || hint == crate::k::IF_UNLIKELY, ..cx.clone() };
         self.side(kids[1], &t, &inner, rejoins)?;
         if kids.len() > 2 {
             let e = if cx.full { self.map(|r| format!("vmvnq_u32({k}[{r}])")) } else { self.map(|r| format!("vbicq_u32({cur}[{r}], {k}[{r}])")) };
-            let inner = Cx { cur: e.clone(), divergent: true, left: false, full: false, looped: None, region: Some(kids[2]), ..cx.clone() };
+            let inner = Cx { cur: e.clone(), divergent: true, left: false, full: false, looped: None, region: Some(kids[2]), cold: cx.cold || hint == crate::k::IF_LIKELY, ..cx.clone() };
             self.side(kids[2], &e, &inner, rejoins)?;
         }
         Ok(())
@@ -4836,6 +4865,12 @@ impl Em<'_> {
                 for &c in kids.iter().take(np) {
                     vals.push(self.expr(c, cx)?);
                 }
+                // A cold path's call, or a cold function's: each lane's call of its scalar version, in turn. A call of
+                // a function written as a call, where lanes may be apart: the scalar version where few lanes run.
+                let cold = cx.cold || self.cold.get(self.v.w(b, 1) as usize).copied().unwrap_or(false);
+                if (cold || (!cx.full && cx.divergent && self.joins(b))) && self.one_callable(id, &vals) {
+                    return self.one_calls(id, vals, cx, (!cold).then_some(Self::FEW));
+                }
                 return self.call(id, vals, cx);
             }
             Kind::Builtin => return self.builtin(n, cx),
@@ -5129,6 +5164,100 @@ impl Em<'_> {
     /// The lanes at which the vector side of a rare call costs more than its one-value instance once a lane.
     const FEW: u32 = 2;
 
+    /// An operation `what` of each lane's 64 bits, written: a warning, at the statement's site and of the function
+    /// whose instance is being written (`wide_ops`).
+    fn wide_op(&mut self, what: String) {
+        let f = match self.cur.and_then(|id| self.bodies.get(&id)) {
+            Some(&b) => self.names.get(self.v.w(b, 1) as usize).cloned().unwrap_or_default(),
+            None => "the kernel".into(),
+        };
+        let site = self.site.and_then(|s| self.sites.get(s as usize)).cloned().unwrap_or_default();
+        self.wide_ops.insert((f, site, what));
+    }
+
+    /// Whether a call of function `id` at `vals` may run its instance of one value once a lane (`one_calls`): a
+    /// function that reads no lane's id, SIMD group, barrier or atomic (`lane_free`), of a value of 32 bits or fewer,
+    /// 64 or none, its arguments no thread variable's address.
+    fn one_callable(&self, id: u32, vals: &[V]) -> bool {
+        self.bodies.get(&id).is_some_and(|&b| {
+            let r = M(self.v.w(b, 4));
+            r == M::VOID || (!r.is_agg() && !r.float() && (r.bytes() == 4 || wide(r) || r == M::B))
+        }) && !vals.iter().any(|x| matches!(x, V::Ref(..) | V::Arr(..)))
+            && self.lane_free(id, &mut Vec::new())
+    }
+
+    /// A call of function `id` at `vals` in the lanes of `cx`, each running lane's call of its instance of one value
+    /// in turn (its scalar version, a loop over the lanes): always (`few` none: a cold path's, a cold function's), or
+    /// where at most `few` lanes run, the lanes' instance otherwise.
+    fn one_calls(&mut self, id: u32, vals: Vec<V>, cx: &Cx, few: Option<u32>) -> R<V> {
+        let b = self.bodies[&id];
+        let m = M(self.v.w(b, 4));
+        let (w, p) = (self.w, self.p);
+        let void = m == M::VOID;
+        let n = if wide(m) { 2 * p } else { p };
+        let (t, bits) = (self.tmp(), self.tmp());
+        if !void {
+            self.line(format!("let {t}: [uint32x4_t; {n}];"));
+        }
+        self.line(format!("let {bits} = bits(&{});", cx.cur));
+        if let Some(few) = few {
+            self.line(format!("if {bits}.count_ones() <= {few} {{"));
+            self.ind += 1;
+        }
+        let mut one = Vec::new();
+        for x in &vals {
+            one.push(self.lane_of(x)?);
+        }
+        let (ra, left) = (self.tmp(), self.tmp());
+        if !void {
+            self.line(format!("let mut {ra} = [0u32; {}];", n * 4));
+        }
+        self.line(format!("let mut {left} = {bits};"));
+        self.line(format!("while {left} != 0 {{"));
+        self.ind += 1;
+        self.line(format!("let j = {left}.trailing_zeros() as usize;"));
+        self.line(format!("{left} &= {left} - 1;"));
+        let r = self.call(id, one, &Cx { full: true, cold: false, ..cx.clone() })?;
+        if !void {
+            // Its value: one, or (an instance whose result is each lane's) its first lane's, every lane's the same.
+            let (lo, hi) = match &r {
+                V::S(s, sm) if m == M::B => (format!("if {} {{ u32::MAX }} else {{ 0 }}", truth(s, *sm)), None),
+                V::S(s, sm) if wide(m) => {
+                    let v = self.tmp();
+                    self.line(format!("let {v}: u64 = {};", conv(s, *sm, M::U64)));
+                    (format!("{v} as u32"), Some(format!("({v} >> 32) as u32")))
+                }
+                V::S(s, sm) => (conv(s, *sm, M::U32), None),
+                V::K(k) => (format!("vgetq_lane_u32::<0>({k}[0])"), None),
+                V::L(l, _) if wide(m) => (format!("vgetq_lane_u32::<0>({l}[0])"), Some(format!("vgetq_lane_u32::<0>({l}[{p}])"))),
+                V::L(l, _) => (format!("vgetq_lane_u32::<0>({l}[0])"), None),
+                x => return err(format!("a lane's call's value {x:?}")),
+            };
+            self.line(format!("{ra}[j] = {lo};"));
+            if let Some(hi) = hi {
+                self.line(format!("{ra}[{w} + j] = {hi};"));
+            }
+        }
+        self.ind -= 1;
+        self.line("}");
+        if !void {
+            self.line(format!("{t} = core::mem::transmute::<[u32; {}], [uint32x4_t; {n}]>({ra});", n * 4));
+        }
+        if few.is_some() {
+            self.ind -= 1;
+            self.line("} else {");
+            self.ind += 1;
+            let r = self.call(id, vals, cx)?;
+            if !void {
+                let l = if m == M::B { self.mask(&r)? } else { self.lanes(&r, m)? };
+                self.line(format!("{t} = {l};"));
+            }
+            self.ind -= 1;
+            self.line("}");
+        }
+        Ok(if void { V::None } else if m == M::B { V::K(t) } else { V::L(t, m) })
+    }
+
     /// An arm of a `?:` of each lane's condition (`cx` its lanes), node `arm`. A call of a function that reads no
     /// lane's id or SIMD group (`lane_free`): where few of the chunk's lanes take it (`FEW`, as the program finds
     /// them), its instance of one value, once a lane at its arguments (a rare case: a side list's search the
@@ -5145,7 +5274,7 @@ impl Em<'_> {
             return self.expr(arm, cx);
         }
         let b = self.bodies[&id];
-        let (np, m) = (self.v.w(b, 6) as usize, M(self.v.w(b, 4)));
+        let np = self.v.w(b, 6) as usize;
         let kids: Vec<usize> = self.v.children(arm).collect();
         let mut vals = Vec::new();
         for &c in kids.iter().take(np) {
@@ -5155,55 +5284,7 @@ impl Em<'_> {
         if vals.iter().any(|x| matches!(x, V::Ref(..) | V::Arr(..))) {
             return self.call(id, vals, cx);
         }
-        let (w, p) = (self.w, self.p);
-        let n = if wide(m) { 2 * p } else { p };
-        let (t, bits) = (self.tmp(), self.tmp());
-        self.line(format!("let {t}: [uint32x4_t; {n}];"));
-        self.line(format!("let {bits} = bits(&{});", cx.cur));
-        self.line(format!("if {bits}.count_ones() <= {} {{", Self::FEW));
-        self.ind += 1;
-        let mut one = Vec::new();
-        for x in &vals {
-            one.push(self.lane_of(x)?);
-        }
-        let (ra, left) = (self.tmp(), self.tmp());
-        self.line(format!("let mut {ra} = [0u32; {}];", n * 4));
-        self.line(format!("let mut {left} = {bits};"));
-        self.line(format!("while {left} != 0 {{"));
-        self.ind += 1;
-        self.line(format!("let j = {left}.trailing_zeros() as usize;"));
-        self.line(format!("{left} &= {left} - 1;"));
-        let r = self.call(id, one, &Cx { full: true, ..cx.clone() })?;
-        // Its value: one, or (an instance whose result is each lane's) its first lane's, every lane's the same.
-        let (lo, hi) = match &r {
-            V::S(s, sm) if m == M::B => (format!("if {} {{ u32::MAX }} else {{ 0 }}", truth(s, *sm)), None),
-            V::S(s, sm) if wide(m) => {
-                let v = self.tmp();
-                self.line(format!("let {v}: u64 = {};", conv(s, *sm, M::U64)));
-                (format!("{v} as u32"), Some(format!("({v} >> 32) as u32")))
-            }
-            V::S(s, sm) => (conv(s, *sm, M::U32), None),
-            V::K(k) => (format!("vgetq_lane_u32::<0>({k}[0])"), None),
-            V::L(l, _) if wide(m) => (format!("vgetq_lane_u32::<0>({l}[0])"), Some(format!("vgetq_lane_u32::<0>({l}[{p}])"))),
-            V::L(l, _) => (format!("vgetq_lane_u32::<0>({l}[0])"), None),
-            x => return err(format!("a rare call's value {x:?}")),
-        };
-        self.line(format!("{ra}[j] = {lo};"));
-        if let Some(hi) = hi {
-            self.line(format!("{ra}[{w} + j] = {hi};"));
-        }
-        self.ind -= 1;
-        self.line("}");
-        self.line(format!("{t} = core::mem::transmute::<[u32; {}], [uint32x4_t; {n}]>({ra});", n * 4));
-        self.ind -= 1;
-        self.line("} else {");
-        self.ind += 1;
-        let r = self.call(id, vals, cx)?;
-        let l = if m == M::B { self.mask(&r)? } else { self.lanes(&r, m)? };
-        self.line(format!("{t} = {l};"));
-        self.ind -= 1;
-        self.line("}");
-        Ok(if m == M::B { V::K(t) } else { V::L(t, m) })
+        self.one_calls(id, vals, cx, Some(Self::FEW))
     }
 
     /// Whether function `id` (and every function it calls) reads no lane's id, no SIMD group's lanes, meets no
@@ -6071,6 +6152,7 @@ impl Em<'_> {
     /// between them, and none on a high half that is 0.
     fn bin64(&mut self, op: Op, m: M, a: &V, b: &V) -> R<V> {
         let (s, p) = (m.signed(), self.p as usize);
+        let warn = format!("a 64-bit {op:?} of each lane ({m:?})");
         // Of more than two registers, one line: the prelude's operation of 64-bit values (`add64`), each operand its
         // `2P` registers. One of a value whose high halves are 0 that keeps them 0 (an `&` with it, a `|` or `^` of two,
         // a shift of it down) stays one of 32 bits, below.
@@ -6088,6 +6170,9 @@ impl Em<'_> {
             Op::Shr => zhi(a),
             _ => false,
         };
+        if !narrow {
+            self.wide_op(warn);
+        }
         if self.rolled() && matches!(op, Op::Shl | Op::Shr) && !narrow && matches!(b, V::S(..)) {
             let V::S(c, cm) = b else { unreachable!() };
             let x = self.wide_expr(a, m)?;
@@ -6404,16 +6489,19 @@ impl Em<'_> {
             // Widened from a signed one of 32 bits or fewer (held sign-extended in 32): of more than two registers,
             // the prelude's (`sx64`).
             V::L(l, _) if wide(to) && from.bytes() <= 4 && from.signed() && self.rolled() => {
+                self.wide_op(format!("a {from:?} of each lane sign-extended to {to:?}"));
                 let t = self.tmp();
                 self.line(format!("let {t} = sx64({l});"));
                 V::L(t, to)
             }
             V::L(..) if wide(to) && from.bytes() == 4 && from.signed() => {
+                self.wide_op(format!("a {from:?} of each lane sign-extended to {to:?}"));
                 let h = self.halves(&a, from)?;
                 self.of_halves(h, to)
             }
             // A narrower signed one's: held sign-extended in 32 bits, widened as an `i32` is.
             V::L(l, _) if wide(to) && matches!(from.bytes(), 1 | 2) && from.signed() => {
+                self.wide_op(format!("a {from:?} of each lane sign-extended to {to:?}"));
                 let h = self.halves(&V::L(l, M::I32), M::I32)?;
                 self.of_halves(h, to)
             }
@@ -6477,6 +6565,9 @@ impl Em<'_> {
             return Ok(V::S(t, M::U32));
         }
         let wide = wide(m);
+        if wide && !matches!(args[0], V::S(..)) {
+            self.wide_op(format!("{b:?} of each lane's 64-bit {m:?}"));
+        }
         let (regs, n) = if wide { (2 * p, 2 * w) } else { (p, w) };
         // A value of one lane's: the same in every lane.
         if let V::S(x, xm) = &args[0]
@@ -6671,6 +6762,11 @@ impl Em<'_> {
     fn load(&mut self, m: M, a: &V, cx: &Cx) -> R<V> {
         let r = self.load_at(m, a, cx);
         self.accessed(a, m, cx);
+        if let Ok(V::L(_, lm)) = &r
+            && wide(*lm)
+        {
+            self.wide_op(format!("a load of each lane's 64-bit {m:?}"));
+        }
         r
     }
 
@@ -6905,6 +7001,9 @@ impl Em<'_> {
 
     /// A store of `x` (of `m`) at `a` in the lanes of `cx` that run.
     fn store(&mut self, m: M, a: &V, x: &V, cx: &Cx) -> R<()> {
+        if wide(m) && matches!(x, V::L(_, xm) if wide(*xm)) {
+            self.wide_op(format!("a store of each lane's 64-bit {m:?}"));
+        }
         let k = match a {
             V::S(s, _) => root_of(s),
             V::At { base, .. } => root_of(base),

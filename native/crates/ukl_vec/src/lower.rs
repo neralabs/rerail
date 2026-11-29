@@ -23,6 +23,9 @@ pub struct Func {
     /// Declared `noinline` (`UKL_CALLED`, `UKL_COLD`): a function of its own in compiled code. Every other function's
     /// calls are its body's instructions at each call.
     pub called: bool,
+    /// Declared `cold` (`UKL_COLD`, `UKL_RARE` on the vector path): a rare case, whose call in vector code is each
+    /// lane's call of its instance of one value in turn (`rs`'s `one_calls`).
+    pub cold: bool,
     /// Its parameters' names (a kernel's, for its launch).
     pub names: Vec<String>,
 }
@@ -581,7 +584,7 @@ impl L<'_> {
             f.names = params.into_iter().map(|p| p.0).collect();
             return id;
         }
-        self.funcs.push(Func { name: name.to_string(), ret, params: types, node: None, kernel, called: false, names: params.into_iter().map(|p| p.0).collect() });
+        self.funcs.push(Func { name: name.to_string(), ret, params: types, node: None, kernel, called: false, cold: false, names: params.into_iter().map(|p| p.0).collect() });
         let id = (self.funcs.len() - 1) as u32;
         self.fnames.entry(name.to_string()).or_default().push(id);
         id
@@ -595,6 +598,7 @@ impl L<'_> {
                 let params = self.params(f)?;
                 let id = self.declare(&name, ret, params, false);
                 self.funcs[id as usize].called |= self.has_attr(d, "noinline");
+        self.funcs[id as usize].cold |= self.has_attr(d, "cold");
                 continue;
             }
             self.global(x, base.clone(), d)?;
@@ -846,6 +850,7 @@ impl L<'_> {
         let kernel = self.has_attr(d, "ukl_kernel");
         let id = self.declare(&name, ret.clone(), params.clone(), kernel);
         self.funcs[id as usize].called |= self.has_attr(d, "noinline");
+        self.funcs[id as usize].cold |= self.has_attr(d, "cold");
         let body = self.c.child(d, "body").map_or_else(|| self.err(d, "a function with no body"), Ok)?;
         // [id, frame bytes, threadgroup bytes, return type, parameters, (offset, type) a parameter]
         let mut words = vec![id, 0, 0, self.m(&ret).0, params.len() as u32];
@@ -927,7 +932,8 @@ impl L<'_> {
                     self.b.leaf(Kind::Empty, &[]);
                 }
                 [x] => {
-                    let n = self.b.open(Kind::Expr, &[]);
+                    let site = self.site(*x, "the statement");
+                    let n = self.b.open(Kind::Expr, &[site]);
                     self.rv(*x)?;
                     self.b.close(n);
                 }
@@ -970,7 +976,8 @@ impl L<'_> {
                         if l.c.kind(i) == "declaration" {
                             l.local(i)?;
                         } else {
-                            let e = l.b.open(Kind::Expr, &[]);
+                            let site = l.site(i, "the statement");
+                            let e = l.b.open(Kind::Expr, &[site]);
                             l.rv(i)?;
                             l.b.close(e);
                         }
@@ -993,7 +1000,8 @@ impl L<'_> {
                     l.scoped(|l| l.stmt(l.c.child(s, "body").expect("a body")))?;
                     match l.c.child(s, "update") {
                         Some(u) => {
-                            let e = l.b.open(Kind::Expr, &[]);
+                            let site = l.site(u, "the loop's step");
+                            let e = l.b.open(Kind::Expr, &[site]);
                             l.rv(u)?;
                             l.b.close(e);
                         }
@@ -1105,7 +1113,8 @@ impl L<'_> {
             let id = self.decl();
             self.scopes.last_mut().expect("a scope").insert(name, Var { ty: ty.clone(), place: Place::Local(at, size, id) });
             if let Some(i) = init {
-                let e = self.b.open(Kind::Expr, &[]);
+                let site = self.site(i, "the initializer");
+                let e = self.b.open(Kind::Expr, &[site]);
                 self.init(i, &ty, (at, size, id), 0)?;
                 self.b.close(e);
             }
@@ -1133,7 +1142,8 @@ impl L<'_> {
         self.b.close(z);
         let n = self.b.open(Kind::Block, &[]);
         for (x, (t, a)) in items.into_iter().zip(elements) {
-            let e = self.b.open(Kind::Expr, &[]);
+            let site = self.site(x, "the initializer");
+            let e = self.b.open(Kind::Expr, &[site]);
             self.init(x, &t, var, a)?;
             self.b.close(e);
         }
