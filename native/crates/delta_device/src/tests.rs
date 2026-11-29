@@ -499,10 +499,18 @@ fn the_cpu_programs_rust_is_the_checked_in_one() {
             arms.push_str(&format!("            (\"{name}\", {m}::{name}_w32 as Kernel),\n"));
             // Written by this test, not `rerail-ukl-vec`'s: its own command in the file's header.
             let rust = rust.replacen("`UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes", "`UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes", 1);
-            files.push((format!("{m}.rs"), rust));
+            files.push((m, rust));
         }
         arms.push_str("        ],\n");
     }
+    // What the kernels share, compiled once (`share`): their prelude and their functions' instances.
+    let doc = "//! What the delta operations' kernels (`mod.rs`) share, each once: their prelude, and their functions' instances,\n\
+               //! each named by its text (rerail-ukl-vec's `rs::share`). Written by rerail-delta-device's tests: do not edit;\n\
+               //! `UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust` writes it again.\n";
+    let (shared, kernels) = rerail_ukl_vec::rs::share(&files, "shared", doc).unwrap_or_else(|e| panic!("{}", e.0));
+    let mut files: Vec<(String, String)> = kernels.into_iter().map(|(m, rust)| (format!("{m}.rs"), rust)).collect();
+    files.push(("shared.rs".into(), shared));
+    let mods = format!("mod shared;\n{mods}");
     let n = programs.lines().count();
     let index = format!(
         "//! The delta operations' programs (decision 0686) as the CPU device runs them: each kernel rerail-ukl-vec's Rust of\n\

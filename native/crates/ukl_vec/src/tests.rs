@@ -1834,6 +1834,45 @@ fn group_rust(prelude: &str, body: &str) -> Result<String, String> {
     super::rs::kernel_group(&p, &k).map_err(|e| format!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()))
 }
 
+/// Kernels' Rust shared (`rs::share`): an instance of one text in two kernels is one in the shared module, one of
+/// another text (the same function's name, another body) is its own, each kernel's module is its entry alone, and
+/// what it calls is the shared module's; a module of its program's constant memory is kept whole.
+#[test]
+fn kernels_share_an_instance_of_one_text_once() {
+    let f = |k: u32| format!("UKL_INLINE uint32_t f(UKL_GLOBAL uint32_t* out, uint32_t i) {{ if (i & 1u) {{ out[i ^ 1u] = i * {k}u; }} return i * {k}u + 1u; }}\n");
+    let kernels = [("a", f(3), "    out[lid] = f(out, lid);"), ("b", f(3), "    out[lid] = f(out, lid) + 2u;"), ("c", f(5), "    out[lid] = f(out, lid);")];
+    let modules: Vec<(String, String)> = kernels.iter().map(|(n, pre, body)| (n.to_string(), group_rust(pre, body).unwrap_or_else(|e| panic!("{n}: {e}")))).collect();
+    let instances = |t: &str| t.lines().filter(|l| l.contains("unsafe fn b") || l.contains("unsafe fn i")).count();
+    assert!(modules.iter().all(|(_, t)| instances(t) >= 1), "each kernel an instance of `f`");
+    let (shared, out) = super::rs::share(&modules, "shared", "//! The tests' kernels' shared Rust.\n").unwrap_or_else(|e| panic!("{}", e.0));
+    // The shared instances, each its name and its text, by the function they are of (their doc line).
+    let mut of: std::collections::HashMap<String, Vec<(String, String)>> = Default::default();
+    let lines: Vec<&str> = shared.lines().collect();
+    for (k, l) in lines.iter().enumerate() {
+        if let Some(r) = l.strip_prefix("pub(super) unsafe fn i").filter(|r| r.len() > 16 && r.as_bytes()[..16].iter().all(u8::is_ascii_hexdigit) && r[16..].starts_with('(')) {
+            let func = lines[..k].iter().rev().find_map(|l| l.strip_prefix("/// `")).map(|l| l[..l.find('`').unwrap()].to_string()).unwrap();
+            let end = k + lines[k..].iter().position(|l| *l == "}").unwrap();
+            of.entry(func).or_default().push((format!("i{}", &r[..16]), lines[k..=end].join("\n")));
+        }
+    }
+    assert_eq!(of["f"].len(), 2, "a's and b's `f` one, c's its own:\n{shared}");
+    assert_eq!(of["t_rule_inner"].len(), 3, "each kernel's body its own:\n{shared}");
+    // The instance of `f` each kernel's entry reaches, through its body's.
+    let reaches = |t: &str, func: &str| of[func].iter().find(|(n, _)| t.contains(&format!("{n}("))).cloned();
+    let mut fs = Vec::new();
+    for (n, t) in &out {
+        assert_eq!(instances(t), 0, "{n}: its entry alone:\n{t}");
+        assert!(t.contains("use super::shared::*;") && t.contains("pub unsafe fn t_rule_w32("), "{n}:\n{t}");
+        let (_, body) = reaches(t, "t_rule_inner").unwrap_or_else(|| panic!("{n} calls a shared body:\n{t}"));
+        fs.push(reaches(&body, "f").unwrap_or_else(|| panic!("{n}'s body calls a shared `f`:\n{body}")).0);
+    }
+    assert!(fs[0] == fs[1] && fs[0] != fs[2], "a and b call one `f`, c another: {fs:?}");
+    let data = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_aot/src/label_parents_w32.rs")).unwrap();
+    assert!(data.contains("\nstatic DATA"));
+    let (_, kept) = super::rs::share(&[("label_parents".into(), data.clone())], "shared", "").unwrap_or_else(|e| panic!("{}", e.0));
+    assert!(kept[0].1 == data, "a module of constant memory kept whole");
+}
+
 /// A function's results through its pointer parameters (a structure, one value, a structure's field), written where
 /// the caller's variables are: each is Rust of one SIMD group.
 #[test]

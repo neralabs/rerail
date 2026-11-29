@@ -480,8 +480,17 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
     Ok(if one { outline_large(&out, GROUP_INLINED_LINES) } else { out })
 }
 
-/// A module's items (`out`, its text): the text outside functions, and each function (`name`, its text from its doc
-/// line to its closing brace).
+/// Whether `name` (or a line from it) is a function's instance's (`body`'s): `b`, the function's number, `_`. The
+/// prelude's functions (`bits`, `bsl_r`) are not.
+fn is_instance(name: &str) -> bool {
+    name.strip_prefix('b').is_some_and(|r| {
+        let digits = r.bytes().take_while(u8::is_ascii_digit).count();
+        digits > 0 && r.as_bytes().get(digits) == Some(&b'_')
+    })
+}
+
+/// A module's items (`out`, its text): the text outside functions, and each instance (`name`, its text from its
+/// doc line to its closing brace).
 fn module_items(out: &str) -> Vec<(Option<String>, String)> {
     let lines: Vec<&str> = out.split_inclusive('\n').collect();
     let mut items: Vec<(Option<String>, String)> = Vec::new();
@@ -491,7 +500,7 @@ fn module_items(out: &str) -> Vec<(Option<String>, String)> {
         while j < lines.len() && (lines[j].starts_with("/// `") || lines[j].starts_with("#[inline")) {
             j += 1;
         }
-        let name = lines.get(j).and_then(|l| l.strip_prefix("unsafe fn ")).filter(|l| l.starts_with('b')).map(|l| l[..l.find('(').unwrap_or(l.len())].to_string());
+        let name = lines.get(j).and_then(|l| l.strip_prefix("unsafe fn ")).filter(|l| is_instance(l)).map(|l| l[..l.find('(').unwrap_or(l.len())].to_string());
         match name {
             Some(name) => {
                 let mut k = j;
@@ -656,6 +665,129 @@ fn rename(text: &str, f: impl Fn(&str) -> Option<String>, temps: bool) -> String
         }
     }
     r
+}
+
+/// The line that starts a kernel's entry, its doc's (`Em::module`): what `share` keeps in the kernel's module.
+const ENTRY_DOC: &str = "/// The group `l.group`'s threads, ";
+
+/// Kernels' modules (`kernel_group`'s, each its name and text) as one module of what they share, `shared` (its doc
+/// comment `doc`), and each kernel's module its entry, reading it (`use super::{shared}::*`): their prelude once, and
+/// each function's instance once, named by its text (`i` and a digest of it, its callees named so in it). Two
+/// kernels' instances of one text are one, compiled once, and two of one name in two kernels and two texts are two.
+/// A module of its program's constant memory (`DATA`, which its instances read) is kept whole. The delta operations'
+/// 118 kernels' 5,996 instances (15.4 MB) are 1,170 (3.7 MB with the entries); their crate's cold build on an arm64
+/// host took 168 s, 514 s of CPU and 5.4 GB at its peak, and takes 134 s, 482 s and 2.9 GB: LLVM's work on each
+/// kernel's inlined code is the rest (the front end's is 6 s).
+pub fn share(modules: &[(String, String)], shared: &str, doc: &str) -> R<(String, Vec<(String, String)>)> {
+    let mut prelude: Option<(String, String)> = None;
+    let mut kept: BTreeMap<String, String> = BTreeMap::new();
+    let mut out = Vec::new();
+    for (module, text) in modules {
+        let Some(at) = text.find(&format!("\n{ENTRY_DOC}")) else {
+            return err(format!("{module}: no entry ({ENTRY_DOC:?})"));
+        };
+        let (body, entry) = (&text[..at + 1], &text[at + 1..]);
+        let items = module_items(body);
+        let Some((None, first)) = items.first() else {
+            return err(format!("{module}: no prelude"));
+        };
+        // Its header (its doc, its attributes and its uses), then its prelude.
+        let mut split = 0;
+        let mut o = 0;
+        for line in first.split_inclusive('\n') {
+            o += line.len();
+            if line.starts_with("use ") {
+                split = o;
+            }
+        }
+        let (head, pre) = first.split_at(split);
+        if let Some((_, t)) = items[1..].iter().find(|(n, t)| n.is_none() && !t.trim().is_empty()) {
+            return err(format!("{module}: text between its instances: {t:?}"));
+        }
+        if pre.contains("\nstatic DATA") {
+            out.push((module.clone(), text.clone()));
+            continue;
+        }
+        let uses: String = head.split_inclusive('\n').filter(|l| !l.starts_with("//!")).collect();
+        match &prelude {
+            None => prelude = Some((uses.trim_start().to_string(), pre.to_string())),
+            Some((u, p)) if *u != uses.trim_start() || p != pre => return err(format!("{module}: a prelude not the other kernels'")),
+            Some(_) => {}
+        }
+        // Each instance's name: a digest of its text with its own name `SELF` and its callees' theirs.
+        let texts: HashMap<&str, &str> = items.iter().filter_map(|(n, t)| n.as_deref().map(|n| (n, t.as_str()))).collect();
+        let mut names: HashMap<String, String> = HashMap::new();
+        fn name_of(n: &str, texts: &HashMap<&str, &str>, names: &mut HashMap<String, String>, stack: &mut Vec<String>) -> R<String> {
+            if let Some(d) = names.get(n) {
+                return Ok(d.clone());
+            }
+            if stack.iter().any(|s| s == n) {
+                return err(format!("{n}: an instance that calls itself"));
+            }
+            stack.push(n.to_string());
+            let text = texts[n];
+            let callees: std::cell::RefCell<Vec<String>> = Default::default();
+            rename(text, |id| {
+                let mut c = callees.borrow_mut();
+                if id != n && texts.contains_key(id) && !c.iter().any(|c| c == id) {
+                    c.push(id.to_string());
+                }
+                None
+            }, false);
+            for c in &callees.into_inner() {
+                name_of(c, texts, names, stack)?;
+            }
+            stack.pop();
+            let key = rename(text, |id| if id == n { Some("SELF".into()) } else { names.get(id).cloned() }, false);
+            let d = format!("i{:016x}", fnv(&key));
+            names.insert(n.to_string(), d.clone());
+            Ok(d)
+        }
+        for n in texts.keys() {
+            name_of(n, &texts, &mut names, &mut Vec::new())?;
+        }
+        for (n, t) in &texts {
+            let t = rename(t, |id| names.get(id).cloned(), false);
+            let d = &names[*n];
+            match kept.get(d) {
+                Some(was) if *was != t => return err(format!("{module}: two instances' texts of one digest ({d})")),
+                Some(_) => {}
+                None => {
+                    kept.insert(d.clone(), t);
+                }
+            }
+        }
+        let entry = rename(entry, |id| names.get(id).cloned(), false);
+        out.push((module.clone(), format!("{head}use super::{shared}::*;\n\n{entry}")));
+    }
+    let Some((uses, pre)) = prelude else {
+        return Ok((String::new(), out));
+    };
+    // Its items seen from the kernels' modules, its siblings.
+    let visible = |t: &str| -> String {
+        t.split_inclusive('\n')
+            .map(|l| match l.strip_prefix("unsafe fn ").or_else(|| l.strip_prefix("const ")) {
+                Some(_) => format!("pub(super) {l}"),
+                None => l.to_string(),
+            })
+            .collect()
+    };
+    let mut s = format!("{}\n{uses}{}", doc.trim_end(), visible(&pre));
+    // Each instance as the kernels' modules had it, `#[inline]` ones too (`outline_large`'s): a kernel's module that
+    // calls one compiles a copy of it (the delta operations' kernels: 779,000 lines inlined, of 81,000). Those 167 as
+    // functions compiled once (in modules of 10,000 inlined lines, side by side) took the crate's build from 482 s of
+    // CPU to 329, and made l0's boot run on the CPU device 5-45% slower (25.1 ms: 26.4-36.5): LLVM inlines and
+    // specializes a copy where it is called.
+    for t in kept.values() {
+        s.push_str(&visible(t));
+        s.push('\n');
+    }
+    Ok((s, out))
+}
+
+/// A 64-bit digest of `text` (FNV-1a): a name, which `share` checks names one text.
+fn fnv(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 impl Em<'_> {
@@ -953,7 +1085,7 @@ impl Em<'_> {
             self.body(id, &sh, full, &valid)?;
             self.line("");
         }
-        self.line(format!("/// The group `l.group`'s threads, {w} at a time: `argv[j]` the address of argument `j`'s bytes (a buffer's address,"));
+        self.line(format!("{ENTRY_DOC}{w} at a time: `argv[j]` the address of argument `j`'s bytes (a buffer's address,"));
         self.line("/// a value's bytes).");
         self.line("///");
         self.line("/// # Safety");

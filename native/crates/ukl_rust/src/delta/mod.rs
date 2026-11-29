@@ -5,6 +5,7 @@
 
 use crate::Kernel;
 
+mod shared;
 mod cache_cache_open_open_items;
 mod cache_cache_open_open;
 mod cache_cache_commit_commit_items;
