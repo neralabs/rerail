@@ -424,22 +424,11 @@ pub(in crate::code_rule_dsl) fn kernels_ahead() -> Vec<super::device::KernelAhea
     v
 }
 
-/// Every join kernel's source (`join_stages.uglykl`): the relation's reads written once (`rerail_blocks::RELATION_READS`,
-/// decision 0325), which a stage reads a relation in its block with, and the views' reads (decision 0353 step 4d),
-/// which a stage reads a view in place with: the tape's, the numbering's and the views' own, each document's view read
-/// where the batch's directory holds it (`UKL_GLOBAL`).
-static SOURCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    format!(
-        "#define CLIF_VIEW_SPACE UKL_GLOBAL\n{}{}{}{}{}{}",
-        rerail_accel_gpu::gpu::join::COMMON,
-        rerail_blocks::RELATION_READS,
-        // The reads that read a 16z tape too, through its batch's cache (decision 0353 step 4b).
-        "#include <ukl/reads/tape_z.h>\n",
-        "#include <ukl/reads/ids.h>\n",
-        "#include <ukl/reads/view.h>\n#include <ukl/bits.h>\n",
-        include_str!("join_stages.uglykl")
-    )
-});
+/// Every join kernel's source (`join_stages.uglykl`), which includes what it reads: the relation's reads written once
+/// (`<ukl/reads/relation.h>`, decision 0325), which a stage reads a relation in its block with, and the views' reads
+/// (decision 0353 step 4d), which a stage reads a view in place with: the tape's, the numbering's and the views' own,
+/// each document's view read where the batch's directory holds it (`UKL_GLOBAL`).
+const SOURCE: &str = include_str!("join_stages.uglykl");
 
 /// The axes' solve's kernels (`axis_in_place`), which read the views where they lie: each compiled for the tape format of
 /// the views it reads (decision 0576), as the program's worker is (`program_pipe`).
@@ -456,7 +445,7 @@ fn view_source(format: u32) -> String {
         return SOURCE.to_owned();
     }
     let at = std::mem::offset_of!(rerail_clif::view::TapeView, format);
-    format!("#define clif_view(v,a) (((a)=={at}u)?{format}u:(v)[(a)/4u])\n{}", *SOURCE)
+    format!("#define clif_view(v,a) (((a)=={at}u)?{format}u:(v)[(a)/4u])\n{SOURCE}")
 }
 
 /// The format a run's views are of, as it stores its tapes (`Format::of_run`): the view kernels compiled ahead.

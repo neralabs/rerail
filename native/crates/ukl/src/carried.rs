@@ -22,6 +22,8 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/dot.h", include_str!("../lib/ukl/dot.h")),
     ("ukl/memory.h", include_str!("../lib/ukl/memory.h")),
     ("ukl/simd.h", include_str!("../lib/ukl/simd.h")),
+    // What every join kernel shares (accel's joins, the engine's join program): `JoinP`, the threadgroup's prefix sum.
+    ("ukl/join_common.h", include_str!("../lib/ukl/join_common.h")),
     ("ukl/group.h", include_str!("../lib/ukl/group.h")),
     ("ukl/matrix.h", include_str!("../lib/ukl/matrix.h")),
     // A body over a type (decision 0440 §3.5): its header includes it once per type, with its parameters defined.

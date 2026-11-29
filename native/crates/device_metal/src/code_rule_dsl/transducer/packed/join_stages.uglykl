@@ -1,12 +1,21 @@
 // A stratum's join plan on the device (decision 0095 §3, §4): the stages, the text functions, the copies, the heads'
-// distinct rows, the device-built indexes and the lattices' rounds, in UKL (decision 0440 step C). `metal_join.rs`
-// prepends the reads written once (`<ukl/reads/relation.h>`, the views' reads), and holds the host's side.
+// distinct rows, the device-built indexes and the lattices' rounds, in UKL (decision 0440 step C). It includes what it
+// reads (the reads written once: `<ukl/reads/relation.h>`, the views' reads); `metal_join.rs` holds the host's side.
 //
 // A stage's parameter block (`Stage`), a copy's (`Copy`), a dedup's (`Dedup`) and an index's (`IxP`) lie in a buffer
 // of their own: they are past the parameter block a launch takes on every backend, and a view's directory's address
 // in one is a pointer no backend's kernel arguments may hold. The kernel whose SIMD group does a row's work
 // (`row_text`) runs in threadgroups of one SIMD group: its loops run as long as its row's bytes say, which every lane
 // of the group agrees on, but no two groups do.
+
+// The views' reads read the blocks' space; the 16z tape's reads too, through its batch's cache (decision 0353 step 4b).
+#define CLIF_VIEW_SPACE UKL_GLOBAL
+#include <ukl/join_common.h>
+#include <ukl/reads/relation.h>
+#include <ukl/reads/tape_z.h>
+#include <ukl/reads/ids.h>
+#include <ukl/reads/view.h>
+#include <ukl/bits.h>
 
 #define NONE 0xffffffffu
 // The space the kernels read and write their tables, counts, places and texts in, their blocks' (`<ukl/clif.h>`): a
