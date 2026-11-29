@@ -856,9 +856,10 @@ impl DevRel {
 
     /// `words` 64-bit words a raw mode reads (not a relation), given by `fill`.
     pub(in crate::code_rule_dsl) fn words(words: usize, fill: impl FnOnce(&mut [i64])) -> Result<DevRel, Error> {
-        let buffer = Held::new(8 * words.max(1))?;
+        let mut buffer = Held::new(8 * words.max(1))?;
         // SAFETY: the buffer holds at least `words` values, and nothing else refers to it yet.
         fill(unsafe { std::slice::from_raw_parts_mut(buffer.buffer.contents().cast::<i64>(), words) });
+        buffer.wrote(8 * words);
         Ok(DevRel::raw(buffer, words))
     }
 
@@ -1478,11 +1479,12 @@ impl Table {
 
     /// The table's one row `values` (a rule's first table: its preset slots).
     pub(in crate::code_rule_dsl) fn one(slots: usize, values: &[i64]) -> Result<Table, Error> {
-        let t = Table::new(slots, 1)?;
+        let mut t = Table::new(slots, 1)?;
         // SAFETY: the buffer holds at least `slots.max(1)` values, and nothing else refers to it yet (not placed).
         let out = unsafe { std::slice::from_raw_parts_mut(t.buffer.buffer.contents().cast::<i64>(), slots.max(1)) };
         out.fill(0);
         out[..values.len()].copy_from_slice(values);
+        t.buffer.wrote(8 * slots.max(1));
         Ok(t)
     }
 
@@ -1490,7 +1492,8 @@ impl Table {
     #[cfg(test)]
     pub(in crate::code_rule_dsl) fn of_rows(slots: usize, rows: &[i64]) -> Result<Table, Error> {
         let n = rows.len() / slots;
-        let t = Table::new(slots, n)?;
+        let mut t = Table::new(slots, n)?;
+        t.buffer.wrote(8 * slots * t.cap);
         // SAFETY: the buffer holds `slots * cap` values, and nothing else refers to it yet.
         let out = unsafe { std::slice::from_raw_parts_mut(t.buffer.buffer.contents().cast::<i64>(), slots * t.cap) };
         for (i, row) in rows.chunks(slots).enumerate() {
@@ -1532,7 +1535,8 @@ pub(in crate::code_rule_dsl) struct Words {
 
 impl Words {
     pub(in crate::code_rule_dsl) fn zeroed(len: usize) -> Result<Words, Error> {
-        let buffer = Held::new((4 * len).max(4))?;
+        let mut buffer = Held::new((4 * len).max(4))?;
+        buffer.wrote(4 * len);
         let w = Words { buffer, len };
         if len > 0 {
             // SAFETY: the buffer's `len` words, new: no command buffer uses them yet.
@@ -4380,9 +4384,9 @@ impl Batch {
                 let reached = super::join_capture::Reached {
                     typed,
                     reached: &kit.reached,
-                    binds: [("descs", &kit.descs.buffer), ("items", &kit.items.buffer), ("phases", &kit.phases.buffer), ("segs", &kit.segs.buffer), ("scans", &kit.scans.buffer), ("sorts", &kit.sorts.buffer), ("script", &kit.script.buffer), ("ctl", &r.ctl.buffer.buffer), ("counts", &kit.counts.buffer)],
-                    top: kit.top.as_ref().map(|t| &t.buffer.buffer),
-                    holds: kit.hold.iter().map(|h| &h.buffer).collect(),
+                    binds: [("descs", &kit.descs), ("items", &kit.items), ("phases", &kit.phases), ("segs", &kit.segs), ("scans", &kit.scans), ("sorts", &kit.sorts), ("script", &kit.script), ("ctl", &r.ctl.buffer), ("counts", &*kit.counts)],
+                    top: kit.top.as_ref().map(|t| &t.buffer),
+                    holds: kit.hold.iter().collect(),
                     text: text.as_ref(),
                     table: table.as_ref(),
                     uses,
