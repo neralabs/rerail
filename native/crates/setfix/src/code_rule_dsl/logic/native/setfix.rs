@@ -3117,12 +3117,13 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
             Line::Seed { head, join, est } => {
                 let join = bound(join);
                 RULE_NEEDS.set(None);
+                UNIT_SHARE.set(None);
                 let mut j = { let _j = crate::code_rule_dsl::logic::profile::span(|| "open: joins".into()); join_rule_with(conn, &join, &mut syms, !device_wanted)? };
                 match (&mut needs, RULE_NEEDS.take()) {
                     (Some(n), Some(seed)) => n.seeds.push(seed),
                     _ => needs = None,
                 }
-                j.est = est.0.iter().copied().collect();
+                j.est = scaled_est(&est.0);
                 if device_wanted { seed_specs.push((probes.len(), join)); }
                 probes.push(ProbeRule { head: *head as usize, delta: SEED, body: Body::Join(Box::new(j)), whole: None, wkey: None, budget: Default::default(), full: Default::default() });
             }
@@ -3152,8 +3153,9 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
                 let (join, whole) = (bound(join), whole.as_ref().map(bound));
                 let w = match &whole { Some(w) => Some(joins(w, &mut syms)?), None => None };
                 if device_wanted { delta_specs.push((probes.len(), join.to_text())); }
+                UNIT_SHARE.set(None);
                 let mut j = joins(&join, &mut syms)?;
-                j.est = est.0.iter().copied().collect();
+                j.est = scaled_est(&est.0);
                 probes.push(ProbeRule { head: *head as usize, delta: *delta as usize, body: Body::Join(Box::new(j)), whole: w, wkey: whole, budget: Default::default(), full: Default::default() });
             }
             Line::Edge(e) => {
@@ -5819,6 +5821,9 @@ thread_local! {
     /// with none of the rows of one of them has no row of the rule. Taken where a component's seeds are made, for
     /// `SeedNeeds`.
     static RULE_NEEDS: std::cell::RefCell<Option<Vec<UnitDep>>> = const { std::cell::RefCell::new(None) };
+    /// The unit's share of the rule bound last (`Template::bound_for`): its first input's rows over the chunk's. Its
+    /// planner's estimates are the chunk's; a unit's are this share of them (`scaled_est`).
+    static UNIT_SHARE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
     /// The seeds' needs and starting relations' unit inputs of the component built last (`build_component`), or none
     /// where something else makes its rows (`SeedNeeds`).
     static SEED_NEEDS: std::cell::RefCell<Option<SeedNeeds>> = const { std::cell::RefCell::new(None) };
@@ -5828,6 +5833,14 @@ thread_local! {
     static UNIT_SOURCES: std::cell::RefCell<Option<Arc<dyn crate::code_rule_dsl::facts::vtab::UnitSources>>> = const { std::cell::RefCell::new(None) };
     /// The first input that set `UNIT_MIXED`, for `RERAIL_UNITS_TRACE`.
     static UNIT_MIXED_BY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// A rule's planner's estimates (`JoinRule::est`), the chunk's: a unit's rule's are its share of them (`UNIT_SHARE`),
+/// as the unit reads its share of the rule's first input. Each unit had the chunk's: 57 units' device tables expected
+/// 1.25 GB for one component (200 files, 57-file chunks), its admission's reservation the device's budget.
+fn scaled_est(est: &[f64]) -> Vector<f64> {
+    let share = UNIT_SHARE.take().unwrap_or(1.0);
+    est.iter().map(|&e| e * share).collect()
 }
 
 /// An input bound for the unit has no rows by unit (`UNIT_MIXED`): `what` names it.
@@ -5927,6 +5940,7 @@ impl Template {
         }
         UNIT_DEPS.with_borrow_mut(|d| d.extend(self.deps.iter().cloned()));
         RULE_NEEDS.set(self.needs.clone());
+        UNIT_SHARE.set(None);
         let mut plan = steps::Plan::decoded(&self.plan);
         for st in &mut plan.steps {
             let (steps::Step::Atom { src: steps::Src::In(rel, ix), .. } | steps::Step::Scalar { src: steps::Src::In(rel, ix), .. } | steps::Step::StrJoin { src: steps::Src::In(rel, ix), .. }) = st else { continue };
@@ -5935,6 +5949,9 @@ impl Template {
                 Some((_, key)) => input_of(conn, key, syms)?,
                 None => unit_rel(Arc::clone(&rel.0)),
             };
+            if UNIT_SHARE.get().is_none() {
+                UNIT_SHARE.set(Some(if rel.0.len() == 0 { 1.0 } else { (unit.len() as f64 / rel.0.len() as f64).min(1.0) }));
+            }
             let old = &ix.0;
             let wanted = self.wanted.iter().any(|w| Arc::ptr_eq(w, old));
             if Arc::ptr_eq(&unit, &rel.0) {

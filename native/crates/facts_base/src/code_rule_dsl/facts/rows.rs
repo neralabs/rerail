@@ -1934,6 +1934,23 @@ impl Part {
         Part::for_writes_with_room_narrow(k, 0, rows, room)
     }
 
+    /// `for_writes_with_room`'s relation of `k` columns made in `beside`'s block, with room for `rows` rows, where the
+    /// block has it (`None` otherwise): relations a reader reads as one later (`Rows::links`, all their parts in one
+    /// block), such as a recursive head's units' relations (decision 0724 §9), each a block of its own before.
+    pub fn for_writes_beside(beside: &Part, k: usize, rows: usize) -> Option<Part> {
+        let facts = Arc::clone(&beside.held.facts);
+        let spec = spec(k);
+        let rel = Relation::try_create(&facts.block, &spec, None)?;
+        if !rel.rows.try_reserve(&facts.block, rows.max(1) as u64) {
+            return None;
+        }
+        rel.rewritten();
+        let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
+        let rel = std::ptr::from_ref(rel);
+        let life = beside.held.life;
+        Some(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in() }), cap: u32::MAX, skip: 0, end: u32::MAX })
+    }
+
     /// `for_writes_with_room`, the columns `narrow` names 4 bytes wide (`spec_narrow`).
     pub fn for_writes_with_room_narrow(k: usize, narrow: u64, rows: usize, room: usize) -> Result<Part, String> {
         let room = if RESERVES_ADDRESS_SPACE { room.max(BLOCK_RESERVE - room_for(k, rows).min(BLOCK_RESERVE / 2)) } else { room };
