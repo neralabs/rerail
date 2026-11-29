@@ -149,8 +149,8 @@ impl Wave {
                 _ => return Err(bad(format!("{}: an unknown line: {line}", dir.display()))),
             }
         }
-        if w.binds.len() != 9 {
-            return Err(bad(format!("{}: {} binds, not join_run's 9", dir.display(), w.binds.len())));
+        if w.binds.len() != 10 {
+            return Err(bad(format!("{}: {} binds, not join_run's 10", dir.display(), w.binds.len())));
         }
         Ok(w)
     }
@@ -284,7 +284,7 @@ impl Wave {
             mems[i].write(*at + 8, &gpu.to_ne_bytes());
             bound += 1;
         }
-        let (mut binds, mut bind_regions) = ([0u64; 9], [0usize; 9]);
+        let (mut binds, mut bind_regions) = ([0u64; 10], [0usize; 10]);
         for (k, role) in self.binds.iter().enumerate() {
             let i = self.regions.iter().position(|r| r.role == *role).ok_or_else(|| bad(format!("no region for the bind {role}")))?;
             binds[k] = mems[i].base() as u64;
@@ -424,8 +424,8 @@ pub struct Loaded {
     pub wave: Wave,
     pub mems: Vec<Mem>,
     /// `join_run`'s nine buffers' addresses, where its regions lie now, and their regions.
-    binds: [u64; 9],
-    bind_regions: [usize; 9],
+    binds: [u64; 10],
+    bind_regions: [usize; 10],
     /// The addresses bound again (`relocs.zst`'s entries).
     pub relocations: usize,
     /// Each dispatch's groups run last first (`join-lab run --reverse`).

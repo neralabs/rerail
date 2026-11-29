@@ -130,7 +130,7 @@ pub(in crate::code_rule_dsl) struct Pending {
 
 /// The program's own buffers a launch binds, in `join_run`'s order, and the rest it reaches.
 pub(in crate::code_rule_dsl) struct Reached<'a> {
-    pub(in crate::code_rule_dsl) binds: [(&'static str, &'a Buffer); 9],
+    pub(in crate::code_rule_dsl) binds: [(&'static str, &'a Buffer); 10],
     /// The words of its own buffers that hold addresses by their structures: each its buffer's role and offset.
     pub(in crate::code_rule_dsl) typed: Vec<(&'static str, u64)>,
     /// The addresses its jobs reach (`Job::reach`): a word of its parameters (`hold`) that holds one is an address.
@@ -333,25 +333,15 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     if let Some(t) = reach.table {
         own(&mut regions, "table".into(), "table", t);
     }
-    // Its words that hold addresses (region, offset): its buffers' by their structures, and its parameters' that
-    // hold an address its jobs reach (as `Kit::grow_rooms` finds them). No other word is read as one: a pair of
-    // 32-bit values may look like an address inside a reservation of gigabytes.
-    let reached: std::collections::HashSet<usize> = reach.reached.iter().map(|&a| a as usize).collect();
+    // Its words that hold addresses (region, offset): its table of bases's (decision 0737), where every reference its
+    // records hold resolves. No other word is read as one: a pair of 32-bit values may look like an address inside a
+    // reservation of gigabytes.
     let mut refs: Vec<(usize, usize)> = Vec::new();
     for &(role, o) in &reach.typed {
         if let Some(i) = regions.iter().position(|r| r.role == role)
             && (o as usize) + 8 <= regions[i].len
         {
             refs.push((i, o as usize));
-        }
-    }
-    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.role == "hold") {
-        for (at, n) in r.runs() {
-            for o in (at.next_multiple_of(8)..(at + n) / 8 * 8).step_by(8) {
-                if reached.contains(&word(r, o)) {
-                    refs.push((i, o));
-                }
-            }
         }
     }
     // The blocks and leases its jobs reach (each buffer with its host and device addresses), and those its words

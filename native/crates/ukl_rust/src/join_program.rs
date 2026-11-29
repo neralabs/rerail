@@ -126,12 +126,12 @@ struct Stage {
     ncols: u32,
     agg: [u32; 2],
     arith: [[u32; 4]; 8],
-    v_dir: *const ViewDir,
+    v_dir: Ref<ViewDir>,
     r_view: u32,
     v_parent: u32,
     screen: u32,
     screen_at: u32,
-    v_set: *const i64,
+    v_set: Ref<i64>,
     v_has: u32,
     v_nset: u32,
     r_from: u32,
@@ -145,6 +145,45 @@ const _: () = assert!(size_of::<Stage>() == 2368 && core::mem::offset_of!(Stage,
 const _: () = assert!(core::mem::offset_of!(Stage, arith) == 2176 && core::mem::offset_of!(Stage, v_dir) == 2304);
 
 use rerail_reads::views::{KindSeg, KindTable, NO_ROW, ViewDir, ViewRow};
+
+/// A place a record of the program names (decision 0737): its buffer's slot in the program's table of bases (the high
+/// 32 bits) and the offset into the buffer (the low 32); 0 names none. No record holds an address: the table is the
+/// one place the buffers' addresses lie, written by the host when it binds a buffer and when the buffer is wrapped
+/// again.
+#[repr(transparent)]
+struct Ref<T>(u64, core::marker::PhantomData<*mut T>);
+impl<T> Clone for Ref<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> core::marker::Copy for Ref<T> {}
+
+std::thread_local! {
+    /// The running program's table of bases (`join_run`'s argument), for its group's thread.
+    static BASES: core::cell::Cell<*const *mut u8> = const { core::cell::Cell::new(core::ptr::null()) };
+}
+
+impl<T> Ref<T> {
+    /// Its place, through the running program's table.
+    #[inline(always)]
+    fn p(self) -> *mut T {
+        if self.0 == 0 {
+            return core::ptr::null_mut();
+        }
+        // SAFETY: a reference the host made, its slot one of the running program's table's.
+        BASES.with(|b| unsafe { (*b.get().add((self.0 >> 32) as usize)).add(self.0 as u32 as usize) }).cast()
+    }
+
+    #[inline(always)]
+    fn c(self) -> *const T {
+        self.p()
+    }
+
+    fn is_none(self) -> bool {
+        self.0 == 0
+    }
+}
 #[repr(C)]
 struct PlacedDir {
     dir: *const ViewDir,
@@ -168,10 +207,10 @@ struct Copy {
     count_slot: u32,
     src_from: u32,
     pad1: u32,
-    off: *const u32,
+    off: Ref<u32>,
     src_at: u64,
     dst_rows_at: u64,
-    v_dir: *const ViewDir,
+    v_dir: Ref<ViewDir>,
     r_view: u32,
     flags: u32,
 }
@@ -229,7 +268,69 @@ struct Job {
     rf: *const u8,
     wf: [*const u8; 3],
 }
-const _: () = assert!(size_of::<Job>() == 240);
+/// A job's descriptor as the program keeps it (`Job` once resolved, decision 0737): its places as references.
+#[repr(C)]
+struct JobAt {
+    l: Ref<i64>,
+    r: Ref<i64>,
+    totals: Ref<u32>,
+    counters: Ref<u32>,
+    o: Ref<i64>,
+    a: Ref<u32>,
+    d: Ref<u8>,
+    f: Ref<u8>,
+    w: [Ref<i64>; 3],
+    g: Ref<u8>,
+    s_: Ref<u8>,
+    vc: Ref<u8>,
+    v: Ref<i64>,
+    h: Ref<u32>,
+    s: Ref<Stage>,
+    ws: Ref<Stage>,
+    bs: Ref<Stage>,
+    dd: Ref<Dedup>,
+    p: Ref<u32>,
+    cnt: Ref<u32>,
+    // Its words (`JobWords`): base, n, kb, eb, l_at, o_at, v_at, h_at.
+    at: [u32; 8],
+    // The blocks the far bases of the relations it reads lie in (decision 0353 step 6, `far_of`): `rf` the stage's
+    // `r`'s (a copy's or an index's, `l`'s), `wf` the witness probes'. Null: the relation's own block.
+    rf: Ref<u8>,
+    wf: [Ref<u8>; 3],
+}
+impl JobAt {
+    /// Its places resolved through the running program's table.
+    #[inline(always)]
+    fn job(&self) -> Job {
+        Job {
+            l: self.l.c(),
+            r: self.r.c(),
+            totals: self.totals.p(),
+            counters: self.counters.p(),
+            o: self.o.p(),
+            a: self.a.p(),
+            d: self.d.c(),
+            f: self.f.c(),
+            w: core::array::from_fn(|i| self.w[i].c()),
+            g: self.g.c(),
+            s_: self.s_.p(),
+            vc: self.vc.p(),
+            v: self.v.p(),
+            h: self.h.p(),
+            s: self.s.c(),
+            ws: self.ws.c(),
+            bs: self.bs.c(),
+            dd: self.dd.c(),
+            p: self.p.c(),
+            cnt: self.cnt.c(),
+            at: self.at,
+            rf: self.rf.c(),
+            wf: core::array::from_fn(|i| self.wf[i].c()),
+        }
+    }
+}
+
+const _: () = assert!(size_of::<Job>() == 240 && size_of::<JobAt>() == 240);
 
 #[repr(C)]
 struct IxP {
@@ -238,7 +339,7 @@ struct IxP {
     at: u64,
     mask: u64,
     cols: [u32; 8],
-    dir: *const ViewDir,
+    dir: Ref<ViewDir>,
     kind: u64,
     from: u32,
     pad: u32,
@@ -268,20 +369,20 @@ const _: () = assert!(size_of::<LatP>() == 80);
 
 #[repr(C)]
 struct SumPart {
-    src: *const u32,
-    off: *mut u32,
+    src: Ref<u32>,
+    off: Ref<u32>,
 }
 #[repr(C)]
 struct SumP {
     m: u32,
     pad: u32,
-    total: *mut u32,
+    total: Ref<u32>,
     part: [SumPart; 1],
 }
 #[repr(C)]
 struct GateCheck {
-    count: *const u32,
-    plus: *const u32,
+    count: Ref<u32>,
+    plus: Ref<u32>,
     cap: u32,
     has: u32,
 }
@@ -293,14 +394,14 @@ struct GateP {
 }
 #[repr(C)]
 struct RoundOp {
-    to: *mut u32,
-    from: *const u32,
+    to: Ref<u32>,
+    from: Ref<u32>,
     op: u32,
     n: u32,
 }
 #[repr(C)]
 struct RoundP {
-    round: *mut u32,
+    round: Ref<u32>,
     nops: u32,
     max: u32,
     next: u32,
@@ -317,7 +418,7 @@ struct Item {
 }
 #[repr(C)]
 struct Seg {
-    count: *const u32,
+    count: Ref<u32>,
     first: u32,
     items: u32,
     per: u32,
@@ -325,18 +426,18 @@ struct Seg {
 }
 #[repr(C)]
 struct ScanLevel {
-    input: *mut u32,
-    sums: *mut u32,
+    input: Ref<u32>,
+    sums: Ref<u32>,
     // Its words (`ScanWords`): n, offsets, at, sums_at, summed, pad.
     w: [u32; 6],
 }
 #[repr(C)]
 struct SortPass {
-    keys: *const u32,
-    values: *const u32,
-    hist: *const u32,
-    out_keys: *mut u32,
-    out_values: *mut u32,
+    keys: Ref<u32>,
+    values: Ref<u32>,
+    hist: Ref<u32>,
+    out_keys: Ref<u32>,
+    out_values: Ref<u32>,
     // Its words (`SortWords`): n, shift, tiles, wide (its keys 64 bits: a sorted dedup's).
     w: [u32; 4],
     pad2: u64,
@@ -351,7 +452,7 @@ struct ProgP {
 }
 #[repr(C)]
 struct SizeOp {
-    w: *mut u32,
+    w: Ref<u32>,
     c: u64,
     op: u32,
     k: u32,
@@ -636,7 +737,7 @@ impl St<'_> {
         {
             return row.get(col, &mut f);
         }
-        let row = if s.v_has != 0 { vrow(1, s.v_dir, r, &f) } else { vrow(s.r_view, s.v_dir, r, &f) };
+        let row = if s.v_has != 0 { vrow(1, s.v_dir.c(), r, &f) } else { vrow(s.r_view, s.v_dir.c(), r, &f) };
         self.last.set((r, Some(row)));
         row.get(col, &mut f)
     }
@@ -647,7 +748,7 @@ impl St<'_> {
         let row = match self.last.get() {
             (p, Some(row)) if p == q => row,
             _ => {
-                let row = vrow(1, self.s.v_dir, q, &f);
+                let row = vrow(1, self.s.v_dir.c(), q, &f);
                 self.last.set((q, Some(row)));
                 row
             }
@@ -696,7 +797,7 @@ impl St<'_> {
             4 => x.checked_rem(y),
             5 => Some(x.max(y)),
             6 => Some(x.min(y)),
-            _ => node_order(self.s.v_dir, x, &mut { NONE }),
+            _ => node_order(self.s.v_dir.c(), x, &mut { NONE }),
         }
     }
 
@@ -768,7 +869,7 @@ impl St<'_> {
 
     /// The stage's set of kind atoms, ascending (`v_set`, its size the low bits of `v_nset`).
     unsafe fn has_set(&self) -> &[i64] {
-        core::slice::from_raw_parts(self.s.v_set, (self.s.v_nset & ((1 << HAS_AXIS) - 1)) as usize)
+        core::slice::from_raw_parts(self.s.v_set.c(), (self.s.v_nset & ((1 << HAS_AXIS) - 1)) as usize)
     }
 
     /// Whether node row `q`'s kind atom is in the stage's set (ascending): every node where the set is every kind
@@ -800,7 +901,7 @@ impl St<'_> {
 
     /// Directory row `q`'s document in view `k` (`ViewDir::doc_of_row`), from the document found last.
     unsafe fn doc_of_row(&self, k: u32, q: u32) -> u32 {
-        let d = self.s.v_dir;
+        let d = self.s.v_dir.c();
         let fd = self.found.borrow();
         ViewDir::doc_of_row(d, k, q, if fd.d == d { fd.lo } else { NONE })
     }
@@ -808,7 +909,7 @@ impl St<'_> {
     /// Row `r` (view `k`'s row `i` of document `a`) kept as the stage's last, its document knowing numbered node `l`'s
     /// tape node `x` (and the `field` row it is the node of, `field_row`): its columns' reads select none.
     unsafe fn seat(&self, r: u32, a: u32, k: u32, i: u32, l: u32, x: u32, field_row: u32) {
-        let d = self.s.v_dir;
+        let d = self.s.v_dir.c();
         self.found.borrow_mut().doc(d, a).know(l, x, field_row);
         self.last.set((r, Some(Row::View(d, a, k, i))));
     }
@@ -880,7 +981,7 @@ impl St<'_> {
 
     /// A parent's children (`by_parent`) or a node's walk of `has` (`by_has`): its document, its numbered node.
     unsafe fn doc_node(&self, key: i64) -> Option<(*const ViewRow, u32)> {
-        let d = self.s.v_dir;
+        let d = self.s.v_dir.c();
         if key < 0 || (*d).ndocs == 0 {
             return None;
         }
@@ -914,7 +1015,7 @@ impl St<'_> {
             return self.by_own_loc(k, kv[i]);
         }
         let Some((e, l)) = self.doc_node(kv[i]) else { return none };
-        let d = s.v_dir;
+        let d = s.v_dir.c();
         let a = e.offset_from(view_rows(d)) as u32;
         let (id, x, f) = {
             let mut fd = self.found.borrow_mut();
@@ -945,7 +1046,7 @@ impl St<'_> {
     /// `by_own` of `Loc` view `k` by id `key`: its document, its position there, its one row.
     unsafe fn by_own_loc(&self, k: u32, key: i64) -> Walk {
         let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
-        let d = self.s.v_dir;
+        let d = self.s.v_dir.c();
         if key < 0 || (*d).ndocs == 0 {
             return none;
         }
@@ -976,7 +1077,7 @@ impl St<'_> {
             return Walk { lo: s.r_from, hi: s.r_from.wrapping_add(self.rows()), how: 0, tag: 0 };
         }
         let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
-        let d = s.v_dir;
+        let d = s.v_dir.c();
         if s.v_has != 0 {
             let Some((e, l)) = self.doc_node(kv[self.has_key()]) else { return none };
             let first = (*e).rows[0];
@@ -1114,7 +1215,7 @@ impl St<'_> {
     /// in the directory's block (decision 0706 step 0).
     #[inline]
     unsafe fn kind_table(&self) -> (*const u8, &KindTable) {
-        (view_block(self.s.v_dir), &*(self.s.v_set as *const KindTable))
+        (view_block(self.s.v_dir.c()), &*(self.s.v_set.c() as *const KindTable))
     }
 
     /// Kind `kv`'s candidates (the key of column 2): `vstart[k]..vstart[k + 1]`, walk 5; none for a kind the
@@ -1136,7 +1237,7 @@ impl St<'_> {
         let segs = core::slice::from_raw_parts(c.add(t.segs as usize) as *const KindSeg, t.nsegs as usize);
         let g = &segs[segs.partition_point(|g| g.v <= q).saturating_sub(1)];
         let at = (c.add(g.at as usize) as *const u32).add((q - g.v) as usize);
-        (*view_rows(self.s.v_dir).add(g.doc_base as usize)).rows[0] + *at
+        (*view_rows(self.s.v_dir.c()).add(g.doc_base as usize)).rows[0] + *at
     }
 
     /// A walk of the tape (`how` 2: a parent's children from `child` row `q`; 3: a node's numbered ancestors from
@@ -1145,7 +1246,7 @@ impl St<'_> {
     /// (`each_child_node`, `Within::containers_on`), and each candidate's row kept as the stage's last (`row`) with
     /// its node known to its document's reads (`Doc::know`), so its columns' reads select none.
     unsafe fn walk_tape(&self, how: u32, q: u32, mut f: impl FnMut(u32) -> bool) {
-        let d = self.s.v_dir;
+        let d = self.s.v_dir.c();
         let k = if how == 2 { 1 } else { 0 };
         let a = {
             let fd = self.found.borrow();
@@ -1193,7 +1294,7 @@ impl St<'_> {
     /// A walk of a parent's field rows (`how` 6, `field` by its parent) from `field` row `q`: each next fielded tape
     /// sibling's (`view_field_next`), each kept as the stage's last with its node, as `walk_tape`'s children.
     unsafe fn walk_field(&self, q: u32, mut f: impl FnMut(u32) -> bool) {
-        let d = self.s.v_dir;
+        let d = self.s.v_dir.c();
         let a = self.doc_of_row(2, q);
         let first = (*view_rows(d).add(a as usize)).rows[2];
         let mut i = q.wrapping_sub(first);
@@ -1230,7 +1331,7 @@ impl St<'_> {
     /// document found once (`Found`), and each row kept as the stage's last in order, so its document's reads take each
     /// tape node as the walk's next (`Doc::tape_node`), selecting none.
     unsafe fn walk_subtree(&self, how: u32, lo: u32, hi: u32, mut f: impl FnMut(u32) -> bool) {
-        let d = self.s.v_dir;
+        let d = self.s.v_dir.c();
         let a = self.doc_of_row(0, lo);
         let first = (*view_rows(d).add(a as usize)).rows[0];
         let mut r = lo;
@@ -1719,7 +1820,7 @@ enum NoText {
 /// `lines` (`rr_node_text_any`'s), a document's `source` span or a `src_line` span (decision 0353 row 7) is its line's
 /// bytes there (`line_span`), less its terminator where it has one (`line_terminated`, `lines::length_ending_at`).
 unsafe fn node_txt(s: &Stage, key: i64, lines: bool) -> Result<Txt, NoText> {
-    let d = s.v_dir;
+    let d = s.v_dir.c();
     if key < 0 || d.is_null() || (*d).ndocs == 0 {
         return Err(NoText::Unheld);
     }
@@ -2562,10 +2663,10 @@ unsafe fn rows_copy_one(src: *const u8, far: *const u8, dst: *mut u8, c: &Copy, 
     if t >= n {
         return;
     }
-    let base = if c.flags & 1 != 0 { *c.off } else { 0 };
+    let base = if c.flags & 1 != 0 { *c.off.c() } else { 0 };
     let grown = if c.flags & 2 != 0 { rows_len(dst, c.dst_rows_at) } else { 0 };
     let a = c.dst_off.wrapping_add(base).wrapping_add(grown).wrapping_add(t);
-    let row = if c.r_view != 0 { Some(vrow(c.r_view, c.v_dir, t, f)) } else { None };
+    let row = if c.r_view != 0 { Some(vrow(c.r_view, c.v_dir.c(), t, f)) } else { None };
     for k in 0..c.ncols.min(16) as usize {
         let from = c.src[k];
         let v = if from == NONE {
@@ -2761,7 +2862,7 @@ unsafe fn ix_rows(bb: *const u8, p: &IxP) -> u32 {
 /// base's block `far`.
 #[inline]
 unsafe fn ix_row(bb: *const u8, far: *const u8, p: &IxP, t: u32, f: &Found<'_>) -> Row {
-    if p.kind != 0 { vrow(p.kind as u32, p.dir, t, f) } else { Row::Rel(bb, p.at, p.from.wrapping_add(t), far) }
+    if p.kind != 0 { vrow(p.kind as u32, p.dir.c(), t, f) } else { Row::Rel(bb, p.at, p.from.wrapping_add(t), far) }
 }
 
 /// Row `t`'s key hash (`key_hash`).
@@ -3634,7 +3735,7 @@ unsafe fn rows_copy_range(src: *const u8, rf: *const u8, dst: *mut u8, totals: *
         }
         return;
     }
-    let base = if c.flags & 1 != 0 { *c.off } else { 0 };
+    let base = if c.flags & 1 != 0 { *c.off.c() } else { 0 };
     let grown = if c.flags & 2 != 0 { rows_len(dst, c.dst_rows_at) } else { 0 };
     let a = c.dst_off.wrapping_add(base).wrapping_add(grown).wrapping_add(t0);
     for k in 0..c.ncols.min(16) {
@@ -3754,10 +3855,10 @@ unsafe fn sum_one(p: *const SumP) {
     let parts = core::slice::from_raw_parts((*p).part.as_ptr(), (*p).m as usize);
     let mut a = 0u32;
     for part in parts {
-        *part.off = a;
-        a = a.wrapping_add(*part.src);
+        *part.off.p() = a;
+        a = a.wrapping_add(*part.src.c());
     }
-    *(*p).total = a;
+    *(*p).total.p() = a;
 }
 
 unsafe fn gate_one(p: *const GateP, ctl: *mut u32, t: u32) {
@@ -3765,7 +3866,7 @@ unsafe fn gate_one(p: *const GateP, ctl: *mut u32, t: u32) {
         return;
     }
     let c = &*(*p).check.as_ptr().add(t as usize);
-    let n = *c.count as u64 + if c.has & 1 != 0 { *c.plus as u64 } else { 0 };
+    let n = *c.count.c() as u64 + if c.has & 1 != 0 { *c.plus.c() as u64 } else { 0 };
     if n > c.cap as u64 {
         at(ctl.add(6)).fetch_or(if c.has & 2 != 0 { 128 } else { 2 }, SeqCst);
     }
@@ -3773,25 +3874,25 @@ unsafe fn gate_one(p: *const GateP, ctl: *mut u32, t: u32) {
 
 unsafe fn round_one(p: *const RoundP, ctl: *mut u32) {
     let ops = core::slice::from_raw_parts((*p).ops.as_ptr(), (*p).nops as usize);
-    let any = ops.iter().any(|o| o.op == 4 && *o.from != 0);
+    let any = ops.iter().any(|o| o.op == 4 && *o.from.c() != 0);
     // The round's work: the rows its stages made (op 6).
-    let work: u64 = ops.iter().filter(|o| o.op == 6).map(|o| *o.from as u64).sum();
-    let cur = *(*p).round;
+    let work: u64 = ops.iter().filter(|o| o.op == 6).map(|o| *o.from.c() as u64).sum();
+    let cur = *(*p).round.p();
     for o in ops {
         match o.op {
-            0 => *o.to = (*o.to).wrapping_add(*o.from),
-            1 => *o.to = *o.from,
-            2 => core::ptr::write_bytes(o.to, 0, o.n as usize),
-            3 if cur < o.n => *o.to.add(cur as usize) = *o.from,
+            0 => *o.to.p() = (*o.to.p()).wrapping_add(*o.from.c()),
+            1 => *o.to.p() = *o.from.c(),
+            2 => core::ptr::write_bytes(o.to.p(), 0, o.n as usize),
+            3 if cur < o.n => *o.to.p().add(cur as usize) = *o.from.c(),
             5 => {
                 for k in 0..o.n as usize {
-                    *o.to.add(k) = (*o.to.add(k)).wrapping_add(*o.from.add(k));
+                    *o.to.p().add(k) = (*o.to.p().add(k)).wrapping_add(*o.from.c().add(k));
                 }
             }
             _ => {}
         }
     }
-    *(*p).round = cur.wrapping_add(1);
+    *(*p).round.p() = cur.wrapping_add(1);
     // No new rows: the program ends; past its rounds: it stops; less work than `narrow`: the CPU goes on from its
     // rows (decision 0657). Each ends the walk (the jump's end); else the round after, from `next` (`ctl[7]`).
     let (ctl6, ctl7) = (at(ctl.add(6)), at(ctl.add(7)));
@@ -3818,7 +3919,7 @@ unsafe fn size_one(ops: *const SizeOp, n: u32) -> bool {
         let o = &*ops.add(i);
         let (k, x, y) = ((o.k & 15) as usize, (o.x & 15) as usize, (o.y & 15) as usize);
         match o.op {
-            0 => r[k] = (*o.w as u64).wrapping_add(o.c),
+            0 => r[k] = (*o.w.p() as u64).wrapping_add(o.c),
             2 => r[k] = o.c,
             3 => r[k] = r[x].wrapping_add(r[y]).wrapping_add(o.c),
             4 => r[k] = r[x].saturating_sub(r[y]),
@@ -3834,20 +3935,20 @@ unsafe fn size_one(ops: *const SizeOp, n: u32) -> bool {
                     r[k] = o.c;
                     continue;
                 }
-                let old = at(o.w).fetch_add(got, SeqCst);
+                let old = at(o.w.p()).fetch_add(got, SeqCst);
                 if top.is_null() {
-                    top = o.w;
+                    top = o.w.p();
                     mark = old;
                 }
-                if old as u64 + got as u64 > at(o.w.add(1)).load(SeqCst) as u64 {
+                if old as u64 + got as u64 > at(o.w.p().add(1)).load(SeqCst) as u64 {
                     full = true;
                     want = old as u64 + got as u64;
-                    at(o.w).store(mark, SeqCst);
+                    at(o.w.p()).store(mark, SeqCst);
                 }
                 r[k] = if full { o.c } else { o.c.wrapping_add(16 * old as u64) };
             }
-            11 => *o.w = r[k] as u32,
-            12 => r[k] = *o.w.add(r[x] as usize) as u64,
+            11 => *o.w.p() = r[k] as u32,
+            12 => r[k] = *o.w.p().add(r[x] as usize) as u64,
             13 => {
                 let v = r[x].max(o.c);
                 let mut q = 1u64;
@@ -4003,14 +4104,14 @@ unsafe fn radix_scatter_tile64(wa: WideAt, from: usize, n: u32, shift: u32, tile
 unsafe fn radix_scatter_tile(sp: &SortPass, n: u32, shift: u32, tiles: u32, tile: u32) {
     let mut next = [0u32; RADIX_DIGITS];
     for (d, x) in next.iter_mut().enumerate() {
-        *x = *sp.hist.add(d * tiles as usize + tile as usize);
+        *x = *sp.hist.c().add(d * tiles as usize + tile as usize);
     }
     let first = tile.saturating_mul(RADIX_TILE);
-    digits(sp.keys, first, first.saturating_add(RADIX_TILE).min(n), shift, |r, d| {
+    digits(sp.keys.c(), first, first.saturating_add(RADIX_TILE).min(n), shift, |r, d| {
         let a = next[d] as usize;
         next[d] += 1;
-        *sp.out_keys.add(a) = *sp.keys.add(r as usize);
-        *sp.out_values.add(a) = *sp.values.add(r as usize);
+        *sp.out_keys.p().add(a) = *sp.keys.c().add(r as usize);
+        *sp.out_values.p().add(a) = *sp.values.c().add(r as usize);
     });
 }
 
@@ -4535,12 +4636,12 @@ unsafe fn seg_groups(g: *const Seg, cap: u32) -> u32 {
     if per == 0 {
         return g.items;
     }
-    let need = (*g.count as u64 + g.plus as u64).div_ceil(per as u64);
+    let need = (*g.count.c() as u64 + g.plus as u64).div_ceil(per as u64);
     need.min(cap as u64) as u32
 }
 
 struct Prog {
-    jobs: *mut Job,
+    jobs: *mut JobAt,
     items: *const Item,
     phases: *const u32,
     segs: *const Seg,
@@ -4658,7 +4759,7 @@ impl Prog {
         (0..ns).all(|s| {
             let g = &*self.segs.add((s0 + s) as usize);
             let per = g.per & !SEG_EMPTY;
-            per == 0 || (*g.count as u64 + g.plus as u64).div_ceil(per as u64) <= cap as u64
+            per == 0 || (*g.count.c() as u64 + g.plus as u64).div_ceil(per as u64) <= cap as u64
         })
     }
 
@@ -4788,14 +4889,14 @@ impl Prog {
     unsafe fn prof_key(&self, it: Item) -> (u32, u32, u64) {
         let (kind, x) = (it.what >> 24, it.what & 0xff_ffff);
         if matches!(kind, PK_IX_KEY | PK_IX_MARK | PK_IX_OFFS | PK_IX_PLACE) {
-            let p = &*((*self.jobs.add(x as usize)).p as *const IxP);
+            let p = &*((*self.jobs.add(x as usize)).p.c() as *const IxP);
             let rows = if kind == PK_IX_KEY && it.group == 0 { u64::from(p.n) } else { 0 };
             return (kind, (p.kind as u32 & 31) << 4 | (p.ncols & !IX_LIVE).min(15), rows);
         }
         if !matches!(kind, PK_STAGE_COUNT | PK_SCAN_COUNT | PK_WITNESS_COUNT | PK_ROW_TEXT | PK_STAGE_SCATTER | PK_SCAN_SCATTER | PK_ROW_SCATTER | PK_COPY) {
             return (kind, 0, 0);
         }
-        let j = &*self.jobs.add(x as usize);
+        let j = &(*self.jobs.add(x as usize)).job();
         if kind == PK_COPY {
             return (kind, (*(j.p as *const Copy)).r_view << 4, 0);
         }
@@ -4832,15 +4933,15 @@ impl Prog {
             let seg = self.segs.add(it.seg as usize - 1);
             if (*seg).per != 0 {
                 step = seg_groups(seg, seg_cap(self.phase(it.phase)[3])) * TG;
-                lim = (*(*seg).count).wrapping_add((*seg).plus);
+                lim = (*(*seg).count.c()).wrapping_add((*seg).plus);
             }
         }
         if kind == PK_SCAN_SUMS || kind == PK_SCAN_TILES {
             let lv = &*self.scans.add(x as usize);
             let w = |k: usize| core::ptr::addr_of!(lv.w).cast::<u32>().add(k).read_volatile();
             let n = w(0);
-            let input = lv.input.add(w(2) as usize);
-            let sums = lv.sums.add(w(3) as usize);
+            let input = lv.input.p().add(w(2) as usize);
+            let sums = lv.sums.p().add(w(3) as usize);
             let tiles = n.div_ceil(TG * SCAN_ITEMS);
             let tstep = step / TG;
             // A sized scan's first level whose next level is empty (decision 0647): its tiles' sums not scanned, each
@@ -4897,7 +4998,7 @@ impl Prog {
                     Some(_) if tile >= tiles => break,
                     Some(wa) if kind == PK_RADIX_HIST => radix_hist_tile64(wa.keys[from], wa.hist, n, shift, tiles, tile),
                     Some(wa) => radix_scatter_tile64(wa, from, n, shift, tiles, tile),
-                    None if kind == PK_RADIX_HIST => radix_hist_tile(sp.keys, sp.hist as *mut u32, n, shift, tiles, tile),
+                    None if kind == PK_RADIX_HIST => radix_hist_tile(sp.keys.c(), sp.hist.p(), n, shift, tiles, tile),
                     None => radix_scatter_tile(sp, n, shift, tiles, tile),
                 }
                 if tstep == 0 || tile + tstep >= tiles {
@@ -4907,7 +5008,7 @@ impl Prog {
             }
             return true;
         }
-        let j = &*self.jobs.add(x as usize);
+        let j = &(*self.jobs.add(x as usize)).job();
         let jw = |k: usize| core::ptr::addr_of!(j.at).cast::<u32>().add(k).read_volatile();
         let (l_at, o_at, v_at, h_at) = (jw(4), jw(5), jw(6), jw(7));
         let arena = self.counts as *mut i64;
@@ -5168,9 +5269,11 @@ pub unsafe fn join_run_timed(argv: *const *const u8, l: &Launch, clock: *mut Ite
     let threads = l.block[0] * l.block[1] * l.block[2];
     assert!(threads == TG, "join_run: a group of {TG} threads, not {threads}");
     let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
-    let a = (*argv.add(9) as *const ProgP).read_unaligned();
+    let a = (*argv.add(10) as *const ProgP).read_unaligned();
+    // Its table of bases: every reference its records hold is resolved through it (decision 0737).
+    BASES.with(|b| b.set(buf(9) as *const *mut u8));
     let prog = Prog {
-        jobs: buf(0) as *mut Job,
+        jobs: buf(0) as *mut JobAt,
         items: buf(1) as *const Item,
         phases: buf(2) as *const u32,
         segs: buf(3) as *const Seg,

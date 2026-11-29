@@ -203,7 +203,7 @@ pub(super) unsafe fn ix_keys_view_lanes<const N: usize>(bb: *const u8, far: *con
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    let (mut kind, mut d, mut lim) = (p.kind as u32, p.dir, t1);
+    let (mut kind, mut d, mut lim) = (p.kind as u32, p.dir.c(), t1);
     if kind & VIEW_PLACED != 0 {
         let pd = d as *const PlacedDir;
         (kind, d, lim) = (kind & !VIEW_PLACED, (*pd).dir, t1.min((*pd).rows));
