@@ -1098,6 +1098,8 @@ impl rerail_join_classes::parts::Clock for Ticking {
 pub(super) struct Made {
     pub n: u64,
     pub counts: Vec<[u64; 2]>,
+    /// The steps it entered, as the walk counts them (`walk_work`).
+    pub work: u64,
     pub aside: Option<Vec<i64>>,
     pub ends: Vec<usize>,
     /// Under a budget, what it spent and where it cut (`Spent`, as the walk hands it back).
@@ -1460,7 +1462,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // each binding a step passes on (to the head too). Under a budget the scan's rows go a chunk at a time, and the
     // run stops at the first chunk that took it past the budget; the rows after are left.
     let budget = limit.map_or(u64::MAX, |l| l.budget);
-    let work = |counts: &[Cell<u64>; STEPS_MOST]| 1 + counts[..steps].iter().map(Cell::get).sum::<u64>();
+    let work = |counts: &[Cell<u64>; STEPS_MOST], parts: &[Part<'_, SetfixSite>], runs: u64| walk_work(&step_outs(parts, &kinds, &spans, counts, steps, runs, shift, lefts));
     // Profiled, each part's own time to its step's place (`StepClock`, as the walk's: the source and each part a
     // step, the sink the head's rows made), added to the join's `step_ns`; not for a run aside (the check's walk
     // adds its own).
@@ -1522,7 +1524,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 if at >= total || heads.st.borrow().error.is_some() {
                     break;
                 }
-                if work(&counts) > budget {
+                if work(&counts, &parts, runs) > budget {
                     cut = true;
                     break;
                 }
@@ -1541,13 +1543,25 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         let Part::Scan(scan) = &parts[0] else { unreachable!("a class's first part is its scan") };
         let Step::Atom { src, .. } = &j.steps[0] else { unreachable!() };
         let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &(at..total).map(|p| scan.rel.id(p)).collect::<Vec<u32>>())));
-        Spent { work: work(&counts), left, done: if cut { u64::from(at) } else { u64::from(total) }, led: true }
+        Spent { work: work(&counts, &parts, runs), left, done: if cut { u64::from(at) } else { u64::from(total) }, led: true }
     });
-    // The walk's counts (`arrive_at`): its first step entered once a binding, each step's rows out the next one's
-    // in, and the last step's the head's. From a level's pairs, the first step's rows out are the left rows it
-    // entered, and the class's source's are the second step's.
-    // A part over several steps counts each one's rows out by its program's passed counts (`RowProg::filter`: an
-    // atom's its matches, then each fused step's; a filter's its rows in, then each step's), a map's each its rows.
+    let out = step_outs(&parts, &kinds, &spans, &counts, steps, runs, shift, lefts);
+    let work = walk_work(&out);
+    let st = &mut *heads.st.borrow_mut();
+    match st.error.take() {
+        Some(e) => Err(e),
+        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent }),
+    }
+}
+
+/// The walk's counts (`arrive_at`) of a class's run so far, a step's rows in and out: its first step entered once a
+/// binding (`runs`), each step's rows out the next one's in, and the last step's the head's. From a level's pairs
+/// (`shift`), the first step's rows out are the left rows it entered (`lefts`), and the class's source's are the
+/// second step's. A part over several steps counts each one's rows out by its program's passed counts
+/// (`RowProg::filter`: an atom's its matches, then each fused step's; a filter's its rows in, then each step's; a
+/// witness's its first atom's matches tried, then each probe's held), a map's each its rows.
+#[allow(clippy::too_many_arguments)]
+fn step_outs(parts: &[Part<'_, SetfixSite>], kinds: &[Kind], spans: &[(usize, usize)], counts: &[Cell<u64>; STEPS_MOST], steps: usize, runs: u64, shift: usize, lefts: u64) -> Vec<[u64; 2]> {
     let mut out = vec![[0u64; 2]; steps];
     out[0][0] = runs;
     if shift == 1 {
@@ -1574,11 +1588,13 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     for s in 1..steps {
         out[s][0] = out[s - 1][1];
     }
-    let st = &mut *heads.st.borrow_mut();
-    match st.error.take() {
-        Some(e) => Err(e),
-        None => Ok(Made { n: st.n, counts: out, aside: st.aside.take(), ends, spent }),
-    }
+    out
+}
+
+/// The walk's work of its counts `out` (decision 0206, `arrive_at`): the steps it entered, its first once a binding
+/// and each the step before passed a binding on to (the head too).
+fn walk_work(out: &[[u64; 2]]) -> u64 {
+    out.first().map_or(0, |o| o[0]) + out.iter().map(|o| o[1]).sum::<u64>()
 }
 
 /// How rules whose shape has a class run (`RERAIL_SETFIX_CLASS`), the run's setting: by the walk (`off`, the
@@ -1624,7 +1640,7 @@ pub(super) struct Check {
 impl Check {
     /// The walk's rows made (`n`), rows (a binding's at a time) and counts (`arrive_at`'s), against the class's: a
     /// difference is a defect of the class, named with the rule's steps.
-    pub(super) fn compare(self, j: &JoinRule, n: u64, counts: &[[u64; 2]]) {
+    pub(super) fn compare(self, j: &JoinRule, n: u64, counts: &[[u64; 2]], work: u64) {
         let class = self.class.expect("a checked walk's class run");
         let w = j.out.len().max(1);
         let sorted = |v: &[i64]| {
@@ -1647,10 +1663,15 @@ impl Check {
             (c0, w0) = (c1, w1);
         }
         assert_eq!(class.counts.as_slice(), counts, "a class counts otherwise than the walk ({shape})");
+
         j.class_runs.add(1);
         if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks checked: {shape}"), 1);
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: rows checked"), n as usize);
+            // The walk's work is factored (a probe repeated is reused), its counts not: the class's steps entered, by
+            // its counts, against the walk's own (decision 0206's budget, where the two cut).
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: steps entered, checked: the class's"), class.work as usize);
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: steps entered, checked: the walk's"), work as usize);
         }
     }
 }

@@ -11764,7 +11764,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             let ys = each_ys.expect("a walk for each value's slots");
             c.class = Some(class_site::run_aside(plan, class_site::Args { j, head: cx.head, store: cx.store, fresh: &mut [], preset, collect: None, paired: None }, true, None, class_site::Drive::Bindings(ys, vals, *n))?);
         }
-        c.compare(j, cx.n, &counts);
+        c.compare(j, cx.n, &counts, cx.work);
     }
     if let Some(f) = cx.screen { f.record(&cx.screening); }
     if let Some(clock) = cx.clock.take() { clock.end(j); }
