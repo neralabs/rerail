@@ -41,6 +41,21 @@ use std::sync::{Mutex, OnceLock};
 const SMALLEST: usize = 16 << 10;
 /// The smallest buffer counted as a slab: kept idle under the slab allowance.
 pub const SLAB_MIN: usize = 16 << 20;
+
+/// A CPU device's largest class kept idle for its next lease: a program's descriptors, items, phases, scans, sorts,
+/// segments and size script, each a lease of a few KB at each of the join program's launches. Made and given back,
+/// each lease was a zeroed allocation (the CPU backend zeroes new buffers, as Metal does) and its pages' commit:
+/// `Held::new`'s leases 1.08 s of the head's 66.8 s on CPU on m3's `all`. A larger one is made and given back
+/// (`lease`): kept, those held 1.4 GB idle.
+const CPU_POOLED_MAX: usize = 1 << 20;
+
+/// The most a CPU device's idle leases hold (all of them under `CPU_POOLED_MAX`).
+const CPU_IDLE_MAX: usize = 64 << 20;
+
+/// The most `b`'s pool may keep idle: a CPU device's small leases' cap, else the budget's room alone.
+fn idle_cap(b: &DeviceBuffer) -> usize {
+    if matches!(b, DeviceBuffer::Cpu(_)) { CPU_IDLE_MAX } else { usize::MAX }
+}
 /// The device's memory and pipelines on this machine (decision 0442: the machine's): the cap on idle slabs, the
 /// bytes leased, the pipelines made, the buffer pool.
 #[derive(Default)]
@@ -299,7 +314,9 @@ pub fn on_host() -> rerail_context::Bound {
 
 /// Whether the device's join programs run on the host here.
 pub fn is_on_host() -> bool {
-    rerail_context::bound::<OnHost>().0
+    // Read where the context holds it (`read_bound`): `bound`'s clone of the run's chain, which every thread shares,
+    // was a count written at every lease of the join program's launches.
+    rerail_context::read_bound::<OnHost, _>(|h| h.0)
 }
 
 /// The device the join programs run on here: the host's (`on_host`), else the process's.
@@ -558,9 +575,10 @@ impl Drop for Back {
         if class >= SLAB_MIN {
             p.held_slabs += class;
         }
+        let cap = idle_cap(&b);
         p.idle.entry(class).or_default().push((at, b));
         let room = self.on.idle_room(&self.budgets, self.other.as_ref().map_or(0, |l| l.load(std::sync::atomic::Ordering::Acquire)), 0);
-        p.trim(room, self.on.slab_idle_limit());
+        p.trim(room.min(cap), self.on.slab_idle_limit());
     }
 }
 
@@ -808,8 +826,9 @@ pub fn lease(bytes: usize) -> Result<Pooled, String> {
     // what is given back for its next request and returns its pages to the system once they sit unused
     // (`dirty_decay_ms`): a lease of it is made and given back, never kept idle here. Kept, the pool held the freed
     // leases to the budget, their pages written and resident, on top of the allocator's: 1.4 GB of a 4.8 GB peak on
-    // all at an 8 GB budget, for about 1% of the run's instructions (2026-11-27, m3, the CPU device).
-    if shared.device.is_cpu() {
+    // all at an 8 GB budget, for about 1% of the run's instructions (2026-11-27, m3, the CPU device). A small one
+    // (`CPU_POOLED_MAX`) is kept, to `CPU_IDLE_MAX`: the join program's launches each lease several.
+    if shared.device.is_cpu() && class > CPU_POOLED_MAX {
         traced_new(class);
         let b = crate::score::phase("new buffer", || rerail_device::device::alloc_uninitialized_array_sync::<u8>(shared.device, class));
         leased(&b);
@@ -824,7 +843,8 @@ pub fn lease(bytes: usize) -> Result<Pooled, String> {
     }
     p.made += 1;
     // A new buffer: idle ones give way to it first, so the budget holds both.
-    p.trim(st_.idle_room(&crate::budget::budgets(), other(), class), st_.slab_idle_limit());
+    let cap = if shared.device.is_cpu() { CPU_IDLE_MAX } else { usize::MAX };
+    p.trim(st_.idle_room(&crate::budget::budgets(), other(), class).min(cap), st_.slab_idle_limit());
     drop(p);
     traced_new(class);
     let b = crate::score::phase("new buffer", || rerail_device::device::alloc_uninitialized_array_sync::<u8>(shared.device, class));
