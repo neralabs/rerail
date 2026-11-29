@@ -6163,6 +6163,15 @@ fn run_observed_within(
         };
         drop(running);
         drop(parse_answer);
+        // Its outputs' nodes leave the chunk located (decision 0724 §9): a node column's cells by the chunk's.
+        let mut got = got;
+        if let Some(cells) = crate::code_rule_dsl::facts::vtab::cells_of(db) {
+            for (rel, rows) in got.outputs.iter_mut() {
+                if let Some(cols) = got.nodes.get(rel).filter(|c| !c.is_empty()) {
+                    std::sync::Arc::make_mut(rows).map_columns(cols, |v| cells.located(v));
+                }
+            }
+        }
         // The tape values' files, for the memo: each value's askers, each program's host. Where the fixpoint parsed
         // strings, the chunk's documents were held with them (`kept_guests`), the values admitted among them.
         let mut documents = documents;

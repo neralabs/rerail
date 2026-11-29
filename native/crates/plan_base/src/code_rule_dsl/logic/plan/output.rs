@@ -529,6 +529,17 @@ impl Rows {
         }
         self.vals.truncate(at * k);
     }
+    /// Each value of columns `cols` as `f` gives it (a node column's cell located as it leaves its chunk, decision
+    /// 0724 §9).
+    pub fn map_columns(&mut self, cols: &[usize], mut f: impl FnMut(i64) -> i64) {
+        let k = self.types.len();
+        for i in 0..self.len() {
+            for &c in cols {
+                let v = &mut self.vals[i * k + c];
+                *v = f(*v);
+            }
+        }
+    }
     /// Its rows without their first column (a sentinel's).
     pub fn without_first(&self) -> Rows {
         let mut out = Rows::new(self.types.get(1..).unwrap_or_default().to_vec());
