@@ -473,6 +473,25 @@ unsafe fn write_numbers(ti: *mut u32, count: &mut usize, first: usize, all: u64,
     }
 }
 
+/// Of block bits `all` (its records, the first numbered `first`), those of `mine` (the records no type takes) given
+/// the token none (`Token::NOT`'s five words) at `tk[5 * record..]`: the token pass writes every typed record's.
+///
+/// # Safety
+/// `tk` has room for the records' tokens.
+#[inline(always)]
+unsafe fn write_none(tk: *mut u32, first: usize, all: u64, mut mine: u64) {
+    while mine != 0 {
+        let r = first + (all & ((1u64 << mine.trailing_zeros()) - 1)).count_ones() as usize;
+        // SAFETY: the caller's.
+        unsafe { *tk.add(5 * r) = 0 };
+        unsafe { *tk.add(5 * r + 1) = 0xffff_ffff };
+        unsafe { *tk.add(5 * r + 2) = 0 };
+        unsafe { *tk.add(5 * r + 3) = 0 };
+        unsafe { *tk.add(5 * r + 4) = 0xffff_ffff };
+        mine &= mine.wrapping_sub(1);
+    }
+}
+
 /// Word `k` of `p` ORed with `v`: a device's atomic OR (each newline's bits its own, a word shared at a chunk's
 /// ends).
 ///
@@ -1381,12 +1400,13 @@ pub unsafe fn stage1_sum_w(src: &[u8], n: usize, from: usize, to: usize, lane: u
 }
 
 /// `stage1_from` as a warp's, lane `lane` of it: a block a lane, each record, each type's and each newline written by
-/// its block's lane at its place among the lanes'. Every lane given the warp's counts, verdict and end.
+/// its block's lane at its place among the lanes', and each record no type takes its token none at `tokens` (5 words a
+/// record; the token pass writes every typed record's). Every lane given the warp's counts, verdict and end.
 ///
 /// # Safety
 /// Every lane of the warp runs it, with the same arguments but `lane`; `stage1_from`'s.
 #[inline(always)]
-pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4]) -> (bool, Carries) {
+pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: usize, e: Carries, at: &mut [usize; TYPES + 2], starts: *mut u32, types: [*mut u32; TYPES], write: bool, lines: *mut u32, shape: [u32; 4], tokens: *mut u32) -> (bool, Carries) {
     let off = if src.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
     let nw = (n - off).div_ceil(BYTES);
     let from = from * (64 / BYTES);
@@ -1605,6 +1625,8 @@ pub unsafe fn stage1_from_w(src: &[u8], n: usize, from: usize, to: usize, lane: 
             unsafe { write_numbers(types[0], &mut tw_0, first, rec as u64, ty_0 as u64) };
             unsafe { write_numbers(types[1], &mut tw_1, first, rec as u64, ty_1 as u64) };
             unsafe { write_numbers(types[2], &mut tw_2, first, rec as u64, ty_2 as u64) };
+            let untyped = rec & !(ty_0 | ty_1 | ty_2);
+            unsafe { write_none(tokens, first, rec as u64, untyped as u64) };
         }
         count += w::sum(k);
         tc_0 += w::sum(k_0);

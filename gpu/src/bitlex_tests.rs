@@ -268,10 +268,6 @@ fn tier1_program() -> Result<&'static crate::kernels::Program, String> {
     if let Some(w) = &wg {
         defines.push(("UKL_T1_WG_WRITE", w));
     }
-    let tn = std::env::var("RERAIL_T1_TOKENS_NONE").ok();
-    if let Some(t) = &tn {
-        defines.push(("UKL_T1_TOKENS_NONE", t));
-    }
     crate::kernels::program_with("json_tier1.uglykl", rerail_json_aot::TIER1_UKL, &defines)
 }
 
@@ -311,14 +307,22 @@ fn json_tier1_warp_of_one_lane_is_its_passes() {
                             let pa: [*mut u32; TYPES] = core::array::from_fn(|t| ta[t * room..].as_mut_ptr());
                             let pb: [*mut u32; TYPES] = core::array::from_fn(|t| tb[t * room..].as_mut_ptr());
                             let (mut ata, mut atb) = ([0usize; TYPES + 2], [0usize; TYPES + 2]);
+                            // The tokens: a word no token holds, where the pass writes none.
+                            let mut tk = vec![0x5a5a_5a5au32; 5 * room];
                             // SAFETY: each list has room for a chunk's records.
                             let (ra, rb): ((bool, Carries), (bool, Carries)) = unsafe {
                                 (
                                     rerail_json_aot::stage1_from_best(&buf, n, from, to, e, &mut ata, sa.as_mut_ptr(), pa, true, core::ptr::null_mut(), [0; 4]),
-                                    rerail_json_aot::$w::stage1_from_w(&buf, n, from, to, 0, e, &mut atb, sb.as_mut_ptr(), pb, true, core::ptr::null_mut(), [0; 4]),
+                                    rerail_json_aot::$w::stage1_from_w(&buf, n, from, to, 0, e, &mut atb, sb.as_mut_ptr(), pb, true, core::ptr::null_mut(), [0; 4], tk.as_mut_ptr()),
                                 )
                             };
                             assert!(ra == rb && ata == atb && sa == sb && ta == tb, "{}: file {k}, blocks {blocks}, chunk {c}, lane {l}: pass 2", stringify!($w));
+                            // Each record no type takes its token none (`Token::NOT`'s words), every typed one's untouched.
+                            let typed: std::collections::HashSet<u32> = (0..TYPES).flat_map(|t| tb[t * room..t * room + atb[1 + t]].iter().copied()).collect();
+                            for r in 0..atb[0] {
+                                let want: [u32; 5] = if typed.contains(&(r as u32)) { [0x5a5a_5a5a; 5] } else { [0, u32::MAX, 0, 0, u32::MAX] };
+                                assert!(tk[5 * r..5 * r + 5] == want, "{}: file {k}, chunk {c}, lane {l}: record {r}'s token", stringify!($w));
+                            }
                         }
                     }
                 }

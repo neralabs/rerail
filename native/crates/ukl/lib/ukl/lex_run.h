@@ -15,7 +15,8 @@
 //           leaf of the counts' tree, whose root is the file's totals.
 //   WRITE   the span's first places (the chunks' counts before it, its group's before it, each type's list after the
 //           types before it); pass 2 from its entry writing its records and each type's records' numbers, and whether
-//           it refuses; each of its records' token none (`Token::NOT`), the token pass writing those of its types'.
+//           it refuses; each of its records no type takes its token none (`Token::NOT`), in the pass: the token pass
+//           writes every typed record's.
 //   WRITE_G WRITE as the SIMD group's (`stage1_from_g`), a block a lane, a step the group's width of blocks, over the
 //           chunk: from the chunk's entry (its first span's) and its first places (the chunks' counts before it).
 //   WRITE_L WRITE a block at a time (`stage1_from_l`), its records into its thread's ring in threadgroup memory; after
@@ -85,10 +86,6 @@ UKL_INLINE void ukl_lex_file(UKL_PRIVATE UklLex* r, UKL_GLOBAL const uint32_t* a
 #ifndef UKL_T1_WG_WRITE
 #define UKL_T1_WG_WRITE true
 #endif
-// The tokens' none (a measurement's switch: 0 writes none).
-#ifndef UKL_T1_TOKENS_NONE
-#define UKL_T1_TOKENS_NONE true
-#endif
 
 // The file's pool (its header's words, the trees, the spans' words): coherent, from the block where it is used.
 // (A word written after a pass, as the refusal, is `blk[pool + k]`: its sum in 32 bits, so the pool's pointer from
@@ -100,15 +97,15 @@ UKL_INLINE void ukl_lex_file(UKL_PRIVATE UklLex* r, UKL_GLOBAL const uint32_t* a
 // where `shape[3]` (`[L, high bits' word, low parts' word, on]`); whether it refuses.
 UKL_INLINE uint32_t ukl_lex_carry(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to);
 UKL_INLINE bool ukl_lex_from(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_PRIVATE uint32_t* at,
-                             uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape);
+                             uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens);
 // Entry lane `lane`'s carries; pass 2 of blocks `from..to` from carries `e` (its end there after), its records into this
 // thread's ring; whether it refuses.
 UKL_INLINE UKL_LEX_CARRIES ukl_lex_entry(uint32_t lane);
 UKL_INLINE bool ukl_lex_from_l(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, UKL_PRIVATE UKL_LEX_CARRIES* e, UKL_PRIVATE uint32_t* at,
-                               UKL_LOCAL uint32_t* ring, uint32_t types, uint32_t lines, UKL_PRIVATE const uint32_t* shape);
+                               UKL_LOCAL uint32_t* ring, uint32_t types, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens);
 // Pass 2 of a chunk as the SIMD group's, lane `sg`: the group's verdict.
 UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
-                               uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, UKL_LOCAL uint32_t* uni);
+                               uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, UKL_LOCAL uint32_t* uni);
 
 // The maps: each entry lane's end lane, 4 bits an entry lane; none's (each lane its own), and `a` then `b`.
 UKL_INLINE uint32_t ukl_lex_map_unit(void)
@@ -279,7 +276,7 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         for (uint32_t k = 0u; k < UKL_LEX_K; k++)
             at[k] = 0u;
         if (from < blocks_in)
-            ukl_lex_from(r->blk, r->src, n, from, to, lane, at, r->starts, r->types, false, r->starts, none);
+            ukl_lex_from(r->blk, r->src, n, from, to, lane, at, r->starts, r->types, false, r->starts, none, r->tokens);
         w[1] = lane;
         UKL_COHERENT uint32_t* leaf = ukl_lex_node(r, 1u, c);
         for (uint32_t k = 0u; k < UKL_LEX_K; k++) {
@@ -303,10 +300,9 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         at[k] += before;
         before += m[UKL_LEX_TYPE0 + k - 1u];
     }
-    uint32_t first = at[0];
     if (ph == UKL_LEX_PH_WRITE_G) {
         uint32_t chunk = ukl_lex_span(r, c * UKL_SIMD_WIDTH)[1], span0 = c * UKL_SIMD_WIDTH * blocks;
-        if (ukl_lex_from_g(r->blk, r->src, n, span0, span0 + UKL_SIMD_WIDTH * blocks, sg, chunk, at, r->starts, r->types, UKL_T1_WG_WRITE, r->starts, none, r->uni) && sg == 0u)
+        if (ukl_lex_from_g(r->blk, r->src, n, span0, span0 + UKL_SIMD_WIDTH * blocks, sg, chunk, at, r->starts, r->types, UKL_T1_WG_WRITE, r->starts, none, r->tokens, r->uni) && sg == 0u)
             ukl_atomic_or(&r->blk[r->pool + UKL_LEX_REFUSED], 1u);
     } else if (ph == UKL_LEX_PH_WRITE_L) {
         // A block at a time (each lane's the same count of calls), each lane's records into its ring, then the group's
@@ -317,7 +313,7 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         for (uint32_t b = from; b < to; b++) {
             uint32_t was = at[0];
             if (b < blocks_in)
-                refused |= ukl_lex_from_l(r->blk, r->src, n, b, b + 1u, &e, at, r->stage, r->types, r->starts, none);
+                refused |= ukl_lex_from_l(r->blk, r->src, n, b, b + 1u, &e, at, r->stage, r->types, r->starts, none, r->tokens);
             ukl_sg_barrier();
             for (uint32_t k = 0u; k < UKL_SIMD_WIDTH; k++) {
                 uint32_t lo = ukl_sg_shuffle(was, k __UKL_ARGS), hi = ukl_sg_shuffle(at[0], k __UKL_ARGS);
@@ -329,20 +325,11 @@ UKL_INLINE void ukl_lex_item(UKL_PRIVATE UklLex* r, uint32_t ph, uint32_t c, uin
         }
         if (refused)
             ukl_atomic_or(&r->blk[r->pool + UKL_LEX_REFUSED], 1u);
-    } else if (from < blocks_in && ukl_lex_from(r->blk, r->src, n, from, to, w[1], at, r->starts, r->types, true, r->starts, none)) {
+    } else if (from < blocks_in && ukl_lex_from(r->blk, r->src, n, from, to, w[1], at, r->starts, r->types, true, r->starts, none, r->tokens)) {
         ukl_atomic_or(&r->blk[r->pool + UKL_LEX_REFUSED], 1u);
     }
-    // Its group's records' tokens none (its spans' records one run), a record a lane, until the token pass writes its
-    // types'.
-    uint32_t end = ukl_sg_shuffle(at[0], UKL_SIMD_WIDTH - 1u __UKL_ARGS);
-    first = ukl_sg_shuffle(first, 0u __UKL_ARGS);
-    for (uint32_t j = first + sg; UKL_T1_TOKENS_NONE && j < end; j += UKL_SIMD_WIDTH) {
-        r->blk[r->tokens + 5u * j] = 0u;
-        r->blk[r->tokens + 5u * j + 1u] = UKL_LEX_NOT_KIND;
-        r->blk[r->tokens + 5u * j + 2u] = 0u;
-        r->blk[r->tokens + 5u * j + 3u] = 0u;
-        r->blk[r->tokens + 5u * j + 4u] = UKL_LEX_NOT_KIND;
-    }
+    // (Each record no type takes got its token none in the pass, `write_none`; the token pass writes every typed
+    // record's.)
 }
 
 // Thread `t` of phase `r->phase`'s grid: lane `t % UKL_SIMD_WIDTH` of chunk `t / UKL_SIMD_WIDTH`'s group; none past the

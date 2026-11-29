@@ -1460,7 +1460,7 @@ pub fn tier1(rust: &str, p: &str) -> Result<String, String> {
         out.push_str(body);
     }
     // The functions of the passes, in their order.
-    let wanted = ["lane_carries", "write_exact", "write_numbers", "put_line", "stage1_carry_w", "stage1_from_w"];
+    let wanted = ["lane_carries", "write_exact", "write_numbers", "write_none", "put_line", "stage1_carry_w", "stage1_from_w"];
     for f in wanted {
         names.insert(f.into(), format!("{p}{f}"));
     }
@@ -1592,10 +1592,10 @@ UKL_INLINE {c} ukl_lex_entry(uint32_t lane) {{ return {p}lane_carries(lane); }}
 // Pass 2 (`stage1_from_l`) of blocks `from..to` from carries `e` (its end there after): its records into this thread's
 // ring `ring` (`UKL_LEX_RING` words), each type's records' numbers at `types`; whether it refuses.
 UKL_INLINE bool ukl_lex_from_l(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, UKL_PRIVATE {c}* e, UKL_PRIVATE uint32_t* at,
-                               UKL_LOCAL uint32_t* ring, uint32_t types, uint32_t lines, UKL_PRIVATE const uint32_t* shape)
+                               UKL_LOCAL uint32_t* ring, uint32_t types, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens)
 {{
     {c} end;
-    bool refused = {p}stage1_from_l(blk, src, n, from, to, 0u, *e, at, ring, types, true, lines, shape, &end);
+    bool refused = {p}stage1_from_l(blk, src, n, from, to, 0u, *e, at, ring, types, true, lines, shape, tokens, &end);
     *e = end;
     return refused;
 }}
@@ -1615,19 +1615,19 @@ UKL_INLINE uint32_t ukl_lex_carry(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32
 // Pass 2 (`stage1_from_w`) of a span, from entry lane `lane` (`lane_carries`): its counts from `at` on, its records and
 // its types' written where `write`; whether it refuses.
 UKL_INLINE bool ukl_lex_from(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t lane, UKL_PRIVATE uint32_t* at,
-                             uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape)
+                             uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens)
 {{
     {c} end;
-    return {p}stage1_from_w(blk, src, n, from, to, 0u, {p}lane_carries(lane), at, starts, types, write, lines, shape, &end);
+    return {p}stage1_from_w(blk, src, n, from, to, 0u, {p}lane_carries(lane), at, starts, types, write, lines, shape, tokens, &end);
 }}
 
 // Pass 2 (`stage1_from_g`) of a chunk (blocks `from..to`) as the SIMD group's, a block a lane (lane `sg`), from entry
 // lane `lane`: the group's verdict.
 UKL_INLINE bool ukl_lex_from_g(UKL_GLOBAL uint32_t* blk, uint32_t src, uint32_t n, uint32_t from, uint32_t to, uint32_t sg, uint32_t lane, UKL_PRIVATE uint32_t* at,
-                               uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, UKL_LOCAL uint32_t* uni)
+                               uint32_t starts, uint32_t types, bool write, uint32_t lines, UKL_PRIVATE const uint32_t* shape, uint32_t tokens, UKL_LOCAL uint32_t* uni)
 {{
     {c} end;
-    return {p}stage1_from_g(blk, src, n, from, to, sg, {p}lane_carries(lane), at, starts, types, write, lines, shape, &end, uni);
+    return {p}stage1_from_g(blk, src, n, from, to, sg, {p}lane_carries(lane), at, starts, types, write, lines, shape, tokens, &end, uni);
 }}
 
 // The kernels' occupancy where `UKL_T1_RESIDENT` is set (the threads resident on a core, their registers fitting them:
