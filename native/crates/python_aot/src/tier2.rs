@@ -453,8 +453,11 @@ pub struct P<'a, L: Layout> {
     /// The strings open over a template's code (decision 0600): their parts go on at the next
     /// opener of a reader that resumes them (`advance`).
     strings: usize,
-    /// The asking level's indent: an `indented` level's first token's column, else its caller's (the root's 0).
+    /// The asking level's indent: an `indented` level's first token's level, else its caller's (the root's 0).
     indent: u32,
+    /// Each record's level and each extra's, tier 1's (`tier1::Lexed::levels`, decision 0732).
+    lay: &'a [u8],
+    xlay: &'a [u8],
 }
 
 #[allow(dead_code)]
@@ -463,7 +466,7 @@ impl<'a, L: Layout> P<'a, L> {
         let (recs, xs) = (&lx.recs[..], &lx.extras[..]);
         let n = recs.len();
         // Room for each token's node and half as many again, and each comment's, as the lean parser's writer.
-        let mut p = P { src, recs, xs, n, i: 0, pend: 0, xi: 0, next_x: xs.first().map_or(u32::MAX, |x| x.start), w: Writer::new(widths, n + n / 2 + xs.len() + 8).to(target, src), top: (NONE, NONE), levels: Vec::with_capacity(64), last_end: 0, taken: 0, known: 0, holds: 0, cur: END_CODE, flags: 0, depth: 0, marked: false, asks: 0, strings: 0, indent: 0 };
+        let mut p = P { src, recs, xs, n, i: 0, pend: 0, xi: 0, next_x: xs.first().map_or(u32::MAX, |x| x.start), w: Writer::new(widths, n + n / 2 + xs.len() + 8).to(target, src), top: (NONE, NONE), levels: Vec::with_capacity(64), last_end: 0, taken: 0, known: 0, holds: 0, cur: END_CODE, flags: 0, depth: 0, marked: false, asks: 0, strings: 0, indent: 0, lay: &lx.levels, xlay: &lx.xlevels };
         p.pass_comments();
         p.arrive()?;
         Ok(p)
@@ -1158,7 +1161,7 @@ impl<L: Layout> P<'_, L> {
     fn match_block(&mut self) -> R {
         self.deeper()?;
         let indent = self.indent;
-        self.indent = self.column();
+        self.indent = self.level();
         self.open_attached(UNSET);
         self.retag(k::BLOCK);
         self.case_clause()?;
@@ -1636,7 +1639,7 @@ impl<L: Layout> P<'_, L> {
     fn r_block(&mut self) -> R {
         self.deeper()?;
         let indent = self.indent;
-        self.indent = self.column();
+        self.indent = self.level();
         self.open(k::BLOCK);
         self.r_statement()?;
         loop {
@@ -3643,7 +3646,7 @@ impl<L: Layout> P<'_, L> {
     /// Mark `dedent` holds at the token, not taken there; once a token (`held`).
     #[inline]
     fn m_dedent(&mut self) -> bool {
-        self.taken >> 2 & 1 == 0 && self.held(2, Self::h_dedent) && self.column() < self.indent
+        self.taken >> 2 & 1 == 0 && self.held(2, Self::h_dedent) && self.level() < self.indent
     }
 
     #[inline]
@@ -3871,22 +3874,19 @@ impl<L: Layout> P<'_, L> {
         self.levels.push(std::mem::replace(&mut self.top, (at as u32, NONE)));
     }
 
-    /// The token's column, the bytes back to its line's start (the file's end: 0), as the interpreter's `column`.
-    fn column(&self) -> u32 {
-        if self.i >= self.n {
-            return 0;
-        }
-        let s = self.recs[self.i].start as usize;
-        (s - self.src[..s].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)) as u32
+    /// The token's level, tier 1's (`tier1::levels`): the `indented` levels open at it (the file's end: none).
+    #[inline(always)]
+    fn level(&self) -> u32 {
+        self.lay.get(self.i).map_or(0, |&l| u32::from(l))
     }
 
-    /// An `indented` level's node closed: the comments pending at its close at least as deep as its indent are its
-    /// own (tree-sitter's scanner dedents only past the comments as deep as the block), the rest after it.
+    /// An `indented` level's node closed: the comments pending at its close within it (tier 1's levels of the extras,
+    /// each those open no deeper than its column) are its own (tree-sitter's scanner dedents only past the comments as
+    /// deep as the block), the rest after it.
     fn close_indented(&mut self) -> R {
         while self.pend < self.xi {
             let (s, e) = (self.xs[self.pend].start, self.xs[self.pend].last + 1);
-            let c = s as usize - self.src[..s as usize].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-            if (c as u32) < self.indent {
+            if u32::from(self.xlay[self.pend]) < self.indent {
                 break;
             }
             self.pend += 1;

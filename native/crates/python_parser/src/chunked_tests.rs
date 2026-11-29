@@ -64,7 +64,7 @@ fn lexed(text: &str) -> Lexed {
 }
 
 /// `lex_chunked`'s records and the serial lexer's: the same refusal, and where it lexes the file, the same records and
-/// comments. The chunks entered again where pass 3's entry was not the one the chunk before left.
+/// comments, and their levels. The chunks entered again where pass 3's entry was not the one the chunk before left.
 fn same(text: &str, blocks: usize) -> usize {
     let want = lexed(text);
     let buf = padded(text.as_bytes());
@@ -73,6 +73,7 @@ fn same(text: &str, blocks: usize) -> usize {
     assert_eq!(got.refused, want.refused, "chunks of {blocks} blocks: refused, in\n{text}");
     if !want.refused {
         assert!(recs(&got) == recs(&want), "chunks of {blocks} blocks: the records, in\n{text}");
+        assert!((&got.levels, &got.xlevels) == (&want.levels, &want.xlevels), "chunks of {blocks} blocks: the levels, in\n{text}");
     }
     again
 }
@@ -227,8 +228,7 @@ fn report_misses(files: &[String]) {
                         if d.is_empty() {
                             continue;
                         }
-                        let k = d.join("+");
-                        k
+                        d.join("+")
                     }
                 };
                 *why.entry(k.clone()).or_default() += 1;

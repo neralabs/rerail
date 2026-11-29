@@ -17,6 +17,10 @@ pub struct Lexed {
     pub recs: Vec<Rec>,
     pub extras: Vec<Rec>,
     pub refused: bool,
+    /// Each record's level (`levels`): the `indented` levels open at it.
+    pub levels: Vec<u8>,
+    /// Each extra's level: those open at it no deeper than its column.
+    pub xlevels: Vec<u8>,
 }
 
 /// Each byte's record kind, as a token's first byte.
@@ -889,7 +893,7 @@ unsafe fn lex_on(src: &[u8], n: usize) -> Lexed {
     Lexed {
         recs,
         extras,
-        refused,
+        refused, levels: Vec::new(), xlevels: Vec::new()
     }
 }
 
@@ -903,7 +907,9 @@ pub const PADDING: usize = 64;
 /// The records of `buf[..n]`, its `PADDING` bytes after it spaces.
 pub fn lex(buf: &[u8], n: usize) -> Lexed {
     assert!(buf.len() >= n + PADDING && buf[n..n + PADDING].chunks_exact(8).all(|w| w == b"        "), "the source padded with spaces");
-    lex_best(buf, n)
+    let mut lx = lex_best(buf, n);
+    laid(buf, &mut lx);
+    lx
 }
 /// The 64 bytes from `p` as loaded, and the byte they start at: at the file's first byte for a window before it. None
 /// for a window past the file's end.
@@ -3085,7 +3091,11 @@ pub fn lex_chunked(src: &[u8], n: usize, blocks: usize) -> (Lexed, usize) {
     if !refused {
         finish(src, n, &e, &mut refused);
     }
-    (Lexed { recs, extras, refused }, again)
+    let mut lx = Lexed { recs, extras, refused, levels: Vec::new(), xlevels: Vec::new() };
+    // Its levels by its chunks, as the strata's (`strata::levels_by_chunks`).
+    let chunks: Vec<(usize, usize)> = starts.iter().enumerate().map(|(c, &q)| (q, starts.get(c + 1).copied().unwrap_or(nw.max(1)))).collect();
+    strata::levels_by_chunks(src, &chunks, &mut lx);
+    (lx, again)
 }
 
 /// A level the lane's entry has open, of a kind it has read none of yet: a bracket's or a template's.
@@ -5658,7 +5668,7 @@ pub mod strata {
             derived_into(m, 0, m.b.len(), &mut d);
         }
         let m = &M { d: if m.d.is_empty() { &d } else { m.d }, ..*m };
-        let mut out = super::Lexed { recs: Vec::with_capacity(ts.len()), extras: Vec::new(), refused: over || refused_in(m, 0, m.b.len()) };
+        let mut out = super::Lexed { recs: Vec::with_capacity(ts.len()), extras: Vec::new(), refused: over || refused_in(m, 0, m.b.len()), levels: Vec::new(), xlevels: Vec::new() };
         let mut w = Walk::default();
         let mut lay = Vec::with_capacity(m.b.len());
         let mut s5 = Vec::with_capacity(m.b.len());
@@ -5666,6 +5676,7 @@ pub mod strata {
         layout_in(m, &s5, 0, m.b.len(), &mut [0; LAYOUT], &mut lay);
         records_in(src, m, &lay, ts, &mut w, &mut out);
         records_end(m, &w, &mut out);
+        levels_by_chunks(src, &[(0, m.b.len())], &mut out);
         out
     }
 
@@ -5856,7 +5867,7 @@ pub mod strata {
         let nb = n.div_ceil(64);
         let chunks: Vec<(usize, usize)> = (0..nb).step_by(blocks.max(1)).map(|f| (f, (f + blocks.max(1)).min(nb))).collect();
         let mut counts = Counts { chunks: chunks.len(), ..Counts::default() };
-        let stopped = |counts: Counts| (super::Lexed { recs: Vec::new(), extras: Vec::new(), refused: false }, counts);
+        let stopped = |counts: Counts| (super::Lexed { recs: Vec::new(), extras: Vec::new(), refused: false, levels: Vec::new(), xlevels: Vec::new() }, counts);
         // Stratum 1: each chunk from its carries read from the bytes below it.
         let mut b = Vec::with_capacity(nb);
         for &(f, t) in &chunks {
@@ -5964,7 +5975,7 @@ pub mod strata {
         if to == Stage::Layout {
             return stopped(counts);
         }
-        let mut out = super::Lexed { recs: Vec::new(), extras: Vec::new(), refused: over };
+        let mut out = super::Lexed { recs: Vec::new(), extras: Vec::new(), refused: over, levels: Vec::new(), xlevels: Vec::new() };
         // Each chunk's records on its own (item 99): its tokens (no entry), its run of the writer (pass 1), each one's
         // writer's state by look-back from the runs (pass 3), its records from that state (pass 2).
         let mut w = Walk::default();
@@ -5985,6 +5996,7 @@ pub mod strata {
             }
         }
         records_end(&m, &w, &mut out);
+        levels_by_chunks(src, &chunks, &mut out);
         (out, counts)
     }
 
@@ -6625,5 +6637,149 @@ pub mod strata {
             return 0;
         }
         m.fw(29, q)
+    }
+
+    /// What a chunk does to the levels open at its start (item 99): the least column it closes them to (`u32::MAX`:
+    /// none) and the levels it leaves open of its own, their indents outermost first.
+    pub struct LevelRun {
+        pub least: u32,
+        pub open: Vec<u32>,
+    }
+
+    /// The levels open after a chunk whose entry's are `entry` and whose run is `run`: the entry's within its least
+    /// column, then its own.
+    pub fn level_then(entry: &[u32], run: &LevelRun) -> Vec<u32> {
+        let mut e = entry[..super::within(entry, run.least)].to_vec();
+        e.extend_from_slice(&run.open);
+        e
+    }
+
+    /// Pass 1 of a chunk's levels: its records `recs` and extras `xs` on their own, the token before them of word
+    /// `before`; each one's level as the least column it closes the entry's levels to and its own levels open (`at`,
+    /// `xat`), and the chunk's run.
+    pub fn level_run(src: &[u8], recs: &[super::Rec], xs: &[super::Rec], mut before: u32, at: &mut Vec<(u32, u32)>, xat: &mut Vec<(u32, u32)>) -> LevelRun {
+        let mut run = LevelRun { least: u32::MAX, open: Vec::new() };
+        let mut x = 0;
+        // An extra's level: the chunk's own within its column, else the entry's within the least of the two.
+        let extra = |run: &LevelRun, c: u32| match super::within(&run.open, c) {
+            0 => (run.least.min(c), 0),
+            k => (run.least, k as u32),
+        };
+        for r in recs {
+            while let Some(e) = xs.get(x).filter(|e| e.start < r.start) {
+                xat.push(extra(&run, super::column(src, e.start)));
+                x += 1;
+            }
+            if r.code >> (16 + super::LINE) & 1 == 1 {
+                let c = super::column(src, r.start);
+                if super::header(before) {
+                    run.open.push(c);
+                } else {
+                    let k = super::within(&run.open, c);
+                    if k == 0 {
+                        run.least = run.least.min(c);
+                    }
+                    run.open.truncate(k);
+                }
+            }
+            at.push((run.least, run.open.len() as u32));
+            before = r.code >> 8 & 0xff;
+        }
+        for e in &xs[x..] {
+            xat.push(extra(&run, super::column(src, e.start)));
+        }
+        run
+    }
+
+    /// `out`'s levels by its chunks (blocks `from..to` each): each chunk's run on its own (pass 1, `level_run`), each
+    /// one's entry by look-back from the runs (pass 2, `level_then`), its levels from its entry (pass 3). Refused past
+    /// 255 levels.
+    pub fn levels_by_chunks(src: &[u8], chunks: &[(usize, usize)], out: &mut super::Lexed) {
+        let (recs, xs) = (&out.recs, &out.extras);
+        let (mut at, mut xat) = (Vec::with_capacity(recs.len()), Vec::with_capacity(xs.len()));
+        let mut runs = Vec::with_capacity(chunks.len());
+        let (mut r0, mut x0) = (0, 0);
+        for &(_, t) in chunks {
+            let end = (t * 64) as u32;
+            let r1 = r0 + recs[r0..].partition_point(|r| r.start < end);
+            let x1 = x0 + xs[x0..].partition_point(|r| r.start < end);
+            let before = if r0 > 0 { recs[r0 - 1].code >> 8 & 0xff } else { 0 };
+            runs.push((r0, r1, x0, x1, level_run(src, &recs[r0..r1], &xs[x0..x1], before, &mut at, &mut xat)));
+            (r0, x0) = (r1, x1);
+        }
+        let (mut levels, mut xlevels) = (Vec::with_capacity(recs.len()), Vec::with_capacity(xs.len()));
+        let mut entry: Vec<u32> = Vec::new();
+        let level = |entry: &[u32], (least, own): (u32, u32)| u8::try_from(super::within(entry, least) as u32 + own).ok();
+        for (r0, r1, x0, x1, run) in &runs {
+            for &a in &at[*r0..*r1] {
+                levels.push(level(&entry, a));
+            }
+            for &a in &xat[*x0..*x1] {
+                xlevels.push(level(&entry, a));
+            }
+            entry = level_then(&entry, run);
+        }
+        match (levels.into_iter().collect::<Option<Vec<u8>>>(), xlevels.into_iter().collect::<Option<Vec<u8>>>()) {
+            (Some(l), Some(x)) => (out.levels, out.xlevels) = (l, x),
+            _ => out.refused = true,
+        }
+    }
+}
+
+/// The code's bit of a line's first token: where a level opens or the levels close (decision 0732).
+pub const LINE: u32 = 1;
+
+/// Whether a token of word `w` is a header's last: a level opens at the line's first token after it.
+#[inline(always)]
+pub const fn header(w: u32) -> bool {
+    matches!(w, 41)
+}
+
+/// The column of byte `s`: the bytes back to its line's start, as tier 2 asked it of the bytes.
+#[inline(always)]
+pub fn column(src: &[u8], s: u32) -> u32 {
+    let s = s as usize;
+    (s - src[..s].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)) as u32
+}
+
+/// How many of the levels `open` (their indents, outermost first) a line or an extra at column `c` is within: those
+/// to the innermost no deeper than `c`, the rest closing there.
+#[inline(always)]
+pub fn within(open: &[u32], c: u32) -> usize {
+    open.iter().rposition(|&o| o <= c).map_or(0, |i| i + 1)
+}
+
+/// Each record's level and each extra's (`Lexed::levels`), in one pass over the records; `None` past 255 levels.
+pub fn levels(src: &[u8], recs: &[Rec], extras: &[Rec]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut open: Vec<u32> = Vec::new();
+    let (mut levels, mut xlevels) = (Vec::with_capacity(recs.len()), Vec::with_capacity(extras.len()));
+    let (mut x, mut before) = (0, 0);
+    for r in recs {
+        while let Some(e) = extras.get(x).filter(|e| e.start < r.start) {
+            xlevels.push(u8::try_from(within(&open, column(src, e.start))).ok()?);
+            x += 1;
+        }
+        if r.code >> (16 + LINE) & 1 == 1 {
+            let c = column(src, r.start);
+            if header(before) {
+                open.push(c);
+            } else {
+                open.truncate(within(&open, c));
+            }
+        }
+        levels.push(u8::try_from(open.len()).ok()?);
+        before = r.code >> 8 & 0xff;
+    }
+    for e in &extras[x..] {
+        xlevels.push(u8::try_from(within(&open, column(src, e.start))).ok()?);
+    }
+    Some((levels, xlevels))
+}
+
+/// `lx` with its levels (`levels`), or refused past 255 levels.
+pub fn laid(src: &[u8], lx: &mut Lexed) {
+    match levels(src, &lx.recs, &lx.extras) {
+        Some((l, x)) => (lx.levels, lx.xlevels) = (l, x),
+        None => lx.refused = true,
     }
 }

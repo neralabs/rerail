@@ -55,7 +55,7 @@ fn masks_differ(ev: &::bitlex::eval::Output, text: &str, r: &[strata::R]) -> Opt
         }) else {
             return Some(format!("the evaluator has no `{name}`"));
         };
-        let have = strata::region_mask(&r, name).unwrap_or_else(|| panic!("stratum 2 has no `{name}`"));
+        let have = strata::region_mask(r, name).unwrap_or_else(|| panic!("stratum 2 has no `{name}`"));
         for (q, (&h, &w)) in have.iter().zip(&want.w).enumerate() {
             if h != w {
                 let i = 64 * q + (h ^ w).trailing_zeros() as usize;
@@ -315,6 +315,9 @@ fn records_differ(text: &str) -> Option<String> {
             return Some(format!("{} {what}s, the loop's {}", g.len(), w.len()));
         }
     }
+    if (&got.levels, &got.xlevels) != (&want.levels, &want.xlevels) {
+        return Some("the levels".to_owned());
+    }
     None
 }
 
@@ -369,10 +372,22 @@ fn chunked_differs(text: &str, blocks: usize) -> (Option<String>, strata::Counts
         Some(format!("records: {} of {}", got.recs.len(), want.recs.len()))
     } else if !same(&got.extras, &want.extras) {
         Some("extras".to_owned())
+    } else if got.levels != want.levels {
+        Some(format!("the records' levels: {}", levels_at(text, &got.recs, &got.levels, &want.levels)))
+    } else if got.xlevels != want.xlevels {
+        Some(format!("the extras' levels: {}", levels_at(text, &got.extras, &got.xlevels, &want.xlevels)))
     } else {
         None
     };
     (w, by_chunks)
+}
+
+/// The first record whose level by chunks (`got`) is not `lex`'s (`want`), and its line.
+fn levels_at(text: &str, recs: &[rerail_python_aot::Rec], got: &[u8], want: &[u8]) -> String {
+    let Some(j) = (0..got.len().max(want.len())).find(|&j| got.get(j) != want.get(j)) else { return "none".into() };
+    let s = recs.get(j).map_or(text.len(), |r| r.start as usize);
+    let line = text[..s].rsplit('\n').next().unwrap_or("").to_owned() + text[s..].split('\n').next().unwrap_or("");
+    format!("{j} ({line:?}): {:?}, lex's {:?}", got.get(j), want.get(j))
 }
 
 fn chunked_bad(texts: &[String]) -> (Vec<String>, [usize; 4], [usize; 4]) {
@@ -425,4 +440,61 @@ fn corpus_the_strata_by_chunks_are_the_loop() {
     assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
     // B reads the interpolations: 99% of every chunk size's chunks by maps.
     assert!(by.iter().zip(&all).all(|(b, a)| 100 * b >= 99 * a), "too few chunks read by maps: {by:?} of {all:?}");
+}
+
+/// Where tier 1's levels (`Lexed::levels`) are not the lean lexer's layout (`rerail_python_lean::layout`): before each
+/// grammar token where any open or close, the levels opened (an INDENT) and those closed (a DEDENT each), and those
+/// closed at the file's end. `None` where either refuses the text.
+fn layout_differs(text: &str) -> Option<String> {
+    let (buf, n) = (padded(text.as_bytes()), text.len());
+    let lx = rerail_python_aot::lex(&buf, n);
+    let Ok(want) = rerail_python_lean::layout(text.as_bytes()) else { return None };
+    if lx.refused {
+        return None;
+    }
+    LAYOUT_TEXTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut before = 0u32;
+    let mut got: Vec<(u32, u32, u32)> = lx
+        .recs
+        .iter()
+        .zip(&lx.levels)
+        .map(|(r, &l)| {
+            let l = u32::from(l);
+            let at = (r.start, l.saturating_sub(before), before.saturating_sub(l));
+            before = l;
+            at
+        })
+        .collect();
+    got.push((n as u32, 0, before));
+    // The tokens split apart (a string's parts are the lean lexer's tokens): the layout only, where it opens or closes.
+    let moves = |v: Vec<(u32, u32, u32)>| v.into_iter().filter(|t| t.1 + t.2 > 0).collect::<Vec<_>>();
+    let (got, want) = (moves(got), moves(want));
+    LAYOUT_TOKENS.fetch_add(got.len(), std::sync::atomic::Ordering::Relaxed);
+    let j = (0..got.len().max(want.len())).find(|&j| got.get(j) != want.get(j))?;
+    let s = got.get(j).or(want.get(j)).map_or(n, |t| (t.0 as usize).min(n));
+    let line = text[..s].rsplit('\n').next().unwrap_or("").to_owned() + text[s..].split('\n').next().unwrap_or("");
+    Some(format!("layout {j} ({line:?}): at, opened and closed {:?}, the lean lexer's {:?}", got.get(j), want.get(j)))
+}
+
+/// The texts whose layout was compared, and the places it opens or closes.
+static LAYOUT_TEXTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LAYOUT_TOKENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[test]
+fn the_levels_are_the_lean_lexers_layout() {
+    let texts = files();
+    let bad: Vec<String> = texts.iter().enumerate().filter_map(|(i, t)| layout_differs(t).map(|w| format!("text {i}: {w}"))).collect();
+    let read = LAYOUT_TEXTS.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!("the layout compared on {read} of {} texts, {} places it opens or closes; {} differ", texts.len(), LAYOUT_TOKENS.load(std::sync::atomic::Ordering::Relaxed), bad.len());
+    assert!(2 * read > texts.len(), "too few texts compared: {read}");
+    assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
+}
+
+#[test]
+#[ignore = "the corpus: RERAIL_PYTHON_CORPUS"]
+fn corpus_the_levels_are_the_lean_lexers_layout() {
+    let texts = corpus();
+    let bad: Vec<String> = texts.iter().enumerate().filter_map(|(i, t)| layout_differs(t).map(|w| format!("text {i}: {w}"))).collect();
+    eprintln!("the layout compared on {} of {} texts, {} places it opens or closes; {} differ", LAYOUT_TEXTS.load(std::sync::atomic::Ordering::Relaxed), texts.len(), LAYOUT_TOKENS.load(std::sync::atomic::Ordering::Relaxed), bad.len());
+    assert!(bad.is_empty(), "{}", bad[..bad.len().min(20)].join("\n"));
 }
