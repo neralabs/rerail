@@ -553,6 +553,23 @@ impl<'a> Doc<'a> {
         }
         (i64::from(self.entry.key) << 32) | i64::from(walk.unit_of(self, l))
     }
+    /// `view_unit_root(u)`: the root of unit `u`'s walk (`units::unit_root`), else `NO_ROW`.
+    #[inline]
+    pub fn unit_root(&self, u: u32) -> u32 {
+        crate::units::unit_root(self, u).unwrap_or(NO_ROW)
+    }
+    /// `view_unit_wrapped(l)`: the definition numbered node `l`'s parent claims where it is a wrapper rooting a unit
+    /// (`units::unit_wrapped`), else `NO_ROW`.
+    #[inline]
+    pub fn unit_wrapped(&self, l: u32) -> u32 {
+        crate::units::unit_wrapped(self, l).unwrap_or(NO_ROW)
+    }
+    /// `view_unit_step(l)`: the next node of a unit's walk after `l`, its parent no wrapper rooting a unit
+    /// (`units::unit_step`).
+    #[inline]
+    pub fn unit_step(&self, l: u32) -> u32 {
+        crate::units::unit_step(self, l)
+    }
     /// The numbered node of the `next_sibling` view's row `i` (a node after a numbered sibling), and its tape node.
     #[inline]
     pub fn after_sibling(&self, i: u32) -> (u32, u32) {
@@ -932,6 +949,28 @@ impl crate::units::UnitTree for Doc<'_> {
     #[inline]
     fn numbering(&self) -> &Numbering {
         Doc::numbering(self)
+    }
+}
+
+impl crate::units::UnitSubtrees for Doc<'_> {
+    #[inline]
+    fn size(&self, l: u32) -> u32 {
+        self.end(l) - l - 1
+    }
+    #[inline]
+    fn each_child(&self, l: u32, mut f: impl FnMut(u32)) {
+        let x = self.tape_node(l);
+        let end = self.tape.end_of(x);
+        let mut c = self.tape.first_child(x);
+        while c != NONE {
+            if self.is(0, c) {
+                let k = self.rank(c);
+                // `f` reads the child: its tape node is in hand.
+                self.know(k, c, u32::MAX);
+                f(k);
+            }
+            c = self.tape.next_in(c, end);
+        }
     }
 }
 

@@ -1046,6 +1046,62 @@ pub fn end(b: &mut B<'_, '_>) -> Value {
     b.call_at("num_rank", numbering, &[node, end])
 }
 
+/// `view_unit_wrapped(l)`: the definition numbered node `l`'s parent claims where that parent is a wrapper rooting a
+/// unit, else `NO_ROW` (`units::unit_wrapped`): `l` is one of the wrapper's own children. A step of a unit's walk
+/// (`join_stages`' `by_unit`) by it: into `l`'s subtree where it is the walk's unit (the walk's root's own children,
+/// left out), past it where another (a nested wrapper's own children, walked).
+#[cfg(feature = "ir")]
+pub fn unit_wrapped(b: &mut B<'_, '_>) -> Value {
+    let l = b.arg(0);
+    let up = b.unit_parent(l);
+    let top = b.f.ins().icmp_imm(IntCC::Equal, up, i64::from(NO_ROW));
+    b.either(I32, top, |b| b.c32(i64::from(NO_ROW)), |b| b.unit_claimed(up))
+}
+
+/// `view_unit_root(u)`: the root of unit `u`'s walk (`units::unit_root`): `u` where a unit is rooted there (the
+/// document's root, 0, the unit of the nodes no other holds), its wrapper where `u` is a claimed definition, else
+/// `NO_ROW`.
+#[cfg(feature = "ir")]
+pub fn unit_root(b: &mut B<'_, '_>) -> Value {
+    let u = b.arg(0);
+    let top = b.f.ins().icmp_imm(IntCC::Equal, u, 0);
+    b.either(I32, top, |_| u, |b| {
+        let up = b.unit_parent(u);
+        let at = b.unit_at_under(u, up);
+        let rooted = b.f.ins().icmp(IntCC::Equal, at, u);
+        b.either(I32, rooted, |_| u, |b| {
+            let def = b.unit_flag(u, UNIT_DEF);
+            b.either(I32, def, |b| {
+                let none = b.f.ins().icmp_imm(IntCC::Equal, up, i64::from(NO_ROW));
+                b.either(I32, none, |b| b.c32(i64::from(NO_ROW)), |b| {
+                    let c = b.unit_claimed(up);
+                    let claimed = b.f.ins().icmp(IntCC::Equal, c, u);
+                    let no = b.c32(i64::from(NO_ROW));
+                    b.f.ins().select(claimed, up, no)
+                })
+            }, |b| b.c32(i64::from(NO_ROW)))
+        })
+    })
+}
+
+/// `view_unit_step(l)`: the next numbered node of a unit's walk after `l`, `l`'s parent no wrapper rooting a unit
+/// (`units::unit_step`): past a nested unit's root (into a wrapper's own children: its first child), else the next.
+#[cfg(feature = "ir")]
+pub fn unit_step(b: &mut B<'_, '_>) -> Value {
+    let l = b.arg(0);
+    let next = b.f.ins().iadd_imm(l, 1);
+    let at = b.unit_at(l);
+    let rooted = b.f.ins().icmp_imm(IntCC::NotEqual, at, i64::from(NO_ROW));
+    b.either(I32, rooted, |b| {
+        let wrapper = b.unit_flag(l, UNIT_WRAPPER);
+        b.either(I32, wrapper, |_| next, |b| {
+            let x = b.tape_node(l);
+            let end = b.call_tape("tape_end_of", &[x]);
+            b.rank(end)
+        })
+    }, |_| next)
+}
+
 /// `view_text_span(l)`: numbered node `l`'s text as its bytes' range in its document's own source, `start << 32 | end`
 /// (`tape_start`, `tape_end`: a guest's in its own program, not where its host places it). The text is the source's
 /// bytes there (`ViewRow::source`), read where they lie: the host's `Projected` text (`long_text`, `text_any`), and on

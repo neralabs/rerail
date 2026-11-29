@@ -1159,6 +1159,11 @@ pub(in crate::code_rule_dsl) struct Screen {
     pub(in crate::code_rule_dsl) key: u32,
 }
 
+/// `def_unit`'s slot in a document's first rows (`views::VIEWS`, the last), which `join_stages.uglykl`'s `UNIT_VIEW`
+/// names and the join program's Rust reads (`join_program::UNIT_VIEW`).
+const UNIT_VIEW: usize = 16;
+const _: () = assert!(UNIT_VIEW == rerail_reads::views::VIEWS.len() - 1 && matches!(rerail_reads::views::VIEWS[UNIT_VIEW].as_bytes(), b"view_unit"));
+
 /// A stage's probed relation `rel` (and its index, read by keys) into its fields.
 fn bind_right(stage: &mut Stage, rel: &DevRel, index: Option<&DevIndex>) {
     stage.nr = rel.rows as u32;
@@ -1173,10 +1178,11 @@ fn bind_right(stage: &mut Stage, rel: &DevRel, index: Option<&DevIndex>) {
     if let Some(ix) = index {
         stage.r_index = ix.index;
         // Walks of the tape (`DevIndex::walk`): a parent's children (1), a `has` climb or subtree (2, 3), a node's own
-        // row by its id (4), a `has` pair's test (5).
+        // row by its id (4), a `has` pair's test (5), a unit's nodes (6).
         stage.v_parent = match ix.walk {
             1 => 1,
             4 => 2,
+            6 => 3,
             _ => 0,
         };
         stage.v_has = match ix.walk {
@@ -2378,17 +2384,32 @@ impl Batch {
         Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 1, buffer: bound(&home)?, cols: Vec::new() }))
     }
 
-    /// `rel`, the `node` or `child` view read in place, probed by its id (column 1, with any others): no index of it is
-    /// built, as a stage finds the id's document and node (`view_number`) and its one row there, the others checked on
-    /// it, as the host's probe by a node's own id (`Batch::node_hint`). `None` for any other relation or key.
+    /// `rel`, the `node`, `child` or `def_unit` view read in place, probed by its row's own id (`node`'s and `child`'s
+    /// column 1, `def_unit`'s column 0, with any others): no index of it is built, as a stage finds the id's document
+    /// and node (`view_number`) and its one row there, the others checked on it, as the host's probe by a node's own id
+    /// (`Batch::node_hint`). `None` for any other relation or key.
     pub(in crate::code_rule_dsl) fn by_own(&self, rel: &DevRel, cols: &[usize]) -> Result<Option<DevIndex>, Error> {
-        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_CHILD, VIEW_NODE};
+        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_CHILD, VIEW_NODE, VIEW_UNIT, read_kind};
         let Some(v) = &rel.view else { return Ok(None) };
-        if !(v.kind == 1 + VIEW_NODE || v.kind == 1 + VIEW_CHILD) || !cols.contains(&1) || rel.is_has() {
+        let unit = v.kind == read_kind(VIEW_UNIT);
+        if !(v.kind == 1 + VIEW_NODE || v.kind == 1 + VIEW_CHILD || unit) || !cols.contains(&if unit { 0 } else { 1 }) || rel.is_has() {
             return Ok(None);
         }
         let home = rel.home.clone().expect("a view's relation of no columns");
         Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 4, buffer: bound(&home)?, cols: Vec::new() }))
+    }
+
+    /// `rel`, the `def_unit` view read in place, probed by its unit (column 1) alone: no index of it is built, as a
+    /// stage walks the unit's nodes on the tape (the kernels' `by_unit`, `join_program::St::by_unit`), as the host's
+    /// probe by a unit (`units::each_of_unit`). `None` for any other relation or key.
+    pub(in crate::code_rule_dsl) fn by_unit(&self, rel: &DevRel, cols: &[usize]) -> Result<Option<DevIndex>, Error> {
+        use crate::code_rule_dsl::facts::vtab::syntax::device_chunk::{VIEW_UNIT, read_kind};
+        let Some(v) = &rel.view else { return Ok(None) };
+        if v.kind != read_kind(VIEW_UNIT) || cols != [1] || rel.is_has() {
+            return Ok(None);
+        }
+        let home = rel.home.clone().expect("a view's relation of no columns");
+        Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 6, buffer: bound(&home)?, cols: Vec::new() }))
     }
 
     /// A `has` axis or containment probed by its columns (decision 0353 step 5): no index, each binding's rows walked

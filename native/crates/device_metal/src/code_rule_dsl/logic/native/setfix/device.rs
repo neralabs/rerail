@@ -1911,6 +1911,11 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
         if let Some(ix) = batch.by_own(&dev, &by).map_err(|e| format!("{e:?}: a probe by own id"))? {
             return Ok((dev, Some(Rc::new(ix)), place, consts));
         }
+        // `def_unit` by its unit: the unit's nodes off the tape, the constants checked on each.
+        if let Some(ix) = batch.by_unit(&dev, &by).map_err(|e| format!("{e:?}: a probe by unit"))? {
+            crate::code_rule_dsl::prof::count("device.view_walk.unit", 1);
+            return Ok((dev, Some(Rc::new(ix)), place, consts));
+        }
         let keyed: Vec<usize> = by.iter().copied().chain(consts.iter().map(|&(c, _)| c as usize)).collect();
         let ix = Rc::new(batch.index(&dev, &keyed).map_err(|e| format!("{e:?}: an index of a filtered view's {} rows", dev.rows))?);
         if ix.built { rep.sorts += 1 } else { rep.sort_hits += 1 }
@@ -1998,6 +2003,11 @@ fn resident(rel: &Arc<InRel>, need: &[usize], cols: &[usize], mode: u32, batch: 
     }
     // By its own id: its one row, no index of the view.
     if let Some(ix) = batch.by_own(&dev, &by).map_err(|e| format!("{e:?}: a probe by own id"))? {
+        return Ok((dev, Some(Rc::new(ix)), place, Vec::new()));
+    }
+    // `def_unit` by its unit: the unit's nodes off the tape, no index of the view.
+    if let Some(ix) = batch.by_unit(&dev, &by).map_err(|e| format!("{e:?}: a probe by unit"))? {
+        crate::code_rule_dsl::prof::count("device.view_walk.unit", 1);
         return Ok((dev, Some(Rc::new(ix)), place, Vec::new()));
     }
     let ix = Rc::new(batch.index(&dev, &by).map_err(|e| format!("{e:?}: an index of {} rows", dev.rows))?);

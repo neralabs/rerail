@@ -121,45 +121,105 @@ pub fn unit_on_tree(t: &impl UnitTree, l: u32) -> u32 {
     0
 }
 
+/// The root of unit `u`'s walk (`each_of_unit`): `u` where a unit is rooted there (the document's root, 0, is the
+/// unit of the nodes no other holds), its wrapper where `u` is a claimed definition; `None` where `u` is no unit.
+pub fn unit_root(t: &impl UnitTree, u: u32) -> Option<u32> {
+    if u == 0 || unit_at(t, u) == Some(u) {
+        return Some(u);
+    }
+    // A claimed definition's root is its wrapper.
+    let up = t.parent(u);
+    (up != NONE && t.flags(u) & DEF != 0 && claimed(t, up) == Some(u)).then_some(up)
+}
+
 /// The nodes whose unit is `u` (`unit_of`'s inverse), in preorder: `u`'s root's subtree, less the root and a wrapper
 /// root's own children, each nested unit's root (and a wrapper's children) kept and the rest of it skipped. Nothing
 /// where `u` is no unit.
 pub fn each_of_unit(t: &impl UnitSubtrees, u: u32, mut f: impl FnMut(u32)) {
-    let root = if u == 0 {
-        0
-    } else if unit_at(t, u) == Some(u) {
-        u
-    } else {
-        // A claimed definition's root is its wrapper.
-        let up = t.parent(u);
-        if up == NONE || t.flags(u) & DEF == 0 || claimed(t, up) != Some(u) {
-            return;
-        }
-        up
-    };
+    each_of_unit_while(t, u, |l| {
+        f(l);
+        true
+    });
+}
+
+/// `each_of_unit`, until `f` returns false (a probe's walk that has what it needs); whether it went to the end.
+pub fn each_of_unit_while(t: &impl UnitSubtrees, u: u32, mut f: impl FnMut(u32) -> bool) -> bool {
+    let Some(root) = unit_root(t, u) else { return true };
     // A wrapper root's own children are the unit around it's: its children's subtrees are walked, not they.
     if root != 0 && t.flags(root) & WRAPPER != 0 {
-        t.each_child(root, |c| walk_unit(t, c + 1, c + 1 + t.size(c), &mut f));
+        let mut go = true;
+        t.each_child(root, |c| go = go && walk_unit(t, c + 1, c + 1 + t.size(c), &mut f));
+        go
     } else {
-        walk_unit(t, root + 1, root + 1 + t.size(root), &mut f);
+        walk_unit(t, root + 1, root + 1 + t.size(root), &mut f)
     }
 }
 
 /// The nodes `lo..end` (a subtree's, in preorder) of the unit around them: each nested unit's root and a wrapper
-/// root's children, the rest of the nested unit skipped.
-fn walk_unit(t: &impl UnitSubtrees, lo: u32, end: u32, f: &mut impl FnMut(u32)) {
+/// root's children, the rest of the nested unit skipped; until `f` returns false.
+fn walk_unit(t: &impl UnitSubtrees, lo: u32, end: u32, f: &mut impl FnMut(u32) -> bool) -> bool {
     let mut l = lo;
     while l < end {
-        f(l);
+        if !f(l) {
+            return false;
+        }
         if unit_at(t, l).is_some() {
             if t.flags(l) & WRAPPER != 0 {
-                t.each_child(l, &mut *f);
+                let mut go = true;
+                t.each_child(l, |c| go = go && f(c));
+                if !go {
+                    return false;
+                }
             }
             l += 1 + t.size(l);
         } else {
             l += 1;
         }
     }
+    true
+}
+
+/// Where `l`'s parent is a wrapper rooting a unit, the definition it claims (that unit), else `None`: `l` is one of
+/// the wrapper's own children, which are the unit around the wrapper's (`unit_next`'s case).
+pub fn unit_wrapped(t: &impl UnitTree, l: u32) -> Option<u32> {
+    let up = t.parent(l);
+    if up == NONE {
+        return None;
+    }
+    claimed(t, up)
+}
+
+/// The node after `l` in a walk of unit `u`'s nodes (`each_of_unit`'s order), with no state but `l` and `u`: the
+/// kernels' step (`view_unit_wrapped`, `view_unit_step`), each of whose candidates is its row alone. The walk is the
+/// nodes from its root's next (`unit_root` + 1) while below the root's end, those `unit_skipped` left out.
+/// - `l`'s parent a wrapper claiming `u` (the walk's root's own children, the unit around it's): into `l`'s subtree;
+/// - its parent a wrapper rooting another unit (a nested wrapper's own children, walked, their subtrees not): past
+///   `l`'s subtree (the wrapper's children lie one after another, so the last one's end is the wrapper's);
+/// - `l` rooting a nested unit: its first child where it is a wrapper (its own children walked next), else past it;
+/// - else the next node.
+///
+/// `unit_walk_is_its_steps` holds it to `each_of_unit`.
+pub fn unit_next(t: &impl UnitSubtrees, l: u32, u: u32) -> u32 {
+    match unit_wrapped(t, l) {
+        Some(d) if d == u => l + 1,
+        Some(_) => l + 1 + t.size(l),
+        None => unit_step(t, l),
+    }
+}
+
+/// `unit_next` where `l`'s parent is no wrapper rooting a unit: past a nested unit's root (into a wrapper's own
+/// children), else the next node.
+pub fn unit_step(t: &impl UnitSubtrees, l: u32) -> u32 {
+    if unit_at(t, l).is_some() {
+        return if t.flags(l) & WRAPPER != 0 { l + 1 } else { l + 1 + t.size(l) };
+    }
+    l + 1
+}
+
+/// Whether node `l` of a walk of unit `u` (`unit_next`) is left out: the walk's root's own children, which it steps
+/// into but which are the unit around the root's.
+pub fn unit_skipped(t: &impl UnitTree, l: u32, u: u32) -> bool {
+    unit_wrapped(t, l) == Some(u)
 }
 
 /// A `UnitTree` whose units are walked in preorder (`UnitWalk`): each numbered node's tape span, whether every

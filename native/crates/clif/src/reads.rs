@@ -163,6 +163,9 @@ pub const READS: &[Read] = &[
     // descendants as a range of numbers.
     Read { family: Family::View, name: "view_up", params: &[I32], ret: I32, hot: false, body: crate::view_reads::up },
     Read { family: Family::View, name: "view_end", params: &[I32], ret: I32, hot: false, body: crate::view_reads::end },
+    Read { family: Family::View, name: "view_unit_root", params: &[I32], ret: I32, hot: false, body: crate::view_reads::unit_root },
+    Read { family: Family::View, name: "view_unit_wrapped", params: &[I32], ret: I32, hot: false, body: crate::view_reads::unit_wrapped },
+    Read { family: Family::View, name: "view_unit_step", params: &[I32], ret: I32, hot: false, body: crate::view_reads::unit_step },
     // `tape`, `ast_depth` and `node_order` read in place (decision 0353 step 6: they were uploaded from the host).
     Read { family: Family::View, name: "view_tape", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tape },
     Read { family: Family::View, name: "view_depth", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::depth },

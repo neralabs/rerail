@@ -51,6 +51,21 @@ impl UnitSpans for OnTree<'_> {
 }
 
 impl Projected {
+    /// Unit `u`'s nodes as the kernels' walk steps through them (`units::unit_next`, `unit_skipped`): from its root's
+    /// next while below its root's end. Empty where `u` is no unit.
+    pub fn unit_steps(&self, d: &Dialect, u: u32) -> Vec<u32> {
+        let t = OnTree { p: self, d };
+        let Some(root) = units::unit_root(&t, u) else { return Vec::new() };
+        let end = root + 1 + self.size(root as usize);
+        let (mut l, mut out) = (root + 1, Vec::new());
+        while l < end {
+            if !units::unit_skipped(&t, l, u) {
+                out.push(l);
+            }
+            l = units::unit_next(&t, l, u);
+        }
+        out
+    }
     /// A walk of its units (`units::UnitWalk`): each node's unit, `unit_of`'s, read on from the last read.
     pub fn unit_walk<'a>(&'a self, d: &'a Dialect) -> impl FnMut(u32) -> u32 + 'a {
         let mut w = units::UnitWalk::default();

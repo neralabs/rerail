@@ -497,6 +497,16 @@ unsafe fn vrow_dir(kind: u32, d: *const ViewDir, r: u32, f: &Found<'_>) -> Row {
     Row::View(d, lo, k.min(reads::LAST_VIEW), i)
 }
 
+/// `def_unit`'s view (`views::VIEWS`, the last).
+const UNIT_VIEW: u32 = reads::LAST_VIEW;
+
+/// The column of view `k` that is its row's node's own id (`by_own`): `def_unit`'s first, `node`'s and `child`'s
+/// second.
+#[inline(always)]
+fn own_col(k: u32) -> u32 {
+    if k == UNIT_VIEW { 0 } else { 1 }
+}
+
 /// The document a walk's view reads last found (`Row::get`): its directory, its row there and its reads (one `Doc`,
 /// which keeps the node it last selected). A walk's rows come in order, most of them in the document of the row
 /// before: such a row neither searches the directory again nor makes the document's reads again, and the row after
@@ -794,7 +804,8 @@ impl St<'_> {
     /// Whether a walk's candidates hold the binding's only key by their making: a parent's children (walk 2, a
     /// `v_parent` probe's), whose parent column (`child`'s 0) is the parent's id, checked once by the probe.
     fn parent_known(&self, how: u32) -> bool {
-        how == 2 && self.s.nkeys == 1 && self.s.key_rcol[0] == 0
+        let s = self.s;
+        s.nkeys == 1 && ((how == 2 && s.key_rcol[0] == 0) || (how == 5 && s.key_rcol[0] == 1))
     }
 
     /// Whether row `r`'s keys are `kv`.
@@ -825,18 +836,58 @@ impl St<'_> {
     unsafe fn by_own(&self, kv: &[i64; 8]) -> Walk {
         let s = self.s;
         let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
-        let Some(i) = (0..s.nkeys.min(8) as usize).find(|&i| s.key_rcol[i] == 1) else { return none };
+        let k = s.r_view - 1;
+        let Some(i) = (0..s.nkeys.min(8) as usize).find(|&i| s.key_rcol[i] == own_col(k)) else { return none };
         let Some((e, l)) = self.doc_node(kv[i]) else { return none };
         let d = s.v_dir;
         let a = e.offset_from(view_rows(d)) as u32;
-        let k = s.r_view - 1;
         if self.found.borrow_mut().doc(d, a).node_id(l) != kv[i] || (k == 1 && l == 0) {
             return none;
         }
-        let local = l - k;
+        // A `child` row's node is its number past the root's; a `node` or `def_unit` row's, its number.
+        let local = if k == 1 { l - 1 } else { l };
         let r = (*e).rows[k as usize].wrapping_add(local);
         self.last.set((r, Some(Row::View(d, a, k, local))));
         Walk { lo: r, hi: r.wrapping_add(1), how: 0, tag: 0 }
+    }
+
+    /// `def_unit` probed by its unit (`Stage::v_parent` 3, `Batch::by_unit`): the unit's nodes, walked on the tape
+    /// (`each`'s walk 5 from the unit's own row, `units::each_of_unit`), as the host's probe by a unit; their key is
+    /// theirs by the walk (`parent_known`). Unit -1, the roots' (a document's root has none): every row, each one's
+    /// unit read (`matches`).
+    unsafe fn by_unit(&self, kv: &[i64; 8]) -> Walk {
+        let s = self.s;
+        let none = Walk { lo: 0, hi: 0, how: 0, tag: 0 };
+        if kv[0] == -1 {
+            return Walk { lo: s.r_from, hi: s.r_from.wrapping_add(self.rows()), how: 0, tag: 0 };
+        }
+        let Some((e, l)) = self.doc_node(kv[0]) else { return none };
+        let d = s.v_dir;
+        let a = e.offset_from(view_rows(d)) as u32;
+        if self.found.borrow_mut().doc(d, a).node_id(l) != kv[0] {
+            return none;
+        }
+        let r = (*e).rows[UNIT_VIEW as usize].wrapping_add(l);
+        Walk { lo: r, hi: r.wrapping_add(1), how: 5, tag: 0 }
+    }
+
+    /// A unit's walk (`how` 5, `by_unit`) from `def_unit` row `q`, the unit's own: each node of the unit in preorder
+    /// (`units::each_of_unit_while`, on a document's reads of its own: a candidate's columns are read through `Found`),
+    /// its row given to `f` until it returns false, each kept as the stage's last (`row`).
+    unsafe fn walk_unit(&self, q: u32, mut f: impl FnMut(u32) -> bool) {
+        let d = self.s.v_dir;
+        let k = UNIT_VIEW;
+        let a = {
+            let fd = self.found.borrow();
+            ViewDir::doc_of_row(d, k, q, if fd.d == d { fd.lo } else { NONE })
+        };
+        let first = (*view_rows(d).add(a as usize)).rows[k as usize];
+        let walk = doc(d, view_rows(d).add(a as usize));
+        rerail_reads::units::each_of_unit_while(&walk, q.wrapping_sub(first), |l| {
+            let r = first.wrapping_add(l);
+            self.last.set((r, Some(Row::View(d, a, k, l))));
+            f(r)
+        });
     }
 
     /// A `has` axis or containment probed by both its columns (`Stage::v_has` 3, `Batch::by_has`): node `n`'s one row
@@ -863,7 +914,7 @@ impl St<'_> {
 
     /// The candidates of keys `kv`: [lo, hi) and how they are walked (0 rows, 1 an index's entries, 2 a parent's
     /// children by their next siblings, 3 a node's numbered ancestors, 4 a node's subtree, rows [lo, hi) of one
-    /// document walked on its tape).
+    /// document walked on its tape, 5 a unit's nodes from its own `def_unit` row `lo`).
     unsafe fn probe(&self, kv: &[i64; 8]) -> Walk {
         let s = self.s;
         if s.nkeys == 0 {
@@ -888,6 +939,9 @@ impl St<'_> {
         }
         if s.v_parent == 2 {
             return self.by_own(kv);
+        }
+        if s.v_parent == 3 {
+            return self.by_unit(kv);
         }
         if s.v_parent != 0 {
             let Some((e, l)) = self.doc_node(kv[0]) else { return none };
@@ -1017,6 +1071,10 @@ impl St<'_> {
             if q < w.hi {
                 self.walk_subtree(q, w.hi, |r| f(r, r, known));
             }
+            return;
+        }
+        if w.how == 5 {
+            self.walk_unit(q, |r| f(r, r, known));
             return;
         }
         // The walk's last place of the tag: none (0), its key `kv` (1), another (2).
@@ -2300,7 +2358,7 @@ impl St<'_> {
             *k = if s.key_kind[i] == 1 { col(self.l, s.key_slot[i], s.cap_in, 0) } else { s.key_const[i] };
         }
         let rows = if *j.totals.add(s.in_slot as usize) == 0 { 0 } else { self.rows() };
-        if s.nkeys == 0 || s.v_parent == 1 || s.v_has != 0 || rows == 0 {
+        if s.nkeys == 0 || s.v_parent == 1 || s.v_parent == 3 || s.v_has != 0 || rows == 0 {
             return (kv, ScanCands { lo: s.r_from, n: rows, tag: 0, grouped: false });
         }
         // Its keys' index group, or a node's own row (`by_own`).
