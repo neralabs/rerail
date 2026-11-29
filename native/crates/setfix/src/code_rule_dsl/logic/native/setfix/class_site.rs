@@ -18,7 +18,7 @@ use super::cands::{self, Rows};
 use super::*;
 use rerail_join_classes::chunk::{CHUNK, Chunk};
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::parts::{EmitSetup, FilterSetup, ProbeSetup, STEPS_MOST, ScanSetup, Val};
+use rerail_join_classes::parts::{EmitSetup, FilterSetup, MapSetup, ProbeSetup, STEPS_MOST, ScanSetup, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as From};
 use rerail_join_classes::site::Site;
 use std::cell::{Cell, RefCell};
@@ -285,6 +285,7 @@ enum Kind {
     Semi,
     Anti,
     Filter,
+    Map,
 }
 
 impl Kind {
@@ -295,6 +296,7 @@ impl Kind {
             Kind::Semi => "Semi",
             Kind::Anti => "Anti",
             Kind::Filter => "Filter",
+            Kind::Map => "Map",
         }
     }
 }
@@ -367,11 +369,11 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
                     Kind::Probe
                 }
             }
-            Step::Eq { .. } | Step::Ne { .. } | Step::Lt { .. } => {
+            Step::Eq { .. } | Step::Ne { .. } | Step::Lt { .. } | Step::Let { .. } => {
                 if i == 0 {
                     return Err("a first step not an atom".to_owned());
                 }
-                Kind::Filter
+                if matches!(st, Step::Let { .. }) { Kind::Map } else { Kind::Filter }
             }
             _ => return Err(format!("a step {}", shape_token(st))),
         };
@@ -478,6 +480,7 @@ fn patch(parts: &mut [Part<'_, SetfixSite>], j: &JoinRule, bound: &[(usize, i64)
                 }
             }
             (Part::Filter(f), Step::Eq { a, b } | Step::Ne { a, b } | Step::Lt { a, b, .. }) => f.prog.cols = vec![read(*a), read(*b)],
+            (Part::Map(m), Step::Let { a, b }) => m.binds = vec![(read(*b), *a)],
             _ => {}
         }
     }
@@ -547,6 +550,8 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
             (Step::Eq { a, b }, _) => Part::Filter(compare(*a, *b, 0, &bound)),
             (Step::Ne { a, b }, _) => Part::Filter(compare(*a, *b, 1, &bound)),
             (Step::Lt { a, b, or_eq }, _) => Part::Filter(compare(*a, *b, if *or_eq { 3 } else { 2 }, &bound)),
+            // `a = b`: the slot set to the value, every row (the walk's `Let`).
+            (Step::Let { a, b }, _) => Part::Map(MapSetup { binds: vec![(Read { src: match val(*b, &bound) { Val::Slot(s) => From::Slot(s), Val::Const(c) => From::Const(c) }, doc: false }, *a)] }),
             _ => unreachable!("a planned step"),
         })
         .collect();

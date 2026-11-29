@@ -255,12 +255,12 @@ fn main() {
             }
             println!("{with} of {} shapes with a class; the rest by why:", report.len());
             let mut why: Vec<_> = why.into_iter().collect();
-            why.sort_by(|a, b| b.1.cmp(&a.1));
+            why.sort_by_key(|a| std::cmp::Reverse(a.1));
             for (w, n) in why {
                 println!("  {n:4} {w}");
             }
             if let Some(out) = flag(&args, "-o") {
-                std::fs::write(&out, file).unwrap_or_else(|e| panic!("{out}: {e}"));
+                std::fs::write(out, file).unwrap_or_else(|e| panic!("{out}: {e}"));
             }
         }
         "sealed" => {
