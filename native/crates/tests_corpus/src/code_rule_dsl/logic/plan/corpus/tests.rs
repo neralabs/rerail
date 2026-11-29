@@ -3336,8 +3336,7 @@ fn py_names_run(dir: &std::path::Path, program: &str) -> (super::Report, std::co
     let rule = dir.join("program.rerail");
     std::fs::write(&rule, program).unwrap();
     // The Django pack's library, beside the program as beside the pack's rules (`lib/django.rerail`, #930).
-    std::fs::create_dir_all(dir.join("lib")).unwrap();
-    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/django/rules/lib/django.rerail"), dir.join("lib/django.rerail")).unwrap();
+    django_beside(dir);
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
     let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
@@ -3463,6 +3462,9 @@ fn django_beside(dir: &std::path::Path) {
     let lib = crate::source_tree::root().expect("a checkout").join("packs/django/rules/lib/django.rerail");
     std::fs::create_dir_all(dir.join("lib")).unwrap();
     let to = dir.join("lib/django.rerail");
+    // A link made before is removed first: a copy onto it (`fs::copy` where the link is there) truncates the file it
+    // names, the tree's own library, before reading it, and left `packs/django/rules/lib/django.rerail` empty.
+    let _ = std::fs::remove_file(&to);
     if std::fs::hard_link(&lib, &to).is_err() {
         std::fs::copy(&lib, &to).unwrap();
     }
@@ -3474,8 +3476,7 @@ fn py_classes_run(dir: &std::path::Path, program: &str) -> (super::Report, std::
     let rule = dir.join("program.rerail");
     std::fs::write(&rule, program).unwrap();
     // The Django pack's library, beside the program as beside the pack's rules (`lib/django.rerail`, #930).
-    std::fs::create_dir_all(dir.join("lib")).unwrap();
-    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/django/rules/lib/django.rerail"), dir.join("lib/django.rerail")).unwrap();
+    django_beside(dir);
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
     let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
