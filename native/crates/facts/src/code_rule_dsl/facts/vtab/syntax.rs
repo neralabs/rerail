@@ -5650,6 +5650,22 @@ impl Batch {
     /// The rows of nodes with ids in `lo..=hi`.
     fn between(&self, view: View, lo: i64, hi: i64) -> rerail_blocks::vector::Vector<usize> {
         let mut rows = rerail_blocks::vector::Vector::new();
+        // Cells (decision 0724 §9): each document's are its base and up, its bases in no order of its keys. The
+        // documents whose cells meet the range, their ids that fall in it.
+        if cells_based() {
+            for doc in 0..self.docs.len() {
+                let Some(first) = self.docs.node_cell(doc, 0) else { continue };
+                let p = &self.docs[doc];
+                if first + p.f().len() as i64 <= lo || first > hi {
+                    continue;
+                }
+                let ids: Box<dyn Iterator<Item = (u32, i64)>> = if matches!(view, View::Loc(_) | View::Text) { Box::new(p.loc_ids()) } else { Box::new(p.node_ids().map(|(l, _, n)| (l, n))) };
+                let mut locals: Vector<u32> = ids.filter(|&(_, n)| (lo..=hi).contains(&n)).map(|(l, _)| l).collect();
+                locals.sort_unstable();
+                rows.extend(locals.into_iter().filter_map(|local| self.row(view, doc, local)));
+            }
+            return rows;
+        }
         let lo_key = rerail_blocks::located::Located::key_wide(lo);
         let first = if lo_key <= 0 { 0 } else if lo_key > i64::from(u32::MAX) { self.docs.len() } else { self.docs.first_from(lo_key as u32) };
         for doc in first..self.docs.len() {
@@ -6303,7 +6319,8 @@ impl Source for Viewed {
             }
             return true;
         }
-        let docs: rustc_hash::FxHashSet<i64> = keys.iter().map(|&k| rerail_blocks::located::Located::key_wide(k)).collect();
+        // Each key's document: a based cell's by its page (`Cells::document`), a keyed id's its key.
+        let docs: rustc_hash::FxHashSet<i64> = keys.iter().filter_map(|&k| crate::code_rule_dsl::facts::vtab::Cells::document(&*self.batch, k)).collect();
         let offsets = self.batch.firsts(self.view);
         // The columns read, then the key's.
         let read: Vec<usize> = columns.iter().copied().chain([column]).collect();
