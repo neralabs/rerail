@@ -1224,6 +1224,24 @@ fn an_exported_output_is_the_cross_file_parts_to_write() {
     assert!(outputs.contains(&"hit") && outputs.contains(&"hits"), "{outputs:?}");
 }
 
+/// An output of constants alone (`langs`, of stated facts) is the run's one set of rows: the cross part derives it, as
+/// both parts derive every constant, and writes it, so a run that loads no file has its rows. Written by each file's
+/// part, it had none there, and no check said so.
+#[test]
+fn a_constant_output_is_the_cross_file_parts_to_derive_and_write() {
+    let text = ".decl kind(n: node, k: number)\n.input kind\n\
+        .decl hit(n: node)\nhit(n) :- kind(n, 3).\n\
+        .decl lang(m: symbol)\nlang(\"py\").\n.decl langs(m: symbol)\nlangs(m) :- lang(m).\n.output hit, langs\n";
+    let parts = programs_of(read(text)).unwrap();
+    assert!(parts.constants.contains("langs") && parts.file_local.contains("hit"), "{:?} {:?}", parts.constants, parts.file_local);
+    let (local, cross) = (&parts.versions.local, &parts.versions.cross);
+    let local_outputs: Vec<&str> = local.outputs().map(|a| local.text(a)).collect();
+    let cross_outputs: Vec<&str> = cross.outputs().map(|a| cross.text(a)).collect();
+    assert!(cross_outputs.contains(&"langs") && !local_outputs.contains(&"langs"), "local {local_outputs:?}, cross {cross_outputs:?}");
+    assert!(cross.rules().any(|r| cross.rel_name(r.head().rel()) == "langs"), "the cross part derives langs");
+    assert!(!parts.exports.iter().any(|e| e == "langs"), "langs is no export: {:?}", parts.exports);
+}
+
 /// `boot-python.rerail`'s `deco_word`: a disjunction's branch `(e0 = d ; …)` leaves `e0 = d` between two per-file pieces.
 /// The equality names one value, so the pieces are one join, pushed into the chunks whole; apart, the split pushed each
 /// and left their join to the cross-file part (decision 0093 §4, O140).

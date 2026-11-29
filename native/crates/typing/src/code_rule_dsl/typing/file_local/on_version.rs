@@ -53,8 +53,9 @@ pub struct FileLocal {
     /// taken where its own rows are each one document's). A demand that drops a read of one keeps its tie (0652).
     pub row_documents: BTreeMap<String, Vector<usize>>,
     /// The file-local relations whose rows read no document's (made of a staged relation's rows, the run's settings,
-    /// constants), but the outputs: each chunk derives the same rows, and the cross part derives its own of each it
-    /// reads (`views`).
+    /// constants), but the outputs other than a constant's: each chunk derives the same rows, and the cross part derives
+    /// its own of each it reads (`views`). An output of constants alone the cross part derives and writes, once: written
+    /// by the chunks, a run that loads no file wrote none of its rows.
     pub run_values: BTreeSet<String>,
     pub no_document: bool,
     /// The breaks of decision 0729's rules the split found (RR323: a per-file relation reading the run's relation of no
@@ -1104,7 +1105,9 @@ impl<'v> Program<'v> {
             .collect();
         let reads_doc: Vec<bool> = run_only.iter().map(|x| !x).collect();
         // An output or export whose rows read no document is the run's, one set of rows: per file, each part would hold
-        // its own and none a file's. It is declared `cross_file` (rule 3); one that is not is refused, never moved.
+        // its own and none a file's. It is declared `cross_file` (rule 3); one that is not is refused, never moved. An
+        // output of constants alone is derived in both parts, as every constant is, and the cross part writes it
+        // (`run_values`).
         for r in derived() {
             let (i, rel) = (r as usize, self.name(r));
             if checked(r) && rels.output[i] && !reads_doc[i] && !rels.rules[i].is_empty() {
@@ -1172,7 +1175,8 @@ impl<'v> Program<'v> {
             round = next;
         }
         let local: BTreeSet<String> = derived().filter(|&r| local_now[r as usize]).map(|r| self.name(r).to_owned()).collect();
-        let run_values: BTreeSet<String> = derived().filter(|&r| local_now[r as usize] && !reads_doc[r as usize] && !rels.output[r as usize] && real[r as usize].is_empty()).map(|r| self.name(r).to_owned()).collect();
+        // An output among them is a constant's alone (an output of the run's values otherwise breaks rule 3, above).
+        let run_values: BTreeSet<String> = derived().filter(|&r| local_now[r as usize] && !reads_doc[r as usize] && (!rels.output[r as usize] || constant[r as usize]) && real[r as usize].is_empty()).map(|r| self.name(r).to_owned()).collect();
         let none: Vec<bool> = vec![false; n];
         let keyed: Vec<Option<u32>> = vec![None; n];
         let placeless_or_input: Vec<bool> = (0..n).map(|r| placeless[r] || (!rels.is_derived(r as u32) && rels.base_locs[r].is_empty())).collect();
@@ -1369,7 +1373,9 @@ pub(super) fn crossing(v: &Version, f: Fields<'_>, local: &BTreeSet<String>, vie
     let base = |rel: &str| inputs.contains(rel) && !(super::run_stated(rel) || super::setting_input(rel) || crate::code_rule_dsl::logic::plan::phased::is_phased(rel));
     let reads_nodes = |rel: &str| v.rel(rel).is_some_and(|id| v.heads(id).any(|r| r.reads().any(|a| holds_node(v.rel_name(a.rel())) || base(v.rel_name(a.rel())))));
     let view = |rel: &str| is_local(rel) && (views.contains(rel) || at_values(rel)) && !reads_nodes(rel);
-    let mut work: Vec<String> = cross_reads.iter().filter(|r| view(r)).cloned().collect();
+    // An output that is a view (a constant's, `FileLocal::run_values`) is the cross part's own, and it writes it
+    // (`assemble`): one set of rows for the run, whether or not the run loads a file.
+    let mut work: Vec<String> = cross_reads.iter().filter(|r| view(r)).cloned().chain(f.outputs().filter(|o| view(o)).map(str::to_owned)).collect();
     while let Some(x) = work.pop() {
         if !projected.insert(x.clone()) {
             continue;
