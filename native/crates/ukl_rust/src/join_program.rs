@@ -4270,6 +4270,7 @@ pub unsafe fn join_grid(argv: *const *const u8, l: &Launch) {
     };
     let g = grids.add(a.slot as usize);
     (*g, *g.add(1), *g.add(2)) = (n, 1, 1);
+    // `ukl_tail_launch`: none on the CPU device; the host launches the phase's dispatch after this one (decision 0731).
 }
 
 /// A phase's dispatch (`join_phase`, decision 0648): group `gid` its item, as its grid's or its list's count. A phase

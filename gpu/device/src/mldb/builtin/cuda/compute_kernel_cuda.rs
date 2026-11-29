@@ -1559,25 +1559,32 @@ impl CudaComputeFunctionLibrary {
         if let Some(set) = a.cu_func_set_attribute {
             ck(unsafe { set(func, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, dynamic_limit as i32) }, "cuFuncSetAttribute")?;
         }
-        let enqueue = self.enqueue_of(function_name, param_sizes.len() + 1);
-        Ok(CudaComputeFunction { func, name: function_name.to_string(), arguments, param_sizes, dynamic_limit, enqueue, resident: Default::default(), device: self.device })
+        // A kernel of an `sm_<N>` target has its trampoline and its tail parameter (`UKL_HAS_DEVICE_ENQUEUE`), whether
+        // or not its module enqueues.
+        let trampoline = self.optional_function(&format!("{function_name}__ukl_enqueue"));
+        let tail = trampoline.is_some();
+        let enqueue = trampoline.and_then(|t| self.enqueue_of(function_name, func, t, param_sizes.len() + 1 + usize::from(tail)));
+        Ok(CudaComputeFunction { func, name: function_name.to_string(), arguments, param_sizes, dynamic_limit, tail, enqueue, resident: Default::default(), device: self.device })
     }
 
-    /// `function_name`'s device-side enqueue (`Name__ukl_enqueue`, `UKL_HAS_DEVICE_ENQUEUE`), where its module has one,
-    /// linked with the device runtime, and the driver says where each of its `params` parameters lies in its parameter buffer (`cuFuncGetParamInfo`), and
-    /// they fit the enqueue's (`ENQUEUE_BYTES`). None: its indirect launches are the re-dispatcher's.
-    fn enqueue_of(&self, function_name: &str, params: usize) -> Option<Enqueue> {
+    /// A kernel of the module, where it has it.
+    fn optional_function(&self, name: &str) -> Option<Ptr> {
+        let a = self.device.current();
+        let c = CString::new(name).ok()?;
+        let mut f = std::ptr::null_mut();
+        (unsafe { (a.cu_module_get_function)(&mut f, self.module, c.as_ptr()) } == 0).then_some(f)
+    }
+
+    /// `function_name`'s device-side enqueue (`trampoline`, its `Name__ukl_enqueue`), where its module is linked with
+    /// the device runtime and the driver says where each of its `params` parameters lies in its parameter buffer
+    /// (`cuFuncGetParamInfo`), and they fit a description's (`ENQUEUE_BYTES`). Its address is its `Name__ukl_fn`'s,
+    /// run once. None: its indirect launches are the re-dispatcher's, and no launch tail-launches it.
+    fn enqueue_of(&self, function_name: &str, kernel: Ptr, trampoline: Ptr, params: usize) -> Option<Enqueue> {
         if !self.enqueues {
             return None;
         }
         let a = self.device.current();
         let info = a.cu_func_get_param_info?;
-        let c = CString::new(format!("{function_name}__ukl_enqueue")).ok()?;
-        let mut trampoline = std::ptr::null_mut();
-        if unsafe { (a.cu_module_get_function)(&mut trampoline, self.module, c.as_ptr()) } != 0 {
-            return None;
-        }
-        let kernel = self.function_handle(function_name).ok()?;
         let mut at = Vec::with_capacity(params);
         for i in 0..params {
             let (mut offset, mut size) = (0usize, 0usize);
@@ -1587,7 +1594,19 @@ impl CudaComputeFunctionLibrary {
             at.push((offset, size));
         }
         let bytes = at.iter().map(|&(o, n)| o + n).max().unwrap_or(0);
-        (bytes <= ENQUEUE_BYTES).then_some(Enqueue { trampoline, at, bytes })
+        if bytes > ENQUEUE_BYTES {
+            return None;
+        }
+        let address = self.optional_function(&format!("{function_name}__ukl_fn"))?;
+        let out = alloc_uninitialized_array_sync::<u64>(&self.device, 1);
+        let mut to = out.device_address();
+        let mut ps = [(&mut to as *mut u64).cast::<c_void>()];
+        unsafe {
+            ck((a.cu_launch_kernel)(address, 1, 1, 1, 1, 1, 1, 0, std::ptr::null_mut(), ps.as_mut_ptr(), std::ptr::null_mut()), "launching a kernel's address").ok()?;
+            ck((a.cu_stream_synchronize)(std::ptr::null_mut()), "a kernel's address").ok()?;
+        }
+        let fn_address = transfer_to_host_sync::<u64>(&out, 1)[0];
+        Some(Enqueue { trampoline, at, bytes, fn_address })
     }
 }
 
@@ -1600,6 +1619,8 @@ pub struct CudaComputeFunction {
     param_sizes: Vec<usize>,
     /// The dynamic shared memory a launch may take.
     dynamic_limit: u32,
+    /// Whether it has the tail parameter (`__ukl_tail`, after the counts'): a kernel of an `sm_<N>` target's.
+    tail: bool,
     /// Its device-side enqueue, where it has one (`enqueue_of`).
     enqueue: Option<Enqueue>,
     /// The groups the device holds at once, by block size and dynamic shared memory (`resident`).
@@ -1607,13 +1628,19 @@ pub struct CudaComputeFunction {
     device: CudaDevice,
 }
 
-/// A kernel's device-side enqueue (decision 0731): its one-thread trampoline (`Name__ukl_enqueue`), and each of its
-/// parameters' offset and size in its parameter buffer, which the trampoline is given whole (`bytes` of them).
+/// A kernel's device-side enqueue (decision 0731): its one-thread trampoline (`Name__ukl_enqueue`), each of its
+/// parameters' offset and size in its parameter buffer, which a launch's description holds whole (`bytes` of them),
+/// and its address on the device, which a tail launch names (`Name__ukl_fn`'s).
 struct Enqueue {
     trampoline: Ptr,
     at: Vec<(usize, usize)>,
     bytes: usize,
+    fn_address: u64,
 }
+
+/// A launch's description's bytes before its parameters (the shim's `__UklEnqueue`: the kernel's address, the counts',
+/// the block's three words, the shared memory, the parameters' bytes, a pad).
+const DESCRIPTION_HEAD: usize = 40;
 
 /// The parameters' bytes a device-side enqueue carries (the shim's `UKL_ENQUEUE_BYTES`), within the 4 KB a launch's
 /// parameters take on every CUDA device.
@@ -1824,9 +1851,13 @@ impl CudaComputeQueue {
 
     /// `newBindContext`: one launch of `function`, on the queue's stream.
     pub fn new_bind_context<'a>(&'a self, function: &'a CudaComputeFunction) -> CudaBindContext<'a> {
-        // The rows' parameters, then the indirect launch's counts (`GEN_OUTER_PARAMETER_GROUPS`: none, a direct launch).
-        let mut params = vec![Vec::new(); function.param_sizes.len() + 1];
-        params[function.param_sizes.len()] = vec![0];
+        // The rows' parameters, then the indirect launch's counts (`GEN_OUTER_PARAMETER_GROUPS`: none, a direct launch),
+        // then the tail's description where the kernel has the parameter (none: no tail).
+        let n = function.param_sizes.len();
+        let mut params = vec![Vec::new(); n + 1 + usize::from(function.tail)];
+        for p in &mut params[n..] {
+            *p = vec![0];
+        }
         CudaBindContext { function, params, shared: 0, keep: &self.keep, ops: &self.ops }
     }
 
@@ -2107,31 +2138,8 @@ impl CudaBindContext<'_> {
         self.keep.borrow_mut().push(groups.clone());
         let d = |v: &[u64], i: usize| v.get(i).copied().unwrap_or(1) as u32;
         if let Some(e) = f.enqueue.as_ref().filter(|_| crate::device::indirect() == crate::device::Indirect::Enqueue) {
-            if let Some(i) = self.params[..hidden].iter().position(|p| p.is_empty()) {
-                let name = f.arguments.iter().find(|a| a.compute_function_arg_index == i as u64).map_or("?", |a| a.name.as_str());
-                return Err(format!("{}: argument {name} was not bound", f.name));
-            }
-            if self.shared > f.dynamic_limit as u64 {
-                return Err(format!("{}: {} bytes of threadgroup memory, more than the {} the device allows", f.name, self.shared, f.dynamic_limit));
-            }
-            if (0..3).any(|i| d(block, i) == 0) {
-                return Ok(());
-            }
-            // The trampoline's one parameter (the shim's `__UklEnqueue`): the counts' address, the block, the shared
-            // memory, the parameters' bytes, then the kernel's parameters as they lie in its buffer, its own counts
-            // none (8 bytes of 0: `self.params[hidden]`).
-            // All of it: the driver reads the parameter's whole size.
-            let mut enq = vec![0u8; 32 + ENQUEUE_BYTES];
-            enq[..8].copy_from_slice(&(groups.device_address() + offset).to_ne_bytes());
-            for (i, w) in [d(block, 0), d(block, 1), d(block, 2), self.shared as u32, e.bytes as u32].iter().enumerate() {
-                enq[8 + 4 * i..12 + 4 * i].copy_from_slice(&w.to_ne_bytes());
-            }
-            for (p, &(at, n)) in self.params.iter().zip(&e.at) {
-                // SAFETY: a parameter's words hold at least its size's bytes (`words`).
-                let bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().cast::<u8>(), n.min(8 * p.len())) };
-                enq[32 + at..32 + at + bytes.len()].copy_from_slice(bytes);
-            }
-            self.ops.borrow_mut().push(Op::Launch { func: e.trampoline, grid: [1, 1, 1], block: [1, 1, 1], shared: 0, params: vec![words(&enq)], name: format!("{} (device-side enqueue)", f.name) });
+            let Some(description) = self.describe(e, groups.device_address() + offset, block)? else { return Ok(()) };
+            self.ops.borrow_mut().push(Op::Launch { func: e.trampoline, grid: [1, 1, 1], block: [1, 1, 1], shared: 0, params: vec![words(&description)], name: format!("{} (device-side enqueue)", f.name) });
             return Ok(());
         }
         self.params[hidden] = vec![groups.device_address() + offset];
@@ -2140,6 +2148,66 @@ impl CudaBindContext<'_> {
         let r = self.launch(&launched, block);
         self.params[hidden] = vec![0];
         r
+    }
+
+    /// Whether this launch launches `tail` itself, as its tail (`launch_tailed`): both have a device-side enqueue, this
+    /// one its tail parameter, and the way allows it.
+    pub fn tails(&self, tail: &CudaComputeFunction) -> bool {
+        crate::device::indirect() == crate::device::Indirect::Enqueue && self.function.tail && self.function.enqueue.is_some() && tail.enqueue.is_some()
+    }
+
+    /// This launch's description (the shim's `__UklEnqueue`, all of it: the driver reads a parameter's whole size) at
+    /// `block`, its counts at `counts` (a device address, or 0 where the launcher gives them): the kernel's address,
+    /// then its parameters where `e` says they lie, its counts and tail parameters none. None: an empty block, nothing
+    /// to launch.
+    fn describe(&self, e: &Enqueue, counts: u64, block: &[u64]) -> Result<Option<Vec<u8>>, String> {
+        let f = self.function;
+        if let Some(i) = self.params[..f.param_sizes.len()].iter().position(|p| p.is_empty()) {
+            let name = f.arguments.iter().find(|a| a.compute_function_arg_index == i as u64).map_or("?", |a| a.name.as_str());
+            return Err(format!("{}: argument {name} was not bound", f.name));
+        }
+        if self.shared > f.dynamic_limit as u64 {
+            return Err(format!("{}: {} bytes of threadgroup memory, more than the {} the device allows", f.name, self.shared, f.dynamic_limit));
+        }
+        let d = |v: &[u64], i: usize| v.get(i).copied().unwrap_or(1) as u32;
+        if (0..3).any(|i| d(block, i) == 0) {
+            return Ok(None);
+        }
+        let mut out = vec![0u8; DESCRIPTION_HEAD + ENQUEUE_BYTES];
+        out[..8].copy_from_slice(&e.fn_address.to_ne_bytes());
+        out[8..16].copy_from_slice(&counts.to_ne_bytes());
+        for (i, w) in [d(block, 0), d(block, 1), d(block, 2), self.shared as u32, e.bytes as u32].iter().enumerate() {
+            out[16 + 4 * i..20 + 4 * i].copy_from_slice(&w.to_ne_bytes());
+        }
+        let n = f.param_sizes.len();
+        for (p, &(at, size)) in self.params[..n].iter().zip(&e.at) {
+            // SAFETY: a parameter's words hold at least its size's bytes (`words`).
+            let bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().cast::<u8>(), size.min(8 * p.len())) };
+            out[DESCRIPTION_HEAD + at..DESCRIPTION_HEAD + at + bytes.len()].copy_from_slice(bytes);
+        }
+        Ok(Some(out))
+    }
+
+    /// This launch, then `tail` at the counts it writes (three words at byte `offset` of `counts`) as its tail
+    /// (decision 0731): where both kernels have a device-side enqueue and the way allows it, `tail`'s description
+    /// is this launch's `__ukl_tail`, and its `ukl_tail_launch` launches it, at the counts it wrote, as its tail
+    /// launch; nothing between them. Else this launch, then `tail`'s indirect launch (`launch_indirect`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch_tailed(&mut self, grid: &[u64], block: &[u64], tail: &mut CudaBindContext<'_>, counts: &CudaBuffer, offset: u64, max_groups: &[u64], tail_block: &[u64]) -> Result<(), String> {
+        if let (true, Some(e)) = (self.tails(tail.function), tail.function.enqueue.as_ref()) {
+            let Some(description) = tail.describe(e, 0, tail_block)? else { return self.launch(grid, block) };
+            let held = alloc_uninitialized_array_sync::<u8>(&self.function.device, description.len());
+            // SAFETY: the buffer holds the description's bytes, and no launch reads it before this one is issued.
+            unsafe { std::ptr::copy_nonoverlapping(description.as_ptr(), held.contents().cast::<u8>(), description.len()) };
+            self.keep.borrow_mut().extend([held.clone(), counts.clone()]);
+            let at = self.params.len() - 1;
+            self.params[at] = vec![held.device_address()];
+            let r = self.launch(grid, block);
+            self.params[at] = vec![0];
+            return r;
+        }
+        self.launch(grid, block)?;
+        tail.launch_indirect(counts, offset, max_groups, tail_block)
     }
 }
 

@@ -3216,6 +3216,8 @@ UKL_DEFINE_KERNEL(join, join_grid,
     grids[a.slot] = n;
     grids[a.slot + 1u] = 1u;
     grids[a.slot + 2u] = 1u;
+    // The phase's dispatch, at these counts, where the host bound it as this launch's tail (decision 0731).
+    ukl_tail_launch(&grids[a.slot]);
 }
 
 // Whether a phase of no segments, its dispatch `seq` of the program's, runs (decision 0647): `join_grid`'s checks of

@@ -387,15 +387,24 @@ template<> struct ukl_type_code<long long> { static constexpr unsigned long long
     }
 
 // Device-side enqueue of an indirect launch (decision 0731; `UKL_HAS_DEVICE_ENQUEUE`, a feature of the SASS targets,
-// `sm_<N>`, whose relocatable code is linked as it loads): beside each kernel, a one-thread kernel (`Name__ukl_enqueue`) that
-// reads the launch's counts where the device wrote them and launches the kernel at exactly that grid, as a tail launch
-// (`cudaStreamTailLaunch`: it runs once its launcher has ended, and the stream's next work waits for it). The host
-// gives it the kernel's parameters as they lie in its parameter buffer (`cuFuncGetParamInfo`), and the kernel's own
-// counts parameter (`__ukl_groups`) none: the grid is the counts'. Its two calls are the device runtime's where the
-// host links it, else a stub's whose module never launches the trampoline (`NO_DEVRT`).
+// `sm_<N>`, whose relocatable code is linked as it loads). A launch's description (`__UklEnqueue`): the kernel's
+// address, where its counts lie, its block and shared memory, and its parameters as they lie in its parameter buffer
+// (`cuFuncGetParamInfo`), its own counts and tail parameters none. Its two calls are the device runtime's where the
+// host links it, else a stub's whose module never makes them (`NO_DEVRT`).
+//
+// Beside each kernel:
+// - `Name__ukl_enqueue`, one thread: the host's indirect launch, given the description by value; it reads the counts
+//   where the device wrote them and launches the kernel at exactly that grid as a tail launch
+//   (`cudaStreamTailLaunch`: it runs once its launcher has ended, and the stream's next work waits for it).
+// - `Name__ukl_fn`, one thread: writes the kernel's address, which a description names (`ukl_tail_launch`).
+// - a last parameter, `__ukl_tail`, after the counts: the description of the launch the host bound as this one's
+//   tail (`launch_tailed`), or none. The body reaches it by `ukl_tail_launch(counts)`: the special case of a kernel
+//   that writes the next launch's counts and launches it itself, at them, as its tail (decision 0674's finisher),
+//   with no trampoline between.
 #if defined(UKL_HAS_DEVICE_ENQUEUE)
 #define UKL_ENQUEUE_BYTES 3968u
 typedef struct __UklEnqueue {
+    unsigned long long fn;
     unsigned long long counts;
     unsigned block[3];
     unsigned shared;
@@ -403,11 +412,10 @@ typedef struct __UklEnqueue {
     unsigned pad;
     unsigned char params[UKL_ENQUEUE_BYTES];
 } __UklEnqueue;
-__device__ __forceinline__ void __ukl_enqueue_launch(void* f, const __UklEnqueue& e)
+__device__ __forceinline__ bool __ukl_enqueue_launch(void* f, const __UklEnqueue& e, const uint32_t* c)
 {
-    const uint32_t* c = (const uint32_t*)e.counts;
     if (c[0] == 0u || c[1] == 0u || c[2] == 0u)
-        return;
+        return true;
     // CDP2's launch by a buffer that names the kernel and its grid (the `V2` pair: on a GB10 with CUDA 13.0,
     // `cudaLaunchDevice` refuses every launch, `cudaErrorInvalidValue`).
     void* p = cudaGetParameterBufferV2(f, dim3(c[0], c[1], c[2]), dim3(e.block[0], e.block[1], e.block[2]), e.shared);
@@ -416,11 +424,25 @@ __device__ __forceinline__ void __ukl_enqueue_launch(void* f, const __UklEnqueue
     memcpy(p, e.params, e.size);
     if (cudaLaunchDeviceV2(p, cudaStreamTailLaunch) != cudaSuccess)
         __trap();
+    return true;
 }
+// The launch the host bound as this one's tail, at the counts `c` (three words): true where it was launched (or
+// its counts were none); false where the host bound none, and launches it itself after this one.
+__device__ __forceinline__ bool __ukl_tail_launch(const __UklEnqueue* __restrict__ t, const uint32_t* c)
+{
+    return t != nullptr && __ukl_enqueue_launch((void*)t->fn, *t, c);
+}
+#define ukl_tail_launch(Counts) __ukl_tail_launch(__ukl_tail, (const uint32_t*)(Counts))
+#define GEN_OUTER_PARAMETER_TAIL(Type, Name) const Type * __restrict__ Name
+#define GEN_INNER_PARAMETER_TAIL(Type) const Type * __restrict__
+#define PASS_INNER_ARG_TAIL(Type, Name) Name
+#define __UKL_TAIL_ROW , TAIL, __UklEnqueue, __ukl_tail,
 #define __UKL_ENQUEUE(Name, ...) \
-    extern "C" __global__ void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint32_t, __ukl_groups, ) ); \
-    extern "C" __global__ void Name ## __ukl_enqueue(const __UklEnqueue __ukl_e) { __ukl_enqueue_launch((void*)&Name, __ukl_e); }
+    extern "C" __global__ void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint32_t, __ukl_groups, __UKL_TAIL_ROW) ); \
+    extern "C" __global__ void Name ## __ukl_enqueue(const __UklEnqueue __ukl_e) { __ukl_enqueue_launch((void*)&Name, __ukl_e, (const uint32_t*)__ukl_e.counts); } \
+    extern "C" __global__ void Name ## __ukl_fn(unsigned long long* __ukl_out) { *__ukl_out = (unsigned long long)(void*)&Name; }
 #else
+#define __UKL_TAIL_ROW
 #define __UKL_ENQUEUE(Name, ...)
 #endif
 
@@ -431,9 +453,9 @@ __device__ __forceinline__ void __ukl_enqueue_launch(void* f, const __UklEnqueue
     extern "C" __device__ const char Name ## __ukl_params[] = #__VA_ARGS__; \
     extern "C" __device__ const unsigned long long Name ## __ukl_rows[] = \
         { __UKL_FOREACH_QUAD(GEN_ROW_LAYOUT2, __VA_ARGS__) }; \
-    __device__ __forceinline__ void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) ); \
+    __device__ __forceinline__ void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__ __UKL_TAIL_ROW) ); \
     __UKL_ENQUEUE(Name, __VA_ARGS__) \
-    extern "C" __global__ void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint32_t, __ukl_groups, ) ) \
+    extern "C" __global__ void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint32_t, __ukl_groups, __UKL_TAIL_ROW) ) \
     { \
         if (__ukl_groups && (blockIdx.y >= __ukl_groups[1] || blockIdx.z >= __ukl_groups[2])) \
             return; \
@@ -442,7 +464,7 @@ __device__ __forceinline__ void __ukl_enqueue_launch(void* f, const __UklEnqueue
         const unsigned __ukl_nx = __ukl_groups ? __ukl_groups[0] : gridDim.x; \
         for (unsigned __ukl_bx = blockIdx.x; __ukl_bx < __ukl_nx; __ukl_bx += gridDim.x) { \
             if (__ukl_bx != blockIdx.x) __syncthreads(); \
-            Name ## _inner ( __UKL_FOREACH_QUAD(PASS_INNER_ARG2, __VA_ARGS__)); \
+            Name ## _inner ( __UKL_FOREACH_QUAD(PASS_INNER_ARG2, __VA_ARGS__ __UKL_TAIL_ROW)); \
         } \
     } \
-    __device__ __forceinline__ void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__) )
+    __device__ __forceinline__ void Name ## _inner( __UKL_FOREACH_QUAD(GEN_INNER_PARAMETER2, __VA_ARGS__ __UKL_TAIL_ROW) )

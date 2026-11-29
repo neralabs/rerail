@@ -858,3 +858,11 @@ UKL_INLINE uint64_t ukl_clock_ns(void) { uint64_t t; asm volatile("mov.u64 %0, %
 #define ukl_clock_ns() ((uint64_t)0)
 #endif
 #endif
+
+// A kernel's tail call of the launch the host bound as its tail, at the counts it wrote (three words; decision 0731):
+// the CUDA shim's where the target has it (`UKL_HAS_DEVICE_ENQUEUE`). Elsewhere none: 0, and the host launches the
+// tail itself, indirectly, after this launch (`launch_tailed`'s fallback). Called by one thread, after its writes of
+// the counts.
+#ifndef ukl_tail_launch
+#define ukl_tail_launch(Counts) ((void)(Counts), 0)
+#endif

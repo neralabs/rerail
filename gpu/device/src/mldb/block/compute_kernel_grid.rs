@@ -517,10 +517,29 @@ pub trait GridBindContext {
     }
     /// A launch of as many threadgroups of `block` threads as the three u32s at byte `offset` of `groups` say when
     /// the launch runs (work before it may write them), at most `max_groups` (decision 0440 step B): Metal's
-    /// indirect dispatch; on the CPU the counts are read when the launch runs; CUDA and OpenCL launch `max_groups`
-    /// and the groups past the counts return at once. Counts past `max_groups` are an error the caller must not make.
+    /// indirect dispatch; on the CPU the counts are read when the launch runs; on CUDA a device-side enqueue, else (and
+    /// on HIP and OpenCL) the groups the device holds at once, each running the virtual groups below the counts
+    /// (decision 0731). Counts past `max_groups` are an error the caller must not make.
     fn launch_indirect(&mut self, _groups: &BufferRef, _offset: u64, _max_groups: &[u64], _block: &[u64]) -> Result<(), String> {
         Err("an indirect launch is not made here".into())
+    }
+    /// Whether this launch would launch one of `tail` itself, on the device (`launch_tailed`): CUDA's, where both
+    /// kernels have a device-side enqueue and the way allows it. Where not, the caller launches this one, then binds
+    /// and launches the tail: a backend whose binding is its encoder's (Metal's) binds the tail only after this
+    /// launch is encoded.
+    fn tails(&self, _tail: &crate::device::ComputeFunction) -> bool {
+        false
+    }
+    /// This launch, then `tail`'s indirect launch at the counts this one writes (three u32s at byte `offset` of
+    /// `counts`), as its tail (decision 0731), where `tails` says so: the kernel's `ukl_tail_launch(counts)` launches
+    /// it on the device, with nothing between them. Else, as here, the two launches in turn.
+    #[allow(clippy::too_many_arguments)]
+    fn launch_tailed(&mut self, grid: &[u64], block: &[u64], tail: &mut Self, counts: &BufferRef, offset: u64, max_groups: &[u64], tail_block: &[u64]) -> Result<(), String>
+    where
+        Self: Sized,
+    {
+        self.launch(grid, block)?;
+        tail.launch_indirect(counts, offset, max_groups, tail_block)
     }
 }
 

@@ -111,6 +111,8 @@ UKL_DEFINE_KERNEL(device_tests, d_count,
         groups[3] = (args.n + 31u) / 32u;
         groups[4] = 2u;
         groups[5] = 1u;
+        // The launch bound as its tail, if any (decision 0731).
+        ukl_tail_launch(&groups[3]);
     }
 }
 
@@ -161,7 +163,24 @@ fn an_indirect_launch_runs_the_groups_its_counts_give() {
     rerail_device::device::set_indirect(rerail_device::device::Indirect::Enqueue);
 }
 
+/// A launch's tail runs at the counts the launch wrote (decision 0731): `d_count` writes them and, on a device with
+/// tail launches, launches `d_mark` at them itself (`ukl_tail_launch`); elsewhere the two run in turn. Each item of
+/// the counts' grid marked once, nothing past it, the grid's size the counts', and the launch after them reads every
+/// mark: both ways.
+#[test]
+fn a_tailed_launch_runs_its_tail_at_the_counts_it_wrote() {
+    for way in [rerail_device::device::Indirect::Enqueue, rerail_device::device::Indirect::Redispatch] {
+        rerail_device::device::set_indirect(way);
+        indirect_launch_runs_the_counts_groups_by(way, true);
+    }
+    rerail_device::device::set_indirect(rerail_device::device::Indirect::Enqueue);
+}
+
 fn indirect_launch_runs_the_counts_groups(way: rerail_device::device::Indirect) {
+    indirect_launch_runs_the_counts_groups_by(way, false);
+}
+
+fn indirect_launch_runs_the_counts_groups_by(way: rerail_device::device::Indirect, tailed: bool) {
     let Some(shared) = crate::shared::get() else { return };
     let p = program("device_tests_indirect.uglykl", INDIRECT).unwrap_or_else(|e| panic!("{e}"));
     #[repr(C)]
@@ -176,13 +195,15 @@ fn indirect_launch_runs_the_counts_groups(way: rerail_device::device::Indirect) 
     let out = crate::kernels::buffer_of(&vec![0u32; 2 * N as usize]).unwrap();
     let seen = crate::kernels::buffer_of(&[0u32; 4]).unwrap();
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
-    launch(&q, p.function("d_count").unwrap()).value("args", &Counts { n: N, pad: 0 }).buffer("groups", &groups).run(&[1], &[32]).unwrap();
-    launch(&q, p.function("d_mark").unwrap())
-        .value("args", &Counts { n: N, pad: 0 })
-        .buffer("out", &out)
-        .buffer("seen", &seen)
-        .run_indirect(&groups, 12, &[64, 4, 1], &[32, 1, 1])
-        .unwrap_or_else(|e| panic!("{e}"));
+    let (count, mark) = (p.function("d_count").unwrap(), p.function("d_mark").unwrap());
+    let counting = launch(&q, count).value("args", &Counts { n: N, pad: 0 }).buffer("groups", &groups);
+    let marking = || launch(&q, mark).value("args", &Counts { n: N, pad: 0 }).buffer("out", &out).buffer("seen", &seen);
+    if tailed {
+        counting.run_tailed(&[1], &[32], mark, marking, &groups, 12, &[64, 4, 1], &[32, 1, 1]).unwrap_or_else(|e| panic!("{e}"));
+    } else {
+        counting.run(&[1], &[32]).unwrap();
+        marking().run_indirect(&groups, 12, &[64, 4, 1], &[32, 1, 1]).unwrap_or_else(|e| panic!("{e}"));
+    }
     launch(&q, p.function("d_after").unwrap()).value("args", &Counts { n: N, pad: 0 }).buffer("out", &out).buffer("seen", &seen).run(&[(2 * N).div_ceil(64) as u64], &[64]).unwrap();
     q.flush().await_().unwrap();
     let marks: Vec<u32> = read(&out, 2 * N as usize);

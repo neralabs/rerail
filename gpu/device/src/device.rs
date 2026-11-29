@@ -828,6 +828,30 @@ impl crate::compute_kernel_grid::GridBindContext for BindContext<'_> {
             _ => other(),
         }
     }
+
+    fn tails(&self, tail: &ComputeFunction) -> bool {
+        #[cfg(not(target_os = "macos"))]
+        if let (BindKind::Native(c), ComputeFunction::Native(f)) = (&self.kind, tail) {
+            return c.tails(f);
+        }
+        let _ = tail;
+        false
+    }
+
+    fn launch_tailed(&mut self, grid: &[u64], block: &[u64], tail: &mut Self, counts: &BufferRef, offset: u64, max_groups: &[u64], tail_block: &[u64]) -> Result<(), String> {
+        #[cfg(not(target_os = "macos"))]
+        if let (BindKind::Native(c), BindKind::Native(t), Buffer::Native(b)) = (&mut self.kind, &mut tail.kind, counts) {
+            if !offset.is_multiple_of(4) || offset + 12 > counts.length() {
+                return Err(format!("a tail launch's counts at byte {offset} of a {}-byte buffer", counts.length()));
+            }
+            if let Some(w) = tail.watch {
+                w.reaches(counts, false, "a tail launch's counts");
+            }
+            return c.launch_tailed(grid, block, t, b, offset, max_groups, tail_block);
+        }
+        self.launch(grid, block)?;
+        tail.launch_indirect(counts, offset, max_groups, tail_block)
+    }
 }
 
 /// `allocUninitializedArraySync`: memory for `length` elements (at least 16 bytes).

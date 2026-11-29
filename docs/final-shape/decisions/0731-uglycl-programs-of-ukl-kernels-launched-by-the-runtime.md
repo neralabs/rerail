@@ -440,3 +440,56 @@ Open:
   rustc died with an illegal instruction; the other's run failed after 849 s with nothing printed).
 - A kernel's own tail call (a finisher launching the next phase, 0674) is not offered as a primitive in UKL.
 - Where CUDA's gap to the M3 lies is still not profiled.
+
+**A kernel's tail call, and the compile cost settled** (the user, 2026-11-29, of the two open items above: "address
+these").
+
+*The tail call.* `ukl_tail_launch(counts)` (`ukl/backend.h`; the CUDA shim's `__ukl_tail_launch`) is the special case
+of a device-side enqueue that the user asked to have called out: a kernel that writes the next launch's counts
+launches it itself, at them, as its tail launch, with no trampoline and no host between them (decision 0674's
+finisher). It is called by one thread, after its writes of the counts.
+
+- **Device side.** On an `sm_<N>` target every kernel has a last parameter, `__ukl_tail`, after its counts: the
+  description of the launch the host bound as its tail, or none. `Name__ukl_fn` gives the host each kernel's device
+  address, which a description names. The description (`__UklEnqueue`) now leads with that address. Elsewhere
+  `ukl_tail_launch` is 0, and nothing is launched.
+- **Host side, the framework's.** `GridBindContext::launch_tailed`, `Launch::run_tailed` and
+  `Pass::run_bytes_tailed_at` run a launch with another as its tail, at the counts the first writes.
+  `GridBindContext::tails` says whether the device launches the tail itself: CUDA's, where both kernels have a
+  device-side enqueue and `indirect()` allows it. Then the tail is bound first, its description put in device memory,
+  and given to the launch. Else the launch runs, and only then is the tail bound and launched indirectly. Metal's
+  binding is its encoder's, so a tail bound before the launch was encoded took the launch's place: both indirect tests
+  and the join program's index builds failed on the M3 until the tail was bound after.
+- **The join program.** `join_grid`, the one-thread kernel that sizes a phase, now ends with
+  `ukl_tail_launch(&grids[a.slot])`, and the host gives it its phase's dispatch as its tail. So a phase sized on the
+  device is one host launch on CUDA, not two (or three, with a trampoline). `rerail_ukl_rust::join_program`'s
+  `join_grid` has nothing to launch (the CPU device runs the two in turn); its digests are the new source's.
+
+Checked:
+
+- `a_tailed_launch_runs_its_tail_at_the_counts_it_wrote` (`d_count` sizes `d_mark` and tail-launches it): with the
+  indirect test, 10 of 10 `device_tests` pass on CUDA (both ways, and without `cudadevrt`), on OpenCL, on Metal (the M3)
+  and on the CPU device.
+- The join program's 16 pass on CUDA and on the M3. `setfix::device` is 52 passed and the same 6 failed on both, as at
+  HEAD.
+
+The program's GPU time on the GB10 (`measure_one_program_against_a_launch_a_level`, 5 runs a measure, the median of
+three measures each way, taken in turn at loads of 5 to 12; in one of them the tail ran 32,769 times):
+
+| | Re-dispatcher | Device-side: tail calls, trampolines |
+|---|---|---|
+| seeds ×10 | 384 ms | 322 ms |
+| closure | 99.0 ms | 101.1 ms |
+| leveled reach | 26.8 ms | 21.3 ms |
+| leveled dist (min) | 203.8 ms | 161.6 ms |
+
+The recursive strata are faster for it, where the trampoline alone was slower (dist 189 ms against 169).
+
+*The compile cost.* The 4.15 s above was not this change's. NVRTC reads and writes CUDA's compute cache
+(`~/.nv/ComputeCache`, 1.1 GB on the host), keyed apart from the options: a compile of a text compiled before took
+0.16 s, even with a new `-D`. With the cache off (`CUDA_CACHE_DISABLE=1`), `join_phase`'s text compiled, alternately,
+in 3.12, 2.92, 3.00 and 2.95 s with its trampolines and in 2.94, 2.96, 2.96 and 3.06 s without them (the same binary,
+the define dropped by a switch for the measure): no difference. Its load and link take 0.24–0.31 s with `cudadevrt`
+or the stub. A CUDA compile time taken without the cache off may be a hit.
+
+Still open: OpenCL 2.x device enqueue (above).

@@ -4117,8 +4117,10 @@ impl Batch {
                 pass.run_bytes_at(&phase, &bufs, &args(q, 0, r.seq, NONE), count as usize);
                 r.seq += 1;
             } else {
-                pass.run_bytes_at(&grid, &[(&kit.phases.buffer, 0), (&kit.segs.buffer, 0), (&r.ctl.buffer.buffer, 0), (&grids.buffer.buffer, 0)], &args(q, 0, 0, slot), 1);
-                pass.run_bytes_indirect_at(&phase, &bufs, &args(q, 0, 0, slot), &grids.buffer.buffer, 4 * u64::from(slot), PHASE_GROUPS);
+                // Its counts the grid's, and its dispatch the grid's tail: launched by the grid on a device with tail
+                // launches (decision 0731), else after it, indirectly.
+                let sized = [(&kit.phases.buffer, 0), (&kit.segs.buffer, 0), (&r.ctl.buffer.buffer, 0), (&grids.buffer.buffer, 0)];
+                pass.run_bytes_tailed_at(&grid, &sized, &args(q, 0, 0, slot), &phase, &bufs, &args(q, 0, 0, slot), &grids.buffer.buffer, 4 * u64::from(slot), PHASE_GROUPS);
             }
             n += 1;
             at = walk_next(&kit.jumps, kit.last, nphases, q);
