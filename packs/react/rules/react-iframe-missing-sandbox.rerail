@@ -14,17 +14,18 @@
 // spaces and trimmed, as in the rule, so sandbox="a  b" has an empty token, which is allowed.
 #include "tsx/react.rerail"
 
-.violation sandbox(at: node, msg: symbol)
+// A token is reported once per occurrence (`sandbox="x y x"` twice for x), as the rule reports each list item.
+.violation sandbox(at: node, msg: symbol, i: number)
     code "react/iframe-missing-sandbox"
     "{msg}"
     suppress eslint "react/iframe-missing-sandbox"
     suppress oxlint "iframe-missing-sandbox"
-sandbox(n, "Add a sandbox attribute to this iframe, listing only the allow-* permissions its content needs; sandbox=\"\" grants none.") :-
+sandbox(n, "Add a sandbox attribute to this iframe, listing only the allow-* permissions its content needs; sandbox=\"\" grants none.", 0) :-
     iframe(n), !sandbox_value(n, _, _).
-sandbox(n, cat("Remove \"", t, "\" from this iframe's sandbox list or replace it with a valid allow-* permission; browsers ignore unknown tokens.")) :-
-    sandbox_token(n, v, t), !permission(t).
-sandbox(n, "Drop allow-scripts or allow-same-origin from this iframe's sandbox; together they let the framed page remove its own sandbox.") :-
-    sandbox_token(n, v, "allow-scripts"), sandbox_token(n, v, "allow-same-origin").
+sandbox(n, cat("Remove \"", t, "\" from this iframe's sandbox list or replace it with a valid allow-* permission; browsers ignore unknown tokens."), i) :-
+    sandbox_token(n, v, t, i), !permission(t).
+sandbox(n, "Drop allow-scripts or allow-same-origin from this iframe's sandbox; together they let the framed page remove its own sandbox.", 0) :-
+    sandbox_token(n, v, "allow-scripts", _), sandbox_token(n, v, "allow-same-origin", _).
 
 .decl iframe(n: node)  // <iframe …>, or createElement("iframe", …)
 iframe(o) :- react_open(_, o), plain_tag(o, "iframe").
@@ -38,10 +39,11 @@ sandbox_value(c, p, s) :- iframe(c), create_key(c, "sandbox", p), count : { crea
 .decl sandbox_literal(p: node, s: symbol)  // sandbox="…", or `sandbox: "…"` in createElement's props
 sandbox_literal(a, s) :- kind(a, "jsx_attribute"), child(a, v, 1), jsx_string(v, s).
 sandbox_literal(p, s) :- kind(p, "pair"), field(p, "value", v), kind(v, "string"), str(v, s).
-// sandbox_token(n, v, t): token t of the list, split at each space and trimmed (the empty token "" between two
-// spaces is allowed, so it need not be listed).
-.decl sandbox_token(n: node, v: node, t: symbol)
-sandbox_token(n, v, @replace_all(t, "^\\s+|\\s+$", "")) :- sandbox_value(n, v, s), s != "", match_all("(?<t>[^ ]+)", s).
+// sandbox_token(n, v, t, i): token t of the list, the i-th (from 0), split at each space and trimmed (the empty token
+// "" between two spaces is allowed, so it need not be listed).
+.decl sandbox_token(n: node, v: node, t: symbol, i: number)
+sandbox_token(n, v, @replace_all(t, "^\\s+|\\s+$", ""), i) :- sandbox_value(n, v, s), s != "",
+    match_all("(?<t>[^ ]+)", s, i, _, _).
 .decl permission(t: symbol)
 permission(""). permission("allow-downloads-without-user-activation"). permission("allow-downloads").
 permission("allow-forms"). permission("allow-modals"). permission("allow-orientation-lock").
