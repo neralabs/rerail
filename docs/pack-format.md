@@ -277,8 +277,9 @@ An id must not change once its pack is published, because people turn rules on a
 <summary>Where the id must match</summary>
 
 The id is the same string in `pack.json`, in the document's `id`, in its file name and in its port's `id` in
-`conformance.json`. The file is `rules/<id>.json`, or `candidates/rules/<id>.json` while a candidate, so the id
-survives shipping. Check 1 enforces this; the pack tests reject an id two documents in any packs share.
+`conformance.json`. The file is `rules/<id>.json` or `rules/<id>.rerail`, or `candidates/rules/<id>.json` while a
+candidate, so the id survives shipping. Check 1 enforces this; the pack tests reject an id two documents in any packs
+share.
 
 </details>
 
@@ -291,6 +292,13 @@ violation codes it reports, the options its rules read and each violation's `sup
 restates none of it; `title`, `group`, `mode`, `on`, `heldOff`, `examples` and `dimensions` are given there as for
 every rule. A rule that reads files is a code rule; one that reads the coding agent's tool calls (`.scope
 tool_calls`) is a conversation rule (below).
+
+Every pack Rerail ships writes its rules in `.rerail`
+([decision 0722](final-shape/decisions/0722-the-shipped-packs-are-their-rerail-translations.md)). The packs that shipped
+JSON rules before ship their hand translations; the JSON documents those replaced are kept, byte for byte, as
+`docs/rule-syntax/packs/<pack>/originals/<id>.json`, the translation suite's original side (`npm run
+translations:check`), shipped by no pack and loaded by no catalog. A candidate is still a JSON document under
+`candidates/`.
 
 ```json
 { "id": "django-practice-count-not-len", "document": "rules/django-practice-count-not-len.rerail", "title": "Use count() instead of len() on a queryset", "group": "Django", "examples": { "caught": { "path": "shop/views.py", "text": "…" }, "passes": { "path": "shop/views.py", "text": "…" } } }

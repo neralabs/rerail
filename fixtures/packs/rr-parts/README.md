@@ -1,8 +1,8 @@
 # rr-parts
 
 A fixture pack whose two rules are each written as several `.rerail` documents of one `.policy` id, one a language,
-listed in `pack.json` as the rule's `document` and its `parts` (decision 0721). Each document is a copy of the rule
-translation of that name under `docs/rule-syntax/packs/rerail/`:
+listed in `pack.json` as the rule's `document` and its `parts` (decision 0721). Each document is a copy of the Rerail
+pack's rule document of that name under `packs/rerail/rules/`:
 
 - `rerail-generator-placement`: TypeScript and JavaScript (`rules/rerail-generator-placement.rerail`), PHP, Python and
   shell scripts read as text (`.php`, `.python` and `.shell` parts).

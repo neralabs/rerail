@@ -219,7 +219,9 @@ sufficient: a reviewer still decides.
 
 To promote a candidate, in one pull request:
 
-1. move its document to `rules/<id>.json` and point its `conformance.json` port's `policy` there (pack check 1 and 2);
+1. translate its document to `rules/<id>.rerail`, the pack's shipped rules being written in `.rerail`, keep the JSON
+   document as `docs/rule-syntax/packs/<pack>/originals/<id>.json` for the translation suite, and point its
+   `conformance.json` port's `policy` at the `.rerail` file (pack check 1 and 2);
 2. list it in `pack.json` with its `document`, `title` and `group`, `"on": false` when the comment says it starts off,
    and `"mode": "log"` when upstream's recommended configuration only warns
    ([pack-format.md](../docs/pack-format.md#packjson)); an `examples` pair on its `conformance.json` port moves to that

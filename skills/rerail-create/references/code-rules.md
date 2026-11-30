@@ -84,7 +84,7 @@ The `ast` query is an [ast-grep](https://ast-grep.github.io) rule with `language
 - **`regex`** inside a rule tests the node's source text: `{ "kind": "function_definition", "regex": "^async\\s" }`.
 - **`inside`, `has`, `not`, `all`, `any`** combine rules. `inside` and `has` look only at the parent or direct children unless
   you add `"stopBy": "end"`.
-- **`utils`** with `matches`: name a sub-rule once and reuse it (see `packs/complexity/rules/*.json` in the Rerail package).
+- **`utils`** with `matches`: name a sub-rule once and reuse it.
 - **A metavariable in the message:** `"message": "Use the logger, not console.$M."` fills in what `$M` matched.
 
 When a case does not parse, `rules test` reports it as `not checked`, never as passed. Fix the case's code or switch to `regex`.
@@ -303,6 +303,5 @@ The last passed case is the near miss: a sync worker defined inside an async fun
 
 ## More
 
-The Rerail package holds the full grammar in `native/src/code_rule_dsl/capabilities.json`, and shipped rules in `packs/*/rules/`.
-The complexity rules use `utils` and `count`. For every construct, see `docs/code-rule-dsl-reference.html` in the Rerail
-repository.
+The Rerail package holds the full grammar in `native/src/code_rule_dsl/capabilities.json`. For every construct, `utils`
+and `count` among them, see `docs/code-rule-dsl-reference.html` in the Rerail repository.

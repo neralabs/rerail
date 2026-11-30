@@ -96,14 +96,21 @@ Machine-readable. Paths use CODEOWNERS syntax. A PR touching a high-risk path is
     "packs/*/upstream/*/*.json",
     "packs/*/upstream/*/*.tsv",
     "packs/*/upstream/*/*.lock",
-    "packs/node/rules/",
+    "docs/rule-syntax/packs/node/originals/",
     "packs/node/candidates/",
-    "packs/typescript/rules/vitest-*.json",
-    "packs/next/rules/",
+    "docs/rule-syntax/packs/typescript/originals/vitest-*.json",
+    "docs/rule-syntax/packs/next/originals/",
     "packs/next/candidates/probes/",
-    "packs/react/rules/",
+    "docs/rule-syntax/packs/react/originals/",
     "packs/react/conformance.json",
-    "packs/react/candidates/probes/rules/"
+    "packs/react/candidates/probes/rules/",
+    "packs/javascript/rules/lib/",
+    "packs/next/rules/lib/",
+    "packs/node/rules/lib/",
+    "packs/php/rules/lib/",
+    "packs/python/rules/lib/",
+    "packs/react/rules/lib/",
+    "packs/sql/rules/lib/"
   ]
 }
 ```
