@@ -1729,7 +1729,79 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    map: Option<keys::KeyMap>,
                    /// `placed` was written by the host's run of the device's program (`device host`): its rows are this
                    /// CPU's to read, so its declared keys are checked as rows written here are (decision 0361 step 6).
-                   host_placed: bool }
+                   host_placed: bool,
+                   /// Each written row's slot by its hash (`Seen`): a row offered again in the wave is found there and
+                   /// not written (two in three of a recursive stratum's are), so no settle sorts, lays out or drops it.
+                   seen: Seen,
+                   /// Each span's columns where their values lie (`SpanCol`, `k` a span), resolved as the span is
+                   /// claimed: a row is written, and compared with a row offered again, one access a value.
+                   span_cols: Vec<SpanCol> }
+
+/// The slots of a wave's written rows by their values' hash, open addressing: each entry a row's hash's high 32 bits
+/// (its tag, which places it) and its slot plus one (0: free). Only a shortcut: a repeat it misses is dropped by
+/// the settle as before. A settle moves rows (`rows::permute`), an absorb or a change of values (`map_rows`) adds or
+/// changes them: then `stale`, made again from the rows at the next offer.
+#[derive(Default)]
+struct Seen { table: Vector<u64>, n: usize, stale: bool }
+
+impl Seen {
+    /// A row's hash (FxHash's step over its values, then a finishing mix).
+    #[inline(always)]
+    fn hash(vals: impl Iterator<Item = i64>) -> u64 {
+        let mut h = 0u64;
+        for v in vals {
+            h = (h.rotate_left(5) ^ v as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        h ^= h >> 31;
+        h.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
+    /// The slot of a row of hash `h` for which `same` holds, or else `q` entered as the row's (`None`).
+    #[inline]
+    fn find_or_add(&mut self, h: u64, q: u32, mut same: impl FnMut(u32) -> bool) -> Option<u32> {
+        if (self.n + 1) * 2 > self.table.len() {
+            self.grow();
+        }
+        let mask = self.table.len() - 1;
+        let tag = h >> 32;
+        let mut i = Self::place(tag) & mask;
+        loop {
+            let e = self.table[i];
+            if e == 0 {
+                self.table[i] = tag << 32 | u64::from(q + 1);
+                self.n += 1;
+                return None;
+            }
+            if e >> 32 == tag && same((e as u32) - 1) {
+                return Some((e as u32) - 1);
+            }
+            i = (i + 1) & mask;
+        }
+    }
+    /// Twice the room (at least 1024 entries), its entries placed again by their tags: no row read.
+    fn grow(&mut self) {
+        let old = std::mem::take(&mut self.table);
+        let cap = (old.len() * 2).max(1024);
+        self.table = rerail_blocks::vector![0u64; cap];
+        let mask = cap - 1;
+        for e in old.into_iter().filter(|&e| e != 0) {
+            let mut i = Self::place(e >> 32) & mask;
+            while self.table[i] != 0 {
+                i = (i + 1) & mask;
+            }
+            self.table[i] = e;
+        }
+    }
+    /// An entry's place, from its tag alone: so growth places entries again without their rows.
+    #[inline(always)]
+    fn place(tag: u64) -> usize {
+        (tag.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 16) as usize
+    }
+    fn clear(&mut self) {
+        self.table.iter_mut().for_each(|e| *e = 0);
+        self.n = 0;
+        self.stale = false;
+    }
+}
 
 /// Only an empty one is cloned (a vector of them made): a clone of rows would be a second writer of their slots.
 impl Clone for Fresh {
@@ -1828,25 +1900,42 @@ impl<'a> Slots<'a> {
         let mut runs = Vec::with_capacity(self.spans.len() * k);
         for &(r, at) in self.spans {
             for c in 0..k {
-                // SAFETY: a span's slots are claimed whole (`WaveRoom::claim`), so reserved.
-                let first = unsafe { self.room.run(r, at, c) };
-                let run = match first {
-                    Some((p0, left)) if left >= rows::WAVE_SPAN => SpanCol { p0, split: rows::WAVE_SPAN, p1: std::ptr::null_mut() },
-                    Some((p0, left)) => {
-                        // SAFETY: as above.
-                        let next = unsafe { self.room.run(r, at + left, c) };
-                        match next {
-                            // Slot `o` past the split is `p1 + o`: the next chunk's first value less the split.
-                            Some((p1, more)) if left + more >= rows::WAVE_SPAN => SpanCol { p0, split: left, p1: p1.wrapping_sub(left as usize) },
-                            _ => SpanCol { p0, split: left, p1: std::ptr::null_mut() },
-                        }
-                    }
-                    None => SpanCol { p0: std::ptr::null_mut(), split: 0, p1: std::ptr::null_mut() },
-                };
-                runs.push(run);
+                runs.push(SpanCol::of(self.room, r, at, c));
             }
         }
         SlotRuns { slots: self, k, runs }
+    }
+}
+
+impl SpanCol {
+    /// Column `c` of the span at region `r`'s row `at`, where its values lie.
+    fn of(room: &rows::WaveRoom, r: u8, at: u32, c: usize) -> SpanCol {
+        // SAFETY: a span's slots are claimed whole (`WaveRoom::claim`), so reserved.
+        let first = unsafe { room.run(r, at, c) };
+        match first {
+            Some((p0, left)) if left >= rows::WAVE_SPAN => SpanCol { p0, split: rows::WAVE_SPAN, p1: std::ptr::null_mut() },
+            Some((p0, left)) => {
+                // SAFETY: as above.
+                let next = unsafe { room.run(r, at + left, c) };
+                match next {
+                    // Slot `o` past the split is `p1 + o`: the next chunk's first value less the split.
+                    Some((p1, more)) if left + more >= rows::WAVE_SPAN => SpanCol { p0, split: left, p1: p1.wrapping_sub(left as usize) },
+                    _ => SpanCol { p0, split: left, p1: std::ptr::null_mut() },
+                }
+            }
+            None => SpanCol { p0: std::ptr::null_mut(), split: 0, p1: std::ptr::null_mut() },
+        }
+    }
+    /// Where the span's slot `o`'s value lies, if resolved.
+    #[inline(always)]
+    fn at(self, o: u32) -> Option<*mut i64> {
+        if o < self.split {
+            Some(self.p0.wrapping_add(o as usize))
+        } else if !self.p1.is_null() {
+            Some(self.p1.wrapping_add(o as usize))
+        } else {
+            None
+        }
     }
 }
 
@@ -1859,6 +1948,11 @@ struct SpanCol {
     split: u32,
     p1: *mut i64,
 }
+
+// SAFETY: the pointers are into a wave room's slots of one writer's spans (`Fresh`): the writer moves with them, and
+// only it writes them (a settle's readers on other threads only read).
+unsafe impl Send for SpanCol {}
+unsafe impl Sync for SpanCol {}
 
 /// A wave's rows where they lie (`Slots`), each span's columns resolved once to where their values lie (`SpanCol`):
 /// a settle's sort, merges and layout read and write a value with one access, not the region's, the relation's and
@@ -1878,15 +1972,7 @@ impl SlotRuns<'_> {
     /// Where slot `q`'s value in column `c` lies, if resolved.
     #[inline(always)]
     fn at(&self, q: u32, c: usize) -> Option<*mut i64> {
-        let e = self.runs[(q / rows::WAVE_SPAN) as usize * self.k + c];
-        let o = q % rows::WAVE_SPAN;
-        if o < e.split {
-            Some(e.p0.wrapping_add(o as usize))
-        } else if !e.p1.is_null() {
-            Some(e.p1.wrapping_add(o as usize))
-        } else {
-            None
-        }
+        self.runs[(q / rows::WAVE_SPAN) as usize * self.k + c].at(q % rows::WAVE_SPAN)
     }
     /// Writes slot `q`.
     ///
@@ -1996,24 +2082,52 @@ impl Fresh {
         out.extend(at..self.end as u32);
         out
     }
+    /// `seen` made again from its rows where they lie now (after a settle moved them, or rows came another way).
+    fn reseen(&mut self, k: usize) {
+        self.seen.clear();
+        let live = self.live_from(0);
+        let Fresh { seen, room, spans, span_cols, .. } = self;
+        let Some(room) = room.as_deref() else { return };
+        let d = SlotRuns { slots: Slots { room, spans }, k, runs: std::mem::take(span_cols) };
+        for q in live {
+            let h = Seen::hash((0..k).map(|c| d.value(q, k, c)));
+            seen.find_or_add(h, q, |p| (0..k).all(|c| d.value(p, k, c) == d.value(q, k, c)));
+        }
+        *span_cols = d.runs;
+    }
     /// Writes `row` at its next slot, in `rel`'s wave room (its first row opens it, or joins it).
     #[inline]
     fn write(&mut self, row: &[i64], rel: &Rel) {
         let room = self.room.get_or_insert_with(|| rel.wave_room());
         debug_assert!(rel.room.get().is_some_and(|w| Arc::ptr_eq(w, room)), "a wave's rows in another wave's room");
         let q = self.end as u32;
-        if (q / rows::WAVE_SPAN) as usize == self.spans.len() {
-            self.spans.push(room.claim(rows::WAVE_SPAN));
+        let k = row.len();
+        let s = (q / rows::WAVE_SPAN) as usize;
+        if s == self.spans.len() {
+            let (r, at) = room.claim(rows::WAVE_SPAN);
+            self.spans.push((r, at));
+            debug_assert_eq!(self.span_cols.len(), s * k, "each span's columns resolved");
+            self.span_cols.extend((0..k).map(|c| SpanCol::of(room, r, at, c)));
         }
-        let (r, at) = self.spans[(q / rows::WAVE_SPAN) as usize];
-        // SAFETY: the slot is this writer's span's, past every row it wrote.
-        unsafe { room.put(r, at + q % rows::WAVE_SPAN, row) };
+        let o = q % rows::WAVE_SPAN;
+        let cols = &self.span_cols[s * k..s * k + k];
+        if cols.iter().all(|e| e.at(o).is_some()) {
+            for (e, &v) in cols.iter().zip(row) {
+                // SAFETY: the slot is this writer's span's, past every row it wrote; its value where it lies.
+                unsafe { *e.at(o).expect("resolved") = v };
+            }
+        } else {
+            let (r, at) = self.spans[s];
+            // SAFETY: as above.
+            unsafe { room.put(r, at + o, row) };
+        }
         self.end += 1;
         self.n += 1;
     }
     /// A row in no known order (its batch is sorted whole).
     pub fn add(&mut self, row: &[i64], rel: &Rel) {
         self.write(row, rel);
+        self.seen.stale = true;
         self.lost = true;
     }
     /// A row of the device's fixpoint and the round that made it (decision 0311: its level, above the run's base).
@@ -2029,6 +2143,23 @@ impl Fresh {
         let k = rel.k;
         if self.n == 0 {
             self.order.clone_from(&rel.idx[0].cols);
+        }
+        // A row written already this wave is not written again (`Seen`).
+        if self.seen.stale {
+            self.reseen(k);
+        }
+        let q = self.end as u32;
+        let Fresh { seen, room, spans, span_cols, .. } = self;
+        let same = |p: u32| {
+            let (s, o) = ((p / rows::WAVE_SPAN) as usize, p % rows::WAVE_SPAN);
+            span_cols[s * k..s * k + k].iter().zip(row).enumerate().all(|(c, (e, &v))| match e.at(o) {
+                // SAFETY: a written slot's value where it lies.
+                Some(x) => (unsafe { *x }) == v,
+                None => room.as_deref().is_some_and(|room| Slots { room, spans }.value(p, k, c) == v),
+            })
+        };
+        if seen.find_or_add(Seen::hash(row.iter().copied()), q, same).is_some() {
+            return;
         }
         if !self.lost && self.n > self.settled && runs::known_beyond_runs() {
             let cols = &rel.idx[0].cols;
@@ -2060,6 +2191,7 @@ impl Fresh {
         self.settled = 0;
         self.lost = true;
         self.breaks.clear();
+        self.seen.stale = true;
     }
     /// Drops the rows `rel` holds and the repeats: the rest, distinct, sorted by `rel`'s first order (so a wave's rows
     /// are checked against it as one sorted batch, each run searched once in order, not row by row), laid out in
@@ -2080,7 +2212,7 @@ impl Fresh {
             return;
         }
         let room = Arc::clone(self.room.as_ref().expect("rows in a room"));
-        let data = Slots { room: &room, spans: &self.spans }.resolved(k);
+        let data = SlotRuns { slots: Slots { room: &room, spans: &self.spans }, k, runs: std::mem::take(&mut self.span_cols) };
         // The first order's sort (`runs::cmp_vals`: the columns in turn).
         let cols = &rel.idx[0].cols;
         let cmp = |a: u32, b: u32| -> std::cmp::Ordering {
@@ -2147,10 +2279,14 @@ impl Fresh {
             // SAFETY: its slots are this writer's, and it alone reads and writes them now.
             unsafe { data.put(q, row) }
         }, levels);
+        // Its spans' columns where they lie, kept for the next rows (the rows moved, not the spans).
+        self.span_cols = data.runs;
         self.n = src.len();
         self.settled = self.n;
         self.end = self.n;
         self.holes.clear();
+        // Its rows moved: their slots by hash made again at the next offer.
+        self.seen.stale = true;
         if !self.levels.is_empty() {
             self.levels.truncate(self.n);
         }
@@ -2162,6 +2298,7 @@ impl Fresh {
     /// as they lie, after these (no row moves): this one's last span's rest is a hole.
     fn absorb(&mut self, mut o: Fresh) {
         self.emitted += o.emitted;
+        self.seen.stale = true;
         if o.n == 0 {
             return;
         }
@@ -2201,6 +2338,7 @@ impl Fresh {
             self.settled = o.settled;
         }
         self.spans.append(&mut o.spans);
+        self.span_cols.append(&mut o.span_cols);
         self.end = base + o.end;
         self.n += o.n;
     }
@@ -6767,6 +6905,10 @@ impl Csr {
     /// The rows of `rel` whose one key column holds `v`, by its value-keyed index (`node_rows`), `hint` where the last
     /// probe ended: `None` when it has none (a view, dead rows, rows in several parts, a key of several columns).
     pub(super) fn by_value<'a>(&'a self, rel: &InRel, v: i64, hint: &mut u32) -> Option<&'a [u32]> {
+        Some(self.by_value_index(rel)?.rows(v, hint))
+    }
+    /// Its value-keyed index (`by_value`'s), read in place: a reader of many keys resolves it once.
+    pub(super) fn by_value_index<'a>(&'a self, rel: &InRel) -> Option<rerail_blocks::relation::NodeIndex<'a>> {
         if !self.by_value_kind() {
             return None;
         }
@@ -6779,9 +6921,7 @@ impl Csr {
                 self.by_value.get()?
             }
         };
-        // SAFETY of the lifetime: the index's rows lie in its block, which `ib` keeps as long as this index.
-        let rows: &[u32] = ib.relation().node_index(*i).rows(v, hint);
-        Some(unsafe { std::slice::from_raw_parts(rows.as_ptr(), rows.len()) })
+        Some(ib.relation().node_index(*i))
     }
     /// Whether `rel`'s rows hold `v` in this index's one column, by its node-keyed index (decision 0694 step 1):
     /// `None` when it has none (a view, dead rows, rows in several parts).

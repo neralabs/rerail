@@ -970,6 +970,26 @@ impl IntCol {
         read(self.runs.as_slice(), k, self.rbits) as usize
     }
 
+    /// Values at places `at` into `out` (as `get` reads each), its kind matched once for them all.
+    #[inline]
+    pub fn gather(&self, at: &[u32], out: &mut [i64]) {
+        debug_assert_eq!(at.len(), out.len());
+        match self.tag {
+            CONST => out.fill(self.base),
+            PACK => {
+                let (d, bits, mask) = (self.data.as_slice(), self.bits, u64::MAX >> (64 - self.bits));
+                for (o, &i) in out.iter_mut().zip(at) {
+                    *o = self.base.wrapping_add(rd(d, i as usize, bits, mask) as i64);
+                }
+            }
+            _ => {
+                for (o, &i) in out.iter_mut().zip(at) {
+                    *o = self.get(i as usize);
+                }
+            }
+        }
+    }
+
     /// Value `i`, read from the descriptor's fields: no `Dec` made (a sealed chunk's read, decision 0622, is one of
     /// these per row read at random).
     #[inline]

@@ -31,6 +31,14 @@ pub trait Site {
     fn read_range(r: Self::Rel<'_>, col: usize, from: u32, out: &mut [i64]);
     /// Row `row`'s column `col`.
     fn get(r: Self::Rel<'_>, row: u32, col: usize) -> i64;
+    /// Column `col` of each match's row (`(place, row)`, as `find` gives them) into `out`, as `get` reads each: a site
+    /// that reads a batch of rows at once resolves where they lie once for them.
+    #[inline(always)]
+    fn gather(r: Self::Rel<'_>, rows: &[(u16, u32)], col: usize, out: &mut [i64]) {
+        for (o, &(_, p)) in out.iter_mut().zip(rows) {
+            *o = Self::get(r, p, col);
+        }
+    }
     /// The matches in `o` of each of `at`'s rows (a chunk's live rows' places), their keys' values `kv` (key by key,
     /// `CHUNK` a key) matched to the relation's columns `cols`: each `(its place, the match's row)` into `pairs`, in
     /// `at`'s order and each one's in the order's; only each one's first where `first`. Each time `pairs` is full it

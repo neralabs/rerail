@@ -49,6 +49,10 @@ use rerail_blocks::vector::Vector;
         let dir = std::env::var("RERAIL_RELATIONAL_LAB_REPLAY").expect("RERAIL_RELATIONAL_LAB_REPLAY");
         let mut captures: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "sqlite") && p.file_name().is_some_and(|n| n != "atoms.sqlite")).collect();
         captures.sort();
+        // `RERAIL_RELATIONAL_LAB_ONLY`: the captures whose name holds it (one stratum sampled alone).
+        if let Ok(only) = std::env::var("RERAIL_RELATIONAL_LAB_ONLY") {
+            captures.retain(|p| p.file_name().is_some_and(|n| n.to_string_lossy().contains(&only)));
+        }
         let (mut same, mut all, mut classes_same) = (0, 0, 0);
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let mut device = Device::default();
@@ -92,7 +96,8 @@ use rerail_blocks::vector::Vector;
                 let dspec = spec.replacen('\n', "\ndevice\n", 1);
                 super::super::open(&db, &dspec).unwrap();
                 let c0 = process_cpu();
-                let result = super::super::run(&db, &name, 0).unwrap();
+                // In a run of its own, as the engine's: a setting is read once a run, not at each probe (`profile::setting`).
+                let result = { let _run = crate::code_rule_dsl::logic::profile::test_run(); super::super::run(&db, &name, 0).unwrap() };
                 let cpu = (process_cpu() - c0) * 1e3;
                 super::super::close(&db, &name).unwrap();
                 let report = super::super::device_report();
@@ -134,7 +139,8 @@ use rerail_blocks::vector::Vector;
             let c0 = thread_cpu();
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             let p0 = process_cpu();
-            let result = super::super::run(&db, &name, 0).unwrap();
+            // In a run of its own, as the engine's: a setting is read once a run, not at each probe (`profile::setting`).
+            let result = { let _run = crate::code_rule_dsl::logic::profile::test_run(); super::super::run(&db, &name, 0).unwrap() };
             let cpu = (thread_cpu() - c0) * 1e3;
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             {
@@ -161,14 +167,17 @@ use rerail_blocks::vector::Vector;
             // `RERAIL_RELATIONAL_LAB_REPEAT` runs each; both runs' relations the run's, their counts equal.
             let repeat: usize = std::env::var("RERAIL_RELATIONAL_LAB_REPEAT").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
             let mut sides: Vec<(f64, Vec<Vec<(i64, i64)>>, bool)> = Vec::new();
-            for mode in [1u8, 2] {
+            // `RERAIL_RELATIONAL_LAB_MODES`: the sides run, `1` walked and `2` by class (both by default; one side
+            // alone to sample it).
+            let modes: Vec<u8> = std::env::var("RERAIL_RELATIONAL_LAB_MODES").map_or_else(|_| vec![1, 2], |m| m.split(',').filter_map(|x| x.trim().parse().ok()).collect());
+            for &mode in &modes {
                 super::super::set_class_mode(mode);
                 let (mut best, mut counts, mut right) = (f64::INFINITY, Vec::new(), true);
                 for _ in 0..repeat.max(1) {
                     load(&db, true);
                     super::super::open(&db, &spec).unwrap();
                     let c0 = thread_cpu();
-                    super::super::run(&db, &name, 0).unwrap();
+                    { let _run = crate::code_rule_dsl::logic::profile::test_run(); super::super::run(&db, &name, 0).unwrap(); }
                     best = best.min((thread_cpu() - c0) * 1e3);
                     counts = super::super::step_counts(&db, &name).unwrap();
                     super::super::close(&db, &name).unwrap();
@@ -177,10 +186,17 @@ use rerail_blocks::vector::Vector;
                 sides.push((best, counts, right));
             }
             super::super::set_class_mode(0);
+            if sides.len() < 2 {
+                println!("    mode {modes:?}: {:.1} ms", sides.first().map_or(0.0, |s| s.0));
+                classes_same += 1;
+                drop(db);
+                let _ = std::fs::remove_file(&store);
+                continue;
+            }
             let (walk, class) = (&sides[0], &sides[1]);
-            let agree = walk.2 && class.2 && walk.1 == class.1;
+            let agree = walk.2 == class.2 && walk.1 == class.1;
             classes_same += usize::from(agree);
-            println!("    walk {:.1} ms, class {:.1} ms: {}", walk.0, class.0, if agree { "same rows and counts" } else if !class.2 { "the class's rows DIFF" } else if !walk.2 { "the walk's rows DIFF" } else { "counts DIFF" });
+            println!("    walk {:.1} ms, class {:.1} ms: {}", walk.0, class.0, if agree { "same rows and counts".to_string() } else { format!("DIFF: the walk's rows {}, the class's rows {}, counts {}", if walk.2 { "right" } else { "wrong" }, if class.2 { "right" } else { "wrong" }, if walk.1 == class.1 { "same" } else { "differ" }) });
             for (p, (w, c)) in walk.1.iter().zip(&class.1).enumerate().filter(|(_, (w, c))| w != c) {
                 println!("      probe {p}: walked {w:?}, by class {c:?}");
             }

@@ -109,9 +109,62 @@ pub(super) struct Order<'a> {
     test_only: bool,
     /// The key columns its probe matches exactly (`cands::exact_cols`), not checked again.
     exact: u64,
+    /// The step's read resolved once for a chunk's keys at a time (`Fast`), and its place in a value-keyed index.
+    fast: Fast<'a>,
+    fast_hint: Cell<u32>,
     /// A level's pairs (`run_pairs`), at the second step: each left row's group of right rows (`rids[at[g]..at[g +
     /// 1]]`, `g` the key after the step's own), in place of a probe.
     pairs: Option<RefCell<Groups>>,
+}
+
+/// A probe step's read, resolved once for its run (`Order::fast_of`), where its keys are its index's whole key and
+/// nothing narrows it (no range, no level's pairs): a chunk's keys then read it in one loop, not each through the
+/// walk's probe (`cands::candidates`).
+pub(super) enum Fast<'a> {
+    No,
+    /// A one-column key's rows by the input's value-keyed index (`Csr::by_value_index`).
+    ByValue(rerail_blocks::relation::NodeIndex<'a>, &'a InRel),
+    /// A key's rows by an order on exactly its columns (`Csr::runs`): the key's value for each of the order's columns
+    /// (`perm`, its place in the step's keys).
+    Runs(&'a Index, &'a InRel, [u8; KEYS]),
+    /// A view's source tested for a key (`View::tests_keys`): the view's key columns and the one it looks up by.
+    Member(&'a View, &'a [usize], usize),
+    /// A key's candidates by the hashed index in the input's block (`Csr::get`): its bucket's rows, each checked
+    /// against the key. A chunk's keys hashed in one pass, then each bucket read.
+    Group(&'a Csr, &'a InRel),
+}
+
+impl<'a> Order<'a> {
+    /// Step `src`'s read by `keys` (all bound, `nk` of them), resolved once (`Fast`).
+    fn fast_of(j: &'a JoinRule, src: &'a Src, keys: &[(usize, Key)]) -> Fast<'a> {
+        let Src::In(r, x) = src else { return Fast::No };
+        let (rel, ix) = j.src_in(r, x);
+        let nk = keys.len();
+        if nk == 0 || nk > KEYS || ix.cols.len() != nk || !ix.cols.iter().zip(keys).all(|(&c, &(k, _))| c == k) {
+            return Fast::No;
+        }
+        if rel.view.is_none() {
+            if nk == 1 && let Some(ni) = ix.by_value_index(rel) {
+                return Fast::ByValue(ni, rel);
+            }
+            if let Some(index) = ix.runs(rel) && index.cols.len() >= nk && index.cols[..nk].iter().all(|c| ix.cols.contains(c)) {
+                let mut perm = [0u8; KEYS];
+                for (i, c) in index.cols[..nk].iter().enumerate() {
+                    perm[i] = ix.cols.iter().position(|x| x == c).expect("a key column") as u8;
+                }
+                return Fast::Runs(index, rel, perm);
+            }
+            // The walk's last resort for an input (`cands::candidates`): its block's hashed index.
+            if !ix.keyed && ix.block.is_some() {
+                return Fast::Group(ix, rel);
+            }
+            return Fast::No;
+        }
+        match rel.view.as_ref() {
+            Some(v) if ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Fast::Member(v, &ix.cols, ix.lead),
+            _ => Fast::No,
+        }
+    }
 }
 
 impl Order<'_> {
@@ -156,6 +209,7 @@ impl Order<'_> {
         });
     }
 }
+
 
 /// A view as the walk reads it (`Site::View`, a view part's reader): a probe's matches through its step's order
 /// (`Order::probe`), a scan's rows its first step's (`Held`, each window's as it runs), each its step's tests held;
@@ -247,6 +301,8 @@ struct Out {
     row: Vector<i64>,
     /// Slots preset by the caller (or a value of `each`): the head reads them as they are.
     preset: Vec<(usize, i64)>,
+    /// The head's terms as a chunk reads them (`emit`'s, kept for the next).
+    terms: Vec<HeadTerm>,
 }
 
 impl Site for SetfixSite {
@@ -319,6 +375,27 @@ impl Site for SetfixSite {
         value(r.rows, r.id(row), col)
     }
 
+    /// An input's matches read a batch at a time where they lie (`Rows::gather`: a part, a chunk and a column's
+    /// kind resolved once a run of them); the rest as `get` reads each.
+    fn gather(r: Held<'_>, rows: &[(u16, u32)], col: usize, out: &mut [i64]) {
+        match r.rows {
+            Rows::In(rel) if rel.view.is_none() && col != PAIR => {
+                let mut ids = [0u32; 256];
+                for (rs, os) in rows.chunks(ids.len()).zip(out.chunks_mut(ids.len())) {
+                    for (x, &(_, p)) in ids.iter_mut().zip(rs) {
+                        *x = r.id(p);
+                    }
+                    rel.rows.gather(col, &ids[..rs.len()], os);
+                }
+            }
+            _ => {
+                for (o, &(_, p)) in out.iter_mut().zip(rows) {
+                    *o = Self::get(r, p, col);
+                }
+            }
+        }
+    }
+
     /// Each key's candidates as the walk's probe gives them, the dead ones skipped and each key column checked (a
     /// probe's candidates may lead with some of its key, or hold rows in no order yet).
     fn find<F: FnMut(&mut Pairs)>(_r: Held<'_>, o: &Order<'_>, cols: &[usize], kv: &Keys, at: &[u16], first: bool, pairs: &mut Pairs, full: &mut F) {
@@ -347,16 +424,123 @@ impl Site for SetfixSite {
             return;
         }
         let nk = o.keys.len();
+        let mut push = |pairs: &mut Pairs, p: u16, id: u32| {
+            pairs.push((p, id));
+            if pairs.is_full() {
+                full(pairs);
+            }
+        };
+        match &o.fast {
+            // A one-column key's rows by its value-keyed index, resolved once: a key's rows are its place's slice.
+            Fast::ByValue(ni, rel) => {
+                let mut hint = o.fast_hint.get();
+                let k = kv.col(0);
+                for (j, &p) in at.iter().enumerate() {
+                    for &id in ni.rows(k[j], &mut hint) {
+                        if is_dead(&rel.dead, id) {
+                            continue;
+                        }
+                        push(pairs, p, id);
+                        if first {
+                            break;
+                        }
+                    }
+                }
+                o.fast_hint.set(hint);
+                return;
+            }
+            // A key's rows by an order on exactly its columns: each run searched from where the last key ended in it
+            // (the keys come sorted), a key equal to the last answered as it was where only its being held is asked.
+            Fast::Runs(index, rel, perm) => {
+                let mut st = o.state.borrow_mut();
+                let hints = &mut st.1;
+                let mut key = [0i64; KEYS];
+                let mut last = [0i64; KEYS];
+                let mut had: Option<bool> = None;
+                for (j, &p) in at.iter().enumerate() {
+                    for (i, k) in key[..nk].iter_mut().enumerate() {
+                        *k = kv.get(perm[i] as usize, j);
+                    }
+                    if first && let Some(h) = had && key[..nk] == last[..nk] {
+                        if h {
+                            push(pairs, p, 0);
+                        }
+                        continue;
+                    }
+                    let found = index.find_at(&rel.rows, rel.k, &key[..nk], None, hints);
+                    let mut hit = false;
+                    'parts: for part in found.parts() {
+                        for id in part.iter() {
+                            if is_dead(&rel.dead, id) {
+                                continue;
+                            }
+                            hit = true;
+                            push(pairs, p, id);
+                            if first {
+                                break 'parts;
+                            }
+                        }
+                    }
+                    last[..nk].copy_from_slice(&key[..nk]);
+                    had = Some(hit);
+                }
+                return;
+            }
+            // Whether a view's source holds a key, where nothing of its row is read (`first`): the source's own test.
+            Fast::Member(v, icols, lead) if first => {
+                let mut st = o.state.borrow_mut();
+                let cursor = &mut st.0.cursor;
+                let mut key = [0i64; KEYS];
+                for (j, &p) in at.iter().enumerate() {
+                    for (i, k) in key[..nk].iter_mut().enumerate() {
+                        *k = kv.get(i, j);
+                    }
+                    let held = v.tests_keys(icols, &key[..nk], *lead, cursor).unwrap_or_else(|| {
+                        let mut hit = false;
+                        v.each_keyed(icols, &key[..nk], *lead, &mut |r| hit = hit || icols.iter().zip(&key[..nk]).all(|(&c, &k)| v.src.value(r as usize, v.cols[c]) == k));
+                        hit
+                    });
+                    if held {
+                        push(pairs, p, 0);
+                    }
+                }
+                return;
+            }
+            Fast::Group(ix, rel) => {
+                let Some((ib, gi)) = ix.block.as_ref() else { unreachable!("a hashed index in its block") };
+                let index = ib.relation();
+                let n = at.len();
+                // The chunk's keys' hashes, a key column at a time (`Csr::get`'s fold).
+                let mut h = [rerail_blocks::SEED; CHUNK];
+                for i in 0..nk {
+                    for (x, &v) in h[..n].iter_mut().zip(kv.col(i)) {
+                        *x = rerail_blocks::mix(*x, v);
+                    }
+                }
+                let exact = o.exact;
+                let rows = &rel.rows;
+                for (j, &p) in at.iter().enumerate() {
+                    for &id in index.group(*gi, h[j]) {
+                        if is_dead(&rel.dead, id) || !(0..nk).all(|i| exact >> cols[i] & 1 != 0 || rows.get(id, cols[i]) == kv.get(i, j)) {
+                            continue;
+                        }
+                        push(pairs, p, id);
+                        if first {
+                            break;
+                        }
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
         let mut key = [0i64; KEYS];
         for (j, &p) in at.iter().enumerate() {
             for (i, k) in key[..kv.len()].iter_mut().enumerate() {
                 *k = kv.get(i, j);
             }
             o.probe(&key[..kv.len()], &cols[..nk], |id| {
-                pairs.push((p, id));
-                if pairs.is_full() {
-                    full(pairs);
-                }
+                push(pairs, p, id);
                 !first
             });
         }
@@ -369,41 +553,66 @@ impl Site for SetfixSite {
         let o = &mut *o;
         // SAFETY: the writers `run_class` borrowed for the call (`Out`); only the sink reads them meanwhile.
         let (syms, fresh) = unsafe { (&mut *o.syms, &mut *o.fresh) };
+        // Each head term's value resolved once for the chunk: a chunk column, a constant (a preset slot's too), or a
+        // cat of two such; then each row is its terms read, no search a row.
+        let val = |k: usize| o.preset.iter().find(|p| p.0 == k).map_or(HeadVal::Col(k), |p| HeadVal::Const(p.1));
+        let mut terms = std::mem::take(&mut o.terms);
+        terms.clear();
+        for (i, t) in s.j.out.iter().enumerate() {
+            terms.push(match t {
+                _ if let Some(&(_, x)) = s.cats.iter().find(|c| c.0 == i) => HeadTerm::Val(val(x)),
+                Term::Slot(k) => HeadTerm::Val(val(*k)),
+                Term::Const(v) => HeadTerm::Val(HeadVal::Const(*v)),
+                Term::Cat(a, b) => HeadTerm::Cat(val(*a), val(*b)),
+            });
+        }
+        let get = |h: HeadVal, r: usize| match h {
+            HeadVal::Col(k) => c.cols[k][r],
+            HeadVal::Const(v) => v,
+        };
+        let mut row = std::mem::take(&mut o.row);
+        row.clear();
+        row.resize(terms.len(), 0);
+        let rel = &s.store.rels[s.head];
         for &r in &at[..n] {
             if o.error.is_some() {
-                return;
+                break;
             }
-            let slot = |k: usize| o.preset.iter().find(|p| p.0 == k).map_or(c.cols[k][r as usize], |p| p.1);
-            let mut row = std::mem::take(&mut o.row);
-            row.clear();
-            for (n, t) in s.j.out.iter().enumerate() {
-                let v = match t {
-                    _ if let Some(&(_, x)) = s.cats.iter().find(|c| c.0 == n) => slot(x),
-                    Term::Slot(k) => slot(*k),
-                    Term::Const(v) => *v,
-                    Term::Cat(a, b) => {
-                        let (a, b) = (slot(*a), slot(*b));
-                        cat(syms, a, b)
-                    }
+            let r = r as usize;
+            for (x, t) in row.iter_mut().zip(terms.iter()) {
+                *x = match *t {
+                    HeadTerm::Val(h) => get(h, r),
+                    HeadTerm::Cat(a, b) => cat(syms, get(a, r), get(b, r)),
                 };
-                row.push(v);
             }
             o.n += 1;
             if let Some(out) = o.collect {
                 // SAFETY: as the writers'.
                 unsafe { &mut *out }.extend_from_slice(&row);
+            } else if fresh[s.head].n + rel.n >= s.cap {
+                o.error = Some(super::super::width::too_wide(&rel.table, s.cap));
             } else {
-                let rel = &s.store.rels[s.head];
-                if fresh[s.head].n + rel.n >= s.cap {
-                    o.error = Some(super::super::width::too_wide(&rel.table, s.cap));
-                } else {
-                    fresh[s.head].emitted += 1;
-                    fresh[s.head].offer(&row, rel);
-                }
+                fresh[s.head].emitted += 1;
+                fresh[s.head].offer(&row, rel);
             }
-            o.row = row;
         }
+        o.row = row;
+        o.terms = terms;
     }
+}
+
+/// A head term's value for a chunk's rows (`SetfixSite::emit`): a slot's column, or a constant.
+#[derive(Clone, Copy)]
+enum HeadVal {
+    Col(usize),
+    Const(i64),
+}
+
+/// A head term, resolved once a chunk: a value, or the cat of two.
+#[derive(Clone, Copy)]
+enum HeadTerm {
+    Val(HeadVal),
+    Cat(HeadVal, HeadVal),
 }
 
 /// How the walk's joins run (`RERAIL_SETFIX_CLASSES`): walked (`off`, the default while the design's step 4 has not
@@ -1014,7 +1223,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
         head,
         store,
         cap: super::super::width::Limits::here().cap,
-        out: RefCell::new(Out { syms, fresh, collect: collect.map(|c| c as *mut Vector<i64>), n: 0, error: None, row: Vector::new(), preset: preset.to_vec() }),
+        out: RefCell::new(Out { syms, fresh, collect: collect.map(|c| c as *mut Vector<i64>), n: 0, error: None, row: Vector::new(), preset: preset.to_vec(), terms: Vec::new() }),
     };
     // The bindings' slots: the caller's preset, then each value of `each` in turn (into the same collect vector).
     let mut each = each.take();
@@ -1039,7 +1248,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
         .enumerate()
         .map(|(i, st)| match st {
             // An aggregate's probe: no range (the walk's fold reads every match).
-            Step::Scalar { src, keys, .. } if i > 0 => Some(Order { j, src, store, keys, range: None, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), tests: &[], test_only: false, exact: 0, pairs: None }),
+            Step::Scalar { src, keys, .. } if i > 0 => Some(Order { j, src, store, keys, range: None, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), tests: &[], test_only: false, exact: 0, fast: Fast::No, fast_hint: Cell::new(0), pairs: None }),
             Step::Atom { src, keys, binds, tests, neg } if i > 0 => {
                 let pairs = i == 1 && paired.is_some();
                 let range = if pairs { None } else { j.ranges.get(i).copied().flatten() };
@@ -1050,7 +1259,9 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
                 let plain = j.fused_at(i).is_none() && range.is_none() && !pairs;
                 let test_only = plain && (*neg || binds.is_empty());
                 let exact = if keys.is_empty() || pairs { 0 } else { cands::exact_cols(j, src, false) };
-                Some(Order { j, src, store, keys, range, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), tests, test_only, exact, pairs: pairs.then(Default::default) })
+                // The step's read, whatever the walk fuses after it (the class runs those filters as its own parts).
+                let fast = if range.is_none() && !pairs { Order::fast_of(j, src, keys) } else { Fast::No };
+                Some(Order { j, src, store, keys, range, state: RefCell::new((LastProbe::for_steps(1).pop().flatten().expect("a probe state"), [0; runs::HINTS])), tests, test_only, exact, fast, fast_hint: Cell::new(0), pairs: pairs.then(Default::default) })
             }
             _ => None,
         })

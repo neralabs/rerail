@@ -553,6 +553,13 @@ pub enum Val {
 /// in a view part's table of its chunk's matches).
 pub(crate) trait Cols: Copy {
     fn col(&self, p: u32, c: usize) -> i64;
+    /// Column `c` of each of `pairs`' matches into `out`, as `col` reads each.
+    #[inline(always)]
+    fn gather(&self, pairs: &[(u16, u32)], c: usize, out: &mut [i64]) {
+        for (o, &(_, p)) in out.iter_mut().zip(pairs) {
+            *o = self.col(p, c);
+        }
+    }
 }
 
 /// A relation's rows as its site holds them, read where they lie: a match's column `c` its column `cols[c]`.
@@ -572,6 +579,10 @@ impl<D: Site> Cols for RelCols<'_, '_, D> {
     #[inline(always)]
     fn col(&self, p: u32, c: usize) -> i64 {
         D::get(self.rel, p, self.cols[c])
+    }
+    #[inline(always)]
+    fn gather(&self, pairs: &[(u16, u32)], c: usize, out: &mut [i64]) {
+        D::gather(self.rel, pairs, self.cols[c], out)
     }
 }
 
@@ -848,10 +859,9 @@ pub(crate) fn give<M: Cols, const S: usize, N: FnMut(&mut Chunk<S>)>(carry: &[us
         }
         match plain {
             Some(binds) => {
+                // A column at a time, its matches' values read at once (`Cols::gather`).
                 for &(col, slot) in binds {
-                    for (x, &(_, pl)) in o.cols[slot][at..at + take].iter_mut().zip(p) {
-                        *x = m.col(pl, col);
-                    }
+                    m.gather(p, col, &mut o.cols[slot][at..at + take]);
                 }
             }
             None => {
