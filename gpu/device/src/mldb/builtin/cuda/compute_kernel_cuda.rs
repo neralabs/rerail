@@ -420,6 +420,9 @@ struct Attributes {
     max_shared_per_block_optin: i32,
     pageable_uses_host_page_tables: i32,
     host_pointer_for_registered_mem: i32,
+    /// Whether pages mapped read-only may be registered (`CU_MEMHOSTREGISTER_READ_ONLY`); -1 where the API has no
+    /// such attribute.
+    read_only_host_register: i32,
     warp_size: i32,
     multiprocessors: i32,
 }
@@ -430,6 +433,7 @@ const CUDA_ATTRIBUTES: Attributes = Attributes {
     max_shared_per_block_optin: 97,
     pageable_uses_host_page_tables: 100,
     host_pointer_for_registered_mem: 91,
+    read_only_host_register: 113,
     warp_size: 10,
     multiprocessors: 16,
 };
@@ -440,6 +444,7 @@ const HIP_ATTRIBUTES: Attributes = Attributes {
     max_shared_per_block_optin: 75,
     pageable_uses_host_page_tables: 66,
     host_pointer_for_registered_mem: 4,
+    read_only_host_register: -1,
     warp_size: 87,
     // A Radeon's are its work-group processors (6 on a 680M).
     multiprocessors: 63,
@@ -452,6 +457,8 @@ const HIP_PROPS_ARCH_NAME: usize = 1160;
 const CUDA_ERROR_HOST_MEMORY_ALREADY_REGISTERED: CUresult = 712;
 const CU_MEMHOSTREGISTER_PORTABLE: u32 = 0x01;
 const CU_MEMHOSTREGISTER_DEVICEMAP: u32 = 0x02;
+const CU_MEMHOSTREGISTER_READ_ONLY: u32 = 0x08;
+const CUDA_ERROR_INVALID_VALUE: CUresult = 1;
 const CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES: i32 = 1;
 const CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES: i32 = 8;
 
@@ -787,6 +794,10 @@ pub struct CudaDevice {
     /// and a page registered at open to confirm it: HIP on Windows says so, and maps it elsewhere): then a wrap may
     /// span several registrations (`register_runs`); else each wrap lies in one (`register_mapped`).
     host_pointer: bool,
+    /// Whether the driver registers pages the host maps read-only (a frozen block's), mapped read-only to the device
+    /// (`CU_MEMHOSTREGISTER_READ_ONLY`): a discrete GPU registers every wrap, and without the flag it refuses those
+    /// pages as an invalid value.
+    read_only_register: bool,
 }
 
 unsafe impl Send for CudaDevice {}
@@ -875,6 +886,7 @@ impl CudaDevice {
             let max_shared_per_block = attr(at.max_shared_per_block_optin)? as u32;
             let pageable = attr(at.pageable_uses_host_page_tables).unwrap_or(0) != 0;
             let says_host_pointer = attr(at.host_pointer_for_registered_mem).unwrap_or(0) != 0;
+            let read_only_register = at.read_only_host_register >= 0 && attr(at.read_only_host_register).unwrap_or(0) != 0;
             let simd_width = attr(at.warp_size)? as u32;
             let multiprocessors = attr(at.multiprocessors)? as u32;
             if simd_width != 32 && simd_width != 64 {
@@ -910,7 +922,7 @@ impl CudaDevice {
             // and maps it elsewhere (0440, "The HIP backend": the device then read unmapped addresses, the IOMMU
             // faulted, and the host's hypervisor missed its DPC deadline). A page registered tells.
             let host_pointer = says_host_pointer && registered_at_host_address(a)?;
-            Ok(CudaDevice { ctx, vendor: a.vendor, sm, arch, simd_width, multiprocessors, max_shared_per_block, pageable, host_pointer })
+            Ok(CudaDevice { ctx, vendor: a.vendor, sm, arch, simd_width, multiprocessors, max_shared_per_block, pageable, host_pointer, read_only_register })
         }
     }
 
@@ -1130,10 +1142,10 @@ pub unsafe fn wrap_host_memory(device: &CudaDevice, ptr: *mut u8, len: usize) ->
     }
     let a = device.current();
     if device.host_pointer {
-        let runs = register_runs(a, ptr as u64, len as u64)?;
+        let runs = register_runs(a, ptr as u64, len as u64, device.read_only_register)?;
         return wrap(ptr as DevPtr, Registration::Runs(runs));
     }
-    let (dev, registered) = register_mapped(a, ptr as u64, len as u64)?;
+    let (dev, registered) = register_mapped(a, ptr as u64, len as u64, device.read_only_register)?;
     wrap(dev, registered)
 }
 
@@ -1142,7 +1154,7 @@ pub unsafe fn wrap_host_memory(device: &CudaDevice, ptr: *mut u8, len: usize) ->
 /// else its pages become a run of their own; pages the driver pinned itself (`cuMemHostAlloc`'s, error 712) are read
 /// where it maps them, when that is one span. A wrap over pages of several registrations has no single device
 /// address: an error, never an address the device does not map.
-fn register_mapped(a: &Api, at: u64, len: u64) -> Result<(DevPtr, Registration), String> {
+fn register_mapped(a: &Api, at: u64, len: u64, read_only: bool) -> Result<(DevPtr, Registration), String> {
     let page = page_bytes();
     let (lo, hi) = (at / page * page, (at + len.max(1)).div_ceil(page) * page);
     let mut runs = REGISTERED.lock().unwrap_or_else(|p| p.into_inner());
@@ -1155,8 +1167,7 @@ fn register_mapped(a: &Api, at: u64, len: u64) -> Result<(DevPtr, Registration),
         [] => {}
         _ => return Err(format!("{len} bytes at {at:#x} span pages of {} registrations: no one device address", over.len())),
     }
-    let flags = CU_MEMHOSTREGISTER_PORTABLE | CU_MEMHOSTREGISTER_DEVICEMAP;
-    let r = unsafe { (a.cu_mem_host_register)(lo as Ptr, (hi - lo) as usize, flags) };
+    let r = register(a, lo, hi, read_only);
     let device_pointer = |p: u64| {
         let mut dev = 0;
         ck(unsafe { (a.cu_mem_host_get_device_pointer)(&mut dev, p as Ptr, 0) }, "cuMemHostGetDevicePointer").map(|()| dev)
@@ -1168,7 +1179,7 @@ fn register_mapped(a: &Api, at: u64, len: u64) -> Result<(DevPtr, Registration),
         }
         return Ok((first, Registration::None));
     }
-    ck(r, "cuMemHostRegister")?;
+    ck(r, "cuMemHostRegister").map_err(|e| refused(e, lo, hi))?;
     match device_pointer(lo) {
         Ok(dev) => {
             runs.insert(lo, Run { end: hi, holders: 1, dev });
@@ -1179,6 +1190,38 @@ fn register_mapped(a: &Api, at: u64, len: u64) -> Result<(DevPtr, Registration),
             Err(e)
         }
     }
+}
+
+/// Registers the pages `[lo, hi)`, mapped for the device. Pages the host maps read-only (a frozen block's) the driver
+/// refuses as an invalid value; where it registers them read-only (`read_only`), they are registered so, and the
+/// device reads them only, as a frozen block is read. (A run keeps its flags while it is held: a frozen block is not
+/// made writable again.)
+fn register(a: &Api, lo: u64, hi: u64, read_only: bool) -> CUresult {
+    let flags = CU_MEMHOSTREGISTER_PORTABLE | CU_MEMHOSTREGISTER_DEVICEMAP;
+    let r = unsafe { (a.cu_mem_host_register)(lo as Ptr, (hi - lo) as usize, flags) };
+    if r == CUDA_ERROR_INVALID_VALUE && read_only {
+        return unsafe { (a.cu_mem_host_register)(lo as Ptr, (hi - lo) as usize, flags | CU_MEMHOSTREGISTER_READ_ONLY) };
+    }
+    r
+}
+
+/// A registration's refusal `e` of the pages `[lo, hi)`, with the bytes and (on Linux) the process's mappings over
+/// them: the driver registers only pages mapped readable and writable, so a mapping's permissions or its file usually
+/// say why.
+fn refused(e: String, lo: u64, hi: u64) -> String {
+    let mut out = format!("{e}: {} bytes at {lo:#x}", hi - lo);
+    #[cfg(target_os = "linux")]
+    if let Ok(maps) = std::fs::read_to_string("/proc/self/maps") {
+        let over: Vec<&str> = maps
+            .lines()
+            .filter(|l| {
+                let span = l.split_whitespace().next().and_then(|r| r.split_once('-'));
+                span.and_then(|(a, b)| Some((u64::from_str_radix(a, 16).ok()?, u64::from_str_radix(b, 16).ok()?))).is_some_and(|(a, b)| a < hi && b > lo)
+            })
+            .collect();
+        out.push_str(&format!("; mapped as: {}", if over.is_empty() { "nothing".to_string() } else { over.join(" | ") }));
+    }
+    out
 }
 
 /// A run of pages registered with the driver for wraps (`wrap_host_memory`): its end, and how many wraps hold it.
@@ -1199,7 +1242,7 @@ fn page_bytes() -> u64 {
 }
 
 /// Registers the pages of `[at, at + len)` that no run holds, as runs, and holds every run in it: the runs' starts.
-fn register_runs(a: &Api, at: u64, len: u64) -> Result<Vec<u64>, String> {
+fn register_runs(a: &Api, at: u64, len: u64, read_only: bool) -> Result<Vec<u64>, String> {
     let page = page_bytes();
     let (lo, hi) = (at / page * page, (at + len.max(1)).div_ceil(page) * page);
     let mut runs = REGISTERED.lock().unwrap_or_else(|p| p.into_inner());
@@ -1219,7 +1262,7 @@ fn register_runs(a: &Api, at: u64, len: u64) -> Result<Vec<u64>, String> {
     }
     let mut made = Vec::new();
     for (s, e) in gaps {
-        if let Err(err) = register_gap(a, s, e, page, &mut made) {
+        if let Err(err) = register_gap(a, s, e, page, read_only, &mut made) {
             for (s, _) in made {
                 unsafe { (a.cu_mem_host_unregister)(s as Ptr) };
             }
@@ -1238,15 +1281,14 @@ fn register_runs(a: &Api, at: u64, len: u64) -> Result<Vec<u64>, String> {
 
 /// Registers `[s, e)` (pages) as a run; where some of its pages are pinned otherwise (error 712), the pages that are
 /// not, each stretch a run of its own.
-fn register_gap(a: &Api, s: u64, e: u64, page: u64, made: &mut Vec<(u64, u64)>) -> Result<(), String> {
-    let flags = CU_MEMHOSTREGISTER_PORTABLE | CU_MEMHOSTREGISTER_DEVICEMAP;
-    let r = unsafe { (a.cu_mem_host_register)(s as Ptr, (e - s) as usize, flags) };
+fn register_gap(a: &Api, s: u64, e: u64, page: u64, read_only: bool, made: &mut Vec<(u64, u64)>) -> Result<(), String> {
+    let r = register(a, s, e, read_only);
     if r == 0 {
         made.push((s, e));
         return Ok(());
     }
     if r != CUDA_ERROR_HOST_MEMORY_ALREADY_REGISTERED {
-        return ck(r, "cuMemHostRegister");
+        return ck(r, "cuMemHostRegister").map_err(|err| refused(err, s, e));
     }
     let mapped = |p: u64| {
         let mut dev = 0;
@@ -1262,7 +1304,7 @@ fn register_gap(a: &Api, s: u64, e: u64, page: u64, made: &mut Vec<(u64, u64)>) 
         while q < e && !mapped(q) {
             q += page;
         }
-        ck(unsafe { (a.cu_mem_host_register)(p as Ptr, (q - p) as usize, flags) }, "cuMemHostRegister")?;
+        ck(register(a, p, q, read_only), "cuMemHostRegister").map_err(|err| refused(err, p, q))?;
         made.push((p, q));
         p = q;
     }
