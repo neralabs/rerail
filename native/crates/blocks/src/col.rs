@@ -982,11 +982,7 @@ impl IntCol {
                     *o = self.base.wrapping_add(rd(d, i as usize, bits, mask) as i64);
                 }
             }
-            _ => {
-                for (o, &i) in out.iter_mut().zip(at) {
-                    *o = self.get(i as usize);
-                }
-            }
+            _ => self.dec().gather(at, out),
         }
     }
 
@@ -1263,6 +1259,42 @@ impl Dec<'_> {
         }
     }
 
+    /// Values at places `at` into `out`, its kind matched once for them all. A run (`RUNS`) or group (`GROUPS`) read
+    /// is kept while the places stay in it, as a probe's candidates do (ascending, often in one run or group): its
+    /// search or its entry's words read once for them, not per value.
+    pub fn gather(&self, at: &[u32], out: &mut [i64]) {
+        match self.tag {
+            CONST => out.fill(self.base),
+            PACK => out.iter_mut().zip(at).for_each(|(o, &i)| *o = self.val(i as usize)),
+            RUNS => {
+                let (mut lo, mut hi, mut v) = (1usize, 0usize, 0i64);
+                for (o, &i) in out.iter_mut().zip(at) {
+                    let i = i as usize;
+                    if !(lo..hi).contains(&i) {
+                        let k = self.run_of(i);
+                        (lo, hi, v) = (self.start(k), self.start(k + 1), self.val(k));
+                    }
+                    *o = v;
+                }
+            }
+            GROUPS => {
+                let (mut g, mut min, mut off, mut w) = (usize::MAX, 0i64, 0usize, 0u32);
+                for (o, &i) in out.iter_mut().zip(at) {
+                    let i = i as usize;
+                    if i >> GROUP_LOG != g {
+                        g = i >> GROUP_LOG;
+                        min = self.base.wrapping_add(rd_bit(self.runs, g * self.bits as usize, self.mask) as i64);
+                        let e = rd_bit(self.runs, self.entries + g * self.rbits as usize, self.rmask);
+                        (off, w) = ((e >> WIDTH_BITS) as usize, (e & ((1 << WIDTH_BITS) - 1)) as u32);
+                    }
+                    *o = min.wrapping_add(rd_bit(self.data, off + (i & (GROUP - 1)) * w as usize, mask_of(w)) as i64);
+                }
+            }
+            DICT => out.iter_mut().zip(at).for_each(|(o, &i)| *o = self.dct(i as usize)),
+            _ => out.iter_mut().zip(at).for_each(|(o, &i)| *o = self.on_line(i as usize)),
+        }
+    }
+
     /// Values `lo..lo + out.len()` into `out`, in order: a run's value once per run, its first run found by one
     /// search (`get` searches for each value's).
     pub fn fill(&self, lo: usize, out: &mut [i64]) {
@@ -1434,6 +1466,23 @@ mod tests {
                 d.fill(lo, &mut out);
                 assert_eq!(&out[..], &v[lo..lo + m], "{} from {lo}", c.tag_name());
             }
+            gathers_back(c, v);
+        }
+    }
+
+    /// Places read a batch at a time (`IntCol::gather`) as `get` reads each: scattered, ascending with repeats (a
+    /// probe's candidates, which stay in a run or group), descending, and none.
+    fn gathers_back(c: &IntCol, v: &[i64]) {
+        let n = v.len() as u32;
+        let scattered: Vec<u32> = (0..700u32).map(|i| i.wrapping_mul(2_654_435_761) % n).collect();
+        let ascending: Vec<u32> = (0..700u32).map(|i| (i / 3) * 7 % n).collect();
+        let descending: Vec<u32> = (0..n).rev().step_by(3).collect();
+        for at in [scattered, ascending, descending, vec![n - 1, 0, n - 1], Vec::new()] {
+            let mut out = vec![0i64; at.len()];
+            c.gather(&at, &mut out);
+            for (&i, &g) in at.iter().zip(&out) {
+                assert_eq!(g, v[i as usize], "{} place {i}, gathered", c.tag_name());
+            }
         }
     }
 
@@ -1574,6 +1623,7 @@ mod tests {
             unsafe { IntCol::place(p, &block, &e) };
             let col = unsafe { &*p };
             assert!((0..v.len()).all(|i| col.get(i) == v[i]), "groups reads back ({} chose {})", v.len(), TAG_NAMES[c.tag as usize]);
+            gathers_back(col, v);
         }
         let block = crate::block::Block::anon(crate::block::kind::FACTS, 16 << 20);
         let p: *mut IntCol = block.alloc_t(1);

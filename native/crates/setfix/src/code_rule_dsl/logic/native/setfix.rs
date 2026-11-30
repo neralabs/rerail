@@ -1062,6 +1062,13 @@ impl Rel {
     /// Whether a live row equal to `row` (of hash `h`, `rerail_blocks::key_hash`'s) is held, by `members`, when it
     /// holds every row (`None`: it does not).
     #[inline]
+    /// The slot `holds` reads first for a row of hash `h`, asked of memory.
+    #[inline(always)]
+    fn prefetch_holds(&self, h: u64) {
+        if self.lat.is_none() && self.members_n == self.n {
+            self.members.prefetch(h);
+        }
+    }
     fn holds(&self, row: &[i64], h: u64) -> Option<bool> {
         (self.lat.is_none() && self.members_n == self.n).then(|| self.members.find_hashed(&self.data, self.k, row, h, |id| self.dead(id)).is_some())
     }
@@ -1847,6 +1854,13 @@ impl Seen {
             self.table[i] = e;
         }
     }
+    /// The entry `find_or_add` reads first for hash `h`, asked of memory (`keys::prefetch`).
+    #[inline(always)]
+    fn prefetch(&self, h: u64) {
+        if !self.table.is_empty() {
+            keys::prefetch(self.table.as_ptr().wrapping_add(Self::place(h >> 32) & (self.table.len() - 1)));
+        }
+    }
     /// An entry's place, from its tag alone: so growth places entries again without their rows.
     #[inline(always)]
     fn place(tag: u64) -> usize {
@@ -2204,6 +2218,38 @@ impl Fresh {
     /// comes before the last one in `rel`'s first order is noted (`breaks`): one comparison of two rows at hand.
     #[inline]
     fn offer(&mut self, row: &[i64], rel: &Rel) {
+        self.offer_hashed(row, Seen::hash(row.iter().copied()), rel);
+    }
+    /// Rows `rows` (`rel.k` values each) offered in order, as `offer` offers each, while the wave's rows and the
+    /// relation's stay under `cap` (`false`: stopped there). Their hashes are made `OFFER_BATCH` at a time and the
+    /// slots the wave's table and the relation's set read first for them asked of memory before the first is
+    /// probed: the misses of a batch overlap, where each offer alone waited on two.
+    fn offer_batch(&mut self, rows: &[i64], rel: &Rel, cap: usize) -> bool {
+        const OFFER_BATCH: usize = 16;
+        let k = rel.k;
+        if self.seen.stale {
+            self.reseen(k);
+        }
+        let mut h = [0u64; OFFER_BATCH];
+        for batch in rows.chunks(k * OFFER_BATCH) {
+            let m = batch.len() / k;
+            for (j, row) in batch.chunks_exact(k).enumerate() {
+                h[j] = Seen::hash(row.iter().copied());
+                self.seen.prefetch(h[j]);
+                rel.prefetch_holds(h[j]);
+            }
+            for (j, row) in batch.chunks_exact(k).enumerate().take(m) {
+                if self.n + rel.n >= cap {
+                    return false;
+                }
+                self.offer_hashed(row, h[j], rel);
+            }
+        }
+        true
+    }
+    /// `offer`, of `row`'s hash `h` (`Seen::hash`'s) made.
+    #[inline]
+    fn offer_hashed(&mut self, row: &[i64], h: u64, rel: &Rel) {
         let k = rel.k;
         if self.n == 0 {
             self.order.clone_from(&rel.idx[0].cols);
@@ -2222,7 +2268,6 @@ impl Fresh {
                 None => room.as_deref().is_some_and(|room| Slots { room, spans }.value(p, k, c) == v),
             })
         };
-        let h = Seen::hash(row.iter().copied());
         if seen.find_or_add(h, q, same).is_some() {
             return;
         }

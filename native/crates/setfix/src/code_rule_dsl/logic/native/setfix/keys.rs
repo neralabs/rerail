@@ -193,6 +193,23 @@ pub struct RowSet {
 /// Words a row set's slot: the row's id, its hash's tag.
 const ROW_SLOT: usize = 2;
 
+/// A hint that the cache line at `p` is read soon: nothing is read, and a stale or wild `p` does no harm.
+#[inline(always)]
+pub(super) fn prefetch<T>(p: *const T) {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: a hint; `prfm` faults on no address.
+    unsafe {
+        core::arch::asm!("prfm pldl1keep, [{0}]", in(reg) p, options(nostack, readonly, preserves_flags));
+    }
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: a hint; `prefetcht0` faults on no address.
+    unsafe {
+        core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(p.cast());
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let _ = p;
+}
+
 impl RowSet {
     /// Its slots.
     fn places(&self) -> usize {
@@ -223,6 +240,14 @@ impl RowSet {
     /// A held row equal to `row` and not `skip`'s (rows of `data`, `k` columns a row).
     pub(super) fn find<D: RowData + ?Sized>(&self, data: &D, k: usize, row: &[i64], skip: impl Fn(u32) -> bool) -> Option<u32> {
         self.find_hashed(data, k, row, rerail_blocks::key_hash(row), skip)
+    }
+
+    /// The slot `find_hashed` reads first for a row of hash `h`, asked of memory (`prefetch`).
+    #[inline(always)]
+    pub(super) fn prefetch(&self, h: u64) {
+        if self.rows != 0 {
+            prefetch(self.slots.as_ptr().wrapping_add((RowSet::home(RowSet::tag(h)) & (self.places() - 1)) * ROW_SLOT));
+        }
     }
 
     /// `find`, of `row`'s hash `h` (`rerail_blocks::key_hash`'s) already made.

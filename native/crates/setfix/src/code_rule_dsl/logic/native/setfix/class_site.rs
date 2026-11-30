@@ -299,6 +299,8 @@ struct Out {
     n: u64,
     error: Option<Error>,
     row: Vector<i64>,
+    /// A chunk's head rows, offered together (`Fresh::offer_batch`).
+    rows: Vector<i64>,
     /// Slots preset by the caller (or a value of `each`): the head reads them as they are.
     preset: Vec<(usize, i64)>,
     /// The head's terms as a chunk reads them (`emit`'s, kept for the next).
@@ -611,28 +613,45 @@ impl Site for SetfixSite {
         row.clear();
         row.resize(terms.len(), 0);
         let rel = &s.store.rels[s.head];
-        for &r in &at[..n] {
-            if o.error.is_some() {
-                break;
-            }
-            let r = r as usize;
-            for (x, t) in row.iter_mut().zip(terms.iter()) {
-                *x = match *t {
-                    HeadTerm::Val(h) => get(h, r),
-                    HeadTerm::Cat(a, b) => cat(syms, get(a, r), get(b, r)),
-                };
-            }
-            o.n += 1;
-            if let Some(out) = o.collect {
-                // SAFETY: as the writers'.
-                unsafe { &mut *out }.extend_from_slice(&row);
-            } else if fresh[s.head].n + rel.n >= s.cap {
+        let mut rows = std::mem::take(&mut o.rows);
+        rows.clear();
+        // A head of no terms: its one row offered alone (a batch of rows of no values has no rows to count).
+        if terms.is_empty() && o.collect.is_none() && o.error.is_none() && n > 0 {
+            o.n += n as u64;
+            if fresh[s.head].n + rel.n >= s.cap {
                 o.error = Some(super::super::width::too_wide(&rel.table, s.cap));
             } else {
-                fresh[s.head].emitted += 1;
-                fresh[s.head].offer(&row, rel);
+                fresh[s.head].emitted += n as u64;
+                for _ in 0..n {
+                    fresh[s.head].offer(&row, rel);
+                }
+            }
+        } else if o.error.is_none() {
+            for &r in &at[..n] {
+                let r = r as usize;
+                for (x, t) in row.iter_mut().zip(terms.iter()) {
+                    *x = match *t {
+                        HeadTerm::Val(h) => get(h, r),
+                        HeadTerm::Cat(a, b) => cat(syms, get(a, r), get(b, r)),
+                    };
+                }
+                o.n += 1;
+                if let Some(out) = o.collect {
+                    // SAFETY: as the writers'.
+                    unsafe { &mut *out }.extend_from_slice(&row);
+                } else {
+                    rows.extend_from_slice(&row);
+                }
             }
         }
+        if !rows.is_empty() {
+            let f = &mut fresh[s.head];
+            f.emitted += (rows.len() / row.len().max(1)) as u64;
+            if !f.offer_batch(&rows, rel, s.cap) {
+                o.error = Some(super::super::width::too_wide(&rel.table, s.cap));
+            }
+        }
+        o.rows = rows;
         o.row = row;
         o.terms = terms;
     }
@@ -1260,7 +1279,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
         head,
         store,
         cap: super::super::width::Limits::here().cap,
-        out: RefCell::new(Out { syms, fresh, collect: collect.map(|c| c as *mut Vector<i64>), n: 0, error: None, row: Vector::new(), preset: preset.to_vec(), terms: Vec::new() }),
+        out: RefCell::new(Out { syms, fresh, collect: collect.map(|c| c as *mut Vector<i64>), n: 0, error: None, row: Vector::new(), rows: Vector::new(), preset: preset.to_vec(), terms: Vec::new() }),
     };
     // The bindings' slots: the caller's preset, then each value of `each` in turn (into the same collect vector).
     let mut each = each.take();
