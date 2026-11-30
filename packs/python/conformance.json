@@ -5837,7 +5837,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi002-complex-if-statement-in-stub",
@@ -5851,7 +5854,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi003-unrecognized-version-info-check",
@@ -5866,7 +5872,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi004-patch-version-comparison",
@@ -5881,7 +5890,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi005-wrong-tuple-length-version-comparison",
@@ -5896,7 +5908,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi006-bad-version-info-comparison",
@@ -5924,7 +5939,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi008-unrecognized-platform-name",
@@ -5939,7 +5957,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi009-pass-statement-stub-body",
@@ -5952,7 +5973,10 @@
         "syntax",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi010-non-empty-stub-body",
@@ -5965,7 +5989,10 @@
         "syntax",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi011-typed-argument-default-in-stub",
@@ -5979,7 +6006,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi012-pass-in-class-body",
@@ -5992,7 +6022,10 @@
         "syntax",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi013-ellipsis-in-non-empty-class-body",
@@ -6021,7 +6054,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi015-assignment-default-in-stub",
@@ -6036,7 +6072,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi016-duplicate-union-member",
@@ -6066,7 +6105,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi018-unused-private-type-var",
@@ -6111,7 +6153,10 @@
         "annotation",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi021-docstring-in-stub",
@@ -6124,7 +6169,10 @@
         "syntax",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi024-collections-named-tuple",
@@ -6167,7 +6215,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi029-str-or-repr-defined-in-stub",
@@ -6182,7 +6233,10 @@
         "annotation",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi030-unnecessary-literal-union",
@@ -6255,7 +6309,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi036-bad-exit-annotation",
@@ -6322,7 +6379,10 @@
         "syntax",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi045-iter-method-return-iterable",
@@ -6376,7 +6436,10 @@
         "syntax",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi049-unused-private-typed-dict",
@@ -6439,7 +6502,10 @@
         "annotation",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi053-string-or-bytes-too-long",
@@ -6455,7 +6521,10 @@
         "annotation",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi054-numeric-literal-too-long",
@@ -6471,7 +6540,10 @@
         "annotation",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-pyi055-unnecessary-type-union",
@@ -6625,7 +6697,10 @@
         "scope",
         "suppression"
       ],
-      "match": "line+column"
+      "match": "line+column",
+      "lints": [
+        ".pyi"
+      ]
     },
     {
       "id": "ruff-rse102-unnecessary-paren-on-raise-exception",
