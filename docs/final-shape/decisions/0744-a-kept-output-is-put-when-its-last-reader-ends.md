@@ -19,8 +19,11 @@ corpus, `occ.sh`: wall 20.42 s):
 
 1. **A relation held to the end is handed off at its last reader too** (`put_early`): its kept put is queued then,
    and it stays in the run for the outputs. `write_kept` puts none of the handed relations whole again.
-2. **The run's outputs, as written, go to the frame** (`Report::outputs_image`): `reuse::record` takes them, and
-   reads `out` back only where the run wrote none (nested or capturing). They are held no longer than the record.
+2. **The run's outputs, as written, are moved to the frame** (`Report::outputs_image`), only where the outermost run
+   names one (`reuse::Naming`). `reuse::record` reads `out` back only where the run wrote none (nested or
+   capturing). A frame borrows its image (`Frame::image`, a `Cow`) where its caller holds it: the run's capture, the
+   constants' rows. Phase 1's frame is moved its image. The record no longer copies the outputs (`to_vec`), nor do the
+   constants' and phase 1's puts (`clone`).
 
 ## Measured
 
@@ -29,7 +32,7 @@ observations: 0.37 s before, 0.13 s after. The wall is within its noise (19.7–
 
 ## Tests
 
-Library tests of tests-corpus, tests-rr and tests-logic: 802 of 802 pass.
+Library tests of rr-root, tests-corpus, tests-rr and tests-logic: 856 of 856 pass.
 
 ## What was not changed, and why
 

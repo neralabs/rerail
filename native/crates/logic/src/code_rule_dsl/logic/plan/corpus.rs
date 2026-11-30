@@ -1578,10 +1578,10 @@ pub fn run_handed(
             let _naming = frame_key.map(reuse::Naming::enter);
             run_observed(&texts, root, t_facts, out, modes, binding, chunk_nodes, typing, options, image.as_deref_mut()).and_then(|mut report| {
                 refuse_unplaced(out)?;
-                // The outputs as written, for the frame: held no longer than this.
+                // The outputs as written, moved to the frame.
                 let written = report.outputs_image.take();
                 if let Some(key) = &frame_key {
-                    reuse::record(&texts, key, root, out, options, &report, image.as_deref().map(Vec::as_slice).or(written.as_deref()))?;
+                    reuse::record(&texts, key, root, out, options, &report, image.as_deref().map(|b| b.as_slice().into()).or(written.map(Into::into)))?;
                     return Ok(Report { frame: Some(*key), ..report });
                 }
                 Ok(report)
@@ -9914,9 +9914,10 @@ fn run_observed_within(
                 1
             }
         };
-        // The outermost run's outputs whole, for its frame (`reuse::record`): a nested run (a phase's) keeps none.
+        // The outermost run's outputs whole, moved to the frame it names (`reuse::record`): a nested run (a phase's),
+        // and a run that names none, keeps none.
         let whole_bytes = bytes.len();
-        if !nested && !capturing {
+        if !nested && !capturing && !reuse::naming().is_empty() {
             outputs_image = Some(bytes);
         }
         if over.is_some() {

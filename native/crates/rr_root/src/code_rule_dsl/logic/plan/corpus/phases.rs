@@ -416,7 +416,7 @@ pub struct PhaseRun {
     pub exports: Vec<(String, usize)>,
     /// The phase's frame (`frame`): its key, and its facts where this run made them (the reader's run keeps them, and
     /// names the frame either way, so collection keeps it while it keeps the run).
-    pub frame: Option<([u8; 32], Option<super::frame::Frame>)>,
+    pub frame: Option<([u8; 32], Option<super::frame::Frame<'static>>)>,
 }
 
 pub(crate) type Facts = BTreeMap<String, Vec<Vec<Value>>>;
@@ -716,7 +716,7 @@ pub fn sources(
     let frame = (store.is_some() && !report.consulted.is_empty())
         .then(|| super::Summary::of(&[], &[], &[], Some(&handed), root, &options).ok().and_then(|s| s.encode()))
         .flatten()
-        .map(|summary| (identity, Some(super::frame::Frame { reads: report.consulted.clone(), plans: report.plans.clone(), summary, image: image.clone(), then: None })));
+        .map(|summary| (identity, Some(super::frame::Frame { reads: report.consulted.clone(), plans: report.plans.clone(), summary, image: image.into(), then: None })));
     let (one, exports) = one_of_rows(root, label, files, &declared, rows);
     if let Some(k) = key {
         Batch::put(k, (one.clone(), exports.clone()));

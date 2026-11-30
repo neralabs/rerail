@@ -391,7 +391,7 @@ fn miss(why: &str) {
     }
 }
 
-pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path, options: &serde_json::Value, report: &Report, captured: Option<&[u8]>) -> Result<()> {
+pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path, options: &serde_json::Value, report: &Report, captured: Option<std::borrow::Cow<'_, [u8]>>) -> Result<()> {
     let programs = given.programs;
     // Every phase's program is among the rule files (`rule_files`), and what each phase consulted is the frame's
     // too: a phase's exports are a function of its program and what it consulted, so a run whose every leaf, its
@@ -414,10 +414,11 @@ pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path,
         miss("not recorded: the program's summary does not encode");
         return Ok(());
     };
-    // The outputs whole: as the run wrote them (`Report::outputs_image`), else read back from `out`.
+    // The outputs whole, where the run left them (its capture, or its bytes as written, `Report::outputs_image`), else
+    // read back from `out`.
     let image = match captured {
-        Some(bytes) => bytes.to_vec(),
-        None => outputs_of(out, report.rows.keys().map(String::as_str)).into_iter().next().map(|(_, b)| b).unwrap_or_default(),
+        Some(bytes) => bytes,
+        None => outputs_of(out, report.rows.keys().map(String::as_str)).into_iter().next().map(|(_, b)| b).unwrap_or_default().into(),
     };
     let Some(store) = super::phases::reading_store() else { return Ok(()) };
     if std::env::var_os("RERAIL_REUSE_TRACE").is_some() {
