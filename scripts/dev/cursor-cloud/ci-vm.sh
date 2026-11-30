@@ -34,11 +34,18 @@ step() { # <name> <command>...
   fi
 }
 
-# Set-up needs Node 24, and the cloud image's is older: Node 24 over the Node on PATH (or into /usr/local).
+# Set-up needs Node 24, and the cloud image's is older (nvm's v22). Node 24 goes into a folder of its own, first on this
+# script's PATH: unpacked over nvm's v22, its npm mixed with the old one's files and failed with no message. Rerail
+# runs the Node set-up ran with by its full path, so the agent's own shell needs none of this.
+NODE24="$STATE/node24"
 node24() {
-  node -e 'process.exit(+process.versions.node.split(".")[0] < 24 ? 1 : 0)' 2>/dev/null ||
-    curl -fsSL "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/').tar.xz" |
-    sudo tar -xJ -C "$(dirname "$(dirname "$(command -v node || echo /usr/local/bin/node)")")" --strip-components=1
+  node -e 'process.exit(+process.versions.node.split(".")[0] < 24 ? 1 : 0)' 2>/dev/null && return 0
+  rm -rf "$NODE24" && mkdir -p "$NODE24"
+  curl -fsSL "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/').tar.xz" |
+    tar -xJ -C "$NODE24" --strip-components=1
+}
+node24_on_path() {
+  if [ -x "$NODE24/bin/node" ]; then export PATH="$NODE24/bin:$PATH"; fi
   hash -r
 }
 
@@ -114,6 +121,7 @@ if [ "$mode" = install ]; then
   : >"$TIMES"
   echo "--- install $(date -u +%FT%TZ) at $(git rev-parse HEAD)" >>"$TIMES"
   step "node 24" node24
+  node24_on_path
   step "npm ci" dependencies
   exit 0
 fi
@@ -121,6 +129,7 @@ fi
 rm -f "$STATE/ready" "$STATE/failed"
 echo "--- boot $(date -u +%FT%TZ) at $(git rev-parse HEAD)" >>"$TIMES"
 step "node 24" node24
+node24_on_path
 step "model" lfs_model
 step "npm ci" dependencies
 step "build:js" npm run build:js

@@ -15,12 +15,19 @@
 # Safe to run again: Cursor runs `install` for every Build, on the disk state an earlier one left.
 set -euo pipefail
 
-# Set-up needs Node 24, and the test VM's image has an older one: Node 24 over the Node on PATH (or into /usr/local),
-# so every shell finds it. Rerail then runs this Node by its full path.
-node -e 'process.exit(+process.versions.node.split(".")[0] < 24 ? 1 : 0)' 2>/dev/null ||
-  curl -fsSL "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/').tar.xz" |
-  sudo tar -xJ -C "$(dirname "$(dirname "$(command -v node || echo /usr/local/bin/node)")")" --strip-components=1
-hash -r
+# Set-up needs Node 24, and a cloud image can have an older one (nvm's v22 on Cursor's). Node 24 goes into a folder of its
+# own, first on this script's PATH: unpacked over nvm's, its npm mixed with the old one's files and failed with no
+# message. The folder stays, since Rerail runs the Node set-up ran with by its full path.
+if ! node -e 'process.exit(+process.versions.node.split(".")[0] < 24 ? 1 : 0)' 2>/dev/null; then
+  NODE24="$HOME/.local/node24"
+  if [ ! -x "$NODE24/bin/node" ]; then
+    mkdir -p "$NODE24"
+    curl -fsSL "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/').tar.xz" |
+      tar -xJ -C "$NODE24" --strip-components=1
+  fi
+  export PATH="$NODE24/bin:$PATH"
+  hash -r
+fi
 
 : "${RERAIL_PACKS:?set RERAIL_PACKS to the packs to start with, e.g. complexity@0.1.9}"
 REPO="$(pwd)"
