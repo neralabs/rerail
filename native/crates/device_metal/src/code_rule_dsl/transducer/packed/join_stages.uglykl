@@ -2117,10 +2117,20 @@ UKL_INLINE uint32_t dedup_mask(JSPACE const uint32_t* totals, DedupP d)
     return (uint32_t)ukl_min(p - 1ul, (uint64_t)d->mask);
 }
 
-UKL_INLINE uint32_t row_hash(DedupP d, Longs T, uint32_t x, uint32_t mask) {
+UKL_INLINE uint64_t row_key_hash(DedupP d, Longs T, uint32_t x) {
     uint64_t h = KEY_SEED;
     for (uint32_t c = 0; c < d->ncols && c < 16; c++) h = key_mix(h, T[(uint64_t)d->cols[c] * d->cap + x]);
-    return (uint32_t)h & mask;
+    return h;
+}
+
+UKL_INLINE uint32_t row_hash(DedupP d, Longs T, uint32_t x, uint32_t mask) {
+    return (uint32_t)row_key_hash(d, T, x) & mask;
+}
+
+// A row's fingerprint in a set's map (decision 0747): its key hash's high half, kept in its place's second word beside
+// its row, so a probe reads a row only where the fingerprints are equal.
+UKL_INLINE uint32_t fingerprint(uint64_t h) {
+    return (uint32_t)(h >> 32);
 }
 
 // Thread `t` clears places 4t to 4t + 3: the rows' count and 4 threads cover the places (`dedup_mask`).
@@ -2149,15 +2159,17 @@ UKL_INLINE void dedup_claim_one(Longs T, JSPACE const uint32_t* totals, JSPACE u
     P[d->places + x] = NONE;
 }
 
-// Whether the relation holds row `x` (`Dedup::seen`): its map's place for the row's key, and on, until an empty one.
+// Whether the relation holds row `x` (`Dedup::seen`): its map's place for the row's key, and on, until an empty one; a
+// place's row read only where its fingerprint is the row's.
 UKL_INLINE bool dedup_held(Longs T, JSPACE const uint8_t* R, JSPACE const uint8_t* HB, DedupP d, uint32_t x)
 {
     JSPACE const uint32_t* M = (JSPACE const uint32_t*)(HB + d->h_at);
-    uint32_t at = row_hash(d, T, x, d->hmask);
+    uint64_t h = row_key_hash(d, T, x);
+    uint32_t at = (uint32_t)h & d->hmask, fp = fingerprint(h);
     for (uint32_t k = 0; k <= d->hmask; k++) {
         uint32_t r = M[3u * at];
         if (r == 0xffffffffu) return false;
-        bool same = true;
+        bool same = M[3u * at + 1u] == fp;
         for (uint32_t c = 0; same && c < d->ncols && c < 16; c++) same = (int64_t)clif_rel_get(R, d->r_at, r, c, 0ul) == T[(uint64_t)d->cols[c] * d->cap + x];
         if (same) return true;
         at = (at + 1) & d->hmask;
@@ -2169,9 +2181,10 @@ UKL_INLINE bool dedup_held(Longs T, JSPACE const uint8_t* R, JSPACE const uint8_
 UKL_INLINE void dedup_place(Longs T, JSPACE uint8_t* HB, DedupP d, uint32_t x, uint32_t id)
 {
     JSPACE uint32_t* M = (JSPACE uint32_t*)(HB + d->h_at);
-    uint32_t at = row_hash(d, T, x, d->hmask);
+    uint64_t h = row_key_hash(d, T, x);
+    uint32_t at = (uint32_t)h & d->hmask;
     for (uint32_t k = 0; k <= d->hmask; k++) {
-        if (ukl_atomic_cas(&M[3u * at], 0xffffffffu, id) == 0xffffffffu) return;
+        if (ukl_atomic_cas(&M[3u * at], 0xffffffffu, id) == 0xffffffffu) { ukl_atomic_store(&M[3u * at + 1u], fingerprint(h)); return; }
         at = (at + 1) & d->hmask;
     }
 }
@@ -2545,9 +2558,10 @@ UKL_INLINE void lat_rehash_one(JSPACE const uint8_t* R, JSPACE const uint8_t* OB
         JSPACE uint32_t* M = (JSPACE uint32_t*)(HB + p.h_at);
         int64_t key[8];
         for (uint32_t c = 0; c < p.nkeys && c < 8; c++) key[c] = lat_r(R, &p, row, c);
-        uint32_t at = lat_hash(key, p.nkeys, p.hmask);
+        uint64_t h = key_hash(key, p.nkeys);
+        uint32_t at = (uint32_t)h & p.hmask;
         for (uint32_t k = 0; k <= p.hmask; k++) {
-            if (ukl_atomic_cas(&M[3 * at], 0xffffffffu, row) == 0xffffffffu) return;
+            if (ukl_atomic_cas(&M[3 * at], 0xffffffffu, row) == 0xffffffffu) { ukl_atomic_store(&M[3 * at + 1], fingerprint(h)); return; }
             at = (at + 1) & p.hmask;
         }
         return;

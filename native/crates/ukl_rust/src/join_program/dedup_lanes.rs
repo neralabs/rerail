@@ -58,13 +58,25 @@ where
     Mask::from_bitmask(if n as usize >= N { u64::MAX } else { (1u64 << n) - 1 })
 }
 
-/// `N` rows `x..x + n` of a dedup's table: each column's values, and their hashes (`row_hash`, unmasked).
+/// `N` rows `x..x + n` of a dedup's table: each column's values, and their hashes (`row_hash`, unmasked): the low half,
+/// a place's, and the high, the fingerprint a map's place keeps beside its row (`fingerprint`).
 pub(super) struct Rows<const N: usize>
 where
     LaneCount<N>: SupportedLaneCount,
 {
     v: [I<N>; 16],
     h: R<N>,
+    fp: R<N>,
+}
+
+/// A row's fingerprint in a set's map (decision 0747, `IdFp`): its key hash's high half, kept in its place's second
+/// word beside its row, so a probe reads a row only where the fingerprints are equal.
+#[inline(always)]
+pub(super) fn fingerprint<const N: usize>(h: U<N>) -> R<N>
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    (h >> U::splat(32)).cast::<u32>()
 }
 
 impl<const N: usize> Rows<N>
@@ -78,10 +90,11 @@ where
             *v = load(colp(t, d.cols[c], d.cap, x), n);
             h = ln::key_mix(h, v.cast::<u64>());
         }
-        Rows { v, h: h.cast::<u32>() }
+        Rows { v, h: h.cast::<u32>(), fp: fingerprint(h) }
     }
 
-    /// The lanes whose row the relation holds (`dedup_held`): each lane's walk of the map from its hash's place.
+    /// The lanes whose row the relation holds (`dedup_held`): each lane's walk of the map from its hash's place, a row
+    /// read only where its place's fingerprint is the lane's.
     pub(super) unsafe fn held(&self, d: &Dedup, rel: *const u8, hb: *const u8, on: W<N>) -> W<N> {
         let m = hb.add(d.h_at as usize) as *const u32;
         let rd = rel.wrapping_add(d.r_at as usize);
@@ -93,17 +106,23 @@ where
             // Each lane's place, walking or not, is one of the map's.
             let y = go.select(ln::gather32_ix(m.cast::<u8>(), at * sr(3), 2), sr(NONE));
             go &= y.simd_ne(sr(NONE));
-            let Some(f) = go.first_set() else { break };
-            // A lane done reads the first walking lane's row: every read is of a row there is.
-            let y = go.select(y, sr(y[f]));
-            // The head relation in its own block: no far base.
-            let row = ln::rel_at(rd, y, rel);
-            let mut same = go;
-            for c in 0..d.ncols.min(16) as usize {
-                same &= row.get(c as u32).cast::<i64>().simd_eq(self.v[c]).cast::<i32>();
+            if !go.any() {
+                break;
             }
-            held |= same;
-            go &= !same;
+            let fp = go.select(ln::gather32_ix(m.cast::<u8>(), at * sr(3) + sr(1), 2), !self.fp);
+            let maybe = go & fp.simd_eq(self.fp);
+            if let Some(f) = maybe.first_set() {
+                // A lane not compared reads the first compared lane's row: every read is of a row there is.
+                let y = maybe.select(y, sr(y[f]));
+                // The head relation in its own block: no far base.
+                let row = ln::rel_at(rd, y, rel);
+                let mut same = maybe;
+                for c in 0..d.ncols.min(16) as usize {
+                    same &= row.get(c as u32).cast::<i64>().simd_eq(self.v[c]).cast::<i32>();
+                }
+                held |= same;
+                go &= !same;
+            }
             at = (at + sr(1)) & sr(d.hmask);
         }
         held
@@ -155,15 +174,10 @@ where
     let mut k = 0;
     while k < n {
         let c = (n - k).min(N as u32);
-        let at0 = (Rows::<N>::of(d, t, x + k, c).h & sr(d.hmask)).to_array();
-        for (i, &a0) in at0.iter().enumerate().take(c as usize) {
-            let mut a = a0;
-            for _ in 0..=d.hmask {
-                if <super::dedup::Shared as super::dedup::Cells>::claim(m.add(3 * a as usize), id + k + i as u32).is_ok() {
-                    break;
-                }
-                a = (a + 1) & d.hmask;
-            }
+        let rows = Rows::<N>::of(d, t, x + k, c);
+        let (at0, fp) = ((rows.h & sr(d.hmask)).to_array(), rows.fp.to_array());
+        for i in 0..c as usize {
+            super::dedup::Map::put(m, d.hmask, at0[i], id + k + i as u32, fp[i]);
         }
         k += c;
     }

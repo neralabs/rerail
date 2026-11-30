@@ -230,6 +230,22 @@ impl<C: Codec> Held<C> for NoHeld {
 /// placed as written; 2: after its head's gate (code 7 of `lat_rehash_one`).
 pub(super) struct Map;
 
+impl Map {
+    /// Row `id` placed in map `m` (`mask` its places less one) from place `a` on, a place of its own: its row in the
+    /// place's first word, its fingerprint (`dedup_lanes::fingerprint`) in its second. The fingerprint is written
+    /// after the claim, in the same phase; the map's readers read it in a later one.
+    #[inline(always)]
+    pub(super) unsafe fn put(m: *mut u32, mask: u32, mut a: u32, id: u32, fp: u32) {
+        for _ in 0..=mask {
+            if Shared::claim(m.add(3 * a as usize), id).is_ok() {
+                at(m.add(3 * a as usize + 1)).store(fp, Ordering::Relaxed);
+                return;
+            }
+            a = (a + 1) & mask;
+        }
+    }
+}
+
 impl Held<Cols> for Map {
     #[inline(always)]
     unsafe fn held(cx: &Cx, k: &Rows<N>, on: Lanes) -> Lanes {
@@ -411,16 +427,10 @@ pub(super) unsafe fn place_range(r: *const u8, ob: *const u8, hb: *mut u8, p: &L
             for c in 0..p.nkeys.min(8) {
                 hs = ln::key_mix(hs, row.get(c));
             }
-            let at0 = (hs.cast::<u32>() & Simd::splat(p.hmask)).to_array();
+            let (at0, fp) = ((hs.cast::<u32>() & Simd::splat(p.hmask)).to_array(), dedup_lanes::fingerprint(hs).to_array());
             let ids = rows.to_array();
             for i in 0..m as usize {
-                let mut a = at0[i];
-                for _ in 0..=p.hmask {
-                    if Shared::claim(h.add(3 * a as usize), ids[i]).is_ok() {
-                        break;
-                    }
-                    a = (a + 1) & p.hmask;
-                }
+                Map::put(h, p.hmask, at0[i], ids[i], fp[i]);
             }
         }
         s += m;
