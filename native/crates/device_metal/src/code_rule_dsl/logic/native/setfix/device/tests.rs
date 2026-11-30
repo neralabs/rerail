@@ -117,9 +117,10 @@ use rerail_blocks::vector::Vector;
     }
 
     /// Decision 0724 step 4: strata the device's join classes have forms of (a scan and a filter; a scan and a
-    /// probe; a scan, a probe and a negation; a scan and a map) run as their classes (`Report::classes`, each its
-    /// class's one chain of launches), their rows the CPU's: with the head empty, and holding rows before the run
-    /// (some derived again, some not), less those.
+    /// probe; a scan, a probe and a negation; a scan and a map; and the four rules of one head together, their rows
+    /// made distinct across them) run as their classes (`Report::classes`, each its class's one chain of launches),
+    /// their rows the CPU's: with the head empty, and holding rows before the run (some derived again, some not), less
+    /// those.
     #[test]
     fn strata_the_join_classes_run_are_the_cpus_rows() {
         if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
@@ -153,7 +154,8 @@ use rerail_blocks::vector::Vector;
             format!("pos {a} v0 v1\npos {b} v1 v2\nneg {c} v2\nhead v0 v2"),
             format!("pos {a} v0 v1\neq v2 v1\nhead v2 v0"),
         ];
-        for (r, rule) in rules.iter().enumerate() {
+        let strata: Vec<Vec<&String>> = rules.iter().map(|r| vec![r]).chain([rules.iter().collect()]).collect();
+        for (r, stratum) in strata.iter().enumerate() {
             for held in [false, true] {
                 let mut got = Vec::new();
                 for device in [false, true] {
@@ -169,14 +171,14 @@ use rerail_blocks::vector::Vector;
                         spec.push("device".into());
                     }
                     spec.push(if held { "rel h0 ii".into() } else { "rel h0 ii empty".into() });
-                    spec.push(format!("seed 0 {}", hex(rule)));
+                    spec.extend(stratum.iter().map(|rule| format!("seed 0 {}", hex(rule))));
                     super::super::open(&db, &spec.join("\n")).unwrap();
                     super::super::run(&db, "classes_test", 0).unwrap();
                     let report = super::take_report();
                     if device {
                         let rep = report.expect("a device report");
-                        eprintln!("rule {r} held {held}: {rep:?}");
-                        assert!(rep.refused.is_none() && rep.classes == 1, "rule {r} (held: {held}) ran as its class: {:?}", rep.classes_refused);
+                        eprintln!("stratum {r} held {held}: {rep:?}");
+                        assert!(rep.refused.is_none() && rep.classes as usize == stratum.len(), "stratum {r} (held: {held}) ran as its classes: {:?}", rep.classes_refused);
                     }
                     super::super::close(&db, "classes_test").unwrap();
                     let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();

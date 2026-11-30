@@ -2441,14 +2441,8 @@ fn classes(rules: &[(&Plan, &JoinRule, usize)], store: &Store) -> Result<Vec<(us
         Err(why)
     };
     let mut out = Vec::new();
-    let mut heads: Vec<usize> = Vec::new();
     for k in live(rules) {
         let (_, j, h) = rules[k];
-        // Each lot a head takes is distinct from the others (`Fresh::placed`): one rule a head.
-        if heads.contains(&h) {
-            return refuse("strata of two rules of one head");
-        }
-        heads.push(h);
         let c = match super::device_class(j, &[]) {
             Ok(c) => c,
             Err(why) => return refuse(why),
@@ -2478,40 +2472,73 @@ fn held_index(held: &crate::code_rule_dsl::facts::rows::InBlock, k: usize) -> Re
     Ok(index)
 }
 
-/// The rules `classes` ran on the device: each its head's rows written into a relation of their own
-/// (`Part::for_writes`), distinct and none its head holds, the lot `fresh` takes. Rows per rule.
+/// The rules `classes` ran on the device, a head at a time: each rule's rows written into one relation of the head's
+/// own (`Part::for_writes`), after the rows its earlier rules wrote, distinct and none the head holds; where more than
+/// one rule wrote, their union made distinct into another (`join_classes::device::distinct`: each rule's rows are
+/// distinct, not of the others'). The lot `fresh` takes. Rows per rule.
 fn run_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, store: &Store, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
     let _in = in_device();
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device join classes".into());
     let mut out = rerail_blocks::vector![0; rules.len()];
     let mut rep = Report { rules: rules.len() as u32, classes: cs.len() as u32, ..Report::default() };
-    for (k, mut c, held) in cs {
-        let h = rules[k].2;
-        let part = Part::for_writes(store.rels[h].k, 1024);
+    let count = |what: &'static str, n: u64| crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", what, n);
+    let mut heads: Vec<usize> = cs.iter().map(|c| rules[c.0].2).collect();
+    heads.sort_unstable();
+    heads.dedup();
+    let mut cs: Vec<Option<_>> = cs.into_iter().map(Some).collect();
+    for h in heads {
+        let k = store.rels[h].k;
+        let part = Part::for_writes(k, 1024);
         let hb = part.in_block(0);
-        let emit = c.parts.last_mut().expect("an emit's record");
-        emit.rel = hb.at as u64;
-        if let Some(b) = &held {
-            *emit = emit.holding(b.at as u64, held_index(b, store.rels[h].k)?);
+        let mut index = None;
+        let mut wrote = 0;
+        for slot in cs.iter_mut().filter(|c| c.as_ref().is_some_and(|c| rules[c.0].2 == h)) {
+            let (r, mut c, held) = slot.take().expect("a rule not run yet");
+            let emit = c.parts.last_mut().expect("an emit's record");
+            emit.rel = hb.at as u64;
+            if let Some(b) = &held {
+                let ix = match index {
+                    Some(ix) => ix,
+                    None => *index.insert(held_index(b, k)?),
+                };
+                *emit = emit.holding(b.at as u64, ix);
+            }
+            let blocks: Vec<&rerail_blocks::block::Block> = c.blocks.iter().map(|b| &*b.facts.block).collect();
+            let ran = rerail_join_classes::device::run(&c.chain, &c.parts, &blocks, &hb.facts.block, hb.relation(), held.as_ref().map(|b| &*b.facts.block))?;
+            if ran.over {
+                return Err("a sum past 64 bits in a join class".into());
+            }
+            rep.gpu_seconds += ran.seconds;
+            rep.programs += ran.launches;
+            rep.rows += u64::from(ran.rows);
+            count("rules run as their classes", 1);
+            count("launches", u64::from(ran.launches));
+            count("head rows written", u64::from(ran.rows));
+            out[r] = u64::from(ran.rows);
+            wrote += 1;
         }
-        let blocks: Vec<&rerail_blocks::block::Block> = c.blocks.iter().map(|b| &*b.facts.block).collect();
-        let ran = rerail_join_classes::device::run(&c.chain, &c.parts, &blocks, &hb.facts.block, hb.relation(), held.as_ref().map(|b| &*b.facts.block))?;
-        if ran.over {
-            return Err("a sum past 64 bits in a join class".into());
+        // The rows the runs claimed, the part's own (`written` takes them from none).
+        let n = hb.relation().rows.len.swap(0, std::sync::atomic::Ordering::AcqRel);
+        drop(hb);
+        // SAFETY: the runs are done, and wrote every value of their `n` rows, within the rows reserved.
+        unsafe { part.written(n) };
+        if wrote == 1 {
+            fresh[h].place(super::Placed::Part(part), None);
+            continue;
         }
+        // Several rules' rows: their union made distinct.
+        let union = Part::for_writes(k, (n as usize).max(1));
+        let ub = union.in_block(0);
+        let src = part.in_block(n);
+        let ran = rerail_join_classes::device::distinct(&src.facts.block, src.at as u64, k, &ub.facts.block, ub.relation())?;
         rep.gpu_seconds += ran.seconds;
         rep.programs += ran.launches;
-        rep.rows += u64::from(ran.rows);
-        crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", "rules run as their classes", 1);
-        crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", "launches", u64::from(ran.launches));
-        crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", "head rows written", u64::from(ran.rows));
-        // The rows the run claimed, the part's own (`written` takes them from none).
-        hb.relation().rows.len.store(0, std::sync::atomic::Ordering::Release);
-        drop(hb);
-        // SAFETY: the run is done, and wrote every value of its `rows` rows, within the rows reserved.
-        unsafe { part.written(ran.rows) };
-        fresh[h].place(super::Placed::Part(part), None);
-        out[k] = u64::from(ran.rows);
+        count("heads of several rules made distinct", 1);
+        let m = ub.relation().rows.len.swap(0, std::sync::atomic::Ordering::AcqRel);
+        drop((ub, src, part));
+        // SAFETY: the run is done, and wrote every value of its `m` rows, within the rows reserved.
+        unsafe { union.written(m) };
+        fresh[h].place(super::Placed::Part(union), None);
     }
     LAST.with_borrow_mut(|l| *l = Some(rep));
     Ok(out)

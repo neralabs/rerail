@@ -284,9 +284,10 @@ pub struct Ran {
 
 /// The chain `chain`'s class run on the device: its parts' records `parts` (a part a name of `chain`, then the
 /// emit's), the blocks its relation-reading parts read (`reads_block`, in the chain's order), the head's relation
-/// `head` in `head_block`, whose rows it writes, distinct and none of those the head holds already (the relation in
-/// `held`, at the emit's record's `held`, by its `hindex`). Each launch is the chain of its phases; one whose queue or
-/// head ran past its room is launched again with that room grown (the head's rows reserved to what it claimed).
+/// `head` in `head_block`, whose rows it writes past those it has, distinct and none of those the head holds already
+/// (the relation in `held`, at the emit's record's `held`, by its `hindex`). Each launch is the chain of its phases;
+/// one whose queue or head ran past its room is launched again with that room grown (the head's rows reserved to what
+/// it claimed). The head's length is left at its rows and these; `Ran::rows` counts these.
 #[cfg(feature = "device")]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
     let i = crate::classes::BUILT.iter().position(|c| *c == chain).ok_or_else(|| format!("no class of the chain {chain:?}"))?;
@@ -312,9 +313,11 @@ pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &
     let records = Held::of(bytes.iter().copied())?;
     let mut cap = source_rows.max(TG);
     let mut ran = Ran::default();
+    // The rows the head has (an earlier run's, into the same relation): these go after them.
+    let base = head.rows.len.load(std::sync::atomic::Ordering::Acquire);
     loop {
-        // The head's rows from none; its chunks reserved for those the last launch claimed.
-        head.rows.len.store(0, std::sync::atomic::Ordering::Release);
+        // The head's rows from its own; its chunks reserved for those the last launch claimed.
+        head.rows.len.store(base, std::sync::atomic::Ordering::Release);
         head.rows.needed.store(0, std::sync::atomic::Ordering::Release);
         let queues = Held::new(((phases - 1) * cap * ITEM * 8).max(8))?;
         let slots = (2 * cap).next_power_of_two();
@@ -344,7 +347,7 @@ pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &
         let claimed = head.rows.len.load(std::sync::atomic::Ordering::Acquire);
         let short = claimed > head.rows.reserved();
         if wanted <= cap && !short {
-            ran.rows = claimed;
+            ran.rows = claimed - base;
             ran.over = w[CTL_OVER] != 0;
             ran.counts = w[CTL_COUNT..CTL_COUNT + chain.len() + 2].to_vec();
             return Ok(ran);
@@ -354,13 +357,24 @@ pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &
         }
         cap = cap.max(wanted.next_power_of_two());
         if short {
-            head.rows.len.store(0, std::sync::atomic::Ordering::Release);
+            head.rows.len.store(base, std::sync::atomic::Ordering::Release);
             if !head.rows.try_reserve(head_block, u64::from(claimed)) {
                 return Err(format!("class_{i}: the head's block cannot hold {claimed} rows"));
             }
         }
         debug_assert!(w[CTL_PHASE] < phases as u32);
     }
+}
+
+/// The rows of relation `rel` (`k` columns, offset `at` in `block`) made distinct into `head` in `head_block`
+/// (`run`'s, after its rows): the class of a scan alone, each column into its slot. The union of the lots several
+/// rules wrote into one relation, each lot distinct but not of the others.
+#[cfg(feature = "device")]
+pub fn distinct(block: &Block, at: u64, k: usize, head_block: &Block, head: &Relation) -> Result<Ran, String> {
+    let all: Vec<usize> = (0..k).collect();
+    let prog = RowProg { binds: all.iter().map(|&c| (Bind::Read(Read { src: Src::Col(c), doc: false }), c)).collect(), ..RowProg::default() };
+    let parts = [ClassPart::scan(at, &all, &prog)?, ClassPart::emit(offset(head_block, head), &all)?];
+    run(&["Scan"], &parts, &[block], head_block, head, None)
 }
 
 /// The relation at offset `at` of `block`.
