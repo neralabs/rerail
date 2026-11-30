@@ -3360,6 +3360,42 @@ Call(c) :- kind(c, "call").
     assert_eq!(seen[1], seen[0], "the store's corpus roots after the first run, then after the second");
 }
 
+/// A rule edited without a new id or revision is tested as it now reads, over the same store: adding a
+/// kind to the set a `nearest` climbs to (`fdef("lambda").`) changes what the rule reports. The store kept the rows
+/// of `rr_nearest_fdef` under an identity that left the set's kinds out, so the run after the edit read back the
+/// rows of the set as it was, and so the rule's findings.
+#[test]
+fn a_rule_edited_under_the_same_id_and_revision_is_tested_as_it_now_reads() {
+    let dir = crate::code_rule_dsl::prefilter::tests::temp().with_extension("rr-test-edited");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.rerail");
+    let rule = |extra: &str| format!(r#".policy "t:edited" revision 1
+.language python
+.scope include "**/*.py"
+.decl fdef(kind: symbol)
+fdef("function_definition").
+{extra}.violation S(at: node) code "S1" "a blocking sleep in async code"
+S(c) :- kind(c, "call"), field(c, "function", fn), text(fn, "time.sleep"), nearest(c, f, fdef), op(f, "async").
+.test a_lambdas_sleep_is_not_reported exactly
+    .fixture "a.py" ```
+        import time
+        async def main(loop):
+            await loop.run_in_executor(None, lambda: time.sleep(1))
+        ```
+.end
+"#);
+    let status = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        let report = super::testing::report(std::slice::from_ref(&file), None).unwrap();
+        report[0]["status"].as_str().unwrap().to_owned()
+    };
+    // The lambda's sleep is reported while `fdef` holds only functions; with lambdas in the set it is not; and
+    // without them again it is, each run over the store the one before it kept.
+    let seen = [status(&rule("")), status(&rule("fdef(\"lambda\").\n")), status(&rule(""))];
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(seen, ["fail", "pass", "fail"]);
+}
+
 /// A test's directory is the same every run over one store, so the store keeps one root for it; with no store
 /// (`RERAIL_TAPE_CACHE=off`) nothing is kept, and each run has a directory of its own, so two processes at once never
 /// share one.
