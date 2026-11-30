@@ -317,6 +317,54 @@ UKL_INLINE uint32_t ukl_b_find(UKL_PRIVATE const UklB* r, uint32_t c, int32_t dc
     return UKL_B_NONE;
 }
 
+// `ukl_b_find` by a SIMD group, every lane at once with the same chunk `c` and level `l`: the span that opened level `l`
+// at chunk `c`'s start (the latest before it whose low point is below `l`), or none. A low point is absolute (its
+// first span's start depth less its anti-opens), so no step waits on the one before it for its depth: the way up a
+// height a lane, the nearest left sibling below `l` by a ballot; down a node at a time while more than a group's
+// chunks are under it; then its chunks, then the chunk's spans, a lane each, by ballots.
+UKL_INLINE int32_t ukl_b_span_low(UKL_PRIVATE const UklB* r, uint32_t s)
+{
+    UklBWords w = ukl_b_span(r, s);
+    return (int32_t)w[0] - (int32_t)w[2];
+}
+UKL_INLINE int32_t ukl_b_node_low(UKL_PRIVATE const UklB* r, uint32_t base, uint32_t k, uint32_t h)
+{
+    return (int32_t)ukl_b_span(r, (k << h) * UKL_SIMD_WIDTH)[0] - (int32_t)ukl_b_node(r, base + k)[0];
+}
+UKL_INLINE uint32_t ukl_b_find_group(UKL_PRIVATE const UklB* r, uint32_t c, int32_t l, uint32_t lane __UKL_PARAMS)
+{
+    // Up: lane `h` the left sibling at height `h` of `c`'s way, if it has one.
+    uint32_t lv = r->chunks, base = 0u;
+    for (uint32_t t = 0u; t < lane; t++) {
+        base += lv;
+        lv = (lv + 1u) >> 1;
+    }
+    uint32_t i = lane < 32u ? c >> lane : 0u;
+    bool below = (i & 1u) != 0u && ukl_b_node_low(r, base, i - 1u, lane) < l;
+    uint64_t up = (uint64_t)ukl_sg_ballot(below __UKL_ARGS);
+    if (up == 0u)
+        return UKL_B_NONE;
+    uint32_t h = ukl_ctz64(up), k = (c >> h) - 1u;
+    base = 0u;
+    for (uint32_t t = 0u; t < h; t++)
+        base += (r->chunks + (1u << t) - 1u) >> t;
+    // Down while more chunks than lanes are under it: its right child if that one goes below `l`.
+    while ((1u << h) > UKL_SIMD_WIDTH) {
+        h--;
+        uint32_t size = (r->chunks + (1u << h) - 1u) >> h, right = 2u * k + 1u;
+        base -= size;
+        k = right < size && ukl_b_node_low(r, base, right, h) < l ? right : 2u * k;
+    }
+    // Its chunks, then the latest's spans, a lane each.
+    uint32_t ch = (k << h) + lane;
+    uint64_t m = (uint64_t)ukl_sg_ballot(lane < (1u << h) && ch < r->chunks && ukl_b_node_low(r, 0u, ch, 0u) < l __UKL_ARGS);
+    if (m == 0u)
+        return UKL_B_NONE;
+    ch = (k << h) + 63u - ukl_clz64(m);
+    m = (uint64_t)ukl_sg_ballot(ukl_b_span_low(r, ch * UKL_SIMD_WIDTH + lane) < l __UKL_ARGS);
+    return m == 0u ? UKL_B_NONE : ch * UKL_SIMD_WIDTH + 63u - ukl_clz64(m);
+}
+
 // The open of level `l` at span `c`'s start (its start depth `dc`): its place among the kinds pushed (its span's
 // opens follow its anti-opens from its first record's place), or none.
 UKL_INLINE uint32_t ukl_b_open(UKL_PRIVATE const UklB* r, uint32_t c, int32_t dc, int32_t l)

@@ -37,8 +37,8 @@
 #pragma once
 #include <ukl/part1.h>
 
-// A measurement's probe (the host's `RERAIL_P1_PROBE`): 1 no places walked, 2 no tokens read, 3 no levels read from B,
-// 4 no runs composed, 5 no records walked.
+// A measurement's probe (the host's `RERAIL_P1_PROBE`): 1 no places walked, 2 no tokens read, 4 no runs composed, 5 no
+// records walked, 7 no levels' kinds found, 8 neither, 9 none searched outside the group (no records walked).
 #ifndef UKL_P1_PROBE
 #define UKL_P1_PROBE 0
 #endif
@@ -51,7 +51,10 @@
 // The table's words (a place's row by its record's class and the next one's), and WALK's threadgroup memory's: a
 // record a span and place, then the table (read at each lane's own entry: a constant buffer serializes those reads).
 #define UKL_P1_TABLE_W (UKL_P1_PLACES * UKL_P1_CLASSES * UKL_P1_CLASSES)
-#define UKL_P1_SHARED (UKL_SIMD_WIDTH * UKL_P1_PLACES * UKL_P1_W + UKL_P1_TABLE_W)
+// A lane's levels' kinds below its run's start (a byte each, the start's first): as many as a run can close, and its
+// start's.
+#define UKL_P1_LV (UKL_B_RUN + 1u)
+#define UKL_P1_SHARED (UKL_SIMD_WIDTH * UKL_P1_PLACES * UKL_P1_W + UKL_P1_TABLE_W + (UKL_SIMD_WIDTH * UKL_P1_LV + 3u) / 4u)
 
 UKL_INLINE UklBWords ukl_p1_area(UKL_PRIVATE const UklB* b)
 {
@@ -254,12 +257,56 @@ UKL_INLINE uint32_t ukl_p1_byte(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t 
 #error "Part 1's walk keeps its places' candidates in a 32-bit mask"
 #endif
 
-// The kind of level `l` below run `j`'s start (B's: its opener's), out of line: the tree search inlined would hold its
-// registers through every record's step.
+// The kind of level `l` at run `j`'s start (B's: its opener's), out of line.
 UKL_ONCE uint32_t ukl_p1_below(UKL_PRIVATE const UklB* b, uint32_t j, int32_t dc, int32_t l)
 {
     uint32_t at = ukl_b_open(b, j, dc, l);
     return at == UKL_B_NONE ? UKL_P1_ROOT : (uint32_t)ukl_b_kinds(b)[at];
+}
+
+// The kinds of the levels below run `j`'s start `start` (lane `sg` of its SIMD group, every lane here) into `lv`, a
+// byte each, the start's level first: those it can close (its anti-opens `ao`, B's) and its start's. The level `l` a
+// run before it opened is the latest one's whose low point (its start depth less its anti-opens, B's) is below `l`
+// (`ukl_b_find`'s rule), its kind B's among that run's opens. Those of the group's runs: one pass back over the lanes.
+// Those open at the group's first run's start (below every earlier lane's low point): one range for the group, each
+// level searched by all its lanes at once (`ukl_b_find_group`). `live`: the lane has a run; `lowme`, `kb`:
+// its low point, its opens' first kind's place. The root's level (0) is none of them: the walk's own.
+UKL_INLINE void ukl_p1_levels(UKL_PRIVATE const UklB* b, uint32_t j, uint32_t sg, bool live, int32_t start, int32_t lowme, uint32_t kb, uint32_t ao,
+                              UKL_LOCAL uint8_t* lv __UKL_PARAMS)
+{
+    uint32_t n = 0u, nl = live && start > 0 ? (ao + 1u < (uint32_t)start ? ao + 1u : (uint32_t)start) : 0u;
+    UKL_GLOBAL const uint8_t* kinds = ukl_b_kinds(b);
+    for (uint32_t d = 1u; d < UKL_SIMD_WIDTH; d++) {
+        uint32_t x = sg >= d ? sg - d : sg;
+        int32_t lx = (int32_t)ukl_sg_shuffle((uint32_t)lowme, x __UKL_ARGS);
+        uint32_t kx = ukl_sg_shuffle(kb, x __UKL_ARGS);
+        if (sg >= d)
+            while (n < nl && lx < start - (int32_t)n) {
+                lv[n] = kinds[kx + (uint32_t)(start - (int32_t)n - lx - 1)];
+                n++;
+            }
+    }
+    // The rest, open at the group's start: from the highest any lane wants down to the lowest.
+    int32_t hi = n < nl ? start - (int32_t)n : -1, lo = n < nl ? start - (int32_t)nl + 1 : 0x7fffffff;
+    for (uint32_t d = 1u; d < UKL_SIMD_WIDTH; d <<= 1) {
+        int32_t h2 = (int32_t)ukl_sg_shuffle_xor((uint32_t)hi, d __UKL_ARGS), l2 = (int32_t)ukl_sg_shuffle_xor((uint32_t)lo, d __UKL_ARGS);
+        hi = h2 > hi ? h2 : hi;
+        lo = l2 < lo ? l2 : lo;
+    }
+    if (hi < 1 || UKL_P1_PROBE == 9)
+        return;
+    // A level a turn, the group's lanes searching it together (`ukl_b_find_group`).
+    for (int32_t l = hi; l >= lo; l--) {
+        uint32_t e = ukl_b_find_group(b, j / UKL_SIMD_WIDTH, l, sg __UKL_ARGS), kind = UKL_P1_ROOT;
+        if (e != UKL_B_NONE) {
+            UklBWords w = ukl_b_span(b, e);
+            kind = kinds[w[1] + w[2] + (uint32_t)(l - ((int32_t)w[0] - (int32_t)w[2]) - 1)];
+        }
+        if (n < nl && start - (int32_t)n == l) {
+            lv[n] = (uint8_t)kind;
+            n++;
+        }
+    }
 }
 
 // Run `j`'s walk by the table (the token pass's answers `tokens`) from every place its first record can be at, at once,
@@ -267,10 +314,10 @@ UKL_ONCE uint32_t ukl_p1_below(UKL_PRIVATE const UklB* b, uint32_t j, int32_t dc
 // enclosing level's kind returns to when that step closes a level; the file's first record's, the root's start. Its
 // records into `out` (`UKL_P1_PLACES` of them: a place it cannot be at refused), its end places into `mw`
 // (`UKL_P1_MAP_W` words). The levels are the text's: its depth B's at its start (less an empty pair's it starts inside),
-// the kinds of those it opens on a stack, those below its start B's; a level a closer closes returns every place to
+// the kinds of those it opens on a stack, those below its start B's (`ukl_p1_levels`, in `lv`); a level a closer closes returns every place to
 // its enclosing level's kind's place.
 UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t* tokens, uint32_t j, UKL_LOCAL const uint32_t* tab, UKL_LOCAL uint32_t* out,
-                           UKL_PRIVATE uint32_t* mw)
+                           UKL_PRIVATE uint32_t* mw, UKL_LOCAL uint8_t* lv, uint32_t sg __UKL_PARAMS)
 {
     UklBWords m = UKL_B_M(b);
     uint32_t count = b->count, a = ukl_b_first(b, j);
@@ -289,39 +336,45 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
         fd[p] = 0;
         fm[p] = 0;
     }
-    if (a < stop) {
+    bool live = a < stop;
+    int32_t dcb = 0, depth = 0, lowme = 0x7fffffff;
+    uint32_t pos = 0u, ppos = UKL_P1_NONE, kb = 0u, ao = 0u;
+    bool pe = false;
+    UklP1Recs recs;
+    if (live) {
         UklBWords w = ukl_b_span(b, j);
-        int32_t dcb = (int32_t)w[0], depth = dcb;
-        UklP1Recs recs;
+        dcb = (int32_t)w[0];
+        depth = dcb;
+        lowme = dcb - (int32_t)w[2];
+        kb = w[1] + w[2];
+        // B counted the levels the run closes below its start (its anti-opens): their kinds are found before the walk.
+        ao = w[2];
         ukl_p1_recs(&recs, b, count, a, w[5]);
-        uint32_t pos = w[5], ppos = a > 0u ? UklP1Recs_get(&recs, a - 1u) : UKL_P1_NONE;
+        pos = w[5];
+        ppos = a > 0u ? UklP1Recs_get(&recs, a - 1u) : UKL_P1_NONE;
         // An empty pair it starts inside: its opener no level.
-        bool pe = false;
         if (a > 0u) {
             uint32_t c1 = UKL_B_BRACKET(b->src[pos]), c0 = UKL_B_BRACKET(b->src[ppos]);
             pe = c1 != 0u && c0 == c1 + 1u && ((c1 - 1u) & 1u) == 0u;
             if (pe)
                 depth--;
         }
+    }
+    // The kinds of the levels below the run's start, the group's lanes together.
+#if UKL_P1_PROBE != 7 && UKL_P1_PROBE != 8
+    ukl_p1_levels(b, j, sg, live, depth, lowme, kb, ao, lv __UKL_ARGS);
+#endif
+    if (live) {
         // The floor of the run's own levels (`st` holds those above it): its start's depth, lowered as it closes
         // levels below; those at the floor and under it the text's before the run.
         int32_t base = depth, start = depth;
-        // The kinds of the levels below the run's start (B's, `ukl_b_open`), 8 bits each, the start's level lowest. B
-        // counted the levels the run closes below its start (its anti-opens): those are searched here, before the walk,
-        // a SIMD group's lanes together (searched at their records, lanes would take turns); any past them, at theirs.
-        uint64_t below = 0u;
-        uint32_t nbelow = 0u, want = w[2] + 1u < 8u ? w[2] + 1u : 8u;
-        while (nbelow < want && start - (int32_t)nbelow > 0) {
-            below |= (uint64_t)ukl_p1_below(b, j, dcb, start - (int32_t)nbelow) << (8u * nbelow);
-            nbelow++;
-        }
         // The places it can start at, into the slots.
         uint32_t mask = 1u;
         if (a > 0u) {
             uint32_t r = UKL_P1_REACH(UKL_P1_CLASS(b->src[ppos]) * UKL_P1_CLASSES + UKL_P1_CLASS(b->src[pos]));
             mask = r & 0x7fffffffu;
             if ((r >> 31) != 0u)
-                mask |= 1u << UKL_P1_CONT(start > 0 ? (uint32_t)below & 255u : UKL_P1_ROOT);
+                mask |= 1u << UKL_P1_CONT(start > 0 ? (uint32_t)lv[0] : UKL_P1_ROOT);
         }
         UKL_UNROLL
         for (uint32_t p = 0u; p < UKL_P1_SLOTS; p++)
@@ -335,7 +388,7 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
         st.hi = 0u;
         st.sp = 0u;
         uint32_t room = m[UKL_LEX_ROOM], lastc = UKL_P1_CLASS(b->src[m[UKL_LEX_LAST] - 1u]);
-        for (uint32_t i = a; i < (UKL_P1_PROBE == 5 ? a : stop); i++) {
+        for (uint32_t i = a; i < (UKL_P1_PROBE == 5 || UKL_P1_PROBE == 8 || UKL_P1_PROBE == 9 ? a : stop); i++) {
             pos = UklP1Recs_get(&recs, i);
             uint32_t byte = b->src[pos], tn = 0u, tl = 0u, te = 0u;
 #if UKL_P1_PROBE == 2
@@ -358,21 +411,8 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
                 uint32_t kind = UKL_P1_ROOT;
                 if (d2 > base)
                     kind = ukl_b_at(&st, (uint32_t)(d2 - base - 1));
-#if UKL_P1_PROBE != 3
-                else if (d2 > 0) {
-                    uint32_t k = (uint32_t)(start - d2);
-                    if (k < nbelow)
-                        kind = (uint32_t)(below >> (8u * k)) & 255u;
-                    else {
-                        kind = ukl_p1_below(b, j, dcb, d2);
-                        // The next one down (a walk reaches no level below one it has not reached).
-                        if (k == nbelow && k < 8u) {
-                            below |= (uint64_t)kind << (8u * k);
-                            nbelow++;
-                        }
-                    }
-                }
-#endif
+                else if (d2 > 0 && start - d2 < (int32_t)UKL_P1_LV)
+                    kind = lv[start - d2];
                 popc = UKL_P1_CONT(kind);
             }
             bool last = i + 1u == count, top = depth == (int32_t)UKL_B_DEPTH, bottom = depth == 0;
@@ -488,7 +528,8 @@ UKL_INLINE void ukl_p1_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* mee
         for (uint32_t k = sg; k < UKL_P1_TABLE_W; k += UKL_SIMD_WIDTH)
             tab[k] = UKL_P1_TABLE(k);
         ukl_tg_barrier();
-        ukl_p1_run(&b, tokens, j, tab, sh + UKL_P1_W * UKL_P1_PLACES * sg, mw);
+        UKL_LOCAL uint8_t* lv = (UKL_LOCAL uint8_t*)(tab + UKL_P1_TABLE_W) + UKL_P1_LV * sg;
+        ukl_p1_run(&b, tokens, j, tab, sh + UKL_P1_W * UKL_P1_PLACES * sg, mw, lv, sg __UKL_ARGS);
         UklBWords mp = ukl_p1_map(&b, j);
         for (uint32_t k = 0u; k < UKL_P1_MAP_W; k++)
             mp[k] = mw[k];
