@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, type Dirent } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, type Dirent } from "node:fs";
+import { tmpdir } from "node:os";
 import { opendir, readFile, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { resolveModelPath } from "../runtime/session-paths.js";
@@ -158,6 +159,11 @@ export interface RuleDraftReport {
    * JSON draft or rule.
    */
   tests?: NativeRrTestResult[];
+  /**
+   * Why a `.rerail` file's `.test` blocks were not run, as `rules add` says it: they read fixture files that are not
+   * there (a pack's `cases/`, which it does not publish). `rules add` adds such a rule untested.
+   */
+  testsNotRun?: string;
   repository: {
     /**
      * The folders of the repository the pass covered: where `rules add` would have the rule run. `""` is the whole
@@ -838,20 +844,15 @@ function stoppedRunText(outcome: Exclude<RrRunOutcome, { status: "completed" }>)
 }
 
 /**
- * Why `rules add` would refuse the `.rerail` rule in `file` for what it says, in the words it gives: a limit a rule
- * outside a pack has, no `.description`, or a `.test` block that fails (`tests`), where its tests run there.
+ * Why `rules add` would refuse the `.rerail` rule in `file` (`rule`, as {@link readRerailTest} read it) for what it
+ * says, in the words it gives: a limit a rule outside a pack has, no `.description`, or a `.test` block that fails,
+ * where its tests ran (`tests`).
  */
-function rerailContentRefusal(file: RerailFile & { readonly described: RerailDescription }, tests: readonly NativeRrTestResult[]): string | undefined {
-  const created = createdRerailRuleOf(file.described, file.source);
-  if (!created.ok) return created.reason;
-  if (file.described.description === null) return noDescriptionText(file.path);
-  return failedTestsRefusal(file, tests);
-}
-
-/** Why `rules add` would refuse `file` for its `.test` blocks that fail: none where they read a fixture that is not there, which it does not run. */
-function failedTestsRefusal(file: RerailFile, tests: readonly NativeRrTestResult[]): string | undefined {
-  if (missingFixtures(file.path, file.source).length > 0) return undefined;
-  const failed = tests.filter(result => result.status !== "pass").map(failedTestText);
+function rerailContentRefusal(file: RerailFile, rule: RerailRule, tests: AddedRuleTests): string | undefined {
+  const created = file.described.ok ? createdRerailRuleOf(file.described, file.source) : undefined;
+  if (created?.ok === false) return created.reason;
+  if (rule.description === null) return noDescriptionText(file.path);
+  const failed = "results" in tests ? tests.results.filter(result => result.status !== "pass").map(failedTestText) : [];
   return failed.length === 0 ? undefined : failedTestsText(file.path, failed);
 }
 
@@ -867,28 +868,65 @@ function editedRuleOf(database: RerailDatabase, id: string): RuleDocument | unde
  * with no `.test` blocks is no pass. Nothing is stored.
  */
 export async function testRerailRuleFile(file: string, repo: string, session: AgentSession | undefined = agentSession()): Promise<RuleDraftReport> {
-  const read = readRerailTest(file);
-  if ("valid" in read) return read;
-  const { rerail, tests, binding } = read;
-  const root = repositoryIdentityLocation(repo).workspaceRoot;
-  const placement = draftPlacement({ id: rerail.id, folder: undefined, edit: database => rerailEdit(rerail, editedRuleOf(database, rerail.id), database.$client.name).edit }, root, session);
-  const refusal = rerailContentRefusal(rerail, tests) ?? placement.refusal;
-  const pass = await rerailRepositoryPass(binding, rerail.path, rerailRuleOf(rerail.described, rerail.source), root, passFolders(placement.folders));
-  const repository = placement.unread === undefined ? pass : { ...pass, notNarrowed: placement.unread };
-  return { ok: rerailTestOk(tests, repository), valid: true, ...(refusal === undefined ? {} : { refusal }), cases: [], tests, repository };
+  const directory = mkdtempSync(join(tmpdir(), "rerail-rules-test-"));
+  try {
+    const read = readRerailTest(file, directory);
+    if ("valid" in read) return read;
+    const { rerail, rule, tests, binding } = read;
+    const root = repositoryIdentityLocation(repo).workspaceRoot;
+    const placement = draftPlacement({ id: rerail.id, folder: undefined, edit: database => rerailEdit(rerail, editedRuleOf(database, rerail.id), database.$client.name).edit }, root, session);
+    const refusal = rerailContentRefusal(rerail, rule, tests) ?? placement.refusal;
+    const pass = await rerailRepositoryPass(binding, rule.path, rule, root, passFolders(placement.folders));
+    const repository = placement.unread === undefined ? pass : { ...pass, notNarrowed: placement.unread };
+    const run = "results" in tests ? { tests: tests.results } : { tests: [], testsNotRun: tests.notRun };
+    return { ok: rerailTestOk(tests, repository), valid: true, ...(refusal === undefined ? {} : { refusal }), cases: [], ...run, repository };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
-/** A `.rerail` rule file the engine read, with its `.test` blocks run; or the report of one it could not read or refused. */
-function readRerailTest(file: string): { rerail: RerailFile & { readonly described: RerailDescription }; tests: NativeRrTestResult[]; binding: NativeBinding } | RuleDraftReport {
+/**
+ * A `.rerail` rule file as `rules add` reads it ({@link addedRerailRule}, written out under `directory`, a folder of
+ * this run's own) and its `.test` blocks as it runs them ({@link addedRuleTests}); or the report of one it could not
+ * read or refused. A file the engine reads where it is runs from there; one it does not, a copy of a `.rerail` rule
+ * saved without the files the original includes, runs from what `rules add` would store.
+ */
+function readRerailTest(file: string, directory: string): { rerail: RerailFile; rule: RerailRule; tests: AddedRuleTests; binding: NativeBinding } | RuleDraftReport {
   try {
-    // The tests first: they name an engine file a broken install left out, which reading the rule only stumbles on.
-    const tests = engineTestResults(file);
-    const read = readRerailFile(file);
-    if (!read.described.ok) throw new RuleDraftError(read.described.error);
-    return { rerail: { ...read, described: read.described }, tests, binding: loadNativeBinding() };
+    const rerail = readRerailFile(file);
+    const rule = rerail.described.ok ? rerailRuleOf(rerail.described, rerail.source) : editedRule(rerail, directory);
+    return { rerail, rule, tests: engineTests(rerail, rule.path), binding: loadNativeBinding() };
   } catch (error) {
     if (!(error instanceof RuleDraftError)) throw error;
     return { ok: false, valid: false, error: error.message, cases: [], repository: null };
+  }
+}
+
+/**
+ * The rule `id` holds where `rules add` would read an edit of it from ({@link editedRuleOf}), read without recording
+ * anything: an installed pack's where Rerail cannot read your library.
+ */
+function editedRuleBefore(id: string): RuleDocument | undefined {
+  return readRecorded(database => editedRuleOf(database, id), () => listedRuleCatalog().documents.get(id));
+}
+
+/**
+ * `file`, which the engine does not read where it is, read as `rules add` stores an edit of the `.rerail` rule its
+ * id names, with the files that rule includes ({@link addedRerailRule}). Where it edits none, its tests are run for
+ * the engine's refusal first: a broken install's names the file it left out, where the reading only fails on it.
+ */
+function editedRule(file: RerailFile, directory: string): RerailRule {
+  const base = editedRuleBefore(file.id);
+  if (base?.kind !== "rerail") engineTestResults(file.path);
+  return addedRerailRule(file, base, directory, file.id);
+}
+
+/** {@link addedRuleTests}, the Engine's refusal of the file as a {@link RuleDraftError}. */
+function engineTests(file: RerailFile, stored: string): AddedRuleTests {
+  try {
+    return addedRuleTests(file, stored);
+  } catch (error) {
+    throw new RuleDraftError(errorMessage(error));
   }
 }
 
@@ -902,11 +940,15 @@ function engineTestResults(file: string): NativeRrTestResult[] {
 }
 
 /**
- * Whether `rules test` of a `.rerail` file passes: every `.test` block passed and the run over the repository
- * finished. A file with no `.test` blocks proves nothing, so a script or CI step never reads it as a pass.
+ * Whether `rules test` of a `.rerail` file passes: the run over the repository finished, and every `.test` block
+ * passed, or none was run because they read fixture files that are not there, as `rules add` adds it. A file with no
+ * `.test` blocks proves nothing, so a script or CI step never reads it as a pass.
  */
-function rerailTestOk(tests: readonly NativeRrTestResult[], repository: NonNullable<RuleDraftReport["repository"]>): boolean {
-  return tests.length > 0 && tests.every(result => result.status === "pass") && repository.notCompleted === undefined;
+function rerailTestOk(tests: AddedRuleTests, repository: NonNullable<RuleDraftReport["repository"]>): boolean {
+  if (repository.notCompleted !== undefined) return false;
+  // Tests that read fixture files that are not there are not run, as `rules add` adds such a rule untested.
+  if ("notRun" in tests) return true;
+  return tests.results.length > 0 && tests.results.every(result => result.status === "pass");
 }
 
 export interface AddedRule {
@@ -1185,18 +1227,43 @@ function missingFixtures(path: string, source: string): string[] {
  * engine cannot run for another reason fails.
  */
 function rrTestsOf(file: RerailFile, stored: string): { readonly failed: readonly string[]; readonly notRun?: string } {
-  const at = file.described.ok ? file.path : stored;
-  const missing = missingFixtures(at, file.source);
-  if (missing.length > 0) return { failed: [], notRun: `they read fixture files that are not there (${missing.join(", ")})` };
-  let results: NativeRrTestResult[];
+  let run: AddedRuleTests;
   try {
-    results = rrTestResults(at);
+    run = addedRuleTests(file, stored);
   } catch (error) {
     return { failed: [errorMessage(error)] };
   }
-  return {
-    failed: results.filter(result => result.status !== "pass").map(failedTestText),
-  };
+  if ("notRun" in run) return { failed: [], notRun: run.notRun };
+  return { failed: run.results.filter(result => result.status !== "pass").map(failedTestText) };
+}
+
+/** The `.test` blocks of a `.rerail` file as `rules add` runs them: each one's result, or why none was run. */
+type AddedRuleTests = { readonly results: NativeRrTestResult[] } | { readonly notRun: string };
+
+/**
+ * The `.test` blocks of `file`'s rule as `rules add` and `rules test` run them: where `file` is when the engine reads
+ * it there, so fixtures beside it are found, else at `stored`, its file as the library stores it (with the files the
+ * rule it edits includes, {@link addedRerailRule}). None runs where a fixture file they read is not there (a pack's
+ * `cases/`, which it does not publish). Throws where the engine cannot run them.
+ */
+function addedRuleTests(file: RerailFile, stored: string): AddedRuleTests {
+  const at = file.described.ok ? file.path : stored;
+  const missing = missingFixtures(at, file.source);
+  if (missing.length > 0) return { notRun: `they read fixture files that are not there (${missing.join(", ")})` };
+  return { results: rrTestResults(at) };
+}
+
+/**
+ * `file` read as `rules add` stores it under `id`, written out under `directory`: its text with `.policy` naming `id`,
+ * and the files it includes from beside it over those `base`, the `.rerail` rule it edits, includes, so a copy of a
+ * pack's rule saved without its `lib/` reads the original's. Throws the {@link RuleDraftError} that says why the
+ * engine refuses it, or a limit a rule outside a pack has (`createdRerailRuleOf`).
+ */
+function addedRerailRule(file: RerailFile, base: RuleDocument | undefined, directory: string, id: string): RerailRule {
+  if (!file.described.ok && base?.kind !== "rerail") throw new RuleDraftError(file.described.error);
+  const read = readCreatedRerailRule(directory, { id, source: withPolicyId(file.source, id), files: rerailFilesOf(file, base) });
+  if (!read.ok) throw new RuleDraftError(read.reason);
+  return read.rule;
 }
 
 /**
@@ -1207,11 +1274,9 @@ function rrTestsOf(file: RerailFile, stored: string): { readonly failed: readonl
  * dashboard lists it by, or where one of its `.test` blocks fails. Where they cannot run, `notes` says so.
  */
 function rerailDocument(file: RerailFile, base: RuleDocument | undefined, databaseFile: string, id: string, notes: string[]): RuleDocument {
-  if (!file.described.ok && base?.kind !== "rerail") throw new RuleDraftError(file.described.error);
-  const read = readCreatedRerailRule(createdRulesDirectory(databaseFile), { id, source: withPolicyId(file.source, id), files: rerailFilesOf(file, base) });
-  if (!read.ok) throw new RuleDraftError(read.reason);
-  checkRerailAdd(file, read.rule, notes);
-  return { kind: "rerail", rule: read.rule };
+  const rule = addedRerailRule(file, base, createdRulesDirectory(databaseFile), id);
+  checkRerailAdd(file, rule, notes);
+  return { kind: "rerail", rule };
 }
 
 /** The files `file` includes from beside it, over those `base`, the `.rerail` rule it edits, includes from beside it. */
@@ -1531,8 +1596,21 @@ function testsVerdictLine(tests: readonly NativeRrTestResult[], repository: Rule
   return `● ${failed} of ${tests.length} .test blocks failed.`;
 }
 
+/** The verdict on a `.rerail` file whose `.test` blocks were not run (`notRun`, why), as `rules add` adds it. */
+function notRunVerdictLine(notRun: string, repository: RuleDraftReport["repository"]): string {
+  const stopped = repository?.notCompleted === undefined ? "" : ", and the repo was not checked";
+  return `● Its .test blocks were not run: ${notRun}. rules add would add it untested${stopped}.`;
+}
+
+/** The verdict on a `.rerail` file's `.test` blocks; undefined for a draft, which has cases. */
+function rerailVerdictLine({ tests, testsNotRun, repository }: RuleDraftReport): string | undefined {
+  if (testsNotRun !== undefined) return notRunVerdictLine(testsNotRun, repository);
+  return tests === undefined ? undefined : testsVerdictLine(tests, repository);
+}
+
 function verdictLine(report: RuleDraftReport): string {
-  if (report.tests !== undefined) return testsVerdictLine(report.tests, report.repository);
+  const rerail = rerailVerdictLine(report);
+  if (rerail !== undefined) return rerail;
   const { cases } = report;
   if (cases.length === 0) {
     return `● No cases to run${report.repository === null ? "" : "; only the repo was checked"}. A draft's caught and passed cases prove the rule.`;

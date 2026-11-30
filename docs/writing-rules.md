@@ -170,7 +170,9 @@ approves it, added to the whole repository, or where it is added already. Its `.
   files are stored with the rule.
 - **Tests.** Its `.test` blocks run where the file is, so fixtures beside it are found. One that fails refuses the
   rule. Where a fixture file they read is not there, they are not run, and `rules add` says so. `rules test` runs
-  them first, then counts the rule's matches in the repo; a file with no `.test` blocks is never a pass there.
+  them first, then counts the rule's matches in the repo; a file with no `.test` blocks is never a pass there. It reads
+  the file as `rules add` will: an edited copy saved without the original's `lib/` takes the original's, and tests
+  whose fixture files are not there (a pack's `cases/`) are not run, which it says (`testsNotRun` in `--json`).
 - **Limits.** Those of a pack's `.rerail` rule ([what it cannot do yet](pack-format.md#rules-written-in-rerail)):
   no Block, no `.scope tool_calls`, no `fix`, no options.
 - **Editing.** `rerail rules show <id>` prints the file. Save it, edit it, and add it again. A pack's `.rerail` rule
