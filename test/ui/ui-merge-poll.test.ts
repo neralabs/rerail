@@ -171,6 +171,19 @@ describe("Merge Assist reads and writes", () => {
     expect(requested.filter(url => url.pathname === "/api/merge-assist")).toHaveLength(1);
   });
 
+  it("stops reading Merge Assist when a restarted daemon turns its experiment off", async () => {
+    await refresh();
+    expect(data.mergeAssistExperiment).toBe(true);
+    expect(data.mergeAssist).not.toBeNull();
+
+    pid = 2;
+    experiments = [];
+    await refresh();
+
+    expect(data).toMatchObject({ mergeAssistExperiment: false, mergeAssist: null, mergeAssistError: null });
+    expect(requested.filter(url => url.pathname === "/api/merge-assist")).toHaveLength(1);
+  });
+
   it("keeps Merge Assist in the sidebar when a read fails but /healthz lists the experiment", async () => {
     mergeRead = () => json({ error: "checkout-not-found", message: "no such checkout" }, 404);
 

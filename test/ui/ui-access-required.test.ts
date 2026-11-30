@@ -15,7 +15,7 @@ const REPOSITORY = { setUp: true, repositoryKey: "A", name: "a" };
 function daemon(url: URL): unknown {
   requested.push(url.pathname);
   if (!admitted || refused.has(url.pathname)) return new Response(JSON.stringify({ error: "access-required" }), { status: 401 });
-  if (url.pathname === "/healthz") return { version: "1", pid: 1 };
+  if (url.pathname === "/healthz") return { version: "1", pid: 1, experiments: ["MERGE_ASSIST"] };
   if (url.pathname === "/api/repositories") return { repositories: [] };
   if (url.pathname === "/api/repository") return { repository: REPOSITORY, checkout: null };
   if (url.pathname === "/api/repository/rules") return { rules: [], unavailable: [] };
@@ -88,15 +88,15 @@ describe("a browser without the dashboard's access capability", () => {
     expect(console.warn).not.toHaveBeenCalled();
   });
 
-  it("shows the access page when health is refused without requesting Merge Assist", async () => {
+  it("takes a refused Merge Assist read as a refused browser, not as Merge Assist failing", async () => {
     admitted = true;
-    refused = new Set(["/healthz"]);
+    refused = new Set(["/api/merge-assist"]);
     data.repository = REPOSITORY;
     ui.view = "merge";
 
     await refresh();
 
-    expect(requested).not.toContain("/api/merge-assist");
+    expect(requested).toContain("/api/merge-assist");
     expect(data.accessRequired).toBe(true);
     expect(data.mergeAssistError).toBeNull();
     expect(pageKey()).toBe("access");
