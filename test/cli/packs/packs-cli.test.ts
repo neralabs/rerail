@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import Database from "better-sqlite3";
@@ -14,8 +14,23 @@ import { installPack, installPackDirectory, linkingPackStore, thirdPartyPack, wi
 import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
+/** The folder whose Git calls, and its subfolders', give no answer, as a Git that runs past its time limit; none when undefined. */
+const unanswering = vi.hoisted((): { folder: string | undefined } => ({ folder: undefined }));
+vi.mock("../../../src/engine/git.js", async () => {
+  const actual = await vi.importActual<typeof import("../../../src/engine/git.js")>("../../../src/engine/git.js");
+  // Ended as spawnSync ends a Git at its time limit.
+  const timeout = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });
+  return {
+    ...actual,
+    runGit: (...args: Parameters<typeof actual.runGit>) => unanswering.folder !== undefined && args[0].startsWith(unanswering.folder)
+      ? { status: null, stdout: "", stderr: "", error: timeout }
+      : actual.runGit(...args),
+  };
+});
+
 const homes: string[] = [];
 afterEach(() => {
+  unanswering.folder = undefined;
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const home of homes.splice(0)) removeFolderSync(home);
@@ -323,8 +338,12 @@ describe("rerail packs add in a checkout", () => {
     git(inner, ["init", "-q"]);
     renameSync(thirdPartyPack(inner, "rerail-pack-acme", "acme"), join(inner, ".rerail"));
     vi.stubEnv("CLAUDECODE", "1");
+    // Run through a link, so the pack's folder is named by another path than the clone's own.
+    const linked = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-link-")));
+    homes.push(linked);
+    symlinkSync(checkout, join(linked, "outer"), "junction");
 
-    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/vendor/acme/.rerail`], linkingPackStore(home, {}));
+    const text = await addIn(linked, ["./outer/vendor/acme/.rerail"], linkingPackStore(home, {}));
 
     expect(addedPacks(home, checkout, repositoryKey)).toEqual({ packs: [], setUp: false });
     expect(text).toContain(`Not added to a repository: acme: ${join(inner, ".rerail")} is in ${inner}, a Git repository Rerail does not know. `
@@ -348,6 +367,36 @@ describe("rerail packs add in a checkout", () => {
 
     expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
     expect(text).toContain(`Not added to a repository: acme: ${join(submodule, ".rerail")} is in ${submodule}, a Git repository Rerail does not know.`);
+  });
+
+  it("does not climb past a linked worktree whose Git folder is gone to the checkout holding it", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home, false);
+    git(checkout, ["commit", "-q", "--allow-empty", "-m", "first"]);
+    const worktree = join(checkout, "linked");
+    git(checkout, ["worktree", "add", "-q", "-b", "linked", worktree]);
+    renameSync(thirdPartyPack(worktree, "rerail-pack-acme", "acme"), join(worktree, ".rerail"));
+    removeFolderSync(join(checkout, ".git", "worktrees", "linked"));
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/linked/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey)).toEqual({ packs: [], setUp: false });
+    expect(text).toContain(`Not added to a repository: Rerail does not know ${dirname(checkout)}.`);
+  });
+
+  it("does not climb past a folder Git gave no answer for to the checkout around it", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const inner = join(checkout, "vendor", "acme");
+    mkdirSync(inner, { recursive: true });
+    git(inner, ["init", "-q"]);
+    renameSync(thirdPartyPack(inner, "rerail-pack-acme", "acme"), join(inner, ".rerail"));
+    unanswering.folder = inner;
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/vendor/acme/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
+    expect(text).toContain(`Not added to a repository: Rerail does not know ${dirname(checkout)}.`);
   });
 
   it("adds no pack to any repository when the database fails while it adds packs kept in two checkouts", { timeout: 30_000 }, async () => {

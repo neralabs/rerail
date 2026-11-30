@@ -441,8 +441,8 @@ function checkoutHolding(database: RerailDatabase, path: string): Holder | undef
   }
 }
 
-/** Whether Git is installed: without it, as for `lookupCheckout`, no folder is placed in a checkout. */
-function gitInstalled(): boolean {
+/** Whether Git is found: without it, as for `lookupCheckout`, no folder is placed in a checkout. */
+function gitFound(): boolean {
   try {
     gitExecutable();
     return true;
@@ -454,7 +454,7 @@ function gitInstalled(): boolean {
 
 /** What holds the folder `pack` came from (`checkoutHolding`), with that folder; undefined for a pack from npm or a folder nothing holds. */
 function holdingOf(database: RerailDatabase, { folder }: NamedPack): (Holder & { readonly folder: string }) | undefined {
-  if (folder === undefined || !gitInstalled()) return undefined;
+  if (folder === undefined || !gitFound()) return undefined;
   const holder = checkoutHolding(database, folder);
   return holder === undefined ? undefined : { ...holder, folder };
 }
@@ -477,10 +477,14 @@ function withPack(group: RepositoryGroup | undefined, { checkout, folder }: { ch
   };
 }
 
-/** The packs a Git repository Rerail does not know holds, `held`, with pack `id` from `folder` added: each folder once. */
+/**
+ * The packs a Git repository Rerail does not know holds, `held`, with pack `id` from `folder` added: each folder once,
+ * by its physical path, as the repository's top folder is named.
+ */
 function withUnknownPack(held: { folders: readonly string[]; ids: readonly string[] } | undefined, folder: string, id: string): { folders: readonly string[]; ids: readonly string[] } {
   const folders = held?.folders ?? [];
-  return { folders: folders.includes(folder) ? folders : [...folders, folder], ids: [...(held?.ids ?? []), id] };
+  const physical = physicalPath(folder);
+  return { folders: folders.includes(physical) ? folders : [...folders, physical], ids: [...(held?.ids ?? []), id] };
 }
 
 /**
