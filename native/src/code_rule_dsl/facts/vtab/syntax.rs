@@ -2140,6 +2140,15 @@ struct Found {
 /// A span made for a document: its id, its bytes, and its line where it is one line (else the source).
 type MadeSpan = (i64, std::ops::Range<usize>, Option<usize>);
 
+/// The containers of `rx_span` pattern `pat` not yet scanned in this document, recorded in `seen` as scanned now. A
+/// pattern can be listed under two `SpanIn`s whose containers overlap: two programs of a pack bind one column, one by
+/// `kind(p, "string_content")` and one by `child(s, p, _)` of a string. Scanned under both, a container's matches would
+/// be two spans each, and every rule reading the pattern over that container would find each match twice.
+fn first_scans<R, L>(seen: &mut std::collections::HashSet<(i64, i64)>, pat: i64, mut containers: Vec<(i64, R, L)>) -> Vec<(i64, R, L)> {
+    containers.retain(|(c, _, _)| seen.insert((pat, *c)));
+    containers
+}
+
 impl Extra {
     fn new(reads: &BTreeSet<String>, matches: &[Arc<regex::Regex>], shape: Shape, [source_text, line_text]: [bool; 2]) -> Self {
         let read = |rel: &str| reads.contains(rel);
@@ -2539,6 +2548,8 @@ impl Extra {
         let mut force = false;
         // Bytes scanned, reported as profile work.
         let mut scanned = 0u64;
+        // The (pattern, container) pairs scanned so far (`first_scans`).
+        let mut scanned_once: std::collections::HashSet<(i64, i64)> = std::collections::HashSet::new();
         while !done.iter().all(|d| *d) {
             let mut progressed = false;
             for (i, (within, pattern, re, prefilter)) in rx.iter().enumerate() {
@@ -2557,7 +2568,7 @@ impl Extra {
                 let line_of = |(sp, r, line): &MadeSpan| -> Container { (*sp, r.clone(), line.map(|l| (l, r.start))) };
                 // The source is scanned once per pattern (decision 0042 §3); a line's, node's or capture's text once
                 // per distinct text in the batch (0042 §2, `rx_memo`), its matches placed at each span holding it.
-                let (containers, memo): (Vec<Container>, bool) = match within {
+                let (all_in, memo): (Vec<Container>, bool) = match within {
                     SpanIn::Source => (source_at.map(|i| line_of(&made[i])).into_iter().collect(), false),
                     SpanIn::Line => (made[lines_at.clone()].iter().map(line_of).collect(), true),
                     SpanIn::Comment => (nodes_of(&core_rr::is_comment), true),
@@ -2566,6 +2577,7 @@ impl Extra {
                     SpanIn::Capture(from, g) => (captured.get(&(from.as_str(), g.as_str())).cloned().unwrap_or_default(), true),
                 };
                 let pat = string(pattern) as i64;
+                let containers = first_scans(&mut scanned_once, pat, all_in);
                 let names: Vec<Option<&str>> = re.capture_names().enumerate().map(|(g, n)| if g == 0 { Some("") } else { n }).collect();
                 // The bytes a match can end after (decision 0081 §3), from the batch's run of the block programs: a
                 // source or line where none can is not scanned.

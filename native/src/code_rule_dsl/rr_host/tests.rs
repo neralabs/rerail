@@ -299,6 +299,59 @@ fn a_finding_at_a_match_groups_span_starts_at_its_column() {
     assert_eq!(spans_and_fixes(&result, text), expected, "{result:#}");
 }
 
+/// A library whose text relation is `extensible`, and the look-alike `q`s of its words, at match spans in a word's span.
+const LOOK: &str = ".decl look_text(t: loc) extensible
+.decl look_word(t: loc, w: span)
+look_word(t, w) :- look_text(t), match_all(\"(?<w>[a-z]+)\", t).
+.decl look_char(t: loc, ch: span)
+look_char(t, ch) :- look_word(t, w), match_all(\"(?<ch>q)\", w).
+";
+
+/// A policy that adds `rows` to the library's text relation and reports each `q` of them.
+fn look_policy(id: &str, rows: &str) -> String {
+    format!(".policy \"{id}\" revision 1\n.language python\n.mode log\n#include \"lib/look.rerail\"\n\
+             .violation Look(at: span, ch: symbol) \"{{ch}} looks like q\"\nLook(c, x) :- look_text(p), look_char(p, c), text(c, x).\n{rows}\n")
+}
+
+/// Decision 0168: a batch's policies run as one pack find what each finds alone. Two policies that add different rows
+/// to one `extensible` library relation (its strings, its docstrings) each read their own rows only: no finding
+/// doubled, none at its line, none of one policy's under the other's id. The two bind the relation's column
+/// differently (`kind(p, "string_content")`, and first `child(s, p, _)` of a string), so the pack lists the library's
+/// `match_all` patterns under two overlapping kinds of span: each container is still scanned once per pattern.
+#[test]
+fn packed_policies_extending_one_library_relation_find_what_each_finds_alone() {
+    let text = "\"\"\"aq doc\"\"\"\nx = \"bq\"\n";
+    let strings = look_policy("rr-host-look-strings", "look_text(p) :- kind(p, \"string_content\").");
+    let docs = look_policy(
+        "rr-host-look-docs",
+        "look_text(p) :- kind(s, \"string\"), child(e, s, 0), kind(e, \"expression_statement\"), child(s, p, _), kind(p, \"string_content\").",
+    );
+    let root = folder("rr-host-look", &[("a.py", text)]);
+    let rules = folder("rr-host-look-rules", &[("lib/look.rerail", LOOK), ("strings.rerail", &strings), ("docs.rerail", &docs)]);
+    let (strings, docs) = (rules.join("strings.rerail"), rules.join("docs.rerail"));
+    // A finding at a match span starts at its column; its end is its line's (decision 0726).
+    let found = |result: &Value| -> Vec<(Value, Value, Value, Value)> {
+        let mut found: Vec<(Value, Value, Value, Value)> = result["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| (f["policy"].clone(), f["span"]["startLine"].clone(), f["span"]["startColumn"].clone(), f["message"].clone()))
+            .collect();
+        found.sort_by_key(|f| format!("{f:?}"));
+        found
+    };
+    let packed = run_over(&root, &[strings.clone(), docs.clone()]);
+    let mut alone = found(&run_over(&root, &[strings]));
+    alone.extend(found(&run_over(&root, &[docs])));
+    alone.sort_by_key(|f| format!("{f:?}"));
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let q = |policy: &str, line: usize, column: usize| (json!(policy), json!(line), json!(column), json!("q looks like q"));
+    let mut expected = vec![q("rr-host-look-docs", 0, 4), q("rr-host-look-strings", 0, 4), q("rr-host-look-strings", 1, 6)];
+    expected.sort_by_key(|f| format!("{f:?}"));
+    assert_eq!(alone, expected, "each alone");
+    assert_eq!(found(&packed), expected, "packed: {packed:#}");
+}
+
 #[test]
 fn a_finding_at_a_line_spans_its_text_and_one_at_the_file_its_start() {
     let root = folder("rr-host-lines", &[("m.py", "x = 1\ny = \"é\"\n")]);
