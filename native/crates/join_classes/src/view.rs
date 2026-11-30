@@ -9,7 +9,6 @@ use crate::few::Few;
 use crate::parts::{PASSED, SCAN_COLS};
 use crate::parts::{Cols, Pairs, Source, Step, Val, give, kept};
 use crate::rowprog::{Bind, Read, RowProg, Src};
-use crate::text::Texts;
 use crate::site::{ProgramSite, Site};
 use core::marker::PhantomData;
 use rerail_ukl_rust::join_program::{Stage, StageReader};
@@ -353,49 +352,40 @@ impl<const S: usize, D: Site> Source<S> for ViewScan<D> {
 /// node (slot `from`) its text's value in slot `to`, its place in the run's book (`Texts`), one value a content (as
 /// the program's canonical arena keeps them, decision 0659). A node the view does not hold is no row, counted
 /// `unheld` (its stratum is then the host's, as the program's flag makes it).
-pub struct NodeText;
-pub struct NodeTextSetup<'a> {
-    stage: &'a Stage,
+pub struct NodeText<D = ProgramSite>(PhantomData<D>);
+pub struct NodeTextSetup<'a, D: Site = ProgramSite> {
+    pub texts: D::Texts<'a>,
     from: usize,
     to: usize,
-    book: Texts,
     /// Each node's value once found.
     by_node: core::cell::RefCell<std::collections::HashMap<i64, i64>>,
     pub unheld: core::cell::Cell<u64>,
 }
 
-impl<'a> NodeTextSetup<'a> {
-    /// A node's text of slot `from` into `to`, through view `v`'s record, its values in `book`.
-    pub fn new(v: BoundStage<'a>, from: usize, to: usize, book: Texts) -> Self {
-        NodeTextSetup { stage: v.stage, from, to, book, by_node: Default::default(), unheld: Default::default() }
-    }
-
-    /// The book its values are places in.
-    pub fn book(&self) -> Texts {
-        self.book.clone()
+impl<'a, D: Site> NodeTextSetup<'a, D> {
+    /// A node's text of slot `from` into `to`, read and given its value through its site's texts (`node_value`).
+    pub fn new(texts: D::Texts<'a>, from: usize, to: usize) -> Self {
+        NodeTextSetup { texts, from, to, by_node: Default::default(), unheld: Default::default() }
     }
 
     fn value(&self, node: i64) -> Option<i64> {
+        use crate::text::TextSite as _;
         if let Some(&v) = self.by_node.borrow().get(&node) {
             return Some(v);
         }
-        // SAFETY: the stage's node view is live while its run is (`BoundStage`), and the book is read no longer.
-        let v = unsafe {
-            let b: &'a [u8] = rerail_ukl_rust::join_program::node_text(self.stage, node)?;
-            self.book.borrow_mut().lying(b)
-        };
+        let v = self.texts.node_value(self.to, node)?;
         self.by_node.borrow_mut().insert(node, v);
         Some(v)
     }
 }
 
-impl<const S: usize> Step<S> for NodeText {
-    type Setup<'a> = NodeTextSetup<'a>;
+impl<const S: usize, D: Site> Step<S> for NodeText<D> {
+    type Setup<'a> = NodeTextSetup<'a, D>;
     type Room = ();
     #[inline(always)]
     fn room() {}
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &NodeTextSetup<'_>, _: &mut Self::Room, c: &mut Chunk<S>, next: &mut N) {
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &NodeTextSetup<'_, D>, _: &mut Self::Room, c: &mut Chunk<S>, next: &mut N) {
         let at = c.live();
         let n = at.len();
         for &r in &at[..n] {

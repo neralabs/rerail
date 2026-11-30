@@ -488,38 +488,35 @@ pub(crate) fn emit_into<const S: usize>(out: &Out, slots: &[usize], c: &Chunk<S>
 /// Slot `to` of each live row: the characters of the atom slot `from` names (`strlen` of a symbol, the program's
 /// `names` stage). An id no run of the atoms holds has none: its row's value is 0 and the setup's `unheld` counts it
 /// (the program's stage then runs on the host).
-pub struct TextLen;
-pub struct TextLenSetup {
-    /// The atoms' directory (`rerail_blocks::atoms::str_in`'s), as the launch holds it.
-    pub atoms: *const u8,
+pub struct TextLen<D = ProgramSite>(PhantomData<D>);
+pub struct TextLenSetup<'a, D: Site = ProgramSite> {
+    /// Its symbols' texts, as its site holds them.
+    pub texts: D::Texts<'a>,
     pub from: usize,
     pub to: usize,
     pub unheld: core::cell::Cell<u64>,
 }
 
-impl<const S: usize> Step<S> for TextLen {
-    type Setup<'a> = TextLenSetup;
+impl<const S: usize, D: Site> Step<S> for TextLen<D> {
+    type Setup<'a> = TextLenSetup<'a, D>;
     type Room = ();
     #[inline(always)]
     fn room() {}
     #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextLenSetup, _: &mut Self::Room, c: &mut Chunk<S>, next: &mut N) {
+    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextLenSetup<'_, D>, _: &mut Self::Room, c: &mut Chunk<S>, next: &mut N) {
+        use crate::text::TextSite as _;
         let mut unheld = 0;
-        for r in 0..c.n {
-            let v = c.cols[s.from][r];
-            let t = if (0..=u32::MAX as i64).contains(&v) {
-                // SAFETY: the launch's atoms directory, its blocks mapped while the class runs (its setup's maker's).
-                unsafe { rerail_blocks::atoms::str_in(s.atoms, v as u32) }
-            } else {
-                None
-            };
-            c.cols[s.to][r] = match t {
+        let at = c.live();
+        let n = at.len();
+        for &r in &at[..n] {
+            let r = r as usize;
+            c.cols[s.to][r] = s.texts.sym(c.cols[s.from][r], |t| match t {
                 Some(t) => t.iter().filter(|&&b| b & 0xc0 != 0x80).count() as i64,
                 None => {
-                    unheld += c.is_live(r) as u64;
+                    unheld += 1;
                     0
                 }
-            };
+            });
         }
         s.unheld.set(s.unheld.get() + unheld);
         next(c);

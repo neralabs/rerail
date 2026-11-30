@@ -117,6 +117,8 @@ pub use forms::executor_names;
 mod cands;
 /// A join's class at the walk's site (the "Drop-in Join Classes" design, step 2).
 mod class_site;
+/// The text steps of a join's class at the walk's site (the "Drop-in Join Classes" design, step 4).
+mod class_text;
 pub mod residence;
 /// The relational lab's switch between the walk and the classes (`class_site::set_mode`).
 #[cfg(any(test, feature = "test-hooks"))]
@@ -3316,6 +3318,14 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
                 break plans;
             }
         };
+        // The columns each rule's compile took, for its class at the walk's site to name its parts by.
+        let own_syms = syms_of(&own_texts);
+        for p in probes.iter_mut() {
+            let head = p.head;
+            if let Body::Join(j) = &mut p.body {
+                j.own = OwnCols { head, texts: own_texts.clone(), syms: own_syms.clone() };
+            }
+        }
         match plans {
             Ok(p) if !p.is_empty() && dev.join_available() => Some(p),
             other => {
@@ -4957,6 +4967,35 @@ fn shape_token(s: &Step) -> String {
         Step::DocOf { .. } => "docof".to_owned(),
         Step::In { .. } => "inset".to_owned(),
     }
+}
+
+/// A join's steps in full, one a line, then its probe flags and head: what a shape's naming reads of it (the
+/// "Drop-in Join Classes" shape map's account of a rule the two sites name differently).
+pub fn rule_detail(j: &JoinRule) -> String {
+    let k = |k: &Key| match k { Key::Slot(s) => format!("s{s}"), Key::Const(c) => format!("#{c}") };
+    let ks = |v: &[(usize, Key)]| v.iter().map(|(c, x)| format!("{c}={}", k(x))).collect::<Vec<_>>().join(" ");
+    let pairs = |v: &[(usize, usize)]| v.iter().map(|(a, b)| format!("{a}:{b}")).collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for (i, st) in j.steps.iter().enumerate() {
+        let line = match st {
+            Step::Atom { keys, binds, tests, .. } => format!("{} keys[{}] binds[{}] tests[{}]", shape_token(st), ks(keys), pairs(binds), pairs(tests)),
+            Step::Func { name, args, out, bind, texts, kept, .. } => format!("func {name}({}) -> s{out} bind={bind} nodes={} kept={kept:?}", args.iter().map(k).collect::<Vec<_>>().join(","), texts.is_some()),
+            Step::Cat { out, a, b, bind } => format!("cat {} {} -> s{out} bind={bind}", k(a), k(b)),
+            Step::Test { op, s, p, matcher, want, .. } => format!("test {op} {} {} matcher={} want={want}", k(s), k(p), matcher.is_some()),
+            Step::Eq { a, b } => format!("eq {} {}", k(a), k(b)),
+            Step::Ne { a, b } => format!("ne {} {}", k(a), k(b)),
+            Step::Lt { a, b, or_eq } => format!("lt {} {} or_eq={or_eq}", k(a), k(b)),
+            Step::Let { a, b } => format!("let s{a} = {}", k(b)),
+            Step::DocOf { out, n, bind } => format!("docof {} -> s{out} bind={bind}", k(n)),
+            Step::Doc { a, b, eq } => format!("doc {} {} eq={eq}", k(a), k(b)),
+            Step::Scalar { keys, col, out, bind, .. } => format!("{} keys[{}] col={col:?} -> s{out} bind={bind}", shape_token(st), ks(keys)),
+            _ => shape_token(st),
+        };
+        out.push_str(&format!("  {i}: {line} probe={:#x}\n", j.probes.get(i).copied().unwrap_or(0)));
+    }
+    let head = j.out.iter().map(|t| match t { Term::Slot(s) => format!("s{s}"), Term::Const(c) => format!("#{c}"), Term::Cat(a, b) => format!("cat(s{a},s{b})") }).collect::<Vec<_>>().join(", ");
+    out.push_str(&format!("  head ({head}) nslots {}\n", j.nslots));
+    out
 }
 
 /// Per probe of component `name`, by plan step (as `step_counts`'s), whether the CPU's probe there reads only the
@@ -9912,6 +9951,20 @@ pub struct JoinRule {
     /// tail), then not; `Err`, why it has none.
     // copy: not block data: the plan's steps named as parts, no rows.
     class: [OnceLock<std::result::Result<class_site::Plan, String>>; 2],
+    /// Its component's own columns of made texts and of symbols, and its head relation, as the device's compile of it
+    /// takes them (`open`): what its class's text parts are named by, as the device's stages.
+    pub own: OwnCols,
+}
+
+/// A component's own columns of made texts (`texts`, decision 0307 and 0659) and of symbols (`syms`), each a relation
+/// and a column, and a rule's head relation (`head`): as `open` gives them the device's compile of the rule.
+#[derive(Clone, Debug, Default)]
+pub struct OwnCols {
+    pub head: usize,
+    // copy: not block data: a few column numbers.
+    pub texts: Vec<(usize, usize)>,
+    // copy: not block data: a few column numbers.
+    pub syms: Vec<(usize, usize)>,
 }
 
 impl std::ops::Deref for JoinRule {
@@ -9936,6 +9989,7 @@ impl JoinRule {
             plan,
             cells: None,
             class: Default::default(),
+            own: OwnCols { head: usize::MAX, ..OwnCols::default() },
         }
     }
     /// The document of node cell `v` (`Step::Doc`, `Step::DocOf`, a fused test's `doc` columns and parameters): the

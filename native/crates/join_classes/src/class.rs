@@ -7,7 +7,7 @@ use crate::parts::{EmitSetup, KEYS, Out, PASSED, ProbeSetup, SCAN_COLS, STEPS_MO
 use crate::parts::{AggSetup, FilterSetup, MapSetup};
 use crate::rowprog::{RCOLS, Range, Read, RowProg, Src};
 use crate::site::{ProgramSite, Site};
-use crate::text::{Make, MadeTextSetup, Opnd, SubTextSetup, TextCmpSetup, TextIsSetup, TextOpSetup, TextTestSetup, Texts};
+use crate::text::{Make, MadeTextSetup, Opnd, ProgramTexts, SubTextSetup, TextCmpSetup, TextIsSetup, TextOpSetup, TextTestSetup, Texts};
 use crate::view::{BoundStage, NodeTextSetup, ViewSetup, WKey, WitnessSetup};
 use rerail_blocks::relation::Relation;
 use rerail_ukl_rust::join_program::Stage;
@@ -104,7 +104,7 @@ macro_rules! desc {
 #[allow(clippy::large_enum_variant, reason = "each part's setup is held where it stays, on its run's stack: boxing it puts a heap block a part a run")]
 pub enum Part<'a, D: Site = ProgramSite> {
     Scan(ScanSetup<'a, D>),
-    TextLen(TextLenSetup),
+    TextLen(TextLenSetup<'a, D>),
     Probe(ProbeSetup<'a, SLOTS, D>),
     Anti(ProbeSetup<'a, SLOTS, D>),
     Semi(ProbeSetup<'a, SLOTS, D>),
@@ -112,17 +112,17 @@ pub enum Part<'a, D: Site = ProgramSite> {
     Map(MapSetup),
     Pass,
     Agg(AggSetup<'a, SLOTS, D>),
-    SubText(SubTextSetup),
-    TextIs(TextIsSetup),
+    SubText(SubTextSetup<'a, D>),
+    TextIs(TextIsSetup<'a, D>),
     ViewScan(ViewSetup<'a, SLOTS, D>),
     ViewJoin(ViewSetup<'a, SLOTS, D>),
     ViewSemi(ViewSetup<'a, SLOTS, D>),
     ViewAnti(ViewSetup<'a, SLOTS, D>),
-    NodeText(NodeTextSetup<'a>),
-    MadeText(MadeTextSetup),
-    TextCmp(TextCmpSetup),
-    TextTest(TextTestSetup),
-    TextOp(TextOpSetup),
+    NodeText(NodeTextSetup<'a, D>),
+    MadeText(MadeTextSetup<'a, D>),
+    TextCmp(TextCmpSetup<'a, D>),
+    TextTest(TextTestSetup<'a, D>),
+    TextOp(TextOpSetup<'a, D>),
     Witness(WitnessSetup<'a, D>),
 }
 
@@ -215,7 +215,10 @@ fn opnd(s: &Desc, kind: u32, k: usize) -> Result<Opnd, String> {
         1 | 2 => Opnd::Cat(key(s, k)?, key(s, k + 1)?, kind == 1),
         3 => Opnd::Made(key(s, k)?),
         // A node's text: read through the stage's node view, bound as its record (`Desc::view`).
-        _ => Opnd::Node(key(s, k)?, s.view.ok_or("a node's text with no node view bound")?.stage),
+        _ => {
+            s.view.ok_or("a node's text with no node view bound")?;
+            Opnd::Node(key(s, k)?)
+        }
     })
 }
 
@@ -762,13 +765,16 @@ pub fn parts<'a>(d: &[Desc<'a>], atoms: *const u8, cache: *const u8, out: &[usiz
 /// `Book::in_arena`), as its stages make them. Each part is set up where it stays, in `parts` (the caller's).
 pub fn parts_in<'a>(d: &[Desc<'a>], atoms: *const u8, cache: *const u8, out: &[usize], arena: Option<rerail_ukl_rust::join_program::TextArena>, parts: &mut Few<Part<'a>, STEPS_MOST>) -> Result<(), String> {
     let book: Texts = crate::text::Book::in_arena(arena);
+    // The node view the run's nodes' texts are read through: a text stage's (one binding of the nodes a run).
+    let nodes = d.iter().find(|s| matches!(s.mode, ROWTEXT | TEXTOP | STRCMP) && s.view.is_some()).map_or(core::ptr::null(), |s| s.view.expect("a view").stage as *const _);
+    let texts = ProgramTexts { atoms, book, nodes };
     parts.clear();
     each_spec(d, out, false, |k, p| {
             let s = &d[k];
             let rel = || s.rel.expect("its relation");
             parts.push(match p {
                 Spec::Scan { cols, prog } => Part::Scan(ScanSetup::new(rel(), &cols, prog)),
-                Spec::TextLen { from, to } => Part::TextLen(TextLenSetup { atoms, from, to, unheld: Default::default() }),
+                Spec::TextLen { from, to } => Part::TextLen(TextLenSetup { texts: texts.clone(), from, to, unheld: Default::default() }),
                 Spec::Probe { keys, cols, prog, carry } => Part::Probe(ProbeSetup::new(rel(), s.index, &keys, &cols, prog).carrying(&carry)),
                 Spec::Anti { keys, cols, prog } => Part::Anti(ProbeSetup::new(rel(), s.index, &keys, &cols, prog)),
                 Spec::Semi { keys, cols, prog } => Part::Semi(ProbeSetup::new(rel(), s.index, &keys, &cols, prog)),
@@ -778,30 +784,33 @@ pub fn parts_in<'a>(d: &[Desc<'a>], atoms: *const u8, cache: *const u8, out: &[u
                 Spec::Agg { keys, cols, prog, kind, col, bind, slot } => {
                     Part::Agg(AggSetup { probe: ProbeSetup::new(rel(), s.index, &keys, &cols, prog), kind, col, bind, slot, over: Default::default() })
                 }
-                Spec::SubText { f, from, n0, n1, to } => Part::SubText(SubTextSetup { atoms, f, from, n0, n1, to, unheld: Default::default() }),
+                Spec::SubText { f, from, n0, n1, to } => Part::SubText(SubTextSetup { texts: texts.clone(), f, from, n0, n1, to, unheld: Default::default() }),
                 Spec::TextIs { src, range, y, op, keep, made } => {
-                    let t = TextIsSetup::new(atoms, src, range, y, op, keep);
-                    Part::TextIs(if made { t.of_book(book.clone()) } else { t })
+                    let t = TextIsSetup::new(texts.clone(), src, range, y, op, keep);
+                    Part::TextIs(if made { t.of_made() } else { t })
                 }
                 Spec::Witness { keys, probes } => {
                     // SAFETY: the relations a witness's records bind are live while its run is (the caller's buffers).
                     let probes = probes.iter().zip(&s.witness).map(|((k, anti), b)| (*b, k.clone(), *anti));
                     Part::Witness(unsafe { WitnessSetup::new(s.view.expect("a bound witness"), &keys, probes) })
                 }
-                Spec::NodeText { from, to } => Part::NodeText(NodeTextSetup::new(s.view.expect("a bound node view"), from, to, book.clone())),
+                Spec::NodeText { from, to } => {
+                    let texts = ProgramTexts { nodes: s.view.expect("a bound node view").stage, ..texts.clone() };
+                    Part::NodeText(NodeTextSetup::new(texts, from, to))
+                }
                 Spec::MadeText { x, make, to } => {
                     // Kept (bit 9): by its functions' id and key 7's symbol in the rolling cache.
                     let kept = (s.agg[0] & (1 << 9) != 0 && !cache.is_null()).then(|| (cache, s.cache_id.expect("a kept text's functions"), key(s, 7).expect("a kept text's symbol")));
-                    Part::MadeText(MadeTextSetup::new(atoms, book.clone(), x, make, to).kept(kept))
+                    Part::MadeText(MadeTextSetup::new(texts.clone(), x, make, to).kept(kept))
                 }
-                Spec::TextCmp { f, x, y, to } => Part::TextCmp(TextCmpSetup { atoms, book: book.clone(), f, x, y, to, unheld: Default::default() }),
-                Spec::TextOp { x, y, op, keep, split, host } => Part::TextOp(TextOpSetup { atoms, book: book.clone(), x, y, op, keep, split, host, unheld: Default::default() }),
+                Spec::TextCmp { f, x, y, to } => Part::TextCmp(TextCmpSetup { texts: texts.clone(), f, x, y, to, unheld: Default::default() }),
+                Spec::TextOp { x, y, op, keep, split, host } => Part::TextOp(TextOpSetup { texts: texts.clone(), x, y, op, keep, split, host, unheld: Default::default() }),
                 Spec::TextTest { x, want, verdict } => {
                     let (g, n) = s.auto.expect("a bound automaton");
                     // SAFETY: a stage's automaton is live while its run is (`Desc::auto`).
                     let test = unsafe { rerail_ukl_rust::join_program::TextTest::new(g, n[1]) };
                     let kept = (verdict && !cache.is_null()).then(|| (cache, s.cache_id.expect("a verdict's test")));
-                    Part::TextTest(TextTestSetup { atoms, book: book.clone(), test, x, want, verdict, kept, unheld: Default::default() })
+                    Part::TextTest(TextTestSetup { texts: texts.clone(), test, x, want, verdict, kept, unheld: Default::default() })
                 }
                 Spec::View { mode, first, keys, cols, prog, carry } => {
                     // SAFETY: the view a stage's record binds is live while its run is (the caller's buffers).
@@ -871,8 +880,8 @@ pub fn run_into(parts: &[Part], out: &[usize], made: Out) -> Result<Made, String
     }
     drop(emit);
     let texts = parts.iter().find_map(|p| match p {
-        Part::NodeText(s) => Some(s.book()),
-        Part::MadeText(s) => Some(s.book.clone()),
+        Part::NodeText(s) => Some(s.texts.book.clone()),
+        Part::MadeText(s) => Some(s.texts.book.clone()),
         _ => None,
     });
     Ok(Made { out: made, counts: counts[..parts.len()].iter().map(core::cell::Cell::get).collect(), passed: parts.iter().map(Part::passed).collect(), unheld: parts.iter().map(Part::unheld).collect(), texts })

@@ -18,6 +18,10 @@ pub trait Site {
     /// A view a step reads (a view part's, `view::ViewSetup`), its reads where the view lies: the program's
     /// `StageReader`, the walk's own.
     type View<'a>: crate::view::ViewRead;
+    /// The texts its text parts read and make (`text::TextSite`), as the site holds them.
+    type Texts<'a>: crate::text::TextSite;
+    /// A text test as the site makes it (`text::TextTester`).
+    type Test<'a>: crate::text::TextTester;
 
     /// Its rows: those a scan reads are `0..len`.
     fn len(r: Self::Rel<'_>) -> usize;
@@ -47,6 +51,8 @@ impl Site for ProgramSite {
     type Order<'a> = usize;
     type Sink<'a> = &'a Out;
     type View<'a> = rerail_ukl_rust::join_program::StageReader<'a>;
+    type Texts<'a> = crate::text::ProgramTexts;
+    type Test<'a> = rerail_ukl_rust::join_program::TextTest;
 
     #[inline(always)]
     fn len(r: &Relation) -> usize {

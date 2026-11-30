@@ -3524,7 +3524,14 @@ fn shapes_agree(r: &Run<'_>, j: &JoinRule) {
                 (None, Err(e)) => format!("none ({})", e.chars().take(60).collect::<String>()),
                 (None, Ok(_)) => "none".to_owned(),
             };
-            format!("device.class shape differs: device {} setfix {}", why(&dev, fit), why(&sf, &super::class_names(j)))
+            let what = format!("device.class shape differs: device {} setfix {}", why(&dev, fit), why(&sf, &super::class_names(j)));
+            // Each pair's first rule in full, where asked (`RERAIL_SHAPES_WHY`): what the two sites' naming read.
+            static SHOWN: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+            if crate::code_rule_dsl::logic::profile::var("RERAIL_SHAPES_WHY").is_ok() && SHOWN.lock().expect("the shown shapes").insert(what.clone()) {
+                let stages = r.plan.stages.iter().map(|s| format!("{}+{} m{} a{:x}/{:x}", s.first, s.span, s.desc.mode, s.desc.agg[0], s.desc.agg[1])).collect::<Vec<_>>().join(" | ");
+                eprintln!("{what}\n{}  stages: {stages}", super::rule_detail(j));
+            }
+            what
         }
     };
     crate::code_rule_dsl::prof::count_named_args(format_args!("{what}"), 1);

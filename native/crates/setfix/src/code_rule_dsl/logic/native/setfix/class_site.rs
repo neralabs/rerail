@@ -21,6 +21,7 @@
 //! rule with none is walked.
 
 use super::cands::{self, Rows};
+use super::class_text::{TextPart, TextPlan, WalkTexts};
 use super::*;
 use rerail_join_classes::chunk::{CHUNK, Chunk};
 use rerail_join_classes::class::{Part, SLOTS};
@@ -206,6 +207,8 @@ fn probe_keys(keys: &[(usize, Key)], range: Option<Ranged>, bound: &[(usize, i64
 /// Where a class's rows go: as `emit_head` puts them.
 pub(super) struct Sink<'a> {
     j: &'a JoinRule,
+    /// Each head `cat` made by a part (its term, its slot: `Plan::head_cats`).
+    cats: &'a [(usize, usize)],
     head: usize,
     store: &'a Store,
     cap: usize,
@@ -231,6 +234,8 @@ impl Site for SetfixSite {
     type Order<'a> = &'a Order<'a>;
     type Sink<'a> = &'a Sink<'a>;
     type View<'a> = SetfixView<'a>;
+    type Texts<'a> = &'a super::class_text::WalkTexts<'a>;
+    type Test<'a> = super::class_text::WalkTest<'a>;
 
     #[inline(always)]
     fn len(r: Held<'_>) -> usize {
@@ -351,8 +356,9 @@ impl Site for SetfixSite {
             let slot = |k: usize| o.preset.iter().find(|p| p.0 == k).map_or(c.cols[k][r as usize], |p| p.1);
             let mut row = std::mem::take(&mut o.row);
             row.clear();
-            for t in &s.j.out {
+            for (n, t) in s.j.out.iter().enumerate() {
                 let v = match t {
+                    _ if let Some(&(_, x)) = s.cats.iter().find(|c| c.0 == n) => slot(x),
                     Term::Slot(k) => slot(*k),
                     Term::Const(v) => *v,
                     Term::Cat(a, b) => {
@@ -454,6 +460,8 @@ enum Kind {
     /// The rest of the body as one witness per binding (`residence::witness_at`, the device's own choice): its first
     /// atom's matches, each kept where its probes after hold, until one does.
     Witness,
+    /// A text step's part (`PlanPart::text`), as the device's text stage of it (`class_text`).
+    Text,
 }
 
 impl Kind {
@@ -471,6 +479,7 @@ impl Kind {
             Kind::ViewAnti => "ViewAnti",
             Kind::Witness => "Witness",
             Kind::Agg => "Agg",
+            Kind::Text => "Text",
         }
     }
 }
@@ -479,6 +488,11 @@ impl Kind {
 #[derive(Clone)]
 pub struct Plan {
     parts: Vec<PlanPart>,
+    /// Each head text the device makes after the steps (a `cat`, a name into a column of made texts: a `MadeText` of no
+    /// step): its term, its slot.
+    head_cats: Vec<(usize, usize)>,
+    /// The slots its parts write: the rule's, then its texts' (`TextPlan::extra`).
+    slots: usize,
 }
 
 /// A part of a rule's class: its kind, the step it reads (`step`), the steps after it fused into its row program
@@ -490,6 +504,10 @@ struct PlanPart {
     step: usize,
     fused: usize,
     rec: Option<Rec>,
+    /// A text part's form (`Kind::Text`), and whether it is one its step's part made besides (the device's stage of
+    /// no step: a compared text's, made into a slot past the rule's), which counts no step.
+    text: Option<TextPart>,
+    besides: bool,
 }
 
 /// A part's stage record, as the device's stage's is written (`rowcode::encode_program`, `rowprog::plain_record`), its
@@ -517,7 +535,7 @@ impl std::fmt::Debug for Plan {
 impl Plan {
     /// Its chain's parts' names, as the class catalogue names them.
     pub fn names(&self) -> Vec<&'static str> {
-        self.parts.iter().map(|p| p.kind.name()).collect()
+        self.parts.iter().map(|p| p.text.map_or(p.kind.name(), |t| t.name())).collect()
     }
 }
 
@@ -570,17 +588,49 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
         return Err(format!("{} slots past a class's {SLOTS}", j.nslots));
     }
     let cut_from = if cut { tail(j) } else { usize::MAX };
-    let mut parts = Vec::with_capacity(n);
+    let mut parts: Vec<PlanPart> = Vec::with_capacity(n);
+    // The texts the steps hold and make, as the device's compile carries them (`class_text`).
+    let mut tp = TextPlan::new(j);
     let mut i = 0;
     while i < n {
         let st = &j.steps[i];
-        // The rest as one witness per binding, where the device's plan takes it (`witness_at`).
-        if super::residence::witness_at(j, i) {
-            parts.push(PlanPart { kind: Kind::Witness, step: i, fused: n - i - 1, rec: None });
+        // The rest as one witness per binding, where the device's plan takes it (`witness_at`); not where an atom is
+        // keyed by a made text, which the device compares as a text.
+        let made_key = |s: &Step| matches!(s, Step::Atom { keys, .. } if keys.iter().any(|(_, k)| matches!(k, Key::Slot(x) if tp.is_text(*x))));
+        if !j.steps[i..].iter().any(made_key) && super::residence::witness_at(j, i) {
+            parts.push(PlanPart { kind: Kind::Witness, step: i, fused: n - i - 1, rec: None, text: None, besides: false });
             break;
+        }
+        // A text step, as the device's text stages of it (`TextPlan::step`): its parts, the last the one that counts
+        // the step.
+        let prev = parts.last().and_then(|p| p.text);
+        let mut texts = Vec::new();
+        if let Some(r) = tp.step(j, i, prev, &mut texts) {
+            r?;
+            let last = texts.len().saturating_sub(1);
+            for (k, t) in texts.into_iter().enumerate() {
+                parts.push(PlanPart { kind: Kind::Text, step: i, fused: 0, rec: None, text: Some(t), besides: k < last });
+            }
+            i += 1;
+            continue;
+        }
+        // A text test's relation keyed by a symbol an input relation's column bound: the symbol's verdict
+        // (`TextTest`), its rows never read.
+        if let Step::Atom { src: Src::In(rel, _), neg, keys, binds, tests } = st
+            && binds.is_empty()
+            && tests.is_empty()
+            && let [(0, Key::Slot(x))] = keys.as_slice()
+            && tp.is_origin(*x)
+            && j.bound(rel).view.as_ref().and_then(|v| v.src.text_matcher()).is_some()
+        {
+            let t = TextPart::Test { x: rerail_join_classes::text::Opnd::Sym(Val::Slot(*x)), want: !*neg, verdict: true, by: super::class_text::TestBy::Rel(i) };
+            parts.push(PlanPart { kind: Kind::Text, step: i, fused: 0, rec: None, text: Some(t), besides: false });
+            i += 1;
+            continue;
         }
         let kind = match st {
             Step::Atom { src, neg, binds, keys, tests, .. } => {
+                tp.atom(j, st)?;
                 // A part's setup holds its step's record in place, as far as a stage record's fields go: binds (one
                 // more a level's pairs'), tests, keys (and its range's ends and pairs' group), the columns read.
                 if binds.len() > 15 || tests.len() > 8 || keys.len() + 3 > KEYS || binds.len() + 2 * tests.len() > SCAN_COLS {
@@ -644,11 +694,15 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
             },
             _ => kind,
         };
+        // A probe, semi- or anti-join by no keys (past the first step): the device's stage of it no class's part.
+        if matches!(kind, Kind::Probe | Kind::Semi | Kind::Anti) && matches!(st, Step::Atom { keys, .. } if keys.is_empty()) {
+            return Err("a probe of no keys".to_owned());
+        }
         // A joined atom's filters after it, fused into its row program as the device's stage fuses them; every other
         // part's program a record too (its binds and tests, a comparison's operation), made once with its plan and
         // read where it lies (`class::record_prog`).
         let (fused, rec) = match (kind, st) {
-            (Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin, Step::Atom { tests, .. }) if let Some(f) = j.program_fusion(i) => {
+            (Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin, Step::Atom { tests, .. }) if !tp.unfused(st) && let Some(f) = j.program_fusion(i) => {
                 // SAFETY: a record is plain integers and null pointers: all zeros is one, of no keys, binds or tests.
                 let mut d: Box<Record> = Box::new(unsafe { core::mem::zeroed() });
                 rowcode::encode_program(&mut d, &f, rerail_ukl_rust::join_program::rec::RIGHT)?;
@@ -677,8 +731,10 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
             (Kind::Filter, _) => {
                 // The filters from here as the device's filter stage fuses them (`rowcode::fused`, a `let` after them
                 // too): every slot bound so far a column of its own (`LEFT`).
-                let slots: Vec<(usize, usize)> = (0..j.nslots).filter(|&x| j.steps[..i].iter().any(|b| super::residence::binds_slot(b, x))).map(|x| (x, x)).collect();
-                let f = rowcode::fused(&slots, &j.steps[i..], false, &[]).filter(|f| f.steps >= 1).ok_or_else(|| format!("a step {} of no row program", shape_token(st)))?;
+                // Up to the first step that reads a held or made text (a text part's).
+                let slots: Vec<(usize, usize)> = (0..j.nslots).filter(|&x| !tp.deferred.contains_key(&x) && j.steps[..i].iter().any(|b| super::residence::binds_slot(b, x))).map(|x| (x, x)).collect();
+                let stop = (i..n).find(|&k| (0..tp.extra).any(|x| tp.is_text(x) && j.steps[k].mentions(x))).unwrap_or(n);
+                let f = rowcode::fused(&slots, &j.steps[i..stop], false, &[]).filter(|f| f.steps >= 1).ok_or_else(|| format!("a step {} of no row program", shape_token(st)))?;
                 // SAFETY: a record is plain integers and null pointers: all zeros is one, of no keys, binds or tests.
                 let mut d: Box<Record> = Box::new(unsafe { core::mem::zeroed() });
                 rowcode::encode_program(&mut d, &f, rerail_ukl_rust::join_program::rec::LEFT)?;
@@ -693,7 +749,16 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
             }
             _ => (0, None),
         };
-        parts.push(PlanPart { kind, step: i, fused, rec });
+        match kind {
+            Kind::Map => {
+                for m in &j.steps[i..=i + fused] {
+                    tp.map(m)?;
+                }
+            }
+            Kind::Agg | Kind::Filter => tp.bound_by(j, i, i + fused),
+            _ => {}
+        }
+        parts.push(PlanPart { kind, step: i, fused, rec, text: None, besides: false });
         i += 1 + fused;
     }
     // A part a stage: as many as the device's run holds (`class::each_spec`).
@@ -705,7 +770,31 @@ fn plan_of(j: &JoinRule, cut: bool) -> std::result::Result<Plan, String> {
     if j.out.iter().any(|t| match *t { Term::Slot(s) => past(s), Term::Cat(a, b) => past(a) || past(b), Term::Const(_) => false }) {
         return Err("a head slot past a class's".to_owned());
     }
-    let plan = Plan { parts };
+    // A head `cat`, made after the steps into a slot of its own, as the device's (a stage of no step).
+    let mut head_cats = Vec::new();
+    for (c, t) in j.out.iter().enumerate() {
+        let to = tp.extra;
+        let made = match *t {
+            _ if let Some(m) = tp.head_text(j, c, to) => m?,
+            Term::Cat(a, b) => tp.head_cat(a, b, to)?,
+            _ => continue,
+        };
+        tp.extra += 1;
+        parts.push(PlanPart { kind: Kind::Text, step: n - 1, fused: 0, rec: None, text: Some(made), besides: true });
+        head_cats.push((c, to));
+    }
+    if tp.extra > SLOTS {
+        return Err(format!("{} slots with its texts', past a class's {SLOTS}", tp.extra));
+    }
+    // A substring is read by the test after it alone (`SubText`).
+    for (k, p) in parts.iter().enumerate() {
+        if let Some(TextPart::Sub { to, .. }) = p.text
+            && !matches!(parts.get(k + 1).and_then(|q| q.text), Some(TextPart::Is { range, made: false, .. }) if range == to)
+        {
+            return Err("a substring read otherwise than by the text test after it".to_owned());
+        }
+    }
+    let plan = Plan { parts, head_cats, slots: tp.extra };
     let names = plan.names();
     #[cfg(test)]
     PLANNED.lock().unwrap().insert(if rerail_join_classes::class::built(&names) { names.join(",") } else { format!("unbuilt {}", names.join(",")) });
@@ -795,9 +884,17 @@ pub(super) fn run(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner,
             return None;
         }
     };
+    // A text part that reads a slot by its place, the slot preset: the walk's (a part's chunk holds no preset slot).
+    let ys = each.as_ref().map_or(&[][..], |e| e.0);
+    if plan.parts.iter().filter_map(|p| p.text).flat_map(|t| t.placed()).flatten().any(|x| preset.iter().any(|p| p.0 == x) || ys.contains(&x)) {
+        if crate::code_rule_dsl::prof::on() {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class unfit: a text part of a preset slot"), 1);
+        }
+        return None;
+    }
     // The pairs' second step a probe (the walk takes each pair on, none ending its loop), and a slot for the left
     // row's place (`PAIR`).
-    if paired.is_some() && (plan.parts.get(1).is_none_or(|p| p.kind != Kind::Probe || p.step != 1) || j.nslots >= SLOTS) {
+    if paired.is_some() && (plan.parts.get(1).is_none_or(|p| p.kind != Kind::Probe || p.step != 1) || plan.slots >= SLOTS) {
         if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class unfit: a level's pairs, the second step no probe"), 1);
         }
@@ -827,12 +924,16 @@ pub(super) fn run(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner,
 }
 
 /// Each probe's keys and each comparison's sides as `bound` holds the slots it presets (a value of `each`).
-fn patch<'r>(parts: &mut [Part<'r, SetfixSite>], plan: &'r Plan, j: &JoinRule, bound: &[(usize, i64)], pre: &Preset) {
+fn patch<'r>(parts: &mut [Part<'r, SetfixSite>], plan: &'r Plan, j: &'r JoinRule, texts: &'r WalkTexts<'r>, bound: &[(usize, i64)], pre: &Preset) {
     for &(x, v) in bound {
         pre.set(x, Some(v));
     }
     for (part, pp) in parts.iter_mut().zip(&plan.parts) {
         let st = &j.steps[pp.step];
+        if let Some(t) = &pp.text {
+            *part = t.part(j, texts, bound);
+            continue;
+        }
         match (part, st) {
             (Part::Agg(a), Step::Scalar { keys, .. }) => {
                 for (x, y) in a.probe.keys.iter_mut().zip(&probe_keys(keys, None, bound)) {
@@ -878,8 +979,18 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
         None => (u64::MAX, None),
     };
 
+    let syms: *mut Interner = syms;
+    // The rule's texts, as its text parts read and make them: through the walk's interner (the sink's too), its
+    // nodes' texts through its binding of the long-text nodes.
+    let nodes = j.steps.iter().find_map(|st| match st {
+        Step::Func { name, texts, .. } if *name == "rr_node_text_any" => texts.as_ref().map(|h| &**j.bound(h)),
+        _ => None,
+    });
+    let interned: Few<usize, 8> = plan.head_cats.iter().map(|c| c.1).collect();
+    let texts = WalkTexts::new(j, syms, nodes, &interned);
     let sink = Sink {
         j,
+        cats: &plan.head_cats,
         head,
         store,
         cap: super::super::width::Limits::here().cap,
@@ -920,6 +1031,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
         parts.push({
             let (i, st, k) = (pp.step, &j.steps[pp.step], pp.kind);
             match (st, k) {
+                (_, Kind::Text) => pp.text.as_ref().expect("a text part's form").part(j, &texts, &bound),
                 (Step::Atom { .. }, Kind::Scan) => {
                     let (mut cols, mut p) = prog_of(rec(pp), &[], &pre);
                     if paired.is_some() {
@@ -1032,7 +1144,7 @@ fn run_class(j: &JoinRule, plan: &Plan, head: usize, store: &Store, syms: &mut I
                 b.1 = v;
             }
             sink.out.borrow_mut().preset.clone_from(&bound);
-            patch(&mut parts, plan, j, &bound, &pre);
+            patch(&mut parts, plan, j, &texts, &bound, &pre);
         }
         walk_counts[0][0] += 1;
         work += 1;
@@ -1191,6 +1303,10 @@ fn step_counts(plan: &Plan, parts: &[Part<'_, SetfixSite>], counts: &[Cell<u64>;
         work += c;
     };
     for (k, pp) in plan.parts.iter().enumerate() {
+        // A part made besides its step's (a compared text's, a head's `cat`): no step's.
+        if pp.besides {
+            continue;
+        }
         if pp.fused == 0 || pp.kind == Kind::Map {
             // A map passes every row: each of its steps' rows out are the part's.
             for m in 0..=pp.fused {

@@ -27,4 +27,4 @@ pub mod view;
 pub use chunk::{CHUNK, Chunk};
 pub use site::{ProgramSite, Site};
 pub use parts::{Anti, Cmp, Emit, Filter, Map, Pass, Join, Op, Probe, ProbeSetup, STEPS_MOST, Scan, Semi, Source, Step, TextLen, Val};
-pub use text::{SubText, TextIs};
+pub use text::{SubText, TextIs, TextSite, TextTester};
