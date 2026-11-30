@@ -404,7 +404,6 @@ jobs:
               - 'scripts/samples/**'
               - 'scripts/ship/translations*'
               - 'scripts/ship/product-run.ts'
-              - 'scripts/ship/port-config.ts'
               - 'scripts/ship/engine-json.ts'
               - 'scripts/ship/corpus-tree.ts'
               - 'scripts/ship/metric.ts'

@@ -138,7 +138,6 @@ import { claimName, detached, type Done, mergeTrees, oneRuleTag, type PackInput,
 import { cachedWorkload, type CellCost, cellCost, engineBinary, type Phases, readPhases, readWorkload, ruleSet } from "./metric.js";
 import { busiest, cpuList, LINUX_METHOD, type MachineInfo, type Measured, methodCounts, openPlatform, parseProcStat, type Platform, type RunMethod } from "./platform.js";
 import { buildReport, type RunMeta } from "./report-model.js";
-import { portConfigs, sharedConfig } from "./port-config.js";
 import { renderReport } from "./report.js";
 import { hashTree, listFiles } from "./corpus-tree.js";
 import { SCENARIOS, scenarioId } from "./waits-model.js";
@@ -791,24 +790,11 @@ function rrIds(rr: RrRules, cell: string): string[] {
   return Object.entries(rr.rules).filter(([id, rule]) => rule.unavailable === null && excluded[id] === undefined).map(([id]) => id);
 }
 
-/**
- * The side's command and its working directory; `rulesDir` replaces the pack's rules for a run of one rule. On a tool's
- * recorded fixtures each side scores the rules at the `config` the side's conformance.json ports set (port-config.ts):
- * product-run.ts per rule; run-policies with every translation of the run (`rrRules`) at the one config they share.
- */
-function sideCommand(settings: Settings, side: Side, pack: string, corpus: string, result: string, rundir: string, rrPaths: readonly string[], rrRules: readonly string[], rulesDir: string | undefined): { command: string[]; cwd: string } {
+/** The side's command and its working directory; `rulesDir` replaces the pack's rules for a run of one rule. */
+function sideCommand(settings: Settings, side: Side, pack: string, corpus: string, result: string, rundir: string, rrPaths: readonly string[], rulesDir: string | undefined): { command: string[]; cwd: string } {
+  if (side === "rr") return { command: [settings.engine!, "run-policies", corpus, rundir, ...rrPaths], cwd: settings.candidate.dir };
   const checkout = side === "main" ? settings.baseline.dir : settings.candidate.dir;
-  const conformance = corpus === corpusDirectory(settings.corpora, pack, "fixtures") ? join(checkout, "packs", pack, "conformance.json") : undefined;
-  if (side === "rr") return { command: [settings.engine!, "run-policies", ...rrOptions(conformance, rrRules, result), corpus, rundir, ...rrPaths], cwd: checkout };
-  return { command: ["node", "--import", "tsx", join(HERE, "product-run.ts"), checkout, corpus, result, rulesDir ?? join(checkout, "packs", pack, "rules"), ...(conformance === undefined ? [] : [conformance])], cwd: checkout };
-}
-
-/** run-policies' `--options` for `rules` on a recorded fixtures corpus: their one `config`, written beside `result`. */
-function rrOptions(conformance: string | undefined, rules: readonly string[], result: string): string[] {
-  const config = conformance === undefined ? undefined : sharedConfig(portConfigs(conformance), rules);
-  if (config === undefined) return [];
-  writeFileSync(`${result}.options.json`, JSON.stringify(config));
-  return ["--options", `${result}.options.json`];
+  return { command: ["node", "--import", "tsx", join(HERE, "product-run.ts"), checkout, corpus, result, rulesDir ?? join(checkout, "packs", pack, "rules")], cwd: checkout };
 }
 
 interface Process {
@@ -848,8 +834,7 @@ function measure(settings: Settings, cell: string, p: Process, pack: string, cor
   const files = prepareRun(cell, p);
   // run-policies: each rule's files in order (a rule of several languages is several policies), and the rule of each.
   const policyRules: PolicyRule[] = p.policies === undefined ? p.rules.flatMap((id) => rr!.rules[id]!.paths!.map((path) => ({ path, id }))) : p.policies.map((path) => ({ path, id: null }));
-  const rrRules = policyRules.flatMap((policy) => (policy.id === null ? [] : [policy.id]));
-  const { command, cwd } = sideCommand(settings, p.side, pack, corpus, files.result, files.rundir, policyRules.map((policy) => policy.path), rrRules, p.rulesDir);
+  const { command, cwd } = sideCommand(settings, p.side, pack, corpus, files.result, files.rundir, policyRules.map((policy) => policy.path), p.rulesDir);
   const started = new Date().toISOString();
   const measured = runMeasured(settings, cell, p, caps, { command, cwd }, files);
   const errorText = readFileSync(files.stderr, "utf8");

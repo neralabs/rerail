@@ -31,8 +31,7 @@
 //   tool-calls the pack's tool-call rules' pack.json examples, each a call (translations-model.ts exampleToolCalls),
 //              and their translations' test calls (testToolCalls);
 //   fixtures   the pack's recorded upstream fixtures, <corpora>/recorded/<pack>/files, as the shippability bar's
-//              `prepare` makes them (checked against <corpora>/corpora.lock.json when it is there), both sides at the
-//              `config` the pack's conformance.json ports set (port-config.ts), the settings the tools recorded at;
+//              `prepare` makes them (checked against <corpora>/corpora.lock.json when it is there);
 //   <name>     each real-code corpus of scripts/ship/corpora.json for the pack: its `translations[<pack>]`, else the
 //              benchmark's `packs[<pack>]`, at <corpora>/real/<name>. A git corpus missing there is exported from this
 //              repository (its commit fetched from origin when the clone lacks it); each is checked against its pin.
@@ -58,7 +57,6 @@ import { bundledModelPath, ConversationRuleRegistry, stableJsonText } from "../.
 import { hashTree } from "./corpus-tree.js";
 import { engineJson } from "./engine-json.js";
 import { engineBinary } from "./metric.js";
-import { type PortConfig, portConfigs } from "./port-config.js";
 import {
   byRule,
   type Declaration,
@@ -223,12 +221,12 @@ function originalSide(output: ProductRun): SideRun {
   return { findings, failures, incidents, notes, unattributed };
 }
 
-/** The original side: the rules' JSON documents in `rulesDir`, through product-run.ts, at the ports' `config` of `conformance`. */
-async function runOriginal(dir: string, rulesDir: string, work: string, ruleIds: readonly string[], timeoutS: number, conformance?: string): Promise<SideRun> {
+/** The original side: the rules' JSON documents in `rulesDir`, through product-run.ts. */
+async function runOriginal(dir: string, rulesDir: string, work: string, ruleIds: readonly string[], timeoutS: number): Promise<SideRun> {
   const result = join(work, "original.json");
   const tmp = join(work, "original.tmp");
   mkdirSync(tmp, { recursive: true });
-  const run = await spawnAsync("node", ["--import", "tsx", join(HERE, "product-run.ts"), SELF, dir, result, rulesDir, ...(conformance === undefined ? [] : [conformance])], { cwd: SELF, env: { ...process.env, SHIPBAR_ENGINE_TMPDIR: tmp }, timeoutS });
+  const run = await spawnAsync("node", ["--import", "tsx", join(HERE, "product-run.ts"), SELF, dir, result, rulesDir], { cwd: SELF, env: { ...process.env, SHIPBAR_ENGINE_TMPDIR: tmp }, timeoutS });
   rmSync(tmp, { recursive: true, force: true });
   if (run.status !== 0 || !existsSync(result)) {
     const why = `the original's run failed: ${failureText(run, timeoutS)}`;
@@ -299,9 +297,9 @@ function translationFindings(stdout: string, policies: ReadonlySet<string>, note
 
 /**
  * The translation side: every rule's `.rerail` files in one run, else each rule's alone, `jobs` at once; with `calls`
- * (a tool calls file), over those calls (`dir` an empty root); with `options`, every rule given those option values.
+ * (a tool calls file), over those calls (`dir` an empty root).
  */
-async function runTranslations(engine: string, dir: string, rules: ReadonlyMap<string, readonly string[]>, work: string, jobs: number, timeoutS: number, calls?: string, options?: PortConfig): Promise<TranslationSide> {
+async function runTranslations(engine: string, dir: string, rules: ReadonlyMap<string, readonly string[]>, work: string, jobs: number, timeoutS: number, calls?: string): Promise<TranslationSide> {
   const notes: string[] = [];
   const failures = new Map<string, string>();
   if (rules.size === 0) return { findings: [], failures, notes };
@@ -311,13 +309,10 @@ async function runTranslations(engine: string, dir: string, rules: ReadonlyMap<s
     // pack's tapes and memo entries across runs until its hard limit refused new ones.
     const store = `${out}.store`;
     mkdirSync(store, { recursive: true });
-    const optionsFile = `${out}.options.json`;
-    if (options !== undefined) writeFileSync(optionsFile, JSON.stringify(options));
-    const input = [...(calls === undefined ? [] : ["--tool-calls", calls]), ...(options === undefined ? [] : ["--options", optionsFile]), dir];
+    const input = calls === undefined ? [dir] : ["--tool-calls", calls, dir];
     const run = await spawnAsync(engine, ["run-policies", ...input, out, ...paths], { cwd: SELF, env: { ...ENGINE_ENV, RERAIL_TAPE_CACHE: join(store, "store.sqlite") }, timeoutS });
     rmSync(out, { recursive: true, force: true });
     rmSync(store, { recursive: true, force: true });
-    rmSync(optionsFile, { force: true });
     if (run.status !== 0) return { failure: failureText(run, timeoutS) };
     try {
       return { findings: translationFindings(run.stdout, policies, notes, calls !== undefined) };
@@ -572,30 +567,7 @@ function runDirectory(run: PackRun, corpus: Corpus, i: number, dir: string): Pro
   mkdirSync(runWork, { recursive: true });
   const part = corpus.dirs.length > 1 ? ` (${i + 1}/${corpus.dirs.length})` : "";
   console.log(`translations: ${run.pack} on ${corpus.name}${part}: ${run.ruleIds.length} originals, ${run.runnable.size} translations`);
-  // A tool's recorded fixtures are scored at the `config` its ports set (port-config.ts), on both sides.
-  const conformance = corpus.name === FIXTURES_CORPUS ? join(SELF, "packs", run.pack, "conformance.json") : undefined;
-  return Promise.all([runOriginal(dir, run.rulesDir, runWork, run.ruleIds, run.o.timeoutS, conformance), runConfiguredTranslations(run, dir, runWork, conformance)]);
-}
-
-/**
- * The translation side at the ports' `config` of `conformance` (none: the defaults): one run of the rules of each
- * config, as run-policies gives every policy of a run the same option values.
- */
-async function runConfiguredTranslations(run: PackRun, dir: string, work: string, conformance: string | undefined): Promise<TranslationSide> {
-  const configs = conformance === undefined ? new Map<string, PortConfig>() : portConfigs(conformance);
-  const groups = new Map<string, Map<string, readonly string[]>>();
-  for (const [rule, paths] of run.runnable) {
-    const key = JSON.stringify(configs.get(rule) ?? null);
-    groups.set(key, (groups.get(key) ?? new Map<string, readonly string[]>()).set(rule, paths));
-  }
-  const sides = await Promise.all(
-    [...groups].map(([key, rules], k) => {
-      const groupWork = groups.size === 1 ? work : join(work, `config-${k + 1}`);
-      mkdirSync(groupWork, { recursive: true });
-      return runTranslations(run.o.engine, dir, rules, groupWork, run.o.jobs, run.o.timeoutS, undefined, JSON.parse(key) as PortConfig | null ?? undefined);
-    }),
-  );
-  return { findings: sides.flatMap((side) => side.findings), failures: new Map(sides.flatMap((side) => [...side.failures])), notes: sides.flatMap((side) => side.notes) };
+  return Promise.all([runOriginal(dir, run.rulesDir, runWork, run.ruleIds, run.o.timeoutS), runTranslations(run.o.engine, dir, run.runnable, runWork, run.o.jobs, run.o.timeoutS)]);
 }
 
 /** One directory's runs added to its corpus's, the findings under the directory's prefix; a rule's first failure stands. */

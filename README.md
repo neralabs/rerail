@@ -124,7 +124,7 @@ Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equiv
 | `rust` | Clippy (Rust 1.99) |
 | `blade` | Bladestan v0.11, tlint v9, stillat/blade-parser v2 |
 | `php` | PHP_CodeSniffer v4, PHPStan v2, Psalm v6 |
-| `complexity` | none: counts like lizard v1, for cyclomatic complexity above 50 in Python, TypeScript, JavaScript, PHP, Blade, Rust, Vue and Java |
+| `complexity` | none: counts like lizard v1, for cyclomatic complexity above 6 in Python, TypeScript, JavaScript, PHP, Blade, Rust, Vue and Java |
 | `django` | none: Rerail's own rules for Django models, querysets, transactions, views and settings, from the Django docs and maintainers' review advice |
 | `tanstack-query` | none: Rerail's own rules for copied query state, unchecked fetch responses and Server Actions used as query functions |
 | `prisma` | none: Rerail's own rules for client reuse, unchecked request data and side effects in transactions |
